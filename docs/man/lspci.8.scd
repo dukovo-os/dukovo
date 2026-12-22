@@ -40,8 +40,8 @@ does not name shows its numbers: _Device 8086:2922_, or _Class 0106_.
 *-v*
 	The programming interface after each function, with its name, then
 	the subsystem (the board's vendor and model) on a line of its own,
-	the NUMA node when the kernel knows it, and a blank line after each
-	function. Linux's lspci shows more:
+	the NUMA node when the kernel knows it, the driver as *-k* does, and
+	a blank line after each function. Linux's lspci shows more:
 	the function's resources and capabilities.
 
 *-m*, *-mm*
@@ -64,7 +64,12 @@ does not name shows its numbers: _Device 8086:2922_, or _Class 0106_.
 *-i* _file_
 	Names from _file_, a database in the format of _pci.ids_.
 
-*-k* is taken and changes nothing.
+*-k*
+	The subsystem and the kernel's driver after each function: _Kernel
+	driver in use: radix-ahci_, or _Kernel driver failed:_ with the driver that
+	knows the function and why it could not set it up. A function with
+	neither line has no driver, which one like a bridge does not need.
+	*-v* shows them too.
 
 # EXIT STATUS
 

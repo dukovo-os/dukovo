@@ -680,12 +680,20 @@ _null_.
 	The driver that took it: for a PCI function the one its _driver_
 	link names (*radix-sysfs*(5)), such as _radix-ahci_ or
 	_radix-nvme_, and for a USB device the drivers of its interfaces.
-	_driver_ is _null_ where none took it; *driver_told* is true.
+	*simple-framebuffer* has a display whose screen shows as the firmware
+	set it up. _driver_ is _null_ where none took it; *driver_told* is
+	true.
 
 *state*
-	*working* when its driver took it and it is in use, *no-link* for a
-	network card whose link is down, *no-driver* for a USB interface that
-	no driver took, or _null_ where nothing is told.
+	*working* when its driver took it, *no-link* for a network card whose
+	link is down, *no-driver* when no driver took it, *failed* when a
+	driver knows it and could not set it up, *basic* for a display that
+	shows only the screen the firmware set up, or _null_ for a bridge
+	without a driver, which needs none.
+
+*error*
+	Why its driver could not set it up, as the kernel's log says it.
+	Missing from every device but a *failed* one.
 
 *where*
 	Its address: _PCI 0000:03:00.0_ or _USB 1-3.2_.

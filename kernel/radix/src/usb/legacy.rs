@@ -48,6 +48,7 @@ use super::controller::{Name, Path, RECOVERY_NS, RESET_US, Why, alloc, read_devi
 use super::hid::{HidPlan, MAX_HIDS};
 use super::shown::{self, RootHub, Shown};
 use super::{Kind, STARTS, Start};
+use crate::fs::disk;
 use crate::hid::{BoxedLayout, Feature, Port};
 use crate::sched;
 
@@ -152,7 +153,7 @@ pub fn run(index: usize) {
         super::looked();
         return;
     };
-    crate::fs::disk::set_driver(start.address, "radix-usbhc");
+    disk::set_driver(start.address, start.kind.driver());
     for port in 1..=controller.hcd.ports() {
         controller.port_changed(port, true);
     }
@@ -298,6 +299,7 @@ impl Legacy {
         let mut work = Vec::new_in(heap);
         if buffer.try_reserve_exact(BUFFER_SIZE).is_err() || work.try_reserve_exact(WORK).is_err() {
             error!("USB: out of memory for the controller at {}", start.address);
+            disk::set_failure(start.address, start.kind.driver(), &"out of memory");
             return None;
         }
         while buffer.push_within_capacity(0).is_ok() {}
@@ -306,6 +308,7 @@ impl Legacy {
             Ok(started) => started,
             Err(err) => {
                 warn!("USB: the controller at {} could not be started: {err}", start.address);
+                disk::set_failure(start.address, start.kind.driver(), &err);
                 return None;
             }
         };

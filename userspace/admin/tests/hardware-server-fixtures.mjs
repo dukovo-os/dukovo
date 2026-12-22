@@ -92,7 +92,7 @@ const link = (width, more = {}) => ({
   width, generation: 3, most_width: 8, most_generation: 3, narrow: null, ...more,
 });
 const device = (name, group, more) => ({
-  name, group, names: [], ids: '8086:1572', driver: 'radix-intel-net', driver_told: true, state: 'working', where: 'PCI 0000:3b:00.0', place: 'On the board', node: 0, link: link(8), firmware: null,
+  name, group, system: [], ids: '8086:1572', driver: 'radix-intel-net', driver_told: true, state: 'working', where: 'PCI 0000:3b:00.0', place: 'On the board', node: 0, link: link(8), firmware: null,
   pcie_errors: {
     corrected: 0, nonfatal: 0, fatal: 0, failed: false, owner: 'kernel',
   },

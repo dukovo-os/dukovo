@@ -44,7 +44,10 @@ pub fn bind(function: &Function) {
     let address = function.address();
     match try_bind(function) {
         Ok(()) => crate::fs::disk::set_driver(address, "radix-virtio"),
-        Err(why) => warn!("Display: could not set up the virtio graphics card at {address}: {why}"),
+        Err(why) => {
+            crate::fs::disk::set_failure(address, "radix-virtio", &why);
+            warn!("Display: could not set up the virtio graphics card at {address}: {why}");
+        }
     }
 }
 

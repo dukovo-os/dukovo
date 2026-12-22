@@ -1714,11 +1714,14 @@ pub fn attach_other(nic: impl Nic + 'static, driver: &'static str, place: &str) 
 /// (tools/xtask/src/frames.rs allows it).
 #[inline(never)]
 pub fn bind(function: &Function) {
-    let Some(index) = free_index(function) else { return };
+    let Some(index) = free_index(function, "radix-virtio") else { return };
     let address = function.address();
     match start(function, index) {
         Ok(()) => crate::fs::disk::set_driver(address, "radix-virtio"),
-        Err(why) => warn!("Net: could not set up the virtio network card at {address}: {why}"),
+        Err(why) => {
+            crate::fs::disk::set_failure(address, "radix-virtio", &why);
+            warn!("Net: could not set up the virtio network card at {address}: {why}");
+        }
     }
 }
 
@@ -1834,13 +1837,14 @@ pub fn identify(function: &Function) -> Option<Known> {
 /// `card`; kept out of the PCI scan's frame, as [`bind`] is.
 #[inline(never)]
 pub fn bind_card(function: &Function, card: Known) {
-    let Some(index) = free_index(function) else { return };
+    let Some(index) = free_index(function, card.driver()) else { return };
     if leaves(card) {
         if <Arch as Devices>::isolate(function.address()) {
             if let Err(why) = leave_card(function, card, index) {
+                let address = function.address();
+                crate::fs::disk::set_failure(address, "program", &why);
                 warn!(
-                    "Net: could not leave the {card} network card at {} to a program: {why}",
-                    function.address()
+                    "Net: could not leave the {card} network card at {address} to a program: {why}"
                 );
             }
             return;
@@ -1854,7 +1858,10 @@ pub fn bind_card(function: &Function, card: Known) {
     let address = function.address();
     match start_card(function, card, index) {
         Ok(()) => crate::fs::disk::set_driver(address, card.driver()),
-        Err(why) => warn!("Net: could not set up the {card} network card at {address}: {why}"),
+        Err(why) => {
+            crate::fs::disk::set_failure(address, card.driver(), &why);
+            warn!("Net: could not set up the {card} network card at {address}: {why}");
+        }
     }
 }
 
@@ -1882,11 +1889,14 @@ fn leave_card(function: &Function, card: Known, index: usize) -> Result<(), Fail
     run_thread(interface).map_err(Failure::Other)
 }
 
-/// The number the next card found takes, if there is room for it.
-fn free_index(function: &Function) -> Option<usize> {
+/// The number the next card found, one of `driver`'s, takes, if there is
+/// room for it.
+fn free_index(function: &Function, driver: &'static str) -> Option<usize> {
     let index = COUNT.load(Ordering::Relaxed);
     if index >= MAX_CARDS {
-        warn!("Net: too many network cards; the one at {} is left alone", function.address());
+        let address = function.address();
+        crate::fs::disk::set_failure(address, driver, &"too many network cards");
+        warn!("Net: too many network cards; the one at {address} is left alone");
         return None;
     }
     Some(index)

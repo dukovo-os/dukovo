@@ -450,6 +450,15 @@ test('the system says "No driver" only where it knows none took the device, and 
   assert.deepEqual(devicesOf({ devices: [{ group: 'usb', driver: 'usbhid', state: 'asleep' }] }).groups[0].rows[0].state, { word: 'asleep', tone: 'off' });
 });
 
+test('a device whose driver failed says why, and a screen the firmware set up says that it is', () => {
+  const [failed, basic] = devicesOf({ devices: [
+    { name: 'SATA controller', group: 'storage', driver: 'radix-ahci', driver_told: true, state: 'failed', error: 'it did not reset', system: [] },
+    { name: 'Intel UHD Graphics 770', group: 'display', driver: 'simple-framebuffer', driver_told: true, state: 'basic', system: [] },
+  ] }).groups.map((group) => group.rows[0]);
+  assert.deepEqual([failed.driver, failed.state, failed.notes], [{ text: 'radix-ahci' }, { word: 'Failed', tone: 'bad' }, ['Could not be set up: it did not reset']]);
+  assert.deepEqual([basic.state, basic.notes], [{ word: 'Basic', tone: 'warn' }, ['The screen shows as the firmware set it up: no driver of its own yet']]);
+});
+
 const withErrors = (pcie_errors, more = {}) => devicesOf({ devices: [{ name: 'Intel e1000e', group: 'network', driver: 'e1000e', state: 'working', ids: '8086:10d3', where: 'PCI 0000:03:00.0', pcie_errors, ...more }] }).groups[0].rows[0];
 
 test('a device with PCIe errors shows its counts and who handles them, and a device without the field shows neither', () => {

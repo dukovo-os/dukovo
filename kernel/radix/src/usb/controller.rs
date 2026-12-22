@@ -67,6 +67,7 @@ use super::serial::{self, MAX_SERIALS, Serial};
 use super::shown::{self, Interface, MAX_INTERFACES, RootHub, Shown, Tty};
 use super::storage::{LinkRef, StoragePlan};
 use crate::Arch;
+use crate::fs::disk;
 use crate::sched;
 
 /// How long the thread sleeps between looks at a controller without an
@@ -368,7 +369,7 @@ pub fn run(index: usize) {
         super::looked();
         return;
     };
-    crate::fs::disk::set_driver(start.address, "radix-xhci");
+    disk::set_driver(start.address, start.kind.driver());
     let ports = controller.xhci.info().ports;
     for port in 1..=ports {
         controller.port_changed(port);
@@ -517,6 +518,7 @@ impl Controller {
             || work.try_reserve_exact(WORK).is_err()
         {
             error!("USB: out of memory for the controller at {}", start.address);
+            disk::set_failure(start.address, start.kind.driver(), &"out of memory");
             return None;
         }
         while buffer.push_within_capacity(0).is_ok() {}
@@ -525,6 +527,7 @@ impl Controller {
             Ok(xhci) => xhci,
             Err(err) => {
                 warn!("USB: the xHCI controller at {} could not be started: {err}", start.address);
+                disk::set_failure(start.address, start.kind.driver(), &err);
                 return None;
             }
         };
@@ -537,6 +540,7 @@ impl Controller {
         shown::add_root_hub(bus, root);
         let Ok(xhci) = Box::try_new_in(xhci, heap) else {
             error!("USB: out of memory for the controller at {}", start.address);
+            disk::set_failure(start.address, start.kind.driver(), &"out of memory");
             return None;
         };
         let dbc = super::dbc::claim(bus, start.address, &xhci);

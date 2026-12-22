@@ -37,6 +37,11 @@ pub(crate) struct Function {
     /// The NUMA node, when the kernel knows it (`numa_node` reads -1 when
     /// it does not).
     numa_node: Option<u32>,
+    /// The driver that has it, as the kernel names it.
+    pub(crate) driver: Option<String>,
+    /// Why the driver that knows it could not set it up: the driver, a
+    /// colon and the reason.
+    pub(crate) bind_error: Option<String>,
 }
 
 impl Function {
@@ -110,6 +115,12 @@ pub(crate) fn functions(dir: &Path) -> io::Result<Vec<Function>> {
             numa_node: fs::read_to_string(path.join("numa_node"))
                 .ok()
                 .and_then(|text| text.trim().parse().ok()),
+            driver: fs::read_link(path.join("driver"))
+                .ok()
+                .and_then(|driver| Some(driver.file_name()?.to_str()?.to_string())),
+            bind_error: fs::read_to_string(path.join("bind_error"))
+                .ok()
+                .map(|text| text.trim().to_string()),
         });
     }
     found.sort_by_key(|f| (f.domain, f.bus, f.slot, f.func));
@@ -317,6 +328,8 @@ impl Filter {
 struct Show {
     numbers: Ids,
     verbose: bool,
+    /// The subsystem and the driver, without the rest that `verbose` adds.
+    drivers: bool,
     machine: bool,
     domains: bool,
 }
@@ -424,7 +437,7 @@ fn lines(functions: &[Function], names: &Names, show: &Show) -> Vec<String> {
             }
         }
         out.push(line);
-        if show.verbose {
+        if show.verbose || show.drivers {
             if let Some((sv, sd)) = f.subsystem {
                 let vendor = names.vendors.get(&sv).map(String::as_str);
                 let name = names.subsystem(f, (sv, sd));
@@ -433,10 +446,18 @@ fn lines(functions: &[Function], names: &Names, show: &Show) -> Vec<String> {
                     vendor_device(vendor, name, (sv, sd), show.numbers)
                 ));
             }
-            if let Some(node) = f.numa_node {
+            if let Some(node) = f.numa_node.filter(|_| show.verbose) {
                 out.push(format!("\tNUMA node: {node}"));
             }
-            out.push(String::new());
+            if let Some(driver) = &f.driver {
+                out.push(format!("\tKernel driver in use: {driver}"));
+            }
+            if let Some(why) = &f.bind_error {
+                out.push(format!("\tKernel driver failed: {why}"));
+            }
+            if show.verbose {
+                out.push(String::new());
+            }
         }
     }
     out
@@ -444,7 +465,13 @@ fn lines(functions: &[Function], names: &Names, show: &Show) -> Vec<String> {
 
 /// lspci(8).
 pub fn main(args: &mut Args) -> Result<i32, Fail> {
-    let mut show = Show { numbers: Ids::Names, verbose: false, machine: false, domains: false };
+    let mut show = Show {
+        numbers: Ids::Names,
+        verbose: false,
+        drivers: false,
+        machine: false,
+        domains: false,
+    };
     let mut filter = Filter::default();
     let mut ids = IDS.to_string();
     while let Some(arg) = args.next()? {
@@ -458,9 +485,7 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
             Arg::Short('s') => filter.slot(&args.text()?)?,
             Arg::Short('d') => filter.device(&args.text()?)?,
             Arg::Short('i') => ids = args.text()?,
-            // Every function shows its numbers already, and a tree is
-            // more than this shows.
-            Arg::Short('k') => {}
+            Arg::Short('k') => show.drivers = true,
             other => return Err(args.unknown(&other)),
         }
     }
@@ -525,6 +550,8 @@ C ff  Unassigned class
             revision,
             subsystem: sub,
             numa_node: None,
+            driver: None,
+            bind_error: None,
         }
     }
 
@@ -537,7 +564,29 @@ C ff  Unassigned class
     }
 
     fn show(numbers: Ids, verbose: bool, machine: bool) -> Show {
-        Show { numbers, verbose, machine, domains: false }
+        Show { numbers, verbose, drivers: false, machine, domains: false }
+    }
+
+    #[test]
+    fn k_says_the_driver_or_why_it_failed() {
+        let mut found = q35();
+        found[1].driver = Some("simple-framebuffer".into());
+        found[2].bind_error = Some("radix-ahci: its registers are not in memory".into());
+        let names = Names::read(IDS, &found);
+        let show = Show { drivers: true, ..show(Ids::Numbers, false, false) };
+        assert_eq!(
+            lines(&found, &names, &show),
+            [
+                "00:00.0 0600: 8086:29c0",
+                "\tSubsystem: 1af4:1100",
+                "00:02.0 0300: 1234:1111 (rev 02)",
+                "\tSubsystem: 1af4:1100",
+                "\tKernel driver in use: simple-framebuffer",
+                "00:1f.2 0106: 8086:2922 (rev 02)",
+                "\tSubsystem: 1af4:1100",
+                "\tKernel driver failed: radix-ahci: its registers are not in memory",
+            ]
+        );
     }
 
     #[test]

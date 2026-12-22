@@ -328,7 +328,10 @@ pub fn bind(function: &Function, count: &mut usize) {
     let address = function.address();
     match try_bind(function, count, None) {
         Ok(()) => super::set_driver(address, DRIVER),
-        Err(why) => warn!("Disk: could not set up the NVMe controller at {address}: {why}"),
+        Err(why) => {
+            super::set_failure(address, DRIVER, &why);
+            warn!("Disk: could not set up the NVMe controller at {address}: {why}");
+        }
     }
 }
 
@@ -341,9 +344,13 @@ pub fn bind_behind(function: &Function, count: &mut usize, vmd: Address) {
     let address = function.address();
     match try_bind(function, count, Some(vmd)) {
         Ok(()) => super::set_driver(address, DRIVER),
-        Err(why) => warn!(
-            "Disk: could not set up the NVMe controller at {address} behind the VMD at {vmd}: {why}"
-        ),
+        Err(why) => {
+            super::set_failure(address, DRIVER, &why);
+            warn!(
+                "Disk: could not set up the NVMe controller at {address} behind the VMD at {vmd}: \
+                 {why}"
+            );
+        }
     }
 }
 

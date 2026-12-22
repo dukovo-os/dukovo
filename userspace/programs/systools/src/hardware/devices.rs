@@ -5,8 +5,9 @@
 //! kernel found, each with what it is to the system, the driver that took
 //! it where the system can tell, its state and where it is.
 //!
-//! The driver of a PCI function is the one its `driver` link names, and a
-//! function with no link has none. A network card's link state is told by
+//! The driver of a PCI function is the one its `driver` link names. A
+//! function with no link has none, and where a driver knows it and could not
+//! set it up its `bind_error` says why. A network card's link state is told by
 //! `class/net/*/card`, a USB controller's by its root hubs' serial number,
 //! and a USB interface has a link to the driver that took it, or has none.
 //! Where each function sits, its NUMA node and whether its link runs at what
@@ -40,6 +41,8 @@ const NET: &str = "/kernel/class/net";
 const AHCI: &str = "radix-ahci";
 const NVME: &str = "radix-nvme";
 const MEGARAID: &str = "radix-megaraid";
+/// The kernel's word for a display whose screen the firmware set up.
+const FIRMWARE_SCREEN: &str = "simple-framebuffer";
 
 /// A PCI function's base class and subclass for a USB controller, and
 /// the base classes of the rest.
@@ -107,9 +110,16 @@ enum State {
     /// A network card whose link is down.
     #[serde(rename = "no-link")]
     NoLink,
-    /// The system knows no driver took it: a USB interface with none.
+    /// No driver took it.
     #[serde(rename = "no-driver")]
     NoDriver,
+    /// A driver knows it and could not set it up.
+    #[serde(rename = "failed")]
+    Failed,
+    /// A display whose screen shows as the firmware set it up, with no
+    /// driver of its own.
+    #[serde(rename = "basic")]
+    Basic,
 }
 
 /// A PCI function or a USB device.
@@ -133,6 +143,9 @@ struct Device {
     /// told", true with a null driver is "none took it".
     driver_told: bool,
     state: Option<State>,
+    /// Why its driver could not set it up.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
     /// Its address: `PCI 0000:03:00.0`, `USB 1-3.2`.
     #[serde(rename = "where")]
     address: String,
@@ -275,12 +288,6 @@ pub(crate) fn pci_name(f: &Function, names: &lspci::Names) -> String {
     vendor_device(vendor, device, (f.vendor, f.device), Ids::Names)
 }
 
-/// The driver the function in `dir` has a link to.
-fn driver_of(dir: &Path) -> Option<String> {
-    let link = fs::read_link(dir.join("driver")).ok()?;
-    Some(link.file_name()?.to_string_lossy().into_owned())
-}
-
 /// The firmware's version of the NVMe disk in `system` or of the one RAID
 /// controller, where the kernel says it.
 fn firmware_of(
@@ -307,7 +314,7 @@ fn firmware_of(
 }
 
 /// The device a PCI function is.
-fn pci_device(f: &Function, names: &lspci::Names, known: &Known, driver: Option<String>) -> Device {
+fn pci_device(f: &Function, names: &lspci::Names, known: &Known) -> Device {
     let address = f.address();
     let class = (f.base_class(), f.subclass());
     let group = match class {
@@ -323,9 +330,10 @@ fn pci_device(f: &Function, names: &lspci::Names, known: &Known, driver: Option<
         ids: format!("{:04x}:{:04x}", f.vendor, f.device),
         class: names.class(f).map(str::to_string),
         system: Vec::new(),
-        driver,
+        driver: f.driver.clone(),
         driver_told: true,
         state: None,
+        error: None,
         address: format!("PCI {address}"),
         place: None,
         node: None,
@@ -334,12 +342,27 @@ fn pci_device(f: &Function, names: &lspci::Names, known: &Known, driver: Option<
         hidden: f.base_class() == BRIDGE,
         pcie_errors: None,
     };
+    if let Some(failure) = &f.bind_error {
+        let (driver, why) = failure.split_once(": ").unwrap_or((failure, ""));
+        found.driver = Some(driver.to_string());
+        found.state = Some(State::Failed);
+        found.error = Some(why.to_string()).filter(|why| !why.is_empty());
+        return found;
+    }
+    // A bridge without a driver needs none: it has no state.
+    found.state = match found.driver.as_deref() {
+        Some(FIRMWARE_SCREEN) => Some(State::Basic),
+        Some(_) => Some(State::Working),
+        None => (!found.hidden).then_some(State::NoDriver),
+    };
     let disks_of = |prefix: &str| {
         known.disks.iter().filter(|disk| disk.starts_with(prefix)).cloned().collect()
     };
     if group == Group::Network {
         if let Some(card) = known.cards.iter().find(|card| card.bus.as_deref() == Some(&address)) {
-            found.state = Some(if card.link_down { State::NoLink } else { State::Working });
+            if card.link_down {
+                found.state = Some(State::NoLink);
+            }
             found.system = vec![card.name.clone()];
         }
     } else if found.driver.as_deref() == Some(AHCI) && known.ahci == 1 && !known.usb_disks {
@@ -349,9 +372,6 @@ fn pci_device(f: &Function, names: &lspci::Names, known: &Known, driver: Option<
     } else if group == Group::Usb {
         let roots = known.roots.iter().filter(|r| r.controller.as_deref() == Some(&address));
         found.system = roots.map(|root| format!("usb{}", root.bus)).collect();
-    }
-    if found.state.is_none() && found.driver.is_some() && !found.system.is_empty() {
-        found.state = Some(State::Working);
     }
     found
 }
@@ -388,6 +408,7 @@ fn usb_device(d: &UsbDevice, names: &lsusb::Names) -> Device {
         driver: (!drivers.is_empty()).then(|| drivers.join(", ")),
         driver_told: true,
         state: Some(if drivers.is_empty() { State::NoDriver } else { State::Working }),
+        error: None,
         address: format!("USB {}-{}", d.bus, ports.join(".")),
         place: None,
         node: None,
@@ -406,9 +427,7 @@ pub(crate) fn gather(sources: &Sources) -> Devices {
         lspci::Names::read(&fs::read_to_string(&sources.pci_ids).unwrap_or_default(), &functions);
     let usb_names =
         lsusb::Names::read(&fs::read_to_string(&sources.usb_ids).unwrap_or_default(), &usb);
-    let drivers: Vec<Option<String>> =
-        functions.iter().map(|f| driver_of(&sources.pci.join(f.address()))).collect();
-    let count = |name: &str| drivers.iter().filter(|d| d.as_deref() == Some(name)).count();
+    let count = |name| functions.iter().filter(|f| f.driver.as_deref() == Some(name)).count();
     let known = Known {
         cards: cards(&sources.net),
         disks: disks(&sources.blocks),
@@ -424,17 +443,17 @@ pub(crate) fn gather(sources: &Sources) -> Devices {
     let places = Places::read(&sources.pci, &sources.slots);
     let mut devices: Vec<Device> = functions
         .iter()
-        .zip(&drivers)
-        .map(|(f, driver)| {
+        .map(|f| {
             let address = f.address();
             let dir = sources.pci.join(&address);
-            let mut device = pci_device(f, &pci_names, &known, driver.clone());
+            let mut device = pci_device(f, &pci_names, &known);
             device.place = places.place(&address);
             device.link = places.link(&address);
             device.node = fs::read_to_string(dir.join("numa_node"))
                 .ok()
                 .and_then(|node| node.trim().parse().ok());
-            device.firmware = driver
+            device.firmware = f
+                .driver
                 .as_deref()
                 .and_then(|driver| firmware_of(sources, driver, &device.system, &known));
             device.pcie_errors = pcie_errors(&dir);
@@ -511,15 +530,18 @@ impl Device {
         let state = match self.state {
             Some(State::Working) => ", working",
             Some(State::NoLink) => ", no link",
+            Some(State::Failed) => ", failed",
+            Some(State::Basic) => ", the screen as the firmware set it up",
             Some(State::NoDriver) | None => "",
         };
+        let why = self.error.as_ref().map_or_else(String::new, |why| format!(" ({why})"));
         let system = if self.system.is_empty() {
             String::new()
         } else {
             format!(" as {}", self.system.join(", "))
         };
         let mut line =
-            format!("{} ({}){system}: {driver}{state}; {}", self.name, self.ids, self.address);
+            format!("{} ({}){system}: {driver}{state}{why}; {}", self.name, self.ids, self.address);
         if let Some(place) = &self.place {
             let _ = write!(line, ", {place}");
         }
@@ -831,7 +853,7 @@ mod tests {
         let unknown = by_place(&value, "PCI 0000:05:00.0");
         assert_eq!(unknown["driver"], Value::Null);
         assert_eq!(unknown["driver_told"], json!(true));
-        assert_eq!(unknown["state"], Value::Null);
+        assert_eq!(unknown["state"], json!("no-driver"));
         assert_eq!(unknown["name"], json!("Device 10ec:8168"));
         assert_eq!(unknown["system"], json!([]));
     }
@@ -885,7 +907,7 @@ mod tests {
             assert_eq!(controller["driver"], json!("radix-ahci"));
             assert_eq!(
                 (controller["system"].clone(), controller["state"].clone()),
-                (json!([]), Value::Null)
+                (json!([]), json!("working"))
             );
         }
         // One, but a USB stick is named `sd` too.
@@ -915,9 +937,29 @@ mod tests {
         assert_eq!(controller["state"], json!("working"));
         // A bridge is hidden, with no driver.
         let bridge = by_place(&value, "PCI 0000:00:1d.0");
-        assert_eq!(
-            (bridge["hidden"].clone(), bridge["driver_told"].clone()),
-            (json!(true), json!(true))
+        assert_eq!((bridge["hidden"].clone(), bridge["state"].clone()), (json!(true), Value::Null));
+    }
+
+    #[test]
+    fn a_failed_driver_says_why_and_the_firmwares_screen_is_basic() {
+        let machine = Machine::new("failed");
+        machine.function("0000:00:17.0", 0x8086, 0xa102, 0x010601);
+        machine.function("0000:00:02.0", 0x8086, 0x1912, 0x030000);
+        let why = "radix-ahci: it did not reset: 0x80";
+        machine.put("pci/0000:00:17.0/bind_error", &format!("{why}\n"));
+        machine.bind("0000:00:02.0", "simple-framebuffer");
+        let value = found(&machine);
+        let controller = by_place(&value, "PCI 0000:00:17.0");
+        assert_eq!(controller["driver"], json!("radix-ahci"));
+        assert_eq!(controller["state"], json!("failed"));
+        assert_eq!(controller["error"], json!("it did not reset: 0x80"));
+        let display = by_place(&value, "PCI 0000:00:02.0");
+        assert_eq!(display["state"], json!("basic"));
+        assert_eq!(display.get("error"), None);
+        let text = gather(&machine.sources()).text();
+        assert!(
+            text.contains(": driver radix-ahci, failed (it did not reset: 0x80); PCI"),
+            "{text}"
         );
     }
 
