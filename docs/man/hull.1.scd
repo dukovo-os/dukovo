@@ -228,13 +228,15 @@ network namespace of its own is.
 	read-only Btrfs snapshot for each layer made from the one below it,
 	named for its chain ID, and writes the top layer's chain ID.
 
-*image flaws* [*--json*] [*--refresh*] [*--osv* _file_] _image_|_folder_
+*image flaws* [*--json*] [*--refresh*] [*--osv* _file_] [*--service* _name_] _image_|_folder_
 	Says which known flaws the packages inside an image have (KNOWN
 	FLAWS OF AN IMAGE): a table of each package that has any, its
 	version, the version that fixes it, how bad it is, and the
 	advisories. _folder_ is an image's or a container's root folder; it
 	starts with */*, *./* or *../*, or is *.* or *..*. Anything else is
-	the name or ID of an image Podman knows. Exits 3 when it finds a
+	the name or ID of an image Podman knows. With *--service* _name_, the
+	image is looked up in the store of the container service _name_, read
+	from its file (*service*(8), *containers*(1)). Exits 3 when it finds a
 	flaw.
 
 *layer create* [*--parent* _parent_] _dir_
@@ -701,6 +703,28 @@ _keeper_, _keeper.log_
 The folder _<root>/networks/_ beside the containers' holds _name.json_,
 the prefixes of each network that *network create* made. No container's ID
 may be *networks*.
+
+# ROOT CONTAINERS' BIND MOUNTS
+
+Podman keeps the source path of a bind mount, and hull follows its links
+again at every start. For a container that hull runs as root and that carries
+the annotation *io.dukovo.asker=*_NAME_, which *containers*(1) and Podman set
+on a root container an administrator asks for with *elevate*(8), hull checks
+every bind source at *create* and at each start (ADR 1156):
+
+- no part of the path is a symbolic link;
+- every part is owned by root or _NAME_, and writable by neither group nor
+  others;
+- the path does not end at _/_, _/users_, _/shared_, _/shared/services_ or
+  _/volumes_, nor under _/system_, _/kernel_, _/devices_, _/processes_,
+  _/applications_, _/boot_, _/snapshots_ or _/shared/services/\*_;
+- it is no volume that holds a Dukovo system, nor under a volume's
+  _@_ subvolumes, such as its snapshots;
+- under _/users/X_, _X_ is _NAME_.
+
+The refusal names the folder and the rule. A root container without the
+annotation, such as a container service with no account, is bounded by its
+service's view and is not checked so.
 
 # KNOWN FLAWS OF AN IMAGE
 

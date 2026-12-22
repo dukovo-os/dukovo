@@ -7,7 +7,8 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 - Status: Accepted; a user map may be made below another, with its ranges
   set once, since
-  [0639](0639-a-namespace-call-only-ever-narrows-what-a-process-sees.md)
+  [0639](0639-a-namespace-call-only-ever-narrows-what-a-process-sees.md);
+  amended by [1157](1157-files-a-user-map-s-maker-makes-as-themselves-keep-no-owner-record.md)
 - Date: 2026-11-30
 
 ## Context

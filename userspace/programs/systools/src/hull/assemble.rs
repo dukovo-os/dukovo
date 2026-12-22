@@ -1049,8 +1049,8 @@ fn assemble(sys: &mut dyn System, input: &Input<'_>, domain: u32) -> Result<Buil
     let space = network_space(sys, input)?;
     // Without the bypass right or control: the views act for the person.
     let base = sys.narrow(startup::SLOT_ROOT, GIVEN)?;
-    // The container's files of the person's are opened through the map,
-    // so that owners show as the container's ids (ADR 0632).
+    // The container's view is made through the map, so that owners show as
+    // the container's ids (ADR 0632).
     let mapped = sys.map_owners(base, users)?;
     // The container's `/dev/shm` is its own memory filesystem in an IPC
     // namespace of its own and in another process's: a mount of the mount
@@ -1081,7 +1081,15 @@ fn assemble(sys: &mut dyn System, input: &Input<'_>, domain: u32) -> Result<Buil
     };
     let processes = sys.processes(domain)?;
     let daemon_root = sys.make_view(base)?;
-    let sources = Sources { rootfs: None, person: base, fs_root, memory: base, ipc, processes };
+    let sources = Sources {
+        rootfs: None,
+        person: base,
+        by_parts: false,
+        fs_root,
+        memory: base,
+        ipc,
+        processes,
+    };
     attach_all(sys, daemon_root, input.linuxd_root, &sources, input.look)?;
     let daemon_root_given = sys.narrow(daemon_root, GIVEN)?;
     let daemon = Daemon {
@@ -1108,13 +1116,64 @@ fn assemble(sys: &mut dyn System, input: &Input<'_>, domain: u32) -> Result<Buil
 struct Sources {
     /// The container's root filesystem, open.
     rootfs: Option<u32>,
-    /// The person's root, mapped for the container's view.
+    /// The person's root.
     person: u32,
+    /// Whether a path in it is opened a part at a time, following no link
+    /// ([`layout::checked_binds`]).
+    by_parts: bool,
     fs_root: u32,
     /// What memory filesystems act for.
     memory: u32,
     ipc: u32,
     processes: u32,
+}
+
+/// Opens `path` from the folder `from`, each part from the folder before
+/// it, so that a link at any part fails.
+fn open_by_parts(
+    sys: &mut dyn System,
+    from: u32,
+    path: &str,
+    folder: bool,
+    write: bool,
+) -> Result<u32, String> {
+    let (above, name) = path.rsplit_once('/').unwrap_or(("", path));
+    let mut at = None;
+    for part in above.split('/').filter(|part| !part.is_empty()) {
+        let next = sys.open(at.unwrap_or(from), part, true, write);
+        if let Some(at) = at {
+            sys.close(at);
+        }
+        at = Some(next.map_err(|why| format!("on the way to {path}: {why}"))?);
+    }
+    let opened = sys.open(at.unwrap_or(from), name, folder, write);
+    if let Some(at) = at {
+        sys.close(at);
+    }
+    opened.map_err(|why| format!("on the way to {path}: {why}"))
+}
+
+/// Opens the source of `attach`, a path of the person's: one within a
+/// folder from that folder, opened first, as the kernel keeps a walk from
+/// an opened folder in it, links and all.
+fn open_persons(sys: &mut dyn System, from: &Sources, attach: &Attach) -> Result<u32, String> {
+    let from_root = |sys: &mut dyn System, path: &str, folder| {
+        if from.by_parts {
+            open_by_parts(sys, from.person, path, folder, attach.write)
+        } else {
+            sys.open(from.person, path, folder, attach.write)
+        }
+    };
+    match &attach.source {
+        Source::Person(path) => from_root(sys, path, attach.folder),
+        Source::Within { folder, path } => {
+            let within = from_root(sys, folder, true)?;
+            let opened = sys.open(within, path, attach.folder, attach.write);
+            sys.close(within);
+            opened.map_err(|why| format!("in {folder}: {why}"))
+        }
+        source => Err(format!("{}: {source:?} is no path of the person's", attach.at)),
+    }
 }
 
 /// Attaches each of `attaches` to `view`, in order: a folder that goes
@@ -1147,17 +1206,17 @@ fn attach_all(
                     sys.open(rootfs, path, attach.folder, attach.write)?
                 }
             }
-            Source::Person(path) if attach.folder && !attach.under => {
-                let opened = sys.open(from.person, path, true, attach.write)?;
+            Source::Person(_) | Source::Within { .. } if attach.folder && !attach.under => {
+                let opened = open_persons(sys, from, attach)?;
                 let attached = sys.attach_folder(view, at, opened);
                 sys.close(opened);
                 if !attached? {
-                    let entries = layout::entries(look, &attach.at, path, attach.write)?;
+                    let entries = layout::entries(look, &attach.at, &attach.source, attach.write)?;
                     attach_all(sys, view, &entries, from, look)?;
                 }
                 continue;
             }
-            Source::Person(path) => sys.open(from.person, path, attach.folder, attach.write)?,
+            Source::Person(_) | Source::Within { .. } => open_persons(sys, from, attach)?,
             Source::Linuxd(path) => sys.open(from.fs_root, path, true, attach.write)?,
             Source::Memory if attach.write => sys.memory_filesystem(from.memory)?,
             Source::Memory => {
@@ -1211,10 +1270,17 @@ fn build_view(
     } else {
         sys.make_view_shared(o.mapped)?
     };
-    let rootfs = sys.open(o.mapped, input.rootfs, true, !input.plan.root_read_only)?;
+    // What the view is given is opened as this process, not through the
+    // map: the kernel would check it as the container too, and a person who
+    // keeps their own id (ADR 1153) is not its root, whose files Podman
+    // binds for it; nor may root's container search a private folder that
+    // root binds a part of. A place acts for the view's name once it is
+    // attached, whatever it was opened through.
+    let rootfs = sys.open(startup::SLOT_ROOT, input.rootfs, true, !input.plan.root_read_only)?;
     let sources = Sources {
         rootfs: Some(rootfs),
-        person: o.mapped,
+        person: startup::SLOT_ROOT,
+        by_parts: layout::checked_binds(input.plan).is_some(),
         fs_root: o.fs_root,
         memory: o.base,
         ipc: o.ipc,
