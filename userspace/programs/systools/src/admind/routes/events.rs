@@ -14,12 +14,14 @@
 //! A tab that opens is told where each task is that waits, runs or ended
 //! in the last minute, so that it has no gap between what it asked for and
 //! what came after. Later a task is told at most four times a second: what
-//! comes sooner waits, and only the latest is sent. Another person's task
-//! of a private action is told to administrators' tabs alone
-//! ([`reader`](crate::admind::reader)). A row is told once to
-//! every open tab of every session, as the journal is everyone's to read,
-//! and says its number, how it was made and when, with no file's name and
-//! no person's; a tab that opens is told of the rows after it opened.
+//! comes sooner waits, and only the latest is sent. A row is told once to
+//! every open tab of every session, and says its number, how it was made
+//! and when, with no file's name and no person's; a tab that opens is told
+//! of the rows after it opened. A task or a row of a private action is told
+//! to the tabs of its own person and of administrators alone
+//! ([`reader`](crate::admind::reader)), and who that is is read from the
+//! account files before each such event, since a session outlasts a change
+//! of its person's rights.
 //!
 //! The trials that run are told to every open tab of every session, as a
 //! trial is the machine's and names no one: to a tab that opens while one
@@ -39,9 +41,8 @@
 //! number alone, to the tabs of administrators: to a tab that opens
 //! while any wait, and each time a request is filed, answered or lapses,
 //! so that the page for them reads them again and its entry in the menu
-//! counts them. Whether the session is an administrator's is read when
-//! the stream opens; what a request says is the routes' to give, which
-//! ask again each time.
+//! counts them. Whether the session is an administrator's is read each
+//! time too; what a request says is the routes' to give.
 //!
 //! An open stream is a tab: while a session has one, it is not idle, and
 //! once its last stream has closed and 60 seconds have passed, an
@@ -67,9 +68,8 @@ use super::{Content, Live, Outcome, Reply};
 use crate::admind::authd;
 use crate::admind::journal::Row;
 use crate::admind::log;
-use crate::admind::reader::Reader;
+use crate::admind::reader::{Audience, Reader};
 use crate::admind::shared::{Shared, seconds_left, unix_now};
-use crate::admind::store::tasks::Task;
 use crate::admind::tasks::Told;
 use crate::admind::trials::Running;
 use crate::power::Pending;
@@ -160,13 +160,9 @@ pub fn open(cx: &super::Context<'_>, live: &Live) -> Outcome {
         session.seen = Instant::now();
         session.closed = None;
     });
-    // An account that cannot be read is told nothing of the clients.
-    let reader = Reader::of(cx.shared, &live.name);
-    tokio::task::spawn_local(stream(
-        Rc::clone(cx.shared),
-        Tab { cookie: live.cookie.clone(), authd: live.authd.clone(), reader },
-        sender,
-    ));
+    let tab =
+        Tab { cookie: live.cookie.clone(), authd: live.authd.clone(), name: live.name.clone() };
+    tokio::task::spawn_local(stream(Rc::clone(cx.shared), tab, sender));
     Ok(Reply {
         status: StatusCode::OK,
         content: Content::Events(Events { receiver }),
@@ -234,15 +230,16 @@ struct Tab {
     cookie: String,
     /// The session, as authd names it.
     authd: String,
-    /// Whose it is: an administrator is told of the AI clients' requests
-    /// and of every task, anyone else of the tasks they read.
-    reader: Reader,
+    /// Its person's account.
+    name: String,
 }
 
 /// Tells a tab of its session until the session or the tab ends, then
 /// counts the tab out.
 async fn stream(shared: Rc<Shared>, tab: Tab, sender: mpsc::Sender<Bytes>) {
-    let Tab { cookie, authd, reader } = tab;
+    let Tab { cookie, authd, name } = tab;
+    let reads =
+        |audience: Audience| !audience.private || Reader::of(&shared, &name).reads(audience);
     let mut changes = shared.changes.subscribe();
     let mut task_news = shared.tasks.subscribe();
     let mut row_news = shared.journal.news.subscribe();
@@ -290,19 +287,19 @@ async fn stream(shared: Rc<Shared>, tab: Tab, sender: mpsc::Sender<Bytes>) {
         if power_due && !tell(&sender, power_event(set.as_ref(), now_ms)).await {
             break;
         }
-        // And the requests of AI clients that wait, to an administrator.
+        // And the requests of AI clients that wait, to an administrator: one
+        // whose account cannot be read is told nothing of them.
         let (times, waiting) = shared.client_requests.borrow().told();
-        let clients_due =
-            reader.is_admin() && told_clients.map_or(waiting > 0, |told| told != times);
+        let clients_due = told_clients.map_or(waiting > 0, |told| told != times)
+            && Reader::of(&shared, &name).is_admin();
         told_clients = Some(times);
         if clients_due && !tell(&sender, clients_event(waiting)).await {
             break;
         }
-        let shown = |task: &Task| reader.task(shared.actions.get(), task);
-        let (due, held) = shared.tasks.events(&mut told_tasks, tokio::time::Instant::now(), shown);
+        let (due, held) = shared.tasks.events(&mut told_tasks, tokio::time::Instant::now());
         let mut gone = false;
-        for event in due {
-            if !tell(&sender, event).await {
+        for (audience, event) in due {
+            if reads(audience) && !tell(&sender, event).await {
                 gone = true;
                 break;
             }
@@ -313,7 +310,7 @@ async fn stream(shared: Rc<Shared>, tab: Tab, sender: mpsc::Sender<Bytes>) {
         let (position, rows) = shared.journal.news.since(told_rows);
         told_rows = position;
         for row in &rows {
-            if !tell(&sender, change_event(row)).await {
+            if reads(row.audience) && !tell(&sender, change_event(row)).await {
                 gone = true;
                 break;
             }
@@ -409,7 +406,12 @@ mod tests {
 
     #[test]
     fn a_row_is_told_as_its_number_how_it_was_made_and_when_and_nothing_else() {
-        let row = Row { id: 41, how: "token ci".into(), at: 1_800_000_000 };
+        let row = Row {
+            id: 41,
+            how: "token ci".into(),
+            at: 1_800_000_000,
+            audience: Audience::default(),
+        };
         assert_eq!(
             change_event(&row),
             Bytes::from(
@@ -417,7 +419,12 @@ mod tests {
             )
         );
         // The words of a person's name are text in JSON, not the event's.
-        let odd = Row { id: 1, how: "by hand\nevent: unlock".into(), at: 2 };
+        let odd = Row {
+            id: 1,
+            how: "by hand\nevent: unlock".into(),
+            at: 2,
+            audience: Audience::default(),
+        };
         let told = String::from_utf8(change_event(&odd).to_vec()).unwrap();
         assert_eq!(told.matches('\n').count(), 3, "{told:?}");
     }

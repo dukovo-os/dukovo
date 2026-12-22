@@ -265,6 +265,31 @@ fn a_follow_of_containers_tells_their_use_and_lines_and_stands_beside_the_log_s(
 }
 
 #[test]
+fn a_tab_that_reads_late_has_each_old_line_and_what_was_skipped_before_the_end() {
+    run(async {
+        let world = world("follow-old");
+        let dave = sign_in(&world, "dave").await;
+        let query = "/api/1/containers/follow?owner=mine&name=old&logs=true&lines=1000";
+        let mut stream = opened(&world, get(query).by(&dave)).await;
+        assert!(next(&mut stream).await.unwrap().starts_with("event: command\n"));
+        // A MiB of old lines, four times what a tab may leave unread, comes
+        // before the tab reads any.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        for n in 0..1100 {
+            let line = next(&mut stream).await.unwrap();
+            assert!(line.starts_with("event: line\n"), "{n}: {line}");
+            assert!(line.contains(&format!("\"n\":{n},")), "{n}: {line}");
+        }
+        assert_eq!(next(&mut stream).await.unwrap(), "event: skipped\ndata: {\"count\":30}\n\n");
+        assert_eq!(
+            next(&mut stream).await.unwrap(),
+            "event: ended\ndata: {\"why\":\"container-stopped\"}\n\n"
+        );
+        assert_eq!(next(&mut stream).await, None);
+    });
+}
+
+#[test]
 fn the_machine_s_containers_are_followed_by_an_unlocked_administrator_until_the_lock() {
     run(async {
         let world = world("follow-machine");

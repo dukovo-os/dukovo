@@ -20,8 +20,9 @@
 //! A command's output is kept up to 1 MiB, and its error output up to 64
 //! KiB; what comes after is read and dropped, so the command never blocks
 //! on a full pipe. At most 32 elevated commands run at once, every session
-//! and token together, and 8 of one person's own ([`Pool`]), which take
-//! none of the 32: whoever is not an administrator cannot keep one waiting.
+//! and token together, and 8 of one person's own ([`Pool`]), at most 24 of
+//! everyone's own together. Those take none of the 32: whoever is not an
+//! administrator cannot keep one waiting.
 //!
 //! An MCP client's read as an administrator ([`checked_read`], ADR 0691)
 //! has the same four descriptors and the same place among the 32, and
@@ -29,8 +30,8 @@
 //! the read.
 //!
 //! A long action's command runs the same way, as a task
-//! ([`tasks`](super::tasks), ADR 0516): [`start`] gives it its descriptors
-//! and its place among the 32 or its person's 8, and the task reads its output as it comes,
+//! ([`tasks`](super::tasks), ADR 0516): it waits for its place, [`start`]
+//! gives it its descriptors, and the task reads its output as it comes,
 //! without the time limit of a short command.
 
 use std::cell::RefCell;
@@ -56,10 +57,9 @@ use super::errors::{Attempt, Failure, Kind, refusal};
 use super::link::{CallError, Link};
 use super::shared::Shared;
 
-/// The most elevated commands that run at once.
-const ELEVATED_MAX: usize = 32;
-
-/// The most of one person's own commands that authd runs at once.
+/// The most of one person's own commands that authd runs at once. Everyone's
+/// together are at most [`request::CONSOLE_RUNS_MAX`], past which authd
+/// refuses one.
 const OWN_MAX: usize = 8;
 
 /// The most of a command's output that is kept, and of its error output.
@@ -104,15 +104,20 @@ impl Pool {
         }
     }
 
+    /// Whether its commands are a person's own.
+    pub fn is_person(&self) -> bool {
+        matches!(self, Pool::Person(_))
+    }
+
     /// The most of its commands that run at once.
     fn most(&self) -> usize {
         match self {
-            Pool::Administrators => ELEVATED_MAX,
+            Pool::Administrators => request::CONSOLE_ELEVATED_MAX,
             Pool::Person(_) => OWN_MAX,
         }
     }
 
-    /// The refusal of a command when as many run as may.
+    /// The refusal of a command when as many of its pool's run as may.
     fn full(&self) -> Failure {
         let why = match self {
             Pool::Administrators => "too many elevated commands at once",
@@ -122,11 +127,29 @@ impl Pool {
     }
 }
 
+/// The refusal of a person's own command when everyone's take all the places
+/// there are for them.
+fn everyones_full() -> Failure {
+    Failure::wait("too many people's own commands at once", 1)
+}
+
 /// How many of each pool's commands run.
 #[derive(Debug, Default)]
 pub struct Places(RefCell<HashMap<Pool, usize>>);
 
 impl Places {
+    /// Whether fewer of `pool`'s commands run than may.
+    pub fn has_room(&self, pool: &Pool) -> bool {
+        self.0.borrow().get(pool).is_none_or(|running| *running < pool.most())
+    }
+
+    /// How many people's own commands run, everyone's together.
+    fn people(&self) -> usize {
+        let places = self.0.borrow();
+        let own = places.iter().filter(|(pool, _)| pool.is_person());
+        own.map(|(_, running)| running).sum()
+    }
+
     /// Whether none of any pool's runs, for the tests.
     #[cfg(test)]
     pub fn all_given_back(&self) -> bool {
@@ -142,15 +165,20 @@ pub struct Place<'a> {
 }
 
 impl<'a> Place<'a> {
-    /// A place among `pool`'s, if one is free.
-    pub fn take(shared: &'a Shared, pool: &Pool) -> Option<Place<'a>> {
-        let mut places = shared.places.0.borrow_mut();
-        let running = places.entry(pool.clone()).or_default();
-        if *running >= pool.most() {
-            return None;
+    /// A place among `pool`'s.
+    ///
+    /// # Errors
+    ///
+    /// ADM-105 when none is free.
+    pub fn take(shared: &'a Shared, pool: &Pool) -> Result<Place<'a>, Failure> {
+        if !shared.places.has_room(pool) {
+            return Err(pool.full());
         }
-        *running += 1;
-        Some(Place { shared, pool: pool.clone() })
+        if pool.is_person() && shared.places.people() >= request::CONSOLE_RUNS_MAX {
+            return Err(everyones_full());
+        }
+        *shared.places.0.borrow_mut().entry(pool.clone()).or_default() += 1;
+        Ok(Place { shared, pool: pool.clone() })
     }
 }
 
@@ -195,7 +223,7 @@ pub async fn elevated(
 /// # Errors
 ///
 /// As [`elevated`], but for a locked session, which runs it too; ADM-105
-/// when 8 of the person's run already.
+/// when 8 of the person's or 24 of everyone's own run already.
 pub async fn in_session(
     shared: &Shared,
     person: &str,
@@ -216,7 +244,14 @@ async fn placed(
     input: Option<&Secret>,
     limit: Duration,
 ) -> Result<Ran, Failure> {
-    let _place = Place::take(shared, pool).ok_or_else(|| pool.full())?;
+    // A place that has just come free is for the task that waits for it,
+    // which takes it when it is next run: commands that do not wait would
+    // otherwise keep it from ever starting.
+    let places = &shared.places;
+    if pool.is_person() && places.has_room(pool) && shared.tasks.next(pool, places).is_some() {
+        return Err(everyones_full());
+    }
+    let _place = Place::take(shared, pool)?;
     start(shared, pool, by, argv, input).await?.finish(limit).await
 }
 
@@ -310,7 +345,7 @@ pub async fn checked_read(
     limit: Duration,
 ) -> Result<Ran, Failure> {
     let pool = Pool::Administrators;
-    let _place = Place::take(shared, &pool).ok_or_else(|| pool.full())?;
+    let _place = Place::take(shared, &pool)?;
     let console = Console::ClientRead {
         token: credential.to_vec(),
         action: action.to_string(),
@@ -692,13 +727,13 @@ mod tests {
     fn at_most_32_elevated_commands_run_at_once_and_a_place_is_given_back() {
         let console = Console::new("run-places", std::sync::Arc::new(|_, _| Vec::new()));
         let shared = &*console.shared;
-        let held: Vec<Place<'_>> = (0..ELEVATED_MAX)
+        let held: Vec<Place<'_>> = (0..request::CONSOLE_ELEVATED_MAX)
             .map(|_| Place::take(shared, &Pool::Administrators).unwrap())
             .collect();
-        assert!(Place::take(shared, &Pool::Administrators).is_none());
+        assert!(Place::take(shared, &Pool::Administrators).is_err());
         drop(held);
         assert!(shared.places.all_given_back());
-        assert!(Place::take(shared, &Pool::Administrators).is_some());
+        assert!(Place::take(shared, &Pool::Administrators).is_ok());
         assert!(shared.places.all_given_back());
     }
 

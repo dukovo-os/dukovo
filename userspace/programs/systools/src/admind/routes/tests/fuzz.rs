@@ -48,6 +48,7 @@ use crate::admind::actions::{REGISTRY, Registered, Runs};
 use crate::admind::guard::CSRF_HEADER;
 use crate::admind::limits::Tries;
 use crate::admind::reach;
+use crate::admind::reader::Reader;
 
 /// xorshift64*: enough to bend requests, and the same every run.
 struct Rng(u64);
@@ -1177,7 +1178,9 @@ impl Traces {
             newest: shared
                 .store
                 .as_ref()
-                .and_then(|store| store.changes(0, 1, |_| true).unwrap().first().map(|row| row.id))
+                .and_then(|store| {
+                    store.changes(0, 1, Reader::Administrator).unwrap().first().map(|row| row.id)
+                })
                 .unwrap_or(0),
             tries: shared.tries.borrow().count(address),
             wrong_tokens: shared.wrong_tokens.borrow().count(address),

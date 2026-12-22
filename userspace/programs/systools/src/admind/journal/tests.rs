@@ -40,18 +40,18 @@ impl Machine {
                 (path.to_string(), Editor { name: who.to_string(), in_terminal: false })
             })
             .collect();
-        let before = self.store.changes(0, 1000, |_| true).unwrap().len();
+        let before = self.store.changes(0, 1000, Reader::Administrator).unwrap().len();
         self.journal.record(&self.store, &scan, &who, now).unwrap();
-        let rows = self.store.changes(0, 1000, |_| true).unwrap();
+        let rows = self.store.changes(0, 1000, Reader::Administrator).unwrap();
         rows[..rows.len() - before].to_vec()
     }
 
     /// The rows that recording `scan`, by no one, at the Unix time `now`
     /// made.
     fn round_of(&self, scan: &Scan, now: i64) -> Vec<Change> {
-        let before = self.store.changes(0, 1000, |_| true).unwrap().len();
+        let before = self.store.changes(0, 1000, Reader::Administrator).unwrap().len();
         self.journal.record(&self.store, scan, &BTreeMap::new(), now).unwrap();
-        let rows = self.store.changes(0, 1000, |_| true).unwrap();
+        let rows = self.store.changes(0, 1000, Reader::Administrator).unwrap();
         rows[..rows.len() - before].to_vec()
     }
 }
@@ -194,7 +194,7 @@ fn a_change_in_an_administrators_terminal_has_a_row_of_its_own_that_says_so() {
     let rooted = [Rooted { account: "alice".into(), started: 1_005, ended: None }];
     audit::add_terminal_editors(&mut who, &rooted, &scan.times(1_030));
     machine.journal.record(&machine.store, &scan, &who, 1_030).unwrap();
-    let rows = machine.store.changes(0, 10, |_| true).unwrap();
+    let rows = machine.store.changes(0, 10, Reader::Administrator).unwrap();
     let mut found: Vec<(&str, Option<&str>, &str)> = rows[..2]
         .iter()
         .map(|row| (row.who.as_str(), row.note.as_deref(), row.files[0].path.as_str()))
@@ -296,6 +296,7 @@ fn a_console_change_has_a_row_with_the_files_before_and_after_and_no_hand_edit()
         status: Some(0),
         task: None,
         note: None,
+        audience: Audience::default(),
     };
     let ending = begun.end(Some(&machine.store), &ended, 1_020);
     // The file moved, so the change changed something.
@@ -325,6 +326,7 @@ fn a_command_that_changed_nothing_still_names_its_files_and_one_not_run_has_no_r
         status: Some(1),
         task: Some(4),
         note,
+        audience: Audience::default(),
     };
     let begun = machine.journal.begin(Some(&machine.store), std::slice::from_ref(&path), 1);
     let ending = begun.end(Some(&machine.store), &ended(Some("it failed")), 2);
@@ -337,7 +339,7 @@ fn a_command_that_changed_nothing_still_names_its_files_and_one_not_run_has_no_r
     assert_eq!(machine.journal.pending.borrow().len(), 1);
     begun.cancel();
     assert!(machine.journal.pending.borrow().is_empty());
-    assert_eq!(machine.store.changes(0, 10, |_| true).unwrap().len(), 1);
+    assert_eq!(machine.store.changes(0, 10, Reader::Administrator).unwrap().len(), 1);
 }
 
 #[test]
@@ -360,12 +362,13 @@ fn a_file_a_console_change_takes_while_the_person_is_looked_for_is_left_to_it() 
         status: Some(0),
         task: None,
         note: None,
+        audience: Audience::default(),
     };
     begun.end(Some(&machine.store), &ended, 1_033).row.unwrap();
     let made = machine.journal.record(&machine.store, &scan, &BTreeMap::new(), 1_034).unwrap();
     assert_eq!(made, 0);
     // The console's change is the only row, and its state is the one noted.
-    assert_eq!(machine.store.changes(0, 10, |_| true).unwrap().len(), 1);
+    assert_eq!(machine.store.changes(0, 10, Reader::Administrator).unwrap().len(), 1);
     assert!(machine.round(1_060, &[]).is_empty());
 }
 
@@ -402,6 +405,7 @@ fn a_row_that_ends_is_announced_once_with_its_number_how_and_time() {
         status: Some(0),
         task: None,
         note: None,
+        audience: Audience::default(),
     };
     let id = begun.end(Some(&machine.store), &ended, 1_020).row.unwrap();
     // A hand edit, in the next round.
@@ -412,8 +416,8 @@ fn a_row_that_ends_is_announced_once_with_its_number_how_and_time() {
     assert_eq!(
         told,
         [
-            Row { id, how: "console".into(), at: 1_020 },
-            Row { id: hand[0].id, how: "by hand".into(), at: 1_040 },
+            Row { id, how: "console".into(), at: 1_020, audience: Audience::default() },
+            Row { id: hand[0].id, how: "by hand".into(), at: 1_040, audience: Audience::default() },
         ]
     );
     // A round with nothing to record announces nothing.
@@ -434,10 +438,14 @@ fn a_row_by_token_is_announced_as_the_token_made_it_and_a_row_not_kept_is_not() 
         status: Some(1),
         task: Some(3),
         note: None,
+        audience: Audience::default(),
     };
     let begun = machine.journal.begin(Some(&machine.store), std::slice::from_ref(&path), 1);
     let id = begun.end(Some(&machine.store), &ended("token ci"), 2).row.unwrap();
-    assert_eq!(machine.journal.news.since(0).1, [Row { id, how: "token ci".into(), at: 2 }]);
+    assert_eq!(
+        machine.journal.news.since(0).1,
+        [Row { id, how: "token ci".into(), at: 2, audience: Audience::default() }]
+    );
     // A change cancelled has no row, and none with no store.
     machine.journal.begin(Some(&machine.store), std::slice::from_ref(&path), 3).cancel();
     machine.journal.begin(None, std::slice::from_ref(&path), 4).end(None, &ended("console"), 5);
@@ -457,6 +465,7 @@ fn a_change_with_no_store_is_not_kept_and_the_files_are_still_let_go() {
         status: Some(0),
         task: None,
         note: None,
+        audience: Audience::default(),
     };
     assert_eq!(begun.end(None, &ended, 2), Ending { row: None, same: false });
     assert!(journal.pending.borrow().is_empty());
@@ -484,6 +493,7 @@ fn a_folder_an_action_named_a_file_in_is_watched_too() {
         status: Some(0),
         task: None,
         note: None,
+        audience: Audience::default(),
     };
     let begun = machine.journal.begin(Some(&machine.store), std::slice::from_ref(&named), 1_040);
     begun.end(Some(&machine.store), &ended, 1_041).row.unwrap();
@@ -529,6 +539,7 @@ fn change_of(files: Vec<FileChange>) -> Change {
         note: None,
         files,
         seen: None,
+        audience: Audience::default(),
     }
 }
 
@@ -754,7 +765,7 @@ fn an_undo_spark_made_by_itself_has_a_row_of_its_own_once_and_is_no_hand_edit() 
     let again = Trials::default().undos(&later, 1_101);
     assert_eq!(again[0].at, 1_069);
     assert_eq!(machine.journal.undone(&machine.store, &again[0], 1_101).unwrap(), None);
-    assert_eq!(machine.store.changes(0, 100, |_| true).unwrap().len(), 2);
+    assert_eq!(machine.store.changes(0, 100, Reader::Administrator).unwrap().len(), 2);
 }
 
 #[test]

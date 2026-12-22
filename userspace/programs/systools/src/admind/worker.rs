@@ -9,7 +9,8 @@
 //! over [`link`](super::link), many at once, and opens no socket of its
 //! own. It ends when the link closes, or when no call has come for 12
 //! hours, which is the backstop for a session whose admind has gone
-//! without closing it.
+//! without closing it, or when authd hangs it up, as the session ends. The
+//! commands that still run are hung up with it.
 //!
 //! Its methods are `whoami`; `run`, which runs an action's command as the
 //! person ([`run`]); `preferences` and `preferences-change`, which read
@@ -35,6 +36,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use sysapi::fd::Standard;
+use sysapi::signal::{self, Caught};
 
 use super::authd;
 use super::errors::Kind;
@@ -43,6 +45,7 @@ use super::log;
 use super::preferences::{self, Change};
 use super::who::{self, Account, Sources, Who};
 use crate::util::{self, Fail, fail};
+use crate::wake::Wake;
 
 mod run;
 
@@ -59,7 +62,8 @@ const REPLIES: RawFd = 3;
 ///
 /// # Errors
 ///
-/// If descriptors 0 and 3 are not the link's pipes, or the link breaks.
+/// If descriptors 0 and 3 are not the link's pipes, or the link breaks, or
+/// the process may have no more descriptors or threads.
 pub fn run() -> Result<i32, Fail> {
     // Each is closed in what the worker starts, so that no command it runs
     // can read the calls or keep the link open after the worker ends. The
@@ -74,12 +78,15 @@ pub fn run() -> Result<i32, Fail> {
     let replies = sysapi::fd::handed_down(REPLIES).map_err(missing)?;
     let calls = sysapi::fd::take_standard(Standard::Input).map_err(missing)?;
     let theirs = link::Ends::new(calls, replies);
+    end_on_hang_up().map_err(|err| util::failed(&"the signals", err))?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|err| util::failed(&"the runtime", err))?;
     let local = tokio::task::LocalSet::new();
-    let ended = local.block_on(&runtime, link::serve(theirs, IDLE, handle)).map_err(|err| {
+    let served = local.block_on(&runtime, link::serve(theirs, IDLE, handle));
+    let _ended = run::RUNNING.hang_up();
+    let ended = served.map_err(|err| {
         fail(format!(
             "the worker is started by authd, with the link's pipes as descriptors {CALLS} and \
              {REPLIES}: {}",
@@ -94,6 +101,23 @@ pub fn run() -> Result<i32, Fail> {
         }
         Ended::Broken(why) => Err(fail(format!("the link broke: {why}"))),
     }
+}
+
+/// Has SIGHUP, which authd sends the worker's process group as the session
+/// ends, hang up the commands that run, whose groups it does not reach, and
+/// then end the worker.
+fn end_on_hang_up() -> io::Result<()> {
+    static HANG_UP: Caught = Caught::new();
+    let wake = Wake::on_each(&[&HANG_UP])?;
+    signal::catch(libc::SIGHUP, &HANG_UP, 0)?;
+    std::thread::Builder::new().name("signals".into()).spawn(move || {
+        while !HANG_UP.take() {
+            wake.wait(None);
+        }
+        let _ended = run::RUNNING.hang_up();
+        std::process::exit(128 + libc::SIGHUP);
+    })?;
+    Ok(())
 }
 
 /// Does the call of `method` with `params`.
@@ -564,6 +588,7 @@ mod tests {
 
     fn who() -> Result<Who, Fault> {
         Ok(Who {
+            uid: 1000,
             name: "chase".into(),
             full_name: String::new(),
             admin: true,
@@ -605,6 +630,7 @@ mod tests {
     #[test]
     fn a_passkey_is_made_with_the_challenge_the_person_and_the_passkeys_to_leave_out() {
         let who = Who {
+            uid: 1000,
             name: "chase".into(),
             full_name: "Chase Y".into(),
             admin: true,

@@ -49,7 +49,7 @@ use crate::admind::actions::{
     self, Browser, Caller, CutsOffRead, Params, Prepared, Registered, Restarts, Runs, Through,
     Trial,
 };
-use crate::admind::caller::{self, TokenCall};
+use crate::admind::caller::{self, Asker, TokenCall};
 use crate::admind::errors::{Failure, Kind};
 use crate::admind::journal::{self, Ended};
 use crate::admind::link::Link;
@@ -61,15 +61,6 @@ use crate::admind::shared::{Shared, unix_now};
 use crate::admind::tasks;
 use crate::admind::trials;
 use crate::admind::who::{self, Account};
-
-/// Who asks for a change, as the journal names them.
-pub(super) struct Asker {
-    /// The person: the session's, or the token's owner.
-    pub who: String,
-    /// `console`, `token NAME`, or `client NAME of OWNER` for a change an
-    /// administrator approved for an MCP client.
-    pub how: String,
-}
 
 /// Answers `action` at the address that gave `params`, for the session
 /// `live` or the token `token`, one of which the request has.
@@ -130,21 +121,23 @@ pub(super) async fn start(
     token: Option<TokenCall>,
     for_client: Option<String>,
 ) -> Result<Started, Failure> {
-    let (asker, whose) = match (&live, &token) {
+    let (who, how, whose) = match (&live, &token) {
         (Some(live), None) => match for_client {
             Some(client) => {
                 let whose = format!("{}, for AI {client}", shown(&live.name));
-                (Asker { who: live.name.clone(), how: client }, whose)
+                (&live.name, client, whose)
             }
-            None => (Asker { who: live.name.clone(), how: "console".into() }, shown(&live.name)),
+            None => (&live.name, "console".into(), shown(&live.name)),
         },
         (None, Some(token)) => (
-            Asker { who: token.owner.clone(), how: format!("token {}", token.name) },
+            &token.owner,
+            format!("token {}", token.name),
             format!("{} (API token {})", shown(&token.owner), shown(&token.name)),
         ),
         // `check` lets an action through with exactly one of them.
         _ => return Err(super::ended()),
     };
+    let asker = Asker::of(cx.shared, who, how);
     // What could lock the caller out is not done to their own account from
     // the console or with their token (ADR 0562).
     if prepared.not_self.as_deref() == Some(asker.who.as_str()) {
@@ -246,6 +239,7 @@ pub(super) async fn start(
                         status,
                         task: None,
                         note,
+                        audience: asker.audience(prepared.action),
                     };
                     files_same = begun.end(shared.store.as_ref(), &ended, unix_now()).same;
                 }
@@ -702,7 +696,7 @@ fn start_task(
         _ => return Err(super::ended()),
     };
     let action = prepared.action.id();
-    let id = tasks::start(shared, prepared, &asker.who, &asker.how, by)?;
+    let id = tasks::start(shared, prepared, asker.clone(), by)?;
     log(6, &format!("{whose} from {peer}: {action} is task {id}"));
     Ok(id)
 }

@@ -173,8 +173,9 @@ minute after its last page closed.
 	The events are *command*, once, with *shown*, the command as *Show
 	command* gives it; *record*, a record each, as *log* prints it;
 	*skipped*, with *count*, when more than 100 records came in a second
-	(the first 100 are sent); and *ended*, with *why*, before the stream
-	closes: *locked* or *unlock-ended* (for the whole log), *session-ended*,
+	(the first 100 are sent), and before the end for those not told of yet;
+	and *ended*, with *why*, before the stream closes: *locked* or
+	*unlock-ended* (for the whole log), *session-ended*,
 	*replaced* (the session began another follow), *time* (an hour
 	passed), *slow* (the tab left 256 KiB unread), *stopped* (admind is
 	stopping) or *failed*, with *error*, log's last line of errors. A
@@ -192,7 +193,10 @@ minute after its last page closed.
 	console's own page (ADM-109). The events are *command*, once; *stats*
 	and *line*, as *containers*(1) prints them; *skipped*; and *ended*,
 	whose *why* is one of the log's follow's or *container-stopped* or
-	*container-removed*. A follow of the machine's ends as *locked* or
+	*container-removed*. All of the *lines* old lines are sent, as fast as
+	the page takes them, and *skipped* counts newer ones alone; a page that
+	falls behind in them for 25 seconds is *slow* too. A follow of the
+	machine's ends as *locked* or
 	*unlock-ended* with the session; one of the person's own goes on.
 
 A session has one follow of the log, one of its own containers and one of
@@ -1013,8 +1017,10 @@ json* does, answers an array of the lines' values.
 A change that runs as the person runs in the worker too. A change that runs
 *in-session*, one to the person's own containers (ADR 1150), is run by
 *authd*(8) as the person in their resource domain, for any session of
-theirs, locked or not, or a token of theirs; a person has 8 of their own
-commands running at once. A change that runs as an administrator goes through *authd*(8), for
+theirs, locked or not, or a token of theirs, but not while their password
+must be changed first (ACC-115). A person has 8 of their own commands
+running at once, and everyone together 24. A change that runs as an
+administrator goes through *authd*(8), for
 an unlocked session of an administrator, or for a token whose owner is an
 administrator. A change answers *{"done": true, "changed": true,
 "output": [...]}* with the first 200 lines the command printed.
@@ -1040,8 +1046,10 @@ action marked *long* is a task, below), a worker runs 8 at once, and
 another waits up to 5 seconds for one of them to end (ADM-105 after that),
 and admind runs 32 at once as an administrator, for all sessions and
 tokens together, the commands of tasks among them (a person's own
-*in-session* commands are counted apart, 8 for each person) (ADM-105 for the next
-short command; a task waits for a place instead). A command
+*in-session* commands are counted apart, as above) (ADM-105 for the next
+short command; a task waits for a place instead). A worker sends a command
+that has not ended SIGTERM and kills it a second later, with all it started.
+A command
 that ends with a status other than 0 is ADM-123 (422), except a read
 that answers with other statuses too: *service explain*, which ends
 with 3 for a service that does not run, is not ready or fails its
@@ -1428,11 +1436,14 @@ people sign in and the actions run, but no change has a row, an action that
 runs as a task is not started, and the routes of the journal and of the
 tasks answer ADM-126 (503). The store keeps at most:
 
-- the newest 10,000 changes, the oldest going first;
+- the newest 10,000 changes that everyone reads, the oldest going first, and
+  apart from them, of each account, the newest 1,000 that only it and
+  administrators read;
 - of each file, the text of its last 20 versions and, of all files, 64 MiB
   of text, the oldest going first; a file longer than 1 MiB has its hash and
   size kept and no text;
-- each task for 30 days after it ends.
+- each task for 30 days after it ends, and of each account no more than the
+  200 that ended last.
 
 ## What changed
 
@@ -1441,7 +1452,10 @@ signed-in session reads it, locked or not, since it names people and files
 and never the contents of a secret; only a session that may just add a
 second step does not (ADM-118). A token does not read it (ADM-124). The row
 of an *in-session* change, or of a change to a container, is read by the
-person who made it and by administrators only, as its task is (ADR 1150).
+person who made it and by administrators only, as its task is (ADR 1150);
+to anyone else it is a row that is not there (ADM-127). Whose it is goes by
+the account's number: a renamed account keeps its rows, and a new account
+with an old one's name reads none of them.
 
 A change made through the console has a row when its command has ended,
 worked or not: the Unix time, who (the person, or the owner of the token),
@@ -1572,13 +1586,17 @@ change that authd runs can be long. The task is kept in the
 store: with none, the action is not started (ADM-126).
 
 A task is *waiting* for one of the 32 places that elevated commands share,
-in the order the tasks were asked for (an *in-session* task waits for one
-of the person's own 8 instead, and at most 16 of a person's wait);
-*running* while its command runs;
+in the order the tasks were asked for; *running* while its command runs;
 and then *done* (the command ended with status 0), *failed* (it ended with
 another status, did not start, or ran out of time) or *stopped*. At most 64
 tasks wait; asking for another is ADM-105 (429) with *Retry-After*, 30
 seconds.
+
+An *in-session* task waits instead for one of its person's own 8 places, and
+for one of the 24 that everyone's have together. Such a place goes to the
+task that has waited longest among those whose person has fewer than 8
+commands running, so that no one's tasks keep another person's from
+starting. At most 16 of a person's wait.
 
 The command's standard output is read a line at a time. A line *step N of
 M: WORDS*, with N from 1 to M, says that the task is at step N of M and what
@@ -1602,8 +1620,9 @@ still running after 12 hours is sent SIGTERM and hung up in the same way,
 and its task is *failed*. When admind starts, it ends every task that
 the last admind left *waiting* or *running* as *stopped*, with the note
 "the console restarted", since authd hangs up the commands of an admind
-that has gone. A task is kept for 30 days after it ends, and then
-forgotten. The journal keeps its change, with the task's number, from when
+that has gone. A task is kept for 30 days after it ends, or until 200 of its
+account's have ended after it, and then forgotten. The journal keeps its
+change, with the task's number, from when
 its command ended; a task that was stopped before it began has none.
 
 *GET /api/1/tasks*
@@ -1632,14 +1651,14 @@ its command ended; a task that was stopped before it began has none.
 A session reads every task, as it reads the journal, but for those of an
 *in-session* change or of a change to a container, which only the person who
 asked and administrators read, with their log (ADR 1150): what such a
-command says may be theirs alone. A token reads the tasks
+command says may be theirs alone. A token reads the tasks its owner does,
 of the actions whose area its scopes let it read, which is how a script that
-asked for a long action finds how it went; a task it may not read is not
-there for it (ADM-127), and the list leaves it out. A token stops a task only
-when its scopes let it change the area of the task's action and its owner is
-the task's person or an administrator (ADM-124 when its scopes do not, and
-for a task whose action the console no longer has, since there is no area to
-check the scopes against).
+asked for a long action finds how it went. A task that a session or a token
+may not read is not there for it, to stop either (ADM-127), and the list
+leaves it out; for a token, that is a task whose action the console no longer
+has too, since there is no area to check the scopes against. A token stops a
+task only when its scopes let it change the area of the task's action
+(ADM-124) and its owner is the task's person or an administrator.
 
 ## Preferences
 
@@ -1706,14 +1725,16 @@ a signed-in session. It tells:
 	told for each change of the task's state, step, words or progress, at
 	most four times a second for each task: what comes sooner waits, and
 	only the latest is sent. A stream that opens is told where each task is
-	that waits, runs, or ended in the last minute.
+	that waits, runs, or ended in the last minute. A stream is told of the
+	tasks its person reads, by what the account files say when each is
+	told.
 
 *event: change*
 	*{"id": 41, "how": "console", "at": 1790000000}*, a row of the journal
 	that has ended: its number, how it was made (*console*, *token* and the
 	token's name, *client* and the client's name and owner, or *by hand*)
-	and when, in seconds since 1970. It is told
-	once to every stream of every signed-in session, and says no person,
+	and when, in seconds since 1970. It is told once to every stream of
+	every signed-in session whose person reads the row, and says no person,
 	action or file. A stream that
 	opens is told of the rows after it opened; the page reads the rest from
 	*GET /api/1/changes*.

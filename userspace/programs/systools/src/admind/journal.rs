@@ -55,6 +55,7 @@ use ring::digest;
 pub use self::news::{News, Row};
 
 use super::audit::{self, Editor, NOBODY};
+use super::reader::{Audience, Reader};
 use super::store::changes::{Change, FileChange, NewChange, Seen};
 use super::store::versions::sha256;
 use super::store::watched::Watched;
@@ -404,6 +405,8 @@ pub struct Ended<'a> {
     pub task: Option<i64>,
     /// What else there is to say.
     pub note: Option<&'a str>,
+    /// Who reads its row.
+    pub audience: Audience,
 }
 
 impl Journal {
@@ -626,13 +629,14 @@ impl Journal {
                     task: None,
                     note: *note,
                     files,
+                    audience: Audience::default(),
                 })?);
             }
             Ok(rows)
         })?;
         // The rows are kept: the tabs are told of them.
         for id in &made {
-            self.news.announce(*id, "by hand", now);
+            self.news.announce(*id, "by hand", now, Audience::default());
         }
         Ok(made.len())
     }
@@ -656,7 +660,9 @@ impl Journal {
                     && (change.at - undo.at).abs() <= SAME_UNDO
                     && change.files.iter().map(|file| &file.path).eq(undo.files.iter())
             };
-            if store.changes(undo.at - SAME_UNDO, 64, |_| true)?.iter().any(same) {
+            // An undo's row is for everyone, so those before it that are for
+            // some do not count among the 64.
+            if store.changes(undo.at - SAME_UNDO, 64, Reader::Person(None))?.iter().any(same) {
                 return Ok(None);
             }
             let watched = store.watched()?;
@@ -683,11 +689,12 @@ impl Journal {
                 task: None,
                 note: Some(&undo.why),
                 files: &files,
+                audience: Audience::default(),
             })?;
             Ok(Some(row))
         })?;
         if let Some(id) = made {
-            self.news.announce(id, UNDONE, now);
+            self.news.announce(id, UNDONE, now, Audience::default());
         }
         Ok(made)
     }
@@ -771,11 +778,12 @@ impl Begun<'_> {
                 task: ended.task,
                 note: ended.note,
                 files: &files,
+                audience: ended.audience,
             })
         });
         match made {
             Ok(id) => {
-                self.journal.news.announce(id, ended.how, now);
+                self.journal.news.announce(id, ended.how, now, ended.audience);
                 Ending { row: Some(id), same }
             }
             Err(why) => {

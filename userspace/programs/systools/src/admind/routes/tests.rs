@@ -492,7 +492,9 @@ fn end_follows(follows: &Follows, which: impl Fn(&str, i32) -> bool) -> bool {
 
 /// The test authd's follow, on the two pipes that came with the request.
 /// Of containers it writes what they use and a line of a log, and for the
-/// one named `stops` that it stopped. Of the log, the service `failing` writes two lines of errors and ends
+/// one named `stops` that it stopped; the one named `old` has a log of the
+/// old lines asked for, a KiB each, and 130 written after, and stops. Of the
+/// log, the service `failing` writes two lines of errors and ends
 /// at once; `many` writes 150 records in a breath; anything else writes a
 /// record, a line that is not JSON and another record. Each but `failing`
 /// then keeps its pipes until it is ended.
@@ -505,6 +507,7 @@ fn follow(asked: &Asked, fds: Vec<OwnedFd>, follows: &Follows) -> Vec<String> {
     let process = NEXT_FOLLOW.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     // The service of the log's records, or the container.
     let service = asked.text(3);
+    let old = asked.text(6).parse().unwrap_or(0);
     let containers = asked.text(1) == "containers";
     if service == "failing" {
         errors.write_all(b"log: reading the log\nlog: logd is not running\n").unwrap();
@@ -516,6 +519,12 @@ fn follow(asked: &Asked, fds: Vec<OwnedFd>, follows: &Follows) -> Vec<String> {
         if service == "many" {
             let lines: Vec<String> = (0..150).map(|n| format!("{{\"n\": {n}}}\n")).collect();
             let _ = output.write_all(lines.concat().as_bytes());
+        } else if service == "old" {
+            for n in 0..old + 130 {
+                let line = json!({ "kind": "line", "n": n, "text": "x".repeat(1024) });
+                let _ = writeln!(output, "{line}");
+            }
+            let _ = output.write_all(b"{\"kind\":\"ended\",\"why\":\"stopped\"}\n");
         } else if containers {
             let _ = output.write_all(
                 b"{\"kind\":\"stats\",\"rows\":[]}\n{\"kind\":\"line\",\"text\":\"hello\"}\n",

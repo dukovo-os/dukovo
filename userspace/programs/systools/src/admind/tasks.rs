@@ -12,14 +12,18 @@
 //! elevated commands that run at once (the short commands share them), in
 //! the order the tasks were asked for; `running` while its command runs;
 //! and then `done` (status 0), `failed`, or `stopped`. A task that runs in
-//! a person's own session (ADR 1150) waits for one of that person's 8
-//! places instead, behind that person's tasks alone: 64 tasks wait for the
-//! administrators' places at most, and 16 for each person's.
+//! a person's own session (ADR 1150) waits instead for one of that person's
+//! 8 places and one of the 24 that everyone's own commands have together.
+//! Such a place goes to the task that has waited longest among those whose
+//! person has fewer than 8 running, so no one's tasks keep another's from
+//! starting. 64 tasks wait for the administrators' places at most, and 16
+//! for each person's.
 //!
 //! **Whose.** Every signed-in person reads the tasks, but for one of a
 //! private action ([`Registered::private`]), whose arguments and log are
-//! for the person who asked and administrators
-//! ([`reader`](super::reader)).
+//! for the account that asked and administrators
+//! ([`reader`](super::reader)). The last 200 tasks to end are kept of each
+//! account, besides the 30 days below.
 //!
 //! [`Registered::private`]: super::actions::Registered::private
 //!
@@ -83,10 +87,12 @@ use tokio::sync::{Notify, mpsc, watch};
 use tokio::time::Instant;
 
 use super::actions::Prepared;
+use super::caller::Asker;
 use super::errors::{Failure, Kind};
 use super::journal::Ended;
 use super::log;
-use super::run::{self, Place, Pool, Started};
+use super::reader::{Audience, Reader};
+use super::run::{self, Place, Places, Pool, Started};
 use super::shared::{Shared, unix_now};
 use super::store::tasks::{State, Task};
 use super::store::{self, Store};
@@ -252,9 +258,7 @@ impl Tasks {
         store.task(id)
     }
 
-    /// The tasks that wait or run, and those that ended at Unix time
-    /// `since` or later, newest first, at most `limit` of those that
-    /// `shown` lets through, as they are now.
+    /// The tasks of [`Store::tasks`], as they are now.
     ///
     /// # Errors
     ///
@@ -264,10 +268,11 @@ impl Tasks {
         store: &Store,
         since: i64,
         limit: usize,
-        shown: impl Fn(&Task) -> bool,
+        reader: Reader,
+        actions: Option<&[&str]>,
     ) -> store::Result<Vec<Task>> {
         let live = self.live.borrow();
-        let mut tasks = store.tasks(since, limit, shown)?;
+        let mut tasks = store.tasks(since, limit, reader, actions)?;
         for task in &mut tasks {
             if let Some(entry) = live.get(&task.id) {
                 *task = entry.full();
@@ -332,10 +337,15 @@ impl Tasks {
         self.changed.send_replace(());
     }
 
-    /// Whether the task `id` is the first that waits for a place of
-    /// `pool`'s.
-    fn at_front(&self, id: i64, pool: &Pool) -> bool {
-        self.queue.borrow().iter().find(|(_, queued)| queued == pool).is_some_and(|one| one.0 == id)
+    /// The waiting task that the next free place of `pool`'s kind, the
+    /// administrators' or people's own, is for: the first of them, but for
+    /// those of a person who has as many commands running as one may.
+    pub fn next(&self, pool: &Pool, places: &Places) -> Option<i64> {
+        self.queue
+            .borrow()
+            .iter()
+            .find(|(_, queued)| queued.is_person() == pool.is_person() && places.has_room(queued))
+            .map(|(id, _)| *id)
     }
 
     /// Takes the task `id` out of the queue, and wakes those behind it.
@@ -465,22 +475,21 @@ impl Tasks {
         self.save(store, id);
     }
 
-    /// The events due for a stream that has `told`, at `now`, of the tasks
-    /// that `shown` lets through, and how long to wait before the next is
-    /// due, if one is held back. See [`Told`].
+    /// The events due for a stream that has `told`, at `now`, each with who
+    /// reads its task, and how long to wait before the next is due, if one is
+    /// held back. See [`Told`].
     pub fn events(
         &self,
         told: &mut Told,
         now: Instant,
-        shown: impl Fn(&Task) -> bool,
-    ) -> (Vec<Bytes>, Option<Duration>) {
+    ) -> (Vec<(Audience, Bytes)>, Option<Duration>) {
         let live = self.live.borrow();
         told.sent.retain(|id, _| live.contains_key(id));
         let mut ids: Vec<i64> = live.keys().copied().collect();
         ids.sort_unstable();
         let (mut due, mut wait) = (Vec::new(), None::<Duration>);
         for id in ids {
-            let Some(entry) = live.get(&id).filter(|entry| shown(&entry.task)) else { continue };
+            let Some(entry) = live.get(&id) else { continue };
             match told.sent.get(&id) {
                 Some((rev, _)) if *rev == entry.rev => continue,
                 Some((_, at)) if now < *at + EVENT_SPACE => {
@@ -491,7 +500,7 @@ impl Tasks {
                 _ => {}
             }
             told.sent.insert(id, (entry.rev, now));
-            due.push(event(&entry.task));
+            due.push((entry.task.audience, event(&entry.task)));
         }
         (due, wait)
     }
@@ -624,16 +633,14 @@ struct End {
 /// What a task is made of, besides its number.
 struct Job {
     prepared: Prepared,
-    who: String,
-    how: String,
+    asker: Asker,
     by: Elevator,
     pool: Pool,
 }
 
-/// Asks for `prepared` to run as a task of `who`, who asked `how`
-/// (`console`, or `token NAME`), by `by`'s right, and gives its number.
-/// The task waits for a place and runs on its own, whatever becomes of the
-/// request that asked.
+/// Asks for `prepared` to run as a task of `asker`'s, by `by`'s right, and
+/// gives its number. The task waits for a place and runs on its own,
+/// whatever becomes of the request that asked.
 ///
 /// # Errors
 ///
@@ -647,14 +654,13 @@ struct Job {
 pub fn start(
     shared: &Rc<Shared>,
     prepared: Prepared,
-    who: &str,
-    how: &str,
+    asker: Asker,
     by: Elevator,
 ) -> Result<i64, Failure> {
     let store = shared.store.as_ref().ok_or_else(|| {
         Failure::new(Kind::NoStore, "the console's store did not open, and keeps no tasks")
     })?;
-    let pool = Pool::of(prepared.action.runs(), who);
+    let pool = Pool::of(prepared.action.runs(), &asker.who);
     let (most, why) = match pool {
         Pool::Administrators => (WAITING_MAX, "too many tasks wait for a place already"),
         Pool::Person(_) => (OWN_WAITING_MAX, "too many of your own tasks wait for a place already"),
@@ -662,19 +668,14 @@ pub fn start(
     if shared.tasks.waiting(&pool) >= most {
         return Err(Failure::wait(why, 30));
     }
-    let started = unix_now();
-    let action = prepared.action.id();
-    let id = store
-        .add_task(action, &prepared.args, &prepared.argv, who, how, started)
-        .map_err(|why| Failure::new(Kind::Internal, why.to_string()))?;
-    let task = Task {
-        id,
-        action: action.to_string(),
+    let mut task = Task {
+        id: 0,
+        action: prepared.action.id().to_string(),
         args: prepared.args.clone(),
         argv: prepared.argv.clone(),
-        who: who.to_string(),
-        how: how.to_string(),
-        started,
+        who: asker.who.clone(),
+        how: asker.how.clone(),
+        started: unix_now(),
         state: State::Waiting,
         step: 0,
         steps: 0,
@@ -685,9 +686,12 @@ pub fn start(
         note: None,
         log: Vec::new(),
         changed: None,
+        audience: asker.audience(prepared.action),
     };
+    let id = store.add_task(&task).map_err(|why| Failure::new(Kind::Internal, why.to_string()))?;
+    task.id = id;
     shared.tasks.add(task, pool.clone());
-    let job = Job { prepared, who: who.to_string(), how: how.to_string(), by, pool };
+    let job = Job { prepared, asker, by, pool };
     tokio::task::spawn_local(run(Rc::clone(shared), id, job));
     Ok(id)
 }
@@ -742,13 +746,14 @@ async fn run(shared: Rc<Shared>, id: i64, mut job: Job) {
     match row {
         Some((status, note)) => {
             let ended = Ended {
-                who: &job.who,
-                how: &job.how,
+                who: &job.asker.who,
+                how: &job.asker.how,
                 action: job.prepared.action.id(),
                 argv,
                 status,
                 task: Some(id),
                 note: note.as_deref(),
+                audience: job.asker.audience(job.prepared.action),
             };
             let files_same = begun.end(Some(store), &ended, unix_now()).same;
             if end.state == State::Done {
@@ -771,16 +776,16 @@ async fn run(shared: Rc<Shared>, id: i64, mut job: Job) {
         6,
         &format!(
             "task {id} of {} ({}) {how}: {}",
-            job.who,
+            job.asker.who,
             job.prepared.action.id(),
             end.state.word()
         ),
     );
 }
 
-/// Waits for the task `id` to be the first that waits for a place of
-/// `pool`'s and for one to be free, and takes it. `None` when someone
-/// stopped the task while it waited.
+/// Waits for the next place of `pool`'s to be for the task `id` and for one
+/// to be free, and takes it. `None` when someone stopped the task while it
+/// waited.
 async fn wait_for_place<'a>(shared: &'a Shared, id: i64, pool: &Pool) -> Option<Place<'a>> {
     let tasks = &shared.tasks;
     loop {
@@ -791,8 +796,8 @@ async fn wait_for_place<'a>(shared: &'a Shared, id: i64, pool: &Pool) -> Option<
             tasks.leave_queue(id);
             return None;
         }
-        if tasks.at_front(id, pool)
-            && let Some(place) = Place::take(shared, pool)
+        if tasks.next(pool, &shared.places) == Some(id)
+            && let Ok(place) = Place::take(shared, pool)
         {
             tasks.leave_queue(id);
             return Some(place);
@@ -1090,4 +1095,4 @@ fn plural(count: usize) -> &'static str {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

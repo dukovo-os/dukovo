@@ -17,15 +17,18 @@
 //! - of containers, `stats`, what they use, and `line`, a line of a
 //!   container's log, each as `containers follow` prints it;
 //! - `skipped`, `{"count": N}`, when more than [`PER_SECOND`] records or
-//!   lines came in a second: the first are sent, then the count;
+//!   lines came in a second: the first are sent, then the count. The old
+//!   lines of a container's log that were asked for are all sent and not
+//!   counted among them, as fast as the tab takes them;
 //! - `ended`, `{"why": W}`, before the stream closes, with `error`, the
 //!   command's last line of errors, when it is `failed`.
 //!
 //! [`Why`] says each reason. A session has one follow of each [`Subject`]: a
 //! second ends the first (`replaced`). admind runs [`FOLLOWS_MAX`] at once,
 //! each for [`FOLLOW_TIME`] at most, and ends one whose tab leaves
-//! [`UNSENT_MAX`] unread. When admind ends a follow, it asks authd to end
-//! its process, which authd reaps; authd also ends it by itself when the
+//! [`UNSENT_MAX`] unread, or takes too little of the old lines for
+//! [`KEEP_TIME`]. When admind ends a follow, it asks authd to end its
+//! process, which authd reaps; authd also ends it by itself when the
 //! session ends, and, for one that runs as an administrator, when the
 //! session locks.
 
@@ -78,6 +81,10 @@ const UNSENT_MAX: usize = 256 * 1024;
 /// The most events waiting for the tab: far more than a second's.
 const QUEUED_MAX: usize = 1024;
 
+/// The events there is room for past those: the last count of what was
+/// skipped, and why the follow ended.
+const LAST: usize = 2;
+
 /// The longest line of a command's output read: a longer one is skipped.
 /// It has room for what 250 containers use, in one line.
 const LINE_MAX: usize = 64 * 1024;
@@ -101,7 +108,8 @@ pub enum Why {
     Replaced,
     /// [`FOLLOW_TIME`] passed.
     Time,
-    /// The tab left [`UNSENT_MAX`] unread.
+    /// The tab left [`UNSENT_MAX`] unread, or the old lines for
+    /// [`KEEP_TIME`].
     Slow,
     /// admind is stopping.
     Stopped,
@@ -229,11 +237,20 @@ impl Follows {
     }
 }
 
+/// What the tab has not taken yet.
+#[derive(Default)]
+struct Unsent {
+    /// How many bytes.
+    bytes: AtomicUsize,
+    /// Told each time it takes some.
+    taken: Notify,
+}
+
 /// The body of the answer: what the follow's task sends, with a count of
 /// the bytes it holds that the tab has not taken.
 pub struct Followed {
     receiver: mpsc::Receiver<Bytes>,
-    unsent: Arc<AtomicUsize>,
+    unsent: Arc<Unsent>,
 }
 
 impl http_body::Body for Followed {
@@ -246,7 +263,8 @@ impl http_body::Body for Followed {
     ) -> Poll<Option<Result<Frame<Bytes>, Infallible>>> {
         let polled = self.receiver.poll_recv(cx);
         if let Poll::Ready(Some(bytes)) = &polled {
-            self.unsent.fetch_sub(bytes.len(), Ordering::Relaxed);
+            self.unsent.bytes.fetch_sub(bytes.len(), Ordering::Relaxed);
+            self.unsent.taken.notify_one();
         }
         polled.map(|sent| sent.map(|bytes| Ok(Frame::data(bytes))))
     }
@@ -255,27 +273,35 @@ impl http_body::Body for Followed {
 /// What the task sends to the tab through.
 struct Tab {
     sender: mpsc::Sender<Bytes>,
-    unsent: Arc<AtomicUsize>,
+    unsent: Arc<Unsent>,
 }
 
 impl Tab {
     /// A tab's body and what sends to it.
     fn new() -> (Tab, Followed) {
-        let (sender, receiver) = mpsc::channel(QUEUED_MAX);
-        let unsent = Arc::new(AtomicUsize::new(0));
+        let (sender, receiver) = mpsc::channel(QUEUED_MAX + LAST);
+        let unsent = Arc::new(Unsent::default());
         (Tab { sender, unsent: Arc::clone(&unsent) }, Followed { receiver, unsent })
+    }
+
+    /// Whether the tab has left half of what it may unread, which is when an
+    /// old line waits: the longest line still fits in the other half.
+    fn is_behind(&self) -> bool {
+        self.unsent.bytes.load(Ordering::Relaxed) > UNSENT_MAX / 2
+            || self.sender.capacity() < QUEUED_MAX / 2
     }
 
     /// Queues `event` for the tab, without waiting: Err when the tab has
     /// gone, or has left too much unread.
     fn tell(&self, event: Bytes) -> Result<(), Why> {
         let size = event.len();
-        if self.unsent.load(Ordering::Relaxed) + size > UNSENT_MAX {
+        let unread = self.unsent.bytes.load(Ordering::Relaxed);
+        if unread + size > UNSENT_MAX || self.sender.capacity() <= LAST {
             return Err(Why::Slow);
         }
-        self.unsent.fetch_add(size, Ordering::Relaxed);
+        self.unsent.bytes.fetch_add(size, Ordering::Relaxed);
         self.sender.try_send(event).map_err(|err| {
-            self.unsent.fetch_sub(size, Ordering::Relaxed);
+            self.unsent.bytes.fetch_sub(size, Ordering::Relaxed);
             match err {
                 mpsc::error::TrySendError::Full(_) => Why::Slow,
                 mpsc::error::TrySendError::Closed(_) => Why::Gone,
@@ -283,12 +309,12 @@ impl Tab {
         })
     }
 
-    /// Queues the last event, past the bound on what is unread: it is
-    /// small, and the stream closes after it.
+    /// Queues one of the [`LAST`] events, past the bound on what is unread:
+    /// it is small, and the stream closes after it.
     fn tell_last(&self, event: Bytes) {
-        self.unsent.fetch_add(event.len(), Ordering::Relaxed);
+        self.unsent.bytes.fetch_add(event.len(), Ordering::Relaxed);
         if self.sender.try_send(event).is_err() {
-            // A tab that has gone or is full is not told; the stream ends.
+            // A tab that has gone is not told; the stream ends.
         }
     }
 }
@@ -434,20 +460,36 @@ struct Reading {
     tab: Tab,
 }
 
-/// How many records were sent in the second that began at `began`, and
-/// how many skipped.
+/// How many records were sent in the second that began at `began`, how many
+/// were skipped and not told yet, and how many old lines are still to come.
 struct Second {
     began: Instant,
     sent: u32,
     skipped: u64,
+    old: u32,
 }
 
 impl Second {
-    /// Whether a record that came at `now` is sent: the second begins
-    /// again once it has passed.
+    /// The first second of a follow of `what`, whose command prints the old
+    /// lines it was asked for before the lines that are written after.
+    fn first(what: &What) -> Second {
+        let old = match what {
+            What::Containers(asked) if asked.logs => asked.lines,
+            _ => 0,
+        };
+        Second { began: Instant::now(), sent: 0, skipped: 0, old }
+    }
+
+    /// Whether a record that came at `now` is sent: an old line is, and the
+    /// second begins after the last of them, and again once it has passed.
     fn take(&mut self, now: Instant) -> bool {
+        if self.old > 0 {
+            self.old -= 1;
+            self.began = now;
+            return true;
+        }
         if now.duration_since(self.began) >= Duration::from_secs(1) {
-            *self = Second { began: now, sent: 0, skipped: self.skipped };
+            (self.began, self.sent) = (now, 0);
         }
         if self.sent < PER_SECOND {
             self.sent += 1;
@@ -465,7 +507,8 @@ enum Woke {
     Stopped,
     /// The tab went.
     Gone,
-    /// The session's state may have changed, or its unlock run out.
+    /// The session's state may have changed, or its unlock run out, or a tab
+    /// that was behind took something.
     Look,
     /// admind is stopping.
     Stopping,
@@ -506,7 +549,8 @@ impl Reading {
     /// follow ends; then tells why, and ends the command if it runs.
     async fn run(self, output: pipe::Receiver, errors: pipe::Receiver) {
         let last_error = tokio::task::spawn_local(last_line(errors));
-        let why = self.follow(output).await;
+        let mut second = Second::first(&self.asked.what);
+        let why = self.follow(output, &mut second).await;
         let error = if why == Why::Failed {
             last_error.await.unwrap_or_default()
         } else {
@@ -514,6 +558,9 @@ impl Reading {
             String::new()
         };
         if why != Why::Gone {
+            if second.skipped > 0 {
+                self.tab.tell_last(skipped_event(second.skipped));
+            }
             self.tab.tell_last(ended_event(why, &error));
         }
         // The command ended by itself, or authd ends it: the session ended
@@ -529,8 +576,9 @@ impl Reading {
         self.shared.follows.borrow_mut().end(self.id);
     }
 
-    /// Tells the tab each line until the follow ends, and says why.
-    async fn follow(&self, output: pipe::Receiver) -> Why {
+    /// Tells the tab each line until the follow ends, and says why. What
+    /// was skipped and not told is left in `second`.
+    async fn follow(&self, output: pipe::Receiver, second: &mut Second) -> Why {
         if let Err(why) = self.tab.tell(command_event(&self.asked.shown)) {
             return why;
         }
@@ -539,7 +587,6 @@ impl Reading {
         let mut line = Vec::new();
         let mut cut = false;
         let ends = Instant::now() + FOLLOW_TIME;
-        let mut second = Second { began: Instant::now(), sent: 0, skipped: 0 };
         let mut told = Instant::now();
         loop {
             if let Some(why) = self.session_ends_it() {
@@ -551,6 +598,9 @@ impl Reading {
             let unlock_ends = self.unlock_ends().unwrap_or(ends);
             let count_due = second.began + Duration::from_secs(1);
             let counting = second.skipped > 0;
+            // The old lines come as fast as the command reads them, which may
+            // be faster than the tab does: they wait in the command's pipe.
+            let behind = second.old > 0 && self.tab.is_behind();
             let woke = {
                 let mut stopped = pin!(self.stop.notify.notified());
                 let mut gone = pin!(self.tab.sender.closed());
@@ -559,6 +609,7 @@ impl Reading {
                 let mut unlock = pin!(sleep_until(unlock_ends));
                 let mut count = pin!(sleep_until(count_due));
                 let mut keep = pin!(sleep_until(told + KEEP_TIME));
+                let mut taken = pin!(self.tab.unsent.taken.notified());
                 let mut read = pin!(next_line(&mut reader, &mut line, &mut cut));
                 // In this order, so that an end comes before a record, and
                 // the count of a second before the next second's records.
@@ -589,6 +640,9 @@ impl Reading {
                     if keep.as_mut().poll(cx).is_ready() {
                         return Poll::Ready(Woke::Keep);
                     }
+                    if behind {
+                        return taken.as_mut().poll(cx).map(|()| Woke::Look);
+                    }
                     read.as_mut().poll(cx).map(Woke::Read)
                 })
                 .await
@@ -599,13 +653,13 @@ impl Reading {
                 Woke::Stopping => return Why::Stopped,
                 Woke::Time => return Why::Time,
                 Woke::Count => {
-                    let skipped = std::mem::take(&mut second.skipped);
-                    if let Err(why) = self.tab.tell(skipped_event(skipped)) {
+                    if let Err(why) = self.tab.tell(skipped_event(second.skipped)) {
                         return why;
                     }
-                    second = Second { began: Instant::now(), sent: 0, skipped: 0 };
                     told = Instant::now();
+                    (second.began, second.sent, second.skipped) = (told, 0, 0);
                 }
+                Woke::Keep if behind => return Why::Slow,
                 Woke::Keep => {
                     if let Err(why) = self.tab.tell(Bytes::from_static(b": keep\n\n")) {
                         return why;
@@ -829,11 +883,29 @@ mod tests {
     #[test]
     fn a_hundred_records_go_each_second_and_the_rest_are_counted() {
         let start = Instant::now();
-        let mut second = Second { began: start, sent: 0, skipped: 0 };
+        let mut second = Second::first(&log(true));
+        second.began = start;
         let sent = (0..150).filter(|_| second.take(start)).count();
         assert_eq!((sent, second.skipped), (100, 50));
         assert!(second.take(start + Duration::from_secs(1)));
         assert_eq!((second.sent, second.skipped), (1, 50));
+    }
+
+    #[test]
+    fn the_old_lines_asked_for_are_not_among_the_hundred_of_a_second() {
+        let asked = |logs| Containers {
+            owner: Owner::Mine,
+            name: Some("web".into()),
+            stats: true,
+            logs,
+            lines: 200,
+        };
+        let mut second = Second::first(&What::Containers(asked(true)));
+        let start = second.began;
+        let sent = (0..350).filter(|_| second.take(start)).count();
+        assert_eq!((sent, second.old, second.skipped), (300, 0, 50));
+        // A follow that shows no log has none to come.
+        assert_eq!(Second::first(&What::Containers(asked(false))).old, 0);
     }
 
     #[test]
@@ -864,10 +936,16 @@ mod tests {
         assert_eq!(tab.tell(big.clone()), Ok(()));
         assert_eq!(tab.tell(Bytes::from_static(b"x")), Err(Why::Slow));
         drop(body);
+        // Many small ones too, and there is room for the last two.
+        let (tab, body) = Tab::new();
+        let sent = (0..).take_while(|_| tab.tell(Bytes::from_static(b"x")).is_ok()).count();
+        assert_eq!(sent, QUEUED_MAX);
+        assert_eq!(tab.sender.capacity(), LAST);
+        drop(body);
         let (tab, body) = Tab::new();
         drop(body);
         assert_eq!(tab.tell(Bytes::from_static(b"x")), Err(Why::Gone));
-        assert_eq!(tab.unsent.load(Ordering::Relaxed), 0);
+        assert_eq!(tab.unsent.bytes.load(Ordering::Relaxed), 0);
     }
 
     #[test]

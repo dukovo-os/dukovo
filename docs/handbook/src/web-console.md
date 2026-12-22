@@ -1047,6 +1047,8 @@ files it writes are hand edits, found at the next look.
 
 The journal keeps the newest 10,000 changes, and the text of the last 20
 versions of each file, up to 64 MiB of text in all, the oldest going first.
+The changes that only their person and administrators read are counted apart:
+the newest 1,000 of each account.
 A change that has lost its text can still be read; it cannot be put back. A
 change that is older than the journal keeps is
 [ADM-127](../../errors/ADM-127.md). For a longer history, `admin export`
@@ -1414,7 +1416,7 @@ A task is in one of five states:
 
 | State | What it is |
 | --- | --- |
-| `waiting` | Asked for, and waiting for a place: at most 32 commands run as an administrator at once, for all sessions and tokens together, and 8 of one person's own containers at once, tasks included |
+| `waiting` | Asked for, and waiting for a place: at most 32 commands run as an administrator at once, for all sessions and tokens together, and 8 for one person's own containers and 24 for everyone's own, tasks included |
 | `running` | Its command runs |
 | `done` | Its command ended with status 0 |
 | `failed` | Its command ended with another status, could not start, or ran out of its 12 hours |
@@ -1422,7 +1424,9 @@ A task is in one of five states:
 
 Tasks wait for a place in the order they were asked for. At most 64 wait
 for the administrators' places, and 16 of a person's own; another is **Too many tries**
-([ADM-105](../../errors/ADM-105.md)), with `Retry-After`, 30 seconds.
+([ADM-105](../../errors/ADM-105.md)), with `Retry-After`, 30 seconds. A
+person's tasks for their own containers that wait for a place do not hold up
+another person's.
 
 A task shows where it is. Its command says so with lines on its standard
 output: `step 2 of 4: Copying the files` is the step, which the drawer shows
@@ -1521,19 +1525,18 @@ commands of the tasks that run, since authd ends the commands of a console
 that has gone. Their tasks are `stopped`, with the note "the console
 restarted".
 
-A task is kept for 30 days after it ends, and then forgotten; the journal
-keeps its change.
+A task is kept for 30 days after it ends, and then forgotten, and of each
+account the last 200 that ended; the journal keeps its change.
 
 ### Tasks from a script
 
 A token reads the tasks of the actions whose area its scopes let it read,
 which is how a script that asked for a long action finds how it went. A
-task of another area is not there for it
+task of another area is not there for it, nor is one whose action the
+console no longer has, since there is no area to check its scopes against
 ([ADM-127](../../errors/ADM-127.md)). A token stops a task when its scopes
-let it change the action's area and its owner is the task's person or an
-administrator. It never stops a task whose action the console no longer
-has, since there is no area to check its scopes against
-([ADM-124](../../errors/ADM-124.md)).
+let it change the action's area ([ADM-124](../../errors/ADM-124.md)) and its
+owner is the task's person or an administrator.
 
 ## Services
 
@@ -6461,9 +6464,9 @@ has it open. It keeps no more than this:
 
 | What | How much |
 | --- | --- |
-| Changes in the journal | The newest 10,000 |
+| Changes in the journal | The newest 10,000, and the newest 1,000 of each account that only its person and administrators read |
 | The versions of a file | The text of its last 20, at most 1 MiB of each, and 64 MiB of text in all, the oldest going first |
-| A task | For 30 days after it ends, with the last 2,000 lines of its log, at most 256 KiB |
+| A task | For 30 days after it ends, and the last 200 to end of each account, with the last 2,000 lines of its log, at most 256 KiB |
 
 It holds no secret. A file under a service's `secrets` and a file that not
 everyone may read are named in the journal and never read, and a file
@@ -6561,8 +6564,9 @@ center has a page for each.
   Everything else works. `elevate log -s admind` says why (see "What the
   console keeps").
 - **The console has no such change or task (ADM-127).** The change or task
-  is gone: the journal keeps the newest 10,000 changes and a task is kept
-  30 days after it ends. Reload the list.
+  is gone, or is another person's that you may not read: the journal keeps
+  the newest 10,000 changes and a task is kept 30 days after it ends (see
+  "What the console keeps"). Reload the list.
 - **That cannot be done to this change or task (ADM-128).** Keep it is
   for a change made by hand, a change cannot be put back when a file it
   names has no earlier text kept, and a task that ended cannot be stopped.
