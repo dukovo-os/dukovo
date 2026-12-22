@@ -80,12 +80,15 @@ pub struct Spark {
     retry: Retry,
     /// The sleep sessiond asked for, until Spark answers it.
     asked: Option<Connection>,
+    /// Whether that is one nobody asked sessiond for.
+    idle: bool,
 }
 
 impl Spark {
     /// Watches from `now` on, and hears the power button if `button`.
     pub fn watch(button: bool, now: u64) -> Spark {
-        let mut spark = Spark { button, watch: None, retry: Retry::none(), asked: None };
+        let mut spark =
+            Spark { button, watch: None, retry: Retry::none(), asked: None, idle: false };
         spark.connect(now);
         spark
     }
@@ -131,8 +134,21 @@ impl Spark {
         if self.asked.is_none() {
             let asked = Connection::ask(&Request::Sleep(sleep));
             self.asked = Some(asked.map_err(|err| format!("{SOCKET}: {err}"))?);
+            self.idle = sleep.idle;
         }
         Ok(())
+    }
+
+    /// Whether a sleep nobody asked sessiond for is under way.
+    pub fn sleeps_idle(&self) -> bool {
+        self.asked.is_some() && self.idle
+    }
+
+    /// Calls off the sleep sessiond asked for, if the machine is awake yet:
+    /// Spark stays awake once who asked is gone, and says so on the open
+    /// connection.
+    pub fn call_off(&mut self) {
+        self.asked = None;
     }
 
     /// Answers the last event.
@@ -140,7 +156,7 @@ impl Spark {
         if let Some(watch) = &mut self.watch {
             // A socket that takes no more has an end that reads no more,
             // and its end is heard next.
-            let _ = watch.stream.write_all(format!("{}\n", reply.word()).as_bytes());
+            let _ = watch.stream.write_all(format!("{reply}\n").as_bytes());
         }
     }
 

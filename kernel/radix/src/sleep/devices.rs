@@ -13,7 +13,6 @@
 //! - the touchpads sleep, or stop reporting: a lid pressed on one would
 //!   otherwise be heard all night. Keyboards and mice go on, as their keys
 //!   and buttons wake the machine;
-//! - the hardware watchdog stops, as Spark, which pets it, is frozen;
 //! - the firmware is told last ([`crate::acpi::sleep`]), and may then let
 //!   the whole chipset rest once every CPU does.
 //!
@@ -24,7 +23,7 @@
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::sched::wait;
-use crate::{acpi, audio, backlight, i2c, input, watchdog};
+use crate::{acpi, audio, backlight, i2c, input};
 
 /// Whether the devices rest.
 static RESTING: AtomicBool = AtomicBool::new(false);
@@ -43,16 +42,8 @@ pub fn stay(reason: &'static str) {
     wait::wait_until(key(), reason, || !resting());
 }
 
-/// The devices at rest, until [`Rested::wake`].
-#[must_use]
-pub struct Rested {
-    /// Whether the watchdog ran.
-    watched: bool,
-}
-
-/// Has the devices rest.
-pub fn rest() -> Rested {
-    let watched = watchdog::pause();
+/// Has the devices rest, until [`wake`].
+pub fn rest() {
     RESTING.store(true, Ordering::Release);
     audio::kick_all();
     backlight::rest(true);
@@ -60,20 +51,14 @@ pub fn rest() -> Rested {
     i2c::hid::rest(true);
     crate::fs::disk::rest();
     acpi::sleep::rest();
-    Rested { watched }
 }
 
-impl Rested {
-    /// Wakes them again, in the reverse order.
-    pub fn wake(self) {
-        acpi::sleep::wake();
-        i2c::hid::rest(false);
-        input::rest_touchpad(false);
-        backlight::rest(false);
-        RESTING.store(false, Ordering::Release);
-        wait::wake_all(key());
-        if self.watched {
-            watchdog::resume();
-        }
-    }
+/// Wakes them again, in the reverse order.
+pub fn wake() {
+    acpi::sleep::wake();
+    i2c::hid::rest(false);
+    input::rest_touchpad(false);
+    backlight::rest(false);
+    RESTING.store(false, Ordering::Release);
+    wait::wake_all(key());
 }

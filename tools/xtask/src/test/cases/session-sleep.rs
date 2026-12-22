@@ -10,7 +10,8 @@
 //! 20 seconds on battery. In the second boot alice signs in at the sign-in
 //! screen and plugs the adapter in from console 1. With her desktop in
 //! front the lid closes: her session locks, the screens turn off and the
-//! machine sleeps, and wakes as the lid opens, to the lock screen. The
+//! machine sleeps, and wakes as the lid opens, to the lock screen. A lid
+//! that opens again before the machine sleeps calls the sleep off. The
 //! sleep key of her desktop puts it to sleep, and a key wakes it. Then the
 //! adapter is pulled and nobody touches the machine: it sleeps after 20
 //! seconds, and the battery, which is almost empty a while later, wakes it.
@@ -36,7 +37,7 @@ const QEMU: &[&str] = &[
 /// The test.
 pub const CASE: Case = Case {
     name: "session-sleep",
-    about: "the machine's sleep at the screens (ADR 1183), on session-laptop's machine: closing the lid locks alice's session and puts the machine to sleep, and opening it wakes it to the lock screen; the sleep key her window server hears puts it to sleep, and a key wakes it; on battery it sleeps after sleep-on-battery without input, and an almost empty battery wakes it, which sessiond says and has the machine power off a minute later",
+    about: "the machine's sleep at the screens (ADR 1183), on session-laptop's machine: closing the lid locks alice's session and puts the machine to sleep, and opening it wakes it to the lock screen; one opened at once calls the sleep off; the sleep key her window server hears puts it to sleep, and a key wakes it; on battery it sleeps after sleep-on-battery without input, and an almost empty battery wakes it, which sessiond says and has the machine power off a minute later",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: "lockdep",
@@ -102,6 +103,13 @@ fn sleeps(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     vm.expect("Power: woken by the lid after ")?;
     vm.expect("sessiond: the lid opened")?;
     vm.expect_anywhere(" s of sleep, woken by the lid")?;
+    unlocks(vm, alice)?;
+
+    // A lid opened again before the machine sleeps calls the sleep off.
+    later(vm, alice, "LIDO.200 LIDC")?;
+    vm.expect("sessiond: the lid puts the machine to sleep")?;
+    vm.expect("sessiond: the lid opened")?;
+    vm.expect("spark: the machine stays awake: who asked for its sleep is gone")?;
     unlocks(vm, alice)?;
 
     // The desktop's window server hears the key, and asks sessiond.

@@ -50,7 +50,8 @@ use radix_klog::{info, warn};
 use crate::acpi::devices as batteries;
 use crate::sched::{self, wait};
 use crate::user::hold;
-use crate::{Arch, fs};
+use crate::user::memory::futex;
+use crate::{Arch, fs, watchdog};
 
 /// How long a round has to gather the CPUs, and how far off whatever is
 /// due next must be for a CPU to join it.
@@ -65,12 +66,16 @@ const FREEZE_NS: u64 = 10_000_000_000;
 /// percent.
 const BATTERY_NS: u64 = 600_000_000_000;
 
-/// Whether the machine sleeps, or is about to: what wakes it counts from
-/// when this is set.
-static ASLEEP: AtomicBool = AtomicBool::new(false);
-/// Why it wakes: a [`WakeReason`], or [`NO_REASON`] while it sleeps on.
-static WOKEN: AtomicU32 = AtomicU32::new(NO_REASON);
+/// Why the machine wakes: a [`WakeReason`], [`NO_REASON`] while it sleeps
+/// on or is about to sleep, and [`AWAKE`] while nobody has asked it to. One
+/// word, so that no reason is lost between the machine being asked and
+/// what wakes it counting.
+static WOKEN: AtomicU32 = AtomicU32::new(AWAKE);
 const NO_REASON: u32 = u32::MAX;
+const AWAKE: u32 = u32::MAX - 1;
+/// The charge in percent at which a discharging battery wakes the machine
+/// that sleeps, 0 for none.
+static LOW_PERCENT: AtomicU32 = AtomicU32::new(0);
 /// The round of the clock standing still that was last asked for.
 static ROUND: AtomicU32 = AtomicU32::new(0);
 /// Whether the round takes CPUs with something due soon.
@@ -95,8 +100,8 @@ pub enum Refused {
 #[derive(Clone, Copy, Debug)]
 pub struct Slept {
     pub reason: WakeReason,
-    /// From when every program was frozen until they run again, on the
-    /// boot time clock: 0 if it was woken before that.
+    /// From when it was asked to until its programs run again, on the boot
+    /// time clock: 0 if it was woken before they were frozen.
     pub slept_ns: u64,
     /// For how much of it the clock stood still.
     pub stood_ns: u64,
@@ -132,20 +137,31 @@ impl Drop for Busy {
 
 /// Whether the machine sleeps, or is on its way there or back.
 pub fn is_asleep() -> bool {
-    ASLEEP.load(Ordering::Acquire)
+    WOKEN.load(Ordering::Acquire) != AWAKE
 }
 
 /// `reason` is a reason to wake the machine. Returns whether it slept, or
 /// was about to: what woke it has then done its work, and a press of the
 /// power button does not turn the machine off as well. From a thread.
 pub fn wake(reason: WakeReason) -> bool {
-    if !is_asleep() {
-        return false;
-    }
     // The first reason is the one that is reported.
-    let _ = WOKEN.compare_exchange(NO_REASON, reason as u32, Ordering::AcqRel, Ordering::Acquire);
-    wait::wake_all(key());
-    true
+    match WOKEN.compare_exchange(NO_REASON, reason as u32, Ordering::AcqRel, Ordering::Acquire) {
+        Ok(_) => {
+            wait::wake_all(key());
+            true
+        }
+        Err(now) => now != AWAKE,
+    }
+}
+
+/// A battery or an adapter was read anew, as one of them reported a
+/// change: wakes the machine if it sleeps and is to wake for a battery so
+/// low. From a thread.
+pub fn supplies_were_read() {
+    let low_percent = LOW_PERCENT.load(Ordering::Acquire);
+    if low_percent > 0 && batteries::on_low_battery(low_percent) {
+        wake(WakeReason::Battery);
+    }
 }
 
 /// Why the machine is to wake, if it is.
@@ -182,17 +198,26 @@ pub fn sleep(until_ns: u64, low_percent: u32) -> Result<Slept, Refused> {
     if !Arch::can_stand_still() {
         return Err(Refused::NotSupported);
     }
-    if ASLEEP.swap(true, Ordering::AcqRel) {
+    let asked = WOKEN.compare_exchange(AWAKE, NO_REASON, Ordering::AcqRel, Ordering::Acquire);
+    if asked.is_err() {
         return Err(Refused::UnderWay);
     }
-    WOKEN.store(NO_REASON, Ordering::Release);
+    // Before anything that takes long: Spark, which pets the watchdog,
+    // waits in this call.
+    let watched = watchdog::pause();
+    LOW_PERCENT.store(low_percent, Ordering::Release);
     let result = asleep(until_ns, low_percent);
-    ASLEEP.store(false, Ordering::Release);
+    LOW_PERCENT.store(0, Ordering::Release);
+    if watched {
+        watchdog::resume();
+    }
+    WOKEN.store(AWAKE, Ordering::Release);
     result
 }
 
-/// [`sleep`], with [`ASLEEP`] set.
+/// [`sleep`], once nothing else can call it.
 fn asleep(until_ns: u64, low_percent: u32) -> Result<Slept, Refused> {
+    let (began, stood_before) = (boot_ns(), Arch::stood_ns());
     info!("Power: going to sleep");
     if let Some(vfs) = fs::vfs()
         && let Err(err) = vfs.sync_all()
@@ -212,10 +237,9 @@ fn asleep(until_ns: u64, low_percent: u32) -> Result<Slept, Refused> {
         );
         return Err(Refused::NotFrozen);
     }
-    let (began, stood_before) = (boot_ns(), Arch::stood_ns());
-    let rested = devices::rest();
+    devices::rest();
     let reason = rounds(until_ns, low_percent);
-    rested.wake();
+    devices::wake();
     let slept = Slept {
         reason,
         slept_ns: boot_ns().saturating_sub(began),
@@ -225,6 +249,7 @@ fn asleep(until_ns: u64, low_percent: u32) -> Result<Slept, Refused> {
     // timers and the waits set on them.
     TIMES.fetch_add(1, Ordering::AcqRel);
     wait::wake_all(times().1);
+    futex::end_timed();
     fs::timer_file::clock_was_set();
     crate::user::posix::timer::slept();
     hold::thaw_all();
@@ -254,7 +279,7 @@ fn rounds(until_ns: u64, low_percent: u32) -> WakeReason {
                 batteries::read_batteries_again();
                 read_at = boot_ns().saturating_add(BATTERY_NS);
             }
-            // What they last said, also of themselves meanwhile.
+            // What one reports of itself comes to `supplies_were_read`.
             if batteries::on_low_battery(low_percent) {
                 return WakeReason::Battery;
             }

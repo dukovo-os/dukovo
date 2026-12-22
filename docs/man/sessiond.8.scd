@@ -332,8 +332,8 @@ locked.
 
 When the person woke the machine, with a key, the power button or the
 lid, the screens turn on. After any other reason, such as the end of
-*power sleep --for*, they stay off, and a machine that would sleep by
-itself does so again after a minute without input.
+*power sleep --for*, they stay off, and the machine sleeps again by
+itself as *Idle* has it, or after a minute if its lid is closed.
 
 sessiond hears the presses of the power button while *power-button* is
 *"sleep"* or *"nothing"*. Otherwise they are Spark's, which shuts the

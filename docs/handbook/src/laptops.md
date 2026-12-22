@@ -69,7 +69,7 @@ $ power awake --why "copying the photos" cp -r /volumes/CAMERA Pictures
 ```
 $ power
 cp keeps the machine awake: copying the photos (process 211, alice)
-It last slept for 7 hours, until Mon Dec 21 07:40, and was woken by the lid.
+It last slept for 7 h 12 min, until Mon Dec 21 07:40, and was woken by the lid.
 Its processors rested for 98% of that sleep.
 ```
 
@@ -138,8 +138,7 @@ you have open is then lost once the battery is empty.
   `~/.config/windowd.json` if the laptop sleeps but the desktop does not
   lock.
 - **It does not go to sleep by itself.** `power` lists what keeps it
-  awake. A window that plays a video keeps it awake too, and so does an
-  update while it is staged.
+  awake. A window that plays a video keeps it awake too.
 - **It wakes at once, or not at all.** `dmesg | grep Power:` says what woke
   it. If the firmware is at fault, the boot setting `sleep.firmware=off`
   sleeps without telling it (dukovo-boot(7)).

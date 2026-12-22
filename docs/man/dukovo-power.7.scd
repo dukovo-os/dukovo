@@ -15,8 +15,7 @@ player pauses before the machine sleeps, a chat says that its person is
 away. The Wayland protocol *dukovo_power_v1* of the window server,
 *windowd*(1), says these (ADR 1183). Every program may bind it.
 
-A program built with the UI kit has nothing to do: the kit binds it and
-hands on what it says. This page is for whoever writes a toolkit.
+This page is for whoever writes a toolkit, or a program without one.
 
 # THE PROTOCOL
 

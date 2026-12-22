@@ -2517,7 +2517,14 @@ fn idle_loop(cpu: usize) -> ! {
             let halted = Arch::now_ns();
             polled_until = Some(halted);
             let sleep_ns = Arch::next_interrupt_ns().saturating_sub(halted);
-            let state = governor.choose(states, |_| true, u64::MAX, sleep_ns);
+            // A CPU of a machine that sleeps rests as deeply as it can,
+            // however short its idle periods were: the clock is about to
+            // stop, and stands when the rest ends (`crate::sleep`).
+            let state = if gathers {
+                states.len() - 1
+            } else {
+                governor.choose(states, |_| true, u64::MAX, sleep_ns)
+            };
             // Only a state that watches the word (MWAIT's) ends on the
             // write alone; HLT and an I/O port's need the interrupt, so a
             // waker must send one.
@@ -2544,12 +2551,7 @@ fn idle_loop(cpu: usize) -> ! {
                     rcu::wake_waiters();
                     Arch::rest(true);
                 }
-                // A CPU of a machine that sleeps rests as deeply as it can
-                // once it has joined, however short its idle periods were:
-                // the clock is about to stop, and stands when the rest ends
-                // (`crate::sleep`).
                 let joined = gathers && crate::sleep::join();
-                let state = if joined { states.len() - 1 } else { state };
                 // A round given up just now needs its sleeper woken, below.
                 if joined || gathers == Arch::standstill_gathers() {
                     Arch::idle_until(slot.resched.word(), state);

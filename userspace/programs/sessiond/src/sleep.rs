@@ -92,13 +92,18 @@ impl Sleeping {
         self.awake_until
     }
 
-    /// When there is something to do of itself.
-    pub fn due(&self) -> Option<u64> {
-        let falling = self.falling.filter(|falling| !falling.ready).map(|falling| falling.since);
-        let ready = falling.map(|since| [since + GRACE, since + READY_MOST]);
-        let times = [self.spark.due(), self.critical_at];
-        times.into_iter().flatten().chain(ready.into_iter().flatten()).min()
+    /// When there is something to do of itself, as of `now`.
+    pub fn due(&self, now: u64) -> Option<u64> {
+        let falling = self.falling.filter(|falling| !falling.ready);
+        let ready = falling.map(|falling| looks_at(falling.since, now));
+        [self.spark.due(), self.critical_at, ready].into_iter().flatten().min()
     }
+}
+
+/// When, from `now` on, time alone may let the machine sleep, which it was
+/// told of at `since` ([`may_sleep`]).
+fn looks_at(since: u64, now: u64) -> u64 {
+    since + if now < since + GRACE { GRACE } else { READY_MOST }
 }
 
 /// When Spark is told that the machine may sleep, which it was told of at
@@ -145,8 +150,10 @@ impl Sessiond {
         }
         eprintln!("sessiond: the lid {}", if closed { "closed" } else { "opened" });
         if !closed {
-            // The person is back: idle counts from here.
+            // The person is back: idle counts from here, and a sleep on its
+            // way is called off, as the lid no longer wakes the machine.
             self.last_input = self.last_input.max(now);
+            self.sleeping.spark.call_off();
             if self.sessions.dark() {
                 self.screens_on(now);
             }
@@ -184,14 +191,15 @@ impl Sessiond {
 
     /// Asks for a sleep, as `why` has it, at `now`.
     pub fn sleep(&mut self, why: &str, now: u64) {
-        self.ask_sleep(why, false, self.low(), now);
+        self.ask_sleep(why, false, now);
     }
 
     /// Asks for a sleep because nobody uses the machine, at `now`. A program
-    /// that holds the machine awake refuses it, and idle asks again later.
+    /// that holds the machine awake refuses it, and idle asks again later;
+    /// it does not keep a machine awake whose lid is closed.
     pub fn sleep_idle(&mut self, now: u64) {
         self.sleeping.awake_until = now + u64::from(idle::SLEEP_AGAIN) * SECOND;
-        self.ask_sleep("idle", true, self.low(), now);
+        self.ask_sleep("idle", !self.sleeps_closed(), now);
     }
 
     /// Session `number`'s window server heard the sleep key at `now`, which
@@ -205,15 +213,16 @@ impl Sessiond {
     }
 
     /// The percent of the battery that wakes the machine: what is almost
-    /// empty, if it shuts the machine down.
+    /// empty, if it shuts the machine down. If it has the machine sleep, the
+    /// battery is to last as long as it can.
     fn low(&self) -> u32 {
         let power = &self.settings.power;
         if power.at_critical == Rest::ShutDown { u32::from(power.critical) } else { 0 }
     }
 
-    fn ask_sleep(&mut self, why: &str, idle: bool, low: u32, now: u64) {
+    fn ask_sleep(&mut self, why: &str, idle: bool, now: u64) {
         eprintln!("sessiond: {why} puts the machine to sleep");
-        if let Err(why) = self.sleeping.spark.sleep(Sleep { for_seconds: None, low, idle }) {
+        if let Err(why) = self.sleeping.spark.sleep(Sleep { for_seconds: None, idle }) {
             self.stays_awake(&why, now);
         }
     }
@@ -260,17 +269,24 @@ impl Sessiond {
         }
     }
 
-    /// Tells Spark that the machine may sleep, once it may.
+    /// Tells Spark that the machine may sleep, once it may. A sleep nobody
+    /// asked for is called off if the person has used the machine since.
     pub fn ready_to_sleep(&mut self, now: u64) {
         let told = !self.links.values().any(Link::writes);
         let ready = told && self.sessions.lent().is_none();
-        if let Some(falling) = &mut self.sleeping.falling
-            && !falling.ready
-            && may_sleep(falling.since, ready, now)
-        {
-            falling.ready = true;
-            self.sleeping.spark.reply(Reply::Ready);
+        let Some(falling) = &mut self.sleeping.falling else { return };
+        if falling.ready || !may_sleep(falling.since, ready, now) {
+            return;
         }
+        falling.ready = true;
+        let since = falling.since;
+        if self.sleeping.spark.sleeps_idle() {
+            self.read_last_input();
+            if self.last_input > since {
+                return self.sleeping.spark.call_off();
+            }
+        }
+        self.sleeping.spark.reply(Reply::Ready { low: self.low() });
     }
 
     /// The machine is awake again at `now`: why, and after how many seconds,
@@ -367,9 +383,7 @@ impl Sessiond {
         }
         match self.settings.power.at_critical {
             Rest::ShutDown => self.power(PowerItem::ShutDown, None, now),
-            // The battery wakes it no more: it is to last as long as it
-            // can.
-            Rest::Sleep => self.ask_sleep("the almost empty battery", false, 0, now),
+            Rest::Sleep => self.sleep("the almost empty battery", now),
         }
     }
 }
@@ -385,6 +399,10 @@ mod tests {
         assert!(may_sleep(since, true, since + GRACE));
         assert!(!may_sleep(since, false, since + GRACE));
         assert!(may_sleep(since, false, since + READY_MOST));
+        // It is looked at when time may have changed the answer, and never
+        // at a time that is over.
+        assert_eq!(looks_at(since, since), since + GRACE);
+        assert_eq!(looks_at(since, since + GRACE), since + READY_MOST);
         // Spark waits for longer than that.
         const { assert!(READY_MOST < spark_api::power::READY_WITHIN * SECOND) };
     }

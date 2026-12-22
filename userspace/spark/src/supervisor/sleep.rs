@@ -37,7 +37,7 @@ use spark_api::power::{
 };
 
 use super::read::Door;
-use super::{CONNECTION_WAIT, Connection, SECOND, Supervisor, now};
+use super::{CONNECTION_WAIT, Connection, SECOND, Shutdown, Supervisor, now};
 
 /// The power socket, beneath the root, and its mode: anyone may write to
 /// it, which connecting takes (unix(7)).
@@ -81,6 +81,9 @@ pub(super) enum Role {
 pub(super) struct Sleeping {
     /// The sleep that waits for the watchers, and until when it does.
     falling: Option<(Sleep, u64)>,
+    /// The percent of its battery that wakes it, the highest a watcher
+    /// that got ready named, 0 for none.
+    low: u32,
     /// When a press nobody has taken powers the machine off.
     pressed: Option<u64>,
     /// How often the machine slept, and its last sleep.
@@ -105,6 +108,12 @@ fn woken(reason: WakeReason) -> Woken {
         WakeReason::Battery => Woken::Battery,
         _ => Woken::System,
     }
+}
+
+/// `ns` as seconds, to the nearest, so that a sleep of ten seconds that
+/// began a moment after it was asked for is one of ten.
+fn whole_seconds(ns: u64) -> u64 {
+    ns.saturating_add(SECOND / 2) / SECOND
 }
 
 /// The time of the clock `kind`, in nanoseconds.
@@ -195,6 +204,7 @@ impl Supervisor {
         let idle = if asked.idle { "idle, " } else { "" };
         audit!("asked to put the machine to sleep, {idle}by process {peer}");
         self.sleep.falling = Some((asked, now() + READY_WITHIN * SECOND));
+        self.sleep.low = 0;
         self.tell_watchers(Event::Sleep);
         Ok(())
     }
@@ -236,7 +246,10 @@ impl Supervisor {
                 continue;
             };
             match Reply::parse(&line) {
-                Some(Reply::Ready) => *owes_ready = false,
+                Some(Reply::Ready { low }) if *owes_ready => {
+                    *owes_ready = false;
+                    self.sleep.low = self.sleep.low.max(low);
+                }
                 Some(Reply::Taken) if *owes_taken => {
                     *owes_taken = false;
                     self.sleep.pressed = None;
@@ -271,6 +284,10 @@ impl Supervisor {
 
     /// Moves the sleep under way on, and a press nobody took, as of `time`.
     pub(super) fn step_power(&mut self, time: u64) {
+        if matches!(self.shutdown, Some(Shutdown::Stopping { .. })) {
+            // The machine ends as it was asked to before the press.
+            self.sleep.pressed = None;
+        }
         if let Some(by) = self.sleep.pressed {
             let owed = |role: &Role| matches!(role, Role::Watcher { owes_taken: true, .. });
             if by <= time || !self.connections.iter().any(|c| c.role.as_ref().is_some_and(owed)) {
@@ -310,7 +327,7 @@ impl Supervisor {
         let until = asked.for_seconds.map_or(0, |seconds| {
             clock(ClockKind::Boottime).saturating_add(seconds.saturating_mul(SECOND))
         });
-        let slept = match power::sleep(&SYS, slot, until, asked.low) {
+        let slept = match power::sleep(&SYS, slot, until, self.sleep.low) {
             Ok(slept) => slept,
             Err(status) => {
                 let why = match Kernel::from_status(status) {
@@ -324,8 +341,8 @@ impl Supervisor {
         let last = Last {
             woke_at: clock(ClockKind::Realtime) / SECOND,
             woken_by: woken(slept.reason),
-            seconds: slept.slept_ns / SECOND,
-            at_rest: slept.stood_ns / SECOND,
+            seconds: whole_seconds(slept.slept_ns),
+            at_rest: whole_seconds(slept.stood_ns),
         };
         println!(
             "spark: awake after {} s of sleep, woken by {}",

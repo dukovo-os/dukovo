@@ -31,6 +31,10 @@ page the kernel shares with them (vdso(7)).
   CLOCK_BOOTTIME and the time of day go on, and timers on those that came
   due meanwhile end when the machine wakes. The page of the clocks holds
   how long the machine has slept, which reading CLOCK_BOOTTIME adds.
+- **Every futex wait that has an end returns as the machine wakes,** as
+  if its word had been woken. A C library makes a wait for a time of day
+  one for the time left until then, which stood still; it looks at its
+  clock again after any wake-up, and so finds that the time has come.
 - **The clock stands only while every CPU rests.** The CPUs agree on it
   in rounds, with one atomic word (`kernel/hal/src/standstill.rs`). The
   thread that puts the machine to sleep asks for a round. Each CPU joins

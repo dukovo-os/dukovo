@@ -30,8 +30,8 @@ enum WakeReason: u32 {
     power_button = 1;
     /// Its lid was opened.
     lid = 2;
-    /// A key or a mouse button was pressed, or a character came in on a
-    /// serial console. The press does nothing else.
+    /// A key or a mouse button was pressed, which does nothing else, or a
+    /// character came in on a serial console, which is read as ever.
     key = 3;
     /// Its battery is low.
     battery = 4;

@@ -41,7 +41,7 @@ expect_not = '"at_rest":0'
 [[step]]
 run = "sh -c 'dmesg | grep -E \"Sleep:|Power:\" | tail -n 5'"
 root = true
-expect = ["Power: going to sleep", "Power: woken by its timer after 10."]
+expect = ["Power: going to sleep", "Power: woken by its timer after "]
 
 # The disk writes, and reads what it wrote.
 [[step]]

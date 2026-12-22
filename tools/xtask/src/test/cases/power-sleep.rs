@@ -124,7 +124,7 @@ fn for_a_time(vm: &mut Vm) -> Result<(), String> {
     if stood.is_none_or(|stood| stood < FOR as f64 - 1.0) {
         return Err(format!("the clock stood for {line} of {FOR} s of sleep"));
     }
-    vm.expect(&format!("spark: awake after {FOR} s of sleep, woken by the time it was to "))?;
+    vm.expect(&format!("spark: awake after {FOR} s of sleep, woken by its timer"))?;
     vm.expect_screen(&[
         &format!("Woken by its timer after {FOR} seconds."),
         "sleeptest: every check passed",

@@ -29,9 +29,10 @@ delay or block a sleep, reached over a message bus.
 - **`sleep`** is root's and the graphical sign-in's. Spark tells every
   watcher, waits until each says it is ready, for five seconds at the
   most, puts the machine to sleep, and answers once it is awake with why
-  it woke and after how long. It may say when to wake and which charge is
-  low.
-- **`watch`** hears of every sleep before and after it. With `button` it
+  it woke and after how long. It may say when to wake.
+- **`watch`** hears of every sleep before and after it. As it gets ready it
+  may name the charge of the battery that wakes the machine, since it is
+  the one that does something then, whoever asked. With `button` it
   gets the presses of the power button too. A press that the watcher
   does not take in three seconds powers the machine off, so that the
   button works when the program that watches hangs.

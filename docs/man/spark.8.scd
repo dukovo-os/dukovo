@@ -745,21 +745,23 @@ goes through it (ADR 1182). It listens at _/system/live/spark/power_, mode
 connections stay open after the answer. *power*(8) and *sessiond*(8) are
 its clients. A refusal is a line that begins *error:*.
 
-*sleep* [*for=*_SECONDS_] [*low=*_PERCENT_] [*idle*]
+*sleep* [*for=*_SECONDS_] [*idle*]
 	Root's and sessiond's. Spark tells every watcher, waits until each
 	is ready, for 5 seconds at the most, puts the machine to sleep and,
 	once it is awake, answers *ok: woke* _REASON_ _SECONDS_. _REASON_ is
 	*timer*, *power-button*, *lid*, *key*, *battery* or *system*. With
-	*for* it wakes by itself after so long, and with *low* when no
-	battery has more than so much left and no charger is plugged in.
-	*idle* says that nobody asked for it: it is refused while an *awake*
-	is out, or while Spark runs a hook or a program for a request.
+	*for* it wakes by itself after so long. *idle* says that nobody asked
+	for it: it is refused while an *awake* is out, or while Spark runs a
+	hook or a program for a request. The sleep is called off if the
+	connection closes before the machine sleeps.
 
 *watch* [*button*]
 	Root's and sessiond's. The connection stays open and hears *sleep*
-	before the machine sleeps, which it answers with *ready*, and *woke*
-	_REASON_ _SECONDS_ after, or *woke* alone if the machine did not
-	sleep. With *button* it hears *button* for each press of the power
+	before the machine sleeps, and *woke* _REASON_ _SECONDS_ after, or
+	*woke* alone if the machine did not sleep. It answers *sleep* with
+	*ready*, or with *ready low=*_PERCENT_ to have the machine wake when
+	no battery has more than so much left and no charger is plugged in.
+	With *button* it hears *button* for each press of the power
 	button, and answers *taken* if it deals with it. If it does not
 	within 3 seconds, Spark shuts the machine down as it does when
 	nobody watches. The last that asked for them hears the presses.

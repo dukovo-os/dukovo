@@ -21,7 +21,8 @@ A machine that sleeps stops every program where it is and rests its
 devices, and goes on from there when it wakes (ADR 1180). Nothing is
 closed and nothing is lost, as long as it has power. It wakes when its
 power button, a key or a mouse button is pressed, when its lid is
-opened, when its battery is low, when it has to turn off because it is
+opened, when its battery is almost empty and the machine is to shut
+down then (*session.toml*(5)), when it has to turn off because it is
 too hot or its UPS or its host says so, and at the time *--for* gives.
 Nothing wakes it over the network.
 

@@ -513,7 +513,7 @@ impl Sessiond {
             self.screens.due(),
             self.devices.due(),
             self.battery.due(),
-            self.sleeping.due(),
+            self.sleeping.due(now),
             self.backlight.as_ref().and_then(Backlight::due),
             self.borrowed.due(),
             self.ui.due(),

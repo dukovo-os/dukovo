@@ -43,7 +43,7 @@ pub const TAKEN_WITHIN: u64 = 3;
 /// A request, as a line of its own.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Request {
-    /// `sleep [for=SECONDS] [low=PERCENT] [idle]`.
+    /// `sleep [for=SECONDS] [idle]`.
     Sleep(Sleep),
     /// `watch [button]`: to hear when the machine sleeps and wakes, and
     /// with `button` each press of the power button.
@@ -68,9 +68,6 @@ pub enum Request {
 pub struct Sleep {
     /// After how many seconds it wakes by itself; without, it does not.
     pub for_seconds: Option<u64>,
-    /// How many percent of its battery are low, which wakes it when no
-    /// charger is plugged in; 0 for none.
-    pub low: u32,
     /// Whether nobody asked for it, and the machine is only idle: `awake`
     /// keeps it from that alone.
     pub idle: bool,
@@ -104,9 +101,6 @@ impl Display for Request {
                 if let Some(seconds) = sleep.for_seconds {
                     write!(f, " for={seconds}")?;
                 }
-                if sleep.low > 0 {
-                    write!(f, " low={}", sleep.low)?;
-                }
                 if sleep.idle { f.write_str(" idle") } else { Ok(()) }
             }
             Request::Watch { button: false } => f.write_str("watch"),
@@ -126,14 +120,8 @@ fn sleep(words: &str) -> Result<Sleep, String> {
                 Ok(seconds) if seconds > 0 => asked.for_seconds = Some(seconds),
                 _ => return Err(format!("`{seconds}` is not a number of seconds from 1 on")),
             },
-            Some(("low", percent)) => match percent.parse() {
-                Ok(percent) if percent <= 100 => asked.low = percent,
-                _ => return Err(format!("`{percent}` is not a number of percent")),
-            },
             None if word == "idle" => asked.idle = true,
-            _ => {
-                return Err(format!("sleep takes for=SECONDS, low=PERCENT and idle, not `{word}`"));
-            }
+            _ => return Err(format!("sleep takes for=SECONDS and idle, not `{word}`")),
         }
     }
     Ok(asked)
@@ -256,24 +244,39 @@ impl Display for Event {
 /// What a watcher answers, as a line of its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reply {
-    /// The machine may sleep.
-    Ready,
+    /// The machine may sleep: `ready [low=PERCENT]`.
+    Ready {
+        /// How many percent of its battery wake it when no charger is
+        /// plugged in, as the watcher does something then; 0 for none.
+        low: u32,
+    },
     /// The press of the power button is the watcher's to act on.
     Taken,
 }
 
 impl Reply {
-    /// The reply's word.
-    pub fn word(self) -> &'static str {
-        match self {
-            Reply::Ready => "ready",
-            Reply::Taken => "taken",
-        }
-    }
-
     /// The reply on `line`.
     pub fn parse(line: &str) -> Option<Reply> {
-        [Reply::Ready, Reply::Taken].into_iter().find(|reply| reply.word() == line.trim())
+        let words: Vec<&str> = line.split_whitespace().collect();
+        match words[..] {
+            ["taken"] => Some(Reply::Taken),
+            ["ready"] => Some(Reply::Ready { low: 0 }),
+            ["ready", low] => {
+                let low = low.strip_prefix("low=")?.parse().ok()?;
+                (low <= 100).then_some(Reply::Ready { low })
+            }
+            _ => None,
+        }
+    }
+}
+
+impl Display for Reply {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self {
+            Reply::Taken => f.write_str("taken"),
+            Reply::Ready { low: 0 } => f.write_str("ready"),
+            Reply::Ready { low } => write!(f, "ready low={low}"),
+        }
     }
 }
 
@@ -365,10 +368,7 @@ mod tests {
     fn a_request_reads_as_it_is_written() {
         let all = [
             (Request::Sleep(Sleep::default()), "sleep"),
-            (
-                Request::Sleep(Sleep { for_seconds: Some(3600), low: 3, idle: true }),
-                "sleep for=3600 low=3 idle",
-            ),
+            (Request::Sleep(Sleep { for_seconds: Some(3600), idle: true }), "sleep for=3600 idle"),
             (Request::Watch { button: false }, "watch"),
             (Request::Watch { button: true }, "watch button"),
             (
@@ -394,7 +394,7 @@ mod tests {
             "sleep now",
             "sleep for=0",
             "sleep for=soon",
-            "sleep low=101",
+            "sleep low=3",
             "watch lid",
             "awake",
             "awake bundled",
@@ -419,10 +419,12 @@ mod tests {
         }
         assert_eq!(Event::parse("woke bell 3"), None);
         assert_eq!(Event::parse("dream"), None);
-        for reply in [Reply::Ready, Reply::Taken] {
-            assert_eq!(Reply::parse(reply.word()), Some(reply));
+        for reply in [Reply::Ready { low: 0 }, Reply::Ready { low: 3 }, Reply::Taken] {
+            assert_eq!(Reply::parse(&reply.to_string()), Some(reply));
         }
-        assert_eq!(Reply::parse("later"), None);
+        for line in ["later", "ready low=101", "ready low=", "ready 3", "taken low=3"] {
+            assert_eq!(Reply::parse(line), None, "{line}");
+        }
     }
 
     #[test]

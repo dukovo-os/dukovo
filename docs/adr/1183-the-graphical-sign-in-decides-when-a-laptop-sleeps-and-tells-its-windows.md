@@ -30,7 +30,11 @@ either.
   the programs are told and have half a second, and the screens turn
   off. After a wake they turn on if a person woke the machine. If they
   did not, as when a timer did, they stay off, and the machine sleeps
-  again after a minute.
+  again once it was idle for long enough, or after a minute if its lid is
+  closed.
+- **It calls off a sleep that comes too late:** one the lid asked for when
+  the lid opens before the machine sleeps, and one for idle when the
+  person comes back.
 - **An almost empty battery ends in a clean shutdown,** at 3 percent,
   one minute after the person at the screen is told, unless they plug the
   machine in. It can be set to sleep instead, which keeps what is open for

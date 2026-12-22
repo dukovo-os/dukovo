@@ -281,6 +281,7 @@ fn battery_notified(node: Node, value: u64) {
     if value == STATUS_CHANGED || value == INFO_CHANGED {
         battery.state_stale.store(true, Ordering::Release);
         let _ = battery.read();
+        crate::sleep::supplies_were_read();
         wake_watch();
     }
 }
@@ -298,6 +299,7 @@ fn adapter_notified(node: Node, value: u64) {
         info!("Power: {} is {}", adapter.name, if online { "plugged in" } else { "unplugged" });
     }
     read_batteries_again();
+    crate::sleep::supplies_were_read();
     wake_watch();
 }
 

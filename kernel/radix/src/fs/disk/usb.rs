@@ -180,6 +180,11 @@ impl Controller for UsbLun {
     }
 
     fn submit(&mut self, slot: u8, request: &Request<'_>, _more: bool) -> Result<(), Error> {
+        // Every USB disk is asked as the machine goes to sleep; none is
+        // sent the ATA command.
+        if matches!(request.op, Op::Standby) {
+            return Err(Error::Unsupported);
+        }
         {
             let mut jobs = self.shared.jobs.lock_irq();
             if jobs.gone {
