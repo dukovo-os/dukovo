@@ -322,7 +322,10 @@ impl Cost {
         };
         let path = dashed.as_ref().unwrap_or(path);
         let long = outline::length(path, on);
-        let pixels = whole(long * (wide + 2.0));
+        // Each point may have a cap or a corner around it, about as large as
+        // the square of the width, or as long as its miter goes.
+        let around = (f64::from(stroke.miterlimit().get()) / 4.0).max(1.0) * (wide + 2.0);
+        let pixels = whole((long + path.points().len() as f64 * around) * (wide + 2.0));
         if wide <= 1.0 {
             self.works(whole(long).saturating_mul(HAIR))?;
             return Ok(pixels.min(on.touched(path.bounds())));
@@ -459,7 +462,8 @@ impl Cost {
 /// covers `scale` pixels.
 fn curves(path: &Path, stroke: &Stroke, scale: f32) -> Result<(), TooMuch> {
     let most = LONGEST_CURVE / f64::from(scale) - f64::from(stroke.width().get());
-    if outline::longest_curve(path) > most { Err(TooMuch) } else { Ok(()) }
+    let longest = outline::longest_curve(path);
+    if longest > 0.0 && longest > most { Err(TooMuch) } else { Ok(()) }
 }
 
 /// The pixels a window of `radius` around a pixel covers along a side of

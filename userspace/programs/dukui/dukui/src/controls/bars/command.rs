@@ -936,3 +936,29 @@ impl AnyWidget for DividerWidget {
 
     fn accessibility(&self, _cx: &AccessCx, _node: &mut access::Node) {}
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::command_tests::{Order, Shelve};
+    use super::{Entry, IntoBarEntries, Spec, keys_of};
+    use crate::Text;
+    use crate::controls::menu::radio_items;
+
+    #[test]
+    fn the_key_of_a_radio_item_stays_when_the_words_of_its_label_change() {
+        let keys = |words: &'static str| {
+            let entries: Entry<Shelve> = radio_items(Order::Title, |order| Shelve::Sort(order, 0));
+            let mut specs: Vec<Spec> =
+                entries.into_bar_entries().0.into_iter().map(|slot| slot.spec).collect();
+            for (at, spec) in specs.iter_mut().enumerate() {
+                if let Spec::Command { label, .. } = spec {
+                    let id = format!("order-{at}");
+                    *label = Some(Text::message_in(id, words).arg("words", words));
+                }
+            }
+            keys_of(&specs)
+        };
+        assert_eq!(keys("By title"), ["shelf.sort order-0", "shelf.sort order-1"]);
+        assert_eq!(keys("Sorted by title"), keys("By title"));
+    }
+}

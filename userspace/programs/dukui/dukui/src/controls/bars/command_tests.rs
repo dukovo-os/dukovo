@@ -600,13 +600,13 @@ fn a_customized_bar_keeps_an_entry_whose_command_names_another_target() {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, CommandArg)]
-enum Order {
+pub(super) enum Order {
     Title,
     Date,
 }
 
 #[derive(Clone, Debug, PartialEq)]
-enum Shelve {
+pub(super) enum Shelve {
     Add,
     Extra,
     Open,

@@ -125,6 +125,22 @@ fn a_line_is_counted_with_its_dashes_and_its_corners() {
 }
 
 #[test]
+fn a_line_of_no_length_is_counted_by_the_caps_and_corners_around_its_points() {
+    let dots = |width: u16, cap: &str, dot: &str| {
+        format!(
+            r#"<path d="M256 256{dot}" stroke="red" stroke-opacity=".5" stroke-width="{width}"
+            stroke-linecap="{cap}"/>"#
+        )
+        .repeat(10_000)
+    };
+    for cap in ["round", "square"] {
+        assert!(!affordable(&dots(1000, cap, "h0")));
+        assert!(affordable(&dots(4, cap, "h0")));
+    }
+    assert!(!affordable(&dots(1000, "butt", "h1v1")));
+}
+
+#[test]
 fn a_shape_is_counted_by_the_edges_in_each_row_and_where_they_cross() {
     // Slivers of a quarter of a pixel side by side, over and over.
     let slivers = |step: f64| {
@@ -193,6 +209,7 @@ fn a_curve_enlarged_past_what_its_line_can_be_worked_out_for_is_refused() {
         assert!(!circle("1e5", line), "{line}");
     }
     assert!(circle("1e5", r#"stroke-width="1e-9""#), "a line this thin has no outline");
-    let straight = r#"<path d="M0 0H9V9" fill="none" transform="scale(1e5)" stroke="red"/>"#;
+    let straight =
+        r#"<path d="M0 0H9V9" fill="none" transform="scale(1e5)" stroke="red" stroke-width="9"/>"#;
     assert!(affordable(straight));
 }
