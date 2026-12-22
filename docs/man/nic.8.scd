@@ -55,8 +55,8 @@ whether their link is up.
 
 *-i*, *--driver*
 	The driver, the kernel's release, the card's PCI address, its model
-	and how it interrupts. A bridge's driver is *bridge*, a VLAN's
-	*802.1Q VLAN Support*, a tunnel's *tun* and _lo_'s *loopback*, as
+	and how it interrupts. A bridge's driver is *bridge*, a bond's
+	*bonding*, a VLAN's *802.1Q VLAN Support*, a tunnel's *tun* and _lo_'s *loopback*, as
 	Linux names them; a card a program drives says *program*, and a USB
 	adapter *radix-usb*.
 

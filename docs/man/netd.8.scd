@@ -59,14 +59,30 @@ its DUID-LL, made from the card's MAC address, and sends from port 546
 of the card. The address it gets is given to the card as *ip*(8) gives
 one; its DNS servers and domains go after DHCP's.
 
-Bridges and VLANs that *ip*(8) makes (ADR 0333) are set up as cards
-are, by their names; a bridge's port is not, while it is one, as its
-bridge has the addresses.
+Bridges, bonds and VLANs (ADRs 0333 and 0677) are set up as cards are,
+by their names; a bridge's or bond's port is not, while it is one, as
+the bridge or bond has the addresses.
 
 The kernel lets each card's socket hold ports 67, 68 and 546 beside the
 others', as each is bound to its own card (*radix-posix*(7)). While another socket
 holds the port on a card, the card waits for it, and netd tries again
 each time it looks at the cards.
+
+# BONDS, VLANS, MTUS AND LLDP
+
+netd makes the bonds and VLANs that *network*(5) describes before it
+sets any card up: when it starts, when it reads the file again and when
+a new card appears. It makes what is missing, changes what differs, and
+takes away a bond or VLAN it made once the file no longer has it. Those
+*ip*(8) made it leaves alone. It then gives each interface the *mtu* its
+section says, and takes back one it gave that the file no longer says.
+What it made and set is kept in _/system/live/netd/made_, which lasts
+until the machine restarts, as the interfaces do.
+
+Each card whose section, or whose bond's, says *lldp = yes* says who the
+machine is over LLDP (ADR 0678): netd gives the kernel the message, with
+the host name and the card's name, and the kernel sends it every 30
+seconds.
 
 # THE DHCP SERVER
 
@@ -180,7 +196,8 @@ is. The folder holds nothing else, and every bundle sees it, whatever
 its permissions. netd takes the file away as it ends.
 
 netd keeps each lease in _/system/state/netd_, a file for each card
-named by its MAC address. netd started again goes on with the lease the
+named by its MAC address; a bond's or VLAN's, which has a card's
+address, is named by its name, as _bond0.lease_. netd started again goes on with the lease the
 card has, and its connections go on; after a reboot the card asks for
 the address it had, and for any if no server answers.
 

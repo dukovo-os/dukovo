@@ -9,7 +9,7 @@ This chapter describes networking in Dukovo: sockets for programs, TCP
 that matches Linux, `netd` with DHCP, which asks for addresses and gives
 them, DNS and `curl`, the time service, which asks for the time and
 serves it, the Realtek, Intel and USB Ethernet cards, IPv6, bridges,
-VLANs, the firewall and WireGuard.
+bonds, VLANs, the firewall and WireGuard.
 
 ## What works
 
@@ -325,6 +325,95 @@ address = fd07::1/64
 netd asks DHCP for `br0`'s address as it would for a card's, and the
 ports have none of their own while they are ports. `ip -d link` shows
 what each interface is.
+
+## Two cables as one (a bond)
+
+A server with two cards, or more, can use them as one interface, so
+that it stays on the network when a cable, a card or a switch port
+fails:
+
+```
+$ elevate network bond add bond0 net0 net1 --try 120
+$ network bonds
+$ elevate network keep
+```
+
+The bond takes the addresses; its ports have none of their own. If one
+of the cards had an address, it moves to the bond. With nothing said,
+one port is used and the next takes over when its link goes down
+(*active-backup*), which works with any switch and with cables to two
+switches. To use both ports at once, set the two switch ports up as one
+group with LACP (a *port channel* or *link aggregation group*), then:
+
+```
+$ elevate network bond set bond0 mode 802.3ad hash layer3+4 --try 120
+```
+
+One connection still goes at the speed of one port; many connections
+spread over them. `network bonds` shows whether LACP agreed with the
+switch on each port, and says so when the ports are plugged into two
+switches that do not work as one, or when only one port is up.
+
+`--try 120` undoes the change after two minutes unless `network keep`
+keeps it, so a mistake cannot cut you off for good. `network bond
+remove bond0` takes the bond away. What these commands write is in
+`/system/settings/network`, where network(5) lists the settings:
+
+```
+[bond0]
+ports = net0 net1
+mode = 802.3ad
+```
+
+## A VLAN
+
+Where a switch port carries several networks, each with a number (a
+*trunk*), a VLAN is the machine's interface on one of them:
+
+```
+$ elevate network vlan add bond0 20
+$ elevate network set bond0.20 fixed 10.0.20.15/24
+```
+
+This is the interface `bond0.20`: what it sends is marked with 20. A
+VLAN goes on a card or on a bond, not on a bond's port.
+
+## Jumbo frames
+
+A network carries packets of up to 1500 bytes unless every machine and
+switch on it is set to take longer ones, often 9000, which lets a large
+copy use less of the processor:
+
+```
+$ network ports --json
+$ elevate network mtu net0 9000 --try 120
+$ ping -M do -s 8972 ANOTHER-MACHINE
+```
+
+`mtu_most` in the first command is the largest each card takes. The
+last sends a packet of 9000 bytes that may not be split: if no answer
+comes while a plain `ping` works, something on the way does not take
+it. `network mtu net0 default` goes back.
+
+## Which switch port a cable goes to
+
+Most switches say who they are, and which of their ports they are
+speaking from, about every 30 seconds (LLDP):
+
+```
+$ network ports
+PORT  PLACE                     LINK  SPEED      PART OF  PLUGGED INTO
+net0  Integrated NIC 1, port 1  up    1000 Mb/s  -        core-b4 Te1/0/12 (12 s ago)
+```
+
+Here `net0` goes to port `Te1/0/12` of the switch `core-b4`. For the
+switch to list the machine in the same way, have the card say who it
+is with `elevate network lldp net0 yes`.
+
+To find a card's socket at the back of the machine, `elevate network
+blink net0` blinks its light for five minutes (`network blink net0
+stop` ends it). `elevate network optics` shows each fiber module's
+make and how much light it receives.
 
 ## WireGuard
 
