@@ -489,11 +489,19 @@ impl TmpNode {
     /// A directory's entry `name`. Without the directory's lock: one
     /// lookup, in a read section, which takes a reference to the node
     /// where the entry is rather than copying the entry's weak one first.
-    /// A node that is gone by the upgrade lost its name after the lookup,
-    /// as with an unlink that wins the race on Linux.
+    /// A node that is gone by the upgrade lost its name after the lookup.
+    /// The name may lead to another by now, as after a rename over it, so
+    /// it is looked up again. That ends: a node outlives its names in the
+    /// map.
     fn find(&self, name: &str) -> Result<KArc<TmpNode>> {
-        let node = self.names()?.get_with(name.as_bytes(), |named| named.node.upgrade());
-        node.flatten().ok_or(Error::NotFound)
+        let names = self.names()?;
+        loop {
+            match names.get_with(name.as_bytes(), |named| named.node.upgrade()) {
+                Some(Some(node)) => return Ok(node),
+                Some(None) => core::hint::spin_loop(),
+                None => return Err(Error::NotFound),
+            }
+        }
     }
 
     fn file(&self) -> Result<(&FileCache, Charge<'_>)> {
@@ -809,7 +817,8 @@ impl Node for TmpNode {
         *node.parent.lock() = None;
         let time = now();
         node.unnamed(time);
-        dir.remove(seq)?;
+        // The entry keeps the node until the map has let go of the name.
+        let _entry = dir.remove(seq)?;
         names.remove(name.as_bytes());
         dir.modified = time;
         Ok(())
@@ -848,7 +857,8 @@ impl Node for TmpNode {
             let named =
                 Named { seq: replaced.unwrap_or(dest.next_seq), node: KArc::downgrade(&moving) };
             let pending = names.pending(to.as_bytes(), named).ok_or(Error::NoMemory)?;
-            match replaced {
+            // The node replaced is kept until the map leads to the new one.
+            let _old = match replaced {
                 Some(seq) => {
                     let entry = dest.get_mut(seq)?;
                     // Two names of one file: nothing happens, as POSIX has it.
@@ -858,12 +868,14 @@ impl Node for TmpNode {
                     check_replace(&moving, &entry.node)?;
                     *entry.node.parent.lock() = None;
                     entry.node.unnamed(now());
-                    entry.node = moving.clone();
-                    names.remove(to.as_bytes());
+                    Some(core::mem::replace(&mut entry.node, moving.clone()))
                 }
-                None => dest.push(name, moving.clone())?,
-            }
-            names.insert(pending);
+                None => {
+                    dest.push(name, moving.clone())?;
+                    None
+                }
+            };
+            names.put(pending);
             dest.modified = now();
         }
         if matches!(moving.body, Body::Dir(..)) {
@@ -1061,7 +1073,8 @@ fn rename_within(dir: &mut DirState, names: &Names, from: &str, to: &str) -> Res
     let replaced = seq_of(names, to);
     let named = Named { seq: replaced.unwrap_or(from_seq), node: KArc::downgrade(&moving) };
     let pending = names.pending(to.as_bytes(), named).ok_or(Error::NoMemory)?;
-    match replaced {
+    // The node replaced is kept until the map leads to the new one.
+    let _old = match replaced {
         Some(seq) => {
             let entry = dir.get_mut(seq)?;
             // Two names of one file: nothing happens, as POSIX has it.
@@ -1072,19 +1085,22 @@ fn rename_within(dir: &mut DirState, names: &Names, from: &str, to: &str) -> Res
             *entry.node.parent.lock() = None;
             entry.node.unnamed(now());
             moving.changed.store(now(), Ordering::Relaxed);
-            entry.node = moving;
+            let old = core::mem::replace(&mut entry.node, moving);
             dir.remove(from_seq)?;
-            names.remove(to.as_bytes());
+            Some(old)
         }
         None => {
             let entry = dir.get_mut(from_seq)?;
             core::mem::swap(&mut entry.name, &mut name);
             entry.node.changed.store(now(), Ordering::Relaxed);
+            None
         }
-    }
-    // The name now leads where `from` did, and `from` nowhere.
+    };
+    // `to` now leads where `from` did, and `from` nowhere. In this order
+    // and with one store for `to`, a lookup at any moment finds the file
+    // that `to` named before or the one it names now, as POSIX asks.
+    names.put(pending);
     names.remove(from.as_bytes());
-    names.insert(pending);
     dir.modified = now();
     Ok(())
 }

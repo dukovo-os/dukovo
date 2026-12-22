@@ -289,8 +289,11 @@ fn run(_: usize) {
             }
         }
         if hosts().all(|host| host.news.load(Ordering::Acquire) == 0) {
-            let wait = if polled { POLL_NS } else { u64::MAX / 2 };
-            sched::block_until(sched::now_ns().saturating_add(wait), "ahci-ports");
+            if polled {
+                sched::block_until(sched::now_ns().saturating_add(POLL_NS), "ahci-ports");
+            } else {
+                sched::block("ahci-ports");
+            }
         }
     }
 }

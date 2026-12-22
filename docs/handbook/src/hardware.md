@@ -183,7 +183,7 @@ the exact chips.
 | More than 256 CPU threads and more than 8 NUMA nodes | Planned, 1.0 | |
 | Each processor's use, power, temperature, memory and errors; the power on Intel processors from Sandy Bridge and AMD processors from Zen | Works | hardware(8), radix-sysfs(5) |
 | Where a card sits: its slot, its NUMA node, and its PCIe link's width and speed beside the most it can do, with a warning for a link that got less | Works | hardware(8), radix-sysfs(5) |
-| A map of the memory slots with each module and its errors by day, and advice when channels are empty or uneven; laid out by processor and channel on the Dell PowerEdge R740, as the firmware names the slots on every other machine | Works | hardware(8) |
+| A map of the memory slots with each module and its errors by day, and advice when channels are empty or uneven; laid out by processor and channel where Dukovo knows the machine's layout, as the firmware names the slots on every other machine | Works | hardware(8) |
 | Serial-over-LAN on a BMC (iDRAC, iLO and any BMC that offers a serial port as COM2) | Works | uart(4) |
 | IPMI: BMC sensors, event log, watchdog and the identify light | Works | radix-ipmi(4) |
 | Hardware errors the firmware reports (APEI): memory, PCIe and processor errors, a failing memory module named by its slot, the errors that ended the last boot, and a bad page taken out of use | Works | `/kernel/ras`, radix-sysfs(5) |

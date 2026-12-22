@@ -752,13 +752,12 @@ fn run(_: usize) {
     }
     let polled = slots().any(|slot| slot.port.polled());
     loop {
-        let mut next = sched::now_ns().saturating_add(if polled { POLL_NS } else { u64::MAX / 2 });
-        for slot in slots() {
-            if let Some(deadline) = slot.turn() {
-                next = next.min(deadline);
-            }
+        let look = polled.then(|| sched::now_ns().saturating_add(POLL_NS));
+        let turns = slots().filter_map(Slot::turn);
+        match turns.chain(look).min() {
+            Some(next) => sched::block_until(next, "pcie-hotplug"),
+            None => sched::block("pcie-hotplug"),
         }
-        sched::block_until(next, "pcie-hotplug");
     }
 }
 
