@@ -26,17 +26,17 @@ use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1;
 use wayland_protocols::wp::viewporter::client::wp_viewport;
 use wayland_protocols::xdg::dialog::v1::client::xdg_dialog_v1;
 use wayland_protocols::xdg::shell::client::{xdg_popup, xdg_surface, xdg_toplevel};
-use window_protocols::client::{FrameClock, TitleBar};
+use window_protocols::client::{self, FrameClock, TitleBar};
 use window_protocols::title_bar::{self, bar};
 
 use super::Told;
-use super::access::Access;
+use super::access::{Access, not_sent};
 use super::present::{Acks, Surfaces, Turn, WaylandPresenter};
 use crate::ledger::damaged_rows;
 use crate::present::{Commit, PIXEL, Presenter};
 use crate::{
-    Area, CursorShape, Event, Frame, HintKind, Hints, Limits, PlatformError, Role, Size, WindowId,
-    WindowOptions, WindowState,
+    Area, CursorShape, Event, Frame, HintKind, Hints, Limits, NAME_MOST, PlatformError, Role, Size,
+    WindowId, WindowOptions, WindowState,
 };
 
 /// The scale of a window that was told none, as a number of 120ths:
@@ -278,6 +278,16 @@ impl Told {
             let _ = object.set_above(options.above);
             let _ = say_hints(object, options.hints);
         }
+        if let (Shell::Toplevel(toplevel, _), Some(name)) = (&shell, &options.name) {
+            // Named before its first commit, a window the window server
+            // knows shows where it was.
+            let _ = self.name_toplevel(toplevel, name, backend);
+        }
+        if let (Shell::Toplevel(..), Some(claim)) = (&shell, &options.claim) {
+            // A window server that takes no such request shows the window
+            // as it likes.
+            self.bring_forward(id, &surface, claim.clone(), handle);
+        }
         // A commit with no buffer asks for the first configure.
         surface.commit();
         let acks = Arc::default();
@@ -343,6 +353,37 @@ impl Told {
         self.windows.remove(&id);
     }
 
+    /// Gives the window `id` the lasting name `name`.
+    pub(super) fn name(
+        &self,
+        id: WindowId,
+        name: &str,
+        backend: &Backend,
+    ) -> Result<(), PlatformError> {
+        let window = self.windows.get(&id).ok_or(PlatformError::NoWindow(id))?;
+        let Shell::Toplevel(toplevel, _) = &window.shell else {
+            return Err(PlatformError::Lacks("a name for a popup"));
+        };
+        self.name_toplevel(toplevel, name, backend)
+    }
+
+    /// Gives `toplevel` the lasting name `name`, which a window server
+    /// that knows no windows by name is not told.
+    fn name_toplevel(
+        &self,
+        toplevel: &xdg_toplevel::XdgToplevel,
+        name: &str,
+        backend: &Backend,
+    ) -> Result<(), PlatformError> {
+        let Some((registry, global)) = self.registry.as_ref().zip(self.sessions) else {
+            return Ok(());
+        };
+        if !(1..=NAME_MOST).contains(&name.len()) {
+            return Err(refused("a window's name is empty or too long"));
+        }
+        client::name_window(backend, &registry.id(), global, &toplevel.id(), name).map_err(not_sent)
+    }
+
     /// Gives the window `id` the title `title`.
     pub(super) fn retitle(&self, id: WindowId, title: &str) -> Result<(), PlatformError> {
         let window = self.windows.get(&id).ok_or(PlatformError::NoWindow(id))?;
@@ -385,7 +426,7 @@ impl Told {
 
     /// The window `id`, which is a toplevel or a dialog, with its
     /// xdg_toplevel.
-    fn toplevel_window(
+    pub(super) fn toplevel_window(
         &self,
         id: WindowId,
     ) -> Result<(&Window, &xdg_toplevel::XdgToplevel), PlatformError> {

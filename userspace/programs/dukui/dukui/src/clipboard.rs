@@ -20,9 +20,9 @@ mod exchange;
 mod tests;
 
 use std::cell::RefCell;
-use std::fmt::{self, Write};
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::path::{Path, PathBuf};
+use std::fmt;
+use std::os::unix::ffi::OsStrExt;
+
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -30,7 +30,8 @@ use dukui_platform::{Content, Offer};
 
 pub(crate) use exchange::{Calls, Exchange, Reading, ask, read, read_from};
 
-use crate::{CommandState, Text};
+use crate::file::uri::{escaped, path_of};
+use crate::{CommandState, FileRef, Text};
 
 /// The kinds of data a clipboard holds, each of which is read from
 /// several MIME types.
@@ -158,13 +159,14 @@ impl ClipboardData {
         ClipboardData::of(DataKind::Image, png.into())
     }
 
-    /// Files, by their paths.
+    /// Files: ones the app was given, or its own by [`FileRef::at`].
     #[must_use]
-    pub fn files<P: AsRef<Path>>(paths: impl IntoIterator<Item = P>) -> ClipboardData {
+    pub fn files(files: impl IntoIterator<Item = impl Into<FileRef>>) -> ClipboardData {
         let mut list = Vec::new();
-        for path in paths {
+        for file in files {
+            let path = file.into().path();
             list.extend_from_slice(b"file://");
-            list.extend_from_slice(escaped(path.as_ref().as_os_str().as_bytes()).as_bytes());
+            list.extend_from_slice(escaped(path.as_os_str().as_bytes()).as_bytes());
             // RFC 2483: each URI ends its line with a carriage return and
             // a line feed.
             list.extend_from_slice(b"\r\n");
@@ -274,13 +276,16 @@ impl ClipboardData {
         self.bytes_of(DataKind::Image)
     }
 
-    /// The paths of the files, if it holds files: the `file://` ones of
-    /// its list, in order.
+    /// The files, if it holds files: the `file://` ones of its list, in
+    /// order. Nothing is read, and one the app cannot see gives
+    /// [`FileErrorKind::Denied`](crate::FileErrorKind::Denied) at its first
+    /// call.
     #[must_use]
-    pub fn as_files(&self) -> Option<Vec<PathBuf>> {
+    pub fn as_files(&self) -> Option<Vec<FileRef>> {
         let list = self.words_of(DataKind::Files)?;
         let uris = list.lines().filter(|line| !line.starts_with('#'));
-        Some(uris.filter_map(|line| unescaped(line.strip_prefix("file://")?)).collect())
+        let paths = uris.filter_map(path_of);
+        Some(paths.map(FileRef::handed).collect())
     }
 
     /// What the platform offers: each part as its MIME type.
@@ -353,38 +358,6 @@ impl fmt::Debug for ClipboardData {
             .field("expires", &self.expires)
             .finish_non_exhaustive()
     }
-}
-
-/// Percent-encodes `path` as the path of a `file://` URI.
-fn escaped(path: &[u8]) -> String {
-    let mut encoded = String::new();
-    for byte in path {
-        if byte.is_ascii_alphanumeric() || b"/-._~".contains(byte) {
-            encoded.push(char::from(*byte));
-        } else {
-            let _ = write!(encoded, "%{byte:02X}");
-        }
-    }
-    encoded
-}
-
-/// The path a `file://` URI's path part names, or none when its escapes
-/// are not whole.
-fn unescaped(encoded: &str) -> Option<PathBuf> {
-    let bytes = encoded.as_bytes();
-    let mut path = Vec::with_capacity(bytes.len());
-    let mut at = 0;
-    while at < bytes.len() {
-        if bytes[at] == b'%' {
-            let pair = encoded.get(at + 1..at + 3)?;
-            path.push(u8::from_str_radix(pair, 16).ok()?);
-            at += 3;
-        } else {
-            path.push(bytes[at]);
-            at += 1;
-        }
-    }
-    Some(PathBuf::from(std::ffi::OsString::from_vec(path)))
 }
 
 /// Why `cx.paste` gave no data.

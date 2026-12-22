@@ -218,9 +218,11 @@ impl Component for NotesWindow {
 }
 
 fn notes_app() -> (Runtime, Shared<Library>) {
-    let runtime = App::new("org.dukovo.test")
-        .model(Library::default())
-        .start(Box::new(|| NOW.parse().unwrap()), crate::rng::Rng::seeded(1));
+    let runtime = App::new("org.dukovo.test").model(Library::default()).start(
+        Box::new(|| NOW.parse().unwrap()),
+        crate::rng::Rng::seeded(1),
+        crate::app::Folders::nowhere(),
+    );
     (runtime, Shared::of_app())
 }
 
@@ -571,7 +573,9 @@ fn a_later_chain_that_meets_a_client_s_mark_is_held_for_the_card() {
     runtime.run_until_idle();
     let marks = runtime.marks_on(to_model(&library));
     assert_eq!(marks.len(), 1);
-    assert_eq!((marks[0].first, marks[0].command), ("note.add", "note.add"));
+    let (key, mark) = &marks[0];
+    assert_eq!(key.as_deref(), Some("9"));
+    assert_eq!((&*mark.first, &*mark.command), ("note.add", "note.add"));
 
     let courier = runtime.open_root(Courier { library: library.clone() });
     runtime.run_until_idle();
@@ -770,6 +774,23 @@ fn a_part_starts_before_its_first_view_and_its_holder_hears_its_commands() {
         take_trace(),
         ["leaf.unpoke left", "holder holder.heard", "view holder", "view left", "view right"]
     );
+}
+
+#[test]
+fn a_window_s_file_keeps_no_more_marks_for_its_parts_than_one_component_would() {
+    let mut runtime = Runtime::for_test(NOW);
+    let window = runtime.open_root(holder());
+    runtime.run_until_idle();
+    for part in runtime.parts(window).to_vec() {
+        for _ in 0..10 {
+            let client = Origin::client("Terminal");
+            runtime.send(Address::Instance(part), Box::new(LeafCommand::Poke), client);
+            runtime.run_until_idle();
+        }
+    }
+    let part = runtime.parts(window)[0];
+    let of_part = runtime.marks_on(Address::Instance(part)).len();
+    assert_eq!(runtime.window_marks(window).len(), of_part);
 }
 
 #[test]

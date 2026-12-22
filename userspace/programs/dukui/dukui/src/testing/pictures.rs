@@ -242,6 +242,9 @@ impl TestApp {
         element: Option<u32>,
     ) {
         self.start();
+        // A list's rows are in the picture, where the render thread would
+        // composite them from layers of their own.
+        self.engine_mut().host.draw_flat(true);
         let kept = (self.look.scheme, self.look.text_size, self.direction, self.size);
         for variant in variants.each() {
             let (scheme, text_size, direction) = variant.look();
@@ -270,6 +273,7 @@ impl TestApp {
             });
         }
         (self.look.scheme, self.look.text_size, self.direction, self.size) = kept;
+        self.engine_mut().host.draw_flat(false);
         self.apply_look();
     }
 

@@ -359,7 +359,10 @@ fn without_a_field_the_focus_lands_on_the_default_button() {
 #[test]
 fn enter_in_the_field_presses_the_default_button() {
     let mut app = editor(Shows::Save);
-    app.type_text("notes");
+    for typed in ["n", "o", "t", "e", "s"] {
+        app.type_text(typed);
+    }
+    assert_eq!(app.find(Role::TextField, "Name").value(), "notes");
     app.press("Enter");
     let ran = ran();
     assert_eq!(ran.last(), Some(&"doc.save"), "{ran:?}");

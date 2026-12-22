@@ -1,0 +1,257 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+use std::ffi::OsString;
+use std::fs;
+use std::io::{ErrorKind, Read, Write};
+use std::net::Shutdown;
+use std::os::unix::ffi::OsStringExt;
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use super::single::{self, HandedOver, Joined, Serving};
+use super::{Request, opened};
+use crate::opened::Opened;
+use crate::{FileRef, Origin};
+
+const APP: &str = "org.example.notes";
+const PATIENCE: Duration = Duration::from_secs(20);
+
+/// A folder of the test's own, which goes with it.
+struct Folder(PathBuf);
+
+impl Folder {
+    fn new() -> Folder {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let number = NEXT.fetch_add(1, Ordering::Relaxed);
+        let name = format!("dukui-launch-{}-{number}", std::process::id());
+        let folder = std::env::temp_dir().join(name);
+        fs::create_dir_all(&folder).unwrap();
+        Folder(folder)
+    }
+
+    fn file(&self, name: &str, holds: &str) -> PathBuf {
+        let path = self.0.join(name);
+        fs::write(&path, holds).unwrap();
+        path
+    }
+
+    /// Joins the app as a launch with `request` does.
+    fn join(&self, request: &Request) -> Joined {
+        single::join(&self.0, APP, request, PATIENCE).unwrap()
+    }
+
+    /// The app, as its first launch.
+    fn app(&self) -> Serving {
+        match self.join(&Request::default()) {
+            Joined::App(serving) => serving,
+            Joined::HandedOver => panic!("another process is the app"),
+        }
+    }
+
+    /// Joins the app from another thread, as another process does.
+    fn launch(&self, request: Request) -> thread::JoinHandle<std::io::Result<Joined>> {
+        let folder = self.0.clone();
+        thread::spawn(move || single::join(&folder, APP, &request, PATIENCE))
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The next request that comes to the app.
+fn next(app: &Serving) -> HandedOver {
+    let until = Instant::now() + PATIENCE;
+    loop {
+        if let Some(handed) = app.take().into_iter().next() {
+            return handed;
+        }
+        assert!(Instant::now() < until, "no request came");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn read(arguments: &[&str]) -> (Vec<PathBuf>, Vec<String>) {
+    let opened = opened(arguments.iter().map(OsString::from));
+    let files = opened.files().iter().map(FileRef::path).collect();
+    (files, opened.links().iter().map(ToString::to_string).collect())
+}
+
+#[test]
+fn a_command_line_names_files_and_links_and_leaves_the_app_its_own_arguments() {
+    let folder = Folder::new();
+    let plans = folder.file("Plans 1.txt", "one");
+    let plans_text = plans.to_str().unwrap();
+    let as_link = format!("file://{}", plans_text.replace(' ', "%20"));
+    let (files, links) =
+        read(&["--verbose", plans_text, "notes://today/", &as_link, "-", "--", "-odd.txt"]);
+    let here = std::env::current_dir().unwrap();
+    assert_eq!(files, [plans.clone(), plans, here.join("-odd.txt")]);
+    assert_eq!(links, ["notes://today/"]);
+    // A file is what it is, whatever its name reads as.
+    let odd = folder.0.join("notes:");
+    fs::create_dir_all(odd.join("today")).unwrap();
+    let odd = odd.join("today");
+    assert_eq!(read(&[odd.to_str().unwrap()]), (vec![odd], Vec::new()));
+}
+
+#[test]
+fn a_second_launch_hands_over_its_request_and_the_files_it_could_read() {
+    let folder = Folder::new();
+    let app = folder.app();
+    let plans = folder.file("Plans.txt", "one");
+    let request = Request {
+        opened: opened(
+            [plans.clone().into(), folder.0.join("New\n.txt").into(), "notes://today/".into()]
+                .into_iter(),
+        ),
+        token: Some("a1".into()),
+        by: Origin::Person,
+    };
+    let launch = folder.launch(request.clone());
+    let handed = next(&app);
+    assert_eq!(handed.request, request);
+    // What the launch had open is read whatever became of its path.
+    fs::remove_file(&plans).unwrap();
+    assert_eq!(handed.request.opened.files()[0].read_blocking().unwrap(), b"one");
+    assert!(!launch.is_finished(), "the launch waits until the app took its request");
+    handed.taken();
+    assert!(matches!(launch.join().unwrap().unwrap(), Joined::HandedOver));
+}
+
+#[test]
+fn more_files_than_a_message_takes_all_come() {
+    let folder = Folder::new();
+    let app = folder.app();
+    let paths: Vec<PathBuf> = (0..40).map(|n| folder.file(&format!("{n}"), "x")).collect();
+    let files = paths.iter().map(|path| FileRef::chosen(path.clone())).collect();
+    let opened = Opened { files, links: Vec::new() };
+    let launch = folder.launch(Request { opened, ..Request::default() });
+    let handed = next(&app);
+    let came: Vec<PathBuf> = handed.request.opened.files().iter().map(FileRef::path).collect();
+    assert_eq!(came, paths);
+    handed.taken();
+    launch.join().unwrap().unwrap();
+}
+
+#[test]
+fn a_launch_while_the_app_quits_is_the_app_once_it_has_ended() {
+    let folder = Folder::new();
+    let app = folder.app();
+    let launch = folder.launch(Request::default());
+    // The app quits with the request read and not taken.
+    let handed = next(&app);
+    drop(app);
+    drop(handed);
+    let Joined::App(app) = launch.join().unwrap().unwrap() else { panic!("no one took it") };
+    // It serves the launches after it, as any.
+    let launch = folder.launch(Request::default());
+    next(&app).taken();
+    assert!(matches!(launch.join().unwrap().unwrap(), Joined::HandedOver));
+}
+
+#[test]
+fn a_launch_gives_up_on_an_app_that_does_not_answer() {
+    let folder = Folder::new();
+    let _app = folder.app();
+    let given_up =
+        single::join(&folder.0, APP, &Request::default(), Duration::from_millis(100)).unwrap_err();
+    // Which of the two waits ended it, only the wait knows.
+    assert_eq!(given_up.kind(), ErrorKind::TimedOut);
+}
+
+#[test]
+fn an_app_that_ended_without_tidying_up_is_no_hindrance() {
+    let folder = Folder::new();
+    fs::write(folder.0.join(format!("{APP}.sock")), "").unwrap();
+    fs::write(folder.0.join(format!("{APP}.lock")), "").unwrap();
+    let app = folder.app();
+    drop(app);
+    assert!(!folder.0.join(format!("{APP}.sock")).exists());
+}
+
+#[test]
+fn two_apps_know_nothing_of_each_other() {
+    let folder = Folder::new();
+    let _notes = folder.app();
+    let other =
+        single::join(&folder.0, "org.example.mail", &Request::default(), Duration::ZERO).unwrap();
+    assert!(matches!(other, Joined::App(_)));
+}
+
+/// What the app answers to `bytes`, sent as a request.
+fn answered(folder: &Path, bytes: &[u8]) -> Vec<u8> {
+    let mut stream = UnixStream::connect(folder.join(format!("{APP}.sock"))).unwrap();
+    // The app may have hung up on what it read so far.
+    let _ = stream.write_all(bytes);
+    let _ = stream.shutdown(Shutdown::Write);
+    let mut answer = Vec::new();
+    let _ = stream.read_to_end(&mut answer);
+    answer
+}
+
+#[test]
+fn what_is_no_whole_request_is_not_taken() {
+    let folder = Folder::new();
+    let app = folder.app();
+    let part: [&[u8]; 7] = [
+        b"",
+        b"dukui launch 1\0",
+        b"dukui launch 1\0F/a",
+        b"dukui launch 2\0end\0",
+        // A file that is to come with a descriptor and does not.
+        b"dukui launch 1\0H/a\0end\0",
+        b"dukui launch 1\0Lnowhere\0end\0",
+        b"dukui launch 1\0\0end\0",
+    ];
+    for bytes in part {
+        assert_eq!(answered(&folder.0, bytes), b"", "{bytes:?}");
+    }
+    assert!(app.take().is_empty());
+    // And the app serves on.
+    let launch = folder.launch(Request::default());
+    next(&app).taken();
+    launch.join().unwrap().unwrap();
+}
+
+#[test]
+fn a_name_that_is_no_text_is_handed_over_as_it_is() {
+    let folder = Folder::new();
+    let app = folder.app();
+    let name = folder.0.join(OsString::from_vec(b"\xff.txt".to_vec()));
+    fs::write(&name, "odd").unwrap();
+    let opened = Opened { files: vec![FileRef::chosen(name.clone())], links: Vec::new() };
+    let launch = folder.launch(Request { opened, ..Request::default() });
+    let handed = next(&app);
+    assert_eq!(handed.request.opened.files()[0].path(), name);
+    handed.taken();
+    launch.join().unwrap().unwrap();
+}
+
+#[test]
+fn an_app_takes_requests_of_its_user_and_of_the_system_alone() {
+    assert!(single::may_ask(1000, 1000));
+    assert!(single::may_ask(0, 1000));
+    assert!(!single::may_ask(1001, 1000));
+}
+
+#[test]
+fn a_folder_that_others_write_in_is_refused() {
+    let folder = Folder::new();
+    let ours = folder.0.join("dukui");
+    single::own_folder(&ours).unwrap();
+    single::own_folder(&ours).unwrap();
+    fs::set_permissions(&ours, fs::Permissions::from_mode(0o777)).unwrap();
+    let refused = single::own_folder(&ours).unwrap_err();
+    assert_eq!(refused.kind(), ErrorKind::PermissionDenied);
+    let link = folder.0.join("link");
+    std::os::unix::fs::symlink(&folder.0, &link).unwrap();
+    assert!(single::own_folder(&link).is_err());
+}

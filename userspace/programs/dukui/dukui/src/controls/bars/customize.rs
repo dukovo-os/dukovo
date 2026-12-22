@@ -5,11 +5,10 @@
 //! layouts kept under a bar's name, and the context menu and the dialog
 //! that change them.
 //!
-//! A layout is the keys of the entries a bar shows, in order. It lasts for
-//! the app's life, on the thread of the window, and is keyed by the name
-//! given to `.customizable(name)`; the file the window's state is saved in
-//! comes with the window's second life (`docs/deferred.md`). A key the bar
-//! no longer has drops out when the layout is read.
+//! A layout is the keys of the entries a bar shows, in order. Every window
+//! of its kind has it, in this run of the app and the next ones (`keep.rs`),
+//! and it is keyed by the name given to `.customizable(name)`. A key the
+//! bar no longer has drops out when the layout is read.
 //!
 //! The menu and the dialog are surfaces of the bar's widget. Their buttons
 //! change the layout through a [`Session`] they share with the widget,
@@ -18,19 +17,21 @@
 //! children in the layout's order. Each row of the dialog is keyed by its
 //! entry, so the focus stays on the button it was on as the row moves.
 
-use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::cell::Cell;
+use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use dukui_render::geometry::{Point, Size};
 use dukui_text::{Laid, TextStyle};
 use dukui_tokens::Token;
+use serde::{Deserialize, Serialize};
 
 use crate::access::{self, Action, Role};
 use crate::controls::look::{Face, LookState, Touch, button_face, control_height, from_start};
 use crate::controls::text;
 use crate::element::{Element, ElementKind, IntoElement, Kind, Node};
+use crate::keep;
 use crate::layout::{Arrangement, Length, Space, arrange};
 use crate::render::Painter;
 use crate::style::{Border, Elevation};
@@ -40,8 +41,8 @@ use crate::widget::{
     UpdateCx,
 };
 
-/// How many layouts the thread keeps: one for each customizable bar of
-/// the app, which has a handful.
+/// How many layouts a kind of window keeps: one for each customizable bar
+/// of it, which has a handful.
 const MOST_LAYOUTS: usize = 256;
 
 /// How many entries a layout holds.
@@ -50,21 +51,21 @@ pub(super) const MOST_ENTRIES: usize = 128;
 /// Room between a button's edge and its label.
 const PADDING: f64 = 10.0;
 
-thread_local! {
-    /// The layouts, by the name of the bar they belong to.
-    static LAYOUTS: RefCell<HashMap<String, Vec<String>>> = RefCell::default();
-}
+/// The layouts of the bars of a kind of window, by the bar's name.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub(crate) struct Bars(BTreeMap<String, Vec<String>>);
 
 /// The keys the person left in the bar named `name`, in order; none while
 /// the bar has the layout its app gave it.
 pub(super) fn stored(name: &str) -> Option<Vec<String>> {
-    LAYOUTS.with_borrow(|layouts| layouts.get(name).cloned())
+    keep::with_bars(|Bars(layouts)| layouts.get(name).cloned())
 }
 
 /// Keeps `keys` as the layout of `name`.
 fn store(name: &str, mut keys: Vec<String>) {
     keys.truncate(MOST_ENTRIES);
-    LAYOUTS.with_borrow_mut(|layouts| {
+    keep::with_bars(|Bars(layouts)| {
         if layouts.len() < MOST_LAYOUTS || layouts.contains_key(name) {
             layouts.insert(name.to_owned(), keys);
         }
@@ -73,7 +74,7 @@ fn store(name: &str, mut keys: Vec<String>) {
 
 /// Puts the app's own layout of `name` back.
 pub(super) fn reset(name: &str) {
-    LAYOUTS.with_borrow_mut(|layouts| {
+    keep::with_bars(|Bars(layouts)| {
         layouts.remove(name);
     });
 }

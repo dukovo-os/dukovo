@@ -586,6 +586,8 @@ pub(crate) enum Effect {
     Confirmed(bool),
     /// The person pressed the button of the bar at the window's foot.
     BarPressed,
+    /// The person pressed a button of a notice of DukUI's.
+    NoticeAnswered(crate::host::NoticeAnswer),
     /// A menu item chose a standard command, which goes to the nearest
     /// offer once the menu has closed and the focus is back.
     Standard(Standard),

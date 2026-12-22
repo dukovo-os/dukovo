@@ -106,6 +106,8 @@ pub struct Fired {
     pub bundle: String,
     /// The command's ID, as the app proposed it.
     pub command: String,
+    /// The app's program, which was sent it.
+    pub program: Option<ClientId>,
 }
 
 /// What the person chose of a command before.
@@ -505,7 +507,9 @@ impl Shortcuts {
             let (object, command) = (entry.object.clone(), entry.command.clone());
             self.held.push(Held { object, command, chord: entry.key.chord });
         }
-        Some(Fired { bundle: entry.bundle.clone(), command: entry.command.clone() })
+        let handle = self.display.backend_handle();
+        let program = handle.get_client(entry.object.clone()).ok();
+        Some(Fired { bundle: entry.bundle.clone(), command: entry.command.clone(), program })
     }
 
     /// The key `code` was let go: each shortcut it or a modifier of it

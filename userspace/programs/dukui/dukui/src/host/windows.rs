@@ -14,26 +14,28 @@
 //! loop start that turn at once ([`AppHost::behind`]): when something
 //! shows only after the pointer moves, look there.
 
-use std::any::TypeId;
 use std::io;
 use std::mem;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use dukui_platform::{
-    DragEvent, Event, EventLoop, HintKind, Hints, Key, Limits, Look, Named, Platform,
-    PlatformError, WindowId, WindowOptions,
+    Claim, DragEvent, Event, EventLoop, HintKind, Hints, Key, Limits, Look, Named, Platform,
+    PlatformError, Presenter, WindowId, WindowOptions,
 };
 
 use super::drag::AppDrag;
+use super::notices::Notices;
+use super::saving::{Returning, Saving};
+use super::session::Session;
 use super::{AppHost, Common, WindowHost, lock};
-use crate::component::Component;
 use crate::context;
 use crate::ids::InstanceId;
+use crate::keep;
 use crate::log;
 use crate::render::{RenderThread, Report};
 use crate::runtime::Runtime;
-use crate::window::{MakeRoot, Window, WindowCall, WindowId as PublicId, WindowKind, WindowSpec};
+use crate::window::{WindowCall, WindowId as PublicId, WindowKind, WindowSpec, claim_of};
 use crate::window_tree::env::Shared;
 use crate::window_tree::window_mods::window_mods;
 
@@ -48,44 +50,29 @@ pub(crate) enum AppAsk {
     /// Opens the app's Preferences window, or brings it forward
     /// (`app.preferences`).
     Preferences,
-    /// Closes every window, which ends the app (`app.quit`).
+    /// Opens the app's About window, or brings it forward (`app.about`).
+    About,
+    /// Closes every window as the person's close does, which ends the app
+    /// unless one asks first and stays (`app.quit`).
     Quit,
+    /// Opens the windows that a restore that did not end was to open
+    /// (section 21.3).
+    Restore,
+    /// Restarts the app for the update installed (section 18.2).
+    Restart,
 }
 
-/// A kind of window the app describes in `main`, which it opens at a
-/// command of its own.
-pub(crate) struct OwnWindow {
-    /// Makes a window's component, which starts once it is given the app's
-    /// runtime, and the options the window opens with.
-    make: Box<dyn Fn() -> (MakeRoot, WindowSpec)>,
-    /// The type of its root component, by which `.unique` keys are told
-    /// apart.
-    component: TypeId,
-}
-
-impl OwnWindow {
-    /// The kind of window `make` makes one of each time.
-    pub(crate) fn new<C: Component>(make: impl Fn() -> Window<C> + 'static) -> OwnWindow {
-        let make = move || {
-            let (component, spec) = make().into_parts();
-            let root: MakeRoot =
-                Box::new(move |runtime: &mut Runtime| runtime.open_root(component));
-            (root, spec)
-        };
-        OwnWindow { make: Box::new(make), component: TypeId::of::<C>() }
-    }
-}
-
-/// The windows an app describes in `main`.
-pub(crate) struct OwnWindows {
-    /// The kind the app opens with, which `app.new-window` opens more of.
-    pub(crate) first: OwnWindow,
-    /// Whether the app has one window of its first kind at most
-    /// (`.single_window()`).
-    pub(crate) single: bool,
-    /// The Preferences window, for an app that has one, which is
-    /// `.unique(())`.
-    pub(crate) preferences: Option<OwnWindow>,
+/// How a window comes to open.
+#[derive(Default)]
+pub(super) struct Opening {
+    /// The root of the window it belongs to, for an `.owned()` one.
+    pub(super) owner: Option<InstanceId>,
+    /// What it was as the app's last run ended, for a window that opens
+    /// again.
+    pub(super) returning: Option<Returning>,
+    /// On whose behalf it comes forward; with none the window server
+    /// shows it as a program's first.
+    pub(super) claim: Option<Claim>,
 }
 
 impl<P: Platform> Common<P> {
@@ -115,15 +102,7 @@ impl<P: Platform> AppHost<P> {
         clock: fn() -> u64,
     ) -> Result<AppHost<P>, PlatformError> {
         let event_loop = EventLoop::new()?;
-        let reports: Arc<Mutex<Vec<Report>>> = Arc::default();
-        let render = {
-            let (reports, waker) = (Arc::clone(&reports), event_loop.waker());
-            let tell = move |report| {
-                lock(&reports).push(report);
-                waker.wake();
-            };
-            RenderThread::start(platform.presenter()?, Box::new(tell))?
-        };
+        let (render, reports) = render_with(platform.presenter()?, &event_loop)?;
         runtime.wake_with(event_loop.waker());
         shared.pictures.attach(event_loop.waker());
         runtime.attach_clipboard(platform.clipboard());
@@ -138,6 +117,8 @@ impl<P: Platform> AppHost<P> {
             clock,
             asks: Vec::new(),
             batches: 0,
+            outbox: None,
+            notices: Notices::default(),
             drag: None,
             open_windows: 0,
             new_window: false,
@@ -152,6 +133,11 @@ impl<P: Platform> AppHost<P> {
             windows: Vec::new(),
             options,
             own: None,
+            saving: Saving::default(),
+            away: None,
+            session: Session::default(),
+            leaving: None,
+            serving: None,
             peeked: 0,
             #[cfg(feature = "testing")]
             selected: None,
@@ -172,69 +158,33 @@ impl<P: Platform> AppHost<P> {
         clock: fn() -> u64,
     ) -> Result<AppHost<P>, PlatformError> {
         let mut host = AppHost::start(platform, runtime, shared, options, clock)?;
-        host.open_window(PublicId::new(), root, &WindowSpec::default(), None)?;
+        host.open_window(PublicId::new(), root, &WindowSpec::default(), Opening::default())?;
         Ok(host)
-    }
-
-    /// Opens the app's first window, of the first kind of `own`, whose
-    /// windows the app's own commands open from then on.
-    ///
-    /// # Errors
-    ///
-    /// When the window server is gone or lacks what a window needs.
-    pub(crate) fn open_first(&mut self, own: OwnWindows) -> Result<(), PlatformError> {
-        self.app.new_window = !own.single;
-        self.app.preferences = own.preferences.is_some();
-        self.own = Some(own);
-        self.open_own(|own| Some(&own.first))
-    }
-
-    /// Opens a window of the kind `which` names of those the app
-    /// describes in `main`, or brings forward the open one of a kind there
-    /// is one of.
-    ///
-    /// # Errors
-    ///
-    /// When the window server is gone or lacks what a window needs.
-    fn open_own(
-        &mut self,
-        which: fn(&OwnWindows) -> Option<&OwnWindow>,
-    ) -> Result<(), PlatformError> {
-        let Some(own) = self.own.as_ref().and_then(which) else { return Ok(()) };
-        let component = own.component;
-        let (make, spec) = (own.make)();
-        if let Some(open) =
-            spec.unique.as_ref().and_then(|key| context::unique_window(component, key))
-        {
-            self.bring_forward(open);
-            return Ok(());
-        }
-        let public = PublicId::new();
-        context::window_asked(public, component, spec.unique.clone());
-        let root = make(&mut self.app.runtime);
-        self.open_window(public, root, &spec, None)
     }
 
     /// Opens the window `public` showing `root`, as `spec` asks, owned by
     /// the window whose root is `owner` if it is open, and shows its first
-    /// view. The window closes its root's components if it cannot open.
+    /// view, as it was left in the app's last run if it is `returning`
+    /// from it. The window closes its root's components if it cannot open.
     ///
     /// # Errors
     ///
-    /// When the window server is gone or lacks what a window needs.
-    fn open_window(
+    /// When the window server lacks what a window needs.
+    pub(super) fn open_window(
         &mut self,
         public: PublicId,
         root: InstanceId,
         spec: &WindowSpec,
-        owner: Option<InstanceId>,
+        Opening { owner, returning, claim }: Opening,
     ) -> Result<(), PlatformError> {
+        let (lasting, place, here) = self.lasting(root, spec, returning);
+        let named = self.window_name(&lasting);
         let owner = owner
             .and_then(|owner| self.windows.iter().find(|window| window.root == owner))
             .map(|window| (window.public, window.id));
         self.windows_changed();
-        let options = (&self.options, spec);
-        let mut window = match WindowHost::open(&mut self.app, public, root, owner, options) {
+        let base = WindowOptions { name: named, claim, ..self.options.clone() };
+        let mut window = match WindowHost::open(&mut self.app, public, root, owner, (&base, spec)) {
             Ok(window) => window,
             Err(error) => {
                 self.app.runtime.close_root(root);
@@ -252,6 +202,10 @@ impl<P: Platform> AppHost<P> {
                 window.retheme(&mut self.app);
             }
         }
+        self.app.runtime.set_window_tables(root, here.clone());
+        window.tree.return_to(place);
+        window.here = here;
+        window.lasting = lasting;
         self.app.run_batch();
         window.enter();
         window.after_batch(&mut self.app);
@@ -283,23 +237,18 @@ impl<P: Platform> AppHost<P> {
     ///
     /// # Errors
     ///
-    /// When the window server goes, or the render thread fails.
+    /// When there is no window server for too long, or the render thread
+    /// fails.
     pub(crate) fn run(&mut self) -> Result<(), PlatformError> {
         while self.open_count() > 0 {
             let left = self.wake_in();
-            let timer = self.app.event_loop.at(Instant::now() + left);
-            self.app.event_loop.wait_with(&mut self.app.platform, &mut [])?;
-            self.app.event_loop.cancel(timer);
+            self.wait(Instant::now() + left)?;
             self.turn()?;
         }
-        self.app.runtime.quit();
-        // The pastes still being read have no window to go to.
-        self.windows.clear();
-        while self.app.runtime.tasks_left() > 0 {
-            self.app.event_loop.wait(&mut [], None)?;
-            self.app.run_batch();
+        if self.leaving.is_none() {
+            self.save_at_quit();
         }
-        Ok(())
+        self.finish()
     }
 
     /// How long the loop may sleep: not at all while the last turn left
@@ -319,7 +268,14 @@ impl<P: Platform> AppHost<P> {
             }
         }
         let animation = self.app.shared.pictures.next_frame_in();
-        for sooner in animation.into_iter().chain(self.app.runtime.clipboard_expires_in()) {
+        let stored = self.app.runtime.store().wake_in(now);
+        let expires = self.app.runtime.clipboard_expires_in();
+        let notified = self.app.runtime.notification_due_in();
+        let own = self.saving_due().into_iter().chain(self.connection_due());
+        let own = own.chain(self.leaving_due());
+        let own = own.map(|due| Duration::from_nanos(due.saturating_sub(now)));
+        for sooner in animation.into_iter().chain(expires).chain(notified).chain(stored).chain(own)
+        {
             left = left.min(sooner);
         }
         if self.peek_waits() {
@@ -335,17 +291,22 @@ impl<P: Platform> AppHost<P> {
     ///
     /// # Errors
     ///
-    /// When the render thread found the window server gone, or failed.
+    /// When there is no window server for too long, or the render thread
+    /// failed.
     pub(crate) fn turn(&mut self) -> Result<(), PlatformError> {
         let woke = (self.app.clock)();
         for window in &mut self.windows {
             window.begin_turn(&mut self.app, woke);
         }
         for event in self.app.platform.events() {
-            self.route(event);
+            match event {
+                Event::Connected => self.connected()?,
+                event => self.route(event),
+            }
             // A key that follows Quit is not for the windows it closed.
-            self.carry_out_asks()?;
+            self.carry_out_asks();
         }
+        self.answer_launches();
         self.read_reports()?;
         for window in &mut self.windows {
             window.enter();
@@ -354,12 +315,18 @@ impl<P: Platform> AppHost<P> {
         self.deliver_pictures();
         self.peek_hidden(woke);
         self.run_batch();
-        self.settle_windows()?;
+        self.settle_windows();
         let now = (self.app.clock)();
+        self.turn_connection(now)?;
+        self.turn_saving(now);
+        self.app.runtime.turn_stored(now);
+        self.show_notices();
         for window in &mut self.windows {
             window.enter();
             window.end_turn(&mut self.app, now);
         }
+        self.turn_closing();
+        self.turn_leaving(now);
         Ok(())
     }
 
@@ -367,6 +334,8 @@ impl<P: Platform> AppHost<P> {
     /// out what their widgets asked.
     fn run_batch(&mut self) {
         self.app.run_batch();
+        self.post_notifications();
+        self.refuse_sign_in();
         for window in &mut self.windows {
             window.enter();
             window.after_batch(&mut self.app);
@@ -377,19 +346,15 @@ impl<P: Platform> AppHost<P> {
     /// that closed go, until nothing more of the windows is to change:
     /// a window that opens may ask for another, and one that closes takes
     /// those it owns.
-    ///
-    /// # Errors
-    ///
-    /// When the window server is gone.
-    fn settle_windows(&mut self) -> Result<(), PlatformError> {
+    fn settle_windows(&mut self) {
         loop {
-            self.carry_out_asks()?;
+            self.carry_out_asks();
             for (from, call) in self.app.runtime.take_window_calls() {
-                self.carry_out(from, call)?;
+                self.carry_out(from, call);
             }
             self.retire_closed();
             if !self.behind() {
-                return Ok(());
+                return;
             }
             self.run_batch();
         }
@@ -421,6 +386,9 @@ impl<P: Platform> AppHost<P> {
                 }
             }
             Event::Shortcut(told) => self.global_shortcut(told),
+            Event::SigningOut { serial, forced } => self.signing_out(serial, forced),
+            Event::SignOutCanceled { serial } => self.sign_out_canceled(serial),
+            Event::Updated { version } => self.app.notices.updated(version),
             event => {
                 let Some(window) = window_of(&event) else { return };
                 if let Some(index) = self.index_showing(window) {
@@ -452,45 +420,42 @@ impl<P: Platform> AppHost<P> {
     }
 
     /// How many of the app's windows are open.
-    fn open_count(&self) -> usize {
+    pub(super) fn open_count(&self) -> usize {
         self.windows.iter().filter(|window| window.open).count()
     }
 
     /// Carries out what the windows asked of the app.
-    fn carry_out_asks(&mut self) -> Result<(), PlatformError> {
+    fn carry_out_asks(&mut self) {
         for ask in mem::take(&mut self.app.asks) {
             match ask {
-                AppAsk::Quit => {
-                    for window in &mut self.windows {
-                        if window.open {
-                            window.enter();
-                            window.close(&mut self.app);
-                        }
-                    }
+                AppAsk::Quit => self.close_every_window(),
+                AppAsk::NewWindow => {
+                    or_logged(self.open_own(|own| Some(&own.first), Some(Claim::Person)));
                 }
-                AppAsk::NewWindow => unless_gone(self.open_own(|own| Some(&own.first)))?,
                 AppAsk::Preferences => {
-                    unless_gone(self.open_own(|own| own.preferences.as_ref()))?;
+                    or_logged(self.open_own(|own| own.preferences.as_ref(), Some(Claim::Person)));
                 }
+                AppAsk::About => {
+                    or_logged(self.open_own(|own| Some(&own.about), Some(Claim::Person)));
+                }
+                AppAsk::Restore => self.restore_held(),
+                AppAsk::Restart => self.restart(),
             }
         }
-        Ok(())
     }
 
     /// Opens, brings forward or closes a window as `call` asks, from a
     /// component of the window whose root is `from`.
-    ///
-    /// # Errors
-    ///
-    /// When the window server is gone.
-    fn carry_out(&mut self, from: InstanceId, call: WindowCall) -> Result<(), PlatformError> {
+    fn carry_out(&mut self, from: InstanceId, call: WindowCall) {
         match call {
-            WindowCall::Open { id, make, spec, .. } => {
+            WindowCall::Open { id, make, spec, origin } => {
                 let root = make(&mut self.app.runtime);
                 let owner = spec.owned.then_some(from);
-                return unless_gone(self.open_window(id, root, &spec, owner));
+                let claim = Some(claim_of(&origin));
+                let opening = Opening { owner, claim, returning: None };
+                or_logged(self.open_window(id, root, &spec, opening));
             }
-            WindowCall::Focus { id, .. } => self.bring_forward(id),
+            WindowCall::Focus { id, origin } => self.bring_forward(id, claim_of(&origin)),
             WindowCall::Close(None) => {
                 if let Some(window) = self.windows.iter_mut().find(|w| w.open && w.root == from) {
                     window.enter();
@@ -504,7 +469,6 @@ impl<P: Platform> AppHost<P> {
                 }
             }
         }
-        Ok(())
     }
 
     /// windowd's drag of the app's does `event` over the app's `surface`:
@@ -539,7 +503,7 @@ impl<P: Platform> AppHost<P> {
     /// windowd's drag of the app's ended. One that was dropped told its
     /// source already; any other tells it, in the window it began in,
     /// that nothing was dropped.
-    fn drag_ended(&mut self) {
+    pub(super) fn drag_ended(&mut self) {
         self.recall_drag(|_| false);
         let Some(AppDrag { from, session: Some(session), .. }) = self.app.drag.take() else {
             return;
@@ -574,17 +538,18 @@ impl<P: Platform> AppHost<P> {
         }
     }
 
-    /// Brings the open window `id` in front of the others.
-    fn bring_forward(&mut self, id: PublicId) {
+    /// Brings the open window `id` in front of the others, on behalf of
+    /// whom `claim` says.
+    pub(super) fn bring_forward(&mut self, id: PublicId, claim: Claim) {
         let Some(window) = self.windows.iter().find(|w| w.open && w.public == id) else { return };
-        if let Err(error) = self.app.platform.activate(window.id) {
+        if let Err(error) = self.app.platform.activate(window.id, claim) {
             log::debug(format_args!("the window could not be brought forward: {error}"));
         }
     }
 
     /// Lets the windows that closed go, with the windows they own, and
     /// rebuilds the views that read whether a window is open.
-    fn retire_closed(&mut self) {
+    pub(super) fn retire_closed(&mut self) {
         loop {
             let open: Vec<PublicId> =
                 self.windows.iter().filter(|w| w.open).map(|w| w.public).collect();
@@ -607,7 +572,8 @@ impl<P: Platform> AppHost<P> {
         if closed.is_empty() {
             return;
         }
-        for window in closed {
+        for mut window in closed {
+            self.keep_place(&mut window);
             context::window_gone(window.public);
             if self.app.drag.as_ref().is_some_and(|drag| window.shows_window(drag.from)) {
                 // The drag's source is gone, and what it dragged with it.
@@ -626,12 +592,15 @@ impl<P: Platform> AppHost<P> {
     ///
     /// # Errors
     ///
-    /// When the render thread found the window server gone, or failed.
+    /// When the render thread failed.
     fn read_reports(&mut self) -> Result<(), PlatformError> {
         let reports = mem::take(&mut *lock(&self.app.reports));
         for report in reports {
             let window = match &report {
-                Report::Gone => return Err(PlatformError::Gone),
+                Report::Gone => {
+                    self.connection_ended(&PlatformError::Gone);
+                    return Ok(());
+                }
                 Report::Failed(None, why) => {
                     return Err(PlatformError::Io(io::Error::other(format!(
                         "the render thread failed: {why}"
@@ -694,24 +663,39 @@ impl<P: Platform> AppHost<P> {
     }
 }
 
-/// `opened`, with a window that could not open said in the app's log: the
-/// app goes on without it, unless the window server is gone.
-fn unless_gone(opened: Result<(), PlatformError>) -> Result<(), PlatformError> {
-    match opened {
-        Err(PlatformError::Gone) => Err(PlatformError::Gone),
-        Err(error) => {
-            log::info(format_args!("a window could not open: {error}"));
-            Ok(())
-        }
-        Ok(()) => Ok(()),
+/// The render thread that draws with `presenter`, and what it reports, each
+/// report waking `event_loop`.
+///
+/// # Errors
+///
+/// When the thread or its wake-up pipe cannot be made.
+pub(super) fn render_with(
+    presenter: Box<dyn Presenter>,
+    event_loop: &EventLoop,
+) -> io::Result<(RenderThread, Arc<Mutex<Vec<Report>>>)> {
+    let reports: Arc<Mutex<Vec<Report>>> = Arc::default();
+    let (told, waker) = (Arc::clone(&reports), event_loop.waker());
+    let tell = move |report| {
+        lock(&told).push(report);
+        waker.wake();
+    };
+    Ok((RenderThread::start(presenter, Box::new(tell))?, reports))
+}
+
+/// Says in the app's log that a window could not open, if it could not:
+/// the app goes on without it.
+pub(super) fn or_logged(opened: Result<(), PlatformError>) {
+    if let Err(error) = opened {
+        log::info(format_args!("a window could not open: {error}"));
     }
 }
 
 impl WindowHost {
-    /// Puts the window's size class and idiom in place for what it
-    /// builds or handles next.
+    /// Puts the window's size class and idiom, and what it keeps of its
+    /// views' arrangement, in place for what it builds or handles next.
     pub(super) fn enter(&self) {
         crate::system::enter_window(self.class.0, self.class.1);
+        keep::enter(&self.here);
     }
 
     /// Runs a batch of the app's runtime and shows what it changed of the
@@ -905,11 +889,18 @@ fn window_of(event: &Event) -> Option<WindowId> {
         | Event::ShowCanceled(window) => Some(*window),
         Event::Pointer(pointer) => Some(pointer.window),
         Event::Key(key) => Some(key.window),
-        Event::Look(_) | Event::Clipboard(_) | Event::Shortcut(_) | Event::DragEnded { .. } => None,
+        Event::Connected
+        | Event::Look(_)
+        | Event::Clipboard(_)
+        | Event::Shortcut(_)
+        | Event::DragEnded { .. }
+        | Event::SigningOut { .. }
+        | Event::SignOutCanceled { .. }
+        | Event::Updated { .. } => None,
     }
 }
 
 /// Nanoseconds of `time`, as many as a `u64` holds.
-fn nanos(time: Duration) -> u64 {
+pub(super) fn nanos(time: Duration) -> u64 {
     u64::try_from(time.as_nanos()).unwrap_or(u64::MAX)
 }

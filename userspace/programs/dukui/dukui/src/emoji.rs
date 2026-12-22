@@ -14,14 +14,16 @@
 //! `cx.pick_emoji`'s `make` builds.
 //!
 //! What the person picked lately and their skin tone are [`Remembered`] by
-//! the app's runtime, for every window of the app, and last as long as it
-//! runs; no file holds them. When the picker misses an emoji, start with
+//! the app's runtime, for every window of the app, and kept between its
+//! runs in a file of DukUI's own (`stored.rs`). A private window's picks
+//! are not remembered. When the picker misses an emoji, start with
 //! `data/emoji/en.txt`; when it opens in the wrong place, with
 //! `WindowTree::focused_caret`.
 
 mod data;
 mod layer;
 mod picker;
+mod stored;
 #[cfg(test)]
 mod tests;
 
@@ -32,6 +34,7 @@ use crate::Commands;
 use crate::chain::Chain;
 use crate::command::AnyCommand;
 use crate::ids::Address;
+use crate::stored::store::FileId;
 
 pub(crate) use data::{Tone, data};
 pub(crate) use layer::{ANCHOR_GAP, Glyph, ListLine, overlay};
@@ -46,6 +49,8 @@ pub(crate) struct Remembered {
     /// The picks, the latest first.
     recent: Vec<String>,
     tone: Tone,
+    /// The file that keeps them, once the app read it.
+    file: Option<FileId>,
 }
 
 impl Remembered {
@@ -92,14 +97,15 @@ impl Pick {
     }
 
     /// The chain that asked.
-    pub(crate) fn chain(&self) -> &Chain {
+    pub(crate) fn chain(&self) -> &Arc<Chain> {
         &self.chain
     }
 
     /// The owner the answer goes to, and the answer: the command built from
-    /// `text`, the emoji picked, or from none when the picker closed.
-    pub(crate) fn answer(self, text: Option<String>) -> (Address, Box<dyn AnyCommand>) {
-        (self.to, (self.make)(text))
+    /// `text`, the emoji picked, or from none when the picker closed. The
+    /// last is the chain that asked.
+    pub(crate) fn answer(self, text: Option<String>) -> (Address, Box<dyn AnyCommand>, Arc<Chain>) {
+        (self.to, (self.make)(text), self.chain)
     }
 }
 

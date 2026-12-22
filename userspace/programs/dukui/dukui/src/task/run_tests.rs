@@ -217,9 +217,11 @@ impl Model for Jobs {
 }
 
 fn jobs() -> (Runtime, Shared<Jobs>) {
-    let runtime = App::new("org.dukovo.test")
-        .model(Jobs::default())
-        .start(Box::new(|| "2026-12-12T12:00:00Z".parse().unwrap()), crate::rng::Rng::seeded(1));
+    let runtime = App::new("org.dukovo.test").model(Jobs::default()).start(
+        Box::new(|| "2026-12-12T12:00:00Z".parse().unwrap()),
+        crate::rng::Rng::seeded(1),
+        crate::app::Folders::nowhere(),
+    );
     (runtime, Shared::of_app())
 }
 

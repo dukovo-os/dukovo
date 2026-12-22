@@ -367,8 +367,9 @@ impl Reader {
     }
 
     /// Does what the reader asked with `request`. Returns whether what
-    /// the screens show changed with it.
-    fn asked(&mut self, request: &Message<ObjectId, OwnedFd>) -> bool {
+    /// the screens show changed with it, and the window whose program was
+    /// asked to do something for the person.
+    fn asked(&mut self, request: &Message<ObjectId, OwnedFd>) -> (bool, Option<Window>) {
         match (request.opcode, &request.args[..]) {
             (request::READ, &[Argument::Uint(number), Argument::Uint(serial)]) => {
                 let window = self.known.iter().find(|known| known.number == number);
@@ -419,7 +420,7 @@ impl Reader {
             ) => {
                 // The actions with an argument come by `act_on`.
                 let action = Action::of(action).filter(|action| !action.has_argument());
-                self.act(number, node, action, c"");
+                return (false, self.act(number, node, action, c""));
             }
             (
                 request::ACT_ON,
@@ -431,7 +432,7 @@ impl Reader {
                 ],
             ) => {
                 let action = Action::of(*action).filter(|action| action.has_argument());
-                self.act(*number, *node, action, argument);
+                return (false, self.act(*number, *node, action, argument));
             }
             (
                 request::MARK,
@@ -449,21 +450,28 @@ impl Reader {
                     (near(width), near(height)).into(),
                 );
                 let mark = (!area.is_empty()).then_some((number, area));
-                return core::mem::replace(&mut self.mark, mark) != mark;
+                return (core::mem::replace(&mut self.mark, mark) != mark, None);
             }
-            (request::NO_MARK, []) => return self.mark.take().is_some(),
+            (request::NO_MARK, []) => return (self.mark.take().is_some(), None),
             _ => {}
         }
-        false
+        (false, None)
     }
 
     /// Asks the program of the window `number` to do `action`, if it is
-    /// one, with the node `node`, and `argument`.
-    fn act(&self, number: u32, node: u32, action: Option<Action>, argument: &CStr) {
-        let Some(action) = action else { return };
-        if let Some(known) = self.known.iter().find(|known| known.number == number) {
-            Accessible::of(&known.window).act(&self.display, node, action, argument);
-        }
+    /// one, with the node `node`, and `argument`. Returns the window it
+    /// was asked of.
+    fn act(
+        &self,
+        number: u32,
+        node: u32,
+        action: Option<Action>,
+        argument: &CStr,
+    ) -> Option<Window> {
+        let action = action?;
+        let known = self.known.iter().find(|known| known.number == number)?;
+        Accessible::of(&known.window).act(&self.display, node, action, argument);
+        Some(known.window.clone())
     }
 
     /// Tells the reader of the windows of `windows` it was not told
@@ -650,9 +658,12 @@ impl ObjectData<Shell> for Global {
         _client: ClientId,
         request: Message<ObjectId, OwnedFd>,
     ) -> Option<Arc<dyn ObjectData<Shell>>> {
-        if shell.reader.object.as_ref() == Some(&request.sender_id) && shell.reader.asked(&request)
-        {
-            shell.changed.windows = true;
+        if shell.reader.object.as_ref() == Some(&request.sender_id) {
+            let (shows, acted) = shell.reader.asked(&request);
+            shell.changed.windows |= shows;
+            if let Some(window) = acted {
+                shell.brought_to(&window);
+            }
         }
         None
     }

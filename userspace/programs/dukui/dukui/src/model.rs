@@ -142,6 +142,14 @@ impl<T: Model> Shared<T> {
         self.0.id
     }
 
+    /// Copies the model, for its stored file.
+    pub(crate) fn copy(&self) -> T
+    where
+        T: Clone,
+    {
+        self.0.state().clone()
+    }
+
     /// The app's own model, made when the app starts.
     pub(crate) fn of_app_value(model: T) -> (Shared<T>, Rc<dyn AnyModel>) {
         let cell = Rc::new(ModelCell { id: ModelId::new(), state: RefCell::new(model) });
@@ -185,7 +193,6 @@ pub(crate) trait AnyModel: 'static {
     /// The commands of its group a key reaches without an offer.
     fn keyed(&self) -> Vec<crate::command::ErasedKeyed>;
     /// The type of its command group, which a test's `run` is sent by.
-    #[cfg(feature = "testing")]
     fn group(&self) -> std::any::TypeId;
 }
 
@@ -247,7 +254,6 @@ impl<T: Model> AnyModel for ModelCell<T> {
         cx.into_core()
     }
 
-    #[cfg(feature = "testing")]
     fn group(&self) -> std::any::TypeId {
         std::any::TypeId::of::<T::Command>()
     }

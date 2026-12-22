@@ -110,6 +110,12 @@ impl WindowTree {
     /// Gives the focus to the widget at `path`, or takes it from every
     /// widget. Returns the move when the focus is somewhere else now.
     pub(crate) fn set_focus(&mut self, path: Option<Vec<usize>>) -> Option<Moved> {
+        self.give_focus(path, true)
+    }
+
+    /// Gives the focus as [`WindowTree::set_focus`] does, scrolling what
+    /// takes it into sight only if `reveals`.
+    fn give_focus(&mut self, path: Option<Vec<usize>>, reveals: bool) -> Option<Moved> {
         if path == self.focus.path {
             return None;
         }
@@ -121,7 +127,9 @@ impl WindowTree {
         if let Some(path) = &path {
             self.remember(path);
             // What takes the focus scrolls into sight (section 11.6).
-            self.reveal(path);
+            if reveals {
+                self.reveal(path);
+            }
         }
         self.repaint_focus();
         Some(Moved { from, to: path, chooses: false })
@@ -216,9 +224,15 @@ impl WindowTree {
         Some(if forward { Step::Forward } else { Step::Backward })
     }
 
-    /// Gives the focus its place when the window first shows: the widget
-    /// marked `.initial_focus()`, else the first stop.
+    /// Gives the focus its place when the window first shows: where it was
+    /// in the window's last run, else the widget marked
+    /// `.initial_focus()`, else the first stop.
     pub(crate) fn focus_first(&mut self) -> Option<Moved> {
+        // The window's scrolls are where the last run left them, which the
+        // focus may have been scrolled out of.
+        if let Some(target) = self.returning_focus() {
+            return self.give_focus(Some(target), false);
+        }
         let target =
             self.marked_within(&[]).or_else(|| self.stops().first().map(|s| s.landing.clone()))?;
         self.set_focus(Some(target))

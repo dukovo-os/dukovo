@@ -64,8 +64,7 @@ impl WindowHost {
     ) -> (Option<Vec<Offered>>, Option<Vec<Option<TokenLook>>>) {
         let nothing = (ask.query.as_ref().map(|_| Vec::new()), ask.looks.then(Vec::new));
         let Some(view) = self.view.clone() else { return nothing };
-        let Some(in_view) = self.view_path_of(path) else { return nothing };
-        let owner = owner_at(&view, self.root, &in_view);
+        let owner = owner_at(&view, self.root, path);
         let source = std::rc::Rc::clone(&ask.source);
         let (query, looks) = (ask.query.clone(), ask.looks);
         let made = app.runtime.with_component(owner, |component| {
