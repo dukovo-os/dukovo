@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+-->
+<protocol name="dukovo_power_v1">
+  <copyright>
+    Copyright 2026 The Dukovo contributors.
+
+    Licensed under the Apache License, Version 2.0, or the MIT license,
+    at your option.
+  </copyright>
+
+  <description summary="the machine's power, for every program">
+    A program does better by its person when it knows a little of the
+    machine's power: it draws less on a battery, and once the machine
+    has slept it looks again at whatever went on without it, such as
+    the time, a calendar or a server. The window server hears both from
+    the graphical sign-in and tells every program that asks.
+
+    dukovo-power(7) describes it for a program's author.
+  </description>
+
+  <interface name="dukovo_power_v1" version="1">
+    <description summary="the machine's power">
+      The global every program of the desktop may bind.
+    </description>
+
+    <enum name="source">
+      <description summary="what powers the machine"/>
+      <entry name="mains" value="0" summary="an adapter, or a machine with no battery"/>
+      <entry name="battery" value="1" summary="its battery"/>
+    </enum>
+
+    <enum name="use">
+      <description summary="how much power the machine is to use">
+        While the machine saves power a program leaves out what the
+        person does not miss: work that can wait, animation that only
+        decorates, a refresh more often than needed.
+      </description>
+      <entry name="normal" value="0" summary="as much as the work takes"/>
+      <entry name="saving" value="1" summary="as little as possible"/>
+    </enum>
+
+    <request name="destroy" type="destructor">
+      <description summary="stop hearing of the power">
+        The window server sends nothing more to the object.
+      </description>
+    </request>
+
+    <event name="state">
+      <description summary="where the power comes from and how it is used">
+        Sent when a program binds the global, and again when either
+        value changes. A program takes a use this version does not name
+        for normal.
+      </description>
+      <arg name="source" type="uint" enum="source"/>
+      <arg name="use" type="uint" enum="use"/>
+    </event>
+
+    <event name="sleep">
+      <description summary="the machine is about to sleep">
+        The machine sleeps a moment from now, and every program stops
+        where it is until it wakes. Nothing waits for an answer: a
+        program that is in the middle of something goes on with it
+        afterwards. It is the time to tell a server that the person is
+        away, or to pause what plays.
+
+        A sleep that something called off is followed by wake as any
+        other, with 0 seconds.
+      </description>
+    </event>
+
+    <event name="wake">
+      <description summary="the machine woke">
+        The machine slept for this many seconds. CLOCK_MONOTONIC stood
+        still meanwhile, and so did every timer on it; the time of day
+        and CLOCK_BOOTTIME went on.
+      </description>
+      <arg name="seconds" type="uint"/>
+    </event>
+  </interface>
+</protocol>

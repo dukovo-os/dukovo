@@ -175,6 +175,26 @@ pub fn stop(who: &str) -> bool {
     true
 }
 
+/// Stops a running watchdog while the machine sleeps, when nobody pets it;
+/// [`resume`] starts it again. Returns whether it ran.
+pub fn pause() -> bool {
+    let Some(provider) = provider() else { return false };
+    let state = STATE.lock();
+    if state.0 {
+        provider_stop(provider);
+    }
+    state.0
+}
+
+/// Starts the watchdog [`pause`] stopped, with the timeout it had.
+pub fn resume() {
+    let Some(provider) = provider() else { return };
+    let mut state = STATE.lock();
+    if state.0 {
+        state.1 = provider_start(provider, state.1, false);
+    }
+}
+
 /// Before the machine ends: when it `halts`, stops the watchdog, so the
 /// machine stays halted; otherwise gives a running one its longest
 /// timeout, up to [`ENDING_SECONDS`].

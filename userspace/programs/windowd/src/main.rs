@@ -66,6 +66,7 @@ mod picker;
 mod picture;
 mod places;
 mod pointer;
+mod power;
 mod reader;
 mod scene;
 mod screen_link;

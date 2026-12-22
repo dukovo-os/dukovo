@@ -27,7 +27,7 @@ use alloc::string::String;
 
 use spark_api::show::Show;
 
-use super::{CONNECTIONS_MAX, Supervisor, show};
+use super::{CONNECTIONS_MAX, Supervisor, show, sleep};
 
 /// The read socket, beneath the root.
 pub(super) const SOCKET: &str = "system/live/spark/read";
@@ -47,6 +47,8 @@ pub(super) enum Door {
     Certd,
     /// The read socket: `status` and `show`, from anyone.
     Read,
+    /// The power socket: the machine's sleep (ADR 1182).
+    Power,
 }
 
 impl Door {
@@ -56,6 +58,7 @@ impl Door {
             Door::Control => CONNECTIONS_MAX,
             Door::Certd => 1,
             Door::Read => ROOM,
+            Door::Power => sleep::ROOM,
         }
     }
 }

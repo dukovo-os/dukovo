@@ -85,6 +85,8 @@ extern const struct dukovo_clock_offsets dukovo_clock_offsets __attribute__((vis
 struct reading {
 	/* The monotonic clock. */
 	uint64_t now;
+	/* For how long it has stood still. */
+	uint64_t stood;
 	uint64_t wall_known;
 	int64_t wall_offset;
 	uint64_t wall_slew_start;
@@ -115,6 +117,7 @@ static int read_page(struct reading *out) {
 		out->wall_offset = FIELD(wall_offset);
 		out->wall_slew_start = FIELD(wall_slew_start);
 		out->wall_slew = FIELD(wall_slew);
+		out->stood = FIELD(stood);
 		uint64_t ticks = counter();
 		__atomic_thread_fence(__ATOMIC_ACQUIRE);
 		if(__atomic_load_n(&dukovo_clock_page.sequence, __ATOMIC_RELAXED) != before)
@@ -178,7 +181,7 @@ static int clock_ns(int clock, uint64_t *ns) {
 			return -1;
 		*ns = wall(&r);
 	} else if(clock == CLOCK_BOOTTIME) {
-		*ns = moved(r.now, dukovo_clock_offsets.boottime_ns);
+		*ns = moved(r.now + r.stood, dukovo_clock_offsets.boottime_ns);
 	} else {
 		*ns = moved(r.now, dukovo_clock_offsets.monotonic_ns);
 	}

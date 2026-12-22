@@ -67,6 +67,8 @@ pub mod admin {
     pub const IDENTIFY: u8 = 0x06;
     /// Set Features.
     pub const SET_FEATURES: u8 = 0x09;
+    /// Get Features.
+    pub const GET_FEATURES: u8 = 0x0a;
     /// Device Self-test.
     pub const DEVICE_SELF_TEST: u8 = 0x14;
     /// Doorbell Buffer Config: shadow doorbells.
@@ -100,6 +102,10 @@ pub mod cns {
 
 /// The Number of Queues feature (5.27.1.5).
 const FEATURE_QUEUES: u32 = 0x07;
+/// The Autonomous Power State Transition feature (5.27.1.8), and its enable
+/// bit in command dword 11.
+const FEATURE_IDLE_REST: u32 = 0x0c;
+pub(crate) const IDLE_REST_ON: u32 = 1 << 0;
 /// A Write's or Read's Force Unit Access bit, in command dword 12.
 const FUA: u32 = 1 << 30;
 /// Dataset Management's Deallocate attribute, in command dword 11.
@@ -190,6 +196,26 @@ impl Command {
         dwords[0] = FEATURE_QUEUES;
         dwords[1] = wanted | (wanted << 16);
         Command { opcode: admin::SET_FEATURES, dwords, ..Command::default() }
+    }
+
+    /// Set Features, Autonomous Power State Transition: has the controller
+    /// rest by itself while it is idle, as the table at `table` says
+    /// ([`crate::power`]), or, without `on`, not at all. The controller reads
+    /// the table either way.
+    pub fn idle_rest(on: bool, table: u64) -> Command {
+        let mut dwords = [0; 6];
+        dwords[0] = FEATURE_IDLE_REST;
+        dwords[1] = if on { IDLE_REST_ON } else { 0 };
+        Command { opcode: admin::SET_FEATURES, prp1: table, dwords, ..Command::default() }
+    }
+
+    /// Get Features, Autonomous Power State Transition: whether the
+    /// controller rests by itself, in the answer, and the table it goes by,
+    /// which it writes to `table`.
+    pub fn how_idle_rests(table: u64) -> Command {
+        let mut dwords = [0; 6];
+        dwords[0] = FEATURE_IDLE_REST;
+        Command { opcode: admin::GET_FEATURES, prp1: table, dwords, ..Command::default() }
     }
 
     /// Create I/O Completion Queue `queue` of `entries` entries at

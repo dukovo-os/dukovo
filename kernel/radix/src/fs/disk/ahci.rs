@@ -394,6 +394,8 @@ fn port_op(op: Op) -> Option<radix_ahci::Op> {
         Op::Discard(count) => radix_ahci::Op::Trim(count),
         Op::Smart(feature, low) => radix_ahci::Op::Smart(feature, low),
         Op::PowerMode => radix_ahci::Op::PowerMode,
+        Op::Standby => radix_ahci::Op::Standby,
+        Op::LinkRest(on) => radix_ahci::Op::LinkRest(on),
         Op::Query(_) => return None,
     })
 }
@@ -543,6 +545,69 @@ impl SataPort {
             );
         }
     }
+}
+
+/// Whether the SATA disks' links rest while they carry nothing (ADR 1184),
+/// which the kernel setting `sata.link_power` says. Held while it changes.
+static LINKS_REST: Mutex<bool> = Mutex::new(false);
+
+/// How long a link has to wake before a change of its PhyRdy signal is an
+/// error again, in microseconds: the most that it takes to leave Slumber
+/// (Serial ATA 3.5, 8.1).
+const LINK_WAKES_US: u32 = 10_000;
+
+/// Whether the SATA disks' links rest while they carry nothing.
+pub fn links_rest() -> bool {
+    *LINKS_REST.lock()
+}
+
+/// Lets the SATA disks' links rest while they carry nothing, or keeps them
+/// awake. An optical drive's stays awake, as some do not come back from
+/// their rest. From a thread that may sleep.
+pub fn set_links_rest(rest: bool) {
+    let mut now = LINKS_REST.lock();
+    if *now == rest {
+        return;
+    }
+    let (mut resting, mut links) = (0, 0);
+    for host in HOSTS.iter().map_while(Once::get) {
+        for disk in (0..PORTS).filter_map(|number| host.disk(number)) {
+            links += 1;
+            resting += usize::from(set_link_rests(&disk, rest));
+        }
+    }
+    *now = rest;
+    if links > 0 {
+        info!("Disk: {resting} of {links} SATA links rest while they carry nothing");
+    }
+}
+
+/// Lets `disk`'s link rest, or keeps it awake; returns whether it rests. A
+/// port that is being recovered is left as it is.
+fn set_link_rests(disk: &Disk<SataPort>, rest: bool) -> bool {
+    let ask_disk = |on: bool| {
+        if disk.controller(|lane| lane.port.disk_rests_link()) == Some(true) {
+            let op = Op::LinkRest(on);
+            // A disk that refuses is in the log, and its link still rests
+            // when the controller says so.
+            let _ = disk.request(&Request { op, target: 0, sector: 0, data: &[], unit: 1 });
+        }
+    };
+    // The disk asks for its link's rest only while the controller agrees.
+    if rest {
+        let rests = disk.controller_mut(|lane| lane.port.let_link_rest()) == Some(true);
+        if rests {
+            ask_disk(true);
+        }
+        return rests;
+    }
+    if disk.controller(|lane| lane.port.link_rests()) == Some(true) {
+        ask_disk(false);
+        disk.controller_mut(|lane| lane.port.wake_link());
+        queue::delay(LINK_WAKES_US);
+        disk.controller_mut(|lane| lane.port.watch_link());
+    }
+    false
 }
 
 /// Sets up the AHCI controller `function` and the disks and optical
@@ -711,6 +776,10 @@ fn add_named(
         if info.discard_sectors > 0 { ", TRIM" } else { "" },
         if info.rotational { "" } else { ", solid state" },
     );
+    if *LINKS_REST.lock() {
+        // One that came while the machine runs rests as the others do.
+        set_link_rests(&disk, true);
+    }
     let volume = Volume::new(disk, 0, info).ok_or("out of memory")?;
     let device: DeviceRef =
         Arc::try_new_in(volume, HEAP.with(Flags::MAY_SLEEP)).map_err(|_| "out of memory")?;

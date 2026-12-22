@@ -19,6 +19,7 @@ mod clipboard;
 mod described;
 mod dialogs;
 mod paced;
+mod power;
 mod primary;
 mod text_input;
 
@@ -74,6 +75,7 @@ pub use clipboard::{KINDS, Takes};
 pub use described::ReaderTold;
 pub use dialogs::{Area, Surface};
 pub use paced::{Paced, Timing};
+pub use power::{PowerState, PowerTold};
 pub use text_input::{ContentHint, ContentPurpose, TextSent};
 pub use window_protocols::accessibility::{Action, Spot};
 pub use window_protocols::client::Asked;
@@ -318,6 +320,8 @@ struct Told {
     reads: Option<client::Global>,
     /// The global that tells a program the person's look.
     looks: Option<client::Global>,
+    /// The global that tells a program the machine's power.
+    powers: Option<client::Global>,
     /// The global that gives a window its frame clock.
     clocks: Option<client::Global>,
     /// The number of the global that names windows.
@@ -487,6 +491,8 @@ pub struct Client {
     reader: Option<client::Reader>,
     /// The object the program hears the person's look through.
     look: Option<client::Look>,
+    /// The object the program hears of the machine's power through.
+    power: Option<client::Power>,
 }
 
 /// The object a window holds the pointer with.
@@ -555,6 +561,7 @@ impl Client {
             mouse,
             reader,
             look,
+            power: None,
         })
     }
 
@@ -1842,6 +1849,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Told {
                 "dukovo_accessibility_manager_v1" => told.describes = Some((name, version)),
                 "dukovo_reader_v1" => told.reads = Some((name, version)),
                 "dukovo_look_v1" => told.looks = Some((name, version)),
+                "dukovo_power_v1" => told.powers = Some((name, version)),
                 "dukovo_frame_clock_manager_v1" => told.clocks = Some((name, version)),
                 "zwp_input_timestamps_manager_v1" => {
                     told.times = Some(registry.bind(name, 1, handle, ()));

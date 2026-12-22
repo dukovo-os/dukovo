@@ -50,6 +50,7 @@ use sysapi::poll::{PollFd, poll};
 use sysapi::signal::Caught;
 use sysapi::{fd, net, process, time};
 use window_frame::theme::Size;
+use window_protocols::power::State;
 
 use crate::clients::{App, Who};
 use crate::desktop::Desktop;
@@ -297,6 +298,7 @@ impl Session {
                     Chord::Lock => self.ask_to_lock(),
                     Chord::Terminal => self.start_terminal(),
                     Chord::Brightness(step) => self.ask_brightness(step),
+                    Chord::Sleep => self.ask_to_sleep(),
                 }
             }
             let now = time::monotonic_ns();
@@ -518,6 +520,14 @@ impl Session {
         }
     }
 
+    /// Asks sessiond to put the machine to sleep. In a desktop with no
+    /// sessiond the key does nothing.
+    fn ask_to_sleep(&mut self) {
+        if let Some(screen) = &mut self.screen {
+            screen.link.say(&Says::Sleep);
+        }
+    }
+
     /// Has `console` show. A screen session asks sessiond, which has
     /// the front returned and shows the console; sessiond lends the
     /// text consoles 1 to 6, and a key for another asks for nothing.
@@ -635,6 +645,14 @@ impl Session {
                 Said::BatteryLow { percent, seconds } => {
                     self.desktop.battery_low(time::monotonic_ns(), percent, seconds);
                 }
+                Said::BatteryCritical { percent, rest, seconds } => {
+                    self.desktop.battery_critical(time::monotonic_ns(), percent, rest, seconds);
+                }
+                Said::Power { on_battery, saving } => {
+                    self.desktop.power(State { on_battery, saving });
+                }
+                Said::Sleep => self.desktop.sleeps(),
+                Said::Wake(seconds) => self.desktop.wakes(seconds),
                 // Only the built-in panel dark while another screen
                 // shows waits on a display driver that knows which is
                 // the panel (section 4.19).

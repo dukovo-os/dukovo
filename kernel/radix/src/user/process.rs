@@ -289,7 +289,8 @@ struct State {
     phase: ProcessState,
     /// The exit code, from when it began to end.
     code: u64,
-    /// Its threads that have not exited.
+    /// Its threads that have not exited, without one that called `exec`
+    /// and gave its place to the new program's.
     threads: Vec<ThreadRef, Kmalloc>,
     /// Signalled when it exits: a notification and the bits to set.
     notify: Option<(NotificationRef, u64)>,
@@ -1602,8 +1603,14 @@ impl ProcessObject {
             if let Some(filter) = &exec_filter {
                 filter.install(&user.linux.seccomp);
             }
-            // Room was reserved above.
+            // Room was reserved above. The thread that called `exec` leaves
+            // in the same hold of the lock: it only ends from here on, on
+            // its own CPU, while the new program may run already, which
+            // must find itself the one thread that Linux's `exec` leaves.
             let _ = state.threads.push_within_capacity(thread.clone());
+            if let Some(old) = replacing {
+                let _ = process.take_thread(&mut state, old);
+            }
             process.live_threads.store(state.threads.len(), Ordering::Release);
             state.phase = ProcessState::Running;
             joins
@@ -1676,6 +1683,23 @@ impl ProcessObject {
         finish
     }
 
+    /// Takes `thread` out of its threads, whose list `state` is, and keeps
+    /// the thread's times so far as the process's, in one hold of the
+    /// state's lock, so that a sum of them all never misses them. `None` if
+    /// it is not in the list. The caller stores how many are left.
+    fn take_thread(&self, state: &mut State, thread: &ThreadRef) -> Option<ThreadRef> {
+        let index = state.threads.iter().position(|t| ThreadRef::ptr_eq(t, thread))?;
+        let gone = state.threads.swap_remove(index);
+        self.exited_ns.fetch_add(gone.runtime_ns(), Ordering::Relaxed);
+        let (user, system) = gone.ticks();
+        self.exited_ticks[0].fetch_add(user, Ordering::Relaxed);
+        self.exited_ticks[1].fetch_add(system, Ordering::Relaxed);
+        let (voluntary, involuntary) = gone.switch_counts();
+        self.exited_switches[0].fetch_add(voluntary, Ordering::Relaxed);
+        self.exited_switches[1].fetch_add(involuntary, Ordering::Relaxed);
+        Some(gone)
+    }
+
     /// Thread `me` of the process has ended, with exit status `status`.
     /// The last thread to go ends the process with its status, and a
     /// fault ends it at once; the last thread of an ending process then
@@ -1690,22 +1714,13 @@ impl ProcessObject {
         }
         let (finish, gone) = {
             let mut state = self.state.lock();
-            let Some(index) = state.threads.iter().position(|t| ThreadRef::ptr_eq(t, me)) else {
-                // It was never added: its start failed.
+            let Some(gone) = self.take_thread(&mut state, me) else {
+                // It was never added, as its start failed, or `exec` gave
+                // its place to the new program's thread.
                 return;
             };
-            let gone = state.threads.swap_remove(index);
             self.live_threads.store(state.threads.len(), Ordering::Release);
             let running = state.phase == ProcessState::Running;
-            // Its CPU time stays the process's, under the state's lock so
-            // that `cpu_ns` never misses it.
-            self.exited_ns.fetch_add(gone.runtime_ns(), Ordering::Relaxed);
-            let (user, system) = gone.ticks();
-            self.exited_ticks[0].fetch_add(user, Ordering::Relaxed);
-            self.exited_ticks[1].fetch_add(system, Ordering::Relaxed);
-            let (voluntary, involuntary) = gone.switch_counts();
-            self.exited_switches[0].fetch_add(voluntary, Ordering::Relaxed);
-            self.exited_switches[1].fetch_add(involuntary, Ordering::Relaxed);
             if running && how == Ending::Fault {
                 state.phase = ProcessState::Ending;
                 self.ending.store(true, Ordering::Release);

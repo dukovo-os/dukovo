@@ -123,6 +123,8 @@ struct Waiter {
     /// passes it over. Its niche keeps the oldest waiter, with the list's
     /// lock, in one line.
     bits: NonZeroU32,
+    /// Whether its wait has an end ([`end_timed`]).
+    timed: bool,
     /// Its thread, whose flag the waker sets, in one word.
     thread: ThinRef,
 }
@@ -407,7 +409,9 @@ pub fn wait(
         me.futex_woken.store(false, Ordering::Relaxed);
         // Read and changed only with the list it names locked.
         user.futex_bucket.store(index, Ordering::Relaxed);
-        let waiter = Waiter { owner, offset, bits, thread: ThinRef::new(ThreadRef::clone(&me)) };
+        let timed = deadline_ns.is_some();
+        let thread = ThinRef::new(ThreadRef::clone(&me));
+        let waiter = Waiter { owner, offset, bits, timed, thread };
         if waiters.push(index, waiter).is_err() {
             return Err(error(Kernel::NoMemory));
         }
@@ -439,6 +443,32 @@ pub fn wait(
     // again unless the handler lacks SA_RESTART.
     let restart = if deadline_ns.is_some() { Restart::NoHandler } else { Restart::Always };
     Err(interrupted(restart))
+}
+
+/// Ends every wait that has an end, as a wake of its word would: the
+/// machine slept, and the end stood still with the kernel's clock while the
+/// time of day went on (ADR 1181). Who waits for a time of day works out
+/// what is left of it and waits again, as after any wake-up that came too
+/// early; the C library does.
+pub fn end_timed() {
+    for (index, list) in LISTS.iter().enumerate() {
+        let mut batch = Woken::new();
+        loop {
+            let more = {
+                let mut waiters = list.0.lock();
+                while !batch.is_full()
+                    && let Some(waiter) = waiters.take(index, |w| w.timed)
+                {
+                    batch.take(waiter);
+                }
+                batch.is_full()
+            };
+            batch.wake();
+            if !more {
+                break;
+            }
+        }
+    }
 }
 
 /// Takes the running thread, `me`, whose program side is `user`, off the

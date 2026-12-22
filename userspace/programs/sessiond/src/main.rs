@@ -12,8 +12,8 @@
 //! front ([`sessions`]), what the screens show and what the person asks
 //! ([`ui`]), when idle locks or turns the screens off ([`idle`]), what
 //! shutting down asks first ([`power`]), the settings ([`settings`]),
-//! the panel's brightness ([`brightness`]) and the battery
-//! ([`battery`]).
+//! the panel's brightness ([`brightness`]), the battery ([`battery`]) and
+//! the machine's sleep ([`sleep`]).
 //! This file waits on every descriptor, hands each part what came, and
 //! takes the steps the parts answer.
 //!
@@ -36,9 +36,12 @@ mod link;
 mod pictures;
 mod power;
 mod prompts;
+mod saving;
 mod sessions;
 mod settings;
+mod sleep;
 mod socket;
+mod spark;
 #[cfg(test)]
 mod testing;
 mod ui;
@@ -85,8 +88,10 @@ use crate::link::Link;
 use crate::pictures::Pictures;
 use crate::power::{Asked, Open};
 use crate::prompts::{Asked as Prompt, Key, Prompts, What};
+use crate::saving::Saving;
 use crate::sessions::{Do, Layer, Locks, Number, Phase, Session, Sessions};
 use crate::settings::Settings;
+use crate::sleep::Sleeping;
 use crate::socket::{Arrived, Brighten, Listening, Peer, Request as Asking};
 use crate::ui::{Answer as Given, Checking, Intent, Password, Speak, Ui};
 
@@ -250,6 +255,9 @@ struct Ready {
     screens: bool,
     /// The count of the supplies' changes moved.
     battery: bool,
+    /// What the machine's performance profile comes to changed.
+    saving: bool,
+    spark: bool,
     /// The sessions whose links are ready.
     links: Vec<Number>,
     /// The places of the ready ones among the devices' descriptors.
@@ -328,8 +336,10 @@ struct Sessiond {
     /// The panel's backlight, on a machine that has one.
     backlight: Option<Backlight>,
     battery: Battery,
+    saving: Saving,
     /// The battery's words the window servers were last told.
     battery_told: String,
+    sleeping: Sleeping,
 }
 
 impl Sessiond {
@@ -362,6 +372,7 @@ impl Sessiond {
                 eprintln!("sessiond: {INPUT_CONTROL}: {err}; idle counts from what sessiond hears");
             })
             .ok();
+        let sleeping = Sleeping::watch(settings.power.button, time::monotonic_ns());
         Sessiond {
             borrowed,
             display,
@@ -401,12 +412,14 @@ impl Sessiond {
             pictures: Pictures::new(),
             followers: Followers::default(),
             backlight: backlight(),
+            saving: Saving::open(Path::new(saving::STATE)),
             battery: Battery::open(
                 Path::new(supplies::POWER_SUPPLY),
                 Path::new(supplies::CHANGES),
                 time::monotonic_ns(),
             ),
             battery_told: String::new(),
+            sleeping,
         }
     }
 
@@ -422,6 +435,8 @@ impl Sessiond {
         self.devices.connect(self.display.waited_on(), now);
         self.ui.set_battery(self.battery.corner(now));
         self.battery_told = self.battery.words(now);
+        self.tell_power();
+        self.watch_critical(now);
         // consoled lends the front when the graphical console shows,
         // which the layer says (EVENT_FRONT).
         if first_since_boot() {
@@ -469,6 +484,13 @@ impl Sessiond {
             if ready.battery || self.battery.due().is_some_and(|at| at <= now) {
                 self.heard_battery(now);
             }
+            if ready.saving {
+                self.saving.read();
+                self.tell_power();
+            }
+            if ready.spark || self.sleeping.spark.due().is_some_and(|at| at <= now) {
+                self.heard_spark(now);
+            }
             for number in ready.links {
                 self.heard_link(number, now);
             }
@@ -482,6 +504,7 @@ impl Sessiond {
             for link in self.links.values_mut() {
                 link.write();
             }
+            self.ready_to_sleep(now);
             self.speak(now);
             self.draw(now);
         }
@@ -500,6 +523,7 @@ impl Sessiond {
             self.screens.due(),
             self.devices.due(),
             self.battery.due(),
+            self.sleeping.due(now),
             self.backlight.as_ref().and_then(Backlight::due),
             self.borrowed.due(),
             self.ui.due(),
@@ -528,6 +552,8 @@ impl Sessiond {
         let requests = added(&mut fds, reading(self.requests.waited_on()));
         let screens = added(&mut fds, reading(self.screens.waited_on()));
         let battery = added(&mut fds, reading(self.battery.waited_on().into_iter().collect()));
+        let saving = added(&mut fds, reading(self.saving.waited_on().into_iter().collect()));
+        let spark = added(&mut fds, reading(self.sleeping.spark.waited_on()));
         let numbers: Vec<Number> = self.links.keys().copied().collect();
         let links = added(
             &mut fds,
@@ -551,6 +577,8 @@ impl Sessiond {
             requests: any(requests),
             screens: any(screens),
             battery: any(battery),
+            saving: any(saving),
+            spark: any(spark),
             links: links.zip(numbers).filter(|&(at, _)| hit(at)).map(|(_, n)| n).collect(),
             input: input.clone().filter(|&at| hit(at)).map(|at| at - input.start).collect(),
         })
@@ -1170,6 +1198,7 @@ impl Sessiond {
             | Asking::Start { .. }
             | Asking::Follow
             | Asking::Updated { .. }
+            | Asking::Settings
                 if !peer.is_root() =>
             {
                 refused("only root may ask that")
@@ -1192,6 +1221,10 @@ impl Sessiond {
                 for link in self.links.values_mut() {
                     link.say(&Said::Updated { app: app.clone(), version: version.clone() });
                 }
+                Answer::Done(String::new())
+            }
+            Asking::Settings => {
+                self.set_again(now);
                 Answer::Done(String::new())
             }
             Asking::List => Answer::Done(self.list()),
@@ -1223,6 +1256,23 @@ impl Sessiond {
             }
         };
         Some(answer)
+    }
+
+    /// Reads the settings again at `now` and takes those that a change of
+    /// takes nothing from anyone: the idle times, what the lid, the power
+    /// button and the battery do, and who may shut down. How the screens
+    /// look and what they ask for stay as they were at the start.
+    fn set_again(&mut self, now: u64) {
+        let (settings, problems) = Settings::read();
+        for problem in problems {
+            eprintln!("sessiond: {problem}");
+        }
+        eprintln!("sessiond: the settings were read again");
+        self.settings.power_at_sign_in = settings.power_at_sign_in;
+        self.settings.idle = settings.idle;
+        self.settings.power = settings.power;
+        self.sleeping.set_button(settings.power.button, now);
+        self.watch_critical(now);
     }
 
     /// The sessions sessiond knows, with `new` if one is: each is named
@@ -1316,6 +1366,7 @@ impl Sessiond {
             match says {
                 Says::Picture => self.picture_drawn(number),
                 Says::Brightness(step) => self.brighten(number, step, now),
+                Says::Sleep => self.sleep_key(number, now),
                 Says::Verify { id, bundle, within_ms, app, words } => {
                     let what = What::Verify { name: String::new(), app, words, bundle, within_ms };
                     self.verify(number, id, what, now);
@@ -1394,6 +1445,10 @@ impl Sessiond {
                             Level { icon: Icon::Brightness, shows: Shows::Percent(percent) };
                         self.show_level(level, window_frame::level::spoken(&level), now);
                     }
+                    Vec::new()
+                }
+                Input::Sleep => {
+                    self.sleep("the sleep key", now);
                     Vec::new()
                 }
                 Input::Pointer { x, y } => {
@@ -1519,6 +1574,7 @@ impl Sessiond {
                 self.authd.ask(request, &[], For::Passwd(name), now);
             }
             Intent::Power(item) => self.ask_power(item, now),
+            Intent::Sleep => self.sleep("the power menu", now),
             Intent::PowerConfirmed { item, administrator } => {
                 self.power_confirmed(item, administrator, now);
             }
@@ -1969,8 +2025,10 @@ impl Sessiond {
                     eprintln!("sessiond: idle turns the screens off");
                     self.screens_off(now);
                 }
+                Step::Sleep => self.sleep_idle(now),
             }
         }
+        self.rest_if_critical(now);
         if let Some(going) = self.going
             && (going.until <= now || self.sessions.get(going.signing_out).is_none())
         {
@@ -2010,11 +2068,13 @@ impl Sessiond {
                 .is_some_and(Backlight::is_dimmed)
                 .then_some(self.dimmed_at),
             on_battery: self.battery.on_battery(),
+            closed: self.sleeps_closed(),
+            awake_until: self.sleeping.awake_until(),
         };
         idle::next(&self.settings.idle, self.showing(now), self.last_input, screens)
     }
 
-    /// Turns the screens off at `now`, as idle and the lid do.
+    /// Turns the screens off at `now`, as idle, the lid and a sleep do.
     fn screens_off(&mut self, now: u64) {
         let done = self.sessions.set_dark(true, now);
         self.perform(done, now);
@@ -2050,42 +2110,6 @@ impl Sessiond {
         let Some(backlight) = &mut self.backlight else { return };
         if let Err(why) = backlight.undim(now) {
             eprintln!("sessiond: cannot set the brightness of {}: {why}", backlight.name());
-        }
-    }
-
-    /// The lid closed, for `closed`, or opened, at `now` (section 4.19).
-    /// Closing it locks the session the person works in if they asked
-    /// for that, and turns the screens off; opening it turns them on.
-    /// The window servers hear it too.
-    fn lid(&mut self, closed: bool, now: u64) {
-        let said = Said::Lid { closed };
-        for link in self.links.values_mut() {
-            link.say(&said);
-        }
-        if !closed {
-            eprintln!("sessiond: the lid opened");
-            // The person is back: idle counts from here.
-            self.last_input = self.last_input.max(now);
-            if self.sessions.dark() {
-                self.screens_on(now);
-            }
-            return;
-        }
-        eprintln!("sessiond: the lid closed");
-        let working =
-            self.sessions.chosen().and_then(|number| self.sessions.get(number)).filter(|session| {
-                // A session signing out locks too: the person may cancel
-                // the sign-out once the lid is open again.
-                session.locking.lock_on_lid && !session.locked && session.phase != Phase::Ending
-            });
-        if let Some(number) = working.map(|session| session.number) {
-            eprintln!("sessiond: the lid locks session {number}");
-            let done = self.sessions.lock(number, Locks::AtOnce, now);
-            self.perform(done, now);
-        }
-        if !self.sessions.dark() {
-            eprintln!("sessiond: the lid turns the screens off");
-            self.screens_off(now);
         }
     }
 
@@ -2157,6 +2181,8 @@ impl Sessiond {
             }
             self.battery_told.clone_from(&words);
         }
+        self.tell_power();
+        self.watch_critical(now);
         if let (Some(plugged), Some(charge)) = (changed.plugged, self.battery.charge()) {
             eprintln!("sessiond: {words}");
             let (kind, charging) =
@@ -2180,8 +2206,9 @@ impl Sessiond {
     }
 
     /// Tells session `number`'s window server, which is up (again) at
-    /// `now`, the battery for its list of windows, and the warning of a
-    /// battery that runs low: a person who signs in at 8% hears of it.
+    /// `now`, the battery for its list of windows, what powers the machine,
+    /// and the warning of a battery that runs low or is almost empty: a
+    /// person who signs in at 8% hears of it.
     fn tell_battery(&mut self, number: Number, now: u64) {
         let seconds = self.battery.seconds(now).map(|s| u32::try_from(s).unwrap_or(u32::MAX));
         let warning = self.battery.warning();
@@ -2189,9 +2216,12 @@ impl Sessiond {
         if !self.battery_told.is_empty() {
             link.say(&Said::Battery(self.battery_told.clone()));
         }
+        let (on_battery, saving) = (self.battery.on_battery(), self.saving.is_on());
+        link.say(&Said::Power { on_battery, saving });
         if let Some(percent) = warning {
             link.say(&Said::BatteryLow { percent, seconds });
         }
+        self.tell_critical(number, now);
     }
 
     /// Shows `level` on sessiond's own screens from `now`, and has the

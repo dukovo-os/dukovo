@@ -174,7 +174,9 @@ lab machine may have none to run. Nor are the Report page's reports.redact,
 reports.send, reports.retry and reports.delete, which need a draft, a report
 sent to a reports server, or send what waits there (SET_UP). The boot tests
 memory-test-start and admin-reports run them, and the browser tests
-web-console/hardware and web-console/report use them. The Hardware page's
+web-console/hardware and web-console/report use them. Nor is power.sleep,
+which would put the lab machine to sleep under the round: the boot test
+admin-hardware and web-console/hardware sleep for a minute. The Hardware page's
 reads and reports.crashes, reports.draft, reports.list and reports.status are
 run: any machine answers them.
 
@@ -285,6 +287,7 @@ UNDER = {"ssh.on", "ssh.off"}
 # only reports.draft's answer holds, reports.send and reports.retry send a
 # person's report to a reports server, and reports.delete takes one off it,
 # which none can take back.
+# power.sleep puts the machine to sleep under the round.
 # console.client-remove names the AI client lab-read of lab-reader, which no
 # lab machine has, and a client that is removed is not put back.
 SET_UP = {
@@ -310,7 +313,7 @@ SET_UP = {
     "websites.add", "websites.https", "websites.remove",
     "alerts.email", "alerts.email-remove", "alerts.webhook-add", "alerts.webhook-remove",
     "alerts.push-add", "alerts.push-remove", "alerts.channel-about",
-    "hardware.memtest", "hardware.memtest-cancel",
+    "hardware.memtest", "hardware.memtest-cancel", "power.sleep",
     "reports.redact", "reports.send", "reports.retry", "reports.delete",
     "console.client-remove",
 }

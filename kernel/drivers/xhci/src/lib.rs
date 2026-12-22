@@ -168,6 +168,12 @@ pub mod portsc {
     pub const RESET: u32 = 1 << 4;
     /// The link state, 4 bits from bit 5.
     pub const LINK_SHIFT: u32 = 5;
+    /// Link state: U0, up.
+    pub const LINK_UP: u8 = 0;
+    /// Link state: U3, the device suspended.
+    pub const LINK_SUSPENDED: u8 = 3;
+    /// Link state: a USB 2 device is being resumed.
+    pub const LINK_RESUME: u8 = 15;
     /// Power.
     pub const POWER: u32 = 1 << 9;
     /// The speed's ID, 4 bits from bit 10.
@@ -339,6 +345,12 @@ const HANDOFF_US: u64 = 1_000_000;
 /// How long ports take to power up (USB 2.0 7.1.7.3: 20 ms, as Linux
 /// waits).
 const POWER_US: u64 = 20_000;
+/// How long a USB 2 device's resume is signalled (USB 2.0 7.1.7.7: 20 ms
+/// at least; Linux signals 40), how long its port or a USB 3 device's may
+/// then take, and how often that is looked at.
+const RESUME_US: u64 = 40_000;
+const RESUMED_US: u64 = 100_000;
+const RESUME_POLL_US: u32 = 1_000;
 /// How often registers are read while waiting for them, and how long the
 /// driver waits for an event before looking at the clock again.
 const POLL_US: u32 = 1_000;
@@ -533,6 +545,13 @@ pub enum Command {
         /// The endpoint's device context index.
         endpoint: u8,
     },
+    /// Stop Endpoint, for a device that is about to be suspended.
+    SuspendEndpoint {
+        /// The slot.
+        slot: u8,
+        /// The endpoint's device context index.
+        endpoint: u8,
+    },
     /// Set TR Dequeue Pointer: where a stopped endpoint goes on reading,
     /// with the cycle state in bit 0.
     SetDequeue {
@@ -599,6 +618,13 @@ impl Command {
                 control::kind(kind::STOP_ENDPOINT)
                     | control::slot(slot)
                     | control::endpoint(endpoint),
+            ),
+            Command::SuspendEndpoint { slot, endpoint } => (
+                0,
+                control::kind(kind::STOP_ENDPOINT)
+                    | control::slot(slot)
+                    | control::endpoint(endpoint)
+                    | control::SUSPEND,
             ),
             Command::SetDequeue { slot, endpoint, pointer } => (
                 pointer,
@@ -1062,6 +1088,45 @@ impl Xhci {
     pub fn power_port(&self, port: u8) {
         let status = self.port_status(port);
         self.write_port(port, status, portsc::POWER);
+    }
+
+    /// Suspends the device on root port `port`, whose endpoints are
+    /// stopped ([`Device::stop_endpoints`]): it has 10 ms to get down to
+    /// what a suspended device may draw, and hears nothing until
+    /// [`Xhci::resume_port`].
+    pub fn suspend_port(&self, port: u8) {
+        self.set_link(port, portsc::LINK_SUSPENDED);
+    }
+
+    /// Resumes the device on root port `port`; returns whether its link
+    /// came up. It may not be sent anything for 10 ms more.
+    pub fn resume_port(&self, port: u8, host: &mut dyn Host) -> bool {
+        if self.port_protocol(port).is_some_and(|protocol| protocol.major == 2) {
+            // The controller signals the resume for as long as software
+            // has it, 20 ms at least (USB 2.0, 7.1.7.7).
+            self.set_link(port, portsc::LINK_RESUME);
+            sleep(host, RESUME_US);
+        }
+        self.set_link(port, portsc::LINK_UP);
+        let deadline = host.now_us() + RESUMED_US;
+        loop {
+            let status = self.port_status(port);
+            if status.link_state() == portsc::LINK_UP || !status.connected() {
+                return status.connected();
+            }
+            if host.now_us() >= deadline {
+                return false;
+            }
+            host.wait(RESUME_POLL_US);
+        }
+    }
+
+    /// Asks for root port `port`'s link to go to `state`.
+    fn set_link(&self, port: u8, state: u8) {
+        let status = self.port_status(port);
+        let others = PortStatus(status.0 & !(0xf << portsc::LINK_SHIFT));
+        let state = u32::from(state) << portsc::LINK_SHIFT;
+        self.write_port(port, others, state | portsc::LINK_STROBE);
     }
 
     /// The speed of the device on root port `port`, from its status.

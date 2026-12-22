@@ -207,8 +207,17 @@ test('Save runs session settings with only what was changed, and says when it ta
   lock.fire('input');
   await app.submit();
   assert.deepEqual(app.ran('accounts.sign-in-screen-set'), [{ show_people: false, auto_sign_in: 'sam', lock_after_most: 900 }]);
-  assert.equal(app.ranWith('accounts.sign-in-screen-set')[0][2].words.done, 'Saved. The sign-in screen uses these after the computer restarts.');
+  assert.equal(app.ranWith('accounts.sign-in-screen-set')[0][2].words.done,
+    'Saved. The people the screen shows and who signs in by themselves change when the computer restarts.');
   assert.equal(app.dialog(), null);
+});
+
+test('who may shut down and the lock count at once, so the notice says nothing of a restart', async (context) => {
+  const { app, lock } = await openDialog(context);
+  lock.value = '15';
+  lock.fire('input');
+  await app.submit();
+  assert.equal(app.ranWith('accounts.sign-in-screen-set')[0][2].words.done, 'Saved.');
 });
 
 test('minutes that are not a whole number from 1 to 1440 are refused under the field and nothing is run', async (context) => {

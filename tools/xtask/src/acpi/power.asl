@@ -12,8 +12,8 @@
  *     iasl -p power power.asl
  *
  * What each device answers is kept in a Name: the lid is open (LIDS is
- * 1), the adapter unplugged (ONLN is 0), so that the battery discharges
- * at 9 W, and the panel's backlight is at 60 percent (BRLV). `\_SB.TEST`
+ * 1), the adapter unplugged (ONLN is 0), so that the battery, with 36 Wh
+ * left (LEFT), discharges at 9 W, and the panel's backlight is at 60 percent (BRLV). `\_SB.TEST`
  * has the methods a boot test runs through the kernel's test hook
  * (/kernel/test/acpi-method), each of which changes a Name and says so
  * with a Notify, as a laptop's embedded controller does:
@@ -21,6 +21,8 @@
  *     LIDC, LIDO   the lid closes, opens (Notify 0x80 on LID0)
  *     ACON, ACOF   the adapter is plugged in, pulled (Notify 0x80 on ADP1;
  *                  the battery is not notified, as on much firmware)
+ *     BATE         the battery is almost empty, at 2 percent (Notify 0x80
+ *                  on BAT0)
  *     BRUP, BRDN   a brightness key (Notify 0x86, 0x87 on LCD0); the
  *                  level changes when the kernel writes it with _BCM
  *
@@ -38,6 +40,7 @@ DefinitionBlock ("power.aml", "SSDT", 2, "DUKOVO", "POWER", 1)
         {
             Name (_HID, EisaId ("PNP0C0A"))
             Name (_UID, 1)
+            Name (LEFT, 36000)
 
             Method (_STA)
             {
@@ -54,14 +57,16 @@ DefinitionBlock ("power.aml", "SSDT", 2, "DUKOVO", "POWER", 1)
                 })
             }
 
-            Method (_BST)
+            Method (_BST, 0, Serialized)
             {
+                Name (STAT, Package () { 1, 9000, 0, 12100 })
+                Store (LEFT, Index (STAT, 2))
                 If (\_SB.ADP1.ONLN)
                 {
-                    Return (Package () { 2, 9000, 36000, 12100 })
+                    Store (2, Index (STAT, 0))
                 }
 
-                Return (Package () { 1, 9000, 36000, 12100 })
+                Return (STAT)
             }
         }
 
@@ -118,6 +123,12 @@ DefinitionBlock ("power.aml", "SSDT", 2, "DUKOVO", "POWER", 1)
             {
                 Store (0, \_SB.ADP1.ONLN)
                 Notify (\_SB.ADP1, 0x80)
+            }
+
+            Method (BATE)
+            {
+                Store (960, \_SB.BAT0.LEFT)
+                Notify (\_SB.BAT0, 0x80)
             }
 
             Method (BRUP)

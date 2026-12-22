@@ -423,28 +423,33 @@ int Sysdeps<Sleep>::operator()(time_t *secs, long *nanos) {
 	time_t start_secs;
 	long start_nanos;
 	sysdep<ClockGet>(CLOCK_MONOTONIC, &start_secs, &start_nanos);
-	// A futex nobody wakes: the wait ends when the time has passed, or
-	// when a signal comes. A cancellation point.
+	// A futex nobody wakes: the wait ends when the time has passed, when a
+	// signal comes, or early, as the machine wakes from its own sleep: then
+	// the rest is still to go. A cancellation point.
 	int word = 0;
-	uint64_t status = radix_address_space_futex_wait_with(radix::cancellable, radix::SLOT_SPACE,
-			reinterpret_cast<uint64_t>(&word), 0, ns);
-	int e = radix::to_errno(status);
-	if(e == ETIMEDOUT || !e) {
-		*secs = 0;
-		*nanos = 0;
-		return 0;
-	}
-	if(e != EINTR)
-		return e;
-	time_t now_secs;
-	long now_nanos;
-	sysdep<ClockGet>(CLOCK_MONOTONIC, &now_secs, &now_nanos);
-	uint64_t passed = static_cast<uint64_t>(now_secs - start_secs) * 1000000000
-			+ static_cast<uint64_t>(now_nanos) - static_cast<uint64_t>(start_nanos);
-	uint64_t left = passed < ns ? ns - passed : 0;
+	uint64_t left = ns;
+	int e;
+	do {
+		uint64_t status = radix_address_space_futex_wait_with(radix::cancellable,
+				radix::SLOT_SPACE, reinterpret_cast<uint64_t>(&word), 0, left);
+		e = radix::to_errno(status);
+		if(e == ETIMEDOUT) {
+			*secs = 0;
+			*nanos = 0;
+			return 0;
+		}
+		if(e && e != EINTR)
+			return e;
+		time_t now_secs;
+		long now_nanos;
+		sysdep<ClockGet>(CLOCK_MONOTONIC, &now_secs, &now_nanos);
+		uint64_t passed = static_cast<uint64_t>(now_secs - start_secs) * 1000000000
+				+ static_cast<uint64_t>(now_nanos) - static_cast<uint64_t>(start_nanos);
+		left = passed < ns ? ns - passed : 0;
+	} while(!e && left);
 	*secs = static_cast<time_t>(left / 1000000000);
 	*nanos = static_cast<long>(left % 1000000000);
-	return EINTR;
+	return e;
 }
 
 int Sysdeps<GetEntropy>::operator()(void *buffer, size_t length) {

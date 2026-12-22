@@ -231,8 +231,14 @@ fn wake_watch() {
     }
 }
 
+/// Whether the machine runs on a battery with at most `percent` left, by
+/// what the batteries and adapters last said.
+pub fn on_low_battery(percent: u32) -> bool {
+    SUPPLIES.lock().low(percent)
+}
+
 /// Reads the state of every battery again, though a second has not gone.
-fn read_batteries_again() {
+pub fn read_batteries_again() {
     for battery in batteries() {
         battery.state_stale.store(true, Ordering::Release);
         let _ = battery.read();
@@ -275,6 +281,7 @@ fn battery_notified(node: Node, value: u64) {
     if value == STATUS_CHANGED || value == INFO_CHANGED {
         battery.state_stale.store(true, Ordering::Release);
         let _ = battery.read();
+        crate::sleep::supplies_were_read();
         wake_watch();
     }
 }
@@ -292,6 +299,7 @@ fn adapter_notified(node: Node, value: u64) {
         info!("Power: {} is {}", adapter.name, if online { "plugged in" } else { "unplugged" });
     }
     read_batteries_again();
+    crate::sleep::supplies_were_read();
     wake_watch();
 }
 

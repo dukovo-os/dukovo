@@ -204,6 +204,56 @@ pub enum Said {
         /// How long it lasts at the power drawn now.
         seconds: Option<u32>,
     },
+    /// The battery is almost empty, at `percent`: the machine rests by
+    /// itself after `seconds` unless it is plugged in, and the window
+    /// server says so (ADR 1183).
+    BatteryCritical {
+        /// Its charge.
+        percent: u8,
+        /// What the machine does.
+        rest: Rest,
+        /// In how many seconds.
+        seconds: u32,
+    },
+    /// What powers the machine, and whether it saves power, for the
+    /// programs that ask (dukovo-power(7)): once the window server is up,
+    /// and whenever it changes.
+    Power {
+        /// Whether it runs on its battery.
+        on_battery: bool,
+        /// Whether it is to use as little power as possible.
+        saving: bool,
+    },
+    /// The machine sleeps a moment from now, for the programs that ask.
+    Sleep,
+    /// It woke after this many seconds, 0 for a sleep that was called off.
+    Wake(u32),
+}
+
+/// What the machine does by itself when its battery is almost empty.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rest {
+    /// It shuts down.
+    ShutDown,
+    /// It sleeps, until the battery is empty.
+    Sleep,
+}
+
+impl Rest {
+    const ALL: [Rest; 2] = [Rest::ShutDown, Rest::Sleep];
+
+    /// Its word on the link and in session.toml(5).
+    pub fn word(self) -> &'static str {
+        match self {
+            Rest::ShutDown => "shut-down",
+            Rest::Sleep => "sleep",
+        }
+    }
+
+    /// The one `word` names.
+    pub fn of(word: &str) -> Option<Rest> {
+        Rest::ALL.into_iter().find(|rest| rest.word() == word)
+    }
 }
 
 /// What the on-screen level shows.
@@ -291,6 +341,20 @@ impl Said {
                 let seconds = if seconds == "-" { None } else { Some(number_of(seconds)?) };
                 Said::BatteryLow { percent: percent_of(percent)?, seconds }
             }
+            ("battery-critical", Some(percent), Some(rest)) => {
+                let seconds = number_of(words.next()?)?;
+                if words.next().is_some() {
+                    return None;
+                }
+                let (percent, rest) = (percent_of(percent)?, Rest::of(rest)?);
+                Said::BatteryCritical { percent, rest, seconds }
+            }
+            ("power", Some(source), Some(r#use)) if words.next().is_none() => Said::Power {
+                on_battery: yes_or_no(source, "battery", "mains")?,
+                saving: yes_or_no(r#use, "saving", "normal")?,
+            },
+            ("sleep", None, _) => Said::Sleep,
+            ("wake", Some(seconds), None) => Said::Wake(number_of(seconds)?),
             _ => return None,
         };
         Some(said)
@@ -333,6 +397,15 @@ impl fmt::Display for Said {
                 write!(f, "battery-low {percent} {seconds}")
             }
             Said::BatteryLow { percent, seconds: None } => write!(f, "battery-low {percent} -"),
+            Said::BatteryCritical { percent, rest, seconds } => {
+                write!(f, "battery-critical {percent} {} {seconds}", rest.word())
+            }
+            Said::Power { on_battery, saving } => {
+                let source = if *on_battery { "battery" } else { "mains" };
+                write!(f, "power {source} {}", if *saving { "saving" } else { "normal" })
+            }
+            Said::Sleep => f.write_str("sleep"),
+            Said::Wake(seconds) => write!(f, "wake {seconds}"),
         }
     }
 }
@@ -414,6 +487,8 @@ pub enum Says {
     /// The person pressed a brightness key: sessiond, which owns the
     /// backlight, steps it and answers with [`Said::Level`].
     Brightness(Step),
+    /// The person pressed the sleep key.
+    Sleep,
 }
 
 /// What a brightness key asks (ADR 1135).
@@ -491,6 +566,7 @@ impl Says {
             ("sign-out", "canceled") => Says::SignOutCanceled,
             ("picture", "") => Says::Picture,
             ("terminal", "") => Says::Terminal,
+            ("sleep", "") => Says::Sleep,
             ("brightness", step) => Says::Brightness(Step::of(step)?),
             ("verify", rest) => verify_of(rest)?,
             _ => return None,
@@ -531,6 +607,7 @@ impl fmt::Display for Says {
             Says::SignOutCanceled => f.write_str("sign-out canceled"),
             Says::Picture => f.write_str("picture"),
             Says::Terminal => f.write_str("terminal"),
+            Says::Sleep => f.write_str("sleep"),
             Says::Brightness(step) => write!(f, "brightness {}", step.word()),
             Says::Verify { id, bundle, within_ms, app, words } => {
                 let bundle = bundle.as_deref().unwrap_or("-");
@@ -721,6 +798,12 @@ mod tests {
             Said::Battery(String::new()),
             Said::BatteryLow { percent: 10, seconds: Some(1500) },
             Said::BatteryLow { percent: 5, seconds: None },
+            Said::BatteryCritical { percent: 3, rest: Rest::ShutDown, seconds: 60 },
+            Said::BatteryCritical { percent: 0, rest: Rest::Sleep, seconds: 60 },
+            Said::Power { on_battery: true, saving: true },
+            Said::Power { on_battery: false, saving: false },
+            Said::Sleep,
+            Said::Wake(3600),
         ];
         said.extend(Why::ALL.map(Said::GiveBack));
         said.extend(LevelKind::ALL.map(|kind| Said::Level { kind, percent: 60 }));
@@ -756,6 +839,14 @@ mod tests {
             "battery-low 10",
             "battery-low 101 -",
             "battery-low 10 soon",
+            "battery-critical 3 shut-down",
+            "battery-critical 3 hibernate 60",
+            "battery-critical 3 sleep 60 more",
+            "power battery",
+            "power wind normal",
+            "sleep now",
+            "wake",
+            "wake soon",
             "batteryx",
             "give-back",
             "give-back soon",
@@ -806,6 +897,7 @@ mod tests {
             Says::SignOutCanceled,
             Says::Picture,
             Says::Terminal,
+            Says::Sleep,
             Says::Brightness(Step::Up),
             Says::Brightness(Step::Down),
             Says::Brightness(Step::Cycle),
