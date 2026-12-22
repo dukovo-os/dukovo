@@ -12,13 +12,15 @@
 //! made whole each time the desktop settles; it is sent when it is
 //! another than the reader has ([`super::Reader`]).
 
+use std::borrow::Cow;
+
 use display::loan::Asked;
 use reading::tree::{Node, Role, State, Update};
 use smithay::utils::{Logical, Rectangle};
 use window_frame::panel::Mark;
 
 use crate::banners::Banners;
-use crate::cards::{Id, Reads, What};
+use crate::cards::{Id, Reads, Sheet, What};
 use crate::consent::{Consents, HEADING, Status};
 use crate::manager::{Showing, window_of};
 use crate::panel::{Panel, Row};
@@ -67,10 +69,28 @@ pub struct Own {
     nodes: Vec<Node>,
     /// The node that has the keys, or 0 while a program has them.
     focus: u32,
-    /// The AI clients that act, by name.
-    acting: Vec<String>,
-    /// The card that asks, and what is said of it.
-    card: Option<(Id, String)>,
+    /// The AI clients that act, by number and name.
+    acting: Vec<(u32, String)>,
+    /// The card that asks.
+    card: Option<Asking>,
+}
+
+/// The card that asks the person.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Asking {
+    id: Id,
+    /// What whoever asks had it say, and none once it was withdrawn.
+    sheet: Option<Sheet>,
+    /// What is said of it.
+    pub said: String,
+}
+
+impl Asking {
+    /// Whether it is the card `other` with no more asked of it: what the
+    /// person made of it, such as details they opened, is not said again.
+    pub fn same_as(&self, other: &Asking) -> bool {
+        self.id == other.id && self.sheet == other.sheet
+    }
 }
 
 /// `area` as a node has it.
@@ -125,8 +145,10 @@ impl Own {
     /// `consents` knows.
     pub fn with_clients(mut self, consents: &Consents, status: Option<&Status>) -> Own {
         let Some(status) = status else { return self };
-        self.acting = consents.acting.clients().map(|(name, _)| name.to_owned()).collect();
-        let name = format!("{HEADING}: {}", self.acting.join(", "));
+        let clients = consents.acting.clients();
+        self.acting = clients.map(|client| (client.number, client.name.to_owned())).collect();
+        let names: Vec<&str> = self.acting.iter().map(|(_, name)| name.as_str()).collect();
+        let name = format!("{HEADING}: {}", names.join(", "));
         self.on_desktop(Node {
             at: at(status.area()),
             hint: "Super+A".to_owned(),
@@ -139,7 +161,8 @@ impl Own {
     /// it.
     pub fn with_card(mut self, reads: Option<Reads>) -> Own {
         let Some(reads) = reads else { return self };
-        self.card = Some((reads.id, reads.said()));
+        let said = reads.said();
+        self.card = Some(Asking { id: reads.id, sheet: reads.sheet, said });
         let (mut children, mut apps) = (Vec::new(), Vec::new());
         for (id, piece) in (PIECES..).zip(reads.pieces) {
             let (role, state) = match piece.what {
@@ -205,8 +228,13 @@ impl Own {
         self.focus = PANEL;
         for (place, (row, area)) in panel.rows().enumerate() {
             let (words, key, mark, off) = match row {
-                Row::Line { words, key, mark, off } => (words, *key, *mark, *off),
-                Row::Says(words) => (words, "", Mark::None, false),
+                Row::Line { words, key, mark, off } => {
+                    (Cow::Borrowed(words.as_str()), *key, *mark, *off)
+                }
+                Row::Says(words) => (Cow::Borrowed(words.as_str()), "", Mark::None, false),
+                Row::Client { name, doing } => {
+                    (Cow::from(format!("{name}: {doing}")), "", Mark::None, false)
+                }
                 Row::Gap => continue,
             };
             let Ok(place_id) = u32::try_from(place) else { break };
@@ -228,12 +256,12 @@ impl Own {
             }
             let role = match role {
                 Role::Menu => Role::MenuItem,
-                _ if matches!(row, Row::Says(_)) => Role::Label,
+                _ if matches!(row, Row::Says(_) | Row::Client { .. }) => Role::Label,
                 Role::Dialog if off => Role::Label,
                 Role::Dialog => Role::Button,
                 _ => Role::Item,
             };
-            let name = if words.is_empty() { UNTITLED } else { words };
+            let name = if words.is_empty() { UNTITLED } else { &words };
             self.nodes.push(Node {
                 hint: key.to_owned(),
                 states,
@@ -253,16 +281,19 @@ impl Own {
         self.focus != 0
     }
 
-    /// What is said of each notice that shows, the newest first, and of each
-    /// AI client that acts.
+    /// What is said of each notice that shows, the newest first.
     pub fn notices(&self) -> Vec<String> {
         let alerts = self.nodes.iter().filter(|node| node.role == Role::Alert);
-        let acting = self.acting.iter().map(|name| format!("{name}, an AI client, is acting."));
-        alerts.map(|node| node.name.clone()).chain(acting).collect()
+        alerts.map(|node| node.name.clone()).collect()
     }
 
-    /// The card that asks the person, and what is said of it as it appears.
-    pub fn card(&self) -> Option<&(Id, String)> {
+    /// The AI clients that act, by number and name.
+    pub fn acting(&self) -> &[(u32, String)] {
+        &self.acting
+    }
+
+    /// The card that asks the person.
+    pub fn card(&self) -> Option<&Asking> {
         self.card.as_ref()
     }
 

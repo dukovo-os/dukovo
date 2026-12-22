@@ -36,7 +36,7 @@ use crate::backdrop::Beneath;
 use crate::canvas::{Canvas, Colour, Line, Radii, Rect, all_round};
 use crate::layout::{Bar, Button, Layout, Shape};
 use crate::letters::{Face, Letters, fitted, middle, words};
-use crate::pill::{self, Stands::OnBar};
+use crate::pill::{self, Stands::OnBar, Who};
 use crate::theme::{Glass, Pane, Theme, Tone};
 
 /// How long a button's fill takes to become the one under the pointer,
@@ -93,8 +93,8 @@ impl Lit {
 pub struct Look<'a> {
     /// The window's title.
     pub title: &'a str,
-    /// The AI client that acts in the window, by its name ([`crate::pill`]).
-    pub acting: Option<&'a str>,
+    /// The AI client that acts in the window ([`crate::pill`]).
+    pub acting: Option<Who<'a>>,
     /// Whether the window is the one the person works in.
     pub active: bool,
     /// Whether the window is an elevated program's.
@@ -220,6 +220,27 @@ pub(crate) fn shield(canvas: &mut Canvas<'_>, theme: &Theme, at: (i32, i32), act
     canvas.stroke(&tick, SHIELD_STROKES.1 * scale, marks.shield_edge);
 }
 
+/// The width and height of the box of the word that marks an elevated
+/// window.
+fn word_size(theme: &Theme, letters: &dyn Letters) -> (i32, i32) {
+    let (aside, above) = theme.elevated.word_room;
+    let face = theme.text.word_face();
+    let line = theme.hairline;
+    let width = letters.width(face, ADMINISTRATOR) + 2 * (aside + line);
+    (width, letters.rows(face) + 2 * (above + line))
+}
+
+/// The room left of `room`, the title's place, after the word that marks an
+/// elevated window: all of it where the bar is too narrow for the word.
+fn after_word(theme: &Theme, letters: &dyn Letters, room: Rect) -> Rect {
+    let (width, _) = word_size(theme, letters);
+    if width > room.w {
+        return room;
+    }
+    let taken = width + theme.title_gap;
+    Rect { x: room.x + taken, w: (room.w - taken).max(0), ..room }
+}
+
 /// Draws the word that marks an elevated window in a box at the left of
 /// `room`, the title's place. Returns the room left for the title. A
 /// title bar too narrow for the word has none: its colours and its
@@ -235,8 +256,7 @@ fn elevated_word(
     let (aside, above) = marks.word_room;
     let face = theme.text.word_face();
     let line = theme.hairline;
-    let width = letters.width(face, ADMINISTRATOR) + 2 * (aside + line);
-    let height = letters.rows(face) + 2 * (above + line);
+    let (width, height) = word_size(theme, letters);
     if width > room.w {
         return room;
     }
@@ -247,8 +267,7 @@ fn elevated_word(
     canvas.round(around.grown(-line), all_round((radius - line).max(0)), |_| marks.word_fill);
     let at = (around.x + aside + line, around.y + above + line);
     letters.write(canvas, at, face, ADMINISTRATOR, marks.word_colour[which]);
-    let taken = width + theme.title_gap;
-    Rect { x: room.x + taken, w: (room.w - taken).max(0), ..room }
+    after_word(theme, letters, room)
 }
 
 /// Draws the button `button` of `layout`.
@@ -544,19 +563,72 @@ fn button_glow(
     }
 }
 
-/// The name of the AI client that acts in the window, if one does, and the
-/// place of its mark at the end of `room`, the free part of the window's
-/// bar: half of it at the most.
-fn acting<'a>(
+/// The mark of an AI client at the end of `room`, the free part of a title
+/// bar, if a letter of its name fits in half of it.
+fn named_mark(theme: &Theme, letters: &dyn Letters, who: Who<'_>, room: Rect) -> Option<Rect> {
+    let (width, height) = pill::size(theme, letters, OnBar, who, room.w / 2)?;
+    Some(Rect::new(room.right() - width, room.y + (room.h - height) / 2, width, height))
+}
+
+/// The sign of an AI client at the end of `bar`, in a bar too narrow for
+/// its name: it shows however narrow the bar is.
+fn sign_mark(theme: &Theme, letters: &dyn Letters, who: Who<'_>, bar: Rect) -> Rect {
+    let (width, height) = pill::sign_size(theme, letters, OnBar, who, bar.w);
+    let x = (bar.right() - width).max(0);
+    Rect::new(x, bar.y + (bar.h - height) / 2, width, height)
+}
+
+/// Where the mark goes on a bar of windowd's own whose title has the room
+/// `room`, and how many columns the title takes before it: the mark follows
+/// the title, so that the two are read together.
+fn following_title(
     theme: &Theme,
     letters: &dyn Letters,
-    look: &Look<'a>,
+    layout: &Layout,
+    title: &str,
+    who: Who<'_>,
     room: Rect,
-) -> Option<(&'a str, Rect)> {
-    let name = look.acting?;
-    let (width, height) = pill::size(theme, letters, OnBar, name, room.w / 2)?;
-    let (x, y) = (room.right() - width, room.y + (room.h - height) / 2);
-    Some((name, Rect::new(x, y, width, height)))
+) -> (Rect, i32) {
+    let mark = named_mark(theme, letters, who, room)
+        .or_else(|| named_mark(theme, letters, who, layout.title))
+        .unwrap_or_else(|| sign_mark(theme, letters, who, layout.title));
+    let face = theme.text.title_face();
+    let most = room.w - mark.w - theme.title_gap;
+    let title = fitted(letters, face, most, title);
+    let title = title.map_or(0, |title| letters.width(face, &title));
+    let from = room.x + if title > 0 { title + theme.title_gap } else { 0 };
+    let x = from.min(layout.title.right() - mark.w).max(0);
+    (Rect { x, ..mark }, title)
+}
+
+/// Where the mark goes on a shared bar: at the end of what the program
+/// draws of it, or, where that is too narrow for a name, at the end of the
+/// whole bar's room.
+fn on_shared_bar(theme: &Theme, letters: &dyn Letters, layout: &Layout, who: Who<'_>) -> Rect {
+    let region = layout.region.unwrap_or(layout.title);
+    named_mark(theme, letters, who, region)
+        .or_else(|| named_mark(theme, letters, who, layout.title))
+        .unwrap_or_else(|| sign_mark(theme, letters, who, layout.title))
+}
+
+/// Where the frame of `layout` as `look` has it shows the mark of the AI
+/// client that acts in the window, drawn with `theme` and `letters`: none
+/// if no client does, or for a window with no frame.
+pub fn mark_at(
+    theme: &Theme,
+    letters: &dyn Letters,
+    layout: &Layout,
+    look: &Look<'_>,
+) -> Option<Rect> {
+    let who = look.acting.filter(|_| layout.shape.framed())?;
+    Some(match layout.bar {
+        Bar::Shared => on_shared_bar(theme, letters, layout, who),
+        Bar::Full => {
+            let room =
+                if look.elevated { after_word(theme, letters, layout.title) } else { layout.title };
+            following_title(theme, letters, layout, look.title, who, room).0
+        }
+    })
 }
 
 /// What every frame has over its box: the ring and the line around
@@ -586,14 +658,10 @@ fn furnish(
             layout.title
         };
         let face = theme.text.title_face();
-        let room = match acting(theme, letters, look, room) {
-            Some((name, mark)) => {
-                // It follows the title, so that the two are read together.
-                let most = room.w - mark.w - theme.title_gap;
-                let title = fitted(letters, face, most, look.title);
-                let title = title.map_or(0, |title| letters.width(face, &title));
-                let from = room.x + if title > 0 { title + theme.title_gap } else { 0 };
-                pill::draw(theme, letters, OnBar, name, Rect { x: from, ..mark }, canvas);
+        let room = match look.acting {
+            Some(who) => {
+                let (mark, title) = following_title(theme, letters, layout, look.title, who, room);
+                pill::draw(theme, letters, OnBar, who, mark, canvas);
                 Rect { w: title, ..room }
             }
             None => room,
@@ -671,9 +739,9 @@ fn whole(
     }
     if layout.bar == Bar::Shared {
         // Over what the program draws of the bar, which cannot hide it.
-        let room = layout.region.unwrap_or(layout.title);
-        if let Some((name, at)) = acting(theme, letters, look, room) {
-            pill::draw(theme, letters, OnBar, name, at, canvas);
+        if let Some(who) = look.acting {
+            let at = on_shared_bar(theme, letters, layout, who);
+            pill::draw(theme, letters, OnBar, who, at, canvas);
         }
     }
 }
@@ -744,6 +812,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::Zoom;
     use crate::canvas::PIXEL;
+    use crate::layout::Part;
     use crate::letters::Fixed;
 
     /// What a frame of `layout` and `look` is on a canvas of `rect`.
@@ -799,12 +868,14 @@ pub(crate) mod tests {
         row.chunk_by(|one, next| one == next).map(|run| run.len() as i32).collect()
     }
 
+    const ASSISTANT: Who<'static> = Who { name: "Assistant", more: 0 };
+
     /// The columns of the bar of `layout` in which it looks another way
     /// with the mark of the client called Assistant.
     fn marked(layout: &Layout, look: Look<'_>) -> Option<(i32, i32)> {
         let rect = layout.frame;
         let without = drawn(layout, &look, rect);
-        let with = drawn(layout, &Look { acting: Some("Assistant"), ..look }, rect);
+        let with = drawn(layout, &Look { acting: Some(ASSISTANT), ..look }, rect);
         let differs = |x: &i32| {
             (0..layout.title.h).any(|y| at(&without, rect, *x, y) != at(&with, rect, *x, y))
         };
@@ -827,9 +898,44 @@ pub(crate) mod tests {
         let (_, to) = marked(&layout, long).unwrap();
         assert!(to < layout.title.right());
         assert_eq!(marked(&layout, Look { title: "", ..PLAIN }).unwrap().0, layout.title.x);
-        // A bar too narrow for a letter of the name has no mark.
-        let narrow = Layout::of(&theme, (170, 100), Shape::Normal, Bar::Full, None);
-        assert_eq!(marked(&narrow, PLAIN), None);
+    }
+
+    #[test]
+    fn a_bar_too_narrow_for_a_name_shows_the_sign() {
+        let theme = Theme::basic();
+        for width in [60, 120, 170] {
+            let narrow = Layout::of(&theme, (width, 100), Shape::Normal, Bar::Full, None);
+            let (from, to) = marked(&narrow, PLAIN).unwrap();
+            assert!(from >= 0 && to < narrow.frame.w, "{width}: {from} to {to}");
+        }
+    }
+
+    #[test]
+    fn a_region_too_narrow_for_a_name_leaves_the_mark_the_whole_bar() {
+        let region = Some(Rect::new(40, 4, 60, 28));
+        let layout = Layout::of(&Theme::basic(), (420, 240), Shape::Normal, Bar::Shared, region);
+        let look = Look { acting: Some(ASSISTANT), ..PLAIN };
+        let letters = Fixed::new();
+        let mark = mark_at(&Theme::basic(), &letters, &layout, &look).unwrap();
+        assert_eq!(mark.right(), layout.title.right());
+        assert!(mark.w > layout.region.unwrap().w);
+        let (from, to) = marked(&layout, PLAIN).unwrap();
+        assert!(from >= mark.x && to < mark.right());
+    }
+
+    #[test]
+    fn a_place_of_the_mark_is_the_mark_s_and_not_the_program_s_under_it() {
+        let region = Some(Rect::new(0, 0, 4000, 4000));
+        let look = Look { acting: Some(ASSISTANT), ..PLAIN };
+        for bar in [Bar::Full, Bar::Shared] {
+            let layout = Layout::of(&Theme::basic(), (420, 240), Shape::Normal, bar, region);
+            let mark = mark_at(&Theme::basic(), &Fixed::new(), &layout, &look).unwrap();
+            let (x, y) = (mark.x + mark.w / 2, mark.y + mark.h / 2);
+            assert_eq!(layout.part_at_marked(x, y, Some(mark)), Part::Mark, "{bar:?}");
+            assert_ne!(layout.part_at_marked(x, y, None), Part::Mark);
+        }
+        let full = Layout::of(&Theme::basic(), (420, 240), Shape::Full, Bar::Full, None);
+        assert_eq!(mark_at(&Theme::basic(), &Fixed::new(), &full, &look), None);
     }
 
     #[test]
@@ -840,7 +946,7 @@ pub(crate) mod tests {
         let (from, to) = marked(&layout, PLAIN).unwrap();
         assert_eq!(to, region.right() - 1);
         assert!(from >= region.x + region.w / 2);
-        let pixels = drawn(&layout, &Look { acting: Some("Assistant"), ..PLAIN }, layout.frame);
+        let pixels = drawn(&layout, &Look { acting: Some(ASSISTANT), ..PLAIN }, layout.frame);
         let middle = at(&pixels, layout.frame, (from + to) / 2, region.y + region.h / 2);
         assert_eq!(middle[3], 255);
     }

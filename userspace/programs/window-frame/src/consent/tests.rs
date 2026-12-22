@@ -15,6 +15,9 @@ use crate::theme::{self, Chosen, Scheme, Source};
 /// A screen with room for every card here.
 const TALL: i32 = 2000;
 
+/// And columns for any of them.
+const WIDE: i32 = 4000;
+
 const fn words(text: &str) -> Span<'_> {
     Span { text, kind: Kind::Words }
 }
@@ -78,13 +81,13 @@ pub(crate) fn themes() -> [Theme; 3] {
 
 /// The card, placed on a screen that leaves it `most` rows.
 fn place(theme: &Theme, letters: &dyn Letters, card: &Card<'_>, most: i32) -> Placed {
-    lay(theme, letters, card, most).placed
+    lay(theme, letters, card, (WIDE, most)).placed
 }
 
 /// The card's pixels, over the rectangle of its bounds.
 fn drawn(theme: &Theme, card: &Card<'_>, most: i32, lit: Lit, scrolled: i32) -> (Placed, Vec<u8>) {
     let letters = Fixed::new();
-    let laid = lay(theme, &letters, card, most);
+    let laid = lay(theme, &letters, card, (WIDE, most));
     let rect = laid.placed.bounds(theme);
     let mut pixels = vec![0x55; Canvas::bytes_of(&rect)];
     let canvas = &mut Canvas::over(rect, &mut pixels);
@@ -147,6 +150,83 @@ fn a_card_is_wider_only_where_a_button_does_not_fit() {
     assert!(placed.size.0 > 446);
     assert!(button.w >= 120 * 8 && button.right() < placed.size.0);
     apart(&placed.spots, placed.size);
+}
+
+#[test]
+fn the_largest_text_fits_a_small_screen_with_every_button_on_it() {
+    use crate::theme::Size;
+    let letters = Fixed::new();
+    let long = "a word after another ".repeat(200);
+    let spans = [words(&long)];
+    let parts = [EVERY, &[Part::Text(&spans)]].concat();
+    for theme in themes().map(|theme| theme.sized(Size::Largest)) {
+        for screen in [(540, 960), (455, 256), (640, 360)] {
+            let room = (screen.0 - 2 * theme.banner.margin, screen.1);
+            let placed = lay(&theme, &letters, &card(&parts, BUTTONS), room).placed;
+            let all = Rect::new(0, 0, placed.size.0, placed.size.1);
+            assert!(all.w <= screen.0 && all.h <= screen.1, "{:?} on {screen:?}", placed.size);
+            for scrolled in [0, placed.most_scrolled()] {
+                let spots = placed.spots_at(scrolled);
+                apart(&spots, placed.size);
+                let buttons = spots.iter().filter(|(spot, _)| matches!(spot, Spot::Button(_)));
+                assert_eq!(buttons.count(), BUTTONS.len(), "on {screen:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_button_wider_than_the_card_is_cut_to_it() {
+    let long = "Allow ".repeat(20);
+    let buttons = [on(&long), on("Cancel")];
+    let placed = lay(&Theme::basic(), &Fixed::new(), &card(&[], &buttons), (300, TALL)).placed;
+    assert_eq!(placed.size.0, 300);
+    apart(&placed.spots, placed.size);
+}
+
+/// The fixed letters, counting what they were asked to measure.
+#[derive(Debug)]
+struct Counted(Fixed, std::cell::Cell<usize>);
+
+impl Letters for Counted {
+    fn width(&self, face: Face, text: &str) -> i32 {
+        self.1.set(self.1.get() + 1);
+        self.0.width(face, text)
+    }
+
+    fn rows(&self, face: Face) -> i32 {
+        self.0.rows(face)
+    }
+
+    fn write(
+        &self,
+        canvas: &mut Canvas<'_>,
+        at: (i32, i32),
+        face: Face,
+        text: &str,
+        colour: Colour,
+    ) {
+        self.0.write(canvas, at, face, text, colour);
+    }
+
+    fn cut(&self) -> &'static str {
+        self.0.cut()
+    }
+}
+
+#[test]
+fn another_number_of_waiting_cards_measures_no_part_again() {
+    let theme = Theme::basic();
+    let letters = Counted(Fixed::new(), std::cell::Cell::new(0));
+    let long = "a word after another ".repeat(200);
+    let spans = [words(&long)];
+    let parts = [Part::Text(&spans)];
+    let mut laid = lay(&theme, &letters, &card(&parts, BUTTONS), (WIDE, 500));
+    let whole = letters.1.replace(0);
+    let fewer = Card { behind: 0, foot: None, ..card(&parts, BUTTONS) };
+    laid.relay(&theme, &letters, &fewer, (WIDE, 500));
+    assert!(letters.1.get() < 20 && whole > 800, "{} of {whole}", letters.1.get());
+    assert_eq!(laid.placed, lay(&theme, &letters, &fewer, (WIDE, 500)).placed);
 }
 
 #[test]
@@ -236,7 +316,7 @@ fn each_scheme_draws_something_in_each_parts_place() {
         let (placed, pixels) = drawn(&theme, &card, TALL, Lit::default(), 0);
         let rect = placed.bounds(&theme);
         let letters = Fixed::new();
-        let laid = lay(&theme, &letters, &card, TALL);
+        let laid = lay(&theme, &letters, &card, (WIDE, TALL));
         assert_eq!(laid.parts.len(), EVERY.len());
         for (index, part) in laid.parts.iter().enumerate() {
             let area = part.moved(laid.column_at.0, laid.column_at.1);

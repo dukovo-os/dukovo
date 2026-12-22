@@ -170,7 +170,7 @@ These keys belong to the desktop, and no program in it reads them:
 | Super+Ctrl+M | Makes the magnifier a lens around the pointer, or the whole screen again. |
 | Super+Ctrl+C | Turns the color filter you chose on and off. |
 | Super+N, Super+Shift+N | Has the screen reader say the notifications that show; closes them ([Notifications](#notifications)). |
-| Super+A | Puts the keyboard on the card that asks you something, and back on the window ([Cards that ask you](#cards-that-ask-you)). |
+| Super+A | Puts the keyboard on the card that asks you something, and back on the window ([Cards that ask you](#cards-that-ask-you)). With no card, lists what AI clients do now ([AI clients](#ai-clients)). |
 | Shift five times | Turns sticky keys on and off ([Text size and keys](text-size-and-keys.md#in-the-desktop)). |
 | Alt+Left Shift+Num Lock | Turns mouse keys on and off: the number pad moves the pointer. |
 | Ctrl+Alt+T | Opens a terminal in the desktop. It does nothing while the screen is locked. |
@@ -778,7 +778,16 @@ which key.
 - If you do nothing for a minute, the answer is no. Nothing is asked while
   the screen is locked.
 
-With the screen reader on, a card is read out as it appears.
+With the screen reader on, a card is read out as it appears. With the
+magnifier on, the view goes to the card as it appears.
+
+## AI clients
+
+While an AI client acts for you, its name shows on the title bar of the
+window it acts in and in a corner of the first screen, and stays for ten
+seconds after. Press either mark, or Super+A while no card asks, to see
+what each client is doing. The list scrolls with the arrow keys, the wheel
+or a drag, and its last line opens the log of what they did.
 
 ## The screen reader and braille
 

@@ -38,6 +38,8 @@ use super::{PATIENCE, PERSON, Program, World, middle};
 use crate::access::UNREAD_MOST;
 use crate::clients::{Kind, Serves, Who};
 use crate::settings::{Looks, Settings};
+use consent::Asks;
+use window_frame::consent::Spot;
 
 /// The size of the windows' own pixels.
 const SIZE: (u32, u32) = (320, 200);
@@ -995,4 +997,37 @@ fn each_ai_client_is_said_once_as_it_begins_to_act() {
     let status: Vec<&str> =
         status.filter(|node| node.role == Role::Status).map(|node| node.name.as_str()).collect();
     assert_eq!(status, ["AI clients acting for you now: Assistant, Helper"]);
+}
+
+#[test]
+fn opening_the_details_of_a_card_does_not_say_it_again() {
+    let mut world = World::one_screen();
+    let reader = world.reads();
+    let mut own = Tree::default();
+    says_of_own(&mut own, world.reader_told(&reader));
+    let actionsd = Actionsd::on(&mut world);
+    let mut asks = change("Notes");
+    let Asks::Change(asked) = &mut asks else { panic!("a change") };
+    asked.question = "A long question. ".repeat(100);
+    let _card = actionsd.asks(&mut world, 1, false, asks);
+    let said = says_of_own(&mut own, world.reader_told(&reader));
+    assert!(said.iter().any(|said| said.contains("\u{201d} End of quote.")), "{said:?}");
+    world.answers(Spot::Details);
+    let said = says_of_own(&mut own, world.reader_told(&reader));
+    assert!(said.iter().all(|said| !said.starts_with("AI client:")), "{said:?}");
+}
+
+#[test]
+fn a_second_ai_client_of_the_same_name_is_said_too() {
+    let mut world = World::one_screen();
+    let reader = world.reads();
+    let mut own = Tree::default();
+    says_of_own(&mut own, world.reader_told(&reader));
+    let actionsd = Actionsd::on(&mut world);
+    for client in 1..=2 {
+        actionsd.consent.client(client, "Terminal's client", "reading Notes").unwrap();
+        actionsd.catches_up(&mut world);
+        let said = says_of_own(&mut own, world.reader_told(&reader));
+        assert_eq!(said, ["Terminal's client, an AI client, is acting."]);
+    }
 }

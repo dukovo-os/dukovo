@@ -48,6 +48,9 @@ pub struct Read {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Reads {
     pub id: Id,
+    /// What whoever asks had it say, without what the person made of it:
+    /// none once it was withdrawn.
+    pub sheet: Option<Sheet>,
     /// What it is about.
     pub about: &'static str,
     /// Its pieces: none once it was withdrawn.
@@ -76,7 +79,11 @@ impl Read {
             | Part::Quiet(words) => words.plain(),
             Part::Flag { warns: true, words } => format!("Warning: {}", words.plain()),
             Part::Flag { words, .. } => words.plain(),
-            Part::Quote { whose, words } => format!("{whose} {words}"),
+            // The end is said too: what an app says of itself cannot pass
+            // for the words that follow it.
+            Part::Quote { whose, words } => {
+                format!("{whose} \u{201c}{words}\u{201d} End of quote.")
+            }
             Part::Line { label, value } => format!("{label}: {value}"),
             Part::Address { before, host, after } => format!("{before}{host}{after}"),
             Part::Pick(_) | Part::Tick(_) | Part::Details(_) => return None,
@@ -149,6 +156,12 @@ impl Reads {
 }
 
 impl Cards {
+    /// The card that shows, and its area of the desktop.
+    pub fn on_screen(&self) -> Option<(Id, Rectangle<i32, Logical>)> {
+        let shown = self.shown.as_ref()?;
+        Some((shown.held.id, shown.showing.area()))
+    }
+
     /// The card that shows, as the reader is told of it.
     pub fn reads(&self) -> Option<Reads> {
         let shown = self.shown.as_ref()?;
@@ -161,6 +174,8 @@ impl Cards {
                 (showing.keyed() == Some(spot), area)
             })
         };
-        Some(Reads { id: shown.held.id, about: sheet.about, pieces, area: showing.area() })
+        let asked = (!shown.withdrawn).then(|| sheet.clone());
+        let (id, about, area) = (shown.held.id, sheet.about, showing.area());
+        Some(Reads { id, sheet: asked, about, pieces, area })
     }
 }

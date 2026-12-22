@@ -952,7 +952,7 @@ fn a_reader_is_told_of_every_part_and_of_what_the_person_made_of_it() {
     assert_eq!(
         said(&rig),
         "AI client: Terminal (Remote). Use an app? Warning: You can't undo this. \
-         Notes says: Hello. To: Bo. https://a.org/x. Notes. Mail. None of these. \
+         Notes says: “Hello” End of quote. To: Bo. https://a.org/x. Notes. Mail. None of these. \
          Press Super A to answer."
     );
     let of = |rig: &Rig, what: fn(&What) -> bool| -> Vec<(String, What, Option<&str>)> {

@@ -60,6 +60,10 @@ pub enum Entry<'a> {
     },
     /// Words to read, which nobody chooses.
     Says(&'a str),
+    /// A name, and on a line of its own under it what goes on in that
+    /// name, which nobody chooses. Each is cut by itself, and keeps its own
+    /// direction.
+    Two(&'a str, &'a str),
     /// The room between two groups of lines, with a line across.
     Gap,
 }
@@ -152,6 +156,9 @@ pub fn place(theme: &Theme, width: i32, entries: &[Entry<'_>]) -> Placed {
         .map(|entry| {
             let rows = match entry {
                 Entry::Line { .. } | Entry::Says(_) => panel.row,
+                // Two lines of words, with less room between them than
+                // two entries have.
+                Entry::Two(..) => panel.row * 5 / 3,
                 Entry::Gap => panel.gap,
             };
             let rect = Rect::new(edge, top, width - 2 * edge, rows);
@@ -160,6 +167,25 @@ pub fn place(theme: &Theme, width: i32, entries: &[Entry<'_>]) -> Placed {
         })
         .collect();
     Placed { size: (width, top + edge), entries }
+}
+
+/// Draws the two lines of an entry at `rect`, one in each half of it.
+fn two_lines(
+    theme: &Theme,
+    letters: &dyn Letters,
+    rect: Rect,
+    said: [&str; 2],
+    canvas: &mut Canvas<'_>,
+) {
+    let panel = &theme.panel;
+    let face = theme.text.menu_face();
+    let from = rect.x + panel.indent;
+    let room = rect.right() - panel.margin - from;
+    let half = rect.h / 2;
+    for (line, (said, color)) in said.into_iter().zip([panel.words, panel.key]).enumerate() {
+        let row = middle(letters, face, rect.y + line as i32 * half, half);
+        words(canvas, letters, (from, row), room, face, said, color, None);
+    }
 }
 
 /// Draws the panel of `entries`, `width` wide, with the entry `chosen`
@@ -183,6 +209,10 @@ pub fn draw(
         let (said, key, mark, off) = match entry {
             Entry::Line { words, key, mark, off } => (words, *key, *mark, *off),
             Entry::Says(words) => (words, "", Mark::None, false),
+            Entry::Two(name, under) => {
+                two_lines(theme, letters, *rect, [name, under], canvas);
+                continue;
+            }
             Entry::Gap => {
                 let line = Rect::new(
                     rect.x + panel.gap_inset,
@@ -276,6 +306,30 @@ mod tests {
             pixels
         });
         assert!(as_line == as_words);
+    }
+
+    #[test]
+    fn a_name_and_what_goes_on_in_it_are_two_lines_each_cut_by_itself() {
+        let theme = Theme::basic();
+        let long = "a long word ".repeat(20);
+        let entry = Entry::Two(&long, "reading Notes");
+        assert!(!entry.can_be_chosen());
+        let placed = place(&theme, 330, &[entry]);
+        let rect = Rect::new(0, 0, placed.size.0, placed.size.1);
+        let entry_at = placed.entries[0];
+        assert_eq!(entry_at.h, 50);
+        let mut pixels = vec![0; Canvas::bytes_of(&rect)];
+        let letters = &crate::letters::Fixed::new();
+        draw(&theme, letters, 330, &[entry], None, &mut Canvas::over(rect, &mut pixels));
+        // Each half has words of its own, and neither reaches the edge.
+        let has = |from: i32, color: Colour| {
+            let color = [color.red, color.green, color.blue, 255];
+            (entry_at.x..entry_at.right())
+                .any(|x| (from..from + 25).any(|y| at(&pixels, rect, x, y) == color))
+        };
+        assert!(has(entry_at.y, theme.panel.words));
+        assert!(has(entry_at.y + 25, theme.panel.key));
+        assert!(!has(entry_at.y + 25, theme.panel.words));
     }
 
     fn rgb(value: u32) -> [u8; 4] {

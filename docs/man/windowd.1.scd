@@ -778,13 +778,24 @@ While a client acts, windowd shows its name (ADR 1049): on the title bar
 of each window it acts in, after the title or over the end of the part the
 program draws, and on a mark at the bottom right of the first screen, in
 front of every window and banner, or at the bottom left where the banners
-have the right corner. Of several clients the mark names the first and
-says how many more there are. Each stays for 10 seconds after what it
-shows is over, and none shows while the session is locked.
+have the right corner. While the magnifier enlarges the whole of that
+screen, the mark is in the corner of the part that shows. It takes a third
+of the width at the most. Each stays for 10 seconds after what it shows is
+over, and none shows while the session is locked.
 
-A press on that mark, or Super+A while no card shows, opens the list of
-the clients and what each does now, and puts it away again. *Open the
-actions log* asks actionsd to show what clients did.
+Of several clients the mark in the corner names the first and says how many
+more there are. A title bar names, of those whose call goes on, the one
+that acted last, and otherwise the one that acted last of all, with how
+many more acted there. A longer name is cut before that count. A bar too
+narrow for a name has the client's sign alone. A modal dialog fastened to
+its window has no bar, and a client that acts in it is named on the bar of
+that window.
+
+A press on any of these marks, or Super+A while no card shows, opens the
+list of the clients and what each does now, and puts it away again. A press
+on a title bar's mark reaches no program. The list opens at its first row,
+and the arrow keys, Page Up, Page Down, Home, End, the wheel and a drag
+scroll it. *Open the actions log* asks actionsd to show what clients did.
 
 # THE PERSON'S TYPING
 

@@ -264,6 +264,9 @@ pub struct Placed {
     /// How high the parts are with the room around them: more than
     /// [`Placed::view`] has when they scroll.
     pub whole: i32,
+    /// How many rows of the view the parts fade over where it cuts them: a
+    /// quarter of it at the most, so that a low one stays clear.
+    pub fade: i32,
     /// The spots among the parts, as if the view showed them all.
     inside: Vec<(Spot, Rect)>,
     /// The buttons.
@@ -331,8 +334,14 @@ pub struct Laid {
     icon: Rect,
     /// Where the column of parts starts, unscrolled.
     column_at: (i32, i32),
-    /// What is drawn in the column.
+    /// What is drawn in the column, what of it can be pressed, and how
+    /// high it is: kept, so that the rest of the card can be laid out again
+    /// without it ([`Laid::relay`]).
     items: Vec<Item>,
+    spots: Vec<(Spot, Rect)>,
+    height: i32,
+    /// How many edges of waiting cards have room below the card.
+    edges: usize,
     /// The rectangle of each part in the column.
     #[cfg(test)]
     parts: Vec<Rect>,
@@ -353,7 +362,8 @@ fn button_rows(set: Set<'_>, width: i32, aside: i32, buttons: &[Button<'_>]) -> 
         rects.iter_mut().for_each(|rect| rect.x += over);
     };
     for button in buttons {
-        let across = wide(button.words);
+        // One that alone is wider than the card is cut.
+        let across = wide(button.words).min(width - 2 * aside);
         if rects.len() > first && right + across > width - aside {
             end_row(&mut rects[first..], right);
             (first, right, top) = (rects.len(), aside, top + height + set.em(50));
@@ -368,86 +378,138 @@ fn button_rows(set: Set<'_>, width: i32, aside: i32, buttons: &[Button<'_>]) -> 
     (rects, all)
 }
 
-/// The card's width: 33 em, or as much more as its widest button needs.
-fn width_of(set: Set<'_>, buttons: &[Button<'_>]) -> i32 {
+/// The card's width: 33 em, or as much more as its widest button needs, and
+/// never more than the `room` the screen has for it.
+fn width_of(set: Set<'_>, buttons: &[Button<'_>], room: i32) -> i32 {
     let widest = buttons
         .iter()
         .map(|button| set.letters.width(set.body(), button.words) + 2 * set.em(95))
         .max()
         .unwrap_or(0);
-    set.em(3300).max(widest + 2 * (set.em(60) + set.frame(1)))
+    set.em(3300).max(widest + 2 * (set.em(60) + set.frame(1))).min(room)
 }
 
-/// Lays `card` out, whose words are written in `letters`, for a screen
-/// that leaves it `most` rows.
-pub fn lay(theme: &Theme, letters: &dyn Letters, card: &Card<'_>, most: i32) -> Laid {
+/// The room around the card's parts and its big icon, at their sides.
+fn sides(set: Set<'_>) -> (i32, i32) {
+    (set.em(110), set.em(260))
+}
+
+/// Where the column of parts starts in a card, from its left.
+fn column_x(set: Set<'_>) -> i32 {
+    let (pad, side) = sides(set);
+    set.frame(1) + pad + side + set.em(80)
+}
+
+/// Lays `card` out, whose words are written in `letters`, for a screen that
+/// leaves it `room`: as many columns and rows. It is no wider than that,
+/// and no higher where its parts can scroll. A screen too low for that
+/// loses the edges of the cards that wait first, then the line at the foot,
+/// and its buttons stay.
+pub fn lay(theme: &Theme, letters: &dyn Letters, card: &Card<'_>, room: (i32, i32)) -> Laid {
     let set = Set { theme, letters };
-    let (hairline, frame) = (theme.hairline, set.frame(1));
-    let width = width_of(set, card.buttons);
-    let pad = set.em(110);
-
-    let row = set.letters.rows(set.small()).max(theme.icon_side);
-    let strip = Rect::new(frame, frame, width - 2 * frame, row + 2 * set.em(50) + hairline);
-
-    let (mut buttons, rows) = button_rows(set, width, frame + set.em(60), card.buttons);
-    let band_rows = hairline + rows + 2 * set.em(45);
-    let foot_room = width - 2 * (frame + pad) - set.em(170);
-    let foot = card.foot.map_or_else(Vec::new, |foot| {
-        let piece = plain(foot, set.small(), theme.consent.muted);
-        flow::wrapped(set.letters, foot_room, &[piece])
-    });
-    let foot_rows = if foot.is_empty() {
-        0
-    } else {
-        hairline + 2 * set.em(45) + foot.iter().map(|line| line.rows).sum::<i32>()
-    };
-
-    let side = set.em(260);
-    let column_x = frame + pad + side + set.em(80);
-    let column = Column::of(set, width - column_x - frame - pad, card.parts);
-    let whole = set.em(100) + column.height().max(side) + set.em(90);
-
-    let edge = set.em(65);
-    let behind = card.behind.min(2) as i32 * edge;
-    // A foot's row and two edges have their room whether they show or
-    // not: the buttons do not move as other cards come and go.
-    let foot_kept = foot_rows.max(hairline + 2 * set.em(45) + set.letters.rows(set.small()));
-    let kept = strip.bottom() + band_rows + foot_kept + frame + 2 * edge;
-    // A screen too low even for a line of the parts is given one, so
-    // that no card is answered without any of it shown.
-    let view_rows = whole.min((most - kept).max(set.em(300)));
-    let view = Rect::new(frame, strip.bottom(), width - 2 * frame, view_rows);
-    let band = Rect::new(frame, view.bottom(), view.w, band_rows);
-    let around = Rect::new(0, 0, width, band.bottom() + foot_rows + frame);
-
-    for rect in &mut buttons {
-        rect.y += band.y + hairline + set.em(45);
-    }
-    let buttons = buttons.into_iter().enumerate().map(|(at, rect)| (Spot::Button(at), rect));
-    let column_at = (column_x, view.y + set.em(100));
-    let inside = column.spots.iter().map(|(spot, rect)| (*spot, rect.moved(column_x, column_at.1)));
-    let mut placed = Placed {
-        size: (width, around.h + behind),
-        spots: Vec::new(),
-        view,
-        whole,
-        inside: inside.collect(),
-        buttons: buttons.collect(),
-    };
-    placed.spots = placed.spots_at(0);
-    let icon = Rect::new(frame + pad, column_at.1, side, side);
-    Laid {
-        placed,
-        around,
-        frame,
-        strip,
-        band,
-        icon,
-        column_at,
+    let width = width_of(set, card.buttons, room.0);
+    let parts_width = width - column_x(set) - set.frame(1) - sides(set).0;
+    let column = Column::of(set, parts_width, card.parts);
+    let mut laid = Laid {
+        height: column.height(),
         items: column.items,
+        spots: column.spots,
         #[cfg(test)]
         parts: column.parts,
-        foot,
+        ..Laid::default()
+    };
+    laid.relay(theme, letters, card, room);
+    laid
+}
+
+/// The rows the foot of a card `foot` high takes, with its line and the
+/// room around it.
+fn foot_band(set: Set<'_>, foot: i32) -> i32 {
+    set.theme.hairline + 2 * set.em(45) + foot
+}
+
+impl Laid {
+    /// Lays out all of `card` but its parts again, with the theme, the
+    /// letters and the `room` it was laid out with by [`lay`]: its strip,
+    /// its buttons, its foot and the edges behind it. It is what a change
+    /// of how many cards wait takes, whatever the length of the parts.
+    pub fn relay(
+        &mut self,
+        theme: &Theme,
+        letters: &dyn Letters,
+        card: &Card<'_>,
+        (across, most): (i32, i32),
+    ) {
+        let set = Set { theme, letters };
+        let (hairline, frame) = (theme.hairline, set.frame(1));
+        let width = width_of(set, card.buttons, across);
+        let (pad, side) = sides(set);
+
+        let row = set.letters.rows(set.small()).max(theme.icon_side);
+        let strip = Rect::new(frame, frame, width - 2 * frame, row + 2 * set.em(50) + hairline);
+
+        let (mut buttons, rows) = button_rows(set, width, frame + set.em(60), card.buttons);
+        let band_rows = hairline + rows + 2 * set.em(45);
+        let foot_room = width - 2 * (frame + pad) - set.em(170);
+        let mut foot = card.foot.map_or_else(Vec::new, |foot| {
+            let piece = plain(foot, set.small(), theme.consent.muted);
+            flow::wrapped(set.letters, foot_room, &[piece])
+        });
+        let foot_rows = foot.iter().map(|line| line.rows).sum::<i32>();
+
+        let whole = set.em(100) + self.height.max(side) + set.em(90);
+
+        let edge = set.em(65);
+        // A foot's row and two edges have their room whether they show or
+        // not: the buttons do not move as other cards come and go. A foot
+        // takes two lines in a card narrower than it would be.
+        let lines = if width < set.em(3300) { 2 } else { 1 };
+        let spare = foot_band(set, lines * set.letters.rows(set.small()));
+        let foot_kept = spare.max(if foot.is_empty() { 0 } else { foot_band(set, foot_rows) });
+        let base = strip.bottom() + band_rows + frame;
+        let least = set.em(300);
+        let (edges, foot_kept) = [(2, foot_kept), (0, foot_kept)]
+            .into_iter()
+            .find(|(edges, foot)| base + edges * edge + foot + least <= most)
+            .unwrap_or((0, 0));
+        if foot_kept == 0 {
+            foot.clear();
+        }
+        let kept = base + edges * edge + foot_kept;
+        // A screen too low even for that is given what it has left, and a
+        // line of the parts at the least, so that no card is answered
+        // without any of it shown.
+        let least = least.min((most - kept).max(set.letters.rows(set.body())));
+        let view_rows = whole.min((most - kept).max(least));
+        let view = Rect::new(frame, strip.bottom(), width - 2 * frame, view_rows);
+        let band = Rect::new(frame, view.bottom(), view.w, band_rows);
+        let foot_shown = if foot.is_empty() { 0 } else { foot_band(set, foot_rows) };
+        let around = Rect::new(0, 0, width, band.bottom() + foot_shown + frame);
+        self.edges = edges as usize;
+        let behind = card.behind.min(self.edges) as i32 * edge;
+
+        for rect in &mut buttons {
+            rect.y += band.y + hairline + set.em(45);
+        }
+        let buttons = buttons.into_iter().enumerate().map(|(at, rect)| (Spot::Button(at), rect));
+        let column_at = (column_x(set), view.y + set.em(100));
+        let inside = self.spots.iter();
+        let inside = inside.map(|(spot, rect)| (*spot, rect.moved(column_at.0, column_at.1)));
+        let mut placed = Placed {
+            size: (width, around.h + behind),
+            spots: Vec::new(),
+            view,
+            whole,
+            fade: set.em(120).min(view.h / 4),
+            inside: inside.collect(),
+            buttons: buttons.collect(),
+        };
+        placed.spots = placed.spots_at(0);
+        self.placed = placed;
+        (self.around, self.frame) = (around, frame);
+        (self.strip, self.band, self.foot) = (strip, band, foot);
+        self.icon = Rect::new(frame + pad, column_at.1, side, side);
+        self.column_at = column_at;
     }
 }
 
@@ -608,7 +670,7 @@ fn focus_ring(set: Set<'_>, rect: Rect, radius: i32, canvas: &mut Canvas<'_>) {
 fn draw_cut(set: Set<'_>, laid: &Laid, top: bool, canvas: &mut Canvas<'_>) {
     let theme = set.theme;
     let (view, line) = (laid.placed.view, theme.hairline);
-    let rows = set.em(120).min(view.h / 2);
+    let rows = laid.placed.fade;
     for row in 0..rows {
         let y = if top { view.y + row } else { view.bottom() - 1 - row };
         let cover = ((rows - row) * 230 / rows) as u8;
@@ -708,7 +770,7 @@ fn draw_button(
         dashes(set, rect, border, canvas);
     }
     let face = set.body();
-    let wide = set.letters.width(face, said);
+    let wide = set.letters.width(face, said).min(rect.w);
     let at = (rect.x + (rect.w - wide) / 2, middle(set.letters, face, rect.y, rect.h));
     let color = if held { colors.muted } else { colors.text };
     words(canvas, set.letters, at, rect.w, face, said, color, None);
@@ -793,7 +855,7 @@ pub fn draw(
     let set = Set { theme, letters };
     let scrolled = scrolled.clamp(0, laid.placed.most_scrolled());
     canvas.clear();
-    draw_box(set, laid, card.behind, canvas);
+    draw_box(set, laid, card.behind.min(laid.edges), canvas);
     draw_strip(set, laid, card, canvas);
     draw_parts(set, laid, card, lit, scrolled, canvas);
     draw_bottom(set, laid, card, lit, canvas);

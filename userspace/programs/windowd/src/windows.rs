@@ -50,8 +50,9 @@ use smithay::wayland::seat::WaylandFocus;
 use smithay::wayland::shell::xdg::{SurfaceCachedState, ToplevelStateSet, XdgToplevelSurfaceData};
 use window_frame::draw::FADE_NS;
 use window_frame::letters::Letters;
+use window_frame::pill::Who;
 use window_frame::{
-    Bar, Beneath, Button, Edge, Layout, Lit, Look, Margins, Part, Shape, Theme, Zoom,
+    Bar, Beneath, Button, Edge, Layout, Lit, Look, Margins, Part, Rect, Shape, Theme, Zoom,
 };
 
 use desks::{Desks, Row};
@@ -272,7 +273,7 @@ struct Shown {
     zoom: Zoom,
     drawn: Layout,
     title: String,
-    acting: Option<String>,
+    acting: Option<(String, usize)>,
     active: bool,
     edited: bool,
     lit: Lit,
@@ -295,6 +296,11 @@ struct Fade {
     since_ns: Option<u64>,
 }
 
+/// Whom a title bar names, as the frame library takes it.
+fn named(acting: Option<&(String, usize)>) -> Option<Who<'_>> {
+    acting.map(|(name, more)| Who { name, more: *more })
+}
+
 /// A window and its frame.
 #[derive(Debug)]
 pub struct Framed {
@@ -312,8 +318,12 @@ pub struct Framed {
     desk: usize,
     /// The window's title, as its program last gave it.
     title: String,
-    /// The AI client that acts in it, by its name (ADR 1049).
-    acting: Option<String>,
+    /// The AI client that acts in it, by its name, and how many more do
+    /// (ADR 1049).
+    acting: Option<(String, usize)>,
+    /// Where its frame shows the mark of that client, from the corner of
+    /// the frame's box: a press there is windowd's.
+    mark: Option<Rect>,
     /// Whether its program is elevated: its frame says so (ADR 0843).
     elevated: bool,
     /// Where a maximized window goes when it is restored.
@@ -423,8 +433,27 @@ impl Framed {
 
     /// The AI client that acts in the window, by its name.
     #[cfg(test)]
-    pub fn acting(&self) -> Option<&str> {
-        self.acting.as_deref()
+    pub fn acting(&self) -> Option<(&str, usize)> {
+        self.acting.as_ref().map(|(name, more)| (name.as_str(), *more))
+    }
+
+    /// Where the frame shows the mark of a client that acts in the window,
+    /// from the corner of its box.
+    #[cfg(test)]
+    pub fn mark(&self) -> Option<Rect> {
+        self.mark
+    }
+
+    /// Keeps where `mark`, in the pixels the frame is drawn for, is in
+    /// points: all the points it touches.
+    fn keep_mark(&mut self, mark: Option<Rect>) {
+        let zoom = self.zoom.number();
+        let from = |pixels: i32| (f64::from(pixels) / zoom).floor() as i32;
+        let to = |pixels: i32| (f64::from(pixels) / zoom).ceil() as i32;
+        self.mark = mark.map(|mark| {
+            let (x, y) = (from(mark.x), from(mark.y));
+            Rect::new(x, y, to(mark.right()) - x, to(mark.bottom()) - y)
+        });
     }
 
     /// Whether the window is off the screens.
@@ -662,7 +691,7 @@ impl Framed {
         let layout = self.laid_for(&theme, zoom);
         let (elevated, lit) = (self.elevated, self.lit);
         let edited = TitleBar::of(&self.window).hints().edited;
-        let acting = self.acting.as_deref();
+        let acting = named(self.acting.as_ref());
         let look = Look { title: &self.title, acting, active, elevated, edited, lit, pressed };
         let before = self.shown.as_ref();
         let framed = before.is_some_and(|shown| {
@@ -678,6 +707,7 @@ impl Framed {
         if framed && titled {
             return false;
         }
+        let mark = window_frame::draw::mark_at(&theme, &*dress.letters, &layout, &look);
         (self.zoom, self.drawn) = (zoom, layout);
         // The strip with the title bar is the first: the others show
         // neither the title, nor the mark beside it, nor a button.
@@ -709,6 +739,7 @@ impl Framed {
                 });
             }
         }
+        self.keep_mark(mark);
         let (title, acting) = (self.title.clone(), self.acting.clone());
         self.shown =
             Some(Shown { zoom, drawn: layout, title, acting, active, edited, lit, pressed });
@@ -725,7 +756,7 @@ impl Framed {
         let theme = dress.theme.zoomed(zoom);
         let look = Look {
             title: &shown.title,
-            acting: shown.acting.as_deref(),
+            acting: named(shown.acting.as_ref()),
             active,
             elevated: self.elevated,
             edited: shown.edited,
@@ -1747,6 +1778,7 @@ impl Windows {
             desk,
             title,
             acting: None,
+            mark: None,
             elevated: elevated(&window),
             restore: Restore::default(),
             fills: screen,
@@ -1907,15 +1939,28 @@ impl Windows {
     }
 
     /// The title bar of each window names the AI client that acts in it,
-    /// which `acting` says of a window's surface. Returns whether any names
-    /// another than before.
-    pub fn mark_acting<'a>(&mut self, acting: impl Fn(&WlSurface) -> Option<&'a str>) -> bool {
+    /// and how many more do, which `acting` says of the surfaces the bar is
+    /// over: the window's own, and those of the dialogs fastened to it,
+    /// which have no bar. Returns whether any names another than before.
+    pub fn mark_acting<'a>(
+        &mut self,
+        acting: impl Fn(&[WlSurface]) -> Option<(&'a str, usize)>,
+    ) -> bool {
+        let surface =
+            |framed: &Framed| framed.window.toplevel().map(|top| top.wl_surface().clone());
+        let under: Vec<(Window, WlSurface)> = self
+            .framed
+            .iter()
+            .filter_map(|framed| Some((self.holder(&framed.window), surface(framed)?)))
+            .collect();
         let mut changed = false;
         for framed in &mut self.framed {
-            let toplevel = framed.window.toplevel();
-            let client = toplevel.and_then(|toplevel| acting(toplevel.wl_surface()));
-            if framed.acting.as_deref() != client {
-                framed.acting = client.map(str::to_owned);
+            let own = under.iter().filter(|(holder, _)| *holder == framed.window);
+            let surfaces: Vec<WlSurface> = own.map(|(_, surface)| surface.clone()).collect();
+            let client = acting(&surfaces);
+            let before = framed.acting.as_ref().map(|(name, more)| (name.as_str(), *more));
+            if before != client {
+                framed.acting = client.map(|(name, more)| (name.to_owned(), more));
                 changed = true;
             }
         }
@@ -1949,7 +1994,10 @@ impl Windows {
                 return Under::Surface { window: window.clone(), surface, at };
             }
             let within = (at - framed.at.to_f64()).to_i32_floor::<i32>();
-            let part = framed.layout.part_at(within.x, within.y);
+            // The mark is windowd's over whatever the program draws there,
+            // but for its popups, which are asked first.
+            let mark = framed.mark.filter(|_| framed.acting.is_some());
+            let part = framed.layout.part_at_marked(within.x, within.y, mark);
             match part {
                 Part::Outside => continue,
                 Part::Content if !blocked => {

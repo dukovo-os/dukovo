@@ -48,11 +48,12 @@ use smithay::reexports::wayland_server::{Display, Resource};
 use smithay::utils::{Logical, Point, Rectangle, SERIAL_COUNTER};
 use sysapi::time::monotonic_ns;
 use touchpad::{Phase, Toward};
-use window_frame::Zoom;
+use window_frame::{Part, Zoom};
 use window_protocols::accessibility::Spot;
 
 use crate::access::Accessible;
 use crate::banners::Banners;
+use crate::cards::Id;
 use crate::clients::{Clients, Serves, Who};
 use crate::consent::Status;
 use crate::constraints::{self, Held, Kind};
@@ -222,6 +223,8 @@ where
     keys_from: Option<KeysFrom>,
     /// The mark of the AI clients that act, while one does.
     status: Option<Status>,
+    /// The card that showed when the desktop last settled.
+    looked_card: Option<Id>,
     /// The buttons whose press was on a banner or on that mark: their
     /// release reaches nothing either.
     on_banner: Vec<u16>,
@@ -391,6 +394,7 @@ where
             help: None,
             keys_from: None,
             status: None,
+            looked_card: None,
             locked: false,
             on_banner: Vec::new(),
             asked: Vec::new(),
@@ -714,6 +718,14 @@ where
         let marked = self.status.as_ref().is_some_and(|status| status.holds(at));
         let covered = marked || self.shell.cards.holds(at) || self.banners.holds(at);
         if covered { Under::Nothing } else { self.shell.windows.under(at) }
+    }
+
+    /// Whether `at` is on the mark of an AI client on a title bar, where a
+    /// press is windowd's and no program's. A panel over it takes the
+    /// press itself.
+    fn on_title_mark(&self, at: Point<f64, Logical>) -> bool {
+        let under = || matches!(self.under_at(at), Under::Part { part: Part::Mark, .. });
+        !self.locked && !self.manager.takes_pointer() && under()
     }
 
     /// The notification `notice` came at `now_ns`: it shows as a
@@ -1199,6 +1211,8 @@ where
             }
             if views {
                 self.show_spots(&own);
+                // The corner mark stays in the corner of what shows.
+                self.settle_status();
             }
         }
         if !listens {
@@ -1481,15 +1495,43 @@ where
         self.status.as_ref()
     }
 
+    /// Where each title bar that shows the mark of an AI client has it on
+    /// the desktop.
+    #[cfg(test)]
+    pub fn title_marks(&self) -> Vec<Rectangle<i32, Logical>> {
+        let windows = self.shell.windows.by_use().into_iter();
+        let marks = windows.filter_map(|framed| Some((framed.at(), framed.mark()?)));
+        marks
+            .map(|(at, mark)| {
+                let at = at + Point::from((mark.x, mark.y));
+                Rectangle::new(at, (mark.w, mark.h).into())
+            })
+            .collect()
+    }
+
+    /// Each window's own surface.
+    #[cfg(test)]
+    pub fn surfaces(&self) -> Vec<WlSurface> {
+        let windows = self.shell.windows.by_use().into_iter();
+        windows.filter_map(|framed| Some(framed.window.toplevel()?.wl_surface().clone())).collect()
+    }
+
+    /// The part of a screen the magnifier shows over all of it, if it does.
+    #[cfg(test)]
+    pub fn viewed(&self) -> Option<Rectangle<i32, Logical>> {
+        self.screens.viewed().map(|(_, part)| part)
+    }
+
     /// Each window's own surface, by its number, and the AI client that acts
     /// in it.
     #[cfg(test)]
-    pub fn windows_acting(&self) -> Vec<(u32, Option<String>)> {
+    pub fn windows_acting(&self) -> Vec<(u32, Option<(String, usize)>)> {
         let windows = self.shell.windows.by_use().into_iter();
         windows
             .filter_map(|framed| {
                 let surface = framed.window.toplevel()?.wl_surface().id().protocol_id();
-                Some((surface, framed.acting().map(str::to_owned)))
+                let acting = framed.acting().map(|(name, more)| (name.to_owned(), more));
+                Some((surface, acting))
             })
             .collect()
     }
@@ -1504,6 +1546,7 @@ where
         };
         let words = |row: &Row| match row {
             Row::Line { words, .. } | Row::Says(words) => Some(words.clone()),
+            Row::Client { name, doing } => Some(format!("{name}: {doing}")),
             Row::Gap => None,
         };
         panel.rows().filter_map(|(row, area)| Some((words(row)?, area))).collect()
@@ -1882,6 +1925,19 @@ where
         }
         self.chose.extend(shortcuts.take_chose());
         shortcuts.start_apps(|app| sessions.start_app(app, false));
+        self.show_new_card();
+    }
+
+    /// Brings a card into the magnifier's view once, as it appears: it
+    /// takes no keys, and nothing else would take the view to it.
+    fn show_new_card(&mut self) {
+        let card = self.shell.cards.on_screen();
+        let id = card.map(|(id, _)| id);
+        if std::mem::replace(&mut self.looked_card, id) != id
+            && let Some((_, area)) = card
+        {
+            self.screens.look_at(area);
+        }
     }
 
     /// Has each window an AI client acts in say so on its title bar, and the
@@ -1890,17 +1946,27 @@ where
     fn settle_acting(&mut self) {
         let Shell { windows, consents, changed, .. } = &mut self.shell;
         consents.acting.settle(monotonic_ns());
-        changed.windows |= windows.mark_acting(|surface| consents.acting.in_window(surface));
+        changed.windows |= windows.mark_acting(|surfaces| consents.acting.in_window(surfaces));
+        self.settle_status();
+    }
+
+    /// Has the mark in the corner of the first screen say who acts, or in
+    /// the corner of the part of it the magnifier shows.
+    fn settle_status(&mut self) {
+        let Shell { windows, consents, changed, .. } = &mut self.shell;
         let screen = self.screens.first().filter(|_| !self.locked);
-        let Some((words, screen)) = consents.status().zip(screen) else {
+        let Some((who, screen)) = consents.status().zip(screen) else {
             changed.windows |= self.status.take().is_some();
             return;
         };
         // The banners' corner is the banners'.
         let left = self.banners.take_bottom_right();
-        let on = windows.on_at(screen.loc.to_f64());
-        if self.status.as_ref().is_none_or(|status| !status.is_for(&words, left, on)) {
-            self.status = Status::new(windows.dress(), words, left, on);
+        let mut on = windows.on_at(screen.loc.to_f64());
+        if let Some((_, seen)) = self.screens.viewed().filter(|(of, _)| *of == screen) {
+            on.0 = seen;
+        }
+        if self.status.as_ref().is_none_or(|status| !status.is_for(&who, left, on)) {
+            self.status = Some(Status::new(windows.dress(), who, left, on));
             changed.windows = true;
         }
     }
@@ -1952,7 +2018,7 @@ where
             return false;
         }
         let dress = self.shell.windows.dress().clone();
-        if self.status.as_ref().is_some_and(|status| status.holds(at)) {
+        if self.status.as_ref().is_some_and(|status| status.holds(at)) || self.on_title_mark(at) {
             self.list_clients();
         } else if !self.banners.pressed(&dress, at, time_ns) {
             return false;
@@ -2138,7 +2204,7 @@ where
             return self.settle();
         }
         // Three rows of text for a notch, where the card has the wheel.
-        if self.card_scrolls(f64::from(-vertical) * 3.0 * NOTCH / 120.0) {
+        if self.own_scrolls(f64::from(-vertical) * 3.0 * NOTCH / 120.0) {
             return;
         }
         let mut frame = AxisFrame::new(ms(time_ns)).source(AxisSource::Wheel);
@@ -2154,11 +2220,13 @@ where
         self.settle();
     }
 
-    /// Scrolls the card by `rows` of the desktop, if the pointer is on it.
-    /// Returns whether it is: no program hears of it then.
-    fn card_scrolls(&mut self, rows: f64) -> bool {
-        let dress = self.shell.windows.dress().clone();
-        if !self.shell.cards.scroll(&dress, rows) {
+    /// Scrolls the card, or the list of AI clients, by `rows` of the
+    /// desktop, if the pointer is on it. Returns whether it is: no program
+    /// hears of it then.
+    fn own_scrolls(&mut self, rows: f64) -> bool {
+        let (dress, at) = (self.shell.windows.dress().clone(), self.shell.pointer_at());
+        if !self.shell.cards.scroll(&dress, rows) && !self.manager.scroll(&mut self.shell, at, rows)
+        {
             return false;
         }
         self.shell.changed.windows = true;
@@ -2193,7 +2261,7 @@ where
     /// notches are counted, which would have a program scroll in steps.
     pub fn scrolled(&mut self, time_ns: u64, source: AxisSource, dx: f64, dy: f64) {
         self.ctrl_tap.spoil();
-        if self.card_scrolls(dy) {
+        if self.own_scrolls(dy) {
             return;
         }
         let Some(pointer) = self.shell.seat.get_pointer() else { return };

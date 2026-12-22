@@ -121,6 +121,9 @@ pub enum Part {
     Edge(Edge),
     /// What the window's program draws and hears the pointer in.
     Content,
+    /// The mark of the AI client that acts in the window, which is
+    /// windowd's wherever it lies ([`crate::draw::mark_at`]).
+    Mark,
     /// Nothing of the window.
     Outside,
 }
@@ -458,6 +461,16 @@ impl Layout {
             return Part::Content;
         }
         Part::Title
+    }
+
+    /// As [`Layout::part_at`], in a frame that shows a mark in `mark`
+    /// ([`crate::draw::mark_at`]): a place of the mark is the mark's, and
+    /// not the program's that draws under it.
+    pub fn part_at_marked(&self, x: i32, y: i32, mark: Option<Rect>) -> Part {
+        if mark.is_some_and(|mark| mark.contains(x, y)) {
+            return Part::Mark;
+        }
+        self.part_at(x, y)
     }
 
     /// The edge or corner the point (`x`, `y`), which is in the frame

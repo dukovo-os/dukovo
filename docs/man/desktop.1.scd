@@ -677,8 +677,8 @@ These keys are the desktop's own and reach no program:
 
 *Super+A*
 	Sends the keyboard to the card that asks you something, and back
-	(*windowd*(1), *CARDS*). With no card, lists what AI clients do now
-	(*windowd*(1), *AI CLIENTS*).
+	(*windowd*(1), *CARDS*). With no card, lists what AI clients do now, as
+	a press on the mark that names one does (*windowd*(1), *AI CLIENTS*).
 
 *Shift* five times
 	Turns sticky keys on, or off if they are on (*STICKY AND SLOW

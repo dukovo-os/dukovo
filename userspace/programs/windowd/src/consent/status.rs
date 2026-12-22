@@ -12,9 +12,11 @@
 use smithay::utils::{Logical, Point, Rectangle};
 use window_frame::Rect;
 use window_frame::panel::Mark;
-use window_frame::pill::{self, Stands};
+use window_frame::pill::{self, Stands, Who};
 
 use super::Consents;
+#[cfg(test)]
+use super::acting::{Acting, STAYS_NS};
 use crate::look::Dress;
 use crate::panel::Row;
 use crate::picture::{On, Picture};
@@ -32,7 +34,9 @@ const LOG: &str = "Open the actions log";
 /// The mark.
 #[derive(Debug)]
 pub struct Status {
-    words: String,
+    /// The first client that acts, and how many more do.
+    name: String,
+    more: usize,
     /// Whether it is in the bottom left corner, and not the right one.
     left: bool,
     on: On,
@@ -41,15 +45,19 @@ pub struct Status {
 }
 
 impl Status {
-    /// The mark that says `words`, in the bottom left corner of the screen
-    /// whose area of the desktop and zoom `on` are if `left`, and else in
-    /// its bottom right corner. None on a screen too narrow for it.
-    pub fn new(dress: &Dress, words: String, left: bool, on: On) -> Option<Status> {
+    /// The mark that names `name` and says that `more` act beside it, in the
+    /// bottom left corner of the area of the desktop `on` has, with its
+    /// zoom, if `left`, and else in its bottom right corner: the first
+    /// screen's, or the part of it the magnifier shows. It takes a third of
+    /// that width at the most, or what its sign needs.
+    pub fn new(dress: &Dress, (name, more): (String, usize), left: bool, on: On) -> Status {
         let (screen, zoom) = on;
         let (theme, letters) = (&dress.theme, &*dress.letters);
         let margin = theme.banner.margin;
-        let room = screen.size.w - 2 * margin;
-        let (width, height) = pill::size(theme, letters, Stands::Alone, &words, room)?;
+        let room = (screen.size.w / 3).min(screen.size.w - 2 * margin);
+        let who = Who { name: &name, more };
+        let (width, height) = pill::size(theme, letters, Stands::Alone, who, room)
+            .unwrap_or_else(|| pill::sign_size(theme, letters, Stands::Alone, who, room));
         let from = if left { margin } else { screen.size.w - margin - width };
         let at = screen.loc + Point::from((from, screen.size.h - margin - height));
         // It is laid out again in the screen's own pixels, in the box it
@@ -58,21 +66,24 @@ impl Status {
         let all = Rect::new(0, 0, zoom.pixels(width), zoom.pixels(height));
         let picture = Picture::of(zoom, all, |canvas| {
             canvas.clear();
-            pill::draw(&theme, letters, Stands::Alone, &words, all, canvas);
+            pill::draw(&theme, letters, Stands::Alone, who, all, canvas);
         });
         let area = Rectangle::new(at, (width, height).into());
-        Some(Status { words, left, on, area, picture })
+        Status { name, more, left, on, area, picture }
     }
 
     /// Whether it is as [`Status::new`] would make it.
-    pub fn is_for(&self, words: &str, left: bool, on: On) -> bool {
-        self.words == words && self.left == left && self.on == on
+    pub fn is_for(&self, (name, more): &(String, usize), left: bool, on: On) -> bool {
+        self.name == *name && self.more == *more && self.left == left && self.on == on
     }
 
-    /// What it says.
+    /// What it says, where all of it fits.
     #[cfg(test)]
-    pub fn words(&self) -> &str {
-        &self.words
+    pub fn words(&self) -> String {
+        match self.more {
+            0 => self.name.clone(),
+            more => format!("{} and {more} more", self.name),
+        }
     }
 
     /// Its area of the desktop.
@@ -91,15 +102,24 @@ impl Status {
     }
 }
 
+/// What the tests of the marks take to try them with times of their own.
+#[cfg(test)]
 impl Consents {
-    /// What the mark says: who acts, or None while nobody does.
-    pub fn status(&self) -> Option<String> {
-        let mut clients = self.acting.clients().map(|(name, _)| name);
-        let first = clients.next()?;
-        Some(match clients.count() {
-            0 => first.to_owned(),
-            more => format!("{first} and {more} more"),
-        })
+    /// How long a mark stays, in nanoseconds.
+    pub const STAYS_NS: u64 = STAYS_NS;
+
+    /// The marks of no client yet.
+    pub fn no_marks() -> Acting {
+        Acting::default()
+    }
+}
+
+impl Consents {
+    /// Whom the mark names, and how many more act: None while nobody does.
+    pub fn status(&self) -> Option<(String, usize)> {
+        let mut clients = self.acting.clients();
+        let first = clients.next()?.name;
+        Some((first.to_owned(), clients.count()))
     }
 
     /// The rows of the list of what the clients do now, and which of them
@@ -108,7 +128,10 @@ impl Consents {
         let mut rows: Vec<Row> = self
             .acting
             .clients()
-            .map(|(name, doing)| Row::Says(format!("{name}: {doing}")))
+            .map(|client| {
+                let (name, doing) = (client.name.to_owned(), client.doing.to_owned());
+                Row::Client { name, doing }
+            })
             .collect();
         if rows.is_empty() {
             rows.push(Row::Says(NOBODY.to_owned()));

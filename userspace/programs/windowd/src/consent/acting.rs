@@ -41,6 +41,16 @@ struct Mark {
     until: Option<u64>,
 }
 
+/// A client that acts, as the marks and the list name it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Actor<'a> {
+    /// Its number, which tells clients of one name apart.
+    pub number: u32,
+    /// Its name, and what it is doing.
+    pub name: &'a str,
+    pub doing: &'a str,
+}
+
 /// More clients would act than may.
 #[derive(Debug, PartialEq, Eq)]
 pub struct TooMany;
@@ -88,10 +98,12 @@ impl Acting {
         if !self.clients.iter().any(|client| client.number == number) {
             return;
         }
-        let of = |mark: &&mut Mark| mark.client == number && mark.surface == *surface;
-        if let Some(mark) = self.marks.iter_mut().find(of) {
-            mark.until = None;
-        } else if self.marks.len() < WINDOWS_MOST {
+        // The marks are in the order the clients last acted in.
+        let of = |mark: &Mark| mark.client == number && mark.surface == *surface;
+        if let Some(at) = self.marks.iter().position(of) {
+            self.marks.remove(at);
+        }
+        if self.marks.len() < WINDOWS_MOST {
             self.marks.push(Mark { client: number, surface: surface.clone(), until: None });
         }
     }
@@ -126,15 +138,26 @@ impl Acting {
         clients.chain(self.marks.iter().filter_map(|mark| mark.until)).min()
     }
 
-    /// Who acts, by name, and what each is doing.
-    pub fn clients(&self) -> impl Iterator<Item = (&str, &str)> {
-        self.clients.iter().map(|client| (&client.name[..], &client.doing[..]))
+    /// Who acts, and what each is doing.
+    pub fn clients(&self) -> impl Iterator<Item = Actor<'_>> {
+        self.clients.iter().map(|client| Actor {
+            number: client.number,
+            name: &client.name,
+            doing: &client.doing,
+        })
     }
 
-    /// Who acts in the window of `surface`: the one that began last.
-    pub fn in_window(&self, surface: &WlSurface) -> Option<&str> {
-        let mark = self.marks.iter().rev().find(|mark| mark.surface == *surface)?;
-        let client = self.clients.iter().find(|client| client.number == mark.client)?;
-        Some(&client.name)
+    /// Whom a title bar over the windows of `surfaces` names, and how many
+    /// more act in them: of those whose call goes on the one that acted
+    /// last, and else the one that acted last of all.
+    pub fn in_window(&self, surfaces: &[WlSurface]) -> Option<(&str, usize)> {
+        let here = self.marks.iter().filter(|mark| surfaces.contains(&mark.surface));
+        // The last of the greatest is the one that acted last.
+        let named = here.clone().max_by_key(|mark| mark.until.is_none())?;
+        let client = self.clients.iter().find(|client| client.number == named.client)?;
+        let mut others: Vec<u32> = here.map(|mark| mark.client).collect();
+        others.sort_unstable();
+        others.dedup();
+        Some((&client.name, others.len() - 1))
     }
 }
