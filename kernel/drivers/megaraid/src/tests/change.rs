@@ -10,7 +10,7 @@ use std::string::{String, ToString};
 use std::vec::Vec;
 
 use crate::Target;
-use crate::change::{Change, Firmware, Kind, Made, Mode, Refusal, SCRATCH, Start, To, run};
+use crate::change::{Change, Firmware, Kind, Made, Mode, Refusal, SCRATCH, Start, Test, To, run};
 use crate::dcmd::{Config, CtrlInfo, LdConfig, PdInfo, PdState, RaidLevel, opcode};
 
 /// 1.2 TB, in blocks, as a controller coerces it.
@@ -49,6 +49,8 @@ struct Model {
     sent: Vec<(u32, [u8; 12], Vec<u8>)>,
     /// Every SCSI command sent to a disk.
     commands: Vec<(u16, Vec<u8>)>,
+    /// Every self-test asked of a disk, and whether as a SATA one.
+    tests: Vec<(u16, bool, Test)>,
     /// An opcode the firmware refuses.
     refuses: Option<u32>,
 }
@@ -79,6 +81,7 @@ impl Model {
             patrol,
             sent: Vec::new(),
             commands: Vec::new(),
+            tests: Vec::new(),
             refuses: None,
         }
     }
@@ -283,6 +286,11 @@ impl Firmware for Model {
         Ok(())
     }
 
+    fn test(&mut self, device: u16, sata: bool, test: Test) -> Result<(), Refusal> {
+        self.tests.push((device, sata, test));
+        Ok(())
+    }
+
     fn in_use(&self, target: Target) -> bool {
         self.used.contains(&target)
     }
@@ -325,6 +333,8 @@ fn a_line_that_is_not_a_change_says_why() {
         ("create\tlevel=raid0\tdisks=1\tspans=9", "a volume has 1 to 8 spans"),
         ("create\tlevel=raid0\tdisks=1\tsize=0", "a size is a number of bytes, or max"),
         ("create\tlevel=raid0\tdisks=1\tstripe=100", "a stripe is a power of two of bytes"),
+        ("test\tdisk=1", "it names no self-test"),
+        ("test\tdisk=1\tkind=long", "a self-test is short or extended, or stops"),
         ("patrol", "it does not say to what"),
         ("patrol\tmode=manual\tevery=60", "only automatic patrol reads have a schedule"),
         ("patrol\tmode=auto\tevery=0", "patrol reads are at least a second apart"),
@@ -641,6 +651,23 @@ fn a_disk_at_work_is_not_spun_down() {
 }
 
 /// Lights and patrol reads go to the firmware as they are asked.
+#[test]
+fn a_self_test_goes_to_the_disk_as_what_it_is() {
+    let mut model = with_raid5();
+    model.disk(5).sata = true;
+    // A disk at work in a volume tests itself beside its work.
+    model.change("test\tdisk=2\tkind=short").unwrap();
+    model.change("test\tdisk=5\tkind=extended").unwrap();
+    model.change("test\tdisk=5\tkind=stop").unwrap();
+    assert_eq!(
+        model.tests,
+        [(2, false, Test::Short), (5, true, Test::Extended), (5, true, Test::Stop)]
+    );
+    let gone = model.refusal("test\tdisk=9\tkind=short");
+    assert_eq!(gone, (Kind::NotFound, "there is no such disk".into()));
+    assert!(model.sent.is_empty());
+}
+
 #[test]
 fn lights_and_patrol_reads_are_passed_on() {
     let mut model = Model::new();

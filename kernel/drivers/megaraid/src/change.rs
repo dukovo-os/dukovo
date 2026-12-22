@@ -27,6 +27,7 @@ use crate::dcmd::{
     Array, CachePolicy, Config, CtrlInfo, LdConfig, LdInfo, LdList, LdState, PdInfo, PdInterface,
     PdState, RaidLevel, Spare, mbox, opcode,
 };
+use crate::ids::IdSet;
 
 /// The room [`run`] needs for the answers it holds at once.
 pub const SCRATCH: usize = crate::report::SCRATCH;
@@ -111,6 +112,10 @@ pub trait Firmware {
     /// Sends the SCSI command `cdb`, which moves no data, to the physical
     /// disk `device`.
     fn command(&mut self, device: u16, cdb: &[u8]) -> Result<(), Refusal>;
+
+    /// Starts or stops a self-test of the physical disk `device`, a SATA
+    /// one (`sata`) or another.
+    fn test(&mut self, device: u16, sata: bool, test: Test) -> Result<(), Refusal>;
 
     /// Whether the host uses the disk it made of `target`: it, or a
     /// partition of it, is mounted, swapped to or held open.
@@ -222,6 +227,17 @@ pub enum Mode {
     Off,
 }
 
+/// What is done of a disk's self-test.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Test {
+    /// The short one starts.
+    Short,
+    /// The extended one starts, which reads the whole disk.
+    Extended,
+    /// The one that runs stops.
+    Stop,
+}
+
 /// One change, as a line of `control` asks for it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Change<'a> {
@@ -271,6 +287,13 @@ pub enum Change<'a> {
         disk: u16,
         /// Whether it spins.
         on: bool,
+    },
+    /// Has a disk test itself, or stops it.
+    Test {
+        /// The disk.
+        disk: u16,
+        /// Which test, or none.
+        test: Test,
     },
     /// Starts or stops a patrol read.
     Patrol {
@@ -418,7 +441,8 @@ impl<'a> Fields<'a> {
 const ON_OFF: &[(&str, bool)] = &[("on", true), ("off", false)];
 const WRITE: &[(&str, bool)] = &[("back", true), ("through", false)];
 const READ: &[(&str, bool)] = &[("ahead", true), ("none", false)];
-const LEVELS: &[(&str, RaidLevel)] = &[
+/// The levels a volume is made with, and their names.
+pub(crate) const LEVELS: &[(&str, RaidLevel)] = &[
     ("raid0", RaidLevel::Raid0),
     ("raid1", RaidLevel::Raid1),
     ("raid5", RaidLevel::Raid5),
@@ -530,6 +554,20 @@ impl<'a> Change<'a> {
                 disk: fields.disk()?,
                 on: fields.word("to", ON_OFF, "a disk goes on or off")?.ok_or(NO_TO)?,
             },
+            b"test" => Change::Test {
+                disk: fields.disk()?,
+                test: fields
+                    .word(
+                        "kind",
+                        &[
+                            ("short", Test::Short),
+                            ("extended", Test::Extended),
+                            ("stop", Test::Stop),
+                        ],
+                        "a self-test is short or extended, or stops",
+                    )?
+                    .ok_or(Refusal::new(Kind::Invalid, "it names no self-test"))?,
+            },
             b"patrol" => match fields.word(
                 "to",
                 &[("start", true), ("stop", false)],
@@ -567,40 +605,10 @@ impl<'a> Change<'a> {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Made {
     /// The volumes there now that were not before.
-    pub volumes: Targets,
+    pub volumes: IdSet,
     /// The set of volumes, or of disks passed through, may have changed:
     /// the host looks again.
     pub look: bool,
-}
-
-/// A set of volumes, by target ID.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Targets([u64; 4]);
-
-impl Targets {
-    fn insert(&mut self, target: u8) {
-        self.0[usize::from(target >> 6)] |= 1 << (target & 63);
-    }
-
-    /// Whether `target` is in it.
-    pub fn contains(&self, target: u8) -> bool {
-        self.0[usize::from(target >> 6)] & (1 << (target & 63)) != 0
-    }
-
-    /// Those in it and not in `other`.
-    fn without(self, other: Targets) -> Targets {
-        let mut left = self;
-        for (word, gone) in left.0.iter_mut().zip(other.0) {
-            *word &= !gone;
-        }
-        left
-    }
-
-    /// The target IDs, in order.
-    pub fn iter(&self) -> impl Iterator<Item = u8> + use<> {
-        let set = *self;
-        (0..=u8::MAX).filter(move |&target| set.contains(target))
-    }
 }
 
 /// The mailbox of a command about a volume, whose sequence number the
@@ -683,13 +691,13 @@ fn config<'b>(firmware: &mut dyn Firmware, buf: &'b mut [u8]) -> Result<Config<'
 }
 
 /// The volumes the controller has now.
-fn volumes(firmware: &mut dyn Firmware, buf: &mut [u8]) -> Result<Targets, Refusal> {
+fn volumes(firmware: &mut dyn Firmware, buf: &mut [u8]) -> Result<IdSet, Refusal> {
     let facts = controller(firmware, buf)?;
     let (mailbox, len) = facts.list;
     let bytes = ask(firmware, opcode::LD_GET_LIST, &mailbox, room(buf, len)?)?;
-    let mut targets = Targets::default();
+    let mut targets = IdSet::new();
     for entry in LdList::parse(bytes).map_err(|_| UNREADABLE)?.iter() {
-        targets.insert(entry.target_id);
+        targets.insert(u16::from(entry.target_id));
     }
     Ok(targets)
 }
@@ -712,19 +720,9 @@ struct Facts {
 fn controller(firmware: &mut dyn Firmware, buf: &mut [u8]) -> Result<Facts, Refusal> {
     let bytes = ask(firmware, opcode::CTRL_GET_INFO, &NO_MBOX, room(buf, CtrlInfo::LEN)?)?;
     let info = CtrlInfo::parse(bytes).map_err(|_| UNREADABLE)?;
-    let made = info.raid_levels();
-    let spanned = info.adapter_ops().spanning_allowed() && info.max_spans() > 1;
     Ok(Facts {
         list: LdList::request(&info),
-        levels: [
-            made.raid0(),
-            made.raid1(),
-            made.raid5(),
-            made.raid6(),
-            made.raid1() && spanned,
-            made.raid5() && spanned,
-            made.raid6() && spanned,
-        ],
+        levels: levels_of(&info),
         arms: usize::from(info.max_arms()),
         spans: usize::from(info.max_spans()),
         stripes: info.stripe_size_range(),
@@ -804,6 +802,12 @@ pub fn run(
             firmware.command(*disk, &cdb)?;
             Ok(still)
         }
+        Change::Test { disk, test } => {
+            let info = disk_info(firmware, *disk, scratch)?;
+            let sata = interface_of(&info) == PdInterface::Sata;
+            firmware.test(*disk, sata, *test)?;
+            Ok(still)
+        }
         Change::Patrol { on } => {
             let opcode = if *on { opcode::PATROL_START } else { opcode::PATROL_STOP };
             firmware.send(opcode, &NO_MBOX, &[])?;
@@ -837,12 +841,47 @@ pub fn run(
 
 /// The size of the answer to `CFG_FOREIGN_SCAN`: a count, and eight
 /// setups' identifiers.
-pub(crate) const FOREIGN_SCAN: usize = 4 + 8 * 24;
+pub(crate) const FOREIGN_SCAN: usize = 4 + FOREIGN_SETUPS as usize * 24;
+/// The most foreign setups the firmware tells apart.
+pub(crate) const FOREIGN_SETUPS: u32 = 8;
 
 /// How many foreign setups the disks hold.
 fn foreign_count(firmware: &mut dyn Firmware, buf: &mut [u8]) -> Result<u32, Refusal> {
     let bytes = ask(firmware, opcode::CFG_FOREIGN_SCAN, &NO_MBOX, room(buf, FOREIGN_SCAN)?)?;
     bytes.first_chunk::<4>().map(|&count| u32::from_le_bytes(count)).ok_or(UNREADABLE)
+}
+
+/// A disk's interface: the later field's, where the firmware fills it.
+pub(crate) fn interface_of(info: &PdInfo<'_>) -> PdInterface {
+    let later = info.interface_ext().filter(|&interface| interface != PdInterface::Unknown);
+    later.unwrap_or(info.interface())
+}
+
+/// Which of [`LEVELS`] the controller of `info` makes, in their order.
+pub(crate) fn levels_of(info: &CtrlInfo<'_>) -> [bool; LEVELS.len()] {
+    let made = info.raid_levels();
+    let spanned = info.adapter_ops().spanning_allowed() && info.max_spans() > 1;
+    [
+        made.raid0(),
+        made.raid1(),
+        made.raid5(),
+        made.raid6(),
+        made.raid1() && spanned,
+        made.raid5() && spanned,
+        made.raid6() && spanned,
+    ]
+}
+
+/// The blocks a volume holds: of each span, as many disks' worth as its
+/// level keeps for data. `None` for a level the driver does not make.
+pub(crate) fn blocks_of(volume: &LdConfig<'_>) -> Option<u64> {
+    let layout = layout(volume.raid_level())?;
+    let arms = usize::from(volume.num_drives());
+    if arms < layout.least {
+        return None;
+    }
+    let of_each: u64 = volume.spans().fold(0, |sum, span| sum.saturating_add(span.num_blocks));
+    Some(of_each.saturating_mul((layout.data)(arms as u64)))
 }
 
 /// The layout of a level: how a span of `disks` disks keeps its data.
@@ -863,7 +902,7 @@ fn layout(level: RaidLevel) -> Option<Layout> {
     // qualifier 3), as the controllers' own tools make them.
     let (primary, qualifier, data, least, most): (_, _, fn(u64) -> u64, _, _) = match level {
         RaidLevel::Raid0 => (0, 0, |n| n, 1, usize::MAX),
-        RaidLevel::Raid1 | RaidLevel::Raid10 => (1, 0, |_| 1, 2, 2),
+        RaidLevel::Raid1 | RaidLevel::Raid10 => (1, 0, |n| n / 2, 2, 2),
         RaidLevel::Raid5 | RaidLevel::Raid50 => (5, 3, |n| n - 1, 3, usize::MAX),
         RaidLevel::Raid6 | RaidLevel::Raid60 => (6, 3, |n| n - 2, 4, usize::MAX),
         _ => return None,
@@ -893,7 +932,7 @@ fn policy(write_back: bool, read_ahead: bool) -> u8 {
 /// Makes the volume `create` describes, beside those in `before`.
 fn make(
     create: &Create<'_>,
-    before: Targets,
+    before: IdSet,
     firmware: &mut dyn Firmware,
     scratch: &mut [u8],
 ) -> Result<(), Refusal> {
@@ -944,8 +983,7 @@ fn make(
         if info.state() != PdState::UnconfiguredGood {
             return busy("a disk is not ready for a volume");
         }
-        let interface = info.interface_ext().filter(|&i| i != PdInterface::Unknown);
-        let this = (interface.unwrap_or(info.interface()), info.media_type());
+        let this = (interface_of(&info), info.media_type());
         if *kind.get_or_insert(this) != this {
             return invalid(
                 "a volume's disks are of one kind: all SAS or all SATA, and all \
@@ -987,8 +1025,9 @@ fn make(
         array_ref += 1;
     }
 
-    let taken =
-        |target: u8| before.contains(target) || config.lds().any(|ld| ld.target_id() == target);
+    let taken = |target: u8| {
+        before.contains(u16::from(target)) || config.lds().any(|ld| ld.target_id() == target)
+    };
     let target = (0..u8::MAX)
         .find(|&target| !taken(target))
         .ok_or(Refusal::new(Kind::Busy, "the controller has as many volumes as it keeps"))?;

@@ -164,7 +164,7 @@ pub fn status_text(code: u8) -> &'static str {
         status::DEVICE_NOT_FOUND => "there is no such device",
         0x0d => "the drive is too small",
         0x17 => "a consistency check is running",
-        0x18 => "the volume is initialising",
+        0x18 => "the volume is initializing",
         0x19 => "the block is beyond the volume",
         0x1c => "a rebuild is running",
         0x20 => "the controller is out of memory",

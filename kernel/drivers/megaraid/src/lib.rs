@@ -38,6 +38,7 @@ pub mod change;
 pub mod dcmd;
 pub mod frame;
 pub mod fusion;
+pub mod ids;
 pub mod mfi;
 pub mod regs;
 pub mod report;

@@ -6,9 +6,10 @@
 //! its management commands.
 //!
 //! [`gather`] asks the controller what it has (its own facts, its
-//! volumes, its disks, its configuration and its battery) and writes the
-//! `controller`, `volumes`, `disks` and `battery` files; the host keeps
-//! the text and serves it until the next gathering. [`write_event`]
+//! volumes, its disks, its configuration, its battery, its patrol reads and
+//! the setups its disks bring from another controller) and writes the
+//! `controller`, `volumes`, `disks`, `battery`, `patrol` and `foreign`
+//! files; the host keeps the text and serves it until the next gathering. [`write_event`]
 //! writes one line of the `events` file from an event the controller
 //! sent. The formats are the files' contract: key lines (`key value`)
 //! and record lines (TAB-separated `key=value` fields), described in
@@ -17,11 +18,16 @@
 use core::fmt::{self, Display, Write};
 
 use crate::Target;
+use crate::change::{
+    FOREIGN_SCAN, FOREIGN_SETUPS, LEVELS, Mode, PatrolProperties, blocks_of, interface_of,
+    levels_of,
+};
 use crate::dcmd::{
     BbuStatus, BbuType, CachePolicy, Class, Config, CtrlInfo, DiskCache, EventArgs, EventDetail,
     LdInfo, LdList, LdListEntry, LdState, MediaType, PdAddress, PdInfo, PdInterface, PdList,
     PdState, Progress, RaidLevel, Span, Text, mbox, opcode,
 };
+use crate::ids::IdSet;
 
 /// A management command failed, or its answer could not be read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,6 +61,10 @@ pub struct Place<'a> {
     pub numa: Option<u32>,
     /// How many commands the driver keeps in flight.
     pub commands: usize,
+    /// The disks whose bays' lights it had blink, by device ID.
+    pub blinking: IdSet,
+    /// The disks it spun down for their removal, by device ID.
+    pub spun_down: IdSet,
 }
 
 /// Where [`gather`] writes each file.
@@ -68,17 +78,23 @@ pub struct Files<'a> {
     pub disks: &'a mut dyn Write,
     /// `battery`: left empty when the controller has none.
     pub battery: &'a mut dyn Write,
+    /// `patrol`: left empty when the controller does not tell of them.
+    pub patrol: &'a mut dyn Write,
+    /// `foreign`.
+    pub foreign: &'a mut dyn Write,
 }
 
 /// What [`gather`] found that the host acts on.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Summary {
     /// A volume or a disk has a task running (a rebuild, an
-    /// initialisation, a check, a patrol read): the host gathers again
+    /// initialization, a check, a patrol read): the host gathers again
     /// in 30 seconds, as its progress moves without an event.
     pub task: bool,
     /// The `battery` file was written.
     pub battery: bool,
+    /// The `patrol` file was written.
+    pub patrol: bool,
     /// The physical disks it wrote a record for.
     pub disks: u16,
 }
@@ -234,16 +250,21 @@ fn split(buf: &mut [u8], at: usize) -> Result<(&mut [u8], &mut [u8]), Failed> {
     if buf.len() < at { Err(Failed) } else { Ok(buf.split_at_mut(at)) }
 }
 
-/// Reads the configuration into `buf`: its header first, which says how
-/// long the whole is. `None` if the controller refuses it, or it does not
+/// Reads a configuration, the controller's own or a foreign one, into
+/// `buf`: its header first, which says how long the whole is. `None` if the controller refuses it, or it does not
 /// fit.
-fn read_config<'b>(fetch: &mut Fetch<'_>, buf: &'b mut [u8]) -> Option<Config<'b>> {
-    let head = ask(fetch, opcode::CFG_READ, &NO_MBOX, buf.get_mut(..Config::HEADER)?).ok()?;
+fn read_config<'b>(
+    fetch: &mut Fetch<'_>,
+    opcode: u32,
+    mailbox: &mbox::Mailbox,
+    buf: &'b mut [u8],
+) -> Option<Config<'b>> {
+    let head = ask(fetch, opcode, mailbox, buf.get_mut(..Config::HEADER)?).ok()?;
     let size = usize::try_from(u32::from_le_bytes(head.get(..4)?.try_into().ok()?)).ok()?;
     if size < Config::HEADER {
         return None;
     }
-    let whole = ask(fetch, opcode::CFG_READ, &NO_MBOX, buf.get_mut(..size)?).ok()?;
+    let whole = ask(fetch, opcode, mailbox, buf.get_mut(..size)?).ok()?;
     Config::parse(whole).ok()
 }
 
@@ -353,7 +374,7 @@ fn put_task(rec: &mut Record<'_>, task: Option<Running>, tally: &mut Tally) -> f
 }
 
 /// The task a volume runs, by precedence: a reconstruction, a foreground
-/// initialisation, a background initialisation, a check.
+/// initialization, a background initialization, a check.
 fn volume_task(info: &LdInfo<'_>) -> Running {
     if info.reconstruction().is_some() || info.reconstruct_active() {
         Some(("reconstruct", info.reconstruction()))
@@ -466,9 +487,15 @@ fn write_volume(
         _ => Ok(()),
     })?;
     rec.os("os", os, Target::Volume(target))?;
+    rec.put("consistent", Dash(cfg.map(|c| yes_no(c.is_consistent()))))?;
     put_task(&mut rec, info.map(|i| volume_task(&i)), tally)?;
     rec.finish()?;
     Ok(())
+}
+
+/// `yes` or `no`.
+fn yes_no(is: bool) -> &'static str {
+    if is { "yes" } else { "no" }
 }
 
 /// Asks for the disk's details and writes its record.
@@ -477,7 +504,7 @@ fn write_disk(
     info_buf: &mut [u8],
     addr: PdAddress,
     config: Option<&Config<'_>>,
-    os: &OsName<'_>,
+    (place, os): (&Place<'_>, &OsName<'_>),
     out: &mut dyn Write,
     tally: &mut Tally,
 ) -> Result<(), Failed> {
@@ -496,11 +523,7 @@ fn write_disk(
     rec.put("index", Dash(attached.then_some(addr.enclosure_index)))?;
     rec.put("slot", addr.slot)?;
     rec.put("state", Dash(state.map(pd_state)))?;
-    let kind = info.map(|i| match i.interface_ext() {
-        Some(ext) if ext != PdInterface::Unknown => ext,
-        _ => i.interface(),
-    });
-    rec.put("interface", Dash(kind.map(interface)))?;
+    rec.put("interface", Dash(info.map(|i| interface(interface_of(&i)))))?;
     rec.put("media", Dash(info.map(|i| media(i.media_type()))))?;
     let inquiry = info.map(|i| i.inquiry());
     rec.put("vendor", Dash(inquiry.map(|q| text_or_dash(q.vendor()))))?;
@@ -512,7 +535,7 @@ fn write_disk(
     rec.put("media-errors", Dash(info.map(|i| i.media_errors())))?;
     rec.put("other-errors", Dash(info.map(|i| i.other_errors())))?;
     rec.put("predictive", Dash(info.map(|i| i.predictive_failures())))?;
-    rec.put("smart-alert", Dash(info.map(|i| if i.smart_alert() { "yes" } else { "no" })))?;
+    rec.put("smart-alert", Dash(info.map(|i| yes_no(i.smart_alert()))))?;
     rec.put("temperature", Dash(info.and_then(|i| i.temperature())))?;
     rec.put("volume", Dash(config.and_then(|c| volume_of(c, id))))?;
     let spare = config.and_then(|c| c.spares().find(|s| s.device_id() == id));
@@ -525,6 +548,10 @@ fn write_disk(
     if named || state.is_some_and(|s| s.is_jbod()) {
         tally.jbod += 1;
     }
+    rec.put("foreign", Dash(info.map(|i| yes_no(i.is_foreign()))))?;
+    let down = info.map(|i| i.disabled_for_removal() || place.spun_down.contains(id));
+    rec.put("spun-down", Dash(down.map(yes_no)))?;
+    rec.put("blink", if place.blinking.contains(id) { "on" } else { "off" })?;
     put_task(&mut rec, info.map(|i| disk_task(&i)), tally)?;
     rec.finish()?;
     Ok(())
@@ -570,7 +597,7 @@ fn write_battery(out: &mut dyn Write, status: &BbuStatus<'_>, write_through: boo
     line(out, "voltage", status.voltage_mv())?;
     line(out, "current", status.current_ma())?;
     line(out, "learn", learn)?;
-    line(out, "write-through", if write_through { "yes" } else { "no" })?;
+    line(out, "write-through", yes_no(write_through))?;
     write!(out, "flags ")?;
     let names = [
         (flags.pack_missing(), "pack-missing"),
@@ -596,6 +623,112 @@ fn write_battery(out: &mut dyn Write, status: &BbuStatus<'_>, write_through: boo
         out.write_char('-')?;
     }
     out.write_char('\n')
+}
+
+/// Asks when patrol reads run and whether one does, and writes the `patrol`
+/// file. Returns whether it was written, which it is not for a controller
+/// that does not say.
+fn write_patrol(
+    fetch: &mut Fetch<'_>,
+    buf: &mut [u8],
+    out: &mut dyn Write,
+    tally: &mut Tally,
+) -> Result<bool, Failed> {
+    /// The status: how many ran, the state and how many disks are done.
+    const STATUS: usize = 16;
+    let (properties, rest) = split(buf, PatrolProperties::LEN)?;
+    let (status, clock) = split(rest, STATUS)?;
+    let clock = clock.get_mut(..4).ok_or(Failed)?;
+    let Some(properties) = ask(fetch, opcode::PATROL_GET_PROPERTIES, &NO_MBOX, properties)
+        .ok()
+        .and_then(PatrolProperties::parse)
+    else {
+        return Ok(false);
+    };
+    let status = ask(fetch, opcode::PATROL_GET_STATUS, &NO_MBOX, status)
+        .ok()
+        .and_then(|bytes| bytes.first_chunk::<STATUS>());
+    let now = ask(fetch, opcode::CTRL_GET_SECONDS, &NO_MBOX, clock)
+        .ok()
+        .and_then(|bytes| bytes.first_chunk())
+        .map(|&seconds| u32::from_le_bytes(seconds));
+    let auto = properties.mode() == Some(Mode::Auto);
+    line(
+        out,
+        "mode",
+        match properties.mode() {
+            Some(Mode::Auto) => "auto",
+            Some(Mode::Manual) => "manual",
+            Some(Mode::Off) => "off",
+            None => "-",
+        },
+    )?;
+    match properties.every() {
+        PatrolProperties::CONTINUOUS => line(out, "every", "continuous")?,
+        every => line(out, "every", Dash((every != 0).then_some(every)))?,
+    }
+    let next = properties.next();
+    let left = now.filter(|_| auto && next != 0).map(|now| next.saturating_sub(now));
+    line(out, "next-in", Dash(left))?;
+    let state = status.map(|status| match status[4] {
+        0 => "stopped",
+        1 => "ready",
+        2 => "active",
+        0xff => "aborted",
+        _ => "-",
+    });
+    tally.task |= state == Some("active");
+    line(out, "state", Dash(state))?;
+    let runs = status.map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]));
+    line(out, "runs", Dash(runs))?;
+    Ok(true)
+}
+
+/// Asks which setups the disks bring from another controller, and writes a
+/// record of each volume in them. Returns how many setups there are, or
+/// `None` if the controller does not say.
+fn write_foreign(
+    fetch: &mut Fetch<'_>,
+    buf: &mut [u8],
+    out: &mut dyn Write,
+) -> Result<Option<u32>, Failed> {
+    let Some(scan) = buf.get_mut(..FOREIGN_SCAN) else { return Ok(None) };
+    let count = ask(fetch, opcode::CFG_FOREIGN_SCAN, &NO_MBOX, scan)
+        .ok()
+        .and_then(|bytes| bytes.first_chunk())
+        .map(|&count| u32::from_le_bytes(count));
+    let half = buf.len() / 2;
+    let (setup_buf, after_buf) = split(buf, half)?;
+    for index in 0..count.unwrap_or(0).min(FOREIGN_SETUPS) {
+        let mut mailbox = NO_MBOX;
+        mailbox[0] = index as u8;
+        let mut read = |opcode, buf| read_config(fetch, opcode, &mailbox, buf);
+        // The setup as the disks hold it, and as it would be once imported,
+        // with what the controller has beside it.
+        let Some(setup) = read(opcode::CFG_FOREIGN_DISPLAY, &mut *setup_buf) else { continue };
+        let after = read(opcode::CFG_FOREIGN_PREVIEW, &mut *after_buf);
+        for (n, volume) in setup.lds().enumerate() {
+            let mut rec = Record::new(out);
+            rec.put("config", index)?;
+            rec.put("name", text_or_dash(volume.name()))?;
+            rec.put("level", level(volume.raid_level()))?;
+            rec.put("size", Dash(blocks_of(&volume).map(|blocks| blocks.saturating_mul(BLOCK))))?;
+            let mut here = 0u32;
+            rec.ids("disks", |emit| {
+                each_member(&setup, volume.spans(), &mut |id| {
+                    here += 1;
+                    emit(id)
+                })
+            })?;
+            let members = u32::from(volume.num_drives()) * u32::from(volume.span_depth());
+            rec.put("members", members)?;
+            rec.put("missing", members.saturating_sub(here))?;
+            let then = after.as_ref().and_then(|after| after.lds().nth(n));
+            rec.put("after", then.map_or("-", |then| ld_state(then.state())))?;
+            rec.finish()?;
+        }
+    }
+    Ok(count)
 }
 
 /// Asks the controller, through `fetch`, what it has, holding its answers
@@ -630,7 +763,7 @@ pub fn gather(
     let pds =
         PdList::parse(ask(fetch, opcode::PD_LIST_QUERY, &query, pd_buf)?).map_err(|_| Failed)?;
     // The configuration, which names the volumes' and the spares' disks.
-    let config = read_config(fetch, cfg_buf);
+    let config = read_config(fetch, opcode::CFG_READ, &NO_MBOX, cfg_buf);
     let config = config.as_ref();
 
     let mut tally = Tally::default();
@@ -653,7 +786,7 @@ pub fn gather(
         .min_by_key(|a| a.device_id)
     {
         last = Some(addr.device_id);
-        write_disk(fetch, info_buf, addr, config, os, files.disks, &mut tally)?;
+        write_disk(fetch, info_buf, addr, config, (place, os), files.disks, &mut tally)?;
     }
 
     // The battery, which the controller's `battery` line names.
@@ -675,6 +808,11 @@ pub fn gather(
     if let Some(s) = &status {
         write_battery(files.battery, s, tally.write_through)?;
     }
+    let has_battery = status.is_some();
+
+    // The last to need the configuration were the disks: its room is free.
+    let patrol = write_patrol(fetch, info_buf, files.patrol, &mut tally)?;
+    let foreign = write_foreign(fetch, cfg_buf, files.foreign)?;
 
     let mode = match (tally.volumes, tally.jbod) {
         (0, _) => "hba",
@@ -701,10 +839,32 @@ pub fn gather(
     line(out, "critical", ctrl.pd_disks_critical())?;
     line(out, "failed", ctrl.pd_disks_failed())?;
     line(out, "commands", place.commands)?;
+    line(out, "foreign", Dash(foreign))?;
+    line(out, "jbod", yes_no(ctrl.jbod_enabled()))?;
+    let made = levels_of(&ctrl);
+    if made.contains(&true) {
+        write!(out, "levels ")?;
+        let names = LEVELS.iter().zip(made).filter(|(_, made)| *made);
+        for (n, ((name, _), _)) in names.enumerate() {
+            write!(out, "{}{name}", if n > 0 { "," } else { "" })?;
+        }
+        out.write_char('\n')?;
+    } else {
+        line(out, "levels", "-")?;
+    }
+    let known = |n: u8| Dash((n != 0).then_some(n));
+    line(out, "max-disks", known(ctrl.max_arms()))?;
+    line(out, "max-spans", known(ctrl.max_spans()))?;
+    line(out, "max-volumes", known(ctrl.max_lds()))?;
+    let (least, most) = ctrl.stripe_size_range();
+    let bytes = |shift: u8| Dash((most != 0 && shift < 32).then(|| BLOCK << shift));
+    line(out, "stripe-min", bytes(least))?;
+    line(out, "stripe-max", bytes(most))?;
 
     Ok(Summary {
         task: tally.task,
-        battery: status.is_some(),
+        battery: has_battery,
+        patrol,
         disks: u16::try_from(tally.disks).unwrap_or(u16::MAX),
     })
 }

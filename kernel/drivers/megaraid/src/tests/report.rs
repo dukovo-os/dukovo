@@ -9,6 +9,7 @@ use std::vec::Vec;
 
 use crate::Target;
 use crate::dcmd::{CtrlInfo, LdList, PdInfo, PdList, event, locale, opcode};
+use crate::ids::IdSet;
 use crate::report::{Failed, Files, Place, SCRATCH, Summary, gather, write_event};
 
 fn p8(b: &mut [u8], off: usize, v: u8) {
@@ -310,6 +311,8 @@ struct Out {
     volumes: String,
     disks: String,
     battery: String,
+    patrol: String,
+    foreign: String,
 }
 
 const PLACE: Place<'static> = Place {
@@ -318,6 +321,8 @@ const PLACE: Place<'static> = Place {
     pci: "0000:3b:00.0",
     numa: Some(0),
     commands: 256,
+    blinking: IdSet::new(),
+    spun_down: IdSet::new(),
 };
 
 /// The names the host gives: `sd` and a letter by ID, volumes from `a` and
@@ -340,6 +345,10 @@ fn os_name(
 }
 
 fn run_with(fw: &mut Fw, scratch: usize) -> (Result<Summary, Failed>, Out) {
+    run_at(fw, scratch, &PLACE)
+}
+
+fn run_at(fw: &mut Fw, scratch: usize, place: &Place<'_>) -> (Result<Summary, Failed>, Out) {
     let mut out = Out::default();
     let mut scratch = vec![0u8; scratch];
     let host = fw.host.clone();
@@ -348,13 +357,15 @@ fn run_with(fw: &mut Fw, scratch: usize) -> (Result<Summary, Failed>, Out) {
     let result = gather(
         &mut fetch,
         &mut scratch,
-        &PLACE,
+        place,
         &os,
         &mut Files {
             controller: &mut out.controller,
             volumes: &mut out.volumes,
             disks: &mut out.disks,
             battery: &mut out.battery,
+            patrol: &mut out.patrol,
+            foreign: &mut out.foreign,
         },
     );
     (result, out)
@@ -370,7 +381,8 @@ fn disk_line(id: u16, slot: u8, volume: &str, os: &str) -> String {
         "id={id}\tenclosure=32\tindex=0\tslot={slot}\tstate=online\tinterface=sas\tmedia=hdd\t\
          vendor=SEAGATE\tmodel=ST600MM0009\tserial=S0N1A2B3\trevision=0003\tsize=598560000000\t\
          raw-size=600127266816\tmedia-errors=1\tother-errors=2\tpredictive=3\tsmart-alert=yes\t\
-         temperature=31\tvolume={volume}\tspare=-\tos={os}\ttask=none\tpercent=-\telapsed=-\n"
+         temperature=31\tvolume={volume}\tspare=-\tos={os}\tforeign=no\t\
+         spun-down=no\tblink=off\ttask=none\tpercent=-\telapsed=-\n"
     )
 }
 
@@ -393,19 +405,21 @@ fn r740() -> Fw {
 fn raid1_of_two_sas_disks_with_a_battery() {
     let mut fw = r740();
     let (result, out) = run(&mut fw);
-    assert_eq!(result, Ok(Summary { task: false, battery: true, disks: 2 }));
+    assert_eq!(result, Ok(Summary { task: false, battery: true, patrol: false, disks: 2 }));
     assert_eq!(
         out.controller,
         "model PERC H740P Mini\nserial SN12345\npackage 51.13.0-3485\nfirmware 4.300.00-8366\n\
          interface fusion\nchip SAS3508\npci 0000:3b:00.0\nnuma 0\ncache 8589934592\nmode raid\n\
          battery battery\ntemperature 56\nvolumes 1\ndegraded 0\noffline 0\ndisks 2\ncritical 1\n\
-         failed 2\ncommands 256\n"
+         failed 2\ncommands 256\nforeign -\njbod no\nlevels -\nmax-disks -\nmax-spans -\n\
+         max-volumes -\nstripe-min -\nstripe-max -\n"
     );
+    assert_eq!((out.patrol.as_str(), out.foreign.as_str()), ("", ""));
     assert_eq!(
         out.volumes,
         "target=0\tname=-\tlevel=raid1\tsize=599552000000\tstripe=65536\tstate=optimal\t\
          write=back\tdefault-write=back\tread=ahead\tdisk-cache=default\tdisks=0,1\tos=sda\t\
-         task=none\tpercent=-\telapsed=-\n"
+         consistent=no\ttask=none\tpercent=-\telapsed=-\n"
     );
     assert_eq!(
         out.disks,
@@ -472,7 +486,7 @@ fn a_degraded_volume_with_a_rebuilding_disk() {
     fw.disk(&Pd { id: 6, state: 0x02, ..Pd::default() });
     fw.any(opcode::CFG_READ, config(&[(1, &[4, 5, 0xffff])], &[(0, &[1])], &[(6, true)]));
     let (result, out) = run(&mut fw);
-    assert_eq!(result, Ok(Summary { task: true, battery: false, disks: 3 }));
+    assert_eq!(result, Ok(Summary { task: true, battery: false, patrol: false, disks: 3 }));
     assert!(out.controller.contains("battery none\n"));
     assert!(out.controller.contains("degraded 1\noffline 0\ndisks 3\n"));
     assert!(out.volumes.contains("state=degraded\t"));
@@ -483,7 +497,7 @@ fn a_degraded_volume_with_a_rebuilding_disk() {
     assert!(disks[1].contains("\tstate=rebuilding\t"));
     assert!(disks[1].ends_with("\ttask=rebuild\tpercent=50\telapsed=90"));
     assert!(disks[2].contains("\tstate=hot-spare\t"));
-    assert!(disks[2].contains("\tvolume=-\tspare=dedicated\tos=-\ttask=none"));
+    assert!(disks[2].contains("\tvolume=-\tspare=dedicated\tos=-\tforeign=no\t"));
     assert_eq!(out.battery, "");
 }
 
@@ -514,7 +528,7 @@ fn jbod_disks_only() {
     fw.disk(&Pd { id: 1, state: 0x40, interface: 3, media: 1, ..Pd::default() });
     fw.any(opcode::CFG_READ, config(&[], &[], &[]));
     let (result, out) = run(&mut fw);
-    assert_eq!(result, Ok(Summary { task: false, battery: false, disks: 2 }));
+    assert_eq!(result, Ok(Summary { task: false, battery: false, patrol: false, disks: 2 }));
     assert!(out.controller.contains("mode hba\n"));
     assert!(out.controller.contains("volumes 0\n"));
     assert_eq!(out.volumes, "");
@@ -522,7 +536,7 @@ fn jbod_disks_only() {
     assert!(disks[0].starts_with(
         "id=0\tenclosure=-\tindex=-\tslot=0\tstate=jbod\tinterface=nvme\tmedia=ssd\t"
     ));
-    assert!(disks[0].contains("\tvolume=-\tspare=-\tos=sdk\ttask=none"));
+    assert!(disks[0].contains("\tvolume=-\tspare=-\tos=sdk\tforeign=no\t"));
     assert!(disks[1].contains("\tinterface=sata\tmedia=hdd\t"));
     assert!(disks[1].contains("\tos=sdl\t"));
 }
@@ -560,7 +574,7 @@ fn volumes_and_jbod_disks_are_mixed() {
     fw.any(opcode::CFG_READ, config(&[(1, &[0]), (2, &[2])], &[(0, &[1]), (2, &[2])], &[]));
     fw.any(opcode::BBU_GET_STATUS, bbu_status(1, 1 << 3));
     let (result, out) = run(&mut fw);
-    assert_eq!(result, Ok(Summary { task: false, battery: true, disks: 3 }));
+    assert_eq!(result, Ok(Summary { task: false, battery: true, patrol: false, disks: 3 }));
     assert!(out.controller.contains("mode mixed\nbattery battery\n"));
     assert!(out.controller.contains("volumes 2\ndegraded 0\noffline 1\n"));
     let volumes: Vec<&str> = out.volumes.lines().collect();
@@ -660,7 +674,8 @@ fn one_disk_refused() {
         disks[1],
         "id=1\tenclosure=32\tindex=0\tslot=1\tstate=-\tinterface=-\tmedia=-\tvendor=-\tmodel=-\t\
          serial=-\trevision=-\tsize=-\traw-size=-\tmedia-errors=-\tother-errors=-\tpredictive=-\t\
-         smart-alert=-\ttemperature=-\tvolume=0\tspare=-\tos=-\ttask=-\tpercent=-\telapsed=-"
+         smart-alert=-\ttemperature=-\tvolume=0\tspare=-\tos=-\tforeign=-\tspun-down=-\t\
+         blink=off\ttask=-\tpercent=-\telapsed=-"
     );
     assert!(disks[0].contains("state=online"));
 }
@@ -674,7 +689,145 @@ fn one_volume_refused() {
     assert_eq!(
         out.volumes,
         "target=0\tname=-\tlevel=-\tsize=599552000000\tstripe=-\tstate=optimal\twrite=-\t\
-         default-write=-\tread=-\tdisk-cache=-\tdisks=0,1\tos=sda\ttask=-\tpercent=-\telapsed=-\n"
+         default-write=-\tread=-\tdisk-cache=-\tdisks=0,1\tos=sda\t\
+         consistent=-\ttask=-\tpercent=-\telapsed=-\n"
+    );
+}
+
+#[test]
+fn what_a_controller_can_make_is_told() {
+    let mut fw = r740();
+    let mut ctrl = ctrl_info(true);
+    (ctrl[1340], ctrl[1341], ctrl[1343]) = (32, 8, 64);
+    p32(&mut ctrl, 1500, 0b10111);
+    p32(&mut ctrl, 1504, 1 << 8);
+    (ctrl[1512], ctrl[1513]) = (7, 11);
+    p32(&mut ctrl, 1568, 1 << 13);
+    fw.refuse(opcode::CTRL_GET_INFO);
+    fw.any(opcode::CTRL_GET_INFO, ctrl);
+    let (_, out) = run(&mut fw);
+    assert!(out.controller.ends_with(
+        "\nforeign -\njbod yes\nlevels raid0,raid1,raid5,raid6,raid10,raid50,raid60\nmax-disks 32\n\
+         max-spans 8\nmax-volumes 64\nstripe-min 65536\nstripe-max 1048576\n"
+    ));
+}
+
+#[test]
+fn a_bay_that_blinks_and_a_disk_spun_down_are_told_of() {
+    let mut fw = r740();
+    let mut place = PLACE;
+    place.blinking.insert(1);
+    place.spun_down.insert(0);
+    let (_, out) = run_at(&mut fw, SCRATCH, &place);
+    let disks: Vec<&str> = out.disks.lines().collect();
+    assert!(disks[0].contains("\tforeign=no\tspun-down=yes\tblink=off\t"));
+    assert!(disks[1].contains("\tforeign=no\tspun-down=no\tblink=on\t"));
+}
+
+/// The patrol reads' settings: mode, next and interval.
+fn patrol_properties(mode: u8, next: u32, every: u32) -> Vec<u8> {
+    let mut b = vec![0; 208];
+    p8(&mut b, 0, mode);
+    p32(&mut b, 196, next);
+    p32(&mut b, 200, every);
+    b
+}
+
+#[test]
+fn patrol_reads_say_when_they_run() {
+    let status = |state, runs| {
+        let mut b = vec![0; 16];
+        p32(&mut b, 0, runs);
+        p8(&mut b, 4, state);
+        b
+    };
+    for (properties, state, expected, task) in [
+        (
+            patrol_properties(0, 800_003_600, 604_800),
+            2,
+            "mode auto\nevery 604800\nnext-in 3600\nstate active\nruns 7\n",
+            true,
+        ),
+        // One that is due is due now, not in the past.
+        (
+            patrol_properties(0, 799_999_999, u32::MAX),
+            1,
+            "mode auto\nevery continuous\nnext-in 0\nstate ready\nruns 7\n",
+            false,
+        ),
+        // With no schedule kept, the time it last had says nothing.
+        (
+            patrol_properties(1, 800_003_600, 604_800),
+            0,
+            "mode manual\nevery 604800\nnext-in -\nstate stopped\nruns 7\n",
+            false,
+        ),
+    ] {
+        let mut fw = r740();
+        fw.any(opcode::PATROL_GET_PROPERTIES, properties);
+        fw.any(opcode::PATROL_GET_STATUS, status(state, 7));
+        fw.any(opcode::CTRL_GET_SECONDS, 800_000_000u32.to_le_bytes().to_vec());
+        let (result, out) = run(&mut fw);
+        assert_eq!(out.patrol, expected);
+        assert_eq!(result, Ok(Summary { task, battery: true, patrol: true, disks: 2 }));
+    }
+}
+
+/// A foreign setup's configuration: one volume, `name`, on one array of
+/// `members`, `0xffff` for each disk that is not here.
+fn foreign_setup(name: &[u8], primary: u8, members: &[u16], state: u8) -> Vec<u8> {
+    let mut b = config(&[(0, members)], &[(0, &[0])], &[]);
+    let volume = 32 + 288;
+    ptext(&mut b, volume + 4, 16, name);
+    p8(&mut b, volume + 32, primary);
+    p8(&mut b, volume + 36, members.len() as u8);
+    p8(&mut b, volume + 38, state);
+    p64(&mut b, volume + 64 + 8, 1_000_000);
+    b
+}
+
+#[test]
+fn foreign_setups_say_what_an_import_makes_of_them() {
+    let index = |n: u8| {
+        let mut mailbox = [0; 12];
+        mailbox[0] = n;
+        mailbox
+    };
+    let mut fw = r740();
+    let mut scan = vec![0; 196];
+    p32(&mut scan, 0, 3);
+    fw.any(opcode::CFG_FOREIGN_SCAN, scan);
+    let archive =
+        [foreign_setup(b"archive", 1, &[4, 5], 3), foreign_setup(b"archive", 1, &[4, 5], 3)];
+    let media = [
+        foreign_setup(b"media", 5, &[7, 0xffff, 0xffff], 3),
+        foreign_setup(b"media", 5, &[7, 0xffff, 0xffff], 0),
+    ];
+    for (n, [setup, after]) in [archive, media].into_iter().enumerate() {
+        fw.with(opcode::CFG_FOREIGN_DISPLAY, index(n as u8), setup);
+        fw.with(opcode::CFG_FOREIGN_PREVIEW, index(n as u8), after);
+    }
+    // The third is refused, and the two before it still told of.
+    let (result, out) = run(&mut fw);
+    assert!(result.is_ok());
+    assert!(out.controller.contains("\nforeign 3\n"));
+    assert_eq!(
+        out.foreign,
+        "config=0\tname=archive\tlevel=raid1\tsize=512000000\tdisks=4,5\tmembers=2\tmissing=0\t\
+         after=optimal\nconfig=1\tname=media\tlevel=raid5\tsize=1024000000\tdisks=7\tmembers=3\t\
+         missing=2\tafter=offline\n"
+    );
+}
+
+#[test]
+fn a_foreign_setup_whose_import_is_not_told_is_not_guessed() {
+    let mut fw = r740();
+    fw.any(opcode::CFG_FOREIGN_SCAN, 1u32.to_le_bytes().to_vec());
+    fw.any(opcode::CFG_FOREIGN_DISPLAY, foreign_setup(b"", 0, &[4], 3));
+    let (_, out) = run(&mut fw);
+    assert_eq!(
+        out.foreign,
+        "config=0\tname=-\tlevel=raid0\tsize=512000000\tdisks=4\tmembers=1\tmissing=0\tafter=-\n"
     );
 }
 
@@ -736,6 +889,8 @@ fn a_host_name_with_control_bytes_is_cleaned() {
             volumes: &mut out.volumes,
             disks: &mut out.disks,
             battery: &mut out.battery,
+            patrol: &mut out.patrol,
+            foreign: &mut out.foreign,
         },
     )
     .unwrap();

@@ -23,6 +23,7 @@ mod change;
 mod commands;
 mod faults;
 mod fusion_frames;
+mod ids;
 mod mfi_frames;
 mod queues;
 mod report;
