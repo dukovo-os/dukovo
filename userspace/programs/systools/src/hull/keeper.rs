@@ -31,8 +31,11 @@
 //!   so on. It answers `ok LOCAL MACHINE`, the process's number in the
 //!   container and on the machine, and keeps the connection, on which it
 //!   sends `exited STATUS`, the wait status, when the process ends. A
-//!   process whose caller hangs up first is killed: no one else can wait
-//!   for it, as the keeper is its parent;
+//!   process whose caller leaves first is killed: no one else can wait
+//!   for it, as the keeper is its parent. A caller that sends `hangup`
+//!   has the process hung up, with what it started: the processes of
+//!   `exec` are in the keeper's session, which has no terminal, so the
+//!   kernel signals none of them when the terminal goes;
 //! - `signal N`: it sends signal N to process 1 (`kill`), which is its
 //!   child, and which the person's session may not signal itself: a
 //!   process may signal its own user's only in its session or domain, or
@@ -88,7 +91,7 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use socket2::{Domain, SockAddr, Socket, Type};
+use socket2::{Domain, Socket, Type};
 use sysapi::net::FDS_MAX;
 
 use super::checkpoint::image::{CHAIN_MAX, Options};
@@ -97,6 +100,8 @@ use super::cpuset::Requested;
 use super::network::{Join, Unpublish};
 use super::plan::{CpuLimits, IoLimits, Limits, Publish};
 use super::top::{self, Record};
+use super::unix;
+use crate::util;
 
 /// The socket's name in the state folder.
 pub const SOCKET: &str = "keeper";
@@ -119,6 +124,8 @@ const REQUEST_TIME: Duration = Duration::from_secs(5);
 pub const RECORD_MAX: usize = 65_536;
 /// The record that brings more of `exec`'s descriptors.
 const MORE_FDS: &[u8] = b"fds";
+/// The record by which `exec`'s caller has its process hung up.
+const HANG_UP: &[u8] = b"hangup";
 
 /// How long `pause` waits for every thread of the domain to wait before it
 /// thaws the domain again and fails, as runc's freezer does.
@@ -427,13 +434,20 @@ fn connection(socket: Socket) -> UnixStream {
     UnixStream::from(OwnedFd::from(socket))
 }
 
-/// A connection to the keeper of the container in `dir`, or `None` when
-/// no keeper answers (it has ended with the container).
-fn connect(dir: &Path) -> Option<UnixStream> {
-    let address = SockAddr::unix(socket(dir)).ok()?;
-    let client = Socket::new(Domain::UNIX, Type::SEQPACKET, None).ok()?;
-    client.connect(&address).ok()?;
-    Some(connection(client))
+/// A connection to the keeper of the container in `dir`.
+///
+/// # Errors
+///
+/// `None` when no keeper listens, as it has ended with the container, or
+/// `Some` of any other reason, which says nothing of the container.
+fn connect(dir: &Path) -> Result<UnixStream, Option<String>> {
+    let path = socket(dir);
+    let connected = Socket::new(Domain::UNIX, Type::SEQPACKET, None)
+        .and_then(|client| unix::connect(&client, &path).map(|()| connection(client)));
+    connected.map_err(|error| match error.kind() {
+        io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused => None,
+        _ => Some(format!("{}: {}", path.display(), util::strip_os_error(&error))),
+    })
 }
 
 /// The next record from the keeper, within [`ANSWER_TIME`]: what follows
@@ -475,7 +489,7 @@ fn answer_within(stream: &UnixStream, time: Duration) -> Result<String, Option<S
 /// # Errors
 ///
 /// `None` when no keeper answers (it has ended with the container), or
-/// `Some` of the keeper's refusal.
+/// `Some` of the keeper's refusal, or of why it cannot be asked.
 pub fn ask(dir: &Path, request: &Request) -> Result<(), Option<String>> {
     ask_for(dir, request).map(drop)
 }
@@ -487,7 +501,7 @@ pub fn ask(dir: &Path, request: &Request) -> Result<(), Option<String>> {
 ///
 /// As [`ask`].
 pub fn ask_for(dir: &Path, request: &Request) -> Result<String, Option<String>> {
-    let stream = connect(dir).ok_or(None)?;
+    let stream = connect(dir)?;
     let line = request.line().map_err(|error| Some(format!("asking the keeper: {error}")))?;
     sysapi::net::send_with_fds(&stream, line.as_bytes(), &[])
         .map_err(|error| Some(format!("asking the keeper: {error}")))?;
@@ -502,7 +516,7 @@ pub fn ask_for(dir: &Path, request: &Request) -> Result<String, Option<String>> 
 /// `None` when no keeper answers (it has ended with the container), or
 /// `Some` of the keeper's refusal.
 pub fn processes(dir: &Path) -> Result<Vec<Record>, Option<String>> {
-    let stream = connect(dir).ok_or(None)?;
+    let stream = connect(dir)?;
     let line = Request::Top.line().map_err(|error| Some(format!("asking the keeper: {error}")))?;
     sysapi::net::send_with_fds(&stream, line.as_bytes(), &[])
         .map_err(|error| Some(format!("asking the keeper: {error}")))?;
@@ -571,7 +585,7 @@ pub fn checkpoint(
     request: &CheckpointRequest,
     fds: &[BorrowedFd<'_>],
 ) -> Result<(), Option<String>> {
-    let stream = connect(dir).ok_or(None)?;
+    let stream = connect(dir)?;
     let line = Request::Checkpoint(request.clone())
         .line()
         .map_err(|error| Some(format!("asking the keeper: {error}")))?;
@@ -597,8 +611,11 @@ fn ask_new(
 ) -> Result<String, Option<String>> {
     let deadline = Instant::now() + ANSWER_TIME;
     let stream = loop {
-        if let Some(stream) = connect(dir) {
-            break stream;
+        match connect(dir) {
+            Ok(stream) => break stream,
+            // It has not made its socket yet, or does not listen on it.
+            Err(None) => {}
+            Err(why) => return Err(why),
         }
         if !alive() {
             return Err(Some("the keeper ended as it started".into()));
@@ -630,6 +647,8 @@ pub struct Session {
     /// says its number in the container's number space, which nothing
     /// outside the container needs.
     pub machine: u64,
+    /// Whether the process had the mark `exec::HANGS_UP`.
+    pub hangs_up: bool,
 }
 
 /// Asks the keeper of the container in `dir` to start `request`'s
@@ -645,13 +664,13 @@ pub fn exec(
     request: &ExecRequest,
     fds: &[BorrowedFd<'_>],
 ) -> Result<Session, Option<String>> {
-    let stream = connect(dir).ok_or(None)?;
+    let stream = connect(dir)?;
     send_exec(&stream, request, fds)
         .map_err(|error| Some(format!("asking the keeper: {error}")))?;
     let said = answer_of(&stream)?;
     let machine =
         machine_of(&said).ok_or_else(|| Some(format!("the keeper answered ok {said:?}")))?;
-    Ok(Session { stream, machine })
+    Ok(Session { stream, machine, hangs_up: false })
 }
 
 /// Sends `exec`'s request and its descriptors.
@@ -678,6 +697,22 @@ fn send_request(stream: &UnixStream, line: &str, fds: &[BorrowedFd<'_>]) -> io::
 }
 
 impl Session {
+    /// Another hold of the session, for a process with the mark
+    /// `exec::HANGS_UP`.
+    pub fn marked(&self) -> Option<Session> {
+        let stream = self.hangs_up.then(|| self.stream.try_clone().ok()).flatten()?;
+        Some(Session { stream, machine: self.machine, hangs_up: true })
+    }
+
+    /// Has the keeper hang up the process and what it started.
+    ///
+    /// # Errors
+    ///
+    /// When the keeper has gone.
+    pub fn hang_up(&self) -> io::Result<()> {
+        sysapi::net::send_with_fds(&self.stream, HANG_UP, &[])
+    }
+
     /// Waits for the process to end: its wait status.
     ///
     /// # Errors
@@ -718,7 +753,7 @@ fn exit_status(record: &[u8]) -> Option<i32> {
 fn listen(path: &Path) -> io::Result<Socket> {
     let _ = std::fs::remove_file(path);
     let listener = Socket::new(Domain::UNIX, Type::SEQPACKET, None)?;
-    listener.bind(&SockAddr::unix(path)?)?;
+    unix::bind(&listener, path)?;
     listener.listen(8)?;
     listener.set_nonblocking(true)?;
     Ok(listener)
@@ -818,8 +853,8 @@ mod running {
     use sysapi::space::{Space, Udp};
 
     use super::{
-        BATCH_BYTES, CheckpointRequest, ExecRequest, FREEZE_TIME, PROGRAM, Request, Restarts,
-        RestoreRequest, answer, connection, listen, request_of, socket,
+        BATCH_BYTES, CheckpointRequest, ExecRequest, FREEZE_TIME, HANG_UP, PROGRAM, Request,
+        Restarts, RestoreRequest, answer, connection, listen, request_of, socket,
     };
     use crate::hull::assemble::{
         self, Daemon, Joined, KEEPER_CGROUP, KEEPER_CONNECTION, KEEPER_CONTROL, KEEPER_ENDPOINT,
@@ -1155,6 +1190,24 @@ mod running {
         }
     }
 
+    /// Hangs up the process `exec` started as `pid`, and what it started:
+    /// SIGHUP, and SIGCONT for one that is stopped, as the kernel sends
+    /// both when a session's terminal goes.
+    fn hang_up(pid: u64) {
+        eprintln!("hull keeper: the terminal of exec's {pid} has gone; hanging it up");
+        let processes = Kernel::domain_statuses(startup::SLOT_DOMAIN).unwrap_or_else(|why| {
+            eprintln!("hull keeper: what {pid} started: {why}");
+            Vec::new()
+        });
+        for number in top::started_from(&processes, pid) {
+            let Ok(number) = libc::pid_t::try_from(number) else { continue };
+            for signal in [libc::SIGHUP, libc::SIGCONT] {
+                // One may have ended since the list was read.
+                let _ = sysapi::process::kill(number, signal);
+            }
+        }
+    }
+
     /// A process `exec` started, and the caller that waits for it.
     struct Session {
         /// The caller's connection, until it hangs up.
@@ -1298,8 +1351,8 @@ mod running {
             // From the last, as a session that ends moves those after it.
             for (index, pair) in ready[3..3 + 2 * self.sessions.len()].chunks(2).enumerate().rev() {
                 let session = &mut self.sessions[index];
-                if pair[1] {
-                    session.caller_left();
+                if pair[1] && session.caller_hangs_up() {
+                    hang_up(session.pid);
                 }
                 if (pair[0] || session.end.is_none()) && session.ended() {
                     self.sessions.remove(index);
@@ -1859,21 +1912,23 @@ mod running {
     }
 
     impl Session {
-        /// The caller hung up, or sent what it should not: the process is
-        /// killed, since no one else can wait for it.
-        fn caller_left(&mut self) {
-            let Some(caller) = &self.caller else { return };
-            let mut byte = [0u8; 1];
-            if sysapi::net::receive_now(caller, &mut byte)
-                .is_err_and(|error| error.kind() == io::ErrorKind::WouldBlock)
-            {
-                return;
+        /// Whether the caller asks for the process to be hung up. One that
+        /// left, or sent anything else, has the process killed, since no
+        /// one else can wait for it.
+        fn caller_hangs_up(&mut self) -> bool {
+            let Some(caller) = &self.caller else { return false };
+            let mut record = [0u8; 16];
+            match sysapi::net::receive_now(caller, &mut record) {
+                Ok(read) if &record[..read] == HANG_UP => return true,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => return false,
+                _ => {}
             }
             eprintln!("hull keeper: the caller of exec's {} left; killing it", self.pid);
             if let Ok(pid) = libc::pid_t::try_from(self.pid) {
                 let _ = sysapi::process::kill(pid, libc::SIGKILL);
             }
             self.caller = None;
+            false
         }
 
         /// Whether the process has ended and been waited for, and if so
@@ -2150,12 +2205,35 @@ mod tests {
         let request = exec_request((3..).take(count).collect());
         let session = exec(&dir, &request, &ends).unwrap();
         assert_eq!(session.machine, 5007);
+        assert!(session.marked().is_none(), "a process has the mark only when its caller says so");
         assert_eq!(session.wait().unwrap(), 768);
         for (n, (read, _)) in (0u8..).zip(&pipes) {
             let mut byte = [0u8; 1];
             assert_eq!(sysapi::fd::read(read, &mut byte).unwrap(), 1);
             assert_eq!(byte[0], n);
         }
+        server.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_marked_process_is_hung_up_through_the_keeper_and_still_waited_for() {
+        let dir = folder("hang-up");
+        let server = keeper(&dir, 1, |stream| {
+            request_of(stream).unwrap();
+            answer(stream, &Ok("7 5007".into()));
+            let mut record = [0u8; 16];
+            let read =
+                receive(stream, &mut record, &mut Vec::new(), 0).expect("the caller's record");
+            assert_eq!(&record[..read], HANG_UP);
+            // A process that SIGHUP ended.
+            sysapi::net::send_with_fds(stream, b"exited 1", &[]).unwrap();
+        });
+        let mut session = exec(&dir, &exec_request(Vec::new()), &[]).unwrap();
+        session.hangs_up = true;
+        let passing_on = session.marked().expect("another hold of it");
+        passing_on.hang_up().unwrap();
+        assert_eq!(session.wait().unwrap(), 1);
         server.join().unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -2257,6 +2335,29 @@ mod tests {
         let dir = folder("none");
         assert_eq!(ask(&dir, &Request::Stop).unwrap_err(), None);
         assert_eq!(exec(&dir, &exec_request(Vec::new()), &[]).unwrap_err(), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_keeper_whose_path_an_address_does_not_hold_answers() {
+        let (dir, top) = unix::tests::long_folder("keeper-long");
+        let server = keeper(&dir, 1, |stream| {
+            assert_eq!(request_of(stream).unwrap().0, Request::Stats);
+            answer(stream, &Ok("{}".into()));
+        });
+        assert_eq!(ask_for(&dir, &Request::Stats), Ok("{}".into()));
+        server.join().unwrap();
+        std::fs::remove_dir_all(top).unwrap();
+    }
+
+    #[test]
+    fn a_keeper_that_cannot_be_reached_is_not_one_that_ended() {
+        // A listener of another type, which connect(2) refuses with neither
+        // of the errors that say no one listens.
+        let dir = folder("unreachable");
+        let _other = std::os::unix::net::UnixListener::bind(socket(&dir)).unwrap();
+        let why = ask(&dir, &Request::Stats).unwrap_err().unwrap();
+        assert!(why.starts_with(&format!("{}: ", socket(&dir).display())), "{why}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

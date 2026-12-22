@@ -12,7 +12,7 @@ use std::os::unix::process::ExitStatusExt;
 use serde::Deserialize;
 
 use super::output::{Change, podman_rows};
-use super::podman::{Podman, Store};
+use super::podman::{Podman, SHELL_OPTIONS, Store};
 use super::read::{inspect_one, inspect_store};
 use super::record::{Inspected, PROJECT_LABEL};
 use super::rules::Caller;
@@ -360,6 +360,14 @@ pub fn run(podman: &Podman, caller: &Caller, checked: &Checked, json: bool) -> R
     change.print(json, &id)
 }
 
+/// Podman's arguments for a shell in `container`.
+fn shell_words(container: &str) -> Vec<&str> {
+    let mut words = vec!["exec", "-it"];
+    words.extend(SHELL_OPTIONS);
+    words.extend([container, "/bin/sh"]);
+    words
+}
+
 /// `containers shell NAME`: a shell in the container on the caller's
 /// terminal, whose exit status is the command's.
 pub fn shell(podman: &Podman, container: &str) -> Result<i32, Fail> {
@@ -370,7 +378,7 @@ pub fn shell(podman: &Podman, container: &str) -> Result<i32, Fail> {
         )));
     }
     let status = podman
-        .command(&["exec", "-it", container, "/bin/sh"])
+        .command(&shell_words(container))
         .status()
         .map_err(|error| fail(format!("cannot run Podman: {error} (CTR-114)")))?;
     Ok(status.code().unwrap_or_else(|| 128 + status.signal().unwrap_or(0)))
@@ -405,6 +413,14 @@ mod tests {
                 (got, _) => panic!("{verb:?} {state}: {}", got.is_ok()),
             }
         }
+    }
+
+    #[test]
+    fn a_shell_ends_with_its_terminal_and_has_every_key() {
+        assert_eq!(
+            shell_words("web"),
+            ["exec", "-it", "--env", "HULL_EXEC_HANGS_UP=1", "--detach-keys=", "web", "/bin/sh"]
+        );
     }
 
     #[test]

@@ -36,6 +36,13 @@ pub const BUNDLE_ID: &str = "io.podman.podman";
 /// the bundle's program with the caller's access once it is allowed.
 pub const COMMAND: &str = "/applications/commands/podman";
 
+/// What Podman's `exec` is given for a shell on the caller's terminal: the
+/// mark that has Hull end the shell when the terminal goes, as closing a
+/// terminal's window or locking the web console does, where conmon would
+/// leave it running; and no keys that detach, so that Ctrl+P, the first of
+/// Podman's two, is the shell's.
+pub const SHELL_OPTIONS: [&str; 3] = ["--env", crate::hull::HANGS_UP, "--detach-keys="];
+
 /// Which Podman store a command reaches.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Store {

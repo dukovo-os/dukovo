@@ -210,6 +210,29 @@ fn seccomp_mode(threads: &[u8]) -> u8 {
     }
 }
 
+/// The process numbered `root` on the machine and every one started from it
+/// that is in its session, `root` first: those a terminal's end is for. One
+/// that made a session of its own, as a service that puts itself in the
+/// background does, is not among them.
+#[must_use]
+pub fn started_from(processes: &[proc::Process], root: u64) -> Vec<u64> {
+    let session = processes.iter().find(|process| process.number == root).map(|p| p.session);
+    let mut found = vec![root];
+    let mut at = 0;
+    while let Some(&parent) = found.get(at) {
+        for process in processes {
+            if process.parent == parent
+                && Some(process.session) == session
+                && !found.contains(&process.number)
+            {
+                found.push(process.number);
+            }
+        }
+        at += 1;
+    }
+    found
+}
+
 /// The records as batches of JSON lines, each batch of at most `limit`
 /// bytes, for the keeper's records.
 #[must_use]
@@ -326,6 +349,31 @@ mod tests {
 
     const THREADS: &[u8] =
         b"number=212 run=sleeping cpu=0 seccomp=filter:2 no_new_privs=yes name=sh\n";
+
+    #[test]
+    fn what_a_process_started_is_what_shares_its_session() {
+        let process = |number, parent, session| proc::Process {
+            number,
+            parent,
+            session,
+            ..proc::Process::default()
+        };
+        let processes = [
+            process(210, 200, 200),
+            // The shell, a pipeline it runs and that one's child.
+            process(300, 200, 200),
+            process(301, 300, 200),
+            process(302, 300, 200),
+            process(303, 302, 200),
+            // One the shell started in a session of its own, and its child.
+            process(304, 300, 304),
+            process(305, 304, 304),
+            // Another `exec`'s.
+            process(310, 200, 200),
+        ];
+        assert_eq!(started_from(&processes, 300), [300, 301, 302, 303]);
+        assert_eq!(started_from(&processes, 999), [999]);
+    }
 
     /// The container's numbers: its process 1 is machine process 210.
     fn local(machine: u64) -> Option<u64> {

@@ -20,7 +20,7 @@ use std::time::Duration;
 use socket2::{Domain, Socket, Type};
 use sysapi::{net, poll};
 
-use super::serve::bind_in;
+use crate::hull::unix;
 
 /// How long the monitor waits for the terminal once the runtime has ended:
 /// the runtime sends it before it ends, so a terminal that is not there by
@@ -47,7 +47,7 @@ impl ConsoleSocket {
         // up would make the bind fail.
         let _ = std::fs::remove_file(&path);
         let listener = Socket::new(Domain::UNIX, Type::SEQPACKET, None)?;
-        bind_in(&listener, folder.as_ref(), &name)?;
+        unix::bind(&listener, &path)?;
         // The runtime's one connection waits in the backlog until the
         // monitor accepts it.
         listener.listen(1)?;

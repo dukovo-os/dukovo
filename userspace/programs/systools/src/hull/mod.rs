@@ -56,5 +56,7 @@ mod spec;
 mod state;
 mod stats;
 mod top;
+mod unix;
 
 pub use commands::main;
+pub(crate) use exec::HANGS_UP;

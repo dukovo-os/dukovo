@@ -38,6 +38,16 @@ anything as the person or as root.
   limits (ADM-130), a sign-in record for a person's own pane, the person's
   resource domain, and, for root's, the audit lines and the end at the lock,
   when the unlock runs out or when the session ends. A token never opens one.
+- **The shell ends with its terminal.** The program on the pane's terminal is
+  Podman's client; the shell is the container's, on a terminal that
+  hull-monitor holds, and an exec session of conmon's outlives its clients. So
+  `containers shell` and `devbox enter` give Podman a variable for the
+  process, `HULL_EXEC_HANGS_UP=1`, which hull takes out of the shell's
+  environment. When the last client of a session with it has gone, the monitor
+  closes the terminal and the container's keeper sends SIGHUP to the shell and
+  to what it started; a shell that is there 5 seconds later is killed. Podman
+  is left as it is, and so is every other exec session. The two commands also
+  give Podman no keys that detach, so that Ctrl+P is the shell's own.
 
 ## Consequences
 
@@ -46,6 +56,9 @@ anything as the person or as root.
 - `containers shell` runs `/bin/sh` in a running container (CTR-113
   otherwise), so an image with no `/bin/sh` has no shell in the console.
 - When the shell ends, the pane ends, and the page offers to open another.
+- When the pane ends, by its page or at the lock, so does the shell, root's in
+  a container of the machine's too. A program started in a session of its own,
+  as with `setsid`, goes on, as it does after any terminal.
 - A pane in a container counts as a pane like any other, also in the limits
   and on the **Sessions** page.
 
@@ -57,6 +70,12 @@ anything as the person or as root.
 - **Typing the command into the person's login shell.** The page would send
   keys, which the shell may be busy with, or not be at a prompt for, and a
   name with a shell's characters would be run.
+- **Leaving the shell as conmon does.** Each pane that is closed would leave a
+  shell in the container for as long as it runs, and after a lock root's shell
+  would still be there with whatever it was doing.
+- **A change to Podman, to end its exec sessions with their clients.** Its
+  callers count on a session that goes on, as `podman exec` on Linux does, and
+  Podman runs as it is released (ADR 0636).
 - **A page of its own with `podman exec` over a socket.** It would be a second
   terminal beside the console's, without its limits, records and end at the
   lock.

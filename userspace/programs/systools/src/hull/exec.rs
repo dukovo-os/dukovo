@@ -17,6 +17,13 @@
 //! reaps the pid file's process as conmon does, sees the exec end. The
 //! keeper kills a process whose waiter goes first.
 //!
+//! A caller that wants a shell on a terminal to end when the terminal goes,
+//! as containers(1) and devbox(1) do, marks the process with [`HANGS_UP`],
+//! which `hull exec` takes out of its environment. hull-monitor reads the
+//! mark too and sends the stand-in SIGHUP once its last client has gone,
+//! and for a marked process the keeper is then asked to hang it up
+//! ([`Session::hang_up`]).
+//!
 //! When an exec hangs or ends oddly, `keeper.log` in the state folder
 //! says what the keeper started and when its caller left.
 
@@ -36,6 +43,24 @@ use sysapi::terminal::{self, When};
 use super::commands::{NULL, PASSED_ON, exit_code};
 use super::keeper::Session;
 use crate::util::{Fail, fail};
+
+/// The variable that marks a process of `exec` as one that ends when its
+/// terminal goes, as Podman's `--env` takes it. conmon's exec sessions have
+/// no such end, so it is Hull's own, for hull and hull-monitor to read.
+pub const HANGS_UP: &str = "HULL_EXEC_HANGS_UP=1";
+
+/// Whether a process with the environment `env` has the mark [`HANGS_UP`].
+pub fn hangs_up(env: &[String]) -> bool {
+    env.iter().any(|variable| variable == HANGS_UP)
+}
+
+/// Takes [`HANGS_UP`] out of `env`, whatever its value: whether it was set.
+pub fn take_mark(env: &mut Vec<String>) -> bool {
+    let marked = hangs_up(env);
+    let name = |variable: &str| variable.split('=').next().map(str::to_owned);
+    env.retain(|variable| name(variable) != name(HANGS_UP));
+    marked
+}
 
 /// How long the last of a terminal's output may take to come once the
 /// process has ended.
@@ -71,16 +96,22 @@ pub fn descriptors<'a>(
 /// to process `pid`, from a thread that takes them for good. With
 /// `resize`, the leader of the process's terminal, SIGWINCH gives that
 /// terminal the size of this one's instead, which signals the process.
-pub fn pass_on(pid: Pid, resize: Option<OwnedFd>) {
+/// With `marked`, the session of a process that had [`HANGS_UP`], SIGHUP
+/// has the keeper hang up the process and what it started.
+pub fn pass_on(pid: Pid, resize: Option<OwnedFd>, marked: Option<Session>) {
     // A process whose signals cannot be passed on still runs and ends; the
     // wait does not depend on the thread.
     let _ = std::thread::Builder::new().name("signals".into()).spawn(move || {
         while let Ok(signal) = sysapi::signal::wait(&PASSED_ON) {
-            match &resize {
-                Some(leader) if signal == libc::SIGWINCH => {
+            match (signal, &resize, &marked) {
+                (libc::SIGWINCH, Some(leader), _) => {
                     if let Ok(size) = terminal::window_size(io::stdin()) {
                         let _ = terminal::set_window_size(leader, size);
                     }
+                }
+                (libc::SIGHUP, _, Some(session)) => {
+                    // A keeper that has gone took the process with it.
+                    let _ = session.hang_up();
                 }
                 _ => {
                     let _ = process::kill(pid, signal);
@@ -102,7 +133,7 @@ fn pid_of(session: &Session) -> Result<Pid, Fail> {
 ///
 /// When the keeper ended without saying how the process did.
 pub fn wait_for(session: &Session) -> Result<i32, Fail> {
-    pass_on(pid_of(session)?, None);
+    pass_on(pid_of(session)?, None, session.marked());
     status_of(session)
 }
 
@@ -171,7 +202,7 @@ impl Drop for Raw {
 /// wait fails.
 pub fn relay(session: &Session, leader: &OwnedFd) -> Result<i32, Fail> {
     let _raw = Raw::set();
-    pass_on(pid_of(session)?, leader.try_clone().ok());
+    pass_on(pid_of(session)?, leader.try_clone().ok(), session.marked());
     let stdin = io::stdin();
     let (mut reading, mut writing) = (true, true);
     let mut buffer = [0u8; 4096];
@@ -240,6 +271,17 @@ mod tests {
     use std::os::fd::AsRawFd;
 
     use super::*;
+
+    #[test]
+    fn the_mark_is_taken_out_of_the_environment_whatever_its_value() {
+        let env = |words: &[&str]| words.iter().map(ToString::to_string).collect::<Vec<_>>();
+        let mut marked = env(&["PATH=/bin", HANGS_UP, "HULL_EXEC_HANGS_UPS=1"]);
+        assert!(hangs_up(&marked) && take_mark(&mut marked));
+        assert_eq!(marked, env(&["PATH=/bin", "HULL_EXEC_HANGS_UPS=1"]));
+        let mut off = env(&["HULL_EXEC_HANGS_UP=0", "TERM=linux"]);
+        assert!(!take_mark(&mut off));
+        assert_eq!(off, env(&["TERM=linux"]));
+    }
 
     #[test]
     fn the_process_has_the_terminal_or_these_streams_then_the_preserved_ones() {

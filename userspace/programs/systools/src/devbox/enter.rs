@@ -11,7 +11,7 @@ use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 
 use super::devbox_called;
-use crate::containers::podman::{Podman, Store};
+use crate::containers::podman::{Podman, SHELL_OPTIONS, Store};
 use crate::containers::rules::Caller;
 use crate::util::{self, Fail, fail};
 
@@ -56,19 +56,17 @@ fn folder(current: Option<&Path>, home: &Path) -> PathBuf {
     current.filter(|current| current.starts_with(home)).unwrap_or(home).to_path_buf()
 }
 
-/// Podman's `exec` of `command` in the devbox `name`, with a terminal of
-/// its own when `terminal`.
+/// Podman's `exec` of `command` in the devbox `name` with `options`, which
+/// say what it has of a terminal.
 fn exec_words(
     name: &str,
     account: &Account,
-    terminal: bool,
+    options: &[&str],
     command: &[OsString],
 ) -> Vec<OsString> {
     let Account { user, root, folder } = account;
     let mut words: Vec<OsString> = vec!["exec".into(), "--interactive".into()];
-    if terminal {
-        words.push("--tty".into());
-    }
+    words.extend(options.iter().map(OsString::from));
     words.push("--user".into());
     // By number for root, whatever the image calls that account.
     words.push(if *root { "0".into() } else { user.into() });
@@ -84,13 +82,15 @@ fn exec_words(
 }
 
 impl Session {
-    /// Executes `command` with the caller's streams, and gives its exit
+    /// Executes `command` with the caller's streams, and `on_terminal` as
+    /// Podman's options when they are a terminal, and gives its exit
     /// status, or 128 and the signal that ended Podman, as a shell does.
-    fn execute(&self, name: &str, command: &[OsString]) -> Result<i32, Fail> {
+    fn execute(&self, name: &str, on_terminal: &[&str], command: &[OsString]) -> Result<i32, Fail> {
         let terminal = io::stdin().is_terminal() && io::stdout().is_terminal();
+        let options = if terminal { on_terminal } else { &[] };
         let status = self
             .podman
-            .command(&exec_words(name, &self.account, terminal, command))
+            .command(&exec_words(name, &self.account, options, command))
             .status()
             .map_err(|error| fail(format!("cannot run Podman: {error} (CTR-114)")))?;
         Ok(status.code().unwrap_or_else(|| 128 + status.signal().unwrap_or(0)))
@@ -106,17 +106,22 @@ fn shell_in<'a>(passwd: &'a str, user: &str) -> &'a str {
     shell.filter(|shell| !shell.is_empty()).unwrap_or(DEFAULT_SHELL)
 }
 
+/// Podman's options for a shell on a terminal.
+fn shell_on_terminal() -> Vec<&'static str> {
+    std::iter::once("--tty").chain(SHELL_OPTIONS).collect()
+}
+
 /// A login shell in the devbox `name`.
 pub(super) fn enter(name: &str, root: bool) -> Result<i32, Fail> {
     let session = session(name, root)?;
     let passwd = session.podman.output(&["exec", name, "cat", "/etc/passwd"])?;
     let shell = shell_in(&String::from_utf8_lossy(&passwd), &session.account.user).to_string();
-    session.execute(name, &[shell.into(), "-l".into()])
+    session.execute(name, &shell_on_terminal(), &[shell.into(), "-l".into()])
 }
 
 /// `command` in the devbox `name`.
 pub(super) fn run(name: &str, root: bool, command: &[OsString]) -> Result<i32, Fail> {
-    session(name, root)?.execute(name, command)
+    session(name, root)?.execute(name, &["--tty"], command)
 }
 
 #[cfg(test)]
@@ -131,19 +136,22 @@ mod tests {
         }
     }
 
-    fn words(account: &Account, terminal: bool, command: &[&str]) -> Vec<OsString> {
+    fn words(account: &Account, options: &[&str], command: &[&str]) -> Vec<OsString> {
         let command: Vec<OsString> = command.iter().map(OsString::from).collect();
-        exec_words("cdev", account, terminal, &command)
+        exec_words("cdev", account, options, &command)
     }
 
     #[test]
     fn a_person_works_as_themselves_with_a_terminal_only_on_one() {
         assert_eq!(
-            words(&alice(false), true, &["/bin/bash", "-l"]),
+            words(&alice(false), &shell_on_terminal(), &["/bin/bash", "-l"]),
             [
                 "exec",
                 "--interactive",
                 "--tty",
+                "--env",
+                "HULL_EXEC_HANGS_UP=1",
+                "--detach-keys=",
                 "--user",
                 "alice",
                 "--workdir",
@@ -157,14 +165,14 @@ mod tests {
                 "-l",
             ]
         );
-        let piped = words(&alice(false), false, &["id", "-u"]);
+        let piped = words(&alice(false), &[], &["id", "-u"]);
         assert!(!piped.iter().any(|word| word == "--tty"));
     }
 
     #[test]
     fn root_is_the_containers_root_with_roots_home() {
         assert_eq!(
-            words(&alice(true), false, &["id"]),
+            words(&alice(true), &[], &["id"]),
             [
                 "exec",
                 "--interactive",

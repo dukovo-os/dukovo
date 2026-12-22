@@ -42,6 +42,7 @@ use crate::hull::plan::{CpuCap, Protocol, Publish};
 use crate::hull::stats::Figures;
 use crate::hull::top::{Files, Record};
 use crate::ip::through_slots;
+use crate::proc;
 use crate::signin::{self, Spares};
 use crate::sys::{SYS, status_name};
 use crate::util::strip_os_error;
@@ -209,6 +210,22 @@ impl Kernel {
             throttled_ns: cpu.throttled_ns,
             interfaces: Vec::new(),
         })
+    }
+
+    /// The `status` of each process of `domain` and the domains below it.
+    ///
+    /// # Errors
+    ///
+    /// When the folder cannot be had or read.
+    pub fn domain_statuses(domain: u32) -> Result<Vec<proc::Process>, Failed> {
+        let numbers = Kernel::domain_processes(domain)?;
+        let processes = Kernel::processes_folder(domain)?;
+        // A process that ended since the list was read has no file.
+        let status = |number: &u64| {
+            let folder = processes.dir_at(&number.to_string()).ok()?;
+            folder.read("status", STATUS_MAX).ok().map(|(bytes, _)| proc::parse_status(&bytes))
+        };
+        Ok(numbers.iter().filter_map(status).collect())
     }
 
     /// A record for each process of `domain` and the domains below it but

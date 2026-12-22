@@ -153,7 +153,12 @@ network namespace of its own is.
 	gets that process's number, as the keeper, not the caller, is the
 	parent of the container's process; a terminal then goes to
 	*--console-socket*. The keeper kills a process whose waiter ends
-	first.
+	first. A process given the variable *HULL\_EXEC\_HANGS\_UP=1* is one
+	that ends with its terminal: hull takes the variable out of its
+	environment, and on SIGHUP has the keeper send SIGHUP and SIGCONT to
+	the process and to what it started in the same session, as the
+	container's processes have no session of their own to be told of it.
+	*hull-monitor*(8) sends that SIGHUP.
 
 *update* [*--resources* _file_ | *--memory* _n_ *--pids-limit* _n_ *--cpu-share* _n_ *--blkio-weight* _n_ *--cpu-quota* _n_ *--cpu-period* _n_ *--cpu-burst* _n_ *--cpu-idle* _0_|_1_ *--cpuset-cpus* _list_ *--cpuset-mems* _list_] _id_
 	Changes the container's limits, from _file_ (*-* for the standard

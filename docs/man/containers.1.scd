@@ -90,6 +90,14 @@ only on a console's bottom line, so for a person who has not answered it,
 run *bundle grant io.podman.podman runs-with-your-access* at the machine's
 own console.
 
+*shell* runs _/bin/sh_ in a running container on the terminal it is typed at
+(CTR-113 for one that does not run). The shell ends when that terminal goes,
+as when its window or its pane in the web console is closed: it and what it
+started are sent SIGHUP, and a shell that has not ended 5 seconds later is
+killed. A program that is to go on is started in a session of its own, as
+*setsid* starts one. Every key is the shell's, Ctrl+P too, so nothing typed
+detaches from it as Podman's keys do.
+
 A _container_ is a name, *[a-zA-Z0-9][a-zA-Z0-9\_.-]\**, of at most 253
 bytes, or 12 to 64 hex digits; it never starts with *-*. Images are named by
 ID. An image reference given to *pull* or *run* is full,

@@ -17,7 +17,8 @@
 //! record and the container goes on: the container must not wait for a
 //! person's terminal. A client whose connection fails is dropped.
 //! `--full-attach`'s socket paths past 108 bytes are bound by the socket's
-//! name from the bundle folder, as a socket address cannot hold them.
+//! name from the bundle folder ([`crate::hull::unix`]), as a socket address
+//! cannot hold them.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -25,15 +26,13 @@ use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
-use socket2::{Domain, SockAddr, Socket, Type};
-use sysapi::fs::in_folder;
+use socket2::{Domain, Socket, Type};
 use sysapi::process;
 
 use super::Stream;
 use super::args::Options;
-use super::attach::{
-    ATTACH, CLIENT_READ_SIZE, CtlError, CtlMessage, CtlParser, SUN_PATH_MAX, record, socket_place,
-};
+use super::attach::{CLIENT_READ_SIZE, CtlError, CtlMessage, CtlParser, record, socket_place};
+use crate::hull::unix;
 
 /// What `ctl` is made with before the umask: Podman opens it for writing as
 /// the user that started the container.
@@ -67,6 +66,8 @@ struct Client {
 pub struct AttachServer {
     listener: Socket,
     clients: Vec<Client>,
+    /// Whether a client ever came.
+    attended: bool,
     socket_path: PathBuf,
     symlink: Option<PathBuf>,
 }
@@ -125,8 +126,14 @@ impl AttachServer {
             symlink = Some(PathBuf::from(link));
         }
         let socket_path = PathBuf::from(&place.path);
-        let listener = bind_listener(&place.folder, &socket_path)?;
-        Ok(Some(AttachServer { listener, clients: Vec::new(), socket_path, symlink }))
+        let listener = bind_listener(&socket_path)?;
+        Ok(Some(AttachServer {
+            listener,
+            clients: Vec::new(),
+            attended: false,
+            socket_path,
+            symlink,
+        }))
     }
 
     /// The listening socket, which is readable when a client waits.
@@ -134,14 +141,25 @@ impl AttachServer {
         self.listener.as_fd()
     }
 
-    /// The descriptors of the clients whose input goes on, each with the
-    /// number [`AttachServer::read_client`] takes.
-    pub fn reading_clients(&self) -> impl Iterator<Item = (usize, BorrowedFd<'_>)> {
+    /// The clients' descriptors, each with the number that
+    /// [`AttachServer::read_client`] takes and whether its input goes on.
+    pub fn clients(&self) -> impl Iterator<Item = (usize, BorrowedFd<'_>, bool)> {
         self.clients
             .iter()
             .enumerate()
-            .filter(|(_, client)| client.reading)
-            .map(|(index, client)| (index, client.socket.as_fd()))
+            .map(|(index, client)| (index, client.socket.as_fd(), client.reading))
+    }
+
+    /// Drops client number `index`, whose connection has ended both ways.
+    /// The clients after it move up a number.
+    pub fn drop_client(&mut self, index: usize) {
+        self.clients.remove(index);
+    }
+
+    /// Whether clients came and every one of them has gone: false before
+    /// the first, which Podman may still be about to attach.
+    pub fn deserted(&self) -> bool {
+        self.attended && self.clients.is_empty()
     }
 
     /// Takes every client that waits to be accepted.
@@ -151,6 +169,7 @@ impl AttachServer {
                 Ok((socket, _)) => {
                     socket.set_nonblocking(true)?;
                     self.clients.push(Client { socket, reading: true });
+                    self.attended = true;
                 }
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(()),
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
@@ -206,31 +225,16 @@ impl Drop for AttachServer {
     }
 }
 
-/// Binds a listening socket of mode 0700 at `path`, the attach socket in
-/// `folder`.
-fn bind_listener(folder: &str, path: &Path) -> io::Result<Socket> {
+/// Binds a listening socket of mode 0700 at `path`.
+fn bind_listener(path: &Path) -> io::Result<Socket> {
     let socket = Socket::new(Domain::UNIX, Type::SEQPACKET, None)?;
     let _ = fs::remove_file(path);
     // The socket is made with the mode this umask leaves, which is 0700,
     // so that no one else connects in the moment before a chmod.
-    process::with_umask(0o077, || bind_in(&socket, Path::new(folder), ATTACH))?;
+    process::with_umask(0o077, || unix::bind(&socket, path))?;
     socket.listen(BACKLOG)?;
     socket.set_nonblocking(true)?;
     Ok(socket)
-}
-
-/// Binds `socket` to the name `name` in `folder`: by its path when a socket
-/// address holds it, else by its name from the folder, which is the
-/// monitor's working folder for the bind alone, as the monitor has one
-/// thread. Dukovo has no /proc/self/fd to name the folder by in a short
-/// address, as conmon does on Linux.
-pub(super) fn bind_in(socket: &Socket, folder: &Path, name: &str) -> io::Result<()> {
-    let path = folder.join(name);
-    if path.as_os_str().len() < SUN_PATH_MAX {
-        return socket.bind(&SockAddr::unix(&path)?);
-    }
-    let folder = File::open(folder)?;
-    in_folder(&folder, || socket.bind(&SockAddr::unix(name)?))
 }
 
 /// Makes the fifo at `path` and opens it for reading, without waiting for
@@ -249,8 +253,11 @@ fn open_ctl(path: &Path) -> io::Result<(File, File)> {
 mod tests {
     use std::time::Duration;
 
+    use socket2::SockAddr;
+
     use super::super::args::{Invocation, parse};
     use super::*;
+    use crate::hull::unix::SUN_PATH_MAX;
 
     fn folder(name: &str) -> PathBuf {
         let path = std::env::temp_dir().join(format!("hull-serve-{name}-{}", std::process::id()));
@@ -307,8 +314,8 @@ mod tests {
         sysapi::poll::wait_readable(server.listener(), Duration::from_secs(5)).unwrap();
         server.accept_waiting().unwrap();
         (&client).write_all(b"hello\n").unwrap();
-        let (index, fd) = server.reading_clients().next().unwrap();
-        assert_eq!(index, 0);
+        let (index, fd, reading) = server.clients().next().unwrap();
+        assert!(index == 0 && reading);
         sysapi::poll::wait_readable(fd, Duration::from_secs(5)).unwrap();
         let mut buffer = [0u8; 100];
         assert_eq!(server.read_client(0, &mut buffer), ClientRead::Bytes(6));
@@ -317,7 +324,7 @@ mod tests {
         // Podman ends its input at once when it attaches none.
         client.shutdown(std::net::Shutdown::Write).unwrap();
         assert_eq!(server.read_client(0, &mut buffer), ClientRead::Ended);
-        assert_eq!(server.reading_clients().count(), 0);
+        assert!(server.clients().all(|(_, _, reading)| !reading));
         assert_eq!(server.read_client(0, &mut buffer), ClientRead::Nothing);
         server.broadcast(Stream::Stdout, b"after");
         assert_eq!(read_record(&client), b"\x02after");
