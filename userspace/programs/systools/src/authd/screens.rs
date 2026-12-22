@@ -11,12 +11,13 @@
 //! the person's own, where no program of theirs can signal it (ADR 0526)
 //! and a freeze of theirs leaves it drawing (ADR 0941); and the folder
 //! `/system/live/authd/screens/N/`, root's, with the listening sockets
-//! `wayland-0`, `wayland-0.apps` and, for AI clients, `actions-0`, the
-//! person's, mode 0600, which no program of theirs can remove or replace. It starts the session's
-//! keeper there, `windowd --keep-screen`, as the person, in a new login
-//! session of kind `screen` (ADR 1121) whose number N is the keeper's
-//! process number and the session's, and hands it the holder, the link
-//! and the three sockets. Once sessiond says the window server is up and
+//! `wayland-0` and, for AI clients, `actions-0`, the person's, and
+//! `wayland-0.apps`, root's, which only authd connects to (ADR 1098), all
+//! of mode 0600, which no program of theirs can remove or replace. It
+//! starts the session's keeper there, `windowd --keep-screen`, as the
+//! person, in a new login session of kind `screen` (ADR 1121) whose number
+//! N is the keeper's process number and the session's, and hands it the
+//! holder, the link and the three sockets. Once sessiond says the window server is up and
 //! in front (`screen-ready`), authd starts the person's first program,
 //! `login --screen`, in their own domain, joined to login session N.
 //!
@@ -44,12 +45,13 @@ use std::io;
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::net::UnixListener;
+use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 use std::time::{Duration, Instant};
 
 use accounts::managed::Place as Where;
 use accounts::request::Answer;
-use accounts::screens::{Ended, LoginReport, ScreenEvent, ScreenRefusal, Tile};
+use accounts::screens::{Ended, KeptScreen, LoginReport, ScreenEvent, ScreenRefusal, Tile};
 use accounts::signins::{self, Event, Seat};
 use accounts::{FIRST_SERVICE, LAST_SERVICE, SESSION, User, shown};
 use radix_abi::process::LoginKind;
@@ -343,25 +345,39 @@ fn folder(number: u64) -> String {
     format!("{}/{number}", signin::SCREENS)
 }
 
+/// The socket at which the window server of screen session `number` takes
+/// the runners of apps, which authd alone connects to for them.
+pub(super) fn runners_socket(number: u64) -> PathBuf {
+    PathBuf::from(format!("{}{}", signin::wayland_display(number), display::apps::SUFFIX))
+}
+
 /// Makes screen session `number`'s folder, root's, mode 0755, and its
-/// three listening sockets in it, `user`'s, mode 0600: what its keeper
-/// gets. The kernel keeps the lineage of each program that connects to
-/// `actions-0` (ADR 1097), by which the service there names its clients:
-/// from the start, as one may connect before the service runs.
+/// three listening sockets in it, mode 0600: what its keeper gets. Two are
+/// `user`'s, for their programs. The runners' stays root's: a program that
+/// connects there may pass for any app (ADR 0841), and authd connects for
+/// each runner it started. The kernel keeps the lineage of each program
+/// that connects to `actions-0` (ADR 1097), by which the service there
+/// names its clients: from the start, as one may connect before the
+/// service runs.
 fn bind_sockets(number: u64, user: &User) -> io::Result<[OwnedFd; 3]> {
     let folder = folder(number);
-    // The folder opens to all only once the sockets are the person's
-    // alone. The number is a process's, which no other has while the
+    // The folder opens to all only once each socket has its owner and
+    // its mode. The number is a process's, which no other has while the
     // machine runs, so no folder of it is there already.
     fs::DirBuilder::new().mode(0o700).create(&folder)?;
-    let bind = |name: &str| -> io::Result<UnixListener> {
-        let path = format!("{folder}/{name}");
-        let listener = UnixListener::bind(&path)?;
-        std::os::unix::fs::chown(&path, Some(user.uid), Some(user.gid))?;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+    let bind = |path: &Path, theirs: bool| -> io::Result<UnixListener> {
+        let listener = UnixListener::bind(path)?;
+        if theirs {
+            std::os::unix::fs::chown(path, Some(user.uid), Some(user.gid))?;
+        }
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
         Ok(listener)
     };
-    let sockets = [bind("wayland-0")?, bind("wayland-0.apps")?, bind("actions-0")?];
+    let sockets = [
+        bind(Path::new(&signin::wayland_display(number)), true)?,
+        bind(&runners_socket(number), false)?,
+        bind(&Path::new(&folder).join("actions-0"), true)?,
+    ];
     sysapi::lineage::keep(&sockets[2])?;
     fs::set_permissions(&folder, fs::Permissions::from_mode(0o755))?;
     Ok(sockets.map(OwnedFd::from))
@@ -1120,8 +1136,8 @@ impl Authd {
 
     /// `screen-sessions`: which of `numbers` authd keeps, taking back each
     /// that it lost track of as it started again. A session it has open
-    /// stays, named or not, until its keeper ends. Answers the numbers
-    /// named that it keeps, spaced.
+    /// stays, named or not, until its keeper ends. Answers those named that
+    /// it keeps, each with the terminals it started there.
     pub(super) fn screen_sessions(&mut self, files: &Files, numbers: &[u64], peer: Peer) -> Answer {
         if !is_sessiond(files, peer) {
             return not_sessiond();
@@ -1154,12 +1170,12 @@ impl Authd {
                 terminals: Vec::new(),
             });
         }
-        let kept: Vec<String> = self
+        let kept: Vec<KeptScreen> = self
             .screens
             .open
             .iter()
             .filter(|screen| numbers.contains(&screen.number))
-            .map(|screen| screen.number.to_string())
+            .map(|screen| KeptScreen { number: screen.number, terminals: screen.terminals.clone() })
             .collect();
         // The folders of sessions no one keeps hold nothing anyone uses.
         if let Ok(entries) = fs::read_dir(signin::SCREENS) {
@@ -1170,7 +1186,7 @@ impl Authd {
                 }
             }
         }
-        Answer::Done(kept.join(" "))
+        Answer::Done(KeptScreen::encode_all(&kept))
     }
 
     /// `session-of`: who login session `login` is (ADR 1121), for root and

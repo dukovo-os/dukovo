@@ -5563,8 +5563,9 @@ fn catalog_remove(shared: &Shared, asker: u32, name: &str) -> Result<String, Str
     })
 }
 
-fn serve(shared: &Shared, stream: UnixStream) {
-    let Some(asker) = asker(&stream) else { return };
+/// Answers the request that comes on `stream` from a program of the account
+/// `asker`.
+fn serve(shared: &Shared, stream: UnixStream, asker: u32) {
     let deadline = Instant::now() + REQUEST_TIME;
     let mut fds = Vec::new();
     let mut bytes = Vec::new();
@@ -5584,13 +5585,14 @@ fn serve(shared: &Shared, stream: UnixStream) {
     let Ok(input) = stream.try_clone() else { return };
     let input = Timed { stream: input, deadline };
     let mut connection = Connection { stream, input: BufReader::new(input) };
-    if !rest.is_empty() {
-        // Nothing comes after a request but an answer to a question.
+    let request = String::from_utf8(bytes).map_err(|_| "not text".to_string());
+    let request = request.and_then(|line| Request::read(&line));
+    if !rest.is_empty() && !matches!(request, Ok(Request::Account { .. })) {
+        // Nothing comes after a request but an answer to a question, or
+        // what the service of an account asks on its connection.
         let _ = connection.send(&Answer::Error("one request at a time".into()));
         return;
     }
-    let request = String::from_utf8(bytes).map_err(|_| "not text".to_string());
-    let request = request.and_then(|line| Request::read(&line));
     let request = request.and_then(|request| by_full_id(&shared.lock(), asker, request));
     let result = match request {
         Err(why) => Err(why),
@@ -5683,7 +5685,7 @@ fn serve(shared: &Shared, stream: UnixStream) {
             }
         }
         Ok(Request::Account { uid }) if asker == 0 => {
-            return runs::serve_account(shared, uid, &connection.stream);
+            return runs::serve_account(shared, uid, &connection.stream, rest);
         }
         Ok(Request::Account { .. } | Request::RunOf { .. } | Request::Reach { .. }) => {
             Err("only authd, which runs as root, asks for an account's apps".into())
@@ -5961,7 +5963,8 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         let Ok(stream) = stream else { continue };
         // authd's connections, one for each run of an app and each desktop,
         // are not among those that people's programs may fill.
-        let counted = usize::from(asker(&stream) != Some(0));
+        let Some(asker) = asker(&stream) else { continue };
+        let counted = usize::from(asker != 0);
         if shared.connections.fetch_add(counted, Ordering::SeqCst) >= CONNECTIONS_MAX
             && counted != 0
         {
@@ -5972,7 +5975,7 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         }
         let answering = Arc::clone(&shared);
         let started = std::thread::Builder::new().name("answer".into()).spawn(move || {
-            serve(&answering, stream);
+            serve(&answering, stream, asker);
             answering.connections.fetch_sub(counted, Ordering::SeqCst);
         });
         if started.is_err() {

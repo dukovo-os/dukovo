@@ -33,7 +33,9 @@ program connects again.
   connects again** to the socket for runners, which `desktop` keeps
   through the restart, and hands the same socket over with the same
   line. A connection made before the new window server listens waits
-  there for it, and so does the answer.
+  there for it, and so does the answer. In a screen session authd makes the
+  connection each time the runner asks for one, as only root's are taken
+  there (`app-desktop`, ADR 1098).
 - **It tries for 30 seconds**, every 250 ms where a try fails at
   once: as long as windowd awaits a session's windows (ADR 0848), and
   as long as the terminal tries (ADR 0865).
@@ -54,8 +56,8 @@ program connects again.
   with descriptor slots the runner holds free; a connection opened
   before they are let go could land in one (the keyring's thread
   waits for the same).
-- **The line and the protocol are unchanged** (`display::apps`): a
-  window server cannot tell a runner that comes again from one that
+- **The lines are the same as at first** (`display::apps`), authd's among
+  them: a window server cannot tell a runner that comes again from one that
   comes first, and need not.
 
 ## Alternatives

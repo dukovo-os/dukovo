@@ -31,9 +31,11 @@ person's choice, made where an app cannot fake or hide it.
 - **The person decides, once.** A proposal that can be had is put to the
   person on a card drawn by windowd, which names the app, the command's
   label and the key, with Allow, Change key and Don't allow. The answer
-  is kept in the person's settings for the app's bundle ID, which the
-  runner of the app's sandbox vouches for, so an app cannot claim
-  another's answers.
+  is kept in the person's settings for the app's bundle ID, so an app
+  cannot claim another's answers. In a screen session authd vouches for the
+  ID, and no program of the person's can claim them either (ADR 1098). On a
+  desktop started at a console the runner of the app's sandbox does, and
+  what runs outside a sandbox can pass for one there.
 - **A proposal cannot take a key the system keeps or another app holds.**
   Keys without Ctrl, Alt or Super are typed with and refused. So are the
   keys windowd and the desktop keep (the consoles' and the session's

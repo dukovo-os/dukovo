@@ -562,6 +562,12 @@ closes the connection, but for a session (below):
 	number of the app's runner. *bundle*(1) asks this for each run of
 	an app in its sandbox.
 
+*app-desktop*
+	A connection to the window server that shows the asker's app, for the
+	runner of an app on a screen session's desktop (APPS): *ok* and one
+	descriptor. The runner asks as the app starts, and again each time the
+	window server was started again. Any other program is refused.
+
 *screen-unlock* _N_ _password_
 	*ok* if _password_ is the password of session _N_'s person and
 	they may sign in now, else *wrong*, *closed* or *not-now* as for
@@ -615,7 +621,11 @@ closes the connection, but for a session (below):
 	After *sessiond* or authd started again: names the sessions
 	*sessiond* knows. authd takes back each that the kernel still has as
 	the first process of a *screen* login session of that number, in a
-	screen domain, for a person, and answers the named numbers it keeps.
+	screen domain, for a person, and answers those it keeps, with spaces
+	between: each the session's number, and where authd started terminals
+	there that still run, *=* and their process numbers with commas
+	between, as *412=640,702*. It knows of none that it started before it
+	was started again itself.
 	A session it has open stays, named or not, until its keeper ends.
 	A guest's is never taken back (GUEST). Only *sessiond* may ask.
 
@@ -1055,9 +1065,10 @@ person's keyring. Then it:
   leaves it drawing, and *sessiond*'s end does not stop it. authd holds no
   capability to it once the keeper has started;
 - makes the folder _/system/live/authd/screens/_*N*, root's, mode 0755,
-  and in it the listening sockets *wayland-0*, *wayland-0.apps* and
-  *actions-0*, the person's, mode 0600, so that no program of theirs can
-  remove or replace them. AI clients connect to the last
+  and in it three listening sockets, mode 0600, which no program of the
+  person can remove or replace: *wayland-0* and *actions-0*, the person's,
+  and *wayland-0.apps*, root's, to which authd connects for the runners of
+  apps (APPS). AI clients connect to *actions-0*
   (*windowd*(1), *AI CLIENTS*), and authd has the kernel keep who does
   (*radix-posix*(7));
 - starts the keeper, *windowd --keep-screen* (*windowd*(1)), as the
@@ -1117,7 +1128,7 @@ and 2.
 For each run authd opens a connection to *bundled*(8), says on it whose
 app it is and how it was started, and hands it to the runner as its
 descriptor 4. The link to the asker is its descriptor 3. authd does not
-read the link and keeps nothing of a run: apps go on when authd starts
+read the link and has no part in a run: apps go on when authd starts
 again.
 
 The view holds the folder of the person's apps' temporary files, which is
@@ -1129,7 +1140,26 @@ It is erased with the account and at the end of the guest's session.
 An app shows its windows on the desktop of the login session it was asked
 for in, and a request that names another is refused. From a login session
 with no desktop, such as an SSH session, it may name any desktop the
-person is signed in to.
+person is signed in to. An app that is asked for on any other desktop runs
+with no windows, and says why.
+
+From a console it may also name a desktop the person started there with
+*desktop*(1), but only while they have no screen session. The socket of such
+a desktop is the person's, and so would be one that a program of theirs
+made to see what an app draws and to type in it: authd cannot tell the two
+apart. So a second desktop at a console shows no app while the person is
+signed in at the screen, and while they are not, a program that waits at a
+console can have an app show on a desktop of its own.
+
+The window server of a screen session takes an app's windows from root
+alone, since whoever brings them says which app they are of
+(*windowd*(1)). authd notes each runner whose app shows on such a desktop,
+before it runs: a file in _/system/live/authd/runs_ named by its process,
+with the account, the session and the app's ID. A runner that asks
+*app-desktop* is found by its process, which the kernel names. authd
+connects to its session's *wayland-0.apps*, writes the noted ID there and
+hands the connection over. It knows the runners from their notes after it
+was started again, and takes a note away once its runner ended.
 
 # GUEST
 
@@ -1974,15 +2004,20 @@ _/system/live/authd/run/_*uid*
 	*XDG_RUNTIME_DIR* names (SCREEN SESSIONS).
 
 _/system/live/authd/screens/_*N*
-	A screen session's folder, root's, mode 0755, with its sockets
-	*wayland-0*, *wayland-0.apps* and *actions-0*, the person's, mode
-	0600.
+	A screen session's folder, root's, mode 0755, with its sockets,
+	mode 0600: *wayland-0* and *actions-0*, the person's, and
+	*wayland-0.apps*, root's.
+
+_/system/live/authd/runs/_*process*
+	The account, screen session and ID of the app that a runner authd
+	started is of (APPS), in a folder of root's, mode 0700.
 
 _/system/state/actionsd/_*uid*
 	What the service of AI clients keeps of each person, theirs, mode
 	0700, in a folder of root's with the same mode, which no program of
 	the person's walks into. authd makes it when the service first
-	starts (*screen-ai-service*).
+	starts, and opens it for the service with the person's rights, not
+	root's (*screen-ai-service*).
 
 _/users/_*name*
 	Each account's home.

@@ -11,10 +11,17 @@
 //! its own, and a program that connects there is that app, whatever it
 //! says of itself.
 //!
-//! The runners' socket lies beside the desktop's, in the folder that is
-//! the person's alone. A sandbox does not reach it, so no app names
-//! itself: a runner is a program the person runs with their own access.
-//! Its connection lasts as long as its app does, and when it ends,
+//! The runners' socket lies beside the desktop's, and a sandbox does not
+//! reach it, so no app names itself. In a screen session no other program
+//! of the person's does either: windowd takes root's connections alone
+//! ([`Apps::hear`]'s `may_bring`). authd(8), which starts each app's
+//! runner, makes the runner's connection, writes on it which app that
+//! runner is of, and hands it over, and windowd takes no other app from it
+//! (ADR 1098). In a desktop that a person started at a console with
+//! desktop(1), the socket is in a folder that is theirs alone, and a
+//! runner is any program they run with their own access.
+//!
+//! A runner's connection lasts as long as its app does, and when it ends,
 //! windowd stops listening at that app's socket.
 
 use std::io::{self, Write};
@@ -22,10 +29,10 @@ use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::Arc;
 
-use display::apps::{Answer, Ask, LINE_MAX};
+use display::apps::{Answer, Ask, LINE_MAX, Noted};
 use sysapi::net;
 
-use crate::clients::App;
+use crate::clients::{App, Who};
 
 /// How many runners are connected at most, and so how many apps'
 /// sockets windowd listens at: each takes two places of the list
@@ -38,6 +45,8 @@ struct Runner {
     stream: UnixStream,
     /// What it has written of its line.
     line: Vec<u8>,
+    /// The app authd noted on the connection before the runner had it.
+    noted: Option<Noted>,
     /// The socket that came with its line.
     brought: Option<OwnedFd>,
     /// Its app's socket and the app, once windowd listens there.
@@ -60,6 +69,14 @@ enum Waited {
 pub struct Apps {
     listener: UnixListener,
     runners: Vec<Runner>,
+}
+
+/// Whether the program `who` may bring an app's socket, in the desktop of
+/// a screen session or in one started with desktop(1). In a session
+/// only root's may: authd, for the runners it started, and root's own
+/// apps. The person's programs would pass for any app there.
+pub fn may_bring(who: &Who, in_session: bool) -> bool {
+    !in_session || who.user == 0
 }
 
 /// Why a runner is let go of, as it is told.
@@ -94,6 +111,7 @@ impl Runner {
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
                 Err(_) => return false,
             }
+            self.take_noted();
             if self.line.len() > LINE_MAX {
                 tell(&self.stream, &refused("a runner says one line"));
                 return false;
@@ -114,12 +132,28 @@ impl Runner {
         }
     }
 
+    /// Takes the line authd wrote off what was read, once it is whole. It
+    /// is the first there is: a later one is the runner's.
+    fn take_noted(&mut self) {
+        if self.noted.is_some() {
+            return;
+        }
+        let Some(end) = self.line.iter().position(|&byte| byte == b'\n') else { return };
+        self.noted = core::str::from_utf8(&self.line[..end]).ok().and_then(Noted::parse);
+        if self.noted.is_some() {
+            self.line.drain(..=end);
+        }
+    }
+
     /// Takes the runner's line, which is whole, and the socket it
     /// brought as its app's.
     fn serve(&mut self) -> Result<(), &'static str> {
         let line = core::mem::take(&mut self.line);
         let asked = core::str::from_utf8(&line).ok().and_then(Ask::parse);
         let asked = asked.ok_or("a runner says `app ID` and its grants")?;
+        if self.noted.as_ref().is_some_and(|noted| noted.0 != asked.id) {
+            return Err("authd started that runner for another app");
+        }
         let socket = self.brought.take().ok_or("no socket came with the line")?;
         let socket = UnixListener::from(socket);
         socket.set_nonblocking(true).map_err(|_| "the app's socket could not be waited on")?;
@@ -224,7 +258,13 @@ impl Apps {
                 tell(&stream, &refused("too many apps show windows"));
                 continue;
             }
-            self.runners.push(Runner { stream, line: Vec::new(), brought: None, serving: None });
+            self.runners.push(Runner {
+                stream,
+                line: Vec::new(),
+                noted: None,
+                brought: None,
+                serving: None,
+            });
         }
     }
 }
@@ -240,6 +280,7 @@ mod tests {
     use sysapi::poll::{PollFd, poll};
 
     use super::*;
+    use crate::clients::Kind;
 
     /// A folder of the test's own with the runners' socket in it.
     struct Scratch {
@@ -353,6 +394,38 @@ mod tests {
     }
 
     #[test]
+    fn a_runner_is_of_the_app_authd_noted_and_of_no_other() {
+        let mut scratch = Scratch::new("noted");
+        let noted = |line: &str| format!("noted org.example.notes\n{line}");
+        let (its_own, at) = scratch.runner("a", &noted("app org.example.notes clipboard.read\n"));
+        assert_eq!(answered(&its_own), "ok\n");
+        let _program = UnixStream::connect(&at).unwrap();
+        let came = scratch.turn();
+        assert_eq!((came[0].1.id.as_str(), came[0].1.reads_clipboard), ("org.example.notes", true));
+        // It cannot name another app, nor note another itself.
+        let of_another = "refused authd started that runner for another app\n";
+        for (name, says, answer) in [
+            ("b", "app org.example.mail\n", of_another),
+            ("c", "noted org.example.mail\n", "refused a runner says `app ID` and its grants\n"),
+        ] {
+            let (runner, at) = scratch.runner(name, &noted(says));
+            assert_eq!(answered(&runner), answer);
+            assert!(UnixStream::connect(&at).is_err());
+        }
+        // The two lines may come apart, as two programs write them.
+        let path = scratch.folder.join("d");
+        let socket = UnixListener::bind(&path).unwrap();
+        let runner = UnixStream::connect(scratch.folder.join("wayland-0.apps")).unwrap();
+        (&runner).write_all(b"noted org.example.no").unwrap();
+        scratch.turn();
+        (&runner).write_all(b"tes\n").unwrap();
+        scratch.turn();
+        net::send_with_fds(&runner, b"app org.example.mail\n", &[socket.as_fd()]).unwrap();
+        scratch.turn();
+        assert_eq!(answered(&runner), of_another);
+    }
+
+    #[test]
     fn a_line_may_come_in_pieces_and_what_is_no_socket_ends_its_runner() {
         let mut scratch = Scratch::new("pieces");
         let path = scratch.folder.join("notes");
@@ -391,6 +464,14 @@ mod tests {
         scratch.turn();
         let (again, _) = scratch.runner("again", "app org.example.again\n");
         assert_eq!(answered(&again), "ok\n");
+    }
+
+    #[test]
+    fn a_session_s_apps_come_from_root_alone() {
+        let who = |user, kind| Who { user, process: 40, kind };
+        let (own, root) = (who(1000, Kind::Own), who(0, Kind::Elevated));
+        assert!(!may_bring(&own, true) && may_bring(&root, true));
+        assert!(may_bring(&own, false) && may_bring(&root, false));
     }
 
     #[test]

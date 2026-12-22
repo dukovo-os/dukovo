@@ -687,6 +687,27 @@ pub(crate) fn ask_with(
     Ok((Answer::decode(&line), reader))
 }
 
+/// Asks authd `request`, whose answer comes with one descriptor: that.
+pub(crate) fn ask_for(request: &Request) -> Result<OwnedFd, Fail> {
+    let failed = |err: io::Error| fail(format!("cannot ask authd: {}", util::strip_os_error(&err)));
+    let stream = connect()?;
+    (&stream)
+        .write_all(&request.encode())
+        .and_then(|()| stream.shutdown(Shutdown::Write))
+        .map_err(failed)?;
+    let (mut line, mut fds, mut buffer) = (Vec::new(), Vec::new(), [0u8; 512]);
+    while !line.contains(&b'\n') {
+        match signin::receive(&stream, &mut buffer, &mut fds) {
+            Ok(0) => break,
+            Ok(read) => line.extend_from_slice(&buffer[..read]),
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
+            Err(err) => return Err(failed(err)),
+        }
+    }
+    done(Answer::decode(&String::from_utf8_lossy(&line)))?;
+    fds.pop().ok_or_else(|| fail("authd's answer came with nothing".into()))
+}
+
 fn ask(request: &Request, fds: &[BorrowedFd<'_>]) -> Result<Answer, Fail> {
     ask_with(request, fds).map(|(answer, _)| answer)
 }

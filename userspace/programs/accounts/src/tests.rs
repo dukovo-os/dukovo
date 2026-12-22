@@ -1783,6 +1783,7 @@ fn the_screen_sessions_requests_read_back_and_hide_their_secrets() {
             },
             b"run-app\0org.example.notes\0/system/live/authd/screens/412/wayland-0\0".to_vec(),
         ),
+        (Request::AppDesktop, b"app-desktop\0".to_vec()),
         (
             Request::ScreenUnlock { number: 412, password: b"pw".to_vec() },
             b"screen-unlock\x00412\0pw\0".to_vec(),
@@ -1817,6 +1818,24 @@ fn the_screen_sessions_requests_read_back_and_hide_their_secrets() {
     ] {
         assert!(Request::decode(malformed).is_err(), "{malformed:?}");
     }
+}
+
+#[test]
+fn the_sessions_authd_keeps_come_with_their_terminals() {
+    use super::screens::KeptScreen;
+    let kept = [
+        KeptScreen { number: 412, terminals: vec![640, 702] },
+        KeptScreen { number: 530, terminals: Vec::new() },
+    ];
+    let words = KeptScreen::encode_all(&kept);
+    assert_eq!(words, "412=640,702 530");
+    assert_eq!(KeptScreen::decode_all(&words), kept);
+    assert_eq!(KeptScreen::decode_all(""), []);
+    // A word that names no session, or no process, is passed over.
+    assert_eq!(
+        KeptScreen::decode_all("x 412=640,x 412= 530"),
+        [KeptScreen { number: 412, terminals: Vec::new() }, kept[1].clone(),]
+    );
 }
 
 #[test]

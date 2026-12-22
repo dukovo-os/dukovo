@@ -20,7 +20,7 @@
 //! is then no app to `run-of`, which refuses it, and is one again when it
 //! is next started. Nothing is taken from a program's own word instead.
 
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, Cursor, Read, Write};
 use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
 use std::time::Instant;
@@ -34,9 +34,11 @@ use crate::bundles::protocol::{
 use crate::bundles::registry::Place;
 use crate::{signin, util};
 
-/// The most runs of apps one person's connections follow: more than one
+/// The most runs of apps one person's connections follow, of those that
+/// authd started and as many again of those it did not: more than one
 /// person has open, and few enough that a program that starts apps without
-/// end costs bundled little.
+/// end costs bundled little. Any program of theirs opens a `watch`
+/// connection, so those are counted apart, and push out no run of authd's.
 pub(super) const WATCHERS_MAX: usize = 256;
 
 /// A run of an app, by its runner's connection.
@@ -86,13 +88,14 @@ pub(super) fn watch(shared: &Shared, uid: u32, id: String, stream: UnixStream) {
 /// Adds a run to those followed, after forgetting those that ended.
 fn keep(watchers: &mut Vec<Watcher>, run: Watcher) {
     watchers.retain_mut(Watcher::goes_on);
-    let theirs = watchers.iter().filter(|w| w.uid == run.uid).count();
+    let alike = |w: &Watcher| w.uid == run.uid && w.app.is_some() == run.app.is_some();
+    let theirs = watchers.iter().filter(|w| alike(w)).count();
     // Every run is followed (ADR 0593), so past the most, the oldest run
     // of the same app goes first: a build's many runs of one compiler do
     // not leave another app's run unfollowed.
     let oldest = || {
-        let same = watchers.iter().position(|w| w.uid == run.uid && w.id == run.id);
-        same.or_else(|| watchers.iter().position(|w| w.uid == run.uid))
+        let same = watchers.iter().position(|w| alike(w) && w.id == run.id);
+        same.or_else(|| watchers.iter().position(alike))
     };
     if theirs >= WATCHERS_MAX
         && let Some(oldest) = oldest()
@@ -143,10 +146,11 @@ pub(super) fn started(
 }
 
 /// Answers the lines of a connection that speaks for the account `uid`,
-/// until it ends.
-pub(super) fn serve_account(shared: &Shared, uid: u32, mut stream: &UnixStream) {
+/// until it ends. `first` came with the line that said so: authd hands the
+/// connection on as soon as it wrote that, and the service may ask at once.
+pub(super) fn serve_account(shared: &Shared, uid: u32, mut stream: &UnixStream, first: Vec<u8>) {
     let Ok(input) = stream.try_clone() else { return };
-    let mut input = BufReader::new(input);
+    let mut input = BufReader::new(Cursor::new(first).chain(input));
     loop {
         let mut line = Vec::new();
         match input.by_ref().take(LINE_MAX as u64).read_until(b'\n', &mut line) {
@@ -206,7 +210,7 @@ mod tests {
     use std::sync::atomic::AtomicUsize;
     use std::sync::{Condvar, Mutex};
 
-    use super::super::{Grants, Kept, Registry, Wake};
+    use super::super::{Grants, Kept, Registry, Wake, serve};
     use super::*;
     use crate::bundles::minisign::SecretKey;
     use crate::bundles::protocol::started_line;
@@ -278,6 +282,54 @@ mod tests {
     }
 
     #[test]
+    fn plain_watches_push_out_no_app_that_authd_started() {
+        let shared = shared();
+        let mut runner = run(&shared, 1000, "org.example.mail", Started::Asked);
+        runner.write_all(started_line(71).as_bytes()).unwrap();
+        let mut watches = Vec::new();
+        for _ in 0..=WATCHERS_MAX {
+            let (ours, theirs) = UnixStream::pair().unwrap();
+            watch(&shared, 1000, "org.example.mail".into(), ours);
+            watches.push(theirs);
+        }
+        assert!(run_of(&shared, 1000, 71).is_ok());
+        // The watches are as many as they may be, and the runs beside them.
+        assert_eq!(shared.watchers().len(), WATCHERS_MAX + 1);
+        let more = |_| run(&shared, 1000, "org.example.notes", Started::Asked);
+        let runners: Vec<UnixStream> = (0..WATCHERS_MAX).map(more).collect();
+        assert_eq!(shared.watchers().len(), 2 * WATCHERS_MAX);
+        assert!(run_of(&shared, 1000, 71).is_ok(), "the oldest of the same app went");
+        drop(runners);
+    }
+
+    #[test]
+    fn what_came_with_an_account_s_line_is_answered_first() {
+        let shared = shared();
+        let mut runner = run(&shared, 1000, "org.example.mail", Started::Asked);
+        runner.write_all(started_line(71).as_bytes()).unwrap();
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        (&theirs).write_all(b"account\t1000\nrun-of\t71\nrun-of\t72\n").unwrap();
+        theirs.shutdown(Shutdown::Write).unwrap();
+        serve(&shared, ours, 0);
+        let mut input = BufReader::new(theirs);
+        let mut next = || Answer::read(&mut input).unwrap();
+        assert!(matches!(next(), Some(Answer::Run(run)) if run.id == "org.example.mail"));
+        assert!(matches!(next(), Some(Answer::Error(why)) if why.contains("72")));
+        assert_eq!(next(), None);
+        // Whoever asks as another account, and any other request, is refused.
+        for (sent, asker, why) in [
+            ("account\t1000\nrun-of\t71\n", 1000, "only authd"),
+            ("run-of\t71\nrun-of\t71\n", 0, "one request at a time"),
+        ] {
+            let (ours, theirs) = UnixStream::pair().unwrap();
+            (&theirs).write_all(sent.as_bytes()).unwrap();
+            serve(&shared, ours, asker);
+            let answer = Answer::read(&mut BufReader::new(theirs)).unwrap();
+            assert!(matches!(&answer, Some(Answer::Error(said)) if said.contains(why)), "{sent}");
+        }
+    }
+
+    #[test]
     fn only_root_starts_apps_and_only_those_installed() {
         let shared = shared();
         let (ours, _runner) = UnixStream::pair().unwrap();
@@ -296,7 +348,7 @@ mod tests {
         let (ours, theirs) = UnixStream::pair().unwrap();
         (&theirs).write_all(b"run-of\t71\nrun-of\t72\nlist\nreach\torg.example.mail\n").unwrap();
         theirs.shutdown(Shutdown::Write).unwrap();
-        serve_account(&shared, 1000, &ours);
+        serve_account(&shared, 1000, &ours, Vec::new());
         drop(ours);
         let mut input = BufReader::new(theirs);
         let mut next = || Answer::read(&mut input).unwrap();

@@ -343,8 +343,10 @@ impl Sessions {
 
     /// Session `number`, open from before sessiond started, whose window
     /// server connected again (section 4.16 of the design): known, and
-    /// locked, since nothing says who sat at it since.
-    pub fn adopted(&mut self, number: Number, name: &str, now: u64) -> Vec<Do> {
+    /// locked, since nothing says who sat at it since. `terminals` are
+    /// those authd knows it started there. The window server is told of
+    /// each there is, as it may have started while sessiond was away.
+    pub fn adopted(&mut self, number: Number, name: &str, terminals: &[u64], now: u64) -> Vec<Do> {
         // A window server that connects again hears `locked` first, even
         // of a session that was locked before.
         let was_locked = self.sessions.get(&number).is_some_and(|session| session.locked);
@@ -362,10 +364,17 @@ impl Sessions {
         });
         // It said `up` when it connected.
         session.phase = Phase::Up;
+        // An authd that started again knows fewer of them than this does.
+        for terminal in terminals {
+            if !session.terminals.contains(terminal) {
+                session.terminals.push(*terminal);
+            }
+        }
         let mut done = Vec::new();
         if was_locked {
             done.push(Do::Say(number, Said::Locked));
         }
+        done.extend(session.terminals.iter().map(|&at| Do::Say(number, Said::Terminal(at))));
         done.extend(self.lock(number, Locks::AtOnce, now));
         done
     }
@@ -1170,7 +1179,7 @@ mod tests {
     #[test]
     fn a_session_from_before_a_restart_is_adopted_locked() {
         let mut sessions = standing();
-        assert_eq!(sessions.adopted(40, "ana", S), [Do::Say(40, Said::Locked)]);
+        assert_eq!(sessions.adopted(40, "ana", &[], S), [Do::Say(40, Said::Locked)]);
         // It said `up` as it connected, and says it no more.
         assert!(sessions.said(40, Says::Up { terminal: false }, 2 * S).is_err());
         assert!(sessions.shows_own());
@@ -1178,6 +1187,27 @@ mod tests {
         let generation = sessions.generation(40).unwrap();
         let done = sessions.unlocked(40, generation, 4 * S);
         assert_eq!(done, [Do::Say(40, Said::Unlocked), Do::Lend(40), Do::Say(40, Said::Front)]);
+    }
+
+    #[test]
+    fn an_adopted_session_has_the_terminals_authd_knows() {
+        let mut sessions = standing();
+        let terminal = |process| Do::Say(40, Said::Terminal(process));
+        let done = sessions.adopted(40, "ana", &[812, 900], S);
+        assert_eq!(done, [terminal(812), terminal(900), Do::Say(40, Said::Locked)]);
+        // One that authd starts from then on is known beside them, and all
+        // are told to a window server started again later.
+        sessions.terminal(40, 950);
+        sessions.lend_failed(40);
+        let done = sessions.said(40, Says::Up { terminal: false }, 2 * S).unwrap();
+        let known = [terminal(812), terminal(900), terminal(950)];
+        assert!(known.iter().all(|said| done.contains(said)), "{done:?}");
+        // An authd that started again knows none of them, and one that did
+        // not names those that are known already.
+        for told in [&[][..], &[812, 900, 950]] {
+            let done = sessions.adopted(40, "ana", told, 3 * S);
+            assert_eq!(done, [&[Do::Say(40, Said::Locked)], &known[..]].concat());
+        }
     }
 
     #[test]

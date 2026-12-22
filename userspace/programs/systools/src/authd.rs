@@ -450,6 +450,7 @@ mod people;
 mod pictures;
 pub(crate) mod proofs;
 mod rescue_mode;
+mod run_notes;
 mod runs;
 mod screens;
 
@@ -989,6 +990,7 @@ impl Authd {
                 Request::RunApp { id, display } => {
                     (self.run_app(i, &files, id, display, peer), now)
                 }
+                Request::AppDesktop => (self.app_desktop(i, peer), now),
                 Request::ScreenUnlock { number, password } => {
                     self.screen_unlock(&files, *number, password, peer, now)
                 }
@@ -1711,6 +1713,7 @@ impl Authd {
             if self.screen_process_ended(process, ended) {
                 continue;
             }
+            run_notes::forget(Path::new(run_notes::FOLDER), u64::from(process.unsigned_abs()));
             self.console.shell_ended(process);
             self.console.follow_ended(process);
             if let Some(session) = self.sessions.remove(&process) {
@@ -4390,6 +4393,13 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
     own_dir(console::clients::FOLDER, 0o700)?;
     // The screen sessions' sockets, each in a folder of root's (ADR 1120).
     own_dir(signin::SCREENS, 0o755)?;
+    // Which app each runner on their desktops is of (ADR 1098): authd is
+    // asked by those that run on from before it started again.
+    own_dir(run_notes::FOLDER, 0o700)?;
+    run_notes::prune(Path::new(run_notes::FOLDER), |process| match proc::process(process) {
+        Ok(found) => !found.zombie(),
+        Err(err) => err.kind() != io::ErrorKind::NotFound,
+    });
     // The accounts' pictures, which sessiond(8) and the web console read:
     // made before they start, as a service's view goes without a folder of
     // /system/state that is not there yet.

@@ -52,6 +52,7 @@ use sysapi::signal::Caught;
 use sysapi::{fd, kernel, net, process, time};
 use window_frame::theme::Size;
 
+use crate::apps;
 use crate::clients::{App, Serves, Who};
 use crate::consent::service::Service;
 use crate::desktop::Desktop;
@@ -845,9 +846,10 @@ impl Session {
     /// Hears the runners and the apps' sockets that spoke, and takes in
     /// the programs that came through an app's socket.
     fn hear_apps(&mut self, spoke: Vec<usize>) {
-        // A runner is a program that could show windows itself.
-        let user = process::euid();
-        let may_bring = |runner: &UnixStream| Who::connected(runner, user, None).is_ok();
+        let (user, in_session) = (process::euid(), self.screen.is_some());
+        let may_bring = |runner: &UnixStream| {
+            Who::connected(runner, user, None).is_ok_and(|who| apps::may_bring(&who, in_session))
+        };
         for (stream, app) in self.listening.apps.hear(spoke, may_bring) {
             self.take_in_from(stream, Some(app));
         }

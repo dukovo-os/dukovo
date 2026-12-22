@@ -59,7 +59,7 @@ use ::display::screen_link::{
     self, AiRule, LevelKind, Look, PICTURE_SIDE_MOST, Said, Says, Verdict, WITHIN_MOST_MS, Why,
 };
 use accounts::request::{Answer, Prompted, Request};
-use accounts::screens::{Ended, ScreenEvent, ScreenRefusal, Tile};
+use accounts::screens::{Ended, KeptScreen, ScreenEvent, ScreenRefusal, Tile};
 use radix_abi::process::LoginKind;
 use screen_loan::Borrowed;
 use session_screens::backdrop::Backdrop;
@@ -1051,9 +1051,7 @@ impl Sessiond {
                 }
             }
             (For::Sessions(numbers), Answer::Done(text)) => {
-                let kept: Vec<Number> =
-                    text.split_whitespace().filter_map(|number| number.parse().ok()).collect();
-                self.kept(&numbers, &kept, now);
+                self.kept(&numbers, &KeptScreen::decode_all(&text), now);
             }
             (For::Sessions(numbers), Answer::Refused(words)) => {
                 eprintln!("sessiond: authd does not say which sessions it keeps: {words}");
@@ -1131,22 +1129,22 @@ impl Sessiond {
     /// authd keeps the sessions `kept` of those `asked` about: the others
     /// are gone, and the window servers of kept ones that connected
     /// again are taken back.
-    fn kept(&mut self, asked: &[Number], kept: &[Number], now: u64) {
+    fn kept(&mut self, asked: &[Number], kept: &[KeptScreen], now: u64) {
         for &number in asked {
             let adopting = self.adopting.remove(&number);
-            if !kept.contains(&number) {
+            let Some(kept) = kept.iter().find(|kept| kept.number == number) else {
                 if self.sessions.get(number).is_some() {
                     eprintln!("sessiond: authd no longer keeps session {number}");
                     self.ended(number, Ended::Forced, now);
                 }
                 continue;
-            }
+            };
             let Some(adopting) = adopting else { continue };
             match Link::new(number, OwnedFd::from(adopting.stream), adopting.holder) {
                 Ok(link) => {
                     eprintln!("sessiond: took back session {number} of {}, locked", adopting.name);
                     self.links.insert(number, link);
-                    let done = self.sessions.adopted(number, &adopting.name, now);
+                    let done = self.sessions.adopted(number, &adopting.name, &kept.terminals, now);
                     self.perform(done, now);
                     self.ask_tiles(now);
                 }

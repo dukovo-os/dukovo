@@ -14,6 +14,13 @@
 //! on, a program that connects to the app's socket is that app to the
 //! window server, with the grants the runner named.
 //!
+//! In a screen session the runner does not connect itself, as any
+//! program of the person's could: authd(8), which started the runner,
+//! connects as root, writes [`Noted`], the app it started that runner
+//! for, and hands the connection to it (ADR 1098). What was written
+//! first cannot be taken back, so the window server takes the runner's
+//! word for that app alone.
+//!
 //! The runner keeps its connection open for as long as the app runs.
 //! When it closes, the window server stops listening at the app's
 //! socket; the programs that are connected stay until they end.
@@ -59,6 +66,26 @@ pub fn socket_named(named: Option<&OsStr>, folder: Option<&OsStr>) -> Option<Pat
 /// no space, so that a line has one reading.
 fn one_word(word: &str) -> bool {
     !word.is_empty() && word.bytes().all(|byte| byte.is_ascii_graphic())
+}
+
+/// What authd writes on a runner's connection before it hands it over:
+/// the ID of the app it started that runner for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Noted(pub String);
+
+impl Noted {
+    /// The line that says it; `None` for an ID no line can hold, which is
+    /// none a bundle has.
+    pub fn line(&self) -> Option<String> {
+        let line = format!("noted {}\n", self.0);
+        (one_word(&self.0) && line.len() <= LINE_MAX).then_some(line)
+    }
+
+    /// What `line` notes, with or without its newline, if it does.
+    pub fn parse(line: &str) -> Option<Noted> {
+        let id = line.strip_suffix('\n').unwrap_or(line).strip_prefix("noted ")?;
+        one_word(id).then(|| Noted(id.to_owned()))
+    }
 }
 
 /// What a runner asks of the window server.
@@ -165,6 +192,20 @@ mod tests {
             let line = answer.line();
             assert!(line.ends_with('\n') && line.len() <= LINE_MAX, "{line:?}");
             assert_eq!(Answer::parse(&line), Some(answer));
+        }
+    }
+
+    #[test]
+    fn what_authd_notes_is_no_runner_s_line() {
+        let noted = Noted("org.example.notes".to_owned());
+        let line = noted.line().unwrap();
+        assert_eq!((line.as_str(), Ask::parse(&line)), ("noted org.example.notes\n", None));
+        assert_eq!(Noted::parse(&line), Some(noted));
+        for line in ["", "noted", "noted ", "noted a b", "app a", "Noted a"] {
+            assert_eq!(Noted::parse(line), None, "{line:?}");
+        }
+        for id in ["", "two words", "line\nbreak", &"a".repeat(LINE_MAX)] {
+            assert_eq!(Noted(id.to_owned()).line(), None);
         }
     }
 

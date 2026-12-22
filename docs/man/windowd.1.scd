@@ -272,11 +272,21 @@ line, *ok* or *refused* and why, and from *ok* on takes in each program
 that connects to the runner's socket as that app. A line is at most
 512 bytes, and a runner says one.
 
+In a screen session windowd takes apps from root's connections alone.
+*authd*(8) makes one for each runner it started, and writes which app the
+runner is of before it hands the connection over (ADR 1098):
+
+```
+noted org.example.notes
+```
+
+windowd refuses a runner that then names another app.
+
 The runner keeps its connection for as long as its program runs. When
 the connection ends, windowd stops listening at that socket; the
-programs that came through it stay until they end. A runner is a
-program that could connect to windowd itself: the person's own, or
-root's. At most 64 runners are connected, and one more is refused.
+programs that came through it stay until they end. In a desktop that
+*desktop* started, a runner is a program that could connect to windowd
+itself: the person's own, or root's. At most 64 runners are connected, and one more is refused.
 
 # CLIPBOARD
 
@@ -1452,8 +1462,9 @@ or to the window server itself:
 
 _/system/live/authd/screens/_*N*_/wayland-0_, _wayland-0.apps_
 	The sockets of a screen session, which *authd*(8) binds, as the
-	next two are in a desktop that *desktop* starts. The folder is root's,
-	and each socket is the person's, mode 0600 (*A SCREEN SESSION*).
+	next two are in a desktop that *desktop* starts. The folder is root's.
+	The first is the person's and the second root's, mode 0600 (*A SCREEN
+	SESSION*).
 
 _/system/live/authd/screens/_*N*_/actions-0_
 	The socket AI clients connect to, bound and kept the same way (*AI

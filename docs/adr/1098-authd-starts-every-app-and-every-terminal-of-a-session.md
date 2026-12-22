@@ -47,9 +47,15 @@ start of them answers it.
 - **The link.** Who asked keeps one end of a socket pair and the runner the
   other. It says what to run, passes on the signals sent to it, and hears
   how the app ended or that it stopped, so `timeout`, `wait` and scripts
-  see what they saw. When it ends first, the app is hung up. authd holds
-  nothing of a run and reads none of this, so apps go on when authd starts
+  see what they saw. When it ends first, the app is hung up. authd reads
+  none of this and is no part of a run, so apps go on when authd starts
   again.
+- **Signals.** SIGINT and SIGQUIT are a terminal's keys, which it sends the
+  whole group: the app has one already that both the runner and who asked
+  were sent. SIGTERM, SIGHUP, SIGUSR1 and SIGUSR2 are sent to a process, and
+  a person who looks for the app by the name `bundle` finds two. Either
+  passes them on to the app. A group that is sent one of these has the app
+  hear it more than once.
 - **A connection is the proof.** For each run authd opens a connection to
   bundled, says on it as root whose app it is and whether the person asked
   for it or a desktop launched it (`started`), and hands it to the runner,
@@ -57,6 +63,8 @@ start of them answers it.
   one line and does not wait, so bundled being busy holds up nobody's
   sign-in. bundled answers from these connections alone which process is
   which app's (`run-of`), on a connection authd opened for the account.
+  Any program of the person's opens a `watch` connection, so bundled counts
+  those apart, and no number of them pushes out a run of authd's.
   After bundled itself starts again it knows of no run, and refuses to
   name one until the app is next started.
 - **An app's own `/tmp`** is `/system/live/bundled/tmp/NUMBER/NAME`. The
@@ -80,6 +88,35 @@ start of them answers it.
   is refused in words, since a person's own window server would see what an
   app draws. From a login session with no desktop, as over SSH, any desktop
   the person is signed in to may be named.
+- **From a console** the person may also name a desktop they started there
+  with `desktop`(1), but only while they have no screen session. Its socket
+  is the person's, so a program of theirs that waits at a console can make
+  one like it, have an app show there, see what it draws and type in it.
+  Nothing tells the two apart. A person signed in at the screen works there,
+  so nothing a console asks for is shown anywhere else, and the runner says
+  why in words.
+- **Who is an app to the window server.** Whoever connects to
+  `wayland-0.apps` says which app it brings (ADR 0841), so in a screen
+  session that socket is root's, mode 0600, and the window server refuses
+  any connection that is not root's. This amends ADR 1120, which made it the
+  person's. authd notes each runner it starts for a screen session before
+  it runs, in `/system/live/authd/runs/PROCESS`, a folder only root enters:
+  the account, the login session and the app's ID. The runner asks authd for
+  its connection, at its start and for each window server started again
+  (`app-desktop`, ADR 0866). authd knows the asker by the kernel's word for
+  its process, connects to that session's socket, writes `noted ID` on the
+  connection and hands it over. The window server takes the runner only for
+  that ID. A program with no note is refused.
+- **The notes outlast authd.** A process number is never used twice while the
+  machine runs, so a note is of one runner. authd takes it away when the
+  runner ends, and those whose runners ended meanwhile as it starts.
+- **The terminals outlast sessiond.** authd names the terminals it started
+  with each session that `screen-sessions` keeps, and sessiond tells the
+  window server.
+- **The service's folder is the person's own.** authd makes it, root's
+  folder above it closed to them, and opens it with the rights a home is
+  opened with: no root's bypass goes with it to a program that runs as the
+  person.
 
 ## Consequences
 
@@ -87,10 +124,29 @@ start of them answers it.
   before. The target is 5 ms at most on the reference machine.
 - A person's program can still start an app, and give it input at its
   terminal. It cannot make a process that passes for an app, nor listen
-  where the app does.
+  where the app does, nor bring the desktop of a screen session a window as
+  an app's.
+- On a desktop that `desktop`(1) started at a console, the sockets are the
+  person's, and a program of theirs can bring a window as any app's. No
+  service for AI clients runs there.
+- A person signed in at the screen who starts a second desktop at a console
+  sees no app on it until they sign out at the screen. While they have no
+  screen session, a program that waits at a console can still have an app
+  show on a desktop of its own.
+- An app finds a window server that was started again only while authd
+  answers. The runner asks for 30 seconds, as it looks for the window server
+  itself (ADR 0866).
+- After authd starts again it knows of no terminal it started before, and
+  neither does a sessiond started after that: a client in such a terminal is
+  a program's until the person opens another.
 - `ls` and bundled(8) follow the `/tmp`s of apps to their new place, which
   the person sees with an administrator's right alone. What an app had in
   `/tmp/.app-NAME` was erased at each start of the machine, so nothing is
   moved.
-- The boot tests `bundle-run` and `desktop` hold the start, its signals and
-  job control, and the refusals.
+- The boot test `bundle-run` has a sandboxed command that authd starts take a
+  pipe, stop with Ctrl+Z, go on with `fg`, exit with its own status and end
+  with Ctrl+C. `consent-cards` has a screen session's desktop start an app
+  for its shortcut, `run-of` name it as launched and no longer once it
+  ended, and the service's folders refused to the person's `ls`.
+  `desktop-apps` has a bundle show a window on a desktop started at a
+  console, and again after the window server was started again.

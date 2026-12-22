@@ -16,23 +16,31 @@
 //! for what the runner does next, and tells the service that serves AI
 //! clients which processes are apps.
 //!
-//! authd keeps nothing of a run. The program that asked holds one end of
-//! a link to the runner, on which it says what to run and hears how it
-//! ended (`bundles::started`), so apps outlive authd's end, and as many
-//! run as their person's limits let.
+//! authd has no part in a run once it started it. The program that asked
+//! holds one end of a link to the runner, on which it says what to run and
+//! hears how it ended (`bundles::started`), so apps outlive authd's end,
+//! and as many run as their person's limits let.
 //!
 //! An app shows its windows on the desktop of the login session it was
-//! asked for in, whatever socket the asker names: a person's program that
-//! passed for their desktop would see what the app draws, and type in it.
+//! asked for in, whatever socket the asker names ([`shows`]): a person's
+//! program that passed for their desktop would see what the app draws, and
+//! type in it. Nor is any program an app to that desktop for its word.
+//! authd notes each runner it starts for a screen session ([`run_notes`]),
+//! and makes the runner's connection to the window server itself when the
+//! runner asks (`app-desktop`), at the start and after each window server
+//! that ended (ADR 0866). It writes on it which app the runner is of, as
+//! root, whose word alone the window server takes.
 
-use std::io::Write;
+use std::io::{self, Write};
 use std::os::fd::{AsFd, OwnedFd};
 use std::path::Path;
 
 use accounts::User;
 use accounts::request::Answer;
+use display::apps::Noted;
 use radix_abi::process::LoginKind;
 
+use super::run_notes::{self, Note};
 use super::{Authd, Files, Peer, ai_store, guest, screens};
 use crate::bundles::protocol::{self, Started};
 use crate::signin::{self, Runner, Shows};
@@ -40,6 +48,51 @@ use crate::{elevate, proc, util};
 
 /// What a program outside a person's desktop is told when it names one.
 const NOT_YOUR_DESKTOP: &str = "it was not started on a desktop you are signed in to";
+
+/// What a program of a console's sign-in is told when it names a desktop
+/// other than that of its person's screen session.
+const SIGNED_IN_AT_SCREEN: &str = "you are signed in at the screen, and until you sign out \
+                                   there an app shows its windows on that desktop alone";
+
+/// Where an app shows its windows that a program of login session `login`,
+/// of the kind `kind`, asks for on the desktop that listens at `asked`, a
+/// path, empty for none; `screens` are its person's screen sessions.
+///
+/// It shows on the desktop of its own login session, and from another on
+/// any the person is signed in to. A console's session has no desktop but
+/// the one its person starts there with desktop(1), whose socket is theirs
+/// as a program that passed for it would have, and nothing tells the two
+/// apart. So it may be named only while the person has no screen session:
+/// what they do there is never shown to a program that waits at a console.
+///
+/// # Errors
+///
+/// Why the app is not started, when the program runs on one desktop and
+/// names another.
+fn shows(
+    login: u64,
+    kind: Option<LoginKind>,
+    screens: &[u64],
+    asked: &str,
+) -> Result<Shows, String> {
+    if asked.is_empty() {
+        return Ok(Shows::Nowhere);
+    }
+    let named = screens.iter().find(|&&screen| signin::wayland_display(screen) == asked);
+    if screens.contains(&login) && named != Some(&login) {
+        return Err(format!(
+            "an app shows its windows on the desktop you signed in to, not on {}: unset \
+             WAYLAND_DISPLAY to run it with none",
+            accounts::shown(asked)
+        ));
+    }
+    Ok(match named {
+        Some(&screen) => Shows::Screen(screen),
+        None if kind != Some(LoginKind::Console) => Shows::Refused(NOT_YOUR_DESKTOP.into()),
+        None if !screens.is_empty() => Shows::Refused(SIGNED_IN_AT_SCREEN.into()),
+        None => Shows::At(asked.into()),
+    })
+}
 
 impl Authd {
     /// `run-app`: runs the app `id` for `peer`, client `i`, with the
@@ -114,7 +167,7 @@ impl Authd {
             started: Started::Launched,
             descriptors: [&null; 3],
             link: None,
-            shows: Shows::At(signin::wayland_display(number)),
+            shows: Shows::Screen(number),
             quiet,
             beside: None,
             login: number,
@@ -135,6 +188,10 @@ impl Authd {
         let names = self.names.ok_or("authd holds no names capability to start apps with")?;
         let proof = proof(app.id, user.uid, app.started)?;
         let groups = guest::other_groups(files, user);
+        let noted = match app.shows {
+            Shows::Screen(screen) => Some(Note { uid: user.uid, screen, id: app.id.into() }),
+            _ => None,
+        };
         let runner = Runner {
             id: app.id,
             descriptors: app.descriptors.map(AsFd::as_fd),
@@ -146,48 +203,63 @@ impl Authd {
             login: app.login,
             domain: app.domain,
         };
-        signin::start_runner(names, user, &groups, &runner)
+        let folder = Path::new(run_notes::FOLDER);
+        let mut process = None;
+        let started = signin::start_runner(names, user, &groups, &runner, |number| {
+            process = Some(number);
+            let Some(note) = &noted else { return Ok(()) };
+            run_notes::write(folder, number, note)
+                .map_err(|err| format!("its note: {}", util::strip_os_error(&err)))
+        });
+        if started.is_err()
+            && let Some(process) = process
+        {
+            run_notes::forget(folder, process);
+        }
+        started
     }
 
-    /// Where an app that `peer` asks for shows its windows, when `peer`
-    /// says it is on the desktop that listens at `asked`, a path, empty for
-    /// none: on that of its own login session, and elsewhere on any the
-    /// person is signed in to. A console's session has no desktop but the
-    /// one its person starts there with desktop(1), which is theirs to
-    /// name.
-    ///
-    /// # Errors
-    ///
-    /// Why the app is not started, when `peer` runs on one desktop and
-    /// names another.
+    /// [`shows`], for `peer`, which says it is on the desktop at `asked`. A
+    /// console's desktop is taken for one only if its socket is the
+    /// person's, in a folder that is theirs alone.
     fn shows(&self, peer: Peer, asked: &[u8]) -> Result<Shows, String> {
-        if asked.is_empty() {
-            return Ok(Shows::Nowhere);
-        }
-        let asked = String::from_utf8_lossy(asked).into_owned();
-        if let Some(number) = self.screens.open_number(peer.login) {
-            let own = signin::wayland_display(number);
-            if asked == own {
-                return Ok(Shows::At(own));
-            }
-            return Err(format!(
-                "an app shows its windows on the desktop you signed in to, not on {}: unset \
-                 WAYLAND_DISPLAY to run it with none",
-                accounts::shown(&asked)
-            ));
-        }
-        if self.screens.numbers_of(peer.user).any(|number| signin::wayland_display(number) == asked)
-        {
-            return Ok(Shows::At(asked));
-        }
         let kind = proc::process(peer.process).ok().and_then(|process| process.login_kind);
-        if kind == Some(LoginKind::Console)
-            && elevate::display(asked.as_bytes(), peer.user).is_some()
-        {
-            return Ok(Shows::At(asked));
-        }
-        Ok(Shows::Refused(NOT_YOUR_DESKTOP.into()))
+        let screens: Vec<u64> = self.screens.numbers_of(peer.user).collect();
+        Ok(match shows(peer.login, kind, &screens, &String::from_utf8_lossy(asked))? {
+            Shows::At(_) if elevate::display(asked, peer.user).is_none() => {
+                Shows::Refused(NOT_YOUR_DESKTOP.into())
+            }
+            shows => shows,
+        })
     }
+
+    /// `app-desktop`: a connection for the runner that is client `i` to the
+    /// window server of the screen session its app shows on, with which app
+    /// it is of written on it. Any other program is refused.
+    pub(super) fn app_desktop(&mut self, i: usize, peer: Peer) -> Answer {
+        let folder = Path::new(run_notes::FOLDER);
+        let Some(note) = run_notes::read(folder, peer.process, peer.user) else {
+            return refused("authd started no app on a desktop as this program");
+        };
+        match to_window_server(&screens::runners_socket(note.screen), &note) {
+            Ok(connection) => {
+                self.clients[i].answer_fds = vec![connection];
+                Answer::Done(String::new())
+            }
+            Err(why) => Answer::Refused(why),
+        }
+    }
+}
+
+/// A connection to the window server that takes runners at `socket`, on
+/// which `note` was written. It never waits, as [`tell_bundled`] does not.
+fn to_window_server(socket: &Path, note: &Note) -> Result<OwnedFd, String> {
+    let failed =
+        |err: io::Error| format!("the desktop is not reached: {}", util::strip_os_error(&err));
+    let line = Noted(note.id.clone()).line().ok_or("no desktop takes that app's ID")?;
+    let mut stream = sysapi::net::connect_now(socket).map_err(failed)?;
+    stream.write_all(line.as_bytes()).map_err(failed)?;
+    Ok(stream.into())
 }
 
 impl Authd {
@@ -209,8 +281,13 @@ impl Authd {
             Ok(user) => user,
             Err(refusal) => return refusal,
         };
+        let Some(names) = self.names else {
+            return screens::failed("authd holds no names capability to open folders with");
+        };
+        let groups = guest::other_groups(files, &user);
         let line = protocol::Request::Account { uid: user.uid }.line();
-        match ai_store::open(&user).and_then(|store| Ok([store, tell_bundled(&line)?])) {
+        let store = ai_store::open(names, &user, &groups);
+        match store.and_then(|store| Ok([store, tell_bundled(&line)?])) {
             Ok(descriptors) => {
                 self.clients[i].answer_fds = descriptors.into();
                 Answer::Done(String::new())
@@ -253,4 +330,93 @@ fn tell_bundled(line: &str) -> Result<OwnedFd, String> {
 
 fn refused(why: &str) -> Answer {
     Answer::Refused(why.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Read;
+    use std::os::unix::net::{UnixListener, UnixStream};
+
+    use super::*;
+
+    /// A desktop a program may name that is no screen session's.
+    const OWN: &str = "/tmp/runtime-1000/wayland-0";
+
+    fn desktop(screen: u64) -> String {
+        signin::wayland_display(screen)
+    }
+
+    /// Where the app of a program shows that is told why on the desktop
+    /// alone.
+    fn told(why: &str) -> Result<Shows, String> {
+        Ok(Shows::Refused(why.into()))
+    }
+
+    #[test]
+    fn an_app_asked_for_with_no_desktop_shows_nowhere() {
+        for (login, kind) in
+            [(412, LoginKind::Screen), (9, LoginKind::Console), (0, LoginKind::Job)]
+        {
+            assert_eq!(shows(login, Some(kind), &[412], ""), Ok(Shows::Nowhere));
+        }
+    }
+
+    #[test]
+    fn an_app_asked_for_in_a_screen_session_shows_there_and_nowhere_else() {
+        let screen = Some(LoginKind::Screen);
+        assert_eq!(shows(412, screen, &[412, 530], &desktop(412)), Ok(Shows::Screen(412)));
+        // Neither a program's own desktop, nor another session's, the
+        // person's own or not.
+        for other in [OWN.to_string(), desktop(530), desktop(600), format!("{}/", desktop(412))] {
+            let why = shows(412, screen, &[412, 530], &other).unwrap_err();
+            assert!(why.contains(&other), "{why}");
+        }
+        // Nor in the session of another person, as from a program they left
+        // there: the desktop is not its person's.
+        assert_eq!(shows(412, screen, &[], &desktop(412)), told(NOT_YOUR_DESKTOP));
+        assert_eq!(shows(412, screen, &[], OWN), told(NOT_YOUR_DESKTOP));
+    }
+
+    #[test]
+    fn from_another_sign_in_any_desktop_the_person_is_signed_in_to_may_be_named() {
+        for kind in [Some(LoginKind::Ssh), Some(LoginKind::Job), Some(LoginKind::Console), None] {
+            assert_eq!(shows(9, kind, &[412], &desktop(412)), Ok(Shows::Screen(412)), "{kind:?}");
+        }
+        for kind in [Some(LoginKind::Ssh), Some(LoginKind::Job), Some(LoginKind::Web), None] {
+            for (screens, asked) in [
+                (&[412][..], OWN.to_string()),
+                (&[412], desktop(600)),
+                (&[], OWN.to_string()),
+                (&[], desktop(600)),
+            ] {
+                assert_eq!(shows(9, kind, screens, &asked), told(NOT_YOUR_DESKTOP), "{kind:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_console_s_desktop_is_named_only_with_no_screen_session() {
+        let console = Some(LoginKind::Console);
+        assert_eq!(shows(9, console, &[], OWN), Ok(Shows::At(OWN.into())));
+        assert_eq!(shows(9, console, &[412], OWN), told(SIGNED_IN_AT_SCREEN));
+        assert_eq!(shows(9, console, &[412], &desktop(600)), told(SIGNED_IN_AT_SCREEN));
+    }
+
+    #[test]
+    fn a_window_server_reads_the_note_before_anything_of_the_runners() {
+        let folder = std::env::temp_dir().join(format!("authd-desktop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir(&folder).unwrap();
+        let socket = folder.join("wayland-0.apps");
+        let note = Note { uid: 1000, screen: 412, id: "org.example.mail".into() };
+        assert!(to_window_server(&socket, &note).is_err(), "nothing listens");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let mut runner = UnixStream::from(to_window_server(&socket, &note).unwrap());
+        runner.write_all(b"app org.example.notes\n").unwrap();
+        drop(runner);
+        let mut said = String::new();
+        listener.accept().unwrap().0.read_to_string(&mut said).unwrap();
+        assert_eq!(said, "noted org.example.mail\napp org.example.notes\n");
+        std::fs::remove_dir_all(folder).unwrap();
+    }
 }

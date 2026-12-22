@@ -513,7 +513,10 @@ passes these checks:
   its domain is the session's screen domain;
 - *authd*'s *screen-sessions* keeps the session.
 
-A session that fails them is not taken back. If *authd* ended, sessiond
+With its answer *authd* names the terminals it started in each session, and
+sessiond tells the session's window server of them, so that a line typed in
+one is still the person's to AI clients (*windowd*(1), *AI CLIENTS*).
+A session that fails the checks is not taken back. If *authd* ended, sessiond
 connects again and sends *screen-sessions*. If *consoled* ended, sessiond
 asks for console 7 again with *stands 7* (ADR 0849).
 

@@ -198,7 +198,11 @@ An answer for good is recorded, and every answer is a security event of
 the audit log. A terminal that is not a console's is answered
 *elsewhere*, and nothing is given. Taking a permission away needs no
 question: bundled records it, and tells each run of the bundle that
-watches, on the *watch* connection its runner keeps, at once.
+watches, on the *watch* connection its runner keeps, at once. It follows
+256 such connections of a person at most and drops the oldest past that, of
+the bundle in question if it has any there; the runs *authd*(8) started are
+counted apart from those any program opens, so that none of these pushes out
+one of an app.
 
 Asked *forget-person* _UID_ by root, bundled forgets every grant of that
 account, in its memory and its file: *authd*(8) asks it as it erases the

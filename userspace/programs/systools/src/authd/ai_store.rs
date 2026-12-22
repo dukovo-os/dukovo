@@ -9,33 +9,40 @@
 //! themselves a yes, so its folder is where none of them can go:
 //! [`FOLDER`] is root's, mode 0700, with a folder of the person's for each
 //! account number. The service reaches its own by the descriptor authd
-//! gives the session's window server for it, and by nothing else.
+//! gives the session's window server for it, and by nothing else. That
+//! descriptor acts for the person and not for root: what is made through
+//! it is theirs, and a view made for them takes it.
 
-use std::fs::{self, DirBuilder, OpenOptions, Permissions};
+use std::fs::{self, DirBuilder, Permissions};
 use std::io;
 use std::os::fd::OwnedFd;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::Path;
 
 use accounts::User;
 
-use crate::util;
+use crate::{signin, util};
 
 /// The folder of the accounts' folders, named by their numbers.
 pub(super) const FOLDER: &str = "/system/state/actionsd";
 
-/// The folder of `user`'s, open, made when it is missing.
+/// The folder of `user`'s, made when it is missing, and open for them and
+/// the groups `groups` with the names capability in `names`
+/// ([`signin::open_folder`]).
 ///
 /// # Errors
 ///
 /// Why it cannot be made or opened, in words.
-pub(super) fn open(user: &User) -> Result<OwnedFd, String> {
-    open_in(Path::new(FOLDER), user).map_err(|err| {
-        format!("{FOLDER}/{}, for AI clients: {}", user.uid, util::strip_os_error(&err))
-    })
+pub(super) fn open(names: u32, user: &User, groups: &[u32]) -> Result<OwnedFd, String> {
+    let said = |why: String| format!("the folder of AI clients: {why}");
+    let own = make_in(Path::new(FOLDER), user)
+        .map_err(|err| said(format!("{FOLDER}/{}: {}", user.uid, util::strip_os_error(&err))))?;
+    signin::open_folder(names, user, groups, &own).map_err(said)
 }
 
-fn open_in(folder: &Path, user: &User) -> io::Result<OwnedFd> {
+/// Makes the folder of `user`'s in `folder`, and `folder`, when they are
+/// missing: its path.
+fn make_in(folder: &Path, user: &User) -> io::Result<String> {
     make(folder)?;
     // As it is for whoever made it before: root's alone.
     fs::set_permissions(folder, Permissions::from_mode(0o700))?;
@@ -43,8 +50,10 @@ fn open_in(folder: &Path, user: &User) -> io::Result<OwnedFd> {
     if make(&own)? {
         std::os::unix::fs::chown(&own, Some(user.uid), Some(user.gid))?;
     }
-    let flags = libc::O_DIRECTORY | libc::O_NOFOLLOW;
-    OpenOptions::new().read(true).custom_flags(flags).open(own).map(OwnedFd::from)
+    if !fs::symlink_metadata(&own)?.is_dir() {
+        return Err(io::ErrorKind::NotADirectory.into());
+    }
+    Ok(own.display().to_string())
 }
 
 /// Makes the folder at `path`, for its owner alone, unless it is there:
@@ -59,7 +68,6 @@ fn make(path: &Path) -> io::Result<bool> {
 
 #[cfg(test)]
 mod tests {
-    use std::fs::File;
     use std::os::unix::fs::MetadataExt;
 
     use super::*;
@@ -78,17 +86,18 @@ mod tests {
             home: "/users/ana".into(),
             shell: String::new(),
         };
-        let first = File::from(open_in(&folder, &user).unwrap()).metadata().unwrap();
+        let own = make_in(&folder, &user).unwrap();
+        assert_eq!(Path::new(&own), folder.join(user.uid.to_string()));
+        let first = fs::metadata(&own).unwrap();
         assert_eq!(first.mode() & 0o777, 0o700);
         assert_eq!((first.uid(), first.gid()), (user.uid, user.gid));
         assert_eq!(fs::metadata(&folder).unwrap().mode() & 0o777, 0o700);
         // The same one again, and never through a link in its place.
-        let again = File::from(open_in(&folder, &user).unwrap()).metadata().unwrap();
+        let again = fs::metadata(make_in(&folder, &user).unwrap()).unwrap();
         assert_eq!(first.ino(), again.ino());
-        let own = folder.join(user.uid.to_string());
         fs::remove_dir(&own).unwrap();
         std::os::unix::fs::symlink("/tmp", &own).unwrap();
-        assert!(open_in(&folder, &user).is_err());
+        assert!(make_in(&folder, &user).is_err());
         fs::remove_dir_all(&folder).unwrap();
     }
 }

@@ -928,8 +928,9 @@ pub(crate) struct By<'a> {
     /// The folder the apps' own `/tmp`s are in, and what each one's name
     /// starts with there.
     tmps: (String, &'static str),
-    /// The socket for runners of the desktop its windows show on.
-    desktop: Option<PathBuf>,
+    /// The way to the desktop its windows show on, taken by the one program
+    /// it starts.
+    desktop: Option<desktop::Connect>,
     /// Why it shows none, when it was asked for on a desktop.
     no_windows: Option<String>,
     /// Its first window opens behind the one in front.
@@ -945,15 +946,20 @@ impl<'a> By<'a> {
     /// For a run that authd started.
     pub(super) fn authd(
         caller: Vec<(String, String)>,
-        no_windows: Option<String>,
-        quiet: bool,
+        shows: started::Shows,
         watching: BufReader<UnixStream>,
         run: &'a started::Run,
     ) -> By<'a> {
+        let started::Shows { from_authd, no_windows, quiet } = shows;
+        let desktop = if from_authd {
+            Some(desktop::from_authd())
+        } else {
+            desktop::beside(&caller_environment())
+        };
         By {
             caller,
             tmps: (RUNNER_TMPS.into(), ""),
-            desktop: desktop::runners_socket(&caller_environment()),
+            desktop,
             no_windows,
             quiet,
             watching: Some(watching),
@@ -970,7 +976,7 @@ impl<'a> By<'a> {
         let tmps = (sysapi::process::uid() == 0).then(roots).flatten();
         By {
             tmps: tmps.unwrap_or_else(|| ("/tmp".into(), ".app-")),
-            desktop: desktop::runners_socket(&caller),
+            desktop: desktop::beside(&caller),
             caller,
             no_windows: None,
             quiet: false,
@@ -995,13 +1001,19 @@ impl<'a> By<'a> {
     /// person's alone beside the app's `/tmp`, `tmp`, with the socket the
     /// window server now listens at. Without one the program runs and finds
     /// no desktop, and the runner says why.
-    fn shown(&self, found: &Found, given: &Given, tmp: &str, uid: u32) -> Option<desktop::Shown> {
+    fn shown(
+        &mut self,
+        found: &Found,
+        given: &Given,
+        tmp: &str,
+        uid: u32,
+    ) -> Option<desktop::Shown> {
         if !given.display {
             return None;
         }
         let no_windows = |why: &String| eprintln!("bundle: {}: no windows: {why}", found.id);
         self.no_windows.as_ref().inspect(|why| no_windows(why));
-        let runners = self.desktop.as_ref()?;
+        let connect = self.desktop.take()?;
         let folder = format!("{tmp}.display-{}", std::process::id());
         let ask = display::apps::Ask {
             id: found.id.clone(),
@@ -1009,7 +1021,7 @@ impl<'a> By<'a> {
             quiet: self.quiet,
         };
         own_folder(&folder, uid)
-            .and_then(|()| desktop::hand_over(folder, &ask, runners))
+            .and_then(|()| desktop::hand_over(folder, &ask, connect))
             .inspect_err(no_windows)
             .ok()
     }

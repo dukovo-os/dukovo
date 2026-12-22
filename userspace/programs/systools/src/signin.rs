@@ -187,6 +187,29 @@ fn build_view(
     attach(tmp.trim_start_matches('/'), "tmp", OpenFlags::DIRECTORY)
 }
 
+/// The folder at `path`, open for `user`, acting for them and the groups
+/// `groups` as each place of a view does ([`build_view`]): it is found with
+/// authd's right to pass every folder, and given without it, so that what
+/// is made and opened through it is the person's, and no more than theirs.
+///
+/// # Errors
+///
+/// Why it cannot be opened, in words.
+pub fn open_folder(names: u32, user: &User, groups: &[u32], path: &str) -> Result<OwnedFd, String> {
+    let failed = |status: Status| format!("{path}: {}", sys::status_name(status.0));
+    let spares = Spares::new(1).map_err(|err| format!("no slots: {err}"))?;
+    let stamped = spares.slot(0);
+    let others: Vec<u8> = groups.iter().flat_map(|g| g.to_le_bytes()).collect();
+    names::stamp(&SYS, names, startup::SLOT_ROOT, stamped, user.uid, user.gid, &others)
+        .map_err(failed)?;
+    let flags = OpenFlags(OpenFlags::DIRECTORY.bits() | OpenFlags::NO_FOLLOW.bits());
+    let path = path.trim_start_matches('/').as_bytes();
+    sysapi::kernel::new_descriptor(|to| {
+        directory::open(&SYS, stamped, path, flags, GIVEN, to, 0).map(drop)
+    })
+    .map_err(failed)
+}
+
 /// Builds an NFS worker's view in `view`, acting for `root`'s name
 /// without the bypass right: each of the shares' `folders` at `.nfs-`
 /// and its key, opened through `stamped`, with the bypass right, into
@@ -1073,10 +1096,18 @@ pub fn apps_tmp(uid: u32, gid: u32) -> io::Result<String> {
     Ok(path)
 }
 
+/// The word that tells a runner its connection to the window server is
+/// authd's to make.
+pub const RUNNER_ASKS: &str = "desktop-from-authd";
+
 /// Where an app shows its windows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Shows {
-    /// On the desktop that listens at this path.
+    /// On the desktop of this screen session, whose window server the
+    /// runner reaches through authd alone.
+    Screen(u64),
+    /// On the desktop that listens at this path, which its person started
+    /// at a console.
     At(String),
     /// Nowhere, as it was asked for with no desktop.
     Nowhere,
@@ -1109,20 +1140,24 @@ pub struct Runner<'a> {
 /// Starts an app's runner as `user`, acting for them and the groups
 /// `groups`, in a view authd builds, which holds the folder of their apps'
 /// own `/tmp`s at [`APPS_TMP_AT`]: nothing the person's other programs do
-/// changes what it runs or takes its libraries from. Returns the number of
-/// its process, a child of authd's.
+/// changes what it runs or takes its libraries from. `note` notes the
+/// number of its process before it runs. Returns that number, of a child of
+/// authd's.
 pub fn start_runner(
     names: u32,
     user: &User,
     groups: &[u32],
     runner: &Runner<'_>,
+    note: impl FnOnce(u64) -> Result<(), String>,
 ) -> Result<u64, String> {
     let tmp = apps_tmp(user.uid, user.gid)
         .map_err(|err| format!("cannot start the app: the folder of its /tmp: {err}"))?;
     let mut args: Vec<&[u8]> = vec![b"bundle", RUNNER_WORD.as_bytes()];
     let mut env = environment(user, "");
     env.retain(|setting| !setting.starts_with("TERM="));
+    let asks = format!("--{RUNNER_ASKS}");
     match &runner.shows {
+        Shows::Screen(_) => args.push(asks.as_bytes()),
         Shows::At(display) => env.push(format!("WAYLAND_DISPLAY={display}")),
         Shows::Nowhere => {}
         Shows::Refused(why) => args.extend([b"--no-windows".as_slice(), why.as_bytes()]),
@@ -1148,7 +1183,8 @@ pub fn start_runner(
         divides: true,
         login: Login::Join(runner.login),
     };
-    launch_then(names, user, groups, &program, |_| {
+    launch_then(names, user, groups, &program, |number| {
+        note(number)?;
         Ok(Late { places: vec![(tmp, APPS_TMP_AT)], beside: runner.beside, ..Late::default() })
     })
 }
@@ -1450,6 +1486,13 @@ mod tests {
             .next()
             .cloned()
             .unwrap()
+    }
+
+    #[test]
+    fn what_a_person_is_given_of_the_tree_has_none_of_roots_rights() {
+        assert!(!GIVEN.contains(Rights::BYPASS) && !GIVEN.contains(Rights::CONTROL));
+        // Passed over a socket, and kept through fork and exec.
+        assert!(GIVEN.contains(Rights::COPY) && GIVEN.contains(Rights::TRANSFER));
     }
 
     #[test]

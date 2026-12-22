@@ -17,7 +17,7 @@
 //! script sees. The two are joined by a link, a pair of sockets:
 //!
 //! - who asked says what to run ([`Order`]), which authd never reads, and
-//!   then each signal sent to it, for the app;
+//!   then each signal sent to it, for the app ([`pass_on`]);
 //! - the runner says how the app ended, that it stopped, or why it did
 //!   not start ([`Said`]);
 //! - and when who asked ends first, however it ends, the runner has the
@@ -28,6 +28,11 @@
 //! and Ctrl+Z reach the app, the runner and who asked at once, as they are
 //! one process group, and a shell stops and continues the three as one
 //! job.
+//!
+//! A signal that asks a program to end or to do something may be sent to
+//! either of the two, by its process or by the name `bundle`, and is the
+//! app's: the runner passes on those it was sent itself as it does those
+//! of who asked.
 //!
 //! An app a desktop starts has a runner with no link: nobody waits for it.
 
@@ -52,10 +57,14 @@ use crate::args::{Arg, Args};
 use crate::util::{self, Fail, fail, fail_with, usage};
 use crate::{elevate, signin};
 
-/// The signals sent to the program that asked for an app that are passed
-/// on to the app: those a person, a shell or `timeout` sends a program.
-const PASSED_ON: [libc::c_int; 6] =
-    [libc::SIGINT, libc::SIGQUIT, libc::SIGTERM, libc::SIGHUP, libc::SIGUSR1, libc::SIGUSR2];
+/// The signals of a terminal's keys, which it sends every process of the
+/// group in front: who asked, the runner and the app.
+const OF_KEYS: [libc::c_int; 2] = [libc::SIGINT, libc::SIGQUIT];
+
+/// The signals a person, a shell or `timeout` sends a program by its
+/// process. They are the app's, whether who asked or the runner was sent
+/// them. A group that was sent one has the app hear it more than once.
+const TO_THE_APP: [libc::c_int; 4] = [libc::SIGTERM, libc::SIGHUP, libc::SIGUSR1, libc::SIGUSR2];
 
 /// The most an [`Order`] takes: more than the kernel lets a program be
 /// started with.
@@ -202,8 +211,9 @@ pub(super) fn ask(found: &Found, command: Option<&str>, args: Vec<OsString>) -> 
     let caught = sysapi::fd::set_nonblocking(&wake, true)
         .and_then(|()| ASKER_SENT.wake_through(wake))
         .and_then(|()| {
-            PASSED_ON
+            OF_KEYS
                 .into_iter()
+                .chain(TO_THE_APP)
                 .filter(|&passed| !signal::ignored_at_start(passed))
                 .try_for_each(|passed| signal::catch(passed, &ASKER_SENT, libc::SA_RESTART))
         })
@@ -270,9 +280,13 @@ fn wait(link: &UnixStream, sent: impl AsFd) -> Result<i32, Fail> {
     }
 }
 
-/// The signals the runner itself was sent since they were last passed on,
-/// in the order of [`PASSED_ON`].
-static RUNNER_SENT: [Caught; PASSED_ON.len()] = [const { Caught::new() }; PASSED_ON.len()];
+/// Which of [`OF_KEYS`], in that order, the runner itself was sent since
+/// who asked last passed it on.
+static KEYS_SENT: [Caught; OF_KEYS.len()] = [const { Caught::new() }; OF_KEYS.len()];
+
+/// The runner was sent one of [`TO_THE_APP`], each of which writes its
+/// number to the pipe [`listen`] waits on.
+static RUNNER_SENT: Caught = Caught::new();
 
 /// How far a run is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -307,9 +321,9 @@ pub(crate) struct Starting<'a> {
 
 impl Drop for Starting<'_> {
     fn drop(&mut self) {
-        // A signal that the group was sent before the app was in it did
-        // not reach the app: it is passed on.
-        for sent in &RUNNER_SENT {
+        // A key's signal that the group was sent before the app was in it
+        // did not reach the app: it is passed on.
+        for sent in &KEYS_SENT {
             sent.take();
         }
     }
@@ -325,12 +339,13 @@ impl Run {
     /// When bundled went away: it would not know the app.
     pub(crate) fn starting(&self, process: u64) -> Result<Starting<'_>, String> {
         let mut stage = locked(&self.stage);
-        if self.link.is_some() {
-            for (passed, sent) in PASSED_ON.into_iter().zip(&RUNNER_SENT) {
-                signal::catch(passed, sent, libc::SA_RESTART)
-                    .map_err(|e| format!("its signals: {}", util::strip_os_error(&e)))?;
-            }
-        }
+        // The keys of a terminal reach a runner that somebody asked for:
+        // one a desktop started is in a session of its own.
+        let keys = OF_KEYS.into_iter().zip(&KEYS_SENT).filter(|_| self.link.is_some());
+        let caught = keys
+            .chain(TO_THE_APP.map(|passed| (passed, &RUNNER_SENT)))
+            .try_for_each(|(passed, sent)| signal::catch(passed, sent, libc::SA_RESTART));
+        caught.map_err(|e| format!("its signals: {}", util::strip_os_error(&e)))?;
         (&self.proof)
             .write_all(protocol::started_line(process).as_bytes())
             .map_err(|_| "bundled, which keeps the apps, went away: run it again".to_string())?;
@@ -356,19 +371,52 @@ impl Run {
     }
 }
 
-/// Passes on to the app each signal that comes on the link, until who
-/// asked ends.
-fn listen(mut input: BufReader<UnixStream>, stage: &Mutex<Stage>) {
-    while let Some(line) = line(&mut input) {
-        let Some(signal) = line.strip_prefix("signal ").and_then(|n| n.parse().ok()) else { break };
-        pass_on(signal, stage);
+/// Passes on to the app each signal that comes on the link, until who asked
+/// ends, and each that the runner itself was sent, which `sent` reads. A
+/// runner with no link has but the second.
+fn listen(link: Option<BufReader<UnixStream>>, sent: impl AsFd, stage: &Mutex<Stage>) {
+    let Some(mut link) = link else {
+        while pass_on_read(&sent, stage) {}
+        return;
+    };
+    loop {
+        // What was read already is taken before waiting.
+        let time = (!link.buffer().is_empty()).then_some(Duration::ZERO);
+        let mut fds =
+            [link.get_ref().as_fd(), sent.as_fd()].map(|waited| PollFd::new(waited, libc::POLLIN));
+        match poll(&mut fds, time) {
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+            Ok(_) => {}
+        }
+        let [said, signalled] = fds.map(|fd| fd.revents() != 0);
+        if signalled {
+            pass_on_read(&sent, stage);
+        }
+        if said || time.is_some() {
+            let line = line(&mut link);
+            let signal = line.and_then(|line| line.strip_prefix("signal ")?.parse().ok());
+            let Some(signal) = signal else { break };
+            pass_on(signal, stage);
+        }
     }
     hang_up(stage);
 }
 
-/// Sends the app `signal`, which the program that asked was sent. When all
-/// the group was, as by a terminal's Ctrl+C, the runner was too, and the
-/// app has it already if it is in the group still.
+/// Waits for signals the runner was sent, and passes them on. Whether more
+/// may come.
+fn pass_on_read(sent: impl AsFd, stage: &Mutex<Stage>) -> bool {
+    let mut signals = [0u8; 16];
+    let read = elevate::read_some(&sent, &mut signals);
+    for &signal in &signals[..read] {
+        pass_on(signal.into(), stage);
+    }
+    read > 0
+}
+
+/// Sends the app `signal`, which the program that asked was sent, or the
+/// runner. A key's reaches all the group, so the app has one already that
+/// the runner was sent too, if it is in the group still.
 fn pass_on(signal: libc::c_int, stage: &Mutex<Stage>) {
     let stage = locked(stage);
     match *stage {
@@ -378,8 +426,8 @@ fn pass_on(signal: libc::c_int, stage: &Mutex<Stage>) {
         }
         Stage::Runs(app) => {
             let Ok(app) = i32::try_from(app) else { return };
-            let at = PASSED_ON.iter().position(|&passed| passed == signal);
-            let runner_too = at.is_some_and(|at| RUNNER_SENT[at].take());
+            let at = OF_KEYS.iter().position(|&key| key == signal);
+            let runner_too = at.is_some_and(|at| KEYS_SENT[at].take());
             let together = process::group_of(app).is_ok_and(|g| g == process::process_group());
             if !(runner_too && together) {
                 let _ = process::kill(app, signal);
@@ -410,23 +458,35 @@ fn hang_up(stage: &Mutex<Stage>) {
     }
 }
 
-/// `bundle run-started [--no-windows WHY] [--quiet] ID`: the runner of an
-/// app that authd starts, with its proof and its link where
-/// [`signin::start_runner`] puts them.
+/// How authd has a runner's app show its windows.
+#[derive(Debug, Default)]
+pub(super) struct Shows {
+    /// On the desktop authd connects it to, rather than on the one its
+    /// environment names, if any.
+    pub(super) from_authd: bool,
+    /// On none, and why, though it was asked for on one.
+    pub(super) no_windows: Option<String>,
+    /// Behind the window in front.
+    pub(super) quiet: bool,
+}
+
+/// `bundle run-started [--desktop-from-authd] [--no-windows WHY] [--quiet]
+/// ID`: the runner of an app that authd starts, with its proof and its link
+/// where [`signin::start_runner`] puts them.
 pub(super) fn main(args: &mut Args) -> Result<i32, Fail> {
     // First of all, as what is opened next takes the lowest free numbers.
     let proof = sysapi::fd::handed_down(signin::RUNNER_PROOF as RawFd)
         .map_err(|_| usage("bundle run-started is authd's: `bundle run ID` runs an app".into()))?;
     let link = sysapi::fd::handed_down(signin::RUNNER_LINK as RawFd).ok();
-    let mut no_windows = None;
-    let mut quiet = false;
+    let mut shows = Shows::default();
     args.stop_at_operand();
     let id = loop {
         match args.next()? {
-            Some(Arg::Long(l)) if l == "no-windows" => no_windows = Some(args.text()?),
-            Some(Arg::Long(l)) if l == "quiet" => quiet = true,
+            Some(Arg::Long(l)) if l == signin::RUNNER_ASKS => shows.from_authd = true,
+            Some(Arg::Long(l)) if l == "no-windows" => shows.no_windows = Some(args.text()?),
+            Some(Arg::Long(l)) if l == "quiet" => shows.quiet = true,
             Some(Arg::Operand(id)) => break id.to_string_lossy().into_owned(),
-            _ => return Err(usage("bundle run-started [--no-windows WHY] [--quiet] ID".into())),
+            _ => return Err(usage("bundle run-started is authd's: `bundle run ID`".into())),
         }
     };
     // A program that asked and ended is seen at the link's end.
@@ -436,7 +496,7 @@ pub(super) fn main(args: &mut Args) -> Result<i32, Fail> {
         link: link.map(UnixStream::from),
         stage: Arc::new(Mutex::new(Stage::Before)),
     };
-    let result = started(&id, &run, no_windows, quiet);
+    let result = started(&id, &run, shows);
     if run.link.is_none() {
         return result;
     }
@@ -452,26 +512,31 @@ pub(super) fn main(args: &mut Args) -> Result<i32, Fail> {
 }
 
 /// Runs the app `id` for `run`: its exit status.
-fn started(id: &str, run: &Run, no_windows: Option<String>, quiet: bool) -> Result<i32, Fail> {
-    let order = match &run.link {
+fn started(id: &str, run: &Run, shows: Shows) -> Result<i32, Fail> {
+    let (order, input) = match &run.link {
         Some(link) => {
             let link = link.try_clone().map_err(|e| util::failed(&"its link", e))?;
             let mut input = BufReader::new(link);
             let order =
                 Order::read(&mut input).ok_or_else(|| fail("what to run did not come".into()))?;
-            let stage = Arc::clone(&run.stage);
-            std::thread::Builder::new()
-                .name("link".into())
-                .spawn(move || listen(input, &stage))
-                .map_err(|e| util::failed(&"following who asked", e))?;
-            order
+            (order, Some(input))
         }
         // Started by a desktop: out of authd's process group.
         None => {
             let _ = process::new_session();
-            Order { folder: "/".into(), ..Order::default() }
+            (Order { folder: "/".into(), ..Order::default() }, None)
         }
     };
+    // The handler does not wait for room, as the asker's does not.
+    let (sent, wake) = sysapi::fd::pipe().map_err(|e| util::failed(&"a pipe", e))?;
+    sysapi::fd::set_nonblocking(&wake, true)
+        .and_then(|()| RUNNER_SENT.wake_through(wake))
+        .map_err(|e| util::failed(&"its signals", e))?;
+    let stage = Arc::clone(&run.stage);
+    std::thread::Builder::new()
+        .name("signals".into())
+        .spawn(move || listen(input, sent, &stage))
+        .map_err(|e| util::failed(&"following its signals", e))?;
     if order.nice > 0 {
         let _ = process::set_priority(Who::Process(0), order.nice);
     }
@@ -479,7 +544,7 @@ fn started(id: &str, run: &Run, no_windows: Option<String>, quiet: bool) -> Resu
     // that is gone is not where it is.
     let _ = std::env::set_current_dir(&order.folder);
     let (found, said, proof) = found(id, &run.proof)?;
-    let by = By::authd(order.env, no_windows, quiet, proof, run);
+    let by = By::authd(order.env, shows, proof, run);
     run::start_here(&found, &said, order.command.as_deref(), order.args, by)
 }
 
@@ -508,6 +573,9 @@ fn found(id: &str, proof: &UnixStream) -> Result<(Found, Vec<Grant>, BufReader<U
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::process::{CommandExt, ExitStatusExt};
+    use std::sync::atomic::Ordering;
+
     use super::*;
 
     #[test]
@@ -569,18 +637,122 @@ mod tests {
         assert!(wait(&link, &sent).unwrap_err().message.contains("runner"));
     }
 
-    #[test]
-    fn a_signal_reaches_an_app_that_did_not_have_it() {
-        use std::os::unix::process::{CommandExt, ExitStatusExt};
+    /// An app of the test's, and how far its run is: in the runner's own
+    /// group, or in one it leads.
+    fn app(leads: bool) -> (std::process::Child, Mutex<Stage>) {
         let mut sleeper = std::process::Command::new("sleep");
-        // In a group of its own, as an app that leads a job has.
-        let mut app = sleeper.arg("60").process_group(0).spawn().unwrap();
+        if leads {
+            sleeper.process_group(0);
+        }
+        let app = sleeper.arg("60").spawn().unwrap();
         let stage = Mutex::new(Stage::Runs(app.id().into()));
-        pass_on(libc::SIGUSR1, &stage);
-        assert_eq!(app.wait().unwrap().signal(), Some(libc::SIGUSR1));
+        (app, stage)
+    }
+
+    /// The process has one [`KEYS_SENT`], which a test holds while it uses
+    /// it.
+    static KEYS: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn a_runner_keeps_a_key_to_itself_and_has_the_rest_for_the_app() {
+        let _keys = KEYS.lock().unwrap_or_else(PoisonError::into_inner);
+        let caught = || OF_KEYS.into_iter().chain(TO_THE_APP);
+        let saved: Vec<_> = caught().map(|signal| signal::save(signal).unwrap()).collect();
+        let (sent, wake) = sysapi::fd::pipe().unwrap();
+        sysapi::fd::set_nonblocking(&sent, true).unwrap();
+        RUNNER_SENT.wake_through(wake).unwrap();
+        let (proof, bundled) = UnixStream::pair().unwrap();
+        let (link, _asker) = UnixStream::pair().unwrap();
+        let run = Run { proof, link: Some(link), stage: Arc::new(Mutex::new(Stage::Before)) };
+        drop(run.starting(640).unwrap());
+        for signal in caught() {
+            signal::raise(signal).unwrap();
+        }
+        for saved in saved {
+            saved.restore().unwrap();
+        }
+        assert_eq!(KEYS_SENT.each_ref().map(Caught::take), [true; OF_KEYS.len()]);
+        let mut passed = [0; 16];
+        let read = elevate::read_some(&sent, &mut passed);
+        assert_eq!(passed[..read], TO_THE_APP.map(|signal| signal as u8));
+        let said = line(&mut BufReader::new(bundled));
+        assert_eq!(said.as_deref(), protocol::started_line(640).strip_suffix('\n'));
+        assert_eq!(*locked(&run.stage), Stage::Runs(640));
+    }
+
+    #[test]
+    fn a_keys_signal_that_all_were_sent_is_not_passed_on() {
+        let _keys = KEYS.lock().unwrap_or_else(PoisonError::into_inner);
+        let (mut together, stage) = app(false);
+        KEYS_SENT[0].flag().store(true, Ordering::SeqCst);
+        pass_on(libc::SIGINT, &stage);
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(together.try_wait().unwrap().is_none(), "it was sent the key itself");
+        // The next that who asked passes on is one the runner was not sent.
+        pass_on(libc::SIGINT, &stage);
+        assert_eq!(together.wait().unwrap().signal(), Some(libc::SIGINT));
+        // An app that left the group was sent none.
+        let (mut apart, stage) = app(true);
+        KEYS_SENT[0].flag().store(true, Ordering::SeqCst);
+        pass_on(libc::SIGINT, &stage);
+        assert_eq!(apart.wait().unwrap().signal(), Some(libc::SIGINT));
+    }
+
+    #[test]
+    fn the_app_is_sent_what_who_asked_or_the_runner_was() {
+        for signal in TO_THE_APP {
+            for by_runner in [false, true] {
+                let (mut app, stage) = app(false);
+                let (mut link, runners) = UnixStream::pair().unwrap();
+                let (sent, wake) = sysapi::fd::pipe().unwrap();
+                let mut wake = std::io::PipeWriter::from(wake);
+                if by_runner {
+                    wake.write_all(&[signal as u8]).unwrap();
+                } else {
+                    link.write_all(signal_line(signal).as_bytes()).unwrap();
+                }
+                let stage = Arc::new(stage);
+                let listening = Arc::clone(&stage);
+                let listener = std::thread::spawn(move || {
+                    listen(Some(BufReader::new(runners)), sent, &listening);
+                });
+                assert_eq!(app.wait().unwrap().signal(), Some(signal));
+                *locked(&stage) = Stage::Ended;
+                drop(link);
+                listener.join().unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn a_runner_nobody_waits_for_passes_on_what_it_is_sent() {
+        let (mut app, stage) = app(true);
+        let (sent, wake) = sysapi::fd::pipe().unwrap();
+        let mut wake = std::io::PipeWriter::from(wake);
+        let listener = std::thread::spawn(move || listen(None, sent, &stage));
+        wake.write_all(&[libc::SIGTERM as u8]).unwrap();
+        assert_eq!(app.wait().unwrap().signal(), Some(libc::SIGTERM));
+        drop(wake);
+        listener.join().unwrap();
+    }
+
+    #[test]
+    fn an_app_hangs_up_when_who_asked_ends() {
+        let (mut app, stage) = app(true);
+        let (link, runners) = UnixStream::pair().unwrap();
+        let (sent, _wake) = sysapi::fd::pipe().unwrap();
+        drop(link);
+        listen(Some(BufReader::new(runners)), sent, &stage);
+        assert_eq!(app.wait().unwrap().signal(), Some(libc::SIGHUP));
+    }
+
+    #[test]
+    fn nothing_is_sent_to_a_process_that_took_an_app_s_number() {
+        let (mut app, stage) = app(true);
+        app.kill().unwrap();
         *locked(&stage) = Stage::Ended;
-        // Nothing is sent to a process that took its number.
-        pass_on(libc::SIGKILL, &stage);
+        pass_on(libc::SIGTERM, &stage);
         hang_up(&stage);
+        assert_eq!(app.wait().unwrap().signal(), Some(libc::SIGKILL));
     }
 }
