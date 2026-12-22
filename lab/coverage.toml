@@ -291,6 +291,7 @@ sessiond = ["console/graphical-sign-in"]
 sysupdate-stage = ["journeys/updates", "updates/updater"]
 timerd = ["services/timers", "updates/server-on-dukovo", "web-console/services"]
 tune = ["system/tune"]
+tune-battery = ["laptop/drain-idle"]
 valkey = ["journeys/updates", "services/valkey"]
 website-count = ["web-console/websites"]
 
