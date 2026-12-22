@@ -27,7 +27,9 @@ const nameOf = (image) => image.names[0] ?? '(no name)';
 
 /** The rules of `trust` as `[where, what]`. */
 function ruleWords(rule) {
-  const where = rule.scope === 'default' || rule.scope.startsWith('*') ? 'Any registry' : rule.scope;
+  // A rule for a whole kind of place that is no registry has no scope.
+  const where = rule.scope === 'default' || rule.scope.startsWith('*') ? 'Any registry'
+    : rule.scope || `Anything from ${rule.transport}`;
   // Podman writes N/A for a rule whose key it cannot name.
   const named = rule.keys.filter((key) => key !== 'N/A');
   const keys = named.length > 0 ? ` ${named.join(', ')}` : '';

@@ -59,6 +59,7 @@ const CRATES = {
   'super::apps': `${ACTIONS}apps.rs`,
   'super::backups': `${ACTIONS}backups.rs`,
   'super::metrics': `${ACTIONS}metrics.rs`,
+  'super::service': `${ACTIONS}service.rs`,
   'super::snapshots': `${ACTIONS}snapshots.rs`,
   'super::trial': `${ACTIONS}trial.rs`,
 };

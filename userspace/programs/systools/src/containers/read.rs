@@ -6,6 +6,8 @@
 //! inspect`, `stats` and `top`.
 
 use std::collections::BTreeMap;
+use std::thread;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
@@ -17,6 +19,10 @@ use crate::util::{self, Fail, fail};
 /// The columns `processes` asks Podman's `top` for. The command comes
 /// last, as it alone holds spaces.
 const COLUMNS: [&str; 6] = ["pid", "user", "pcpu", "rss", "etime", "args"];
+
+/// How long the first two figures of a [`Meter`] are apart: long enough for
+/// a use to show, and short enough for someone who waits for the answer.
+const FIRST_SPAN: Duration = Duration::from_millis(500);
 
 /// Whether the store is the machine's: root's own, whose containers name
 /// who asked for them.
@@ -166,8 +172,15 @@ pub fn env(podman: &Podman, container: &str, json: bool) -> Result<(), Fail> {
 struct Figures {
     #[serde(rename = "ContainerID")]
     container_id: String,
+    /// The use of the processors since the container started, in percent of
+    /// one: `--no-stream` has no figures from before to compare with.
     #[serde(rename = "CPU")]
     cpu: f64,
+    /// The processor time used so far, and when that was read, both in
+    /// nanoseconds.
+    #[serde(rename = "CPUNano")]
+    cpu_nano: u64,
+    system_nano: u64,
     mem_usage: u64,
     mem_limit: u64,
     #[serde(deserialize_with = "nullable")]
@@ -208,11 +221,41 @@ fn figures(text: &[u8]) -> Result<Vec<Figures>, Fail> {
         .collect()
 }
 
-/// The row for `figures`, with the processes limit `limit`.
-fn usage_row(figures: Figures, limit: Option<i64>) -> Usage {
+/// The processor time each container had used, and when: what its use now
+/// is measured from.
+#[derive(Debug, Default)]
+pub struct Meter {
+    before: BTreeMap<String, (u64, u64)>,
+}
+
+impl Meter {
+    /// Keeps the figures of `now` in place of those of before.
+    fn keep(&mut self, now: &[Figures]) {
+        self.before = now
+            .iter()
+            .map(|one| (one.container_id.clone(), (one.cpu_nano, one.system_nano)))
+            .collect();
+    }
+
+    /// The use of the processors since the figures of before, in percent of
+    /// one. A container that has none, or that started again since and
+    /// counts from 0, gives the use since its start.
+    fn percent(&self, now: &Figures) -> f64 {
+        let since = self.before.get(&now.container_id).and_then(|&(cpu, system)| {
+            let used = now.cpu_nano.checked_sub(cpu)?;
+            let passed = now.system_nano.checked_sub(system).filter(|&passed| passed > 0)?;
+            Some(Duration::from_nanos(used).div_duration_f64(Duration::from_nanos(passed)) * 100.0)
+        });
+        since.unwrap_or(now.cpu)
+    }
+}
+
+/// The row for `figures`, with the processor use `cpu_percent` and the
+/// processes limit `limit`.
+fn usage_row(figures: Figures, cpu_percent: f64, limit: Option<i64>) -> Usage {
     Usage {
         id: figures.container_id,
-        cpu_percent: figures.cpu,
+        cpu_percent,
         memory_bytes: figures.mem_usage,
         memory_limit: figures.mem_limit,
         net_in: figures.network.values().map(|traffic| traffic.rx_bytes).sum(),
@@ -224,15 +267,35 @@ fn usage_row(figures: Figures, limit: Option<i64>) -> Usage {
     }
 }
 
-/// The use of `container`, or of every running container.
-pub fn usage(podman: &Podman, container: Option<&str>) -> Result<Vec<Usage>, Fail> {
+/// Podman's figures for `container`, or for every running container.
+fn figures_now(podman: &Podman, container: Option<&str>) -> Result<Vec<Figures>, Fail> {
     // `--format json` rounds each figure to a human size; the template
     // gives Podman's own numbers. `--no-reset` keeps it from clearing
     // the screen.
     let mut args =
         vec!["stats", "--no-stream", "--no-reset", "--format", "{{json .ContainerStats}}"];
     args.extend(container);
-    let figures = figures(&podman.output(&args)?)?;
+    figures(&podman.output(&args)?)
+}
+
+/// The use of `container`, or of every running container, with that of the
+/// processors since the figures `meter` keeps, which these replace. One
+/// that keeps none yet is given some first, [`FIRST_SPAN`] before.
+pub fn usage(
+    podman: &Podman,
+    container: Option<&str>,
+    meter: &mut Meter,
+) -> Result<Vec<Usage>, Fail> {
+    if meter.before.is_empty() {
+        let first = figures_now(podman, container)?;
+        if !first.is_empty() {
+            meter.keep(&first);
+            thread::sleep(FIRST_SPAN);
+        }
+    }
+    let figures = figures_now(podman, container)?;
+    let percents: Vec<f64> = figures.iter().map(|one| meter.percent(one)).collect();
+    meter.keep(&figures);
     let found: Vec<String> = figures.iter().map(|one| one.container_id.clone()).collect();
     // A container removed since `stats` fails the inspect, and the rows
     // then go without their limits.
@@ -244,16 +307,17 @@ pub fn usage(podman: &Podman, container: Option<&str>) -> Result<Vec<Usage>, Fai
         .collect();
     Ok(figures
         .into_iter()
-        .map(|one| {
+        .zip(percents)
+        .map(|(one, percent)| {
             let limit = limits.get(&one.container_id).copied();
-            usage_row(one, limit)
+            usage_row(one, percent, limit)
         })
         .collect())
 }
 
 /// `containers stats`.
 pub fn stats(podman: &Podman, json: bool) -> Result<(), Fail> {
-    let rows = usage(podman, None)?;
+    let rows = usage(podman, None, &mut Meter::default())?;
     output::answer(json, &rows, || {
         let rows: Vec<Vec<String>> = rows
             .iter()
@@ -325,11 +389,31 @@ mod tests {
 {"ContainerID":"4567","Network":null}
 "#;
         let rows: Vec<Usage> =
-            figures(text).unwrap().into_iter().map(|one| usage_row(one, Some(64))).collect();
+            figures(text).unwrap().into_iter().map(|one| usage_row(one, 0.5, Some(64))).collect();
         assert_eq!(rows.len(), 2);
         assert_eq!((rows[0].net_in, rows[0].net_out, rows[0].processes), (11, 22, 2));
         assert_eq!((rows[0].memory_bytes, rows[0].processes_limit), (1_048_576, Some(64)));
         assert_eq!((rows[1].net_in, rows[1].processes), (0, 0));
+    }
+
+    #[test]
+    fn the_processor_use_is_that_since_the_last_figures() {
+        let one = |cpu_nano, system_nano| Figures {
+            container_id: "0123".into(),
+            cpu: 0.04,
+            cpu_nano,
+            system_nano,
+            ..Figures::default()
+        };
+        let mut meter = Meter::default();
+        assert_eq!(meter.percent(&one(9, 9)).to_string(), "0.04", "none are kept yet");
+        meter.keep(&[one(1_000_000_000, 60_000_000_000)]);
+        // 7.5 s of processor time in 5 s: one processor and a half.
+        assert_eq!(meter.percent(&one(8_500_000_000, 65_000_000_000)).to_string(), "150");
+        assert_eq!(meter.percent(&one(1_000_000_000, 65_000_000_000)).to_string(), "0");
+        // It started again and counts from 0, or no time has passed.
+        assert_eq!(meter.percent(&one(5, 65_000_000_000)).to_string(), "0.04");
+        assert_eq!(meter.percent(&one(2_000_000_000, 60_000_000_000)).to_string(), "0.04");
     }
 
     #[test]

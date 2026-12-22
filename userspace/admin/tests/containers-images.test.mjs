@@ -39,6 +39,7 @@ test('the disk use and the signature rules are read-only cards', async (context)
   assert.match(text, /ghcr\.io\/exampleSigned by sigstore key example\.pub/);
   assert.match(text, /r\.io\/aSigned by GPG key 0123ABCD/);
   assert.match(text, /r\.io\/bSigned by sigstore key(?! N\/A)/);
+  assert.match(text, /Anything from docker-daemonAccept any image/);
   assert.match(text, /Changed with podman image trust set; see Containers in the handbook\./);
 });
 

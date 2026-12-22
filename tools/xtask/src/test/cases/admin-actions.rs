@@ -404,7 +404,7 @@ fn actions_of(list: &Value) -> Result<Vec<Action>, String> {
         }
         let admin = match row["runs"].as_str() {
             Some("as-administrator") => true,
-            Some("as-the-person") => false,
+            Some("as-the-person" | "in-session") => false,
             _ => return Err(format!("{id} says no one runs it: {}", row["runs"])),
         };
         let route = row["tests"]["route"]

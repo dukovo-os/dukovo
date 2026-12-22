@@ -130,7 +130,9 @@ after: a stop of a stopped container prints *{"changed": false}* and exits
 *stats*
 	An array of *id*, *cpu_percent*, *memory_bytes*, *memory_limit*,
 	*net_in*, *net_out*, *block_read*, *block_write*, *processes* and
-	*processes_limit*.
+	*processes_limit*. *cpu_percent* is the use now, in percent of one
+	processor: over half a second for *stats* and the first line of
+	*follow*, and since the line before for its later ones.
 
 *inspect*
 	The fields of *list*, with *command*, *entrypoint*, *working_dir*,

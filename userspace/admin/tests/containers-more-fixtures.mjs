@@ -56,6 +56,9 @@ export const trust = () => [
   {
     transport: 'repository', scope: 'r.io/b', type: 'sigstoreSigned', keys: ['N/A'],
   },
+  {
+    transport: 'docker-daemon', scope: '', type: 'accept', keys: [],
+  },
 ];
 
 export const flaws = () => ({

@@ -61,8 +61,8 @@ pub(in crate::authd) struct Follow {
     name: String,
     /// The console session that asked for it.
     session: String,
-    /// Whether it runs as root.
-    elevated: bool,
+    /// What it shows, when it runs as root.
+    of_root: Option<&'static str>,
     /// When it was hung up.
     hung_up: Option<Instant>,
     /// Whether it was killed.
@@ -76,7 +76,7 @@ impl Follow {
     /// which ends within a second of its session's lock, or one that was
     /// hung up, until it is killed or gone.
     pub(super) fn watched(&self) -> bool {
-        (self.elevated || self.hung_up.is_some()) && !self.killed
+        (self.of_root.is_some() || self.hung_up.is_some()) && !self.killed
     }
 }
 
@@ -231,7 +231,7 @@ impl Authd {
         let follow = Follow {
             name,
             session: session.to_string(),
-            elevated,
+            of_root: elevated.then(|| of_root(what)),
             hung_up: None,
             killed: false,
             reaped: false,
@@ -304,7 +304,7 @@ impl Authd {
                 None => {
                     let why = match live.get(&follow.session) {
                         None => "the console session ended",
-                        Some(_) if !follow.elevated => continue,
+                        Some(_) if follow.of_root.is_none() => continue,
                         Some(session) => match session.unlocked {
                             Some(until) if until > now => continue,
                             Some(_) => "the console's unlock ran out",
@@ -312,9 +312,9 @@ impl Authd {
                         },
                     };
                     signal_command(process, libc::SIGHUP);
-                    if follow.elevated {
+                    if let Some(what) = follow.of_root {
                         audit!(
-                            "{}'s follow as an administrator, process {process}, ended: {why}",
+                            "{}'s follow of {what}, process {process}, ended: {why}",
                             follow.name
                         );
                     }
@@ -411,10 +411,10 @@ mod tests {
     #[test]
     fn a_follow_that_ended_is_forgotten_and_a_hung_up_one_kept_until_it_is_killed() {
         let mut state = super::super::State::default();
-        let follow = |elevated, hung_up: Option<Instant>| Follow {
+        let follow = |elevated: bool, hung_up: Option<Instant>| Follow {
             name: "chase".into(),
             session: "s".into(),
-            elevated,
+            of_root: elevated.then_some("the whole log"),
             hung_up,
             killed: false,
             reaped: false,
