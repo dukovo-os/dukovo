@@ -20,8 +20,9 @@
 //!   requests, their progress and cancels, and the subscriptions.
 //!
 //! Everything a client can grow has a named maximum, past which it gets an
-//! error. The unit tests are in each module, and the fuzz target
-//! `mcp-messages` gives a connection any bytes.
+//! error or is not read from until it has read what waits for it. The unit
+//! tests are in each module, and the fuzz target `mcp-messages` gives a
+//! connection any bytes and holds it to each maximum.
 
 #![forbid(unsafe_code)]
 
@@ -29,6 +30,9 @@ pub mod cache;
 pub mod connection;
 pub mod content;
 pub mod elicit;
+mod listed;
+mod outbox;
+mod overlong;
 pub mod page;
 pub mod progress;
 pub mod prompt;

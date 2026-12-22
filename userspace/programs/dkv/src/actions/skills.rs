@@ -129,6 +129,16 @@ fn sizes(shown: &str, count: usize, bytes: u64, findings: &mut Findings) {
 /// skill's files reach a client's model as a description does.
 fn texts(shown: &str, files: &[(&str, Vec<u8>)], findings: &mut Findings) {
     for (path, bytes) in files {
+        if hides_characters(path) {
+            findings.push(Finding::refuses(
+                "skill-characters",
+                format!(
+                    "{shown} has a file whose name holds a character that does not show: \
+                     `{}`. Rename it: a client is told the names.",
+                    path.escape_debug()
+                ),
+            ));
+        }
         let Ok(text) = std::str::from_utf8(bytes) else { continue };
         if text.split(['\n', '\r', '\t']).any(hides_characters) {
             findings.push(Finding::refuses(

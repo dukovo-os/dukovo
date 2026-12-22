@@ -36,6 +36,8 @@ enum DraftCommand {
     SendLocal(u64),
     /// Removes the draft for good.
     Discard(u64),
+    /// Puts the draft back as a load of them all does, which names none.
+    Load(u64),
     Sent,
 }
 
@@ -47,6 +49,7 @@ impl Commands for DraftCommand {
             DraftCommand::SendUnsaid(_) => "draft.send-unsaid",
             DraftCommand::SendLocal(_) => "draft.send-local",
             DraftCommand::Discard(_) => "draft.discard",
+            DraftCommand::Load(_) => "draft.load",
             DraftCommand::Sent => "draft.sent",
         }
     }
@@ -93,6 +96,11 @@ impl Model for Drafts {
             DraftCommand::Discard(key) => {
                 self.drafts.remove(&key.to_string());
                 cx.removed(key);
+                cx.undo(DraftCommand::Load(key));
+            }
+            DraftCommand::Load(key) => {
+                self.drafts.insert(key.to_string(), 1);
+                cx.touched_all();
             }
             DraftCommand::Sent => {}
         }
@@ -115,6 +123,11 @@ enum MailCommand {
     News,
     /// Removes the draft of the key.
     Clean(u64),
+    /// Removes it by a command that says so, in a chain apart.
+    CleanApart(u64),
+    Purge(u64),
+    /// As a timer does: writes the window's note to the draft of the key.
+    Autosave(u64),
 }
 
 impl Commands for MailCommand {
@@ -129,13 +142,19 @@ impl Commands for MailCommand {
             MailCommand::Help => "mail.help",
             MailCommand::News => "mail.news",
             MailCommand::Clean(_) => "mail.clean",
+            MailCommand::CleanApart(_) => "mail.clean-apart",
+            MailCommand::Purge(_) => "mail.purge",
+            MailCommand::Autosave(_) => "mail.autosave",
         }
     }
 
     fn attributes(&self) -> Attributes {
         match self {
             MailCommand::Send(_) => Attributes::new().uses(&[uses::NETWORK_OUTBOUND]),
-            MailCommand::Retry(_) | MailCommand::News => Attributes::new().internal(),
+            MailCommand::Retry(_) | MailCommand::News | MailCommand::Autosave(_) => {
+                Attributes::new().internal()
+            }
+            MailCommand::Purge(_) => Attributes::new().destructive(),
             MailCommand::Site | MailCommand::Help => Attributes::new().uses(&[uses::LINK_OPEN]),
             _ => Attributes::new(),
         }
@@ -179,8 +198,12 @@ impl Component for Mail {
             }
             MailCommand::Note(note) => self.note = note,
             MailCommand::Help => cx.run_next(MailCommand::SiteUnsaid),
-            MailCommand::Clean(key) => {
+            MailCommand::Clean(key) | MailCommand::Purge(key) => {
                 cx.send(&self.drafts, DraftCommand::Discard(key));
+            }
+            MailCommand::CleanApart(key) => cx.run_apart(MailCommand::Purge(key)),
+            MailCommand::Autosave(key) => {
+                cx.send(&self.drafts, DraftCommand::Write(key));
             }
             MailCommand::Site | MailCommand::SiteUnsaid | MailCommand::News => {
                 cx.open_url(&Url::parse("https://mail.example/help").expect("an address"));
@@ -303,17 +326,60 @@ fn a_chain_s_record_has_the_commands_it_was_not_asked_about() {
 }
 
 #[test]
+fn so_has_that_of_a_chain_that_sets_one_going_apart() {
+    let mut app = TestApp::new(mail_app());
+    app.run(DraftCommand::Write(1));
+    let mut stricter = |origin| {
+        app.send_as(MailCommand::CleanApart(1), origin);
+        let chain = app.chains().into_iter().rfind(|chain| chain.first == "mail.clean-apart");
+        (chain.unwrap().stricter, app.stored::<Drafts>().drafts.len())
+    };
+    // The client is refused it in the chain apart as in its own.
+    assert_eq!(stricter(terminal()), (vec!["mail.purge"], 1));
+    // A test in which the person runs it finds what a client would be.
+    assert_eq!(stricter(Origin::Person), (vec!["mail.purge", "draft.discard"], 0));
+}
+
+/// The texts of the drafts' marked keys.
+fn marked_drafts(app: &mut TestApp) -> Vec<Option<String>> {
+    app.marks::<Drafts>().into_iter().map(|mark| mark.key).collect()
+}
+
+#[test]
+fn an_undo_that_loads_all_the_drafts_brings_a_mark_back_in_the_file_too() {
+    let mut app = TestApp::new(mail_app());
+    app.send_as(DraftCommand::Write(3), terminal());
+    app.run(DraftCommand::Discard(3));
+    assert_eq!(marked_drafts(&mut app), []);
+    app.press("Ctrl+Z");
+    assert_eq!(marked_drafts(&mut app), [Some("3".to_owned())]);
+    let mut app = app.restarted(Ending::Quit, mail_app());
+    assert_eq!(marked_drafts(&mut app), [Some("3".to_owned())]);
+}
+
+#[test]
+#[should_panic(expected = "met a mark of Client(\"Terminal\"), and `mail.note`, which began")]
+fn a_draft_saved_from_a_window_a_client_changed_is_the_client_s_in_the_next_run() {
+    let mut app = TestApp::new(mail_app());
+    app.send_as(MailCommand::Note(5), terminal());
+    app.send_as(MailCommand::Autosave(3), Origin::App);
+    app.run(DraftCommand::Write(4));
+    assert_eq!(marked_drafts(&mut app), [Some("3".to_owned())]);
+    let mut app = app.restarted(Ending::Quit, mail_app());
+    assert_eq!(marked_drafts(&mut app), [Some("3".to_owned())]);
+    app.send_as(MailCommand::Retry(4), Origin::App);
+    app.send_as(MailCommand::Retry(3), Origin::App);
+}
+
+#[test]
 fn a_draft_s_mark_ends_with_it_in_the_file_too() {
     let mut app = TestApp::new(mail_app());
     app.send_as(DraftCommand::Write(3), terminal());
     app.send_as(DraftCommand::Write(4), terminal());
     app.run(DraftCommand::Discard(3));
-    let keys = |app: &mut TestApp| -> Vec<Option<String>> {
-        app.marks::<Drafts>().into_iter().map(|mark| mark.key).collect()
-    };
-    assert_eq!(keys(&mut app), [Some("4".to_owned())]);
+    assert_eq!(marked_drafts(&mut app), [Some("4".to_owned())]);
     let mut app = app.restarted(Ending::Quit, mail_app());
-    assert_eq!(keys(&mut app), [Some("4".to_owned())]);
+    assert_eq!(marked_drafts(&mut app), [Some("4".to_owned())]);
 }
 
 #[test]

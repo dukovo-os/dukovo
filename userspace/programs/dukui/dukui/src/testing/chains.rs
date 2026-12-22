@@ -46,7 +46,9 @@ pub struct ChainRecord {
     /// identifier in its `uses`, that the first lacks, or `confirm` with a
     /// question the person was not asked. A client's or a page's chain is
     /// refused them. None when the first is `internal`, which no script,
-    /// client or page can send.
+    /// client or page can send. A chain set going apart is held to the
+    /// first command of the one that did it too, but for the identifiers,
+    /// and the records of both name what is stricter than that.
     pub stricter: Vec<&'static str>,
 }
 
@@ -59,7 +61,7 @@ pub struct ChainMark {
     /// The first command of the chain that left it.
     pub first: String,
     /// The text of the key it is on, or none on a whole model or
-    /// component.
+    /// component, and for one that a `Sender` handed on.
     pub key: Option<String>,
     /// The command that changed it.
     pub command: String,

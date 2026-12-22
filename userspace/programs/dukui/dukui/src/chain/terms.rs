@@ -32,6 +32,12 @@ impl Terms {
         Terms { attributes: *attributes, asks: None }
     }
 
+    /// The terms of a command with no mark: every mark of another is
+    /// stricter.
+    pub(super) fn plain() -> Terms {
+        Terms::of_attributes(&Attributes::new())
+    }
+
     /// Whether no person, script or client can send the command.
     pub(super) fn is_internal(&self) -> bool {
         self.attributes.internal
@@ -65,9 +71,11 @@ impl Terms {
     }
 
     /// Whether no one is asked about a client's call of the command: a
-    /// `view` command that sends nothing out of the app.
+    /// `view` command that is not marked `always_ask`, sends nothing out of
+    /// the app and uses nothing that is always asked about.
     fn is_unasked(&self) -> bool {
-        self.attributes.view && !self.declares().any(|used| uses::SENDING.contains(&used))
+        let guarded = self.declares().next().is_some();
+        self.attributes.view && !self.attributes.always_ask && !guarded
     }
 
     /// Whether both commands' `uses` name the same.
@@ -106,6 +114,23 @@ impl Terms {
         }
         let changes = !then.attributes.view && !then.is_internal();
         (self.is_unasked() && changes).then_some(Refusal::Change)
+    }
+
+    /// Why a chain of the app's own may not run a command of `then`, when a
+    /// client's or a page's chain that a command of these terms began set it
+    /// going apart. The marks' card asks about the identifiers `then` uses,
+    /// and the app's own work may change what a `view` command does not.
+    pub(super) fn refusal_apart(&self, then: &Terms) -> Option<Refusal> {
+        if then.attributes.not_scriptable {
+            return Some(Refusal::NotScriptable);
+        }
+        self.stricter_apart(then).map(Refusal::Stricter)
+    }
+
+    /// The mark that makes `then` stricter than these in a chain set going
+    /// apart, where the marks' card asks about its identifiers.
+    pub(super) fn stricter_apart(&self, then: &Terms) -> Option<Stricter> {
+        stricter(self, then).filter(|mark| !matches!(mark, Stricter::Uses(_)))
     }
 
     /// Why a client's or a page's chain that a command of these terms began
@@ -179,10 +204,10 @@ pub(crate) enum Refusal {
     /// A client's or a page's chain reached a use of a sending identifier
     /// for the work of a `local` command.
     Local(&'static str),
-    /// A client's or a page's chain reached a command with a stricter mark
-    /// than its first command's, which waits for a yes of its own. Until
-    /// the actions service shows the card that asks (Phase 23b), no one can
-    /// give it.
+    /// A client's or a page's chain, or one it set going apart, reached a
+    /// command with a stricter mark than its first command's, which waits
+    /// for a yes of its own. Until the actions service shows the card that
+    /// asks (Phase 23b), no one can give it.
     Stricter(Stricter),
     /// A client's or a page's `view` command, which no one is asked about,
     /// reached a change, which someone is. It waits for the same card.

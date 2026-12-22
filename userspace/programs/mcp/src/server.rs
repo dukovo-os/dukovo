@@ -17,7 +17,7 @@ use crate::content::Implementation;
 use crate::prompt::Prompt;
 use crate::protocol::{self, Era, Headers, Reply, Step};
 use crate::resource::{Resource, ResourceTemplate};
-use crate::rpc::{self, Error, Id, Incoming, Message, Refused};
+use crate::rpc::{self, Error, Id, Incoming, MESSAGE_LIMIT, MESSAGE_MAX, Message, Refused};
 use crate::seal::Sealer;
 use crate::skills::{self, Skill};
 use crate::tasks;
@@ -108,15 +108,20 @@ pub trait Server {
         false
     }
 
-    /// What seals a list's cursor. A server that gives none answers every
-    /// list in one page.
-    fn cursors(&self) -> Option<&Sealer> {
-        None
+    /// The longest message taken from a client, in bytes, of which
+    /// [`MESSAGE_LIMIT`] is the most that counts. A client on a pipe may
+    /// have [`OPEN_MAX`](crate::connection::OPEN_MAX) requests of that
+    /// length open at once.
+    fn message_max(&self) -> usize {
+        MESSAGE_MAX
     }
 
-    /// The client's identity, to which a cursor is sealed.
-    fn audience(&self) -> &[u8] {
-        &[]
+    /// What seals a list's cursor, and the client's identity, to which it
+    /// is sealed: with no identity, one client's cursor would open for
+    /// every other. A server that gives none answers every list in one
+    /// page.
+    fn cursors(&self) -> Option<(&Sealer, &[u8])> {
+        None
     }
 
     /// The tools, in the order the list gives them.
@@ -149,6 +154,11 @@ pub trait Server {
     fn skills(&self) -> Vec<Skill> {
         Vec::new()
     }
+}
+
+/// The longest message `server` takes.
+pub(crate) fn message_max(server: &(impl Server + ?Sized)) -> usize {
+    server.message_max().min(MESSAGE_LIMIT)
 }
 
 /// Why a server has no reply to a [`Step`].
@@ -218,13 +228,21 @@ pub struct Exchange<'a> {
     /// The request the server is serving.
     serving: Option<(Id, Era)>,
     refused: Option<Refused>,
+    /// The revision the headers settle.
+    revision: Option<String>,
 }
 
 impl<'a> Exchange<'a> {
-    /// The exchange of `bytes`, which came with `headers` when they came
-    /// by HTTPS.
-    pub fn new(bytes: &[u8], headers: Option<Headers<'a>>) -> Exchange<'a> {
+    /// The exchange of `bytes` with `server`, which came with `headers`
+    /// when they came by HTTPS.
+    pub fn new(
+        server: &(impl Server + ?Sized),
+        bytes: &[u8],
+        headers: Option<Headers<'a>>,
+    ) -> Exchange<'a> {
         let mut exchange = Exchange {
+            // A header that cannot be read is refused with its message.
+            revision: headers.as_ref().and_then(|headers| protocol::settled(headers).ok()),
             headers,
             waiting: VecDeque::new(),
             batch: false,
@@ -233,7 +251,7 @@ impl<'a> Exchange<'a> {
             serving: None,
             refused: None,
         };
-        match rpc::parse(bytes) {
+        match rpc::parse(bytes, message_max(server)) {
             Ok(Incoming::One(message)) => exchange.waiting.push_back(Ok(message)),
             Ok(Incoming::Batch(messages)) => {
                 match protocol::batch(&messages, exchange.headers.as_ref()) {
@@ -301,7 +319,10 @@ impl<'a> Exchange<'a> {
             return;
         };
         let outcome = match reply {
-            Ok(reply) => Ok(protocol::shape(era, server, &reply)),
+            Ok(reply) => {
+                let reply = reply.known_to(era, self.revision.as_deref());
+                Ok(protocol::shape(era, server, &reply))
+            }
             Err(failure) => Err(failure.error(era)),
         };
         self.push(&id, outcome);
@@ -317,13 +338,14 @@ impl<'a> Exchange<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::content::Block;
     use crate::fixtures::{Console, Everything, stateless};
     use crate::tool::ToolResult;
 
     /// The answer to `sent`, with each step answered by `reply`.
     fn run(server: &impl Server, sent: &Value, reply: impl Fn(&Step) -> Reply) -> Answered {
         let text = sent.to_string();
-        let mut exchange = Exchange::new(text.as_bytes(), None);
+        let mut exchange = Exchange::new(server, text.as_bytes(), None);
         loop {
             match exchange.turn(server) {
                 Turn::Need(step) => exchange.answer(server, Ok(reply(&step))),
@@ -333,7 +355,7 @@ mod tests {
     }
 
     fn done(_: &Step) -> Reply {
-        Reply::Tool(ToolResult::value(json!({ "ok": true })))
+        Reply::Tool(ToolResult::value(json!({ "ok": true }), false))
     }
 
     fn asks(id: u64, method: &str, params: &Value) -> Value {
@@ -367,7 +389,7 @@ mod tests {
             (stateless(&json!({ "uri": "a:b" })), rpc::PARAMS),
         ] {
             let text = asks(1, "resources/read", &params).to_string();
-            let mut exchange = Exchange::new(text.as_bytes(), None);
+            let mut exchange = Exchange::new(&server, text.as_bytes(), None);
             assert_eq!(exchange.turn(&server), Turn::Need(Step::Read("a:b".into())));
             exchange.answer(&server, Err(Failure::NoResource("a:b".into())));
             let Turn::Done(answered) = exchange.turn(&server) else {
@@ -376,6 +398,74 @@ mod tests {
             let body = answered.body.expect("an answer");
             assert_eq!(body["error"]["code"], code);
             assert_eq!(body["error"]["data"], json!({ "uri": "a:b" }));
+        }
+    }
+
+    #[test]
+    fn a_link_goes_to_a_client_whose_header_names_a_revision_that_has_links() {
+        let text = asks(1, "tools/call", &json!({ "name": "read" })).to_string();
+        let version = |version: &'static str| Headers {
+            version: Some(version.as_bytes()),
+            ..Headers::default()
+        };
+        for (headers, blocks) in [
+            (Some(version("2025-06-18")), 2),
+            (Some(version("2025-03-26")), 1),
+            (Some(Headers::default()), 1),
+            (None, 1),
+        ] {
+            let mut exchange = Exchange::new(&Console, text.as_bytes(), headers);
+            assert!(matches!(exchange.turn(&Console), Turn::Need(_)));
+            let made = ToolResult::value(json!({}), false).with_link(Resource::default());
+            assert!(matches!(made.content[1], Block::Link(_)));
+            exchange.answer(&Console, Ok(Reply::Tool(made)));
+            let Turn::Done(Answered { body: Some(body), .. }) = exchange.turn(&Console) else {
+                panic!("no answer");
+            };
+            assert_eq!(body["result"]["content"].as_array().map(Vec::len), Some(blocks));
+        }
+    }
+
+    /// A server that takes messages of the most bytes it is given.
+    struct Taking(usize);
+
+    impl Server for Taking {
+        fn about(&self) -> Implementation {
+            Console.about()
+        }
+
+        fn instructions(&self) -> String {
+            Console.instructions()
+        }
+
+        fn capabilities(&self) -> Capabilities {
+            Console.capabilities()
+        }
+
+        fn list_ttl_ms(&self) -> u64 {
+            0
+        }
+
+        fn message_max(&self) -> usize {
+            self.0
+        }
+    }
+
+    #[test]
+    fn a_message_is_as_long_as_the_server_takes_and_the_crate_allows() {
+        for (given, most) in
+            [(100, 100), (MESSAGE_LIMIT, MESSAGE_LIMIT), (usize::MAX, MESSAGE_LIMIT)]
+        {
+            let server = Taking(given);
+            for (length, code) in [(most, None), (most + 1, Some(rpc::INVALID))] {
+                let mut text = asks(1, "ping", &json!({})).to_string();
+                text.push_str(&" ".repeat(length - text.len()));
+                let mut exchange = Exchange::new(&server, text.as_bytes(), None);
+                let Turn::Done(Answered { body: Some(body), .. }) = exchange.turn(&server) else {
+                    panic!("no answer");
+                };
+                assert_eq!(body["error"]["code"].as_i64(), code, "{length} of {given}");
+            }
         }
     }
 }

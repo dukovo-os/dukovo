@@ -11,7 +11,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use manifest::bundle::actions::{DESCRIPTION_MAX, ValueSchema, check_description, pattern};
+use manifest::bundle::actions::{DESCRIPTION_MAX, VALUE, ValueSchema, check_description, pattern};
 use serde_json::{Map, Value, json};
 
 use super::folder::{Argument, Entry, Shape, Type, Variant};
@@ -53,19 +53,23 @@ impl Schemas<'_> {
 
     /// The schema of what a query, or a command marked `returns`, answers:
     /// a value that is no object goes out as `{"value": ..}`, since many
-    /// clients take only an object.
-    pub fn answer(self, ty: &Type) -> Result<ValueSchema, String> {
+    /// clients take only an object. With the schema comes whether the value
+    /// is wrapped so.
+    pub fn answer(self, ty: &Type) -> Result<(ValueSchema, bool), String> {
         let mut used = Used::new();
-        let root = match self.root(ty, &mut used)? {
-            Some(object) => object,
-            None => json!({
-                "type": "object",
-                "properties": {"value": self.of(ty, &mut used)?},
-                "required": ["value"],
-                "additionalProperties": false,
-            }),
+        let (root, wrapped) = match self.root(ty, &mut used)? {
+            Some(object) => (object, false),
+            None => {
+                let object = json!({
+                    "type": "object",
+                    "properties": {VALUE: self.of(ty, &mut used)?},
+                    "required": [VALUE],
+                    "additionalProperties": false,
+                });
+                (object, true)
+            }
         };
-        self.whole(root, used)
+        Ok((self.whole(root, used)?, wrapped))
     }
 
     /// The schema of a value that is an object, written out rather than

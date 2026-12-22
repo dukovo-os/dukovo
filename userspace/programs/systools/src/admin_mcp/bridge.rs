@@ -111,7 +111,7 @@ impl Lines {
 /// taken. What the console answers with no ID, it answers once and at
 /// once, and nothing is to be remembered of it.
 fn asked(line: &[u8]) -> Vec<Id> {
-    match rpc::parse(line) {
+    match rpc::parse(line, MESSAGE_MAX) {
         Ok(Incoming::One(Message::Request { id, .. })) => vec![id],
         Ok(Incoming::One(Message::Notification { .. })) => Vec::new(),
         Ok(Incoming::Batch(messages)) if protocol::batch(&messages, None).is_err() => Vec::new(),

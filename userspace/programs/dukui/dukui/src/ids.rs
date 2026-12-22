@@ -53,7 +53,7 @@ impl StepId {
 }
 
 /// Where a command goes: a component or a model.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) enum Address {
     Instance(InstanceId),
     Model(ModelId),

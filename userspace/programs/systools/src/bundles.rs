@@ -511,7 +511,7 @@ fn check(what: &str) -> Result<i32, Fail> {
 }
 
 /// What of the files `manifest` names `folder` lacks: each program, as
-/// an executable file, and the icon; and each program that would run as
+/// an executable file, the icon, and each skill file as it is listed; and each program that would run as
 /// another system's than the bundle's runtime ([`foreign_programs`]).
 fn missing_files(manifest: &Manifest, folder: &Path) -> Vec<String> {
     let mut missing = Vec::new();
@@ -533,6 +533,27 @@ fn missing_files(manifest: &Manifest, folder: &Path) -> Vec<String> {
         && !folder.join(&icon.0).is_file()
     {
         missing.push(format!("the icon is not at {}", icon.0));
+    }
+    let skills = manifest.actions.iter().flat_map(|actions| &actions.skills);
+    for skill in skills {
+        for file in &skill.files {
+            let path = skill.path_of(file);
+            let whole = folder.join(&path);
+            match fs::symlink_metadata(&whole) {
+                Ok(meta) if meta.is_file() => {
+                    let same = meta.len() == file.size
+                        && fs::read(&whole)
+                            .is_ok_and(|bytes| sums::hex(&sums::sha256(&bytes)) == file.sha256.0);
+                    if !same {
+                        missing.push(format!(
+                            "the skill file {path} is not the one the manifest lists, by its \
+                             size and SHA-256"
+                        ));
+                    }
+                }
+                _ => missing.push(format!("the skill file {path} is not there")),
+            }
+        }
     }
     missing.extend(foreign_programs(manifest, folder));
     missing
@@ -2029,6 +2050,45 @@ mod tests {
         assert_eq!(missing_files(&native, &folder), foreign_programs(&native, &folder));
         fs::write(&program, "#!/bin/sh\n").unwrap();
         assert_eq!(missing_files(&native, &folder), Vec::<String>::new());
+        let _ = fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_skill_file_that_is_not_the_one_listed_is_missed() {
+        let folder =
+            std::env::temp_dir().join(format!("bundle-skill-check-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(folder.join("skills/tool-help")).unwrap();
+        fs::create_dir_all(folder.join("bin")).unwrap();
+        fs::write(folder.join("bin/tool"), "#!/bin/sh\n").unwrap();
+        fs::set_permissions(folder.join("bin/tool"), fs::Permissions::from_mode(0o755)).unwrap();
+        let text = "Helps.\n";
+        let listed = sums::hex(&sums::sha256(text.as_bytes()));
+        let manifest = format!(
+            "{{\"manifest_version\": 2, \"id\": \"org.example.tool\", \"version\": \"1.0\",
+            \"name\": \"Tool\", \"summary\": \"A tool\", \"license\": \"MIT\",
+            \"publisher\": {{ \"name\": \"Example\" }},
+            \"requires_os\": \"1.0\", \"architectures\": [\"x86_64\"],
+            \"programs\": {{ \"tool\": {{ \"path\": {{ \"x86_64\": \"bin/tool\" }} }} }},
+            \"actions\": {{ \"skills\": [ {{ \"name\": \"tool-help\", \"description\": \"Helps.\",
+            \"files\": [ {{ \"path\": \"SKILL.md\", \"sha256\": \"{listed}\", \"size\": 7 }} ] }} ] }} }}"
+        );
+        let manifest = bundle::from_json(&manifest).unwrap();
+        let file = folder.join("skills/tool-help/SKILL.md");
+        let path = "skills/tool-help/SKILL.md";
+        assert_eq!(
+            missing_files(&manifest, &folder),
+            [format!("the skill file {path} is not there")]
+        );
+        let other = [format!(
+            "the skill file {path} is not the one the manifest lists, by its size and SHA-256"
+        )];
+        for wrong in ["Helps!\n", "Helps more.\n"] {
+            fs::write(&file, wrong).unwrap();
+            assert_eq!(missing_files(&manifest, &folder), other, "{wrong}");
+        }
+        fs::write(&file, text).unwrap();
+        assert_eq!(missing_files(&manifest, &folder), Vec::<String>::new());
         let _ = fs::remove_dir_all(&folder);
     }
 

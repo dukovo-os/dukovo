@@ -166,7 +166,12 @@ type = "u64"
 	*long*, *not-scriptable*, *no-merge*, *sensitive*, *private*,
 	*bridge* and *while-locked*. *sensitive* marks a query that returns
 	the person's own content, and the person is asked before each call.
-	*private* keeps a query for the app's own tests.
+	*private* keeps a query for the app's own tests. *local* promises that
+	the work sends nothing out, so that what a client puts in an argument
+	makes no card. The system takes that promise from the sealed image and
+	the Dukovo catalog alone: in any other bundle, the person sees a card
+	for a *local* query or *view* command that would need one without the
+	flag.
 
 *standard*, *icon*, *shortcut*, *global-shortcut*, *gamepad*, *bind*, *range*, *id*
 	The attributes of a command. *gamepad* is its game controller
@@ -376,7 +381,9 @@ uses = ["network.outbound"]
 	commands in such a chain, as in one whose first command is internal.
 
 *ran =* _["id", ..]_
-	The commands of the chain in order from the first, each once.
+	The commands of the chain in order from the first, each once. After
+	them come the stricter ones that a chain reached which it set going
+	apart: a client's call is refused those as its own.
 
 *uses =* _["network.outbound", ..]_
 	What the work of the whole chain used, its tasks among it.
@@ -423,7 +430,8 @@ the build, a *warning* or a *note* does not.
 	that another file declares otherwise.
 
 *prefix-reserved*, *prefix-twice*
-	Error: a prefix is one DukUI keeps (*dukui-reserved*(7)), or two
+	Error: a prefix is one DukUI keeps, or begins with *dukui-*
+	(*dukui-reserved*(7)), or two
 	groups of the app and its libraries have it. A prefix that the last
 	release had is a warning, since DukUI may come to keep one an app
 	has.
@@ -454,8 +462,10 @@ the build, a *warning* or a *note* does not.
 *name-too-long*, *name-shared*, *name-read-two-ways*
 	Error: the name a client calls an action by, _note\_set\_pinned_ for
 	*note.set-pinned*, has more than 44 characters with the app's short
-	name and *\_* in front; is that of another action; or is that of
-	another with the short name and *\_* in front.
+	name and *\_* in front; is that of another action, or with those in
+	front that of a tool of actionsd's own (*apps*, *request\_access*,
+	*call*); or is that of another with the short name and *\_* in
+	front.
 
 *description-too-long*, *description-characters*
 	Error: a description has more than 1000 characters, or the app's own
@@ -501,13 +511,13 @@ the build, a *warning* or a *note* does not.
 	client may call, use a permission that its *uses* leaves out.
 
 *chain-stricter*
-	Warning: a command that a client may call runs another that is
-	*always-ask*, *destructive*, *confirm* or uses a sensor, and is not
-	so itself.
-
-*acts-on-missing*
-	Warning: a command that sends data out or cannot be taken back names
-	nothing it acts on.
+	Warning: a command that a client may call runs another that has a
+	stricter mark than its own: the other is *always-ask* or
+	*destructive* and the first is not; the other's *uses* names
+	*device.camera*, *device.microphone*, *location*, *screen.capture* or
+	*system.elevate* and the first's does not; or the other is *confirm*,
+	which is always said, whatever the first is, since its question is
+	its own.
 
 *kind-unknown*
 	Error: *kinds* in the app's *[actions]* names none of the kinds of
@@ -516,7 +526,8 @@ the build, a *warning* or a *note* does not.
 *skill-file*, *skill-head*, *skill-characters*, *skill-too-big*, *skills-too-big*
 	Error: a skill in _skills_ holds a link or no _SKILL.md_; the head of
 	its _SKILL.md_ gives another name than its folder's, or lists a tool
-	that is not the app's; a file holds a character that does not show;
+	that is not the app's; a file or its name holds a character that does
+	not show;
 	or it has more than 64 files or 1 MiB, or all of them more than 4
 	MiB.
 

@@ -953,6 +953,7 @@ dependencies = [
 name = "consent"
 version = "1.0.0-alpha.1"
 dependencies = [
+ "manifest",
  "serde",
  "serde_json",
 ]

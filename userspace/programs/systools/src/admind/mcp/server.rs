@@ -162,7 +162,7 @@ pub async fn handle(
     bytes: &[u8],
     headers: Option<&Headers<'_>>,
 ) -> Answered {
-    let mut exchange = Exchange::new(bytes, headers.copied());
+    let mut exchange = Exchange::new(&Console, bytes, headers.copied());
     loop {
         match exchange.turn(&Console) {
             Turn::Done(answered) => return answered,

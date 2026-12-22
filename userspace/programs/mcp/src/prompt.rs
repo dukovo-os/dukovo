@@ -61,13 +61,23 @@ impl Prompt {
     }
 }
 
-/// Who says a message of a prompt.
+/// Who says a message of a prompt, or whom a resource is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Role {
     /// The person.
     User,
     /// The client's model.
     Assistant,
+}
+
+impl Role {
+    /// The role as JSON writes it.
+    pub(crate) fn word(self) -> &'static str {
+        match self {
+            Role::User => "user",
+            Role::Assistant => "assistant",
+        }
+    }
 }
 
 /// One message of a prompt.
@@ -82,11 +92,7 @@ pub struct PromptMessage {
 impl PromptMessage {
     /// The message as JSON.
     pub(crate) fn json(&self) -> Value {
-        let role = match self.role {
-            Role::User => "user",
-            Role::Assistant => "assistant",
-        };
-        json!({ "role": role, "content": self.content.json() })
+        json!({ "role": self.role.word(), "content": self.content.json() })
     }
 }
 

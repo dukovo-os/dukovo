@@ -302,7 +302,7 @@ impl TestApp {
 
     /// Has the screen reader ask `action` of the node `id`, described as
     /// `what`, and runs what follows.
-    fn ask(&mut self, id: u32, what: &str, action: Action) {
+    pub(super) fn ask(&mut self, id: u32, what: &str, action: Action) {
         let node = self.tree().node(id).unwrap_or_else(|| panic!("{what} is gone from the window"));
         let (asked, offered, argument) = match action {
             Action::Default => (Asked::Press, Some(Offered::Press), String::new()),

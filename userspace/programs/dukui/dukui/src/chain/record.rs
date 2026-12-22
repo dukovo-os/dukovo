@@ -12,11 +12,13 @@
 #[cfg(feature = "testing")]
 use std::collections::{BTreeMap, BTreeSet};
 #[cfg(feature = "testing")]
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use super::{Chain, Terms};
 #[cfg(feature = "testing")]
 use super::{Mark, stricter};
+#[cfg(feature = "testing")]
+use crate::Origin;
 use crate::command::uses;
 use crate::{Attributes, Text};
 
@@ -79,7 +81,41 @@ impl WorkOf {
 #[cfg(feature = "testing")]
 #[derive(Debug, Default)]
 pub(super) struct Record {
-    seen: Mutex<Seen>,
+    seen: Arc<Mutex<Seen>>,
+    /// The chains that set this one going apart, back to those that the app
+    /// did not begin itself.
+    asked: Vec<Asked>,
+}
+
+/// A chain that someone asked for, who was asked about its first command
+/// alone: what it sets going apart is held to that command too.
+#[cfg(feature = "testing")]
+#[derive(Clone, Debug)]
+struct Asked {
+    first: Terms,
+    seen: Arc<Mutex<Seen>>,
+}
+
+#[cfg(feature = "testing")]
+impl Record {
+    /// This is the record of a chain that `chain` set going apart.
+    pub(super) fn answer_to(&mut self, chain: &Chain) {
+        if chain.origin == Origin::App {
+            self.answer_with(chain);
+        } else {
+            let seen = Arc::clone(&chain.record.seen);
+            self.asked.push(Asked { first: chain.terms.clone(), seen });
+        }
+    }
+
+    /// Whoever asked for what `chain` does asked for this one's work.
+    pub(super) fn answer_with(&mut self, chain: &Chain) {
+        for asked in &chain.record.asked {
+            if !self.asked.iter().any(|kept| Arc::ptr_eq(&kept.seen, &asked.seen)) {
+                self.asked.push(asked.clone());
+            }
+        }
+    }
 }
 
 #[cfg(feature = "testing")]
@@ -94,8 +130,11 @@ pub(crate) struct Seen {
     pub(crate) marks: Vec<(Option<String>, Mark)>,
     pub(crate) canceled: Vec<DialogKind>,
     /// The commands it reached whose marks are stricter than its first
-    /// command's, run or refused.
+    /// command's, run or refused, and those that a chain it set going apart
+    /// did.
     pub(crate) stricter: Vec<&'static str>,
+    /// Those of `stricter` that a chain it set going apart reached.
+    pub(crate) apart: Vec<&'static str>,
     /// What each command's own work used, by its ID.
     pub(crate) own: BTreeMap<&'static str, BTreeSet<&'static str>>,
     /// What the app's code leaves undeclared, each in a sentence.
@@ -115,14 +154,20 @@ impl Chain {
 
     /// Records that the chain reached the command `id` of `terms`, which is
     /// yet to run or be refused. No script, client or page is asked about
-    /// an internal first command, so nothing is stricter than its marks.
+    /// an internal first command, so nothing is stricter than its marks. A
+    /// chain set going apart is held to the first command of the one that
+    /// did it, which has the command in its record as well.
     pub(crate) fn note_reached(&self, id: &'static str, terms: &Terms) {
-        if self.terms.is_internal() || stricter(&self.terms, terms).is_none() {
-            return;
+        if !self.terms.is_internal() && stricter(&self.terms, terms).is_some() {
+            push_new(&mut self.seen().stricter, id);
         }
-        let mut seen = self.seen();
-        if !seen.stricter.contains(&id) {
-            seen.stricter.push(id);
+        for asked in &self.record.asked {
+            if !asked.first.is_internal() && asked.first.stricter_apart(terms).is_some() {
+                push_new(&mut self.seen().stricter, id);
+                let mut seen = asked.seen.lock().unwrap_or_else(PoisonError::into_inner);
+                push_new(&mut seen.stricter, id);
+                push_new(&mut seen.apart, id);
+            }
         }
     }
 
@@ -215,6 +260,13 @@ impl Chain {
     pub(crate) fn note_use(&self, _work: WorkOf, _identifier: &'static str) {}
 
     pub(crate) fn note_canceled(&self, _dialog: DialogKind) {}
+}
+
+#[cfg(feature = "testing")]
+fn push_new(ids: &mut Vec<&'static str>, id: &'static str) {
+    if !ids.contains(&id) {
+        ids.push(id);
+    }
 }
 
 #[cfg(feature = "testing")]

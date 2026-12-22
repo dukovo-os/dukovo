@@ -6,7 +6,8 @@
 
 use serde_json::{Value, json};
 
-use crate::content::{Icon, put_icons, put_text};
+use crate::content::{Icon, put_audience, put_icons, put_text};
+use crate::prompt::Role;
 
 /// A resource, as `resources/list` shows it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -25,6 +26,8 @@ pub struct Resource {
     pub size: Option<u64>,
     /// Its icons.
     pub icons: Vec<Icon>,
+    /// Whom it is for; empty when that is not said.
+    pub audience: Vec<Role>,
 }
 
 impl Resource {
@@ -38,6 +41,7 @@ impl Resource {
             object["size"] = size.into();
         }
         put_icons(&mut object, &self.icons);
+        put_audience(&mut object, &self.audience);
         object
     }
 }
@@ -58,6 +62,8 @@ pub struct ResourceTemplate {
     pub mime_type: Option<String>,
     /// Its icons.
     pub icons: Vec<Icon>,
+    /// Whom it is for; empty when that is not said.
+    pub audience: Vec<Role>,
 }
 
 impl ResourceTemplate {
@@ -68,6 +74,7 @@ impl ResourceTemplate {
         put_text(&mut object, "description", self.description.as_deref());
         put_text(&mut object, "mimeType", self.mime_type.as_deref());
         put_icons(&mut object, &self.icons);
+        put_audience(&mut object, &self.audience);
         object
     }
 }
@@ -124,5 +131,31 @@ mod tests {
             body: Body::Text("hi".into()),
         };
         assert_eq!(text.json(), json!({ "uri": "a:b", "mimeType": "text/plain", "text": "hi" }));
+    }
+
+    #[test]
+    fn a_resource_and_a_template_say_whom_they_are_for() {
+        let audience = vec![Role::User, Role::Assistant];
+        let resource = Resource {
+            uri: "a:b".into(),
+            name: "b".into(),
+            audience: audience.clone(),
+            ..Resource::default()
+        };
+        let annotations = json!({ "audience": ["user", "assistant"] });
+        assert_eq!(
+            resource.json(),
+            json!({ "uri": "a:b", "name": "b", "annotations": annotations })
+        );
+        let template = ResourceTemplate {
+            uri_template: "a:{b}".into(),
+            name: "b".into(),
+            audience,
+            ..ResourceTemplate::default()
+        };
+        assert_eq!(
+            template.json(),
+            json!({ "uriTemplate": "a:{b}", "name": "b", "annotations": annotations })
+        );
     }
 }

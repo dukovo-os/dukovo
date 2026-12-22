@@ -38,7 +38,9 @@ struct Record {
     /// The digest of the commands folder the test ran with.
     folder: String,
     first: &'static str,
-    /// The commands it ran in order from the first, each once.
+    /// The commands it ran in order from the first, each once, and then the
+    /// stricter ones that a chain it set going apart reached, which a
+    /// client's call is refused as if it had run them.
     ran: Vec<&'static str>,
     /// What the whole chain used.
     uses: Vec<&'static str>,
@@ -67,6 +69,11 @@ impl Record {
         }
         if ran.is_empty() {
             return None;
+        }
+        for &command in &seen.apart {
+            if !ran.contains(&command) {
+                ran.push(command);
+            }
         }
         let mut uses = seen.used.clone();
         uses.sort_unstable();
@@ -235,12 +242,26 @@ mod tests {
     use std::rc::Rc;
 
     use super::{COMMANDS, RECORDS, Records, folder_digest, folder_files};
-    use crate::chain::{Chain, WorkOf};
+    use crate::chain::{Chain, Terms, WorkOf};
     use crate::command::uses;
     use crate::testing::TestFolder;
-    use crate::{Attributes, DateTime, Origin};
+    use crate::{Attributes, Commands, DateTime, Origin};
 
     const SENDS: Attributes = Attributes::new().uses(&[uses::NETWORK_OUTBOUND]);
+
+    /// A command of an ID and attributes.
+    #[derive(Clone, Debug, PartialEq)]
+    struct Do(&'static str, Attributes);
+
+    impl Commands for Do {
+        fn id(&self) -> &'static str {
+            self.0
+        }
+
+        fn attributes(&self) -> Attributes {
+            self.1
+        }
+    }
 
     /// A person's Send, whose mail the internal `draft.sent` sends.
     fn chain() -> Chain {
@@ -329,6 +350,25 @@ uses = ["network.outbound"]
 "#
             )
         );
+    }
+
+    #[test]
+    fn a_record_has_the_stricter_command_of_a_chain_set_going_apart() {
+        let app = app();
+        let records = Records::of(app.path(), false, false).unwrap();
+        let asked = Chain::new(Origin::Person, "mail.send", &Attributes::new());
+        asked.note_command("mail.send");
+        for (id, attributes) in
+            [("draft.sent", Attributes::new()), ("draft.clear", Attributes::new().destructive())]
+        {
+            let then = Do(id, attributes);
+            let apart = asked.apart(&then, "mail.send", DateTime::UNIX_EPOCH);
+            apart.note_reached(id, &Terms::of(&then));
+        }
+        records.leave(&asked);
+        let left = left(app.path());
+        assert_eq!(left.len(), 1);
+        assert!(left[0].1.contains("ran = [\"mail.send\", \"draft.clear\"]"), "{}", left[0].1);
     }
 
     #[test]

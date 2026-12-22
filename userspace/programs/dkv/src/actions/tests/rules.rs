@@ -111,6 +111,11 @@ fn of_the_folder() -> Vec<Breaks> {
             vec![group("edit", &command("sort", ""))],
         ),
         breaks(
+            "error[prefix-reserved]",
+            "The command group `dukui-standard-edit` has a prefix DukUI keeps",
+            vec![group("dukui-standard-edit", &command("sort", ""))],
+        ),
+        breaks(
             "warning[prefix-reserved]",
             "The command group `edit` has a prefix DukUI keeps",
             vec![
@@ -371,12 +376,6 @@ fn of_the_tests() -> Vec<Breaks> {
             "a stricter mark than its own: `confirm`, `location`",
             &strict("flags = [\"confirm\"]\nuses = [\"location\"]"),
             ("note.tidy", ran),
-        ),
-        tested(
-            "warning[acts-on-missing]",
-            "the app's `acts_on` adds nothing for it",
-            &command("empty", "flags = [\"destructive\"]"),
-            ("note.empty", "acts-on = [\"note.tidy\"]\n"),
         ),
     ]
 }

@@ -11,7 +11,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
-use manifest::bundle::actions::{ALWAYS_ASKED, ActionKind, Risk, SENDING, ValueSchema, tool_name};
+use manifest::bundle::actions::{
+    ALWAYS_ASKED, ActionKind, Risk, SENDING, STANDARD_LABEL, ValueSchema, client_may_send_standard,
+    tool_name,
+};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
@@ -26,6 +29,9 @@ const RESERVED: &str = include_str!("../../../dukui/interface/reserved.toml");
 pub(super) struct Reserved {
     /// The prefixes no group of an app's may take.
     pub prefixes: Vec<String>,
+    /// What no group's prefix may begin with.
+    #[serde(rename = "message-ids")]
+    pub message_ids: String,
     /// The standard commands' names, by group.
     pub standard: BTreeMap<String, Vec<String>>,
 }
@@ -44,15 +50,6 @@ impl Reserved {
         self.standard.iter().find(|(_, names)| holds(names)).map(|(group, _)| group.as_str())
     }
 }
-
-/// The standard commands that scripts and clients may send, besides the
-/// media ones: they do what the app's own commands do. The others belong to
-/// the person's hands, such as Paste, or to their window, such as Close.
-const OFFERED: [&str; 7] = ["New", "Save", "Revert", "Delete", "Duplicate", "Rename", "Refresh"];
-
-/// The media commands a client may not send: one opens a menu, and two
-/// carry items that the app's own control makes.
-const MEDIA_KEPT: [&str; 3] = ["ChooseOutput", "SetQueue", "InsertInQueue"];
 
 /// The icons DukUI gives the standard commands a client may send, by their
 /// names; one that is not here has none unless the app names one.
@@ -78,6 +75,8 @@ pub(super) struct Offered<'a> {
     pub input: ValueSchema,
     /// Of its answer; a prompt has none.
     pub output: Option<ValueSchema>,
+    /// Whether the answer is no object and `output` wraps it.
+    pub output_wrapped: bool,
     pub scriptable: bool,
 }
 
@@ -101,7 +100,7 @@ pub(super) fn offered<'a>(
             for (key, entry) in entries.iter().filter(|(_, entry)| !entry.has("private")) {
                 let id = format!("{}.{key}", group.prefix);
                 match schemas_of(kind, entry, schemas) {
-                    Ok((input, output)) => found.push(Offered {
+                    Ok((input, output, output_wrapped)) => found.push(Offered {
                         kind,
                         group,
                         entry,
@@ -110,6 +109,7 @@ pub(super) fn offered<'a>(
                         id,
                         input,
                         output,
+                        output_wrapped,
                         scriptable: is_scriptable(kind, entry, schemas),
                     }),
                     Err(why) => failed.push((id, why)),
@@ -125,22 +125,25 @@ fn schemas_of(
     kind: ActionKind,
     entry: &Entry,
     schemas: Schemas<'_>,
-) -> Result<(ValueSchema, Option<ValueSchema>), String> {
+) -> Result<(ValueSchema, Option<ValueSchema>, bool), String> {
     let input = schemas.arguments(entry)?;
-    let output = match (kind, &entry.returns) {
-        (ActionKind::Prompt, _) => None,
-        (_, Some(returns)) => Some(schemas.answer(returns)?),
+    let (output, wrapped) = match (kind, &entry.returns) {
+        (ActionKind::Prompt, _) => (None, false),
+        (_, Some(returns)) => {
+            let (answer, wrapped) = schemas.answer(returns)?;
+            (Some(answer), wrapped)
+        }
         (ActionKind::Query, None) => return Err("no `returns`, the type of its answer".into()),
-        (ActionKind::Command, None) => Some(ValueSchema::new(schema::done())?),
+        (ActionKind::Command, None) => (Some(ValueSchema::new(schema::done())?), false),
     };
-    Ok((input, output))
+    Ok((input, output, wrapped))
 }
 
 /// Whether scripts and clients may send it.
 fn is_scriptable(kind: ActionKind, entry: &Entry, schemas: Schemas<'_>) -> bool {
     let standard_kept = entry.standard.as_deref().is_some_and(|name| {
-        let media = reserved().group_of(name) == Some("media") && !MEDIA_KEPT.contains(&name);
-        !media && !OFFERED.contains(&name)
+        let group = reserved().group_of(name);
+        !group.is_some_and(|group| client_may_send_standard(&standard_id(group, name)))
     });
     kind != ActionKind::Command
         || !(entry.has("not-scriptable")
@@ -197,7 +200,7 @@ impl Offered<'_> {
         if let Some(name) = &self.entry.standard
             && let Some(group) = reserved().group_of(name)
         {
-            return format!("dukui-standard-{group}-{}", kebab(name));
+            return format!("{STANDARD_LABEL}{}", standard_id(group, name));
         }
         match self.kind {
             ActionKind::Command => {
@@ -251,6 +254,7 @@ impl Offered<'_> {
             ("long", self.entry.has("long")),
             ("local", self.entry.has("local")),
             ("idempotent", self.entry.value.is_some()),
+            ("output_wrapped", self.output_wrapped),
         ];
         for (key, _) in marks.into_iter().filter(|(_, holds)| *holds) {
             action[key] = true.into();
@@ -290,11 +294,12 @@ pub(super) fn destructive(entry: &Entry) -> bool {
     entry.has("destructive") || entry.standard.as_deref() == Some("Revert")
 }
 
-/// A standard command's name in kebab case, as DukUI's messages have it.
-fn kebab(name: &str) -> String {
-    let mut words = String::new();
+/// A standard command's group and name as DukUI's messages have them, such
+/// as `edit-delete`.
+fn standard_id(group: &str, name: &str) -> String {
+    let mut words = format!("{group}-");
     for letter in name.chars() {
-        if letter.is_ascii_uppercase() && !words.is_empty() {
+        if letter.is_ascii_uppercase() && !words.ends_with('-') {
             words.push('-');
         }
         words.push(letter.to_ascii_lowercase());

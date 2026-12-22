@@ -3,7 +3,7 @@ prefix = "review"
 
 [commands.rate]
 description = "Rates a review."
-args = [{ name = "review", type = "u32" }, { name = "stars", type = "u8" }]
+args = [{ name = "review", type = "u32", description = "The review's number." }, { name = "stars", type = "u8", description = "How many stars it has." }]
 value = "stars"
 shortcut = ["Ctrl+R"]
 

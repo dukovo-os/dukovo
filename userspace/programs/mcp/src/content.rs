@@ -6,6 +6,7 @@
 
 use serde_json::{Map, Value, json};
 
+use crate::prompt::Role;
 use crate::resource::{Contents, Resource};
 
 /// Which background an icon is drawn for.
@@ -64,6 +65,14 @@ pub(crate) fn put_text(object: &mut Value, key: &str, text: Option<&str>) {
     }
 }
 
+/// Puts into `object`'s annotations whom it is for, when that is said.
+pub(crate) fn put_audience(object: &mut Value, audience: &[Role]) {
+    if !audience.is_empty() {
+        let roles: Vec<&str> = audience.iter().map(|role| role.word()).collect();
+        object["annotations"] = json!({ "audience": roles });
+    }
+}
+
 /// How a server names itself.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Implementation {
@@ -92,7 +101,9 @@ impl Implementation {
 pub enum Block {
     /// Text.
     Text(String),
-    /// A link to a resource the client may read.
+    /// A link to a resource the client may read. Revisions before
+    /// 2025-06-18 have no such block, and it is left out of what their
+    /// clients get, so what a client must know is in another block too.
     Link(Resource),
     /// A resource's content, given with the result.
     Embedded(Contents),

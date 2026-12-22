@@ -32,8 +32,8 @@ forever, which a server that just came back sees as an attack.
   a new connection, and one that nobody asks for ends.
 - **It is the app's own work, over what a client may have left.** Its
   chain meets the marks of the component or model that asked for it and of
-  the models its subscriptions read, each time it connects, so an address
-  a client put there is asked about before anything is sent to it.
+  the models and parts its subscriptions read, each time it connects, so an
+  address a client put there is asked about before anything is sent to it.
 - **It is read no faster than the app takes its items**: 64 wait at most,
   so a peer that sends too fast is held back by its connection.
 - **`.reconnect(Backoff::standard(), make)` has it come back.** The waits

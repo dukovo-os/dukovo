@@ -9,14 +9,19 @@
 //!
 //! [`Tasks`] is the server's store of them, apart from any connection, so
 //! that a client with a lasting identity may poll after it reconnects. It
-//! holds at most [`TASKS_MAX`], keeps one for [`KEPT`] after it ends, and
-//! shows a task only to the client that made it.
+//! shows a task only to the client that made it, and keeps one for
+//! [`KEPT`] after it ends. It holds at most [`TASKS_EACH`] of one client,
+//! so that none keeps another from getting any, and [`TASKS_MAX`] in all.
+//! Past either, the client's own ended task that is the oldest makes room.
+//! When it has none, [`Tasks::create`] says [`Full::Tasks`], and the server
+//! holds the request open, as it does for a client without the extension.
 
 use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime};
 
 use serde_json::{Map, Value, json};
 
+use crate::elicit::KEY;
 use crate::rpc::Error;
 use crate::seal::{NoRandom, random};
 use crate::skills::hex;
@@ -24,9 +29,12 @@ use crate::time::iso_8601;
 
 /// The extension's identifier, in capabilities.
 pub const EXTENSION: &str = "io.modelcontextprotocol/tasks";
-/// The most tasks the store holds, ended ones included.
-pub const TASKS_MAX: usize = 64;
-/// How long a task and its answer are kept after it ends.
+/// The most tasks the store holds of one client, ended ones included.
+pub const TASKS_EACH: usize = 64;
+/// The most tasks the store holds of all clients together.
+pub const TASKS_MAX: usize = 512;
+/// How long a task and its answer are kept after it ends, while its client
+/// has room for them.
 pub const KEPT: Duration = Duration::from_secs(600);
 /// How often a client is asked to poll, in milliseconds.
 pub const POLL_INTERVAL_MS: u64 = 1000;
@@ -73,6 +81,8 @@ pub struct Task {
     message: Option<String>,
     created: SystemTime,
     updated: SystemTime,
+    /// How many forms it has asked.
+    forms: u32,
 }
 
 impl Task {
@@ -130,7 +140,9 @@ impl Task {
 /// Why no task was made.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Full {
-    /// The store holds [`TASKS_MAX`] tasks that are not old.
+    /// The client has [`TASKS_EACH`] tasks or the store [`TASKS_MAX`], and
+    /// none of the client's has ended. The server holds the request open
+    /// in place of a task.
     Tasks,
     /// The system gave no random bytes for an ID.
     Random,
@@ -180,13 +192,16 @@ impl Tasks {
     ///
     /// # Errors
     ///
-    /// When the store is full or the system gives no random bytes.
+    /// When there is no room for it or the system gives no random bytes.
     pub fn create(&mut self, owner: &str, now: SystemTime) -> Result<&Task, Full> {
         self.sweep(now);
-        if self.all.len() >= TASKS_MAX {
-            return Err(Full::Tasks);
-        }
         let id = hex(&random::<16>()?);
+        let own = self.all.values().filter(|task| task.owner == owner);
+        if self.all.len() >= TASKS_MAX || own.clone().count() >= TASKS_EACH {
+            let ended = own.filter(|task| task.state.is_final());
+            let oldest = ended.min_by_key(|task| task.updated).ok_or(Full::Tasks)?.id.clone();
+            self.all.remove(&oldest);
+        }
         let task = Task {
             id: id.clone(),
             owner: owner.to_string(),
@@ -194,6 +209,7 @@ impl Tasks {
             message: None,
             created: now,
             updated: now,
+            forms: 0,
         };
         Ok(self.all.entry(id).or_insert(task))
     }
@@ -206,6 +222,16 @@ impl Tasks {
     /// The task `id` of the client `owner`.
     pub fn get(&self, owner: &str, id: &str) -> Option<&Task> {
         self.all.get(id).filter(|task| task.owner == owner)
+    }
+
+    /// The key of the next form that the task `id` asks: [`KEY`], then
+    /// `target-2`, `target-3` and so on, none twice while the task lives.
+    /// The extension wants it so, since a client passes over a key it has
+    /// seen. Nothing for a task that has ended or is not there.
+    pub fn next_form_key(&mut self, id: &str) -> Option<String> {
+        let task = self.all.get_mut(id).filter(|task| !task.state.is_final())?;
+        task.forms += 1;
+        Some(if task.forms == 1 { KEY.into() } else { format!("{KEY}-{}", task.forms) })
     }
 
     /// Moves the task `id` to `state`, saying `message`, and gives it for
@@ -386,16 +412,76 @@ mod tests {
     }
 
     #[test]
-    fn a_task_is_kept_ten_minutes_after_it_ends_and_the_store_has_a_most() {
+    fn a_task_is_kept_ten_minutes_after_it_ends() {
         let mut tasks = Tasks::default();
         let id = made(&mut tasks, at(0));
         tasks.set(&id, State::Canceled, None, at(10));
         assert!(get(&mut tasks, "c", &id, at(610)).is_ok());
         assert!(get(&mut tasks, "c", &id, at(611)).is_err());
-        for _ in 0..TASKS_MAX {
-            made(&mut tasks, at(700));
+    }
+
+    #[test]
+    fn a_client_with_no_room_loses_its_oldest_ended_task_and_no_other_client_s() {
+        let mut tasks = Tasks::default();
+        let other = tasks.create("d", at(0)).expect("room").id().to_string();
+        tasks.set(&other, State::Canceled, None, at(0));
+        let all: Vec<String> = (0..TASKS_EACH).map(|_| made(&mut tasks, at(1))).collect();
+        assert_eq!(tasks.create("c", at(2)).err(), Some(Full::Tasks));
+        assert!(tasks.create("e", at(2)).is_ok());
+
+        tasks.set(&all[1], State::Canceled, None, at(3));
+        tasks.set(&all[0], State::Canceled, None, at(4));
+        made(&mut tasks, at(5));
+        assert!(tasks.get("c", &all[1]).is_none(), "the one that ended first");
+        assert!(tasks.get("c", &all[0]).is_some());
+        made(&mut tasks, at(5));
+        assert!(tasks.get("c", &all[0]).is_none());
+        assert_eq!(tasks.create("c", at(6)).err(), Some(Full::Tasks));
+        assert!(tasks.get("d", &other).is_some());
+    }
+
+    #[test]
+    fn the_tasks_of_all_clients_have_a_most() {
+        let mut tasks = Tasks::default();
+        let own = tasks.create("c", at(0)).expect("room").id().to_string();
+        for n in 1..TASKS_MAX {
+            tasks.create(&format!("client {}", n / 8), at(0)).expect("room");
         }
-        assert_eq!(tasks.create("c", at(9000)).err(), Some(Full::Tasks));
+        assert_eq!(tasks.create("new", at(1)).err(), Some(Full::Tasks));
+        tasks.set(&own, State::Canceled, None, at(1));
+        assert_eq!(tasks.create("new", at(1)).err(), Some(Full::Tasks), "none of its own ended");
+        assert!(tasks.create("c", at(1)).is_ok());
+        assert_eq!(tasks.all.len(), TASKS_MAX);
+    }
+
+    #[test]
+    fn each_form_of_a_task_has_a_key_of_its_own() {
+        let mut tasks = Tasks::default();
+        let id = made(&mut tasks, at(0));
+        let requests = |tasks: &mut Tasks| {
+            let key = tasks.next_form_key(&id).expect("a key");
+            let mut requests = Map::new();
+            requests.insert(key.clone(), json!({ "method": "elicitation/create" }));
+            tasks.set(&id, State::InputRequired(requests), None, at(1));
+            key
+        };
+        assert_eq!(requests(&mut tasks), "target");
+        assert_eq!(requests(&mut tasks), "target-2");
+        // An answer to the first form is none to the second.
+        let update = |tasks: &mut Tasks, key: &str| {
+            let mut responses = Map::new();
+            responses.insert(key.into(), json!({ "action": "accept" }));
+            match tasks.serve("c", &TaskRequest::Update(id.clone(), responses), at(2)) {
+                Ok(Served::Updated(answered)) => answered.len(),
+                other => panic!("not an update: {other:?}"),
+            }
+        };
+        assert_eq!(update(&mut tasks, "target"), 0);
+        assert_eq!(update(&mut tasks, "target-2"), 1);
+        assert_eq!(tasks.next_form_key(&id).as_deref(), Some("target-3"));
+        tasks.set(&id, State::Canceled, None, at(3));
+        assert_eq!(tasks.next_form_key(&id), None);
+        assert_eq!(tasks.next_form_key("none"), None);
     }
 
     #[test]

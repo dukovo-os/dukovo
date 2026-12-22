@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! What the UI thread's runtime shares with the handles an app holds: the
-//! app's models for `Shared::of_app`, the reads `.get()` notes, the memo
-//! table of the view being described, and the parts and models that were
-//! made or dropped since the runtime last looked.
+//! app's models for `Shared::of_app`, the reads that `.get()` and a `Part`
+//! note, the chain whose `run` is under way, the memo table of the view
+//! being described, and the parts and models that were made or dropped
+//! since the runtime last looked.
 //!
 //! The runtime owns its state and passes it through its own calls; only
 //! what an app's code reaches without a `cx` (a handle's `get`, a `Part`'s
@@ -12,13 +13,15 @@
 //! across a call into the app.
 
 use std::any::{Any, TypeId};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
+use std::sync::Arc;
 
 use crate::app::Folders;
+use crate::chain::Chain;
 use crate::element::Memos;
-use crate::ids::{InstanceId, ModelId};
+use crate::ids::{Address, InstanceId, ModelId};
 use crate::model::AnyModel;
 use crate::stored::StoredStatus;
 use crate::window::{UniqueKey, WindowId};
@@ -27,8 +30,10 @@ use crate::window::{UniqueKey, WindowId};
 struct Context {
     /// The app's one model of each type, as `Rc<ModelCell<T>>`.
     app_models: HashMap<TypeId, Rc<dyn Any>>,
-    /// The models read since the runtime began noting, if it is noting.
-    reads: Option<Vec<ModelId>>,
+    /// What was read since the runtime began noting, if it is noting.
+    reads: Option<Reads>,
+    /// The chain the app's code runs in now, with the command it runs.
+    running: Option<Running>,
     /// The memo table of the component whose view runs.
     memos: Option<Memos>,
     born: Vec<Weak<dyn AnyModel>>,
@@ -57,6 +62,49 @@ struct Context {
     stored_read: bool,
 }
 
+/// A chain at work, with the ID of the command whose work it is.
+pub(crate) type Running = (Arc<Chain>, &'static str);
+
+/// What the app's code read: the models it got, and the parts whose
+/// component it looked into.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Reads {
+    pub(crate) models: Vec<ModelId>,
+    pub(crate) parts: Vec<InstanceId>,
+}
+
+impl Reads {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.models.is_empty() && self.parts.is_empty()
+    }
+
+    fn add_model(&mut self, model: ModelId) {
+        if !self.models.contains(&model) {
+            self.models.push(model);
+        }
+    }
+
+    fn add_part(&mut self, part: InstanceId) {
+        if !self.parts.contains(&part) {
+            self.parts.push(part);
+        }
+    }
+
+    /// Adds what `other` holds.
+    pub(crate) fn add(&mut self, other: &Reads) {
+        other.models.iter().for_each(|&model| self.add_model(model));
+        other.parts.iter().for_each(|&part| self.add_part(part));
+    }
+
+    /// Whether `of` was read.
+    pub(crate) fn has(&self, of: Address) -> bool {
+        match of {
+            Address::Model(model) => self.models.contains(&model),
+            Address::Instance(part) => self.parts.contains(&part),
+        }
+    }
+}
+
 /// A window of the app as `cx` and `system` know it: its ID, its
 /// component's type and its `.unique` key.
 struct Listed {
@@ -69,6 +117,10 @@ thread_local! {
     /// The running app's context; `None` outside one, as in a unit test
     /// that builds a component by hand.
     static CONTEXT: RefCell<Option<Context>> = const { RefCell::new(None) };
+
+    /// Whether the parts read are noted. A view reads its parts at every
+    /// turn and none of that is noted, so it finds out here at no cost.
+    static PARTS_NOTED: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Calls `f` with the context, when an app runs on this thread and the
@@ -109,32 +161,70 @@ pub(crate) fn app_model(model: TypeId) -> Option<Rc<dyn Any>> {
     with(|context| context.app_models.get(&model).cloned()).flatten()
 }
 
-/// Notes reads from now until [`stop_reads`].
+/// Notes the models and the parts read from now until [`stop_reads`]: what
+/// the app's code reads in a chain, which meets their marks.
 pub(crate) fn start_reads() {
-    with(|context| context.reads = Some(Vec::new()));
+    with(|context| context.reads = Some(Reads::default()));
+    PARTS_NOTED.set(true);
+}
+
+/// Notes the models read from now until [`stop_reads`], for a view: it is
+/// built again as they change, and after its parts whatever it reads of
+/// them.
+pub(crate) fn start_view_reads() {
+    with(|context| context.reads = Some(Reads::default()));
+    PARTS_NOTED.set(false);
 }
 
 pub(crate) fn note_read(model: ModelId) {
-    with(|context| {
-        if let Some(reads) = &mut context.reads
-            && !reads.contains(&model)
-        {
-            reads.push(model);
-        }
-    });
+    with(|context| context.reads.as_mut().map(|reads| reads.add_model(model)));
 }
 
-pub(crate) fn stop_reads() -> Vec<ModelId> {
+/// A holder looked into its part `part`.
+pub(crate) fn note_part(part: InstanceId) {
+    if PARTS_NOTED.get() {
+        with(|context| context.reads.as_mut().map(|reads| reads.add_part(part)));
+    }
+}
+
+pub(crate) fn stop_reads() -> Reads {
+    PARTS_NOTED.set(false);
     with(|context| context.reads.take()).flatten().unwrap_or_default()
 }
 
-/// Calls `work`, and gives the models it read apart from those a caller
-/// notes around it.
-pub(crate) fn reads_of<T>(work: impl FnOnce() -> T) -> (T, Vec<ModelId>) {
-    let around = with(|context| context.reads.replace(Vec::new())).flatten();
+/// Calls `work`, and gives what it read apart from what a caller notes
+/// around it.
+pub(crate) fn reads_of<T>(work: impl FnOnce() -> T) -> (T, Reads) {
+    let around = with(|context| context.reads.replace(Reads::default())).flatten();
+    let parts = PARTS_NOTED.replace(true);
     let made = work();
+    PARTS_NOTED.set(parts);
     let reads = with(|context| std::mem::replace(&mut context.reads, around)).flatten();
     (made, reads.unwrap_or_default())
+}
+
+/// Calls `work`, the runtime's own way to a part, which reads none of the
+/// parts it passes through.
+pub(crate) fn unnoted<T>(work: impl FnOnce() -> T) -> T {
+    let parts = PARTS_NOTED.replace(false);
+    let found = work();
+    PARTS_NOTED.set(parts);
+    found
+}
+
+/// Calls `work`, the app's code that the command `by` of `chain` runs on
+/// this thread: what a `Sender` sends there is the chain's.
+pub(crate) fn running_in<T>(chain: &Arc<Chain>, by: &'static str, work: impl FnOnce() -> T) -> T {
+    let running = Some((Arc::clone(chain), by));
+    let around = with(|context| std::mem::replace(&mut context.running, running)).flatten();
+    let done = work();
+    with(|context| context.running = around);
+    done
+}
+
+/// The chain the app's code runs in on this thread, if it is at work.
+pub(crate) fn running() -> Option<Running> {
+    with(|context| context.running.clone()).flatten()
 }
 
 pub(crate) fn set_memos(memos: Option<Memos>) -> Option<Memos> {

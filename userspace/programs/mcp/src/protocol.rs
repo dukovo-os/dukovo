@@ -28,6 +28,7 @@ use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
 use serde_json::{Map, Value, json};
 
 use crate::cache::hint;
+use crate::content::Block;
 use crate::elicit::InputRequired;
 use crate::page::page;
 use crate::prompt::{self, Completion, PromptMessage};
@@ -48,6 +49,9 @@ pub const SUPPORTED: [&str; 5] =
     [STATELESS, HANDSHAKE[0], HANDSHAKE[1], HANDSHAKE[2], HANDSHAKE[3]];
 /// The first revision that has no batches.
 pub(crate) const NO_BATCHES_FROM: &str = "2025-06-18";
+/// The first revision in which a block of content may be a link to a
+/// resource.
+const LINKS_FROM: &str = "2025-06-18";
 /// The revision of an HTTPS request that names none: the last one
 /// before the header that names it.
 const UNNAMED: &str = "2025-03-26";
@@ -56,6 +60,8 @@ const UNNAMED: &str = "2025-03-26";
 pub(crate) const VERSION_KEY: &str = "io.modelcontextprotocol/protocolVersion";
 /// The key under which it says what its client can do.
 pub(crate) const CAPABILITIES_KEY: &str = "io.modelcontextprotocol/clientCapabilities";
+/// The key under which it says what its client calls itself.
+pub(crate) const CLIENT_KEY: &str = "io.modelcontextprotocol/clientInfo";
 /// The key of a result's `_meta` under which the server names itself.
 pub(crate) const SERVER_KEY: &str = "io.modelcontextprotocol/serverInfo";
 
@@ -97,6 +103,44 @@ impl ClientCan {
                 .is_some(),
         }
     }
+}
+
+/// The most characters kept of a client's name, and of its version.
+pub const CLIENT_WORD_MAX: usize = 64;
+
+/// What a client calls itself. Nothing vouches for it: it is for showing
+/// beside what the server knows of the client, and never for deciding.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClientInfo {
+    /// Its name, which is never empty.
+    pub name: String,
+    /// Its version, empty when it gave none.
+    pub version: String,
+}
+
+impl ClientInfo {
+    /// What the request for `method` with `params` says of its client: in
+    /// the parameters of `initialize`, and in the `_meta` of a request of
+    /// 2026-07-28.
+    pub(crate) fn of(method: &str, params: &Map<String, Value>) -> Option<ClientInfo> {
+        let said = if method == "initialize" {
+            params.get("clientInfo")?
+        } else {
+            params.get("_meta")?.get(CLIENT_KEY)?
+        };
+        let word = |key: &str| said.get(key).and_then(Value::as_str).map(cleaned);
+        let name = word("name").filter(|name| !name.is_empty())?;
+        Some(ClientInfo { name, version: word("version").unwrap_or_default() })
+    }
+}
+
+/// The letters, digits, spaces and ASCII signs of a client's `word`, as
+/// many as are kept. What hides, turns the text around it or breaks the
+/// line is none of these.
+fn cleaned(word: &str) -> String {
+    let shown = |c: &char| c.is_alphanumeric() || c.is_ascii_graphic() || *c == ' ';
+    let kept: String = word.trim().chars().filter(shown).take(CLIENT_WORD_MAX).collect();
+    kept.trim_end().into()
 }
 
 /// The MCP headers of an HTTPS request, as they came.
@@ -172,6 +216,27 @@ pub enum Reply {
     Served(Served),
     /// A subscription is noted.
     Done,
+}
+
+impl Reply {
+    /// The reply without what a client of the revision `settled` would
+    /// refuse the whole result for: before 2025-06-18 no block of content
+    /// is a link to a resource. A request of the era of `initialize` whose
+    /// revision is not known gets no link either.
+    #[must_use]
+    pub(crate) fn known_to(mut self, era: Era, settled: Option<&str>) -> Reply {
+        if era == Era::Stateless || settled.is_some_and(|revision| revision >= LINKS_FROM) {
+            return self;
+        }
+        match &mut self {
+            Reply::Tool(tool) => tool.content.retain(|block| !matches!(block, Block::Link(_))),
+            Reply::Prompt { messages, .. } => {
+                messages.retain(|message| !matches!(message.content, Block::Link(_)));
+            }
+            _ => {}
+        }
+        self
+    }
 }
 
 /// The result `reply` is in `era`, from `server`.
@@ -329,12 +394,7 @@ pub fn batch(
     messages: &[Result<Message, Refused>],
     headers: Option<&Headers<'_>>,
 ) -> Result<(), Error> {
-    let version = match headers.map(|headers| headers.version) {
-        Some(Some(raw)) => Some(named(raw, "MCP-Protocol-Version")?),
-        Some(None) => Some(UNNAMED.to_string()),
-        // The socket's messages name no revision outside themselves.
-        None => None,
-    };
+    let version = headers.map(settled).transpose()?;
     if let Some(version) = version.filter(|version| version.as_str() >= NO_BATCHES_FROM) {
         let version = shown(&version);
         return Err(Error::invalid(format!("revision {version} of MCP has no batches")));
@@ -350,6 +410,19 @@ pub fn batch(
         }
     }
     Ok(())
+}
+
+/// The revision that the headers of an HTTPS request settle for it. The
+/// socket's messages have none, and name no revision outside themselves.
+///
+/// # Errors
+///
+/// A header that cannot be read.
+pub(crate) fn settled(headers: &Headers<'_>) -> Result<String, Error> {
+    match headers.version {
+        Some(raw) => named(raw, "MCP-Protocol-Version"),
+        None => Ok(UNNAMED.to_string()),
+    }
 }
 
 /// The era of a message, once its revision and its headers are in
@@ -531,7 +604,7 @@ fn list(
     key: &str,
     items: Vec<Value>,
 ) -> Result<Value, Error> {
-    let page = page(items.into_iter(), params, key, server.cursors(), server.audience(), ONE_PAGE)?;
+    let page = page(items.into_iter(), params, key, server.cursors(), ONE_PAGE)?;
     let mut result = json!({ key: page.items });
     if let Some(next) = page.next {
         result["nextCursor"] = next.into();
@@ -1078,8 +1151,37 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_client_s_name_is_cut_and_holds_nothing_that_hides() {
+        let said = |info: Value| {
+            let begun = plain(&json!({ "clientInfo": info }));
+            let modern = plain(&json!({ "_meta": { CLIENT_KEY: info } }));
+            let of = ClientInfo::of("initialize", &begun);
+            assert_eq!(ClientInfo::of("tools/list", &modern), of);
+            assert_eq!(ClientInfo::of("tools/list", &begun), None);
+            of.map(|info| (info.name, info.version))
+        };
+        let named = |name: &str, version: &str| Some((name.to_string(), version.to_string()));
+        assert_eq!(
+            said(json!({ "name": "Zed", "version": "0.2.1-pre" })),
+            named("Zed", "0.2.1-pre")
+        );
+        assert_eq!(said(json!({ "name": "\u{e9}diteur 2" })), named("\u{e9}diteur 2", ""));
+        // A right-to-left override, a tag, a zero width space, a line
+        // break and an escape.
+        let sly = " a\u{202e}b\u{e0041}c\u{200b}d\n\u{1b}[1m ";
+        assert_eq!(said(json!({ "name": sly, "version": 3 })), named("abcd[1m", ""));
+        let long = "n".repeat(CLIENT_WORD_MAX);
+        assert_eq!(said(json!({ "name": long, "version": long })), named(&long, &long));
+        let longer = format!("{long}n");
+        assert_eq!(said(json!({ "name": longer, "version": longer })), named(&long, &long));
+        for nobody in [json!({ "version": "1" }), json!({ "name": "\u{202e}" }), json!("Zed")] {
+            assert_eq!(said(nobody), None);
+        }
+    }
+
     fn batch_of(text: &str) -> Vec<Result<Message, Refused>> {
-        match rpc::parse(text.as_bytes()) {
+        match rpc::parse(text.as_bytes(), rpc::MESSAGE_MAX) {
             Ok(Incoming::Batch(messages)) => messages,
             other => panic!("not a batch: {other:?}"),
         }

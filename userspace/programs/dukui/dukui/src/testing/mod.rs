@@ -23,6 +23,8 @@
 //! the window is compared with golden images (`pictures.rs`), its frames
 //! are timed (`times.rs`), and `check_accessibility` holds the tree to
 //! the screen reader's rules (`check.rs`).
+//! [`TestApp::explore`] uses the app at random and checks it after each
+//! step (`explore.rs`).
 //!
 //! When a test misbehaves, start with the panic message: a refused command
 //! names its ID and the reason `command_state` gave, and a search names
@@ -49,6 +51,9 @@ mod clipboard;
 mod drag;
 mod effects;
 mod emoji;
+mod explore;
+#[cfg(test)]
+mod explore_tests;
 mod files;
 #[cfg(test)]
 mod following_tests;
@@ -153,6 +158,7 @@ pub use app::{TestApp, TestWindow};
 pub use chains::{ChainMark, ChainRecord, OpenedLink};
 pub use dukui_text::Direction;
 pub use effects::{Effects, SpawnedTask};
+pub use explore::{Explore, Step};
 pub use files::{TestFile, TestFolder, file_ref};
 pub use found::{Found, Moving, MovingKind};
 pub use input::Modifiers;

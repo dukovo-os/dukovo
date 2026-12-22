@@ -8,13 +8,16 @@
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::future::Future;
+use std::ops::Range;
 use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 
-use super::{Instance, MOST_MARKED_KEYS, Runtime};
+use super::marks::MOST_MARKED_KEYS;
+use super::{Instance, Runtime};
 use crate::chain::{Chain, Mark, Refusal, Stricter, WorkOf};
 use crate::command::uses;
 use crate::ids::{Address, InstanceId};
+use crate::key::KeyName;
 use crate::outbound::may_use;
 use crate::task::{Event, Inbox, current_work};
 use crate::{
@@ -48,6 +51,12 @@ enum Act {
     /// Changes the item of the key, or removes it for good.
     Put(u64),
     Remove(u64),
+    /// Removes the folder of the number, a key of another type.
+    RemoveFolder(u32),
+    /// Says that any item may have changed.
+    TouchAll,
+    /// Records the command as this one's inverse.
+    Undo(Do),
     /// Names the item as the one a later send sends.
     Name(u64),
     Send(Do),
@@ -115,6 +124,9 @@ impl Model for Outbox {
                     self.items.remove(&key);
                     cx.removed(key);
                 }
+                Act::RemoveFolder(key) => cx.removed(key),
+                Act::TouchAll => cx.touched_all(),
+                Act::Undo(command) => cx.undo(command),
                 Act::Name(key) => cx.sending_from(&outbox, &key),
                 Act::Send(command) => cx.run_next(command),
                 Act::Ask(command) => cx.send(&outbox, command).then(said),
@@ -180,6 +192,21 @@ fn terminal() -> Origin {
     Origin::client("Terminal")
 }
 
+/// The texts of the outbox's marked keys, in the order they are kept.
+fn marked_keys(runtime: &mut Runtime) -> Vec<Option<String>> {
+    let to = Address::Model(Shared::<Outbox>::of_app().id());
+    runtime.marks_on(to).into_iter().map(|(key, _)| key).collect()
+}
+
+fn keys(keys: &[u64]) -> Vec<Option<String>> {
+    keys.iter().map(|key| Some(key.to_string())).collect()
+}
+
+/// A command that does `act` to each of `keys`.
+fn each(id: &'static str, act: fn(u64) -> Act, keys: Range<u64>) -> Do {
+    Do { id, attributes: PLAIN, acts: keys.map(act).collect() }
+}
+
 #[test]
 fn a_client_s_command_reaches_no_command_the_person_is_asked_about_apart() {
     let (mut runtime, _) = mail();
@@ -206,6 +233,42 @@ fn a_client_s_command_reaches_no_command_the_person_is_asked_about_apart() {
     let line = "draft.go may not run in the chain that Client(\"Terminal\") began with \
                 draft.first: the chain's first command was not asked about as `destructive`";
     assert!(lines.iter().any(|written| written == line), "{lines:?}");
+}
+
+#[test]
+fn a_chain_a_client_set_going_apart_is_held_to_its_first_command_s_answer() {
+    let (mut runtime, _) = mail();
+    let flush = |attributes, then| act("draft.flush", attributes, [Act::Apart(then)]);
+    let stricter =
+        [SENDS.always_ask(), PLAIN.destructive(), PLAIN.confirm(), PLAIN.not_scriptable()];
+    for stricter in stricter {
+        let go = || act("draft.go", stricter, []);
+        assert_eq!(
+            run(&mut runtime, flush(SENDS, go()), terminal()),
+            ["draft.flush"],
+            "{stricter:?}"
+        );
+        // Nor does a chain that one sets going apart in its turn.
+        let step = || act("draft.step", SENDS, [Act::Apart(go())]);
+        let further = run(&mut runtime, flush(SENDS, step()), terminal());
+        assert_eq!(further, ["draft.flush", "draft.step"], "{stricter:?}");
+        for origin in [Origin::Person, Origin::App] {
+            let all = ["draft.flush", "draft.step", "draft.go"];
+            assert_eq!(run(&mut runtime, flush(SENDS, step()), origin), all, "{stricter:?}");
+        }
+    }
+    let lines = log::take();
+    let line = "draft.go may not run in the chain that App began with draft.go, set going by a \
+                client's: the chain's first command was not asked about as `destructive`";
+    assert!(lines.iter().any(|written| written == line), "{lines:?}");
+    // The answer the person gave the client holds for the chain apart too.
+    let asked = PLAIN.destructive();
+    let went = run(&mut runtime, flush(asked, act("draft.go", asked, [])), terminal());
+    assert_eq!(went, ["draft.flush", "draft.go"]);
+    // What nobody was asked about may still change something of its own.
+    let change = act("draft.change", PLAIN, []);
+    let went = run(&mut runtime, flush(PLAIN.view(), change), terminal());
+    assert_eq!(went, ["draft.flush", "draft.change"]);
 }
 
 #[test]
@@ -305,6 +368,96 @@ fn a_key_s_marks_end_with_it() {
 }
 
 #[test]
+fn an_undo_that_says_all_was_touched_brings_every_mark_back() {
+    let (mut runtime, _) = mail();
+    run(&mut runtime, each("draft.put", Act::Put, 1..4), terminal());
+    // The inverse is a load, which leaves the third item out.
+    let load = act("draft.load", PLAIN, [Act::TouchAll, Act::Remove(3)]);
+    let mut remove = each("draft.remove", Act::Remove, 1..4);
+    remove.acts.push(Act::Undo(load));
+    run(&mut runtime, remove, Origin::Person);
+    assert_eq!(marked_keys(&mut runtime), []);
+    runtime.undo(None);
+    runtime.run_until_idle();
+    take_trace();
+    assert_eq!(marked_keys(&mut runtime), keys(&[1, 2]));
+    let mut retry = |key| {
+        let retry = act("draft.retry", PLAIN.internal(), [Act::Name(key), Act::Ask(send())]);
+        run(&mut runtime, retry, Origin::App).pop().unwrap()
+    };
+    assert_eq!(retry(1), marked(SENDING));
+    assert_eq!(retry(3), "allowed");
+}
+
+#[test]
+fn a_key_of_another_type_with_the_same_text_ends_no_mark() {
+    let (mut runtime, outbox) = mail();
+    run(&mut runtime, each("draft.put", Act::Put, 3..4), terminal());
+    let folder = || act("folder.remove", PLAIN, [Act::RemoveFolder(3)]);
+    run(&mut runtime, folder(), Origin::Person);
+    assert_eq!(marked_keys(&mut runtime), keys(&[3]));
+    run(&mut runtime, each("draft.remove", Act::Remove, 3..4), Origin::Person);
+    assert_eq!(marked_keys(&mut runtime), []);
+    // A file keeps no type, so a mark it had is on a key of any.
+    for remove in [folder(), each("draft.remove", Act::Remove, 3..4)] {
+        let client = Chain::new(terminal(), "draft.put", &PLAIN);
+        let mark = client.leaves("draft.put", DateTime::UNIX_EPOCH).remove(0);
+        let entry = runtime.models.get_mut(&outbox.id()).unwrap();
+        entry.marks.mark_key(KeyName::of_any_type("3".to_owned()), mark);
+        run(&mut runtime, remove, Origin::Person);
+        assert_eq!(marked_keys(&mut runtime), []);
+    }
+}
+
+#[test]
+fn past_as_many_removed_keys_as_are_kept_the_oldest_is_let_go_of() {
+    const MOST: u64 = MOST_MARKED_KEYS as u64;
+    let (mut runtime, _) = mail();
+    run(&mut runtime, each("draft.put", Act::Put, 0..MOST), terminal());
+    for removed in [0..1, 1..MOST] {
+        run(&mut runtime, each("draft.remove", Act::Remove, removed), Origin::Person);
+    }
+    run(&mut runtime, each("draft.put", Act::Put, MOST..MOST + 1), terminal());
+    run(&mut runtime, each("draft.remove", Act::Remove, MOST..MOST + 1), Origin::Person);
+    assert_eq!(marked_keys(&mut runtime), [], "the marks of a removed item end");
+    // Those of the first item removed are gone, and no others.
+    let again = act("draft.put", PLAIN, [Act::Put(0), Act::Put(1), Act::Put(MOST)]);
+    run(&mut runtime, again, Origin::Person);
+    assert_eq!(marked_keys(&mut runtime), keys(&[1, MOST]));
+}
+
+#[test]
+fn what_a_task_or_an_undo_may_bring_of_removed_keys_is_let_go_of_by_none() {
+    const MOST: u64 = MOST_MARKED_KEYS as u64;
+    for by_task in [true, false] {
+        let (mut runtime, outbox) = mail();
+        run(&mut runtime, each("draft.put", Act::Put, 0..MOST), terminal());
+        let mut remove = each("draft.remove", Act::Remove, 0..MOST);
+        if by_task {
+            let wait = act("draft.wait", PLAIN.internal(), [Act::Name(0), Act::Use(SENDING)]);
+            queue(&mut runtime, wait, Origin::App);
+        } else {
+            remove.acts.push(Act::Undo(act("draft.put", PLAIN, [Act::Put(0)])));
+        }
+        queue(&mut runtime, remove, Origin::Person);
+        queue(&mut runtime, each("draft.put", Act::Put, MOST..MOST + 1), terminal());
+        queue(&mut runtime, each("draft.remove", Act::Remove, MOST..MOST + 1), Origin::Person);
+        take_trace();
+        // With no room, the marks of the item removed last stay.
+        assert_eq!(marked_keys(&mut runtime), keys(&[MOST]));
+        if by_task {
+            outbox.get().gate.notify_one();
+            runtime.settle();
+            assert_eq!(take_trace(), [marked(SENDING)]);
+        } else {
+            runtime.undo(None);
+            runtime.run_until_idle();
+            assert_eq!(marked_keys(&mut runtime), keys(&[0, MOST]));
+        }
+    }
+}
+
+#[test]
 fn a_client_that_removes_a_key_leaves_no_mark_on_it() {
     let (mut runtime, outbox) = mail();
     let to = Address::Model(outbox.id());
@@ -358,9 +511,9 @@ fn past_as_many_keys_as_are_told_apart_the_model_is_marked_whole() {
     let entry = runtime.models.get_mut(&outbox.id()).unwrap();
     for key in 0..=MOST_MARKED_KEYS {
         let mark = client.leaves("draft.put", DateTime::UNIX_EPOCH).remove(0);
-        entry.mark_key(key.to_string(), mark);
+        entry.marks.mark_key(KeyName::of_any_type(key.to_string()), mark);
     }
-    assert_eq!((entry.key_marks.len(), entry.marks.len()), (MOST_MARKED_KEYS, 1));
+    assert_eq!((entry.marks.keys.len(), entry.marks.whole.len()), (MOST_MARKED_KEYS, 1));
 }
 
 #[test]

@@ -32,8 +32,9 @@ use alloc::borrow::Cow;
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 
 use super::locate::Step::{self, Index, Key};
-use super::{Manifest, Map, Name, RunsWith, check_bundle_path};
+use super::{Manifest, Map, Name, RunsWith, SocketRef, check_bundle_path};
 use crate::service;
+use crate::unseen::{has_use, shown_as_is};
 
 pub use self::schema::{PATTERNS, ValueSchema, pattern};
 
@@ -60,6 +61,33 @@ pub const SKILL_BYTES_MAX: u64 = 1 << 20;
 /// See [`SKILL_FILES_MAX`].
 pub const SKILLS_BYTES_MAX: u64 = 4 << 20;
 
+/// The tools of actionsd's own, which no action's name may be.
+pub const OWN_TOOLS: [&str; 3] = ["apps", "request_access", "call"];
+
+/// The property that holds an answer that is no object.
+pub const VALUE: &str = "value";
+
+/// What the label of a standard command begins with, before its group and
+/// its name in kebab case.
+pub const STANDARD_LABEL: &str = "dukui-standard-";
+
+/// The standard commands that scripts and clients may send, besides the
+/// media ones: they do what the app's own commands do. The others belong to
+/// the person's hands, such as Paste, or to their window, such as Close.
+const STANDARD_OFFERED: [&str; 7] = [
+    "file-new",
+    "file-save",
+    "file-revert",
+    "edit-delete",
+    "edit-duplicate",
+    "edit-rename",
+    "view-refresh",
+];
+
+/// The media commands a client may not send: one opens a menu, and two
+/// carry items that the app's own control makes.
+const MEDIA_KEPT: [&str; 3] = ["media-choose-output", "media-set-queue", "media-insert-in-queue"];
+
 /// The folder of a bundle that holds its skills.
 pub const SKILLS: &str = "skills";
 /// The file of a skill that says what it is.
@@ -84,7 +112,7 @@ pub const ALWAYS_ASKED: [&str; 5] =
 /// The permissions that let an app send data out: those of [`SENDING`],
 /// and those that give it the network, or everything its person reaches,
 /// some other way.
-const SENDING_PERMISSIONS: [&str; 9] = [
+const SENDING_PERMISSIONS: [&str; 10] = [
     "network.outbound",
     "network.local",
     "network.listen",
@@ -94,6 +122,8 @@ const SENDING_PERMISSIONS: [&str; 9] = [
     "mail.send",
     "messages.send",
     "runs-with-your-access",
+    // A debugger makes another program do its sending.
+    "processes.debug",
 ];
 
 /// The most problems of a section that are said, so that a manifest made
@@ -106,15 +136,22 @@ pub fn permission_sends(name: &str) -> bool {
     SENDING_PERMISSIONS.contains(&name)
 }
 
-/// Whether `text` holds a character that a person would not see in it: a
-/// control character, one that turns the direction of the text, or a tag.
-/// A line's end is one.
+/// Whether scripts and clients may send the standard command `command`,
+/// its group and its name as its label has them, such as `edit-delete`.
+#[must_use]
+pub fn client_may_send_standard(command: &str) -> bool {
+    STANDARD_OFFERED.contains(&command)
+        || command.starts_with("media-") && !MEDIA_KEPT.contains(&command)
+}
+
+/// Whether `text` holds a character that a person would not see in it where
+/// it stands ([`unseen`](crate::unseen)): a control character, a line's end
+/// among them, one that turns the direction of the text, one of no width, a
+/// variation selector or a tag.
 #[must_use]
 pub fn hides_characters(text: &str) -> bool {
-    text.chars().any(|c| {
-        c.is_control()
-            || matches!(c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{e0000}'..='\u{e007f}')
-    })
+    text.char_indices()
+        .any(|(at, c)| !shown_as_is(c) && !has_use(&text[..at], c, &text[at + c.len_utf8()..]))
 }
 
 /// Checks a description a client's model reads: one line, not empty, at
@@ -247,6 +284,14 @@ fn check_skill_name(name: &str) -> Result<(), String> {
     }
 }
 
+fn check_skill_path(path: &str) -> Result<(), String> {
+    if hides_characters(path) {
+        Err(format!("`{}` holds a character that does not show", path.escape_debug()))
+    } else {
+        check_bundle_path(path)
+    }
+}
+
 fn check_digest(digest: &str) -> Result<(), String> {
     if digest.len() == 64 && digest.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
         Ok(())
@@ -333,7 +378,7 @@ text!(
     /// A file of a skill, by its path in the skill's folder.
     SkillPath,
     "A file of the skill, by its path in the skill's folder, such as SKILL.md",
-    check_bundle_path
+    check_skill_path
 );
 
 text!(
@@ -497,6 +542,10 @@ pub struct Action {
     /// The JSON Schema of its answer, which a prompt has none of.
     #[serde(default)]
     pub output_schema: Option<ValueSchema>,
+    /// Whether its answer is no object, and so is in the property
+    /// [`VALUE`] of the one `output_schema` has.
+    #[serde(default)]
+    pub output_wrapped: bool,
     /// What a call of it can do.
     pub risk: Risk,
     /// Whether scripts and clients may call it; one they may not is here so
@@ -613,16 +662,46 @@ impl Manifest {
     }
 
     /// Whether something besides its actions lets the app send data out: a
-    /// permission, or a command that runs outside its sandbox. An action
-    /// adds to that what its `uses` names (`sends_out`).
+    /// permission, a command that runs outside its sandbox, or a socket of
+    /// another bundle. An action adds to that what its `uses` names
+    /// (`sends_out`).
     #[must_use]
     pub fn may_send(&self) -> bool {
+        // Another bundle's service may have the network, and sends what
+        // it is handed.
+        let of_another =
+            |used: &SocketRef| used.0.split_once('/').is_none_or(|(bundle, _)| bundle != self.id.0);
         self.permissions.iter().any(|(name, _)| permission_sends(name))
             || self.commands.iter().any(|command| command.runs_with == RunsWith::YourAccess)
+            || self.uses.iter().filter_map(|used| used.socket.as_ref()).any(of_another)
     }
 }
 
 impl Action {
+    /// Its risk for a reader that does not take the app's word that it is
+    /// `local`: a `change` when only that word makes it less, and else
+    /// [`risk`](Action::risk). actionsd takes the word of the sealed
+    /// image and of the Dukovo catalog alone (ADR 1044). `actions` is the
+    /// section it is in.
+    #[must_use]
+    pub fn risk_unless_vouched(&self, actions: &Actions) -> Risk {
+        let below = self.risk.at_least(Risk::Change) != self.risk;
+        let carries_out = self.sends_what_it_takes(actions, &actions.id_types())
+            || self.opens_a_link_from_a_view();
+        if self.local && below && carries_out { Risk::Change } else { self.risk }
+    }
+
+    /// Whether what a client puts in its arguments could leave the app,
+    /// were its work not `local`.
+    fn sends_what_it_takes(&self, actions: &Actions, ids: &BTreeSet<&str>) -> bool {
+        actions.sends_out && self.kind != ActionKind::Prompt && self.input_schema.carries_data(ids)
+    }
+
+    /// Whether it is `view` and takes a link, which opening sends out.
+    fn opens_a_link_from_a_view(&self) -> bool {
+        self.risk == Risk::View && self.input_schema.takes_link()
+    }
+
     /// Whether its `uses` names one of `identifiers`.
     fn uses_any(&self, identifiers: &[&str]) -> bool {
         self.uses.iter().any(|used| identifiers.contains(&used.0.as_str()))
@@ -642,6 +721,10 @@ impl Action {
 type Fail<'a> = dyn FnMut(&[Step<'_>], String) + 'a;
 
 impl Actions {
+    fn id_types(&self) -> BTreeSet<&str> {
+        self.ids.iter().map(String::as_str).collect()
+    }
+
     /// The checks of the whole section, for the manifest it is of: each
     /// problem, with the path of the field it is about.
     pub(super) fn problems(&self, manifest: &Manifest, said: &mut dyn FnMut(&[Step<'_>], String)) {
@@ -684,6 +767,7 @@ impl Actions {
             return;
         };
         self.check_names(short, &mut fail);
+        let ids = self.id_types();
         let queries: BTreeSet<&str> = self
             .list
             .iter()
@@ -691,7 +775,7 @@ impl Actions {
             .map(|action| action.id.0.as_str())
             .collect();
         for (i, action) in self.list.iter().enumerate() {
-            action.problems(self, &queries, &mut |path, message| {
+            action.problems(self, &ids, &queries, &mut |path, message| {
                 let mut whole = Vec::from([Key("list"), Index(i)]);
                 whole.extend_from_slice(path);
                 fail(&whole, format!("{}: {message}", action.id));
@@ -701,6 +785,17 @@ impl Actions {
     }
 
     fn check_client(&self, manifest: &Manifest, fail: &mut Fail<'_>) {
+        // Each name is compared with all before it, so a list longer than
+        // any that fits is not read.
+        let programs = manifest.programs.len();
+        if self.client.len() > programs {
+            let names = self.client.len();
+            fail(
+                &[Key("client")],
+                format!("client has {names} names, more than the {programs} of programs"),
+            );
+            return;
+        }
         for (i, program) in self.client.iter().enumerate() {
             if manifest.programs.get(program).is_none() {
                 fail(
@@ -751,13 +846,15 @@ impl Actions {
             if action.name.0 != name {
                 fail(&at, format!("the name of {id} is {name}, not {}", action.name));
             }
-            let length = short.len() + 1 + name.len();
+            let whole = format!("{short}_{name}");
+            if OWN_TOOLS.contains(&whole.as_str()) {
+                fail(&at, format!("{whole} is the name of a tool of actionsd's own"));
+            }
+            let length = whole.len();
             if length > TOOL_NAME_MAX {
                 fail(
                     &at,
-                    format!(
-                        "{short}_{name} has {length} characters, and at most {TOOL_NAME_MAX} fit"
-                    ),
+                    format!("{whole} has {length} characters, and at most {TOOL_NAME_MAX} fit"),
                 );
             }
         }
@@ -820,9 +917,16 @@ impl Actions {
 }
 
 impl Action {
-    fn problems(&self, actions: &Actions, queries: &BTreeSet<&str>, fail: &mut Fail<'_>) {
+    fn problems(
+        &self,
+        actions: &Actions,
+        ids: &BTreeSet<&str>,
+        queries: &BTreeSet<&str>,
+        fail: &mut Fail<'_>,
+    ) {
         self.check_kind(fail);
-        self.check_risk(actions, fail);
+        self.check_risk(actions, ids, fail);
+        self.check_offer(fail);
         let arguments = self.input_schema.properties();
         for (argument, query) in self.choices.iter() {
             if !arguments.contains(&argument.as_str()) {
@@ -868,6 +972,18 @@ impl Action {
                 "a command and a query have an output_schema, and a prompt has none".into(),
             );
         }
+        let wraps = |schema: &ValueSchema| {
+            schema.properties() == [VALUE]
+                && schema.json().get("required").is_some_and(|names| names[0] == VALUE)
+        };
+        if self.output_wrapped && !self.output_schema.as_ref().is_some_and(wraps) {
+            fail(
+                &[Key("output_wrapped")],
+                "output_wrapped is true, so output_schema has one property, value, and requires \
+                 it"
+                .into(),
+            );
+        }
         if self.owner == ActionOwner::Document {
             let sensitive = self.kind != ActionKind::Query || self.risk != Risk::Read;
             if self.kind == ActionKind::Command
@@ -890,8 +1006,37 @@ impl Action {
         }
     }
 
+    /// Whether it offers a command that no client may send, or marks one
+    /// that loses work as less.
+    fn check_offer(&self, fail: &mut Fail<'_>) {
+        if self.kind != ActionKind::Command {
+            return;
+        }
+        if self.scriptable && self.input_schema.takes_the_persons() {
+            fail(
+                &[Key("scriptable")],
+                "it takes what only the person can give, so scriptable is false".into(),
+            );
+        }
+        let Some(standard) = self.label.0.strip_prefix(STANDARD_LABEL) else { return };
+        if self.scriptable && !client_may_send_standard(standard) {
+            fail(
+                &[Key("scriptable")],
+                "its label is that of a standard command that is the person's alone, so \
+                 scriptable is false"
+                    .into(),
+            );
+        }
+        if standard == "file-revert" && self.risk != Risk::Destructive {
+            fail(
+                &[Key("risk")],
+                format!("Revert loses unsaved work, so its risk is destructive, not {}", self.risk),
+            );
+        }
+    }
+
     /// Whether its marks say less than its own `uses` and arguments do.
-    fn check_risk(&self, actions: &Actions, fail: &mut Fail<'_>) {
+    fn check_risk(&self, actions: &Actions, ids: &BTreeSet<&str>, fail: &mut Fail<'_>) {
         if !self.always_ask && self.uses_any(&ALWAYS_ASKED) {
             fail(
                 &[Key("always_ask")],
@@ -907,7 +1052,7 @@ impl Action {
                 "its uses names what sends data out, so its risk is change, not view".into(),
             );
         }
-        if self.risk == Risk::View && !self.local && self.input_schema.takes_link() {
+        if !self.local && self.opens_a_link_from_a_view() {
             fail(
                 &[Key("risk")],
                 "it takes a link, and opening one sends data out, so its risk is change unless \
@@ -915,12 +1060,9 @@ impl Action {
                     .into(),
             );
         }
-        let ids: BTreeSet<&str> = actions.ids.iter().map(String::as_str).collect();
-        if actions.sends_out
-            && !self.local
-            && self.kind != ActionKind::Prompt
+        if !self.local
             && self.risk.at_least(Risk::Change) != self.risk
-            && self.input_schema.carries_data(&ids)
+            && self.sends_what_it_takes(actions, ids)
         {
             fail(
                 &[Key("risk")],

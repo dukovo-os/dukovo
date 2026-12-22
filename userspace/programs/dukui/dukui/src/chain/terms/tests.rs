@@ -112,6 +112,10 @@ fn a_view_command_s_chain_reaches_no_change_it_was_not_asked_about() {
     // One that sends is asked about as a change already.
     let opens = client(PLAIN.view().uses(&[uses::LINK_OPEN]));
     assert_eq!(opens.refusal(&terms(PLAIN)), None);
+    // So is one whose card shows at every call.
+    for asked in [PLAIN.view().always_ask(), PLAIN.view().uses(&[uses::DEVICE_CAMERA])] {
+        assert_eq!(client(asked).refusal(&terms(PLAIN)), None, "{asked:?}");
+    }
 }
 
 #[test]

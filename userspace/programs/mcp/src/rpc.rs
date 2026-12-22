@@ -17,8 +17,11 @@
 
 use serde_json::{Map, Number, Value, json};
 
-/// The longest message taken, in bytes, by either way in.
+/// The longest message taken, in bytes, by a server that gives no other
+/// limit ([`Server::message_max`](crate::server::Server::message_max)).
 pub const MESSAGE_MAX: usize = 64 * 1024;
+/// The longest message any server may take.
+pub const MESSAGE_LIMIT: usize = 1024 * 1024;
 /// The most messages one batch may hold.
 pub const BATCH_MAX: usize = 16;
 
@@ -145,6 +148,11 @@ impl Error {
         Error::new(INVALID, why, 400)
     }
 
+    /// The message is longer than the `most` bytes that are taken.
+    pub(crate) fn too_long(most: usize) -> Error {
+        Error::invalid(format!("the message is longer than {most} bytes"))
+    }
+
     /// There is no method `method`. The answer's status is 200, as the
     /// older revisions have it; the newest answers 404
     /// ([`Error::with_status`]).
@@ -224,18 +232,17 @@ pub(crate) fn shown(word: &str) -> String {
     format!("\"{safe}\"")
 }
 
-/// What `bytes` hold: a message or a batch.
+/// What `bytes` hold: a message or a batch, of at most `most` bytes.
 ///
 /// # Errors
 ///
 /// Bytes that are too long, are not JSON, or are JSON that is neither a
 /// message nor a list of them. A batch's messages are refused each by
 /// itself, inside [`Incoming::Batch`].
-pub fn parse(bytes: &[u8]) -> Result<Incoming, Refused> {
+pub fn parse(bytes: &[u8], most: usize) -> Result<Incoming, Refused> {
     let whole = |error| Refused { id: None, error };
-    if bytes.len() > MESSAGE_MAX {
-        let words = format!("the message is longer than {MESSAGE_MAX} bytes");
-        return Err(whole(Error::invalid(words)));
+    if bytes.len() > most {
+        return Err(whole(Error::too_long(most)));
     }
     let value: Value = serde_json::from_slice(bytes).map_err(|_| whole(Error::parse()))?;
     match value {
@@ -290,7 +297,8 @@ fn message(value: Value) -> Result<Message, Refused> {
 }
 
 /// The answer to the request `id`: its result, or why there is none.
-/// With no ID, the answer to bytes no request could be read from.
+/// With no ID, the answer to bytes no request could be read from, whose
+/// `id` is null, as JSON-RPC has it.
 pub fn answer(id: Option<&Id>, outcome: Result<Value, Error>) -> Value {
     let id = id.map_or(Value::Null, Id::json);
     match outcome {
@@ -304,7 +312,7 @@ mod tests {
     use super::*;
 
     fn one(text: &str) -> Result<Message, Refused> {
-        match parse(text.as_bytes()) {
+        match parse(text.as_bytes(), MESSAGE_MAX) {
             Ok(Incoming::One(message)) => Ok(message),
             Ok(Incoming::Batch(_)) => panic!("{text} was read as a batch"),
             Err(refused) => Err(refused),
@@ -408,7 +416,7 @@ mod tests {
             (r#"{"jsonrpc":"2.0","id":1,"method":7}"#, INVALID),
             ("[]", INVALID),
         ] {
-            let refused = match parse(text.as_bytes()) {
+            let refused = match parse(text.as_bytes(), MESSAGE_MAX) {
                 Err(refused) => refused,
                 Ok(read) => panic!("{text:?} was read as {read:?}"),
             };
@@ -450,7 +458,7 @@ mod tests {
     #[test]
     fn json_nested_too_deep_is_not_json() {
         let text = format!("{}{}", "[".repeat(4096), "]".repeat(4096));
-        let refused = match parse(text.as_bytes()) {
+        let refused = match parse(text.as_bytes(), MESSAGE_MAX) {
             Err(refused) => refused,
             Ok(read) => panic!("read as {read:?}"),
         };
@@ -465,7 +473,7 @@ mod tests {
             {"jsonrpc":"2.0","id":2,"method":"tools/list","params":[]},
             7
         ]"#;
-        let Ok(Incoming::Batch(messages)) = parse(text.as_bytes()) else {
+        let Ok(Incoming::Batch(messages)) = parse(text.as_bytes(), MESSAGE_MAX) else {
             panic!("not a batch");
         };
         assert_eq!(messages.len(), 4);
@@ -482,9 +490,9 @@ mod tests {
         let one = r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#;
         let batch = |count: usize| format!("[{}]", vec![one; count].join(","));
         assert!(
-            matches!(parse(batch(BATCH_MAX).as_bytes()), Ok(Incoming::Batch(all)) if all.len() == BATCH_MAX)
+            matches!(parse(batch(BATCH_MAX).as_bytes(), MESSAGE_MAX), Ok(Incoming::Batch(all)) if all.len() == BATCH_MAX)
         );
-        let refused = match parse(batch(BATCH_MAX + 1).as_bytes()) {
+        let refused = match parse(batch(BATCH_MAX + 1).as_bytes(), MESSAGE_MAX) {
             Err(refused) => refused,
             Ok(read) => panic!("read as {read:?}"),
         };

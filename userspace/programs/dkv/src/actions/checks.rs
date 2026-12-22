@@ -12,8 +12,8 @@
 use std::collections::BTreeSet;
 
 use manifest::bundle::actions::{
-    ALWAYS_ASKED, ActionKind, DESCRIPTION_MAX, NameClash, SENDING, TOOL_NAME_MAX, hides_characters,
-    is_kebab, name_clashes,
+    ALWAYS_ASKED, ActionKind, DESCRIPTION_MAX, NameClash, OWN_TOOLS, SENDING, TOOL_NAME_MAX,
+    hides_characters, is_kebab, name_clashes,
 };
 
 use super::folder::{Entry, Folder, Group, Type};
@@ -73,7 +73,9 @@ fn prefixes(folders: &[Folder], released: &BTreeSet<&str>, findings: &mut Findin
     let mut seen = BTreeSet::new();
     for group in folders.iter().flat_map(|folder| &folder.groups) {
         let prefix = group.prefix.as_str();
-        if reserved().prefixes.iter().any(|kept| kept == prefix) {
+        let kept = reserved();
+        if kept.prefixes.iter().any(|name| name == prefix) || prefix.starts_with(&kept.message_ids)
+        {
             let message = format!(
                 "The command group `{prefix}` has a prefix DukUI keeps for its own commands \
                  (dukui-reserved(7)). Give the group another with `#[commands(prefix = \"..\")]`."
@@ -235,12 +237,22 @@ pub(super) fn offers(offered: &[Offered<'_>], short: &str, findings: &mut Findin
 fn names(offered: &[Offered<'_>], short: &str, findings: &mut Findings) {
     let rename = "Rename it, or keep its variant and name it with `id = \"..\"`.";
     for Offered { id, name, .. } in offered {
-        let length = short.len() + 1 + name.len();
+        let whole = format!("{short}_{name}");
+        if OWN_TOOLS.contains(&whole.as_str()) {
+            findings.push(Finding::refuses(
+                "name-shared",
+                format!(
+                    "{id} is `{whole}` to a client, which is the name of a tool of actionsd's \
+                     own. {rename}"
+                ),
+            ));
+        }
+        let length = whole.len();
         if length > TOOL_NAME_MAX {
             findings.push(Finding::refuses(
                 "name-too-long",
                 format!(
-                    "{id} is `{short}_{name}` to a client, which has {length} characters, and \
+                    "{id} is `{whole}` to a client, which has {length} characters, and \
                      {TOOL_NAME_MAX} fit in the names that clients take. {rename}"
                 ),
             ));

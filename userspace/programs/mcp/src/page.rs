@@ -4,7 +4,7 @@
 //! Lists in pages. A list is in a fixed order, and a page holds up to
 //! [`PAGE_ITEMS`] items or [`PAGE_BYTES`] of JSON, then a cursor that
 //! only the server can read ([`Sealer`]) says where the next one starts.
-//! A server that gives no sealer answers every list in one page.
+//! A server that seals no cursors answers every list in one page.
 
 use serde_json::{Map, Value};
 
@@ -27,25 +27,25 @@ pub(crate) struct Page {
 }
 
 /// The page of `items` that `params` ask for. `what` names the list, so a
-/// cursor of one list does not open another, and `audience` is the client.
+/// cursor of one list does not open another, and `cursors` are what seals
+/// one and the client it is sealed to.
 ///
 /// # Errors
 ///
-/// A cursor that is not the server's, or any cursor when the server gives
-/// no sealer.
+/// A cursor that is not the server's, or any cursor when the server seals
+/// none.
 pub(crate) fn page(
     items: impl ExactSizeIterator<Item = Value>,
     params: &Map<String, Value>,
     what: &str,
-    sealer: Option<&Sealer>,
-    audience: &[u8],
+    cursors: Option<(&Sealer, &[u8])>,
     one_page: &str,
 ) -> Result<Page, Error> {
     let cursor = match params.get("cursor") {
         None | Some(Value::Null) => None,
         Some(cursor) => Some(cursor),
     };
-    let Some(sealer) = sealer else {
+    let Some((sealer, audience)) = cursors else {
         return match cursor {
             Some(_) => Err(Error::params(one_page)),
             None => Ok(Page { items: items.collect(), next: None }),
@@ -107,7 +107,7 @@ mod tests {
     fn a_long_list_comes_in_pages_of_a_thousand_in_its_order() {
         let sealer = Sealer::new().expect("random bytes");
         let read = |cursor: Option<&str>| {
-            page(numbers(2500), &asked(cursor), "tools", Some(&sealer), b"c", "one")
+            page(numbers(2500), &asked(cursor), "tools", Some((&sealer, b"c")), "one")
                 .expect("a page")
         };
         let first = read(None);
@@ -123,12 +123,12 @@ mod tests {
         let sealer = Sealer::new().expect("random bytes");
         let big = json!("x".repeat(PAGE_BYTES * 2 / 5));
         let list = vec![big.clone(), big.clone(), big.clone()];
-        let first = page(list.into_iter(), &asked(None), "tools", Some(&sealer), b"c", "one")
+        let first = page(list.into_iter(), &asked(None), "tools", Some((&sealer, b"c")), "one")
             .expect("a page");
         assert_eq!(first.items.len(), 2);
         assert!(first.next.is_some());
         let huge = vec![json!("x".repeat(PAGE_BYTES + 1))];
-        let only = page(huge.into_iter(), &asked(None), "tools", Some(&sealer), b"c", "one")
+        let only = page(huge.into_iter(), &asked(None), "tools", Some((&sealer, b"c")), "one")
             .expect("a page");
         assert_eq!((only.items.len(), only.next), (1, None));
     }
@@ -136,16 +136,16 @@ mod tests {
     #[test]
     fn a_cursor_of_another_list_or_client_is_refused() {
         let sealer = Sealer::new().expect("random bytes");
-        let first =
-            page(numbers(1500), &asked(None), "tools", Some(&sealer), b"c", "one").expect("a page");
+        let first = page(numbers(1500), &asked(None), "tools", Some((&sealer, b"c")), "one")
+            .expect("a page");
         let cursor = first.next.expect("more");
         for (what, audience) in [("prompts", &b"c"[..]), ("tools", b"d")] {
             let error =
-                page(numbers(1500), &asked(Some(&cursor)), what, Some(&sealer), audience, "one")
+                page(numbers(1500), &asked(Some(&cursor)), what, Some((&sealer, audience)), "one")
                     .expect_err("refused");
             assert_eq!(error.code, crate::rpc::PARAMS);
         }
-        let error = page(numbers(1), &asked(Some("x")), "tools", None, b"c", "one page only")
+        let error = page(numbers(1), &asked(Some("x")), "tools", None, "one page only")
             .expect_err("no cursors");
         assert_eq!(error.message, "one page only");
     }

@@ -7,7 +7,9 @@
 //! `part!`. A part has an identity and a life of its own: it starts when
 //! its holder's view first shows it, and ends when its `Part` is dropped.
 //! The runtime reaches a part through its holder, with the function
-//! `part!` gives it, so the holder owns its parts as plain fields.
+//! `part!` gives it, so the holder owns its parts as plain fields. That is
+//! no reading of them: only the app's own is noted, in what runs for a
+//! chain ([`context::start_reads`]).
 
 use std::any::Any;
 use std::collections::{BTreeMap, HashMap};
@@ -27,7 +29,9 @@ use crate::ids::InstanceId;
 /// A component held by another, with an identity: replacing it with a new
 /// `Part` is a new life, so work the old one started never reaches the
 /// new one. It derefs to the component, so the holder reads it like a
-/// field and may set its plain data in its own `run`.
+/// field and may set its plain data in its own `run`. A command that reads
+/// a part, if only to look for one among several, has met what a client
+/// changed there (section 8.4).
 pub struct Part<T> {
     id: InstanceId,
     component: T,
@@ -52,12 +56,15 @@ impl<T> Deref for Part<T> {
     type Target = T;
 
     fn deref(&self) -> &T {
+        // What the holder reads here may be what a client left in the part.
+        context::note_part(self.id);
         &self.component
     }
 }
 
 impl<T> DerefMut for Part<T> {
     fn deref_mut(&mut self) -> &mut T {
+        context::note_part(self.id);
         &mut self.component
     }
 }
@@ -70,7 +77,7 @@ impl<T> Drop for Part<T> {
 
 impl<T: fmt::Debug> fmt::Debug for Part<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_tuple("Part").field(&self.component).finish()
+        f.debug_tuple("Part").field(&**self).finish()
     }
 }
 
@@ -308,7 +315,7 @@ mod tests {
     use super::{Part, PartNode};
     use crate::element::Kind;
     use crate::ids::InstanceId;
-    use crate::{Attributes, Commands, Component, Cx, Element};
+    use crate::{Attributes, Commands, Component, Cx, Element, context};
 
     struct Tab;
 
@@ -414,6 +421,26 @@ mod tests {
         assert_eq!(reached, Some(shown));
         assert_eq!(shown, window.in_order[1].id());
         assert_ne!(shown, window.in_order[0].id());
+    }
+
+    #[test]
+    fn a_holder_that_looks_into_a_part_reads_it_and_a_view_does_not() {
+        let tabs = [Part::new(Tab), Part::new(Tab)];
+        let look = || {
+            let _: &Tab = std::hint::black_box(&tabs[1]);
+        };
+        context::begin();
+        context::start_reads();
+        look();
+        assert_eq!(context::stop_reads().parts, [tabs[1].id()]);
+        context::start_view_reads();
+        look();
+        assert!(context::stop_reads().is_empty());
+        // Nor is the runtime's own way to it a reading.
+        context::start_reads();
+        context::unnoted(look);
+        assert!(context::stop_reads().is_empty());
+        context::end();
     }
 
     #[test]

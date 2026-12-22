@@ -30,8 +30,9 @@ use super::{Priority, Report};
 use crate::FileError;
 use crate::Text;
 use crate::app::Folders;
-use crate::chain::{Chain, Refusal, WorkOf};
+use crate::chain::{Chain, Handed, Refusal, WorkOf};
 use crate::command::AnyCommand;
+use crate::context::Running;
 use crate::ids::Address;
 use crate::inspector::network::Sends;
 use crate::pool::{self, Job, Role};
@@ -68,7 +69,7 @@ pub(crate) enum Event {
     /// What a canceled task still owned, to drop on the UI thread.
     Leftover(Box<dyn Any + Send>),
     /// A `Sender`'s command.
-    Sent { owner: Address, command: Box<dyn AnyCommand>, chain: Option<Arc<Chain>> },
+    Sent { owner: Address, command: Box<dyn AnyCommand>, sent: Sent },
     /// A task's work asks whether the marks `chain` met allow it to use
     /// `identifier`, as `dukui::outbound` does; the runtime answers with
     /// its refusal, if any.
@@ -80,6 +81,31 @@ pub(crate) enum Event {
     },
     /// The write of one of the app's stored files ended.
     Stored { file: FileId, written: Result<(), FileError> },
+}
+
+/// What a sender's sends take from the command it was made in.
+#[derive(Clone, Default)]
+pub(crate) enum MadeIn {
+    /// Nothing: that was the person's.
+    #[default]
+    Person,
+    /// They go on in its chain, which leaves marks: a client's or a page's,
+    /// or one such a chain set going apart.
+    Chain(Arc<Chain>),
+    /// Each begins a chain of the app's own that met the marks that one had.
+    App(Handing),
+}
+
+/// The marks a chain had met as the command that made a sender ended: set
+/// then, and read as a send arrives.
+pub(crate) type Handing = Arc<OnceLock<Handed>>;
+
+/// Whose words a sender's command may hold, for the runtime to give it a
+/// chain.
+pub(crate) struct Sent {
+    pub(crate) made: MadeIn,
+    /// The chain whose work sent it: a task's, or the one a `run` is in.
+    pub(crate) within: Option<Running>,
 }
 
 /// The queue of what comes back to the UI thread, with how to wake it.

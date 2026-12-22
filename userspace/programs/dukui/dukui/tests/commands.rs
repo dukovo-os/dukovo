@@ -231,6 +231,14 @@ fn a_value_outside_its_range_or_nan_is_out_of_range() {
 }
 
 #[test]
+fn a_command_says_whether_it_has_arguments() {
+    assert!(CanvasCommand::SetZoom(1.0).has_args());
+    assert!(CanvasCommand::Print { copies: 2 }.has_args());
+    assert!(!CanvasCommand::Clear.has_args());
+    assert!(!CanvasCommand::Quit.has_args());
+}
+
+#[test]
 fn a_ranged_command_gives_its_bounds_and_the_others_none() {
     assert_eq!(CanvasCommand::SetZoom(1.0).value_range(), Some(0.1..=8.0));
     assert_eq!(CanvasCommand::SetGrid { shown: true }.value_range(), None);

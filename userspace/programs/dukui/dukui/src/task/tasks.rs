@@ -18,8 +18,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::held::Held;
 use super::{
-    Begin, Event, Inbox, KeyMode, Make, OnEnd, OnProgress, Priority, Progress, TaskEnd, TaskId,
-    TaskRecord, TaskShared, Work,
+    Begin, Event, Inbox, KeyMode, Make, OnEnd, OnProgress, Priority, Progress, Sent, TaskEnd,
+    TaskId, TaskRecord, TaskShared, Work,
 };
 use crate::chain::{Chain, WorkOf};
 use crate::command::AnyCommand;
@@ -31,11 +31,18 @@ use crate::stored::store::FileId;
 use crate::subscription::stream::{Flowed, unboxed};
 use crate::{DateTime, FileError, Origin, Text, log};
 
+/// The chain a delivery goes on in, or begins.
+pub(crate) enum Whose {
+    Chain(Arc<Chain>),
+    /// The one the runtime gives a sender's command: it knows the marks.
+    Sent(Sent),
+}
+
 /// A command a task hands its owner, for the runtime to queue.
 pub(crate) struct Delivery {
     pub(crate) owner: Address,
     pub(crate) command: Box<dyn AnyCommand>,
-    pub(crate) chain: Arc<Chain>,
+    pub(crate) chain: Whose,
     /// The priority the command passes on to the tasks its `run` spawns.
     pub(crate) priority: Option<Priority>,
     /// The undo step the command records into.
@@ -483,7 +490,7 @@ impl Tasks {
                 out.deliveries.push(Delivery {
                     owner: landing.owner,
                     command: landing.chain.making(|| on_end(end.clone())),
-                    chain: landing.chain,
+                    chain: Whose::Chain(landing.chain),
                     priority: Some(landing.priority),
                     joins: None,
                     task: None,
@@ -531,7 +538,7 @@ impl Tasks {
             out.deliveries.push(Delivery {
                 owner: live.owner,
                 command: live.chain.making(|| on_end(end)),
-                chain: live.chain,
+                chain: Whose::Chain(live.chain),
                 priority: Some(live.priority),
                 joins: None,
                 task: None,
@@ -662,16 +669,14 @@ impl Tasks {
                 Event::Reported { task } => self.reported(task, out),
                 Event::Panicked(panic) => std::panic::resume_unwind(panic),
                 Event::Leftover(owned) => drop(owned),
-                Event::Sent { owner, command, chain } => {
+                Event::Sent { owner, command, sent } => {
                     if !self.is_alive(owner) {
                         continue;
                     }
-                    let chain =
-                        chain.unwrap_or_else(|| Arc::new(Chain::begun(Origin::App, &*command)));
                     out.deliveries.push(Delivery {
                         owner,
                         command,
-                        chain,
+                        chain: Whose::Sent(sent),
                         priority: None,
                         joins: None,
                         task: None,
@@ -706,7 +711,7 @@ impl Tasks {
                 out.deliveries.push(Delivery {
                     owner: live.owner,
                     command,
-                    chain: Arc::clone(&live.chain),
+                    chain: Whose::Chain(Arc::clone(&live.chain)),
                     priority: Some(live.priority),
                     joins: live.joins,
                     task: Some(task),
@@ -744,7 +749,7 @@ impl Tasks {
                 out.deliveries.push(Delivery {
                     owner: live.owner,
                     command: live.chain.making(|| make(item)),
-                    chain: Arc::clone(&live.chain),
+                    chain: Whose::Chain(Arc::clone(&live.chain)),
                     priority: Some(live.priority),
                     joins: None,
                     task: Some(task),
@@ -768,7 +773,7 @@ impl Tasks {
             out.deliveries.push(Delivery {
                 owner: live.owner,
                 command: live.chain.making(|| make(report)),
-                chain: Arc::clone(&live.chain),
+                chain: Whose::Chain(Arc::clone(&live.chain)),
                 priority: Some(live.priority),
                 joins: None,
                 task: Some(task),

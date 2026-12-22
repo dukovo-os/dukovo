@@ -46,7 +46,8 @@ impl Runtime {
             };
             match refusal {
                 Some(message) => {
-                    let command = (call.answer)(Err(Text::message(message)));
+                    let answer = Err(Text::message(message));
+                    let command = chain.making(|| (call.answer)(answer));
                     self.send_in(owner, command, Arc::clone(chain));
                 }
                 None => {

@@ -27,6 +27,7 @@ pub mod service;
 pub mod shares;
 #[cfg(test)]
 mod tests;
+pub mod unseen;
 
 use alloc::borrow::ToOwned;
 use alloc::format;

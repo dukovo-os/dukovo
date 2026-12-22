@@ -813,4 +813,46 @@ fn main() {
         }
         put("mcp-messages", name, &seed);
     }
+
+    // What fills or passes a bound: how the first byte picks the ways of
+    // the server and the client is in the target, which tries the costly
+    // ones where the rest is a multiple of 64 bytes. Empty lines make it
+    // one, and say nothing.
+    let list = |id: usize| format!(r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/list"}}"#);
+    let lists = |count: usize| (0..count).map(list).collect::<Vec<_>>();
+    let call = r#"{"jsonrpc":"2.0","id":99,"method":"tools/call","params":{"name":"t"}}"#;
+    let subscribe =
+        r#"{"jsonrpc":"2.0","id":2,"method":"resources/subscribe","params":{"uri":"a:1"}}"#;
+    let unsubscribe =
+        r#"{"jsonrpc":"2.0","id":3,"method":"resources/unsubscribe","params":{"uri":"a:1"}}"#;
+    let meta = r#"{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{},"io.modelcontextprotocol/clientInfo":{"name":"c","version":"1"}}"#;
+    let listen = format!(
+        r#"{{"jsonrpc":"2.0","id":98,"method":"subscriptions/listen","params":{{"notifications":{{"toolsListChanged":true}},"_meta":{meta}}}}}"#
+    );
+    let templates = r#"{"jsonrpc":"2.0","id":4,"method":"resources/templates/list"}"#;
+    let long = format!(
+        r#"{{"method":"tools/call","params":{{"name":"t","arguments":{{"a":"{}"}}}},"jsonrpc":"2.0","id":5}}"#,
+        "x".repeat(300)
+    );
+    for (name, pick, lines) in [
+        ("unread-refusals", 3_u8, vec!["x".to_string(); 1600]),
+        ("unread-lists", 19, lists(12)),
+        ("unread-batch", 19, vec![format!("[{}]", lists(16).join(","))]),
+        ("unread-batches", 91, vec![format!("[{call},{}]", list(1)); 4]),
+        ("unread-subscription", 19, [vec![listen], lists(6)].concat()),
+        ("subscribe-end", 2, vec![subscribe.to_string(), unsubscribe.to_string()]),
+        ("subscribe-withdrawn", 26, vec![subscribe.to_string(), unsubscribe.to_string()]),
+        ("subscribe-untaken", 32, vec![subscribe.to_string(), unsubscribe.to_string()]),
+        ("too-long", 64, vec![long]),
+        ("one-page", 2, vec![templates.to_string()]),
+        ("small-pieces", 0, vec!["x".repeat(600)]),
+    ] {
+        let mut seed = vec![pick];
+        for line in lines {
+            seed.extend_from_slice(line.as_bytes());
+            seed.push(b'\n');
+        }
+        seed.resize((seed.len() - 1).next_multiple_of(64) + 1, b'\n');
+        put("mcp-messages", name, &seed);
+    }
 }

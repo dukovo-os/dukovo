@@ -84,9 +84,44 @@ impl ModelKey {
         (self.1)(&*self.0)
     }
 
+    /// The name of the item among a model's marks, or none for a key that
+    /// has no text.
+    pub(crate) fn name(&self) -> Option<KeyName> {
+        let of = Some((&*self.0 as &dyn Any).type_id());
+        Some(KeyName { text: self.text()?, of })
+    }
+
     /// The key as a `K`, when it is one.
     pub(crate) fn downcast<K: 'static>(&self) -> Option<&K> {
         (&*self.0 as &dyn Any).downcast_ref()
+    }
+}
+
+/// What names an item among a model's marks: the text of its key and, while
+/// the app runs, the key's type, for a note 3 is not the folder 3. A file
+/// keeps the text alone, so a name read from one is of any type.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct KeyName {
+    text: String,
+    of: Option<TypeId>,
+}
+
+impl KeyName {
+    /// The name `text` as a file holds it.
+    pub(crate) fn of_any_type(text: String) -> KeyName {
+        KeyName { text, of: None }
+    }
+
+    /// The text of the key.
+    pub(crate) fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// This name and the one a file holds of it: every name that marks of
+    /// the item may be under.
+    pub(crate) fn both(self) -> [KeyName; 2] {
+        let in_file = KeyName { text: self.text.clone(), of: None };
+        [self, in_file]
     }
 }
 
@@ -121,7 +156,7 @@ keyed!(ModelKey);
 mod tests {
     use std::collections::HashSet;
 
-    use super::{ElementKey, ModelKey};
+    use super::{ElementKey, KeyName, ModelKey};
 
     #[test]
     fn keys_of_one_type_compare_by_value_and_of_two_never() {
@@ -148,5 +183,16 @@ mod tests {
             text(ModelKey::of_item((1_u32, "b".to_owned())))
         );
         assert_eq!(text(ModelKey::new(3_u32)), None);
+    }
+
+    #[test]
+    fn a_key_s_name_tells_types_apart_but_for_one_of_a_file() {
+        let name = |key: ModelKey| key.name().unwrap();
+        assert_eq!(name(ModelKey::of_item(3_u32)), name(ModelKey::of_item(3_u32)));
+        assert_ne!(name(ModelKey::of_item(3_u32)), name(ModelKey::of_item(3_u64)));
+        let [typed, in_file] = name(ModelKey::of_item(3_u32)).both();
+        assert_eq!(typed, name(ModelKey::of_item(3_u32)));
+        assert_eq!(in_file, KeyName::of_any_type("3".to_owned()));
+        assert_eq!(ModelKey::new(3_u32).name(), None);
     }
 }

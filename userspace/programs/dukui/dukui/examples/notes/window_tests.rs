@@ -6,7 +6,7 @@
 
 use dukui::app;
 use dukui::prelude::{Component, Shared};
-use dukui::testing::{Modifiers, Role, TestApp};
+use dukui::testing::{Explore, Modifiers, Role, TestApp};
 use dukui::time::TimeZone;
 use dukui::{Keys, Text, t};
 
@@ -348,6 +348,15 @@ fn a_new_note_is_listed_selected_and_open() {
 }
 
 #[test]
+fn a_title_of_spaces_alone_is_listed_as_untitled() {
+    let mut app = app();
+    app.press("Ctrl+N");
+    app.settle();
+    app.type_text(" ");
+    assert!(app.find(Role::ListItem, "Untitled").is_selected());
+}
+
+#[test]
 fn a_note_the_library_could_not_make_is_announced_by_its_reason() {
     let mut app = app();
     app.run(NotesCommand::Created(Err(t!("note-still-loading"))));
@@ -373,6 +382,25 @@ fn app_in_folder() -> TestApp {
     crate::store::write_samples(&app.data_folder());
     app.settle();
     app
+}
+
+/// Random commands find nothing that breaks. Notes of one title read alike
+/// in the list, which `check_accessibility` refuses, so the commands that
+/// make or rename a note are left out. So are two parts of DukUI that
+/// break a rule of its own: the command palette, which lists the sort
+/// order's choices under one name, and the emoji picker, whose skin tones
+/// the keyboard does not reach.
+#[test]
+fn notes_survive_random_use() {
+    let fresh = || notes_app(NoteStore::in_memory(sample_notes()));
+    let run = Explore::steps(1_000)
+        .seed(7)
+        .skip("notes-window.new")
+        .skip("note.new")
+        .skip("note.set-title")
+        .skip("dukui.palette")
+        .skip("edit.emoji-and-symbols");
+    TestApp::new(fresh()).explore(run.fresh(fresh));
 }
 
 #[test]

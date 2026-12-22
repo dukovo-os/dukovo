@@ -229,7 +229,7 @@ impl Runtime {
 
     /// Answers the chooser over `window` as a test does. Returns false
     /// when none is open.
-    #[cfg(feature = "testing")]
+    #[cfg(any(test, feature = "testing"))]
     pub(crate) fn answer_chooser(&mut self, window: InstanceId, files: Vec<FileRef>) -> bool {
         let Some(instance) = self.choosers.open.get(&window).map(|shown| shown.instance) else {
             return false;

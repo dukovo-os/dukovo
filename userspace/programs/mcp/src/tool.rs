@@ -7,7 +7,13 @@
 //! The revisions before 2026-07-28 allow only a JSON object as structured
 //! content and at an output schema's root, and their clients check it. A
 //! value that is not an object therefore goes out as `{"value": ...}` in
-//! every revision, and its schema says so ([`output_schema`]).
+//! every revision, and its schema says so.
+//!
+//! Whether a tool's answers are wrapped is decided once, from the type and
+//! never from a value: an optional record is an object in one answer and
+//! null in the next, and its one schema has the wrapper. [`output_schema`]
+//! gives the schema and the decision together, and [`ToolResult::value`]
+//! takes the decision back.
 
 use serde_json::{Map, Value, json};
 
@@ -43,8 +49,8 @@ pub struct Tool {
     pub description: String,
     /// The JSON Schema of its arguments, an object's.
     pub input: Value,
-    /// The JSON Schema of its structured content, made by
-    /// [`output_schema`].
+    /// The JSON Schema of its structured content, which has an object at
+    /// its root: [`Output::schema`].
     pub output: Option<Value>,
     /// What it does.
     pub annotations: Annotations,
@@ -78,24 +84,50 @@ impl Tool {
     }
 }
 
-/// Whether a value of `schema` is something other than an object, going
-/// by the schema's `type` or by the definition its `$ref` names.
-fn is_wrapped(schema: &Value) -> bool {
-    let target = schema
-        .get("$ref")
-        .and_then(Value::as_str)
-        .and_then(|reference| reference.strip_prefix('#'))
-        .and_then(|pointer| schema.pointer(pointer));
-    target.unwrap_or(schema).get("type").and_then(Value::as_str) != Some("object")
+/// What a tool answers with, as [`output_schema`] settles it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Output {
+    /// The JSON Schema of the structured content.
+    pub schema: Value,
+    /// Whether each value goes out as `{"value": ...}`, for
+    /// [`ToolResult::value`].
+    pub wrapped: bool,
 }
 
-/// The output schema of a tool whose value has `schema`: `schema` itself
-/// for an object, and else an object with one required member, `value`,
-/// that holds it. The wrapper takes over `$defs`, so that the references
-/// `#/$defs/...` still resolve.
-pub fn output_schema(mut schema: Value) -> Value {
-    if !is_wrapped(&schema) {
-        return schema;
+/// Whether every value of `schema` is an object, going by its `type` or by
+/// that of the definition its `$ref` leads to. A choice of several schemas
+/// is none, even one between objects.
+fn is_object(schema: &Value) -> bool {
+    let definitions = schema.get("$defs").and_then(Value::as_object).map_or(0, Map::len);
+    let mut here = schema;
+    // A chain of references longer than there are definitions is a circle.
+    for _ in 0..=definitions {
+        if here.get("type").and_then(Value::as_str) == Some("object") {
+            return true;
+        }
+        let next = here
+            .get("$ref")
+            .and_then(Value::as_str)
+            .and_then(|reference| reference.strip_prefix('#'))
+            .and_then(|pointer| schema.pointer(pointer));
+        let Some(next) = next else {
+            return false;
+        };
+        here = next;
+    }
+    false
+}
+
+/// The output of a tool whose value has `schema`: `schema` itself for an
+/// object, and else an object with one required member, `value`, that holds
+/// it. The wrapper takes over `$defs`, so that the references `#/$defs/...`
+/// still resolve.
+pub fn output_schema(mut schema: Value) -> Output {
+    if is_object(&schema) {
+        // Clients of the older revisions want the word at the root, where
+        // a reference alone does not have it.
+        schema["type"] = "object".into();
+        return Output { schema, wrapped: false };
     }
     let definitions = schema.as_object_mut().and_then(|fields| fields.remove("$defs"));
     let mut wrapper = json!({
@@ -107,7 +139,7 @@ pub fn output_schema(mut schema: Value) -> Value {
     if let Some(definitions) = definitions {
         wrapper["$defs"] = definitions;
     }
-    wrapper
+    Output { schema: wrapper, wrapped: true }
 }
 
 /// What a tool's call answers.
@@ -124,11 +156,17 @@ pub struct ToolResult {
 }
 
 impl ToolResult {
-    /// The answer that is `value`: structured, wrapped when it is not an
-    /// object, and the same JSON in a text block for a client that reads
-    /// only text.
-    pub fn value(value: Value) -> ToolResult {
-        let structured = if value.is_object() { value } else { json!({ VALUE: value }) };
+    /// The answer that is `value`: structured, put into `{"value": ...}`
+    /// when the tool's answers are `wrapped` ([`Output::wrapped`]), and the
+    /// same JSON in a text block for a client that reads only text.
+    ///
+    /// A value that is no object where none is wrapped breaks the tool's
+    /// own schema. No revision could carry it, so the call has failed.
+    pub fn value(value: Value, wrapped: bool) -> ToolResult {
+        if !wrapped && !value.is_object() {
+            return ToolResult::error("the tool's answer is not what its output schema says");
+        }
+        let structured = if wrapped { json!({ VALUE: value }) } else { value };
         ToolResult {
             content: vec![Block::Text(structured.to_string())],
             structured: Some(structured),
@@ -175,31 +213,85 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_object_goes_as_it_is_and_any_other_value_is_wrapped() {
-        let object = ToolResult::value(json!({ "done": true }));
+    fn an_answer_is_wrapped_when_its_tool_s_are_and_whatever_it_holds() {
+        let object = ToolResult::value(json!({ "done": true }), false);
         assert_eq!(object.structured, Some(json!({ "done": true })));
-        for value in [json!([1, 2]), json!("text"), json!(7), json!(null)] {
-            let result = ToolResult::value(value.clone());
+        assert_eq!(object.content, [Block::Text(r#"{"done":true}"#.into())]);
+        for value in [json!([1, 2]), json!("text"), json!(7), json!(null), json!({ "id": 1 })] {
+            let result = ToolResult::value(value.clone(), true);
             let wrapped = json!({ "value": value });
             assert_eq!(result.structured.as_ref(), Some(&wrapped));
             assert_eq!(result.content, [Block::Text(wrapped.to_string())]);
+        }
+        let broken = ToolResult::value(json!(null), false);
+        assert!(broken.is_error && broken.structured.is_none());
+    }
+
+    /// The two types whose values may be objects and whose schemas say
+    /// more: the answer has the schema's one shape for each value.
+    #[test]
+    fn an_optional_record_and_an_enum_with_fields_are_wrapped_for_every_value() {
+        let record = json!({ "type": "object", "properties": { "id": { "type": "string" } } });
+        let optional = json!({ "anyOf": [record, { "type": "null" }] });
+        let shape = json!({ "oneOf": [
+            { "type": "object", "properties": { "circle": { "type": "number" } } },
+            { "type": "object", "properties": { "square": { "type": "number" } } },
+        ] });
+        for (schema, values) in [
+            (optional, [json!({ "id": "a" }), json!(null)]),
+            (shape, [json!({ "circle": 1 }), json!({ "square": 2 })]),
+        ] {
+            let output = output_schema(schema.clone());
+            assert!(output.wrapped, "{schema}");
+            assert_eq!(output.schema["properties"], json!({ "value": schema }));
+            assert_eq!(output.schema["required"], json!(["value"]));
+            for value in values {
+                let result = ToolResult::value(value.clone(), output.wrapped);
+                assert_eq!(result.structured, Some(json!({ "value": value })));
+            }
+        }
+    }
+
+    #[test]
+    fn a_reference_is_followed_to_its_end_and_an_object_s_schema_says_so_at_its_root() {
+        let object = json!({ "type": "object", "properties": {} });
+        assert_eq!(output_schema(object.clone()), Output { schema: object, wrapped: false });
+        let definitions = json!({
+            "Alias": { "$ref": "#/$defs/Note" },
+            "Note": { "type": "object" },
+            "Id": { "type": "string" },
+            "Name": { "$ref": "#/$defs/Id" },
+            "This": { "$ref": "#/$defs/That" },
+            "That": { "$ref": "#/$defs/This" },
+        });
+        for (name, wrapped) in [
+            ("Note", false),
+            ("Alias", false),
+            ("Id", true),
+            ("Name", true),
+            ("This", true),
+            ("Missing", true),
+        ] {
+            let reference = format!("#/$defs/{name}");
+            let output = output_schema(json!({ "$ref": reference, "$defs": definitions }));
+            assert_eq!(output.wrapped, wrapped, "{name}");
+            assert_eq!(output.schema["type"], "object", "{name}");
+            assert_eq!(output.schema["$defs"], definitions, "{name}");
+            let holds =
+                if wrapped { &output.schema["properties"]["value"] } else { &output.schema };
+            assert_eq!(holds["$ref"], reference, "{name}");
         }
     }
 
     #[test]
     fn a_schema_that_is_no_object_s_is_wrapped_with_its_definitions_at_the_root() {
-        let object = json!({ "type": "object", "properties": {} });
-        assert_eq!(output_schema(object.clone()), object);
-        let named = json!({ "$ref": "#/$defs/Note", "$defs": { "Note": { "type": "object" } } });
-        assert_eq!(output_schema(named.clone()), named);
-
         let list = json!({
             "type": "array",
             "items": { "$ref": "#/$defs/Id" },
             "$defs": { "Id": { "type": "string" } },
         });
         assert_eq!(
-            output_schema(list),
+            output_schema(list).schema,
             json!({
                 "type": "object",
                 "properties": {

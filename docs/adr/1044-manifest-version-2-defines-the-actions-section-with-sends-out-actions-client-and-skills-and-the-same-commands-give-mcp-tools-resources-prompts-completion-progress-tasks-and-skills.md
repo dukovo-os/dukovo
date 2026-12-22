@@ -50,12 +50,19 @@ own, and clients of several revisions of it are in use (ADR 0692).
   patterns the build writes: a client's validator runs it, and its model
   reads it.
 - **`sends_out` says whether data can leave the app.** It is worked out
-  from the permissions, from commands that run outside the sandbox and
-  from what the actions use, and a manifest that says `false` against
-  them is refused. In an app that can send data out, a query or a `view`
-  command that takes from a client anything but an ID, a `bool`, a choice
-  or a list of these is a `change`, unless it is `local`: what a client
+  from the permissions, from commands that run outside the sandbox, from
+  another bundle's socket in `uses` and from what the actions use, and a
+  manifest that says `false` against them is refused. In an app that can
+  send data out, a query or a `view` command that takes from a client
+  anything but an ID, a `bool`, a choice, a list of IDs, or a list of at
+  most 8 of these is a `change`, unless it is `local`: what a client
   puts in an argument may be another app's data.
+- **`local` is the app's own promise.** DukUI holds its own calls to it,
+  but runs inside the app, so whoever writes the app can break it. The
+  sealed image and the Dukovo catalog vouch for it: actionsd takes the
+  promise of their bundles. For any other bundle it uses the stricter
+  risk (`risk_unless_vouched`), under which a query or a `view` command
+  that only `local` keeps from being a `change` is one.
 - **`actions.client` names the programs of a bundle that are clients.**
   Such a client is known by its bundle and not by the terminal that
   started it, and it answers for what it runs as itself.
@@ -115,10 +122,12 @@ own, and clients of several revisions of it are in use (ADR 0692).
   Dukovo that reads only version 1 refuses it with a message to update.
 - An app's commands are an interface: they are kept or a major version
   ends them, and the build says which it is.
-- The marks that make an action less strict are held to: `local` by DukUI
-  as the app runs, and `uses` by DukUI and by the app's tests. Neither
-  sees a socket the app opens itself, so the build warns of a program
-  that opens sockets and never calls `dukui::outbound`.
+- The marks that make an action less strict are held to: `uses` by DukUI
+  and by the app's tests, and `local` by DukUI for its own calls, in an
+  app that does not work around it. Neither sees a socket the app opens
+  itself, so the build warns of a program that opens sockets and never
+  calls `dukui::outbound`, and `local` counts only where someone vouches
+  for it.
 - **Not yet:** actionsd, which reads the section and serves it over MCP.
   The origins of a command that a web page may send are an empty list
   until DukUI has web views, and the commands folder does not record a

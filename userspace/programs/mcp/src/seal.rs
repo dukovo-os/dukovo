@@ -11,12 +11,28 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use ring::aead::{AES_256_GCM, Aad, LessSafeKey, NONCE_LEN, Nonce, UnboundKey};
 use ring::rand::{SecureRandom, SystemRandom};
 
-/// The longest sealed text that is opened.
-const SEALED_MAX: usize = 16 * 1024;
+/// The longest sealed text, in bytes: none longer is made, and none longer
+/// is opened.
+pub const SEALED_MAX: usize = 16 * 1024;
 
 /// The system gave no random bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NoRandom;
+
+/// Why nothing was sealed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotSealed {
+    /// The system gave no random bytes for the nonce.
+    Random,
+    /// The text would be longer than [`SEALED_MAX`].
+    TooLong,
+}
+
+impl From<NoRandom> for NotSealed {
+    fn from(_: NoRandom) -> NotSealed {
+        NotSealed::Random
+    }
+}
 
 /// Bytes from the system's random generator.
 ///
@@ -51,8 +67,9 @@ impl Sealer {
     ///
     /// # Errors
     ///
-    /// When the system gives no random bytes for the nonce.
-    pub fn seal(&self, audience: &[u8], plain: &[u8]) -> Result<String, NoRandom> {
+    /// When the system gives no random bytes for the nonce, or `plain` is
+    /// too long for [`Sealer::open`] to take back.
+    pub fn seal(&self, audience: &[u8], plain: &[u8]) -> Result<String, NotSealed> {
         let nonce: [u8; NONCE_LEN] = random()?;
         let mut sealed = plain.to_vec();
         self.key
@@ -61,10 +78,11 @@ impl Sealer {
                 Aad::from(audience),
                 &mut sealed,
             )
-            .map_err(|_| NoRandom)?;
+            .map_err(|_| NotSealed::TooLong)?;
         let mut whole = nonce.to_vec();
         whole.append(&mut sealed);
-        Ok(URL_SAFE_NO_PAD.encode(whole))
+        let text = URL_SAFE_NO_PAD.encode(whole);
+        if text.len() > SEALED_MAX { Err(NotSealed::TooLong) } else { Ok(text) }
     }
 
     /// What `text` holds, when this sealer sealed it to `audience`.
@@ -101,5 +119,17 @@ mod tests {
         for wrong in ["", "AAAA", "not base64!", &"A".repeat(SEALED_MAX + 1)] {
             assert_eq!(sealer.open(b"helper", wrong), None, "{}", wrong.len());
         }
+    }
+
+    #[test]
+    fn what_could_not_be_opened_again_is_not_sealed() {
+        let sealer = Sealer::new().expect("random bytes");
+        // Base64 makes four bytes of three, of which the nonce and the tag
+        // take 28.
+        let most = SEALED_MAX / 4 * 3 - 28;
+        let sealed = sealer.seal(b"c", &vec![7; most]).expect("within the most");
+        assert_eq!(sealed.len(), SEALED_MAX);
+        assert_eq!(sealer.open(b"c", &sealed), Some(vec![7; most]));
+        assert_eq!(sealer.seal(b"c", &vec![7; most + 1]), Err(NotSealed::TooLong));
     }
 }

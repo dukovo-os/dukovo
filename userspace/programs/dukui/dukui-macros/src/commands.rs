@@ -1164,6 +1164,7 @@ impl Group {
         let in_range = self.write_in_range();
         let value_range = self.write_value_range();
         let args = self.write_args();
+        let has_args = self.write_has_args();
         let keyed = self.write_keyed();
         let same_but_value = self.write_same_but_value();
         quote! {
@@ -1180,6 +1181,7 @@ impl Group {
                 #in_range
                 #value_range
                 #args
+                #has_args
                 #keyed
                 #same_but_value
             }
@@ -1357,6 +1359,25 @@ impl Group {
                     #(#reads)*
                     _ => return ::core::option::Option::None,
                 })
+            }
+        }
+    }
+
+    /// `Commands::has_args` for a group with a command that has no fields:
+    /// whether this one has any.
+    fn write_has_args(&self) -> TokenStream {
+        let bare: Vec<TokenStream> = self
+            .commands
+            .iter()
+            .filter(|command| command.fields.is_empty())
+            .map(|command| self.pattern(command, Field::binding))
+            .collect();
+        if bare.is_empty() {
+            return TokenStream::new();
+        }
+        quote! {
+            fn has_args(&self) -> bool {
+                !::core::matches!(self, #(#bare)|*)
             }
         }
     }

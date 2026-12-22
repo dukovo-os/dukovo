@@ -246,6 +246,9 @@ fn an_answer_is_an_object_whatever_the_value_is() {
         json!({"value": {"$ref": "#/$defs/note-id"}})
     );
     assert_eq!(list["note.new"]["description"], "Makes a new, empty note. It answers with its ID.");
+    assert_eq!(list["note.new"]["output_wrapped"], true);
+    assert_eq!(list["note.notes"]["output_wrapped"], true);
+    assert!(list["note.set-pinned"].get("output_wrapped").is_none(), "done is an object");
     let notes = &list["note.notes"]["output_schema"];
     assert_eq!(
         notes["properties"]["value"],
@@ -259,6 +262,11 @@ fn an_answer_is_an_object_whatever_the_value_is() {
     );
     let record = notes_text_of("returns = \"string\"", "returns = \"note-summary\"");
     assert_eq!(record["properties"]["title"], json!({"type": "string"}), "a record goes as it is");
+    let wrapped = |to: &str| {
+        let text = |text: &str| text.replace("returns = \"string\"", to);
+        notes_text_entry(text).get("output_wrapped").cloned()
+    };
+    assert_eq!(wrapped("returns = \"note-summary\""), None);
     assert!(list["note.summarize-note"].get("output_schema").is_none());
 }
 
@@ -266,6 +274,11 @@ fn an_answer_is_an_object_whatever_the_value_is() {
 /// `to`.
 fn notes_text_of(from: &str, to: &str) -> Value {
     notes(|text| text.replace(from, to), None)["list"]["note.text"]["output_schema"].clone()
+}
+
+/// The entry of `note.text` after `change` of the folder's text.
+fn notes_text_entry(change: impl Fn(&str) -> String) -> Value {
+    notes(change, None)["list"]["note.text"].clone()
 }
 
 #[test]
@@ -316,6 +329,9 @@ fn what_only_a_person_gives_is_listed_and_not_offered() {
             .replace("range = \"0.25..=4.0\"\n", "")
     };
     assert_eq!(notes(nested, None)["list"]["note.set-zoom"]["scriptable"], false);
+    let flagged = "[commands.new]\nflags = [\"not-scriptable\"]";
+    let new = &notes(|text| text.replace("[commands.new]", flagged), None)["list"]["note.new"];
+    assert_eq!(new["scriptable"], false);
 }
 
 #[test]
@@ -347,6 +363,17 @@ fn risk_follows_the_marks_and_what_can_leave_the_app() {
         let marked = risks(None, "[\"view\"]", &format!("[\"{flags}\"]"));
         assert_eq!(marked["note.set-zoom"], risk);
     }
+    // A view command that sends, and takes nothing that could be data. One
+    // that clients may call is also told to be `confirm`.
+    let view = "[commands.new]\nflags = [\"view\", \"not-scriptable\"]";
+    let sends = format!("{view}\nuses = [\"share\"]");
+    assert_eq!(risks(None, "[commands.new]", &sends)["note.new"], "change");
+    assert_eq!(risks(None, "[commands.new]", view)["note.new"], "view");
+    // A query that takes text, in an app that sends.
+    let text = "[queries.notes]\nargs = [{ name = \"word\", type = \"string\" }]";
+    let takes = risks(Some("network.outbound"), "[queries.notes]", text);
+    assert_eq!(takes["note.notes"], "change");
+    assert_eq!(risks(None, "[queries.notes]", text)["note.notes"], "read");
     let reverted = risks(None, "standard = \"Delete\"", "standard = \"Revert\"");
     assert_eq!(reverted["note.delete"], "destructive");
 }
@@ -387,7 +414,6 @@ fn a_documents_queries_are_sensitive_and_name_the_document() {
 owner = "document"
 
 [queries.source]
-flags = ["sensitive"]
 description = "The text as it is written."
 args = [{ name = "document", type = "document-id" }]
 returns = "string"
@@ -509,6 +535,40 @@ fn a_name_that_reads_two_ways_is_refused() {
             "error[name-read-two-ways]: notes-page.close is `notes_page_close` to a client, \
              which is also page.close with the app's short name `notes` in front"
         ),
+        "{said:#?}"
+    );
+}
+
+#[test]
+fn an_action_with_the_name_of_a_tool_of_actionsds_own_is_refused() {
+    let folder = "format = 1\nprefix = \"request\"\n\n[commands.access]\n";
+    let mut app = App::of(&[("commands/request.toml", folder)]).tested("start", "");
+    app.manifest["short_name"] = "request".into();
+    let said = app.said();
+    assert_eq!(said.len(), 1, "{said:#?}");
+    assert!(
+        said[0].starts_with(
+            "error[name-shared]: request.access is `request_access` to a client, which is the \
+             name of a tool of actionsd's own"
+        ),
+        "{said:#?}"
+    );
+}
+
+#[test]
+fn a_skills_file_with_a_hidden_character_in_its_name_is_refused() {
+    let app = App::of(&[
+        ("commands/note.toml", NOTE),
+        ("skills/notes-weekly-review/SKILL.md", SKILL),
+        ("skills/notes-weekly-review/a\u{202e}dm.txt", "Hi"),
+    ])
+    .tested("note.new", "");
+    let said = app.said();
+    assert_eq!(said.len(), 1, "{said:#?}");
+    assert!(
+        said[0].starts_with(
+            "error[skill-characters]: skills/notes-weekly-review has a file whose name"
+        ) && said[0].contains("`a\\u{202e}dm.txt`"),
         "{said:#?}"
     );
 }

@@ -10,6 +10,7 @@ use crate::content::{Icon, Implementation, Theme};
 use crate::prompt::{Argument, Prompt};
 use crate::protocol::{CAPABILITIES_KEY, STATELESS, VERSION_KEY};
 use crate::resource::{Resource, ResourceTemplate};
+use crate::rpc::MESSAGE_LIMIT;
 use crate::seal::Sealer;
 use crate::server::{Capabilities, Server};
 use crate::skills::{Skill, SkillFile};
@@ -73,11 +74,16 @@ pub(crate) struct Everything {
     pub(crate) sealer: Sealer,
     /// How many resources it lists.
     pub(crate) resources: usize,
+    /// How many tools it has beside `notes`, `more_0` the first.
+    pub(crate) more_tools: usize,
+    /// How long the description of each of those is.
+    pub(crate) description: usize,
 }
 
 impl Everything {
     pub(crate) fn new() -> Everything {
-        Everything { sealer: Sealer::new().expect("random bytes"), resources: 2 }
+        let sealer = Sealer::new().expect("random bytes");
+        Everything { sealer, resources: 2, more_tools: 0, description: 0 }
     }
 }
 
@@ -128,19 +134,25 @@ impl Server for Everything {
         true
     }
 
-    fn cursors(&self) -> Option<&Sealer> {
-        Some(&self.sealer)
+    fn cursors(&self) -> Option<(&Sealer, &[u8])> {
+        Some((&self.sealer, b"a client"))
     }
 
-    fn audience(&self) -> &[u8] {
-        b"a client"
+    fn message_max(&self) -> usize {
+        MESSAGE_LIMIT
     }
 
     fn tools(&self) -> Vec<Tool> {
-        let mut list = tool("notes", "Notes", "Lists notes.", json!({ "type": "object" }), true);
-        list.output = Some(output_schema(json!({ "type": "array" })));
+        let anything = json!({ "type": "object" });
+        let mut list = tool("notes", "Notes", "Lists notes.", anything.clone(), true);
+        list.output = Some(output_schema(json!({ "type": "array" })).schema);
         list.icons = vec![icon()];
-        vec![list]
+        let more = (0..self.more_tools).map(|n| {
+            let mut one = tool(&format!("more_{n}"), "More", "", anything.clone(), true);
+            one.description = "x".repeat(self.description);
+            one
+        });
+        std::iter::once(list).chain(more).collect()
     }
 
     fn resources(&self) -> Vec<Resource> {

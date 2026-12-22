@@ -10,7 +10,7 @@
 //! schema's own `$defs` alone, and text without hidden characters. Anything
 //! else is an error that names it.
 
-use alloc::collections::BTreeSet;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -75,6 +75,14 @@ const DEFS: &str = "#/$defs/";
 /// The longest choice of an enum, in characters.
 const CHOICE_MAX: usize = 200;
 
+/// The most parts `$defs` of one schema has, so that reading a manifest and
+/// walking its schemas cost little whoever wrote it.
+pub(super) const DEFS_MAX: usize = 256;
+
+/// The most items of a list of yes or no answers or of fixed words that
+/// carries no data: a longer one spells out any text.
+pub(super) const SMALL_LIST_MAX: u64 = 8;
+
 /// A JSON Schema of an action's arguments or answer, with an object at its
 /// root and only what the bundle build writes in it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -92,9 +100,12 @@ impl ValueSchema {
             Some(Value::Object(defs)) => defs.keys().map(String::as_str).collect(),
             Some(_) => return Err("$defs is an object in a schema".into()),
         };
+        if defs.len() > DEFS_MAX {
+            return Err(format!("more than {DEFS_MAX} types in one schema's $defs"));
+        }
         check(&schema, &defs, true)?;
         let read = ValueSchema(schema);
-        if let Some((name, _)) = read.defs().find(|(name, _)| read.is_its_own_choice(name)) {
+        if let Some(name) = read.made_of_itself() {
             return Err(format!("$defs/{name} of a schema is made of itself, which nothing fits"));
         }
         Ok(read)
@@ -150,41 +161,78 @@ impl ValueSchema {
 
     /// Whether an argument of this schema carries data from the client that
     /// sends it: anything but a `bool`, a choice of an enum the app declares,
-    /// an ID (one of `ids`), or a list of these.
+    /// an ID (one of `ids`), a list of IDs, or a list of at most
+    /// `SMALL_LIST_MAX` of the others.
     #[must_use]
     pub fn carries_data(&self, ids: &BTreeSet<&str>) -> bool {
-        self.members().any(|(_, schema)| self.carries(schema, ids, &mut BTreeSet::new()))
+        // Each schema to look at, and whether it is an item of a list, met
+        // once for each of the two.
+        let mut met = BTreeSet::new();
+        let mut next: Vec<(&Value, bool)> =
+            self.members().map(|(_, schema)| (schema, false)).collect();
+        while let Some((schema, listed)) = next.pop() {
+            if let Some((name, target)) = self.referred(schema) {
+                if !ids.contains(name) && met.insert((name, listed)) {
+                    next.push((target, listed));
+                }
+                continue;
+            }
+            if let Some(Value::Array(choices)) = schema.get("anyOf") {
+                next.extend(choices.iter().map(|choice| (choice, listed)));
+                continue;
+            }
+            match schema.get("type").and_then(Value::as_str) {
+                Some("boolean" | "null") => {}
+                Some("string") if schema.get("enum").is_some() => {}
+                // The lengths of lists in a list spell out data too.
+                Some("array") if !listed => {
+                    let Some(items) = schema.get("items") else { return true };
+                    let small = schema.get("maxItems").and_then(Value::as_u64);
+                    if self.is_id(items, ids) {
+                        continue;
+                    }
+                    if small.is_none_or(|most| most > SMALL_LIST_MAX) {
+                        return true;
+                    }
+                    next.push((items, true));
+                }
+                _ => return true,
+            }
+        }
+        false
     }
 
-    fn carries<'a>(
-        &'a self,
-        schema: &'a Value,
-        ids: &BTreeSet<&str>,
-        met: &mut BTreeSet<&'a str>,
-    ) -> bool {
-        if let Some((name, target)) = self.referred(schema) {
-            // A type that holds itself is a tree, whose shape carries data.
-            return !ids.contains(name) && (!met.insert(name) || self.carries(target, ids, met));
+    /// Whether `schema` is one of `ids`, or refers to one.
+    fn is_id<'a>(&'a self, mut schema: &'a Value, ids: &BTreeSet<&str>) -> bool {
+        // No references go round in a circle, so this ends.
+        while let Some((name, target)) = self.referred(schema) {
+            if ids.contains(name) {
+                return true;
+            }
+            schema = target;
         }
-        if let Some(Value::Array(choices)) = schema.get("anyOf") {
-            return choices.iter().any(|choice| self.carries(choice, ids, met));
-        }
-        match schema.get("type").and_then(Value::as_str) {
-            Some("boolean" | "null") => false,
-            Some("string") => schema.get("enum").is_none(),
-            Some("array") => schema.get("items").is_none_or(|item| self.carries(item, ids, met)),
-            _ => true,
-        }
+        false
     }
 
     /// Whether an argument of this schema is a link, or holds one.
     #[must_use]
     pub fn takes_link(&self) -> bool {
         let text = Value::from(pattern::URL);
+        self.holds(|schema| schema.get("pattern") == Some(&text))
+    }
+
+    /// Whether an argument of this schema is what only the person can give,
+    /// or holds it: nothing a client writes fits `{"not": {}}`.
+    pub(super) fn takes_the_persons(&self) -> bool {
+        self.holds(|schema| schema.get("not").is_some())
+    }
+
+    /// Whether an argument's schema, or one inside it, is `sought`.
+    fn holds(&self, sought: impl Fn(&Value) -> bool) -> bool {
         let mut met = BTreeSet::new();
         let mut next: Vec<&Value> = self.members().map(|(_, schema)| schema).collect();
         while let Some(schema) = next.pop() {
-            if schema.get("pattern") == Some(&text) {
+            if sought(schema) {
                 return true;
             }
             if let Some((name, target)) = self.referred(schema)
@@ -212,25 +260,50 @@ impl ValueSchema {
             .map(|(name, _)| name)
     }
 
-    /// Whether the part `name` of `$defs` is one of its own choices or the
-    /// same as itself, which a validator would follow without end.
-    fn is_its_own_choice(&self, name: &str) -> bool {
-        let mut met = BTreeSet::new();
-        let mut next: Vec<&Value> = self.def(name).into_iter().collect();
-        while let Some(schema) = next.pop() {
-            if let Some((target, found)) = self.referred(schema) {
-                if target == name {
-                    return true;
-                }
-                if met.insert(target) {
-                    next.push(found);
+    /// A part of `$defs` that is one of its own choices or the same as
+    /// itself, which a validator would follow without end. One walk goes
+    /// through them all, depth first.
+    fn made_of_itself(&self) -> Option<&str> {
+        // Whether each part met is done with: one that is not, and is met
+        // again, leads to itself.
+        let mut done: BTreeMap<&str, bool> = BTreeMap::new();
+        for (start, _) in self.defs() {
+            if done.contains_key(start) {
+                continue;
+            }
+            done.insert(start, false);
+            let mut path = Vec::from([(start, self.choices_of(start))]);
+            while let Some((name, choices)) = path.last_mut() {
+                let Some(choice) = choices.pop() else {
+                    done.insert(name, true);
+                    path.pop();
+                    continue;
+                };
+                match done.get(choice) {
+                    Some(true) => {}
+                    Some(false) => return Some(choice),
+                    None => {
+                        done.insert(choice, false);
+                        path.push((choice, self.choices_of(choice)));
+                    }
                 }
             }
+        }
+        None
+    }
+
+    /// The parts of `$defs` that the part `name` is one of, or is the same
+    /// as.
+    fn choices_of(&self, name: &str) -> Vec<&str> {
+        let mut found = Vec::new();
+        let mut next: Vec<&Value> = self.def(name).into_iter().collect();
+        while let Some(schema) = next.pop() {
+            found.extend(self.referred(schema).map(|(target, _)| target));
             for key in ["anyOf", "oneOf"] {
                 next.extend(schema.get(key).and_then(Value::as_array).into_iter().flatten());
             }
         }
-        false
+        found
     }
 }
 

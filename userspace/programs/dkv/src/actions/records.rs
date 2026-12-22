@@ -84,7 +84,6 @@ pub(super) fn check(
         let first = offered.iter().find(|action| action.id == record.first);
         if let Some(first) = first.filter(|action| action.scriptable) {
             chain(first, record, &known, findings);
-            acts_on(first, record, findings);
         }
     }
 }
@@ -139,25 +138,6 @@ fn chain(
                 ),
             ));
         }
-    }
-}
-
-/// Warns of a command whose card names no item of the app's, from a DukUI
-/// that records which do.
-fn acts_on(first: &Offered<'_>, record: &Record, findings: &mut Findings) {
-    let Some(seen) = &record.acts_on else { return };
-    let entry = first.entry;
-    let strict = first.sends() || first.destructive() || entry.has("confirm") || first.always_ask();
-    if strict && !seen.contains(&first.id) {
-        findings.push(Finding::warns(
-            "acts-on-missing",
-            format!(
-                "{} sends data out or cannot be taken back, and the app's `acts_on` adds nothing \
-                 for it. Name there what it acts on, so that its card is asked again when that \
-                 changes under it.",
-                first.id
-            ),
-        ));
     }
 }
 

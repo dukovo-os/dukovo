@@ -6,14 +6,30 @@
 #[cfg(feature = "testing")]
 use super::WorkOf;
 use super::{
-    Chain, MOST_ALIKE, MOST_NAMED, Mark, Refusal, SavedMark, Terms, add_mark, age_now, window_marks,
+    Chain, MOST_ALIKE, MOST_ASKED, MOST_NAMED, Mark, Refusal, SavedMark, Terms, add_mark, age_now,
+    window_marks,
 };
 use crate::command::uses;
 use crate::ids::ModelId;
 use crate::key::ModelKey;
-use crate::{Attributes, DateTime, Origin};
+use crate::{Attributes, Commands, DateTime, Origin};
 
 const SEND: Attributes = Attributes::new().uses(&[uses::MAIL_SEND]);
+const PLAIN: Attributes = Attributes::new();
+
+/// A command of an ID and attributes, which says nothing of its arguments.
+#[derive(Clone, Debug, PartialEq)]
+struct Do(&'static str, Attributes);
+
+impl Commands for Do {
+    fn id(&self) -> &'static str {
+        self.0
+    }
+
+    fn attributes(&self) -> Attributes {
+        self.1
+    }
+}
 
 /// The one mark a client's `chain` leaves.
 fn mark_of(chain: &Chain, command: &'static str, at: DateTime) -> Mark {
@@ -99,18 +115,18 @@ fn the_marks_of_one_command_said_over_and_over_are_a_few() {
 fn a_chain_set_going_apart_carries_the_mark_of_the_one_that_set_it_going() {
     let at = DateTime::UNIX_EPOCH;
     let client = Chain::new(Origin::client("Terminal"), "outbox.add", &Attributes::new());
-    let apart = client.apart("outbox.flush", &SEND, "outbox.add", at);
+    let apart = client.apart(&Do("outbox.flush", SEND), "outbox.add", at);
     assert_eq!(*apart.origin(), Origin::App);
     assert!(apart.may_meet_marks() && apart.leaves_marks());
     let carried = apart.carried();
     assert!(carried[0].holds(uses::MAIL_SEND, &apart), "whatever its own command declares");
     let left = mark_of(&apart, "outbox.flush", at);
     assert_eq!((&*left.first, &*left.command), ("outbox.add", "outbox.flush"));
-    let further = apart.apart("outbox.again", &SEND, "outbox.flush", at);
+    let further = apart.apart(&Do("outbox.again", SEND), "outbox.flush", at);
     assert_eq!(further.carried(), [left]);
 
     let person = Chain::new(Origin::Person, "outbox.add", &Attributes::new());
-    let apart = person.apart("outbox.flush", &SEND, "outbox.add", at);
+    let apart = person.apart(&Do("outbox.flush", SEND), "outbox.add", at);
     assert!(!apart.may_meet_marks() && !apart.leaves_marks());
 }
 
@@ -120,11 +136,77 @@ fn a_chain_set_going_apart_has_met_what_the_one_before_it_had() {
     let timer = Chain::of_app("tick");
     timer.note_model(read);
     timer.name_key(named, ModelKey::of_item(3_u64));
-    let apart = timer.apart("send", &SEND, "tick", DateTime::UNIX_EPOCH);
+    let apart = timer.apart(&Do("send", SEND), "tick", DateTime::UNIX_EPOCH);
     apart.note_model(own);
     let met = apart.met();
     assert_eq!(met.keys, [(named, ModelKey::of_item(3_u64))], "it named a key, and no others");
     assert_eq!(met.models, [own]);
+}
+
+/// A command that has no arguments.
+#[derive(Clone, Debug, PartialEq)]
+struct Try;
+
+impl Commands for Try {
+    fn id(&self) -> &'static str {
+        "outbox.try"
+    }
+
+    fn attributes(&self) -> Attributes {
+        SEND
+    }
+
+    fn has_args(&self) -> bool {
+        false
+    }
+}
+
+#[test]
+fn a_command_with_no_arguments_takes_nothing_along_but_a_client_s_mark() {
+    let timer = Chain::of_app("tick");
+    timer.note_model(ModelId::new());
+    timer.name_key(ModelId::new(), ModelKey::of_item(3_u64));
+    let apart = timer.apart(&Try, "tick", DateTime::UNIX_EPOCH);
+    assert!(!apart.may_meet_marks());
+    let client = Chain::new(Origin::client("Terminal"), "outbox.add", &PLAIN);
+    let apart = client.apart(&Try, "outbox.add", DateTime::UNIX_EPOCH);
+    assert_eq!(apart.carried().len(), 1);
+    let further = apart.apart(&Try, "outbox.try", DateTime::UNIX_EPOCH);
+    assert_eq!(further.carried().len(), 1);
+}
+
+#[test]
+fn a_chain_held_to_more_answers_than_are_told_apart_is_held_to_none() {
+    let destructive = PLAIN.destructive();
+    let asks = Terms::of_attributes(&destructive);
+    let mut held = Chain::of_app("tick");
+    for call in 0..=MOST_ASKED {
+        // Each call's first command declares something else.
+        let first = uses::SENDING.into_iter().chain(uses::ALWAYS_ASKED).nth(call).unwrap();
+        let first = destructive.uses(Vec::leak(vec![first]));
+        let client = Chain::new(Origin::client("Terminal"), "outbox.add", &first);
+        let apart = client.apart(&Do("tick", PLAIN), "outbox.add", DateTime::UNIX_EPOCH);
+        held = held.joined(&apart);
+        assert!(held.covers(&apart));
+        assert_eq!(held.refusal(&asks).is_some(), call == MOST_ASKED, "call {call}");
+    }
+}
+
+#[test]
+fn a_mark_that_stands_for_another_allows_no_more_than_that_did() {
+    let later = Chain::of_app("tick");
+    let mut marks = Vec::new();
+    for call in 0..=MOST_ALIKE {
+        let client = Chain::new(Origin::client("Terminal"), "outbox.add", &PLAIN);
+        let mut mark = mark_of(&client, "outbox.add", DateTime::UNIX_EPOCH);
+        // The last is a copy of one that the person allowed.
+        if call == MOST_ALIKE {
+            mark.allow(uses::MAIL_SEND);
+        }
+        add_mark(&mut marks, mark);
+    }
+    assert_eq!(marks.len(), MOST_ALIKE);
+    assert!(marks.iter().all(|mark| mark.holds(uses::MAIL_SEND, &later)));
 }
 
 #[test]
@@ -153,7 +235,7 @@ fn a_joined_chain_meets_what_both_met() {
     }
     assert!(joined.covers(&one) && joined.covers(&two));
     let client = Chain::new(Origin::client("Terminal"), "outbox.add", &Attributes::new());
-    let apart = client.apart("tick", &Attributes::new(), "outbox.add", DateTime::UNIX_EPOCH);
+    let apart = client.apart(&Do("tick", PLAIN), "outbox.add", DateTime::UNIX_EPOCH);
     assert!(!joined.covers(&apart) && joined.joined(&apart).covers(&apart));
 }
 
@@ -162,7 +244,7 @@ fn a_chain_held_for_a_client_that_calls_again_and_again_stops_growing() {
     let mut held = Chain::of_app("tick");
     for call in 0..3 * MOST_ALIKE {
         let client = Chain::new(Origin::client("Terminal"), "outbox.add", &Attributes::new());
-        let apart = client.apart("tick", &Attributes::new(), "outbox.add", DateTime::UNIX_EPOCH);
+        let apart = client.apart(&Do("tick", PLAIN), "outbox.add", DateTime::UNIX_EPOCH);
         assert_eq!(held.covers(&apart), call >= MOST_ALIKE, "call {call}");
         held = held.joined(&apart);
         assert!(held.covers(&apart));
@@ -179,7 +261,7 @@ fn a_chain_met_what_the_oldest_one_before_it_did() {
     let later = Chain::of_app("tick");
     assert!(timer.met().began_before(removed));
     assert!(!later.met().began_before(removed), "the key was gone before it began");
-    let apart = timer.apart("send", &SEND, "tick", DateTime::UNIX_EPOCH);
+    let apart = timer.apart(&Do("send", SEND), "tick", DateTime::UNIX_EPOCH);
     assert!(apart.met().began_before(removed), "it may hold what the timer read");
     assert!(!later.covers(&apart) && later.joined(&apart).met().began_before(removed));
 }

@@ -549,9 +549,10 @@ hold it to the rules below, whoever wrote it.
 *sends_out* = *true* | *false*
 	Whether the app can send data out; *false* unless given. It must be
 	*true* for a bundle that asks for *network.outbound*,
-	*network.local*, *network.listen*, *network.raw* or
-	*runs-with-your-access*, that has a command that *runs_with*
-	*"your-access"*, or with an action whose *uses* sends data out.
+	*network.local*, *network.listen*, *network.raw*,
+	*runs-with-your-access* or *processes.debug*, that has a command that
+	*runs_with* *"your-access"*, that names another bundle's socket in its
+	own *uses*, or with an action whose *uses* sends data out.
 
 *ids* = [_"type"_, ...]
 	The types in the actions' schemas that are IDs of the app's own, such
@@ -581,8 +582,9 @@ hold it to the rules below, whoever wrote it.
 		named as the app is left out, so that _viewer.find-duplicates_ of
 		the app _viewer_ is *"find\_duplicates"*. With the short name and
 		*\_* in front it has at most 44 characters. No two actions have
-		one name, and none has another's with the short name and *\_* in
-		front. Required.
+		one name, none has another's with the short name and *\_* in
+		front, and with that in front none is *apps*, *request\_access*
+		or *call*, the tools of actionsd's own. Required.
 
 	*description* = _"text"_
 		What it does, in English, which a client's model reads: one line
@@ -598,6 +600,11 @@ hold it to the rules below, whoever wrote it.
 	*input_schema*, *output_schema* = {...}
 		The JSON Schemas of its arguments and of its answer. A command
 		and a query have both, a prompt only the first (see *Schemas*).
+
+	*output_wrapped* = *true* | *false*
+		Whether the answer is no record, so that *output_schema* holds it
+		in the property *value*, which is then its one property and
+		required.
 
 	*risk* = *"read"* | *"view"* | *"sensitive"* | *"change"* | *"confirm"* | *"destructive"*
 		What a call of it can do, from the least to the most: read what
@@ -623,7 +630,12 @@ hold it to the rules below, whoever wrote it.
 		Whether a call is answered once the work it started has ended.
 
 	*local* = *true* | *false*
-		Whether its work never sends data out, which DukUI holds it to.
+		Whether its work never sends data out. It is the app's own
+		promise, which DukUI, running inside the app, holds its own calls
+		to. actionsd takes it from the sealed system image and the Dukovo
+		catalog; for any other bundle, an action that only this makes
+		*"read"*, *"view"* or *"sensitive"* counts as a *"change"*, so the
+		person sees a card for such a query.
 
 	*idempotent* = *true* | *false*
 		Whether running it twice leaves what running it once does.
@@ -651,8 +663,9 @@ hold it to the rules below, whoever wrote it.
 	of at most 1000 characters. *files* lists each file as { *path*,
 	*sha256*, *size* }: its path in the skill's folder, its SHA-256 in
 	lowercase hex and its size in bytes. A skill has at most 64 files and 1
-	MiB, and all of them at most 4 MiB. *bundle sign* and installing check
-	that each file is there and is the one listed.
+	MiB, and all of them at most 4 MiB. A *path* holds no character that
+	does not show. *bundle check*, *bundle sign* and installing check that
+	each file is there and is the one listed.
 
 The fields that are *true* or *false* are *false* unless given, but for
 *scriptable*. A manifest is refused when an action says less than its own
@@ -663,7 +676,12 @@ fields show:
 - a *local* action that *uses* what sends data out;
 - in an app whose *sends_out* is *true*, a *"read"*, *"sensitive"* or
   *"view"* action that is not *local* and takes from a client anything but
-  an ID, a *bool*, one of a fixed set of words, or a list of these.
+  an ID, a *bool*, one of a fixed set of words, a list of IDs, or a list
+  with a *maxItems* of 8 or less of these;
+- a command that is *scriptable* and takes what only the person can give,
+  or has the label of a standard command that clients may not send;
+- a command with the label of *Revert* whose *risk* is not
+  *"destructive"*.
 
 *Schemas*
 	A schema is JSON Schema (draft 2020-12), with an object at its root
@@ -676,8 +694,10 @@ fields show:
 	*additionalProperties*, *items*, *prefixItems*, *minItems*, *maxItems*,
 	*minLength*, *maxLength*, *minimum*, *maximum*, *enum*, *const*, *not*,
 	*anyOf*, *oneOf*, *format*, *pattern*, *description*, *$ref* to its own
-	*$defs*, and *$defs*, and of patterns only those of the types of
-	*dukui-commands*(5).
+	*$defs*, and *$defs*, of which there are at most 256, none made of
+	itself; and of patterns only those of the types of
+	*dukui-commands*(5). No text in one holds a character that does not
+	show.
 
 # EXAMPLES
 

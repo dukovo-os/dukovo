@@ -162,11 +162,25 @@ fn words_and_names_outside_their_lists_are_refused() {
     refused("client names other, which programs does not name", |m| {
         m["actions"]["client"] = json!(["other"]);
     });
-    refused("client names notes twice", |m| m["actions"]["client"] = json!(["notes", "notes"]));
+    refused("client names notes twice", |m| {
+        m["programs"]["other"] = m["programs"]["notes"].clone();
+        m["actions"]["client"] = json!(["notes", "notes"]);
+    });
+    // A longer list than any that fits is not read name by name.
+    refused("client has 3 names, more than the 1 of programs", |m| {
+        m["actions"]["client"] = json!(["a", "b", "c"]);
+    });
     refused("`mail` is not an identifier `uses` may name", |m| first(m)["uses"] = json!(["mail"]));
     refused("`shade` is not a field here", |m| first(m)["shade"] = "red".into());
     refused("is not a site's origin", |m| first(m)["bridge"] = json!(["https://a.org/page"]));
     refused("a page may send only a command", |m| second(m)["bridge"] = json!(["https://a.org"]));
+    refused("a page may send only a command", |m| {
+        first(m)["scriptable"] = false.into();
+        first(m)["bridge"] = json!(["https://a.org"]);
+    });
+    refused("the schema is an object's", |m| {
+        first(m)["output_schema"].as_object_mut().unwrap().remove("additionalProperties");
+    });
     refused("choices names word, which it does not take", |m| {
         first(m)["choices"] = json!({"word": "note.text"});
     });
@@ -491,4 +505,223 @@ fn a_manifest_wrong_throughout_is_told_twenty_problems() {
 #[test]
 fn a_damaged_section_gets_errors_and_no_panic() {
     crate::bundle::tests::damaged(&serde_json::to_string_pretty(&notes()).unwrap(), 4000);
+}
+
+/// The first command's arguments with `count` types in `$defs`: `a0` is
+/// reached from the argument `chain` through a list, each names the next
+/// and the last is `last`.
+fn chain(manifest: &mut Value, count: usize, last: &Value) {
+    let mut defs = serde_json::Map::new();
+    defs.insert("note-id".into(), json!({"type": "string", "pattern": pattern::U64}));
+    for i in 0..count - 1 {
+        let next = if i + 2 < count {
+            json!({"anyOf": [{"$ref": format!("#/$defs/a{}", i + 1)}]})
+        } else {
+            last.clone()
+        };
+        defs.insert(format!("a{i}"), next);
+    }
+    let input = &mut first(manifest)["input_schema"];
+    input["$defs"] = defs.into();
+    input["properties"]["chain"] = json!({"type": "array", "items": {"$ref": "#/$defs/a0"}});
+}
+
+#[test]
+fn a_schema_has_so_many_types_and_none_is_made_of_itself() {
+    let boolean = json!({"type": "boolean"});
+    assert_eq!(errors(|m| chain(m, schema::DEFS_MAX, &boolean)), Vec::<String>::new());
+    refused("more than 256 types", |m| chain(m, schema::DEFS_MAX + 1, &boolean));
+    // The last of the longest chain that is read names itself, or the first.
+    let last = schema::DEFS_MAX - 2;
+    for back in [format!("#/$defs/a{last}"), "#/$defs/a0".into()] {
+        let back = json!({"anyOf": [{"$ref": back}, {"type": "null"}]});
+        refused("is made of itself", |m| chain(m, schema::DEFS_MAX, &back));
+    }
+}
+
+#[test]
+fn what_is_at_the_end_of_a_chain_of_types_is_looked_at() {
+    let view = |last: Value| {
+        errors(|m| {
+            sends(m);
+            chain(m, schema::DEFS_MAX, &last);
+            first(m)["risk"] = "view".into();
+            first(m)["input_schema"]["properties"]["chain"]["maxItems"] = 8.into();
+        })
+    };
+    assert_eq!(view(json!({"type": "boolean"})), Vec::<String>::new());
+    assert_eq!(view(json!({"type": "string"})).len(), 1);
+}
+
+#[test]
+fn a_long_list_spells_out_text() {
+    let takes = |argument: Value| {
+        errors(|m| {
+            sends(m);
+            first(m)["risk"] = "view".into();
+            first(m)["input_schema"]["properties"]["pinned"] = argument;
+        })
+    };
+    let letters = json!({"type": "string", "enum": ["a", "b"]});
+    let id = json!({"$ref": "#/$defs/note-id"});
+    let none = Vec::<String>::new();
+    for items in [&letters, &json!({"type": "boolean"}), &json!({"anyOf": [id, {"type": "null"}]})]
+    {
+        let list = |most: u64| json!({"type": "array", "items": items, "maxItems": most});
+        assert_eq!(takes(list(schema::SMALL_LIST_MAX)), none, "{items}");
+        assert_eq!(takes(list(schema::SMALL_LIST_MAX + 1)).len(), 1, "{items}");
+        assert_eq!(takes(json!({"type": "array", "items": items})).len(), 1, "{items}");
+    }
+    assert_eq!(takes(json!({"type": "array", "items": id})), none);
+    // The lengths of the lists in a list are text too.
+    let inner = json!({"type": "array", "items": id, "maxItems": 2});
+    assert_eq!(takes(json!({"type": "array", "items": inner, "maxItems": 2})).len(), 1);
+}
+
+#[test]
+fn a_reader_that_does_not_take_the_apps_word_counts_local_work_as_a_change() {
+    let risks = |change: &dyn Fn(&mut Value)| {
+        let mut manifest = notes();
+        change(&mut manifest);
+        let actions = from_json(&manifest.to_string()).unwrap().actions.unwrap();
+        actions.list.iter().map(|a| (a.risk, a.risk_unless_vouched(&actions))).collect::<Vec<_>>()
+    };
+    let word = || object(&json!({"word": {"type": "string"}}));
+    let query = |risk: &'static str, local: bool| {
+        risks(&|m| {
+            sends(m);
+            second(m)["risk"] = risk.into();
+            second(m)["local"] = local.into();
+            second(m)["input_schema"] = word();
+        })[1]
+    };
+    assert_eq!(query("read", true), (Risk::Read, Risk::Change));
+    assert_eq!(query("sensitive", true), (Risk::Sensitive, Risk::Change));
+    assert_eq!(query("change", true), (Risk::Change, Risk::Change));
+    assert_eq!(query("change", false), (Risk::Change, Risk::Change));
+    let view = risks(&|m| {
+        sends(m);
+        first(m)["risk"] = "view".into();
+        first(m)["local"] = true.into();
+        first(m)["input_schema"] = word();
+    });
+    assert_eq!(view[0], (Risk::View, Risk::Change));
+    // A link that a view opens leaves even an app that says it sends nothing.
+    let link = risks(&|m| {
+        first(m)["risk"] = "view".into();
+        first(m)["local"] = true.into();
+        first(m)["input_schema"] =
+            object(&json!({"page": {"type": "string", "pattern": pattern::URL}}));
+    });
+    assert_eq!(link[0], (Risk::View, Risk::Change));
+    // Where the word changes nothing, it stays what it is.
+    let ids = risks(&|m| {
+        sends(m);
+        second(m)["local"] = true.into();
+        second(m)["risk"] = "read".into();
+    });
+    assert_eq!(ids[1], (Risk::Read, Risk::Read));
+}
+
+#[test]
+fn a_debugger_and_another_bundles_socket_send() {
+    let part = "sends_out is false, but";
+    refused(part, |m| {
+        m["permissions"] = json!({"processes.debug": {"need": "required", "why": "It"}});
+    });
+    let uses = |socket: &str| json!([{"socket": socket, "need": "required"}]);
+    refused(part, |m| m["uses"] = uses("org.php.php-fpm/fpm"));
+    assert_eq!(errors(|m| m["uses"] = uses("org.example.notes/own")), Vec::<String>::new());
+}
+
+#[test]
+fn what_the_person_alone_may_send_is_not_offered() {
+    let persons = "takes what only the person can give";
+    refused(persons, |m| {
+        first(m)["input_schema"]["properties"]["pinned"] = json!({"not": {}});
+    });
+    refused(persons, |m| {
+        first(m)["input_schema"]["$defs"]["key"] = json!({"not": {}});
+        first(m)["input_schema"]["properties"]["pinned"] =
+            json!({"type": "array", "items": {"$ref": "#/$defs/key"}});
+    });
+    let labelled = |name: &str, scriptable: bool, risk: &str| {
+        errors(|m| {
+            first(m)["label"] = format!("dukui-standard-{name}").into();
+            first(m)["scriptable"] = scriptable.into();
+            first(m)["risk"] = risk.into();
+        })
+    };
+    let none = Vec::<String>::new();
+    for kept in ["edit-paste", "app-quit", "media-set-queue", "edit-shred"] {
+        let said = labelled(kept, true, "change");
+        assert!(said.len() == 1 && said[0].contains("the person's alone"), "{kept}: {said:#?}");
+        assert_eq!(labelled(kept, false, "change"), none, "{kept}");
+    }
+    for offered in ["edit-delete", "view-refresh", "media-play-pause"] {
+        assert_eq!(labelled(offered, true, "change"), none, "{offered}");
+    }
+    let said = labelled("file-revert", true, "change");
+    assert!(said.len() == 1 && said[0].contains("destructive, not change"), "{said:#?}");
+    assert_eq!(labelled("file-revert", true, "destructive"), none);
+}
+
+#[test]
+fn a_wrapped_answer_has_the_one_property_value() {
+    let part = "output_wrapped is true, so output_schema has one property";
+    refused(part, |m| first(m)["output_wrapped"] = true.into());
+    refused(part, |m| {
+        second(m)["output_wrapped"] = true.into();
+        second(m)["output_schema"] = object(&json!({"value": {"type": "string"}}));
+    });
+    assert_eq!(
+        errors(|m| {
+            second(m)["output_wrapped"] = true.into();
+            second(m)["output_schema"] = object(&json!({"value": {"type": "string"}}));
+            second(m)["output_schema"]["required"] = json!(["value"]);
+        }),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn an_action_takes_no_name_of_actionsds_own_tools() {
+    refused("request_access is the name of a tool of actionsd's own", |m| {
+        m["short_name"] = "request".into();
+        m["actions"]["skills"] = json!([]);
+        m["actions"]["list"] = json!([command("request.access", &object(&json!({})))]);
+        m["actions"]["list"][0]["name"] = "access".into();
+    });
+}
+
+#[test]
+fn a_character_that_does_not_show_is_refused_wherever_it_is() {
+    for unseen in [
+        "\u{200b}",
+        "\u{200e}",
+        "\u{200f}",
+        "\u{61c}",
+        "\u{2060}",
+        "\u{2064}",
+        "\u{feff}",
+        "\u{fe00}",
+        "\u{e0100}",
+        "\u{e01ef}",
+        "\u{ad}",
+        "\u{3164}",
+    ] {
+        assert!(hides_characters(&format!("a{unseen}b")), "{unseen:?}");
+        refused("does not show", |m| first(m)["description"] = format!("Pins{unseen}it").into());
+        refused("does not show", |m| {
+            m["actions"]["skills"][0]["files"] = json!([
+                {"path": "SKILL.md", "sha256": "0".repeat(64), "size": 1},
+                {"path": format!("a{unseen}.md"), "sha256": "0".repeat(64), "size": 1},
+            ]);
+        });
+    }
+    // An emoji of several parts and a Persian word keep theirs.
+    for used in ["\u{2764}\u{fe0f}", "\u{1f469}\u{200d}\u{1f4bb}", "\u{645}\u{6cc}\u{200c}\u{62e}"]
+    {
+        assert!(!hides_characters(used), "{used}");
+    }
 }

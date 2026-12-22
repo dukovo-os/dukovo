@@ -42,10 +42,6 @@ pub struct Record {
     /// The commands whose own work used an identifier.
     #[serde(default)]
     pub own: Vec<OwnUses>,
-    /// The commands for which the app's `acts_on` added something to the
-    /// card, from a DukUI that has it; none from one that does not say.
-    #[serde(default, rename = "acts-on")]
-    pub acts_on: Option<Vec<String>>,
 }
 
 /// What one command's own work used.
@@ -93,8 +89,6 @@ pub fn feed_digest(files: &[(&str, &[u8])], mut update: impl FnMut(&[u8])) {
 
 #[cfg(test)]
 mod tests {
-    use alloc::vec;
-
     use super::*;
 
     const RECORD: &str = "format = 1\nfolder = \"ab\"\nfirst = \"mail.send\"\n\
@@ -108,9 +102,6 @@ mod tests {
         assert_eq!(record.first, "mail.send");
         assert_eq!(record.ran, ["mail.send", "draft.sent"]);
         assert_eq!(record.own[0].command, "draft.sent");
-        assert_eq!(record.acts_on, None);
-        let said = Record::read(&format!("acts-on = [\"mail.send\"]\n{RECORD}")).unwrap();
-        assert_eq!(said.acts_on, Some(vec!["mail.send".to_string()]));
     }
 
     #[test]
