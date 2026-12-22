@@ -18,9 +18,10 @@
 //! the folder. *storage raid blink* has the disk's bay blink, which `disks`
 //! then says. A second volume is given to the first controller while the
 //! machine runs: QEMU's model sends no event for it, so a *scan* has the
-//! kernel ask, and it is `sdc` with a Btrfs made on it. Mounted, it cannot
-//! be deleted. Pulled out from under the mount, it is gone with the next
-//! *scan*, and its name with it.
+//! kernel ask, and it is `sdd`, after the USB stick the machine started
+//! from, `sdc`, with a Btrfs made on it. Mounted, it cannot be deleted.
+//! Pulled out from under the mount, it is gone with the next *scan*, and its
+//! name with it.
 //!
 //! QEMU's models differ from a controller's firmware in three ways the
 //! kernel meets here. They fail every SCSI command that moves no data,
@@ -55,7 +56,7 @@ const CONTROLLERS: &[&str] = &[
 
 pub const CASE: Case = Case {
     name: "megaraid",
-    about: "two of QEMU's MegaRAID controllers, a SAS 1078 with a volume and a SAS 2108 in JBOD mode with a disk passed through: the kernel names them sda and sdb, /kernel/raid shows each controller's chip, mode, volume and disk and that both run, storage raid names both, and the disk's health and self-test files fail to open as QEMU's disks keep no log pages (ADR 0664); then the control file refuses what is no change, blinks a bay, and a volume that is added while the machine runs becomes sdc, cannot be deleted while it is mounted, and is gone when it is pulled out (ADR 0670)",
+    about: "two of QEMU's MegaRAID controllers, a SAS 1078 with a volume and a SAS 2108 in JBOD mode with a disk passed through: the kernel names them sda and sdb, /kernel/raid shows each controller's chip, mode, volume and disk and that both run, storage raid names both, and the disk's health and self-test files fail to open as QEMU's disks keep no log pages (ADR 0664); then the control file refuses what is no change, blinks a bay, and a volume that is added while the machine runs becomes sdd, cannot be deleted while it is mounted, and is gone when it is pulled out (ADR 0670)",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: "console-sign-in=off",
@@ -91,13 +92,13 @@ const CHANGE: &str = "clear; \
 
 /// With the second volume there: the kernel asks for it, and it is used.
 const ADDED: &str = "clear; \
-    echo \"scanned $(printf scan > /kernel/raid/0/control; echo $?) $(grep -c 'os=sdc' /kernel/raid/0/volumes)\"; \
-    mkfs-btrfs -q sdc && mkdir /tmp/second && mount sdc /tmp/second; \
-    echo \"deleted $(storage raid delete sdc -c 0 --yes 2>&1 | grep -c 'in use') $(grep -c 'os=sdc' /kernel/raid/0/volumes)\"";
+    echo \"scanned $(printf scan > /kernel/raid/0/control; echo $?) $(grep -c 'os=sdd' /kernel/raid/0/volumes)\"; \
+    mkfs-btrfs -q sdd && mkdir /tmp/second && mount sdd /tmp/second; \
+    echo \"deleted $(storage raid delete sdd -c 0 --yes 2>&1 | grep -c 'in use') $(grep -c 'os=sdd' /kernel/raid/0/volumes)\"";
 
 /// With the second volume pulled out.
 const PULLED: &str = "clear; \
-    echo \"pulled $(printf scan > /kernel/raid/0/control; echo $?) $(grep -c '^target' /kernel/raid/0/volumes) $(ls /devices/sdc 2> /dev/null | wc -l)\"";
+    echo \"pulled $(printf scan > /kernel/raid/0/control; echo $?) $(grep -c '^target' /kernel/raid/0/volumes) $(ls /devices/sdd 2> /dev/null | wc -l)\"";
 
 /// The size of the second volume.
 const SECOND: u64 = 256 << 20;
@@ -171,11 +172,11 @@ fn megaraid(vm: &mut Vm, case: &Case) -> Result<(), String> {
     vm.add_disk_file("second", &image)?;
     vm.monitor("device_add scsi-hd,drive=second,bus=raid0.0,scsi-id=1,lun=0,id=second")?;
     answer_prompt(vm, "#", ADDED)?;
-    vm.expect("Disk: sdc is volume 1 of 256 MiB on the MegaRAID controller at ")?;
+    vm.expect("Disk: sdd is volume 1 of 256 MiB on the MegaRAID controller at ")?;
     vm.expect_screen(&["scanned 0 1", "deleted 1 1"])?;
 
     vm.monitor("device_del second")?;
     answer_prompt(vm, "#", PULLED)?;
-    vm.expect("Disk: sdc is gone: the MegaRAID controller at ")?;
+    vm.expect("Disk: sdd is gone: the MegaRAID controller at ")?;
     vm.expect_screen(&["pulled 0 1 0"])
 }
