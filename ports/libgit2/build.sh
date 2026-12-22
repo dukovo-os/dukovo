@@ -46,7 +46,10 @@ ninja -j"$JOBS" >build.log 2>&1 || {
 	exit 1
 }
 stage="$PORT_BUILD/stage"
-DESTDIR="$stage" ninja install >install.log 2>&1
+DESTDIR="$stage" ninja install >install.log 2>&1 || {
+	tail -n 40 install.log >&2
+	exit 1
+}
 kept="$PORT_INFO/for-bundles"
 rm -rf "$kept"
 mkdir -p "$kept/libraries"

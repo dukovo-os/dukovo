@@ -7,7 +7,7 @@
 # that need no network. With arguments it runs the library's alone, with
 # them: -scheckout runs the suites whose names begin with checkout. The
 # tests copy the repositories they work on from /tmp/libgit2/resources,
-# where build.sh told them to look.
+# where build.sh told them to look. The folder stays when a test fails.
 set -eu
 
 rm -rf /tmp/libgit2
