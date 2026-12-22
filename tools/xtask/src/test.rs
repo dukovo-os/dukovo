@@ -167,6 +167,10 @@ const PANIC_BANNER: &str = "==================== RADIX KERNEL PANIC";
 /// (kernel/radix/src/oom.rs).
 const OUT_OF_MEMORY_STOP: &str = "Out of memory: stopped domain `";
 
+/// What a test program and the runner of a suite say of a check or a test
+/// that failed (userspace/posix/check.h and run.c, ports/mlibc-tests/run.c).
+const TEST_FAILED: &str = " FAILED: ";
+
 /// Every library of the kernel workspace with host unit tests.
 pub const KERNEL_LIBRARIES: &[&str] = &[
     "radix-abi",
@@ -8207,19 +8211,19 @@ fn key_combo(c: char) -> Result<String, String> {
     }
 }
 
-/// Removes carriage returns and terminal escape sequences from a serial log.
 /// The lines of a failed case's serial log worth printing: its last 15,
 /// or, when the kernel panicked, the whole panic report and the lines
 /// that led to it, so that a failure on CI says what panicked without
-/// the log, which only the job's artifacts keep. Before them come the
-/// out-of-memory policy's stops from earlier in the log: a service it
+/// the log, which only the job's artifacts keep. Before them come, from
+/// earlier in the log, the out-of-memory policy's stops, as a service it
 /// stopped early in the boot shows only as a wait that runs out minutes
-/// later.
+/// later, and each failure a suite's tests told of with the lines that led
+/// to it, as the suite's own end only counts them.
 fn failure_lines(log: &str) -> Vec<&str> {
     const TAIL: usize = 15;
     const BEFORE: usize = 10;
     const MOST: usize = 100;
-    const MOST_STOPS: usize = 10;
+    const MOST_EARLIER: usize = 60;
     let lines: Vec<&str> = log.lines().collect();
     // The first report: the replay of one kept from the boot before has
     // the log's prefix in front of each line.
@@ -8228,10 +8232,27 @@ fn failure_lines(log: &str) -> Vec<&str> {
         Some(banner) => banner.saturating_sub(BEFORE),
         None => lines.len().saturating_sub(TAIL),
     };
-    let stops = lines[..from].iter().filter(|line| line.contains(OUT_OF_MEMORY_STOP));
-    stops.take(MOST_STOPS).chain(&lines[from..lines.len().min(from + MOST)]).copied().collect()
+    let mut worth: Vec<&str> = Vec::new();
+    let mut shown = 0;
+    for (at, line) in lines[..from].iter().enumerate() {
+        let first = if line.contains(OUT_OF_MEMORY_STOP) {
+            at
+        } else if line.contains(TEST_FAILED) {
+            shown.max(at.saturating_sub(BEFORE))
+        } else {
+            continue;
+        };
+        worth.extend(&lines[first..=at]);
+        shown = at + 1;
+        if worth.len() >= MOST_EARLIER {
+            break;
+        }
+    }
+    worth.extend(&lines[from..lines.len().min(from + MOST)]);
+    worth
 }
 
+/// Removes carriage returns and terminal escape sequences from a serial log.
 pub fn clean_log(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     let mut chars = raw.chars().peekable();
@@ -13643,6 +13664,19 @@ mod tests {
         assert!(lines[0].contains("`authd`"), "{lines:?}");
         assert_eq!(lines[1], "line 29");
         assert_eq!(lines.iter().filter(|line| line.contains("`certd`")).count(), 1);
+        // A test's failure comes with the 10 lines before it, and none of
+        // them twice when the next one follows closely.
+        let failed = "fork: FAILED: fork.c:7: a == b\nposix: fork FAILED: it exited with 1\n";
+        let log = format!("{}{failed}{}", numbered(20), numbered(40));
+        let lines = failure_lines(&log);
+        assert_eq!((lines.len(), lines[0], lines[9]), (27, "line 10", "line 19"));
+        assert!(lines[10].starts_with("fork: FAILED"), "{lines:?}");
+        assert!(lines[11].starts_with("posix: fork FAILED"), "{lines:?}");
+        assert_eq!(lines[12], "line 25");
+        // However many fail, the end of the log follows them.
+        let log = format!("{}{}", failed.repeat(200), numbered(40));
+        let lines = failure_lines(&log);
+        assert_eq!((lines.len(), lines[60]), (75, "line 25"));
     }
 
     #[test]
