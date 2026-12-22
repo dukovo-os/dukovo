@@ -579,7 +579,8 @@ async function administrator(t) {
   await cardsAsAnswered(t, a.page, session);
   await trafficShown(t, a.page);
   await connectionsShown(t, a.page, session);
-  await panelsShown(t, a.page);
+  await portsShown(t, a.page);
+  await linksChanged(t, a.page, where);
   await lookAll(t, a.page, "networking-cards");
 
   // The console is locked after signing in: the way to the editor asks to unlock.
@@ -609,21 +610,70 @@ async function administrator(t) {
   await a.page.context().close();
 }
 
+/** The console's answer to a read, or to the change `body`, made as its own page makes it. */
+async function answered(page, route, body = null) {
+  const answer = await fetchAsPage(page, body === null ? "GET" : "POST", route, body);
+  ensure(answer.status === 200, `${route} answered ${answer.status}: ${answer.text.slice(0, 300)}`);
+  return answer.json;
+}
+
+/** The port `name` as network.ports says it. */
+const portNow = async (page, name) => (await answered(page, "/api/1/network/ports")).ports.find((one) => one.name === name);
+
+/** The Ports panel has a row for each port of network.ports. */
+async function portsShown(t, page) {
+  await t.see(page.getByRole("heading", { level: 2, name: /^Ports/ }));
+  const { ports } = await answered(page, "/api/1/network/ports");
+  for (const port of ports) await t.see(page.locator(`tr[data-port="${port.name}"]`));
+}
+
 /**
- * The Ports, Optics and Bonds panels, which QEMU's cards give little to fill: they are read, and Add a bond
- * opens and is cancelled, so that no card of the machine is changed. The panels read network.ports,
- * network.bonds and network.optics-history, and an administrator who is unlocked network.optics. Their
- * forms and rows run network.bond-add, network.bond-set, network.bond-remove, network.vlan-add,
- * network.vlan-remove and network.blink, which need cards that QEMU does not give; network.mtu and
- * network.lldp have no control on the page.
+ * A VLAN is tried on the card with the page's own form and taken back; the card's MTU is tried and taken
+ * back, and it says who the machine is over LLDP and stops, which the page has no control for. Where another
+ * card is there that no cable is in, a bond is made of it, changed, given a VLAN and removed.
  */
-async function panelsShown(t, page) {
-  for (const name of [/^Ports/, /^Optics/, /^Bonds/]) await t.see(page.getByRole("heading", { level: 2, name }));
-  await page.getByRole("button", { name: "Add a bond", exact: true }).click();
+async function linksChanged(t, page, where) {
+  const { card } = where;
+  await unlockNow(page);
+  await openCards(t, page);
+  await page.getByRole("button", { name: "Add a VLAN", exact: true }).click();
   const dialog = page.getByRole("dialog");
-  await t.see(dialog);
-  await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
-  await t.gone(dialog);
+  await dialog.getByLabel("On", { exact: true }).selectOption(card.name);
+  await dialog.getByLabel("VLAN number").fill("4000");
+  await pressAndAnswer(t, page, dialog.getByRole("button", { name: "Try the VLAN", exact: true }), "/api/1/network/vlans");
+  await bannerBecomes(page, (banner) => banner.running, "show the VLAN that is tried", 30);
+  await pressAndAnswer(t, page, undoOf(page), pathOf(ROUTES.undo));
+  await bannerEnds(page, "undone", 20);
+
+  const { mtu } = await portNow(page, card.name);
+  await answered(page, `/api/1/network/cards/${card.name}/mtu`, { card: card.name, mtu: 1400, try: 60 });
+  ensure((await portNow(page, card.name)).mtu === 1400, `${card.name} has not the MTU that is tried`);
+  await answered(page, pathOf(ROUTES.undo), {});
+  for (let left = 20; (await portNow(page, card.name)).mtu !== mtu; left -= 1) {
+    ensure(left > 0, `${card.name} has not its MTU of ${mtu} back`);
+    await sleep(1000);
+  }
+  for (const says of [true, false]) {
+    await answered(page, `/api/1/network/cards/${card.name}/lldp`, { card: card.name, says });
+    ensure((await portNow(page, card.name)).lldp === says, `${card.name} ${says ? "does not say" : "says"} who the machine is`);
+  }
+
+  const { ports } = await answered(page, "/api/1/network/ports");
+  const blinks = ports.find((port) => port.blinks);
+  if (blinks) for (const seconds of [2, 0]) await answered(page, `/api/1/network/ports/${blinks.name}/blink`, { port: blinks.name, seconds });
+  const spare = ports.find((port) => !port.up && !port.bond && !port.bridge);
+  if (!spare) return;
+  const bondNow = async () => (await answered(page, "/api/1/network/bonds")).bonds.find((bond) => bond.name === "bond9");
+  await answered(page, "/api/1/network/bonds", { name: "bond9", ports: spare.name });
+  ensure((await bondNow())?.ports[0]?.name === spare.name, `bond9 is not of ${spare.name}`);
+  await answered(page, "/api/1/network/bonds/bond9/set", { name: "bond9", mode: "802.3ad" });
+  ensure((await bondNow()).mode === "802.3ad", "bond9 is not in the mode it was given");
+  await answered(page, "/api/1/network/vlans", { parent: "bond9", number: 30 });
+  ensure((await bondNow()).vlans.includes("bond9.30"), "bond9 has no VLAN 30");
+  await answered(page, "/api/1/network/vlans/bond9.30/remove", { name: "bond9.30" });
+  ensure((await bondNow()).vlans.length === 0, "VLAN 30 of bond9 is still there");
+  await answered(page, "/api/1/network/bonds/bond9/remove", { name: "bond9" });
+  ensure((await bondNow()) === undefined, "bond9 is still there");
 }
 
 /** A reader sees the cards and a card's settings, and no way to change them. */

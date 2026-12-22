@@ -29,7 +29,12 @@
 #
 # The console's actions (lab/actions.toml) that this test uses through its
 # page, by id: network.show, network.connections, network.set, network.keep,
-# network.undo.
+# network.undo, network.ports, network.bonds, network.optics,
+# network.optics-history (`metrics network`), network.vlan-add,
+# network.vlan-remove, network.mtu, network.lldp, network.blink,
+# network.bond-add, network.bond-set, network.bond-remove. The last seven are
+# asked for as the page asks, without its forms: the page has no control for
+# some, and the bond is made of a card with no cable, where there is one.
 about = "The web console's Networking pages in each engine: the cards from what network show says, their traffic and connections, the editor's checks, a change tried and kept, one undone at once, one undone by Spark's timer, one that takes away the browser's own address and is undone within its window, a reader, and the phone"
 time = "40m"
 host_needs = ["curl"]
