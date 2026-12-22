@@ -96,7 +96,12 @@ impl Controller for RaidDisk {
             Op::Flush => (Cdb::synchronize_cache(), Direction::None),
             // A volume's health and tests are its disks', in /kernel/raid.
             _ if matches!(self.target, Target::Volume(_)) => return Err(Error::Unsupported),
-            Op::Query(_) | Op::Smart(..) | Op::Discard(_) | Op::PowerMode => {
+            Op::Query(_)
+            | Op::Smart(..)
+            | Op::Discard(_)
+            | Op::PowerMode
+            | Op::Standby
+            | Op::LinkRest(_) => {
                 let cdb = scsi_health::question(op, data).ok_or(Error::Unsupported)?;
                 (cdb, if data.is_empty() { Direction::None } else { Direction::FromDevice })
             }

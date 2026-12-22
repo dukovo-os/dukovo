@@ -725,6 +725,7 @@ mod tests {
     use std::fs::File;
     use std::io::{Read, Seek, SeekFrom, Write};
     use std::os::fd::{AsRawFd, OwnedFd};
+    use std::sync::atomic::{AtomicU32, Ordering};
 
     use super::*;
 
@@ -762,9 +763,13 @@ mod tests {
         assert!(send(&ours, Answer::Lent(1), Some(file.as_fd())).is_err());
     }
 
-    /// A file of the test's own that is gone when it is closed.
+    /// A file of the caller's own that is gone when it is closed. Each has a
+    /// name of its own, as the tests run at the same time in one process.
     fn tempfile() -> File {
-        let path = std::env::temp_dir().join(format!("consoled-lend-{}", std::process::id()));
+        static MADE: AtomicU32 = AtomicU32::new(0);
+        let made = MADE.fetch_add(1, Ordering::Relaxed);
+        let name = format!("consoled-lend-{}-{made}", std::process::id());
+        let path = std::env::temp_dir().join(name);
         let file = File::options().read(true).write(true).create(true).truncate(true).open(&path);
         let _ = std::fs::remove_file(&path);
         file.unwrap()

@@ -17,12 +17,31 @@
 //! that stops responding, or a kernel, restarts the machine. Spark says
 //! when a shutdown begins, before it stops the first service, so that
 //! the kernel log goes out on every serial console from then on (Phase
-//! 18, ADR 0932).
+//! 18, ADR 0932). It is also Spark that puts the machine to sleep (Phase
+//! 22, ADR 1180).
 
 module power;
 
+/// What woke a machine that slept.
+enum WakeReason: u32 {
+    /// The time it was to sleep until came.
+    timer = 0;
+    /// Its power button was pressed. The press does nothing else.
+    power_button = 1;
+    /// Its lid was opened.
+    lid = 2;
+    /// A key or a mouse button was pressed, which does nothing else, or a
+    /// character came in on a serial console, which is read as ever.
+    key = 3;
+    /// Its battery is low.
+    battery = 4;
+    /// The machine wants to be turned off or restarted: it is too hot, its
+    /// UPS's battery is low, or the host of the virtual machine asks.
+    system = 5;
+}
+
 /// The machine's power. Every method needs the control right.
-interface power = 0x000e version 5 {
+interface power = 0x000e version 6 {
     kind = power;
     /// Turns the machine off: ACPI's S5 state on a PC. Fails with
     /// not_supported, after syncing, if the firmware gives no way to.
@@ -81,4 +100,25 @@ interface power = 0x000e version 5 {
     /// ADR 0932.)
     method begin_shutdown = 9 () -> ()
         raises [no_such_slot, empty_slot, wrong_kind, missing_rights];
+    /// Puts the machine to sleep, and returns once it is awake again. The
+    /// filesystems are written back, every program is stopped where it is,
+    /// the caller among them, and the devices rest, until the boot time
+    /// clock reads `until_ns` (0 for no such time), or one of the reasons
+    /// of `WakeReason` comes: a battery is low if none has more than
+    /// `low_percent` percent left and no charger is plugged in, and with 0
+    /// no battery wakes the machine. The hardware watchdog does not count
+    /// meanwhile. CLOCK_MONOTONIC stands still while the machine sleeps,
+    /// as on Linux; CLOCK_BOOTTIME and the time of day do not.
+    ///
+    /// Returns why it woke, how long it slept, which is 0 if a reason came
+    /// before it did, and for how much of that the monotonic clock stood
+    /// still: the rest went to handling interrupts that were no reason to
+    /// wake. Fails with would_block if a program did not stop within ten
+    /// seconds, busy if the machine sleeps already for another caller, and
+    /// not_supported on hardware whose clock cannot stop. (Since version 6,
+    /// ADR 1180.)
+    method sleep = 10 (until_ns: u64, low_percent: u32)
+        -> (reason: WakeReason, slept_ns: u64, stood_ns: u64)
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights, not_supported, busy,
+            would_block];
 }

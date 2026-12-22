@@ -9,11 +9,11 @@
 //! is said once in the log; a key sessiond does not know is said too,
 //! and left in the file.
 
-use display::screen_link::Look;
+use display::screen_link::{Look, Rest};
 use serde_json::Value;
 
 use crate::idle::Machine;
-use crate::power::AtSignIn;
+use crate::power::{AtSignIn, LidClose, Policy, PowerButton};
 
 /// session.toml(5).
 pub const SESSION: &str = "/system/settings/session.toml";
@@ -27,6 +27,10 @@ pub const WINDOWD: &str = "/system/settings/windowd.json";
 /// The longest a time in session.toml may be, in seconds: a day.
 const SECONDS_MOST: i64 = 86_400;
 
+/// The most `battery-critical` may be, in percent: a battery with more is
+/// warned of, and nothing else.
+const CRITICAL_MOST: i64 = 20;
+
 /// What the machine sets.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
@@ -36,6 +40,8 @@ pub struct Settings {
     pub power_at_sign_in: AtSignIn,
     /// The idle times.
     pub idle: Machine,
+    /// What the lid, the power button and an almost empty battery do.
+    pub power: Policy,
     /// Whether the secure key must be pressed before a password is
     /// typed (`secure-key = "required"`).
     pub secure_key_required: bool,
@@ -52,6 +58,7 @@ impl Default for Settings {
             show_people: true,
             power_at_sign_in: AtSignIn::Anyone,
             idle: Machine::default(),
+            power: Policy::default(),
             secure_key_required: false,
             look: Look {
                 scheme: "dark".into(),
@@ -141,9 +148,52 @@ impl Settings {
                         self.idle.screen_off_on_battery = s;
                     }
                 }
+                "sleep" => {
+                    if let Some(s) = seconds(key, value, 0, problems) {
+                        self.idle.sleep = s;
+                    }
+                }
+                "sleep-on-battery" => {
+                    if let Some(s) = seconds(key, value, 0, problems) {
+                        self.idle.sleep_on_battery = s;
+                    }
+                }
+                other if self.power(other, value, problems) => {}
                 other => problems.push(format!("{SESSION}: {other}: no such key")),
             }
         }
+    }
+
+    /// Takes `value` for `key` if it is about the lid, the power button or
+    /// an almost empty battery; returns whether it is.
+    fn power(&mut self, key: &str, value: &toml::Value, problems: &mut Vec<String>) -> bool {
+        let power = &mut self.power;
+        let word = value.as_str().unwrap_or_default();
+        let wrong = match key {
+            "lid-close" | "lid-close-on-battery" => match LidClose::of(word) {
+                Some(lid) if key == "lid-close" => return set(&mut power.lid_close, lid),
+                Some(lid) => return set(&mut power.lid_close_on_battery, lid),
+                None => "not \"sleep\", \"lock\" or \"nothing\"",
+            },
+            "power-button" => match PowerButton::of(word) {
+                Some(button) => return set(&mut power.button, button),
+                None => "not \"shut-down\", \"sleep\" or \"nothing\"",
+            },
+            "battery-critical" => {
+                let percent = value.as_integer().filter(|p| (0..=CRITICAL_MOST).contains(p));
+                match percent.and_then(|percent| u8::try_from(percent).ok()) {
+                    Some(percent) => return set(&mut power.critical, percent),
+                    None => "not a percent from 0 to 20",
+                }
+            }
+            "battery-critical-does" => match Rest::of(word) {
+                Some(rest) => return set(&mut power.at_critical, rest),
+                None => "not \"shut-down\" or \"sleep\"",
+            },
+            _ => return false,
+        };
+        problems.push(format!("{SESSION}: {key}: {wrong}"));
+        true
     }
 
     fn prompt(&mut self, text: &str, problems: &mut Vec<String>) {
@@ -198,6 +248,12 @@ impl Settings {
     }
 }
 
+/// Sets `setting` to `value`; true, for a key that is taken.
+fn set<T>(setting: &mut T, value: T) -> bool {
+    *setting = value;
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -236,6 +292,28 @@ mod tests {
         assert_eq!((settings.auto_sign_in.as_deref(), problems.len()), (Some("ana"), 0));
         let (settings, problems) = Settings::of("auto-sign-in = \"../root\"\n", "", "");
         assert_eq!((settings.auto_sign_in, problems.len()), (None, 1));
+    }
+
+    #[test]
+    fn the_lid_the_button_and_the_battery_do_as_they_are_set() {
+        let session = "sleep = 3600\nsleep-on-battery = 0\nlid-close = \"lock\"\n\
+                       lid-close-on-battery = \"nothing\"\npower-button = \"sleep\"\n\
+                       battery-critical = 5\nbattery-critical-does = \"sleep\"\n";
+        let (settings, problems) = Settings::of(session, "", "");
+        assert_eq!(problems, Vec::<String>::new());
+        assert_eq!((settings.idle.sleep, settings.idle.sleep_on_battery), (3600, 0));
+        let power = Policy {
+            lid_close: LidClose::Lock,
+            lid_close_on_battery: LidClose::Nothing,
+            button: PowerButton::Sleep,
+            critical: 5,
+            at_critical: Rest::Sleep,
+        };
+        assert_eq!(settings.power, power);
+        let session = "lid-close = \"hibernate\"\nlid-close-on-battery = 1\npower-button = true\n\
+                       battery-critical = 21\nbattery-critical-does = \"nothing\"\n";
+        let (settings, problems) = Settings::of(session, "", "");
+        assert_eq!((settings.power, problems.len()), (Policy::default(), 5), "{problems:?}");
     }
 
     #[test]

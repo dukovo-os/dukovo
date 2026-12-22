@@ -29,7 +29,10 @@
 //! look turns it into the kernel's clock, and [`clock_was_set`], called
 //! by the methods that set the wall clock, has the thread look again and
 //! cancels the timers armed with cancel_on_set: such a timer becomes
-//! readable, and its next read fails with cancelled, once.
+//! readable, and its next read fails with cancelled, once. A timer on the
+//! boot time clock holds its expiry on that clock, as the kernel's stands
+//! still while the machine sleeps (ADR 1181), and its waking up counts as
+//! setting the clock.
 //!
 //! When it misbehaves, the boot test `posix` runs `kernelfiles.c`.
 
@@ -59,8 +62,7 @@ use crate::user::posix::signal::{Restart, interrupted};
 /// A timer file's node.
 pub struct TimerFile {
     id: u64,
-    /// The clock it counts: realtime, monotonic or boottime, the last two
-    /// being the kernel's clock.
+    /// The clock it counts: realtime, monotonic or boottime.
     clock: ClockKind,
     state: SpinLock<State>,
     /// Whether a read would find an expiry or a cancellation, kept beside
@@ -75,9 +77,9 @@ pub struct TimerFile {
 /// What a timer file is set to, and what has happened to it.
 #[derive(Clone, Copy)]
 struct State {
-    /// When it expires next: a time on the kernel's clock, or for a
-    /// realtime timer a time of day in nanoseconds since 1970. `None`
-    /// when it is not set, or was set to expire once and has.
+    /// When it expires next, on the clock it counts: a realtime timer's is
+    /// a time of day in nanoseconds since 1970. `None` when it is not set,
+    /// or was set to expire once and has.
     expires: Option<u64>,
     /// How long after expiring it expires again (0: it does not).
     interval_ns: u64,
@@ -90,13 +92,41 @@ struct State {
     cancelled: bool,
 }
 
+/// The clocks timers count, read together.
+#[derive(Clone, Copy)]
+struct Clocks {
+    /// The kernel's clock.
+    mono: u64,
+    /// The boot time clock: the kernel's and the time that stood still
+    /// while the machine slept (ADR 1181).
+    boot: u64,
+    /// The time of day.
+    wall: u64,
+}
+
+impl Clocks {
+    /// What they read now.
+    fn now() -> Clocks {
+        let wall = <Arch as Timer>::wall_clock_ns().unwrap_or(0);
+        Clocks { mono: sched::now_ns(), boot: crate::sleep::boot_ns(), wall }
+    }
+
+    /// What `clock`, one a timer file can count, reads.
+    fn of(&self, clock: ClockKind) -> u64 {
+        match clock {
+            ClockKind::Realtime => self.wall,
+            ClockKind::Boottime => self.boot,
+            _ => self.mono,
+        }
+    }
+}
+
 impl State {
-    /// Counts the expiries that are due, `mono` being the kernel's clock
-    /// and `wall` the time of day: returns whether there were any. An
-    /// interval makes the next expiry after now, as `posix::timer`'s
-    /// intervals do; expiries missed meanwhile count once each.
-    fn advance(&mut self, clock: ClockKind, mono: u64, wall: u64) -> bool {
-        let now = if clock == ClockKind::Realtime { wall } else { mono };
+    /// Counts the expiries that are due, `now` being what the timer's clock
+    /// reads: returns whether there were any. An interval makes the next
+    /// expiry after now, as `posix::timer`'s intervals do; expiries missed
+    /// meanwhile count once each.
+    fn advance(&mut self, now: u64) -> bool {
         let Some(expires) = self.expires.filter(|&expires| now >= expires) else {
             return false;
         };
@@ -117,6 +147,15 @@ impl State {
     /// Whether a read would find something.
     fn readable(&self) -> bool {
         self.ticks > 0 || self.cancelled
+    }
+
+    /// How long until it expires (0: it will not) and its interval, `now`
+    /// being what its clock read before the state was locked. A timer due
+    /// now is a nanosecond off, never 0, so that setting it again with what
+    /// was read does not turn it off.
+    fn left(&self, now: u64) -> (u64, u64) {
+        let value = self.expires.map_or(0, |expires| expires.saturating_sub(now).max(1));
+        (value, self.interval_ns)
     }
 }
 
@@ -169,12 +208,6 @@ pub fn make(user: &UserRef, to: u32, clock: ClockKind, flags: PipeFlags) -> Resu
     own_file::install(user, node, to, flags)
 }
 
-/// The kernel's clock and the time of day, read together.
-fn clocks() -> (u64, u64) {
-    let wall = <Arch as Timer>::wall_clock_ns().unwrap_or(0);
-    (sched::now_ns(), wall)
-}
-
 impl TimerFile {
     fn key(&self) -> usize {
         core::ptr::from_ref::<TimerFile>(self) as usize
@@ -186,13 +219,13 @@ impl TimerFile {
     }
 
     /// The first time, on the kernel's clock, that the thread must look at
-    /// a timer that expires at `expires` on this file's clock, `mono` and
-    /// `wall` being the two clocks now.
-    fn look_by(&self, expires: u64, mono: u64, wall: u64) -> u64 {
-        if self.clock == ClockKind::Realtime {
-            mono.saturating_add(expires.saturating_sub(wall))
-        } else {
+    /// a timer that expires at `expires` on this file's clock, `clocks`
+    /// being the clocks now.
+    fn look_by(&self, expires: u64, clocks: &Clocks) -> u64 {
+        if self.clock == ClockKind::Monotonic {
             expires
+        } else {
+            clocks.mono.saturating_add(expires.saturating_sub(clocks.of(self.clock)))
         }
     }
 
@@ -209,9 +242,9 @@ impl TimerFile {
     /// waiting for one, as the thread's count does, and a poll cannot wake
     /// them, as a queue may look at the file with its own lock held.
     pub fn events(&self) -> u16 {
-        let (mono, wall) = clocks();
+        let now = Clocks::now().of(self.clock);
         let mut state = *self.state.lock();
-        state.advance(self.clock, mono, wall);
+        state.advance(now);
         if state.readable() { poll::READABLE } else { 0 }
     }
 
@@ -219,14 +252,14 @@ impl TimerFile {
     /// when it must look again (`None`: not before the timer is set), and
     /// whether it must look at all after this look, a timer with nothing
     /// to expire or cancel being left out of the list.
-    fn expire(&self, mono: u64, wall: u64) -> (Option<u64>, bool) {
+    fn expire(&self, clocks: &Clocks) -> (Option<u64>, bool) {
         let (ticked, next, keep) = {
             let mut state = self.state.lock();
-            let ticked = state.advance(self.clock, mono, wall);
+            let ticked = state.advance(clocks.of(self.clock));
             if ticked {
                 self.ready.store(true, Ordering::Release);
             }
-            let next = state.expires.map(|expires| self.look_by(expires, mono, wall));
+            let next = state.expires.map(|expires| self.look_by(expires, clocks));
             (ticked, next, state.expires.is_some() || state.cancel_on_set)
         };
         if ticked {
@@ -249,32 +282,22 @@ impl TimerFile {
         self.changed();
     }
 
-    /// How long until it expires (0: it will not) and its interval, as of
-    /// the clocks `mono` and `wall`, which the caller has locked `state`
-    /// after reading. A timer due now is a nanosecond off, never 0, so
-    /// that setting it again with what was read does not turn it off.
-    fn left(&self, state: &State, mono: u64, wall: u64) -> (u64, u64) {
-        let now = if self.clock == ClockKind::Realtime { wall } else { mono };
-        let value = state.expires.map_or(0, |expires| expires.saturating_sub(now).max(1));
-        (value, state.interval_ns)
-    }
-
     /// How long until it expires (0: it will not) and its interval, as
     /// radix-file(2)'s `timer_get` gives them: counted on a copy of the
     /// state, as [`TimerFile::events`] counts.
     pub fn get(&self) -> (u64, u64) {
-        let (mono, wall) = clocks();
+        let now = Clocks::now().of(self.clock);
         let mut state = *self.state.lock();
-        state.advance(self.clock, mono, wall);
-        self.left(&state, mono, wall)
+        state.advance(now);
+        state.left(now)
     }
 
     /// Takes what a read takes: the expiries counted, or the cancellation,
     /// which is not counted but reported once.
     fn take(&self) -> Taken {
-        let (mono, wall) = clocks();
+        let now = Clocks::now().of(self.clock);
         let mut state = self.state.lock();
-        state.advance(self.clock, mono, wall);
+        state.advance(now);
         let taken = if state.cancelled {
             state.cancelled = false;
             state.ticks = 0;
@@ -357,10 +380,10 @@ pub struct Saved {
 impl TimerFile {
     /// What a checkpoint keeps of it, counted as a read would count it.
     pub fn saved(&self) -> Saved {
-        let (mono, wall) = clocks();
+        let now = Clocks::now().of(self.clock);
         let mut state = *self.state.lock();
-        state.advance(self.clock, mono, wall);
-        let (left_ns, interval_ns) = self.left(&state, mono, wall);
+        state.advance(now);
+        let (left_ns, interval_ns) = state.left(now);
         Saved {
             clock: self.clock,
             left_ns,
@@ -387,7 +410,7 @@ pub fn restore(node: &NodeRef, saved: &Saved) -> Result<(), Status> {
         return Err(Kernel::WrongKind.status(0));
     }
     let (flags, value) = if saved.cancel_on_set && file.clock == ClockKind::Realtime {
-        let (_, wall) = clocks();
+        let wall = Clocks::now().wall;
         let at = if saved.left_ns == 0 { 0 } else { wall.saturating_add(saved.left_ns) };
         (TimerSetFlags::ABSOLUTE.union(TimerSetFlags::CANCEL_ON_SET), at)
     } else {
@@ -448,12 +471,12 @@ pub fn set(
     } else {
         None
     };
-    let (mono, wall) = clocks();
+    let clocks = Clocks::now();
+    let now = clocks.of(file.clock);
     let (old, look_by) = {
         let mut state = file.state.lock();
-        state.advance(file.clock, mono, wall);
-        let old = file.left(&state, mono, wall);
-        let now = if file.clock == ClockKind::Realtime { wall } else { mono };
+        state.advance(now);
+        let old = state.left(now);
         state.expires = match (value_ns, absolute) {
             (0, _) => None,
             (_, true) => Some(offsets.from_process(file.clock, value_ns)),
@@ -464,7 +487,7 @@ pub fn set(
         state.cancelled = false;
         state.cancel_on_set = cancel_on_set;
         file.ready.store(false, Ordering::Release);
-        let look_by = state.expires.map_or(u64::MAX, |expires| file.look_by(expires, mono, wall));
+        let look_by = state.expires.map_or(u64::MAX, |expires| file.look_by(expires, &clocks));
         (old, look_by)
     };
     drop(armed);
@@ -511,9 +534,10 @@ fn changed_by(look_by: u64) {
     }
 }
 
-/// The wall clock was set (radix-clock(2)'s `set`): the timers armed with
-/// cancel_on_set are cancelled, and the thread looks at the realtime ones
-/// again, whose expiries are times of day.
+/// The wall clock was set (radix-clock(2)'s `set`), or went on while the
+/// kernel's stood still because the machine slept, which counts the same
+/// as on Linux: the timers armed with cancel_on_set are cancelled, and the
+/// thread looks again at those that count a clock other than the kernel's.
 pub fn clock_was_set() {
     {
         let armed = ARMED.lock();
@@ -589,12 +613,12 @@ fn run(_: usize) {
 fn expire_due() -> Option<u64> {
     let mut armed = ARMED.lock();
     let list = armed.as_mut()?;
-    let (mono, wall) = clocks();
+    let clocks = Clocks::now();
     let mut next = u64::MAX;
     list.retain(|weak| {
         let Some(node) = weak.upgrade() else { return false };
         let Some(file) = radix_vfs::downcast::<TimerFile>(&*node) else { return false };
-        let (look_by, keep) = file.expire(mono, wall);
+        let (look_by, keep) = file.expire(&clocks);
         next = next.min(look_by.unwrap_or(u64::MAX));
         keep
     });

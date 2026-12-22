@@ -52,6 +52,7 @@ const SHIPPED: &[(&str, &str)] = &[
     ("admind", include_str!("../../../defaults/spark/services/admind.toml")),
     ("sessiond", include_str!("../../../defaults/spark/services/sessiond.toml")),
     ("tune", include_str!("../../../defaults/spark/services/tune.toml")),
+    ("tune-battery", include_str!("../../../defaults/spark/services/tune-battery.toml")),
     ("limits-hog", include_str!("../../../spark/tests/services/limits/limits-hog.toml")),
     ("limits-steady", include_str!("../../../spark/tests/services/limits/limits-steady.toml")),
     ("limits-bomb", include_str!("../../../spark/tests/services/limits/limits-bomb.toml")),
@@ -223,11 +224,25 @@ fn tune_holds_the_kernel_settings_and_waits_to_have_ended() {
             place("/system/state/tune", true)
         ]
     );
-    // No other shipped file asks for the kernel's settings.
+    // Only its companion, which follows the battery, holds them too.
     for (name, text) in SHIPPED {
         let held = service::from_toml(text).unwrap().permissions.admin.tune;
-        assert_eq!(held, *name == "tune", "{name}");
+        assert_eq!(held, ["tune", "tune-battery"].contains(name), "{name}");
     }
+}
+
+#[test]
+fn tune_battery_runs_until_it_finds_no_battery() {
+    let (_, text) = SHIPPED.iter().find(|(name, _)| *name == "tune-battery").unwrap();
+    let service = service::from_toml(text).unwrap();
+    assert_eq!(service.program, "/system/commands/tune");
+    assert_eq!(service.arguments, ["follow"]);
+    // After tune, which is 7.
+    assert_eq!((service.order, service.restart), (8, Restart::OnFailure));
+    assert_eq!(
+        service.permissions.places(),
+        [Place { path: "/system/live/tune".into(), write: true }]
+    );
 }
 
 #[test]

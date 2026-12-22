@@ -19,7 +19,9 @@
 //!   (`package-0`), `energy_uj` (millionths of a joule), from which it
 //!   starts over at `max_energy_range_uj`, and where the processor says
 //!   the power it is rated for, `constraint_0_name` (`long_term`) and
-//!   `constraint_0_max_power_uw`. `energy_uj` is the administrator's
+//!   `constraint_0_max_power_uw`; and `intel-rapl:<package>:<n>` with the
+//!   first three, for each part of it that counts its own: `core`,
+//!   `uncore`, `dram` and `psys`. `energy_uj` is the administrator's
 //!   alone to read, as in Linux: over short times it gives away what the
 //!   processor works on (PLATYPUS, CVE-2020-8694).
 //!
@@ -31,6 +33,7 @@ use radix_hal::{CpuPlace, Smp};
 use radix_klog::TextBuf;
 use radix_mm::{FRAMES, PAGE_SIZE};
 use radix_sched::CpuSet;
+use radix_sensors::rapl::{Count, Domain};
 use radix_vfs::synthetic::{FixedDir, Generated, Generator, Link};
 use radix_vfs::{Access, Result, Text, mem, next_id};
 
@@ -141,20 +144,37 @@ pub(super) fn add_powercap(class: &FixedDir) -> Result<()> {
         };
         let mut name = TextBuf::<32>::new();
         let _ = write!(name, "intel-rapl:{id}");
-        let dir = dir.add_dir(name.as_str(), next_id())?;
-        dir.add("name", value(move |text| writeln!(text, "package-{id}"))?)?;
-        let energy: Generator = mem::boxed(move |text: &mut Text| {
-            writeln!(text, "{}", packages::energy(id).ok_or(fmt::Error)?.energy_uj)
-        })?;
-        let administrator = Access { owner: 0, group: 0, mode: 0o400 };
-        dir.add("energy_uj", Generated::with_access(next_id(), energy, administrator)?)?;
-        let range = reading.range_uj;
-        dir.add("max_energy_range_uj", value(move |text| writeln!(text, "{range}"))?)?;
-        if let Some(rated) = reading.rated_uw {
-            dir.add("constraint_0_name", value(|text| writeln!(text, "long_term"))?)?;
-            let power = value(move |text| writeln!(text, "{rated}"))?;
-            dir.add("constraint_0_max_power_uw", power)?;
+        if let Some(count) = reading.of(Domain::Package) {
+            let zone = dir.add_dir(name.as_str(), next_id())?;
+            zone.add("name", value(move |text| writeln!(text, "package-{id}"))?)?;
+            add_counter(&zone, id, Domain::Package, count)?;
+            if let Some(rated) = reading.rated_uw {
+                zone.add("constraint_0_name", value(|text| writeln!(text, "long_term"))?)?;
+                let power = value(move |text| writeln!(text, "{rated}"))?;
+                zone.add("constraint_0_max_power_uw", power)?;
+            }
+        }
+        let counted = Domain::PARTS.into_iter().filter_map(|part| Some((part, reading.of(part)?)));
+        for (number, (part, count)) in counted.enumerate() {
+            let mut name = TextBuf::<32>::new();
+            let _ = write!(name, "intel-rapl:{id}:{number}");
+            let zone = dir.add_dir(name.as_str(), next_id())?;
+            zone.add("name", value(move |text| writeln!(text, "{}", part.name()))?)?;
+            add_counter(&zone, id, part, count)?;
         }
     }
     Ok(())
+}
+
+/// Adds the files of the counter of `domain` of the package `id` to its
+/// `zone`: what it says, and the most that it does, as `count` has it.
+fn add_counter(zone: &FixedDir, id: u32, domain: Domain, count: Count) -> Result<()> {
+    let energy: Generator = mem::boxed(move |text: &mut Text| {
+        let count = packages::energy(id).and_then(|reading| reading.of(domain));
+        writeln!(text, "{}", count.ok_or(fmt::Error)?.energy_uj)
+    })?;
+    let administrator = Access { owner: 0, group: 0, mode: 0o400 };
+    zone.add("energy_uj", Generated::with_access(next_id(), energy, administrator)?)?;
+    let range = count.range_uj;
+    zone.add("max_energy_range_uj", value(move |text| writeln!(text, "{range}"))?)
 }

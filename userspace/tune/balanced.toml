@@ -1,14 +1,28 @@
 # SPDX-FileCopyrightText: 2026 The Dukovo contributors
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 #
-# The default profile: it sets nothing.
+# The default profile: it sets nothing while the machine is plugged in,
+# and saves power that nobody misses while it runs on its battery.
 #
 # A profile lists the kernel settings it sets (radix-kernel-settings(2)),
 # each with the reason it gives that value. Every setting it does not list
 # is put back to the value the kernel started with, so a profile changes
-# nothing it does not name. tune(8) explains how one is chosen, and
-# `tune show balanced` says what this one sets.
+# nothing it does not name. Those of [on-battery] take the place of the
+# others while the machine runs on its battery. tune(8) explains how one is
+# chosen, and `tune show balanced` says what this one sets.
 
-description = "The default: every setting at its start value"
+description = "The default; saves power while on the battery"
 
 [settings]
+
+[on-battery]
+# The CPUs lean to saving power, and still speed up for work.
+"cpu.energy_preference" = "balance_power"
+# An NVMe drive rests a moment after its last read or write.
+"nvme.idle_power" = "save"
+# PCI Express links rest while they carry nothing.
+"pci.link_power" = "save"
+# So do the links to SATA disks.
+"sata.link_power" = "save"
+# USB devices that no driver runs are suspended.
+"usb.unused" = "suspended"

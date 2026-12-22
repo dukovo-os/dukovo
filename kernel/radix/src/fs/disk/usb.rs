@@ -180,6 +180,11 @@ impl Controller for UsbLun {
     }
 
     fn submit(&mut self, slot: u8, request: &Request<'_>, _more: bool) -> Result<(), Error> {
+        // Every USB disk is asked as the machine goes to sleep; none is
+        // sent the ATA command.
+        if matches!(request.op, Op::Standby) {
+            return Err(Error::Unsupported);
+        }
         {
             let mut jobs = self.shared.jobs.lock_irq();
             if jobs.gone {
@@ -1031,7 +1036,7 @@ impl<'a> Stick<'a> {
                 return self.after(at, judge(reply, true));
             }
             Op::Discard(_) => return (Outcome::Failed, Some("it does not discard")),
-            Op::Smart(..) | Op::PowerMode | Op::Query(_) => {
+            Op::Smart(..) | Op::PowerMode | Op::Standby | Op::LinkRest(_) | Op::Query(_) => {
                 return (Outcome::Failed, Some("it is sent no ATA command"));
             }
         };
@@ -1249,7 +1254,11 @@ impl Queued<'_> {
                         medium.finish(job, Outcome::Failed, Some("it does not discard"));
                         continue;
                     }
-                    Op::Smart(..) | Op::PowerMode | Op::Query(_) => {
+                    Op::Smart(..)
+                    | Op::PowerMode
+                    | Op::Standby
+                    | Op::LinkRest(_)
+                    | Op::Query(_) => {
                         medium.finish(job, Outcome::Failed, Some("it is sent no ATA command"));
                         continue;
                     }

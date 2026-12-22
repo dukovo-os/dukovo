@@ -357,6 +357,9 @@ pub struct PerCpu {
     /// Set while the CPU halts in its idle loop and runs nothing, not
     /// even an interrupt handler ([`rest`]).
     pub resting: AtomicBool,
+    /// The round this CPU has joined while it rests, in which the clock
+    /// stops (`crate::standstill`), or 0.
+    pub standstill: AtomicU32,
     /// Times the timer was written to arm it.
     pub timer_writes: AtomicU64,
     /// Interprocessor interrupts this CPU sent.
@@ -413,6 +416,7 @@ impl PerCpu {
             doorbell_until_ns: AtomicU64::new(0),
             tick_pause_ns: AtomicU64::new(0),
             resting: AtomicBool::new(false),
+            standstill: AtomicU32::new(0),
             timer_writes: AtomicU64::new(0),
             ipis_sent: AtomicU64::new(0),
             shootdown_wait_ns: AtomicU64::new(0),
@@ -572,11 +576,17 @@ pub fn interrupt_enter() {
 /// The write is sequentially consistent and a full barrier follows it, as
 /// `radix_hal::CpuLocal::rest` asks. Only this CPU writes the flag, so one
 /// that is as asked already costs a read.
+///
+/// A CPU that rested while the machine sleeps sees to it that the clock
+/// runs before it does anything else (`crate::standstill`).
 pub fn rest(resting: bool) {
-    let flag = &current().resting;
-    if flag.load(Ordering::Relaxed) != resting {
-        flag.store(resting, Ordering::SeqCst);
+    let cpu = current();
+    if cpu.resting.load(Ordering::Relaxed) != resting {
+        cpu.resting.store(resting, Ordering::SeqCst);
         atomic::fence(Ordering::SeqCst);
+        if !resting && cpu.standstill.load(Ordering::Relaxed) != 0 {
+            crate::standstill::leave(cpu);
+        }
     }
 }
 

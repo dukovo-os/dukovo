@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Idle: when the session in front locks and the screens turn off
-//! (section 4.5 of the design, ADR 1124).
+//! Idle: when the session in front locks, the screens turn off and the
+//! machine sleeps (section 4.5 of the design, ADRs 1124 and 1183).
 //!
 //! The kernel keeps the time of the last key, button, motion or touch
 //! (INPUT_LAST), whoever read it. sessiond asks it, works out the next
@@ -14,6 +14,12 @@
 //! unlocked. A panel with a backlight dims [`DIM_BEFORE`] before the
 //! screens turn off, and on battery they turn off sooner. The lid, a
 //! switch, is no input.
+//!
+//! The machine sleeps later than the screens turn off, by default on
+//! battery alone. At a text console too, where the last input counts, and
+//! a window that holds idle off holds the sleep up with it. With the lid
+//! closed the machine is only awake for a moment, for what woke it: it
+//! sleeps again [`SLEEP_AGAIN`] after.
 
 use crate::sessions::Number;
 
@@ -28,6 +34,11 @@ pub const DIM_BEFORE: u32 = 15;
 /// input, and the person who is back must not wait for the dim to go.
 pub const DIMMED_WATCH: u64 = 500_000_000;
 
+/// How long a machine that sleeps when its lid closes stays awake with the
+/// lid closed, without input, in seconds: something other than the person
+/// woke it.
+pub const SLEEP_AGAIN: u32 = 60;
+
 /// What the machine sets (session.toml(5)), in seconds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Machine {
@@ -41,6 +52,10 @@ pub struct Machine {
     /// Screens off without input at the sign-in and lock screens; 0
     /// never.
     pub sign_in_screen_off: u32,
+    /// The machine sleeps without input; 0 never.
+    pub sleep: u32,
+    /// The same on battery.
+    pub sleep_on_battery: u32,
 }
 
 impl Default for Machine {
@@ -50,6 +65,8 @@ impl Default for Machine {
             screen_off: 600,
             screen_off_on_battery: 300,
             sign_in_screen_off: 60,
+            sleep: 0,
+            sleep_on_battery: 900,
         }
     }
 }
@@ -94,10 +111,15 @@ pub struct Screens {
     pub dimmed: Option<u64>,
     /// The machine runs on its battery.
     pub on_battery: bool,
+    /// The lid is closed, on a machine that sleeps for that.
+    pub closed: bool,
+    /// Something kept the machine awake when it was last to sleep: it is
+    /// not asked again before this time.
+    pub awake_until: u64,
 }
 
-/// A step idle takes. At one moment a lock comes before a dim, and a dim
-/// before the screens off.
+/// A step idle takes. At one moment a lock comes before a dim, a dim
+/// before the screens off, and those before the sleep.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Step {
     /// The session locks.
@@ -109,11 +131,13 @@ pub enum Step {
     Undim,
     /// The screens turn off.
     ScreensOff,
+    /// The machine sleeps.
+    Sleep,
 }
 
 /// The next step for what shows, given the last input at `last` and the
 /// `screens`, and when it is due, on the monotonic clock. With the
-/// screens off, only a lock is left to come.
+/// screens off, a lock and the sleep are left to come.
 pub fn next(
     machine: &Machine,
     showing: Showing,
@@ -168,6 +192,16 @@ pub fn next(
     {
         steps.push((last, Step::Undim));
     }
+    let inhibited = matches!(showing, Showing::Session { inhibited: true, .. });
+    let sleep = if screens.on_battery { machine.sleep_on_battery } else { machine.sleep };
+    let sleep = match (screens.closed, sleep) {
+        (true, 0) => SLEEP_AGAIN,
+        (true, sleep) => sleep.min(SLEEP_AGAIN),
+        (false, sleep) => sleep,
+    };
+    if sleep > 0 && (screens.closed || !inhibited) {
+        steps.push((after(last, sleep).max(screens.awake_until), Step::Sleep));
+    }
     // A lock before the screens off at the same moment: the screens then
     // turn on to the lock screen.
     steps.into_iter().min_by_key(|&(at, step)| (at, step))
@@ -180,7 +214,14 @@ mod tests {
     const S: u64 = SECOND;
 
     /// Screens on and off, with no backlight, on mains.
-    const ON: Screens = Screens { off: false, backlight: false, dimmed: None, on_battery: false };
+    const ON: Screens = Screens {
+        off: false,
+        backlight: false,
+        dimmed: None,
+        on_battery: false,
+        closed: false,
+        awake_until: 0,
+    };
     const OFF: Screens = Screens { off: true, ..ON };
 
     fn front(lock_after: u32, inhibited: bool) -> Showing {
@@ -280,6 +321,40 @@ mod tests {
         assert_eq!(next(&machine, front(0, false), 590 * S, dimmed), Some((590 * S, Step::Undim)));
         let undone = Screens { dimmed: None, ..dimmed };
         assert_eq!(next(&machine, front(0, false), 590 * S, undone), Some((1175 * S, Step::Dim)));
+    }
+
+    #[test]
+    fn on_battery_the_machine_sleeps_after_the_screens_went_off() {
+        let machine = Machine::default();
+        let battery = Screens { on_battery: true, ..OFF };
+        assert_eq!(next(&machine, front(0, false), 5 * S, battery), Some((905 * S, Step::Sleep)));
+        assert_eq!(next(&machine, Showing::Own, 5 * S, battery), Some((905 * S, Step::Sleep)));
+        assert_eq!(next(&machine, Showing::Nothing, 5 * S, battery), Some((905 * S, Step::Sleep)));
+        // A film holds idle off, and the sleep with it.
+        assert_eq!(next(&machine, front(0, true), 5 * S, battery), None);
+        // Not on mains, unless the machine is set to.
+        assert_eq!(next(&machine, front(0, false), 5 * S, OFF), None);
+        let machine = Machine { sleep: 1800, ..machine };
+        assert_eq!(next(&machine, front(0, false), 5 * S, OFF), Some((1805 * S, Step::Sleep)));
+    }
+
+    #[test]
+    fn a_sleep_something_kept_off_is_asked_again_later() {
+        let machine = Machine::default();
+        let held = Screens { on_battery: true, awake_until: 960 * S, ..OFF };
+        assert_eq!(next(&machine, front(0, false), 0, held), Some((960 * S, Step::Sleep)));
+        assert_eq!(next(&machine, front(0, false), 500 * S, held), Some((1400 * S, Step::Sleep)));
+    }
+
+    #[test]
+    fn a_machine_that_woke_with_its_lid_closed_sleeps_again_soon() {
+        let machine = Machine::default();
+        let closed = Screens { closed: true, ..OFF };
+        assert_eq!(next(&machine, front(0, false), 7 * S, closed), Some((67 * S, Step::Sleep)));
+        // A film that plays on under a closed lid keeps nothing awake.
+        assert_eq!(next(&machine, front(0, true), 7 * S, closed), Some((67 * S, Step::Sleep)));
+        let sooner = Machine { sleep: 20, ..machine };
+        assert_eq!(next(&sooner, front(0, false), 7 * S, closed), Some((27 * S, Step::Sleep)));
     }
 
     #[test]

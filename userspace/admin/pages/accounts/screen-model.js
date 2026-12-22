@@ -87,5 +87,7 @@ export function screenCall(now, wanted) {
   return Object.keys(args).length === 0 ? null : { action: 'accounts.sign-in-screen-set', args };
 }
 
-/** What the notice says once the settings are saved: they take effect when the screen starts again. */
-export const SAVED = 'Saved. The sign-in screen uses these after the computer restarts.';
+/** What the notice says once the call with `args` ran: what the screen shows changes only when it starts again. */
+export const savedWords = (args) => ('show_people' in args || 'auto_sign_in' in args
+  ? 'Saved. The people the screen shows and who signs in by themselves change when the computer restarts.'
+  : 'Saved.');

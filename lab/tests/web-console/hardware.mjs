@@ -54,6 +54,19 @@
 // run here, since it restarts the machine: Restart now and test is read and
 // never pressed, and the machine ends with nothing asked.
 //
+// The Power use card says the performance profile
+// (`GET /api/1/power/profile`), and what uses power once it is asked, which
+// takes ten seconds (`GET /api/1/power/usage`). Another profile is chosen and
+// the one from before put back (`POST /api/1/power/profile/set`).
+//
+// The Sleep card says what keeps the machine awake and its last sleep
+// (`GET /api/1/power/sleep`) and when it sleeps by itself
+// (`GET /api/1/power/sleep/settings`). Sleep now… asks for how long and is
+// cancelled here; what the power button does is changed and put back
+// (`POST /api/1/power/sleep/settings/set`) on a machine that has a graphical
+// sign-in. In Chromium the page then puts the machine to sleep for a minute
+// (`POST /api/1/power/sleep/now`), which is answered once it woke by itself.
+//
 // The Hardware errors card holds what `hardware errors` says
 // (`GET /api/1/hardware/errors`): one calm line on a machine that has heard of no
 // hardware error since this start, which QEMU's is, and else the newest ten
@@ -104,6 +117,10 @@ const ROUTES = {
   restart: "POST /api/1/power/restart",
   shutdown: "POST /api/1/power/shutdown",
   cancel: "POST /api/1/power/cancel",
+  profile: "GET /api/1/power/profile", // power.profile
+  uses: "GET /api/1/power/usage", // power.usage
+  slept: "GET /api/1/power/sleep", // power.sleep-status
+  sleeps: "GET /api/1/power/sleep/settings", // power.sleep-settings
   sensors: "GET /api/1/hardware/sensors",
   highest: "GET /api/1/hardware/highest",
   devices: "GET /api/1/hardware/devices",
@@ -116,6 +133,13 @@ const ROUTES = {
   ask: "POST /api/1/hardware/memtest/next-start",
   unask: "POST /api/1/hardware/memtest/cancel",
 };
+
+const SET_PROFILE = "POST /api/1/power/profile/set"; // power.profile-set
+
+// The Sleep card's changes: the settings are changed on a machine that has a
+// graphical sign-in, which heeds them, and the machine sleeps in one engine.
+const SET_SLEEP = "POST /api/1/power/sleep/settings/set"; // power.sleep-settings-set
+const SLEEP = "POST /api/1/power/sleep/now"; // power.sleep
 
 // The disks' own tests are read for each disk, with its name for {disk}.
 const HEALTH = "GET /api/1/storage/disks/{disk}/health";
@@ -1201,9 +1225,87 @@ async function shutDownAndCancel(t, page, host) {
   ensure((await readPower(page)) === null, "the machine still has a shut down set after Cancel");
 }
 
+// --- Power use ---
+
+/** The Power use card says the profile; Show what uses power counts and lists the programs; another profile is chosen, and the one from before again. */
+async function powerUseAsAnswered(t, page) {
+  const use = card(page, "use");
+  const before = await readOf(page, ROUTES.profile);
+  await t.see(use.locator("dd", { hasText: `${before.chosen}: ` }));
+  ensure((await use.getByText(/^Saves power from |^Changes nothing\.$/).count()) === (before.battery ? 1 : 0), "the Power use card's words on a low battery are not this machine's");
+  await buttonIn(use, "Show what uses power").click();
+  await t.see(use.getByRole("table", { name: "Programs that use the most power", exact: true }), { timeout: 30_000 });
+  await lookAll(t, page, "hardware-use");
+
+  const change = buttonIn(use, "Change…");
+  const form = page.getByRole("dialog", { name: "Performance profile", exact: true });
+  const other = before.chosen === "throughput" ? "low-latency" : "throughput";
+  for (const name of [other, before.chosen]) {
+    const words = before.profiles.find((one) => one.name === name);
+    await opensDialog(t, page, change, form);
+    await form.getByLabel("Profile", { exact: true }).selectOption({ label: `${name}: ${words.description}${name === before.recommended ? " (fits this machine)" : ""}` });
+    if (name === other) await lookAll(t, page, "hardware-use-dialog");
+    await pressFor(t, page, buttonIn(form, "Save"), pathOf(SET_PROFILE));
+    await t.gone(form);
+    await t.see(use.locator("dd", { hasText: `${name}: ` }));
+    const now = await readOf(page, ROUTES.profile);
+    ensure(now.chosen === name, `${ROUTES.profile} says ${now.chosen} after ${name} was saved`);
+  }
+}
+
+// --- Sleep ---
+
+/** The Sleep card says the last sleep and when the machine sleeps by itself; Sleep now… says that nothing wakes it from afar, and Cancel sends nothing; a setting that is changed is in the answer, and is put back. */
+async function sleepAsAnswered(t, page, host) {
+  const sleeping = card(page, "sleep");
+  const status = await readOf(page, ROUTES.slept);
+  const settings = await readOf(page, ROUTES.sleeps);
+  ensure(Array.isArray(status.awake) && Number.isInteger(status.sleeps), `${ROUTES.slept} says ${JSON.stringify(status)}`);
+  await t.see(sleeping.getByText(status.last === null ? "It has not slept since it started." : /^It last slept for /));
+  ensure((await sleeping.getByText(/ keeps this machine from going to sleep by itself: /).count()) === status.awake.length, "the Sleep card does not name each program that keeps the machine awake");
+
+  const dialog = page.getByRole("dialog", { name: `Put ${host} to sleep?`, exact: true });
+  await opensDialog(t, page, buttonIn(sleeping, "Sleep now…"), dialog);
+  await t.see(dialog.getByText(/^Nothing wakes it over the network\./));
+  ensure((await dialog.getByLabel("Sleep", { exact: true }).locator("option:checked").innerText()) === "For 1 h", "Sleep now… does not open with an hour");
+  await lookAll(t, page, "hardware-sleep-dialog");
+  ensure(await sendsNoPost(page, buttonIn(dialog, "Cancel"), pathOf(SLEEP)), "Cancel in the sleep's question put the machine to sleep");
+  await t.gone(dialog);
+
+  const change = buttonIn(sleeping, "Change…");
+  if (settings.graphical_sign_in === false) {
+    await t.see(sleeping.getByText(/^It sleeps only when it is asked to/));
+    ensure((await change.count()) === 0, "a machine with no graphical sign-in has Change… for settings that nothing heeds");
+    return;
+  }
+  // The power button's setting is one every machine has.
+  const words = { "shut-down": "Shut down", sleep: "Sleep", nothing: "Do nothing" };
+  const other = settings.power_button === "nothing" ? "shut-down" : "nothing";
+  const form = page.getByRole("dialog", { name: "When this machine sleeps", exact: true });
+  for (const value of [other, settings.power_button]) {
+    await opensDialog(t, page, change, form);
+    await form.getByLabel("Pressing the power button", { exact: true }).selectOption({ label: words[value] });
+    if (value === other) await lookAll(t, page, "hardware-sleep-settings");
+    await pressFor(t, page, buttonIn(form, "Save"), pathOf(SET_SLEEP));
+    await t.gone(form);
+    await t.see(sleeping.locator("dd", { hasText: `${words[value]}.` }).first());
+    const said = await readOf(page, ROUTES.sleeps);
+    ensure(said.power_button === value, `${ROUTES.sleeps} says ${said.power_button} for the power button after ${value} was saved`);
+  }
+}
+
+/** The machine sleeps for a minute, which is shorter than the card offers, and answers once it woke by itself. */
+async function sleepForAMinute(page) {
+  const before = await readOf(page, ROUTES.slept);
+  const answer = await askFor(page, SLEEP, { minutes: 1 });
+  ensure(answer.status === 200, `a minute's sleep was answered ${answer.status}: ${answer.text}`);
+  const after = await readOf(page, ROUTES.slept);
+  ensure(after.sleeps === before.sleeps + 1 && after.last?.seconds > 0, `${ROUTES.slept} says ${JSON.stringify(after)} after a minute's sleep, and said ${JSON.stringify(before)} before`);
+}
+
 /** The links of the Overview and the palette lead to the cards, and the card's heading has the keyboard. */
 async function hashesLeadToCards(t, page) {
-  for (const [hash, id] of [["#check", "check-h"], ["#temps", "temps-h"], ["#disks", "disks-h"], ["#memory", "memory-h"], ["#devices", "devices-h"], ["#screens", "screens-h"], ["#inputs", "inputs-h"], ["#power", "power-h"]]) {
+  for (const [hash, id] of [["#check", "check-h"], ["#temps", "temps-h"], ["#disks", "disks-h"], ["#memory", "memory-h"], ["#devices", "devices-h"], ["#screens", "screens-h"], ["#inputs", "inputs-h"], ["#use", "use-h"], ["#sleep", "sleep-h"], ["#power", "power-h"]]) {
     // From another page, so that the page is drawn again with the hash in its address.
     await page.goto(new URL("/", page.url()).href);
     await t.see(page.getByRole("heading", { level: 1, name: "Overview", exact: true }));
@@ -1261,6 +1363,9 @@ async function administrator(t) {
   await restartIsAsked(t, page, host);
   await restartAtATime(t, page, host);
   await shutDownAndCancel(t, page, host);
+  await powerUseAsAnswered(t, page);
+  await sleepAsAnswered(t, page, host);
+  if (t.engine === "chromium") await sleepForAMinute(page);
   await hashesLeadToCards(t, page);
 
   mustHaveCalled(a.seen, [...Object.values(ROUTES), ...logs.map(healthOf)]);
@@ -1300,6 +1405,11 @@ async function reader(t) {
   mustBe(await askFor(page, ROUTES.restart, {}), 403, "ADM-122", "a reader's restart");
   mustBe(await askFor(page, ROUTES.shutdown, {}), 403, "ADM-122", "a reader's shut down");
   mustBe(await askFor(page, ROUTES.cancel, {}), 403, "ADM-122", "a reader's cancel");
+  mustBe(await askFor(page, ROUTES.uses), 403, "ADM-122", "a reader's count of what uses power");
+  mustBe(await askFor(page, SET_PROFILE, { profile: "balanced" }), 403, "ADM-122", "a reader's choice of a profile");
+  mustBe(await askFor(page, ROUTES.sleeps), 403, "ADM-122", "a reader's read of when the machine sleeps");
+  mustBe(await askFor(page, SET_SLEEP, { sleep: 0 }), 403, "ADM-122", "a reader's change of when the machine sleeps");
+  mustBe(await askFor(page, SLEEP, { minutes: 1 }), 403, "ADM-122", "a reader's sleep");
   mustBe(await askFor(page, ROUTES.ask, {}), 403, "ADM-122", "a reader's ask for the memory test");
   mustBe(await askFor(page, ROUTES.unask, {}), 403, "ADM-122", "a reader's cancel of the memory test");
   await lookAll(t, page, "hardware-reader");

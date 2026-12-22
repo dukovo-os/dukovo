@@ -58,7 +58,7 @@ use radix_sync::Once;
 
 use super::designware::{self, Device};
 use crate::hid::{BoxedLayout, Feature, Identity, Kept, Port, TouchpadPort};
-use crate::sched::{self, Options, Policy, ThreadRef};
+use crate::sched::{self, Options, Policy, ThreadRef, wait};
 use crate::{Arch, acpi, gpio};
 
 /// The IDs a HID over I2C device has as its `_HID` or `_CID`.
@@ -88,6 +88,15 @@ static CAME_NS: [AtomicU64; MAX_HIDS] = [const { AtomicU64::new(0) }; MAX_HIDS];
 /// level-triggered: masked as it comes, until the device is read.
 static GSIS: [AtomicU32; MAX_HIDS] = [const { AtomicU32::new(0) }; MAX_HIDS];
 static THREAD: Once<ThreadRef> = Once::new();
+/// How long the thread has to have the touchpads rest or wake.
+const REST_NS: u64 = 1_000_000_000;
+
+/// Whether the touchpads are to rest, as the machine sleeps, and whether
+/// they do.
+static REST: AtomicBool = AtomicBool::new(false);
+static RESTED: AtomicBool = AtomicBool::new(false);
+/// Whether the thread has a touchpad.
+static HAS_TOUCHPAD: AtomicBool = AtomicBool::new(false);
 /// Whether the thread has set up every device it could.
 static SETTLED: AtomicBool = AtomicBool::new(false);
 /// Whether the boot setting `i2c-hid.touchpads=off` was given.
@@ -262,6 +271,28 @@ pub fn start(touchpads_off: bool) {
     }
 }
 
+/// Puts the touchpads to sleep as the machine goes to sleep, or wakes them
+/// when `rests` is false, and waits until they are. Other devices go on:
+/// a keyboard's keys wake the machine.
+pub fn rest(rests: bool) {
+    let Some(thread) = THREAD.get().filter(|_| HAS_TOUCHPAD.load(Ordering::Acquire)) else {
+        return;
+    };
+    REST.store(rests, Ordering::Release);
+    sched::wake(thread);
+    let deadline = sched::now_ns().saturating_add(REST_NS);
+    if !wait::wait_until_or_timeout(rested_key(), "i2c-hid", deadline, || {
+        RESTED.load(Ordering::Acquire) == rests
+    }) {
+        warn!("I2C-HID: the touchpads did not answer in time");
+    }
+}
+
+/// What [`rest`] waits on.
+fn rested_key() -> usize {
+    &raw const RESTED as usize
+}
+
 /// Whether every device found has been set up, or given up.
 pub fn settled() -> bool {
     SETTLED.load(Ordering::Acquire)
@@ -374,18 +405,51 @@ fn run(_: usize) {
     if hids.is_empty() {
         return;
     }
+    HAS_TOUCHPAD.store(hids.iter().any(|hid| hid.touchpad.is_some()), Ordering::Release);
     loop {
+        let rests = REST.load(Ordering::Acquire);
+        if rests != RESTED.load(Ordering::Relaxed) {
+            for hid in hids.iter_mut().filter(|hid| hid.touchpad.is_some()) {
+                rest_touchpad(hid, rests, &mut buffer);
+            }
+            RESTED.store(rests, Ordering::Release);
+            wait::wake_all(rested_key());
+        }
         let pending = PENDING.swap(0, Ordering::AcqRel);
         for hid in hids.iter_mut().filter(|hid| pending & (1 << hid.index) != 0) {
             serve(hid, &mut buffer);
         }
         let due = touchpads(&mut hids);
-        if PENDING.load(Ordering::Acquire) == 0 {
+        if PENDING.load(Ordering::Acquire) == 0 && REST.load(Ordering::Acquire) == rests {
             match due {
                 Some(due) => sched::block_until(due, "i2c-hid"),
                 None => sched::block("i2c-hid"),
             }
         }
+    }
+}
+
+/// Puts the touchpad of `hid` to sleep (SET_POWER), or wakes it and turns
+/// it on again, as one that slept may have gone back to being a mouse.
+#[inline(never)]
+fn rest_touchpad(hid: &mut Hid, rests: bool, buffer: &mut [u8]) {
+    let path = hid.device.node.path();
+    let mut target = Target::of(&hid.device);
+    let mut power = hid.descriptor.set_power(&mut target, !rests);
+    if !rests && power == Err(Error::NoDevice) {
+        // The first request may only wake it.
+        sched::sleep_ns(1_000_000);
+        power = hid.descriptor.set_power(&mut target, true);
+    }
+    if let Err(why) = power {
+        warn!(
+            "I2C-HID: {path} could not be {}: {why}",
+            if rests { "put to sleep" } else { "woken" }
+        );
+        return;
+    }
+    if !rests && let Err(why) = turn_on(&hid.descriptor, &mut target, &hid.layout, buffer) {
+        warn!("I2C-HID: {path} did not turn on again as a touchpad: {why}");
     }
 }
 
@@ -606,24 +670,14 @@ fn touchpad(
     layout: &Layout<Kmalloc>,
     buffer: &mut [u8],
 ) -> Option<TouchpadPort> {
-    let mut pad = Pad::find(layout)?;
     let path = device.node.path();
-    // A GET_REPORT answer: a report as long as `buffer`, after two bytes
-    // of length.
-    let mut scratch: Vec<u8, Kmalloc> = Vec::new_in(HEAP.with(Flags::MAY_SLEEP));
-    if scratch.try_reserve_exact(buffer.len() + 2).is_err() {
-        warn!("I2C-HID: {path}: there was no memory to turn its touchpad on; it stays a mouse");
-        return None;
-    }
-    while scratch.len() < buffer.len() + 2 {
-        // Room was reserved above.
-        let _ = scratch.push_within_capacity(0);
-    }
-    let mut ask = |request: Feature<'_>| ask_feature(descriptor, target, &mut scratch, request);
-    if let Err(why) = crate::hid::touchpad_on(layout, &mut pad, buffer, &mut ask) {
-        info!("I2C-HID: {path}: a touchpad that stays a mouse: {why}");
-        return None;
-    }
+    let pad = match turn_on(descriptor, target, layout, buffer) {
+        Ok(pad) => pad?,
+        Err(why) => {
+            info!("I2C-HID: {path}: a touchpad that stays a mouse: {why}");
+            return None;
+        }
+    };
     let fingers = pad.surface().slots;
     let touchpad = with_identity(device, descriptor, |identity| TouchpadPort::add(pad, identity))?;
     info!(
@@ -632,6 +686,35 @@ fn touchpad(
         descriptor.vendor, descriptor.product, device.bus, device.address
     );
     Some(touchpad)
+}
+
+/// Turns on the touchpad that `layout` lays out (`crate::hid::touchpad_on`),
+/// `None` if it lays out none, with `buffer` for the Feature reports.
+///
+/// # Errors
+///
+/// Why it stays a mouse, in words for the log.
+#[inline(never)]
+fn turn_on(
+    descriptor: &Descriptor,
+    target: &mut Target,
+    layout: &Layout<Kmalloc>,
+    buffer: &mut [u8],
+) -> Result<Option<Pad>, &'static str> {
+    let Some(mut pad) = Pad::find(layout) else { return Ok(None) };
+    // A GET_REPORT answer: a report as long as `buffer`, after two bytes
+    // of length.
+    let mut scratch: Vec<u8, Kmalloc> = Vec::new_in(HEAP.with(Flags::MAY_SLEEP));
+    if scratch.try_reserve_exact(buffer.len() + 2).is_err() {
+        return Err("there was no memory to turn it on");
+    }
+    while scratch.len() < buffer.len() + 2 {
+        // Room was reserved above.
+        let _ = scratch.push_within_capacity(0);
+    }
+    let mut ask = |request: Feature<'_>| ask_feature(descriptor, target, &mut scratch, request);
+    crate::hid::touchpad_on(layout, &mut pad, buffer, &mut ask)?;
+    Ok(Some(pad))
 }
 
 /// Gives `add` how `device` names itself as an input device: by its

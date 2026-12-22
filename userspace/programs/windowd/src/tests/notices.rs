@@ -5,11 +5,13 @@
 //! notice that a password is asked for (ADR 0846).
 
 use display::loan::Asked;
+use display::screen_link::Rest;
 use display_pattern::pattern;
 use input::abi::{BTN_LEFT, BTN_RIGHT, KEY_A, KEY_LEFTMETA, KEY_LEFTSHIFT, KEY_N};
 use window_frame::banner::{self, Banner, Kind, Run};
 use window_frame::letters::Fixed;
 use window_frame::{Canvas, Theme};
+use window_protocols::power::State;
 use window_test::Heard;
 
 use super::World;
@@ -161,6 +163,35 @@ fn a_low_battery_is_warned_of_and_a_very_low_one_stays() {
     };
     shows_notice(&mut world, &very_low, TOP_RIGHT);
     assert_eq!(world.desktop.due(world.now()), None);
+}
+
+#[test]
+fn an_almost_empty_battery_is_told_of_until_the_charger_is_plugged_in() {
+    let mut world = World::one_screen();
+    let now = world.now();
+    world.desktop.battery_critical(now, 3, Rest::ShutDown, 60);
+    world.settle();
+    let notice = Notice {
+        from: "System".into(),
+        title: "Battery almost empty: 3%".into(),
+        body: "This computer shuts down in 60 seconds. Plug it in to go on working.".into(),
+        critical: true,
+        seconds: None,
+    };
+    shows_notice(&mut world, &notice, TOP_RIGHT);
+    // Counted again, as after a sleep: one notice shows, not two.
+    let now = world.now();
+    world.desktop.battery_critical(now, 2, Rest::Sleep, 60);
+    world.settle();
+    let title = "Battery almost empty: 2%".into();
+    let body = "This computer sleeps in 60 seconds. Plug it in to go on working.".into();
+    shows_notice(&mut world, &Notice { title, body, ..notice }, TOP_RIGHT);
+    world.desktop.power(State { on_battery: true, saving: false });
+    world.settle();
+    assert!(!bare(&mut world, TOP_RIGHT));
+    world.desktop.power(State::default());
+    world.settle();
+    assert!(bare(&mut world, TOP_RIGHT));
 }
 
 #[test]

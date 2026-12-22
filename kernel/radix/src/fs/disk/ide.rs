@@ -225,7 +225,12 @@ impl Controller for IdeChannel {
                 return Ok(());
             }
             Op::Flush => IdeOp::Flush,
-            Op::Discard(_) | Op::Smart(..) | Op::PowerMode | Op::Query(_) => {
+            Op::Discard(_)
+            | Op::Smart(..)
+            | Op::PowerMode
+            | Op::Standby
+            | Op::LinkRest(_)
+            | Op::Query(_) => {
                 return Err(Error::Unsupported);
             }
         };

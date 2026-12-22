@@ -124,6 +124,7 @@ pub fn control(view: &View, control: Control) -> String {
             None => "Battery".to_owned(),
         },
         Control::Power => "Power, button".to_owned(),
+        Control::Sleep => "Sleep, menu item".to_owned(),
         Control::PowerItem(item) => format!("{}, menu item", item.words()),
     }
 }
@@ -137,6 +138,7 @@ fn on_the_page(control: Control) -> bool {
             | Control::Layout
             | Control::Battery
             | Control::Power
+            | Control::Sleep
             | Control::PowerItem(_)
     )
 }

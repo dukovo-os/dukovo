@@ -375,3 +375,76 @@ export const bmcEvents = (count = 14) => plain({
   ],
   cleared: false,
 });
+
+/** `power status --json`: what keeps the machine awake, and its last sleep, which ended at 7:40 AM today. */
+export const sleepStatus = (more = {}) => plain({
+  awake: [],
+  sleeps: 3,
+  last: {
+    woke_at: Date.UTC(2026, 10, 14, 7, 40, 0) / 1000, seconds: 28_800, woken_by: 'lid', at_rest: 28_500,
+  },
+  ...more,
+});
+
+/** `session settings --json` of a machine whose file says nothing: each setting as built. */
+export const sleepSettings = (more = {}) => plain({
+  show_people: true,
+  power_at_sign_in: 'anyone',
+  auto_sign_in: null,
+  lock_after_most: null,
+  sleep: 0,
+  sleep_on_battery: 900,
+  lid_close: 'sleep',
+  lid_close_on_battery: 'sleep',
+  power_button: 'shut-down',
+  battery_critical: 3,
+  battery_critical_does: 'shut-down',
+  graphical_sign_in: true,
+  wrong: null,
+  ...more,
+});
+
+/** A laptop's battery, as `hardware power` lists it. */
+export const battery = (more = {}) => plain({
+  name: 'BAT0', kind: 'battery', model: 'DELL 33YDH', maker: 'SMP', status: 'Discharging', percent: 80, ...more,
+});
+
+/** `tune --json` of a laptop nobody chose a profile for, plugged in. */
+export const tuned = (more = {}) => plain({
+  format: 1,
+  chosen: 'balanced',
+  in_use: 'balanced',
+  on_battery: false,
+  low: false,
+  saving: false,
+  by_administrator: false,
+  saver_below: 20,
+  battery: true,
+  recommended: 'balanced',
+  profiles: [
+    { name: 'balanced', description: 'The default; saves power while on the battery' },
+    { name: 'performance', description: 'Full speed, on the battery too' },
+    { name: 'power-saver', description: 'Less power: the CPUs lean to saving it' },
+  ],
+  ...more,
+});
+
+/** `power usage --json` of a laptop on its battery, as root is told it. */
+export const powerUsage = (more = {}) => plain({
+  seconds: 10.002,
+  on_battery: true,
+  battery_watts: 6.42,
+  battery_seconds: 26_400,
+  processor_watts: 1.88,
+  rested_percent: 97.2,
+  wakes_per_second: 142.3,
+  programs: [
+    {
+      name: 'windowd', processes: 1, wakes_per_second: 61.2, cpu_percent: 1.44, share_percent: 58.1, watts: 1.092,
+    },
+    {
+      name: 'photos', processes: 2, wakes_per_second: 20, cpu_percent: 0.3, share_percent: 14, watts: 0.263,
+    },
+  ],
+  ...more,
+});

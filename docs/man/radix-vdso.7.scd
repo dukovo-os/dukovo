@@ -61,10 +61,11 @@ cannot answer.
 # THE CLOCK PAGE
 
 The page lies 4096 bytes below the vDSO. It is written by the kernel
-whenever the wall clock is set or slewed, under a sequence number that is
-odd while it is written: a reader reads the number, the fields, and the
-number again, and starts over if the two differ or are odd. Its fields,
-each a little-endian 64-bit word, are:
+whenever the wall clock is set or slewed and whenever a machine that
+slept wakes, under a sequence number that is odd while it is written: a
+reader reads the number, the fields, and the number again, and starts
+over if the two differ or are odd. Its fields, each a little-endian
+64-bit word, are:
 
 [[ *Offset*
 :[ *Field*
@@ -85,8 +86,13 @@ each a little-endian 64-bit word, are:
 :  When the current slew began, on the kernel's clock.
 |  56
 :  The slew in nanoseconds, signed, applied at most 1 ns in 2000.
+|  64
+:  How long the machine has slept since it started, in nanoseconds.
 
-The monotonic clock is ((*rdtsc* - start) × scale) >> 32. The real-time
+The monotonic clock is ((*rdtsc* - start) × scale) >> 32. It stands still
+while the machine sleeps (ADR 1181): the kernel moves the start on by as
+long before any program runs again. The boot-time clock is the monotonic
+one plus how long the machine has slept. The real-time
 clock is that plus the offset and as much of the slew as the time since
 it began allows. The layout is the kernel's, not a stable interface:
 programs read the clocks through the vDSO, which comes with the kernel

@@ -1,0 +1,42 @@
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+
+clock_nanosleep on CLOCK_REALTIME and CLOCK_BOOTTIME waited with the Sleep
+call for as long as was left when it began, in time that stands still while
+the machine is suspended, so a sleep until three in the morning on a laptop
+suspended overnight went on for hours after it woke. Linux ends it as the
+machine wakes. The wait is now a futex's, which may end early: Radix ends
+the timed ones once the machine is awake again (radix-address-space(2)),
+and clock_nanosleep looks at its clock after each wait as before. Conditions,
+mutexes and semaphores with a time on the clock wait so already. A system
+whose futex waits outlast a suspend sees no change. Meant for upstream.
+
+--- a/options/ansi/generic/time.cpp
++++ b/options/ansi/generic/time.cpp
+@@ -219,7 +219,8 @@ int clock_nanosleep(clockid_t clockid, int flags, const struct timespec *req, st
+ 	// The process's CPU time grows at most as fast as every CPU together,
+ 	// so a sleep on it waits the share of what is left that cannot be too
+ 	// long, and looks again; the other clocks run with the time the sleep
+-	// waits on, and are looked at again only in case they ran slower.
++	// waits on, and are looked at again only in case they ran slower, or
++	// went on while the machine slept.
+ 	long cpus = 1;
+ 	if(clockid == CLOCK_PROCESS_CPUTIME_ID) {
+ 		long online = sysconf(_SC_NPROCESSORS_ONLN);
+@@ -232,7 +233,15 @@ int clock_nanosleep(clockid_t clockid, int flags, const struct timespec *req, st
+ 		struct timespec left = timespec_minus(end, now);
+ 		struct timespec wait = {left.tv_sec / cpus,
+ 				((left.tv_sec % cpus) * 1000000000 + left.tv_nsec) / cpus};
+-		if(int e = mlibc::sysdep_or_enosys<Sleep>(&wait.tv_sec, &wait.tv_nsec); e) {
++		// A futex nobody wakes rather than the Sleep call, which goes on
++		// until its time is over: this wait may end early, as it does once
++		// a machine that slept is awake again. The clock may then have
++		// gone on without the wait, and is looked at.
++		int word = 0;
++		int e = mlibc::thread_cancellable_futex_wait(&word, 0, &wait);
++		if(e == ECANCELED) {
++			mlibc::thread_testcancel();
++		} else if(e && e != ETIMEDOUT) {
+ 			// An interrupted relative sleep tells what was left of it.
+ 			if(e == EINTR && rem && !(flags & TIMER_ABSTIME)) {
+ 				*rem = {0, 0};
