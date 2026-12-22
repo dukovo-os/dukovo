@@ -29,6 +29,8 @@
 //!   defect count that say how a SAS disk is, and the record they are
 //!   packed into; for a SATA disk behind a SCSI layer, SMART through ATA
 //!   PASS-THROUGH(16).
+//! - For the tests a disk runs of itself (ADR 0671), [`selftest`]: started,
+//!   followed and aborted, on a SCSI disk and on a SATA one.
 //!
 //! The crate knows nothing of the kernel or of USB, so its tests run on
 //! the host. Nothing a device sends is trusted without checking its
@@ -43,6 +45,7 @@ pub mod health;
 pub mod mmc;
 mod probe;
 pub mod recording;
+pub mod selftest;
 #[cfg(test)]
 mod tests;
 pub mod ufi;
@@ -59,6 +62,8 @@ pub mod op {
     /// FORMAT UNIT: formats the medium, as a USB floppy drive takes it a
     /// track at a time.
     pub const FORMAT_UNIT: u8 = 0x04;
+    /// SEND DIAGNOSTIC: the device tests itself.
+    pub const SEND_DIAGNOSTIC: u8 = 0x1d;
     /// INQUIRY: what the device is.
     pub const INQUIRY: u8 = 0x12;
     /// MODE SENSE(6): the device's parameters.
@@ -316,19 +321,31 @@ impl Cdb {
         Cdb::new(&[op::READ_DEFECT_DATA_10, 0, list, 0, 0, 0, 0, high, low, 0])
     }
 
+    /// SEND DIAGNOSTIC with self-test code `code` and no parameter list
+    /// (SPC-6, 6.42): [`selftest::SHORT`] and the others.
+    pub fn send_diagnostic(code: u8) -> Cdb {
+        Cdb::new(&[op::SEND_DIAGNOSTIC, code << 5, 0, 0, 0, 0])
+    }
+
     /// ATA PASS-THROUGH(16) of the SMART command with `feature`
-    /// ([`health::SMART_READ_DATA`] or [`health::SMART_READ_THRESHOLDS`]):
-    /// PIO data-in of one 512-byte sector, as the SMART key LBA mid 4Fh and
-    /// LBA high C2h and the command B0h say it (SAT-5, 12.2): the protocol
-    /// PIO data-in, T_DIR from the device, BYT_BLOK set and T_LENGTH 2, the
-    /// length in the sector count.
-    pub fn smart_read(feature: u8) -> Cdb {
+    /// ([`health::SMART_READ_DATA`] and the others) and `low` in the LBA
+    /// low register, which names a log or a routine (SAT-5, 12.2). The key
+    /// 4Fh and C2h goes in LBA mid and high, and the command is B0h. All
+    /// but [`selftest::SMART_EXECUTE_OFFLINE`] read one 512-byte sector:
+    /// the protocol PIO data-in, T_DIR from the device, BYT_BLOK set and
+    /// T_LENGTH 2, the length in the sector count. That one has no data.
+    pub fn smart(feature: u8, low: u8) -> Cdb {
         let mut bytes = [0; 16];
         bytes[0] = op::ATA_PASS_THROUGH_16;
-        bytes[1] = 4 << 1;
-        bytes[2] = 1 << 3 | 1 << 2 | 2;
+        if feature == selftest::SMART_EXECUTE_OFFLINE {
+            bytes[1] = 3 << 1;
+        } else {
+            bytes[1] = 4 << 1;
+            bytes[2] = 1 << 3 | 1 << 2 | 2;
+            bytes[6] = 1;
+        }
         bytes[4] = feature;
-        bytes[6] = 1;
+        bytes[8] = low;
         bytes[10] = 0x4f;
         bytes[12] = 0xc2;
         bytes[14] = 0xb0;
@@ -541,13 +558,19 @@ pub const CACHING_PAGE: u8 = 0x08;
 /// WCE bit (SBC-4, 6.5.5). `None` if the data has no caching page, as
 /// Linux finds it in the same answer for a USB disk.
 pub fn write_cache(data: &[u8]) -> Option<bool> {
+    mode_page(data, CACHING_PAGE)?.get(2).map(|flags| flags & 0x04 != 0)
+}
+
+/// Mode page `page` in MODE SENSE(6) data, from its code on, as long as it
+/// says or as the data is. `None` if the data does not have it.
+pub(crate) fn mode_page(data: &[u8], page: u8) -> Option<&[u8]> {
     // The mode data length counts the bytes after itself.
     let end = data.len().min(usize::from(*data.first()?) + 1);
     let mut at = 4 + usize::from(*data.get(3)?);
     while at + 2 <= end {
         let (code, length) = (data[at] & 0x3f, usize::from(data[at + 1]));
-        if code == CACHING_PAGE {
-            return data.get(at + 2).filter(|_| at + 2 < end).map(|flags| flags & 0x04 != 0);
+        if code == page {
+            return Some(&data[at..end.min(at + 2 + length)]);
         }
         // A page of code 0 ends the list: vendor data follows.
         if code == 0 {

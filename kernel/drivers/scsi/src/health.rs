@@ -7,11 +7,13 @@
 //! DATA). [`gather`] asks for the pages worth keeping, and packs them into
 //! one [`RECORD`] that `GET_HEALTH` hands to diskhealth(8). A SATA disk
 //! behind a SCSI layer has no log pages worth reading: SMART reaches it
-//! through ATA PASS-THROUGH ([`crate::Cdb::smart_read`]).
+//! through ATA PASS-THROUGH ([`crate::Cdb::smart`]).
 //!
 //! Nothing here sends a command: [`gather`] is given a function that does,
 //! so a controller that reaches its disks another way (a RAID controller's
 //! pass-through frames) uses it too.
+
+use crate::Cdb;
 
 /// SMART READ DATA's feature code: the 512 bytes of attribute values.
 pub const SMART_READ_DATA: u8 = 0xd0;
@@ -77,22 +79,50 @@ pub const ENTRY_HEADER: usize = 4;
 /// The bytes of the defect count's entry: its header and a u32.
 const DEFECTS_LEN: usize = ENTRY_HEADER + 4;
 
-/// What [`gather`] asks of a disk.
+/// What the kernel asks a disk about itself: [`gather`] its counters, and
+/// [`crate::selftest::scsi`] its self-tests.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Query {
-    /// LOG SENSE of this page ([`crate::Cdb::log_sense`]), [`FETCH`] bytes.
+    /// LOG SENSE of this page ([`Cdb::log_sense`]).
     LogSense(u8),
     /// READ DEFECT DATA of the grown defect list's header
-    /// ([`crate::Cdb::read_defect_data_10`]), 4 bytes.
+    /// ([`Cdb::read_defect_data_10`]), 4 bytes.
     GrownDefects,
+    /// MODE SENSE(6) of this page ([`Cdb::mode_sense_6`]), at most 255
+    /// bytes.
+    ModeSense(u8),
+    /// INQUIRY of this vital product data page ([`Cdb::inquiry_page`]), at
+    /// most 255 bytes.
+    ProductData(u8),
+    /// REQUEST SENSE ([`Cdb::request_sense`]), at most 255 bytes: what the
+    /// disk does by itself, such as a self-test.
+    RequestSense,
+    /// SEND DIAGNOSTIC with this self-test code
+    /// ([`Cdb::send_diagnostic`]), which has no data.
+    Diagnose(u8),
+}
+
+impl Query {
+    /// The command that asks it, for `length` bytes.
+    pub fn cdb(self, length: u16) -> Cdb {
+        let short = u8::try_from(length).unwrap_or(u8::MAX);
+        match self {
+            Query::LogSense(page) => Cdb::log_sense(page, length),
+            Query::GrownDefects => Cdb::read_defect_data_10(length),
+            Query::ModeSense(page) => Cdb::mode_sense_6(page, short),
+            Query::ProductData(page) => Cdb::inquiry_page(page, short),
+            Query::RequestSense => Cdb::request_sense(short),
+            Query::Diagnose(code) => Cdb::send_diagnostic(code),
+        }
+    }
 }
 
 /// A query that failed, or a disk that keeps no record.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Failed;
 
-/// What runs a [`Query`] for [`gather`]: into the buffer, zeros, it returns
-/// how many bytes the disk answered.
+/// What runs a [`Query`]: into the buffer, zeros, it returns how many bytes
+/// the disk answered. The buffer is empty for a query with no data.
 pub type Fetch<'a> = dyn FnMut(Query, &mut [u8]) -> Result<usize, Failed> + 'a;
 
 /// The log pages a disk says it has (log page 0x00).
@@ -137,7 +167,7 @@ pub fn grown_defects(bytes: &[u8]) -> Option<u32> {
 
 /// The log page in `bytes`, a LOG SENSE answer: from its header on, as long
 /// as it says or as the answer is. `None` if it is not page `page`.
-fn log_page(bytes: &[u8], page: u8) -> Option<&[u8]> {
+pub(crate) fn log_page(bytes: &[u8], page: u8) -> Option<&[u8]> {
     if bytes.len() < ENTRY_HEADER || bytes[0] & 0x3f != page || bytes[1] != 0 {
         return None;
     }
@@ -249,7 +279,7 @@ pub fn gather(fetch: &mut Fetch<'_>, record: &mut [u8; RECORD]) -> Result<(), Fa
 
 /// Runs `query` into `buffer`, zeroed first. The bytes answered, or `None`
 /// if the query failed.
-fn ask(fetch: &mut Fetch<'_>, buffer: &mut [u8], query: Query) -> Option<usize> {
+pub(crate) fn ask(fetch: &mut Fetch<'_>, buffer: &mut [u8], query: Query) -> Option<usize> {
     buffer.fill(0);
     let length = buffer.len();
     fetch(query, buffer).ok().map(|got| got.min(length))
