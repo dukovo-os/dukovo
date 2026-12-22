@@ -19,5 +19,7 @@ fn a_set_holds_the_numbers_below_256() {
     set.remove(300);
     let mut other = IdSet::new();
     other.insert(63);
+    other.insert(64);
     assert_eq!(set.without(other).iter().collect::<Vec<_>>(), [0, 255]);
+    assert_eq!(set.within(other).iter().collect::<Vec<_>>(), [63]);
 }

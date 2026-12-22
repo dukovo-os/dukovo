@@ -10,11 +10,15 @@ use std::string::{String, ToString};
 use std::vec::Vec;
 
 use crate::Target;
-use crate::change::{Change, Firmware, Kind, Made, Mode, Refusal, SCRATCH, Start, Test, To, run};
-use crate::dcmd::{Config, CtrlInfo, LdConfig, PdInfo, PdState, RaidLevel, opcode};
+use crate::change::{
+    Change, Firmware, Kind, Made, Mode, Refusal, SCRATCH, Start, Test, To, exposed, run,
+};
+use crate::dcmd::{Config, CtrlInfo, LdConfig, PdInfo, PdState, RaidLevel, mbox, opcode};
 
 /// 1.2 TB, in blocks, as a controller coerces it.
 const TB12: u64 = 2_344_091_648;
+/// The device ID of an enclosure's processor, which is no disk.
+const ENCLOSURE: u16 = 32;
 
 fn put<const N: usize>(b: &mut [u8], at: usize, v: [u8; N]) {
     b[at..at + N].copy_from_slice(&v);
@@ -262,6 +266,21 @@ impl Firmware for Model {
             opcode::CFG_FOREIGN_SCAN => {
                 let mut b = std::vec![0u8; 196];
                 put(&mut b, 0, (self.foreign.len() as u32).to_le_bytes());
+                b
+            }
+            opcode::PD_LIST_QUERY => {
+                assert_eq!(*mailbox, mbox::pd_list_query_exposed());
+                let passed = self.disks.iter().filter(|disk| disk.state == PdState::System);
+                let ids: Vec<u16> = passed.map(|disk| disk.id).collect();
+                if ids.is_empty() {
+                    return Ok(0);
+                }
+                let mut b = std::vec![0u8; 8 + ids.len() * 24];
+                put(&mut b, 4, (ids.len() as u32).to_le_bytes());
+                for (n, id) in ids.iter().enumerate() {
+                    put(&mut b, 8 + n * 24, id.to_le_bytes());
+                    b[8 + n * 24 + 6] = if *id == ENCLOSURE { 0x0d } else { 0 };
+                }
                 b
             }
             opcode::PATROL_GET_PROPERTIES => self.patrol.clone(),
@@ -633,6 +652,27 @@ fn a_disk_is_passed_through_and_taken_back() {
 }
 
 /// Only a disk no volume works with is spun down.
+#[test]
+fn the_host_sees_volumes_and_disks_passed_through() {
+    let seen = |model: &mut Model| {
+        let mut found = Vec::new();
+        let mut scratch = std::vec![0xa5; SCRATCH];
+        exposed(model, &mut scratch, &mut |target| found.push(target)).map(|()| found)
+    };
+    let mut model = with_raid5();
+    assert_eq!(seen(&mut model), Ok(std::vec![Target::Volume(0)]));
+    model.disk(6).state = PdState::System;
+    let enclosure = Disk { id: ENCLOSURE, ..*model.disk(6) };
+    model.disks.push(enclosure);
+    assert_eq!(seen(&mut model), Ok(std::vec![Target::Volume(0), Target::Disk(6)]));
+    // One that does not tell of itself is asked for its volumes all the
+    // same; one that does not tell of its disks is not taken to have none.
+    model.refuses = Some(opcode::CTRL_GET_INFO);
+    assert_eq!(seen(&mut model), Ok(std::vec![Target::Volume(0), Target::Disk(6)]));
+    model.refuses = Some(opcode::PD_LIST_QUERY);
+    assert_eq!(seen(&mut model), Err(REFUSED));
+}
+
 #[test]
 fn a_disk_at_work_is_not_spun_down() {
     let mut model = with_raid5();

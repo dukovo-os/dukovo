@@ -165,8 +165,9 @@ impl core::fmt::Display for Error {
     }
 }
 
-/// Where a SCSI command goes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Where a SCSI command goes. The volumes come before the disks, and each
+/// by number.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Target {
     /// A volume (a logical drive), by its target ID.
     Volume(u16),

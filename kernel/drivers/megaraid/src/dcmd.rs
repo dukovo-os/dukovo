@@ -199,6 +199,9 @@ pub mod event {
     pub const PD_INSERTED: u32 = 0x005b;
     /// A physical disk was removed.
     pub const PD_REMOVED: u32 = 0x0070;
+    /// A physical disk changed state: one passed through to the host is so
+    /// by its state.
+    pub const PD_STATE_CHANGE: u32 = 0x0072;
     /// A logical drive was created.
     pub const LD_CREATED: u32 = 0x008a;
     /// A logical drive was deleted.
@@ -209,6 +212,24 @@ pub mod event {
     pub const LD_OFFLINE: u32 = 0x00fc;
     /// The firmware asks the host to scan its bus again.
     pub const CTRL_HOST_BUS_SCAN_REQUESTED: u32 = 0x0152;
+
+    /// Whether after event `code` the host may have other volumes and disks
+    /// than before, and so looks at which it has.
+    pub const fn changes_disks(code: u32) -> bool {
+        matches!(
+            code,
+            CFG_CLEARED
+                | LD_STATE_CHANGE
+                | PD_INSERTED
+                | PD_REMOVED
+                | PD_STATE_CHANGE
+                | LD_CREATED
+                | LD_DELETED
+                | FOREIGN_CFG_IMPORTED
+                | LD_OFFLINE
+                | CTRL_HOST_BUS_SCAN_REQUESTED
+        )
+    }
 }
 
 /// Why a buffer is not what a parser was given it for.

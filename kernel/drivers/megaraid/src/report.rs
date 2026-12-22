@@ -877,6 +877,11 @@ struct Named {
     percent: Option<u8>,
 }
 
+/// The device ID of the disk an event names, if it names one.
+pub fn disk_of(event: &EventDetail<'_>) -> Option<u16> {
+    named(event.args()).disk.map(|disk| disk.device_id)
+}
+
 /// What the arguments of an event name.
 fn named(args: EventArgs<'_>) -> Named {
     let mut n = Named::default();

@@ -25,7 +25,7 @@ use core::fmt;
 use crate::Target;
 use crate::dcmd::{
     Array, CachePolicy, Config, CtrlInfo, LdConfig, LdInfo, LdList, LdState, PdInfo, PdInterface,
-    PdState, RaidLevel, Spare, mbox, opcode,
+    PdList, PdState, RaidLevel, Spare, mbox, opcode,
 };
 use crate::ids::IdSet;
 
@@ -44,6 +44,8 @@ const BLOCK: u64 = 512;
 const NO_MBOX: mbox::Mailbox = [0; 12];
 /// The mailbox byte that names every foreign setup.
 const EVERY_FOREIGN: u8 = 0xff;
+/// The SCSI device type of a disk.
+const DISK: u8 = 0;
 /// START STOP UNIT.
 const START_STOP_UNIT: u8 = 0x1b;
 
@@ -692,14 +694,44 @@ fn config<'b>(firmware: &mut dyn Firmware, buf: &'b mut [u8]) -> Result<Config<'
 
 /// The volumes the controller has now.
 fn volumes(firmware: &mut dyn Firmware, buf: &mut [u8]) -> Result<IdSet, Refusal> {
-    let facts = controller(firmware, buf)?;
-    let (mailbox, len) = facts.list;
+    // A controller whose facts do not parse is asked for the short list,
+    // which every firmware answers.
+    let (mailbox, len) = match controller(firmware, buf) {
+        Ok(facts) => facts.list,
+        Err(lost) if lost.kind == Kind::Lost => return Err(lost),
+        Err(_) => (NO_MBOX, LdList::LEN),
+    };
     let bytes = ask(firmware, opcode::LD_GET_LIST, &mailbox, room(buf, len)?)?;
     let mut targets = IdSet::new();
     for entry in LdList::parse(bytes).map_err(|_| UNREADABLE)?.iter() {
         targets.insert(u16::from(entry.target_id));
     }
     Ok(targets)
+}
+
+/// Calls `found` with each volume the controller has, whatever its state,
+/// then with each disk it passes through to the host. `scratch` is [`SCRATCH`] bytes for its answers.
+///
+/// The disks passed through are the ones the firmware lists as handed to
+/// the host, as Linux's driver takes them, whatever `PD_GET_INFO` says of
+/// their state (QEMU's models say there that every disk is offline). A
+/// firmware with none to hand over may answer with no bytes at all.
+pub fn exposed(
+    firmware: &mut dyn Firmware,
+    scratch: &mut [u8],
+    found: &mut dyn FnMut(Target),
+) -> Result<(), Refusal> {
+    for volume in volumes(firmware, scratch)?.iter() {
+        found(Target::Volume(volume));
+    }
+    let answer = room(scratch, PdList::LEN)?;
+    firmware.read(opcode::PD_LIST_QUERY, &mbox::pd_list_query_exposed(), answer)?;
+    for disk in PdList::parse(answer).map_err(|_| UNREADABLE)?.iter() {
+        if disk.scsi_device_type == DISK {
+            found(Target::Disk(disk.device_id));
+        }
+    }
+    Ok(())
 }
 
 /// What a change needs to know of the controller.

@@ -8,9 +8,9 @@ use std::string::String;
 use std::vec::Vec;
 
 use crate::Target;
-use crate::dcmd::{CtrlInfo, LdList, PdInfo, PdList, event, locale, opcode};
+use crate::dcmd::{CtrlInfo, EventDetail, LdList, PdInfo, PdList, event, locale, opcode};
 use crate::ids::IdSet;
-use crate::report::{Failed, Files, Place, SCRATCH, Summary, gather, write_event};
+use crate::report::{Failed, Files, Place, SCRATCH, Summary, disk_of, gather, write_event};
 
 fn p8(b: &mut [u8], off: usize, v: u8) {
     b[off] = v;
@@ -976,6 +976,7 @@ fn an_event_that_names_a_disk() {
         (15, &args),
         b"Removed: PD 04(e0x20/s4)",
     );
+    assert_eq!(disk_of(&EventDetail::parse(&detail).unwrap()), Some(4));
     assert_eq!(
         line_of(&detail),
         "seq=1234\ttime=800000000\tclass=info\tlocale=disk\tcode=0x0070\tvolume=-\tdisk=4\t\

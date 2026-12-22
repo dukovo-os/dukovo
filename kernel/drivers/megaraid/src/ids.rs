@@ -44,6 +44,12 @@ impl IdSet {
         IdSet(core::array::from_fn(|word| self.0[word] & !other.0[word]))
     }
 
+    /// Those both in it and in `other`.
+    #[must_use]
+    pub fn within(self, other: IdSet) -> IdSet {
+        IdSet(core::array::from_fn(|word| self.0[word] & other.0[word]))
+    }
+
     /// The numbers in it, smallest first.
     pub fn iter(&self) -> impl Iterator<Item = u16> + use<> {
         let set = *self;
