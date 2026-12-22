@@ -14,13 +14,16 @@
 //! the room after it, and the Btrfs filesystem on it the room of the
 //! partition. `storage raid` shows the RAID controllers, their volumes,
 //! disks and batteries, `storage raid events` what they logged, and its other
-//! verbs change a controller. The command line is a list of words and
+//! verbs change a controller. `storage blink`, `storage remove` and
+//! `storage rescan` find a disk by the light at its bay, let one go so that
+//! it can be taken out, and look for ones put in ([`bay`]). The command line is a list of words and
 //! options, which may come before the words or after them: [`parse`] reads
 //! it, and [`main`] gives the words to the command they name.
 //!
 //! When a disk is missing from the answer, run `lsblk` for what the kernel
 //! has, and `diskhealth` for what the disk says of itself.
 
+mod bay;
 mod grow;
 mod raid;
 mod show;
@@ -37,6 +40,9 @@ use crate::util::{Fail, usage};
 const USAGE: &str = "\
 Usage: storage [show] [--json]
        storage grow DISK
+       storage blink [--off] DISK [--json]
+       storage remove DISK [--json]
+       storage rescan [--json]
        storage raid [events] [-c N] [--json]
        storage raid levels --bays BAY,BAY... [--stripe S] [--json]
        storage raid blink [--off] BAY...|VOLUME
@@ -219,14 +225,20 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
     if let ["raid", rest @ ..] = words.as_slice() {
         return raid::main(rest, command.json, command.options);
     }
-    if let Some((name, _)) = command.options.first() {
+    // `--off` is the one option a command besides `raid` takes.
+    let off_goes = matches!(words.as_slice(), ["blink", _]);
+    if let Some((name, _)) = command.options.iter().find(|(name, _)| !(off_goes && *name == "off"))
+    {
         let dashes = if name.len() == 1 { "-" } else { "--" };
         return Err(usage(format!("{USAGE}\n{dashes}{name} goes with raid")));
     }
     match words.as_slice() {
         [] | ["show"] => show::run(command.json),
-        ["grow", _] if command.json => Err(usage(format!("{USAGE}\n--json goes with show"))),
+        ["grow", _] if command.json => Err(usage(format!("{USAGE}\n--json does not go with grow"))),
         ["grow", disk] => grow::run(disk),
+        ["blink", disk] => bay::run_blink(disk, command.options.is_empty(), command.json),
+        ["remove", disk] => bay::run_remove(disk, command.json),
+        ["rescan"] => bay::run_rescan(command.json),
         _ => Err(usage(format!("{USAGE}\nno such command: {}", words.join(" ")))),
     }
 }
@@ -344,6 +356,12 @@ mod tests {
             &["show", "vda"],
             &["grow", "vdb", "--json"],
             &["show", "--yes"],
+            &["blink"],
+            &["blink", "--yes", "vda"],
+            &["remove"],
+            &["remove", "vda", "vdb"],
+            &["remove", "--off", "vda"],
+            &["rescan", "vda"],
         ] {
             let mut args = Args::new("storage", words.iter().map(Into::into).collect());
             assert!(main(&mut args).unwrap_err().usage, "{words:?}");

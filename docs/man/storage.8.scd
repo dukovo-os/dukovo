@@ -5,7 +5,7 @@ storage(8) "Dukovo" "Dukovo Manual"
 
 # NAME
 
-storage - show the disks and the filesystems on them, grow a disk's last partition and its filesystem, and manage RAID controllers
+storage - show the disks and the filesystems on them, grow a disk's last partition and its filesystem, take disks out and look for new ones, and manage RAID controllers
 
 # SYNOPSIS
 
@@ -41,6 +41,12 @@ storage - show the disks and the filesystems on them, grow a disk's last partiti
 
 *storage grow* _disk_
 
+*storage blink* [*--off*] _disk_ [*--json*]
+
+*storage remove* _disk_ [*--json*]
+
+*storage rescan* [*--json*]
+
 # DESCRIPTION
 
 storage puts what the machine knows of its disks side by side (ADR 0561):
@@ -74,9 +80,13 @@ controller and need root (*elevate storage raid* ...).
 *grow* needs root, and gives a disk's last partition the free space after
 it, and the Btrfs filesystem on that partition the room of the partition.
 
-*storage --help* prints a summary. *--json* goes with *show*, with *raid*,
-and with those verbs of *raid* that answer something, and may come before
-the words or after them.
+*blink*, *remove* and *rescan* are for disks that are put in and taken out
+while the machine runs (NVMe disks in slots and SATA disks in bays). They
+need root.
+
+*storage --help* prints a summary. *--json* goes with *show*, *blink*,
+*remove*, *rescan* and *raid*, and with those verbs of *raid* that answer
+something, and may come before the words or after them.
 
 # COMMANDS
 
@@ -259,6 +269,37 @@ a script.
 	A filesystem is grown and never shrunk, so a grow loses nothing,
 	cannot cut anyone off, and has no undo. It is not a trial.
 
+*blink* [*--off*] _disk_
+	Turns on the light at _disk_'s bay, so that it can be found, or with
+	*--off*, turns it off. The light stays on until it is turned off or
+	the disk is out. For a disk that is a volume of a RAID controller, or
+	one the controller passes through, it does what *raid blink* does,
+	and *--json* is refused as *raid blink* refuses it. A disk with no
+	light says so, and says which slot or SATA port it is in when the
+	kernel tells. A partition is refused with the name of its disk. With
+	*--json*: *{"disk": D, "locate": B}*.
+
+*remove* _disk_
+	Lets _disk_ go, so that it can be taken out while the machine runs.
+	It refuses, before it changes anything, when the disk or one of its
+	partitions is in use, and says by what: mounted where, swap that is
+	on, or part of a Btrfs volume or mirror. Else it turns on the light
+	at the bay, if it has one, has the kernel let the disk go (the disk's
+	cache is emptied, it stops and it leaves _/devices_), and says that
+	it can be taken out and where it is. All disks of an NVMe card go
+	together: each must be free, and those that went with _disk_ are
+	named. If the kernel refuses, a light that *remove* turned on goes
+	off again. It can take a minute. A RAID volume is refused: *raid
+	remove* _bay_ is the way to take out a disk behind a RAID controller.
+	Nothing on the disk is lost, so it asks no question. A disk let go of
+	and left in comes back with *rescan*. With *--json*:
+	*{"removed": [D, ...]}*, the disks that left.
+
+*rescan*
+	Looks again for cards in slots and disks on SATA ports, and sets up
+	those not in use, then says which disks are new, or that no new disk
+	was found. With *--json*: *{"new": [D, ...]}*.
+
 # OUTPUT
 
 ```
@@ -347,6 +388,15 @@ A disk has these fields, in this order:
 	where the disk does not say, and *rose*, the early warning that
 	stands, *{"at_ms": N, "title": T}*, or *null* when none does
 	(*diskhealth*(8)).
+
+*bay*
+	Where the disk is, for an NVMe disk in a slot or a SATA disk, an
+	object, else *null* (as from a kernel without the file *bay*,
+	*radix-sysfs*(5)). Its fields are *place* (*slot* or *port*),
+	*number* (text, as a slot may be *3-1*), *controller* (the PCI
+	address of the disk's controller), *light* (*npem*, *slot* or *ahci*,
+	whose light the bay has, or *null* for none), *locate* (whether that
+	light is on) and *removable* (whether *remove* can let the disk go).
 
 A partition has these fields, in this order:
 
@@ -516,6 +566,10 @@ _/kernel/raid/n/_
 	_control_ that changes are asked through, and _test/_*id*, a disk's
 	self-tests (*radix-sysfs*(5)).
 
+_/kernel/block/_*disk*_/bay_, _locate_, _remove_, _/kernel/bus/pci/rescan_
+	Where a disk is, its bay's light, and what lets it go and looks for
+	disks (*radix-sysfs*(5)).
+
 _/kernel/block_, _/processes/mounts_, _/kernel/fs/btrfs_
 	The disks and partitions, the mounts, and the Btrfs volumes
 	(*radix-sysfs*(5), *radix-proc*(5)).
@@ -529,8 +583,10 @@ _/system/state/scrub/_*uuid*_.json_
 # EXIT STATUS
 
 0 when the machine was shown, even with no disk or no RAID controller, and when a disk was
-grown or has no room to grow. 1 for a disk the machine does not have
-(*DSK-101*), for a change of a RAID controller that was refused or not
+grown or has no room to grow, and when a light was turned on or off, a
+disk was let go of or disks were looked for. 1 for a disk the machine does
+not have (*DSK-101*), for a partition named to *blink* or *remove*, for a
+disk with no light, for one that is in use or cannot be taken out, for a change of a RAID controller that was refused or not
 confirmed, for a self-test waited for that failed, for a last partition that is not Btrfs, for a disk with no
 partition, when *grow* does not run as root, and when a step of *grow*
 fails, with what *rdisk* or *device* says; 1 for a mistake in the command

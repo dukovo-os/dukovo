@@ -256,6 +256,51 @@ _/kernel/block/_*name*_/stat_
 	partition's directory inside its disk's (_/sys/block/vda/vda1_) and
 	lists both in _/sys/class/block_; Radix lists both here.
 
+_/kernel/block/_*name*_/bay_
+	For an NVMe or SATA disk: where it is and what can be done there, a
+	word and its value a line. *slot* _number_ for an NVMe disk in a
+	slot whose card may come and go, or *port* _number_ for a SATA disk
+	(an NVMe disk elsewhere has neither); *controller* _address_, the
+	PCI address of its controller; *light* *npem*, *slot*, *ahci* or
+	*none*, whose light shows where it is; *locate* *1* while that light
+	is on, else *0*; and *removable* *1* if the disk can be taken out
+	while the machine runs, else *0*. Anyone may read it. Radix's own,
+	as are the next two files. A disk behind a RAID controller has its
+	bay in _/kernel/raid_.
+
+_/kernel/block/_*name*_/locate_
+	For a disk whose bay has a light: *1* while the light is on, else
+	*0*. Root writes *1* to turn it on and *0* to turn it off. It stays
+	on until it is turned off or the disk is out of its bay.
+
+_/kernel/block/_*name*_/remove_
+	For a disk that can be taken out: root writes *1*, and the kernel
+	lets the disk go. It empties the disk's cache, stops it and takes it
+	out of _/devices_; with an NVMe card, every disk on the card goes.
+	The write ends when that is done, which may take a minute. It fails
+	with EBUSY while something uses the disk, or another disk on its
+	card; with ENOTSUP for a disk it cannot let go of; and with EIO when
+	it did not work, and the log says why. *storage remove* (*storage*(8))
+	writes it.
+
+_/kernel/bus/pci/rescan_
+	Root writes *1*, and the kernel looks again for cards in the slots
+	and for disks on SATA ports, and sets up those that are not in use,
+	such as one that was let go of and left in. The write ends when that
+	is done.
+
+_/kernel/bus/pci/slots/_*number*_/address_, _adapter_, _state_, _power_
+	A slot whose card may come and go: the address of the card's place,
+	as _ssss:bb:dd_; *1* while a card is in it, else *0*; what the slot
+	is doing, *empty*, *off*, *starting*, *on*, *stopping* or *fault*;
+	and *1* while the card is switched on, else *0*. Root writes *1* to
+	_power_ to switch the card on and *0* to switch it off.
+
+_/kernel/bus/pci/slots/_*number*_/latch_, _attention_
+	Where the slot has them: *1* while the latch that holds the card is
+	open, else *0*; and the slot's attention light, *0* off, *1* on or
+	*2* blinking, which root may write.
+
 _/kernel/bus/pci/devices/_*address*_/vendor_, _device_
 	The PCI function's vendor and device IDs, in hexadecimal with four
 	digits: *0x1af4* and *0x1001* for a virtio block device as QEMU
