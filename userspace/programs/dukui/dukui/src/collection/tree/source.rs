@@ -324,6 +324,10 @@ where
         self.inner.anchor(&Self::held(snapshot)?.inner)
     }
 
+    fn selection_start(&self) -> Option<ElementKey> {
+        self.inner.selection_start()
+    }
+
     fn select(&self, snapshot: &Snapshot, gesture: Gesture) -> Option<Act> {
         self.inner.select(&Self::held(snapshot)?.inner, gesture)
     }

@@ -186,9 +186,11 @@ impl WindowTree {
         paths.iter().filter_map(|path| self.node_ref(path)).collect()
     }
 
-    /// The widget with the focus, to be found again in later views.
+    /// The widget with the focus, to be found again in later views. It is
+    /// the one that was given the focus, wherever a view that has come since
+    /// has moved it.
     pub(crate) fn focused_ref(&self) -> Option<NodeRef> {
-        self.node_ref(self.focus()?)
+        Some(NodeRef { path: self.focus()?.to_vec(), serial: self.focus.serial? })
     }
 
     /// Where the widget `node` is now, if it still shows.
@@ -196,6 +198,16 @@ impl WindowTree {
         let root = self.root.as_ref()?;
         let there = placed_at(root, &node.path).is_some_and(|there| there.serial == node.serial);
         if there { Some(node.path.clone()) } else { find_serial(root, node.serial) }
+    }
+
+    /// Where the widget `node` is now if the view covers it, as a loading
+    /// placeholder does: it is still there, but shows no longer.
+    pub(crate) fn find_covered(&self, node: &NodeRef) -> Option<Vec<usize>> {
+        let root = self.root.as_ref()?;
+        if self.find(node).is_some() {
+            return None;
+        }
+        serial_in(root, node.serial, &|_| true)
     }
 
     /// Where those of `nodes` that still show are now.
@@ -476,7 +488,7 @@ impl WindowTree {
         found
     }
 
-    fn retained(&self, path: &[usize]) -> Option<&Retained> {
+    pub(super) fn retained(&self, path: &[usize]) -> Option<&Retained> {
         node_at(self.root.as_ref()?, path)
     }
 }
@@ -607,14 +619,24 @@ pub(crate) fn node_at<'a>(root: &'a Retained, path: &[usize]) -> Option<&'a Reta
 /// placeholder does, so an unplaced node ends the search for its whole
 /// subtree.
 pub(super) fn find_serial(node: &Retained, serial: u64) -> Option<Vec<usize>> {
-    if !node.laid.placed {
+    serial_in(node, serial, &|node| node.laid.placed)
+}
+
+/// The path under `node` of the node whose serial is `serial`, looked for
+/// only within the nodes that `within` lets in.
+fn serial_in(
+    node: &Retained,
+    serial: u64,
+    within: &dyn Fn(&Retained) -> bool,
+) -> Option<Vec<usize>> {
+    if !within(node) {
         return None;
     }
     if node.serial == serial {
         return Some(Vec::new());
     }
     for (index, child) in node.children.iter().enumerate() {
-        if let Some(mut path) = find_serial(child, serial) {
+        if let Some(mut path) = serial_in(child, serial, within) {
             path.insert(0, index);
             return Some(path);
         }

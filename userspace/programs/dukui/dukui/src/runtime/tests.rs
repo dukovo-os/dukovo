@@ -1537,6 +1537,8 @@ struct Steps {
     gone: Vec<u32>,
     busy: Vec<u32>,
     failing: Vec<u32>,
+    /// Those that run `Break` after them.
+    breaking: Vec<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1544,6 +1546,8 @@ enum StepCommand {
     /// Records `Back` for 1, 2 and 3.
     Forth,
     Back(u32),
+    /// Fails.
+    Break,
     /// Lets every `Back` run from now on.
     Mend,
     Say(&'static str),
@@ -1556,6 +1560,7 @@ impl Commands for StepCommand {
         match self {
             StepCommand::Forth => "step.forth",
             StepCommand::Back(_) => "step.back",
+            StepCommand::Break => "step.break",
             StepCommand::Mend => "step.mend",
             StepCommand::Say(_) => "step.say",
             StepCommand::Heard => "step.heard",
@@ -1581,7 +1586,13 @@ impl Component for Steps {
             StepCommand::Back(step) if self.failing.contains(&step) => {
                 cx.fail(Text::verbatim("It broke"));
             }
-            StepCommand::Back(_) => cx.undo(StepCommand::Forth),
+            StepCommand::Back(step) => {
+                cx.undo(StepCommand::Forth);
+                if self.breaking.contains(&step) {
+                    cx.run_next(StepCommand::Break);
+                }
+            }
+            StepCommand::Break => cx.fail(Text::verbatim("It broke")),
             StepCommand::Mend => *self = Steps::default(),
             StepCommand::Say(words) => cx.announce(Text::verbatim(words)),
             StepCommand::Heard => cx.undo(StepCommand::Back(9)),
@@ -1658,6 +1669,29 @@ fn an_undo_whose_inverse_fails_drops_that_one_and_keeps_the_rest() {
     runtime.run_until_idle();
     assert_eq!(take_trace(), ["Back(1)"]);
     assert_eq!(runtime.history_len(), 0);
+}
+
+#[test]
+fn what_an_inverse_runs_next_may_fail_and_the_inverses_kept_stay() {
+    let steps = Steps { breaking: vec![3], busy: vec![2], ..Steps::default() };
+    let (mut runtime, window, ran, short) = undone(steps);
+    assert_eq!(ran, ["Back(3)", "Break"]);
+    let Some(Undone::Refused(state)) = short else { panic!("nobody is told") };
+    assert_eq!(state.reason(), Some(&Text::verbatim("It is busy")));
+    runtime.send(Address::Instance(window), Box::new(StepCommand::Mend), Origin::Person);
+    runtime.run_until_idle();
+    take_trace();
+    assert!(matches!(runtime.undo(Some(window)), Undone::Ran));
+    runtime.run_until_idle();
+    assert_eq!(take_trace(), ["Back(2)", "Back(1)"]);
+}
+
+#[test]
+fn an_undo_whose_inverses_all_ran_is_whole_though_what_one_runs_next_fails() {
+    let (runtime, window, ran, short) = undone(Steps { breaking: vec![2], ..Steps::default() });
+    assert_eq!(ran, ["Back(3)", "Back(2)", "Back(1)", "Break"]);
+    assert!(short.is_none(), "{:?}", short.map(|_| "the person is told it fell short"));
+    assert_eq!(runtime.steps(Some(window), true).len(), 1, "it can be redone");
 }
 
 #[test]

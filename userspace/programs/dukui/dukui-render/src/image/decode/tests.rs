@@ -571,6 +571,49 @@ fn deeply_nested_svg_groups_are_refused_before_they_reach_the_stack() {
     assert_eq!(decode(nested(100)), Ok(2));
 }
 
+/// `content` in an SVG of 2 by 2 units.
+fn small(content: &str) -> Vec<u8> {
+    format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2">{content}</svg>"#)
+        .into_bytes()
+}
+
+#[test]
+fn a_style_sheet_takes_time_by_its_length_alone() {
+    let red = r#"<rect width="2" height="2" fill="red"/>"#;
+    // Tried in every way there is to match it, a selector whose first part
+    // matches nothing would take longer than the world has stood.
+    let nested = format!("{}{red}{}", "<g>".repeat(50), "</g>".repeat(50));
+    let selector = format!("z{}", " *".repeat(40));
+    let picture = small(&format!("<style>{selector}{{fill:blue}}</style>{nested}"));
+    assert_eq!(pixel(&Image::decode(&picture).unwrap(), 1, 1), RED);
+    // The rules of a list of selectors share their declarations.
+    let list = format!("{}g", "a,".repeat(20_000));
+    let declared = "fill:blue;".repeat(1000);
+    let picture = small(&format!("<style>{list}{{{declared}}}</style>{red}"));
+    assert_eq!(pixel(&Image::decode(&picture).unwrap(), 1, 1), RED);
+    let compared =
+        format!("<style>{}</style>{}", "a b{x:y}".repeat(100_000), "<g/>".repeat(10_000));
+    assert_eq!(Image::decode(&small(&compared)).err(), Some(ImageError::TooLarge));
+}
+
+#[test]
+fn an_svg_of_extreme_sizes_is_drawn_or_damaged_and_ends_nothing() {
+    let decode = |height: usize, content: &str| {
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="512" height="{height}">{content}</svg>"#
+        );
+        Image::decode(svg.as_bytes()).map(|image| image.width())
+    };
+    let tall = r#"<rect y="-78e7" width="200" height="85e7" rx="9"/>"#;
+    assert_eq!(decode(512, tall), Ok(512));
+    let wide = r#"<rect transform="scale(1e9 1)" x="277" width="232" height="572" stroke="red"
+        stroke-width="1e4" stroke-dasharray="1 170"/>"#;
+    assert_eq!(decode(8000, wide), Ok(512));
+    let flooded = r#"<filter id="f" filterUnits="userSpaceOnUse" width="64" height="64">
+        <feFlood x="2e9" width="2e9"/></filter><rect width="64" height="64" filter="url(#f)"/>"#;
+    assert_eq!(decode(512, flooded), Err(ImageError::Damaged));
+}
+
 /// An SVG with a chain of `count` definitions of the element `kind`, where
 /// `times` shapes in each have the next one as their `by`.
 fn chain(kind: &str, by: &str, count: usize, times: usize) -> String {
@@ -638,14 +681,29 @@ fn what_use_draws_again_counts_with_all_that_is_read_again() {
     assert_eq!(drawn(&gradient(10), filled), Ok(()));
     let refused = Err(ImageError::TooLarge);
     assert_eq!(drawn(&gradient(1000), filled), refused);
-    assert_eq!(drawn("", &format!("<text>{}</text>", "long ".repeat(2000))), refused);
+    let text = format!("<text>{}</text>", "long ".repeat(2000));
+    assert_eq!(drawn("", &text), Ok(()), "no text is drawn, so none is copied");
+    // An empty value takes room too.
+    let empty = " alignment-baseline='' clip-path='' mask-size='' unicode-bidi=''
+        font-variant-numeric='' clip-rule='' font-stretch='' mask-border-slice=''
+        fill-rule='' image-rendering='' mix-blend-mode='' mask-border-repeat=''
+        text-orientation='' line-height='' transform-origin='' shape-subtract=''
+        stroke-miterlimit='' text-decoration-color='' white-space=''
+        text-decoration-stroke='' font-size='' shape-image-threshold='' mask-image=''
+        unicode-range='' baseline-shift='' text-anchor='' mask-border-mode=''
+        color-rendering='' mask-border-width='' stroke-linecap='' paint-order=''
+        lighting-color='' shape-padding='' font-optical-sizing='' vector-effect=''
+        mask-composite='' stroke-width='' font-variation-settings='' mask-border-outset=''
+        stroke-linejoin=''";
+    assert_eq!(drawn("", &"<g/>".repeat(20)), Ok(()));
+    assert_eq!(drawn("", &format!("<g {empty}/>").repeat(20)), refused);
     assert_eq!(drawn("", &format!(r#"<path d="{}"/>"#, "M0 0".repeat(2000))), refused);
     assert_eq!(drawn(&format!("<style>{}</style>", "a{fill:red}".repeat(20_000)), red), refused);
     let dashed = format!(r#"<g stroke="red" stroke-dasharray="{}">{red}</g>"#, "1 ".repeat(1000));
     assert_eq!(drawn("", &dashed), refused);
     // A longer value is not read at all.
     let dashed = format!(r#"<g stroke="red" stroke-dasharray="{}">{red}</g>"#, "1 ".repeat(4000));
-    assert_eq!(drawn("", &dashed), refused, "its own bytes count");
+    assert_eq!(drawn("", &dashed), Ok(()));
 }
 
 #[test]

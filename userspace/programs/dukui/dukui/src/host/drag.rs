@@ -335,7 +335,8 @@ impl WindowHost {
             })
         });
         let named = |host: &mut Self, path: Vec<usize>| {
-            host.target_name(&path)
+            host.tree
+                .name_at(&path)
                 .map_or_else(|| format!("the element at {path:?}"), |name| format!("{name:?}"))
         };
         sources.into_iter().map(|path| named(self, path)).collect()
@@ -639,8 +640,8 @@ impl WindowHost {
             let found = self.tree.drop_place(&path, point);
             let (place, highlight, spring, on) = match &found {
                 Some(found) => {
-                    let on = found.between.as_ref().and(self.tree.drag_part(&path, point));
-                    (found.place.clone(), in_window(found.highlight), found.spring, on)
+                    let highlight = in_window(found.highlight);
+                    (found.place.clone(), highlight, found.spring, found.onto.clone())
                 }
                 None => (PlaceAny::default(), self.tree.window_place(&path), false, None),
             };
@@ -781,7 +782,7 @@ impl WindowHost {
         let wanted: Vec<DataKind> =
             spec.kinds.iter().filter(|kind| session.kinds.contains(kind)).copied().collect();
         let landed = Landed { place: over.place, operation, point: over.point };
-        let name = self.target_name(&over.named);
+        let name = self.tree.name_at(&over.named);
         if session.data.needs_later(&wanted) {
             self.make_later(app, *session, (&over.path, spec), (wanted, landed), name);
             return;
@@ -794,13 +795,6 @@ impl WindowHost {
             (wanted, None, landed),
             name,
         );
-    }
-
-    /// The words the reader names the target at `path` by, if it has any.
-    fn target_name(&mut self, path: &[usize]) -> Option<String> {
-        let (index, parent) = path.split_last()?;
-        let name = self.tree.child_names(parent).get(*index).cloned().flatten()?;
-        Some(name).filter(|name| !name.trim().is_empty())
     }
 
     /// Serves `data` to the target at `target` alone, as its `spec` makes

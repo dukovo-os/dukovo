@@ -99,6 +99,16 @@ pub(super) enum Outcome {
     Cancel,
 }
 
+/// What a control says of a paste of which it took only the first part.
+pub(super) const PASTE_CUT: &str = "dukui-field-paste-cut";
+
+#[cfg(test)]
+thread_local! {
+    /// How many paragraphs the control that laid out the most has laid
+    /// out, for tests of the work a key does.
+    pub(super) static LAID_OUT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The whole characters of `text` in its first `most` bytes.
 fn first_part(text: &str, most: usize) -> &str {
     if text.len() <= most {
@@ -158,6 +168,10 @@ pub(super) struct Input {
     /// view.
     highlights: Vec<Rect>,
     clicks: Clicks,
+    /// Whether the last paste was longer than the control takes, and only
+    /// its first part went in: the control says so under itself until the
+    /// next edit.
+    pub(super) cut: bool,
     /// Whether the pointer that pressed on the text still holds it.
     dragging: bool,
     /// Whether the selection is offered as the primary selection.
@@ -189,6 +203,7 @@ impl Input {
             caret: Rect::default(),
             highlights: Vec::new(),
             clicks: Clicks::default(),
+            cut: false,
             dragging: false,
             offering: false,
             offered_for: Vec::new(),
@@ -288,6 +303,7 @@ impl Input {
 
     /// Lays `source`, a text made afresh, out anew.
     pub(super) fn replaced(&mut self, source: &dyn Source) {
+        self.cut = false;
         self.layouts.forget();
         self.relay(source);
     }
@@ -337,6 +353,8 @@ impl Input {
             self.find_caret(source, &splice);
         }
         self.find_highlights(source, &splice);
+        #[cfg(test)]
+        LAID_OUT.set(LAID_OUT.get().max(self.layouts.laid_out()));
     }
 
     /// Finds the caret, and the text's size with its paragraph laid out.
@@ -479,14 +497,35 @@ impl Input {
         source: &dyn Source,
         rules: Rules,
     ) -> Outcome {
+        let mut cut = false;
+        let outcome = self.take_event(cx, event, source, rules, &mut cut);
+        if cut || matches!(outcome, Outcome::Changed(_)) {
+            if cut {
+                cx.announce(Text::message(PASTE_CUT));
+            }
+            if std::mem::replace(&mut self.cut, cut) != cut {
+                cx.relayout();
+            }
+        }
+        outcome
+    }
+
+    /// [`Input::event`], which says in `cut` whether only the first part of
+    /// a paste went in.
+    fn take_event(
+        &mut self,
+        cx: &mut EventCx<'_>,
+        event: &Event,
+        source: &dyn Source,
+        rules: Rules,
+        cut: &mut bool,
+    ) -> Outcome {
         match event {
             Event::Text(text) => self.insert(cx, source, rules, text, Intent::Type),
             Event::Pasted(text) => {
                 self.place_middle(cx, source, rules);
                 let fits = rules.paste_most.map_or(&text[..], |most| first_part(text, most));
-                if fits.len() < text.len() && !rules.read_only {
-                    cx.announce(Text::message("dukui-field-paste-cut"));
-                }
+                *cut = fits.len() < text.len() && !rules.read_only;
                 self.insert(cx, source, rules, fits, Intent::Paste)
             }
             Event::Commit(text) => {

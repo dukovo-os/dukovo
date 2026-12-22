@@ -149,6 +149,9 @@ pub(crate) struct Slot {
     selectable: bool,
 }
 
+/// The name of a menu's kind, by which the host knows its surface.
+pub(crate) const MENU: &str = "menu";
+
 /// A menu: its items are its children.
 #[derive(Clone)]
 pub(crate) struct MenuKind {
@@ -159,7 +162,7 @@ pub(crate) struct MenuKind {
 
 impl ElementKind for MenuKind {
     fn name(&self) -> &'static str {
-        "menu"
+        MENU
     }
 
     fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {

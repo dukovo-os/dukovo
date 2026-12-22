@@ -230,8 +230,15 @@ impl ListWidget {
     /// under the pointer: the row's, or in a grid the cell's within its
     /// row.
     pub(super) fn dragged_part(&self, point: Point) -> Option<Vec<usize>> {
+        let (item, _) = self.item_under(point)?;
+        self.part_of(item)
+    }
+
+    /// The path, from the widget, of the row of the item `item`, or in a
+    /// grid of its cell, while it is among the rows described.
+    fn part_of(&self, item: usize) -> Option<Vec<usize>> {
         let snapshot = self.snapshot.as_ref()?;
-        let (item, row) = self.item_under(point)?;
+        let row = self.source.row_of(snapshot, item)?;
         let child = self.child_of(Entry::Item(row))?;
         if self.source.columns() <= 1 {
             return Some(vec![child]);
@@ -248,14 +255,16 @@ impl ListWidget {
         let on_rows = self.source.drops_on_rows();
         let (spot, highlight) = self.drop_spot(point, on_rows)?;
         let place = self.source.place_of(snapshot, spot)?;
-        let spring = matches!(spot, Spot::On(item) if self.opens(item));
-        let between = match spot {
-            Spot::On(_) if self.source.columns() <= 1 => self
-                .drop_spot(point, false)
-                .and_then(|(spot, line)| Some((self.source.place_of(snapshot, spot)?, line))),
-            _ => None,
+        let Spot::On(item) = spot else {
+            return Some(DropPlace { place, highlight, spring: false, onto: None, between: None });
         };
-        Some(DropPlace { place, highlight, spring, between })
+        let between = (self.source.columns() <= 1)
+            .then(|| self.drop_spot(point, false))
+            .flatten()
+            .filter(|(between, _)| *between != spot)
+            .and_then(|(spot, line)| Some((self.source.place_of(snapshot, spot)?, line)));
+        let (spring, onto) = (self.opens(item), self.part_of(item));
+        Some(DropPlace { place, highlight, spring, onto, between })
     }
 
     /// Whether a rest on the item `item` opens it: a tree's collapsed

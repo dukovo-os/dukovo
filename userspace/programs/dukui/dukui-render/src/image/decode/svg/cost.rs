@@ -16,13 +16,16 @@
 //! `clip.rs`, `mask.rs` and `filter/mod.rs`: when `resvg` is updated, read
 //! those again beside this file.
 
-use resvg::tiny_skia::{IntRect, Path, Point, Rect, Transform};
-use resvg::usvg::filter::{Filter, Kind};
+use resvg::tiny_skia::{IntRect, Path, PathSegment, PathStroker, Rect, Transform};
+use resvg::usvg::filter::{Filter, Kind, Primitive};
 use resvg::usvg::{
-    ClipPath, Group, Mask, Node, Opacity, Paint, Path as Shape, Pattern, Stroke, Tree,
+    ClipPath, Group, LineCap, LineJoin, Mask, Node, Opacity, Paint, Path as Shape, Pattern, Stop,
+    Stroke, Tree,
 };
 
 use super::super::Limits;
+
+mod outline;
 
 /// The most pixels the layers of a drawing hold at one time besides the
 /// picture itself, 4 bytes each: twice the largest picture, so that a
@@ -39,18 +42,57 @@ const WORK: u64 = 1 << 34;
 /// whole of it.
 const WORK_A_PIXEL: u64 = 4096;
 
-/// The work of a pixel blended with what lies beneath: one of a color
-/// that is see-through, of a gradient, or of a layer.
+/// The most work a drawing takes however large it is: some twenty seconds.
+const MOST_WORK: u64 = 1 << 36;
+
+/// The work of a pixel of a see-through color, blended with what lies
+/// beneath.
 const BLEND: u64 = 16;
 
-/// The work of one point of a path, or of one dash of a line.
+/// The work of a pixel of a gradient of two colors, and of each color more.
+const GRADIENT: u64 = 24;
+const STOP: u64 = 2;
+
+/// The work of a pixel of a pattern, which is worked out from 16 pixels of
+/// its tile where that is turned or does not fit the picture's pixels.
+const TILED: u64 = 208;
+
+/// The work of a pixel of a layer: to clear it, and to blend it with what
+/// lies beneath in the costliest of the ways there are.
+const LAYER: u64 = 40;
+
+/// The work of a pixel of a mask besides its layer's.
+const MASKED: u64 = 48;
+
+/// The work of one point of a path, or of one dash of a hairline.
 const POINT: u64 = 256;
 
-/// The work of each pixel an edge of a path goes by.
-const EDGE: u64 = 200;
+/// The work of the outline at one point of a line or one end of a dash,
+/// where the outline is of straight pieces, and where it has curves.
+const STRAIGHT_JOINT: u64 = 2 * POINT;
+const CURVED_JOINT: u64 = 8 * POINT;
 
-/// The most dashes `tiny-skia` cuts a line into; a line of more is drawn
-/// without them.
+/// The work of each pixel along a line no wider than one.
+const HAIR: u64 = 600;
+
+/// The longest curve of a wide line or of one with dashes, in pixels: four
+/// times the longest picture. `tiny-skia` cuts one into a few hundred pieces
+/// up to about this length, and into millions a little past it, where the
+/// numbers it is worked out with are too coarse for its steps to end.
+const LONGEST_CURVE: f64 = 262_144.0;
+
+/// What a point of a path holds while the path is filled, in pixels of 4
+/// bytes.
+const FILLED_POINT: u64 = 32;
+
+/// What a point of a line and an end of a dash hold while the outline of
+/// the line is made and filled, where that is of straight pieces, and where
+/// it has curves, each of them many points where the line is wide.
+const STRAIGHT_POINT: u64 = 192;
+const CURVED_POINT: u64 = 512;
+
+/// The most dashes `tiny-skia` cuts a line into; a line of more is not
+/// drawn.
 const MOST_DASHES: f64 = 1_000_000.0;
 
 /// Whether `tree`, drawn as `transform` places it on a picture of `width`
@@ -66,8 +108,11 @@ pub(in super::super) fn affordable(
     let Some(bounds) = IntRect::from_ltrb(-2 * wide, -2 * high, 3 * wide, 3 * high) else {
         return false;
     };
-    let mut cost = Cost { held: 0, work: WORK + area(canvas) * WORK_A_PIXEL };
-    cost.nodes(tree.root(), On { canvas, bounds, transform }).is_ok()
+    let work = (WORK + area(canvas) * WORK_A_PIXEL).min(MOST_WORK);
+    let mut cost = Cost { held: 0, work };
+    cost.lines(tree.root())
+        .and_then(|()| cost.nodes(tree.root(), On { canvas, bounds, transform }))
+        .is_ok()
 }
 
 /// The drawing costs more than it may.
@@ -95,9 +140,9 @@ impl On {
     }
 
     /// How many pixels of the layer `shape` may touch.
-    fn touched(self, shape: Option<Rect>) -> u64 {
+    fn touched(self, shape: Rect) -> u64 {
         shape
-            .and_then(|shape| shape.transform(self.transform))
+            .transform(self.transform)
             .and_then(|shape| shape.round_out())
             .and_then(|shape| shape.intersect(&self.canvas))
             .map_or(0, area)
@@ -134,7 +179,7 @@ impl Cost {
         if self.held.saturating_add(more) > HELD {
             return Err(TooMuch);
         }
-        self.works(more.saturating_mul(BLEND))?;
+        self.works(more.saturating_mul(LAYER))?;
         self.held += more;
         let done = f(self);
         self.held -= more;
@@ -174,27 +219,118 @@ impl Cost {
         })
     }
 
+    /// Counts each line within `parent` and all that it uses, before the
+    /// size of any group is asked for: that takes the outline of its lines.
+    fn lines(&mut self, parent: &Group) -> Result<(), TooMuch> {
+        for node in parent.children() {
+            match node {
+                Node::Group(group) => self.lines(group)?,
+                Node::Path(path) => {
+                    if let Some(stroke) = path.stroke() {
+                        curves(path.data(), stroke, 1.0)?;
+                        self.joints(path.data(), 0, stroke)?;
+                    }
+                }
+                Node::Text(_) | Node::Image(_) => {}
+            }
+            let mut counted = Ok(());
+            node.subroots(|root| {
+                if counted.is_ok() {
+                    counted = self.lines(root);
+                }
+            });
+            counted?;
+        }
+        Ok(())
+    }
+
+    /// Counts the making of the outline of a line along `path`, cut into
+    /// dashes with `ends`.
+    fn joints(&mut self, path: &Path, ends: u64, stroke: &Stroke) -> Result<(), TooMuch> {
+        let curved = stroke.linecap() == LineCap::Round
+            || stroke.linejoin() == LineJoin::Round
+            || path
+                .segments()
+                .any(|part| matches!(part, PathSegment::QuadTo(..) | PathSegment::CubicTo(..)));
+        let joints = ends + path.points().len() as u64;
+        let (held, work) =
+            if curved { (CURVED_POINT, CURVED_JOINT) } else { (STRAIGHT_POINT, STRAIGHT_JOINT) };
+        self.holds(joints, held)?;
+        self.works(joints.saturating_mul(work))
+    }
+
+    /// Refuses `points` that hold `pixels` each for a moment, where there is
+    /// no room for them.
+    fn holds(&self, points: u64, pixels: u64) -> Result<(), TooMuch> {
+        let more = points.saturating_mul(pixels);
+        if self.held.saturating_add(more) > HELD { Err(TooMuch) } else { Ok(()) }
+    }
+
     fn path(&mut self, path: &Shape, on: On) -> Result<(), TooMuch> {
         if !path.is_visible() {
             return Ok(());
         }
-        let outline = Outline::of(path.data(), on);
+        let data = path.data();
         if let Some(fill) = path.fill() {
-            self.works(outline.edges())?;
-            let pixels = on.touched(path.bounding_box());
+            let pixels = on.touched(data.bounds());
+            self.outline(data, pixels, on)?;
             self.paint(fill.paint(), fill.opacity(), pixels, on)?;
         }
         if let Some(stroke) = path.stroke() {
-            // A line has an edge on each side, and touches no more than
-            // its length by its width.
-            self.works(outline.edges().saturating_mul(2))?;
-            self.works(outline.dashes(stroke).saturating_mul(POINT))?;
-            let wide = f64::from(stroke.width().get() * on.scale()) + 2.0;
-            let line = whole(outline.length * wide);
-            let pixels = on.touched(path.stroke_bounding_box()).min(line);
+            let pixels = self.line(data, stroke, on)?;
             self.paint(stroke.paint(), stroke.opacity(), pixels, on)?;
         }
         Ok(())
+    }
+
+    /// Finds the pixels of `outline`, at most `touched`.
+    fn outline(&mut self, outline: &Path, touched: u64, on: On) -> Result<(), TooMuch> {
+        self.holds(outline.points().len() as u64, FILLED_POINT)?;
+        self.works(outline::work(outline, on, touched))
+    }
+
+    /// Finds the pixels of the line along `path`, and returns how many it
+    /// touches at most.
+    fn line(&mut self, path: &Path, stroke: &Stroke, on: On) -> Result<u64, TooMuch> {
+        let wide = f64::from(stroke.width().get() * on.scale());
+        if wide > 1.0 || stroke.dasharray().is_some() {
+            curves(path, stroke, on.scale())?;
+        }
+        let ends = stroke.dasharray().map_or(0, |dashes| {
+            // Each dash and each gap ends once.
+            let interval: f32 = dashes.iter().sum();
+            let long = outline::ways(path, |way| way);
+            let ends = long / f64::from(interval) * dashes.len() as f64;
+            whole(ends.min(2.0 * MOST_DASHES))
+        });
+        if wide > 1.0 {
+            self.joints(path, ends, stroke)?;
+        } else {
+            let points = ends + path.points().len() as u64;
+            self.holds(points, FILLED_POINT)?;
+            self.works(points.saturating_mul(POINT))?;
+        }
+
+        let scale = PathStroker::compute_resolution_scale(&on.transform);
+        let line = stroke.to_tiny_skia();
+        let dashed = match &line.dash {
+            Some(dash) => match path.dash(dash, scale) {
+                Some(dashed) => Some(dashed),
+                None => return Ok(0),
+            },
+            None => None,
+        };
+        let path = dashed.as_ref().unwrap_or(path);
+        let long = outline::length(path, on);
+        let pixels = whole(long * (wide + 2.0));
+        if wide <= 1.0 {
+            self.works(whole(long).saturating_mul(HAIR))?;
+            return Ok(pixels.min(on.touched(path.bounds())));
+        }
+        let Some(outline) = path.stroke(&line, scale) else { return Ok(0) };
+        let pixels = pixels.min(on.touched(outline.bounds()));
+        self.outline(&outline, pixels, on)?;
+        Ok(pixels)
     }
 
     fn paint(
@@ -204,12 +340,18 @@ impl Cost {
         pixels: u64,
         on: On,
     ) -> Result<(), TooMuch> {
-        let opaque = matches!(paint, Paint::Color(_)) && opacity == Opacity::ONE;
-        self.works(if opaque { pixels } else { pixels.saturating_mul(BLEND) })?;
-        match paint {
-            Paint::Pattern(pattern) => self.pattern(pattern, on),
-            Paint::Color(_) | Paint::LinearGradient(_) | Paint::RadialGradient(_) => Ok(()),
-        }
+        let gradient = |stops: &[Stop]| GRADIENT + STOP * stops.len() as u64;
+        let each = match paint {
+            Paint::Color(_) if opacity == Opacity::ONE => 1,
+            Paint::Color(_) => BLEND,
+            Paint::LinearGradient(colors) => gradient(colors.stops()),
+            Paint::RadialGradient(colors) => gradient(colors.stops()),
+            Paint::Pattern(pattern) => {
+                self.pattern(pattern, on)?;
+                TILED
+            }
+        };
+        self.works(pixels.saturating_mul(each))
     }
 
     /// A pattern's tile, which is drawn again for each shape it fills and,
@@ -236,10 +378,19 @@ impl Cost {
         })
     }
 
+    /// What a clip lets through is filled alone, with no lines, and wiped
+    /// from its layer, which takes the work of a blend.
     fn clip_nodes(&mut self, parent: &Group, on: On) -> Result<(), TooMuch> {
         for node in parent.children() {
             match node {
-                Node::Path(path) => self.path(path, on)?,
+                Node::Path(path) => {
+                    if let Some(fill) = path.fill().filter(|_| path.is_visible()) {
+                        let pixels = on.touched(path.data().bounds());
+                        self.outline(path.data(), pixels, on)?;
+                        self.works(pixels.saturating_mul(BLEND))?;
+                        self.paint(fill.paint(), fill.opacity(), pixels, on)?;
+                    }
+                }
                 Node::Text(text) => self.clip_nodes(text.flattened(), on)?,
                 Node::Group(group) => {
                     self.works(1)?;
@@ -259,7 +410,9 @@ impl Cost {
     }
 
     fn mask(&mut self, mask: &Mask, on: On) -> Result<(), TooMuch> {
-        self.holding(area(on.canvas), 1, |cost| {
+        let pixels = area(on.canvas);
+        self.holding(pixels, 1, |cost| {
+            cost.works(pixels.saturating_mul(MASKED))?;
             cost.nodes(mask.root(), on)?;
             mask.mask().map_or(Ok(()), |mask| cost.mask(mask, on))
         })
@@ -288,11 +441,9 @@ impl Cost {
                     }
                     Kind::Merge(merge) => merge.inputs().len() as u64 * 32,
                     Kind::Image(image) => {
-                        // Drawn where its primitive lies, and at most over
-                        // the whole layer.
-                        let transform = Transform::from_scale(across, down);
-                        let bounds = on.canvas;
-                        cost.nodes(image.root(), On { bounds, transform, ..on })?;
+                        if let Some(on) = image_place(filter, primitive, on) {
+                            cost.nodes(image.root(), on)?;
+                        }
                         32
                     }
                     _ => 250,
@@ -304,10 +455,36 @@ impl Cost {
     }
 }
 
+/// Refuses a line along `path` with a curve that is too long where a unit
+/// covers `scale` pixels.
+fn curves(path: &Path, stroke: &Stroke, scale: f32) -> Result<(), TooMuch> {
+    let most = LONGEST_CURVE / f64::from(scale) - f64::from(stroke.width().get());
+    if outline::longest_curve(path) > most { Err(TooMuch) } else { Ok(()) }
+}
+
 /// The pixels a window of `radius` around a pixel covers along a side of
 /// `length` pixels.
 fn window(radius: f32, length: u32) -> u64 {
     whole(f64::from(radius).ceil() * 2.0 + 1.0).min(u64::from(length))
+}
+
+/// Where the image that `primitive` of `filter` draws goes: over the
+/// filter's region, from the corner of the primitive's.
+fn image_place(filter: &Filter, primitive: &Primitive, on: On) -> Option<On> {
+    let region = filter.rect().transform(on.transform)?.to_int_rect().intersect(&on.canvas)?;
+    let place = primitive.rect().transform(on.transform)?.to_int_rect();
+    let (across, down) = on.transform.get_scale();
+    let canvas = region.translate_to(0, 0)?;
+    #[expect(clippy::cast_precision_loss, reason = "an image's place is a few pixels exact")]
+    let transform = Transform::from_row(
+        across,
+        0.0,
+        0.0,
+        down,
+        place.x().saturating_sub(region.x()) as f32,
+        place.y().saturating_sub(region.y()) as f32,
+    );
+    Some(On { canvas, bounds: canvas, transform })
 }
 
 /// The layer of `group`, drawn as `on` has it, and what its content is
@@ -334,47 +511,6 @@ fn layer(group: &Group, on: On) -> Option<On> {
     #[expect(clippy::cast_precision_loss, reason = "a layer's place is a few pixels exact")]
     let shift = Transform::from_translate(-place.x() as f32, -place.y() as f32);
     Some(On { canvas, bounds, transform: shift.pre_concat(transform) })
-}
-
-/// What a path's points and the ways between them come to.
-struct Outline {
-    points: u64,
-    /// How long the path is where it is drawn, in pixels, each way between
-    /// two points no longer than across the layer, as the rest is cut.
-    length: f64,
-    /// How long it is before it is placed.
-    own_length: f64,
-}
-
-impl Outline {
-    fn of(path: &Path, on: On) -> Outline {
-        let scale = f64::from(on.scale());
-        let across = f64::from(on.canvas.width()) + f64::from(on.canvas.height());
-        let mut outline = Outline { points: 0, length: 0.0, own_length: 0.0 };
-        let mut last = Point::zero();
-        for point in path.points() {
-            // A curve is no longer than the way along its control points.
-            let way = f64::from(last.distance(*point));
-            outline.points += 1;
-            outline.own_length += way;
-            outline.length += (way * scale).min(across);
-            last = *point;
-        }
-        outline
-    }
-
-    /// The work of finding the pixels between the path's edges.
-    fn edges(&self) -> u64 {
-        whole(self.length).saturating_mul(EDGE).saturating_add(self.points * POINT)
-    }
-
-    /// How many dashes `stroke` cuts the path into, at most.
-    fn dashes(&self, stroke: &Stroke) -> u64 {
-        let Some(array) = stroke.dasharray() else { return 0 };
-        let interval: f32 = array.iter().sum();
-        let dashes = self.own_length / f64::from(interval) * array.len() as f64;
-        whole(dashes.min(MOST_DASHES))
-    }
 }
 
 /// `number` as a whole one; none for what is no number.

@@ -19,7 +19,7 @@ use crate::layout::{Arrangement, arrange};
 use crate::window_tree::access::AccessNode;
 use crate::{
     Attributes, CommandState, Commands, Component, Cx, Keys, SetsValue, Standard, Text, button,
-    col, context_menu, dialog, menu, popover_button, responsive, text, text_field,
+    col, context_menu, dialog, menu, popover_button, responsive, slider, text, text_field,
 };
 
 thread_local! {
@@ -35,12 +35,17 @@ fn ran() -> Vec<Desk> {
 enum Desk {
     /// Opens the dialog, as the button of a row.
     Row(u32),
+    /// Puts a row above the others and opens the dialog.
+    RowAbove(u32),
     Ask,
     /// Opens the dialog and asks for the focus in the field behind it.
     AskAndFocus,
     Done,
     Rows(Vec<u32>),
     Say(String),
+    Slid(f64),
+    /// Has a placeholder stand for the view, or not.
+    Load(bool),
     Open(bool),
     Locked,
     Dropped(DropData),
@@ -51,11 +56,14 @@ impl Commands for Desk {
     fn id(&self) -> &'static str {
         match self {
             Desk::Row(_) => "desk.row",
+            Desk::RowAbove(_) => "desk.row-above",
             Desk::Ask => "desk.ask",
             Desk::AskAndFocus => "desk.ask-and-focus",
             Desk::Done => "desk.done",
             Desk::Rows(_) => "desk.rows",
             Desk::Say(_) => "desk.say",
+            Desk::Slid(_) => "desk.slid",
+            Desk::Load(_) => "desk.load",
             Desk::Open(_) => "desk.open",
             Desk::Locked => "desk.locked",
             Desk::Dropped(_) => "desk.dropped",
@@ -70,9 +78,11 @@ impl Commands for Desk {
     fn message(&self) -> Option<Text> {
         Some(match self {
             Desk::Row(row) => Text::data(&format!("Row {row}")),
+            Desk::RowAbove(row) => Text::data(&format!("Row above {row}")),
             Desk::Ask => Text::verbatim("Ask"),
             Desk::Done => Text::verbatim("Done"),
             Desk::Say(_) => Text::verbatim("Say"),
+            Desk::Slid(_) => Text::verbatim("Level"),
             Desk::Open(_) => Text::message_in(
                 "test-desk-open",
                 "test-desk-open = Share\n    .tooltip = Share this with others\n",
@@ -89,6 +99,12 @@ impl SetsValue<String> for Desk {
     }
 }
 
+impl SetsValue<f64> for Desk {
+    fn with_value(self, value: f64) -> Desk {
+        Desk::Slid(value)
+    }
+}
+
 impl SetsValue<bool> for Desk {
     fn with_value(self, value: bool) -> Desk {
         Desk::Open(value)
@@ -100,6 +116,8 @@ struct Window {
     asking: bool,
     open: bool,
     said: String,
+    level: f64,
+    loading: bool,
     view: fn(&Window) -> Element<Desk>,
 }
 
@@ -114,6 +132,10 @@ impl Component for Window {
         RAN.with_borrow_mut(|ran| ran.push(command.clone()));
         match command {
             Desk::Row(_) | Desk::Ask => self.asking = true,
+            Desk::RowAbove(_) => {
+                self.rows.insert(0, 9);
+                self.asking = true;
+            }
             Desk::AskAndFocus => {
                 self.asking = true;
                 cx.focus("field");
@@ -121,6 +143,8 @@ impl Component for Window {
             Desk::Done => self.asking = false,
             Desk::Rows(rows) => self.rows = rows,
             Desk::Say(said) => self.said = said,
+            Desk::Slid(level) => self.level = level,
+            Desk::Load(loading) => self.loading = loading,
             Desk::Open(open) => self.open = open,
             Desk::Locked | Desk::Dropped(_) | Desk::Dragged(_) => {}
         }
@@ -137,7 +161,9 @@ impl Component for Window {
 fn showing(view: fn(&Window) -> Element<Desk>) -> TestApp {
     ran();
     let rows = vec![1, 2, 3, 4];
-    let window = Window { rows, asking: false, open: false, said: String::new(), view };
+    let said = String::new();
+    let (level, loading) = (0.2, false);
+    let window = Window { rows, asking: false, open: false, said, level, loading, view };
     let mut app = TestApp::showing(window);
     app.resize(400, 400);
     app.settle();
@@ -231,6 +257,22 @@ fn a_dialog_gives_the_focus_back_to_the_row_that_opened_it_or_to_what_took_its_p
     app.press("Escape");
     app.settle();
     assert_eq!(focused(&mut app).as_deref(), Some("Row 1"), "the row now in its place");
+}
+
+#[test]
+fn a_dialog_gives_the_focus_back_to_its_row_though_the_same_command_put_one_above() {
+    let mut app = showing(|window| {
+        let rows = window.rows.iter().map(|row| button(Desk::RowAbove(*row)).key(*row));
+        arrange(Arrangement::Col, rows).dialog(sure(window))
+    });
+    app.press("Tab");
+    assert_eq!(focused(&mut app).as_deref(), Some("Row above 2"));
+    app.press("Enter");
+    app.settle();
+    assert_eq!(app.surfaces().len(), 1);
+    app.press("Escape");
+    app.settle();
+    assert_eq!(focused(&mut app).as_deref(), Some("Row above 2"));
 }
 
 #[test]
@@ -353,6 +395,31 @@ fn a_press_stays_with_its_button_when_a_row_comes_above_it() {
     assert_eq!(ran(), [Desk::Row(2)]);
 }
 
+#[test]
+fn a_press_ends_where_a_placeholder_covers_the_control_it_went_to() {
+    let mut app = showing(|window| {
+        let level = slider(window.level, Desk::Slid).range(0.0..=1.0);
+        col![level, button(Desk::Done)].placeholder_while(window.loading).into_element()
+    });
+    let slider = app.middle_of(Role::Slider, "Level");
+    let done = app.middle_of(Role::Button, "Done");
+    for at in [slider, done] {
+        app.pointer(PointerKind::Move, at, Modifiers::NONE);
+        app.pointer(primary(true), at, Modifiers::NONE);
+        app.run(Desk::Load(true));
+        app.settle();
+        ran();
+        app.pointer(primary(false), at, Modifiers::NONE);
+        app.run(Desk::Load(false));
+        app.settle();
+        app.pointer(PointerKind::Move, (at.0 + 20.0, at.1), Modifiers::NONE);
+        app.settle();
+        assert_eq!(ran(), [Desk::Load(false)], "it still held the pointer");
+    }
+    app.click(Role::Button, "Done");
+    assert_eq!(ran(), [Desk::Done]);
+}
+
 /// The rows as a list that is dragged and takes drops.
 fn shelf(_: &Window) -> Element<Desk> {
     fn keys(window: &Window) -> Keys<u32> {
@@ -439,9 +506,11 @@ fn a_command_that_cannot_run_is_grayed_in_a_view_built_for_its_room() {
 /// The commands the node numbered `id` among `nodes` and the nodes below
 /// them offers the reader.
 fn offered(nodes: &[AccessNode], id: u32) -> Option<Vec<&str>> {
-    nodes.iter().find_map(|node| match node.id == id {
-        true => Some(node.node.commands().iter().map(|(command, _)| command.as_str()).collect()),
-        false => offered(&node.children, id),
+    nodes.iter().find_map(|node| {
+        if node.id != id {
+            return offered(&node.children, id);
+        }
+        Some(node.node.commands().iter().map(|(command, _)| command.as_str()).collect())
     })
 }
 

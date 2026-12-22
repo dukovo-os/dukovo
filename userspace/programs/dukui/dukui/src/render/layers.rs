@@ -93,6 +93,10 @@ pub(crate) enum Scrolled {
     /// The rows that show moved this far down the content while the render
     /// thread moves it, which goes on from there.
     Shifted(f64),
+    /// An end of the content came nearer than where the render thread takes
+    /// it: once the rows that show moved `by` down it, `motion` takes it on
+    /// to `target`.
+    Held { by: f64, motion: Motion, target: f64 },
 }
 
 /// A layer that follows a list's scroll.
@@ -286,7 +290,7 @@ impl Layering {
             });
         }
         if made
-            && matches!(layer.scroll, Scrolled::Kept | Scrolled::Shifted(_))
+            && matches!(layer.scroll, Scrolled::Kept | Scrolled::Shifted(_) | Scrolled::Held { .. })
             && let Some(Going { motion, target, velocity }) = layer.going
         {
             kept.told = self.frame;
@@ -305,9 +309,21 @@ impl Layering {
         match layer.scroll {
             Scrolled::Kept => {}
             // A layer just made starts at the offset, the shift with it.
-            Scrolled::Shifted(_) if made => {}
+            Scrolled::Shifted(_) | Scrolled::Held { .. } if made => {}
             Scrolled::Shifted(by) => {
                 changes.push(Change::Shift { layer: list, property: Property::Scroll, by });
+            }
+            Scrolled::Held { by, motion, target } => {
+                if by != 0.0 {
+                    changes.push(Change::Shift { layer: list, property: Property::Scroll, by });
+                }
+                changes.push(Change::Animate {
+                    layer: list,
+                    property: Property::Scroll,
+                    motion,
+                    target,
+                    velocity: None,
+                });
             }
             Scrolled::Jumped(value) => {
                 changes.push(Change::Jump { layer: list, property: Property::Scroll, value });

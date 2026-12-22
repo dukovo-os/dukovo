@@ -926,6 +926,23 @@ impl WindowTree {
         Some(path)
     }
 
+    /// The words the screen reader knows the widget at `path` by, in the
+    /// person's language. One the last layout did not place has none.
+    pub(crate) fn name_at(&mut self, path: &[usize]) -> Option<String> {
+        let mut node = self.root.as_mut()?;
+        for &index in path {
+            node = node.children.get_mut(index)?;
+        }
+        if !node.laid.placed {
+            return None;
+        }
+        let mut nodes = Vec::new();
+        let window = geometry::Transform::identity();
+        access::describe(node, window, &mut path.to_vec(), &mut self.numbers, &mut nodes);
+        let [node] = nodes.as_slice() else { return None };
+        node.node.words(&self.env).filter(|words| !words.trim().is_empty())
+    }
+
     /// The names the screen reader reads for the children of the widget at
     /// `path`, in the person's language, as typing to find reads a list's
     /// rows by them. A child the last layout did not place has none.

@@ -149,6 +149,12 @@ pub(crate) trait ListSource {
     /// Whether item `index` is selected.
     fn selected(&self, snapshot: &Snapshot, index: usize) -> bool;
 
+    /// Whether the item `item` is selected, which is its row where a row
+    /// holds one item.
+    fn item_selected(&self, snapshot: &Snapshot, item: usize) -> bool {
+        self.selected(snapshot, item)
+    }
+
     /// The selected items, in the list's order.
     fn selected_indices(&self, snapshot: &Snapshot) -> Vec<usize>;
 
@@ -165,6 +171,12 @@ pub(crate) trait ListSource {
 
     /// The item Shift extends the selection from, if the items hold it.
     fn anchor(&self, _snapshot: &Snapshot) -> Option<usize> {
+        None
+    }
+
+    /// The key of the item the selection starts from: its anchor, or else
+    /// its first.
+    fn selection_start(&self) -> Option<ElementKey> {
         None
     }
 
@@ -241,6 +253,17 @@ pub(crate) trait ListSource {
     /// `cell` gives its last item.
     fn item_of(&self, _snapshot: &Snapshot, row: usize, _cell: usize) -> usize {
         row
+    }
+
+    /// The row that holds the item `item`.
+    fn row_of(&self, _snapshot: &Snapshot, item: usize) -> Option<usize> {
+        Some(item)
+    }
+
+    /// How many items the list has, which is a row each unless the source
+    /// is a grid's.
+    fn items(&self, snapshot: &Snapshot) -> usize {
+        snapshot.len
     }
 
     /// What a tree adds to a list: its items' levels and what expands
@@ -895,6 +918,11 @@ where
         let (selection, _) = self.selection.as_ref()?;
         let held = Self::held(snapshot)?;
         self.positions(held).get(selection.anchor()?).copied()
+    }
+
+    fn selection_start(&self) -> Option<ElementKey> {
+        let (selection, _) = self.selection.as_ref()?;
+        selection.anchor().or_else(|| selection.first()).cloned().map(ElementKey::new)
     }
 
     fn select(&self, snapshot: &Snapshot, gesture: Gesture) -> Option<Act> {

@@ -84,6 +84,8 @@ enum JobCommand {
     StopThenSearch(u64),
     /// Reads numbers without end.
     Flood,
+    /// Searches in a stream that finds 0 and 1, and then looks on.
+    SearchOn,
 }
 
 impl Commands for JobCommand {
@@ -116,6 +118,7 @@ impl Commands for JobCommand {
             JobCommand::StopSearch => "jobs.stop-search",
             JobCommand::StopThenSearch(_) => "jobs.stop-then-search",
             JobCommand::Flood => "jobs.flood",
+            JobCommand::SearchOn => "jobs.search-on",
         }
     }
 
@@ -223,8 +226,14 @@ impl Model for Jobs {
             }
             JobCommand::Flood => {
                 let probe = Probe(Arc::clone(&self.dropped));
-                let numbers = Numbers { given: Arc::clone(&self.given), _probe: probe };
+                let given = Arc::clone(&self.given);
+                let numbers = Numbers { given, until: u64::MAX, _probe: probe };
                 cx.stream(numbers, JobCommand::Note);
+            }
+            JobCommand::SearchOn => {
+                let probe = Probe(Arc::clone(&self.dropped));
+                let numbers = Numbers { given: Arc::clone(&self.given), until: 2, _probe: probe };
+                cx.stream(numbers, JobCommand::Found).replacing("search").on_end(JobCommand::Ended);
             }
             JobCommand::Reach(url) | JobCommand::ReachDeclared(url) => {
                 let url = Url::parse(url).unwrap();
@@ -665,15 +674,33 @@ fn a_cancel_stops_a_result_that_came_but_has_not_run() {
     );
 }
 
+#[test]
+fn a_stream_that_is_replaced_runs_none_of_what_it_gave_before() {
+    let (mut runtime, jobs) = jobs();
+    send(&mut runtime, &jobs, JobCommand::SearchOn);
+    runtime.run_batch();
+    let given = Arc::clone(&jobs.get().given);
+    // It looks on once both it found are handed over.
+    wait_until("the stream never looked on", || given.load(Ordering::Relaxed) > 2);
+    take_trace();
+    send(&mut runtime, &jobs, JobCommand::Search(5));
+    runtime.settle();
+    assert_eq!(
+        take_trace(),
+        ["Search(5) from Person", "Ended(Replaced) from Person", "Found(5) from Person"]
+    );
+}
+
 /// Waits until a task hands something back, which the next batch takes.
 fn come_back(runtime: &Runtime) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     assert!(runtime.wait_for_tasks(deadline), "no task came back");
 }
 
-/// Numbers without end, always ready.
+/// The numbers below `until`, always ready, and then none for good.
 struct Numbers {
     given: Arc<AtomicU64>,
+    until: u64,
     _probe: Probe,
 }
 
@@ -681,7 +708,8 @@ impl Stream for Numbers {
     type Item = u64;
 
     fn poll_next(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<u64>> {
-        Poll::Ready(Some(self.given.fetch_add(1, Ordering::Relaxed)))
+        let next = self.given.fetch_add(1, Ordering::Relaxed);
+        if next < self.until { Poll::Ready(Some(next)) } else { Poll::Pending }
     }
 }
 

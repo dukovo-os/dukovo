@@ -1767,15 +1767,17 @@ impl Runtime {
     }
 
     /// Puts `step` at the top of the history, which gives up the window's
-    /// oldest one past the most it keeps.
+    /// oldest ones past the most it keeps.
     fn push_step(&mut self, step: UndoStep) {
         let window = step.window;
         self.history.push(step);
-        let of_window = |step: &UndoStep| step.window == window;
-        if self.history.iter().filter(|step| of_window(step)).count() > MOST_STEPS
-            && let Some(oldest) = self.history.iter().position(of_window)
-        {
-            self.history.remove(oldest);
+        // A step that is still empty undoes nothing yet.
+        let counts = |step: &UndoStep| step.window == window && !step.inverses.is_empty();
+        let over = self.history.iter().filter(|step| counts(step)).count();
+        for _ in MOST_STEPS..over {
+            if let Some(oldest) = self.history.iter().position(counts) {
+                self.take_step(oldest, false);
+            }
         }
     }
 
@@ -2150,7 +2152,17 @@ impl Runtime {
         step: &mut Vec<(Address, Box<dyn AnyCommand>)>,
     ) {
         let Queued {
-            to, command, chain, window, undo, then, priority, reports, after_report, ..
+            to,
+            command,
+            chain,
+            window,
+            undo,
+            inverse,
+            then,
+            priority,
+            reports,
+            after_report,
+            ..
         } = item;
         let reported = reports || after_report;
         // `view` commands record nothing (section 9.5), so their tasks
@@ -2235,7 +2247,9 @@ impl Runtime {
             Some(reason) if then.is_none() => log::info(format_args!("{id} failed: {reason:?}")),
             Some(_) => {}
         }
-        if undo && let Some(reason) = &failed {
+        // What an inverse forwarded runs after them all, so the step is
+        // undone whether or not that fails.
+        if inverse && let Some(reason) = &failed {
             self.stop_replay(reason.clone(), None, queue);
         }
         if !progress.is_empty() {

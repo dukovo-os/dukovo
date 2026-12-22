@@ -427,6 +427,21 @@ fn a_drop_past_the_last_row_of_a_folder_goes_on_the_folder() {
     release(&mut app, at);
     // Before Bravo, the next row, would be beside Alpha, not in it.
     assert_eq!(dropped()[0].place::<u32, ()>(), Place::On(1));
+    let heard = said(&mut app);
+    assert!(heard.iter().any(|words| words == "Moved 1 item to Alpha"), "{heard:?}");
+}
+
+#[test]
+fn a_cell_in_the_selection_carries_the_whole_selection() {
+    let mut app = Shelves::showing(Shown::Grid);
+    app.click(Role::GridCell, "Alpha");
+    app.click_with(Role::GridCell, "Charlie", Modifiers::CTRL);
+    let to = app.middle_of(Role::GridCell, "Bravo");
+    hold(&mut app, Role::GridCell, "Alpha", to);
+    release(&mut app, to);
+    assert_eq!(keys_of(&dropped()[0]), [1, 3]);
+    let heard = said(&mut app);
+    assert!(heard.iter().any(|words| words == "Moved 2 items to Bravo"), "{heard:?}");
 }
 
 #[test]

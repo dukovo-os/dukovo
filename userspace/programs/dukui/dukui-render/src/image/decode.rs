@@ -19,6 +19,7 @@
 
 use std::io::{BufRead, Cursor, Seek};
 use std::num::NonZeroU64;
+use std::panic::{self, AssertUnwindSafe};
 use std::sync::Arc;
 
 use super::exif;
@@ -187,8 +188,7 @@ pub fn probe(bytes: &[u8]) -> Result<Header, ImageError> {
             (width, height, animated)
         }
         Format::Svg => {
-            let tree = svg_tree(bytes)?;
-            let size = tree.size();
+            let size = unless_it_panics(|| Ok(svg_tree(bytes)?.size()))?;
             let (width, height) = svg_size(size.width(), size.height(), None);
             (width, height, false)
         }
@@ -260,7 +260,7 @@ pub(super) fn decode(bytes: &[u8], within: Option<(u16, u16)>) -> Result<Image, 
             return frames.next().ok_or(ImageError::Damaged)?.map(|frame| frame.image().clone());
         }
         Format::WebP => decode_webp(bytes)?,
-        Format::Svg => return decode_svg(bytes, within),
+        Format::Svg => return unless_it_panics(|| decode_svg(bytes, within)),
     };
     decoded.into_image(within)
 }
@@ -648,6 +648,13 @@ fn svg_size(width: f32, height: f32, within: Option<(u16, u16)>) -> (u16, u16) {
         side
     };
     (side(width), side(height))
+}
+
+/// What `work` makes of an SVG, which is damaged where the crates that read
+/// and draw it panic, as they do for a few shapes and filters of extreme
+/// sizes.
+fn unless_it_panics<T>(work: impl FnOnce() -> Result<T, ImageError>) -> Result<T, ImageError> {
+    panic::catch_unwind(AssertUnwindSafe(work)).unwrap_or(Err(ImageError::Damaged))
 }
 
 fn decode_svg(bytes: &[u8], within: Option<(u16, u16)>) -> Result<Image, ImageError> {

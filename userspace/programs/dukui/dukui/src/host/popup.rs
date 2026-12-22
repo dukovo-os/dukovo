@@ -56,9 +56,7 @@ impl WindowHost {
         }
         taken
     }
-}
 
-impl WindowHost {
     /// Takes the screen reader's press on a row of a list a widget shows,
     /// which picks it as the pointer's press does. Returns whether the
     /// request was one.

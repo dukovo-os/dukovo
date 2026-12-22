@@ -262,6 +262,7 @@ impl fmt::Debug for TextInputState {
             .field("autocorrect", &self.autocorrect)
             .field("submit", &self.submit)
             .field("multiline", &self.multiline)
+            .field("composing", &self.composing)
             .field("caret", &self.caret)
             .finish()
     }

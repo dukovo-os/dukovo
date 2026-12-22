@@ -298,6 +298,7 @@ impl AnyWidget for ScrollWidget {
         } else if at_end && !self.coasting.active() {
             self.offset.y = self.limit.y;
         }
+        self.coasting.held_to(self.limit.y);
         // A stretch past an end, and the spring back from it, hold the
         // offset where they put it.
         let down = if self.coasting.active() {

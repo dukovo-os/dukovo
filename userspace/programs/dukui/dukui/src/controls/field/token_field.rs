@@ -42,7 +42,7 @@ use dukui_text::{Laid, TextStyle};
 use dukui_tokens::Token as Ink;
 
 use super::frame::{NATURAL_WIDTH, NoteKind, Notes, PAD_X, PAD_Y, ink, paint_box};
-use super::input::{Input, Outcome, PASTE_MOST, Rules};
+use super::input::{Input, Outcome, PASTE_CUT, PASTE_MOST, Rules};
 use super::suggestions::{
     Keyed, Offered, Suggesting, Suggestion, SuggestionSource, SuggestionsAsk, source_of_tokens,
 };
@@ -392,7 +392,8 @@ impl<K: Clone + PartialEq + From<String> + 'static> TokenWidget<K> {
             .is_none_or(|selection| selection.anchor == 0 && selection.head == 0)
     }
 
-    /// The bad tokens' reasons, one under the field for each reason.
+    /// The notes under the field: one for each of the bad tokens' reasons,
+    /// and one for a paste cut short.
     fn note_texts(&self, env: &Env) -> Vec<(String, NoteKind)> {
         let mut notes: Vec<(String, NoteKind)> = Vec::new();
         for reason in self.chips.iter().filter_map(|chip| chip.token.bad.as_ref()) {
@@ -400,6 +401,9 @@ impl<K: Clone + PartialEq + From<String> + 'static> TokenWidget<K> {
             if !notes.iter().any(|(seen, _)| *seen == words) {
                 notes.push((words, NoteKind::Error));
             }
+        }
+        if self.input.cut {
+            notes.push((env.text(&Text::message(PASTE_CUT)), NoteKind::Warning));
         }
         notes
     }

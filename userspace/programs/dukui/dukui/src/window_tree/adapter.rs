@@ -322,11 +322,8 @@ impl Adapter {
             Role::PopupButton => kit.set_has_popup(HasPopup::Menu),
             _ => {}
         }
-        if let Some(name) = written.name() {
-            kit.set_label(env.text(name));
-        } else if !written.parts().is_empty() {
-            let parts: Vec<String> = written.parts().iter().map(|part| env.text(part)).collect();
-            kit.set_label(parts.join(", "));
+        if let Some(words) = written.words(env) {
+            kit.set_label(words);
         } else if let Some(words) = written.badge_words() {
             kit.set_label(env.text(words));
         }

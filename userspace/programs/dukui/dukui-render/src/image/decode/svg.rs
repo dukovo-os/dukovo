@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The bound on what an SVG's entities expand to, checked before the
-//! file is parsed.
+//! The bounds on an SVG, checked before the file is parsed (`markup`, and
+//! the entities here) and before it is drawn (`cost`).
 //!
 //! `roxmltree`, which `usvg` parses with, expands the entities of a
 //! document's internal DTD wherever they are referenced, and limits how
@@ -18,6 +18,7 @@
 use std::collections::HashMap;
 
 mod cost;
+mod markup;
 
 pub(super) use cost::affordable;
 
@@ -28,10 +29,11 @@ pub(super) const ENTITY_BYTES: usize = 1 << 20;
 /// How deep `roxmltree` follows a reference within references.
 const DEPTH: usize = 10;
 
-/// Whether the entities the SVG `bytes` declares expand, wherever they are
-/// referenced, to at most [`ENTITY_BYTES`].
+/// Whether the SVG `bytes` takes little to parse: its markup is
+/// [`markup::ordinary`], and the entities it declares expand, wherever they
+/// are referenced, to at most [`ENTITY_BYTES`].
 pub(super) fn bounded(bytes: &[u8]) -> bool {
-    expansion(bytes).is_some_and(|bytes| bytes <= ENTITY_BYTES)
+    markup::ordinary(bytes) && expansion(bytes).is_some_and(|bytes| bytes <= ENTITY_BYTES)
 }
 
 /// The bytes every entity reference in `bytes` expands to, each counted

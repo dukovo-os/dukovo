@@ -64,6 +64,7 @@ use super::windows::nanos;
 use super::{Common, WindowHost};
 use crate::access;
 use crate::context;
+use crate::controls::menu;
 use crate::dialog::open_of;
 use crate::element::{Element, ElementKind, IntoElement, Kind, Node};
 use crate::holders::Holders;
@@ -78,10 +79,6 @@ use crate::widget::{
     PopupEvent, Surface, SurfaceKind, UpdateCx,
 };
 use crate::window_tree::{Damaged, Declared, NodeRef, WindowTree, popover_surface};
-
-/// The name of a menu's kind (`controls/menu`), whose surface it is the
-/// content of.
-const MENU: &str = "menu";
 
 /// The index of the first surface layer among the root stack's children:
 /// after the app's view and the dock's slot (`layer::framed`).
@@ -201,7 +198,7 @@ impl Layer {
 
     /// Whether it is a menu.
     fn is_menu(&self) -> bool {
-        self.content.kind.name() == MENU
+        self.content.kind.name() == menu::MENU
     }
 
     /// Whether it goes on showing what its widget shows now, as `surface`:
@@ -787,13 +784,14 @@ impl WindowHost {
 
     /// Ends what was under way behind a modal dialog that has opened, as
     /// the person is kept from it until they answer: a drag, a row about
-    /// to be renamed, and the palette or the emoji picker, whose keys are
-    /// the dialog's now.
+    /// to be renamed, a finger held for a context menu, and the palette or
+    /// the emoji picker, whose keys are the dialog's now.
     pub(super) fn behind_dialog<P: Platform>(&mut self, app: &mut Common<P>) {
         if !std::mem::take(&mut self.surfaces.modal_opened) {
             return;
         }
         self.tree.each_list(|_, list| list.forget_slow_click());
+        self.pointer.held_for_no_menu();
         self.end_drag_behind(app);
         if self.overlay_layer().is_some_and(|layer| self.surfaces.blocked(&[layer])) {
             self.close_overlay_surface(app);

@@ -5,11 +5,15 @@
 //! measured as it comes near the view, and items added above it, move the
 //! rows that show down the content, and never on the screen.
 
+use std::time::Duration;
+
+use dukui_platform::{PointerKind, ScrollPhase};
+
 use super::list;
 use crate::access::Role;
 use crate::element::{Element, IntoElement};
 use crate::layout::{Edge, Vector};
-use crate::testing::TestApp;
+use crate::testing::{Modifiers, TestApp};
 use crate::widget::Length;
 use crate::{Attributes, Commands, Component, Cx, Text, text};
 
@@ -41,12 +45,17 @@ impl Commands for Chat {
     }
 }
 
-/// Messages by number, from the oldest; the even ones are three times as
-/// tall as the odd ones.
+/// Messages by number, from the oldest, each as tall as `height` says.
 struct Messages {
     first: u32,
     end: u32,
     anchor: Edge,
+    height: fn(u32) -> f64,
+}
+
+/// The even messages are three times as tall as the odd ones.
+fn by_turns(number: u32) -> f64 {
+    if number.is_multiple_of(2) { 60.0 } else { 20.0 }
 }
 
 fn numbers(messages: &Messages) -> Vec<u32> {
@@ -61,9 +70,8 @@ impl Component for Messages {
     type Command = Chat;
 
     fn view(&self) -> Element<Chat> {
-        list(numbers, |_: &Messages, number: &u32| {
-            let height = if number.is_multiple_of(2) { 60.0 } else { 20.0 };
-            text(name(*number)).height(Length::Fixed(height))
+        list(numbers, |messages: &Messages, number: &u32| {
+            text(name(*number)).height(Length::Fixed((messages.height)(*number)))
         })
         .row_name(|_: &Messages, number: &u32| name(*number))
         .anchor(self.anchor)
@@ -84,7 +92,8 @@ impl Component for Messages {
 }
 
 fn showing(anchor: Edge) -> TestApp {
-    let mut app = TestApp::showing(Messages { first: 1_000, end: 1_200, anchor });
+    let messages = Messages { first: 1_000, end: 1_200, anchor, height: by_turns };
+    let mut app = TestApp::showing(messages);
     app.resize(400, 300);
     app
 }
@@ -117,6 +126,33 @@ fn rows_measured_above_the_view_never_move_the_rows_under_the_fingers() {
     // measured: its height is reckoned from the rows seen first.
     let mut app = showing(Edge::Bottom);
     scrolled_back(&mut app, 60);
+}
+
+#[test]
+fn a_flick_to_the_top_over_rows_shorter_than_they_were_taken_for_rests_at_the_first() {
+    // The messages in view are 60 high, and so are those above them taken
+    // to be, which are 20 high.
+    let height = |number| if number < 1_190 { 20.0 } else { 60.0 };
+    let messages = Messages { first: 1_160, end: 1_200, anchor: Edge::Bottom, height };
+    let mut app = TestApp::showing(messages);
+    app.resize(400, 300);
+    let at = app.middle_of(Role::List, "Messages");
+    app.pointer(PointerKind::Move, at, Modifiers::NONE);
+    let phases = [ScrollPhase::Begin, ScrollPhase::Update, ScrollPhase::Update, ScrollPhase::End];
+    for (phase, y) in phases.into_iter().zip([-90.0, -90.0, -90.0, 0.0]) {
+        app.pointer(PointerKind::Scroll { x: 0.0, y, precise: true, phase }, at, Modifiers::NONE);
+        app.advance(Duration::from_millis(10));
+    }
+    let mut first = None;
+    for frame in 0..300 {
+        app.advance(Duration::from_millis(16));
+        let tree = app.tree();
+        let mut nodes = tree.order().into_iter().filter_map(|id| tree.node(id));
+        let oldest = nodes.find(|node| node.name == name(1_160));
+        first = oldest.and_then(|node| node.at).map(|at| at[1]);
+        assert!(first.is_none_or(|top| top <= 1), "{first:?}, past the top, at frame {frame}");
+    }
+    assert_eq!(first, Some(0));
 }
 
 #[test]

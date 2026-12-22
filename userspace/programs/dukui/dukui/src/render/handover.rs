@@ -21,6 +21,7 @@ use dukui_platform::event_loop::Waker;
 use dukui_platform::{FrameTiming, WindowId, WindowState};
 use dukui_render::damage::Damage;
 use dukui_render::layer::Change;
+use dukui_render::motion::Motion;
 use dukui_render::scene::Scene;
 
 /// One window's frame, as the UI thread built it.
@@ -111,7 +112,8 @@ fn layer_of(change: &Change) -> Option<dukui_render::layer::LayerId> {
 /// before; a motion drops an older motion of the same property, which
 /// would start at the same frame and so show nothing, but keeps the
 /// velocity it was given if the newer gives none, as a finger's lift
-/// does; a shift is added to one that waits, and stays under a motion
+/// does, unless the newer is a coast, whose target says how fast it goes;
+/// a shift is added to one that waits, and stays under a motion
 /// that comes after it; a jump drops any older change of the property; a
 /// newer order wins.
 pub(crate) fn push(changes: &mut Vec<Change>, change: Change) {
@@ -155,7 +157,8 @@ pub(crate) fn push(changes: &mut Vec<Change>, change: Change) {
             if shifted != 0.0 {
                 changes.push(Change::Shift { layer, property, by: shifted });
             }
-            let velocity = velocity.or(given);
+            let coasts = matches!(motion, Motion::Coast(_));
+            let velocity = velocity.or(given.filter(|_| !coasts));
             changes.push(Change::Animate { layer, property, motion, target, velocity });
         }
         Change::Shift { layer, property, by } => {

@@ -180,13 +180,14 @@ impl Tasks {
         self.live.len()
     }
 
-    /// Takes a task `by` spawned, to start after the batch's frame. What a
-    /// task it replaces handed back and has not run yet never runs.
+    /// Takes a task `by` spawned, to start after the batch's frame. A task
+    /// it replaces ends now, so that what that one handed back and has not
+    /// run yet never runs, in this batch either.
     pub(crate) fn add(&mut self, by: Spawner, task: TaskRecord, out: &mut Outcome) -> TaskId {
         let Spawner { owner, chain, work, priority, joins } = by;
         let TaskRecord { begin, make, key, priority: asked, on_progress, on_end, label, .. } = task;
         if let Some((key, KeyMode::Replacing)) = &key {
-            self.cancel_landing(|landing| landing.has_key(owner, key), &TaskEnd::Replaced, out);
+            self.end_key(owner, key.clone(), &TaskEnd::Replaced, out);
         }
         let priority = task_priority(asked, priority);
         let id = TaskId::new();
@@ -319,9 +320,7 @@ impl Tasks {
         };
     }
 
-    /// Cancels the tasks of `owner` with `key`, for `reason` or DukUI's own:
-    /// those running or waiting behind them, those spawned in this batch,
-    /// which have not begun, and those whose results have not run yet.
+    /// Cancels the tasks of `owner` with `key`, for `reason` or DukUI's own.
     pub(crate) fn cancel_key(
         &mut self,
         owner: Address,
@@ -330,6 +329,13 @@ impl Tasks {
         out: &mut Outcome,
     ) {
         let reason = reason.unwrap_or_else(|| Text::message("dukui-task-stopped"));
+        self.end_key(owner, key, &TaskEnd::Canceled(reason), out);
+    }
+
+    /// Ends the tasks of `owner` with `key` as `end` says: those running or
+    /// waiting behind them, those spawned in this batch, which have not
+    /// begun, and those whose results have not run yet.
+    fn end_key(&mut self, owner: Address, key: ElementKey, end: &TaskEnd, out: &mut Outcome) {
         let not_begun = self.to_start.iter().copied().filter(|id| {
             self.live.get(id).is_some_and(|live| {
                 live.owner == owner && live.key.as_ref().is_some_and(|(its, _)| *its == key)
@@ -340,11 +346,10 @@ impl Tasks {
         if let Some(keyed) = self.keys.remove(&slot) {
             ids.extend([keyed.running, keyed.waiting].into_iter().flatten());
         }
-        let end = TaskEnd::Canceled(reason);
         for id in ids {
             self.cancel(id, Some(end.clone()), out);
         }
-        self.cancel_landing(|landing| landing.has_key(owner, &slot.1), &end, out);
+        self.cancel_landing(|landing| landing.has_key(owner, &slot.1), end, out);
     }
 
     /// Cancels the tasks whose work is over that `which` names, as `end`

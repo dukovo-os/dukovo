@@ -83,18 +83,29 @@ lived for years, so each one is written in safe Rust or sandboxed.
   failing the run.
 - **An SVG is refused by what it would cost, before it is drawn.** An SVG
   of a few kilobytes can ask for any amount of work: its elements are used
-  again through `use`, masks, clip paths, patterns and markers, and each
-  filter, group and mask is drawn in layers of its own. So two counts come
-  first. As the file is read, each element counts every time it is used,
-  with the bytes, gradient stops and dashes read again for it, and a file
-  of more than a million is refused (`usvg` is patched for it, ADR 0182).
-  Then `svg::cost` walks what was read as `resvg` would draw it, at the
-  size it is drawn at, and adds up the pixels of the layers held at once
-  and the steps taken, weighted by what each kind of step was measured to
-  take. More than 128 megapixels of layers is refused, and more steps than
-  a few seconds of one core. A walk is used and not a time limit, so that
-  a picture draws or not alike on every computer, and since `resvg` cannot
-  be stopped part way.
+  again through `use`, masks, clip paths, patterns and markers, each
+  filter, group and mask is drawn in layers of its own, and a few long
+  lines may cross a million times. So it is held to bounds in three steps.
+  First its markup is gone over (`svg::markup`): a file of more than
+  16 MiB, an element with more than 128 attributes, more than 64
+  namespaces or tags nested more than 256 deep is refused, as the XML
+  reader takes time and memory by the square of those. As the file is then
+  read, each element counts every time it is used, with the bytes,
+  gradient stops, dashes and CSS rules read again for it, and a file of
+  more than a million is refused, or one that takes more than ten seconds
+  (`usvg` and `simplecss` are patched for it, ADR 0182). Last, `svg::cost`
+  walks what was read as `resvg` would draw it, at the size it is drawn
+  at, and adds up the pixels held at once and the work, which counts each
+  kind of step as it was measured, and the edges of each path with the
+  places where they may cross. More than 128 megapixels held is refused,
+  and more work than about five seconds of one core for a small picture
+  and up to twenty for the largest. The work is counted and not timed, so
+  that a picture draws or not alike on every computer, and since `resvg`
+  cannot be stopped part way. An estimate this simple may be wrong by two
+  or three times, which leaves a hostile picture a minute at the most, on
+  one of the pool's workers. Where `usvg` or `resvg` panics, as they do
+  for some filters of extreme sizes, the picture is damaged; `tiny-skia`
+  is patched where it panicked in a way that ended the app.
 - **One cache, bounded, per app.** Decoded pictures are kept by source and
   decoded size, 64 MB by default (`App::image_cache(bytes)` sets another).
   Each picture handed to a widget comes with a lease that marks it on

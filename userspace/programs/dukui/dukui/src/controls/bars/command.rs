@@ -47,7 +47,7 @@ use crate::element::{Element, ElementKind, IntoElement, Kind};
 use crate::i18n::Translations;
 use crate::log;
 use crate::render::Painter;
-use crate::text::Text;
+use crate::text::{Parts, Text};
 use crate::widget::{
     AccessCx, AnyWidget, BuildCx, Constraints, Edge, Event, EventCx, Focus, Handled, KeyPhase,
     LayoutCx, PaintCx, PointerButton, PointerPhase, PopupEvent, Surface, SurfaceKind, UpdateCx,
@@ -231,16 +231,21 @@ struct Known {
 }
 
 /// The keys of `specs`, each different from the others: a command's id,
-/// with the choice's label for a radio item, and for a separator the key
-/// of the entry before it, which an entry that comes or goes elsewhere
-/// does not move. A check item's value and a command's target change from
-/// view to view, so they are no part of its key.
+/// with the message or the words of the choice's label for a radio item,
+/// and for a separator the key of the entry before it, which an entry that
+/// comes or goes elsewhere does not move. They are written to disk, so what
+/// changes from view to view or with a translation is no part of them: a
+/// check item's value, a command's target, a label's English and arguments.
 fn keys_of(specs: &[Spec]) -> Vec<String> {
     let mut keys: Vec<String> = Vec::with_capacity(specs.len());
     for spec in specs {
         let mut key = match spec {
             Spec::Command { act, label, check: Check::Radio(_), .. } => {
-                format!("{} {label:?}", act.command.id())
+                let label = label.as_ref().map(|label| match label.parts() {
+                    Parts::Message { id, .. } => id,
+                    Parts::Words(words) => words,
+                });
+                format!("{} {}", act.command.id(), label.unwrap_or_default())
             }
             Spec::Command { act, .. } => act.command.id().to_owned(),
             _ => format!("-{}", keys.last().map_or("", String::as_str)),
@@ -604,6 +609,10 @@ impl AnyWidget for BarWidget {
 
     fn focus(&self) -> Focus {
         Focus::Group
+    }
+
+    fn opens_menu(&self) -> bool {
+        self.kind.name.is_some()
     }
 
     fn surface(&self) -> Option<Surface> {

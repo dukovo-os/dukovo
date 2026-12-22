@@ -305,6 +305,12 @@ pub(crate) trait AnyWidget: Any {
         None
     }
 
+    /// Whether a press of the secondary button on it opens a context menu,
+    /// as a finger held on it then does.
+    fn opens_menu(&self) -> bool {
+        false
+    }
+
     /// The window's answer to [`AnyWidget::menu_ask`]: the menu's entries
     /// with the standard commands settled.
     fn menu_give(&mut self, _entries: Vec<menu::Spec>) {}

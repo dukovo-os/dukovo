@@ -437,7 +437,7 @@ impl TestApp {
 
     /// Has a finger touch or lift at `at`, in the window's points, and
     /// gives the surface it was on, with its corner.
-    fn touch(&mut self, at: (f64, f64), down: bool) -> (WindowId, (f64, f64)) {
+    pub(super) fn touch(&mut self, at: (f64, f64), down: bool) -> (WindowId, (f64, f64)) {
         let engine = self.engine_mut();
         let on = engine.host.shown().surface_at(at).unwrap_or((engine.window(), (0.0, 0.0)));
         self.touch_surface(on, at, down);

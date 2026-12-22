@@ -39,7 +39,7 @@ use super::super::look::{Shown, control_height, from_start, same_act, spoken_sho
 use super::frame::{
     AREA_LINES, NATURAL_WIDTH, NoteKind, Notes, PAD_X, PAD_Y, ink, paint_box, text_box,
 };
-use super::input::{Input, Outcome, PASTE_MOST, Rules, on_one_line};
+use super::input::{Input, Outcome, PASTE_CUT, PASTE_MOST, Rules, on_one_line};
 use super::number::Numbers;
 use super::suggestions::{
     Keyed, Offered, Suggesting, Suggestion, SuggestionSource, SuggestionsAsk, source,
@@ -926,11 +926,15 @@ impl<V: Value> LineWidget<V> {
         self.input.replaced(&self.text);
     }
 
-    /// The note a caps lock or an error adds under the field.
+    /// The notes an error, a paste cut short and the caps lock add under
+    /// the field.
     fn note_texts(&self, env: &Env) -> Vec<(String, NoteKind)> {
         let mut notes = Vec::new();
         if let Some(error) = self.kind.error.as_ref().or(self.refusal.as_ref()) {
             notes.push((env.text(error), NoteKind::Error));
+        }
+        if self.input.cut {
+            notes.push((env.text(&Text::message(PASTE_CUT)), NoteKind::Warning));
         }
         if V::SECRET && self.focused && self.caps_lock {
             notes.push((env.text(&Text::message("dukui-field-caps-lock")), NoteKind::Warning));

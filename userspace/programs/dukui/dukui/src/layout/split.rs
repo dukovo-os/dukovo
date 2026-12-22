@@ -417,8 +417,8 @@ impl Splits {
     }
 
     /// Keeps `change` of the sizes of `key`. A table full of other splits
-    /// gives up the one written longest ago: each layout writes the widths
-    /// it gave, so that split has not been shown for the longest.
+    /// gives up the one written longest ago: each layout marks its split as
+    /// shown, so that split has not been for the longest.
     fn keep(&mut self, key: &ElementKey, change: impl FnOnce(&mut Sizes)) {
         if self.sizes.len() >= MOST_SPLITS && !self.sizes.contains_key(key) {
             let oldest = self.sizes.iter().min_by_key(|(_, (written, _))| *written);

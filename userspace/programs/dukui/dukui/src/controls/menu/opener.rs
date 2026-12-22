@@ -1014,6 +1014,10 @@ impl AnyWidget for ContextWidget {
         self.shell.surface(Some(self.at), false)
     }
 
+    fn opens_menu(&self) -> bool {
+        true
+    }
+
     fn menu_ask(&self) -> Option<Ask> {
         self.shell.ask()
     }

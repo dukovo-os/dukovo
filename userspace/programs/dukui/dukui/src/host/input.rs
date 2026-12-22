@@ -82,7 +82,24 @@ struct Touched {
     long: Option<u64>,
 }
 
+/// The cancel that a widget gets which loses the pointer at `event`, one of
+/// the pointer's.
+fn cancel_of(event: &Event) -> Option<Event> {
+    let Event::Pointer(event) = event else { return None };
+    let time = Duration::from_micros(event.time());
+    let cancel = Pointing::builder(event.kind(), PointerPhase::Cancel, event.position(), time)
+        .of_pointer(event.pointer());
+    Some(Event::Pointer(cancel))
+}
+
 impl Pointer {
+    /// The finger that is down opens no context menu however long it stays.
+    pub(super) fn held_for_no_menu(&mut self) {
+        if let Some(touched) = &mut self.touched {
+            touched.long = None;
+        }
+    }
+
     /// Whether a press holds the pointer, which its widgets keep until
     /// its last button comes up.
     pub(super) fn holds_press(&self) -> bool {
@@ -95,13 +112,10 @@ impl Pointer {
     /// grab), so its release never comes: the press ends here, and the
     /// next press goes where the pointer is (section 16.3).
     fn cancel(&mut self, left: &Event) -> Option<(Vec<NodeRef>, Event)> {
-        let Event::Pointer(left) = left else { return None };
+        let cancel = cancel_of(left)?;
         let chain = self.pressed.take()?;
         self.held.clear();
-        let time = Duration::from_micros(left.time());
-        let cancel = Pointing::builder(left.kind(), PointerPhase::Cancel, left.position(), time)
-            .of_pointer(left.pointer());
-        Some((chain, Event::Pointer(cancel)))
+        Some((chain, cancel))
     }
 
     /// The widgets a press went to, and the cancel they are owed, as a
@@ -225,11 +239,15 @@ impl WindowHost {
         if self.drag_pointer(app, event, at, &widget_event, in_window) {
             return;
         }
-        let mut sent = Vec::new();
+        let mut pressed = self.pointer.pressed.take();
+        let mut sent = pressed
+            .as_mut()
+            .map_or_else(Vec::new, |chain| self.take_from_covered(chain, &widget_event));
+        self.pointer.pressed = pressed;
         let dispatched = match event.kind {
             PointerKind::Leave => {
                 if let Some((chain, cancel)) = self.pointer.cancel(&widget_event) {
-                    sent = self.tree.deliver(&self.tree.find_all(&chain), &cancel).sent;
+                    sent.extend(self.tree.deliver(&self.tree.find_all(&chain), &cancel).sent);
                 }
                 sent.extend(self.hover(&[], event));
                 None
@@ -272,14 +290,14 @@ impl WindowHost {
                 let chain =
                     captured.map_or_else(|| self.hit_at(at), |chain| self.tree.find_all(&chain));
                 let dispatched = self.tree.deliver(&chain, &widget_event);
-                sent = self.hover(&self.hit_at(at), event);
+                sent.extend(self.hover(&self.hit_at(at), event));
                 Some(dispatched)
             }
             PointerKind::Enter | PointerKind::Move => match &self.pointer.pressed {
                 Some(chain) => Some(self.tree.deliver(&self.tree.find_all(chain), &widget_event)),
                 None => {
                     let chain = self.hit_at(at);
-                    sent = self.hover(&chain, event);
+                    sent.extend(self.hover(&chain, event));
                     let dispatched = self.tree.deliver(&chain, &widget_event);
                     self.set_cursor(app, dispatched.cursor.unwrap_or_default());
                     Some(dispatched)
@@ -313,8 +331,15 @@ impl WindowHost {
         self.lay_out(app);
         self.tree.show_ring(false);
         let kept = if down { None } else { self.pointer.touched.take() };
+        let mut sent = Vec::new();
         let (chain, landed) = match kept {
-            Some(kept) => (self.tree.find_all(&kept.chain), kept.at.0),
+            Some(mut kept) => {
+                let (at, _) = kept.at;
+                let lifts = Pointing::builder(Device::Touch, PointerPhase::Up, at, time)
+                    .of_pointer(PointerId::contact(1));
+                sent = self.take_from_covered(&mut kept.chain, &Event::Pointer(lifts));
+                (self.tree.find_all(&kept.chain), at)
+            }
             None => {
                 let Some((layer, corner)) = self.touched_surface(app, window, down) else { return };
                 let text_size = self.tree.env().text_size;
@@ -342,14 +367,32 @@ impl WindowHost {
         let event = Pointing::builder(Device::Touch, phase, landed, time)
             .of_pointer(PointerId::contact(1))
             .of_button(PointerButton::Primary, held);
-        let dispatched = self.tree.deliver(&chain, &Event::Pointer(event));
-        self.send(app, &dispatched.sent);
+        sent.extend(self.tree.deliver(&chain, &Event::Pointer(event)).sent);
+        self.send(app, &sent);
+    }
+
+    /// Takes the pointer from those of `chain`, the widgets a press went
+    /// to, that the view has covered since, as a loading placeholder does:
+    /// `event`, the next of the pointer, reaches them no longer, and they
+    /// get the cancel they are owed. Returns the commands they sent.
+    fn take_from_covered(
+        &mut self,
+        chain: &mut Vec<NodeRef>,
+        event: &Event,
+    ) -> Vec<(Vec<usize>, Act)> {
+        let covered: Vec<_> =
+            chain.iter().filter_map(|node| self.tree.find_covered(node)).collect();
+        let Some(cancel) = cancel_of(event).filter(|_| !covered.is_empty()) else {
+            return Vec::new();
+        };
+        chain.retain(|node| self.tree.find_covered(node).is_none());
+        self.tree.deliver(&covered, &cancel).sent
     }
 
     /// Opens the context menu under a finger held for [`LONG_PRESS`] by
     /// `now`, as a press of the secondary button does (section 16.6): the
     /// widgets lose the touch, whose lift then goes to none. Where there
-    /// is no menu, the touch goes on.
+    /// is no menu, the touch goes on, and no widget has a second press.
     pub(super) fn tick_touch<P: Platform>(&mut self, app: &mut Common<P>, now: u64) {
         let Some(touched) = &mut self.pointer.touched else { return };
         if touched.long.is_none_or(|long| long > now) {
@@ -359,6 +402,9 @@ impl WindowHost {
         let ((at, landed), chain) = (touched.at, touched.chain.clone());
         let time = landed.saturating_add(Duration::from_nanos(long_press()));
         let chain = self.tree.find_all(&chain);
+        if !self.tree.opens_menu(&chain) {
+            return;
+        }
         let of_finger = |phase, button, held: &[PointerButton]| {
             Event::Pointer(
                 Pointing::builder(Device::Touch, phase, at, time)
@@ -389,7 +435,8 @@ impl WindowHost {
     }
 
     /// The pointer moved over the widgets of `chain`: each it left is
-    /// told so. Returns the commands they sent.
+    /// told so, one the view has covered since too. Returns the commands
+    /// they sent.
     fn hover(&mut self, chain: &[Vec<usize>], event: &PointerEvent) -> Vec<(Vec<usize>, Act)> {
         let left = PointerEvent { kind: PointerKind::Leave, ..*event };
         let leave = Event::from_platform(&left, self.tree.env().text_size);
@@ -397,7 +444,7 @@ impl WindowHost {
         let hovered = self.tree.node_refs(chain);
         for was in std::mem::replace(&mut self.pointer.hovered, hovered) {
             if !self.pointer.hovered.contains(&was)
-                && let Some(path) = self.tree.find(&was)
+                && let Some(path) = self.tree.find(&was).or_else(|| self.tree.find_covered(&was))
             {
                 sent.extend(self.tree.deliver(&[path], &leave).sent);
             }

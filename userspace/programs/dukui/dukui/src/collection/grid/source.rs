@@ -139,8 +139,16 @@ impl ListSource for Cells {
         Self::held(snapshot).map_or_else(Vec::new, |held| self.list.selected_indices(&held.items))
     }
 
+    fn item_selected(&self, snapshot: &Snapshot, item: usize) -> bool {
+        Self::held(snapshot).is_some_and(|held| self.list.selected(&held.items, item))
+    }
+
     fn anchor(&self, snapshot: &Snapshot) -> Option<usize> {
         self.list.anchor(&Self::held(snapshot)?.items)
+    }
+
+    fn selection_start(&self) -> Option<ElementKey> {
+        self.list.selection_start()
     }
 
     fn select(&self, snapshot: &Snapshot, gesture: Gesture) -> Option<Act> {
@@ -262,5 +270,13 @@ impl ListSource for Cells {
             Some((first, count)) => first + cell.min(count.saturating_sub(1)),
             None => row,
         }
+    }
+
+    fn row_of(&self, snapshot: &Snapshot, item: usize) -> Option<usize> {
+        Self::held(snapshot)?.rows.row_of(item)
+    }
+
+    fn items(&self, snapshot: &Snapshot) -> usize {
+        Self::held(snapshot).map_or(0, |held| held.items.len)
     }
 }

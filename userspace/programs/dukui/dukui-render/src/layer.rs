@@ -159,7 +159,8 @@ pub enum Change {
     /// A property's new target, which `motion` reaches from the value it
     /// has at the first frame that draws it, moving as fast as it then
     /// moves, or at `velocity` a second where that is given, as when a
-    /// finger lifts.
+    /// finger lifts. A coast given no velocity takes the one that stops it
+    /// at the target.
     Animate {
         /// The layer.
         layer: LayerId,
@@ -285,7 +286,7 @@ impl Layer {
     }
 
     /// Sends `property` to `target` by `motion`, from its value at `time`,
-    /// moving as fast as it moves there or at `velocity`.
+    /// at `velocity`, else as [`Moving::retarget`] does.
     pub(crate) fn animate(
         &mut self,
         property: Property,

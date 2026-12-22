@@ -20,6 +20,7 @@ use dukui_text::Laid;
 
 use crate::Text;
 use crate::layout::{Point, Rect, Size, Vector};
+use crate::window_tree::env::Env;
 
 /// What an element is to the screen reader (section 17.8). Tests name
 /// roles to find elements; a role of a later version breaks no app.
@@ -591,6 +592,16 @@ impl Node {
     /// The names of the parts of a group read as one, which its name is.
     pub(crate) fn parts(&self) -> &[Text] {
         &self.parts
+    }
+
+    /// The words it is known by, in the person's language: its name, or
+    /// the names of its parts where it is a group read as one.
+    pub(crate) fn words(&self, env: &Env) -> Option<String> {
+        if let Some(name) = &self.name {
+            return Some(env.text(name));
+        }
+        let parts: Vec<String> = self.parts.iter().map(|part| env.text(part)).collect();
+        (!parts.is_empty()).then(|| parts.join(", "))
     }
 
     /// Marks it as a list's row, which, read as one, is named by its first

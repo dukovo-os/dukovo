@@ -182,7 +182,7 @@ impl ListWidget {
     /// those keys ask a drag for a copy or a move (section 16.4).
     fn waits_for_lift(&self, gesture: Gesture, index: usize) -> bool {
         let Some(snapshot) = &self.snapshot else { return false };
-        if !self.source.selected(snapshot, index) {
+        if !self.source.item_selected(snapshot, index) {
             return false;
         }
         match gesture {
@@ -254,15 +254,16 @@ impl ListWidget {
             }
             return self.step(cx, step, held);
         }
+        let on = self.cursor.map(|entry| self.folded_into(entry));
         match key.key() {
-            Key::Named(Named::Enter) => match self.cursor {
+            Key::Named(Named::Enter) => match on {
                 Some(Entry::Item(row)) => self.activate(cx, self.item_at(row)),
                 Some(Entry::Header(section)) => self.toggle_fold(cx, section),
                 None => Handled::No,
             },
             // A space within a word being typed goes on with the word.
             Key::Named(Named::Space) if self.find.typing(nanos(key.time())) => self.typed(cx, key),
-            Key::Named(Named::Space) if !held.alt => match self.cursor {
+            Key::Named(Named::Space) if !held.alt => match on {
                 Some(Entry::Item(_)) if self.source.selects() == Selects::Nothing => Handled::No,
                 Some(Entry::Item(row)) => {
                     let index = self.item_at(row);
@@ -310,7 +311,7 @@ impl ListWidget {
         let from = self
             .cursor
             .or_else(|| self.selection_start())
-            .and_then(|entry| self.entries.index_of(entry));
+            .and_then(|entry| self.entries.index_of(self.folded_into(entry)));
         let headers_stop = !matches!(self.source.folds(), Folds::Never);
         let stops = |at: usize| headers_stop || matches!(self.entries.entry(at), Entry::Item(_));
         let target = match (step, from) {
@@ -352,6 +353,13 @@ impl ListWidget {
         Handled::Yes
     }
 
+    /// The header of the section `entry` is in where that is folded, which
+    /// the keys then act on in its place, else `entry`.
+    fn folded_into(&self, entry: Entry) -> Entry {
+        let (Entry::Item(row), None) = (entry, self.entries.index_of(entry)) else { return entry };
+        self.entries.section_of(row).map_or(entry, Entry::Header)
+    }
+
     /// The row the arrows start from while none has the keyboard: the one
     /// of the selection's anchor, or else of its first item, as after the
     /// app restored or set the selection.
@@ -361,12 +369,8 @@ impl ListWidget {
             .source
             .anchor(snapshot)
             .or_else(|| self.source.selected_indices(snapshot).first().copied())?;
-        let row = if self.source.columns() > 1 {
-            (0..snapshot.len).rev().find(|row| self.source.item_of(snapshot, *row, 0) <= item)?
-        } else {
-            item
-        };
-        self.cell = item - self.source.item_of(snapshot, row, 0);
+        let row = self.source.row_of(snapshot, item)?;
+        self.cell = item.saturating_sub(self.source.item_of(snapshot, row, 0));
         Some(Entry::Item(row))
     }
 

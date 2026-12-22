@@ -4,23 +4,25 @@
 //! `text_field`, `search_field` and `text_area`: what each sends, what a
 //! person can do in them, and what the screen reader finds.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use super::{Account, Command, account, node, ran, said, showing};
 use crate::access::Role;
 use crate::clipboard::ClipboardData;
+use crate::controls::field::input::LAID_OUT;
+use crate::testing::TestApp;
 use dukui_platform::ContentPurpose;
 
-fn name_is(app: &mut crate::testing::TestApp) -> String {
+fn name_is(app: &mut TestApp) -> String {
     app.find(Role::TextField, "Name").value()
 }
 
 /// The rows of the name's text as the reader reads them, composition and all.
-fn shown(app: &mut crate::testing::TestApp) -> Vec<String> {
+fn shown(app: &mut TestApp) -> Vec<String> {
     node(app, Role::TextField, "Name").lines
 }
 
-fn clipboard_text(app: &mut crate::testing::TestApp) -> Option<String> {
+fn clipboard_text(app: &mut TestApp) -> Option<String> {
     app.clipboard().and_then(|data| data.as_text().map(str::to_owned))
 }
 
@@ -458,30 +460,25 @@ fn a_drag_offers_the_primary_selection_once_as_it_ends() {
     assert_eq!(offers(&mut window), 1);
 }
 
-/// The median time from a key to its frame, typing at the end of a text
-/// area that holds `lines` lines.
-fn key_in_a_text_area_of(lines: usize) -> Duration {
+/// How many paragraphs a key at the end of a text area that holds `lines`
+/// lines lays out.
+fn laid_out_by_a_key(lines: usize) -> usize {
+    LAID_OUT.set(0);
     let mut app = showing(Account { bio: "A line\n".repeat(lines), ..Account::default() });
     app.click(Role::TextField, "Bio");
     app.press("Ctrl+End");
-    let mut times: Vec<Duration> = (0..15)
-        .map(|_| {
-            let started = Instant::now();
-            app.type_text("x");
-            started.elapsed()
-        })
-        .collect();
-    times.sort();
-    times[times.len() / 2]
+    app.type_text("x");
+    let before = LAID_OUT.get();
+    app.type_text("x");
+    LAID_OUT.get() - before
 }
 
 #[test]
-fn typing_in_a_long_text_area_lays_out_no_more_than_in_a_short_one() {
-    let short = key_in_a_text_area_of(100);
-    let long = key_in_a_text_area_of(5_000);
-    // The whole string still crosses on each key, which costs little
-    // beside shaping every line of it again, seconds in a debug build.
-    assert!(long <= short + Duration::from_secs(1), "{long:?} a key, against {short:?}");
+fn a_key_in_a_long_text_area_lays_out_only_the_line_it_is_in() {
+    for lines in [100, 5_000] {
+        let laid = laid_out_by_a_key(lines);
+        assert!((1..=2).contains(&laid), "{laid} of {lines} lines");
+    }
 }
 
 #[test]
@@ -493,5 +490,10 @@ fn a_paste_into_a_field_keeps_only_its_first_part() {
     app.press("Ctrl+V");
     app.settle();
     assert_eq!(name_is(&mut app).len(), 64 * 1024);
-    assert!(said(&mut app).iter().any(|said| said == "Only the first part was pasted"));
+    let cut = "Only the first part was pasted";
+    assert!(said(&mut app).iter().any(|said| said == cut));
+    let shown = |app: &mut TestApp| app.find(Role::TextField, "Name").place().expect("it shows")[3];
+    let with_note = shown(&mut app);
+    app.type_text("x");
+    assert!(shown(&mut app) < with_note, "the note under the field goes with the next edit");
 }

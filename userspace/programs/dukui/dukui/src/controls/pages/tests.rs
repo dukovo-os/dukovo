@@ -594,13 +594,7 @@ impl Component for Held {
     type Command = Cmd;
 
     fn view(&self) -> Element<Cmd> {
-        // The window asks about the commands its own view holds, not those
-        // of a page built after it, so Back's is held here too.
-        col![
-            button(Cmd::GoTo(vec![Topic::Home])),
-            pages(&[Topic::Home, Topic::Network], Cmd::GoTo, Held::page)
-        ]
-        .into_element()
+        pages(&[Topic::Home, Topic::Network], Cmd::GoTo, Held::page).into_element()
     }
 
     fn run(&mut self, _: Cmd, _: &mut Cx<Held>) {}

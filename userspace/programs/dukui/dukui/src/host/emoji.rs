@@ -61,8 +61,8 @@ struct Open {
     anchor: Rect,
     /// What a pick does.
     purpose: Purpose,
-    /// The serial of the widget that had the focus, which stays its own
-    /// when the view changes while the picker is open.
+    /// The widget that had the focus, which has it again once the picker
+    /// closes, wherever a view that has come since has moved it.
     restore: Option<NodeRef>,
     /// The root's child of the surface the focus was in, which the picker
     /// opens over: a dialog's field's picker is placed against the dialog.

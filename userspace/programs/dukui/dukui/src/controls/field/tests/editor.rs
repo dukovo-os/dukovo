@@ -213,9 +213,12 @@ fn undoing_a_long_run_of_typing_puts_the_caret_where_it_began_and_a_redo_where_i
     app.press("Home");
     app.press("Ctrl+z");
     assert_eq!(text(&mut app, "Notes"), "Notes: ");
-    assert_eq!(selection(&mut app, "Notes"), Some([0, 7, 0, 7]));
+    assert_eq!((caret(&mut app, "Notes"), selection(&mut app, "Notes")), (Some([0, 7]), None));
     app.press("Ctrl+Shift+z");
     assert_eq!(text(&mut app, "Notes").len(), 707);
+    let rows = node(&mut app, Role::TextField, "Notes").lines;
+    let end = [rows.len() as u32 - 1, rows.last().map_or(0, String::len) as u32];
+    assert_eq!(caret(&mut app, "Notes"), Some(end));
 }
 
 #[test]

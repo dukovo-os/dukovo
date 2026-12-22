@@ -630,6 +630,23 @@ fn a_key_in_a_long_text_lays_out_only_the_paragraphs_it_reaches() {
 }
 
 #[test]
+fn a_key_in_a_box_as_tall_as_its_text_lays_out_only_the_paragraph_it_is_in() {
+    let mut text = "A line of a long text\n".repeat(5_000);
+    let shaper = Shaper::new(Fonts::for_tests());
+    let mut layouts = Stacked::new(shaper, TextStyle::body(), Options::default(), None, 1.0);
+    let splice = Splice::default();
+    assert_eq!(layouts.over(&text, &splice).band(0.0..f64::INFINITY).len(), 5_001);
+    for _ in 0..3 {
+        let before = layouts.laid_out();
+        let changes = Changes { changes: vec![Change { range: 5..5, text: "x".to_owned() }] };
+        changes.apply(&mut text);
+        layouts.changed(&text, &changes);
+        assert_eq!(layouts.over(&text, &splice).band(0.0..f64::INFINITY).len(), 5_001);
+        assert_eq!(layouts.laid_out() - before, 1);
+    }
+}
+
+#[test]
 fn many_cursors_follow_as_many_changes_made_elsewhere_at_once() {
     let count = 20_000;
     let text = "ab\n".repeat(count);

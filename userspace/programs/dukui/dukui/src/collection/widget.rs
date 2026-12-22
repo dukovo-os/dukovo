@@ -62,6 +62,19 @@ type Deferred = (fn(usize) -> Gesture, ElementKey);
 /// How many items a list has, and the last one's key.
 type ItemsEnd = (usize, Option<ElementKey>);
 
+/// How many of the rows there were are looked through, at most, for one
+/// near the keyboard's that is still there once its own has left.
+const NEAR_ROWS: usize = 10_000;
+
+/// What has the keyboard, to be found again among other items.
+struct Keyboard {
+    was: Entry,
+    /// Its key: a grid's is its item's, not its row's.
+    key: EntryKey,
+    /// The item at it, or the one after a header.
+    item: Option<usize>,
+}
+
 /// A list's widget.
 pub(crate) struct ListWidget {
     pub(super) source: Rc<dyn ListSource>,
@@ -104,8 +117,8 @@ pub(crate) struct ListWidget {
     pub(super) folded: Vec<ElementKey>,
     pub(crate) find: Find,
     reports: Reports,
-    /// How the items ended when `.on_near_end` last sent, until more have
-    /// arrived or others replaced them.
+    /// How the items end that `.on_near_end` was last sent for, until more
+    /// have arrived.
     near_end_at: Option<ItemsEnd>,
     /// When `.on_scroll` tells the app where the list is next.
     position_told: Told,
@@ -198,6 +211,7 @@ impl ListWidget {
     pub(crate) fn prepare(&mut self, kind: &ListKind, snapshot: &Snapshot) {
         self.restate = false;
         self.reread = false;
+        let started = self.source.selection_start();
         self.source = Rc::clone(&kind.source);
         self.scrolling = kind.scrolling.clone();
         let fresh =
@@ -205,6 +219,7 @@ impl ListWidget {
         if fresh {
             self.read(snapshot.clone());
         }
+        self.follow_selection(started.as_ref());
     }
 
     /// The item the keyboard's cell names in the row `row`.
@@ -290,15 +305,31 @@ impl ListWidget {
         self.texts.clone_from(&filled.texts);
     }
 
+    /// Leaves no row the keyboard's where the app has selected others since
+    /// the selection started at `started`, so that the arrows start from
+    /// them. What the person selects starts at the keyboard's row.
+    fn follow_selection(&mut self, started: Option<&ElementKey>) {
+        let (Some(Entry::Item(row)), Some(snapshot)) = (self.cursor, &self.snapshot) else {
+            return;
+        };
+        let start = self.source.selection_start();
+        let item = self.item_at(row);
+        if start.is_some()
+            && start.as_ref() != started
+            && start.as_ref() != Some(&self.source.item_key(snapshot, item))
+            && !self.source.item_selected(snapshot, item)
+        {
+            self.cursor = None;
+        }
+    }
+
     /// Takes the items `snapshot` holds, keeping the row at the top and
     /// the keyboard's row with their items wherever they moved.
     pub(crate) fn read(&mut self, snapshot: Snapshot) {
         let top = self
             .top_entry()
             .and_then(|(entry, within)| Some((entry, self.entry_key(entry)?, within)));
-        let cursor = self
-            .cursor
-            .and_then(|entry| Some((entry, self.entry_key(entry)?, self.entries.index_of(entry)?)));
+        let keyboard = self.keyboard();
         let first = self.snapshot.is_none();
         let resized = self.snapshot.as_ref().is_none_or(|last| last.len != snapshot.len);
         // Changed items forget every measured height, but for the rows at
@@ -309,7 +340,7 @@ impl ListWidget {
                 None => self.entries.reset(snapshot.len),
             }
         }
-        self.snapshot = Some(snapshot);
+        let last = self.snapshot.replace(snapshot);
         self.find_marked(true);
         self.read_sections(first);
         self.settle_zoom();
@@ -324,21 +355,14 @@ impl ListWidget {
             // a list to its end nor away from it.
             self.limit = (self.limit + self.offset - before).max(0.0);
         }
-        // A row that takes the place of the keyboard's, as after Delete,
-        // takes the keyboard without being selected, so the next arrow
-        // goes on from there, as in a file manager: Down to the row after
-        // it.
-        self.cursor = cursor
-            .and_then(|(was, key, at)| self.find_since(&key, was).or_else(|| self.item_near(at)));
-        self.keep_renaming();
-        let Some(snapshot) = &self.snapshot else { return };
-        // More items end somewhere else, and so do ones that replaced those
-        // there were, however few they are. An item gone from among them
-        // leaves the end where it was.
-        let (len, last) = self.items_end(snapshot);
-        if self.near_end_at.as_ref().is_some_and(|(was, end)| len > *was || last != *end) {
-            self.near_end_at = None;
+        self.cursor = None;
+        if let Some(keyboard) = keyboard {
+            self.keep_keyboard(&keyboard, last.as_ref());
         }
+        self.keep_renaming();
+        self.near_end_at =
+            self.near_end_at.take().and_then(|told| self.told_end(told, last.as_ref()));
+        let Some(snapshot) = &self.snapshot else { return };
         // A selected key the items lost leaves the selection before the
         // frame shows (section 13.1).
         if let Some(pruned) = self.source.pruned(snapshot) {
@@ -349,9 +373,81 @@ impl ListWidget {
         }
     }
 
+    /// What has the keyboard, before other items are read.
+    fn keyboard(&self) -> Option<Keyboard> {
+        let (was, snapshot) = (self.cursor?, self.snapshot.as_ref()?);
+        Some(match was {
+            Entry::Item(row) => {
+                let item = self.item_at(row);
+                let key = EntryKey::Item(self.source.item_key(snapshot, item));
+                Keyboard { was, key, item: Some(item) }
+            }
+            Entry::Header(_) => {
+                let below = self.entries.index_of(was).and_then(|at| self.item_near(at));
+                let item = below.and_then(|entry| match entry {
+                    Entry::Item(row) => Some(self.source.item_of(snapshot, row, 0)),
+                    Entry::Header(_) => None,
+                });
+                Keyboard { was, key: self.entry_key(was)?, item }
+            }
+        })
+    }
+
+    /// Gives the keyboard to the row of what had it, or, where that left,
+    /// to the first of the rows below it in `last`, the items there were,
+    /// that is still there, or else of those above it. A row that takes the
+    /// keyboard so, as after Delete, is not selected, and the next arrow
+    /// goes on from there, as in a file manager. Where nothing is left of
+    /// the items there were, no row has the keyboard.
+    fn keep_keyboard(&mut self, keyboard: &Keyboard, last: Option<&Snapshot>) {
+        let Some(snapshot) = &self.snapshot else { return };
+        let source = &self.source;
+        let kept = match (&keyboard.key, keyboard.was) {
+            (EntryKey::Item(key), Entry::Item(row)) if source.columns() == 1 => {
+                source.position_since(snapshot, key, row)
+            }
+            (EntryKey::Item(key), _) => source.item_position(snapshot, key),
+            (EntryKey::Header(_), _) => {
+                self.cursor = self.find_key(&keyboard.key);
+                None
+            }
+        };
+        if self.cursor.is_some() {
+            return;
+        }
+        let near = || {
+            let (last, from) = (last?, keyboard.item?);
+            let count = source.items(last);
+            (from..count)
+                .chain((0..from.min(count)).rev())
+                .take(NEAR_ROWS)
+                .filter_map(|at| source.item_position(snapshot, &source.item_key(last, at)))
+                .find(|item| {
+                    let row = source.row_of(snapshot, *item).map(Entry::Item);
+                    row.is_some_and(|row| self.entries.index_of(row).is_some())
+                })
+        };
+        let Some(item) = kept.or_else(near) else { return };
+        let Some(row) = source.row_of(snapshot, item) else { return };
+        self.cell = item.saturating_sub(source.item_of(snapshot, row, 0));
+        self.cursor = Some(Entry::Item(row));
+    }
+
+    /// The end that `.on_near_end` was sent for, once other items were read
+    /// than `last`: none where more have arrived since, or others stand at
+    /// the end. Items that only went leave it told.
+    fn told_end(&self, (count, end): ItemsEnd, last: Option<&Snapshot>) -> Option<ItemsEnd> {
+        let now = self.items_end(self.snapshot.as_ref()?);
+        let stood = |key: &ElementKey| {
+            now.1 == end || last.is_some_and(|last| self.source.item_position(last, key).is_some())
+        };
+        (now.0 <= count && now.1.as_ref().is_none_or(stood)).then_some(now)
+    }
+
     fn items_end(&self, snapshot: &Snapshot) -> ItemsEnd {
-        let last = snapshot.len.checked_sub(1).map(|at| self.source.key(snapshot, at));
-        (snapshot.len, last)
+        let items = self.source.items(snapshot);
+        let last = items.checked_sub(1).map(|at| self.source.item_key(snapshot, at));
+        (items, last)
     }
 
     /// Sets the sections the snapshot names, each folded or not.
@@ -714,6 +810,7 @@ impl ListWidget {
         {
             self.move_to(self.entries.top(at) + within);
         }
+        self.coasting.held_to(self.limit);
         if !self.coasting.active() {
             self.offset = self.offset.clamp(0.0, self.limit);
         }

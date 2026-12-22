@@ -103,3 +103,96 @@ fn shapes_used_again_and_again_are_refused_by_their_work() {
     assert!(affordable(dashed));
     assert!(!affordable(&dashed.repeat(500)));
 }
+
+#[test]
+fn a_line_is_counted_with_its_dashes_and_its_corners() {
+    let line = |width: &str, more: &str, d: &str| {
+        affordable(&format!(
+            r#"<path fill="none" stroke="red" stroke-width="{width}" {more} d="{d}"/>"#
+        ))
+    };
+    let across = "M0 0L512 512";
+    assert!(line("500", r#"stroke-dasharray="4""#, across));
+    assert!(!line("500", r#"stroke-dasharray=".02""#, across));
+    let corners = |count| format!("M200 200{}", "h.1v.1h-.1v-.1".repeat(count));
+    for join in ["round", "miter"] {
+        let join = format!(r#"stroke-linejoin="{join}""#);
+        assert!(line("40", &join, &corners(20)));
+        assert!(!line("400", &join, &corners(20_000)));
+    }
+    let ends = "M200 200h.1".repeat(50_000);
+    assert!(!line("400", r#"stroke-linecap="round""#, &ends));
+}
+
+#[test]
+fn a_shape_is_counted_by_the_edges_in_each_row_and_where_they_cross() {
+    // Slivers of a quarter of a pixel side by side, over and over.
+    let slivers = |step: f64| {
+        let each = |at: u32| format!("M{} 0V512h.05V0z", f64::from(at) * step);
+        (0..(512.0 / step) as u32).map(each).collect::<Vec<_>>().concat()
+    };
+    let filled = |d: &str| affordable(&format!(r#"<path fill="red" d="{d}"/>"#));
+    assert!(filled(&slivers(4.0)));
+    assert!(!filled(&slivers(0.125).repeat(8)));
+    let crossing = "L0 512L512 0L0 0L512 512";
+    assert!(filled(&format!("M0 0{}", crossing.repeat(100))));
+    assert!(!filled(&format!("M0 0{}", crossing.repeat(20_000))));
+    // A recording's outline of many points goes by each row a few times.
+    let point = |at: u32| format!("L{} {}", f64::from(at) / 40.0, 256 + at * 7919 % 97);
+    let chart = (0..20_000).map(point).collect::<Vec<_>>().concat();
+    assert!(filled(&format!("M0 512{chart}")));
+}
+
+#[test]
+fn a_fill_is_counted_by_what_each_of_its_pixels_takes() {
+    let filled = |paint: &str, times: usize| {
+        let shape = r#"<rect width="512" height="512" fill="url(#p)"/>"#.repeat(times);
+        affordable(&format!("<defs>{paint}</defs>{shape}"))
+    };
+    let turned = r#"<pattern id="p" patternUnits="userSpaceOnUse" width="64" height="64"
+        patternTransform="rotate(9)"><path d="M0 0H9V9z"/></pattern>"#;
+    assert!(filled(turned, 100));
+    assert!(!filled(turned, 1000));
+    let gradient = |stops: usize| {
+        let stop =
+            |at: usize| format!(r##"<stop offset="{at}e-4" stop-color="#{:06x}"/>"##, at * 99);
+        let stops = (0..stops).map(stop).collect::<Vec<_>>().concat();
+        format!(r#"<linearGradient id="p">{stops}</linearGradient>"#)
+    };
+    assert!(filled(&gradient(4), 1000));
+    assert!(!filled(&gradient(4000), 10));
+    let clip = |times: usize| format!(r#"<clipPath id="c">{}</clipPath>"#, FULL.repeat(times));
+    assert!(affordable(&with(&clip(1000), r#"clip-path="url(#c)""#)));
+    assert!(!affordable(&with(&clip(5000), r#"clip-path="url(#c)""#)));
+}
+
+#[test]
+fn a_picture_a_filter_draws_beside_its_place_counts_too() {
+    let nested = format!(
+        "{}{}",
+        r#"<g opacity=".9"><rect x="-512" width="511" height="512"/>"#.repeat(100),
+        "</g>".repeat(100),
+    );
+    let drawn = |content: &str| {
+        let filter = r##"<filter id="f" filterUnits="userSpaceOnUse" width="512" height="512">
+            <feImage href="#i" x="511" width="1" height="512"/></filter>"##;
+        let definitions = format!(r#"<g id="i">{content}</g>{filter}"#);
+        affordable_at(2880, &with(&definitions, r#"filter="url(#f)""#))
+    };
+    assert!(drawn(FULL));
+    assert!(!drawn(&nested));
+}
+
+#[test]
+fn a_curve_enlarged_past_what_its_line_can_be_worked_out_for_is_refused() {
+    let circle = |by: &str, line: &str| {
+        affordable(&format!(r#"<circle r="100" transform="scale({by})" stroke="red" {line}/>"#))
+    };
+    for line in [r#"stroke-width="1""#, r#"stroke-width="1e-9" stroke-dasharray="100""#] {
+        assert!(circle("100", line), "{line}");
+        assert!(!circle("1e5", line), "{line}");
+    }
+    assert!(circle("1e5", r#"stroke-width="1e-9""#), "a line this thin has no outline");
+    let straight = r#"<path d="M0 0H9V9" fill="none" transform="scale(1e5)" stroke="red"/>"#;
+    assert!(affordable(straight));
+}

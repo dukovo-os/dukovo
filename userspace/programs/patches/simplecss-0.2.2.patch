@@ -7,6 +7,174 @@ and columns of the text up to it for that error, which it then drops. So
 a style sheet of a megabyte took minutes. This gives an error the byte it
 is at in place of its line and column.
 
+A selector of forty parts that match and one that does not was tried from
+each element around the one it is compared with, in every way there is, so
+two kilobytes took hours. This takes the nearest element that each run of
+parts matches, which leaves the most elements to the parts before it, and
+says how many parts it compared, for a caller that counts them.
+
+A rule with many selectors became one rule for each, with a copy of all
+its declarations. The rules now share them.
+
+diff -ruN a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -56,6 +56,7 @@
+ 
+ extern crate alloc;
+ 
++use alloc::rc::Rc;
+ use alloc::vec::Vec;
+ use core::fmt;
+ 
+@@ -195,8 +196,8 @@
+ pub struct Rule<'a> {
+     /// A rule selector.
+     pub selector: Selector<'a>,
+-    /// A rule declarations.
+-    pub declarations: Vec<Declaration<'a>>,
++    /// A rule declarations, which all the rules of a list of selectors share.
++    pub declarations: Rc<[Declaration<'a>]>,
+ }
+ 
+ /// A style sheet.
+@@ -260,7 +261,7 @@
+     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+         for (i, rule) in self.rules.iter().enumerate() {
+             write!(f, "{} {{ ", rule.selector)?;
+-            for dec in &rule.declarations {
++            for dec in rule.declarations.iter() {
+                 write!(f, "{}:{}", dec.name, dec.value)?;
+                 if dec.important {
+                     write!(f, " !important")?;
+@@ -323,7 +324,7 @@
+         if let Some(selector) = selector {
+             rules.push(Rule {
+                 selector,
+-                declarations: Vec::new(),
++                declarations: Rc::default(),
+             });
+         }
+ 
+@@ -339,9 +340,9 @@
+ 
+     s.try_consume_byte(b'{');
+ 
+-    let declarations = consume_declarations(s)?;
++    let declarations = Rc::from(consume_declarations(s)?);
+     for rule in rules.iter_mut().skip(start_rule_idx) {
+-        rule.declarations = declarations.clone();
++        rule.declarations = Rc::clone(&declarations);
+     }
+ 
+     s.try_consume_byte(b'}');
+diff -ruN a/src/selector.rs b/src/selector.rs
+--- a/src/selector.rs
++++ b/src/selector.rs
+@@ -161,6 +161,12 @@
+ 
+     /// Checks that the provided element matches the current selector.
+     pub fn matches<E: Element>(&self, element: &E) -> bool {
++        self.matches_counted(element, &mut 0)
++    }
++
++    /// Checks that the provided element matches the current selector, and
++    /// adds to `steps` how many parts of the selector it compared.
++    pub fn matches_counted<E: Element>(&self, element: &E, steps: &mut usize) -> bool {
+         assert!(!self.components.is_empty(), "selector must not be empty");
+         assert_eq!(
+             self.components[0].combinator,
+@@ -168,48 +174,54 @@
+             "the first component must not have a combinator"
+         );
+ 
+-        self.matches_impl(self.components.len() - 1, element)
+-    }
+-
+-    fn matches_impl<E: Element>(&self, idx: usize, element: &E) -> bool {
+-        let component = &self.components[idx];
+-
+-        if !match_selector(&component.selector, element) {
+-            return false;
++        let mut run = self.matches_run(self.components.len() - 1, element, steps);
++        // The nearest ancestor a run matches leaves the most ancestors to the
++        // runs before it, so no farther one has to be tried.
++        while let Some((first, mut parent)) = run {
++            if self.components[first].combinator == Combinator::None {
++                return true;
++            }
++            run = None;
++            while let Some(ancestor) = parent {
++                run = self.matches_run(first - 1, &ancestor, steps);
++                if run.is_some() {
++                    break;
++                }
++                parent = ancestor.parent_element();
++            }
+         }
+ 
+-        match component.combinator {
+-            Combinator::Descendant => {
+-                let mut parent = element.parent_element();
+-                while let Some(e) = parent {
+-                    if self.matches_impl(idx - 1, &e) {
+-                        return true;
+-                    }
+-
+-                    parent = e.parent_element();
+-                }
++        false
++    }
+ 
+-                false
++    /// Checks a run of components with only child and sibling combinators
++    /// between them, of which the one at `idx` is the last, against `element`
++    /// and those before and above it. Returns the index of the run's first
++    /// component, and the parent of the element that matches it.
++    fn matches_run<E: Element>(
++        &self,
++        mut idx: usize,
++        element: &E,
++        steps: &mut usize,
++    ) -> Option<(usize, Option<E>)> {
++        let mut before: Option<E> = None;
++        loop {
++            let element = before.as_ref().unwrap_or(element);
++            let component = &self.components[idx];
++            *steps += 1 + component.selector.subselectors.len();
++            if !match_selector(&component.selector, element) {
++                return None;
+             }
+-            Combinator::Child => {
+-                if let Some(parent) = element.parent_element() {
+-                    if self.matches_impl(idx - 1, &parent) {
+-                        return true;
+-                    }
+-                }
+ 
+-                false
+-            }
+-            Combinator::AdjacentSibling => {
+-                if let Some(prev) = element.prev_sibling_element() {
+-                    if self.matches_impl(idx - 1, &prev) {
+-                        return true;
+-                    }
++            let next = match component.combinator {
++                Combinator::Child => element.parent_element()?,
++                Combinator::AdjacentSibling => element.prev_sibling_element()?,
++                Combinator::Descendant | Combinator::None => {
++                    return Some((idx, element.parent_element()));
+                 }
+-
+-                false
+-            }
+-            Combinator::None => true,
++            };
++            before = Some(next);
++            idx -= 1;
+         }
+     }
+ }
 diff -ruN a/src/stream.rs b/src/stream.rs
 --- a/src/stream.rs
 +++ b/src/stream.rs

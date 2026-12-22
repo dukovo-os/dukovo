@@ -10,13 +10,14 @@ use std::time::{Duration, Instant};
 
 use dukui_platform::{Button, PointerKind};
 
-use super::{List, Move, Place, Selection, SelectionChange, Visible, list};
+use super::{List, Move, Place, Selection, SelectionChange, Visible, list, table, table_column};
 use crate::access::{Action, Role};
 use crate::controls::button;
 use crate::element::{Element, IntoElement};
 use crate::key::ElementKey;
 use crate::layout::Vector;
 use crate::testing::{Modifiers, TestApp};
+use crate::widget::Length;
 use crate::{Attributes, Commands, Component, Cx, Keys, Text, col, text};
 
 thread_local! {
@@ -65,10 +66,12 @@ enum Note {
     SelectAll,
     /// Adds the note after the last.
     Add,
-    /// Keeps only the first notes of this number.
-    Keep(u32),
+    /// Shows this many other notes, from 1001 on, as another folder's.
+    Other(u32),
     /// Selects the note, as the app does.
     Pick(u32),
+    /// Drops the selected notes, as Delete does.
+    Delete,
 }
 
 impl Commands for Note {
@@ -86,8 +89,9 @@ impl Commands for Note {
             Note::Reveal(_) => "note.reveal",
             Note::SelectAll => "note.select-all",
             Note::Add => "note.add",
-            Note::Keep(_) => "note.keep",
+            Note::Other(_) => "note.other",
             Note::Pick(_) => "note.pick",
+            Note::Delete => "note.delete",
         }
     }
 
@@ -284,7 +288,11 @@ impl Component for Notes {
             Note::NearEnd => HELD.with_borrow_mut(|held| held.near_end += 1),
             Note::Reveal(id) => cx.reveal("notes", id),
             Note::SelectAll => self.selection.select_all(),
-            Note::Keep(count) => self.ids = (1..=count).collect(),
+            Note::Other(count) => self.ids = (1_001..=1_000 + count).collect(),
+            Note::Delete => {
+                let kept = self.ids.iter().filter(|id| !self.selection.contains(id));
+                self.ids = kept.copied().collect();
+            }
             Note::Pick(id) => self.selection.select(id),
             Note::Add => {
                 let next = self.ids.len() as u32 + 1;
@@ -786,16 +794,18 @@ fn the_end_coming_near_is_told_again_after_a_shorter_list_replaced_the_items() {
     app.press("End");
     assert_eq!(held().near_end, 1);
     // As another folder's fewer messages do.
-    app.run(Note::Keep(100));
+    app.run(Note::Other(100));
     app.settle();
     // The view, far past the new end, is at once at the end of the 100.
     assert_eq!(held().near_end, 2, "not told near the end of the 100 that replaced them");
     app.press("Home");
     app.press("End");
     assert_eq!(held().near_end, 2, "told once for them");
-    app.run(Note::Hide(50));
-    app.settle();
-    assert_eq!(held().near_end, 2, "one that goes from among them brings no other end near");
+    for gone in [1_050, 1_100] {
+        app.run(Note::Hide(gone));
+        app.settle();
+        assert_eq!(held().near_end, 2, "one that goes brings no other end near");
+    }
 }
 
 #[test]
@@ -807,6 +817,59 @@ fn the_row_that_takes_a_removed_row_s_place_takes_the_keyboard() {
     assert_eq!(selected(&mut app), [0; 0], "nothing is selected for the person");
     app.press("Down");
     assert_eq!(selected(&mut app), [7], "on from Note 6, which is where Note 5 was");
+}
+
+#[test]
+fn the_keyboard_goes_to_the_row_below_the_last_of_several_that_are_removed() {
+    let mut app = showing(10, Options::default());
+    app.click(Role::ListItem, "Note 3");
+    app.click_with(Role::ListItem, "Note 7", Modifiers::SHIFT);
+    app.run(Note::Delete);
+    app.press("Down");
+    assert_eq!(selected(&mut app), [9], "on from Note 8, the first left below them");
+    app.click(Role::ListItem, "Note 8");
+    app.click_with(Role::ListItem, "Note 10", Modifiers::SHIFT);
+    app.run(Note::Delete);
+    app.press("Up");
+    assert_eq!(selected(&mut app), [1], "on from Note 2, the last left above them");
+}
+
+#[test]
+fn the_arrows_start_from_what_the_app_selects_after_the_person_clicked_elsewhere() {
+    let mut app = showing(100, Options::default());
+    app.click(Role::ListItem, "Note 5");
+    app.run(Note::Pick(40));
+    app.press("Down");
+    assert_eq!(selected(&mut app), [41]);
+    // The keyboard's row stays where the person themself left it
+    // unselected.
+    app.press("Ctrl+Down");
+    app.press("Down");
+    assert_eq!(selected(&mut app), [43]);
+}
+
+#[test]
+fn no_row_has_the_keyboard_once_other_items_have_replaced_them_all() {
+    let mut app = showing(100, Options::default());
+    app.click(Role::ListItem, "Note 5");
+    app.run(Note::Other(100));
+    app.press("Down");
+    assert_eq!(selected(&mut app), [1_001]);
+}
+
+#[test]
+fn the_keyboard_s_row_is_its_own_again_once_the_app_unfolds_its_section() {
+    let options =
+        Options { sections: true, collapsible: true, app_folds: true, ..Options::default() };
+    let mut app = showing(30, options);
+    app.click(Role::ListItem, "Note 5");
+    app.run(Note::Folded(Keys::from([0])));
+    app.press("Enter");
+    assert!(held().opened.is_empty(), "a note the person does not see opened");
+    app.settle();
+    assert!(held().folded.is_empty(), "Enter unfolds the section");
+    app.press("Down");
+    assert_eq!(selected(&mut app), [6]);
 }
 
 #[test]
@@ -999,6 +1062,8 @@ impl Commands for Many {
 struct Million {
     items: Keys<Counted>,
     selection: Selection<Counted>,
+    /// Shown in a table, not a list.
+    table: bool,
 }
 
 impl Million {
@@ -1011,6 +1076,14 @@ impl Component for Million {
     type Command = Many;
 
     fn view(&self) -> Element<Many> {
+        if self.table {
+            let names = |_: &Million, item: &Counted| text(format!("Item {}", item.0));
+            let name = table_column(Text::verbatim("Name"), names).width(Length::Fill).id("name");
+            return table(Million::items, [name])
+                .selection(&self.selection, Many::Select)
+                .accessible_name(Text::verbatim("Items"))
+                .into_element();
+        }
         list(Million::items, |_: &Million, item: &Counted| text(format!("Item {}", item.0)))
             .selection(&self.selection, Many::Select)
             .accessible_name(Text::verbatim("Items"))
@@ -1034,9 +1107,23 @@ impl Component for Million {
 }
 
 #[test]
+fn a_change_among_a_million_rows_of_a_table_costs_work_for_the_change_alone() {
+    let items: Keys<Counted> = (0..1_000_000).map(Counted).collect();
+    let mut app = TestApp::showing(Million { items, selection: Selection::default(), table: true });
+    app.resize(400, 300);
+    app.click(Role::RowHeader, "Item 5");
+    KEY_WORK.with(|work| work.set([0; 3]));
+    app.run(Many::Insert(3));
+    let [hashes, comparisons, clones] = KEY_WORK.with(Cell::get);
+    assert!(hashes + comparisons + clones < 6_000, "{hashes}, {comparisons}, {clones}");
+    assert!(app.find(Role::RowHeader, "Item 5").place().is_some());
+}
+
+#[test]
 fn a_million_items_changed_under_a_selection_cost_work_for_the_change_alone() {
     let items: Keys<Counted> = (0..1_000_000).map(Counted).collect();
-    let mut app = TestApp::showing(Million { items, selection: Selection::default() });
+    let mut app =
+        TestApp::showing(Million { items, selection: Selection::default(), table: false });
     app.resize(400, 300);
     app.click(Role::ListItem, "Item 7");
     app.click_with(Role::ListItem, "Item 5", Modifiers::CTRL);
