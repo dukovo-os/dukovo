@@ -206,6 +206,8 @@ pub struct Card {
     /// Where its family keeps the addresses it takes besides its own: none
     /// on a chip in the chipset, whose management engine shares them.
     filters: Option<&'static shared::Filters>,
+    /// The cage for a module, on an 82599 that has one.
+    cage: Option<ixgbe::Cage>,
     /// The register that unmasks the vector for room to send, on a card
     /// with lanes.
     unmask_room: usize,
@@ -248,6 +250,7 @@ impl Card {
             ops,
             pch: None,
             filters: None,
+            cage: None,
             unmask_room: 0,
             errors: Errors::default(),
             stopped: false,
@@ -256,7 +259,7 @@ impl Card {
 
     /// The card's jack, if anything of it can be told or read.
     pub fn jack(&self) -> Option<Jack> {
-        Some(Jack::new(&self.regs, self.ops.ledctl?))
+        Some(Jack::new(&self.regs, self.ops.ledctl?, self.cage))
     }
 }
 

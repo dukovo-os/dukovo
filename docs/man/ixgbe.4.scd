@@ -10,13 +10,28 @@ ixgbe - Intel's 82599, X540 and X550 10 gigabit Ethernet cards
 # DESCRIPTION
 
 Intel's 82599 (SFP+ and KX4), X540 and X550 (10GBASE-T) controllers,
-with advanced descriptors and an MSI for everything. The link is the
-NVM's: the X540's and X550's PHYs negotiate it by themselves, and the
-82599 is asked to negotiate it again as its NVM set it up, which brings
-up direct-attach cables and most SFP+ modules; the sequences some
-modules need are not run yet. On the X540 and X550 the card is reset
+with advanced descriptors. The link of the X540 and X550 is the NVM's,
+and their PHYs negotiate it by themselves. On those two the card is reset
 with the semaphore of the PHY the firmware shares held, as Intel's
 datasheets say.
+
+# SFP+ MODULES
+
+An 82599 with cages takes every SFP and SFP+ module and direct-attach
+cable, whoever made it. At the start, and about a second after one is put
+in, the driver reads what the module is, runs the sequence the card's NVM
+has for that kind, turns the laser on and sets the link to 10 Gb/s, or to
+1 Gb/s for a 1 gigabit module. A module or cable of both speeds is tried
+at 10 Gb/s and then at 1 Gb/s while the link is down: when the signal
+changes, and every ten seconds. The log says what was found once:
+
+```
+Net: net0: a 10GBASE-SR module from Example Optics, part EX-85-03 in its cage
+```
+
+If something could not be done, such as when the NVM has no sequence for
+the kind, the same line ends with it, and the link is set all the same.
+*network*(8)'s _optics_ shows the module's memory, with what it measures.
 
 The kernel finds the card on the PCI bus as it starts, resets it and
 gives it an interface, *net0*, *net1*... in the order the cards were
@@ -35,4 +50,4 @@ error is left stopped, and the log says so.
 
 # SEE ALSO
 
-*igb*(4), *e1000*(4), *ip*(8), *netd*(8)
+*igb*(4), *e1000*(4), *ip*(8), *netd*(8), *network*(8)

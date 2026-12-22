@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! The jacks of the machine's cards (ADR 0678): the module in a cage, which
-//! is read when somebody asks, and the lights, which blink for a while so
-//! that a person at the rack finds the port.
+//! is read when somebody asks and tended for its driver, and the lights,
+//! which blink for a while so that a person at the rack finds the port.
 //!
 //! A jack has a lock of its own, which nothing that sends or receives takes:
 //! a module takes tens of milliseconds to read.
@@ -22,6 +22,8 @@ use crate::sched;
 
 /// How long the lights are on, and then off, as they blink.
 const HALF_NS: u64 = 250_000_000;
+/// How often a cage is seen to.
+const TEND_NS: u64 = 1_000_000_000;
 
 /// A card's jack.
 pub struct Jack {
@@ -34,6 +36,8 @@ pub struct Jack {
     until: AtomicU64,
     /// When they change next.
     next: AtomicU64,
+    /// When the cage is seen to next.
+    tend_at: AtomicU64,
 }
 
 impl Jack {
@@ -43,8 +47,8 @@ impl Jack {
         let is_cage = jack.is_cage();
         let has_lights = jack.light(Light::Usual).is_ok();
         let driver: Box<dyn radix_nic::Jack, Kmalloc> = Box::try_new_in(jack, kmalloc()).ok()?;
-        let (until, next) = (AtomicU64::new(0), AtomicU64::new(0));
-        Some(Jack { driver: Mutex::new(driver), is_cage, has_lights, until, next })
+        let (until, next, tend_at) = Default::default();
+        Some(Jack { driver: Mutex::new(driver), is_cage, has_lights, until, next, tend_at })
     }
 
     /// Whether modules go in it, which [`Jack::module`] reads.
@@ -88,6 +92,22 @@ impl Interface {
             info!("Net: the lights of {} blink", self.name);
         }
         Ok(())
+    }
+
+    /// Has its cage's driver see to a module put in or taken out, about
+    /// once a second: for its thread, which holds no lock, as the driver may
+    /// sleep.
+    pub(super) fn tend_cage(&self) {
+        let Some(jack) = self.jack.get().filter(|jack| jack.is_cage()) else { return };
+        let now = sched::now_ns();
+        if now < jack.tend_at.load(Ordering::Relaxed) {
+            return;
+        }
+        jack.tend_at.store(now + TEND_NS, Ordering::Relaxed);
+        let found = jack.driver.lock().tend(&mut |us| delay(us));
+        if let Some(module) = found {
+            info!("Net: {}: {module} in its cage", self.name);
+        }
     }
 
     /// Changes the lights of its card if they blink and it is time: for its

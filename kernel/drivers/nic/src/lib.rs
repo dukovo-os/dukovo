@@ -37,7 +37,7 @@ mod jack;
 pub mod link;
 mod spread;
 
-pub use jack::{Delay, Jack, Light, MODULE, read_module};
+pub use jack::{Delay, Jack, Light, MODULE, Module, read_module};
 pub use spread::Spread;
 
 /// The bytes of a frame's slot: an Ethernet frame of up to 1518 bytes,

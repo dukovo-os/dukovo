@@ -11,19 +11,30 @@
 //! LINKS. Their descriptors are igb's advanced ones, with the frame's
 //! errors in other bits.
 //!
+//! The 82599's SFP+ cages ([`cage`]) have their modules set up from the NVM's
+//! sequences, at the start and when one is put in. When a module does not
+//! work, the log names it and what could not be done, and `network optics`
+//! shows its memory.
+//!
 //! The driver stops the card's DMA and resets it (the X540's and X550's
 //! with the PHY's semaphore the firmware shares held), tells the firmware
 //! a driver has it, and takes the MAC address the card loaded into its
 //! first receive address register. The link is the NVM's: the X540's and
 //! X550's PHYs negotiate it by themselves, and the 82599 is asked to
-//! negotiate it again as its NVM set it up, as iPXE's driver does, which
-//! brings up direct-attach cables and most modules; the init sequences
-//! some modules need from the NVM are not run yet. Frames are sent with
+//! negotiate it again as its NVM set it up, as iPXE's driver does, where
+//! there is no module. Frames are sent with
 //! queue 0, and received with it too or with several ([`lanes`]), with one
 //! buffer a descriptor, each written back once done. With an MSI the card
 //! raises it for queue 0's frames and for link changes, at most 20,000
 //! times a second. FreeBSD's ix driver (BSD-3-Clause) was the reference for
 //! the sequences.
+
+mod cage;
+mod i2c;
+mod module;
+mod nvm;
+mod sfp;
+mod sync;
 
 use radix_hw::{Dma, Mmio};
 use radix_nic::{Error, Link, MAX_FRAME, VLAN_TAG, wait_for};
@@ -32,6 +43,9 @@ use crate::lanes::{self, Layout};
 use crate::rings::{Format, Queues, Receiver, Transmitter};
 use crate::shared::{self, CTRL_EXT_DRV_LOAD};
 use crate::{Card, Interrupt, Ops, Resources};
+
+pub(crate) use cage::Cage;
+use sync::{give_semaphore, take_semaphore};
 
 /// The registers, from the start of BAR 0.
 mod reg {
@@ -134,12 +148,10 @@ const AUTOC2_LINK_DISABLE: u32 = 0x7 << 28;
 const LINKS_UP: u32 = 1 << 30;
 const LINKS_SPEED_SHIFT: u32 = 28;
 const LINKS_NON_STD: u32 = 1 << 27;
-/// SWSM's semaphore between drivers, and SW_FW_SYNC's between software
-/// and the firmware, with each port's PHY bit; the firmware's are 5 bits
-/// higher.
-const SWSM_SMBI: u32 = 1 << 0;
-const SW_FW_REGSMP: u32 = 1 << 31;
+/// Each port's PHY's bit in SW_FW_SYNC, which its module's two wires go
+/// under too, and the bit for the link's registers (AUTOC).
 const PHY_SEMAPHORES: [u32; 2] = [0x02, 0x04];
+const MAC_CSR_SEMAPHORE: u32 = 0x08;
 /// The receive packet buffer the X540 and X550 are given, in KiB.
 const RX_PACKET_BUFFER_KB: u32 = 384;
 
@@ -171,7 +183,6 @@ const MRQC_RSS: u32 = 1;
 /// How long things take.
 const MASTER_US: u32 = 80_000;
 const RESET_US: u32 = 10;
-const SEMAPHORE_US: u32 = 10_000;
 const QUEUE_US: u32 = 10_000;
 const STEP_US: u32 = 10;
 
@@ -185,8 +196,10 @@ pub(crate) const RECEIVE_QUEUES: usize = 128;
 /// Which controller a card is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Mac {
-    /// The 82599, on X520 cards.
+    /// The 82599 with SFP+ cages, on X520 cards.
     I82599,
+    /// The 82599 with a KX4 backplane.
+    I82599Kx4,
     /// The X540.
     X540,
     /// The X550.
@@ -197,7 +210,11 @@ impl Mac {
     /// Whether its PHY is the firmware's too, held by the semaphore
     /// around a reset.
     fn shares_phy(self) -> bool {
-        self != Mac::I82599
+        !self.is_82599()
+    }
+
+    fn is_82599(self) -> bool {
+        matches!(self, Mac::I82599 | Mac::I82599Kx4)
     }
 }
 
@@ -206,7 +223,7 @@ pub fn identify(device: u16) -> Option<(&'static str, Mac)> {
     Some(match device {
         0x10fb | 0x154d => ("82599ES", Mac::I82599),
         0x1557 => ("82599EN", Mac::I82599),
-        0x10f7 => ("82599 KX4", Mac::I82599),
+        0x10f7 => ("82599 KX4", Mac::I82599Kx4),
         0x1528 => ("X540-T2", Mac::X540),
         0x1560 => ("X540-T1", Mac::X540),
         0x1563 => ("X550-T2", Mac::X550),
@@ -278,7 +295,8 @@ pub fn start(
     let _ = wait_for(delay, QUEUE_US, STEP_US, || regs.read32(reg::SECRXSTAT) & SECRX_READY != 0);
     shared::update(&regs, reg::RXCTRL, RXEN, 0);
     shared::update(&regs, reg::SECRXCTRL, 0, SECRX_DIS);
-    if mac == Mac::I82599 {
+    let cage = (mac == Mac::I82599).then(|| Cage::new(&regs, port(&regs), delay));
+    if mac.is_82599() && !cage.as_ref().is_some_and(Cage::is_full) {
         // The link as the NVM set it up, negotiated again.
         shared::update(&regs, reg::AUTOC, AUTOC_AN_RESTART, 0);
     }
@@ -290,6 +308,7 @@ pub fn start(
     }
     let mut card = Card::new(model, address, regs, rings, interrupt, mac.ops());
     card.filters = Some(&FILTERS);
+    card.cage = cage;
     card.unmask_room = LANES.unmask;
     Ok(card)
 }
@@ -423,7 +442,12 @@ fn quiet(regs: &Mmio) {
 
 /// The semaphore bit of this port's PHY.
 fn phy_semaphore(regs: &Mmio) -> u32 {
-    PHY_SEMAPHORES[((regs.read32(reg::STATUS) >> STATUS_LAN_ID_SHIFT) & 1) as usize]
+    PHY_SEMAPHORES[port(regs)]
+}
+
+/// Which port of the card the registers are of.
+fn port(regs: &Mmio) -> usize {
+    ((regs.read32(reg::STATUS) >> STATUS_LAN_ID_SHIFT) & 1) as usize
 }
 
 /// Stops the card and resets it, as FreeBSD's driver does: its
@@ -440,7 +464,7 @@ fn reset(regs: &Mmio, mac: Mac, delay: &mut dyn FnMut(u32)) -> Result<(), Error>
     let _ = shared::stop_dma(regs, MASTER_US, delay);
     let phy = phy_semaphore(regs);
     let held = mac.shares_phy() && take_semaphore(regs, phy, delay);
-    let link_reset = mac == Mac::I82599 && regs.read32(reg::LINKS) & LINKS_UP == 0;
+    let link_reset = mac.is_82599() && regs.read32(reg::LINKS) & LINKS_UP == 0;
     let bits = if link_reset { CTRL_LNK_RST } else { CTRL_RST };
     shared::update(regs, reg::CTRL, bits, 0);
     if held {
@@ -452,56 +476,10 @@ fn reset(regs: &Mmio, mac: Mac, delay: &mut dyn FnMut(u32)) -> Result<(), Error>
     if !done {
         return Err(Error::Timeout("resetting"));
     }
-    if mac == Mac::I82599 {
+    if mac.is_82599() {
         shared::update(regs, reg::AUTOC2, 0, AUTOC2_LINK_DISABLE);
     }
     regs.write32(reg::EIMC, u32::MAX);
     let _ = regs.read32(reg::EICR);
     Ok(())
-}
-
-/// Takes the semaphores that guard SW_FW_SYNC: software's, which reading
-/// SWSM sets, then the register's own, which reading SW_FW_SYNC sets.
-fn take_hardware_semaphore(regs: &Mmio, delay: &mut dyn FnMut(u32)) -> bool {
-    if !wait_for(delay, SEMAPHORE_US, 50, || regs.read32(reg::SWSM) & SWSM_SMBI == 0) {
-        return false;
-    }
-    let had =
-        wait_for(delay, SEMAPHORE_US, 50, || regs.read32(reg::SW_FW_SYNC) & SW_FW_REGSMP == 0);
-    if !had {
-        shared::update(regs, reg::SWSM, 0, SWSM_SMBI);
-    }
-    had
-}
-
-fn give_hardware_semaphore(regs: &Mmio) {
-    shared::update(regs, reg::SW_FW_SYNC, 0, SW_FW_REGSMP);
-    shared::update(regs, reg::SWSM, 0, SWSM_SMBI);
-}
-
-/// Takes `mask`'s resource from the firmware: whether it was had.
-fn take_semaphore(regs: &Mmio, mask: u32, delay: &mut dyn FnMut(u32)) -> bool {
-    for _ in 0..200 {
-        if !take_hardware_semaphore(regs, delay) {
-            return false;
-        }
-        let sync = regs.read32(reg::SW_FW_SYNC);
-        if sync & (mask | (mask << 5)) == 0 {
-            regs.write32(reg::SW_FW_SYNC, sync | mask);
-            give_hardware_semaphore(regs);
-            return true;
-        }
-        give_hardware_semaphore(regs);
-        delay(5_000);
-    }
-    false
-}
-
-/// Gives `mask`'s resource back to the firmware.
-fn give_semaphore(regs: &Mmio, mask: u32, delay: &mut dyn FnMut(u32)) {
-    let had = take_hardware_semaphore(regs, delay);
-    shared::update(regs, reg::SW_FW_SYNC, 0, mask);
-    if had {
-        give_hardware_semaphore(regs);
-    }
 }

@@ -5,7 +5,9 @@
 //! datasheets say, and a wire whose frames the tests put in and take
 //! out through the descriptors in (fake) DMA memory.
 
+mod cage;
 mod em;
+mod i2c;
 mod igb;
 mod igc;
 mod ixgbe;

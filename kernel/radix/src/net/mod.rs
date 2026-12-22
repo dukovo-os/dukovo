@@ -2618,6 +2618,7 @@ fn serve(interface: &Interface, machine: bool) {
             links::tend(interface.number);
             lldp::say(interface);
             interface.light();
+            interface.tend_cage();
         }
         let (wake_at, moved) = {
             let mut stack = interface.stack.lock();

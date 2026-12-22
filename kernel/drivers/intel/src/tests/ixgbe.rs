@@ -13,6 +13,7 @@ use std::vec::Vec;
 use radix_hw::{Mmio, Registers};
 use radix_nic::{Error, Filtered, Nic, Receive};
 
+use super::i2c::Wires;
 use super::wire::{self, Sender, Vectors};
 use super::{entry, macs, with_resources};
 use crate::Card as Running;
@@ -44,7 +45,7 @@ const RXCTRL: usize = 0x0_3000;
 const RXPBSIZE0: usize = 0x0_3c00;
 const HLREG0: usize = 0x0_4240;
 pub const MAXFRS: usize = 0x0_4268;
-const AUTOC: usize = 0x0_42a0;
+pub const AUTOC: usize = 0x0_42a0;
 const LINKS: usize = 0x0_42a4;
 const AUTOC2: usize = 0x0_42a8;
 const DMATXCTL: usize = 0x0_4a80;
@@ -61,6 +62,11 @@ const SECRXSTAT: usize = 0x0_8d04;
 const MPSAR_LO0: usize = 0x0_a600;
 const SWSM: usize = 0x1_0140;
 const SW_FW_SYNC: usize = 0x1_0160;
+const I2CCTL: usize = 0x0_0028;
+pub const ESDP: usize = 0x0_0020;
+const ANLP1: usize = 0x0_42b0;
+const EERD: usize = 0x1_0014;
+const CORECTL: usize = 0x1_4f00;
 const SIZE: usize = 0x2_0000;
 
 const RST: u32 = 1 << 26;
@@ -71,9 +77,18 @@ const REGSMP: u32 = 1 << 31;
 
 pub struct State {
     pub regs: Vec<u32>,
+    /// The two wires to the cage, on an 82599.
+    pub wires: Wires,
+    /// The NVM's words, zero where it has none.
+    pub nvm: Vec<u16>,
+    /// What was written to CORECTL.
+    pub corectl: Vec<u32>,
+    /// The link mode the other end is in, if it takes only one.
+    pub partner: Option<u32>,
+    pub port: u32,
     eicr: u32,
     mac: Mac,
-    link_up: bool,
+    pub link_up: bool,
     /// LINKS's speed bits, once up.
     speed: u32,
     /// Its CTRL reset bits, as written at each reset.
@@ -81,7 +96,7 @@ pub struct State {
     /// Whether its reset, once made, never clears.
     reset_stuck: bool,
     queues_stuck: bool,
-    negotiations: u32,
+    pub negotiations: u32,
     pub sender: Sender,
     pub vectors: Vectors,
 }
@@ -94,9 +109,14 @@ impl Card {
     pub fn new(mac: Mac) -> Arc<Card> {
         let state = State {
             regs: std::vec![0; SIZE / 4],
+            wires: Wires::default(),
+            nvm: std::vec![0; 0x400],
+            corectl: Vec::new(),
+            partner: None,
+            port: 0,
             eicr: 0,
             mac,
-            link_up: mac != Mac::I82599,
+            link_up: !matches!(mac, Mac::I82599 | Mac::I82599Kx4),
             speed: 3 << 28,
             resets: Vec::new(),
             reset_stuck: false,
@@ -118,8 +138,10 @@ impl Card {
         state.regs[RAL0 / 4] = u32::from_le_bytes([MAC[0], MAC[1], MAC[2], MAC[3]]);
         state.regs[RAH0 / 4] = u32::from(u16::from_le_bytes([MAC[4], MAC[5]])) | (1 << 31);
         state.regs[HLREG0 / 4] = 0x2fff;
-        if state.mac == Mac::I82599 {
+        if matches!(state.mac, Mac::I82599 | Mac::I82599Kx4) {
             state.regs[AUTOC2 / 4] = 0x7 << 28;
+            // 10 Gb/s serial, as an SFP+ card's NVM has it.
+            state.regs[AUTOC / 4] = 3 << 13;
         }
     }
 
@@ -202,12 +224,11 @@ impl Registers for Card {
         let value = match offset {
             // Bus mastering stops once it is disabled.
             STATUS => {
-                if state.regs[CTRL / 4] & (1 << 2) != 0 {
-                    0
-                } else {
-                    1 << 19
-                }
+                let master = if state.regs[CTRL / 4] & (1 << 2) != 0 { 0 } else { 1 << 19 };
+                master | (state.port << 2)
             }
+            I2CCTL => state.wires.read(),
+            ANLP1 => 1 << 16,
             CTRL if state.reset_stuck && !state.resets.is_empty() => state.regs[CTRL / 4] | RST,
             EICR => core::mem::take(&mut state.eicr),
             LINKS => {
@@ -238,7 +259,7 @@ impl Registers for Card {
         let mut state = self.state.lock().unwrap();
         match offset {
             CTRL if value & (RST | LNK_RST) != 0 => {
-                if state.mac != Mac::I82599 {
+                if !matches!(state.mac, Mac::I82599 | Mac::I82599Kx4) {
                     let sync = state.regs[SW_FW_SYNC / 4];
                     assert_ne!(sync & 0x02, 0, "the reset with the PHY's semaphore held");
                 }
@@ -257,7 +278,7 @@ impl Registers for Card {
             AUTOC if value & (1 << 12) != 0 => {
                 assert_eq!(state.regs[AUTOC2 / 4] & (0x7 << 28), 0, "the link allowed up");
                 state.negotiations += 1;
-                state.link_up = true;
+                state.link_up = state.partner.is_none_or(|mode| value & (7 << 13) == mode);
                 state.regs[AUTOC / 4] = value & !(1 << 12);
             }
             SW_FW_SYNC => {
@@ -267,6 +288,16 @@ impl Registers for Card {
                 );
                 state.regs[offset / 4] = value;
             }
+            I2CCTL => {
+                let phy = 0x02 << state.port;
+                assert_ne!(state.regs[SW_FW_SYNC / 4] & phy, 0, "the wires with the PHY held");
+                state.wires.write(value);
+            }
+            EERD => {
+                let word = state.nvm[(value >> 2) as usize];
+                state.regs[EERD / 4] = (u32::from(word) << 16) | 2;
+            }
+            CORECTL => state.corectl.push(value),
             RXDCTL | TXDCTL if state.queues_stuck => state.regs[offset / 4] = value & !QUEUE_ENABLE,
             EIMS_EX => state.vectors.unmask(value),
             EIAC => state.vectors.clear = value,

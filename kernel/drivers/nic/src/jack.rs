@@ -8,6 +8,8 @@
 //! while the card sends and receives: a module is read over two wires at 100
 //! kHz, which takes tens of milliseconds, and nobody's frames wait for it.
 
+use core::fmt::{self, Write};
+
 use crate::Error;
 
 /// What the lights of a jack show.
@@ -19,6 +21,43 @@ pub enum Light {
     Off,
     /// What they always show: the link, and frames.
     Usual,
+}
+
+/// A module a driver found in its cage, for the log.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Module {
+    /// What kind it is, as in "10GBASE-SR".
+    pub kind: &'static str,
+    /// Its maker, as its memory has it: ASCII, padded with spaces.
+    pub vendor: [u8; 16],
+    /// Its maker's part number, likewise.
+    pub part: [u8; 16],
+    /// What the driver could not do for it, if anything.
+    pub trouble: Option<&'static str>,
+}
+
+impl fmt::Display for Module {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "a {} module from ", self.kind)?;
+        print(f, &self.vendor)?;
+        f.write_str(", part ")?;
+        print(f, &self.part)?;
+        match self.trouble {
+            Some(trouble) => write!(f, "; {trouble}"),
+            None => Ok(()),
+        }
+    }
+}
+
+/// Writes a module's `text`, whatever bytes a broken one holds.
+fn print(f: &mut fmt::Formatter<'_>, text: &[u8]) -> fmt::Result {
+    let end = text.iter().rposition(|&b| b != b' ' && b != 0).map_or(0, |last| last + 1);
+    if end == 0 {
+        return f.write_str("(not said)");
+    }
+    text[..end].iter().try_for_each(|&b| {
+        f.write_char(if b.is_ascii_graphic() || b == b' ' { char::from(b) } else { '?' })
+    })
 }
 
 /// Waits the given number of microseconds.
@@ -50,6 +89,14 @@ pub trait Jack: Send {
     ) -> Result<bool, Error> {
         let _ = (device, offset, out, delay);
         Err(Error::Unsupported("modules"))
+    }
+
+    /// Sees to a module put in or taken out, and to a link that a module
+    /// needs help with: a cage's is to be called about once a second, by
+    /// one that may sleep. The module it newly found, once.
+    fn tend(&mut self, delay: &mut Delay<'_>) -> Option<Module> {
+        let _ = delay;
+        None
     }
 
     /// Has the upper half of a QSFP module's memory be page `page`.
@@ -193,6 +240,22 @@ mod tests {
         flat.about.as_mut().unwrap()[2] = 4;
         assert_eq!(read(&mut flat).0, 256);
         assert_eq!(flat.turned, [0]);
+    }
+
+    #[test]
+    fn a_module_is_named_for_the_log() {
+        let mut module = Module {
+            kind: "10GBASE-SR",
+            vendor: *b"Some Maker      ",
+            part: *b"SR-\x0110G\0\0\0\0\0\0\0\0\0",
+            trouble: None,
+        };
+        assert_eq!(std::format!("{module}"), "a 10GBASE-SR module from Some Maker, part SR-?10G");
+        (module.vendor, module.trouble) = ([b' '; 16], Some("it has no sequence"));
+        assert_eq!(
+            std::format!("{module}"),
+            "a 10GBASE-SR module from (not said), part SR-?10G; it has no sequence"
+        );
     }
 
     #[test]

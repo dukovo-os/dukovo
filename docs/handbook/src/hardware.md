@@ -93,7 +93,8 @@ the exact chips.
 | Intel E810, 10 to 100 Gb/s | Planned, 1.0 | |
 | Broadcom NetXtreme-E, 10 to 200 Gb/s | Planned, 1.0 | |
 | NVIDIA Mellanox ConnectX-4 Lx to ConnectX-7 | Planned, 1.0 | |
-| SFP+ modules and fiber ports on the cards that work | Planned, 1.0 | |
+| SFP+ modules, direct-attach cables and fiber ports on the Intel 82599 | Works | ixgbe(4) |
+| SFP+ modules and fiber ports on other cards | Planned, 1.0 | |
 | Broadcom and QLogic 57800, 57810 and 57840, 1 and 10 Gb/s (many Dell 13th and 14th generation and HPE Gen8 and Gen9 servers) | Planned, 1.0 | |
 | Marvell FastLinQ 41000 and 45000 | Planned | |
 | NVIDIA Mellanox ConnectX-3 and ConnectX-3 Pro | Planned | |
