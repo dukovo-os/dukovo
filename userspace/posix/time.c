@@ -447,19 +447,21 @@ static void timers(void) {
 	signal(SIGPROF, SIG_DFL);
 }
 
-// The `switches:` line of /processes/stat: the context switches of all the
-// CPUs together; -1 if it cannot be read. The `cpuN:` lines are not it.
-static long long kernel_switches(void) {
+// The line `name` of /processes/stat, such as `switches:`, the context
+// switches of all the CPUs together; -1 if it cannot be read. The `cpuN:`
+// lines are not it.
+static long long kernel_count(const char *name) {
 	FILE *stat = fopen("/processes/stat", "r");
 	if(!stat)
 		return -1;
 	char line[256];
-	long long switches = -1;
-	while(fgets(line, sizeof(line), stat))
-		if(sscanf(line, "switches: %lld", &switches) == 1)
-			break;
+	long long count = -1;
+	size_t length = strlen(name);
+	while(fgets(line, sizeof(line), stat) && count < 0)
+		if(!strncmp(line, name, length))
+			count = atoll(line + length);
 	fclose(stat);
-	return switches;
+	return count;
 }
 
 // Spins until `alarms` moves or 2 s pass; true if it moved.
@@ -645,12 +647,12 @@ static void timer_wakes(void) {
 	// blocks. Before ADR 0650 each set woke the timer thread, and
 	// that was at least 2 switches.
 	enum { ROUNDS = 2000 };
-	long long before = kernel_switches();
+	long long before = kernel_count("switches:");
 	for(int i = 0; i < ROUNDS; i++) {
 		CHECK(setitimer(ITIMER_PROF, &far, NULL) == 0);
 		CHECK(setitimer(ITIMER_PROF, &off, NULL) == 0);
 	}
-	long long after = kernel_switches();
+	long long after = kernel_count("switches:");
 	printf("time: timer_wakes: %d sets and offs made %lld switches\n", ROUNDS, after - before);
 	CHECK(before >= 0 && after >= before && after - before < 1000);
 	// A nearer CPU-time timer set while the thread waits for a far one.
@@ -710,7 +712,10 @@ static void stay_on(int cpu) {
 // A process asleep until 285 years from now, which is more than the
 // processor's counter reaches, does not hold up its CPU: another process
 // there answers each time it is asked, after rests long enough for the CPU
-// to be idle with that sleep as the next thing its timer waits for.
+// to be idle with that sleep as the next thing its timer waits for. Nor is
+// the timer armed over and over for a time that has passed, which could
+// be a hundred times a millisecond, where a CPU at rest arms it a few times
+// a second.
 static void centuries(void) {
 	cpu_set_t ours;
 	CHECK(sched_getaffinity(0, sizeof(ours), &ours) == 0);
@@ -738,6 +743,7 @@ static void centuries(void) {
 		close(ask[0]);
 		close(answer[1]);
 		int answered = 1;
+		long long before = kernel_count("timer_writes:");
 		for(int i = 0; i < 10 && answered; i++) {
 			check_sleep_ms(30);
 			char byte = 'a';
@@ -746,6 +752,9 @@ static void centuries(void) {
 					read(answer[0], &byte, 1) == 1;
 		}
 		CHECK(answered);
+		long long armed = kernel_count("timer_writes:") - before;
+		printf("time: %lld timers armed around a sleep of centuries on CPU %d\n", armed, cpu);
+		CHECK(armed < 10000);
 		close(ask[1]);
 		CHECK_CHILD(other);
 		close(answer[0]);
