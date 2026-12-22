@@ -280,7 +280,8 @@ pub fn require_cargo_audit() -> Result<()> {
 /// Go, from the port's source at the commit its recipe pins, fetched, with
 /// the port's patches applied since they may move crates or modules, as
 /// the port builds. The source is exported into `ports/audit/<port>` of
-/// the target folder. A bundle whose source has neither is left out.
+/// the target folder, with the extra sources, which a patch may change as
+/// well. A bundle whose source has neither is left out.
 pub fn bundle_locks(ctx: &Ctx) -> Result<Vec<PortLock>> {
     let mut locks = Vec::new();
     for (recipe, _) in ports::recipes(ctx)? {
@@ -294,6 +295,10 @@ pub fn bundle_locks(ctx: &Ctx) -> Result<Vec<PortLock>> {
             std::fs::remove_dir_all(&dir).context(|| format!("removing {}", dir.display()))?;
         }
         ports::export(ctx, &fetched, &dir, &source.paths)?;
+        for extra in &recipe.extra {
+            let fetched = ports::fetch_extra(ctx, extra)?;
+            ports::export(ctx, &fetched, &dir.join(&extra.path), &[])?;
+        }
         ports::apply_patches(ctx, &ctx.root.join("ports").join(&recipe.name), &dir)?;
         for (file, kind) in [("Cargo.lock", LockKind::Cargo), ("go.mod", LockKind::GoMod)] {
             let lock = dir.join(file);

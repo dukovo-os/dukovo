@@ -2268,6 +2268,12 @@ pub fn fetch_source(ctx: &Ctx, recipe: &Recipe) -> Result<Option<PathBuf>> {
     })
 }
 
+/// The extra source `extra` as fetched, fetching it if it is not there.
+pub fn fetch_extra(ctx: &Ctx, extra: &Extra) -> Result<PathBuf> {
+    let name = extra.path.rsplit('/').next().unwrap_or(&extra.path);
+    fetch(ctx, name, &extra.git, &extra.commit, &[])
+}
+
 /// Whether a build of the ports takes those with a `[python]`, the bundles
 /// of Python applications (ADR 0934). Their packages come from the wheels
 /// in `out/wheels`, which `./ob wheels` builds on the other ports, so such
@@ -2352,8 +2358,7 @@ fn build_ports(ctx: &Ctx, rebuild: &[String], pack: bool, apps: PythonApps) -> R
         let source = fetch_source(ctx, &recipe)?;
         let mut extras = Vec::new();
         for extra in &recipe.extra {
-            let name = extra.path.rsplit('/').next().unwrap_or(&extra.path);
-            extras.push(fetch(ctx, name, &extra.git, &extra.commit, &[])?);
+            extras.push(fetch_extra(ctx, extra)?);
         }
         let mut crates = Vec::new();
         for krate in &recipe.crates {
