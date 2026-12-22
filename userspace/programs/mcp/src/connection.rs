@@ -251,17 +251,10 @@ impl Connection {
         Ok(())
     }
 
-    /// Queues the refusal of what was read. One of no request has no `id`:
-    /// no revision's schema lets it be null.
+    /// Queues the refusal of what was read.
     pub(crate) fn refuse(&mut self, refused: Refused) {
         let Refused { id, error } = refused;
-        let mut answer = rpc::answer(id.as_ref(), Err(error));
-        if id.is_none()
-            && let Some(members) = answer.as_object_mut()
-        {
-            members.remove("id");
-        }
-        self.out.push(None, answer.to_string());
+        self.out.push(None, rpc::answer(id.as_ref(), Err(error)).to_string());
     }
 
     fn batch(&mut self, server: &(impl Server + ?Sized), messages: Vec<Result<Message, Refused>>) {
@@ -310,6 +303,9 @@ impl Connection {
                     let error = Error::invalid("a request with that ID is open");
                     self.respond(batch, Some(&id), Err(error));
                     return;
+                }
+                if let Err(error) = server.admits(&method, &params) {
+                    return self.respond(batch, Some(&id), Err(error));
                 }
                 let step = match protocol::request(&method, &params, None, server) {
                     Ok(step) => step,

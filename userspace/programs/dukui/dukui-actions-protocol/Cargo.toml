@@ -1,0 +1,23 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+[package]
+name = "dukui-actions-protocol"
+description = "What actionsd(8) and a DukUI app tell each other: a client's calls in, their answers, the words of the cards and the marks a client's changes leave out"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The pieces a card's sentence is made of, which the app writes and the
+# window server shows.
+consent = { path = "../../consent" }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.140"
+# The digest that ties the person's yes to the words they saw.
+sha2 = { version = "0.10.9", default-features = false }
+
+[lints]
+workspace = true

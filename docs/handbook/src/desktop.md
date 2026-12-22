@@ -787,7 +787,8 @@ While an AI client acts for you, its name shows on the title bar of the
 window it acts in and in a corner of the first screen, and stays for ten
 seconds after. Press either mark, or Super+A while no card asks, to see
 what each client is doing. The list scrolls with the arrow keys, the wheel
-or a drag, and its last line opens the log of what they did.
+or a drag, and its last line opens the log of what they did. What they
+may do is yours to say ([What AI clients may do](ai-clients.md)).
 
 ## The screen reader and braille
 

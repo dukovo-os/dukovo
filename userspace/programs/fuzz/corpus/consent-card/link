@@ -1,0 +1,1 @@
+{"client":{"is":"remote","user":"ada","over":"ssh","from":"192.0.2.1","path":"/usr/bin/x"},"name":"A client over SSH","asks":{"for":"link","address":"https://example.org/"}}

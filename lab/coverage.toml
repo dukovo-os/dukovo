@@ -14,6 +14,8 @@
 # a script runs it, or by its own name where the program does what its
 # name says.
 [commands]
+actions = ["console/actions"]
+actionsd = ["console/actions"]
 admin = ["web-console/actions", "web-console/ansible", "web-console/certificates", "web-console/fuzz", "web-console/journal", "web-console/tasks", "web-console/zap"]
 "admin certificate" = ["web-console/certificates"]
 "admin about" = ["web-console/ansible", "web-console/overview"]

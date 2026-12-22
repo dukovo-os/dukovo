@@ -1,0 +1,181 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! What the command `actions` and actionsd(8) say to each other on the
+//! socket, which both take from here so that the two cannot differ.
+//!
+//! The first line says what a connection is ([`Greeting`]). After `mcp`,
+//! `plugin` and `call` the connection speaks MCP; after `manage` it takes
+//! one request of the person's and gets lines of JSON back ([`manage`]).
+
+#![forbid(unsafe_code)]
+
+pub mod manage;
+
+/// The socket actionsd listens on, in the folder of the window server's.
+pub const SOCKET: &str = "actions-0";
+
+/// The longest first line, without its newline: a plug-in's name of
+/// [`PLUGIN_NAME_MOST`] bytes, each written as three.
+pub const GREETING_MAX: usize = 1024;
+
+/// The longest name of a plug-in, in bytes: actionsd shows 64 characters of
+/// one, and a character of UTF-8 takes at most four bytes.
+pub const PLUGIN_NAME_MOST: usize = 256;
+
+/// The first line of a connection.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Greeting {
+    /// `actions mcp`: a client that speaks MCP.
+    Mcp,
+    /// `actions mcp --as-plugin NAME`: the same, for a plug-in of an app's.
+    Plugin(String),
+    /// `actions call`.
+    Call,
+    /// nukesh's word that the person typed the line whose process this is.
+    Typed(u64),
+    /// A request of the person's own.
+    Manage,
+}
+
+/// Whether `name` can be a plug-in's: a card shows it, so it holds no
+/// control character.
+pub fn plugin_name_ok(name: &str) -> bool {
+    !name.is_empty() && name.len() <= PLUGIN_NAME_MOST && !name.chars().any(char::is_control)
+}
+
+impl Greeting {
+    /// The line, newline and all. A plug-in's name is percent-encoded, so
+    /// that no name makes a second line or word.
+    pub fn line(&self) -> String {
+        match self {
+            Greeting::Mcp => "mcp\n".into(),
+            Greeting::Plugin(name) => format!("plugin {}\n", encoded(name)),
+            Greeting::Call => "call\n".into(),
+            Greeting::Typed(process) => format!("typed {process}\n"),
+            Greeting::Manage => "manage\n".into(),
+        }
+    }
+
+    /// Reads a first line, without its newline. None for anything else
+    /// than what [`Greeting::line`] writes.
+    pub fn read(line: &[u8]) -> Option<Greeting> {
+        if line.len() > GREETING_MAX {
+            return None;
+        }
+        let line = std::str::from_utf8(line).ok()?;
+        match line.split_once(' ') {
+            None => match line {
+                "mcp" => Some(Greeting::Mcp),
+                "call" => Some(Greeting::Call),
+                "manage" => Some(Greeting::Manage),
+                _ => None,
+            },
+            Some(("plugin", name)) => {
+                decoded(name).filter(|name| plugin_name_ok(name)).map(Greeting::Plugin)
+            }
+            Some(("typed", process)) => number(process).map(Greeting::Typed),
+            Some(_) => None,
+        }
+    }
+}
+
+/// The process number in `word`, which is digits alone: `parse` takes a
+/// sign, which no process's number has.
+fn number(word: &str) -> Option<u64> {
+    word.bytes().all(|byte| byte.is_ascii_digit()).then(|| word.parse().ok()).flatten()
+}
+
+/// Whether `byte` stands for itself in a percent-encoded word (RFC 3986's
+/// unreserved characters).
+fn unreserved(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || b"-._~".contains(&byte)
+}
+
+/// `text`, percent-encoded.
+fn encoded(text: &str) -> String {
+    let mut word = String::new();
+    for byte in text.bytes() {
+        if unreserved(byte) {
+            word.push(char::from(byte));
+        } else {
+            word.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    word
+}
+
+/// The text of the percent-encoded `word`, if it is one.
+fn decoded(word: &str) -> Option<String> {
+    let mut bytes = word.bytes();
+    let mut text = Vec::new();
+    while let Some(byte) = bytes.next() {
+        match byte {
+            b'%' => {
+                let high = char::from(bytes.next()?).to_digit(16)?;
+                let low = char::from(bytes.next()?).to_digit(16)?;
+                text.push(u8::try_from(high * 16 + low).ok()?);
+            }
+            _ if unreserved(byte) => text.push(byte),
+            _ => return None,
+        }
+    }
+    String::from_utf8(text).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read(greeting: &Greeting) -> Option<Greeting> {
+        let line = greeting.line();
+        let line = line.strip_suffix('\n').expect("a newline");
+        assert!(!line.contains('\n'), "{line:?}");
+        Greeting::read(line.as_bytes())
+    }
+
+    #[test]
+    fn each_greeting_is_read_as_it_was_written() {
+        for greeting in [
+            Greeting::Mcp,
+            Greeting::Plugin("Web search: 100% é".into()),
+            Greeting::Plugin("é".repeat(PLUGIN_NAME_MOST / 2)),
+            Greeting::Call,
+            Greeting::Typed(u64::MAX),
+            Greeting::Manage,
+        ] {
+            assert_eq!(read(&greeting), Some(greeting.clone()), "{greeting:?}");
+        }
+    }
+
+    #[test]
+    fn anything_else_is_no_greeting() {
+        let long = format!("plugin {}", "a".repeat(PLUGIN_NAME_MOST + 1));
+        for line in [
+            "",
+            "MCP",
+            "mcp ",
+            "mcp x",
+            "call a",
+            "plugin",
+            "plugin ",
+            "plugin a b",
+            "plugin %",
+            "plugin %4",
+            "plugin %zz",
+            "plugin %FF",
+            "plugin %0A",
+            &long,
+            "typed",
+            "typed ",
+            "typed +1",
+            "typed -1",
+            "typed 1 2",
+            "typed 18446744073709551616",
+            "manage\r",
+        ] {
+            assert_eq!(Greeting::read(line.as_bytes()), None, "{line:?}");
+        }
+        assert_eq!(Greeting::read(b"\xff"), None);
+    }
+}

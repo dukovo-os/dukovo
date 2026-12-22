@@ -17,6 +17,7 @@
 //! do that another may not follows from its kind alone.
 
 use std::io;
+use std::net::Shutdown;
 use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::net::UnixStream;
 use std::sync::Arc;
@@ -258,6 +259,16 @@ impl Clients {
         let client = display.handle().insert_client(stream, peer.clone())?;
         self.connections.push(Connection { waited_on, client, peer });
         Ok(())
+    }
+
+    /// Has the program windowd started that `serves` as this read the end
+    /// of its connection, by which it knows that the desktop ends.
+    pub fn hang_up(&self, serves: Serves) {
+        let of = |connection: &&Connection| connection.peer.serves == Some(serves);
+        for connection in self.connections.iter().filter(of) {
+            // One that closed its end already has nothing to be told.
+            let _ = connection.waited_on.shutdown(Shutdown::Write);
+        }
     }
 
     /// What to wait on for each program, in an order that holds until

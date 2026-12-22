@@ -79,8 +79,9 @@ const CHOICE_MAX: usize = 200;
 /// walking its schemas cost little whoever wrote it.
 pub(super) const DEFS_MAX: usize = 256;
 
-/// The most items of a list of yes or no answers or of fixed words that
-/// carries no data: a longer one spells out any text.
+/// The most items of a list of yes or no answers, of fixed words or of IDs
+/// that carries no data: a longer one spells out any text, by which it
+/// names and in what order.
 pub(super) const SMALL_LIST_MAX: u64 = 8;
 
 /// A JSON Schema of an action's arguments or answer, with an object at its
@@ -161,8 +162,7 @@ impl ValueSchema {
 
     /// Whether an argument of this schema carries data from the client that
     /// sends it: anything but a `bool`, a choice of an enum the app declares,
-    /// an ID (one of `ids`), a list of IDs, or a list of at most
-    /// `SMALL_LIST_MAX` of the others.
+    /// an ID (one of `ids`), or a list of at most `SMALL_LIST_MAX` of these.
     #[must_use]
     pub fn carries_data(&self, ids: &BTreeSet<&str>) -> bool {
         // Each schema to look at, and whether it is an item of a list, met
@@ -188,9 +188,6 @@ impl ValueSchema {
                 Some("array") if !listed => {
                     let Some(items) = schema.get("items") else { return true };
                     let small = schema.get("maxItems").and_then(Value::as_u64);
-                    if self.is_id(items, ids) {
-                        continue;
-                    }
                     if small.is_none_or(|most| most > SMALL_LIST_MAX) {
                         return true;
                     }
@@ -198,18 +195,6 @@ impl ValueSchema {
                 }
                 _ => return true,
             }
-        }
-        false
-    }
-
-    /// Whether `schema` is one of `ids`, or refers to one.
-    fn is_id<'a>(&'a self, mut schema: &'a Value, ids: &BTreeSet<&str>) -> bool {
-        // No references go round in a circle, so this ends.
-        while let Some((name, target)) = self.referred(schema) {
-            if ids.contains(name) {
-                return true;
-            }
-            schema = target;
         }
         false
     }

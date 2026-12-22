@@ -301,10 +301,10 @@ enum Asking {
 }
 
 /// What to ask for the request being run: a password, with where, whose
-/// it is, the asker's program and what it runs; or one of bundled's
-/// questions about an app's permission (ADR 0224).
+/// it is, what names the program that asks and what it runs; or one of
+/// bundled's questions about an app's permission (ADR 0224).
 enum Prompting {
-    Password { at: Asking, name: String, asker: String, app: String, shown: String },
+    Password { at: Asking, name: String, behind: screens::Behind, shown: String },
     Choose { at: Asking, name: String, question: Question, text: String },
 }
 
@@ -1012,8 +1012,8 @@ impl Authd {
                 Request::ScreenReady { number, terminal } => {
                     (self.screen_ready(&files, *number, *terminal, peer), now)
                 }
-                Request::ScreenTerminal { number } => {
-                    (self.screen_terminal(&files, *number, peer), now)
+                Request::ScreenTerminal { number, log } => {
+                    (self.screen_terminal(&files, *number, *log, peer), now)
                 }
                 Request::ScreenApp { number, id, quiet } => {
                     (self.screen_app(&files, *number, id, *quiet, peer), now)
@@ -1187,7 +1187,9 @@ impl Authd {
                 Request::Asks { password, ask } => {
                     self.asks(&files, password.as_deref(), *ask, peer, now)
                 }
-                Request::AiActions { number } => (managing::ai_actions(*number, peer), now),
+                Request::AiActions { number, client } => {
+                    (managing::ai_actions(*number, client, peer), now)
+                }
                 Request::AskAiActions { number, client } => {
                     (managing::ask_ai_actions(&files, *number, client, peer), now)
                 }
@@ -1382,8 +1384,9 @@ impl Authd {
             Prompting::Password { at: Asking::Console(terminal), name, shown, .. } => {
                 Prompt::Ask { id, terminal, name, shown }
             }
-            Prompting::Password { at: Asking::Screen(session), name, asker, app, shown } => {
-                Prompt::ScreenAsk { id, session, name, asker, app, shown }
+            Prompting::Password { at: Asking::Screen(session), name, behind, shown } => {
+                let screens::Behind { asker, app, bundle } = behind;
+                Prompt::ScreenAsk { id, session, name, asker, app, bundle, shown }
             }
             Prompting::Choose { at: Asking::Console(terminal), name, question, text } => {
                 Prompt::Choose { id, terminal, name, question, text }
@@ -1841,12 +1844,12 @@ impl Authd {
         }
         let Some(password) = password else {
             if ask && let Some(at) = self.password_at(user, pane, peer) {
-                let (asker, app) = match at {
+                let behind = match at {
                     Asking::Screen(session) => self.screens.asker_of(peer.process, session),
-                    Asking::Console(_) => (String::new(), String::new()),
+                    Asking::Console(_) => screens::Behind::default(),
                 };
                 let (name, shown) = (user.name.clone(), String::new());
-                self.prompting = Some(Prompting::Password { at, name, asker, app, shown });
+                self.prompting = Some(Prompting::Password { at, name, behind, shown });
             }
             return Err((Answer::Done(request::NEEDS_PASSWORD.into()), now));
         };

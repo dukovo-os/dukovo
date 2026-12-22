@@ -87,7 +87,7 @@ use sysapi::signal;
 
 mod runs;
 
-use self::runs::Watcher;
+use self::runs::{Account, Watcher};
 
 /// Where bundles for everyone are.
 pub const EVERYONE: &str = "/applications";
@@ -175,6 +175,9 @@ struct Shared {
     grants: Mutex<Grants>,
     /// The runs of apps that follow what is taken away from them.
     watchers: Mutex<Vec<Watcher>>,
+    /// The connections that speak for an account, told when its apps
+    /// change.
+    accounts: Mutex<Vec<Arc<Account>>>,
     connections: AtomicUsize,
     /// Held while a catalog's client reads or fetches, one at a time.
     catalogs: Mutex<()>,
@@ -241,6 +244,10 @@ impl Shared {
 
     fn watchers(&self) -> MutexGuard<'_, Vec<Watcher>> {
         self.watchers.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn accounts(&self) -> MutexGuard<'_, Vec<Arc<Account>>> {
+        self.accounts.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     fn catalogs(&self) -> MutexGuard<'_, ()> {
@@ -1026,6 +1033,7 @@ fn install_in(
     };
     save(&registry)?;
     drop(registry);
+    runs::changed(shared, place);
     let carried = moved_from
         .as_deref()
         .map_or_default(|from| carry_over(shared, (places, path), place, (from, &id)));
@@ -2665,6 +2673,7 @@ fn remove(
     save(&registry)?;
     let _ = link_commands(&registry, place);
     drop(registry);
+    runs::changed(shared, place);
     let mut data = String::new();
     let mut purged = false;
     if purge && let Place::User(uid) = place {
@@ -3432,6 +3441,8 @@ fn learn_withdrawals(shared: &Shared, source: &Source, index: &catalogs::Index, 
         eprintln!("bundled: the withdrawals {} said are not written: {why}", source.words());
     }
     drop(registry);
+    // A version that is stopped offers nothing, in whosever place it is.
+    runs::changed(shared, Place::Everyone);
     for w in &new {
         audit!(
             "{} withdrew {} {} as {}: {}",
@@ -5346,6 +5357,7 @@ fn go_back(shared: &Shared, place: Place, id: &str, back: &Back<'_>) -> Result<S
         None => format!("; `bundle rollback {id}` goes forward again"),
     };
     drop(registry);
+    runs::changed(shared, place);
     let who = by.map_or_else(|| "bundled".into(), |asker| whom(Place::User(asker)));
     audit!(
         "{who} went back to {id} {} for {}, from {}",
@@ -5528,6 +5540,8 @@ fn catalog_add(
     let written = String::from_utf8(bytes).map_err(|_| "its root is not text".to_string())?;
     write_whole(&root_path.display().to_string(), &written, 0o644)?;
     let _ = fs::remove_file(dir.join(catalogs::OFF_FILE));
+    // A root of another's in Dukovo's name changes whose apps Dukovo checked.
+    runs::changed(shared, Place::Everyone);
     learn_withdrawals(shared, &Source::Catalog(name.into()), &read.index, None);
     let count = read.index.entries.len();
     let lists = format!("{count} bundle{}", if count == 1 { "" } else { "s" });
@@ -5685,11 +5699,11 @@ fn serve(shared: &Shared, stream: UnixStream, asker: u32) {
             }
         }
         Ok(Request::Account { uid }) if asker == 0 => {
-            return runs::serve_account(shared, uid, &connection.stream, rest);
+            return runs::serve_account(shared, uid, connection.stream, rest);
         }
-        Ok(Request::Account { .. } | Request::RunOf { .. } | Request::Reach { .. }) => {
-            Err("only authd, which runs as root, asks for an account's apps".into())
-        }
+        Ok(
+            Request::Account { .. } | Request::RunOf { .. } | Request::Reach { .. } | Request::Apps,
+        ) => Err("only authd, which runs as root, asks for an account's apps".into()),
         Ok(Request::DeveloperKey { key }) => {
             let mut registry = shared.lock();
             registry.set_developer_key(asker, key);
@@ -5946,6 +5960,7 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         registry: Mutex::new(registry),
         grants: Mutex::new(grants),
         watchers: Mutex::new(Vec::new()),
+        accounts: Mutex::new(Vec::new()),
         connections: AtomicUsize::new(0),
         catalogs: Mutex::new(()),
         // What a withdrawal stops or leaves is acted on as it starts.
@@ -6567,6 +6582,7 @@ mod tests {
             registry: Mutex::new(Registry::default()),
             grants: Mutex::new(Grants::default()),
             watchers: Mutex::new(Vec::new()),
+            accounts: Mutex::new(Vec::new()),
             connections: AtomicUsize::new(0),
             catalogs: Mutex::new(()),
             wake: (Mutex::new(Wake::default()), Condvar::new()),
@@ -6611,6 +6627,7 @@ mod tests {
             registry: Mutex::new(Registry::default()),
             grants: Mutex::new(Grants::default()),
             watchers: Mutex::new(Vec::new()),
+            accounts: Mutex::new(Vec::new()),
             connections: AtomicUsize::new(0),
             catalogs: Mutex::new(()),
             wake: (Mutex::new(Wake::default()), Condvar::new()),

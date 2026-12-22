@@ -734,7 +734,7 @@ mod tests {
         KEYS_SENT[0].flag().store(true, Ordering::SeqCst);
         pass_on(libc::SIGINT, &stage);
         std::thread::sleep(Duration::from_millis(50));
-        assert!(together.try_wait().unwrap().is_none(), "it was sent the key itself");
+        assert_eq!(together.try_wait().unwrap(), None, "it was sent the key itself");
         // The next that who asked passes on is one the runner was not sent.
         pass_on(libc::SIGINT, &stage);
         assert_eq!(together.wait().unwrap().signal(), Some(libc::SIGINT));

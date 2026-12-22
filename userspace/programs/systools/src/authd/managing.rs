@@ -586,15 +586,35 @@ fn is_system(peer: Peer) -> bool {
 }
 
 /// The `ai-actions` rule of the account numbered `number`: `allowed` for one
-/// with no managers, or with no account at all.
-pub(super) fn ai_actions(number: u32, peer: Peer) -> Answer {
+/// with no managers, or with no account at all. With a client's name, what
+/// holds for that client ([`holds_for`]).
+pub(super) fn ai_actions(number: u32, client: &str, peer: Peer) -> Answer {
     if !(peer.is_root() || is_system(peer)) {
         return Answer::Refused(SYSTEM_ALONE.into());
     }
-    match Managed::read() {
-        Ok(managed) => Answer::Done(ai_actions_of(&managed, number).word().into()),
+    let managed = match Managed::read() {
+        Ok(managed) => managed,
+        Err(why) => return Answer::Refused(why),
+    };
+    let rule = ai_actions_of(&managed, number);
+    // Only where managers are asked does an ask say anything.
+    if rule != AiActions::Ask || client.is_empty() {
+        return Answer::Done(rule.word().into());
+    }
+    match Asks::read() {
+        Ok(asks) => Answer::Done(holds_for(rule, &asks, number, client).word().into()),
         Err(why) => Answer::Refused(why),
     }
+}
+
+/// What holds for the client `client` of the account numbered `number`,
+/// whose rule is `rule`: `allowed` where managers are asked and the last ask
+/// for this client was answered yes, and else the rule. Nothing else about
+/// the asks is told.
+fn holds_for(rule: AiActions, asks: &Asks, number: u32, client: &str) -> AiActions {
+    let what = What::AiActions { client: client.into() };
+    let yes = rule == AiActions::Ask && asks.last_for(number, &what) == Some(State::Yes);
+    if yes { AiActions::Allowed } else { rule }
 }
 
 fn ai_actions_of(managed: &Managed, number: u32) -> AiActions {
@@ -1163,8 +1183,39 @@ mod tests {
         for user in ORDINARY {
             for number in [1001, 1002] {
                 let refused = Answer::Refused(SYSTEM_ALONE.into());
-                assert_eq!(ai_actions(number, caller(user)), refused, "{user} of {number}");
+                assert_eq!(ai_actions(number, "", caller(user)), refused, "{user} of {number}");
+                assert_eq!(ai_actions(number, "claw", caller(user)), refused);
             }
+        }
+    }
+
+    #[test]
+    fn a_client_is_allowed_by_the_yes_to_its_last_ask_alone() {
+        let client = |name: &str| What::AiActions { client: name.into() };
+        let holds = |asks: &Asks| holds_for(AiActions::Ask, asks, 1001, "claw");
+        let answered = |yes| {
+            let mut asks = Asks::default();
+            let id = asks.file(1001, client("claw"), 100).unwrap();
+            asks.answer(id, yes, 1000, 200).unwrap();
+            asks
+        };
+        let mut asks = Asks::default();
+        assert_eq!(holds(&asks), AiActions::Ask, "no ask");
+        asks.file(1001, client("claw"), 100).unwrap();
+        assert_eq!(holds(&asks), AiActions::Ask, "waiting");
+        assert_eq!(holds(&answered(false)), AiActions::Ask, "no");
+        assert!(asks.lapse(1001, 200));
+        assert_eq!(holds(&asks), AiActions::Ask, "lapsed");
+        assert_eq!(holds(&answered(true)), AiActions::Allowed, "yes");
+        let mut again = answered(true);
+        again.file(1001, client("claw"), 300).unwrap();
+        assert_eq!(holds(&again), AiActions::Ask, "asked again");
+        let yes = answered(true);
+        assert_eq!(holds_for(AiActions::Ask, &yes, 1002, "claw"), AiActions::Ask);
+        assert_eq!(holds_for(AiActions::Ask, &yes, 1001, "clawed"), AiActions::Ask);
+        for rule in [AiActions::Never, AiActions::Allowed] {
+            assert_eq!(holds_for(rule, &yes, 1001, "claw"), rule);
+            assert_eq!(holds_for(rule, &Asks::default(), 1001, "claw"), rule);
         }
     }
 

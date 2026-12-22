@@ -20,7 +20,7 @@ const WORD_MAX: usize = 1024;
 
 /// A line that is too long, read so far.
 #[derive(Debug, Default)]
-pub(crate) struct Overlong {
+pub struct Overlong {
     /// How many objects and lists are open.
     depth: usize,
     /// The message's own object has ended.
@@ -40,14 +40,14 @@ pub(crate) struct Overlong {
 
 impl Overlong {
     /// Reads the next `bytes` of the line.
-    pub(crate) fn read(&mut self, bytes: &[u8]) {
+    pub fn read(&mut self, bytes: &[u8]) {
         for byte in bytes {
             self.byte(*byte);
         }
     }
 
     /// The request's ID, once the line has ended.
-    pub(crate) fn id(self) -> Option<Id> {
+    pub fn id(self) -> Option<Id> {
         self.id.filter(|_| self.asks)
     }
 

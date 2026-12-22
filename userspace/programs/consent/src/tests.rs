@@ -35,7 +35,7 @@ fn change() -> Change {
 }
 
 fn asks(asks: Asks) -> Card {
-    Card { client: program(), asks }
+    Card { client: program(), name: "Assistant".into(), asks }
 }
 
 #[test]
@@ -85,7 +85,7 @@ fn a_card_reads_as_it_was_written() {
 #[test]
 fn a_card_says_what_it_leaves_out_by_its_default() {
     let short = r#"{"client":{"is":"app","app":{"id":"org.example.a","name":"A"}},
-                    "asks":{"for":"use"}}"#;
+                    "name":"A","asks":{"for":"use"}}"#;
     let card = Card::read(short.as_bytes()).unwrap();
     assert_eq!(card.client, Client::App { app: app("A") });
     assert_eq!(card.asks, Asks::Use { rule: Rule::Allowed });
@@ -132,6 +132,21 @@ fn a_card_that_says_nothing_or_too_much_is_refused() {
         asks(Asks::Grant { query: "x".to_owned(), apps: Vec::new() }).write(),
         Err(Fault::Count("apps"))
     );
+}
+
+#[test]
+fn a_card_that_tells_of_new_actions_names_them() {
+    let of = |app: &str, added: &[&str]| {
+        let added = added.iter().map(|&title| title.to_owned()).collect();
+        let notes = vec![Note::Offers { app: app.to_owned(), added }];
+        asks(Asks::Change(Change { notes, ..change() }))
+    };
+    let card = of("Notes", &["Export", "Share"]);
+    assert_eq!(Card::read(&card.write().unwrap()), Ok(card));
+    assert_eq!(of("Notes", &[]).write(), Err(Fault::Count("new actions")));
+    assert_eq!(of("Notes", &["Export"; PARTS_MOST + 1]).write(), Err(Fault::Count("new actions")));
+    assert_eq!(of("Notes", &[" "]).write(), Err(Fault::Empty("a new action")));
+    assert_eq!(of("", &["Export"]).write(), Err(Fault::Empty("an app's name")));
 }
 
 #[test]

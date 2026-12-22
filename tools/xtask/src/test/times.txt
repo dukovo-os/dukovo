@@ -139,6 +139,7 @@ disk-raw 17
 disk-raw-4k 29
 disk-readers 139
 dukovo-check 240
+dukui-actions 240
 dukui-frames 264
 dukui-gallery 330
 dukui-input 296

@@ -15,6 +15,7 @@ use consent::{
     Asks, Card, Change, Client, Item, Line, Marked, Note, Offer, Over, Piece, Read, Rule, Wants,
     plain, plain_address,
 };
+use display::screen_link::ago;
 use window_frame::consent::Icon;
 use window_protocols::consent::Answer;
 
@@ -38,8 +39,6 @@ pub struct Worded {
     pub sheet: Sheet,
     /// What each of its buttons answers.
     pub means: Vec<Answer>,
-    /// What the client is called in a sentence.
-    pub client: String,
 }
 
 /// The card `card` in words. If it `follows` one the person said yes to,
@@ -67,7 +66,7 @@ pub fn worded(card: &Card, follows: bool) -> Worded {
         takes_key: false,
     };
     let means = buttons.iter().map(|(_, answer, _)| *answer).collect();
-    Worded { sheet, means, client: called(&card.client, true).plain() }
+    Worded { sheet, means }
 }
 
 /// A button, what it answers, and whether it is the default.
@@ -123,17 +122,6 @@ fn whose(app: &str, does: &str) -> Words {
 pub fn shown(text: &str) -> String {
     let text = plain(text);
     if text.trim().is_empty() { "(no name)".to_owned() } else { text }
-}
-
-/// How long ago `seconds` is.
-fn ago(seconds: u64) -> String {
-    let (number, unit) = match seconds {
-        0..60 => return "a moment ago".to_owned(),
-        60..3600 => (seconds / 60, "minute"),
-        3600..86_400 => (seconds / 3600, "hour"),
-        _ => (seconds / 86_400, "day"),
-    };
-    format!("{number} {unit}{} ago", if number == 1 { "" } else { "s" })
 }
 
 /// What `client` is called in a sentence, which `begins` with it or has it
@@ -265,12 +253,12 @@ impl Writes {
                 if value.is_empty() { "(empty)".to_owned() } else { self.short(&label, value) };
             parts.push(Part::Line { label, value });
         }
-        parts.extend(notes.iter().map(|note| warns(self.note(asker, note))));
+        parts.extend(notes.iter().map(|note| self.note(asker, note)));
     }
 
-    fn note(&mut self, asker: &Words, note: &Note) -> Words {
+    fn note(&mut self, asker: &Words, note: &Note) -> Part {
         let words = Words::new();
-        match note {
+        warns(match note {
             Note::ReadFrom { app, ago: seconds } => {
                 let words = words.and_all(asker.clone()).say(" read from ").name(short(app));
                 words.say(format!(" {}; this may come from there.", ago(*seconds)))
@@ -284,7 +272,18 @@ impl Writes {
                 let words = words.name(short(client)).say(format!(" {}; was: ", ago(*seconds)));
                 words.name(self.short("Name before", was))
             }
-        }
+            Note::Offers { app, added } => {
+                return self.offers("the app", &short(app), added);
+            }
+        })
+    }
+
+    /// That `app`, or `which` under Details, offers the actions `added`
+    /// since an update.
+    fn offers(&mut self, which: &str, app: &str, added: &[String]) -> Part {
+        let titles: Vec<String> = added.iter().map(|title| shown(title)).collect();
+        let titles = self.short(&format!("What {which} now also offers"), &titles.join(", "));
+        Part::Text(Words::new().name(app).say(" now also offers: ").name(titles))
     }
 }
 
@@ -418,9 +417,7 @@ fn also(writes: &mut Writes, which: &str, offer: &Offer) -> Vec<Part> {
         also.push(Part::Text(Words::new().name(&app).say(ships)));
     }
     if !offer.added.is_empty() {
-        let titles: Vec<String> = offer.added.iter().map(|title| shown(title)).collect();
-        let titles = writes.short(&format!("What {which} now also offers"), &titles.join(", "));
-        also.push(Part::Text(Words::new().name(&app).say(" now also offers: ").name(titles)));
+        also.push(writes.offers(which, &app, &offer.added));
     }
     also
 }
@@ -493,7 +490,7 @@ fn read(writes: &mut Writes, asker: &Words, asks: &Read) -> Says {
     }
     writes.below(&mut parts, asker, &asks.lines, &asks.notes);
     if asks.relaxes {
-        parts.push(Part::Tick("Don't ask again for this resource from this client"));
+        parts.push(Part::Tick("Don't ask again for this query from this client"));
     }
     Says::new(Icon::Client, parts, allows("Cancel"))
 }

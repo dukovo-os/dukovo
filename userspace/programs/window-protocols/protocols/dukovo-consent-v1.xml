@@ -171,9 +171,26 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
     <request name="ask_rule">
       <description summary="what do the person's managers allow">
-        The event rule answers with the same serial.
+        The event rule answers with the same serial: with what they allow
+        every client, or, where client names one that the person asked them
+        about, with allowed once a manager said yes to it. The name is the
+        one its card had.
       </description>
       <arg name="serial" type="uint"/>
+      <arg name="client" type="string"/>
+    </request>
+
+    <request name="who_asked">
+      <description summary="which client had an app ask">
+        Answers the event who_asks of the same serial: the client's name,
+        the title of the command it called in the app, each of at most 200
+        bytes, and how many seconds ago. The name is empty when no client
+        had the app ask.
+      </description>
+      <arg name="serial" type="uint"/>
+      <arg name="name" type="string"/>
+      <arg name="command" type="string"/>
+      <arg name="ago" type="uint"/>
     </request>
 
     <event name="session">
@@ -226,10 +243,14 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
       <arg name="rule" type="uint" enum="rule"/>
     </event>
 
-    <event name="open_log">
-      <description summary="the person wants to see the log">
-        The person chose Open the actions log in the status area.
+    <event name="who_asks">
+      <description summary="an app asks for an administrator's rights">
+        The app of this bundle ID asks for an administrator's rights, and
+        the secure screen is to say which client had it ask, if one did.
+        The request who_asked answers with the same serial.
       </description>
+      <arg name="serial" type="uint"/>
+      <arg name="app" type="string"/>
     </event>
   </interface>
 

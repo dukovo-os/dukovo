@@ -124,6 +124,53 @@ pub(super) fn rest_of_line(vm: &mut Vm) -> Result<String, String> {
     Ok(vm.log().get(from..vm.cursor).unwrap_or_default().trim().to_owned())
 }
 
+/// How long a card may take to be on the screen and to take a key once the
+/// program that asked for it says so.
+pub(super) const CARD_SHOWS: Duration = Duration::from_secs(3);
+
+/// How long each key of a line typed by hand has: longer than the shell
+/// takes to draw it, as two characters at once are a paste's to it.
+const KEYSTROKE: Duration = Duration::from_millis(250);
+
+/// Waits for `line` in the log, and fails at once where window-test says
+/// that it failed, in the tests of the cards that ask about AI clients.
+pub(super) fn heard(vm: &mut Vm, line: &str) -> Result<(), String> {
+    match vm.expect_first(&[line, "window-test: FAILED"])? {
+        0 => Ok(()),
+        _ => {
+            let failed = rest_of_line(vm)?;
+            Err(format!("window-test failed in place of \"{line}\"{failed}"))
+        }
+    }
+}
+
+/// Waits for `start` in the log, and gives the number that ends its line.
+pub(super) fn number_after(vm: &mut Vm, start: &str) -> Result<u64, String> {
+    heard(vm, start)?;
+    let rest = rest_of_line(vm)?;
+    rest.parse().map_err(|_| format!("no number after \"{start}\": \"{rest}\""))
+}
+
+/// Types `line` a key at a time, as a person does, and Enter.
+pub(super) fn by_hand(vm: &mut Vm, line: &str) -> Result<(), String> {
+    for key in line.chars().chain(['\n']) {
+        vm.type_text(key.encode_utf8(&mut [0; 4]))?;
+        std::thread::sleep(KEYSTROKE);
+    }
+    Ok(())
+}
+
+/// Gives the card that shows the keyboard, which is then on the button
+/// that says no, and presses `keys` there.
+pub(super) fn on_the_card(vm: &mut Vm, keys: &[&str]) -> Result<(), String> {
+    std::thread::sleep(CARD_SHOWS);
+    for key in ["meta_l-a"].iter().chain(keys) {
+        vm.press(&[key])?;
+        std::thread::sleep(KEYSTROKE);
+    }
+    Ok(())
+}
+
 /// Back at the graphical console, alice's session is in front and the
 /// prompt of its `elevate` opens over it; her password answers it, and
 /// the session is in front again.

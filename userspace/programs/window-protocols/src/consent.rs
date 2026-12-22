@@ -119,7 +119,20 @@ pub static CONSENT: Interface = Interface {
         },
         MessageDesc {
             name: "ask_rule",
-            signature: &[ArgumentType::Uint],
+            signature: &[ArgumentType::Uint, ArgumentType::Str(AllowNull::No)],
+            since: 1,
+            is_destructor: false,
+            child_interface: None,
+            arg_interfaces: &[],
+        },
+        MessageDesc {
+            name: "who_asked",
+            signature: &[
+                ArgumentType::Uint,
+                ArgumentType::Str(AllowNull::No),
+                ArgumentType::Str(AllowNull::No),
+                ArgumentType::Uint,
+            ],
             since: 1,
             is_destructor: false,
             child_interface: None,
@@ -141,7 +154,7 @@ pub static CONSENT: Interface = Interface {
         ),
         event("was_typed", &[ArgumentType::Uint, ArgumentType::Uint]),
         event("rule", &[ArgumentType::Uint, ArgumentType::Uint]),
-        event("open_log", &[]),
+        event("who_asks", &[ArgumentType::Uint, ArgumentType::Str(AllowNull::No)]),
     ],
     c_ptr: None,
 };
@@ -295,8 +308,11 @@ pub mod object {
     pub const START: u16 = 6;
     /// The request `typed`: the serial, the process and the terminal (high, low each).
     pub const TYPED: u16 = 7;
-    /// The request `ask_rule`: the serial.
+    /// The request `ask_rule`: the serial, and the name of a client or
+    /// nothing.
     pub const ASK_RULE: u16 = 8;
+    /// The request `who_asked`: the serial, the client's name, the command, how long ago.
+    pub const WHO_ASKED: u16 = 9;
     /// The event `session`: the login session (high, low).
     pub const SESSION: u16 = 0;
     /// The event `terminal`: the process (high, low).
@@ -309,8 +325,8 @@ pub mod object {
     pub const WAS_TYPED: u16 = 4;
     /// The event `rule`: the serial, the rule.
     pub const RULE: u16 = 5;
-    /// The event `open_log`.
-    pub const OPEN_LOG: u16 = 6;
+    /// The event `who_asks`: the serial, the app.
+    pub const WHO_ASKS: u16 = 6;
     /// The error `bad_text`.
     pub const BAD_TEXT: u32 = 0;
     /// The error `bad_card`.
@@ -381,6 +397,7 @@ mod tests {
             (object::START, "start"),
             (object::TYPED, "typed"),
             (object::ASK_RULE, "ask_rule"),
+            (object::WHO_ASKED, "who_asked"),
         ];
         assert_eq!(requests.len(), CONSENT.requests.len());
         for (place, name) in requests {
@@ -393,7 +410,7 @@ mod tests {
             (object::STARTED, "started"),
             (object::WAS_TYPED, "was_typed"),
             (object::RULE, "rule"),
-            (object::OPEN_LOG, "open_log"),
+            (object::WHO_ASKS, "who_asks"),
         ];
         assert_eq!(events.len(), CONSENT.events.len());
         for (place, name) in events {

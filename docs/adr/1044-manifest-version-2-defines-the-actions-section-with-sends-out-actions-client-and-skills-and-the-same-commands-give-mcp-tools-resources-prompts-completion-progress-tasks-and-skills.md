@@ -54,9 +54,9 @@ own, and clients of several revisions of it are in use (ADR 0692).
   another bundle's socket in `uses` and from what the actions use, and a
   manifest that says `false` against them is refused. In an app that can
   send data out, a query or a `view` command that takes from a client
-  anything but an ID, a `bool`, a choice, a list of IDs, or a list of at
-  most 8 of these is a `change`, unless it is `local`: what a client
-  puts in an argument may be another app's data.
+  anything but an ID, a `bool`, a choice, or a list of at most 8 of these
+  is a `change`, unless it is `local`: what a client puts in an argument
+  may be another app's data.
 - **`local` is the app's own promise.** DukUI holds its own calls to it,
   but runs inside the app, so whoever writes the app can break it. The
   sealed image and the Dukovo catalog vouch for it: actionsd takes the
