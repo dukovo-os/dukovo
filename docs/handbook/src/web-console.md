@@ -715,7 +715,6 @@ reads for itself. A card that cannot read says why in its own place, with
 | Usage | Four charts: CPU, memory, disk and network | Every minute for the last hour, every 5 minutes for the rest |
 | This server | What the machine says of itself, and your last sign-ins | Every 5 minutes |
 | Using the most memory | The five services that hold the most, with their CPU | Every minute |
-| Containers | How many containers are running, stopped and in trouble (see "Containers") | When the page opens |
 
 A notice is shown as the terminal shows it. **Dismiss** hides it in this
 browser only. The same notice with other words is shown again.
@@ -1765,8 +1764,7 @@ A published port has **Open** only when the firewall lets that port in from the
 network; otherwise it says **Allowed only on this machine** (see "Firewall").
 The number beside **Containers** in the list of pages says how many containers
 are in trouble: unhealthy, or ended with a status other than 0 that no one
-stopped. The Overview has a card with how many are running, stopped and in
-trouble.
+stopped. The Overview lists each container in trouble under **Health**.
 
 CPU and memory come from the machine as they change, over one follow for each
 owner shown, while the page is open (see "How the figures stay current").

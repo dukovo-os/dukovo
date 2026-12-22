@@ -14,16 +14,20 @@
 //! The machine's containers are ADM-106 for alice while her session is
 //! locked and ADM-122 for bob; unlocked, hers name her as who started them
 //! and live below `people/alice`. bob's task and journal row are his and
-//! an administrator's to read, and not carol's. Each read of the registry
+//! an administrator's to read, and not carol's, whose page is not told of
+//! the events of his task either. Each read of the registry
 //! whose route this test calls gives the JSON that its shown command prints
 //! at a terminal, and each such change is called, for both owners; a change
 //! that can be made twice says the second time that it changed nothing. A
-//! wrong argument is ADM-125 with its field. An API token for `containers`
+//! wrong argument is ADM-125 with its field, a short image name in a spec
+//! among them. An API token for `containers`
 //! reaches its owner's containers alone, and an MCP client is offered none
 //! of the changes that run in a person's session. The follows tell what
 //! containers use and say, and end when the container stops or the session
 //! locks. A Terminal pane runs a shell in a container as the container's
-//! user. A container service is added, read and removed. A checkpoint file
+//! user, and a pane that is closed or locked leaves no shell in it. A
+//! container service is planned, which leaves no journal row, then added,
+//! read and removed. A prune removes named volumes too. A checkpoint file
 //! is restored under a new name, and under a taken one is CTR-106.
 //!
 //! admind's log lines are on the serial log, and the console's own log
@@ -141,19 +145,30 @@ const TASKS: [&str; 15] = [
     "volume-prune",
 ];
 
-/// The services' actions that the Containers page adds.
-const SERVICE_ACTIONS: [&str; 5] = [
-    "service.container",
-    "service.container-flaws",
-    "service.container-check",
-    "service.add-container",
-    "service.remove",
+/// The services' actions that the Containers page adds, and whether each
+/// changes something.
+const SERVICE_ACTIONS: [(&str, bool); 6] = [
+    ("service.container", false),
+    ("service.container-flaws", false),
+    ("service.plan-container", false),
+    ("service.container-check", true),
+    ("service.add-container", true),
+    ("service.remove", true),
 ];
+
+/// The command of the shell that a pane in a container runs, as
+/// `containers processes` shows it. The standing container's own command is
+/// `sh -c`, so the two do not meet.
+const PANE_SHELL: &str = "/bin/sh";
+
+/// How long a container may still run the shell of a pane that has ended:
+/// Hull hangs the shell up at once and kills what ignores that 5 s later.
+const SHELL_ENDS: Duration = Duration::from_secs(15);
 
 /// The test.
 pub const CASE: Case = Case {
     name: "admin-containers",
-    about: "The web console's Containers page over its API (ADRs 1150 and 1151), with no network: bob, no administrator, runs, lists, inspects, measures, stops (changed, then unchanged), starts, pauses, renames and removes a container of his own in his resource domain, and its secret is in no answer, task, journal row or log; the machine's containers are ADM-106 for alice locked and ADM-122 for bob, and unlocked they name alice as who started them and are below her domain; bob's task and journal row are read by him and alice and not by carol; every read of the registry that this test calls answers the JSON its shown command prints, and every such change is called for both owners; a wrong argument is ADM-125 with its field; an API token for containers reads and changes its owner's and is refused the machine's, and an MCP client is offered no change that runs in a person's session; follows tell stats and log lines and end with container-stopped, or locked for the machine's; a Terminal pane in a container runs its user's shell; a container service is added dry and for real, started, read and removed; a checkpoint file is restored under a new name and a second time under it is CTR-106",
+    about: "The web console's Containers page over its API (ADRs 1150 and 1151), with no network: bob, no administrator, runs, lists, inspects, measures, stops (changed, then unchanged), starts, pauses, renames and removes a container of his own in his resource domain, and its secret is in no answer, task, journal row or log; the machine's containers are ADM-106 for alice locked and ADM-122 for bob, and unlocked they name alice as who started them and are below her domain; bob's task and journal row are read by him and alice and not by carol; every read of the registry that this test calls answers the JSON its shown command prints, and every such change is called for both owners; a wrong argument is ADM-125 with its field; an API token for containers reads and changes its owner's and is refused the machine's, and an MCP client is offered no change that runs in a person's session; follows tell stats and log lines and end with container-stopped, or locked for the machine's; a Terminal pane in a container runs its user's shell; a task's event reaches its owner's page and not carol's; panes of the machine's that are closed or locked leave no shell; a spec with a short image name is ADM-125; a prune removes unused named volumes; a container service is planned with no row, added, started, read and removed; a checkpoint file is restored under a new name and a second time under it is CTR-106",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: "",
@@ -666,7 +681,7 @@ fn bob_is_prepared(vm: &mut Vm, alpine: &str, busybox: &str) -> Result<(), Strin
 
 /// Takes the actions of GET /api/1/actions, which must have each verb of
 /// the contract for both owners, each naming this test as the one that
-/// calls its route, and the services' four.
+/// calls its route, and the services' own.
 fn the_list(test: &mut Test) -> Result<(), String> {
     let list = test.get(Who::Alice, "/api/1/actions")?.must("the action list", 200)?.json()?;
     for row in list.as_array().ok_or("the action list is no array")? {
@@ -687,7 +702,7 @@ fn the_list(test: &mut Test) -> Result<(), String> {
         let changes = CHANGES.iter().map(move |verb| (format!("{}.{verb}", owner.prefix()), true));
         reads.chain(changes)
     });
-    let services = SERVICE_ACTIONS.iter().enumerate().map(|(n, id)| (id.to_string(), n >= 2));
+    let services = SERVICE_ACTIONS.iter().map(|(id, changes)| (id.to_string(), *changes));
     // Which boot test calls a service's route is the registry's to say.
     let wrong: Vec<String> = wanted
         .filter(|(id, changes)| {
@@ -941,6 +956,34 @@ fn tasks_and_journal(test: &mut Test, task: i64) -> Result<(), String> {
             return Err(format!("carol reads rows of bob's containers: {journal}"));
         }
     }
+    task_events(test)
+}
+
+/// The events of a task of bob's reach his open page and not carol's.
+fn task_events(test: &mut Test) -> Result<(), String> {
+    let bobs = test.console.events(&test.bob)?;
+    let carols = test.console.events(&test.carol)?;
+    // Both streams have begun before the task does.
+    for stream in [&bobs, &carols] {
+        event(stream, "unlock", 30, |_| true)?;
+    }
+    let name = json!({"name": Owner::Mine.standing()});
+    let task = test.change(Owner::Mine, "health", &name)?;
+    let task = task["id"].as_i64().ok_or_else(|| format!("health's task has no id: {task}"))?;
+    event(&bobs, "task", 30, |told| told["id"] == task && told["state"] == "done")?;
+    let journal = test.get(Who::Alice, "/api/1/changes?limit=200")?.must("the journal", 200)?;
+    let journal = journal.json()?;
+    let row = journal["changes"].as_array().and_then(|rows| {
+        rows.iter().find(|row| row["task"] == task && row["who"] == "bob")?["id"].as_i64()
+    });
+    let row = row.ok_or_else(|| format!("alice's journal has no row of task {task}: {journal}"))?;
+    // Every tab is told of a row, and a stream tells a task's events before
+    // the rows that came with them: once carol's has the row, an event of
+    // bob's task would be there too.
+    carols.change(row, 30)?;
+    if events_named(&carols.text(), "task").iter().any(|told| told["id"] == task) {
+        return Err(format!("carol's page is told of bob's task {task}: {:?}", carols.text()));
+    }
     Ok(())
 }
 
@@ -974,26 +1017,45 @@ fn checkpoints(test: &mut Test, owner: Owner) -> Result<(), String> {
     Ok(())
 }
 
-/// Adds the container service `web`: dry first, which writes nothing and
-/// says its permissions, then for real, with the image in the service's own
-/// store; starts it, and reads it as the services page and the command do.
-/// Gives the ID of its image.
+/// Adds the container service `web`: its plan first, which writes nothing,
+/// says its permissions and leaves no row, then for real, with the image in
+/// the service's own store; starts it, and reads it as the services page and
+/// the command do. Gives the ID of its image.
 fn service_is_added(vm: &mut Vm, test: &mut Test) -> Result<String, String> {
     let ports = json!([{"host": PORT, "container": 80, "protocol": "tcp"}]);
     let spec = json!({"image": test.nginx, "ports": ports}).to_string();
-    let add = json!({"name": SERVICE, "spec": spec, "dry_run": true});
+    let add = json!({"name": SERVICE, "spec": spec});
     test.unlocked()?;
-    let dry = &test.changed_by(Who::Alice, "service.add-container", &add)?["answer"];
+    let short = json!({"name": SERVICE, "spec": json!({"image": "nginx"}).to_string()});
+    for id in ["service.plan-container", "service.add-container"] {
+        let reply = test.call(Who::Alice, id, &short)?;
+        let reply = reply.refused(&format!("{id} of a short name"), 400, "ADM-125")?;
+        if reply.json()?["error"]["field"] != json!("spec") {
+            return Err(format!("{id} of a short name does not name spec: {}", reply.body));
+        }
+    }
+    let plan = test.call(Who::Alice, "service.plan-container", &add)?;
+    let plan = plan.must("service.plan-container", 200)?.json()?;
     let permissions = json!([format!("listens on port {PORT}"), "connects out"]);
     let marked =
-        dry["file"].as_str().is_some_and(|file| file.starts_with("# made by service add\n"));
-    if dry["permissions"] != permissions || !marked {
-        return Err(format!("the dry run is not the file with {permissions}: {dry}"));
+        plan["file"].as_str().is_some_and(|file| file.starts_with("# made by service add\n"));
+    if plan["changed"] != json!(false) || plan["permissions"] != permissions || !marked {
+        return Err(format!("the plan is not the unwritten file with {permissions}: {plan}"));
+    }
+    let added_rows = |test: &mut Test| -> Result<usize, String> {
+        let journal = test.get(Who::Alice, "/api/1/changes?limit=200")?;
+        let journal = journal.must("the journal", 200)?.json()?;
+        let rows = journal["changes"].as_array().ok_or("the journal has no changes")?;
+        let ours = ["service.plan-container", "service.add-container"];
+        Ok(rows.iter().filter(|row| ours.iter().any(|id| row["action"] == *id)).count())
+    };
+    if added_rows(test)? != 0 {
+        return Err("the plan, or a refused spec, has a row in the journal".into());
     }
     let file = format!("/system/settings/spark/services/{SERVICE}.toml");
     test.root(vm)?;
     if test.pane.status(vm, &format!("elevate test ! -e {file}"))? != 0 {
-        return Err("the dry run wrote the service's file".into());
+        return Err("the plan wrote the service's file".into());
     }
     let state = format!("/system/state/services/{SERVICE}");
     let live = format!("/system/live/containers/services/{SERVICE}");
@@ -1007,13 +1069,16 @@ fn service_is_added(vm: &mut Vm, test: &mut Test) -> Result<String, String> {
     )?;
 
     test.unlocked()?;
-    let add = json!({"name": SERVICE, "spec": spec});
     let added = &test.changed_by(Who::Alice, "service.add-container", &add)?["answer"];
     if added["changed"] != json!(true)
         || added["name"] != json!(SERVICE)
         || added["file"] != json!(file)
     {
         return Err(format!("service.add-container is answered {added}, not the file {file}"));
+    }
+    // What the search for rows after the plan looks for is what a row holds.
+    if added_rows(test)? != 1 {
+        return Err("the service that was made has not one row in the journal".into());
     }
     test.unlocked()?;
     let start = format!("/api/1/services/{SERVICE}/start");
@@ -1159,6 +1224,10 @@ fn read_args(test: &mut Test, id: &str, service_image: &str) -> Result<(Owner, V
     let args = match (prefix, verb) {
         ("service", "container") => json!({"name": SERVICE}),
         ("service", "container-flaws") => json!({"name": SERVICE, "id": service_image}),
+        // A name that no service has, since a plan for a taken one is CTR-106.
+        ("service", "plan-container") => {
+            json!({"name": "web-next", "spec": json!({"image": test.nginx}).to_string()})
+        }
         (_, "inspect" | "env" | "processes") => json!({"name": owner.standing()}),
         (_, "logs") => json!({"name": owner.standing(), "lines": 20}),
         (_, "image-flaws") => {
@@ -1344,8 +1413,9 @@ fn host_of(test: &mut Test, owner: Owner, name: &str) -> Result<String, String> 
 }
 
 /// A pane in bob's container that runs as user 33 answers a command as that
-/// user, and ends when its shell does; one in the machine's ends at the
-/// lock; a wrong name opens no shell.
+/// user, and ends when its shell does; one in the machine's is closed by the
+/// console and one ends at the lock, and neither leaves its shell in the
+/// container; a wrong name opens no shell.
 fn terminals(vm: &Vm, test: &mut Test) -> Result<(), String> {
     let host = host_of(test, Owner::Mine, "user33")?;
     let (mut socket, pane) = pane_in(vm, test, Owner::Mine, "user33", "$")?;
@@ -1381,12 +1451,57 @@ fn terminals(vm: &Vm, test: &mut Test) -> Result<(), String> {
     let (mut socket, pane) = pane_in(vm, test, Owner::Machine, name, "#")?;
     socket.type_in(pane, "echo; echo \"at $HOSTNAME\"\r")?;
     socket.wait_output(pane, &format!("\r\nat {host}\r\n"), 60)?;
+    shell_runs(test, name)?;
+    let end = format!("/api/1/terminals/panes/{pane}/end");
+    test.post(Who::Alice, &end, &json!({}))?.must("the pane's close", 200)?;
+    shell_is_gone(test, name, "the pane was closed")?;
+    drop(socket);
+
+    test.unlocked()?;
+    let (mut socket, pane) = pane_in(vm, test, Owner::Machine, name, "#")?;
+    shell_runs(test, name)?;
     test.lock()?;
     let ended = socket.wait_said("ended", 10)?;
     if ended["ended"] != json!(pane) || ended["why"] != json!("locked") {
         return Err(format!("the pane in the machine's ended at the lock as {ended}"));
     }
-    Ok(())
+    shell_is_gone(test, name, "the console locked")
+}
+
+/// Whether the machine's container `name` runs the shell of a pane, and its
+/// processes as they were read.
+fn pane_shell(test: &mut Test, name: &str) -> Result<(bool, Value), String> {
+    let processes = test.read(Owner::Machine, "processes", &json!({"name": name}))?;
+    let rows = processes.as_array().ok_or_else(|| format!("no processes: {processes}"))?;
+    let runs = rows.iter().any(|row| row["command"] == PANE_SHELL);
+    Ok((runs, processes))
+}
+
+/// The shell of an open pane is in the list, without which its absence
+/// later would say nothing.
+fn shell_runs(test: &mut Test, name: &str) -> Result<(), String> {
+    match pane_shell(test, name)? {
+        (true, _) => Ok(()),
+        (false, processes) => Err(format!("{name} lists no {PANE_SHELL} of a pane: {processes}")),
+    }
+}
+
+/// Waits [`SHELL_ENDS`] for the container `name` to run no shell of a pane.
+fn shell_is_gone(test: &mut Test, name: &str, after: &str) -> Result<(), String> {
+    let deadline = Instant::now() + SHELL_ENDS;
+    loop {
+        let (runs, processes) = pane_shell(test, name)?;
+        if !runs {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            let seconds = SHELL_ENDS.as_secs();
+            return Err(format!(
+                "{name} still runs a shell {seconds} s after {after}: {processes}"
+            ));
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    }
 }
 
 /// The line of `text` that is a token of the kind `start`.
@@ -1487,6 +1602,7 @@ fn wrong_arguments(test: &mut Test) -> Result<(), String> {
     let with_secret = run_args(&alpine, "other");
     let wrong = [
         ("run", json!({"spec": "{"}), "spec"),
+        ("run", json!({"spec": json!({"image": "nginx"}).to_string()}), "spec"),
         ("run", json!({"spec": with_secret["spec"], "secrets": "{\"OTHER\": \"x\"}"}), "secrets"),
         ("rename", json!({"name": Owner::Mine.standing(), "new": "a b"}), "new"),
         ("logs", json!({"name": Owner::Mine.standing(), "lines": 5001}), "lines"),
@@ -1547,7 +1663,13 @@ fn other_changes(test: &mut Test, owner: Owner) -> Result<(), String> {
 
     test.expect(owner, "volume-create", &json!({"volume": "scratch"}), true)?;
     test.expect(owner, "volume-remove", &json!({"volume": "scratch"}), true)?;
-    test.change(owner, "volume-prune", &json!({}))?;
+    // Named volumes that no container uses go too: this one, and `data`.
+    test.expect(owner, "volume-create", &json!({"volume": "keepsake"}), true)?;
+    test.expect(owner, "volume-prune", &json!({}), true)?;
+    let volumes = test.read(owner, "volumes", &json!({}))?;
+    if row_named(&volumes, "keepsake").is_some() || row_named(&volumes, "data").is_some() {
+        return Err(format!("volume-prune left an unused named volume: {volumes}"));
+    }
     test.expect(owner, "volume-prune", &json!({}), false)?;
     test.expect(owner, "secret-remove", &json!({"secret": "loose"}), true)?;
 
@@ -1573,8 +1695,17 @@ fn secret_nowhere(vm: &mut Vm, test: &mut Test) -> Result<(), String> {
     if vm.log().contains(SECRET) {
         return Err("the serial log holds the secret's value".into());
     }
-    for log in ["elevate log --all", "elevate log --audit"] {
+    // Each log with words it must have: without them, a log that could not
+    // be read would hold no secret either.
+    for (log, there) in [
+        ("elevate log --all", "containers[.]run is task"),
+        ("elevate log --audit", "/system/commands/containers"),
+    ] {
         test.root(vm)?;
+        let found = test.pane.output(vm, &format!("{log} | grep -c '{there}'"))?;
+        if found.trim().parse::<u64>().map_or(true, |lines| lines == 0) {
+            return Err(format!("`{log}` has no line with {there:?}: it printed {found:?}"));
+        }
         let found = test.pane.output(vm, &format!("{log} | grep -c '{SECRET_PATTERN}'"))?;
         if found.trim() != "0" {
             return Err(format!("`{log}` has {} lines with the secret's value", found.trim()));

@@ -474,6 +474,10 @@ link, and not a system folder, the top of `/users` or `/shared`, or another
 person's (CTR-110). A secret's value is read from standard input, never from
 the command line, and kept as a Podman secret.
 
+`containers image prune` removes images that no container uses.
+`containers volume prune` removes every volume that no container uses, named
+ones too, with what is in them.
+
 `containers checkpoint web --to-file` saves a running container's state to
 `~/checkpoints` (`/shared/checkpoints` for root), and `containers restore
 --from-file` starts it again, also on another machine. The file holds the

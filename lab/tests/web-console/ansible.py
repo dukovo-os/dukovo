@@ -177,7 +177,7 @@ reads and reports.crashes, reports.draft, reports.list and reports.status are
 run: any machine answers them.
 
 Nor are the containers' actions, `containers.*`, `containers-machine.*` and
-the four of the services that run a container (CONTAINERS): they need
+the six of the services that run a container (CONTAINER_SERVICES): they need
 Podman, containers and a network of their own. ansible.toml makes those
 once this round is over and runs `ansible.py ... containers`, which tries
 them alone, for the lab account's containers and for the machine's. A
@@ -188,7 +188,10 @@ that it does not know for these. run, remove, rename, pull and the changes
 that make or remove a network, a volume, a secret, an image or a checkpoint
 cannot be run twice (the second run finds the name taken or gone), and the
 boot test admin-containers and the browser test web-console/containers run
-them. It says:
+them. Neither round runs search, which needs a registry, image-check and
+image-flaws, which need the advisories, the prunes, checkpoint and restore,
+or any of the six of the services, though each of these names this test as
+its Ansible test. It says:
 
     containers: reads reported no change
     containers: changes reported no change the second time
@@ -354,7 +357,10 @@ TOKEN_NAME = "lab-ansible"
 
 # The actions on containers, which the round of their own tries.
 CONTAINER_OWNERS = ("containers.", "containers-machine.")
-CONTAINER_SERVICES = {"service.container", "service.container-flaws", "service.container-check", "service.add-container", "service.remove"}
+CONTAINER_SERVICES = {
+    "service.container", "service.container-flaws", "service.plan-container", "service.container-check", "service.add-container",
+    "service.remove",
+}
 
 # What ansible.toml made for that round, for each owner: the container
 # wc-ansible, which runs with a health check, the network wc-net, and

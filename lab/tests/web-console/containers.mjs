@@ -37,6 +37,9 @@ const READER = "wc-containers-reader";
 
 const ALPINE = "docker.io/library/alpine:3.24.4";
 const NGINX = "docker.io/library/nginx:1.30.8-alpine";
+// As the console's dialogs name them, without the registry.
+const ALPINE_SHORT = ALPINE.split("/").at(-1);
+const NGINX_SHORT = NGINX.split("/").at(-1);
 const WEB = "wc-web";
 const PROJECT = "wcshop";
 const SERVICE = "wc-svc";
@@ -65,6 +68,7 @@ const OWNED = [
 ];
 const SERVICES = [
   "GET /api/1/services/{name}/container", "GET /api/1/services/{name}/container/flaws/{id}",
+  "POST /api/1/services/{name}/container/check", "POST /api/1/services/plan-container",
   "POST /api/1/services/add-container", "POST /api/1/services/{name}/remove",
 ];
 const FOLLOW = "GET /api/1/containers/follow";
@@ -117,10 +121,25 @@ async function change(t, page, control, route) {
   ensure(task.state === "done", `POST ${route} ended as ${task.state}: ${task.note ?? ""} ${JSON.stringify(task.log ?? [])}`);
 }
 
-/** Presses `control` for a task that may fail here for want of a way out; gives how it ended. */
+/** Presses `control` for a change that may fail here for want of a way out; gives how it ended, and its task if it has one. */
 async function attempt(t, page, control, route) {
   const answer = await pressAndAnswer(t, page, control, route, "POST", [202, 422]);
-  return answer.status() === 202 ? (await taskEnds(page, answer)).state : "refused";
+  if (answer.status() !== 202) return { state: "refused", task: null };
+  const task = await taskEnds(page, answer);
+  return { state: task.state, task: task.id };
+}
+
+/** `scope` says why something in it did not work: an error's view, a field's message or a note. */
+const saysWhy = (t, scope) => t.see(scope.locator(".err, .msg:not(:empty), .banner, p.note").first());
+
+/** The Tasks drawer says that task `id` failed. */
+async function drawerSaysFailed(t, page, id) {
+  await page.getByRole("banner").getByRole("button", { name: /^Tasks/ }).click();
+  const drawer = page.getByRole("complementary", { name: "Tasks" });
+  const card = drawer.locator("section.task").filter({ has: page.getByText(new RegExp(`task ${id}$`)) });
+  await t.see(card.getByText(/^Failed/).first());
+  await page.keyboard.press("Escape");
+  await t.gone(drawer);
 }
 
 /** Closes the dialog `name` if it is still open. */
@@ -182,7 +201,8 @@ async function run(t, page, owner) {
   await dialog.locator("#ct-search-term").fill("alpine");
   const searched = page.waitForResponse((answer) => new URL(answer.url()).pathname === `${owner.base}/search`, { timeout: 120_000 });
   await buttonOf(dialog, "Search").click();
-  await searched;
+  if ((await searched).status() === 200) await t.see(dialog.getByText(/^(\d+ found\.|No image was found\.)$/));
+  else await saysWhy(t, dialog.locator("#ct-search"));
 
   await dialog.locator("#ct-image").fill(ALPINE);
   await dialog.locator("#ct-name").fill(WEB);
@@ -307,6 +327,7 @@ async function volumes(t, page, owner) {
   await buttonOf(page, "Remove wc-vol").click();
   await change(t, page, buttonOf(dialogOf(page, "Remove wc-vol?"), "Remove"), `${owner.base}/volume/wc-vol/remove`);
   await becomes(page, `${owner.base}/volumes`, (all) => !all.some((one) => one.name === "wc-vol"), "remove wc-vol");
+  // A volume that has a name and that no container uses goes with the others.
   await make();
   await buttonOf(page, "Remove unused volumes").click();
   await change(t, page, buttonOf(dialogOf(page, "Remove unused volumes?"), "Delete them"), `${owner.base}/volumes/prune`);
@@ -330,23 +351,27 @@ async function images(t, page, owner) {
 
   // containers.image-check, then containers.image-flaws from what it fetched.
   await buttonOf(page, `Check now: ${ALPINE}`).click();
-  const check = dialogOf(page, "Check alpine:3.24.4 for known flaws");
+  const check = dialogOf(page, `Check ${ALPINE_SHORT} for known flaws`);
   const checked = await attempt(t, page, buttonOf(check, "Check now"), `${owner.base}/image/${id}/check`);
   const flaws = await fetchAsPage(page, "GET", `${owner.base}/image/${id}/flaws`);
-  ensure(checked !== "done" || flaws.status === 200, `the check was done, and image flaws says ${flaws.status}: ${flaws.text}`);
-  await closeDialog(t, page, "Check alpine:3.24.4 for known flaws");
+  ensure(checked.state !== "done" || flaws.status === 200, `the check was done, and image flaws says ${flaws.status}: ${flaws.text}`);
+  if (checked.state !== "done") await saysWhy(t, check);
+  await closeDialog(t, page, `Check ${ALPINE_SHORT} for known flaws`);
 
   // containers.pull: nothing answers at this name, so the page says it failed.
   await buttonOf(page, "Pull an image").click();
   const pull = dialogOf(page, "Pull an image");
   await pull.locator("#ct-pull").fill("localhost/wc-absent:1");
   const pulled = await attempt(t, page, buttonOf(pull, "Pull"), `${owner.base}/images/pull`);
-  ensure(pulled !== "done", "a pull of a name that nothing answers at was done");
+  ensure(pulled.state !== "done", "a pull of a name that nothing answers at was done");
+  // A pull that was refused stays in its dialog; one that was started closes it, and its task says why it failed.
+  if (pulled.task === null) await saysWhy(t, pull);
   await closeDialog(t, page, "Pull an image");
+  if (pulled.task !== null) await drawerSaysFailed(t, page, pulled.task);
 
   // containers.image-remove: nginx, which no container of this owner uses.
   await buttonOf(page, `Remove ${NGINX}`).click();
-  const remove = dialogOf(page, "Remove nginx:1.30.8-alpine?");
+  const remove = dialogOf(page, `Remove ${NGINX_SHORT}?`);
   const nginx = all.find((one) => one.names.includes(NGINX)).id.replace(/^sha256:/, "");
   await change(t, page, buttonOf(remove, "Remove the image"), `${owner.base}/image/${nginx}/remove`);
   await becomes(page, `${owner.base}/images`, (left) => !left.some((one) => one.names.includes(NGINX)), "remove nginx");
@@ -435,7 +460,7 @@ async function lockedRow(t, page) {
   mustBe(refused, 403, "ADM-106", "the machine's list, locked,");
 }
 
-/** service.add-container, service.container, service.container-check, service.container-flaws, service.remove. */
+/** service.plan-container, service.add-container, service.container, service.container-check, service.container-flaws, service.remove. */
 async function service(t, page) {
   const dialog = await openRun(t, page, OWNERS[1]);
   await dialog.locator("#ct-image").fill(NGINX);
@@ -445,7 +470,7 @@ async function service(t, page) {
   await dialog.getByLabel("Port in the container", { exact: true }).fill("80");
   await dialog.getByLabel("Start it at boot as a service", { exact: false }).check();
   await answerIfAsked(t, page);
-  // The dry run says what the service may do before anything is made.
+  // The plan says what the service may do before anything is made.
   await t.see(dialog.getByText(`listens on port ${SERVICE_PORT}`, { exact: true }));
   await lookAll(t, page, "containers-service");
   await change(t, page, buttonOf(dialog, "Make the service and start it"), "/api/1/services/add-container");
@@ -459,7 +484,11 @@ async function service(t, page) {
   await buttonOf(card, "Show more").click();
   await answerIfAsked(t, page);
   await t.see(card.getByText("Running", { exact: true }));
-  await change(t, page, buttonOf(card, "Check for known flaws"), `/api/1/services/${SERVICE}/container/check`);
+  const image = (await read(page, `/api/1/services/${SERVICE}/container`)).image_id.replace(/^sha256:/, "");
+  const checked = await attempt(t, page, buttonOf(card, "Check for known flaws"), `/api/1/services/${SERVICE}/container/check`);
+  const flaws = await fetchAsPage(page, "GET", `/api/1/services/${SERVICE}/container/flaws/${image}`);
+  ensure(checked.state !== "done" || flaws.status === 200, `the check was done, and the service's image flaws say ${flaws.status}: ${flaws.text}`);
+  if (checked.state !== "done") await saysWhy(t, card);
 
   await buttonOf(page, `More for ${SERVICE}`).click();
   await itemOf(page, "Remove this service").click();

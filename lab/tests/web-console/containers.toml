@@ -61,8 +61,8 @@
 #   containers-machine.network-remove, containers-machine.volume-create,
 #   containers-machine.volume-remove, containers-machine.volume-prune,
 #   containers-machine.secret-remove, service.container,
-#   service.container-flaws, service.container-check,
-#   service.add-container, service.remove.
+#   service.container-flaws, service.plan-container,
+#   service.container-check, service.add-container, service.remove.
 #
 # The routes that the browser must have called by the end:
 #   GET /api/1/containers/mine, GET /api/1/containers/mine/stats,
@@ -146,6 +146,8 @@
 #   POST /api/1/containers/machine/secret/{secret}/remove,
 #   GET /api/1/services/{name}/container,
 #   GET /api/1/services/{name}/container/flaws/{id},
+#   POST /api/1/services/{name}/container/check,
+#   POST /api/1/services/plan-container,
 #   POST /api/1/services/add-container, POST /api/1/services/{name}/remove,
 #   GET /api/1/containers/follow.
 about = "The web console's Containers page in each engine, for an administrator's own containers and the machine's: run with a secret, a limit and a health check, every change of its state, values, processes, log and Terminal shell, networks, volumes, secrets, images, checkpoints and a Compose project, a container service made and removed, the locked row, a reader who may not run Podman, and the phone"
