@@ -201,6 +201,8 @@ mod keyring;
 mod last;
 mod links;
 mod linux;
+#[allow(dead_code)]
+mod lldp;
 mod log;
 mod logd;
 mod logforward;
@@ -229,6 +231,8 @@ mod nic;
 mod notifyd;
 mod ntfs;
 mod nvme;
+#[allow(dead_code)]
+mod optics;
 mod pidstat;
 mod ping;
 mod power;
