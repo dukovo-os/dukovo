@@ -51,7 +51,7 @@ pub const TAGGED_FRAME: usize = FRAME + VLAN_TAG;
 const TPID: [u8; 2] = [0x81, 0x00];
 
 /// The bytes of the two MAC addresses at the start of every frame.
-const ADDRESSES: usize = 12;
+pub(crate) const ADDRESSES: usize = 12;
 
 /// The first VLAN number an interface may have: 0 is a frame with a
 /// priority and no VLAN.
@@ -68,31 +68,11 @@ pub fn vlan_of(frame: &[u8]) -> Option<u16> {
     (VLAN_FIRST..=VLAN_LAST).contains(&id).then_some(id)
 }
 
-/// Copies `frame`, tagged, without its tag into `out`: its length, or
-/// `None` if it is not tagged or `out` is too short.
-pub fn untag(frame: &[u8], out: &mut [u8]) -> Option<usize> {
-    vlan_of(frame)?;
-    let len = frame.len() - VLAN_TAG;
-    let out = out.get_mut(..len)?;
-    out[..ADDRESSES].copy_from_slice(&frame[..ADDRESSES]);
-    out[ADDRESSES..].copy_from_slice(&frame[ADDRESSES + VLAN_TAG..]);
-    Some(len)
-}
-
-/// Copies `frame` into `out` tagged for VLAN `id`, with no priority:
-/// its length, or `None` if it is shorter than its addresses and type or
-/// `out` is too short.
-pub fn tag(frame: &[u8], id: u16, out: &mut [u8]) -> Option<usize> {
-    if frame.len() < ADDRESSES + 2 {
-        return None;
-    }
-    let len = frame.len() + VLAN_TAG;
-    let out = out.get_mut(..len)?;
-    out[..ADDRESSES].copy_from_slice(&frame[..ADDRESSES]);
-    out[ADDRESSES..ADDRESSES + 2].copy_from_slice(&TPID);
-    out[ADDRESSES + 2..ADDRESSES + 4].copy_from_slice(&(id & 0x0fff).to_be_bytes());
-    out[ADDRESSES + VLAN_TAG..].copy_from_slice(&frame[ADDRESSES..]);
-    Some(len)
+/// The VLAN tag of VLAN `id`, with no priority, which goes after a frame's
+/// addresses.
+pub fn tag(id: u16) -> [u8; VLAN_TAG] {
+    let [high, low] = (id & 0x0fff).to_be_bytes();
+    [TPID[0], TPID[1], high, low]
 }
 
 /// A frame's destination MAC address, and its source's.
@@ -376,28 +356,18 @@ mod tests {
     }
 
     #[test]
-    fn tags_go_on_and_come_off() {
-        let plain = frame(B, A, b"payload");
-        let mut tagged = [0u8; 64];
-        let len = tag(&plain, 7, &mut tagged).unwrap();
-        assert_eq!(len, plain.len() + VLAN_TAG);
-        assert_eq!(&tagged[12..18], [0x81, 0x00, 0x00, 0x07, 0x08, 0x00]);
-        assert_eq!(vlan_of(&tagged[..len]), Some(7));
-        assert_eq!(vlan_of(&plain), None);
-        let mut back = [0u8; 64];
-        let back_len = untag(&tagged[..len], &mut back).unwrap();
-        assert_eq!(&back[..back_len], plain.as_slice());
+    fn a_tag_names_its_vlan() {
+        let mut tagged = frame(B, A, b"payload");
+        assert_eq!(vlan_of(&tagged), None);
+        tagged.splice(12..12, tag(7));
+        assert_eq!(vlan_of(&tagged), Some(7));
         // The priority bits are not the VLAN; VLAN 0 and 4095 are none.
         tagged[14] = 0xe0;
-        assert_eq!(vlan_of(&tagged[..len]), Some(7));
+        assert_eq!(vlan_of(&tagged), Some(7));
         tagged[14..16].copy_from_slice(&[0xe0, 0]);
-        assert_eq!(vlan_of(&tagged[..len]), None);
+        assert_eq!(vlan_of(&tagged), None);
         tagged[14..16].copy_from_slice(&[0x0f, 0xff]);
-        assert_eq!(vlan_of(&tagged[..len]), None);
-        // Too short to tag, or to tag into.
-        assert_eq!(tag(&plain[..13], 7, &mut [0; 64]), None);
-        assert_eq!(tag(&plain, 7, &mut [0; 8]), None);
-        assert_eq!(untag(&plain, &mut back), None);
+        assert_eq!(vlan_of(&tagged), None);
     }
 
     #[test]

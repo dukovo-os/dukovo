@@ -80,6 +80,7 @@ pub mod layer2;
 mod loopback;
 mod phy;
 pub mod ports;
+pub mod queue;
 #[cfg(kani)]
 mod proofs;
 pub mod reports;
@@ -103,6 +104,8 @@ mod tests_multicast;
 mod tests_neighbours;
 #[cfg(test)]
 mod tests_ports;
+#[cfg(test)]
+mod tests_queue;
 #[cfg(test)]
 mod tests_reports;
 #[cfg(test)]
@@ -1021,10 +1024,17 @@ impl<L: Link> Stack<L> {
         let Some(hooks) = self.hooks else { return };
         let mut sent = false;
         let medium = self.link.medium();
+        let longest = self.mtu + ETHERNET_HEADER + layer2::VLAN_TAG;
         while self.packets.send_rest(&mut self.link, &self.counted) && self.link.can_send() {
             let buffer = &mut *self.packets.transmit;
             let Some(mut taken) = (hooks.next)(hooks.number, buffer) else { break };
             let len = taken.len.min(buffer.len());
+            // One of a port with a longer MTU than this link's goes no
+            // further, as on Linux.
+            if taken.note.longest(&buffer[..len]) > longest {
+                self.counted.dropped(taken.note.frames(&buffer[..len]));
+                continue;
+            }
             Tap::saw(self.tap.as_ref(), &mut buffer[..len], medium, true, &mut taken.note);
             self.packets.waiting = Some(Waiting::new(len, taken.note.work));
             sent = true;

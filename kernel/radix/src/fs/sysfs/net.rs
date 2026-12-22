@@ -305,7 +305,7 @@ type Statistic = fn(&Counters) -> u64;
 const STATISTICS: [(&str, Statistic); 8] = [
     ("rx_bytes", |c| c.received_bytes),
     ("rx_packets", |c| c.received_packets),
-    ("rx_errors", |_| 0),
+    ("rx_errors", |c| c.received_damaged),
     ("rx_dropped", |_| 0),
     ("tx_bytes", |c| c.sent_bytes),
     ("tx_packets", |c| c.sent_packets),

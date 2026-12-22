@@ -300,6 +300,7 @@ dependencies = [
  "radix-nic",
  "radix-ntfs",
  "radix-nvme",
+ "radix-packet",
  "radix-posix",
  "radix-pstate",
  "radix-pvscsi",

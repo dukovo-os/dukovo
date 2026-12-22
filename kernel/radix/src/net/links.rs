@@ -52,15 +52,18 @@ use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use radix_klog::{TextBuf, info};
 use radix_mm::{Flags, HEAP, Kmalloc};
 use radix_net::layer2::{self, FDB_ENTRIES, Fdb, Heard};
-use radix_net::{Hooks, TAGGED_FRAME};
+use radix_net::queue::{Packet, Place};
+use radix_net::{Hooks, Note, Taken};
 use radix_sync::Mutex;
 
 use super::{Card, MAX_INTERFACES, kmalloc, numbered};
 use crate::sched::{self, Options, Policy, wait};
 
-/// The frames each queue holds: a TCP window's worth of full ones, as
-/// Linux's default transmit queue holds a thousand.
-const QUEUE_FRAMES: usize = 64;
+/// The packets each queue holds at most.
+const QUEUE_PACKETS: usize = 256;
+/// The bytes a queue of one of the machine's interfaces holds: the windows
+/// of a few TCP connections (ADR 0674).
+const QUEUE_BYTES: usize = 512 * 1024;
 
 /// What a bridge, VLAN or tunnel interface is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,93 +87,36 @@ pub struct Virtual {
 }
 
 impl Virtual {
-    /// The next frame for its stack, copied into `frame`: its length.
-    pub fn receive(&self, frame: &mut [u8]) -> Option<usize> {
+    /// The next packet for its stack, copied into `frame`.
+    pub fn receive(&self, frame: &mut [u8]) -> Option<Taken> {
         let mut state = STATE.lock();
         state.up.get_mut(self.number)?.as_mut()?.pop(frame)
     }
 
-    /// Sends `frame`, its stack's, through the interfaces beneath it:
-    /// false if none took it.
-    pub fn send(&self, frame: &[u8]) -> bool {
+    /// Sends `frame`, its stack's, with what `note` says it needs, through
+    /// the interfaces beneath it, whose links do it: false if none took it.
+    pub fn send(&self, frame: &[u8], note: Note) -> bool {
         let now = sched::now_ns();
         let mut state = STATE.lock();
         match state.roles.get(self.number).copied().flatten() {
             Some(Role::Vlan { parent, id }) => {
-                state.give_out(parent, |out| layer2::tag(frame, id, out))
+                let tag = layer2::tag(id);
+                Packet::tagged(frame, note, &tag)
+                    .is_some_and(|packet| state.give_out(parent, &packet))
             }
-            Some(Role::Bridge) => state.bridge_out(self.number, frame, None, now),
+            Some(Role::Bridge) => state.bridge_out(self.number, frame, note, None, now),
             Some(Role::Tunnel) | None => false,
         }
     }
 }
 
-/// A ring of frames, each up to [`TAGGED_FRAME`] bytes.
-pub(super) struct Queue {
-    bytes: Vec<u8, Kmalloc>,
-    lens: [u16; QUEUE_FRAMES],
-    first: usize,
-    count: usize,
-}
+/// A queue of packets, on the heap.
+pub(super) type Queue = radix_net::queue::Queue<Vec<u8, Kmalloc>, Vec<Place, Kmalloc>>;
 
-impl Queue {
-    pub(super) fn new() -> Option<Queue> {
-        let bytes = radix_mm::bytes::zeroed(QUEUE_FRAMES * TAGGED_FRAME, kmalloc()).ok()?;
-        Some(Queue { bytes, lens: [0; QUEUE_FRAMES], first: 0, count: 0 })
-    }
-
-    /// Puts the frame `write` writes into the next free slot, given the
-    /// slot and returning the frame's length: false if there is no free
-    /// slot, or `write` wrote nothing.
-    pub(super) fn push(&mut self, write: impl FnOnce(&mut [u8]) -> Option<usize>) -> bool {
-        if self.count == QUEUE_FRAMES {
-            return false;
-        }
-        let slot = (self.first + self.count) % QUEUE_FRAMES;
-        let room = &mut self.bytes[slot * TAGGED_FRAME..(slot + 1) * TAGGED_FRAME];
-        let Some(len) = write(room).filter(|&len| len <= TAGGED_FRAME) else { return false };
-        // At most TAGGED_FRAME, which fits.
-        self.lens[slot] = len as u16;
-        self.count += 1;
-        true
-    }
-
-    /// Copies the oldest frame into `out`, cut to its length, and lets it
-    /// go: its length.
-    pub(super) fn pop(&mut self, out: &mut [u8]) -> Option<usize> {
-        let len = self.oldest()?.len().min(out.len());
-        let slot = self.first;
-        out[..len].copy_from_slice(&self.bytes[slot * TAGGED_FRAME..slot * TAGGED_FRAME + len]);
-        self.drop_oldest();
-        Some(len)
-    }
-
-    /// The oldest frame, if one waits.
-    pub(super) fn oldest(&self) -> Option<&[u8]> {
-        if self.count == 0 {
-            return None;
-        }
-        let at = self.first * TAGGED_FRAME;
-        Some(&self.bytes[at..at + usize::from(self.lens[self.first])])
-    }
-
-    /// Lets the oldest frame go.
-    pub(super) fn drop_oldest(&mut self) {
-        if self.count > 0 {
-            self.first = (self.first + 1) % QUEUE_FRAMES;
-            self.count -= 1;
-        }
-    }
-
-    /// Whether it has no room for another frame.
-    pub(super) fn is_full(&self) -> bool {
-        self.count == QUEUE_FRAMES
-    }
-
-    /// Lets every frame go.
-    pub(super) fn clear(&mut self) {
-        self.count = 0;
-    }
+/// An empty queue of `bytes` bytes: `None` without the memory.
+pub(super) fn queue(bytes: usize) -> Option<Queue> {
+    let places = super::values(Place::default, QUEUE_PACKETS)?;
+    Some(Queue::new(radix_mm::bytes::zeroed(bytes, kmalloc()).ok()?, places))
 }
 
 /// A bridge's table of where it heard each machine.
@@ -223,12 +169,11 @@ static GIVEN: AtomicU32 = AtomicU32::new(0);
 static ANY: AtomicBool = AtomicBool::new(false);
 
 impl State {
-    /// Puts the frame `write` writes in interface `number`'s queue of
-    /// frames to send, and marks it to be woken: false if it has none
-    /// or it is full.
-    fn give_out(&mut self, number: usize, write: impl FnOnce(&mut [u8]) -> Option<usize>) -> bool {
+    /// Puts `packet` in interface `number`'s queue of packets to send, and
+    /// marks it to be woken: false if it has none or it is full.
+    fn give_out(&mut self, number: usize, packet: &Packet<'_>) -> bool {
         let Some(queue) = self.out.get_mut(number).and_then(Option::as_mut) else { return false };
-        let given = queue.push(write);
+        let given = queue.push(packet);
         if given {
             GIVEN.fetch_or(1 << number, Ordering::Relaxed);
         } else {
@@ -237,10 +182,10 @@ impl State {
         given
     }
 
-    /// Puts `frame` in the queue of interface `number`'s stack, likewise.
-    fn give_up(&mut self, number: usize, write: impl FnOnce(&mut [u8]) -> Option<usize>) -> bool {
+    /// Puts `packet` in the queue of interface `number`'s stack, likewise.
+    fn give_up(&mut self, number: usize, packet: &Packet<'_>) -> bool {
         let Some(queue) = self.up.get_mut(number).and_then(Option::as_mut) else { return false };
-        let given = queue.push(write);
+        let given = queue.push(packet);
         if given {
             GIVEN.fetch_or(1 << number, Ordering::Relaxed);
         } else {
@@ -252,7 +197,14 @@ impl State {
     /// Sends `frame` on through bridge `bridge`, which came in on port
     /// `from` or from the bridge's own stack: up, out of one port, or of
     /// every other. False if it went nowhere.
-    fn bridge_out(&mut self, bridge: usize, frame: &[u8], from: Option<usize>, now: u64) -> bool {
+    fn bridge_out(
+        &mut self,
+        bridge: usize,
+        frame: &[u8],
+        note: Note,
+        from: Option<usize>,
+        now: u64,
+    ) -> bool {
         let Some((to, source)) = layer2::addresses(frame) else { return false };
         let own = self.macs[bridge];
         // A frame for a macvlan port on the bridge goes up, for the bridge's
@@ -262,26 +214,22 @@ impl State {
         if let Some(port) = from {
             fdb.learn(source, port, now);
         }
-        let copy = |out: &mut [u8]| {
-            let out = out.get_mut(..frame.len())?;
-            out.copy_from_slice(frame);
-            Some(frame.len())
-        };
+        let packet = Packet::new(frame, note);
         if to_port {
-            return self.give_up(bridge, copy);
+            return self.give_up(bridge, &packet);
         }
         let forward = layer2::forward(fdb, own, to, from, now);
         let mut went = false;
         if forward.up {
-            went |= self.give_up(bridge, copy);
+            went |= self.give_up(bridge, &packet);
         }
         if let Some(port) = forward.port {
-            went |= self.give_out(port, copy);
+            went |= self.give_out(port, &packet);
         }
         if forward.flood {
             for port in 0..MAX_INTERFACES {
                 if self.master[port] == Some(bridge) && Some(port) != from {
-                    went |= self.give_out(port, copy);
+                    went |= self.give_out(port, &packet);
                 }
             }
         }
@@ -303,7 +251,7 @@ pub fn hooks(number: usize) -> Hooks {
 
 /// Takes `frame`, which interface `number`'s link received, if it is for
 /// a VLAN on it or one of its LAN ports alone, or it is a bridge's port.
-fn sift(number: usize, frame: &[u8]) -> bool {
+fn sift(number: usize, frame: &[u8], note: Note) -> bool {
     if !ANY.load(Ordering::Relaxed) {
         return false;
     }
@@ -313,22 +261,24 @@ fn sift(number: usize, frame: &[u8]) -> bool {
         let vlan =
             state.roles.iter().position(|role| *role == Some(Role::Vlan { parent: number, id }));
         if let Some(vlan) = vlan {
-            state.give_up(vlan, |out| layer2::untag(frame, out));
+            if let Some(packet) = Packet::untagged(frame, note) {
+                state.give_up(vlan, &packet);
+            }
             return true;
         }
     }
     match state.master.get(number).copied().flatten() {
         Some(bridge) => {
-            state.bridge_out(bridge, frame, Some(number), now);
+            state.bridge_out(bridge, frame, note, Some(number), now);
             true
         }
-        None => state.sift_ports(number, frame),
+        None => state.sift_ports(number, frame, note),
     }
 }
 
-/// The next frame of the interfaces above interface `number` for its link
+/// The next packet of the interfaces above interface `number` for its link
 /// to send, copied into `frame`.
-fn next(number: usize, frame: &mut [u8]) -> Option<usize> {
+fn next(number: usize, frame: &mut [u8]) -> Option<Taken> {
     if !ANY.load(Ordering::Relaxed) {
         return None;
     }
@@ -534,14 +484,14 @@ fn make_link(asked: &Asked) -> Result<usize, LinkError> {
                 .and_then(|interface| interface.stack.lock().mac())
                 .ok_or(LinkError::NoDevice)?;
             let out = if STATE.lock().out[parent].is_none() {
-                Some(Queue::new().ok_or(LinkError::NoMemory)?)
+                Some(queue(QUEUE_BYTES).ok_or(LinkError::NoMemory)?)
             } else {
                 None
             };
             (parent_mac.0, out)
         }
     };
-    let up = Queue::new().ok_or(LinkError::NoMemory)?;
+    let up = queue(QUEUE_BYTES).ok_or(LinkError::NoMemory)?;
     let fdb = match asked.role {
         Role::Bridge => {
             let mut entries = Vec::new_in(kmalloc());
@@ -612,7 +562,7 @@ pub fn set_master(port: usize, bridge: Option<usize>) -> Result<(), LinkError> {
                 return Err(LinkError::NoDevice);
             }
             if STATE.lock().out[port].is_none() {
-                Some(Queue::new().ok_or(LinkError::NoMemory)?)
+                Some(queue(QUEUE_BYTES).ok_or(LinkError::NoMemory)?)
             } else {
                 None
             }

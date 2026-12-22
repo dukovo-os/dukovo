@@ -267,7 +267,7 @@ impl<L: Link> phy::TxToken for Sending<'_, L> {
 
     fn set_meta(&mut self, meta: PacketMeta) {
         if let Sending::Copied { cut, .. } = self {
-            *cut = meta.segmentation_offload_size.map_or(0, |size| size.get());
+            *cut = meta.segmentation_offload_size.map_or(0, core::num::NonZeroU16::get);
         }
     }
 }

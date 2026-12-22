@@ -226,6 +226,7 @@ pub const KERNEL_LIBRARIES: &[&str] = &[
     "radix-nic",
     "radix-ntfs",
     "radix-nvme",
+    "radix-packet",
     "radix-posix",
     "radix-pstate",
     "radix-pvscsi",

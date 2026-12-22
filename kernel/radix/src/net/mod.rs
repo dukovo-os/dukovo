@@ -81,10 +81,11 @@ use radix_net::smoltcp::iface::{SocketHandle, SocketStorage};
 use radix_net::smoltcp::socket::{AnySocket, icmp, tcp};
 use radix_net::subnet::Prefixes;
 use radix_net::{
-    FRAME, IpAddress, Ipv4Address, Ipv4Cidr, Ipv6Address, Ipv6Cidr, Link, Loopback, Medium, Memory,
-    PingMemory, Pinger, Reporter, Stack, TAGGED_FRAME,
+    FRAME, IpAddress, Ipv4Address, Ipv4Cidr, Ipv6Address, Ipv6Cidr, LARGE, Link, Loopback, Medium,
+    Memory, Note, Offloads, PingMemory, Pinger, Reporter, Stack, TAGGED_FRAME, Taken,
 };
 use radix_nic::{Filtered, Nic, Receive};
+use radix_packet::Work;
 use radix_sync::{Mutex, MutexGuard, Once, nospec};
 use radix_virtio::net::{MAX_FRAME, Net};
 use radix_virtio::{NO_VECTOR, Transport};
@@ -275,11 +276,11 @@ impl Link for Card {
         }
     }
 
-    fn receive(&mut self, frame: &mut [u8]) -> Option<usize> {
+    fn receive(&mut self, frame: &mut [u8]) -> Option<Taken> {
         match self {
-            Card::Virtio { net, .. } => net.receive(frame),
-            Card::Nic { nic, .. } => nic.receive(frame),
-            Card::Program(card) => card.receive(frame),
+            Card::Virtio { net, .. } => net.receive(frame).map(Taken::frame),
+            Card::Nic { nic, .. } => nic.receive(frame).map(Taken::frame),
+            Card::Program(card) => card.receive(frame).map(Taken::frame),
             Card::Virtual(link) => link.receive(frame),
             Card::Lan(link) => link.receive(frame),
             Card::Tunnel(link) => link.receive(frame),
@@ -302,10 +303,36 @@ impl Link for Card {
             Card::Virtio { net, .. } => frame.len() <= MAX_FRAME && net.send(frame).is_ok(),
             Card::Nic { nic, .. } => nic.send(frame),
             Card::Program(card) => card.send(frame),
-            Card::Virtual(link) => link.send(frame),
-            Card::Lan(link) => link.send(frame),
+            Card::Virtual(link) => link.send(frame, Note::MADE),
+            Card::Lan(link) => link.send(frame, Note::MADE),
             Card::Tunnel(link) => link.send(frame),
             Card::Loopback(link) => link.send(frame),
+        }
+    }
+
+    fn offloads(&self) -> Offloads {
+        match self {
+            // What they hand on goes to another stack of the machine's,
+            // which needs nothing done, or to a card, beside which it is.
+            Card::Virtual(_) | Card::Lan(_) => Offloads { checksums: true, cut: LARGE },
+            Card::Virtio { .. }
+            | Card::Nic { .. }
+            | Card::Program(_)
+            | Card::Tunnel(_)
+            | Card::Loopback(_) => Offloads::default(),
+        }
+    }
+
+    fn send_with(&mut self, packet: &[u8], work: Work) -> bool {
+        let note = Note { checked: true, work: Some(work) };
+        match self {
+            Card::Virtual(link) => link.send(packet, note),
+            Card::Lan(link) => link.send(packet, note),
+            Card::Virtio { .. }
+            | Card::Nic { .. }
+            | Card::Program(_)
+            | Card::Tunnel(_)
+            | Card::Loopback(_) => false,
         }
     }
 
@@ -322,8 +349,8 @@ impl Link for Card {
 
     fn needs_checksums(&self) -> bool {
         match self {
-            // No card's checksum offloads are used. A tunnel's packets
-            // reach other machines, whose systems check them.
+            // A tunnel's packets reach other machines, whose systems check
+            // them.
             Card::Virtio { .. }
             | Card::Nic { .. }
             | Card::Program(_)
@@ -544,6 +571,8 @@ type Slots = Loan<SocketStorage<'static>>;
 struct Lent {
     _receive: Loan<u8>,
     _transmit: Loan<u8>,
+    /// None on a loopback link, whose stack has none.
+    _frames: Option<[Loan<u8>; 2]>,
     /// None for a LAN port's, whose link has none.
     _ring: Option<Loan<u8>>,
 }
@@ -1169,8 +1198,12 @@ fn start_loopback() -> Result<(), &'static str> {
     let card = Card::Loopback(Loopback::new(ring, LOOPBACK_MTU));
     let (slots, sockets) = slots(SOCKETS).ok_or("out of memory")?;
     let memory = Memory {
+        // Its packets are written and read in its ring.
         receive: forever(LOOPBACK_MTU).ok_or("out of memory")?,
+        ahead: &mut [],
         transmit: forever(LOOPBACK_MTU).ok_or("out of memory")?,
+        frame: &mut [],
+        mtu: LOOPBACK_MTU,
         sockets,
     };
     let mut stack = new_stack(card, memory).ok_or("out of memory")?;
@@ -1244,8 +1277,6 @@ pub const SEGMENT_MTU: usize = 1500;
 pub const SEGMENT_MTU_MIN: usize = 1280;
 /// The largest: the loopback link's longest packet.
 pub const SEGMENT_MTU_MAX: usize = 65_520;
-/// An Ethernet frame's header, before its packet.
-const ETHERNET_HEADER: usize = 14;
 /// How many of the longest packets a segment's link holds until its stack
 /// takes them back.
 const SEGMENT_PACKETS: usize = 32;
@@ -1354,12 +1385,17 @@ fn space_stack(segment: Option<(&str, usize)>) -> Option<Arc<Interface, Kmalloc>
     let (receive_loan, receive) = Loan::of(radix_mm::bytes::zeroed(mtu, kmalloc()).ok()?);
     let (transmit_loan, transmit) = Loan::of(radix_mm::bytes::zeroed(mtu, kmalloc()).ok()?);
     let (slots, sockets) = slots(SPACE_SOCKETS)?;
-    let memory = Memory { receive, transmit, sockets };
+    let memory = Memory { receive, ahead: &mut [], transmit, frame: &mut [], mtu, sockets };
     let to_build = ToBuild { link: ToLink::Loopback { ring, mtu }, memory };
     let stack = build_stack(to_build)?;
     let mut text = TextBuf::<16>::new();
     let _ = text.write_str(name);
-    let lent = Lent { _receive: receive_loan, _transmit: transmit_loan, _ring: Some(ring_loan) };
+    let lent = Lent {
+        _receive: receive_loan,
+        _transmit: transmit_loan,
+        _frames: None,
+        _ring: Some(ring_loan),
+    };
     let interface = interface(text, number, stack, slots, true, Some(lent))?;
     let interface = Arc::try_new_in(interface, kmalloc()).ok()?;
     let spaces = SPACES
@@ -1389,15 +1425,22 @@ fn space_stack(segment: Option<(&str, usize)>) -> Option<Arc<Interface, Kmalloc>
 /// the stack is built in a frame of its own (ADR 0058).
 #[inline(never)]
 pub fn lan_stack(name: &str, lan: links::Lan, mtu: usize) -> Option<Arc<Interface, Kmalloc>> {
-    let frame = mtu.min(SEGMENT_MTU) + ETHERNET_HEADER;
-    let (receive_loan, receive) = Loan::of(radix_mm::bytes::zeroed(FRAME, kmalloc()).ok()?);
-    let (transmit_loan, transmit) = Loan::of(radix_mm::bytes::zeroed(frame, kmalloc()).ok()?);
+    let (receive_loan, receive) = Loan::of(radix_mm::bytes::zeroed(LARGE, kmalloc()).ok()?);
+    let (ahead_loan, ahead) = Loan::of(radix_mm::bytes::zeroed(FRAME, kmalloc()).ok()?);
+    let (transmit_loan, transmit) = Loan::of(radix_mm::bytes::zeroed(LARGE, kmalloc()).ok()?);
+    let (frame_loan, frame) = Loan::of(radix_mm::bytes::zeroed(FRAME, kmalloc()).ok()?);
     let (slots, sockets) = slots(SPACE_SOCKETS)?;
-    let memory = Memory { receive, transmit, sockets };
+    let mtu = mtu.min(SEGMENT_MTU);
+    let memory = Memory { receive, ahead, transmit, frame, mtu, sockets };
     let stack = build_stack(ToBuild { link: ToLink::Lan(lan), memory })?;
     let mut text = TextBuf::<16>::new();
     let _ = text.write_str(name);
-    let lent = Lent { _receive: receive_loan, _transmit: transmit_loan, _ring: None };
+    let lent = Lent {
+        _receive: receive_loan,
+        _transmit: transmit_loan,
+        _frames: Some([ahead_loan, frame_loan]),
+        _ring: None,
+    };
     let interface = interface(text, 1, stack, slots, false, Some(lent))?;
     Arc::try_new_in(interface, kmalloc()).ok()
 }
@@ -2295,7 +2338,7 @@ fn add_interface(index: usize, card: Card) -> Result<&'static Interface, Failure
     let _ = write!(name, "net{index}");
     let flags = FLAGS.get().copied().unwrap_or((None, None));
     let first = if index == 0 { flags } else { (None, None) };
-    let interface = build(name, index, card, first, TAGGED_FRAME)?;
+    let interface = build(name, index, card, first, SEGMENT_MTU)?;
     if INTERFACES[index].set(interface).is_err() {
         return Err(Failure::Other("its slot is taken"));
     }
@@ -2305,19 +2348,22 @@ fn add_interface(index: usize, card: Card) -> Result<&'static Interface, Failure
 
 /// An interface named `name` in place `index` among the cards, of `card`,
 /// with `address` and `gateway` if given, and the hooks its frames pass
-/// through, sending frames of at most `transmit` bytes.
+/// through, sending packets of at most `mtu` bytes.
 #[inline(always)]
 fn build(
     name: TextBuf<16>,
     index: usize,
     card: Card,
     (address, gateway): (Option<Ipv4Cidr>, Option<Ipv4Address>),
-    transmit: usize,
+    mtu: usize,
 ) -> Result<Interface, Failure> {
     let (slots, sockets) = slots(SOCKETS).ok_or("out of memory")?;
     let memory = Memory {
-        receive: forever(TAGGED_FRAME).ok_or("out of memory")?,
-        transmit: forever(transmit).ok_or("out of memory")?,
+        receive: forever(LARGE).ok_or("out of memory")?,
+        ahead: forever(TAGGED_FRAME).ok_or("out of memory")?,
+        transmit: forever(LARGE).ok_or("out of memory")?,
+        frame: forever(TAGGED_FRAME).ok_or("out of memory")?,
+        mtu,
         sockets,
     };
     let mut stack = new_stack(card, memory).ok_or("out of memory")?;
@@ -2361,11 +2407,11 @@ fn add_link(name: &TextBuf<16>, made: Made) -> Result<&'static Interface, Failur
             continue;
         }
         let number = index + 1;
-        let (card, transmit) = match made {
-            Made::Virtual(mac) => (Card::Virtual(links::Virtual { number, mac }), TAGGED_FRAME),
+        let (card, mtu) = match made {
+            Made::Virtual(mac) => (Card::Virtual(links::Virtual { number, mac }), SEGMENT_MTU),
             Made::Tunnel => (Card::Tunnel(tunnel::Tunnel { number }), tunnel::MTU),
         };
-        let interface = build(name.clone(), index, card, (None, None), transmit)?;
+        let interface = build(name.clone(), index, card, (None, None), mtu)?;
         if slot.set(interface).is_ok() {
             COUNT.fetch_max(number, Ordering::AcqRel);
             return slot.get().ok_or(Failure::Other("its slot is empty"));

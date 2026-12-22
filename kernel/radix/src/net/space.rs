@@ -254,6 +254,21 @@ pub struct Counted {
     pub tx_dropped: u64,
 }
 
+impl From<radix_net::Counters> for Counted {
+    /// What a stack counts, and zero for what it does not.
+    fn from(counters: radix_net::Counters) -> Counted {
+        Counted {
+            rx_bytes: counters.received_bytes,
+            rx_packets: counters.received_packets,
+            rx_errors: counters.received_damaged,
+            tx_bytes: counters.sent_bytes,
+            tx_packets: counters.sent_packets,
+            tx_dropped: counters.send_dropped,
+            ..Counted::default()
+        }
+    }
+}
+
 impl LinkCounters {
     /// Counts `packets` received, of `bytes` in all.
     pub fn received(&self, packets: u64, bytes: u64) {
@@ -434,15 +449,7 @@ impl Where {
         if self.lan.is_none() {
             return self.counters.get();
         }
-        let counted = self.interface.stack.lock().counters();
-        Counted {
-            rx_bytes: counted.received_bytes,
-            rx_packets: counted.received_packets,
-            tx_bytes: counted.sent_bytes,
-            tx_packets: counted.sent_packets,
-            tx_dropped: counted.send_dropped,
-            ..Counted::default()
-        }
+        self.interface.stack.lock().counters().into()
     }
 
     /// The space's address there of the version `to` is of.

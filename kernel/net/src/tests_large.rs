@@ -397,6 +397,14 @@ fn a_large_packet_passes_from_one_interface_to_another_uncut() {
     NEXT.with(|next| next.borrow_mut().push_back(whole.clone()));
     pair.a.poll(pair.now);
     assert_eq!(pair.handed.borrow()[0], (whole.0.len(), whole.1.work));
+    // One whose frames are longer than the link's MTU goes no further.
+    let mut jumbo = whole;
+    jumbo.1.work.as_mut().unwrap().cut = 8948;
+    let dropped = pair.a.counters().send_dropped;
+    NEXT.with(|next| next.borrow_mut().push_back(jumbo));
+    pair.a.poll(pair.now);
+    assert_eq!(pair.handed.borrow().len(), 1);
+    assert!(pair.a.counters().send_dropped > dropped);
     // One a LAN port has for the machine reaches its socket, its checksum
     // never made, and none is asked for.
     let (client, server) = ends;

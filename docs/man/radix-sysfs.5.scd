@@ -1109,8 +1109,11 @@ _/kernel/class/net/_*name*_/link_
 
 _/kernel/class/net/_*name*_/statistics/rx_bytes_, _rx_packets_, _tx_bytes_, _tx_packets_, _tx_dropped_
 	What it received and sent since boot, and what it could not send
-	for want of room; _rx_errors_, _rx_dropped_ and _tx_errors_ are 0,
-	as the stack counts none.
+	for want of room. TCP data that went or came as one large packet
+	counts as the frames it was on the wire (ADR 0674). _rx_errors_ are
+	the frames whose TCP or UDP checksum was wrong, or that came in
+	fragments, which the stack does not put together; _rx_dropped_ and
+	_tx_errors_ are 0, as the stack counts none.
 
 _/kernel/class/net/_*name*_/speed_, _duplex_
 	What the card negotiated, as Linux's: its speed in megabits a

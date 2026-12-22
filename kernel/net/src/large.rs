@@ -60,6 +60,26 @@ impl Note {
         let headers = self.work.map_or(0, |work| usize::from(work.headers.payload));
         packet.len() + (self.frames(packet) - 1) * headers
     }
+
+    /// How many bytes the longest of them has.
+    pub fn longest(&self, packet: &[u8]) -> usize {
+        match self.work {
+            Some(Work { headers, cut: cut @ 1.. }) => {
+                packet.len().min(usize::from(headers.payload) + usize::from(cut))
+            }
+            _ => packet.len(),
+        }
+    }
+
+    /// The note of the packet with `by` more bytes before its IP header, or
+    /// fewer, a VLAN's tag: `None` if its work cannot be done then.
+    pub fn moved(self, by: i16) -> Option<Note> {
+        let work = match self.work {
+            Some(work) => Some(work.moved(by)?),
+            None => None,
+        };
+        Some(Note { work, ..self })
+    }
 }
 
 /// A packet received.
