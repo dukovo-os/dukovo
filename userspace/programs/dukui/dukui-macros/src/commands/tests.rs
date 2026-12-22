@@ -267,10 +267,15 @@ fn a_range_holds_its_command_s_value_and_no_other_command() {
         .replace(' ', "")
     };
     let tokens = ranged(Some(parse_quote!(0.5..=4.0)));
-    let expected = "fnin_range(&self)->bool{matchself{NoteCommand::Zoom{note:_,scale:field_scale}\
-                    =>::dukui::__private::in_range(field_scale,0.5..=4.0),_=>true,}}";
-    assert!(tokens.contains(expected), "no `{expected}` in {tokens}");
-    assert!(!ranged(None).contains("fnin_range"), "a group with no range keeps the default");
+    let numbers = "fnin_range(&self)->bool{matchself{NoteCommand::Zoom{note:f0,scale:f1}\
+                   =>!(::dukui::__private::Value::holds_nan(f0)\
+                   ||::dukui::__private::Value::holds_nan(f1))";
+    let ranges = "&&::dukui::__private::in_range(f1,0.5..=4.0),_=>true,}}";
+    let expected = format!("{numbers}{ranges}");
+    assert!(tokens.contains(&expected), "no `{expected}` in {tokens}");
+    let tokens = ranged(None);
+    let expected = format!("{numbers},_=>true,}}}}");
+    assert!(tokens.contains(&expected), "no `{expected}` in {tokens}");
 }
 
 #[test]

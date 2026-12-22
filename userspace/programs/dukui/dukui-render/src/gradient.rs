@@ -72,7 +72,8 @@ impl Gradient {
         let stops = stops
             .iter()
             .map(|&(offset, color)| {
-                floor = offset.clamp(floor, 1.0);
+                // A NaN sits at the stop before it, and never becomes the next one's floor.
+                floor = if offset.is_nan() { floor } else { offset.clamp(floor, 1.0) };
                 (floor, color)
             })
             .collect();
@@ -248,6 +249,15 @@ mod tests {
         assert!(offsets.windows(2).all(|w| w[0] <= w[1]));
         assert_eq!(gradient.ramp()[1].1, blue.to_standard());
         assert_eq!(gradient.ramp()[0].0, gradient.ramp()[1].0);
+    }
+
+    #[test]
+    fn a_stop_whose_offset_is_not_a_number_sits_at_the_one_before_it() {
+        let (red, blue) = (Color::rgb8(255, 0, 0), Color::rgb8(0, 0, 255));
+        let stops = [(f64::NAN, red), (0.5, blue), (f64::NAN, red), (1.0, blue)];
+        let gradient = Gradient::linear(ORIGIN, ORIGIN, stops);
+        let offsets: Vec<f64> = gradient.stops.iter().map(|(offset, _)| *offset).collect();
+        assert_eq!(offsets, [0.0, 0.5, 0.5, 1.0]);
     }
 
     #[test]

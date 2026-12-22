@@ -10,10 +10,8 @@
 //! rows' stars and offers Delete and Archive for the selection; the
 //! reading pane offers Delete for the message it shows, and holds its
 //! Reply button; the command bar and the menu bar follow in view order.
-//! A text field and selectable text arrive with the fields of PR 3b, so
-//! the two bullets about the reading pane's text and the search field
-//! stand in for them here: the pane's own button takes the focus where
-//! its text would, and the search field's bullet waits for the field.
+//! The pane's own button takes the focus where the section has the
+//! message's selectable text take it, and there is no search field.
 
 use std::cell::RefCell;
 use std::panic::{AssertUnwindSafe, catch_unwind};

@@ -554,6 +554,13 @@ path = "userspace/programs/dukui/dukui/tests/golden/*.png"
 SPDX-FileCopyrightText = "2026 The Dukovo contributors"
 SPDX-License-Identifier = "Apache-2.0 OR MIT"
 
+# The pictures of the widget gallery's pages, drawn by its own tests
+# (userspace/programs/dukui/dukui-gallery/src/tests.rs).
+[[annotations]]
+path = "userspace/programs/dukui/dukui-gallery/tests/golden/*.png"
+SPDX-FileCopyrightText = "2026 The Dukovo contributors"
+SPDX-License-Identifier = "Apache-2.0 OR MIT"
+
 # The pictures a golden image of DukUI's picture widget reads from a test
 # bundle (userspace/programs/dukui/dukui/src/controls/picture_golden.rs).
 [[annotations]]

@@ -169,6 +169,32 @@ pub(crate) fn from_start(bounds: Rect, direction: Direction, start: f64, width: 
     }
 }
 
+/// The place of a square of side `side` in the middle of `bounds`.
+pub(crate) fn in_the_middle(bounds: Rect, side: f64) -> Rect {
+    let center = bounds.center();
+    let corner = Point::new((center.x - side / 2.0).round(), (center.y - side / 2.0).round());
+    Rect::new(corner, Size::new(side, side))
+}
+
+/// The place of a square of side `side` that is `start` from the start
+/// edge of `bounds`, in the middle of its height.
+pub(crate) fn at_start(bounds: Rect, direction: Direction, start: f64, side: f64) -> Rect {
+    let left = from_start(bounds, direction, start, side);
+    let top = bounds.top() + ((bounds.height() - side) / 2.0).round();
+    Rect::new(Point::new(left, top), Size::new(side, side))
+}
+
+/// Draws the set's icon `name` over `place`, mirrored in a right-to-left
+/// window when it points; nothing when the set lacks it.
+pub(crate) fn paint_icon(cx: &PaintCx<'_>, painter: &mut Painter<'_>, name: &str, place: Rect) {
+    let Some(icon) = cx.walk.env.icons.get(name) else { return };
+    if cx.direction() == Direction::RightToLeft && icon.mirrors() {
+        painter.icon_mirrored(icon, place);
+    } else {
+        painter.icon(icon, place);
+    }
+}
+
 /// What the control a command sends is told by the window: whether it can
 /// run now and why not.
 pub(crate) struct Shown {

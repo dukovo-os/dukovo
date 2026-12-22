@@ -30,7 +30,8 @@ impl Saving {
     /// as where the tune service is disabled, the machine does not save.
     pub fn open(file: &Path) -> Saving {
         let folder = file.parent().unwrap_or(Path::new("/"));
-        let watch = Watch::folder(folder)
+        let watch = Watch::new()
+            .and_then(|watch| watch.folder(folder).map(|_| watch))
             .inspect_err(|err| {
                 eprintln!(
                     "sessiond: {}: {err}; programs are not told when the machine saves power",
@@ -49,9 +50,9 @@ impl Saving {
     }
 
     /// Reads the file again, after the watch told of a change. The changes
-    /// are noted first, so that one made meanwhile ends the next wait.
+    /// are taken first, so that one made meanwhile ends the next wait.
     pub fn read(&mut self) {
-        if let Some(Err(err)) = self.watch.as_mut().map(Watch::note) {
+        if let Some(Err(err)) = self.watch.as_ref().map(Watch::changes) {
             eprintln!("sessiond: {}: {err}; it is watched no more", self.file.display());
             self.watch = None;
         }

@@ -10,7 +10,9 @@
 //! `make` gives for that day (the same command with another date in its
 //! value field, as a slider's is); the chevrons in the header go a month
 //! back or ahead, Page Up and Page Down do the same, and Home and End go
-//! to the month's ends. The arrow keys follow the text's direction.
+//! to the week's ends. The arrow keys follow the text's direction. A
+//! calendar whose command cannot run is dim, takes no focus and sends
+//! nothing, and its node gives the reason.
 //!
 //! Today is read from `time::settings::today()` when the view is
 //! described, so a view that builds a calendar is built again at midnight
@@ -24,7 +26,8 @@
 //! ("Wednesday, December 9, 2026"), which it may move by a day with
 //! Increment and Decrement, and a grid cell for each day the grid shows,
 //! named by its date in full, the chosen one selected; the default action
-//! on a cell chooses its day, as a press does. A cell is a part of the
+//! on a cell chooses its day, as a press does. Today and a marked day say
+//! so in their description. A cell is a part of the
 //! widget (`access::Node::add_part`) keyed by its date, so the reader keeps
 //! its place on a day while the month shows.
 //!
@@ -42,10 +45,11 @@ use dukui_render::stroke::StrokeStyle;
 use dukui_text::{Laid, TextStyle};
 use dukui_tokens::Token;
 
-use super::look::{from_start, same_act};
+use super::look::{Shown, from_start, same_act};
+use crate::Text;
 use crate::access::{self, Action, Role, State};
 use crate::command::{Commands, SetsValue, Uses};
-use crate::element::{Act, Element, ElementKind, IntoElement, Kind};
+use crate::element::{Act, Element, ElementKind, IntoElement, Kind, MadeAt};
 use crate::format::{self, DateStyle, Width};
 use crate::render::Painter;
 use crate::time::settings::{self, time_settings};
@@ -78,6 +82,8 @@ pub struct Calendar<C, G> {
     command: G,
     marked: Vec<Date>,
     send: Rc<dyn Fn(Date) -> G>,
+    /// Where the app's code made it.
+    made: MadeAt,
     _commands: std::marker::PhantomData<fn() -> C>,
 }
 
@@ -88,6 +94,7 @@ pub struct Calendar<C, G> {
 ///
 /// In a debug build, when `make` does more than place its argument in the
 /// command's value field, naming the command.
+#[track_caller]
 pub fn calendar<C, G>(date: Date, make: impl Fn(Date) -> G + 'static) -> Calendar<C, G>
 where
     G: Commands + SetsValue<Date>,
@@ -98,6 +105,7 @@ where
         command,
         marked: Vec::new(),
         send: Rc::new(make),
+        made: MadeAt::here(),
         _commands: std::marker::PhantomData,
     }
 }
@@ -125,6 +133,7 @@ impl<C, G> Calendar<C, G> {
 
 impl<C: Uses<G>, G: Commands + SetsValue<Date>> IntoElement<C> for Calendar<C, G> {
     fn into_element(self) -> Element<C> {
+        let made = self.made;
         let route = C::route();
         let send = self.send;
         let kind = CalendarKind {
@@ -134,7 +143,7 @@ impl<C: Uses<G>, G: Commands + SetsValue<Date>> IntoElement<C> for Calendar<C, G
             marked: self.marked,
             send: Rc::new(move |day| Act::new(Rc::new(send(day)), route)),
         };
-        Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false)
+        Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false).made(made)
     }
 }
 
@@ -157,8 +166,9 @@ impl ElementKind for CalendarKind {
         Some(&self.shown)
     }
 
-    fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
+    fn build(&self, cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
         Box::new(CalendarWidget {
+            shown: Shown::of(cx.env, &self.shown),
             kind: self.clone(),
             first_day: time_settings().first_day(),
             numbers: Vec::new(),
@@ -196,6 +206,7 @@ impl Month {
 
 struct CalendarWidget {
     kind: CalendarKind,
+    shown: Shown,
     first_day: Weekday,
     /// The digits of days 1 to 31.
     numbers: Vec<Arc<Laid>>,
@@ -243,7 +254,7 @@ impl CalendarWidget {
     }
 
     fn go_to(&self, cx: &mut EventCx<'_>, day: Date) {
-        if day != self.kind.date {
+        if self.shown.available && day != self.kind.date {
             cx.send((self.kind.send)(day));
         }
     }
@@ -267,8 +278,8 @@ impl CalendarWidget {
             Named::Right | Named::Left => date.plus_days(-1),
             Named::PageUp => date.plus_months(-1),
             Named::PageDown => date.plus_months(1),
-            Named::Home => date.first_of_month(),
-            Named::End => date.first_of_month().plus_months(1).plus_days(-1),
+            Named::Home => date.start_of_week(self.first_day),
+            Named::End => date.start_of_week(self.first_day).plus_days(6),
             _ => return Handled::No,
         };
         self.go_to(cx, wanted);
@@ -305,14 +316,18 @@ impl AnyWidget for CalendarWidget {
             || kind.marked != self.kind.marked
             || first_day != self.first_day;
         let renamed = !same_act(&kind.shown, &self.kind.shown);
+        let shown = Shown::of(cx.env, &kind.shown);
+        let availability = shown.available != self.shown.available;
+        let reason = shown.reason != self.shown.reason;
+        self.shown = shown;
         self.kind = kind.clone();
         self.first_day = first_day;
         if relayout {
             cx.relayout();
-        } else if changed {
+        } else if changed || availability {
             cx.repaint();
         }
-        if changed || renamed {
+        if changed || renamed || availability || reason {
             cx.accessibility_changed();
         }
     }
@@ -340,83 +355,89 @@ impl AnyWidget for CalendarWidget {
     }
 
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
-        let bounds = cx.bounds();
-        let direction = cx.direction();
-        let at = |rect: Rect| {
-            Rect::new(bounds.origin + Vector::new(rect.origin.x, rect.origin.y), rect.size)
-        };
-        let (back, ahead) = Self::chevrons(direction);
-        paint_chevron(cx, painter, at(back), direction == Direction::LeftToRight);
-        paint_chevron(cx, painter, at(ahead), direction == Direction::RightToLeft);
-        if let Some(title) = &self.title {
-            let size = title.size();
-            let origin = Point::new(
-                bounds.left() + ((Self::width() - size.width) / 2.0).round(),
-                bounds.top() + ((HEADER - size.height) / 2.0).round(),
-            );
-            title.paint(painter, origin, cx.color(Token::Text), Antialias::Gray);
-        }
-        for (column, name) in self.names.iter().enumerate() {
-            let cell = at(Rect::new(Point::new(0.0, HEADER), Size::new(CELL_WIDTH, WEEKDAYS)));
-            let left = from_start(bounds, direction, column as f64 * CELL_WIDTH, CELL_WIDTH);
-            let size = name.size();
-            let origin = Point::new(
-                left + ((CELL_WIDTH - size.width) / 2.0).round(),
-                cell.top() + ((WEEKDAYS - size.height) / 2.0).round(),
-            );
-            name.paint(painter, origin, cx.color(Token::Muted), Antialias::Gray);
-        }
-        let month = self.month();
-        let this_month = self.kind.date.first_of_month();
-        for index in 0..month.rows * 7 {
-            let day = month.day(index);
-            let cell = at(Self::cell(index, direction));
-            let chosen = day == self.kind.date;
-            let inside = day.first_of_month() == this_month;
-            let disc = Circle::new(cell.center(), (CELL_HEIGHT / 2.0 - 1.0).floor());
-            if chosen {
-                painter.fill(&disc, cx.color(Token::Accent));
-            }
-            if day == self.kind.today && !chosen {
-                let ink = if cx.high_contrast() { Token::Text } else { Token::Accent };
-                painter.stroke(
-                    &Circle::new(cell.center(), (CELL_HEIGHT / 2.0 - 1.0).floor() - 0.75),
-                    cx.color(ink),
-                    &StrokeStyle::new(1.5),
-                );
-            }
-            let ink = match (chosen, inside) {
-                (true, _) => Token::OnAccent,
-                (false, true) => Token::Text,
-                (false, false) => Token::Muted,
+        let dim = if self.shown.available || cx.high_contrast() { 1.0 } else { 0.55 };
+        // High contrast dims nothing, so there the ink says it.
+        let muted = cx.high_contrast() && !self.shown.available;
+        let text = if muted { Token::Muted } else { Token::Text };
+        painter.opacity(dim, |painter| {
+            let bounds = cx.bounds();
+            let direction = cx.direction();
+            let at = |rect: Rect| {
+                Rect::new(bounds.origin + Vector::new(rect.origin.x, rect.origin.y), rect.size)
             };
-            if let Some(laid) = self.numbers.get(usize::from(day.day()) - 1) {
-                let size = laid.size();
+            let (back, ahead) = Self::chevrons(direction);
+            paint_chevron(cx, painter, at(back), direction == Direction::LeftToRight, text);
+            paint_chevron(cx, painter, at(ahead), direction == Direction::RightToLeft, text);
+            if let Some(title) = &self.title {
+                let size = title.size();
                 let origin = Point::new(
-                    cell.left() + ((CELL_WIDTH - size.width) / 2.0).round(),
-                    cell.top() + ((CELL_HEIGHT - size.height) / 2.0).round() - 1.0,
+                    bounds.left() + ((Self::width() - size.width) / 2.0).round(),
+                    bounds.top() + ((HEADER - size.height) / 2.0).round(),
                 );
-                laid.paint(painter, origin, cx.color(ink), Antialias::Gray);
+                title.paint(painter, origin, cx.color(text), Antialias::Gray);
             }
-            if self.kind.marked.binary_search(&day).is_ok() {
-                let dot = Point::new(cell.center().x, cell.bottom() - 4.0);
-                let ink = if chosen { Token::OnAccent } else { Token::Accent };
-                painter.fill(&Circle::new(dot, 1.5), cx.color(ink));
+            for (column, name) in self.names.iter().enumerate() {
+                let cell = at(Rect::new(Point::new(0.0, HEADER), Size::new(CELL_WIDTH, WEEKDAYS)));
+                let left = from_start(bounds, direction, column as f64 * CELL_WIDTH, CELL_WIDTH);
+                let size = name.size();
+                let origin = Point::new(
+                    left + ((CELL_WIDTH - size.width) / 2.0).round(),
+                    cell.top() + ((WEEKDAYS - size.height) / 2.0).round(),
+                );
+                name.paint(painter, origin, cx.color(Token::Muted), Antialias::Gray);
             }
-        }
-        if cx.ringed() {
-            let index = usize::try_from(month.start.days_until(self.kind.date)).unwrap_or(0);
-            let cell = at(Self::cell(index, direction));
-            painter.stroke(
-                &RoundedRect::new(cell.inset(-1.0), 5.0),
-                cx.color(Token::Focus),
-                &StrokeStyle::new(2.0),
-            );
-        }
+            let month = self.month();
+            let this_month = self.kind.date.first_of_month();
+            for index in 0..month.rows * 7 {
+                let day = month.day(index);
+                let cell = at(Self::cell(index, direction));
+                let chosen = day == self.kind.date;
+                let inside = day.first_of_month() == this_month;
+                let disc = Circle::new(cell.center(), (CELL_HEIGHT / 2.0 - 1.0).floor());
+                if chosen {
+                    painter.fill(&disc, cx.color(Token::Accent));
+                }
+                if day == self.kind.today && !chosen {
+                    let ink = if cx.high_contrast() { Token::Text } else { Token::Accent };
+                    painter.stroke(
+                        &Circle::new(cell.center(), (CELL_HEIGHT / 2.0 - 1.0).floor() - 0.75),
+                        cx.color(ink),
+                        &StrokeStyle::new(1.5),
+                    );
+                }
+                let ink = match (chosen, inside) {
+                    (true, _) => Token::OnAccent,
+                    (false, true) => text,
+                    (false, false) => Token::Muted,
+                };
+                if let Some(laid) = self.numbers.get(usize::from(day.day()) - 1) {
+                    let size = laid.size();
+                    let origin = Point::new(
+                        cell.left() + ((CELL_WIDTH - size.width) / 2.0).round(),
+                        cell.top() + ((CELL_HEIGHT - size.height) / 2.0).round() - 1.0,
+                    );
+                    laid.paint(painter, origin, cx.color(ink), Antialias::Gray);
+                }
+                if self.kind.marked.binary_search(&day).is_ok() {
+                    let dot = Point::new(cell.center().x, cell.bottom() - 4.0);
+                    let ink = if chosen { Token::OnAccent } else { Token::Accent };
+                    painter.fill(&Circle::new(dot, 1.5), cx.color(ink));
+                }
+            }
+            if cx.ringed() {
+                let index = usize::try_from(month.start.days_until(self.kind.date)).unwrap_or(0);
+                let cell = at(Self::cell(index, direction));
+                painter.stroke(
+                    &RoundedRect::new(cell.inset(-1.0), 5.0),
+                    cx.color(Token::Focus),
+                    &StrokeStyle::new(2.0),
+                );
+            }
+        });
     }
 
     fn focus(&self) -> Focus {
-        Focus::Stop
+        if self.shown.available { Focus::Stop } else { Focus::None }
     }
 
     fn event(&mut self, cx: &mut EventCx<'_>, event: &Event) -> Handled {
@@ -459,8 +480,13 @@ impl AnyWidget for CalendarWidget {
         node.set_role(Role::Grid);
         node.set_name(format::month_year(self.kind.date));
         node.set_value_text(format::date(self.kind.date, DateStyle::Full));
-        node.add_action(Action::Increment);
-        node.add_action(Action::Decrement);
+        match &self.shown.reason {
+            Some(reason) if !self.shown.available => node.set_disabled(reason.clone()),
+            _ => {
+                node.add_action(Action::Increment);
+                node.add_action(Action::Decrement);
+            }
+        }
         let origin = cx.bounds().origin;
         let month = self.month();
         for index in 0..month.rows * 7 {
@@ -472,7 +498,15 @@ impl AnyWidget for CalendarWidget {
             if day == self.kind.date {
                 cell.set_state(State::Selected);
             }
-            cell.add_action(Action::Default);
+            if day == self.kind.today {
+                cell.add_to_description([Text::message("dukui-calendar-today")]);
+            }
+            if self.kind.marked.binary_search(&day).is_ok() {
+                cell.add_to_description([Text::message("dukui-calendar-marked")]);
+            }
+            if self.shown.available {
+                cell.add_action(Action::Default);
+            }
             let place = Self::cell(index, self.direction);
             let place = Rect::new(origin + Vector::new(place.origin.x, place.origin.y), place.size);
             node.add_part(day_key(day), place, cell);
@@ -505,12 +539,18 @@ pub(crate) fn nth_weekday(first: Weekday, offset: usize) -> Weekday {
 
 /// A chevron in the middle of `area`, pointing at the start edge when
 /// `toward_start`: the way back in a left-to-right region.
-fn paint_chevron(cx: &PaintCx<'_>, painter: &mut Painter<'_>, area: Rect, toward_start: bool) {
+fn paint_chevron(
+    cx: &PaintCx<'_>,
+    painter: &mut Painter<'_>,
+    area: Rect,
+    toward_start: bool,
+    ink: Token,
+) {
     let center = area.center();
     let (tip, tail) = if toward_start { (-3.0, 3.0) } else { (3.0, -3.0) };
     let mut path = Path::new();
     path.move_to(Point::new(center.x + tail, center.y - 5.0));
     path.line_to(Point::new(center.x + tip, center.y));
     path.line_to(Point::new(center.x + tail, center.y + 5.0));
-    painter.stroke(&path, cx.color(Token::Text), &StrokeStyle::new(1.5));
+    painter.stroke(&path, cx.color(ink), &StrokeStyle::new(1.5));
 }

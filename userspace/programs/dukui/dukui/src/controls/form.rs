@@ -26,6 +26,7 @@ use std::rc::Rc;
 use super::text;
 use crate::Text;
 use crate::access;
+use crate::command::control_label;
 use crate::element::{Element, ElementKind, IntoElement, Kind};
 use crate::layout::{Point, Size, Space};
 use crate::modifiers::Modifiers;
@@ -82,7 +83,7 @@ fn rows<C>(items: impl IntoIterator<Item = Element<C>>) -> (Vec<Part>, Vec<Eleme
         {
             parts.extend(&inner.parts);
             children.extend(node.children.iter().cloned().map(Element::from_rc));
-        } else if let Some(label) = kind.form_label() {
+        } else if let Some(label) = label_of(node, &**kind) {
             parts.extend([Part::Label, Part::Control]);
             children.push(labelled(label));
             children.push(item);
@@ -94,6 +95,16 @@ fn rows<C>(items: impl IntoIterator<Item = Element<C>>) -> (Vec<Part>, Vec<Eleme
     (parts, children)
 }
 
+/// The label a form shows before the control `kind` of `node`: its
+/// command's. An internal command has none (section 9.2), as a password
+/// field's is, so there it is the name the view gave the control.
+pub(crate) fn label_of(node: &crate::element::Node, kind: &dyn ElementKind) -> Option<Text> {
+    let label = kind.form_label()?;
+    let labeled = kind.command().is_none_or(|act| control_label(&*act.command).is_some());
+    let given = node.modifiers.accessible_name.as_ref();
+    Some(given.filter(|_| !labeled).cloned().unwrap_or(label))
+}
+
 /// The text of a label, which the screen reader takes as the name of the
 /// control after it.
 fn labelled<C>(label: Text) -> Element<C> {
@@ -102,6 +113,7 @@ fn labelled<C>(label: Text) -> Element<C> {
 
 /// A form of `items`, as `form![..]` makes it.
 #[doc(hidden)]
+#[track_caller]
 pub fn form<C>(items: impl IntoIterator<Item = Element<C>>) -> Element<C> {
     let (parts, children) = rows(items);
     Element::new(Kind::Widget(Rc::new(FormKind { parts })), children, false)
@@ -110,6 +122,7 @@ pub fn form<C>(items: impl IntoIterator<Item = Element<C>>) -> Element<C> {
 /// A section of `items` under the heading `title`, as `section![..]`
 /// makes it.
 #[doc(hidden)]
+#[track_caller]
 pub fn section<C>(
     title: impl Into<Text>,
     items: impl IntoIterator<Item = Element<C>>,
@@ -295,10 +308,14 @@ impl AnyWidget for FormWidget {
         let available = room.max.width;
         let labels = FormWidget::labels(cx, &gaps, &rows, available);
         let (mut down, mut widest) = (0.0, 0.0_f64);
-        for (position, row) in rows.iter().enumerate() {
-            if position > 0 {
+        let mut first = true;
+        for row in &rows {
+            // A row that stands for nothing takes no gap.
+            let nothing = matches!(row, Row::Alone(index) if cx.is_nothing(*index));
+            if !first && !nothing {
                 down += if matches!(row, Row::Heading(_)) { gaps.section } else { gaps.row };
             }
+            first &= nothing;
             let size = FormWidget::place_row(cx, &gaps, *row, labels, (available, down));
             widest = widest.max(size.width);
             down += size.height;

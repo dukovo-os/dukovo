@@ -38,9 +38,10 @@ with the enum and with what the group's owner declares:
   while another writes it never sees half a file.
 
 Where a type is written depends on the other files (see *TYPES*), and
-each group's test reads them as it finds them. So when a change moves a
-type from one file to another, the first *DUKUI_BLESS=1 cargo test* may
-leave a file that the next run reports: run it once more. When a group is
+each group's test reads them as it finds them. So when two new groups use
+one type, or a change moves a type from one file to another, the first run
+that writes the files may leave one that the next run reports: run
+*DUKUI_BLESS=1 cargo test* once more. When a group is
 removed, remove its file too, since its types are still taken as written
 there.
 
@@ -75,6 +76,13 @@ icon = "pin"
 description = "Pins a note to the top of the list, or unpins it."
 args = [{ name = "note", type = "note-id" }, { name = "pinned", type = "bool" }]
 value = "pinned"
+
+[commands.set-zoom]
+description = "Sets how large the notes are drawn."
+args = [{ name = "zoom", type = "f32" }]
+value = "zoom"
+bind = { "Ctrl+0" = 1.0 }
+range = "0.25..=4.0"
 
 [internal.loaded]
 args = [{ name = "value", type = "native" }]
@@ -156,7 +164,9 @@ type = "u64"
 *standard*, *icon*, *shortcut*, *global-shortcut*, *gamepad*, *bind*, *range*, *id*
 	The attributes of a command. *gamepad* is its game controller
 	binding, *global-shortcut* the key it proposes for working from
-	anywhere, and *id* the name that differs from the variant's.
+	anywhere, and *id* the name that differs from the variant's. *bind*
+	is a table of keys, each with the *value* that key sends, written as
+	*VALUES* says.
 
 *description =* _"text"_
 	The English description for developers and clients: the doc comment.
@@ -178,9 +188,10 @@ type = "u64"
 
 # TYPES
 
-The built-in types are *bool*, *i8* to *i64*, *u8* to *u64*, *f32*, *f64*,
-*decimal*, *string*, *char*, *duration*, *date*, *time*, *date-time*,
-*color*, *point*, *vector*, *url*, *secret*, *file-ref*, *keys*, *edit*,
+The built-in types are *bool*, *i8* to *i128*, *u8* to *u128*, *f32*,
+*f64*, *decimal*, *string*, *char*, *duration*, *date*, *time*,
+*date-time*, *time-zone*, *weekday*, *hour-cycle*, *color*, *point*,
+*vector*, *url*, *secret*, *file-ref*, *keys*, *edit*,
 *rich-text*, *rich-edit*, *option*, *list*, *tuple* and *native*, and the
 types DukUI's own controls and calls hand a command.
 
@@ -207,6 +218,71 @@ DukUI's own types are *selection-change*, *changed*, *result*, *move*,
 *banner-event*, *notification-ref*, *widget-ref*, *control-ref*,
 *status-item-ref*, *app-ref*, *search-result-ref*, *player-ref*, *size*
 and *rect*.
+
+# VALUES
+
+A value of a command crosses to another program in one of two forms, each
+made by the types above.
+
+*The encoding* is deterministic CBOR (RFC 8949, section 4.2), which gives
+each value exactly one form, so two commands are equal when their IDs and
+bytes are. An integer has its shortest form, a float the width of its
+type, an enum its variant's name or a map of that name to its fields, and
+a record a map of its fields. *option* is null or the value, a *date* its
+days from 1970-01-01, and a *time*, a *date-time* and a *duration* their
+nanoseconds. A float that is not a number has no form, so a command that
+carries one is refused.
+
+A reader skips a field that it does not know, and gives a field that is
+missing its empty value: zero, no text, an empty list or nothing. An ID, an
+enum, a date, a *transform* and the types below that are text have none, so
+one that is missing is an error that names it. A value is at most 16 MiB
+long and 64 levels deep, and its lists hold at most 1,048,576 items
+together, counting each field that the reader fills in.
+
+These types are text in both forms. The encoding takes only the text that
+DukUI writes, as it stands here, and JSON and TOML every text that has the
+same meaning, such as *"#FFF"* for the color:
+
+[[ *Type*
+:- *Its text*
+|  *decimal*
+:  Its digits and its places, *"12.50"*
+|  *url*
+:  The address as it was given, *"https://example.org/a"*
+|  *relative-path*
+:  The names from the folder down, *"photos/2026/one.jpg"*
+|  *color*
+:  Its CSS text: *"#0a84ff"* or *"#0a84ff80"* for a color of 8 bits a
+   channel, and otherwise *"color(display-p3 1 0.25 0.1 / 0.5)"*
+|  *time-zone*
+:  Its IANA name, *"America/Denver"*
+|  *weekday*
+:  Its English name, *"Friday"*
+|  *hour-cycle*
+:  *"H12"* or *"H23"*
+
+*Text*, which is JSON and the TOML of this folder, holds the same values
+with these differences. So does a stored file for the types that a command
+can take; the fields of a stored type of the app's own are written as serde
+has them.
+
+[[ *Type*
+:- *In JSON and TOML*
+|  *i64*, *u64* and wider
+:  A decimal string, *"18446744073709551615"*. A number is read too, when
+   it fits
+|  *f32*, *f64*
+:  A number, or *"Infinity"* and *"-Infinity"*
+|  *date*, *time*, *date-time*
+:  ISO 8601, *"2026-12-22"*
+|  *duration*
+:  ISO 8601, *"PT1M30S"*
+|  *option* that holds nothing
+:  *null* in JSON, *{ none = true }* in TOML
+
+There a field that is missing is an error, unless it is an *option*, which
+then holds nothing.
 
 # RULES
 

@@ -55,6 +55,26 @@ const SLACK: f64 = 1e-6;
 /// How many screens from the end `.on_near_end` sends its command.
 const NEAR_END_SCREENS: f64 = 2.0;
 
+/// A gesture that waits for the button to lift, and the key of the item
+/// pressed, which may move meanwhile.
+type Deferred = (fn(usize) -> Gesture, ElementKey);
+
+/// How many items a list has, and the last one's key.
+type ItemsEnd = (usize, Option<ElementKey>);
+
+/// How many of the rows there were are looked through, at most, for one
+/// near the keyboard's that is still there once its own has left.
+const NEAR_ROWS: usize = 10_000;
+
+/// What has the keyboard, to be found again among other items.
+struct Keyboard {
+    was: Entry,
+    /// Its key: a grid's is its item's, not its row's.
+    key: EntryKey,
+    /// The item at it, or the one after a header.
+    item: Option<usize>,
+}
+
 /// A list's widget.
 pub(crate) struct ListWidget {
     pub(super) source: Rc<dyn ListSource>,
@@ -97,13 +117,14 @@ pub(crate) struct ListWidget {
     pub(super) folded: Vec<ElementKey>,
     pub(crate) find: Find,
     reports: Reports,
-    /// How many items there were when `.on_near_end` last sent.
-    near_end_at: Option<usize>,
+    /// How the items end that `.on_near_end` was last sent for, until more
+    /// have arrived.
+    near_end_at: Option<ItemsEnd>,
     /// When `.on_scroll` tells the app where the list is next.
     position_told: Told,
-    /// When the primary button last went down on an item, and which, for
-    /// a double-click.
-    pub(super) last_press: Option<(u64, usize)>,
+    /// When the primary button last went down on an item, and its key,
+    /// for a double-click.
+    pub(super) last_press: Option<(u64, ElementKey)>,
     /// The commands it sends once the host next asks.
     pub(super) outbox: Vec<Act>,
     /// Whether a tree's own state changed, so the host reads its items
@@ -133,7 +154,7 @@ pub(crate) struct ListWidget {
     pub(super) direction: Direction,
     /// What a press on a selected row does to the selection when the
     /// button lifts, unless a drag of the selection began meanwhile.
-    pub(super) narrows_to: Option<Gesture>,
+    pub(super) narrows_to: Option<Deferred>,
     /// Where the window's last run left the list, until a layout has
     /// measured that row (`kept.rs`).
     pub(super) returning: Option<RowPlace>,
@@ -190,6 +211,7 @@ impl ListWidget {
     pub(crate) fn prepare(&mut self, kind: &ListKind, snapshot: &Snapshot) {
         self.restate = false;
         self.reread = false;
+        let started = self.source.selection_start();
         self.source = Rc::clone(&kind.source);
         self.scrolling = kind.scrolling.clone();
         let fresh =
@@ -197,6 +219,7 @@ impl ListWidget {
         if fresh {
             self.read(snapshot.clone());
         }
+        self.follow_selection(started.as_ref());
     }
 
     /// The item the keyboard's cell names in the row `row`.
@@ -260,6 +283,7 @@ impl ListWidget {
     /// Takes what a view's element holds: its source, and the rows the
     /// host filled it with.
     fn take(&mut self, kind: &ListKind) {
+        let started = self.source.selection_start();
         self.source = Rc::clone(&kind.source);
         self.scrolling = kind.scrolling.clone();
         let Some(filled) = &kind.filled else {
@@ -274,6 +298,7 @@ impl ListWidget {
         if fresh {
             self.read(filled.snapshot.clone());
         }
+        self.follow_selection(started.as_ref());
         self.shown.clone_from(&filled.entries);
         if let Some(aids) = &filled.aids {
             self.take_aids(aids);
@@ -282,13 +307,34 @@ impl ListWidget {
         self.texts.clone_from(&filled.texts);
     }
 
+    /// Leaves no row the keyboard's where the app has selected others since
+    /// the selection started at `started`, so that the arrows start from
+    /// them. What the person selects starts at the keyboard's row, and a
+    /// selection that starts elsewhere because its first item went is not
+    /// the app's.
+    fn follow_selection(&mut self, started: Option<&ElementKey>) {
+        let (Some(Entry::Item(row)), Some(snapshot)) = (self.cursor, &self.snapshot) else {
+            return;
+        };
+        let start = self.source.selection_start();
+        let item = self.item_at(row);
+        if start.is_some()
+            && start.as_ref() != started
+            && start.as_ref() != Some(&self.source.item_key(snapshot, item))
+            && !self.source.item_selected(snapshot, item)
+            && started.is_none_or(|key| self.source.item_position(snapshot, key).is_some())
+        {
+            self.cursor = None;
+        }
+    }
+
     /// Takes the items `snapshot` holds, keeping the row at the top and
     /// the keyboard's row with their items wherever they moved.
     pub(crate) fn read(&mut self, snapshot: Snapshot) {
         let top = self
             .top_entry()
             .and_then(|(entry, within)| Some((entry, self.entry_key(entry)?, within)));
-        let cursor = self.cursor.and_then(|entry| Some((entry, self.entry_key(entry)?)));
+        let keyboard = self.keyboard();
         let first = self.snapshot.is_none();
         let resized = self.snapshot.as_ref().is_none_or(|last| last.len != snapshot.len);
         // Changed items forget every measured height, but for the rows at
@@ -299,21 +345,29 @@ impl ListWidget {
                 None => self.entries.reset(snapshot.len),
             }
         }
-        self.snapshot = Some(snapshot);
+        let last = self.snapshot.replace(snapshot);
+        self.find_marked(true);
         self.read_sections(first);
         self.settle_zoom();
         if let Some((was, key, within)) = top
             && let Some(entry) = self.find_since(&key, was)
             && let Some(at) = self.entries.index_of(entry)
         {
-            self.offset = self.entries.top(at) + within;
+            let before = self.offset;
+            self.move_to(self.entries.top(at) + within);
+            // Until the rows are measured the end counts as far below the
+            // view as it was, so items added or dropped above neither take
+            // a list to its end nor away from it.
+            self.limit = (self.limit + self.offset - before).max(0.0);
         }
-        self.cursor = cursor.and_then(|(was, key)| self.find_since(&key, was));
+        self.cursor = None;
+        if let Some(keyboard) = keyboard {
+            self.keep_keyboard(&keyboard, last.as_ref());
+        }
         self.keep_renaming();
+        self.near_end_at =
+            self.near_end_at.take().and_then(|told| self.told_end(told, last.as_ref()));
         let Some(snapshot) = &self.snapshot else { return };
-        if self.near_end_at.is_some_and(|at| at < snapshot.len) {
-            self.near_end_at = None;
-        }
         // A selected key the items lost leaves the selection before the
         // frame shows (section 13.1).
         if let Some(pruned) = self.source.pruned(snapshot) {
@@ -322,6 +376,85 @@ impl ListWidget {
         if let Some(tree) = self.source.tree() {
             self.outbox.extend(tree.sends(snapshot));
         }
+    }
+
+    /// What has the keyboard, before other items are read.
+    fn keyboard(&self) -> Option<Keyboard> {
+        let (was, snapshot) = (self.cursor?, self.snapshot.as_ref()?);
+        Some(match was {
+            Entry::Item(row) => {
+                let item = self.item_at(row);
+                let key = EntryKey::Item(self.source.item_key(snapshot, item));
+                Keyboard { was, key, item: Some(item) }
+            }
+            Entry::Header(_) => {
+                let below = self.entries.index_of(was).and_then(|at| self.item_near(at));
+                let item = below.and_then(|entry| match entry {
+                    Entry::Item(row) => Some(self.source.item_of(snapshot, row, 0)),
+                    Entry::Header(_) => None,
+                });
+                Keyboard { was, key: self.entry_key(was)?, item }
+            }
+        })
+    }
+
+    /// Gives the keyboard to the row of what had it, or, where that left,
+    /// to the first of the rows below it in `last`, the items there were,
+    /// that is still there, or else of those above it. A row that takes the
+    /// keyboard so, as after Delete, is not selected, and the next arrow
+    /// goes on from there, as in a file manager. Where nothing is left of
+    /// the items there were, no row has the keyboard.
+    fn keep_keyboard(&mut self, keyboard: &Keyboard, last: Option<&Snapshot>) {
+        let Some(snapshot) = &self.snapshot else { return };
+        let source = &self.source;
+        let now = |key: &ElementKey, was: usize| match source.columns() {
+            1 => source.position_since(snapshot, key, was),
+            _ => source.item_position(snapshot, key),
+        };
+        let kept = match (&keyboard.key, keyboard.was) {
+            (EntryKey::Item(key), Entry::Item(row)) => now(key, row),
+            (EntryKey::Item(key), Entry::Header(_)) => source.item_position(snapshot, key),
+            (EntryKey::Header(_), _) => {
+                self.cursor = self.find_key(&keyboard.key);
+                None
+            }
+        };
+        if self.cursor.is_some() {
+            return;
+        }
+        let near = || {
+            let (last, from) = (last?, keyboard.item?);
+            let count = source.items(last);
+            (from..count)
+                .chain((0..from.min(count)).rev())
+                .take(NEAR_ROWS)
+                .filter_map(|at| now(&source.item_key(last, at), at))
+                .find(|item| {
+                    let row = source.row_of(snapshot, *item).map(Entry::Item);
+                    row.is_some_and(|row| self.entries.index_of(row).is_some())
+                })
+        };
+        let Some(item) = kept.or_else(near) else { return };
+        let Some(row) = source.row_of(snapshot, item) else { return };
+        self.cell = item.saturating_sub(source.item_of(snapshot, row, 0));
+        self.cursor = Some(Entry::Item(row));
+    }
+
+    /// The end that `.on_near_end` was sent for, once other items were read
+    /// than `last`: none where more have arrived since, or others stand at
+    /// the end. Items that only went leave it told.
+    fn told_end(&self, (count, end): ItemsEnd, last: Option<&Snapshot>) -> Option<ItemsEnd> {
+        let now = self.items_end(self.snapshot.as_ref()?);
+        let stood = |key: &ElementKey| {
+            now.1 == end || last.is_some_and(|last| self.source.item_position(last, key).is_some())
+        };
+        (now.0 <= count && now.1.as_ref().is_none_or(stood)).then_some(now)
+    }
+
+    fn items_end(&self, snapshot: &Snapshot) -> ItemsEnd {
+        let items = self.source.items(snapshot);
+        let last = items.checked_sub(1).map(|at| self.source.item_key(snapshot, at));
+        (items, last)
     }
 
     /// Sets the sections the snapshot names, each folded or not.
@@ -385,6 +518,17 @@ impl ListWidget {
         }
     }
 
+    /// The item at the position `at` among the entries, or the first one
+    /// past it, or the last one before it.
+    fn item_near(&self, at: usize) -> Option<Entry> {
+        let count = self.entries.len();
+        let at = at.min(count);
+        (at..count)
+            .chain((0..at).rev())
+            .map(|at| self.entries.entry(at))
+            .find(|entry| matches!(entry, Entry::Item(_)))
+    }
+
     /// The entry `key` names in the snapshot.
     pub(super) fn find_key(&self, key: &EntryKey) -> Option<Entry> {
         let snapshot = self.snapshot.as_ref()?;
@@ -419,12 +563,12 @@ impl ListWidget {
         // The header of the section at the first row is described too, so
         // the reader has the name of the group that row is in, and so is
         // the keyboard's row's, which may be far from the rest.
-        let cursor = self.cursor.and_then(|entry| self.entries.index_of(entry));
+        let cursor = self.keyboard_entry().and_then(|entry| self.entries.index_of(entry));
         let extra = [section_of(top), section_of(from), cursor.and_then(section_of)]
             .into_iter()
             .flatten()
             .map(Entry::Header)
-            .chain(self.cursor)
+            .chain(self.keyboard_entry())
             .filter_map(|entry| self.entries.index_of(entry));
         // The row being renamed keeps its place among the rows described,
         // wherever the reader's cursor goes, so its field and draft stay.
@@ -502,7 +646,7 @@ impl ListWidget {
         }
         let near = self.limit - self.offset <= NEAR_END_SCREENS * self.viewport.height;
         if near && self.near_end_at.is_none() && self.viewport.height > 0.0 {
-            self.near_end_at = Some(snapshot.len);
+            self.near_end_at = Some(self.items_end(snapshot));
             sends.extend(self.source.near_end());
         }
         if let Some(make) = &self.scrolling.on_scroll
@@ -555,8 +699,16 @@ impl ListWidget {
             return false;
         }
         self.coasting.rested();
-        self.offset = wanted;
+        self.move_to(wanted);
         true
+    }
+
+    /// Moves the scroll to `offset`, or the rows under it so that they show
+    /// there, by other means than the fingers, which go on from there, as a
+    /// coast does.
+    fn move_to(&mut self, offset: f64) {
+        self.coasting.shifted(offset - self.offset);
+        self.offset = offset;
     }
 
     /// Scrolls so `entry` shows. Returns whether it moved.
@@ -653,14 +805,19 @@ impl ListWidget {
                 break;
             }
         }
-        self.limit = (self.entries.total() - view).max(0.0);
+        let limit = (self.entries.total() - view).max(0.0);
+        let grown = limit - self.limit;
+        self.limit = limit;
         if at_end {
-            self.offset = self.limit;
+            // A stretch past the end stays as far past it.
+            let past = if self.coasting.active() { self.offset + grown } else { limit };
+            self.move_to(past);
         } else if let Some((entry, within)) = top
             && let Some(at) = self.entries.index_of(entry)
         {
-            self.offset = self.entries.top(at) + within;
+            self.move_to(self.entries.top(at) + within);
         }
+        self.coasting.held_to(self.limit);
         if !self.coasting.active() {
             self.offset = self.offset.clamp(0.0, self.limit);
         }
@@ -736,6 +893,15 @@ pub(crate) enum EntryKey {
 }
 
 impl AnyWidget for ListWidget {
+    fn inspect(&self) -> Vec<(&'static str, String)> {
+        let mut told = vec![
+            ("scrolled", format!("{:.0} of {:.0}", self.offset, self.limit)),
+            ("rows", format!("{}, of which {} are built", self.entries.len(), self.shown.len())),
+        ];
+        told.extend(self.cursor.map(|entry| ("cursor", format!("{entry:?}"))));
+        told
+    }
+
     fn kept(&self) -> Option<Kept> {
         self.kept_row().map(|rows| Kept { rows: Some(rows), ..Kept::default() })
     }
@@ -748,8 +914,8 @@ impl AnyWidget for ListWidget {
         self.drop_place_at(point)
     }
 
-    fn drag_keys(&self, point: Point) -> Option<Rc<dyn Any>> {
-        self.dragged_keys(point)
+    fn drag_keys(&self, part: &[usize]) -> Option<Rc<dyn Any>> {
+        self.dragged_keys(part)
     }
 
     fn drag_part(&self, point: Point) -> Option<Vec<usize>> {
@@ -790,7 +956,7 @@ impl AnyWidget for ListWidget {
         self.viewport = Size::new(width, height);
         if let Some(edge) = self.moving_to.take() {
             self.coasting.rested();
-            self.offset = if edge == Edge::Top { 0.0 } else { self.limit };
+            self.move_to(if edge == Edge::Top { 0.0 } else { self.limit });
         }
         self.reveal_asked();
         self.place_rows(cx, (width - self.track - self.index_room()).max(0.0));
@@ -820,7 +986,7 @@ impl AnyWidget for ListWidget {
         if self.index.zoom.out {
             return self.zoomed_focus();
         }
-        let Some(row) = self.cursor.and_then(|entry| self.child_of(entry)) else {
+        let Some(row) = self.keyboard_entry().and_then(|entry| self.child_of(entry)) else {
             return Vec::new();
         };
         // A row's wrapper holds the row the source described, which holds

@@ -55,7 +55,6 @@ const LONGEST_NAME: usize = 1024;
 ///
 /// ```
 /// use dukui::prelude::*;
-/// use dukui::{FileToken, Restore, Stored};
 /// # #[derive(Clone, Debug, PartialEq)] enum EditorCommand {}
 /// # impl Commands for EditorCommand {
 /// #     fn id(&self) -> &'static str { "" }

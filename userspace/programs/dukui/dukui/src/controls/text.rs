@@ -28,7 +28,7 @@ use dukui_tokens::Token;
 use super::look::text_options;
 use crate::Text;
 use crate::access::{self, Role, TextRun};
-use crate::element::{Element, ElementKind, IntoElement, Kind};
+use crate::element::{Element, ElementKind, IntoElement, Kind, MadeAt};
 use crate::i18n::Translations;
 use crate::render::Painter;
 use crate::widget::{
@@ -92,18 +92,20 @@ impl WordsKind {
 /// A text, as `text(t)` makes it: set its role and how it is cut with the
 /// methods, then use it as an element.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Words(WordsKind);
+pub struct Words(WordsKind, MadeAt);
 
 /// Words on screen: body text, until a method says another role.
+#[track_caller]
 pub fn text(words: impl Into<Text>) -> Words {
-    Words(WordsKind {
+    let kind = WordsKind {
         text: words.into(),
         style: TextStyle::body(),
         tone: Tone::Body,
         level: None,
         options: Options::default(),
         marks: Vec::new(),
-    })
+    };
+    Words(kind, MadeAt::here())
 }
 
 impl Words {
@@ -215,7 +217,7 @@ impl Words {
 
 impl<C> IntoElement<C> for Words {
     fn into_element(self) -> Element<C> {
-        Element::new(Kind::Widget(Rc::new(self.0)), Vec::new(), false)
+        Element::new(Kind::Widget(Rc::new(self.0)), Vec::new(), false).made(self.1)
     }
 }
 

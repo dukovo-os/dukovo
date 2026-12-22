@@ -15,8 +15,8 @@ use crate::command::SetsValue;
 use crate::element::Element;
 use crate::testing::{Modifiers, TestApp};
 use crate::{
-    Attributes, CommandArg, Commands, Component, Cx, IntoElement, Text, button, col, text,
-    text_field,
+    Attributes, CommandArg, CommandState, Commands, Component, Cx, IntoElement, Text, button, col,
+    text, text_field,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, CommandArg)]
@@ -578,4 +578,37 @@ fn in_a_narrow_stack_back_says_back_and_a_long_title_is_shortened() {
     assert!(back_width < 90, "the button shows only Back: {back_width}");
     let [_, _, title_width, _] = app.find(Role::Heading, "Network").place().expect("title shows");
     assert!(title_width <= 130, "the title stays inside the header: {title_width}");
+}
+
+/// A stack two pages deep whose path cannot be changed.
+struct Held;
+
+impl Held {
+    #[allow(clippy::unused_self)]
+    fn page(&self, _: &Topic) -> Page<Cmd> {
+        Page::new(Text::verbatim("Held"), text(Text::verbatim("Nothing moves")))
+    }
+}
+
+impl Component for Held {
+    type Command = Cmd;
+
+    fn view(&self) -> Element<Cmd> {
+        pages(&[Topic::Home, Topic::Network], Cmd::GoTo, Held::page).into_element()
+    }
+
+    fn run(&mut self, _: Cmd, _: &mut Cx<Held>) {}
+
+    fn command_state(&self, _: &Cmd) -> CommandState {
+        CommandState::unavailable(Text::verbatim("The path is held"))
+    }
+}
+
+#[test]
+fn a_back_whose_path_cannot_change_reads_as_disabled_with_its_reason() {
+    let mut app = TestApp::showing(Held);
+    app.settle();
+    let back = app.find(Role::Button, "Back to Held");
+    assert!(!back.is_enabled(), "Back reads as enabled");
+    assert_eq!(back.reason(), "The path is held");
 }

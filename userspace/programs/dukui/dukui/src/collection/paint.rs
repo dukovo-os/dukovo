@@ -75,6 +75,7 @@ impl ListWidget {
             content: Arc::new(content),
             length: rows(self.entries.total() * scale),
             recorded: rows(top * scale)..rows(bottom * scale),
+            going: self.coasting.going(scale),
             scroll: self.coasting.change(self.offset, scale),
             offset: self.offset * scale,
             headers,
@@ -106,7 +107,7 @@ impl ListWidget {
         for child in (0..self.row_children(cx)).filter(|child| !apart(*child)) {
             cx.paint_child(child, painter);
         }
-        if let Some(entry) = self.cursor
+        if let Some(entry) = self.keyboard_entry()
             && let Some(child) = self.child_of(entry)
             && !apart(child)
         {
@@ -117,7 +118,7 @@ impl ListWidget {
     /// Draws the keyboard's ring around `child`, while the list shows it.
     fn paint_ring(&self, cx: &PaintCx<'_>, painter: &mut Painter<'_>, child: usize) {
         if cx.ringed()
-            && self.cursor.is_some_and(|entry| self.child_of(entry) == Some(child))
+            && self.keyboard_entry().is_some_and(|entry| self.child_of(entry) == Some(child))
             && let Some(place) = cx.child_place(child)
         {
             let ring = self.cell_rect(place, cx.direction()).inset(1.0);

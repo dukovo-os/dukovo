@@ -674,11 +674,12 @@ pub const STD_LOCK: &str = "userspace/programs/Cargo.lock";
 /// comma-separated list, as Cargo's `--features` takes), so that code no
 /// release image holds is checked all the same. windowd's test input
 /// exists only in test images (ADR 1039), DukUI's `testing` module only in
-/// apps' tests and its widget API only in system apps (ADR 1091), and
-/// dukui-text's test fonts only in DukUI's. DukUI's two run together: the
-/// custom widget's test needs both, and every other test runs with them.
+/// apps' tests, its widget API only in system apps (ADR 1091) and commands
+/// by their IDs only in what sends them (ADR 1023), and dukui-text's test
+/// fonts only in DukUI's. DukUI's run together: the custom widget's test
+/// needs two, and every other test runs with them all.
 pub const TEST_FEATURES: &[(&str, &str)] = &[
-    ("dukui", "testing,unstable-widget-api"),
+    ("dukui", "testing,unstable-widget-api,unstable-dynamic"),
     ("dukui-text", "testing"),
     ("windowd", "test-input"),
 ];
@@ -701,6 +702,7 @@ pub const HOST_TESTED: &[&str] = &[
     "dukovo-install",
     "dukui",
     "dukui-driver",
+    "dukui-gallery",
     "dukui-macros",
     "dukui-platform",
     "dukui-render",

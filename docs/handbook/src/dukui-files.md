@@ -100,7 +100,7 @@ use dukui::prelude::*;
 
 #[derive(Commands)]
 enum EditorCommand {
-    #[command(internal)]
+    /// Opens text files.
     Open,
     #[command(internal)]
     OpenChosen(Option<Vec<FileRef>>),

@@ -7,7 +7,7 @@
 
 use std::cell::RefCell;
 
-use crate::access::Role;
+use crate::access::{Action, Role};
 use crate::testing::TestApp;
 use crate::{
     Attributes, Commands, Component, Cx, Element, IntoElement, SetsValue, Suggestion, Text,
@@ -37,6 +37,7 @@ enum Cmd {
     Submit,
     Cancel,
     Grow,
+    Arrive,
 }
 
 impl Commands for Cmd {
@@ -48,6 +49,7 @@ impl Commands for Cmd {
             Cmd::Submit => "mail.submit",
             Cmd::Cancel => "mail.cancel",
             Cmd::Grow => "mail.grow",
+            Cmd::Arrive => "mail.arrive",
         }
     }
 
@@ -63,6 +65,7 @@ impl Commands for Cmd {
             Cmd::Submit => "Search",
             Cmd::Cancel => "Cancel",
             Cmd::Grow => "Grow",
+            Cmd::Arrive => "Arrive",
         }))
     }
 }
@@ -84,13 +87,15 @@ struct Mail {
     address: String,
     /// How many suggestions the method makes besides the people.
     extra: usize,
+    /// Whether one more has arrived, listed before the rest.
+    arrived: bool,
 }
 
 impl Mail {
     fn new() -> Mail {
         ran();
         asked();
-        Mail { query: String::new(), address: String::new(), extra: 0 }
+        Mail { query: String::new(), address: String::new(), extra: 0, arrived: false }
     }
 
     fn suggest(&self, query: &str) -> Vec<Suggestion<Cmd>> {
@@ -102,6 +107,9 @@ impl Mail {
             .map(|name| Suggestion::new(*name).icon("go-home").command(Cmd::Show(name)))
             .collect();
         found.extend((0..self.extra).map(|at| Suggestion::new(format!("Extra {at}"))));
+        if self.arrived {
+            found.insert(0, Suggestion::new("Just arrived").command(Cmd::Submit));
+        }
         found
     }
 
@@ -136,6 +144,7 @@ impl Component for Mail {
             Cmd::SetQuery(query) => self.query = query,
             Cmd::SetAddress(address) => self.address = address,
             Cmd::Grow => self.extra = 2,
+            Cmd::Arrive => self.arrived = true,
             Cmd::Show(_) | Cmd::Submit | Cmd::Cancel => {}
         }
     }
@@ -168,6 +177,14 @@ fn typing_in_a_search_field_lists_the_suggestions_for_what_is_typed() {
     }
     app.expect_none(Role::ListItem, "Tom Weber");
     assert_eq!(app.find(Role::List, "Search mail").description(), "4 suggestions");
+}
+
+#[test]
+fn a_suggestion_says_its_place_in_the_list() {
+    let mut app = mail();
+    app.click(Role::SearchField, "Search mail");
+    app.type_text("sa");
+    assert_eq!(app.find(Role::ListItem, "Sasha Adams").position(), Some((2, 4)));
 }
 
 #[test]
@@ -265,6 +282,23 @@ fn down_stops_at_the_last_suggestion_and_page_keys_jump_a_page() {
     assert!(is_lit(&mut app, "Extra 11"));
     app.press("PageUp");
     assert!(is_lit(&mut app, "Extra 3"));
+}
+
+#[test]
+fn the_light_stays_on_its_suggestion_when_one_arrives_above_it() {
+    let mut app = mail();
+    app.click(Role::SearchField, "Search mail");
+    app.type_text("sa");
+    app.press("Down");
+    app.press("Down");
+    assert!(is_lit(&mut app, "Sasha Adams"));
+    // As results from a server do.
+    app.run(Cmd::Arrive);
+    app.settle();
+    assert!(is_lit(&mut app, "Sasha Adams"));
+    ran();
+    app.press("Enter");
+    assert_eq!(ran(), [Cmd::Show("Sasha Adams")]);
 }
 
 #[test]
@@ -379,6 +413,18 @@ fn a_press_on_a_suggestion_picks_it() {
     app.type_text("sa");
     ran();
     app.click(Role::ListItem, "Sasha Adams");
+    assert_eq!(ran(), [Cmd::Show("Sasha Adams")]);
+    app.expect_none(Role::List, "Search mail");
+}
+
+#[test]
+fn the_reader_picks_a_suggestion() {
+    let mut app = mail();
+    app.click(Role::SearchField, "Search mail");
+    app.type_text("sa");
+    ran();
+    app.find(Role::ListItem, "Sasha Adams").perform(Action::Default);
+    app.settle();
     assert_eq!(ran(), [Cmd::Show("Sasha Adams")]);
     app.expect_none(Role::List, "Search mail");
 }

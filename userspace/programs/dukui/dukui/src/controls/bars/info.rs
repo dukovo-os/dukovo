@@ -18,7 +18,7 @@ use std::any::Any;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use dukui_render::geometry::{Point, Rect, RoundedRect, Size};
+use dukui_render::geometry::{Point, RoundedRect, Size};
 use dukui_render::glyph::Antialias;
 use dukui_render::stroke::StrokeStyle;
 use dukui_text::{Laid, Options, TextStyle};
@@ -28,8 +28,8 @@ use crate::Text;
 use crate::access::{self, Politeness, Role};
 use crate::command::{Commands, Uses};
 use crate::controls::button::button;
-use crate::controls::look::{control_height, from_start, text_options};
-use crate::element::{Element, ElementKind, IntoElement, Kind};
+use crate::controls::look::{at_start, control_height, from_start, paint_icon, text_options};
+use crate::element::{Element, ElementKind, IntoElement, Kind, MadeAt};
 use crate::render::Painter;
 use crate::widget::{
     AccessCx, AnyWidget, BuildCx, Constraints, Event, EventCx, Handled, LayoutCx, PaintCx, UpdateCx,
@@ -100,11 +100,14 @@ pub struct InfoBar<C> {
     kind: InfoKind,
     text: Text,
     button: Option<Element<C>>,
+    /// Where the app's code made it.
+    made: MadeAt,
 }
 
 /// A bar of the given `kind` that says `text`.
+#[track_caller]
 pub fn info_bar<C>(kind: InfoKind, text: impl Into<Text>) -> InfoBar<C> {
-    InfoBar { kind, text: text.into(), button: None }
+    InfoBar { kind, text: text.into(), button: None, made: MadeAt::here() }
 }
 
 impl<C> InfoBar<C> {
@@ -128,8 +131,10 @@ pub(crate) fn own_info_bar<C>(kind: InfoKind, text: Text, button: Element<C>) ->
 
 impl<C> IntoElement<C> for InfoBar<C> {
     fn into_element(self) -> Element<C> {
+        let made = self.made;
         let kind = InfoBarKind { kind: self.kind, text: self.text, region: false };
         Element::new(Kind::Widget(Rc::new(kind)), self.button.into_iter().collect(), false)
+            .made(made)
     }
 }
 
@@ -239,14 +244,8 @@ impl AnyWidget for InfoBarWidget {
             &StrokeStyle::new(line),
         );
         let direction = cx.direction();
-        if let Some(icon) = cx.walk.env.icons.get(self.kind.kind.icon()) {
-            let left = from_start(bounds, direction, PADDING.width, self.icon_side);
-            let top = bounds.top() + ((bounds.height() - self.icon_side) / 2.0).round();
-            painter.icon(
-                icon,
-                Rect::new(Point::new(left, top), Size::new(self.icon_side, self.icon_side)),
-            );
-        }
+        let place = at_start(bounds, direction, PADDING.width, self.icon_side);
+        paint_icon(cx, painter, self.kind.kind.icon(), place);
         if let Some(laid) = &self.laid {
             let start = PADDING.width + self.icon_side + GAP;
             let x = from_start(bounds, direction, start, laid.size().width);

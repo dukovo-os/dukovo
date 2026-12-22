@@ -10,9 +10,8 @@
 
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote, quote_spanned};
-use syn::spanned::Spanned as _;
 
-use crate::common::{is_kebab, kebab};
+use crate::common::{is_kebab, kebab, site};
 
 /// The key that the version is under, which no field may have.
 const VERSION_KEY: &str = "stored-version";
@@ -30,12 +29,12 @@ pub(crate) fn derive(input: &syn::DeriveInput) -> syn::Result<TokenStream> {
     let count = kept.len();
     let start = start(&fields);
     let write = kept.iter().map(|Field { ident, key, ty, .. }| {
-        quote_spanned! { ty.span()=>
+        quote_spanned! { site(&ty)=>
             __private::serde::ser::SerializeStruct::serialize_field(fields, #key, &self.#ident)?;
         }
     });
     let read = kept.iter().map(|Field { ident, key, ty, .. }| {
-        quote_spanned! { ty.span()=>
+        quote_spanned! { site(&ty)=>
             #key => self.#ident = __private::serde::de::MapAccess::next_value(map)?,
         }
     });
@@ -201,7 +200,7 @@ impl Options {
     /// The body of `Fields::older`.
     fn older(&self, name: &syn::Ident) -> syn::Result<TokenStream> {
         match (&self.migrate, self.version()? > 1) {
-            (Some(migrate), true) => Ok(quote_spanned! { migrate.span()=>
+            (Some(migrate), true) => Ok(quote_spanned! { site(&migrate)=>
                 __private::migrate(version, fields, #migrate)
             }),
             (None, false) => Ok(quote! {
@@ -315,7 +314,7 @@ fn start(fields: &[Field<'_>]) -> TokenStream {
     }
     let value = format_ident!("value");
     let own = own.iter().map(|Field { ident, ty, .. }| {
-        quote_spanned! { ty.span()=> #value.#ident = ::core::default::Default::default(); }
+        quote_spanned! { site(&ty)=> #value.#ident = ::core::default::Default::default(); }
     });
     quote! {
         let mut #value = #whole;

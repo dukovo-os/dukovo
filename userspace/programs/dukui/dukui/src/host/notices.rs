@@ -86,11 +86,13 @@ impl Notices {
     }
 
     /// A newer `version` of the app is installed. The same version told
-    /// again changes nothing.
-    pub(super) fn updated(&mut self, version: String) {
-        if self.update.as_ref().is_none_or(|update| update.version != version) {
+    /// again changes nothing, and is no news.
+    pub(super) fn updated(&mut self, version: String) -> bool {
+        let new = self.update.as_ref().is_none_or(|update| update.version != version);
+        if new {
             self.update = Some(Update { version, dismissed: false });
         }
+        new
     }
 
     /// Whether a newer version is installed, so that a restart is offered.

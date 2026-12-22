@@ -86,6 +86,7 @@ impl AnyWidget for StandInWidget {
             autocorrect: true,
             submit: SubmitLabel::Return,
             multiline: false,
+            composing: false,
             caret: Rect::new(Point::new(40.0, 2.0), Size::new(1.0, 20.0)),
         })
     }

@@ -102,7 +102,7 @@ impl WindowTree {
         self.mark_painted_again();
     }
 
-    /// Paints again what a drag draws over the window's content. A layered
+    /// Paints again what is drawn over the window's content. A layered
     /// window draws it in a layer of its own over the window's scene,
     /// which stays as it was: the paint makes that layer again, and no
     /// pixel of the scene is damaged. A flat window draws it into the

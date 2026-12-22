@@ -1,0 +1,170 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The Containers page.
+
+use dukui::prelude::*;
+
+use super::{beside, shown};
+
+pub struct Containers {
+    tab: Side,
+    path: Vec<u32>,
+    open: bool,
+}
+
+impl Default for Containers {
+    fn default() -> Containers {
+        Containers { tab: Side::First, path: vec![1], open: false }
+    }
+}
+
+#[derive(Commands)]
+pub enum ContainersCommand {
+    /// Shows one tab.
+    Tab(Side),
+    /// Moves between the pages.
+    Path(Vec<u32>),
+    /// Shows a folder of the path.
+    Crumbs(Vec<Folder>),
+    /// Shows or hides the details.
+    Open(bool),
+    /// Shows an unavailable disclosure.
+    LockedOpen(bool),
+    /// Shows unavailable tabs.
+    LockedTab(Side),
+    /// Shows an unavailable breadcrumb.
+    LockedCrumbs(Vec<Folder>),
+}
+
+#[derive(CommandArg, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    First,
+    Second,
+}
+
+#[derive(CommandArg, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Folder {
+    Home,
+    Music,
+}
+
+#[allow(clippy::unused_self, reason = "an adaptive layout takes methods of this shape")]
+impl Containers {
+    fn stacked(&self) -> Element<ContainersCommand> {
+        col![text(t!("side-first")), text(t!("side-second"))]
+    }
+
+    fn side_by_side(&self) -> Element<ContainersCommand> {
+        row![text(t!("side-first")), text(t!("side-second"))]
+    }
+}
+
+impl Component for Containers {
+    type Command = ContainersCommand;
+
+    fn view(&self) -> Element<ContainersCommand> {
+        let folders = [Folder::Home, Folder::Music];
+        col![
+            shown(
+                t!("caption-tabs"),
+                tabs(
+                    &self.tab,
+                    ContainersCommand::Tab,
+                    [
+                        tab(t!("side-first"), || text(t!("side-first")).into_element()),
+                        tab(t!("side-second"), || text(t!("side-second")).into_element()).badge(2),
+                    ]
+                ),
+            ),
+            shown(
+                t!("caption-tabs-off"),
+                tabs(
+                    &self.tab,
+                    ContainersCommand::LockedTab,
+                    [
+                        tab(t!("side-first"), || text(t!("side-first")).into_element()),
+                        tab(t!("side-second"), || text(t!("side-second")).into_element()),
+                    ]
+                ),
+            ),
+            shown(
+                t!("caption-pages"),
+                pages(&self.path, ContainersCommand::Path, |_: &Containers, depth: &u32| {
+                    Page::new(t!("containers-page", number = *depth), text(t!("containers-pages")))
+                })
+                .height(Length::Fixed(100.0)),
+            ),
+            shown(
+                t!("caption-split"),
+                split![
+                    text(t!("side-first")).min_width(100.0),
+                    text(t!("side-second")).min_width(100.0)
+                ]
+                .height(Length::Fixed(60.0)),
+            ),
+            beside(
+                t!("caption-disclosure"),
+                disclosure(t!("containers-disclosure"), self.open, ContainersCommand::Open, || {
+                    text(t!("side-second")).into_element()
+                }),
+                disclosure(
+                    t!("containers-disclosure"),
+                    false,
+                    ContainersCommand::LockedOpen,
+                    || { text(t!("side-second")).into_element() }
+                ),
+            ),
+            shown(
+                t!("caption-form"),
+                form![section![t!("containers-form"), text(t!("side-first"))]]
+            ),
+            beside(
+                t!("caption-crumbs"),
+                breadcrumb(&folders, ContainersCommand::Crumbs),
+                breadcrumb(&folders, ContainersCommand::LockedCrumbs),
+            ),
+            shown(
+                t!("caption-grid"),
+                grid([Length::Fixed(120.0), Length::Fill]).rows([
+                    [text(t!("grid-owner")), text(t!("grid-owner-value"))],
+                    [text(t!("grid-size")), text(t!("grid-size-value"))],
+                ]),
+            ),
+            shown(
+                t!("caption-tiles"),
+                grid_auto(
+                    140.0,
+                    (1..=5u32).map(|n| card(text(t!("containers-page", number = n))).key(n)),
+                ),
+            ),
+            shown(
+                t!("caption-adaptive"),
+                adaptive(Containers::stacked).regular(Containers::side_by_side),
+            ),
+        ]
+    }
+
+    fn run(&mut self, command: ContainersCommand, _cx: &mut Cx<Containers>) {
+        match command {
+            ContainersCommand::Tab(tab) => self.tab = tab,
+            ContainersCommand::Path(path) => self.path = path,
+            ContainersCommand::Open(open) => self.open = open,
+            ContainersCommand::Crumbs(_)
+            | ContainersCommand::LockedOpen(_)
+            | ContainersCommand::LockedTab(_)
+            | ContainersCommand::LockedCrumbs(_) => {}
+        }
+    }
+
+    fn command_state(&self, command: &ContainersCommand) -> CommandState {
+        match command {
+            ContainersCommand::LockedOpen(_)
+            | ContainersCommand::LockedTab(_)
+            | ContainersCommand::LockedCrumbs(_) => {
+                CommandState::unavailable(t!("unavailable-reason"))
+            }
+            _ => CommandState::available(),
+        }
+    }
+}

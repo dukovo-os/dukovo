@@ -14,9 +14,8 @@ use heck::ToUpperCamelCase;
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote, quote_spanned};
 use syn::punctuated::Punctuated;
-use syn::spanned::Spanned as _;
 
-use crate::common::kebab;
+use crate::common::{kebab, site};
 
 /// The command attributes a setting cannot have, each with why.
 const REFUSED: [(&str, &str); 2] = [
@@ -196,7 +195,7 @@ impl Setting<'_> {
         } else {
             quote! { #(#docs)* }
         };
-        quote_spanned! { variant.span()=>
+        quote_spanned! { site(&variant)=>
             #docs
             #(#[command(#command)])*
             #variant(#ty),
@@ -206,14 +205,14 @@ impl Setting<'_> {
     fn run_arm(&self, group: &syn::Ident) -> TokenStream {
         let Setting { ident, ty, variant, undo, .. } = self;
         if *undo {
-            quote_spanned! { ty.span()=>
+            quote_spanned! { site(&ty)=>
                 #group::#variant(value) => {
                     let before = ::core::mem::replace(&mut self.#ident, value);
                     cx.undo(#group::#variant(before));
                 }
             }
         } else {
-            quote_spanned! { ty.span()=> #group::#variant(value) => self.#ident = value, }
+            quote_spanned! { site(&ty)=> #group::#variant(value) => self.#ident = value, }
         }
     }
 }

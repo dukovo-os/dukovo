@@ -90,6 +90,7 @@ impl<C> Tab<'_, C> {
 /// In a debug build, when `make` does more than place its argument in the
 /// command's value field, naming the command, and when the tabs are not as
 /// many as the variants of `V`.
+#[track_caller]
 pub fn tabs<'a, C, G, V>(
     value: &V,
     make: impl Fn(V) -> G,

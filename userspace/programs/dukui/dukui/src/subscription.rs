@@ -5,25 +5,41 @@
 //! 18.2 of the design).
 //!
 //! DukUI reads a component's or a model's `subscriptions` after it starts,
-//! after each of its views (a model's after each command), compares the
-//! list with the last, starts the new ones and stops those that are gone.
-//! Two are the same when their kind, their place among the kind's entries
-//! (or their `.key`) and their arguments that can be compared match; one
-//! that stays the same keeps running and takes the new `make`.
+//! after each of its views (a model's after each command) and when a
+//! system value changes, compares the list with the last, starts the new
+//! ones and stops those that are gone. Two are the same when what they
+//! follow and their `.key` match, with `make` left out: one that stays the
+//! same keeps running and takes the new `make` and options.
 //!
-//! The kinds here are `changes` and `changed_keys`, which follow a model;
-//! timers, watches, system events, services and streams join them later.
+//! `changes` and `changed_keys` follow a model, `every` and `at` the clock
+//! (`runtime/timers.rs` keeps when each is due), `system::events` what
+//! changes of the system, and [`stream`], [`service`] and [`watch`] what
+//! comes from outside the app, by tasks (`runtime/flows.rs`). A subscriber
+//! that hears nothing: the runtime's `read_subscriptions` is where one
+//! starts and stops.
 
+mod backoff;
+pub(crate) mod stream;
+
+use std::any::{Any, TypeId};
+use std::cell::Cell;
 use std::fmt;
 use std::hash::Hash;
 use std::rc::Rc;
+use std::time::Duration;
 
 use crate::command::AnyCommand;
 use crate::ids::ModelId;
 use crate::key::{ElementKey, ModelKey};
 use crate::log;
 use crate::model::{Model, Shared};
-use crate::{Changed, Commands, Keys};
+use crate::system_event::SystemEvent;
+use crate::time::Frame;
+use crate::{Changed, Commands, DateTime, FileChange, FileRef, Keys};
+pub use backoff::Backoff;
+use futures_core::Stream;
+pub use stream::{Connection, Connects, Streaming, stream};
+use stream::{Flow, unboxed};
 
 /// The subscriptions a component or a model asks for now, for its commands
 /// `C`. `subscriptions![..]` builds one, as do `Subscriptions::none()` and
@@ -34,19 +50,65 @@ pub struct Subscriptions<C> {
 
 /// One subscription: what it follows, and how it makes a command.
 pub struct Subscription<C> {
-    kind: SubscriptionKind,
-    source: ModelId,
+    what: What,
     key: Option<ElementKey>,
+    options: Options,
     make: Make<C>,
+    /// What runs as a task for it, if something does.
+    source: Option<Source>,
+    /// How long to wait before each new try of its stream, if it is to
+    /// come back.
+    reconnect: Option<Backoff>,
 }
 
-/// How a subscription makes its command from a model's change.
-pub(crate) type Make<C> = Rc<dyn Fn(&Delivery) -> Option<C>>;
+/// What a subscription's task runs.
+#[derive(Clone)]
+pub(crate) enum Source {
+    /// The stream this makes.
+    Stream(Rc<dyn Fn() -> Flow>),
+    /// The changes of this file.
+    Watch(FileRef),
+}
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum SubscriptionKind {
-    Changes,
-    ChangedKeys,
+/// How a subscription makes its command from what it hears.
+pub(crate) type Make<C> = Rc<dyn Fn(Delivery) -> Option<C>>;
+
+/// What a subscription follows: its kind, with its arguments that can be
+/// compared.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum What {
+    /// A model's changes.
+    Changes(ModelId),
+    /// A model's changes, with the keys touched.
+    ChangedKeys(ModelId),
+    /// The clock, once each interval.
+    Every(Duration),
+    /// The clock, once at an instant.
+    At(DateTime),
+    /// What changes of the system.
+    System,
+    /// The window's frames.
+    Frames,
+    /// A stream, by its key.
+    Stream,
+    /// A service's events, by the type of its client's stream.
+    Service(TypeId),
+    /// A file.
+    Watch(FileRef),
+}
+
+/// What an app may ask of a subscription beside what it follows. Another
+/// choice for one that runs takes hold without a restart.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Options {
+    /// Goes on while the component's window cannot be seen.
+    pub(crate) background: bool,
+    /// How late a timer may fire, when the app says.
+    pub(crate) tolerance: Option<Duration>,
+    /// A timer that neither waits for others nor aligns to the clock.
+    pub(crate) precise: bool,
+    /// An animation that goes on while the person reduces motion.
+    pub(crate) follows_input: bool,
 }
 
 impl<C> Subscriptions<C> {
@@ -77,17 +139,9 @@ impl<C: Commands> Subscriptions<C> {
     /// In a debug build, if two have the same identity: they need `.key`
     /// to tell them apart.
     pub(crate) fn erase(self, owner: &str) -> Vec<ErasedSubscription> {
-        let mut places = [0_usize; 2];
         let mut erased: Vec<ErasedSubscription> = Vec::with_capacity(self.entries.len());
-        for entry in self.entries {
-            let place = &mut places[entry.kind as usize];
-            let identity = SubscriptionIdentity {
-                kind: entry.kind,
-                source: entry.source,
-                place: entry.key.is_none().then_some(*place),
-                key: entry.key,
-            };
-            *place += 1;
+        for Subscription { what, key, options, make, source, reconnect } in self.entries {
+            let identity = SubscriptionIdentity { what, key };
             if erased.iter().any(|other| other.identity == identity) {
                 log::bug(format_args!(
                     "{owner} asks for two subscriptions that are the same, {identity:?}: give each a `.key(..)`; \
@@ -95,12 +149,14 @@ impl<C: Commands> Subscriptions<C> {
                 ));
                 continue;
             }
-            let make = entry.make;
             erased.push(ErasedSubscription {
                 identity,
+                options,
                 make: Rc::new(move |delivery| {
                     make(delivery).map(|command| Box::new(command) as Box<dyn AnyCommand>)
                 }),
+                source,
+                reconnect,
             });
         }
         erased
@@ -108,12 +164,85 @@ impl<C: Commands> Subscriptions<C> {
 }
 
 impl<C> Subscription<C> {
+    fn new(what: What, make: impl Fn(Delivery) -> Option<C> + 'static) -> Subscription<C> {
+        Subscription {
+            what,
+            key: None,
+            options: Options::default(),
+            make: Rc::new(make),
+            source: None,
+            reconnect: None,
+        }
+    }
+
     /// Tells this subscription apart from another that would be the same,
-    /// such as two of one kind added in a loop, whose places move.
+    /// such as two that fire every second, or two of one model added in a
+    /// loop.
     #[must_use]
     pub fn key<K: Hash + Eq + fmt::Debug + 'static>(mut self, key: K) -> Subscription<C> {
         self.key = Some(ElementKey::new(key));
         self
+    }
+
+    /// Has a timer, or a stream that reconnects, go on while none of the
+    /// component's windows can be seen, for work that does not wait for
+    /// the person to look, such as a mail check that ends in a
+    /// notification. A model's always go on.
+    #[must_use]
+    pub fn in_background(mut self) -> Subscription<C> {
+        if self.reconnect.is_none() {
+            self.timers_alone("in_background");
+        }
+        self.options.background = true;
+        self
+    }
+
+    /// Lets a timer fire up to `late` after its time, so that the machine
+    /// serves it in a wake-up it makes anyway. Without it, a hundredth of
+    /// the time it waits, at most a second. For a timer that can wait, such
+    /// as a check every five minutes that may come within the minute:
+    /// `every(Duration::from_secs(300), MailCommand::Check)
+    /// .tolerance(Duration::from_secs(60))`.
+    #[must_use]
+    pub fn tolerance(mut self, late: Duration) -> Subscription<C> {
+        self.timers_alone("tolerance");
+        self.options.tolerance = Some(late);
+        self
+    }
+
+    /// Has a timer fire on time, counted from when it started and not on
+    /// the clock's whole seconds or minutes, for the rare timer that needs
+    /// it. It costs the machine wake-ups that others do not share.
+    #[must_use]
+    pub fn precise(mut self) -> Subscription<C> {
+        self.timers_alone("precise");
+        self.options.precise = true;
+        self
+    }
+
+    /// Has `frames` go on while the person reduces motion, for what moves
+    /// only as the person moves it, such as a stroke being drawn.
+    #[must_use]
+    pub fn follows_input(mut self) -> Subscription<C> {
+        if self.what != What::Frames {
+            log::bug(format_args!(
+                "`.follows_input` is for `frames`, and changes nothing of {:?}",
+                self.what
+            ));
+        }
+        self.options.follows_input = true;
+        self
+    }
+
+    /// Reports `method` on a subscription that is no timer, which it does
+    /// nothing for.
+    fn timers_alone(&self, method: &str) {
+        if !matches!(self.what, What::Every(_) | What::At(_)) {
+            log::bug(format_args!(
+                "`.{method}` is for `every` and `at`, and changes nothing of {:?}",
+                self.what
+            ));
+        }
     }
 }
 
@@ -130,12 +259,7 @@ macro_rules! subscriptions {
 /// change rebuilds, in the chain of the command that changed it, for state
 /// a component derives from the model.
 pub fn changes<M: Model, C: Commands>(model: &Shared<M>, command: C) -> Subscription<C> {
-    Subscription {
-        kind: SubscriptionKind::Changes,
-        source: model.id(),
-        key: None,
-        make: Rc::new(move |_| Some(command.clone())),
-    }
+    Subscription::new(What::Changes(model.id()), move |_| Some(command.clone()))
 }
 
 /// Sends `make(change)` after each change of `model`, with the keys its
@@ -149,44 +273,192 @@ where
     K: Clone + Send + Sync + 'static,
     C: Commands,
 {
-    Subscription {
-        kind: SubscriptionKind::ChangedKeys,
-        source: model.id(),
-        key: None,
-        make: Rc::new(move |delivery: &Delivery| {
-            if delivery.all {
-                return Some(make(Changed::everything(delivery.own, delivery.undo)));
-            }
-            let keys: Keys<K> =
-                delivery.keys.iter().filter_map(|key| key.downcast::<K>().cloned()).collect();
-            if keys.len() != delivery.keys.len() {
-                log::bug(format_args!(
-                    "changed_keys of {} takes keys of type {}, but the model touched {:?}; \
-                     the subscriber hears that everything changed",
-                    std::any::type_name::<M>(),
-                    std::any::type_name::<K>(),
-                    delivery.keys
-                ));
-                return Some(make(Changed::everything(delivery.own, delivery.undo)));
-            }
-            Some(make(Changed::touched(keys, delivery.own, delivery.undo)))
-        }),
+    Subscription::new(What::ChangedKeys(model.id()), move |delivery| {
+        let Delivery::Change(change) = delivery else { return None };
+        if change.all {
+            return Some(make(Changed::everything(change.own, change.undo)));
+        }
+        let keys: Keys<K> =
+            change.keys.iter().filter_map(|key| key.downcast::<K>().cloned()).collect();
+        if keys.len() != change.keys.len() {
+            log::bug(format_args!(
+                "changed_keys of {} takes keys of type {}, but the model touched {:?}; \
+                 the subscriber hears that everything changed",
+                std::any::type_name::<M>(),
+                std::any::type_name::<K>(),
+                change.keys
+            ));
+            return Some(make(Changed::everything(change.own, change.undo)));
+        }
+        Some(make(Changed::touched(keys, change.own, change.undo)))
+    })
+}
+
+/// The shortest interval of `every`: a shorter one is an animation, which
+/// follows the display's frames.
+const SHORTEST: Duration = Duration::from_millis(1);
+
+/// Sends `make(now)` at once, then each time the clock reaches a whole
+/// `interval`: each minute as the minute changes, so that a clock and a
+/// check in two apps wake the machine once. The first comes before the
+/// component first shows.
+///
+/// It pauses while none of the component's windows can be seen, unless
+/// [`Subscription::in_background`] says otherwise, and fires once as one
+/// shows again. It never makes up for the times it missed: after the
+/// machine slept, or when the clock or the time zone changes, it fires
+/// once, and goes on from there.
+///
+/// ```ignore
+/// fn subscriptions(&self) -> Subscriptions<StopwatchCommand> {
+///     subscriptions![
+///         self.running.then(|| every(Duration::from_secs(1), StopwatchCommand::Tick)),
+///     ]
+/// }
+/// ```
+///
+/// An interval under a millisecond is taken as one, and reported in a
+/// debug build.
+pub fn every<C: Commands>(
+    interval: Duration,
+    make: impl Fn(DateTime) -> C + 'static,
+) -> Subscription<C> {
+    if interval < SHORTEST {
+        log::bug(format_args!("`every` takes a millisecond at least, not {interval:?}"));
     }
+    timer(What::Every(interval.max(SHORTEST)), make)
+}
+
+/// Sends `make(now)` once, when the clock reaches `time`: a reminder's
+/// `at(due.at(Time::new(9, 0)), ReminderCommand::Due)`. If the machine
+/// sleeps then, it comes as soon as it is awake, and at once if `time` has
+/// passed when it starts. It waits while none of the component's windows
+/// can be seen, unless [`Subscription::in_background`] says otherwise.
+pub fn at<C: Commands>(time: DateTime, make: impl Fn(DateTime) -> C + 'static) -> Subscription<C> {
+    timer(What::At(time), make)
+}
+
+fn timer<C: Commands>(what: What, make: impl Fn(DateTime) -> C + 'static) -> Subscription<C> {
+    Subscription::new(what, move |delivery| match delivery {
+        Delivery::Time(now) => Some(make(now)),
+        _ => None,
+    })
+}
+
+/// Sends `make(frame)` before each frame of the component's window while
+/// the state asks for it, for an animation the app draws itself in a
+/// `canvas`. Move what moves by [`Frame::since_last`], or draw it as it
+/// stands at [`Frame::shown_at`], never by a fixed step, and it moves
+/// evenly on every screen and in tests.
+///
+/// It rests while the window cannot be seen, and while the person reduces
+/// motion unless [`Subscription::follows_input`] says that it follows the
+/// person. On battery there may be fewer frames a second. Ask for it only
+/// while something moves: it keeps the machine awake.
+///
+/// ```ignore
+/// subscriptions![self.spinning.then(|| frames(GlobeCommand::Turn))]
+/// ```
+pub fn frames<C: Commands>(make: impl Fn(Frame) -> C + 'static) -> Subscription<C> {
+    Subscription::new(What::Frames, move |delivery| match delivery {
+        Delivery::Frame(frame) => Some(make(frame)),
+        _ => None,
+    })
+}
+
+/// Sends `make(event)` for each change of the system: the day, the clock,
+/// an update. It is `system::events`, how a model, which has no view,
+/// learns of one.
+pub fn events<C: Commands>(make: impl Fn(SystemEvent) -> C + 'static) -> Subscription<C> {
+    Subscription::new(What::System, move |delivery| match delivery {
+        Delivery::System(event) => Some(make(event)),
+        _ => None,
+    })
+}
+
+/// Sends `make(change)` when `file`, a file or a folder, changes, is
+/// renamed or is removed, by any program, the app itself among them. What
+/// comes in a burst, such as the parts of one save, comes as one change, a
+/// moment after it ends. A folder changes when a name in it does, not when
+/// a file in it is written.
+///
+/// It tells of what happened since the app last read the file or asked
+/// about it, so nothing is missed between the read and the first view.
+///
+/// ```ignore
+/// subscriptions![self.open.as_ref().map(|file| watch(file, ViewerCommand::FileChanged))]
+/// ```
+pub fn watch<C: Commands>(
+    file: impl Into<FileRef>,
+    make: impl Fn(FileChange) -> C + 'static,
+) -> Subscription<C> {
+    let file = file.into();
+    let mut subscription = Subscription::new(What::Watch(file.clone()), move |delivery| {
+        let Delivery::Item(change) = delivery else { return None };
+        Some(make(unboxed(change)))
+    });
+    subscription.source = Some(Source::Watch(file));
+    subscription
+}
+
+/// Sends `make(event)` for each event of a service, where `client` is the
+/// stream of events the service's own client gives. One stream of each
+/// client's type runs for a component; `.key` tells apart two of one type.
+///
+/// `client` is made at each look at the subscriptions and is dropped
+/// unread when one already runs, so making it must cost nothing: it
+/// connects when it is first polled. Events come whether or not the
+/// component can be seen.
+#[expect(clippy::missing_panics_doc, reason = "an app cannot start a service's stream twice")]
+pub fn service<S, C>(client: S, make: impl Fn(S::Item) -> C + 'static) -> Subscription<C>
+where
+    S: Stream + Send + 'static,
+    S::Item: Send + 'static,
+    C: Commands,
+{
+    let mut subscription = Subscription::new(What::Service(TypeId::of::<S>()), move |delivery| {
+        let Delivery::Item(event) = delivery else { return None };
+        Some(make(unboxed(event)))
+    });
+    let client = Cell::new(Some(client));
+    subscription.source = Some(Source::Stream(Rc::new(move || {
+        // Asked for once: a service's stream that ends has ended.
+        let client = client.take().expect("a service's stream starts once");
+        client.connects().flow()
+    })));
+    subscription
+}
+
+/// What a subscription hears.
+#[derive(Debug)]
+pub(crate) enum Delivery {
+    /// A model changed.
+    Change(Change),
+    /// A timer's time came, at this instant.
+    Time(DateTime),
+    /// The system changed.
+    System(SystemEvent),
+    /// The window builds a frame.
+    Frame(Frame),
+    /// A stream's item, a service's event or a file's change.
+    Item(Box<dyn Any + Send>),
+    /// The connection of a stream that comes back changed.
+    Connection(Connection),
 }
 
 /// What a model's change hands a subscriber.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct Delivery {
+pub(crate) struct Change {
     pub(crate) all: bool,
     pub(crate) keys: Vec<ModelKey>,
     pub(crate) own: bool,
     pub(crate) undo: bool,
 }
 
-impl Delivery {
+impl Change {
     /// Merges `other` into this, keeping each key once in the order first
     /// touched.
-    pub(crate) fn merge(&mut self, other: Delivery) {
+    pub(crate) fn merge(&mut self, other: Change) {
         self.all |= other.all;
         for key in other.keys {
             if !self.keys.contains(&key) {
@@ -199,15 +471,51 @@ impl Delivery {
 /// What makes two subscriptions the same.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct SubscriptionIdentity {
-    pub(crate) kind: SubscriptionKind,
-    pub(crate) source: ModelId,
-    place: Option<usize>,
+    pub(crate) what: What,
     key: Option<ElementKey>,
+}
+
+impl SubscriptionIdentity {
+    /// The key of a `stream`.
+    #[cfg(feature = "testing")]
+    pub(crate) fn stream_key(&self) -> Option<&ElementKey> {
+        self.key.as_ref().filter(|_| self.what == What::Stream)
+    }
+
+    /// The identity of one with no `.key`.
+    #[cfg(test)]
+    pub(crate) fn of(what: What) -> SubscriptionIdentity {
+        SubscriptionIdentity { what, key: None }
+    }
+}
+
+impl fmt::Display for SubscriptionIdentity {
+    /// Writes it about as the app's code does, for the inspector.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.what {
+            What::Changes(_) => f.write_str("changes")?,
+            What::ChangedKeys(_) => f.write_str("changed_keys")?,
+            What::Every(interval) => write!(f, "every {interval:?}")?,
+            What::At(at) => write!(f, "at {at:?}")?,
+            What::System => f.write_str("system::events")?,
+            What::Frames => f.write_str("frames")?,
+            What::Stream => f.write_str("stream")?,
+            What::Service(_) => f.write_str("service")?,
+            What::Watch(file) => write!(f, "watch {file:?}")?,
+        }
+        match &self.key {
+            Some(key) => write!(f, ", {key:?}"),
+            None => Ok(()),
+        }
+    }
 }
 
 /// A subscription without its command type.
 #[derive(Clone)]
 pub(crate) struct ErasedSubscription {
     pub(crate) identity: SubscriptionIdentity,
+    pub(crate) options: Options,
     pub(crate) make: Make<Box<dyn AnyCommand>>,
+    pub(crate) source: Option<Source>,
+    pub(crate) reconnect: Option<Backoff>,
 }

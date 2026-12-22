@@ -1,0 +1,37 @@
+format = 1
+prefix = "fuzz"
+
+[commands.clear]
+description = "Takes nothing."
+
+[commands.delete]
+description = "Takes the keys of a selection."
+args = [{ name = "value", type = "keys", of = "row-id" }]
+value = "value"
+
+[commands.set-numbers]
+description = "Takes a record."
+args = [{ name = "value", type = "numbers" }]
+value = "value"
+
+[commands.set-words]
+description = "Takes two fields."
+args = [{ name = "row", type = "row-id" }, { name = "words", type = "words" }]
+value = "words"
+
+[commands.set-moments]
+description = "Takes records inside a record."
+args = [{ name = "value", type = "moments" }]
+value = "value"
+
+[types.moments]
+fields = [{ name = "due", type = "date" }, { name = "at", type = "time" }, { name = "changed", type = "option", of = "date-time" }, { name = "lasts", type = "duration" }, { name = "place", type = "list", of = "point" }, { name = "turned", type = "transform" }]
+
+[types.numbers]
+fields = [{ name = "small", type = "tuple", of = ["i8", "u8", "i16", "u16"] }, { name = "middle", type = "tuple", of = ["i32", "u32", "f32"] }, { name = "large", type = "tuple", of = ["i64", "u64", "f64"] }, { name = "huge", type = "tuple", of = ["i128", "u128"] }]
+
+[types.row-id]
+type = "u64"
+
+[types.words]
+fields = [{ name = "text", type = "string" }, { name = "letter", type = "char" }, { name = "price", type = "decimal" }, { name = "link", type = "option", of = "url" }, { name = "color", type = "color" }, { name = "day", type = "weekday" }]

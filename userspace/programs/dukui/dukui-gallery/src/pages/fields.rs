@@ -1,0 +1,201 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The Fields page.
+
+use dukui::prelude::*;
+use dukui::{Edit, TextDocument};
+
+use super::{beside, shown};
+
+pub struct Fields {
+    name: String,
+    query: String,
+    password: Secret,
+    count: u32,
+    copies: u32,
+    letter: String,
+    date: Option<Date>,
+    tags: Vec<String>,
+    fruit: String,
+    notes: TextDocument,
+    terms: TextDocument,
+}
+
+impl Default for Fields {
+    fn default() -> Fields {
+        Fields {
+            name: "Ada".to_owned(),
+            query: "notes".to_owned(),
+            password: Secret::default(),
+            count: 3,
+            copies: 1,
+            letter: "Dear reader".to_owned(),
+            date: None,
+            tags: vec!["red".to_owned(), "green".to_owned()],
+            fruit: "Apple".to_owned(),
+            notes: TextDocument::from("Buy flour and eggs."),
+            terms: TextDocument::from("Shared notes can be read by everyone in the folder."),
+        }
+    }
+}
+
+#[derive(Commands)]
+pub enum FieldsCommand {
+    /// Sets the name.
+    Name(String),
+    /// Sets the words searched for.
+    Query(String),
+    /// Sets the password.
+    #[command(internal)]
+    Password(Secret),
+    /// Sets the number.
+    Count(u32),
+    /// Sets the number of copies.
+    Copies(u32),
+    /// Sets the letter.
+    Letter(String),
+    /// Picks a day.
+    Day(Date),
+    /// Sets the tags.
+    Tags(Vec<String>),
+    /// Sets the fruit.
+    Fruit(String),
+    /// Edits the notes.
+    #[command(internal)]
+    Notes(Edit),
+    /// Shows an unavailable field.
+    Locked(String),
+    /// Shows an unavailable number.
+    LockedNumber(u32),
+    /// Shows an unavailable calendar.
+    LockedDay(Date),
+    /// Shows unavailable tags.
+    LockedTags(Vec<String>),
+    /// Shows an unavailable editor.
+    #[command(internal)]
+    LockedNotes(Edit),
+}
+
+impl Component for Fields {
+    type Command = FieldsCommand;
+
+    fn view(&self) -> Element<FieldsCommand> {
+        let day =
+            self.date.unwrap_or_else(|| Date::new(2026, 1, 15).expect("a day of the calendar"));
+        let token = |_: &Fields, tag: &String| TokenLook::new(tag.clone());
+        let fruits = |_: &Fields, _: &str| ["Apple", "Pear"].map(Suggestion::new).into();
+        let editor = |document, command: fn(Edit) -> FieldsCommand| {
+            text_editor(document, command)
+                .accessible_name(t!("fields-editor"))
+                .height(Length::Fixed(72.0))
+        };
+        col![
+            beside(
+                t!("caption-text"),
+                text_field(&self.name, FieldsCommand::Name).placeholder(t!("fields-name-hint")),
+                text_field(&self.name, FieldsCommand::Locked),
+            ),
+            beside(
+                t!("caption-error"),
+                text_field(&self.name, FieldsCommand::Name).error(Some(t!("fields-bad"))),
+                text_field(&self.name, FieldsCommand::Locked).error(Some(t!("fields-bad"))),
+            ),
+            beside(
+                t!("caption-note"),
+                col![
+                    text_field(&self.name, FieldsCommand::Name).description(t!("fields-note")),
+                    text(t!("fields-note")).caption(),
+                ],
+                col![
+                    text_field(&self.name, FieldsCommand::Locked).description(t!("fields-note")),
+                    text(t!("fields-note")).caption(),
+                ],
+            ),
+            beside(
+                t!("caption-search"),
+                search_field(&self.query, FieldsCommand::Query),
+                search_field(&self.query, FieldsCommand::Locked),
+            ),
+            shown(
+                t!("caption-secret"),
+                password_field(&self.password, FieldsCommand::Password)
+                    .accessible_name(t!("fields-secret")),
+            ),
+            beside(
+                t!("caption-number"),
+                number_field(self.count, FieldsCommand::Count),
+                number_field(self.count, FieldsCommand::LockedNumber),
+            ),
+            beside(
+                t!("caption-stepper"),
+                stepper(self.copies, FieldsCommand::Copies),
+                stepper(self.copies, FieldsCommand::LockedNumber),
+            ),
+            beside(
+                t!("caption-area"),
+                text_area(&self.letter, FieldsCommand::Letter),
+                text_area(&self.letter, FieldsCommand::Locked),
+            ),
+            beside(
+                t!("caption-date"),
+                calendar(day, FieldsCommand::Day),
+                calendar(day, FieldsCommand::LockedDay),
+            ),
+            beside(
+                t!("caption-token"),
+                token_field(&self.tags, FieldsCommand::Tags, token),
+                token_field(&self.tags, FieldsCommand::LockedTags, token),
+            ),
+            beside(
+                t!("caption-combo"),
+                combo_field(&self.fruit, FieldsCommand::Fruit, fruits),
+                combo_field(&self.fruit, FieldsCommand::Locked, fruits),
+            ),
+            beside(
+                t!("caption-editor"),
+                editor(&self.notes, FieldsCommand::Notes),
+                editor(&self.notes, FieldsCommand::LockedNotes),
+            ),
+            shown(
+                t!("caption-read-only"),
+                text_editor(&self.terms, FieldsCommand::Notes)
+                    .read_only(true)
+                    .accessible_name(t!("fields-terms"))
+                    .height(Length::Fixed(72.0))
+            ),
+        ]
+    }
+
+    fn run(&mut self, command: FieldsCommand, _cx: &mut Cx<Fields>) {
+        match command {
+            FieldsCommand::Name(name) => self.name = name,
+            FieldsCommand::Query(query) => self.query = query,
+            FieldsCommand::Password(password) => self.password = password,
+            FieldsCommand::Count(count) => self.count = count,
+            FieldsCommand::Copies(copies) => self.copies = copies,
+            FieldsCommand::Letter(letter) => self.letter = letter,
+            FieldsCommand::Day(day) => self.date = Some(day),
+            FieldsCommand::Tags(tags) => self.tags = tags,
+            FieldsCommand::Fruit(fruit) => self.fruit = fruit,
+            // An edit of a text the person no longer sees changes nothing.
+            FieldsCommand::Notes(edit) => _ = self.notes.apply(edit),
+            FieldsCommand::Locked(_)
+            | FieldsCommand::LockedNumber(_)
+            | FieldsCommand::LockedDay(_)
+            | FieldsCommand::LockedTags(_)
+            | FieldsCommand::LockedNotes(_) => {}
+        }
+    }
+
+    fn command_state(&self, command: &FieldsCommand) -> CommandState {
+        match command {
+            FieldsCommand::Locked(_)
+            | FieldsCommand::LockedNumber(_)
+            | FieldsCommand::LockedDay(_)
+            | FieldsCommand::LockedTags(_)
+            | FieldsCommand::LockedNotes(_) => CommandState::unavailable(t!("unavailable-reason")),
+            _ => CommandState::available(),
+        }
+    }
+}

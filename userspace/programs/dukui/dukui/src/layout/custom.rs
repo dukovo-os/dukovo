@@ -120,6 +120,7 @@ impl<'a> Children<'a> {
 
 /// Arranges the elements `children` yields by `layout`. Each child of an
 /// iterator needs a key, so the state its widget keeps follows it.
+#[track_caller]
 pub fn layout<C, L, E>(layout: L, children: impl IntoIterator<Item = E>) -> Element<C>
 where
     L: Layout + 'static,

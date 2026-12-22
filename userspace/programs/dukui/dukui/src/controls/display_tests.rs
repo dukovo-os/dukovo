@@ -7,6 +7,8 @@
 //! looks, events and screen reader nodes. Their golden images are in
 //! `display_golden`.
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::time::Duration;
 
 use dukui_platform::{Key, KeyEvent as PlatformKey, Modifiers, Named, WindowId};
@@ -18,7 +20,7 @@ use dukui_tokens::{NamedColor, Resolved};
 
 use super::avatar::color_of;
 use super::calendar::{Month, nth_weekday};
-use super::canvas::{CanvasNode, double_tap_at, pen_gesture};
+use super::canvas::{CanvasNode, MOST_NODES, double_tap_at, pen_gesture};
 use super::look::{Look, LookState, ShortcutPart, shortcut_parts};
 use super::meter::{Level, Region};
 use super::tests::{Cmd, click, env, near, nodes, pixel, pixels, place, shown, shown_in, token};
@@ -32,6 +34,7 @@ use crate::element::IntoElement;
 use crate::format::{self, PersonName};
 use crate::image::{Alpha, Image, ImageSource};
 use crate::layout::Length;
+use crate::testing::TestApp;
 use crate::time::settings::{begin_batch, forget_batches, set_zone_for_test};
 use crate::time::{Date, DateTime, TimeZone, Weekday};
 use crate::widget::{
@@ -40,7 +43,7 @@ use crate::widget::{
 };
 use crate::window_tree::WindowTree;
 use crate::window_tree::env::Direction;
-use crate::{Attributes, CursorShape, SetsValue, Text, col, row};
+use crate::{Attributes, CommandState, Component, CursorShape, Cx, SetsValue, Text, col, row};
 
 /// The platform's key `named`, pressed, as the widgets get it.
 pub(crate) fn named_key(named: Named) -> Event {
@@ -488,8 +491,11 @@ fn the_keys_move_by_day_week_and_month_and_follow_the_direction() {
     assert_eq!(moved(&mut window, Named::Down), [Day::Show(date(2026, 12, 16))]);
     assert_eq!(moved(&mut window, Named::PageDown), [Day::Show(date(2027, 1, 9))]);
     assert_eq!(moved(&mut window, Named::PageUp), [Day::Show(date(2026, 11, 9))]);
-    assert_eq!(moved(&mut window, Named::Home), [Day::Show(date(2026, 12, 1))]);
-    assert_eq!(moved(&mut window, Named::End), [Day::Show(date(2026, 12, 31))]);
+    // Home and End go to the ends of the week, from the first day the
+    // person's settings name.
+    let week = date(2026, 12, 9).start_of_week(crate::time::settings::time_settings().first_day());
+    assert_eq!(moved(&mut window, Named::Home), [Day::Show(week)]);
+    assert_eq!(moved(&mut window, Named::End), [Day::Show(week.plus_days(6))]);
     assert!(moved(&mut window, Named::Escape).is_empty());
     let right_to_left =
         super::golden::env(crate::style::Scheme::Dark, 1.0, Direction::RightToLeft, 1.0);
@@ -948,6 +954,42 @@ fn a_canvas_with_a_description_is_an_image_and_one_with_nodes_is_a_group_of_them
 }
 
 #[test]
+fn a_keyed_part_keeps_its_node_and_its_command_when_a_part_appears_before_it() {
+    let part = |month: &str, command: Cmd| {
+        CanvasNode::new(Rect::new(Point::new(0.0, 0.0), Size::new(10.0, 10.0)), Role::Button)
+            .key(month)
+            .name(Text::data(month))
+            .command(command)
+    };
+    let april = || part("April", Cmd::Save);
+    let mut window = canvas_window(canvas::<Cmd>(|_, _| {}).accessible([april()]));
+    let before = nodes(&mut window)[0].children[0].id;
+    window.access("Chart");
+
+    let both = [part("March", Cmd::Pin(true)), april()];
+    window.show(&col![canvas::<Cmd>(|_, _| {}).accessible(both)].node);
+    window.layout(Size::new(200.0, 100.0));
+    let found = nodes(&mut window);
+    let [march, april] = &found[0].children[..] else { panic!("two parts") };
+    assert_eq!(april.id, before);
+    assert_ne!(march.id, before);
+    let sent = window.act(reader_id(april), Action::Default);
+    assert_eq!(commands_of::<Cmd>(&sent), [Cmd::Save]);
+}
+
+#[test]
+fn a_canvas_keeps_no_more_than_its_most_parts_however_they_nest() {
+    let part = || {
+        CanvasNode::<Cmd>::new(Rect::new(Point::new(0.0, 0.0), Size::new(1.0, 1.0)), Role::Label)
+    };
+    let within = (0..MOST_NODES).map(|_| part());
+    let view = canvas::<Cmd>(|_, _| {}).accessible([part().children(within), part()]);
+    let found = nodes(&mut canvas_window(view));
+    let [outer] = &found[0].children[..] else { panic!("{} parts", found[0].children.len()) };
+    assert_eq!(outer.children.len(), MOST_NODES - 1);
+}
+
+#[test]
 fn a_canvas_lays_text_out_measures_it_and_draws_it_in_the_color_given() {
     let measured = std::rc::Rc::new(std::cell::RefCell::new(None));
     let kept = std::rc::Rc::clone(&measured);
@@ -1185,4 +1227,63 @@ fn the_pad_event_does_not_go_to_a_widget_that_does_not_ask_for_it() {
         &Event::Pad(PadEvent::new(PadControl::Button { number: 1, pressed: true }, Duration::ZERO)),
     );
     assert!(!dispatched.handled);
+}
+
+/// A window with a calendar on December 9, 2026, whose command the app may
+/// lock, recording what it is asked to run.
+struct Desk {
+    locked: bool,
+    ran: Rc<RefCell<Vec<Day>>>,
+}
+
+impl Component for Desk {
+    type Command = Day;
+
+    fn view(&self) -> Days {
+        col![calendar(date(2026, 12, 9), Day::Show).marked([date(2026, 12, 15)])].into_element()
+    }
+
+    fn run(&mut self, command: Day, _: &mut Cx<Desk>) {
+        self.ran.borrow_mut().push(command);
+    }
+
+    fn command_state(&self, _: &Day) -> CommandState {
+        if self.locked {
+            CommandState::unavailable(Text::verbatim("The note is locked"))
+        } else {
+            CommandState::available()
+        }
+    }
+}
+
+fn desk(locked: bool) -> (TestApp, Rc<RefCell<Vec<Day>>>) {
+    let ran = Rc::new(RefCell::new(Vec::new()));
+    let mut app = TestApp::showing(Desk { locked, ran: Rc::clone(&ran) });
+    app.set_now(instant("2026-12-09T12:00:00Z"));
+    app.resize(300, 300);
+    app.settle();
+    (app, ran)
+}
+
+#[test]
+fn a_calendar_whose_command_cannot_run_reads_as_disabled_and_sends_nothing() {
+    let (mut app, ran) = desk(true);
+    let grid = app.find(Role::Grid, "December 2026");
+    assert!(!grid.is_enabled(), "the calendar reads as enabled");
+    assert_eq!(grid.reason(), "The note is locked");
+    app.press("Tab");
+    assert!(app.focused().is_none(), "a calendar that cannot run takes the focus");
+    app.click(Role::GridCell, "Tuesday, December 15, 2026");
+    app.press("Right");
+    app.settle();
+    assert_eq!(*ran.borrow(), []);
+}
+
+#[test]
+fn today_and_a_marked_day_say_so_to_the_screen_reader() {
+    let (mut app, _) = desk(false);
+    let mut said = |day: &str| app.find(Role::GridCell, day).description();
+    assert_eq!(said("Wednesday, December 9, 2026"), "Today");
+    assert_eq!(said("Tuesday, December 15, 2026"), "Has entries");
+    assert_eq!(said("Thursday, December 10, 2026"), "");
 }

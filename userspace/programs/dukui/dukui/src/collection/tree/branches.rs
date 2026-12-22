@@ -52,6 +52,10 @@ pub(crate) trait Branches {
     /// The first child of item `index`, if it is expanded and has one.
     fn first_child(&self, snapshot: &Snapshot, index: usize) -> Option<usize>;
 
+    /// The item `index` hangs from, when `index` is its last row: what a
+    /// drop just past the row goes to the end of.
+    fn folder_ended_by(&self, snapshot: &Snapshot, index: usize) -> Option<usize>;
+
     /// Whether a press `from_start` logical pixels from the row's start
     /// edge is on the arrow of item `index`.
     fn on_arrow(&self, snapshot: &Snapshot, index: usize, from_start: f64) -> bool;

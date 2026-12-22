@@ -15,10 +15,13 @@
 
 pub use crate::clipboard::current as clipboard;
 pub use crate::deferred::{Idiom, SizeClass};
+pub use crate::network::current as network;
 pub use crate::permission::current as permission;
+pub use crate::power::current as power;
+pub use crate::subscription::events;
 pub use crate::time::settings::{now, time_settings, today};
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::sync::{PoisonError, RwLock};
 use std::time::Duration;
@@ -27,9 +30,6 @@ use unic_langid::LanguageIdentifier;
 
 use crate::i18n;
 use crate::window::WindowId;
-
-#[cfg(any(test, feature = "testing"))]
-use std::cell::RefCell;
 
 /// The language the person reads this app in: their first, which is the
 /// one they chose for this app alone if they did, and American English
@@ -78,6 +78,23 @@ pub enum Feature {
 }
 
 impl Feature {
+    /// Every feature, for the inspector's switches.
+    pub(crate) const ALL: [Self; 13] = [
+        Self::Touch,
+        Self::Pen,
+        Self::Gamepad,
+        Self::Gpu,
+        Self::Hdr,
+        Self::WideColor,
+        Self::VariableRefresh,
+        Self::PointerLock,
+        Self::Camera,
+        Self::WebView,
+        Self::SeveralWindows,
+        Self::Notifications,
+        Self::Actions,
+    ];
+
     /// The answer before the platform layer reports one.
     const fn default_answer(self) -> bool {
         match self {
@@ -257,10 +274,25 @@ thread_local! {
     pub(crate) static TEST_ANSWERS: RefCell<Answers> = RefCell::new(Answers::default());
 }
 
+thread_local! {
+    /// The answers the inspector's switches give the app's views and
+    /// commands, which win over every other.
+    static SWITCHED: RefCell<BTreeMap<Feature, bool>> = const { RefCell::new(BTreeMap::new()) };
+}
+
+/// Has [`supports`] answer as `features` say, on this thread, and for
+/// every other feature as it does.
+pub(crate) fn switch_features(features: impl Iterator<Item = (Feature, bool)>) {
+    SWITCHED.set(features.collect());
+}
+
 /// Whether the app can use `feature` here and now: true only when the
 /// machine has it and the DukUI the app runs on knows it.
 #[must_use]
 pub fn supports(feature: Feature) -> bool {
+    if let Some(value) = SWITCHED.with_borrow(|switched| switched.get(&feature).copied()) {
+        return value;
+    }
     #[cfg(any(test, feature = "testing"))]
     if let Some(value) = TEST_ANSWERS.with(|answers| answers.borrow().0.get(&feature).copied()) {
         return value;

@@ -6,11 +6,12 @@
 
 use super::{run, run_as, run_at, with_workers};
 use crate::element::test_kind::boxed;
+use crate::feedback::{Haptic, Sound};
 use crate::layout::Edge;
 use crate::pool::workers;
 use crate::{
     Attributes, CommandState, Commands, Component, Cx, DateTime, Element, Model, ModelCommands,
-    ModelCx, Origin, Priority, Shared, Text,
+    ModelCx, Origin, PermissionKind, PermissionRequest, PermissionState, Priority, Shared, Text,
 };
 
 #[derive(Default)]
@@ -42,6 +43,10 @@ impl Commands for DraftCommand {
             DraftCommand::Stamp => Attributes::new().returns::<(DateTime, u64)>(),
             _ => Attributes::new(),
         }
+    }
+
+    fn in_range(&self) -> bool {
+        !matches!(self, DraftCommand::Add(1_000..))
     }
 }
 
@@ -87,6 +92,9 @@ enum InspectorCommand {
     Search(String),
     Index,
     Fetched(u32),
+    Trash,
+    Export,
+    Granted(PermissionState),
 }
 
 impl Commands for InspectorCommand {
@@ -96,6 +104,9 @@ impl Commands for InspectorCommand {
             InspectorCommand::Search(_) => "inspector.search",
             InspectorCommand::Index => "inspector.index",
             InspectorCommand::Fetched(_) => "inspector.fetched",
+            InspectorCommand::Trash => "inspector.trash",
+            InspectorCommand::Export => "inspector.export",
+            InspectorCommand::Granted(_) => "inspector.granted",
         }
     }
 
@@ -132,7 +143,19 @@ impl Component for Inspector {
                     .priority(Priority::Background);
                 cx.spawn_compute(|| 2_u32, InspectorCommand::Fetched);
             }
-            InspectorCommand::Fetched(_) => {}
+            InspectorCommand::Fetched(_) | InspectorCommand::Granted(_) => {}
+            InspectorCommand::Trash => {
+                cx.offer_undo(Text::verbatim("Moved to the trash"));
+                cx.play_sound(Sound::Trash);
+                cx.haptic(Haptic::Alignment);
+                cx.announce(Text::verbatim("Gone"));
+            }
+            InspectorCommand::Export => {
+                cx.show_note(Text::verbatim("Exported"));
+                let request = PermissionRequest::camera();
+                let request = request.reason(Text::verbatim("To scan a page"));
+                cx.request_permission(request, InspectorCommand::Granted);
+            }
         }
     }
 }
@@ -160,9 +183,37 @@ fn a_model_gives_its_undo_step_reply_and_touched_keys() {
 }
 
 #[test]
+fn a_command_gives_the_undo_it_offered_its_sounds_and_what_it_said() {
+    let effects = run(&mut inspector(), InspectorCommand::Trash);
+    assert_eq!(effects.undo_offer(), Some(Text::verbatim("Moved to the trash")));
+    assert_eq!(effects.note(), None);
+    assert_eq!(effects.sounds(), [Sound::Trash]);
+    assert_eq!(effects.haptics(), [Haptic::Alignment]);
+    assert_eq!(effects.announcements(), [Text::verbatim("Gone")]);
+    assert!(effects.permission_requests().is_empty());
+}
+
+#[test]
+fn a_command_gives_its_note_and_the_permissions_it_asked_for() {
+    let effects = run(&mut inspector(), InspectorCommand::Export);
+    assert_eq!(effects.note(), Some(Text::verbatim("Exported")));
+    assert_eq!(effects.undo_offer(), None);
+    assert_eq!(effects.permission_requests(), [PermissionKind::Camera]);
+    let client = Origin::client("Terminal");
+    let effects = run_as(client, &mut inspector(), InspectorCommand::Export);
+    assert_eq!(effects.permission_requests(), [PermissionKind::Camera], "answered at once");
+}
+
+#[test]
 #[should_panic(expected = "draft.locked is refused by command_state")]
 fn a_refused_command_never_reaches_run() {
     run(&mut Draft::default(), DraftCommand::Locked);
+}
+
+#[test]
+#[should_panic(expected = "draft.add carries a value outside its range")]
+fn a_command_whose_value_is_outside_its_range_never_reaches_run() {
+    run(&mut Draft::default(), DraftCommand::Add(1_000));
 }
 
 #[test]

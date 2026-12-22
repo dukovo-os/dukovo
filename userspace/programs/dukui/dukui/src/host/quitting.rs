@@ -22,6 +22,7 @@ use super::AppHost;
 use super::quit_window::{Choice, QuitWindow, Shared};
 use super::windows::{Opening, nanos, or_logged};
 use crate::context;
+use crate::inspector::record::SystemValue;
 use crate::log;
 use crate::runtime::writes::Waited;
 use crate::window::{Window, WindowId as PublicId};
@@ -205,16 +206,7 @@ impl<P: Platform> AppHost<P> {
         let Some(leaving) = &self.leaving else { return };
         if *leaving.shared.words.borrow() != words {
             *leaving.shared.words.borrow_mut() = words;
-            self.app.runtime.rebuild_every_view();
-        }
-    }
-
-    /// Moves the wait for the window that names a write on by `time`, as
-    /// a test's clock moves.
-    #[cfg(feature = "testing")]
-    pub(crate) fn elapse_leaving(&mut self, time: Duration) {
-        if let Some(leaving) = &mut self.leaving {
-            leaving.opens = leaving.opens.saturating_sub(nanos(time));
+            self.app.runtime.rebuild_every_view(SystemValue::Stored);
         }
     }
 

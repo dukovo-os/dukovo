@@ -22,7 +22,7 @@ use dukui_tokens::Token;
 use super::look::data_color;
 use crate::Text;
 use crate::access::{self, Role};
-use crate::element::{Element, ElementKind, IntoElement, Kind};
+use crate::element::{Element, ElementKind, IntoElement, Kind, MadeAt};
 use crate::render::Painter;
 use crate::style::{Color, DataColor, Outline};
 use crate::widget::{
@@ -42,13 +42,21 @@ pub struct Swatch {
     color: DataColor,
     description: Text,
     shape: Outline,
+    /// Where the app's code made it.
+    made: MadeAt,
 }
 
 /// A color from the person's data shown as a dot, described for the screen
 /// reader ("Work", "blue"): a [`NamedColor`](crate::style::NamedColor) or
 /// any [`Color`].
+#[track_caller]
 pub fn swatch(color: impl Into<DataColor>, description: impl Into<Text>) -> Swatch {
-    Swatch { color: color.into(), description: description.into(), shape: Outline::Circle }
+    Swatch {
+        color: color.into(),
+        description: description.into(),
+        shape: Outline::Circle,
+        made: MadeAt::here(),
+    }
 }
 
 impl Swatch {
@@ -63,7 +71,8 @@ impl Swatch {
 
 impl<C> IntoElement<C> for Swatch {
     fn into_element(self) -> Element<C> {
-        Element::new(Kind::Widget(Rc::new(self)), Vec::new(), false)
+        let made = self.made;
+        Element::new(Kind::Widget(Rc::new(self)), Vec::new(), false).made(made)
     }
 }
 

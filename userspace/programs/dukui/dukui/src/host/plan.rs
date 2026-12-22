@@ -31,6 +31,11 @@ pub(crate) struct Planner {
 }
 
 impl Planner {
+    /// How long the window's screen shows a frame, in nanoseconds.
+    pub(crate) fn refresh(&self) -> u64 {
+        self.pacing.refresh()
+    }
+
     /// The window server told how the window's frames are timed.
     pub(crate) fn timed(&mut self, timing: &FrameTiming) {
         self.pacing.timed(timing);
@@ -70,6 +75,14 @@ impl Planner {
     pub(crate) fn shows(&self, start: u64) -> u64 {
         let after = self.waiting.map_or(0, |(_, shows)| shows);
         self.pacing.build_frame(start, after).1
+    }
+
+    /// When the next frame of an animation the app draws itself starts to
+    /// be built, and when it is to show: the first refresh that can be
+    /// made from `now`, and a beat of `most` frames a second at most after
+    /// the one that showed at `last`.
+    pub(crate) fn animation(&self, now: u64, last: Option<u64>, most: Option<u32>) -> (u64, u64) {
+        self.pacing.build_frame(now, self.pacing.beat_after(last.unwrap_or(0), most))
     }
 
     /// A frame was built from `start` to `end` and handed over.

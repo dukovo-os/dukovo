@@ -50,10 +50,14 @@ mod drag;
 mod effects;
 mod emoji;
 mod files;
+#[cfg(test)]
+mod following_tests;
 mod found;
 mod global_shortcuts;
 #[cfg(test)]
 mod glue_tests;
+#[cfg(test)]
+mod inspector_tests;
 // The test programs' own, which `dukui-test` draws through: no app's
 // test uses them, so an app's documentation does not list them.
 #[cfg(test)]
@@ -74,9 +78,14 @@ mod layout;
 #[cfg(test)]
 mod locale_tests;
 #[cfg(test)]
+mod memory_tests;
+#[cfg(test)]
 mod modal_tests;
 #[cfg(test)]
 mod motion_tests;
+mod network;
+#[cfg(test)]
+mod network_tests;
 mod notes;
 #[cfg(test)]
 mod notification_tests;
@@ -90,6 +99,9 @@ mod permission;
 mod permission_tests;
 mod pictures;
 mod popups;
+mod power;
+#[cfg(test)]
+mod power_tests;
 #[cfg(test)]
 mod reconnect_tests;
 mod restarted;
@@ -108,6 +120,11 @@ pub mod standin;
 mod stored;
 #[cfg(test)]
 mod stored_tests;
+#[cfg(test)]
+mod stream_tests;
+mod streams;
+#[cfg(test)]
+mod subscription_tests;
 #[cfg(test)]
 mod surface_input_tests;
 #[cfg(test)]
@@ -138,14 +155,17 @@ pub use effects::{Effects, SpawnedTask};
 pub use files::{TestFile, TestFolder, file_ref};
 pub use found::{Found, Moving, MovingKind};
 pub use input::Modifiers;
-pub use keyboard::Layout;
+pub use keyboard::KeyboardLayout;
 pub use layout::layout_of;
+pub use network::TestNetwork;
 pub use notes::ShownNote;
 pub use notifications::PostedNotification;
 pub use pictures::Variants;
+pub use power::TestPower;
 pub use restarted::Ending;
 pub use session::SignOut;
 pub use sign_in::PendingAuthentication;
+pub use streams::TestStream;
 pub use times::{FrameTimes, budget};
 pub use voice::{Announcement, ScanStop};
 
@@ -176,9 +196,10 @@ const SEED: u64 = 0x6475_6b75_6921;
 ///
 /// # Panics
 ///
-/// If the owner's `command_state` refuses the command and the command is
-/// not `internal`: `run` itself would never be called. The message names
-/// the command and the reason.
+/// If the value the command carries is outside its `range`, or the owner's
+/// `command_state` refuses the command and the command is not `internal`:
+/// `run` itself would never be called. The message names the command and
+/// the reason.
 pub fn run<K, T: Owner<K>>(owner: &mut T, command: T::Command) -> Effects<T::Command> {
     run_with(Origin::Person, owner, command, fixed_clock())
 }
@@ -222,6 +243,11 @@ fn fixed_clock() -> DateTime {
     CLOCK.parse().expect("the test clock is an RFC 3339 instant")
 }
 
+/// Why a test's command that carries a value outside its range fails.
+fn out_of_range(id: &str) -> String {
+    format!("{id} carries a value outside its range, so it is refused and never run")
+}
+
 fn run_with<K, T: Owner<K>>(
     origin: Origin,
     owner: &mut T,
@@ -229,6 +255,7 @@ fn run_with<K, T: Owner<K>>(
     now: DateTime,
 ) -> Effects<T::Command> {
     let attributes = command.attributes();
+    assert!(command.in_range(), "{}", out_of_range(command.id()));
     if !attributes.internal {
         let state = owner.state_of(&command);
         assert!(

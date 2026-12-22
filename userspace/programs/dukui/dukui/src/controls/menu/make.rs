@@ -12,7 +12,7 @@ use std::rc::Rc;
 use super::spec::{Check, Group, Method, Spec};
 use crate::arg::Choices;
 use crate::command::{Commands, Uses};
-use crate::element::Act;
+use crate::element::{Act, MadeAt};
 use crate::standard::Standard;
 use crate::{Component, Text};
 
@@ -159,13 +159,16 @@ impl StandardMenu {
 /// The menus of a window's menu bar, as `menu_bar!` makes it.
 pub struct MenuBar<C> {
     pub(crate) menus: Vec<Menu<C>>,
+    /// Where the app's code made it.
+    pub(super) made: MadeAt,
 }
 
 impl<C> MenuBar<C> {
     /// The bar of `menus`.
     #[doc(hidden)]
+    #[track_caller]
     pub fn of(menus: Vec<Menu<C>>) -> MenuBar<C> {
-        MenuBar { menus }
+        MenuBar { menus, made: MadeAt::here() }
     }
 }
 

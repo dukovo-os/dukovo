@@ -12,7 +12,7 @@ use std::hash::Hash;
 use std::rc::Rc;
 
 use crate::drag::{DataKind, DragData, DropData, DropOffer, DropOperation};
-use crate::element::{Element, IntoElement, Kind};
+use crate::element::{Element, IntoElement, Kind, MadeAt};
 use crate::layout::{Edge, ScrollOptions, ScrollPosition, Snap};
 use crate::style::Outline;
 use crate::{Commands, Component, Keys, Text, Uses};
@@ -34,6 +34,8 @@ use super::source::{ChildrenFn, Describing, Handoff, Kept, TreeSource, asked_bra
 pub struct Tree<T: Component, K> {
     source: TreeSource<T, T::Command, K>,
     scrolling: ScrollOptions,
+    /// Where the app's code made it.
+    made: MadeAt,
 }
 
 /// A tree of the items `roots` gives, each item's children answered by
@@ -46,6 +48,7 @@ pub struct Tree<T: Component, K> {
 /// [`TreeChildren`](super::TreeChildren), or with a slice or a `Keys` of the
 /// children where it has them. `row` describes the item with that key; the
 /// tree draws its arrow and moves it in by its level.
+#[track_caller]
 pub fn tree<T, K, M, N, R, E>(roots: M, children: N, row: R) -> Tree<T, K>
 where
     T: Component,
@@ -102,8 +105,9 @@ where
         expansion: Kept::Widget,
         on_expand: None,
         reorder: None,
+        version: None,
     };
-    Tree { source, scrolling: ScrollOptions::default() }
+    Tree { source, scrolling: ScrollOptions::default(), made: MadeAt::here() }
 }
 
 /// `items`, as a function of every lifetime of the component's borrow.
@@ -127,6 +131,18 @@ where
     T: Component,
     K: Hash + Eq + Clone + Debug + Send + Sync + 'static,
 {
+    /// The items' version: while it and the items expanded stay as they
+    /// are, DukUI keeps the items it walked and what `children` said of
+    /// them, so a view that did not change the tree asks nothing again.
+    /// The app bumps it whenever `roots` or an answer of `children`
+    /// changes. Without it the tree walks its expanded items after every
+    /// view.
+    #[must_use]
+    pub fn version(mut self, version: u64) -> Self {
+        self.source.version = Some(version);
+        self
+    }
+
     /// The selection, which the app holds, and the command each change is
     /// sent in, for `run` to apply with `selection.apply(change)`. Shift
     /// extends through the rows as shown.
@@ -274,7 +290,8 @@ where
     }
 
     /// Sends `command` once when the view comes within two screens of the
-    /// end, and again only after more items have shown.
+    /// end, and again only once more rows are shown or others have
+    /// replaced them.
     #[must_use]
     pub fn on_near_end(mut self, command: T::Command) -> Self {
         self.source.inner.on_near_end = Some(command);
@@ -320,10 +337,12 @@ where
     K: Hash + Eq + Clone + Debug + Send + Sync + 'static,
 {
     fn into_element(self) -> Element<T::Command> {
+        let made = self.made;
         let drag = self.source.inner.drag.clone();
         let kind =
             ListKind { source: Rc::new(self.source), scrolling: self.scrolling, filled: None };
         let element = Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false)
+            .made(made)
             .modified(|m| m.clip = Some(Outline::Rect));
         drag.apply(element)
     }

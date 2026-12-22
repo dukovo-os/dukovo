@@ -58,6 +58,17 @@ pub enum Property {
     Scroll,
 }
 
+/// Whether a layer moves at a frame, and what most asks for the next.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Stir {
+    /// Each of its motions has arrived.
+    Still,
+    /// A property other than its scroll moves.
+    Moves,
+    /// Its rows move, which the person follows.
+    Scrolls,
+}
+
 impl Property {
     /// Every property, in the order a layer keeps them.
     pub const ALL: [Property; 10] = [
@@ -159,7 +170,8 @@ pub enum Change {
     /// A property's new target, which `motion` reaches from the value it
     /// has at the first frame that draws it, moving as fast as it then
     /// moves, or at `velocity` a second where that is given, as when a
-    /// finger lifts.
+    /// finger lifts. A coast given no velocity takes the one that stops it
+    /// at the target.
     Animate {
         /// The layer.
         layer: LayerId,
@@ -180,6 +192,16 @@ pub enum Change {
         property: Property,
         /// Its value.
         value: f64,
+    },
+    /// A property moved at once with the motion it is in, which goes on as
+    /// far and as fast, as when a scroll's content grows above its view.
+    Shift {
+        /// The layer.
+        layer: LayerId,
+        /// The property.
+        property: Property,
+        /// How far it moves.
+        by: f64,
     },
     /// The order layers are drawn in, bottom first; a layer not in it is
     /// not drawn until a later order names it. A layer made after the
@@ -275,7 +297,7 @@ impl Layer {
     }
 
     /// Sends `property` to `target` by `motion`, from its value at `time`,
-    /// moving as fast as it moves there or at `velocity`.
+    /// at `velocity`, else as [`Moving::retarget`] does.
     pub(crate) fn animate(
         &mut self,
         property: Property,
@@ -300,11 +322,18 @@ impl Layer {
         self.values[property as usize] = value;
     }
 
+    /// Moves `property` and its motion `by` at once.
+    pub(crate) fn shift(&mut self, property: Property, by: f64) {
+        let moving = &mut self.moving[property as usize];
+        *moving = moving.shifted(by);
+        self.values[property as usize] += by;
+    }
+
     /// Samples every property at `time`, starting the motions no frame has
     /// drawn yet there, and adds to `arrived` each property whose motion
     /// arrived now. Returns whether every one has arrived.
-    pub(crate) fn sample(&mut self, time: u64, arrived: &mut Vec<Property>) -> bool {
-        let mut settled = true;
+    pub(crate) fn sample(&mut self, time: u64, arrived: &mut Vec<Property>) -> Stir {
+        let mut stir = Stir::Still;
         for (at, property) in Property::ALL.into_iter().enumerate() {
             let moving = &mut self.moving[at];
             if moving.start().is_none() {
@@ -318,10 +347,11 @@ impl Layer {
                     arrived.push(property);
                 }
             } else {
-                settled = false;
+                let moves = if property == Property::Scroll { Stir::Scrolls } else { Stir::Moves };
+                stir = stir.max(moves);
             }
         }
-        settled
+        stir
     }
 
     /// The scroll layer's content rows in view at the last frame.
@@ -339,6 +369,12 @@ impl Layer {
             view: f64::from(self.spec.size.1),
             length: f64::from(scrolling.length),
         })
+    }
+
+    /// The bytes of its pixels and rows.
+    pub(crate) fn bytes(&self) -> usize {
+        let pictures = self.picture.iter().chain(self.ring.iter().map(Ring::picture));
+        pictures.map(Picture::capacity).sum()
     }
 
     /// The memory of its pixels and rows, given up.
@@ -370,13 +406,13 @@ mod tests {
         let mut layer = layer();
         layer.animate(Property::X, (Motion::Medium, 100.0, None), 0);
         assert!(
-            !layer.sample(50 * FRAME, &mut Vec::new()),
+            layer.sample(50 * FRAME, &mut Vec::new()) != Stir::Still,
             "a frame drawn late still starts it at its start"
         );
         assert_eq!(layer.value(Property::X), 0.0);
         let mut settled_at = None;
         for frame in 51..80 {
-            if layer.sample(frame * FRAME, &mut Vec::new()) && settled_at.is_none() {
+            if layer.sample(frame * FRAME, &mut Vec::new()) == Stir::Still && settled_at.is_none() {
                 settled_at = Some(frame);
             }
         }
@@ -396,7 +432,7 @@ mod tests {
         layer.sample(5 * FRAME, &mut Vec::new());
         assert_eq!(layer.value(Property::Opacity), partway, "no jump at the new target");
         layer.jump(Property::Opacity, 0.25);
-        assert!(layer.sample(6 * FRAME, &mut Vec::new()));
+        assert_eq!(layer.sample(6 * FRAME, &mut Vec::new()), Stir::Still);
         assert_eq!(layer.value(Property::Opacity), 0.25);
     }
 

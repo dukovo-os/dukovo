@@ -29,7 +29,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use super::keeper::Keeper;
-use super::{Class, Role};
+use super::{Class, Load, Role};
 use crate::Priority;
 use crate::log;
 
@@ -239,6 +239,16 @@ impl<R: Rules> Engine<R> {
     /// Reads the rules.
     pub(crate) fn read<T>(&self, read: impl FnOnce(&R) -> T) -> T {
         read(&self.lock().rules)
+    }
+
+    /// What the pool does now.
+    pub(crate) fn load(&self) -> Load {
+        let state = self.lock();
+        Load {
+            threads: state.classes.map(|class| class.alive),
+            running: state.running,
+            queued: state.queues.iter().map(VecDeque::len).sum(),
+        }
     }
 
     /// Jobs running.

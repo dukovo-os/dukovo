@@ -693,6 +693,15 @@ dukui-text kernel/drivers/virtio/ ports/pixman/ ports/libxkbcommon/ ports/xkeybo
 dukui-text userspace/programs/sysapi/src/memory.rs userspace/programs/sysapi/src/memory/ kernel/radix/src/user/memory/
 dukui-text userspace/programs/patches/smithay-0.7.0.patch userspace/programs/patches/crates.toml
 dukui-text tools/xtask/src/userspace.rs tools/xtask/src/test/cases/dukui-text.rs tools/xtask/src/test/cases/dukui-window.rs tools/xtask/src/test/cases/desktop-windows.rs
+dukui-time userspace/programs/windowd/ userspace/programs/window-protocols/ userspace/programs/dukui/ userspace/programs/consoled/
+dukui-time userspace/programs/inputd/ userspace/programs/display/ userspace/programs/input/ userspace/programs/keymap/
+dukui-time kernel/lib/display/ kernel/radix/src/display/ kernel/lib/input/ kernel/radix/src/input/ kernel/radix/src/fs/shm/ kernel/radix/src/fs/kmsg.rs
+dukui-time kernel/drivers/virtio/ ports/pixman/ ports/libxkbcommon/ ports/xkeyboard-config/ ports/rust-crates/ userspace/programs/window-frame/
+dukui-time userspace/programs/sysapi/src/memory.rs userspace/programs/sysapi/src/memory/ kernel/radix/src/user/memory/
+dukui-time userspace/programs/patches/smithay-0.7.0.patch userspace/programs/patches/crates.toml
+dukui-time tools/xtask/src/userspace.rs tools/xtask/src/test/cases/dukui-time.rs tools/xtask/src/test/cases/dukui-window.rs tools/xtask/src/test/cases/desktop-windows.rs
+dukui-time userspace/programs/sysapi/src/clock.rs userspace/programs/sysapi/src/watch.rs userspace/programs/supplies/ userspace/programs/systools/src/netd.rs userspace/programs/systools/src/timedatectl.rs
+dukui-time kernel/radix/src/fs/timer_file.rs kernel/radix/src/fs/watch_file.rs kernel/radix/src/fs/notify.rs kernel/net/
 dukui-reconnect userspace/programs/windowd/ userspace/programs/window-protocols/ userspace/programs/dukui/ userspace/programs/consoled/
 dukui-reconnect userspace/programs/inputd/ userspace/programs/display/ userspace/programs/input/ userspace/programs/keymap/
 dukui-reconnect kernel/lib/display/ kernel/radix/src/display/ kernel/lib/input/ kernel/radix/src/input/ kernel/radix/src/fs/shm/ kernel/radix/src/fs/kmsg.rs
@@ -707,6 +716,13 @@ dukui-widgets kernel/drivers/virtio/ ports/pixman/ ports/libxkbcommon/ ports/xke
 dukui-widgets userspace/programs/sysapi/src/memory.rs userspace/programs/sysapi/src/memory/ kernel/radix/src/user/memory/
 dukui-widgets userspace/programs/patches/smithay-0.7.0.patch userspace/programs/patches/crates.toml
 dukui-widgets tools/xtask/src/userspace.rs tools/xtask/src/test/cases/dukui-widgets.rs tools/xtask/src/test/cases/dukui-window.rs tools/xtask/src/test/cases/desktop-windows.rs
+dukui-gallery userspace/programs/windowd/ userspace/programs/window-protocols/ userspace/programs/dukui/ userspace/programs/consoled/
+dukui-gallery userspace/programs/inputd/ userspace/programs/display/ userspace/programs/input/ userspace/programs/keymap/
+dukui-gallery kernel/lib/display/ kernel/radix/src/display/ kernel/lib/input/ kernel/radix/src/input/ kernel/radix/src/fs/shm/ kernel/radix/src/fs/kmsg.rs
+dukui-gallery kernel/drivers/virtio/ ports/pixman/ ports/libxkbcommon/ ports/xkeyboard-config/ ports/rust-crates/ userspace/programs/window-frame/
+dukui-gallery userspace/programs/sysapi/src/memory.rs userspace/programs/sysapi/src/memory/ kernel/radix/src/user/memory/
+dukui-gallery userspace/programs/patches/smithay-0.7.0.patch userspace/programs/patches/crates.toml
+dukui-gallery tools/xtask/src/userspace.rs tools/xtask/src/test/cases/dukui-gallery.rs tools/xtask/src/test/cases/dukui-window.rs tools/xtask/src/test/cases/desktop-windows.rs
 dukui-reader-v2 userspace/programs/desktop-reader/ userspace/programs/reading/ userspace/programs/terminal/ ports/jetbrains-mono/ tools/xtask/src/userspace.rs
 dukui-reader-v2 userspace/programs/windowd/ userspace/programs/window-test/ userspace/programs/consoled/ userspace/programs/window-protocols/
 dukui-reader-v2 userspace/programs/inputd/ userspace/programs/display/ userspace/programs/input/ userspace/programs/keymap/

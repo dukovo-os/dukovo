@@ -23,7 +23,7 @@ use dukui_tokens::Token;
 use crate::access::{self, Role};
 use crate::command::SetsValue;
 use crate::controls::look::two_stops;
-use crate::controls::toggle;
+use crate::controls::{Toggle, toggle};
 use crate::element::{Act, Element, ElementKind, IntoElement, Kind, Node};
 use crate::render::Painter;
 use crate::widget::{
@@ -67,6 +67,17 @@ impl Popover {
     /// dismissal sends `dismiss`.
     pub(crate) fn new(content: Rc<Node>, dismiss: Act) -> Popover {
         Popover { content, dismiss, placement: Edge::Bottom, arrow: true }
+    }
+
+    /// The popover of `content` while `open` is true, whose dismissal
+    /// sends `make(false)`, and none while it is not: `content` is called
+    /// only then.
+    pub(crate) fn shown<C: Uses<G>, G: Commands>(
+        open: bool,
+        make: impl Fn(bool) -> G,
+        content: impl FnOnce() -> Element<C>,
+    ) -> Option<Popover> {
+        open.then(|| Popover::new(content().node, Act::new(Rc::new(make(false)), C::route())))
     }
 }
 
@@ -115,20 +126,44 @@ impl fmt::Debug for HoverCard {
     }
 }
 
+/// A toggle button with a popover, as `popover_button(open, make, content)`
+/// makes it.
+pub struct PopoverButton<C, G> {
+    toggle: Toggle<C, G>,
+    popover: Option<Popover>,
+}
+
 /// A toggle button whose popover shows while `open` is true: a press flips
 /// it, and the dismissal of the popover sends `make(false)`.
 ///
 /// A component passes its method as `|| self.content()`.
+#[track_caller]
 pub fn popover_button<C, G>(
     open: bool,
     make: impl Fn(bool) -> G,
     content: impl FnOnce() -> Element<C>,
-) -> Element<C>
+) -> PopoverButton<C, G>
 where
     C: Uses<G>,
     G: Commands + SetsValue<bool>,
 {
-    toggle(open, &make).as_button().into_element().popover(open, make, content)
+    let toggle = toggle(open, &make).as_button();
+    PopoverButton { toggle, popover: Popover::shown(open, make, content) }
+}
+
+impl<C, G: Commands> PopoverButton<C, G> {
+    /// Shows `element` in the button in place of the label, which stays
+    /// the button's name.
+    #[must_use]
+    pub fn content(self, element: impl IntoElement<C>) -> PopoverButton<C, G> {
+        PopoverButton { toggle: self.toggle.content(element), popover: self.popover }
+    }
+}
+
+impl<C: Uses<G>, G: Commands> IntoElement<C> for PopoverButton<C, G> {
+    fn into_element(self) -> Element<C> {
+        self.toggle.into_element().modified(|m| m.popover = self.popover)
+    }
 }
 
 /// The ground a bubble is drawn on.

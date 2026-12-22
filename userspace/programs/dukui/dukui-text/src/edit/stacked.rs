@@ -31,7 +31,8 @@ use crate::{Direction, Laid, Options, Shaper, TextStyle};
 
 /// How many paragraphs keep their layouts: more than three screens of a
 /// tall window, so the paragraphs in view, those a screen above and below
-/// and those the cursors were last in stay laid out.
+/// and those the cursors were last in stay laid out. A control as tall as
+/// its text has more in view, which [`Stacked::in_band`] says.
 const LAID_KEPT: usize = 512;
 
 /// How many paragraphs keep the height they were found to have once their
@@ -61,6 +62,10 @@ pub struct Stacked {
     /// Counts the asks for a layout, which each paragraph notes its last
     /// of, so the ones asked for longest ago go first.
     clock: u64,
+    /// How many paragraphs the control showed at once, at the most, since
+    /// the layouts were last forgotten: it holds their layouts itself, and
+    /// asks for each of them again at the next key.
+    in_band: usize,
     /// How many paragraphs have been laid out, for tests of the work a key
     /// does.
     laid_out: usize,
@@ -106,6 +111,7 @@ impl Stacked {
             summed: 0,
             splice: Splice::default(),
             clock: 0,
+            in_band: 0,
             laid_out: 0,
         }
     }
@@ -130,6 +136,7 @@ impl Stacked {
     pub fn forget(&mut self) {
         self.known.clear();
         self.summed = 0;
+        self.in_band = 0;
     }
 
     /// Follows `changes`, made to the text, which `source` holds with them: the
@@ -323,9 +330,11 @@ impl Stacked {
     /// and of the heights past [`HEIGHTS_KEPT`], once a quarter more is
     /// held, so the work is done seldom.
     fn keep_to_bounds(&mut self) {
+        let laid_kept = LAID_KEPT.max(self.in_band);
+        let heights_kept = HEIGHTS_KEPT.max(self.in_band);
         let laid = self.known.iter().filter(|known| known.laid.is_some()).count();
-        if laid > LAID_KEPT + LAID_KEPT / 4 {
-            let oldest = nth_newest(self.known.iter().filter(|k| k.laid.is_some()), LAID_KEPT);
+        if laid > laid_kept + laid_kept / 4 {
+            let oldest = nth_newest(self.known.iter().filter(|k| k.laid.is_some()), laid_kept);
             for known in &mut self.known {
                 if known.used < oldest {
                     known.laid = None;
@@ -336,8 +345,8 @@ impl Stacked {
         let before = self.known.len();
         // A height of one line is what the estimate gives already.
         self.known.retain(|known| known.laid.is_some() || known.height != line);
-        if self.known.len() > HEIGHTS_KEPT + HEIGHTS_KEPT / 4 {
-            let oldest = nth_newest(self.known.iter(), HEIGHTS_KEPT);
+        if self.known.len() > heights_kept + heights_kept / 4 {
+            let oldest = nth_newest(self.known.iter(), heights_kept);
             self.known.retain(|known| known.used >= oldest);
         }
         if self.known.len() != before {
@@ -403,6 +412,7 @@ impl Over<'_> {
             top += height;
             let gap = self.source.break_at(range.end);
             if top >= within.end || gap == 0 {
+                self.stacked.in_band = self.stacked.in_band.max(band.len());
                 return band;
             }
             range = self.source.paragraph(range.end + gap);
