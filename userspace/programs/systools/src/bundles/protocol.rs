@@ -18,6 +18,7 @@ use super::grants::{self, Grant, Said};
 use super::history::Event;
 use super::minisign::PublicKey;
 use super::registry::{Place, Source};
+use crate::admind::store::versions::sha256;
 use dkv::flaws::Severity;
 
 /// Where bundled answers.
@@ -187,15 +188,23 @@ impl Started {
     }
 }
 
+/// The longest ID that names its app's socket itself.
+const SOCKET_ID_MOST: usize = 64;
+
 /// The socket in an app's own `/tmp` on which the app `id` takes what
 /// other programs hand it, which it knows as
-/// `$XDG_RUNTIME_DIR/dukui/ID.sock`. Two lines of an app name it alike,
-/// each in its own `/tmp`. Only what runs in the app's sandbox can listen
-/// there.
+/// `$XDG_RUNTIME_DIR/dukui/ID.sock`, as a DukUI app makes it: a long ID is
+/// there by the first 32 digits of its SHA-256. Two lines of an app name it
+/// alike, each in its own `/tmp`. Only what runs in the app's sandbox can
+/// listen there.
 #[must_use]
 pub fn app_socket(id: &str) -> PathBuf {
     let base = id.split_once('@').map_or(id, |(base, _)| base);
-    PathBuf::from(format!("runtime/dukui/{base}.sock"))
+    let name = match base.len() {
+        ..=SOCKET_ID_MOST => base.to_owned(),
+        _ => sha256(base.as_bytes())[..32].to_owned(),
+    };
+    PathBuf::from(format!("runtime/dukui/{name}.sock"))
 }
 
 /// The longest line of a runner's ([`started_line`]).
@@ -1308,6 +1317,8 @@ impl Answer {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::*;
     use crate::bundles::minisign::SecretKey;
 
@@ -1322,6 +1333,12 @@ mod tests {
         let named = PathBuf::from("runtime/dukui/org.example.notes.sock");
         assert_eq!(app_socket("org.example.notes"), named);
         assert_eq!(app_socket("org.example.notes@2"), named);
+        // As DukUI's `launch::single` names it.
+        let long = format!("org.example.{}", "a".repeat(60));
+        let named = Path::new("runtime/dukui/b3d5501d1fe6086455ce8b86d4f2daf6.sock");
+        assert_eq!(app_socket(&long), named);
+        let named = format!("runtime/dukui/{}.sock", &long[..64]);
+        assert_eq!(app_socket(&long[..64]), Path::new(&named));
     }
 
     #[test]

@@ -7,7 +7,11 @@
 //! sandbox: its home is its data folder, which it may change; it sees
 //! only its own folders of alice's home, not her files; it cannot change
 //! the system's settings; and it holds no network capability, so it
-//! cannot make a socket (netgrant none). The second asks to connect out
+//! cannot make a socket (netgrant none). authd starts it, beside the
+//! `bundle run` that asked (ADR 1098), and it is a job of her shell's all
+//! the same: it takes a pipe, Ctrl+Z stops it, *fg* and its next line go
+//! on, its exit status is the command's, and Ctrl+C ends it. The second
+//! asks to connect out
 //! and to listen on ports 8000 to 8009 and 9000, and gets exactly that,
 //! without the inbound right that would let other machines reach its
 //! ports through the firewall (netgrant bundle, ADR 0334), or the local
@@ -25,7 +29,7 @@ use super::super::*;
 /// The test.
 pub const CASE: Case = Case {
     name: "bundle-run",
-    about: "bundles run in a sandbox of their own (ADR 0225): one that asks for no permission cannot make a socket, sees only its own data of alice's home and cannot change the system's settings; one that asks to connect out and listen on ports gets exactly that; one that asks for the local network gets the local right and discoverd once allowed (ADRs 0337, 0338); commands are on PATH as links to bundle(1); an unsealed bundle does not run",
+    about: "bundles run in a sandbox of their own (ADR 0225): one that asks for no permission cannot make a socket, sees only its own data of alice's home and cannot change the system's settings, and is a job of the shell's that runs it, with its pipes, Ctrl+Z, fg, Ctrl+C and exit status (ADR 1098); one that asks to connect out and listen on ports gets exactly that; one that asks for the local network gets the local right and discoverd once allowed (ADRs 0337, 0338); commands are on PATH as links to bundle(1); an unsealed bundle does not run",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     // As a normal boot: Spark starts the services, bundled among them.
@@ -43,8 +47,10 @@ pub const CASE: Case = Case {
 
 /// The first bundle's command: a script that tells what its sandbox
 /// holds, then runs netgrant, which it carries, to check that it holds no
-/// network capability.
-const OFFLINE: &str = "#!/bin/sh\\necho home $HOME\\nls /users/alice\\ncat /users/alice/secret.txt\\n\
+/// network capability. As `offline pass` it passes its input on in
+/// capitals, and as `offline wait` it waits for a line.
+const OFFLINE: &str = "#!/bin/sh\\ncase $1 in pass) exec tr a-z A-Z;; wait) echo waits; read line; \
+                       echo heard $line; exit 7;; esac\\necho home $HOME\\nls /users/alice\\ncat /users/alice/secret.txt\\n\
                        echo secret $?\\ntouch $HOME/kept\\necho data $?\\ntouch /system/settings/x\\n\
                        echo settings $?\\nexec $(dirname $0)/netgrant none\\n";
 
@@ -95,6 +101,7 @@ fn bundle_run(vm: &mut Vm, case: &Case) -> Result<(), String> {
         "/users/alice/applications/commands/offline",
         "/system/commands/bundle",
     ])?;
+    is_a_job(vm)?;
     // Unsealed by an administrator, it no longer runs.
     answer_prompt(
         vm,
@@ -164,4 +171,26 @@ fn bundle_run(vm: &mut Vm, case: &Case) -> Result<(), String> {
     vm.expect("spark: every service has stopped")?;
     vm.expect("Power: `spark` asked to power off the machine; syncing the filesystems")?;
     vm.expect_exit(QEMU_EXIT_POWER_OFF)
+}
+
+/// The first bundle's command is a job of alice's shell as any program is,
+/// though authd started what runs in the sandbox (ADR 1098).
+fn is_a_job(vm: &mut Vm) -> Result<(), String> {
+    answer_prompt(vm, "$", "clear; echo by pipe | offline pass; echo \"status $?\"")?;
+    vm.expect_screen(&["BY PIPE", "status 0"])?;
+    answer_prompt(vm, "$", "clear; offline wait")?;
+    vm.expect_screen(&["waits"])?;
+    vm.press(&["ctrl-z"])?;
+    vm.expect_screen(&["Stopped"])?;
+    answer_prompt(vm, "$", "clear; fg")?;
+    vm.expect_screen(&["offline wait"])?;
+    vm.type_text("again\n")?;
+    vm.expect_screen(&["heard again"])?;
+    answer_prompt(vm, "$", "echo \"status $?\"")?;
+    vm.expect_screen(&["status 7"])?;
+    answer_prompt(vm, "$", "clear; offline wait")?;
+    vm.expect_screen(&["waits"])?;
+    vm.press(&["ctrl-c"])?;
+    answer_prompt(vm, "$", "echo \"status $?\"")?;
+    vm.expect_screen(&["status 130"])
 }
