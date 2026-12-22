@@ -134,10 +134,6 @@ impl Cpu for Arch {
         None
     }
 
-    fn energy() -> Option<radix_sensors::energy::Counts> {
-        None
-    }
-
     fn core_kind() -> radix_hal::CoreKind {
         radix_hal::CoreKind::Only
     }
@@ -390,8 +386,8 @@ impl Devices for Arch {
 
     fn watchdog_stop() {}
 
-    fn find_smbus(_wait: fn(u64)) -> bool {
-        false
+    fn find_smbus(_wait: fn(u64)) -> Option<radix_hal::PciAddress> {
+        None
     }
 
     fn smbus_transfer(

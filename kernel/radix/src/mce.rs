@@ -30,7 +30,7 @@
 use core::fmt;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
-use radix_hal::{Cpu, CpuLocal, MachineCheck};
+use radix_hal::{Cpu, CpuLocal, MachineCheck, Smp};
 use radix_klog::{error, info, warn};
 use radix_mca::corrected::{STORM_INTERRUPTS, STORM_READ_NS, Storm};
 use radix_mca::record::{Kind, Log, Severity, Source};
@@ -301,6 +301,11 @@ pub(crate) fn read() {
             kind: if memory.is_some() { Kind::Memory } else { Kind::Processor },
             count,
             dimm: None,
+            package: if memory.is_some() {
+                None
+            } else {
+                Arch::cpu_place(cpu).map(|place| place.package)
+            },
             part: &BankPart { cpu, bank, channel: memory.flatten() },
             what,
             key: ras::KEY_BANK | bank as u64,

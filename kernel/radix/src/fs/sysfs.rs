@@ -49,15 +49,10 @@
 //!   `cd-rom audio`, `dvd+r blank`, `unreadable`; ADR 0431), and for a
 //!   floppy drive `formats`, the sizes of disk it formats (`1.44M 720K`;
 //!   ADR 0436);
-//! - `/kernel/bus/pci/devices/<address>/vendor`, `device`, `class`,
-//!   `revision`, `subsystem_vendor` and `subsystem_device`, in
-//!   hexadecimal, and `numa_node` in decimal (`-1` when the firmware
-//!   names none), for every PCI function the scan found, with its PCIe
-//!   error files ([`crate::pcie`], ADR 0663): `error_state`, and Linux's
-//!   `aer_dev_correctable`, `aer_dev_nonfatal`, `aer_dev_fatal`, `aer_owner`
-//!   and a root port's `aer_rootport_total_err_*`, and for an enabled onboard device
-//!   the firmware's SMBIOS tables name, Linux's `label` (`Integrated NIC
-//!   1 Port 1-1`) and `index` ([`crate::dmi`], ADR 0666);
+//! - `/kernel/bus/pci`: `devices/<address>` for every PCI function the
+//!   scan found, with its IDs, its NUMA node, its driver, its PCIe link and
+//!   its errors, and `drivers/<name>` for each driver that took one
+//!   ([`pci`]);
 //! - `/kernel/bus/usb/devices`: each controller's root hub (`usb1`),
 //!   each USB device (`1-3.2`) and each of its interfaces (`1-3.2:1.0`),
 //!   with Linux's files (ADR 0230, [`usb`]);
@@ -175,11 +170,6 @@
 //!   `temp<k>_input`, `temp<k>_fault` and `temp<k>_label`.
 //!   Each `name` says which, and a sensor that gives no reading fails to
 //!   read (EIO);
-//! - `/kernel/class/powercap/intel-rapl:<n>`, for each processor package
-//!   that counts the energy it uses (ADR 1186), and `intel-rapl:<n>:<m>` for
-//!   its cores, graphics, memory and platform, as Linux names them for
-//!   AMD's processors too: a `name`, the `energy_uj` used since the counter
-//!   last came back to 0, and the `max_energy_range_uj` where it does;
 //! - `/kernel/class/tty/ttyS<n>`, for each serial port (ADR 0480), as
 //!   Linux's `tty` class shows them: its first I/O `port` (`0x2F8`) and
 //!   whether it is a `console` (`Y` or `N`), here whether it carries the
@@ -201,6 +191,10 @@
 //!   `cpu<n>/cpufreq` a link to it ([`crate::pstate::files`]), and
 //!   `vulnerabilities/<flaw>`, a line each on how the processor stands
 //!   against a speculative-execution flaw (ADR 0790);
+//! - `/kernel/devices/system/cpu/cpu<n>/topology` and `microcode`,
+//!   `/kernel/devices/system/node`, the NUMA nodes, and
+//!   `/kernel/class/powercap`, the energy each processor package has used
+//!   (ADR 0668, [`processors`]);
 //! - `/kernel/devices/system/edac/mc/mc0`, while the machine-check banks
 //!   are read (ADR 0169): Linux's EDAC counts of the memory errors they
 //!   reported, `ce_count` and `ue_count`, `ce_noinfo_count` and
@@ -217,7 +211,7 @@
 //!   device if known, the part, and what it was), the oldest first, and
 //!   `counts`, the errors counted since boot, in all, by severity and by
 //!   kind, recorded and dropped, and for each memory device (its SMBIOS
-//!   handle and locator) ([`crate::ras`]).
+//!   handle and locator) and processor package ([`crate::ras`]).
 //!
 //! Every file but `report_descriptor` and the ACPI tables, whose bytes are
 //! the device's and the firmware's own, ends with a newline. The tree is
@@ -230,10 +224,9 @@ use radix_hal::cmdline::CommandLine;
 use radix_hal::lockdown::{self, Lockdown};
 use radix_hal::{Cpu, Devices, MemoryKind, MemoryRegion, Smp, Watchdog};
 use radix_klog::TextBuf;
-use radix_sensors::energy::Domain;
 use radix_sync::Once;
 use radix_vfs::synthetic::{FixedDir, Generated, Generator, Link, ListedDir, Listing, SyntheticFs};
-use radix_vfs::{Access, Error, FsKind, FsRef, KArc, Kind, NodeRef, Result, Text, mem, next_id};
+use radix_vfs::{Error, FsKind, FsRef, KArc, Kind, NodeRef, Result, Text, mem, next_id};
 
 use radix_uacpi::thermal::STEPS;
 
@@ -244,10 +237,11 @@ use crate::acpi::{devices, thermal, ucsi};
 mod acpi_tables;
 mod hid;
 mod net;
+mod pci;
+mod processors;
 mod raid;
 mod usb;
-use crate::pcie::{self, Class};
-use crate::{Arch, energy, hwmon, i2c, pstate, serial};
+use crate::{Arch, hwmon, i2c, pstate, serial};
 
 static COMMAND_LINE: Once<&'static str> = Once::new();
 static ROOT: Once<KArc<FixedDir>> = Once::new();
@@ -304,9 +298,7 @@ pub fn make() -> Result<FsRef> {
     let block: radix_vfs::mem::KBox<dyn Listing> = mem::boxed(Blocks)?;
     root.add("block", ListedDir::make(next_id(), block)?)?;
     let bus = root.add_dir("bus", next_id())?;
-    let pci = bus.add_dir("pci", next_id())?;
-    let devices: radix_vfs::mem::KBox<dyn Listing> = mem::boxed(PciDevices)?;
-    pci.add("devices", ListedDir::make(next_id(), devices)?)?;
+    pci::add(&bus)?;
     usb::add(&bus)?;
     hid::add(&bus)?;
     if i2c::found() {
@@ -322,8 +314,6 @@ pub fn make() -> Result<FsRef> {
     let thermal = thermal::zones().next().is_some();
     let mut monitors = false;
     hwmon::devices(&mut |_| monitors = true);
-    let mut counters = false;
-    energy::zones(&mut |_| counters = true);
     let dmi = crate::dmi::found();
     // Every machine has `lo`, so `class` has `net` at least.
     let class = root.add_dir("class", next_id())?;
@@ -354,15 +344,14 @@ pub fn make() -> Result<FsRef> {
     if monitors {
         hwmon_class(&class)?;
     }
-    if counters {
-        powercap_class(&class)?;
-    }
+    processors::add_powercap(&class)?;
     let serial = crate::serial::ports();
     if serial.iter().any(Option::is_some) {
         tty_class(&class, &serial)?;
     }
     let system = root.add_dir("devices", next_id())?.add_dir("system", next_id())?;
     cpu(&system)?;
+    processors::add_nodes(&system)?;
     if crate::mce::on() || crate::apei::on() {
         let mc = system.add_dir("edac", next_id())?.add_dir("mc", next_id())?;
         let mc0: radix_vfs::mem::KBox<dyn Listing> = mem::boxed(MemoryController)?;
@@ -835,57 +824,10 @@ fn hwmon_device(dir: &FixedDir, index: usize, device: hwmon::Device) -> Result<(
     result
 }
 
-/// `/kernel/class/powercap`: the processor packages' energy counters. Only
-/// root reads them: how fast they go up tells of what other programs compute
-/// (Platypus, CVE-2020-8694).
-fn powercap_class(class: &FixedDir) -> Result<()> {
-    let dir = class.add_dir("powercap", next_id())?;
-    let root = Access { owner: 0, group: 0, mode: 0o400 };
-    let mut result = Ok(());
-    // What is in a package is numbered from 0.
-    let mut inner = 0;
-    energy::zones(&mut |zone| {
-        if result.is_err() {
-            return;
-        }
-        let mut name = TextBuf::<24>::new();
-        let _ = match zone.domain {
-            Domain::Package => {
-                inner = 0;
-                write!(name, "intel-rapl:{}", zone.package)
-            }
-            _ => {
-                inner += 1;
-                write!(name, "intel-rapl:{}:{}", zone.package, inner - 1)
-            }
-        };
-        result = powercap_zone(&dir, name.as_str(), zone, root);
-    });
-    result
-}
-
-/// `name` in `/kernel/class/powercap`, for `zone`.
-fn powercap_zone(dir: &FixedDir, name: &str, zone: energy::Zone, access: Access) -> Result<()> {
-    let files = dir.add_dir(name, next_id())?;
-    files.add(
-        "name",
-        value(move |text| {
-            energy::write_name(zone, text)?;
-            writeln!(text)
-        })?,
-    )?;
-    let used = move |text: &mut Text| {
-        let count = energy::read(zone).ok_or(fmt::Error)?;
-        writeln!(text, "{}", count.microjoules)
-    };
-    files.add("energy_uj", Generated::with_access(next_id(), mem::boxed(used)?, access)?)?;
-    let range = move |text: &mut Text| writeln!(text, "{}", energy::range(zone).ok_or(fmt::Error)?);
-    files.add("max_energy_range_uj", value(range)?)
-}
-
 /// `/kernel/devices/system/cpu`: the CPUs' lists, each CPU's frequency's
 /// policy where they pick their own speed (ADR 0202), each CPU's idle
-/// states (ADR 0795), and the processor's flaws.
+/// states (ADR 0795), where it sits ([`processors`]), and the processor's
+/// flaws.
 fn cpu(system: &FixedDir) -> Result<()> {
     let dir = system.add_dir("cpu", next_id())?;
     let present = |text: &mut Text| match Arch::cpu_count() {
@@ -913,6 +855,7 @@ fn cpu(system: &FixedDir) -> Result<()> {
         let _ = write!(name, "cpu{cpu}");
         let cpu_dir = dir.add_dir(name.as_str(), next_id())?;
         cpu_idle(&cpu_dir, cpu)?;
+        processors::add_cpu(&cpu_dir, cpu)?;
         let (Some(driver), Some(cpufreq)) = (driver, &cpufreq) else { continue };
         if !pstate::cpus().any(|on| on == cpu) {
             continue;
@@ -1270,61 +1213,6 @@ impl Listing for MemoryMap {
     }
 }
 
-/// `/kernel/bus/pci/devices`: a directory per PCI function.
-struct PciDevices;
-
-fn address_of(function: &disk::PciFunction) -> TextBuf<16> {
-    let mut name = TextBuf::<16>::new();
-    let _ = write!(name, "{}", function.address);
-    name
-}
-
-impl Listing for PciDevices {
-    fn list(&self, f: &mut dyn FnMut(&str, Kind) -> bool) {
-        let mut more = true;
-        disk::pci_functions(|function| {
-            if more {
-                more = f(address_of(function).as_str(), Kind::Directory);
-            }
-        });
-    }
-
-    fn lookup(&self, name: &str) -> Result<NodeRef> {
-        let mut found = None;
-        disk::pci_functions(|function| {
-            if address_of(function).as_str() == name {
-                found = Some(*function);
-            }
-        });
-        let function = found.ok_or(Error::NotFound)?;
-        let dir = FixedDir::new(next_id())?;
-        dir.add("vendor", value(move |text| writeln!(text, "{:#06x}", function.vendor))?)?;
-        dir.add("device", value(move |text| writeln!(text, "{:#06x}", function.device))?)?;
-        dir.add("class", value(move |text| writeln!(text, "{:#08x}", function.class))?)?;
-        dir.add("revision", value(move |text| writeln!(text, "{:#04x}", function.revision))?)?;
-        let (vendor, device) = function.subsystem;
-        dir.add("subsystem_vendor", value(move |text| writeln!(text, "{vendor:#06x}"))?)?;
-        dir.add("subsystem_device", value(move |text| writeln!(text, "{device:#06x}"))?)?;
-        // Read when asked: uACPI gives the nodes after the scan lists the
-        // function.
-        dir.add(
-            "numa_node",
-            value(move |text| match disk::numa_node(&function) {
-                Some(node) => writeln!(text, "{node}"),
-                None => writeln!(text, "-1"),
-            })?,
-        )?;
-        add_error_files(&dir, function.address)?;
-        if let Some((label, index)) = crate::dmi::onboard_at(function.address) {
-            if let Some(label) = label {
-                dir.add("label", value(move |text| writeln!(text, "{label}"))?)?;
-            }
-            dir.add("index", value(move |text| writeln!(text, "{index}"))?)?;
-        }
-        Ok(dir)
-    }
-}
-
 /// `/kernel/firmware/slots`: a line for each system slot the SMBIOS
 /// tables list, in their order: its name on the case, its type (as
 /// dmidecode names it), its width (`x16`), its use (`available`,
@@ -1354,42 +1242,6 @@ fn slots(text: &mut Text) -> fmt::Result {
         })();
     });
     result
-}
-
-/// A PCI function's error files (ADR 0663): `error_state` on every one,
-/// Linux's `aer_dev_*` counts and `aer_owner` on one with an AER
-/// capability, and a root port's `aer_rootport_total_err_*`.
-fn add_error_files(dir: &FixedDir, address: radix_hw::pci::Address) -> Result<()> {
-    dir.add(
-        "error_state",
-        value(move |text| {
-            writeln!(text, "{}", if pcie::failed(address) { "failed" } else { "normal" })
-        })?,
-    )?;
-    let files = pcie::files(address);
-    if files.counts {
-        for (name, class) in [
-            ("aer_dev_correctable", Class::Correctable),
-            ("aer_dev_nonfatal", Class::Nonfatal),
-            ("aer_dev_fatal", Class::Fatal),
-        ] {
-            dir.add(name, value(move |text| pcie::write_counts(address, class, text))?)?;
-        }
-        dir.add("aer_owner", value(move |text| writeln!(text, "{}", pcie::owner(address)))?)?;
-    }
-    if files.root {
-        for (name, class) in [
-            ("aer_rootport_total_err_cor", Class::Correctable),
-            ("aer_rootport_total_err_fatal", Class::Fatal),
-            ("aer_rootport_total_err_nonfatal", Class::Nonfatal),
-        ] {
-            dir.add(
-                name,
-                value(move |text| writeln!(text, "{}", pcie::root_total(address, class)))?,
-            )?;
-        }
-    }
-    Ok(())
 }
 
 /// `/kernel/devices/system/edac/mc/mc0`: the memory errors the

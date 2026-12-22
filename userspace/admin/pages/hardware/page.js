@@ -14,7 +14,8 @@
 // temperatures and fans join the temperatures'. The Sleep card reads its own
 // module and what it shows after the rest. The dialog that checks, the
 // dialog that asks for the memory test, the restart's dialogs and the lists of
-// devices, of screens and of input devices are read when a button asks.
+// devices, of screens and of input devices are read when a button asks. The
+// cards only some machines have are extras.js's.
 
 import { fill, h } from '../../dom.js';
 import { stepWords } from '../../lib/tasks-words.js';
@@ -65,6 +66,8 @@ export async function show(view) {
     events: null,
     // The hardware errors: null until read, undefined when they could not be.
     errors: null,
+    // What extras.js reads for the cards only some machines have.
+    processors: null, map: null, firmware: null,
   };
   const tasks = new Map();
   let line = null;
@@ -113,6 +116,25 @@ export async function show(view) {
       if (ctx.running() !== null) return;
       const { openCheckDialog } = await import('./check-dialog.js');
       await openCheckDialog(ctx);
+    },
+    /** Shows the memory map, asking to unlock first, with the slot `name` chosen. */
+    async openMemory(name = null) {
+      if (data.map === null && !await ctx.readInventory()) return;
+      await extras.map();
+      if (name !== null) extras.choose(name);
+      ctx.show('memorymap');
+    },
+    /** Shows the devices, reading them when the card has not. */
+    async openDevices() {
+      const one = devicesCard.body.querySelector('button.hw-read');
+      if (one) await (await import('./devices.js')).drawDevices(ctx, devicesCard, one);
+      ctx.show('devices');
+    },
+    /** Shows the card of a part that an error names: its `place`, or the card `#kind` the address asked for. */
+    openPart(kind, name = null) {
+      if (kind === 'dimm' || kind === 'memorymap') return ctx.openMemory(name);
+      if (kind === 'processor' || kind === 'processors') return ctx.show('processors');
+      return ctx.openDevices();
     },
     /** Reads the modules, asking an administrator to unlock first; gives whether they were read. */
     async readInventory() {
@@ -163,7 +185,7 @@ export async function show(view) {
   const devicesCard = makeCard('devices', 'Devices');
   fill(devicesCard.body,
     h('p', {}, 'Every card and port the system can tell of, with the driver that took it. The list is read when you ask.'),
-    h('div', { class: 'btns' }, button('Show the devices', async (one) => (await import('./devices.js')).drawDevices(ctx, devicesCard, one))));
+    h('div', { class: 'btns' }, button('Show the devices', async (one) => (await import('./devices.js')).drawDevices(ctx, devicesCard, one), 'hw-read')));
   const screensCard = makeCard('screens', 'Screens');
   fill(screensCard.body,
     h('p', {}, 'Each graphics card and its screens, with the monitor and the mode each shows. The list is read when you ask.'),
@@ -187,9 +209,12 @@ export async function show(view) {
   let sleep = null;
   const power = makePower(ctx);
   ctx.pendingHost = power.host;
+  // The places of the cards that only some machines have, empty and hidden until one has its answer.
+  const hosts = Object.fromEntries(['processors', 'map', 'firmware'].map((name) => [name, h('div', { class: 'hw-wide hw-host', hidden: true })]));
+  const extras = (await import('./extras.js')).makeExtras(ctx, hosts, () => machine.draw());
 
   // The cards come in when the first read is in, so that none says "Not checked yet" before it knows.
-  const order = [machine, check, errorsCard, tempsCard, suppliesCard, disks, memory, devicesCard, screensCard, inputsCard, useCard, sleepCard, power]
+  const order = [machine, check, { element: hosts.processors }, { element: hosts.map }, errorsCard, tempsCard, suppliesCard, disks, memory, devicesCard, { element: hosts.firmware }, screensCard, inputsCard, useCard, sleepCard, power]
     .map((one) => one.element);
   let cards = order;
   tempsCard.element.classList.add('hw-wide');
@@ -228,6 +253,7 @@ export async function show(view) {
       data.inventory = await view.api.get('/api/1/hardware/inventory');
       data.access = 'ok';
       await readBmc();
+      await extras.map();
       return true;
     } catch (error) {
       if (error?.id !== 'ADM-106' && error?.id !== 'ADM-122') view.problem(error, { slot: machine.errors });
@@ -333,6 +359,8 @@ export async function show(view) {
     readErrors();
     readUse();
     readSleep();
+    extras.processors();
+    extras.firmware();
     for (const name of ['machine', 'last']) if (found[names.indexOf(name)].status === 'rejected') view.problem(found[names.indexOf(name)].reason, { slot: name === 'machine' ? machine.errors : check.errors });
     const status = await view.api.get('/api/1/power').catch(() => null);
     if (mine !== latest || view.signal.aborted) return;
@@ -365,13 +393,18 @@ export async function show(view) {
   view.on('unlock', async () => {
     disks.read(false);
     readSleep();
-    if (data.access !== 'ok' && await readInventory(false)) drawAll();
+    if (data.access !== 'ok' && await readInventory(false)) {
+      drawAll();
+      extras.processors();
+    }
   });
   view.on('online', () => read());
   view.every(TEMPS_MS, () => {
     if (data.inventory?.bmc && isUnlocked()) readEvents();
     const reading = readTemps(['sensors']);
     readErrors();
+    extras.processors();
+    extras.map();
     readPower();
     return reading;
   });
@@ -411,5 +444,6 @@ export async function show(view) {
 
   await read();
   const wanted = globalThis.location?.hash?.slice(1);
-  if (wanted) ctx.show(wanted);
+  if (wanted === 'memorymap' || wanted === 'devices') await ctx.openPart(wanted);
+  else if (wanted) ctx.show(wanted);
 }

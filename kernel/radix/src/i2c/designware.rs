@@ -220,6 +220,9 @@ pub fn find() {
             controller: Mutex::new(controller),
         });
         COUNT.store(index + 1, Ordering::Release);
+        if let Some(address) = pci {
+            crate::fs::disk::set_driver(address, "radix-i2c");
+        }
         numbers[place] = Some(FIRST_NUMBER + index);
         log_bus(index, depths.0, firmware);
     }

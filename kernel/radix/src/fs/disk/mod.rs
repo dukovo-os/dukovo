@@ -41,7 +41,8 @@ use radix_abi::block as request;
 use radix_abi::errors::{File as FileError, Kernel};
 use radix_block::{DeviceRef, Health, Info, SelfTest, partition};
 use radix_hal::{Devices, PciSegment, UserMode};
-use radix_hw::pci::{self, Function};
+use radix_hw::Mmio;
+use radix_hw::pci::{self, Address, Function};
 use radix_klog::{TextBuf, info, warn};
 use radix_mm::{Flags, HEAP, Kmalloc};
 use radix_sync::{Mutex, SpinLock};
@@ -88,10 +89,10 @@ pub static WRITTEN_SECTORS: AtomicU64 = AtomicU64::new(0);
 /// What the PCI scan found: where each function is, its vendor and
 /// device IDs, its class code, revision and subsystem, for
 /// `/kernel/bus/pci`.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct PciFunction {
     /// Where it is.
-    pub address: pci::Address,
+    pub address: Address,
     /// Its vendor ID.
     pub vendor: u16,
     /// Its device ID.
@@ -107,6 +108,19 @@ pub struct PciFunction {
     /// where the VMD itself is, since the VMD's domain sits on the
     /// socket the VMD does.
     pub numa_root: (u16, u8),
+    /// The driver that took it, by its crate's name; `None` for one none
+    /// has ([`set_driver`]).
+    pub driver: Option<&'static str>,
+    /// Its configuration space, which stays mapped.
+    config: Mmio,
+}
+
+impl PciFunction {
+    /// The function's registers as they are now; `None` if it no longer
+    /// answers.
+    pub fn now(&self) -> Option<Function> {
+        Function::attach(self.address, self.config.clone())
+    }
 }
 
 /// The `sd` letters taken, a bit each from `sda`'s: SATA and USB disks
@@ -161,7 +175,7 @@ fn wait_for_scan() {
 const MAX_FUNCTIONS: usize = 1024;
 
 static FUNCTIONS: SpinLock<([Option<PciFunction>; MAX_FUNCTIONS], usize)> =
-    SpinLock::new(([None; MAX_FUNCTIONS], 0));
+    SpinLock::new(([const { None }; MAX_FUNCTIONS], 0));
 
 /// The most root buses [`ROOTS`] and [`ROOT_NODES`] hold: a two-socket
 /// Xeon Scalable has about a dozen, an eight-socket machine about fifty.
@@ -179,8 +193,19 @@ pub fn pci_functions(mut f: impl FnMut(&PciFunction)) {
     // One at a time, and without the lock held while `f` runs: a copy of
     // the whole table would not fit a kernel stack.
     for index in 0..MAX_FUNCTIONS {
-        let Some(function) = FUNCTIONS.lock().0[index] else { break };
+        let Some(function) = FUNCTIONS.lock().0[index].clone() else { break };
         f(&function);
+    }
+}
+
+/// Records that `driver`, a driver crate's name, took the function at
+/// `address` (ADR 0668). One the scan did not list, as Hyper-V's, is left
+/// out.
+pub fn set_driver(address: Address, driver: &'static str) {
+    let mut functions = FUNCTIONS.lock();
+    let mut found = functions.0.iter_mut().map_while(Option::as_mut);
+    if let Some(function) = found.find(|function| function.address == address) {
+        function.driver = Some(driver);
     }
 }
 
@@ -352,37 +377,24 @@ pub fn init() {
                 on_root[usize::from(root)] = on_root[usize::from(root)].saturating_add(1);
                 describe(&function, (number, root));
                 if device_type(&function) == Some(radix_virtio::device_type::BLOCK) {
-                    match virtio::bind(&function, disks) {
-                        Ok(()) => disks += 1,
-                        Err(why) => warn!("Disk: could not set up a virtio block device: {why}"),
-                    }
+                    let set_up = virtio::bind(&function, disks);
+                    disks += usize::from(set_up.is_ok());
+                    bound(&function, "radix-virtio", "virtio block device", set_up);
                 } else if device_type(&function) == Some(radix_virtio::device_type::SCSI) {
-                    if let Err(why) = virtio_scsi::bind(&function, adapters, &mut scsi) {
-                        warn!(
-                            "Disk: could not set up the virtio SCSI adapter at {}: {why}",
-                            function.address()
-                        );
-                    }
+                    let set_up = virtio_scsi::bind(&function, adapters, &mut scsi);
+                    bound(&function, "radix-virtio", "virtio SCSI adapter", set_up);
                     adapters += 1;
                 } else if (function.vendor_id(), function.device_id())
                     == (radix_pvscsi::VENDOR, radix_pvscsi::DEVICE)
                 {
-                    if let Err(why) = pvscsi::bind(&function, vmware, &mut scsi) {
-                        warn!(
-                            "Disk: could not set up the VMware PVSCSI adapter at {}: {why}",
-                            function.address()
-                        );
-                    }
+                    let set_up = pvscsi::bind(&function, vmware, &mut scsi);
+                    bound(&function, "radix-pvscsi", "VMware PVSCSI adapter", set_up);
                     vmware += 1;
                 } else if function.vendor_id() == radix_megaraid::VENDOR
                     && radix_megaraid::Family::of(function.device_id()).is_some()
                 {
-                    if let Err(why) = megaraid::bind(&function, raids, &mut scsi) {
-                        warn!(
-                            "Disk: could not set up the MegaRAID controller at {}: {why}",
-                            function.address()
-                        );
-                    }
+                    let set_up = megaraid::bind(&function, raids, &mut scsi);
+                    bound(&function, "radix-megaraid", "MegaRAID controller", set_up);
                     raids += 1;
                 } else if device_type(&function) == Some(radix_virtio::device_type::CONSOLE) {
                     crate::vports::bind(&function);
@@ -399,34 +411,17 @@ pub fn init() {
                 } else if vmd::is_vmd(&function) {
                     vmd::bind(&function, root, &mut controllers, &mut functions);
                 } else if function.class() == radix_ahci::PCI_CLASS {
-                    if let Err(why) = ahci::bind(&function, (&mut sata, &mut optical)) {
-                        warn!(
-                            "Disk: could not set up the AHCI controller at {}: {why}",
-                            function.address()
-                        );
-                    }
+                    let set_up = ahci::bind(&function, (&mut sata, &mut optical));
+                    bound(&function, "radix-ahci", "AHCI controller", set_up);
                 } else if is_ide(&function) {
-                    if let Err(why) = ide::bind(&function, (&mut ide, &mut optical)) {
-                        warn!(
-                            "Disk: could not set up the IDE controller at {}: {why}",
-                            function.address()
-                        );
-                    }
+                    let set_up = ide::bind(&function, (&mut ide, &mut optical));
+                    bound(&function, "radix-ide", "IDE controller", set_up);
                 } else if is_sd_reader(&function) {
-                    if let Err(why) = sdhci::bind(&function, &mut cards) {
-                        warn!(
-                            "Disk: could not set up the SD card reader at {}: {why}",
-                            function.address()
-                        );
-                    }
+                    let set_up = sdhci::bind(&function, &mut cards);
+                    bound(&function, "radix-sdhci", "SD card reader", set_up);
                 } else if let Some(chip) = realtek_reader(&function) {
-                    if let Err(why) = sdhci::bind_realtek(&function, chip, &mut cards) {
-                        warn!(
-                            "Disk: could not set up the Realtek {} card reader at {}: {why}",
-                            chip.name(),
-                            function.address()
-                        );
-                    }
+                    let set_up = sdhci::bind_realtek(&function, chip, &mut cards);
+                    bound(&function, "radix-rtsx", "Realtek card reader", set_up);
                 } else if function.class() == radix_nvme::PCI_CLASS {
                     nvme::bind(&function, &mut controllers);
                 } else if crate::i2c::designware::is_lpss(&function) {
@@ -467,6 +462,17 @@ pub fn init() {
         plural(controllers, "controller", "controllers")
     );
     SCANNED.store(true, Ordering::Release);
+}
+
+/// Records that `driver` took `function`, or logs why `what` could not be
+/// set up. Kept out of the frame of `init`'s scan.
+#[inline(never)]
+fn bound(function: &Function, driver: &'static str, what: &str, set_up: Result<(), &'static str>) {
+    let address = function.address();
+    match set_up {
+        Ok(()) => set_driver(address, driver),
+        Err(why) => warn!("Disk: could not set up the {what} at {address}: {why}"),
+    }
 }
 
 /// Keeps the root buses of `segment` that had functions, and logs each
@@ -524,6 +530,8 @@ fn describe(function: &Function, numa_root: (u16, u8)) {
                 revision: function.revision(),
                 subsystem: function.subsystem(),
                 numa_root,
+                driver: None,
+                config: function.config().clone(),
             });
             found.1 += 1;
         }

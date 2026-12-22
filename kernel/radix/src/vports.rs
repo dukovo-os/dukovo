@@ -97,8 +97,10 @@ fn wake(index: usize) {
 
 /// Sets up the virtio console `function`, its ports and its thread.
 pub fn bind(function: &Function) {
-    if let Err(why) = try_bind(function) {
-        warn!("Ports: could not set up the virtio console at {}: {why}", function.address());
+    let address = function.address();
+    match try_bind(function) {
+        Ok(()) => crate::fs::disk::set_driver(address, "radix-virtio"),
+        Err(why) => warn!("Ports: could not set up the virtio console at {address}: {why}"),
     }
 }
 

@@ -20,18 +20,67 @@ import {
 const COLUMNS = ['When', 'Part', 'What happened', 'Severity', 'Found by'];
 export const FILE = 'hardware-errors.json';
 
+/** The part of an error: the card it is about, when the answer places it. */
+function partOf(ctx, row, error) {
+  const place = error?.place;
+  if (!place) return row.part;
+  const target = { dimm: 'memorymap', processor: 'processors' }[place.kind] ?? 'devices';
+  // A board may name its slots by a letter and a number alone.
+  const name = place.kind === 'dimm' && !/dimm/i.test(place.name) ? `DIMM ${place.name}` : place.name;
+  const link = h('a', { href: `#${target}` }, name);
+  link.addEventListener('click', (event) => {
+    event.preventDefault();
+    ctx.openPart(place.kind, place.name);
+  });
+  return link;
+}
+
+/**
+ * The rows of an error: its own, and under it the record as the command gave
+ * it, which its button or a press on the row opens. `opened` holds the keys
+ * of those open, so that a redraw keeps them.
+ */
+function rowsOf(ctx, row, error, opened, record) {
+  const open = opened.has(row.key);
+  const toggle = h('button', { type: 'button', class: 'btn link small', 'aria-expanded': String(open), 'aria-label': `Raw record of the error ${row.when}, ${row.part}` }, 'Record');
+  const detailOf = () => h('tr', { class: 'hw-record' }, h('td', { colspan: String(COLUMNS.length) }, h('pre', { class: 'mono' }, record)));
+  let detail = open ? detailOf() : null;
+  const flip = () => {
+    const now = !opened.has(row.key);
+    if (now) opened.add(row.key);
+    else opened.delete(row.key);
+    if (now) {
+      detail = detailOf();
+      line.after(detail);
+    } else {
+      detail?.remove();
+    }
+    toggle.setAttribute('aria-expanded', String(now));
+  };
+  const line = h('tr', { class: 'hw-row' },
+    h('td', { 'data-label': COLUMNS[0] }, row.when, ' ', toggle),
+    h('td', { 'data-label': COLUMNS[1] }, partOf(ctx, row, error)),
+    h('td', { 'data-label': COLUMNS[2] }, row.what, row.count > 1 && h('small', {}, `${row.count} times`)),
+    h('td', { 'data-label': COLUMNS[3] }, h('span', { class: `st ${row.severity.tone}` }, row.severity.word)),
+    h('td', { 'data-label': COLUMNS[4] }, row.found));
+  line.addEventListener('click', (event) => {
+    // A press that ends the selecting of a text is not one on the row.
+    const selecting = globalThis.getSelection?.()?.isCollapsed === false;
+    if (!event.target?.closest?.('a') && !selecting) flip();
+  });
+  return detail ? [line, detail] : [line];
+}
+
 /** The table of `groups`; a group's header spans the table, and the rows turn into cards on a phone. */
-const tableOf = (caption, groups) => h('div', { class: 'tbl-box' }, h('table', { class: 'tbl stack' },
+const tableOf = (ctx, caption, groups, errors, opened) => h('div', { class: 'tbl-box' }, h('table', { class: 'tbl stack' },
   h('caption', {}, caption),
   h('thead', {}, h('tr', {}, COLUMNS.map((name) => h('th', { scope: 'col' }, name)))),
   groups.map((group) => h('tbody', { 'data-group': group.key },
     h('tr', { class: 'hw-grp' }, h('th', { scope: 'colgroup', colspan: String(COLUMNS.length) }, group.title)),
-    group.rows.map((row) => h('tr', {},
-      h('td', { 'data-label': COLUMNS[0] }, row.when),
-      h('td', { 'data-label': COLUMNS[1] }, row.part),
-      h('td', { 'data-label': COLUMNS[2] }, row.what, row.count > 1 && h('small', {}, `${row.count} times`)),
-      h('td', { 'data-label': COLUMNS[3] }, h('span', { class: `st ${row.severity.tone}` }, row.severity.word)),
-      h('td', { 'data-label': COLUMNS[4] }, row.found)))))));
+    group.rows.map((row) => {
+      const error = errors.get(row.key);
+      return rowsOf(ctx, row, error, opened, JSON.stringify(error, null, 2));
+    })))));
 
 /** The memory devices that have errors, as a list. */
 const devicesOf = (rows) => h('dl', { class: 'rows' }, rows.flatMap((row) => [
@@ -41,7 +90,7 @@ const devicesOf = (rows) => h('dl', { class: 'rows' }, rows.flatMap((row) => [
 
 /** The buttons under the heading, made once for `card` (cards.js, with a `.btns` row) and kept in `card.errorsView`. */
 function viewOf(card, redraw) {
-  const view = { all: false, answer: null };
+  const view = { all: false, answer: null, opened: new Set() };
   view.toggle = button('Show all', () => {
     view.all = !view.all;
     redraw();
@@ -72,13 +121,16 @@ export function drawErrors(ctx, card, answer) {
   mine.row.hidden = false;
   mine.toggle.hidden = !more;
   mine.toggle.textContent = mine.all ? 'Show the last ten' : `Show all ${kept}`;
+  // A server's part names are links with a card's name, which a half-width card cannot hold.
+  card.element.classList.toggle('hw-wide', answer.errors.some((error) => error.place));
   const summary = summaryOf(answer);
   card.head(summary.pill);
   const groups = errorGroups(answer, { up: data.about?.up, now: Math.floor(Date.now() / 1000), time: view.time }, mine.all);
   const devices = deviceRows(answer);
   fill(card.body,
     h('p', {}, summary.lead),
-    groups.length > 0 && tableOf(mine.all ? `All ${kept} hardware errors the record keeps` : CAPTION, groups),
+    groups.length > 0 && tableOf(ctx, mine.all ? `All ${kept} hardware errors the record keeps` : CAPTION, groups, new Map(answer.errors.map((error) => [String(error.seq), error])), mine.opened),
+    groups.length > 0 && h('p', { class: 'small muted' }, 'Choose a row for the raw record.'),
     devices.length > 0 && h('p', {}, h('b', {}, 'Memory devices with errors')),
     devices.length > 0 && devicesOf(devices));
 }

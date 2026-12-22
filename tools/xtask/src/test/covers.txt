@@ -773,6 +773,10 @@ hardware-screens userspace/programs/input/ userspace/programs/keymap/ userspace/
 hardware-screens kernel/lib/display/ kernel/radix/src/display/ kernel/lib/input/ kernel/radix/src/input/ kernel/radix/src/fs/shm/
 hardware-screens kernel/drivers/virtio/ ports/pixman/ ports/libxkbcommon/ ports/xkeyboard-config/ ports/rust-crates/
 hardware-screens tools/xtask/src/test/screens.rs tools/xtask/src/screen.rs userspace/programs/window-protocols/ userspace/programs/reading/
+hardware-topology kernel/lib/hw/src/pcie.rs kernel/lib/hw/src/pci.rs kernel/lib/smbios/ kernel/radix/src/packages.rs kernel/radix/src/ras.rs
+hardware-topology kernel/radix/src/mce.rs kernel/radix/src/fs/sysfs.rs kernel/radix/src/fs/sysfs/ kernel/radix/src/fs/disk/mod.rs
+hardware-topology userspace/programs/systools/src/hardware.rs userspace/programs/systools/src/hardware/
+hardware-topology userspace/programs/systools/src/metricsd.rs userspace/programs/systools/src/metricsd/
 help-session userspace/programs/systools/src/help_session.rs userspace/programs/systools/src/authd.rs
 help-session userspace/programs/systools/src/authd/ userspace/programs/sshd/ userspace/programs/accounts/
 help-session userspace/programs/systools/src/elevate.rs userspace/programs/systools/src/signin.rs

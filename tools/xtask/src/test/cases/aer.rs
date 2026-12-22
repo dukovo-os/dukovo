@@ -107,7 +107,10 @@ fn word_after(log: &str, needle: &str, start: &str) -> Result<String, String> {
 fn guest(vm: &mut Vm, command: &str) -> Result<Vec<String>, String> {
     static RUNS: AtomicU32 = AtomicU32::new(0);
     let n = RUNS.fetch_add(1, Ordering::Relaxed);
-    answer_prompt(vm, "#", &format!("clear; {command}; echo \"end-$(echo {n})\""))?;
+    // The error that was not corrected is a critical alert, whose
+    // notification stays below the prompt until a key is pressed.
+    let line = format!("clear; {command}; echo \"end-$(echo {n})\"");
+    super::crash_dump::answer_within(vm, "#", &line, 60)?;
     let marker = format!("end-{n}");
     let deadline = Instant::now() + Duration::from_secs(40);
     loop {

@@ -1715,8 +1715,10 @@ pub fn attach_other(nic: impl Nic + 'static, driver: &'static str, place: &str) 
 #[inline(never)]
 pub fn bind(function: &Function) {
     let Some(index) = free_index(function) else { return };
-    if let Err(why) = start(function, index) {
-        warn!("Net: could not set up the virtio network card at {}: {why}", function.address());
+    let address = function.address();
+    match start(function, index) {
+        Ok(()) => crate::fs::disk::set_driver(address, "radix-virtio"),
+        Err(why) => warn!("Net: could not set up the virtio network card at {address}: {why}"),
     }
 }
 
@@ -1849,8 +1851,10 @@ pub fn bind_card(function: &Function, card: Known) {
             function.address()
         );
     }
-    if let Err(why) = start_card(function, card, index) {
-        warn!("Net: could not set up the {card} network card at {}: {why}", function.address());
+    let address = function.address();
+    match start_card(function, card, index) {
+        Ok(()) => crate::fs::disk::set_driver(address, card.driver()),
+        Err(why) => warn!("Net: could not set up the {card} network card at {address}: {why}"),
     }
 }
 
@@ -1868,6 +1872,7 @@ fn leave_card(function: &Function, card: Known, index: usize) -> Result<(), Fail
     let left = crate::user::device::leave(function, index).ok_or("too many cards are left")?;
     let interface =
         add_interface(index, Card::Program(program::Program::new(left, fallback_mac())))?;
+    crate::fs::disk::set_driver(function.address(), "program");
     info!(
         "Net: {} is {} {card} network card at {}, left for a driver program (e1000=program)",
         interface.name,

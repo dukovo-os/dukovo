@@ -117,10 +117,58 @@ impl PortType {
         matches!(self, PortType::RootPort | PortType::EventCollector)
     }
 
+    /// Whether the function has a PCI Express link: every kind but those
+    /// integrated in a root complex, which have none.
+    pub fn has_link(self) -> bool {
+        !matches!(self, PortType::Integrated | PortType::EventCollector)
+    }
+
     /// Whether the port has a link to a device below it and may contain
     /// DPC: a root port or a switch's downstream port.
     pub fn is_downstream(self) -> bool {
         matches!(self, PortType::RootPort | PortType::Downstream)
+    }
+}
+
+/// The speed and width of a PCI Express link, as its registers give them:
+/// the most it can do, or what it runs at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Link {
+    /// Its generation: 1 for 2.5 GT/s a lane, 2 for 5 and so on; 0 for a
+    /// link that is down.
+    pub generation: u8,
+    /// Its lanes.
+    pub width: u8,
+}
+
+impl Link {
+    /// The most the link can do, from the link capabilities register.
+    pub fn most(capabilities: u32) -> Link {
+        Link::of(capabilities as u16)
+    }
+
+    /// What the link runs at, from the link status register.
+    pub fn now(status: u16) -> Link {
+        Link::of(status)
+    }
+
+    /// The fields the two registers have in the same place: the speed in
+    /// bits 3:0, the width in bits 9:4.
+    fn of(register: u16) -> Link {
+        Link { generation: (register & 0xf) as u8, width: ((register >> 4) & 0x3f) as u8 }
+    }
+
+    /// The speed of a lane, in the words of Linux's `current_link_speed`.
+    pub fn speed(self) -> &'static str {
+        match self.generation {
+            1 => "2.5 GT/s PCIe",
+            2 => "5.0 GT/s PCIe",
+            3 => "8.0 GT/s PCIe",
+            4 => "16.0 GT/s PCIe",
+            5 => "32.0 GT/s PCIe",
+            6 => "64.0 GT/s PCIe",
+            _ => "Unknown",
+        }
     }
 }
 

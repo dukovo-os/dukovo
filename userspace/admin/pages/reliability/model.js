@@ -14,7 +14,9 @@ import {
   addDays, dayOf, dayStart, dayWords, timeOf,
 } from '../../lib/when-model.js';
 import { changeRow } from '../overview/change-model.js';
-import { HARDWARE_KIND, hardwareCell, hardwareEvents } from './hardware-row.js';
+import {
+  ERRORS_KIND, errorEvents, HARDWARE_KIND, hardwareCell, hardwareEvents,
+} from './hardware-row.js';
 import {
   msWords, resultOf, startHref, tryNumbers, updatesOf, versionWords,
 } from './starts-model.js';
@@ -97,6 +99,7 @@ export const KINDS = Object.freeze([
   { id: 'change', title: 'Changes' },
   { id: 'crash', title: 'Crashes' },
   HARDWARE_KIND,
+  ERRORS_KIND,
 ]);
 
 /** The most characters of an error's text that the day shows. */
@@ -129,7 +132,7 @@ const takenBack = (change) => change.how === 'undone' || change.action === 'chan
  * history`.
  */
 export function eventsOf({
-  starts, records, changes, dumps, hardware,
+  starts, records, changes, dumps, hardware, memory, now = Date.now(),
 }, time) {
   const events = [];
   const tries = tryNumbers(starts ?? []);
@@ -160,7 +163,7 @@ export function eventsOf({
       kind: 'crash', at: dump.at_ms, dot: 'bad', title: 'The kernel crashed', sub: dump.first_line ?? '',
     });
   }
-  events.push(...hardwareEvents(hardware));
+  events.push(...hardwareEvents(hardware), ...errorEvents(memory, now));
   return events;
 }
 
@@ -189,6 +192,7 @@ function cellOf(kind, list) {
   if (kind === 'update') return { count, dot: 'info', words: counted(count, 'update') };
   if (kind === 'crash') return { count, dot: 'bad', words: counted(count, 'crash', 'crashes') };
   if (kind === HARDWARE_KIND.id) return hardwareCell(list);
+  if (kind === ERRORS_KIND.id) return { count, dot: 'warn', words: 'memory errors' };
   const failed = howMany((event) => event.failed);
   const back = howMany((event) => event.taken);
   const words = [counted(count, 'change'), failed > 0 && `${failed} did not work`, back > 0 && `${back} taken back`].filter(Boolean).join(', ');
@@ -201,7 +205,7 @@ function cellOf(kind, list) {
  * (`unread` lists them) has no row.
  */
 export function tableOf(buckets, groups, unread = []) {
-  const rows = KINDS.filter((kind) => !unread.includes(kind.id)).map((kind) => ({
+  const rows = KINDS.filter((kind) => !unread.includes(kind.id) && (!kind.optional || groups.some((group) => group[kind.id].length > 0))).map((kind) => ({
     id: kind.id, title: kind.title, cells: groups.map((group) => cellOf(kind.id, group[kind.id])),
   }));
   return { head: buckets, rows };
@@ -268,8 +272,8 @@ export const TIMELINE_MAX = 100;
  */
 export function timelineOf(group) {
   const items = [];
-  for (const kind of ['start', 'update', 'change', 'crash', HARDWARE_KIND.id]) {
-    for (const event of group[kind]) items.push({ at: event.at, dot: event.dot, title: event.title, sub: event.sub, href: event.href ?? null, link: event.link ?? 'Open the start' });
+  for (const kind of ['start', 'update', 'change', 'crash', HARDWARE_KIND.id, ERRORS_KIND.id]) {
+    for (const event of group[kind] ?? []) items.push({ at: event.at, dot: event.dot, title: event.title, sub: event.sub, href: event.href ?? null, link: event.link ?? 'Open the start' });
   }
   const byService = new Map();
   for (const event of group.error) {

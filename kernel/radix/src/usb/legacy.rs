@@ -152,6 +152,7 @@ pub fn run(index: usize) {
         super::looked();
         return;
     };
+    crate::fs::disk::set_driver(start.address, "radix-usbhc");
     for port in 1..=controller.hcd.ports() {
         controller.port_changed(port, true);
     }

@@ -9,7 +9,7 @@ use std::string::{String, ToString};
 use super::aer::{self, Counters, Names};
 use super::dpc::{self, Reason};
 use super::osc::{self, Granted};
-use super::{PortType, aspm, express};
+use super::{Link, PortType, aspm, express};
 
 fn names(bits: u32, correctable: bool) -> String {
     Names { bits, correctable }.to_string()
@@ -38,6 +38,8 @@ fn port_types_follow_the_capabilities_register() {
     assert!(!PortType::Downstream.is_root() && !PortType::Integrated.is_root());
     assert!(PortType::RootPort.is_downstream() && PortType::Downstream.is_downstream());
     assert!(!PortType::EventCollector.is_downstream() && !PortType::Upstream.is_downstream());
+    assert!(PortType::Endpoint.has_link() && PortType::Upstream.has_link());
+    assert!(!PortType::Integrated.has_link() && !PortType::EventCollector.has_link());
 }
 
 #[test]
@@ -317,4 +319,20 @@ fn granted_controls_read_as_a_list() {
         "AER, DPC, the PCIe capability, PME, LTR, native hot-plug and SHPC hot-plug"
     );
     assert_eq!(text(osc::LTR | osc::PME), "PME and LTR");
+}
+
+#[test]
+fn links_say_their_speed_and_width() {
+    // An x8 card of generation 3 (with ASPM, latency and port number bits
+    // above) in a slot that trained four lanes, its link active.
+    let most = Link::most(0x0047_f083);
+    assert_eq!(most, Link { generation: 3, width: 8 });
+    let now = Link::now(0x3043);
+    assert_eq!((now.speed(), now.width), ("8.0 GT/s PCIe", 4));
+    assert_eq!(Link::now(0x1101).speed(), "2.5 GT/s PCIe");
+    assert_eq!(Link::most(0x206).speed(), "64.0 GT/s PCIe");
+    // Bit 9 is the width's top bit: 32 lanes.
+    assert_eq!(Link::most(0x206).width, 32);
+    // A port with nothing below it.
+    assert_eq!((Link::now(0).speed(), Link::now(0).width), ("Unknown", 0));
 }

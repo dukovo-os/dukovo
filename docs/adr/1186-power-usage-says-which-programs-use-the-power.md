@@ -39,10 +39,9 @@ one computes, down to the bits of a key (the PLATYPUS attack, 2020).
 - **The battery is counted by its energy** from five minutes on. In
   less time that moves too little, and the power the battery gives at the
   start and the end is taken.
-- **The processors' energy is in `/kernel/class/powercap`,** where and how
-  Linux has it, so that its tools read it. Only root reads the counters,
-  as on Linux since that attack. The counters are read, never written:
-  no limit on the power is set through them.
+- **The processors' energy comes from `/kernel/class/powercap`** (ADR
+  0668), which only root reads, as on Linux since that attack. The counters
+  are read, never written: no limit on the power is set through them.
 
 ## Alternatives
 

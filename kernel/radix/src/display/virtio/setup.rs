@@ -41,11 +41,10 @@ const BAND_PAGES: usize = 64;
 /// Sets up the virtio graphics card `function` as a card of the layer,
 /// saying why in the log if it cannot be.
 pub fn bind(function: &Function) {
-    if let Err(why) = try_bind(function) {
-        warn!(
-            "Display: could not set up the virtio graphics card at {}: {why}",
-            function.address()
-        );
+    let address = function.address();
+    match try_bind(function) {
+        Ok(()) => crate::fs::disk::set_driver(address, "radix-virtio"),
+        Err(why) => warn!("Display: could not set up the virtio graphics card at {address}: {why}"),
     }
 }
 

@@ -29,9 +29,47 @@ export function itemsOf(last, admin) {
   ];
 }
 
+const read = (cx, path) => cx.cache(path, 5000, () => cx.api.get(path).catch(() => null));
+
+/** A row for each memory slot (`map`, which only an unlocked administrator is told), PCIe slot and, of two or more, processor. */
+export function partsOf(map, devices, processors) {
+  const found = [];
+  for (const group of map?.groups ?? []) {
+    for (const slot of group.slots ?? []) {
+      found.push({
+        key: `dimm-${slot.slot}`, title: `Memory slot ${slot.slot}`, detail: slot.module ? 'Its module and errors' : 'Empty', href: '/hardware#memorymap',
+      });
+    }
+  }
+  for (const device of devices?.devices ?? []) {
+    if (/^Slot /.test(device.place ?? '') && !found.some((one) => one.key === device.place)) {
+      found.push({
+        key: device.place, title: `PCIe ${device.place.toLowerCase()}`, detail: device.name ?? '', href: '/hardware#devices',
+      });
+    }
+  }
+  if (processors?.processors?.length > 1) {
+    for (const one of processors.processors) {
+      found.push({
+        key: `processor-${one.processor}`, title: `Processor ${one.processor}`, detail: one.model ?? '', href: '/hardware#processors',
+      });
+    }
+  }
+  return found;
+}
+
 export const providers = [{
   group: 'Hardware',
   kind: 'hardware',
   filters: { state: STATES },
-  items: async (cx) => itemsOf(await cx.cache('/api/1/hardware/check', 5000, () => cx.api.get('/api/1/hardware/check').catch(() => null)), cx.session?.admin === true),
+  items: async (cx) => {
+    const last = await read(cx, '/api/1/hardware/check');
+    return itemsOf(last, cx.session?.admin === true);
+  },
+}, {
+  group: 'Hardware parts',
+  kind: 'hardware-part',
+  items: async (cx) => partsOf(...await Promise.all([
+    cx.session?.admin === true ? read(cx, '/api/1/hardware/memory') : null, read(cx, '/api/1/hardware/devices'), read(cx, '/api/1/hardware/processors'),
+  ])),
 }];

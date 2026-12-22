@@ -293,8 +293,12 @@ impl Cpu for Arch {
         sensors::core_sample()
     }
 
-    fn energy() -> Option<radix_sensors::energy::Counts> {
-        sensors::energy()
+    fn package_energy() -> Option<radix_sensors::rapl::Reading> {
+        sensors::package_energy()
+    }
+
+    fn microcode_revision() -> Option<u32> {
+        microcode::supported().then(microcode::revision)
     }
 
     fn core_kind() -> radix_hal::CoreKind {
@@ -729,7 +733,7 @@ impl Devices for Arch {
         watchdog::stop();
     }
 
-    fn find_smbus(wait: fn(u64)) -> bool {
+    fn find_smbus(wait: fn(u64)) -> Option<radix_hal::PciAddress> {
         smbus::find(wait)
     }
 
