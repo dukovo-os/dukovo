@@ -712,10 +712,13 @@ there is not is checked against a hash all the same, and answered the
 same way after the same wait, so that neither the answer nor the time
 says whether the account is there.
 
-authd answers 64 connections at a time, 4 from one process and 32 from a
-process that runs as root, as admind does, which holds one for each
-command of the console's that runs; one that sends no whole request in
-10 seconds is closed.
+authd holds 160 connections at a time, and takes 4 requests at once from one
+process and 32 from a process that runs as root, as admind does. A
+connection that waits for the end of a session, a job or a command is not
+counted among its process's requests. The most sessions, jobs and commands
+that the consoles, sshd, timerd and the web console have at once leave
+places for 32 requests. A connection that sends no whole request in 10
+seconds is closed.
 
 The wait slows a guesser who keeps to one account or one address. An
 address that guesses at many accounts is blocked: see BLOCKING.
@@ -1339,8 +1342,12 @@ answered for the user the connection gives.
 	that name _area_ or are *\**, as for *elevate*. The command is found
 	and held to the rules of *elevate*'s (no shell, the same limits), and
 	its environment is that of a command of the console's, with
-	*DUKOVO\_CONSOLE\_SESSION*. The console starts a person's programs no
-	other way. An AI client's token or pass is refused with *ADM-144:*.
+	*DUKOVO\_CONSOLE\_SESSION* and each _language_ that is a *LANG*,
+	*LANGUAGE* or *LC\_\** setting. The console starts a person's programs no
+	other way. A person whose password must be changed first runs none until
+	it is (ACC-115), as over SSH without a terminal. At most 24 of these
+	commands run at once, everyone's together: another is refused with
+	*ADM-105:*. An AI client's token or pass is refused with *ADM-144:*.
 	The audit log has a line when it starts and one when it ends.
 
 *token* _token_ _address_, *token-start* _token_

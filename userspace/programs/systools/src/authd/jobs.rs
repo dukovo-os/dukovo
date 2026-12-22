@@ -249,6 +249,20 @@ impl Session {
         self.job.is_some() && self.terminal == JOB_TERMINAL
     }
 
+    /// Whether it is a command of the person's own that the web console runs
+    /// (ADR 1150), and not one of its administrators'.
+    pub(super) fn is_console_run(&self) -> bool {
+        !self.elevated && self.job.is_some() && self.terminal == console::TERMINAL
+    }
+
+    /// Whether it is a command that what asked for it waits for on its
+    /// connection: an elevated one, or one of a person's own from the web
+    /// console. The asker is told when it stops, and the command is hung up
+    /// when the asker goes.
+    pub(super) fn is_held_command(&self) -> bool {
+        self.elevated || self.is_console_run()
+    }
+
     /// Whether it is a web console session's worker, whose end ends the
     /// session, and not a command the console runs beside it.
     pub(super) fn is_console_worker(&self) -> bool {
@@ -475,5 +489,33 @@ mod tests {
             "2 scheduled jobs of yours did not run while you were signed out, the first on t5. An \
              administrator barred your jobs from running then."
         );
+    }
+
+    #[test]
+    fn a_command_that_its_asker_waits_for_is_an_elevated_one_or_a_console_s_run() {
+        let session = |terminal: &str, elevated, job: Option<&str>| Session {
+            name: "alice".into(),
+            terminal: terminal.into(),
+            from: String::new(),
+            number: 1000,
+            group: 1000,
+            elevated,
+            remote: false,
+            recorded: false,
+            job: job.map(String::from),
+        };
+        let run = session(console::TERMINAL, false, Some("containers start web"));
+        assert!(run.is_console_run() && run.is_held_command());
+        assert!(!run.is_console_worker() && !run.is_timer_job() && !run.is_signed_in());
+        for elevated in [session("pts/0", true, None), session(console::TERMINAL, true, None)] {
+            assert!(elevated.is_held_command() && !elevated.is_console_run());
+        }
+        for other in [
+            session("pts/0", false, None),
+            session(console::TERMINAL, false, None),
+            session(JOB_TERMINAL, false, Some("backup")),
+        ] {
+            assert!(!other.is_held_command() && !other.is_console_run(), "{}", other.terminal);
+        }
     }
 }
