@@ -7,6 +7,10 @@
 //! of the last 30 days, the devices; and the memory test at the next start.
 //! The area is `hardware`, the scope a token needs.
 //!
+//! `hardware.processors` says each processor, and `hardware.memory`, which
+//! runs as an administrator, the memory's slots and what would make them
+//! better.
+//!
 //! `hardware.show`, `hardware.last` and `hardware.history` run as the
 //! person: what they print is what everyone may read. `hardware.inventory`
 //! is the same command as `hardware.show` run as an administrator, and
@@ -341,6 +345,53 @@ impl Action for Check {
             ],
             undo: None,
         }
+    }
+}
+
+/// `hardware processors --json`: each processor with its speed, its memory,
+/// its temperature, its power limit and the errors of the last 30 days.
+pub struct Processors;
+
+impl Action for Processors {
+    const ID: &'static str = "hardware.processors";
+    const AREA: &'static str = AREA;
+    const CHANGES: bool = false;
+    const PATH: &'static str = "/api/1/hardware/processors";
+    const RUNS: Runs = Runs::AsThePerson;
+    const TESTS: Tests = TESTS;
+    const TITLE: &'static str = "Show the processors";
+    type Args = Nothing;
+
+    fn argv(_: &Nothing) -> Vec<String> {
+        ["hardware", "processors", "--json"].map(String::from).to_vec()
+    }
+
+    fn examples() -> Examples<Nothing> {
+        reads()
+    }
+}
+
+/// `hardware memory --json`, as an administrator, which the firmware's
+/// tables need: each slot with its module and its errors, and what would
+/// make the memory faster or safer.
+pub struct Memory;
+
+impl Action for Memory {
+    const ID: &'static str = "hardware.memory";
+    const AREA: &'static str = AREA;
+    const CHANGES: bool = false;
+    const PATH: &'static str = "/api/1/hardware/memory";
+    const RUNS: Runs = Runs::AsAdministrator;
+    const TESTS: Tests = TESTS;
+    const TITLE: &'static str = "Show the memory map";
+    type Args = Nothing;
+
+    fn argv(_: &Nothing) -> Vec<String> {
+        ["hardware", "memory", "--json"].map(String::from).to_vec()
+    }
+
+    fn examples() -> Examples<Nothing> {
+        reads()
     }
 }
 
@@ -796,7 +847,7 @@ mod tests {
 
     /// Each action of the page: its id, its address, whether it changes
     /// anything, who runs it, and the command its first example makes.
-    const ACTIONS: [(&str, &str, bool, Runs, &[&str]); 18] = [
+    const ACTIONS: [(&str, &str, bool, Runs, &[&str]); 20] = [
         (
             "hardware.show",
             "/api/1/hardware",
@@ -923,10 +974,26 @@ mod tests {
             Runs::AsThePerson,
             &["hardware", "memtest", "--status", "--json"],
         ),
+        (
+            "hardware.processors",
+            "/api/1/hardware/processors",
+            false,
+            Runs::AsThePerson,
+            &["hardware", "processors", "--json"],
+        ),
+        (
+            "hardware.memory",
+            "/api/1/hardware/memory",
+            false,
+            Runs::AsAdministrator,
+            &["hardware", "memory", "--json"],
+        ),
     ];
 
     /// The reads that take nothing.
-    const READS: [&str; 14] = [
+    const READS: [&str; 16] = [
+        "hardware.processors",
+        "hardware.memory",
         "hardware.show",
         "hardware.inventory",
         "hardware.bmc-sensors",
@@ -1263,6 +1330,8 @@ mod tests {
             ("/api/1/hardware/screens", "hardware.screens"),
             ("/api/1/hardware/inputs", "hardware.inputs"),
             ("/api/1/hardware/memtest", "hardware.memtest-status"),
+            ("/api/1/hardware/processors", "hardware.processors"),
+            ("/api/1/hardware/memory", "hardware.memory"),
             ("/api/1/hardware/bmc/sensors", "hardware.bmc-sensors"),
             ("/api/1/hardware/bmc/events", "hardware.bmc-events"),
         ] {
@@ -1338,6 +1407,8 @@ mod tests {
             ("hardware.screens", true, true, true),
             ("hardware.inputs", true, true, true),
             ("hardware.memtest-status", true, true, true),
+            ("hardware.processors", true, true, true),
+            ("hardware.memory", false, true, false),
             ("hardware.inventory", false, true, false),
             ("hardware.check", false, true, false),
             ("hardware.memtest", false, true, false),
@@ -1386,6 +1457,7 @@ mod tests {
             "hardware.screens",
             "hardware.inputs",
             "hardware.memtest-status",
+            "hardware.processors",
         ] {
             for list in ["hardware", "hardware:read", "*"] {
                 assert!(call(list, id).is_ok(), "{id} {list}");
@@ -1396,6 +1468,7 @@ mod tests {
         }
         for id in [
             "hardware.inventory",
+            "hardware.memory",
             "hardware.check",
             "hardware.memtest",
             "hardware.memtest-cancel",

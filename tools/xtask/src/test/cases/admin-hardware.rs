@@ -91,7 +91,7 @@ const CHECK_SECONDS: u64 = 420;
 /// The test.
 pub const CASE: Case = Case {
     name: "admin-hardware",
-    about: "The web console's Hardware: GET /api/1/hardware is what hardware show --json prints in alice's pane, for bob and for alice, with no memory modules, no sockets and no serial number; hardware.inventory is ADM-122 for bob and ADM-106 for alice locked, and unlocked the same document with the memory's slots and modules and the one socket from the tables of QEMU's SMBIOS; before any check hardware.last is null and hardware last --json prints null and ends with status 3, and hardware.history is the empty list; hardware.check is ADM-122 for bob and ADM-106 for alice locked, an area that is none, an area named twice and a disk with another area are ADM-125 with their fields, none of them starts a check, and for the sensors and the processors it is a task that counts each check as a step, to the last; bob then reads the result it kept, as hardware last --json prints it in alice's pane, and the history has its one line, as hardware history --json prints it; hardware.sensors, hardware.highest, hardware.devices and hardware.errors are the same document for bob and for alice, as the commands print it in alice's pane with status 0: QEMU has no sensor, and its virtio network card is driven by radix-virtio and working; hardware.bmc-sensors, hardware.bmc-events and hardware.identify are ADM-122 for bob and ADM-106 for alice locked; hardware.screens is the same document for both, as hardware screens --json prints it: the firmware's card with its one screen in the one mode it has, consoled in front, and no serial number; hardware.inputs is the same document for both, as hardware inputs --json prints it: the PS/2 keyboard with its lock lights and the PS/2 mouse with five buttons and a wheel, and no serial number",
+    about: "The web console's Hardware: GET /api/1/hardware is what hardware show --json prints in alice's pane, for bob and for alice, with no memory modules, no sockets and no serial number; hardware.inventory and hardware.memory are ADM-122 for bob and ADM-106 for alice locked, and unlocked the same document with the memory's slots and modules and the one socket from the tables of QEMU's SMBIOS; before any check hardware.last is null and hardware last --json prints null and ends with status 3, and hardware.history is the empty list; hardware.check is ADM-122 for bob and ADM-106 for alice locked, an area that is none, an area named twice and a disk with another area are ADM-125 with their fields, none of them starts a check, and for the sensors and the processors it is a task that counts each check as a step, to the last; bob then reads the result it kept, as hardware last --json prints it in alice's pane, and the history has its one line, as hardware history --json prints it; hardware.sensors, hardware.highest, hardware.devices and hardware.errors are the same document for bob and for alice, as the commands print it in alice's pane with status 0: QEMU has no sensor, and its virtio network card is driven by radix-virtio and working; hardware.bmc-sensors, hardware.bmc-events and hardware.identify are ADM-122 for bob and ADM-106 for alice locked; hardware.screens is the same document for both, as hardware screens --json prints it: the firmware's card with its one screen in the one mode it has, consoled in front, and no serial number; hardware.inputs is the same document for both, as hardware inputs --json prints it: the PS/2 keyboard with its lock lights and the PS/2 mouse with five buttons and a wheel, and no serial number",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     // As a normal boot: Spark starts the services, admind among them.
@@ -360,10 +360,17 @@ fn what_the_machine_is(vm: &mut Vm, test: &mut Test) -> Result<(), String> {
 
     // The same, as an administrator, with the modules.
     test.read_refused_for_both("hardware.inventory", "/api/1/hardware/inventory")?;
+    test.read_refused_for_both("hardware.memory", "/api/1/hardware/memory")?;
     test.unlocked()?;
     let inventory = test.read(Who::Alice, "/api/1/hardware/inventory")?;
     if without_the_tables(&inventory) != without_the_tables(&bob) {
         return Err(format!("the inventory is {inventory}, and the show {bob}"));
+    }
+    // The memory map is read from the same tables, and only by an
+    // administrator.
+    let map = test.read(Who::Alice, "/api/1/hardware/memory")?;
+    if map["format"] != json!(1) || map["slots"] != inventory["memory"]["slots"] {
+        return Err(format!("the memory map is {map}, and the inventory {inventory}"));
     }
     // QEMU's tables list a socket for each the machine was given: one.
     if inventory["processor"]["sockets"] != json!(1) {
@@ -583,6 +590,16 @@ fn without_the_times(value: &Value) -> Value {
     value
 }
 
+/// The processors' document without the speed and temperature of the moment.
+fn without_the_speeds(value: &Value) -> Value {
+    let mut value = value.clone();
+    for processor in value["processors"].as_array_mut().into_iter().flatten() {
+        processor["mhz"] = Value::Null;
+        processor["celsius"] = Value::Null;
+    }
+    value
+}
+
 /// Whether the vendor and device numbers of the device `row` start with
 /// `vendor`, as `8086:` does.
 fn from_vendor(row: &Value, vendor: &str) -> bool {
@@ -762,6 +779,15 @@ fn sensors_and_devices(vm: &mut Vm, test: &mut Test) -> Result<(), String> {
         "/api/1/hardware/screens?all=true",
     ] {
         test.get(Who::Bob, path)?.refused(&format!("{path} read by bob"), 400, "ADM-108")?;
+    }
+
+    // The one processor QEMU was given, the same for both and as the
+    // command prints it, but for what moves on its own.
+    let path = "/api/1/hardware/processors";
+    let command = "hardware processors --json";
+    let processors = read_as_printed(vm, test, path, command, without_the_speeds)?;
+    if processors["processors"].as_array().is_none_or(|list| list.len() != 1) {
+        return Err(format!("hardware processors has the document {processors}"));
     }
 
     // The devices: QEMU's own functions, with what is told of each.

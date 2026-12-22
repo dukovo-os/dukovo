@@ -51,10 +51,12 @@ mod firmware;
 mod history;
 mod inputs;
 mod memory;
+mod memory_map;
 pub(crate) mod memtest;
 mod monitors;
 mod network;
 mod plan;
+mod processors;
 mod raid;
 pub(crate) mod ras;
 mod run;
@@ -84,6 +86,7 @@ use saved::Saved;
 const USAGE: &str = "usage: hardware check [AREA...] [--full] [--disk DISK] [--time SECONDS] \
                      [--yes] [--progress] [--json]\n       hardware last [--json]\n       \
                      hardware history [--json]\n       hardware show [--json]\n       hardware \
+                     processors [--json]\n       hardware memory [--json]\n       hardware \
                      sensors [--json]\n       hardware devices [--json]\n       hardware errors \
                      [--json] [--since SECONDS]\n       hardware power [--json]\n       hardware \
                      screens [--json]\n       hardware inputs [--json | --hid NAME | --record \
@@ -106,6 +109,8 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         Some(command) if command == "show" => show_command(args),
         Some(command) if command == "sensors" => sensors_command(args),
         Some(command) if command == "devices" => devices_command(args),
+        Some(command) if command == "processors" => processors::command(args),
+        Some(command) if command == "memory" => memory_map::command(args),
         Some(command) if command == "errors" => errors::command(args),
         Some(command) if command == "power" => power_command(args),
         Some(command) if command == "screens" => screens_command(args),
