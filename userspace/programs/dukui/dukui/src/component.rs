@@ -14,7 +14,7 @@ use crate::element::{Element, Node};
 use crate::folder::{PromptSchema, QuerySchema, Types};
 use crate::query::{Names, Prompts, Queries};
 use crate::subscription::{ErasedSubscription, Subscriptions};
-use crate::{CommandState, Commands};
+use crate::{CommandState, Commands, TrimLevel};
 
 /// A piece of an app's screen: plain state, how it looks, and the only
 /// place it changes. `view` and `run` are required; the rest have
@@ -48,6 +48,15 @@ pub trait Component: Sized + 'static {
     /// as loading its data. It takes `&self`: work comes back as commands.
     fn start(&self, cx: &mut Cx<Self>) {
         let _ = cx;
+    }
+
+    /// Gives memory back, as `level` asks: caches, previews and other
+    /// things that can be made again, and nothing the person made or
+    /// chose. The component's view is built again after it, so a view that
+    /// read a cache asks for it again. Gives nothing back unless this says
+    /// otherwise.
+    fn trim(&mut self, level: TrimLevel) {
+        let _ = level;
     }
 
     /// Whether the component is ready for scripts, clients and queries:
@@ -168,11 +177,15 @@ pub(crate) trait AnyComponent: 'static {
     fn command_state(&self, command: &dyn AnyCommand) -> CommandState;
     fn subscriptions(&self) -> Vec<ErasedSubscription>;
     fn start(&self, core: CxCore) -> CxCore;
+    fn trim(&mut self, level: TrimLevel);
     /// The commands of its group a key reaches without an offer.
     fn keyed(&self) -> Vec<crate::command::ErasedKeyed>;
     /// The type of its command group, which a test's `run` and a
     /// notification's button are sent by.
     fn group(&self) -> std::any::TypeId;
+    /// `command` as one of its group, if the group has it.
+    #[cfg(any(test, feature = "unstable-dynamic"))]
+    fn read_command(&self, command: &crate::dynamic::Command) -> Option<crate::command::Read>;
 }
 
 impl<T: Component> AnyComponent for T {
@@ -207,6 +220,10 @@ impl<T: Component> AnyComponent for T {
         Component::subscriptions(self).erase(self.type_name())
     }
 
+    fn trim(&mut self, level: TrimLevel) {
+        Component::trim(self, level);
+    }
+
     fn keyed(&self) -> Vec<crate::command::ErasedKeyed> {
         crate::command::erased_keyed::<T::Command>()
     }
@@ -219,5 +236,10 @@ impl<T: Component> AnyComponent for T {
 
     fn group(&self) -> std::any::TypeId {
         std::any::TypeId::of::<T::Command>()
+    }
+
+    #[cfg(any(test, feature = "unstable-dynamic"))]
+    fn read_command(&self, command: &crate::dynamic::Command) -> Option<crate::command::Read> {
+        crate::command::read::<T::Command>(command)
     }
 }

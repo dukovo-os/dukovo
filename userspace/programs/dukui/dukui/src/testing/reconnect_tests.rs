@@ -332,9 +332,9 @@ fn an_app_with_no_window_server_for_a_minute_saves_its_windows_and_ends() {
     app.end_server();
     app.elapse(Duration::from_secs(58));
     assert!(app.is_running());
-    let host = &mut app.engine_mut().host;
-    host.elapse_away(Duration::from_secs(2));
-    assert!(matches!(host.turn(), Err(PlatformError::Gone)));
+    let engine = app.engine_mut();
+    engine.pass(2_000_000_000);
+    assert!(matches!(engine.host.turn(), Err(PlatformError::Gone)));
     app.engine = None;
 
     let mut app = app.restarted(Ending::Crash, pages());

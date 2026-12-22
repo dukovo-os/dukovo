@@ -13,7 +13,7 @@ resolver = "3"
 # The crates `ob` patches (tools/xtask/src/patched.rs): dependencies, not
 # members of the workspace.
 exclude = ["patched"]
-members = ["accounts", "acl", "aids", "audio", "authenticode", "catalog-repo", "consent", "consoled", "desktop-reader", "disk", "display", "display-pattern", "display-test", "dkv", "dukui/dukui", "dukui/dukui-driver", "dukui/dukui-macros", "dukui/dukui-platform", "dukui/dukui-render", "dukui/dukui-test", "dukui/dukui-text", "dukui/dukui-tokens", "dukui/dukui-tool", "font-index", "fuse-test", "game-kit", "git-https-test", "input", "inputd", "installer", "kerberos", "keymap", "linuxd", "manifest", "meander", "monitoring-test", "mosaic", "netproto", "netservices-test", "nfs", "nfsd", "nukesh", "reading", "report-test", "rubble", "screen-check", "screen-colors", "screen-loan", "session-screens", "sessiond", "slots", "smb", "smbd", "spark-api", "sqlite-test", "sshd", "std-test", "suits", "supplies", "sysapi", "system-release", "systools", "terminal", "tls-test", "touchpad", "tuf", "window-frame", "window-pointers", "window-protocols", "window-test", "windowd", "zappers"]
+members = ["accounts", "acl", "aids", "audio", "authenticode", "catalog-repo", "consent", "consoled", "desktop-reader", "disk", "display", "display-pattern", "display-test", "dkv", "dukui/dukui", "dukui/dukui-driver", "dukui/dukui-gallery", "dukui/dukui-macros", "dukui/dukui-platform", "dukui/dukui-render", "dukui/dukui-test", "dukui/dukui-text", "dukui/dukui-tokens", "dukui/dukui-tool", "font-index", "fuse-test", "game-kit", "git-https-test", "input", "inputd", "installer", "kerberos", "keymap", "linuxd", "manifest", "meander", "monitoring-test", "mosaic", "netproto", "netservices-test", "nfs", "nfsd", "nukesh", "reading", "report-test", "rubble", "screen-check", "screen-colors", "screen-loan", "session-screens", "sessiond", "slots", "smb", "smbd", "spark-api", "sqlite-test", "sshd", "std-test", "suits", "supplies", "sysapi", "system-release", "systools", "terminal", "tls-test", "touchpad", "tuf", "window-frame", "window-pointers", "window-protocols", "window-test", "windowd", "zappers"]
 
 [workspace.package]
 # Keep in step with the root Cargo.toml (a unit test of ob checks it).
@@ -84,7 +84,10 @@ used_underscore_binding = "warn"
 # patch there, before any Cargo command it runs on the programs; run
 # `./ob crates` before Cargo commands of your own.
 [patch.crates-io]
+simplecss = { path = "patched/simplecss-0.2.2" }
 smithay = { path = "patched/smithay-0.7.0" }
+tiny-skia = { path = "patched/tiny-skia-0.12.0" }
+usvg = { path = "patched/usvg-0.50.0" }
 vello_common = { path = "patched/vello_common-0.5.0" }
 vello_cpu = { path = "patched/vello_cpu-0.5.0" }
 

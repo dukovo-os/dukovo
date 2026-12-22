@@ -271,9 +271,62 @@ fn a_scroll_past_the_rows_recorded_asks_for_more_and_shows_the_rows_it_has() {
     set(&mut composer, LIST, list(600..1_600, 8_000));
     let sampled = frame(&mut composer, FRAME, Mode::Layers, &mut buffer);
     assert!(sampled.wants.is_empty());
+    // Rows are asked for again only once a part of those ahead is missing.
+    jump(&mut composer, LIST, Property::Scroll, 870.0);
+    assert!(frame(&mut composer, 2 * FRAME, Mode::Layers, &mut buffer).wants.is_empty());
+    jump(&mut composer, LIST, Property::Scroll, 820.0);
+    let sampled = frame(&mut composer, 3 * FRAME, Mode::Layers, &mut buffer);
+    assert_eq!(sampled.wants, [(LIST, 564..1_376)]);
+    jump(&mut composer, LIST, Property::Scroll, 900.0);
+    frame(&mut composer, 4 * FRAME, Mode::Layers, &mut buffer);
     let content = stripes(200, &(600..1_600));
     let view = PixelRect { x: 0, y: 0, width: 200, height: 300 };
     assert!(buffer == reference(&composer.base, &[scene_at(&content, (0, 600 - 900), Some(view))]));
+}
+
+#[test]
+fn a_scroll_shorter_than_the_screen_asks_for_no_more_rows_than_a_view_each_side() {
+    // The UI thread records a view before and after the one that shows.
+    let mut composer = composer();
+    composer.set_reach(1_080);
+    set(&mut composer, LIST, list(600..1_500, 8_000));
+    jump(&mut composer, LIST, Property::Scroll, 900.0);
+    let mut buffer = blank();
+    assert!(frame(&mut composer, 0, Mode::Layers, &mut buffer).wants.is_empty());
+    while composer.make_next(renderer(), &CallingThread) {}
+    assert!(!composer.lacking());
+}
+
+#[test]
+fn a_shift_moves_a_scroll_and_the_motion_it_is_in_and_changes_neither_its_speed_nor_its_end() {
+    let coast = Change::Animate {
+        layer: LIST,
+        property: Property::Scroll,
+        motion: Motion::Coast(Coast::new(0.325)),
+        target: 0.0,
+        velocity: Some(4_000.0),
+    };
+    let shift = Change::Shift { layer: LIST, property: Property::Scroll, by: 60.0 };
+    let offsets = |shifted: bool| {
+        let mut composer = composer();
+        set(&mut composer, LIST, list(0..6_000, 6_000));
+        composer.apply(coast.clone(), 0);
+        (0..200_u64)
+            .map(|at| {
+                if shifted && at == 10 {
+                    composer.apply(shift.clone(), at * FRAME);
+                }
+                composer.sample(at * FRAME);
+                composer.layers[&LIST].value(Property::Scroll)
+            })
+            .collect::<Vec<f64>>()
+    };
+    let (plain, shifted) = (offsets(false), offsets(true));
+    for (at, (plain, shifted)) in plain.iter().zip(&shifted).enumerate() {
+        let by = if at < 10 { 0.0 } else { 60.0 };
+        assert!((shifted - plain - by).abs() < 1e-9, "frame {at}: {plain} and {shifted}");
+    }
+    assert_eq!(shifted[199], 1_300.0 + 60.0);
 }
 
 #[test]
@@ -422,6 +475,29 @@ fn flat_frames_make_no_layer_and_the_layers_come_between_frames() {
 }
 
 #[test]
+fn a_shown_window_gives_back_the_layers_nobody_sees_and_draws_the_same_after() {
+    let mut composer = composer();
+    for layer in [CARD, MARK] {
+        set(&mut composer, layer, spec((100, 50), squares(Color::rgb8(9, 9, 9), (100, 50))));
+        // Turned, so that it has pixels of its own.
+        jump(&mut composer, layer, Property::Rotation, 0.3);
+    }
+    jump(&mut composer, MARK, Property::Y, 200.0);
+    let mut buffer = blank();
+    frame(&mut composer, 0, Mode::Layers, &mut buffer);
+    let first = buffer.clone();
+    assert_eq!(composer.made(), 2);
+    jump(&mut composer, MARK, Property::Opacity, 0.0);
+    frame(&mut composer, FRAME, Mode::Layers, &mut buffer);
+    composer.trim_unseen();
+    assert_eq!(composer.made(), 1, "the one nobody sees");
+    jump(&mut composer, MARK, Property::Opacity, 1.0);
+    frame(&mut composer, 2 * FRAME, Mode::Layers, &mut buffer);
+    assert_eq!(composer.made(), 2);
+    assert!(buffer == first, "it shows as before");
+}
+
+#[test]
 fn a_turned_layer_has_pixels_of_its_own_even_in_a_flat_frame() {
     let mut composer = composer();
     set(&mut composer, CARD, spec((100, 50), squares(Color::rgb8(9, 9, 9), (100, 50))));
@@ -487,7 +563,10 @@ fn a_value_that_is_not_finite_is_no_change_and_a_huge_one_is_bounded() {
     assert_eq!(composer.layers[&LIST].value(Property::Scroll), 0.0);
     jump(&mut composer, LIST, Property::Scroll, 1.0e300);
     frame(&mut composer, FRAME, Mode::Layers, &mut buffer);
-    assert_eq!(composer.layers[&LIST].value(Property::Scroll), FARTHEST);
+    assert_eq!(composer.layers[&LIST].value(Property::Scroll), f64::from(u32::MAX));
+    jump(&mut composer, LIST, Property::X, 1.0e300);
+    frame(&mut composer, 2 * FRAME, Mode::Layers, &mut buffer);
+    assert_eq!(composer.layers[&LIST].value(Property::X), FARTHEST);
     while composer.make_next(renderer(), &CallingThread) {}
 }
 

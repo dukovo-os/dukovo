@@ -42,6 +42,7 @@ use radix_sync::Once;
 
 use super::{Entry, entry, osc, requester};
 use crate::Arch;
+use crate::fs::disk;
 use crate::ras::{self, Report};
 use crate::sched::{self, Options, Policy, ThreadRef};
 
@@ -114,6 +115,7 @@ pub(super) fn start(entries: &'static [Entry]) {
     for (index, port) in ports.iter().enumerate() {
         roots += usize::from(port.root.is_some());
         contained += usize::from(port.dpc.is_some());
+        disk::set_driver(port.entry.address(), "radix-pcie");
         watch(port, index);
     }
     let functions = entries
@@ -573,6 +575,7 @@ pub(super) fn record(
         kind: Kind::Pcie,
         count: 1,
         dimm: None,
+        package: None,
         part: &Part(address),
         what,
         key,

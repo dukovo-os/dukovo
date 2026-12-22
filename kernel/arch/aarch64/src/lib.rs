@@ -374,8 +374,8 @@ impl Devices for Arch {
 
     fn watchdog_stop() {}
 
-    fn find_smbus(_wait: fn(u64)) -> bool {
-        false
+    fn find_smbus(_wait: fn(u64)) -> Option<radix_hal::PciAddress> {
+        None
     }
 
     fn smbus_transfer(

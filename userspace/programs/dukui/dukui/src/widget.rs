@@ -191,6 +191,12 @@ pub(crate) trait AnyWidget: Any {
         None
     }
 
+    /// What it keeps that the inspector shows of it, each with its name:
+    /// how far it is scrolled, where its cursor is.
+    fn inspect(&self) -> Vec<(&'static str, String)> {
+        Vec::new()
+    }
+
     /// Draws itself in `cx.bounds()`, and its children with
     /// `cx.paint_children`.
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>);
@@ -305,6 +311,12 @@ pub(crate) trait AnyWidget: Any {
         None
     }
 
+    /// Whether a press of the secondary button on it opens a context menu,
+    /// as a finger held on it then does.
+    fn opens_menu(&self) -> bool {
+        false
+    }
+
     /// The window's answer to [`AnyWidget::menu_ask`]: the menu's entries
     /// with the standard commands settled.
     fn menu_give(&mut self, _entries: Vec<menu::Spec>) {}
@@ -318,10 +330,11 @@ pub(crate) trait AnyWidget: Any {
     }
 
     /// For a widget whose rows are dragged, as a list's: the keys of the
-    /// rows a drag from `point` takes, with their type hidden as the
+    /// rows a drag of `part`, the path `drag_part` gave for the press or
+    /// where its node is by now, takes, with their type hidden as the
     /// list's `Keys` are, which its `.drag` method is given. None drags
     /// the whole element.
-    fn drag_keys(&self, _point: crate::layout::Point) -> Option<Rc<dyn Any>> {
+    fn drag_keys(&self, _part: &[usize]) -> Option<Rc<dyn Any>> {
         None
     }
 

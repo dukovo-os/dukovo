@@ -16,6 +16,14 @@ use syn::spanned::Spanned;
 
 use crate::fluent::Messages;
 
+/// Where code about `part` of the macro's input stands. An error points at
+/// that part, but the names in the code are the macro's own: a type that a
+/// `macro_rules!` macro was given does not see them from where it was
+/// written.
+pub(crate) fn site(part: &impl Spanned) -> Span {
+    part.span().resolved_at(Span::call_site())
+}
+
 /// The crate a macro expands in: what its English Fluent files hold, and
 /// the name `dukui::library!` gives it, if it is a library.
 pub(crate) struct Context {

@@ -26,6 +26,7 @@ pub mod consent;
 pub mod frame_clock;
 pub mod global_shortcuts;
 pub mod look;
+pub mod power;
 pub mod reader;
 pub mod session;
 pub mod test_input;

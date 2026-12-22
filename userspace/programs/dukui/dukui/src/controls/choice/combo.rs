@@ -44,6 +44,9 @@ use crate::window_tree::env::{Direction, Env};
 const ARROW: f64 = 20.0;
 const ACROSS: f64 = 8.0;
 
+/// How many of the longest choices are measured for the box's width.
+const MEASURED: usize = 8;
+
 /// How long a pause ends what the person typed to find a choice.
 const TYPING: Duration = Duration::from_secs(1);
 
@@ -291,8 +294,13 @@ impl ComboWidget {
     fn lay_out_closed(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
         let style = TextStyle::body();
         let height = control_height(cx.inherited.tokens, cx.control_size());
-        let longest = self.words.iter().max_by_key(|words| words.chars().count());
-        let natural = longest.map_or(0.0, |words| cx.line(words, &style, None).size().width);
+        // The widest is among those with the most characters: a list of
+        // hundreds is not laid out whole for the box that shows one.
+        let mut longest: Vec<&String> = self.words.iter().collect();
+        longest.sort_by_key(|words| std::cmp::Reverse(words.chars().count()));
+        longest.truncate(MEASURED);
+        let widths = longest.into_iter().map(|words| cx.line(words, &style, None).size().width);
+        let natural = widths.fold(0.0, f64::max);
         let least = cx.token_size("control-size.button-width");
         let width = (natural + 2.0 * ACROSS + ARROW).max(least);
         let size = room.fit(Size::new(width, height));
@@ -308,7 +316,8 @@ impl ComboWidget {
 
     fn rows(&self, light: &Light) -> Vec<Row> {
         if self.words.is_empty() {
-            return vec![Row { words: self.nothing.clone(), icon: None, lit: false, held: false }];
+            let words = self.nothing.clone();
+            return vec![Row { words, icon: None, lit: false, held: false, place: None }];
         }
         (light.top..self.words.len().min(light.top + ROWS))
             .map(|at| Row {
@@ -316,6 +325,7 @@ impl ComboWidget {
                 icon: None,
                 lit: at == light.at,
                 held: self.kind.chosen == Some(at),
+                place: Some((at + 1, self.words.len())),
             })
             .collect()
     }

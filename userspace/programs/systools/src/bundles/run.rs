@@ -90,8 +90,9 @@ pub const ARCH: Arch = Arch::X86_64;
 /// system's own, read-only, and the devices every program has, with the
 /// folder of the file that makes memory files with no name (ADR 0851),
 /// which a window's pixels are shared in. It has no `/devices/shm`,
-/// where it would find other programs' files by their names. A place
-/// this system lacks is left out.
+/// where it would find other programs' files by their names. Whether the
+/// machine has a network every app may know, and netd's file of it says no
+/// more (ADR 1174). A place this system lacks is left out.
 #[cfg_attr(not(target_os = "radix"), allow(dead_code))]
 pub const ALWAYS: &[(&str, bool)] = &[
     ("/system/commands", false),
@@ -99,6 +100,7 @@ pub const ALWAYS: &[(&str, bool)] = &[
     ("/system/resources", false),
     ("/system/settings", false),
     ("/system/live/notify", false),
+    ("/system/live/network", false),
     ("/processes", false),
     ("/kernel", false),
     ("/devices/null", true),

@@ -16,10 +16,13 @@
 //! moves a page toward the press. While the thumb is dragged, the label
 //! of the place it is at shows beside it.
 
+use std::collections::HashMap;
+
 use dukui_render::layer::Track;
 use dukui_tokens::Token;
 
 use crate::Text;
+use crate::key::ElementKey;
 use crate::layout::{Bar, Point, Rect, RoundedRect, Size};
 use crate::render::{Follower, Follows, Painter};
 use crate::widget::{EventCx, Handled, PaintCx, PointerButton, PointerEvent, PointerPhase};
@@ -44,6 +47,10 @@ const TICK_PLACE: f64 = 4.0;
 pub(crate) struct Marks {
     /// The marks the app gave, in its order.
     pub(crate) given: Vec<Mark>,
+    /// Where the item of each key the marks name is, none for one the
+    /// items lack. Kept from one read of the items to the next, so that a
+    /// change costs what it changed and not a look through every item.
+    places: HashMap<ElementKey, Option<usize>>,
     /// Where the reader's menu leaves what it picks.
     pub(crate) jumps: Jumps,
     /// How far down the thumb the pointer is while the thumb is dragged.
@@ -86,7 +93,7 @@ impl ListWidget {
                 return Some((fraction.clamp(0.0, 1.0) * self.entries.total(), 0.0));
             }
             MarkPlace::Fraction(_) => return None,
-            MarkPlace::Key(key) => self.source.position(snapshot, key)?,
+            MarkPlace::Key(key) => (*self.marks.places.get(key)?)?,
             MarkPlace::Line(line) => (*line < snapshot.len).then_some(*line)?,
         };
         let shown = Entry::Item(item);
@@ -95,6 +102,27 @@ impl ListWidget {
             self.entries.index_of(Entry::Header(section))
         })?;
         Some((self.entries.top(at), self.entries.height(at)))
+    }
+
+    /// Finds where the items the marks name are. With `read_again` the
+    /// items are those of a new snapshot, which each place found before
+    /// follows; else only keys no mark named before are looked up.
+    pub(crate) fn find_marked(&mut self, read_again: bool) {
+        let Some(snapshot) = &self.snapshot else { return };
+        let mut before = std::mem::take(&mut self.marks.places);
+        for mark in &self.marks.given {
+            let MarkPlace::Key(key) = &mark.place else { continue };
+            if self.marks.places.contains_key(key) {
+                continue;
+            }
+            let place = match before.remove(key) {
+                Some(place) if !read_again => place,
+                Some(Some(was)) => self.source.position_since(snapshot, key, was),
+                Some(None) => self.source.position_if_arrived(snapshot, key),
+                None => self.source.position(snapshot, key),
+            };
+            self.marks.places.insert(key.clone(), place);
+        }
     }
 
     /// The marks that have a place in the list now, each with its content

@@ -462,6 +462,24 @@ fn the_same_request_gives_the_kept_layout() {
 }
 
 #[test]
+fn a_trim_keeps_only_the_layouts_something_shows() {
+    let shaper = Shaper::new(Fonts::for_tests());
+    let lay = |text: &str| shaper.layout(text, &TextStyle::body(), &Options::default(), None, 1.0);
+    let shown = lay("On the screen");
+    let alone = shaper.cached_bytes();
+    assert_eq!(alone.1, 0);
+    lay("Scrolled away");
+    let (all, unshown) = shaper.cached_bytes();
+    assert!(unshown > 0 && all == alone.0 + unshown);
+    shaper.trim();
+    assert_eq!(shaper.cached_bytes(), alone);
+    assert!(Arc::ptr_eq(&shown, &lay("On the screen")));
+    drop(shown);
+    shaper.trim();
+    assert_eq!(shaper.cached_bytes(), (0, 0));
+}
+
+#[test]
 fn the_cache_keeps_to_its_budget() {
     const BUDGET: usize = 16 << 10;
     let shaper = Shaper::with_cache_bytes(Fonts::for_tests(), BUDGET);
@@ -472,16 +490,16 @@ fn the_cache_keeps_to_its_budget() {
     let mut last = Arc::clone(&first);
     for text in &texts[1..] {
         last = shaper.layout(text, &style, &options, None, 1.0);
-        assert!(shaper.cached_bytes() <= BUDGET);
+        assert!(shaper.cached_bytes().0 <= BUDGET);
     }
-    assert!(shaper.cached_bytes() > BUDGET / 2);
+    assert!(shaper.cached_bytes().0 > BUDGET / 2);
     assert!(Arc::ptr_eq(&last, &shaper.layout(&texts[199], &style, &options, None, 1.0)));
     assert!(!Arc::ptr_eq(&first, &shaper.layout(&texts[0], &style, &options, None, 1.0)));
     // A layout larger than the whole budget is given but not kept.
     let long = "word ".repeat(2000);
     let laid = shaper.layout(&long, &style, &options, None, 1.0);
     assert!(laid.bytes() > BUDGET);
-    assert!(shaper.cached_bytes() <= BUDGET);
+    assert!(shaper.cached_bytes().0 <= BUDGET);
     assert!(!Arc::ptr_eq(&laid, &shaper.layout(&long, &style, &options, None, 1.0)));
 }
 

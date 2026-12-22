@@ -22,7 +22,7 @@ use radix_bpf::{INSTRUCTION, Input, Instruction, MAX_INSTRUCTIONS, Program, Secc
 struct Frame<'a>(&'a [u8]);
 
 impl Input for Frame<'_> {
-    fn len(&self) -> u32 {
+    fn length(&self) -> u32 {
         u32::try_from(self.0.len()).unwrap_or(u32::MAX)
     }
 

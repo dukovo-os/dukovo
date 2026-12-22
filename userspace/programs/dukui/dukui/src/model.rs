@@ -16,7 +16,7 @@ use crate::context;
 use crate::cx::{CxCore, ModelCx};
 use crate::ids::ModelId;
 use crate::subscription::{ErasedSubscription, Subscriptions};
-use crate::{CommandState, ModelCommands};
+use crate::{CommandState, ModelCommands, TrimLevel};
 
 /// Plain data with commands of its own and a `run`: a component without a
 /// view, which several components read.
@@ -38,6 +38,14 @@ pub trait Model: Sized + 'static {
     /// otherwise.
     fn subscriptions(&self) -> Subscriptions<Self::Command> {
         Subscriptions::none()
+    }
+
+    /// Gives memory back, as `level` asks: caches and other things that
+    /// can be made again, and nothing the person made or chose. Views that
+    /// read the model are built again after it. Gives nothing back unless
+    /// this says otherwise.
+    fn trim(&mut self, level: TrimLevel) {
+        let _ = level;
     }
 
     /// Called once: for the app's one model when the app starts, before
@@ -62,8 +70,10 @@ pub trait Model: Sized + 'static {
 impl<T: Model> Declare<T> {
     /// Says the model names every key it changes with `cx.touched(key)`,
     /// and `cx.touched_all()` when everything may have changed: a command
-    /// that names no key then changed nothing, and its `changes` and
-    /// `changed_keys` subscribers hear nothing.
+    /// that names no key then changed nothing. Its `changes` and
+    /// `changed_keys` subscribers hear nothing, and no view that reads the
+    /// model is described again, so a command that changes anything a view
+    /// shows, such as why a save failed, names a key too.
     pub fn reports_touched(&mut self) -> &mut Declare<T> {
         self.reports_touched = true;
         self
@@ -190,10 +200,14 @@ pub(crate) trait AnyModel: 'static {
     fn command_state(&self, command: &dyn AnyCommand) -> CommandState;
     fn subscriptions(&self) -> Vec<ErasedSubscription>;
     fn start(&self, core: CxCore) -> CxCore;
+    fn trim(&self, level: TrimLevel);
     /// The commands of its group a key reaches without an offer.
     fn keyed(&self) -> Vec<crate::command::ErasedKeyed>;
     /// The type of its command group, which a test's `run` is sent by.
     fn group(&self) -> std::any::TypeId;
+    /// `command` as one of its group, if the group has it.
+    #[cfg(any(test, feature = "unstable-dynamic"))]
+    fn read_command(&self, command: &crate::dynamic::Command) -> Option<crate::command::Read>;
 }
 
 impl<T: Model> ModelCell<T> {
@@ -240,6 +254,10 @@ impl<T: Model> AnyModel for ModelCell<T> {
         }
     }
 
+    fn trim(&self, level: TrimLevel) {
+        self.state_mut().trim(level);
+    }
+
     fn subscriptions(&self) -> Vec<ErasedSubscription> {
         self.state().subscriptions().erase(self.type_name())
     }
@@ -256,5 +274,10 @@ impl<T: Model> AnyModel for ModelCell<T> {
 
     fn group(&self) -> std::any::TypeId {
         std::any::TypeId::of::<T::Command>()
+    }
+
+    #[cfg(any(test, feature = "unstable-dynamic"))]
+    fn read_command(&self, command: &crate::dynamic::Command) -> Option<crate::command::Read> {
+        crate::command::read::<T::Command>(command)
     }
 }

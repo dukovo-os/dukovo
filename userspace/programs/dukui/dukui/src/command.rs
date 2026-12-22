@@ -21,6 +21,8 @@ use std::fmt;
 use std::ops::{Bound, RangeBounds, RangeInclusive};
 use std::rc::Rc;
 
+use serde::{Deserializer, Serializer, ser};
+
 use crate::Text;
 
 /// A group of commands: an enum whose variants are a component's or a
@@ -49,9 +51,10 @@ pub trait Commands: Clone + fmt::Debug + PartialEq + Send + 'static {
     }
 
     /// Whether the value it carries lies within its `#[command(range =
-    /// ..)]`: the runtime refuses one outside it, or one that is not a
-    /// number, from every sender, a screen reader and a client as well as
-    /// a control. The derive writes it for a group with a range.
+    /// ..)]`, and no number it carries is NaN, which equals nothing: the
+    /// runtime refuses it otherwise, from every sender, a screen reader and
+    /// a client as well as a control. An internal command may carry NaN.
+    /// `#[derive(Commands)]` writes it.
     #[doc(hidden)]
     fn in_range(&self) -> bool {
         true
@@ -65,6 +68,27 @@ pub trait Commands: Clone + fmt::Debug + PartialEq + Send + 'static {
     /// `#[derive(Commands)]` writes it for a group with a range.
     #[doc(hidden)]
     fn value_range(&self) -> Option<RangeInclusive<f64>> {
+        None
+    }
+
+    /// Hands the command's arguments to `to`, as the record of their names
+    /// (section 27.5 of the design). An internal command never leaves the
+    /// app, so it has none to give. `#[derive(Commands)]` writes it.
+    #[doc(hidden)]
+    fn write_args<S: Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        let _ = to;
+        no_args(self)
+    }
+
+    /// The command `id` of this group, with the arguments that `from`
+    /// holds, or none, before anything is read, when the group has no such
+    /// command or keeps it internal. `#[derive(Commands)]` writes it.
+    #[doc(hidden)]
+    fn read_args<'de, D: Deserializer<'de>>(id: &str, from: D) -> Option<Result<Self, D::Error>>
+    where
+        Self: Sized,
+    {
+        let _ = (id, from);
         None
     }
 
@@ -273,6 +297,18 @@ impl<C: Commands> AnyCommand for C {
     }
 }
 
+/// A command given by its ID, read as one of a group that is not known
+/// where it is sent, or why its arguments are not the command's.
+#[cfg(any(test, feature = "unstable-dynamic"))]
+pub(crate) type Read = Result<Box<dyn AnyCommand>, crate::dynamic::DecodeError>;
+
+/// `command` as one of the group `C`, if the group has it.
+#[cfg(any(test, feature = "unstable-dynamic"))]
+pub(crate) fn read<C: Commands>(command: &crate::dynamic::Command) -> Option<Read> {
+    let read = command.read::<C>()?;
+    Some(read.map(|command| Box::new(command) as Box<dyn AnyCommand>))
+}
+
 impl fmt::Debug for dyn AnyCommand {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.fmt_command(f)
@@ -285,6 +321,14 @@ impl fmt::Debug for dyn AnyCommand {
 /// `note-set-pinned`).
 pub(crate) fn label_message(command: &dyn AnyCommand) -> Text {
     command.message().unwrap_or_else(|| Text::message(command.id().replace('.', "-")))
+}
+
+/// The label of `command`, which names its control; none for an internal
+/// command without a message, which has no label: the view names the
+/// control that sends it, as a password's field (section 9.2).
+pub(crate) fn control_label(command: &dyn AnyCommand) -> Option<Text> {
+    let unlabeled = command.attributes().internal && command.message().is_none();
+    (!unlabeled).then(|| label_message(command))
 }
 
 /// Takes the command of group `C` out of `command`.
@@ -416,6 +460,15 @@ pub fn debug_field<T: CommandField>(field: &T) -> &dyn fmt::Debug {
 #[doc(hidden)]
 pub fn eq_field<T: CommandField>(left: &T, right: &T) -> bool {
     left == right
+}
+
+/// The answer of [`Commands::write_args`] for an internal command.
+#[doc(hidden)]
+pub fn no_args<C: Commands, T, E: ser::Error>(command: &C) -> Result<T, E> {
+    Err(E::custom(format_args!(
+        "`{}` is internal, so it has no form outside the app",
+        command.id()
+    )))
 }
 
 /// The debug build's panic, or the release build's log line, for

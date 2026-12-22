@@ -151,6 +151,10 @@ pub(crate) fn describe(
     let modifiers = &node.modifiers;
     if let Some(name) = &modifiers.accessible_name {
         written.set_name(name.clone());
+        // A container that the view names is a group of what it holds.
+        if written.role().is_none() {
+            written.set_role(Role::Group);
+        }
     }
     if let Some(description) = modifiers.description.as_ref().filter(|_| !written.is_row()) {
         written.set_description(description.clone());

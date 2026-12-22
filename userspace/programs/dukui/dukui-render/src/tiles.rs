@@ -223,6 +223,19 @@ impl Renderer {
         Self { level, spare: Mutex::new(Vec::new()), glyphs: GlyphCache::new(level) }
     }
 
+    /// The bytes of the glyphs' coverage it keeps.
+    #[must_use]
+    pub fn glyph_bytes(&self) -> usize {
+        self.glyphs.bytes()
+    }
+
+    /// Gives back the glyphs' coverage and the tiles' scratch, which the
+    /// next frame makes again, as when memory is low.
+    pub fn trim(&self) {
+        self.glyphs.trim();
+        self.spare.lock().unwrap_or_else(PoisonError::into_inner).clear();
+    }
+
     /// Draws `scene` into `target` over the tiles `damage` touches (all of
     /// them where it is `None`), replacing those tiles' pixels.
     pub fn draw(

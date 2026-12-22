@@ -29,6 +29,7 @@
 //! the programs run: there it calls Linux's C library, and the kernel's
 //! own calls fail with no_such_syscall.
 
+pub mod clock;
 pub mod deadline;
 pub mod device;
 pub mod dir;
@@ -56,6 +57,7 @@ pub mod text;
 pub mod time;
 pub mod users;
 pub mod volatile;
+pub mod watch;
 
 use std::ffi::CString;
 use std::io;

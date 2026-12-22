@@ -36,7 +36,7 @@ use startup_image::modules::{self, FileRef, Module, Modules};
 use startup_image::pe;
 use startup_image::request;
 use system_release::list::{Entry, FORMAT, Kind, Release};
-use update_fuzz::{canary_report, root, root_of_version, snapshot, targets, timestamp};
+use update_fuzz::{canary_report, root, root_of_version, snapshot, targets, timestamp, value};
 
 /// The test keys of `tools/test-keys/secure-boot/`, which `ob` signs
 /// test builds with.
@@ -678,6 +678,17 @@ fn main() {
     ] {
         put("dukui-clipboard", name, seed);
     }
+
+    // dukui-value: a byte that picks the command, then its arguments.
+    for (first, command) in (0_u8..).zip(value::seeds()) {
+        let name = command.id().trim_start_matches("fuzz.").to_owned();
+        put("dukui-value", &name, &[&[first], command.args()].concat());
+    }
+    // A tag to skip before the value of a field no reader knows, one that
+    // names the version it needs, and a list that says it is longer.
+    put("dukui-value", "skipped-tag", b"\x00\xa1\x61x\xda\x54\x74\x00\x01\x07");
+    put("dukui-value", "needed-tag", b"\x00\xa1\x61x\xda\x54\x75\x01\x04\x07");
+    put("dukui-value", "long-list", b"\x01\xa1\x65value\x9b\xff\xff\xff\xff\xff\xff\xff\xff\x01");
 
     put("font-index", "empty", &Index::default().write());
     let faces = TEST_FONTS

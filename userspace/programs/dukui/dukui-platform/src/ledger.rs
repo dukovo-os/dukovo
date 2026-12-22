@@ -17,7 +17,7 @@
 use std::ops::Range;
 
 use crate::Rect;
-use crate::present::{LARGEST, stride_of};
+use crate::present::{Held, LARGEST, stride_of};
 
 /// The most buffers a window has: two, and a third while the window
 /// server holds both.
@@ -292,11 +292,18 @@ impl Ledger {
         self.entries[slot].map(|entry| entry.shape)
     }
 
-    /// How many buffers are made, and the bytes of their memory.
+    /// The buffers a window with this ledger holds, beside a picture of
+    /// `picture` bytes.
     #[must_use]
-    pub fn made(&self) -> (usize, u64) {
-        let entries = self.entries.iter().flatten();
-        (entries.clone().count(), entries.map(|entry| entry.shape.memory as u64).sum())
+    pub(crate) fn made(&self, picture: u64) -> Held {
+        let made = self.entries.iter().flatten();
+        let bytes = |entry: &Entry| entry.shape.memory as u64;
+        Held {
+            buffers: made.clone().count(),
+            bytes: made.clone().map(bytes).sum::<u64>() + picture,
+            free: made.filter(|entry| !entry.held).map(bytes).sum(),
+            picture,
+        }
     }
 }
 
@@ -375,7 +382,7 @@ mod tests {
         let (second, _) = frame(&mut ledger, &shape, &[]);
         assert_ne!(first, second);
         let (third, _) = frame(&mut ledger, &shape, &[]);
-        assert_eq!(ledger.made().0, 3);
+        assert_eq!(ledger.made(0).buffers, 3);
         assert_eq!(ledger.choose(&shape), Choice::Wait);
         ledger.released(first);
         assert_eq!(ledger.choose(&shape), Choice::Use(first));
@@ -481,9 +488,11 @@ mod tests {
         ledger.caught_up(spare);
         assert_eq!(ledger.behind(spare), 0..0);
         assert_eq!(ledger.free(), [spare]);
-        assert_eq!(ledger.made(), (2, 2 * shape.memory as u64));
+        let memory = shape.memory as u64;
+        let held = Held { buffers: 2, bytes: 2 * memory + 7, free: memory, picture: 7 };
+        assert_eq!(ledger.made(7), held);
         ledger.dropped(spare);
-        assert_eq!(ledger.made().0, 1);
+        assert_eq!(ledger.made(0).buffers, 1);
         assert_eq!(ledger.newest(), Some(shown));
     }
 }

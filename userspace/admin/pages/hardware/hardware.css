@@ -45,5 +45,9 @@
 .hw .tbl tr.hw-grp th { background: var(--page); color: var(--muted); font-weight: 600; }
 @media (max-width: 480px) {
   .hw .tbl.stack tr.hw-grp { display: block; border: 0; padding: 0; margin: .571rem .571rem 0; background: none; }
+  .hw .tbl.stack caption { display: block; }
   .hw .tbl.stack tr.hw-grp th { display: block; padding: .286rem .571rem; border: 0; }
 }
+.hw-host > .card { height: 100%; }
+.hw-row { cursor: pointer; }
+.hw-record pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: .857rem; }

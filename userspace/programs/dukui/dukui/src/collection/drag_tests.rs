@@ -418,6 +418,33 @@ fn a_tree_drops_on_a_row_and_between_rows() {
 }
 
 #[test]
+fn a_drop_past_the_last_row_of_a_folder_goes_on_the_folder() {
+    let mut app = Shelves::showing(Shown::Tree);
+    app.click(Role::TreeItem, "Alpha");
+    app.press("Right");
+    let at = down_row(&mut app, Role::TreeItem, "Delta", 0.9);
+    hold(&mut app, Role::TreeItem, "Bravo", at);
+    release(&mut app, at);
+    // Before Bravo, the next row, would be beside Alpha, not in it.
+    assert_eq!(dropped()[0].place::<u32, ()>(), Place::On(1));
+    let heard = said(&mut app);
+    assert!(heard.iter().any(|words| words == "Moved 1 item to Alpha"), "{heard:?}");
+}
+
+#[test]
+fn a_cell_in_the_selection_carries_the_whole_selection() {
+    let mut app = Shelves::showing(Shown::Grid);
+    app.click(Role::GridCell, "Alpha");
+    app.click_with(Role::GridCell, "Charlie", Modifiers::CTRL);
+    let to = app.middle_of(Role::GridCell, "Bravo");
+    hold(&mut app, Role::GridCell, "Alpha", to);
+    release(&mut app, to);
+    assert_eq!(keys_of(&dropped()[0]), [1, 3]);
+    let heard = said(&mut app);
+    assert!(heard.iter().any(|words| words == "Moved 2 items to Bravo"), "{heard:?}");
+}
+
+#[test]
 fn a_drop_on_a_grid_cell_is_on_the_item_in_it() {
     let mut app = Shelves::showing(Shown::Grid);
     let to = app.middle_of(Role::GridCell, "Bravo");

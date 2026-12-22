@@ -682,8 +682,9 @@ _target/userspace/_).
 	verifiers (ADR 0536), of the boot manager's readers (ADR 0960), of
 	Secure Boot's signatures (ADR 0966), of linuxd's netlink requests
 	(ADR 0621), of Hull's seccomp profiles (ADR 0637), of DukUI's
-	pictures (ADR 1051), of the system's font index, of DukUI's message
-	formatting and of its shortcuts, in
+	pictures (ADR 1051) and of what its commands carry (ADR 1023), of the
+	system's font index, of DukUI's message formatting, of its shortcuts
+	and of what it pastes, in
 	_userspace/programs/fuzz_: *release-list*, *tuf-root*, *tuf-targets*,
 	*tuf-snapshot*, *tuf-timestamp*, *rollout*, *advisories*,
 	*canary-report*, *slot-state*, *fatmap-locate* (a FAT volume of 512-byte
@@ -695,7 +696,9 @@ _target/userspace/_).
 	*seccomp-profile* (Hull's seccomp profile compiler),
 	*color-profile* (the ICC profile of a DukUI picture, converted to sRGB),
 	*dukui-image* (a picture file DukUI decodes: PNG, JPEG, GIF, WebP or
-	SVG),
+	SVG), *dukui-value* (a command sent by its ID, with its arguments
+	encoded), *dukui-clipboard* (what another program put on the
+	clipboard),
 	*font-index* (the index of the system's fonts that text is set in),
 	*fluent-args* (a Fluent file and the arguments a DukUI message is
 	formatted with), *shortcut-parse* (a command's shortcut or two-chord

@@ -262,6 +262,11 @@ impl Function {
         self.address
     }
 
+    /// Its configuration space, to [`Function::attach`] it by later.
+    pub fn config(&self) -> &Mmio {
+        &self.config
+    }
+
     /// Its vendor ID.
     pub fn vendor_id(&self) -> u16 {
         self.read16(VENDOR_ID)

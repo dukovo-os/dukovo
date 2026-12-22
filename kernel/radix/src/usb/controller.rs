@@ -366,6 +366,7 @@ pub fn run(index: usize) {
         super::looked();
         return;
     };
+    crate::fs::disk::set_driver(start.address, "radix-xhci");
     let ports = controller.xhci.info().ports;
     for port in 1..=ports {
         controller.port_changed(port);

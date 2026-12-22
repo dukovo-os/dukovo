@@ -9,9 +9,10 @@
 //! its own protocol is here too (`dukovo_reader_v1`, ADR 0881), and so
 //! are hearing the person's look (`dukovo_look_v1`, ADR 1024) and when
 //! a window's frames must arrive (`dukovo_frame_clock_v1`, ADR 1078),
-//! and proposing shortcuts that work from anywhere
-//! (`dukovo_global_shortcuts_v1`, ADR 1087), and a terminal's word of
-//! the shell each Enter went to (`dukovo_typed_v1`).
+//! proposing shortcuts that work from anywhere
+//! (`dukovo_global_shortcuts_v1`, ADR 1087), a terminal's word of the
+//! shell each Enter went to (`dukovo_typed_v1`), and hearing of the
+//! machine's power (`dukovo_power_v1`, ADR 1183).
 //! actionsd's side of `dukovo_consent_v1` (ADR 1048) is in
 //! `client/consent.rs`, and a test program's side of
 //! `dukovo_test_input_v1` (ADR 1039) in `client/test_input.rs`.
@@ -42,12 +43,14 @@ use crate::title_bar::{self, Mode, Scheme, bar};
 
 mod consent;
 mod global_shortcuts;
+mod power;
 mod session_object;
 mod test_input;
 mod typed;
 
 pub use consent::{Card as ConsentCard, CardTold, Consent, Told as ConsentTold};
 pub use global_shortcuts::{GlobalShortcuts, Told as ShortcutTold};
+pub use power::{Power, Told as PowerTold};
 pub use session_object::{Session, Told as SessionTold};
 pub use test_input::{TestInput, TextInputSaid, TreeSaid, WindowSaid, WindowsSaid};
 pub use typed::TypedEnter;

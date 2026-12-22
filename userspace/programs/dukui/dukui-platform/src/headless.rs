@@ -1123,9 +1123,7 @@ impl Presenter for HeadlessPresenter {
 
     fn held(&self, window: WindowId) -> Held {
         let screen = locked(&self.screen);
-        let Some(glass) = screen.windows.get(&window) else { return Held::default() };
-        let (buffers, bytes) = glass.ledger.made();
-        Held { buffers, bytes, picture: false }
+        screen.windows.get(&window).map_or_else(Held::default, |glass| glass.ledger.made(0))
     }
 
     fn forget(&mut self, window: WindowId) {
@@ -1611,7 +1609,7 @@ mod tests {
         assert!(presenter.spare(window).unwrap().is_none(), "the spare is free and whole");
         assert_eq!(presenter.canvas(window, 2, 2).unwrap().unwrap().behind, 0..0);
         presenter.free_spare(window);
-        assert_eq!(presenter.held(window), Held { buffers: 1, bytes: 4096, picture: false });
+        assert_eq!(presenter.held(window), Held { buffers: 1, bytes: 4096, free: 0, picture: 0 });
         presenter.configured(window, 7).unwrap();
         assert_eq!(platform.acknowledged(window), [7]);
     }

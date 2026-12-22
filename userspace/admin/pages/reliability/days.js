@@ -267,6 +267,7 @@ export async function show(view) {
       changes: listOf(results.changes, (value) => value?.changes),
       dumps: listOf(results.dumps),
       hardware: listOf(results.hardware),
+      memory: results.memory?.state === 'ok' ? results.memory.value : null,
     };
     const unread = [];
     if (sources.starts === null) unread.push('start', 'update');
@@ -349,6 +350,8 @@ export async function show(view) {
       dumps: reads.read('/api/1/dumps', { admin: true }),
       alerts: reads.read('/api/1/alerts/history', { admin: true }),
       hardware: reads.read(HARDWARE_READ),
+      // Only an administrator is told; anyone else has no row for it.
+      memory: reads.read('/api/1/hardware/memory', { admin: true }),
     };
     /** Draws with the result of `promise`, unless the page was left or another read began. */
     const after = (promise, draw) => promise.then((result) => {
@@ -363,8 +366,8 @@ export async function show(view) {
     });
     after(got.dumps, drawCrashes);
     after(got.alerts, drawAlerts);
-    after(Promise.all([got.starts, got.records, got.changes, got.dumps, got.hardware]).then(([a, b, c, d, e]) => ({
-      starts: a, records: b, changes: c, dumps: d, hardware: e,
+    after(Promise.all([got.starts, got.records, got.changes, got.dumps, got.hardware, got.memory]).then(([a, b, c, d, e, f]) => ({
+      starts: a, records: b, changes: c, dumps: d, hardware: e, memory: f,
     })), (results) => drawEvents(buckets, results));
   }
 

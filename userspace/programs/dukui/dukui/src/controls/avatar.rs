@@ -36,7 +36,7 @@ use icu_normalizer::ComposingNormalizerBorrowed;
 use super::look::{contrast, from_start};
 use crate::Text;
 use crate::access::{self, Role};
-use crate::element::{Element, ElementKind, IntoElement, Kind};
+use crate::element::{Element, ElementKind, IntoElement, Kind, MadeAt};
 use crate::format::{self, NameStyle, PersonName};
 use crate::image::{Image, ImageSource, Lookup, Nearness, Shown};
 use crate::render::Painter;
@@ -121,12 +121,21 @@ pub struct Avatar {
     picture: Option<ImageSource>,
     presence: Option<Presence>,
     side: f64,
+    /// Where the app's code made it.
+    made: MadeAt,
 }
 
 /// A person: their picture if there is one, and otherwise their initials.
 #[must_use]
+#[track_caller]
 pub fn avatar(name: &PersonName, picture: impl Into<Option<ImageSource>>) -> Avatar {
-    Avatar { name: name.clone(), picture: picture.into(), presence: None, side: SIDE }
+    Avatar {
+        name: name.clone(),
+        picture: picture.into(),
+        presence: None,
+        side: SIDE,
+        made: MadeAt::here(),
+    }
 }
 
 impl Avatar {
@@ -158,7 +167,8 @@ impl Avatar {
 
 impl<C> IntoElement<C> for Avatar {
     fn into_element(self) -> Element<C> {
-        Element::new(Kind::Widget(Rc::new(People(vec![self]))), Vec::new(), false)
+        let made = self.made;
+        Element::new(Kind::Widget(Rc::new(People(vec![self]))), Vec::new(), false).made(made)
     }
 }
 
@@ -167,15 +177,18 @@ impl<C> IntoElement<C> for Avatar {
 pub struct AvatarStack {
     people: Vec<Avatar>,
     most: usize,
+    /// Where the app's code made it.
+    made: MadeAt,
 }
 
 /// `people` overlapped in a row, the first at the start.
 #[must_use]
+#[track_caller]
 pub fn avatar_stack(people: impl IntoIterator<Item = Avatar>) -> AvatarStack {
     // Past this many a stack is a list, not a stack, and a view that
     // builds more asks for a cost no one sees.
     const CAP: usize = 256;
-    AvatarStack { people: people.into_iter().take(CAP).collect(), most: MOST }
+    AvatarStack { people: people.into_iter().take(CAP).collect(), most: MOST, made: MadeAt::here() }
 }
 
 impl AvatarStack {
@@ -196,6 +209,7 @@ impl AvatarStack {
 
 impl<C> IntoElement<C> for AvatarStack {
     fn into_element(self) -> Element<C> {
+        let made = self.made;
         let shown = self.people.len().min(self.most);
         let left_out = self.people.len() - shown;
         let mut people = self.people;
@@ -205,6 +219,7 @@ impl<C> IntoElement<C> for AvatarStack {
             Vec::new(),
             false,
         )
+        .made(made)
     }
 }
 

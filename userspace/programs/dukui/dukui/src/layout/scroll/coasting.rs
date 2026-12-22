@@ -15,13 +15,19 @@
 //! thread says where the content is, and the offset becomes that. Until
 //! it says where a stop left the content, the fingers' moves are held
 //! back rather than told, so that the content never jumps to where this
-//! reckoned it; they go on from the render thread's place. A list and a
-//! plain scroll both scroll this way, each with its own offset and limit.
+//! reckoned it; they go on from the render thread's place. When the rows
+//! that show move down the content or up it, as when a row above them is
+//! measured, the fingers and the motion go on from their new place
+//! ([`Coasting::shifted`]), and where an end of the content comes nearer,
+//! the motion rests at it ([`Coasting::held_to`]). A list and a plain scroll both scroll this way,
+//! each with its own offset and limit.
 
 use std::cell::Cell;
 use std::time::Duration;
 
-use crate::render::Scrolled;
+use dukui_render::motion::Motion;
+
+use crate::render::{Going, Scrolled};
 use crate::widget::{ScrollDelta, ScrollPhase};
 
 use super::{Kinetic, Released};
@@ -48,16 +54,39 @@ enum Stop {
     Told(f64),
 }
 
+/// How the content changed under a motion that the render thread runs.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Shift {
+    /// How far the rows that show moved along it that the render thread was
+    /// not told yet.
+    due: f64,
+    /// The motion it goes on by and where that rests, which the render
+    /// thread was not told yet, as an end came nearer.
+    held: Option<(Motion, f64)>,
+    /// Whether it changed at all: the motion's arrival may then have
+    /// crossed the news on its way, and say the place before it.
+    any: bool,
+}
+
 /// One axis's coasting scroll, beside its offset.
 #[derive(Debug)]
 pub(crate) struct Coasting {
     kinetic: Kinetic,
+    /// How fast the motion that runs moved the content when it was last
+    /// followed, in logical pixels a second.
+    speed: f64,
     /// The coast or the spring that began when the fingers lifted, which
     /// the next paint hands the render thread.
     released: Cell<Option<Released>>,
     /// A touch's stop of the render thread's coast, from the touch until
     /// the render thread says where the content stopped.
     stop: Cell<Option<Stop>>,
+    /// How the content changed since the motion began, of which the next
+    /// paint tells the render thread the last part.
+    shift: Cell<Shift>,
+    /// When the motion that runs was last followed, or began, in
+    /// nanoseconds.
+    followed: u64,
     /// The scroll the render thread was last told, in device pixels.
     sent: Cell<Option<f64>>,
     /// The device pixels to a logical pixel at the last paint.
@@ -68,8 +97,11 @@ impl Default for Coasting {
     fn default() -> Self {
         Self {
             kinetic: Kinetic::default(),
+            speed: 0.0,
             released: Cell::new(None),
             stop: Cell::new(None),
+            shift: Cell::new(Shift::default()),
+            followed: 0,
             sent: Cell::new(None),
             scale: Cell::new(1.0),
         }
@@ -105,11 +137,16 @@ impl Coasting {
             } else {
                 self.kinetic.rested();
                 self.released.set(None);
+                self.shift.take();
                 (shown + delta).clamp(0.0, limit.max(0.0))
             };
         }
         if scroll.phase() == ScrollPhase::End {
-            self.released.set(self.kinetic.release(shown, limit, time, snap));
+            self.shift.take();
+            self.followed = time;
+            let released = self.kinetic.release(shown, limit, time, snap);
+            self.speed = released.map_or(0.0, |released| released.velocity);
+            self.released.set(released);
             return Moved { offset: shown, handled: true };
         }
         Moved { offset: shown, handled: handled || shown != offset }
@@ -121,16 +158,51 @@ impl Coasting {
     pub(crate) fn stop(&mut self, time: u64) -> Option<f64> {
         let here = self.kinetic.stop(time)?;
         self.released.set(None);
-        self.stop.set(Some(Stop::Due(here)));
+        // The render thread stops the content short of a shift not told.
+        self.stop.set(Some(Stop::Due(here - self.shift.take().due)));
         Some(here)
+    }
+
+    /// The rows that show moved `by` down the content, or the offset was
+    /// set `by` further on: the fingers go on from there, and a motion
+    /// that runs moves with the rows. A stop's place is still the one it
+    /// was told at, and [`Coasting::settled`] adds what the offset moved
+    /// since.
+    pub(crate) fn shifted(&mut self, by: f64) {
+        if by == 0.0 {
+            return;
+        }
+        self.kinetic.shift(by);
+        if let Some(released) = self.released.get() {
+            let (from, target) = (released.from + by, released.target + by);
+            self.released.set(Some(Released { from, target, ..released }));
+        } else if self.kinetic.moving() {
+            let Shift { due, held, .. } = self.shift.get();
+            let held = held.map(|(motion, target)| (motion, target + by));
+            self.shift.set(Shift { due: due + by, held, any: true });
+        }
+    }
+
+    /// The content scrolls to `limit` at most now: a motion that runs rests
+    /// no further than that, nor before the start.
+    pub(crate) fn held_to(&mut self, limit: f64) {
+        let Some(held) = self.kinetic.hold(limit, self.followed) else { return };
+        self.speed = held.velocity;
+        if self.released.get().is_some() {
+            self.released.set(Some(held));
+        } else {
+            let on = Some((held.motion, held.target));
+            self.shift.set(Shift { held: on, any: true, ..self.shift.get() });
+        }
     }
 
     /// How the scroll moved since the last paint, as the render thread is
     /// told it, from the offset the UI thread knows in logical pixels at
     /// `scale` device pixels each: a lift's motion, from where the fingers
     /// left the content if the render thread has it elsewhere; a touch's
-    /// stop; nothing while it follows the render thread's motion or waits
-    /// to hear where a stop left the content; else a jump to the offset.
+    /// stop; while it follows the render thread's motion, how far the rows
+    /// moved under it and where it rests now, or nothing; nothing while it waits to hear where a
+    /// stop left the content; else a jump to the offset.
     pub(crate) fn change(&self, offset: f64, scale: f64) -> Scrolled {
         self.scale.set(scale);
         let device = offset * scale;
@@ -154,6 +226,15 @@ impl Coasting {
             None => {}
         }
         let last = self.sent.replace(Some(device));
+        let shift = self.shift.get();
+        if self.kinetic.moving() && (shift.due != 0.0 || shift.held.is_some()) {
+            self.shift.set(Shift { due: 0.0, held: None, ..shift });
+            let by = shift.due * scale;
+            return match shift.held {
+                Some((motion, target)) => Scrolled::Held { by, motion, target: target * scale },
+                None => Scrolled::Shifted(by),
+            };
+        }
         if self.kinetic.moving() || last == Some(device) {
             return Scrolled::Kept;
         }
@@ -164,10 +245,20 @@ impl Coasting {
     /// nanoseconds, while one runs.
     pub(crate) fn follow(&mut self, now: u64) -> Option<f64> {
         let sample = self.kinetic.sample(now)?;
+        self.followed = now;
         if sample.settled {
             self.kinetic.rested();
         }
+        self.speed = sample.velocity;
         Some(sample.value)
+    }
+
+    /// The motion the content moves on by now, at `scale` device pixels to
+    /// a logical one, for a layer that the render thread has just been
+    /// given and that nothing moves yet.
+    pub(crate) fn going(&self, scale: f64) -> Option<Going> {
+        let (motion, target) = (self.kinetic.motion()?, self.kinetic.target()?);
+        Some(Going { motion, target: target * scale, velocity: self.speed * scale })
     }
 
     /// The render thread's latest motion of the scroll arrived at `value`,
@@ -193,9 +284,14 @@ impl Coasting {
         if self.released.get().is_some() || !self.kinetic.moving() {
             return None;
         }
+        let shift = self.shift.take();
+        let rest = if shift.any { self.kinetic.target().unwrap_or(at) } else { at };
         self.kinetic.rested();
-        self.sent.set(Some(value));
-        Some(at)
+        // The render thread was not told of an end that came nearer, and is
+        // past it: the next paint has it jump there.
+        let there = shift.held.is_none().then_some((rest - shift.due) * self.scale.get());
+        self.sent.set(there);
+        Some(rest)
     }
 
     /// The render thread's layer was made anew, so the next paint tells it
@@ -203,6 +299,7 @@ impl Coasting {
     pub(crate) fn resend(&self) {
         self.sent.set(None);
         self.stop.set(None);
+        self.shift.set(Shift { due: 0.0, held: None, ..self.shift.get() });
     }
 
     /// The render thread is gone, with every motion it was told or was to
@@ -217,6 +314,7 @@ impl Coasting {
     pub(crate) fn rested(&mut self) {
         self.kinetic.rested();
         self.released.set(None);
+        self.shift.take();
         if self.stop.take().is_some() {
             // The render thread has the content where it stopped it.
             self.sent.set(None);
@@ -241,9 +339,9 @@ fn nanos(time: Duration) -> u64 {
 
 #[cfg(test)]
 mod tests {
+    use super::super::kinetic::TIME_CONSTANT;
     use super::*;
     use crate::layout::{Point, Vector};
-    use dukui_render::motion::Motion;
 
     const LIMIT: f64 = 10_000.0;
 
@@ -512,6 +610,142 @@ mod tests {
         assert!(!coasting.moving());
         assert_eq!(coasting.follow(150_000_000), None);
         assert_eq!(coasting.change(at, 1.0), Scrolled::Jumped(at), "the lift is not told");
+    }
+
+    #[test]
+    fn rows_that_move_under_the_fingers_take_the_fingers_with_them() {
+        let mut coasting = Coasting::default();
+        let at = drag(&mut coasting, 100.0, 20.0, 4);
+        coasting.change(at, 1.0);
+        coasting.shifted(40.0);
+        let next = scroll(20.0, true, ScrollPhase::Update, 40);
+        let moved = coasting.scrolled(at + 40.0, LIMIT, 20.0, &next, true, |stop| stop);
+        assert_eq!(moved.offset, at + 60.0);
+        assert_eq!(coasting.change(moved.offset, 1.0), Scrolled::Jumped(at + 60.0));
+    }
+
+    #[test]
+    fn a_coast_rests_at_an_end_that_came_nearer_and_the_render_thread_is_told_once() {
+        let mut coasting = Coasting::default();
+        let at = drag(&mut coasting, 5_000.0, -20.0, 5);
+        lift(&mut coasting, at, 50);
+        let Scrolled::Released { motion, target, .. } = coasting.change(at, 2.0) else {
+            panic!("a flick's lift releases a coast");
+        };
+        // Rows above proved shorter: the content's start is 4,500 nearer.
+        let before = coasting.follow(150_000_000).expect("a coast runs");
+        coasting.shifted(-4_500.0);
+        coasting.held_to(LIMIT);
+        assert!(target / 2.0 - 4_500.0 < 0.0, "its speed takes it past the start");
+        let here = before - 4_500.0;
+        assert_eq!(
+            coasting.change(here, 2.0),
+            Scrolled::Held { by: -9_000.0, motion, target: 0.0 }
+        );
+        coasting.held_to(LIMIT);
+        assert_eq!(coasting.change(here, 2.0), Scrolled::Kept, "it is told once");
+        let next = coasting.follow(160_000_000).expect("it goes on");
+        assert!(next < here && next > 0.0, "from {here} to {next}");
+        assert_eq!(coasting.follow(9_000_000_000), Some(0.0));
+    }
+
+    #[test]
+    fn a_coast_that_is_past_an_end_that_came_nearer_springs_back_to_it() {
+        let mut coasting = Coasting::default();
+        let at = drag(&mut coasting, 0.0, 20.0, 5);
+        lift(&mut coasting, at, 50);
+        coasting.change(at, 1.0);
+        let here = coasting.follow(150_000_000).expect("a coast runs");
+        coasting.held_to(here - 30.0);
+        let Scrolled::Held { by, motion, target } = coasting.change(here, 1.0) else {
+            panic!("the render thread is told where it rests");
+        };
+        assert_eq!((by, target), (0.0, here - 30.0));
+        assert!(matches!(motion, Motion::Spring(_)), "{motion:?}");
+        assert_eq!(coasting.follow(9_000_000_000), Some(here - 30.0));
+    }
+
+    #[test]
+    fn a_lift_not_told_yet_is_told_with_the_end_that_came_nearer() {
+        let mut coasting = Coasting::default();
+        let at = drag(&mut coasting, 0.0, 20.0, 5);
+        lift(&mut coasting, at, 50);
+        coasting.held_to(at + 50.0);
+        let Scrolled::Released { from, target, velocity, .. } = coasting.change(at, 1.0) else {
+            panic!("a flick's lift releases a coast");
+        };
+        assert_eq!((from, target), (Some(at), at + 50.0));
+        assert!((velocity - 50.0 / TIME_CONSTANT).abs() < 1e-9, "{velocity}");
+    }
+
+    #[test]
+    fn rows_that_move_under_a_coast_take_it_with_them_and_the_render_thread_is_told_how_far() {
+        let mut coasting = Coasting::default();
+        let at = drag(&mut coasting, 0.0, 20.0, 5);
+        lift(&mut coasting, at, 50);
+        let Scrolled::Released { target, .. } = coasting.change(at, 2.0) else {
+            panic!("a flick's lift releases a coast");
+        };
+        let before = coasting.follow(150_000_000).expect("a coast runs");
+        coasting.shifted(30.0);
+        coasting.shifted(10.0);
+        assert_eq!(coasting.follow(150_000_000), Some(before + 40.0));
+        assert_eq!(coasting.change(before + 40.0, 2.0), Scrolled::Shifted(80.0));
+        assert_eq!(coasting.change(before + 40.0, 2.0), Scrolled::Kept, "it is told once");
+        // The coast arrived just before the news did, at the old place.
+        let rest = coasting.settled(before + 40.0, target).expect("the coast arrived");
+        assert_eq!(rest, target / 2.0 + 40.0, "and rests at the new one");
+        assert_eq!(coasting.change(rest, 2.0), Scrolled::Kept, "where the render thread has it");
+    }
+
+    #[test]
+    fn a_shift_the_render_thread_was_not_told_as_the_coast_ends_is_a_jump() {
+        let mut coasting = Coasting::default();
+        let at = drag(&mut coasting, 0.0, 20.0, 5);
+        lift(&mut coasting, at, 50);
+        let Scrolled::Released { target, .. } = coasting.change(at, 1.0) else {
+            panic!("a flick's lift releases a coast");
+        };
+        coasting.shifted(40.0);
+        let rest = coasting.settled(at, target).expect("the coast arrived");
+        assert_eq!(rest, target + 40.0);
+        assert_eq!(coasting.change(rest, 1.0), Scrolled::Jumped(rest));
+    }
+
+    #[test]
+    fn a_coast_that_ends_before_the_render_thread_hears_of_a_nearer_end_is_put_there() {
+        let mut coasting = Coasting::default();
+        let at = drag(&mut coasting, 0.0, 20.0, 5);
+        lift(&mut coasting, at, 50);
+        let Scrolled::Released { target, .. } = coasting.change(at, 1.0) else {
+            panic!("a flick's lift releases a coast");
+        };
+        let here = coasting.follow(150_000_000).expect("a coast runs");
+        coasting.held_to(target - 10.0);
+        let rest = coasting.settled(here, target).expect("the coast arrived");
+        assert_eq!(rest, target - 10.0);
+        assert_eq!(coasting.change(rest, 1.0), Scrolled::Jumped(rest));
+    }
+
+    #[test]
+    fn a_lift_not_told_yet_and_a_touch_s_stop_go_on_from_where_the_rows_moved() {
+        let mut coasting = Coasting::default();
+        let at = drag(&mut coasting, 0.0, 20.0, 5);
+        lift(&mut coasting, at, 50);
+        coasting.shifted(40.0);
+        let Scrolled::Released { from, .. } = coasting.change(at + 40.0, 1.0) else {
+            panic!("a flick's lift releases a coast");
+        };
+        assert_eq!(from, Some(at + 40.0));
+        let before = coasting.follow(140_000_000).expect("a coast runs");
+        coasting.shifted(25.0);
+        let here = coasting.stop(140_000_000).expect("a coast runs");
+        assert!((here - before - 25.0).abs() < 1e-9);
+        assert_eq!(coasting.change(here, 1.0), Scrolled::Stopped);
+        // The render thread stopped it 12 px short of here, in the rows'
+        // old places.
+        let rest = coasting.settled(here, before - 12.0).expect("the stop's place");
+        assert!((rest - (here - 12.0)).abs() < 1e-9, "{rest} from {here}");
     }
 
     #[test]

@@ -20,12 +20,9 @@
 //! it; `main` returns the [`Error`] that stopped it, if one did.
 
 #![forbid(unsafe_code)]
-// Until PR 2e's widgets and accessibility use them, only the runtime's
-// tests drive parts of it.
-#![cfg_attr(
-    not(test),
-    expect(dead_code, reason = "PR 2e's widgets and accessibility use the rest")
-)]
+// The widget API is behind a feature, and the tests alone call some parts
+// until the rest of DukUI does.
+#![cfg_attr(not(test), expect(dead_code, reason = "a feature or the tests alone call it"))]
 
 // The derives name DukUI's items as `::dukui::..`, as they are named in
 // an app, so DukUI's own tests can use them too.
@@ -53,8 +50,11 @@ mod deferred;
 pub mod dialog;
 pub mod document;
 pub mod drag;
+#[cfg(any(test, feature = "unstable-dynamic"))]
+pub mod dynamic;
 mod element;
 mod emoji;
+mod encoding;
 mod error;
 pub mod feedback;
 mod file;
@@ -70,6 +70,7 @@ pub mod i18n;
 pub mod icon;
 mod ids;
 pub mod image;
+mod inspector;
 mod keep;
 mod key;
 mod keymap;
@@ -77,9 +78,11 @@ mod keys;
 mod launch;
 pub mod layout;
 mod log;
+mod memory;
 mod model;
 mod modifiers;
 pub mod motion;
+mod network;
 mod notification;
 mod number;
 mod opened;
@@ -90,6 +93,7 @@ mod part;
 mod permission;
 mod pool;
 mod popover;
+mod power;
 pub mod prelude;
 mod query;
 mod reconcile;
@@ -103,8 +107,9 @@ mod sorted;
 mod standard;
 mod stored;
 pub mod style;
-mod subscription;
+pub mod subscription;
 pub mod system;
+mod system_event;
 pub mod task;
 #[cfg(test)]
 mod test_gate;
@@ -122,9 +127,10 @@ mod window_tree;
 pub mod __private {
     pub use crate::command::{
         BridgeArg, CommandField, Keyed, KeyedMake, Number, Route, clone_field, debug_field,
-        eq_field, fill_value, float_range, in_range, no_value_field,
+        eq_field, fill_value, float_range, in_range, no_args, no_value_field,
     };
     pub use crate::controls::{command_bar_of, form, section, status_bar_of};
+    pub use crate::encoding::{In, Out, Value, read_newtype};
     pub use crate::folder;
     pub use crate::query::{
         Declared, DocumentPrompts, DocumentQueries, Prompts, Queries, component_declared,
@@ -178,13 +184,15 @@ pub use dukui_text::{Numerals, TextAlign, TextStyle, Truncate, Weight};
 pub use element::{Element, IntoElement, memo};
 pub use error::{Error, Result};
 pub use file::{
-    Access, FileError, FileErrorKind, FileHandle, FileInfo, FileKind, FileRef, FileToken, Files,
-    READ_MOST, RelativePath,
+    Access, FileChange, FileError, FileErrorKind, FileHandle, FileInfo, FileKind, FileRef,
+    FileToken, Files, READ_MOST, RelativePath,
 };
 pub use icon::icon;
 pub use keys::{Iter as KeysIter, Keys};
 pub use layout::{Adaptive, Pane, Room, Split, adaptive, pane, responsive, split, wrap};
+pub use memory::TrimLevel;
 pub use model::{Model, Read, Shared};
+pub use network::{Connectivity, Network};
 pub use notification::{LockScreen, Notification, NotificationKey, NotifyAt, Recurrence, Urgency};
 pub use number::{
     Currency, Decimal, Number, NumberError, NumberFormat, NumberStyle, ParseDecimalError,
@@ -195,7 +203,8 @@ pub use part::{Part, PartCollection, PartElement, PartField, part};
 pub use permission::{
     PermissionKind, PermissionRequest, PermissionState, ReasonedRequest, SettingsPage,
 };
-pub use popover::popover_button;
+pub use popover::{PopoverButton, popover_button};
+pub use power::{Power, PowerSource, Thermal};
 pub use query::{DocumentId, Later, Names, Prompt, Query};
 pub use restore::Restore;
 pub use secret::Secret;
@@ -207,10 +216,14 @@ pub use sign_in::Authentication;
 pub use sorted::{Rebuilding, Sorted};
 pub use standard::{Standard, StandardGroup};
 pub use stored::{Stored, StoredFile, StoredStatus};
-pub use subscription::{Subscription, Subscriptions, changed_keys, changes};
+pub use subscription::{
+    Backoff, Connection, Subscription, Subscriptions, at, changed_keys, changes, every, frames,
+    service, watch,
+};
+pub use system_event::SystemEvent;
 pub use task::{Priority, Progress, Report, Sender, Spawning, TaskEnd};
 pub use text::{Arg, Reason, Text};
-pub use time::{DateTime, DateTimeError};
+pub use time::{DateTime, DateTimeError, Frame, FrameTime};
 pub use url::{Url, UrlError};
 pub use widget::{Capitalize, Content, SubmitLabel};
 pub use window::{IntoWindow, Tabbing, Window, WindowId, WindowKey, WindowKind};

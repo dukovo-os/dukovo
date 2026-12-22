@@ -15,9 +15,9 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use super::Chain;
 #[cfg(feature = "testing")]
 use super::Mark;
-use crate::Attributes;
 #[cfg(feature = "testing")]
 use crate::command::uses;
+use crate::{Attributes, Text};
 
 /// A dialog of the person's own, which opens in no chain that a client or a
 /// web page began (sections 9.6 and 20.6 of the design).
@@ -88,6 +88,8 @@ pub(super) struct Record {
 pub(crate) struct Seen {
     listed: bool,
     pub(crate) commands: Vec<&'static str>,
+    /// Why its first command did not run, if it was refused.
+    pub(crate) refused: Option<Text>,
     pub(crate) used: Vec<&'static str>,
     /// Each with the text of the key it is on.
     pub(crate) marks: Vec<(Option<String>, Mark)>,
@@ -117,6 +119,14 @@ impl Chain {
     /// Records that the chain ran the command `id`.
     pub(crate) fn note_command(&self, id: &'static str) {
         self.seen().commands.push(id);
+    }
+
+    /// Records that a command of the chain was refused, for `reason`.
+    pub(crate) fn note_refusal(&self, reason: &Text) {
+        let mut seen = self.seen();
+        if seen.commands.is_empty() {
+            seen.refused = Some(reason.clone());
+        }
     }
 
     /// Whether the chain is not listed yet, which it is from now on.
@@ -186,6 +196,8 @@ impl Chain {
 #[expect(clippy::unused_self, reason = "a chain keeps a record in tests alone")]
 impl Chain {
     pub(crate) fn note_command(&self, _id: &'static str) {}
+
+    pub(crate) fn note_refusal(&self, _reason: &Text) {}
 
     pub(crate) fn note_use(&self, _work: WorkOf, _identifier: &'static str) {}
 

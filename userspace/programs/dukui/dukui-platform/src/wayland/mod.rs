@@ -72,8 +72,8 @@ use wayland_protocols::xdg::activation::v1::client::xdg_activation_v1;
 use wayland_protocols::xdg::dialog::v1::client::{xdg_dialog_v1, xdg_wm_dialog_v1};
 use wayland_protocols::xdg::shell::client::{xdg_positioner, xdg_wm_base};
 use window_protocols::client::{
-    Global, GlobalShortcuts, Look as LookObject, NotSent, Session as SessionObject, SessionTold,
-    ShortcutTold,
+    Global, GlobalShortcuts, Look as LookObject, NotSent, Power as PowerObject, PowerTold,
+    Session as SessionObject, SessionTold, ShortcutTold,
 };
 use window_protocols::frame_clock::clock;
 use window_protocols::global_shortcuts::Reason;
@@ -177,6 +177,8 @@ struct Told {
     looked: u32,
     /// The global shortcuts, bound when the window server offered them.
     shortcuts: Option<GlobalShortcuts>,
+    /// The machine's power, bound when the window server offered it.
+    power: Option<PowerObject>,
     windows: BTreeMap<WindowId, Window>,
     /// Where the presenter finds the windows' surfaces.
     doors: Doors,
@@ -426,6 +428,9 @@ impl Link {
         if let Some(object) = &told.shortcuts {
             told.events.extend(object.told().into_iter().map(shortcut_of).map(Event::Shortcut));
         }
+        if let Some(object) = &told.power {
+            told.events.extend(object.told().into_iter().map(power_event));
+        }
         told.hear_above();
         told.hear_readers();
         Ok(())
@@ -527,6 +532,19 @@ fn session_event(told: SessionTold) -> Event {
         SessionTold::SigningOut { serial, forced } => Event::SigningOut { serial, forced },
         SessionTold::SignOutCanceled { serial } => Event::SignOutCanceled { serial },
         SessionTold::Updated { version } => Event::Updated { version },
+    }
+}
+
+/// What the window server told of the machine's power, as the app is told
+/// it.
+fn power_event(told: PowerTold) -> Event {
+    match told {
+        PowerTold::State(state) => {
+            Event::Power { on_battery: state.on_battery, saving: state.saving }
+        }
+        PowerTold::Sleep => Event::Sleep,
+        // The app's own clocks say how long it was.
+        PowerTold::Wake(_) => Event::Wake,
     }
 }
 
@@ -913,6 +931,10 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Told {
                 let global = (name, version);
                 told.shortcuts =
                     GlobalShortcuts::bind(&connection.backend(), &registry.id(), global).ok();
+            }
+            "dukovo_power_v1" => {
+                let global = (name, version);
+                told.power = PowerObject::bind(&connection.backend(), &registry.id(), global).ok();
             }
             "dukovo_look_v1" => {
                 let global = (name, version);

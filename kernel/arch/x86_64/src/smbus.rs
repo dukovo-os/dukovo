@@ -68,19 +68,14 @@ impl Platform for Chipset {
 
 /// Finds the controller, and logs it and the memory modules' EEPROMs that
 /// answer on it; its transactions wait between polls with `wait`. Returns
-/// whether there is one.
-pub fn find(wait: fn(u64)) -> bool {
+/// the PCI function it is, if there is one.
+pub fn find(wait: fn(u64)) -> Option<pci::Address> {
     let _ = WAIT.set(wait);
-    let Some(bus) = acpi::get().and_then(|tables| tables.mcfg.as_ref()).and_then(|mcfg| {
-        let window = radix_acpi::mcfg_entries(mcfg).find(|w| w.segment == 0 && w.start_bus == 0)?;
-        devices::map(window.base, pci::BUS_SIZE)
-    }) else {
-        return false;
-    };
-    let Some(smbus) = radix_smbus::find(&bus, Chipset, |why| warn!("SMBus: {why}; it is not used"))
-    else {
-        return false;
-    };
+    let mcfg = acpi::get()?.mcfg.as_ref()?;
+    let window = radix_acpi::mcfg_entries(mcfg).find(|w| w.segment == 0 && w.start_bus == 0)?;
+    let bus = devices::map(window.base, pci::BUS_SIZE)?;
+    let smbus = radix_smbus::find(&bus, Chipset, |why| warn!("SMBus: {why}; it is not used"))?;
+    let function = smbus.address();
     let mut what = TextBuf::<48>::new();
     let _ = match smbus.kind() {
         Kind::Intel(device) => write!(what, "Intel's controller (8086:{device:04x})"),
@@ -90,7 +85,7 @@ pub fn find(wait: fn(u64)) -> bool {
     let _ = smbus.adapter_name(&mut name);
     let (base, ports) = (smbus.base(), smbus.ports());
     if CONTROLLER.set(Mutex::new(smbus)).is_err() {
-        return false;
+        return None;
     }
     PORTS.store(u32::from(ports.start) | u32::from(ports.end) << 16, Ordering::Release);
     let mut answer = TextBuf::<64>::new();
@@ -107,7 +102,7 @@ pub fn find(wait: fn(u64)) -> bool {
             "SMBus: {what} at port {base:#x} ({name}); memory modules' EEPROMs answer at {answer}"
         );
     }
-    true
+    Some(function)
 }
 
 /// Runs `transaction` on the controller, unless there is none or the

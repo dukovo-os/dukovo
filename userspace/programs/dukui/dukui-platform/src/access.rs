@@ -26,7 +26,7 @@ use accesskit::{
     TextSelection, Toggled, TreeId, TreeUpdate,
 };
 use reading::tree::{
-    Action, Command, LINES_MOST, Live, Node, Range, Relations, Role, State, Update,
+    Action, Command, LINES_MOST, Live, Node, Range, Relations, Role, State, Tree, Update,
 };
 use window_protocols::accessibility::{self, ARGUMENT_MOST, PIECES_MOST, UPDATE_MOST};
 
@@ -576,6 +576,20 @@ impl Listener {
     ) -> Option<ActionRequest> {
         self.described.request(node, action, argument).filter(|_| self.wanted)
     }
+}
+
+/// The tree a screen reader makes of `update`, a window's whole tree, for
+/// an app that shows its own: empty for an update that is not whole.
+#[must_use]
+pub fn as_read(update: TreeUpdate) -> Tree {
+    let mut listener = Listener::default();
+    listener.listen(true);
+    let mut tree = Tree::default();
+    let sent = listener.take(update, WHOLE_MOST);
+    if let Some(update) = sent.and_then(|bytes| Update::read(&bytes)) {
+        tree.apply(update);
+    }
+    tree
 }
 
 #[cfg(test)]

@@ -14,7 +14,9 @@ use crate::key::ElementKey;
 use crate::layout::{Length, Vector};
 use crate::testing::{Ending, TestApp};
 use crate::widget::Direction;
-use crate::{App, Attributes, Commands, Component, Cx, Element, IntoElement, Text, button, text};
+use crate::{
+    App, Attributes, Commands, Component, Cx, Element, IntoElement, Text, button, col, text,
+};
 
 #[derive(Clone, Debug, PartialEq)]
 enum Cmd {
@@ -590,4 +592,99 @@ fn a_split_of_no_panes_in_a_compact_room_shows_nothing() {
     app.resize(400, 300);
     app.settle();
     app.expect_none(Role::Toolbar, "");
+}
+
+#[test]
+fn the_screen_readers_default_action_opens_a_folded_pane() {
+    let mut app = Window::showing(Layout { collapsible: true, ..with_id("rail-act") });
+    focus_handle(&mut app);
+    app.press("Enter");
+    app.settle();
+    app.find(Role::Button, "Folders").perform(Action::Default);
+    app.settle();
+    app.expect(Role::Button, "Open folder");
+}
+
+#[test]
+fn a_click_opens_the_folded_pane() {
+    let mut app = Window::showing(Layout { collapsible: true, ..with_id("rail-click") });
+    focus_handle(&mut app);
+    app.press("Enter");
+    app.settle();
+    app.click(Role::Button, "Folders");
+    app.settle();
+    app.expect(Role::Button, "Open folder");
+}
+
+struct Nested;
+
+impl Component for Nested {
+    type Command = Cmd;
+
+    fn view(&self) -> Element<Cmd> {
+        let inner = split([
+            pane(button(Cmd::Notes)).min_width(60.0).into_element(),
+            pane(button(Cmd::Detail)).min_width(60.0).into_element(),
+        ]);
+        split([
+            pane(button(Cmd::Folders)).min_width(60.0).into_element(),
+            pane(inner).min_width(60.0).into_element(),
+        ])
+        .into_element()
+    }
+
+    fn run(&mut self, _: Cmd, _: &mut Cx<Nested>) {}
+}
+
+#[test]
+fn the_handle_of_a_nested_split_moves_its_own_panes_alone() {
+    let mut app = TestApp::showing(Nested);
+    app.resize(801, 300);
+    app.settle();
+    let place = |app: &mut TestApp, name: &str| {
+        app.find(Role::Button, name).place().expect("the button shows")[0]
+    };
+    let (outer, inner) = (place(&mut app, "Open note"), place(&mut app, "Open detail"));
+    // The inner divider is just left of the inner split's second pane.
+    app.drag_by((f64::from(inner) - 1.0, 150.0), Vector::new(20.0, 0.0));
+    app.settle();
+    let (outer_after, inner_after) = (place(&mut app, "Open note"), place(&mut app, "Open detail"));
+    assert_eq!(outer_after, outer, "the outer divider stays");
+    assert_eq!(inner_after, inner + 20, "the inner divider follows the pointer");
+}
+
+/// Two splits of one shape, one above the other and the lower one narrower.
+struct Stacked;
+
+impl Component for Stacked {
+    type Command = Cmd;
+
+    fn view(&self) -> Element<Cmd> {
+        let two = |first, second| {
+            split([
+                pane(button(first)).min_width(60.0).into_element(),
+                pane(button(second)).min_width(60.0).into_element(),
+            ])
+        };
+        col![
+            two(Cmd::Folders, Cmd::Notes),
+            two(Cmd::Detail, Cmd::Show(0)).into_element().width(Length::Fixed(401.0))
+        ]
+        .into_element()
+    }
+
+    fn run(&mut self, _: Cmd, _: &mut Cx<Stacked>) {}
+}
+
+#[test]
+fn a_handle_moves_from_its_own_splits_widths_not_from_another_of_its_shape() {
+    let mut app = TestApp::showing(Stacked);
+    app.resize(801, 300);
+    app.settle();
+    let handles =
+        |app: &mut TestApp| app.find(Role::Button, "Open note").place().expect("the pane shows")[0];
+    let before = handles(&mut app);
+    app.drag_by((f64::from(before) - 1.0, 20.0), Vector::new(20.0, 0.0));
+    app.settle();
+    assert_eq!(handles(&mut app), before + 20, "the upper handle follows the pointer");
 }

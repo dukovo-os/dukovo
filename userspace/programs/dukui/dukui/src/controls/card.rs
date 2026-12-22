@@ -33,7 +33,7 @@ use super::{Words, button, text};
 use crate::Text;
 use crate::access::{self, Action, Role};
 use crate::command::{Commands, Uses, label_message};
-use crate::element::{Act, Element, ElementKind, IntoElement, Kind, Node};
+use crate::element::{Act, Element, ElementKind, IntoElement, Kind, MadeAt, Node};
 use crate::layout::{Align, Arrangement, arrange};
 use crate::render::Painter;
 use crate::style::{Corner, Elevation, Outline};
@@ -59,12 +59,20 @@ const DESCRIPTION_WIDTH: f64 = 360.0;
 pub struct Card<C> {
     content: Rc<Node>,
     act: Option<Act>,
+    /// Where the app's code made it.
+    made: MadeAt,
     _commands: std::marker::PhantomData<fn() -> C>,
 }
 
 /// `content` on a raised ground.
+#[track_caller]
 pub fn card<C>(content: impl IntoElement<C>) -> Card<C> {
-    Card { content: content.into_element().node, act: None, _commands: std::marker::PhantomData }
+    Card {
+        content: content.into_element().node,
+        act: None,
+        made: MadeAt::here(),
+        _commands: std::marker::PhantomData,
+    }
 }
 
 impl<C> Card<C> {
@@ -81,8 +89,10 @@ impl<C> Card<C> {
 
 impl<C> IntoElement<C> for Card<C> {
     fn into_element(self) -> Element<C> {
+        let made = self.made;
         let kind = PanelKind { act: self.act, page: false };
         Element::new(Kind::Widget(Rc::new(kind)), vec![Element::from_rc(self.content)], false)
+            .made(made)
             .shadow(Elevation::Raised)
             .clip(Outline::Rounded(Corner::Balloon))
     }
@@ -94,6 +104,8 @@ pub struct StatusPage<C> {
     title: Text,
     description: Option<Text>,
     command: Option<Element<C>>,
+    /// Where the app's code made it.
+    made: MadeAt,
 }
 
 /// A page's message: `icon` names an icon of the system's set, and `title`
@@ -102,8 +114,15 @@ pub struct StatusPage<C> {
 /// # Panics
 ///
 /// In a debug build, when the set has no icon called `icon`.
+#[track_caller]
 pub fn status_page<C>(icon: &str, title: impl Into<Text>) -> StatusPage<C> {
-    StatusPage { icon: icon.to_owned(), title: title.into(), description: None, command: None }
+    StatusPage {
+        icon: icon.to_owned(),
+        title: title.into(),
+        description: None,
+        command: None,
+        made: MadeAt::here(),
+    }
 }
 
 impl<C> StatusPage<C> {
@@ -128,6 +147,7 @@ impl<C> StatusPage<C> {
 
 impl<C: 'static> IntoElement<C> for StatusPage<C> {
     fn into_element(self) -> Element<C> {
+        let made = self.made;
         let mut parts: Vec<Element<C>> =
             vec![crate::icon::decorative(&self.icon), text(self.title).heading().into_element()];
         if let Some(description) = self.description {
@@ -137,7 +157,7 @@ impl<C: 'static> IntoElement<C> for StatusPage<C> {
         parts.extend(self.command);
         let content = arrange(Arrangement::Col, parts).align(Align::Center).spacing(PAGE_SPACING);
         let kind = PanelKind { act: None, page: true };
-        Element::new(Kind::Widget(Rc::new(kind)), vec![content], false)
+        Element::new(Kind::Widget(Rc::new(kind)), vec![content], false).made(made)
     }
 }
 

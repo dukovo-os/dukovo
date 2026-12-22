@@ -14,12 +14,12 @@ use dukui_platform::CursorShape;
 use dukui_tokens::Token;
 
 use super::{
-    AccessCx, AnyWidget, Constraints, Event, EventCx, Handled, LayoutCx, PaintCx, PointerPhase,
-    UpdateCx,
+    AccessCx, AnyWidget, Constraints, Event, EventCx, Focus, Handled, LayoutCx, PaintCx,
+    PointerPhase, UpdateCx,
 };
 use crate::access::{self, Role, TextRun};
 use crate::element::{Act, Element, ElementKind, Kind};
-use crate::layout::Size;
+use crate::layout::{Point, Size};
 use crate::render::Painter;
 use crate::style::ControlSize;
 use crate::text::Text;
@@ -99,6 +99,8 @@ pub(crate) struct Tracer {
     pub(crate) handles: bool,
     /// The pointer's shape it asks for while the pointer is over it.
     pub(crate) cursor: Option<CursorShape>,
+    /// How it takes the keyboard's focus.
+    pub(crate) focus: Focus,
     /// The events it got.
     pub(crate) seen: Seen,
 }
@@ -115,6 +117,7 @@ impl Tracer {
             control_size: Rc::default(),
             handles: true,
             cursor: None,
+            focus: Focus::None,
             seen: Seen::default(),
         }
     }
@@ -169,6 +172,10 @@ impl AnyWidget for TracerWidget {
     fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
         self.probe.layouts.set(self.probe.layouts.get() + 1);
         self.probe.control_size.set(cx.control_size());
+        for child in 0..cx.len() {
+            let size = cx.measure(child, Constraints { min: Size::default(), max: room.max });
+            cx.place(child, Point::default(), size);
+        }
         let Some(text) = self.probe.text else { return self.probe.size };
         let width = room.max.width.is_finite().then_some(room.max.width);
         let (size, baseline) = fixed_measure(text, width);
@@ -178,6 +185,10 @@ impl AnyWidget for TracerWidget {
 
     fn baseline(&self) -> Option<f64> {
         self.baseline
+    }
+
+    fn focus(&self) -> Focus {
+        self.probe.focus
     }
 
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {

@@ -47,8 +47,10 @@ struct Counter {
 
 #[derive(Commands)]
 enum CounterCommand {
+    /// Adds one to the count.
     #[command(shortcut = "Ctrl+Up")]
     Increment,
+    /// Takes one from the count.
     #[command(shortcut = "Ctrl+Down")]
     Decrement,
 }
@@ -82,8 +84,9 @@ The parts of it:
 - `Counter` is the app's state, a plain struct.
 - `CounterCommand` lists what a person can do. `#[derive(Commands)]`
   gives each command an ID (`counter.increment`), a label from the
-  Fluent file (`counter-increment`) and its shortcut, and checks at
-  compile time that the label exists and the shortcut parses.
+  Fluent file (`counter-increment`), its shortcut, and its doc comment as
+  its description, and checks at compile time that the label exists and
+  the shortcut parses.
 - `view` describes the window from the state. `col!` stacks its children
   down and `row!` along the reading direction. `button(..)` takes
   its label, tooltip, shortcut hint and accessible name from the command.
@@ -194,6 +197,17 @@ window with changes to save asks first, then calls `cx.close_window()`.
 
 In a test, `app.windows()` counts the open windows and `app.window(n)`
 drives window `n` from then on.
+
+## Next
+
+[Components and commands](dukui-components.md) goes on from here, followed
+by [Layout and text](dukui-layout.md),
+[Lists](dukui-lists.md), [Forms](dukui-forms.md),
+[Windows](dukui-windows.md),
+[Subscriptions](dukui-subscriptions.md), [Testing](dukui-testing.md), the
+[inspector](dukui-inspector.md) and
+[Accessibility](dukui-accessibility.md). dukui-gallery(1) shows DukUI's
+widgets.
 
 ## When something goes wrong
 

@@ -21,8 +21,8 @@ use dukui_render::stroke::{Cap, Join, StrokeStyle};
 use dukui_text::{Laid, TextStyle};
 use dukui_tokens::Token;
 
-use super::super::look::{from_start, two_stops};
-use crate::access::{self, Role, State};
+use super::super::look::{at_start, from_start, paint_icon, two_stops};
+use crate::access::{self, Action, Role, State};
 use crate::element::{Element, ElementKind, IntoElement, Kind, Node};
 use crate::render::Painter;
 use crate::style::{Border, Corner, Elevation, Outline};
@@ -31,7 +31,6 @@ use crate::widget::{
     AccessCx, AnyWidget, BuildCx, Constraints, Event, EventCx, Focus, Handled, LayoutCx, PaintCx,
     UpdateCx,
 };
-use crate::window_tree::env::Direction;
 
 /// How many rows of the list show at once.
 pub(crate) const ROWS: usize = 8;
@@ -63,6 +62,10 @@ pub(crate) struct Row {
     pub(crate) lit: bool,
     /// The one the box holds.
     pub(crate) held: bool,
+    /// Its place among all the list holds, from 1, and how many those
+    /// are, of which only `ROWS` show; none for a row that stands for no
+    /// choice.
+    pub(crate) place: Option<(usize, usize)>,
 }
 
 /// The list: its name and what it says of how many it holds, for the
@@ -169,7 +172,10 @@ impl AnyWidget for RowWidget {
         let Some(row) = element.downcast_ref::<Row>() else { return };
         if row.words != self.row.words {
             cx.relayout();
-        } else if row.lit != self.row.lit || row.held != self.row.held || row.icon != self.row.icon
+        } else if row.lit != self.row.lit
+            || row.held != self.row.held
+            || row.icon != self.row.icon
+            || row.place != self.row.place
         {
             cx.repaint();
             cx.accessibility_changed();
@@ -210,7 +216,9 @@ impl AnyWidget for RowWidget {
         if self.row.held {
             paint_tick(cx, painter, bounds, ink);
         }
-        self.paint_icon(cx, painter, bounds);
+        if let Some(icon) = &self.row.icon {
+            paint_icon(cx, painter, icon, at_start(bounds, cx.direction(), ICON_AT, ICON));
+        }
         let Some(laid) = &self.text else { return };
         let x = from_start(bounds, cx.direction(), MARK, laid.size().width);
         let top = bounds.top() + DOWN;
@@ -228,29 +236,17 @@ impl AnyWidget for RowWidget {
     fn accessibility(&self, _cx: &AccessCx, node: &mut access::Node) {
         node.set_role(Role::ListItem);
         node.set_name(Text::data(&self.row.words));
+        // A row that stands for no choice has nothing to pick. The press
+        // is `host::popup`'s to take, as the pointer's is.
+        if let Some((position, count)) = self.row.place {
+            node.set_position(position, count);
+            node.add_action(Action::Default);
+        }
         if self.row.lit {
             node.set_state(State::Selected);
         }
         if self.row.held {
             node.set_state(State::Checked);
-        }
-    }
-}
-
-impl RowWidget {
-    /// Draws the row's icon in the room before its words. A name the set
-    /// lacks draws nothing: the suggestion's words still read.
-    fn paint_icon(&self, cx: &PaintCx<'_>, painter: &mut Painter<'_>, bounds: Rect) {
-        let Some(icon) = self.row.icon.as_ref().and_then(|name| cx.walk.env.icons.get(name)) else {
-            return;
-        };
-        let left = from_start(bounds, cx.direction(), ICON_AT, ICON);
-        let top = bounds.top() + ((bounds.height() - ICON) / 2.0).round();
-        let place = Rect::new(Point::new(left, top), Size::new(ICON, ICON));
-        if cx.direction() == Direction::RightToLeft && icon.mirrors() {
-            painter.icon_mirrored(icon, place);
-        } else {
-            painter.icon(icon, place);
         }
     }
 }

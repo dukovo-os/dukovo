@@ -28,6 +28,7 @@
 
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::sync::Arc;
 
 use crate::chain::Refusal;
 use crate::command::uses;
@@ -108,7 +109,12 @@ pub async fn outbound(url: &Url) -> Result<(), OutboundError> {
         return Err(OutboundError { refusal: Refusal::Unknown(identifier) });
     };
     chain.note_use(work, identifier);
+    let told = |refused: Option<&Refusal>| {
+        let refused = refused.map(|refused| refused.reason());
+        inbox.sends.asked(url, identifier, work.id, chain.origin(), refused);
+    };
     if let Some(refusal) = chain.refusal(&attributes_of(identifier)) {
+        told(Some(&refusal));
         log::info(format_args!(
             "{} may not reach {} ({identifier}): {}, its chain's first command, does not declare \
              it",
@@ -119,17 +125,19 @@ pub async fn outbound(url: &Url) -> Result<(), OutboundError> {
         return Err(OutboundError { refusal });
     }
     if !chain.may_meet_marks() {
+        told(None);
         return Ok(());
     }
     let (answer, answered) = tokio::sync::oneshot::channel();
-    inbox.push(Event::Outbound { chain, work, identifier, answer });
-    match answered.await {
-        Ok(None) => Ok(()),
-        Ok(Some(refusal)) => Err(OutboundError { refusal }),
+    inbox.push(Event::Outbound { chain: Arc::clone(&chain), work, identifier, answer });
+    let refusal = match answered.await {
+        Ok(refusal) => refusal,
         // The runtime ended before it answered: nothing may be sent for a
         // chain no one can vouch for.
-        Err(_) => Err(OutboundError { refusal: Refusal::Marked(identifier) }),
-    }
+        Err(_) => Some(Refusal::Marked(identifier)),
+    };
+    told(refusal.as_ref());
+    refusal.map_or(Ok(()), |refusal| Err(OutboundError { refusal }))
 }
 
 /// The command attributes that say a command uses `identifier`.

@@ -10,7 +10,7 @@ use std::any::Any;
 use std::rc::Rc;
 
 use crate::access::{self, Role, State};
-use crate::element::{ElementKind, Kind, Node};
+use crate::element::{ElementKind, Kind, MadeAt, Node};
 use crate::layout::{Point, Size};
 use crate::modifiers::Modifiers;
 use crate::render::Painter;
@@ -35,6 +35,7 @@ impl RowKind {
             offers: Vec::new(),
             models: Vec::new(),
             modifiers: Rc::default(),
+            made: cells.first().map_or_else(MadeAt::here, |cell| cell.made),
             children: cells,
             from_iterator: false,
         })
@@ -110,6 +111,7 @@ impl CellKind {
             offers: Vec::new(),
             models: Vec::new(),
             modifiers: Rc::new(modifiers),
+            made: content.made,
             children: vec![content],
             from_iterator: false,
         })

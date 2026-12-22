@@ -1,0 +1,43 @@
+format = 1
+prefix = "containers"
+
+[commands.tab]
+description = "Shows one tab."
+args = [{ name = "value", type = "side" }]
+value = "value"
+
+[commands.path]
+description = "Moves between the pages."
+args = [{ name = "value", type = "list", of = "u32" }]
+value = "value"
+
+[commands.crumbs]
+description = "Shows a folder of the path."
+args = [{ name = "value", type = "list", of = "folder" }]
+value = "value"
+
+[commands.open]
+description = "Shows or hides the details."
+args = [{ name = "value", type = "bool" }]
+value = "value"
+
+[commands.locked-open]
+description = "Shows an unavailable disclosure."
+args = [{ name = "value", type = "bool" }]
+value = "value"
+
+[commands.locked-tab]
+description = "Shows unavailable tabs."
+args = [{ name = "value", type = "side" }]
+value = "value"
+
+[commands.locked-crumbs]
+description = "Shows an unavailable breadcrumb."
+args = [{ name = "value", type = "list", of = "folder" }]
+value = "value"
+
+[types.folder]
+variants = ["home", "music"]
+
+[types.side]
+variants = ["first", "second"]

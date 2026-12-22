@@ -36,6 +36,7 @@
 
 #[cfg(feature = "testing")]
 mod chooser;
+mod clock;
 mod connection;
 mod deferred;
 mod dock;
@@ -43,20 +44,24 @@ mod drag;
 mod effects;
 mod emoji;
 mod input;
+mod inspecting;
 mod keys;
 #[cfg(test)]
 mod list_coast_tests;
 mod lists;
 mod look;
+mod memory;
 mod menus;
 #[cfg(test)]
 mod motion_tests;
+mod network;
 mod notices;
 mod notifications;
 mod opening;
 mod palette;
 mod plan;
 mod popup;
+mod power;
 mod quit_window;
 mod quitting;
 mod saving;
@@ -98,6 +103,8 @@ use crate::element::{Act, Kind, Node};
 #[cfg(feature = "testing")]
 use crate::feedback::Feedback;
 use crate::ids::InstanceId;
+use crate::inspector::Switches;
+use crate::inspector::record::{SystemValue, Via};
 use crate::keep::Here;
 use crate::launch::single::Serving;
 use crate::log;
@@ -105,12 +112,15 @@ use crate::log;
 use crate::render::Record;
 use crate::render::{Frame, Layering, Note, RenderThread, Report};
 use crate::runtime::Runtime;
+use crate::runtime::frames::FramePace;
+use crate::system;
+use crate::time::FrameTime;
 use crate::window::{WindowId as PublicId, WindowKind, WindowSpec};
-use crate::window_tree::WindowTree;
 #[cfg(feature = "testing")]
 use crate::window_tree::env::Direction;
 use crate::window_tree::env::{CommandStates, Shared};
 use crate::window_tree::window_mods::WindowMods;
+use crate::window_tree::{NodeRef, WindowTree};
 use crate::{CommandState, DateTime, Text};
 use plan::Planner;
 use sizes::Sizes;
@@ -119,6 +129,8 @@ use sizes::Sizes;
 pub(crate) use deferred::REBUILDS;
 #[cfg(feature = "testing")]
 pub(crate) use drag::START as DRAG_START;
+#[cfg(feature = "testing")]
+pub(crate) use input::LONG_PRESS;
 pub(crate) use notices::Answer as NoticeAnswer;
 pub(crate) use opening::{Opens, OwnWindow, OwnWindows};
 
@@ -157,6 +169,12 @@ pub(crate) struct Common<P: Platform> {
     /// Whether the app has a Preferences window, which `app.preferences`
     /// opens.
     preferences: bool,
+    /// The root of the inspector's window, while it is open.
+    inspector: Option<InstanceId>,
+    /// What the inspector's switches are turned to.
+    switches: Switches,
+    /// The machine as it is under them.
+    machine: inspecting::Machine,
     /// What the source of the last drag that ended was told, which a test
     /// reads.
     #[cfg(feature = "testing")]
@@ -184,12 +202,22 @@ pub(crate) struct AppHost<P: Platform> {
     /// While there is no window server: since when, and when to look for
     /// it again.
     away: Option<connection::Away>,
+    /// The wall clock and the time zone, watched while the app runs.
+    clock: clock::ClockWatch,
+    /// How long none of the windows has been seen.
+    unseen: memory::Unseen,
+    /// The battery's charge, once the app runs.
+    charge: power::ChargeWatch,
+    /// The machine's network, for the app to hear of.
+    network: network::NetworkWatch,
     /// The session's end, and a restart.
     session: session::Session,
     /// Once the windows are gone, what the app waits for.
     leaving: Option<quitting::Leaving>,
     /// What brings the requests of the launches after this one.
     serving: Option<Serving>,
+    /// The inspector, while it is open.
+    inspecting: Option<inspecting::Inspecting>,
     /// When the hidden windows' views were last read for what they say
     /// of their windows, which is at most once a second (section 7.3).
     peeked: u64,
@@ -282,7 +310,7 @@ pub(crate) struct WindowHost {
     surfaces: surfaces::Surfaces,
     /// Where the focus goes back to once a surface that took it closed:
     /// nowhere when it was nowhere.
-    focus_back: Option<Option<Vec<usize>>>,
+    focus_back: Option<Option<NodeRef>>,
     /// The element whose hover card a menu's Show Details chose, to open
     /// once the menus have closed.
     details_chosen: Option<Vec<usize>>,
@@ -308,8 +336,22 @@ pub(crate) struct WindowHost {
     /// into it once the view next lays out (`Effect::FocusPage`).
     pages_due: Vec<effects::PageShown>,
     planner: Planner,
+    /// The frames a second what moves by itself shows at most, as the
+    /// render thread was last told.
+    rate: Option<u32>,
     /// When the next frame starts to be built, once one is wanted.
     due: Option<u64>,
+    /// Whether that frame only goes on with a motion, at `rate`.
+    eased: bool,
+    /// When the last frame was to show.
+    drawn_for: Option<u64>,
+    /// What the inspector has the window do.
+    inspected: inspecting::Inspected,
+    /// The next frame of the animations its components draw themselves:
+    /// when it starts to be built, and when it is to show.
+    animation: Option<(u64, u64)>,
+    /// When the last one was to show, until they rest.
+    animated: Option<u64>,
     /// When the earliest input the next frame answers came.
     input: Option<u64>,
     /// When the window opened, on the app's clock, from which the time a
@@ -420,7 +462,13 @@ impl WindowHost {
             focus_due: None,
             pages_due: Vec::new(),
             planner: Planner::default(),
+            rate: None,
             due: None,
+            eased: false,
+            drawn_for: None,
+            inspected: inspecting::Inspected::default(),
+            animation: None,
+            animated: None,
             input: None,
             started,
             open: true,
@@ -439,8 +487,9 @@ impl WindowHost {
 
     /// How long the loop may sleep for the window: until its next frame is
     /// due, a slow click renames a list's row, a tooltip shows or hides,
-    /// the bar at its foot goes, or a widget's timer ends, which each need
-    /// a batch to run with no event to bring one.
+    /// a drag's rest springs, a finger has been held for long enough, the
+    /// bar at its foot goes, or a widget's timer ends, which each need a
+    /// batch to run with no event to bring one.
     pub(crate) fn wake_in<P: Platform>(
         &mut self,
         app: &mut Common<P>,
@@ -448,13 +497,19 @@ impl WindowHost {
     ) -> Option<Duration> {
         let until = |due: u64| Duration::from_nanos(due.saturating_sub(now));
         let frame = self.due.map(until);
+        let animation = self.animation.map(|(start, _)| until(start));
         let slow_click = self.slow_click_due().map(until);
         let tipped = self.tip_now(app);
         let tip = self.tips_due().map(|due| Duration::from_nanos(due.saturating_sub(tipped)));
+        let flash = self.flash_due().map(until);
         let bar = self.bar_left(app);
         let drag = self.drag_due().map(|due| Duration::from_nanos(due.saturating_sub(tipped)));
+        let touch = self.touch_due().map(|due| Duration::from_nanos(due.saturating_sub(tipped)));
         let widgets = self.widgets_due_in(app);
-        [frame, slow_click, tip, drag, bar, widgets].into_iter().flatten().min()
+        [frame, animation, slow_click, tip, drag, touch, bar, widgets, flash]
+            .into_iter()
+            .flatten()
+            .min()
     }
 
     /// Starts the window's turn: a view this turn shows starts its changes
@@ -463,6 +518,10 @@ impl WindowHost {
     pub(crate) fn begin_turn<P: Platform>(&mut self, app: &mut Common<P>, woke: u64) {
         self.tree.set_time(app.runtime.time().since(self.started));
         self.tree.set_motion_time(self.motion_time(woke));
+        let rate = system::power().frame_rate();
+        if std::mem::replace(&mut self.rate, rate) != rate {
+            app.render.note(Note::Rate(self.id, rate));
+        }
     }
 
     /// Hands the batch about to run what the window received outside
@@ -472,6 +531,37 @@ impl WindowHost {
         if self.open {
             self.deliver_pastes(app);
             self.deliver_drops(app);
+            self.animate(app);
+        }
+    }
+
+    /// Hands the animations the components draw themselves the frame that
+    /// is to be built now, if one is.
+    fn animate<P: Platform>(&mut self, app: &mut Common<P>) {
+        let now = (app.clock)();
+        let Some((_, shows)) = self.animation.take_if(|(start, _)| *start <= now) else { return };
+        self.animated = Some(shows);
+        app.runtime.queue_frame(self.root, FrameTime::at(shows));
+    }
+
+    /// Plans the next frame of those animations, from `now`, while there
+    /// are any. A test's animation clock brings theirs.
+    fn plan_animation<P: Platform>(&mut self, app: &mut Common<P>, now: u64) {
+        #[cfg(feature = "testing")]
+        if self.motion_clock.is_some() {
+            return;
+        }
+        let most = match app.runtime.frame_pace(self.root) {
+            FramePace::ByItself if self.open => self.rate,
+            FramePace::WithInput if self.open => None,
+            _ => {
+                (self.animation, self.animated) = (None, None);
+                return;
+            }
+        };
+        if self.animation.is_none() {
+            self.planner.heard(&app.render.timeline(self.id));
+            self.animation = Some(self.planner.animation(now, self.animated, most));
         }
     }
 
@@ -493,8 +583,10 @@ impl WindowHost {
         let tipped = self.tip_now(app);
         self.tick_tips(app, tipped);
         self.tick_drag(app, tipped);
+        self.tick_touch(app, tipped);
         self.tick_widgets(app);
         self.retire_bar(app);
+        self.end_flash(now);
         // A list or a scroll the render thread moves is followed at each
         // frame, which lays it out again where the motion has it.
         self.tree.follow_lists(now);
@@ -511,6 +603,7 @@ impl WindowHost {
             self.focus_moved(app);
             self.plan_frame(app, now);
         }
+        self.plan_animation(app, now);
         if self.due.is_none() {
             // Input that changed nothing is answered by no frame.
             self.input = None;
@@ -522,11 +615,25 @@ impl WindowHost {
 
     /// Plans the next frame, from `now`, if the window wants one and none
     /// is planned.
+    ///
+    /// While what moves by itself shows fewer frames, a frame that only
+    /// goes on with a motion waits for its beat, and one that answers the
+    /// person or the window server is built at once in its place.
     fn plan_frame<P: Platform>(&mut self, app: &mut Common<P>, now: u64) {
-        if self.due.is_none() && self.wants_frame() {
-            self.planner.heard(&app.render.timeline(self.id));
-            self.due = Some(self.planner.start(now));
+        let answers = self.input.is_some() || self.resized || self.configure.is_some();
+        let eases = self.rate.is_some() && !answers && self.motion_runs();
+        let planned = self.due.is_some() && (eases || !self.eased);
+        if planned || !self.wants_frame() {
+            return;
         }
+        self.planner.heard(&app.render.timeline(self.id));
+        let soonest = self.planner.start(now);
+        self.due = Some(if eases {
+            soonest.max(self.planner.animation(now, self.drawn_for, self.rate).0)
+        } else {
+            soonest
+        });
+        self.eased = eases;
     }
 
     /// Handles one of the platform's events for the window, then what its
@@ -542,11 +649,15 @@ impl WindowHost {
     }
 
     fn handle_event<P: Platform>(&mut self, app: &mut Common<P>, event: Event) {
+        app.runtime.arrives_by(Via::App);
         match event {
             Event::Configure { size, state, scale, serial, .. } => {
                 self.configured(app, size, state, scale, serial);
             }
-            Event::Close(_) => self.ask_close(app),
+            Event::Close(_) => {
+                app.runtime.arrives_by(Via::Window);
+                self.ask_close(app);
+            }
             Event::Key(key) => {
                 self.input.get_or_insert(nanos(key.time));
                 if key.pressed {
@@ -559,7 +670,9 @@ impl WindowHost {
                 if matches!(pointer.kind, PointerKind::Button { pressed: true, .. }) {
                     app.runtime.person_input();
                 }
-                self.pointer(app, &pointer);
+                if !self.picks(app, &pointer) {
+                    self.pointer(app, &pointer);
+                }
             }
             Event::Timing { timing, .. } => {
                 self.planner.timed(&timing);
@@ -575,8 +688,11 @@ impl WindowHost {
             Event::Act { request, .. } => {
                 app.runtime.person_input();
                 self.lay_out(app);
-                let dispatched = self.tree.perform(&request);
-                self.send(app, &dispatched.sent);
+                app.runtime.arrives_by(Via::Reader);
+                if !self.list_act(app, &request) {
+                    let dispatched = self.tree.perform(&request);
+                    self.send(app, &dispatched.sent);
+                }
             }
             Event::TextInput { event, .. } => {
                 app.runtime.person_input();
@@ -594,7 +710,10 @@ impl WindowHost {
             | Event::Shortcut(_)
             | Event::SigningOut { .. }
             | Event::SignOutCanceled { .. }
-            | Event::Updated { .. } => {}
+            | Event::Updated { .. }
+            | Event::Power { .. }
+            | Event::Sleep
+            | Event::Wake => {}
             // The frames' presentation and buffers go to the render
             // thread, which took the presenter.
             Event::Focus { focused: true, .. }
@@ -649,13 +768,16 @@ impl WindowHost {
     fn retheme<P: Platform>(&mut self, app: &mut Common<P>) {
         let translations = Rc::clone(&app.shared.translations);
         let settings = crate::system::accessibility();
-        let mut env = look::env(&app.look, self.scale, &mut app.shared);
+        let mut env = self.env_now(app);
+        if let Some(direction) = self.switched(app).and_then(Switches::direction) {
+            env.direction = direction;
+        }
         if !Rc::ptr_eq(&translations, &app.shared.translations)
             || settings != crate::system::accessibility()
         {
             // A view may have read `system::locale()` or
             // `system::accessibility()`.
-            app.runtime.rebuild_every_view();
+            app.runtime.system_changed(SystemValue::Look);
         }
         #[cfg(feature = "testing")]
         {
@@ -753,19 +875,34 @@ impl WindowHost {
         if taken.is_none() && !ran && !dock_changed {
             return;
         }
-        let Some(shown) = taken.clone().or_else(|| self.app_view()) else { return };
-        let states = self.ask_states(app, &shown);
-        if taken.is_none() && !dock_changed && same_states(&states, &self.states) {
+        if taken.is_none()
+            && !dock_changed
+            && let Some(view) = self.view.clone()
+            && same_states(&self.ask_states(app, &view), &self.states)
+        {
             return;
         }
-        self.states = Rc::new(states);
-        self.tree.set_command_states(answers(&self.states));
+        let Some(shown) = taken.or_else(|| self.app_view()) else { return };
         let view = self.stacked(app, &shown, true);
-        self.tree.show(&view);
+        let first = self.view.is_none();
+        self.show_whole(app, view);
         self.keys.access_due = true;
-        let first = self.view.replace(view).is_none();
         self.focus_due = Some(self.focus_due.unwrap_or(false) || first);
         self.apply_mods(app, first);
+    }
+
+    /// Has the window's tree show `view`, the whole stack with its rows
+    /// and deferred views built, its controls as what `command_state`
+    /// answers now for the commands in it: those of a row that scrolls
+    /// into sight, of a page or of a dialog are first asked here.
+    fn show_whole<P: Platform>(&mut self, app: &mut Common<P>, view: Rc<Node>) {
+        let states = self.ask_states(app, &view);
+        if !same_states(&states, &self.states) {
+            self.states = Rc::new(states);
+            self.tree.set_command_states(answers(&self.states));
+        }
+        self.tree.show(&view);
+        self.view = Some(view);
     }
 
     /// What `command_state` answers now for each command `view` holds.
@@ -806,8 +943,7 @@ impl WindowHost {
                 && let Some(view) = self.view.clone()
             {
                 let filled = self.fill_rows(app, &view, false);
-                self.tree.show(&filled);
-                self.view = Some(filled);
+                self.show_whole(app, filled);
             }
             self.send_list_commands(app);
             if !self.tree.needs_layout() {
@@ -833,6 +969,7 @@ impl WindowHost {
         }
         self.open_surfaces(app);
         self.give_focus_back();
+        self.behind_dialog(app);
         self.run_chosen_standard(app);
         self.run_chosen_details(app);
         // What shows may have changed, and access keys go only to the
@@ -918,14 +1055,18 @@ impl WindowHost {
         self.due = None;
         let Some((width, height)) = self.pixels() else { return };
         // Each frame shows its motions at the time it is to show.
-        self.tree.set_motion_time(self.motion_time(self.planner.shows(start)));
+        let shows = self.planner.shows(start);
+        self.drawn_for = Some(shows);
+        self.tree.set_motion_time(self.motion_time(shows));
         self.lay_out(app);
+        let laid_out = (app.clock)();
         self.tree.set_layered(self.layered);
         self.tree.set_lifting(self.lifting());
         let scene = Arc::new(self.tree.paint());
         // Taken after the paint, which counts where an element left the
         // window's scene for a layer of its own or came back to it.
         let damaged = self.tree.take_damage();
+        let marked = self.tree.take_marked();
         let scale = self.tree.env().device_scale();
         let damage = damaged.window().map(|rects| device_damage(&rects, scale));
         let changes =
@@ -952,6 +1093,11 @@ impl WindowHost {
         app.render.put(self.id, frame);
         self.draw_surfaces(app, (start, end), &damaged);
         self.planner.built((start, end));
+        if let Some(record) = app.runtime.recorder_mut() {
+            let marks = marked && damaged.window().is_some_and(|rects| rects.is_empty());
+            record.framed(self.root, (start, end), laid_out, marks);
+        }
+        self.flash(&damaged, end);
     }
 
     /// Hands the screen reader what changed of the window's tree, while
@@ -998,7 +1144,7 @@ impl WindowHost {
             }
             // No hidden window waits on its spare buffer, and the app host
             // takes the reports of the render thread as a whole.
-            Report::Spare(..) | Report::Gone => {}
+            Report::Spare(..) | Report::Weighed(_) | Report::Gone => {}
         }
     }
 
