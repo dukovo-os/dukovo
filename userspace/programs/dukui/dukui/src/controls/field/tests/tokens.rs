@@ -533,3 +533,15 @@ fn a_field_with_no_suggestions_reads_as_neither_expanded_nor_collapsed() {
     let plain = states(false);
     assert!(!plain.contains(&State::Collapsed) && !plain.contains(&State::Expanded), "{plain:?}");
 }
+
+#[test]
+fn audit_t3_a_paste_over_a_selected_text_replaces_it() {
+    let mut app = mail(&[]);
+    app.press("Tab");
+    app.type_text("bob");
+    app.press("Ctrl+A");
+    app.set_clipboard(&crate::clipboard::ClipboardData::text("alice@x.org, carol@y.org,"));
+    app.paste();
+    let ran = ran();
+    assert_eq!(ran.last(), Some(&addresses(&["alice@x.org", "carol@y.org"])), "{ran:?}");
+}

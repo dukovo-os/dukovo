@@ -36,6 +36,8 @@
 //! report resizes.
 
 mod app;
+#[cfg(test)]
+mod audit_tests;
 mod check;
 mod clipboard;
 mod drag;

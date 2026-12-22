@@ -61,6 +61,7 @@ enum JobCommand {
     Progressed(Report),
     Imported(u64),
     Delete(u64),
+    DeleteBoth(u64, u64),
     Trashed(u64),
     PutBack(u64),
     /// Puts an item in, recording nothing.
@@ -103,6 +104,7 @@ impl Commands for JobCommand {
             JobCommand::Note(_) => "jobs.note",
             JobCommand::Reach(_) => "jobs.reach",
             JobCommand::ReachDeclared(_) => "jobs.reach-declared",
+            JobCommand::DeleteBoth(..) => "jobs.delete-both",
             JobCommand::Reached(_) => "jobs.reached",
             JobCommand::StopSearch => "jobs.stop-search",
             JobCommand::StopThenSearch(_) => "jobs.stop-then-search",
@@ -171,6 +173,19 @@ impl Model for Jobs {
             JobCommand::Delete(n) => {
                 self.items.remove(&n);
                 cx.spawn_compute(move || n, JobCommand::Trashed);
+            }
+            JobCommand::DeleteBoth(first, second) => {
+                self.items.remove(&first);
+                self.items.remove(&second);
+                cx.spawn_blocking(move || first, JobCommand::Trashed);
+                let gate = self.gate.clone();
+                cx.spawn_blocking(
+                    move || {
+                        gate.wait();
+                        second
+                    },
+                    JobCommand::Trashed,
+                );
             }
             JobCommand::Trashed(n) => cx.undo(JobCommand::PutBack(n)),
             // Putting back is done in a task too, whose result records
@@ -568,4 +583,57 @@ fn a_cancel_reaches_a_task_spawned_earlier_in_the_same_batch_and_none_after_it()
     send(&mut runtime, &jobs, JobCommand::StopThenSearch(5));
     runtime.settle();
     assert!(take_trace().contains(&"Found(5) from Person".to_owned()));
+}
+
+#[test]
+fn audit_r3_a_result_after_its_step_was_undone_records_a_step_of_its_own() {
+    let (mut runtime, jobs) = jobs();
+    send(&mut runtime, &jobs, JobCommand::Stock(5));
+    send(&mut runtime, &jobs, JobCommand::Stock(6));
+    runtime.run_until_idle();
+    // One command whose two tasks each record: the first lands, is undone,
+    // and then the second lands.
+    send(&mut runtime, &jobs, JobCommand::DeleteBoth(5, 6));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !matches!(runtime.undo(None), Undone::Ran) {
+        assert!(std::time::Instant::now() < deadline, "the first result never came");
+        runtime.run_until_idle();
+        thread::yield_now();
+    }
+    runtime.run_until_idle();
+    assert!(jobs.get().items.contains(&5), "undo put 5 back");
+    jobs.get().gate.open();
+    runtime.settle();
+    assert!(!jobs.get().items.contains(&6), "6 is in the trash");
+    assert!(matches!(runtime.undo(None), Undone::Ran), "nothing undoes 6's removal");
+    runtime.settle();
+    assert!(jobs.get().items.contains(&6), "6 cannot be put back");
+}
+
+#[test]
+fn audit_r4_a_command_that_records_nothing_keeps_redo() {
+    let (mut runtime, jobs) = jobs();
+    send(&mut runtime, &jobs, JobCommand::Stock(5));
+    send(&mut runtime, &jobs, JobCommand::Delete(5));
+    runtime.settle();
+    assert!(matches!(runtime.undo(None), Undone::Ran));
+    runtime.settle();
+    assert!(runtime.undo_state(None, true).is_available(), "redo is there");
+    send(&mut runtime, &jobs, JobCommand::Fetch(1));
+    runtime.settle();
+    assert!(runtime.undo_state(None, true).is_available(), "a refresh took redo away");
+}
+
+#[test]
+fn audit_r6_a_cancel_stops_a_result_that_came_but_has_not_run() {
+    let (mut runtime, jobs) = jobs();
+    send(&mut runtime, &jobs, JobCommand::Search(2));
+    runtime.run_until_idle();
+    // The task ends while the UI thread is elsewhere.
+    thread::sleep(std::time::Duration::from_millis(200));
+    take_trace();
+    send(&mut runtime, &jobs, JobCommand::StopSearch);
+    runtime.settle();
+    let trace = take_trace();
+    assert!(!trace.iter().any(|line| line.starts_with("Found")), "{trace:?}");
 }

@@ -518,3 +518,64 @@ fn a_press_keeps_its_widget_until_the_last_button_comes_up_and_names_every_butto
         ]
     );
 }
+
+/// Counts its steps, each of which starts the next one apart.
+struct Steps;
+
+#[derive(Clone, Debug, PartialEq)]
+struct Next(u32);
+
+impl Commands for Next {
+    fn id(&self) -> &'static str {
+        "steps.next"
+    }
+
+    fn attributes(&self) -> Attributes {
+        Attributes::new()
+    }
+}
+
+thread_local! {
+    static STEPS: Cell<u32> = const { Cell::new(0) };
+}
+
+impl Component for Steps {
+    type Command = Next;
+
+    fn view(&self) -> Element<Next> {
+        Element::empty()
+    }
+
+    fn run(&mut self, command: Next, cx: &mut Cx<Steps>) {
+        STEPS.set(command.0);
+        if command.0 < 3 {
+            cx.run_apart(Next(command.0 + 1));
+        }
+    }
+}
+
+#[test]
+fn audit_r2_a_command_run_apart_does_not_wait_for_the_next_event() {
+    use crate::Origin;
+    use crate::ids::Address;
+    at(10);
+    let mut runtime = Runtime::for_test("2026-12-18T12:00:00Z");
+    let root = runtime.open_root(Steps);
+    let options = WindowOptions { app_id: "org.example.steps".into(), ..WindowOptions::default() };
+    let mut host =
+        WindowHost::open(Headless::default(), runtime, root, options, Shared::for_tests(), clock)
+            .unwrap();
+    // The window shows, and what opening it asked for is done.
+    for _ in 0..5 {
+        later(&mut host);
+    }
+    host.runtime.send(Address::Instance(root), Box::new(Next(1)), Origin::Person);
+    host.turn().unwrap();
+    host.turn().unwrap();
+    let left = host.wake_in();
+    assert!(
+        STEPS.get() == 3 || left < Duration::from_secs(1),
+        "step {} ran, and the loop sleeps {left:?} with the next one queued",
+        STEPS.get()
+    );
+}

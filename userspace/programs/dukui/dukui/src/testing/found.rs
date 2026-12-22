@@ -187,7 +187,7 @@ fn search_in(tree: &Tree, scope: Scope<'_>, search: Search<'_>) -> Vec<u32> {
 
 /// The tree below `top`, one node a line, indented by depth, for a
 /// failure: each node's role and name, and its value when it has one.
-fn outline(tree: &Tree, top: u32) -> String {
+pub(super) fn outline(tree: &Tree, top: u32) -> String {
     let mut out = String::new();
     let mut lines = 0;
     let mut left = 0;

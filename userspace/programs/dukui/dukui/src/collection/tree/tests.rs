@@ -879,3 +879,29 @@ fn a_tree_takes_marks_and_draws_a_tick_for_each_item_that_is_shown() {
     let layer = app.scroll_layers().remove(0);
     assert_eq!(layer.marks.len(), 1, "the second mark names an item the tree does not hold");
 }
+
+#[test]
+fn audit_t1_alt_and_down_on_a_folders_second_to_last_child_keep_it_in_the_folder() {
+    let mut app = reordering();
+    expand(&mut app, &["Documents"]);
+    app.click(Role::TreeItem, "Reports");
+    app.press("Alt+Down");
+    let moved = held().moved;
+    assert_eq!(moved.len(), 1, "{moved:?}");
+    assert!(
+        !matches!(moved[0].to, Place::Before(6) | Place::End),
+        "Reports leaves Documents: {:?}",
+        moved[0].to
+    );
+}
+
+#[test]
+fn audit_t8_a_command_beside_the_tree_asks_no_children_again() {
+    let mut app = reordering();
+    expand(&mut app, &["Documents", "Reports"]);
+    app.settle();
+    ASKED.with(Cell::take);
+    app.run(File::Reveal(7));
+    let asked = ASKED.with(Cell::take);
+    assert_eq!(asked, 0, "children asked {asked} times by a command that changed nothing");
+}
