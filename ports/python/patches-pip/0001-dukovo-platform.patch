@@ -25,7 +25,7 @@ The patch applies to the files of pip's wheel, unpacked, with -p1.
 diff --git a/pip/_internal/operations/install/wheel.py b/pip/_internal/operations/install/wheel.py
 --- a/pip/_internal/operations/install/wheel.py
 +++ b/pip/_internal/operations/install/wheel.py
-@@ -371,6 +371,14 @@ class ZipBackedFile:
+@@ -383,6 +383,14 @@ class ZipBackedFile:
          if zip_item_is_executable(zipinfo):
              set_extracted_file_to_default_mode_plus_executable(self.dest_path)
  
@@ -51,7 +51,7 @@ diff --git a/pip/_vendor/packaging/tags.py b/pip/_vendor/packaging/tags.py
  import platform
  import re
  import struct
-@@ -791,6 +792,24 @@ def _emscripten_platforms() -> Iterator[str]:
+@@ -903,6 +904,24 @@ def _emscripten_platforms() -> Iterator[str]:
      yield from _generic_platforms()
  
  
@@ -76,7 +76,7 @@ diff --git a/pip/_vendor/packaging/tags.py b/pip/_vendor/packaging/tags.py
  def _generic_platforms() -> Iterator[str]:
      yield _normalize_string(sysconfig.get_platform())
  
-@@ -809,6 +828,8 @@ def platform_tags() -> Iterator[str]:
+@@ -923,6 +942,8 @@ def platform_tags() -> Iterator[str]:
          return _linux_platforms()
      elif platform.system() == "Emscripten":
          return _emscripten_platforms()

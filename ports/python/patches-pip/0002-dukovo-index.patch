@@ -33,7 +33,7 @@ The patch applies to the files of pip's wheel, unpacked, with -p1.
 diff --git a/pip/_internal/cli/parser.py b/pip/_internal/cli/parser.py
 --- a/pip/_internal/cli/parser.py
 +++ b/pip/_internal/cli/parser.py
-@@ -23,6 +23,16 @@ from pip._internal.utils.misc import redact_auth_from_url, strtobool
+@@ -25,6 +25,16 @@ if TYPE_CHECKING:
  
  logger = logging.getLogger(__name__)
  
@@ -50,7 +50,7 @@ diff --git a/pip/_internal/cli/parser.py b/pip/_internal/cli/parser.py
  
  class PrettyHelpFormatter(optparse.IndentedHelpFormatter):
      """A prettier/less verbose help formatter for optparse."""
-@@ -338,8 +348,51 @@ class ConfigOptionParser(CustomOptionParser):
+@@ -346,8 +356,51 @@ class ConfigOptionParser(CustomOptionParser):
              if isinstance(default, str):
                  opt_str = option.get_opt_string()
                  defaults[option.dest] = option.check_value(opt_str, default)
