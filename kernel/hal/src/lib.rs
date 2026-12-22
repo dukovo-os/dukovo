@@ -34,6 +34,7 @@ pub mod cmdline;
 pub mod hyperv;
 pub mod idle;
 pub mod lockdown;
+pub mod standstill;
 pub mod topology;
 pub mod user;
 pub mod vmware;
@@ -552,6 +553,12 @@ pub trait Timer {
         None
     }
 
+    /// How long [`Timer::now_ns`] has stood still since boot, while the
+    /// machine slept ([`Standstill`]): what CLOCK_BOOTTIME reads more.
+    fn stood_ns() -> u64 {
+        0
+    }
+
     /// The real-time clock read now: seconds since 1970, if the machine
     /// has one the kernel reaches and it holds a valid date.
     fn rtc_seconds() -> Option<u64>;
@@ -559,6 +566,56 @@ pub trait Timer {
     /// Writes `seconds` since 1970 into the real-time clock, as UTC;
     /// false if the machine has none the kernel reaches.
     fn write_rtc(seconds: u64) -> bool;
+}
+
+/// Stopping the kernel's clock while every CPU rests, for a machine that
+/// sleeps (ADR 1181), in the rounds [`standstill`] describes. The defaults
+/// are for an architecture whose clock cannot stop.
+pub trait Standstill {
+    /// Whether the clock can stop.
+    fn can_stand_still() -> bool {
+        false
+    }
+
+    /// Begins a round that the calling CPU leads, and returns its number,
+    /// never 0. The time it takes to gather is up after `gather_ns`, and
+    /// once the clock stands, after at most `most_ns` it runs again
+    /// (`u64::MAX`: only an interrupt starts it). For one thread alone,
+    /// which has seen the round before end.
+    fn ask_standstill(_gather_ns: u64, _most_ns: u64) -> u32 {
+        0
+    }
+
+    /// Ends the round `round` if it still gathers: the clock runs when
+    /// this returns. For the thread that asked for it.
+    fn give_up_standstill(_round: u32) {}
+
+    /// Whether a round gathers, which a CPU about to halt may join.
+    fn standstill_gathers() -> bool {
+        false
+    }
+
+    /// Whether this CPU leads the round under way. The leader's tick must
+    /// go on while a round gathers, as it sees by it when the time is up.
+    fn leads_standstill() -> bool {
+        false
+    }
+
+    /// Joins the round that gathers, unless this CPU's timer has something
+    /// due before the round's time to gather is up; with `anyway` whatever
+    /// is due. The leader joins last and stops the clock, or gives the
+    /// round up once its time is up. Returns whether this CPU joined: it
+    /// must then rest at once, and the end of its rest
+    /// ([`CpuLocal::rest`]) takes it out of the round. With interrupts
+    /// masked.
+    fn join_standstill(_anyway: bool) -> bool {
+        false
+    }
+
+    /// Whether the round `round` is over, and the clock runs.
+    fn is_standstill_over(_round: u32) -> bool {
+        true
+    }
 }
 
 /// One PCI segment's configuration space, as the firmware describes it
@@ -1043,6 +1100,13 @@ pub trait Aml {
     /// The physical address of the ACPI RSDP, or of a copy of it that
     /// stays in RAM; `None` on a machine without ACPI.
     fn acpi_rsdp() -> Option<u64>;
+
+    /// Whether the firmware says that the machine, left idle, uses no more
+    /// power than it would asleep in S3 (the FADT's
+    /// LOW_POWER_S0_IDLE_CAPABLE).
+    fn idles_in_s0() -> bool {
+        false
+    }
 
     /// Maps `len` bytes of physical memory from `phys`, readable and
     /// writable, until [`Aml::unmap_firmware`]: RAM as RAM, anything

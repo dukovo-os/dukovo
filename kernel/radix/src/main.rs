@@ -91,6 +91,7 @@ mod schedtest;
 mod selftest;
 mod serial;
 mod settings;
+mod sleep;
 mod swap;
 mod symbols;
 mod ups;
@@ -324,6 +325,9 @@ pub extern "Rust" fn radix_kernel_main(mut params: BootParams) -> ! {
     // After the PCI scan, which the AML's PCI regions reach through, and
     // before the power button.
     acpi::start(flags.value("aml") == Some("off"));
+    if flags.value("sleep.firmware") == Some("off") {
+        acpi::sleep::leave_alone();
+    }
     // After uACPI, whose namespace may say where the BMC is (SMBIOS
     // otherwise), and before the watchdog, which prefers the BMC's.
     ipmi::find();

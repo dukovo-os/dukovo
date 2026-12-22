@@ -102,6 +102,7 @@ fn port_op(op: Op) -> Option<radix_ahci::Op> {
         Op::Discard(count) => radix_ahci::Op::Trim(count),
         Op::Smart(feature, low) => radix_ahci::Op::Smart(feature, low),
         Op::PowerMode => radix_ahci::Op::PowerMode,
+        Op::Standby => radix_ahci::Op::Standby,
         Op::Query(_) => return None,
     })
 }

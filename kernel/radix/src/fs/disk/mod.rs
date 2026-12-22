@@ -932,6 +932,25 @@ pub fn shutdown() {
     megaraid::shutdown();
 }
 
+/// Has every disk rest while the machine sleeps: empties its write cache,
+/// and stops its platters if it has some and its driver can. Runs once the
+/// filesystems have written back what they hold. The next request wakes a
+/// disk, which takes one with platters a few seconds.
+pub fn rest() {
+    for_each(|entry| {
+        if entry.place.is_some() {
+            return;
+        }
+        if let Err(err) = entry.device.flush() {
+            warn!("Disk: {}: its write cache could not be emptied: {err}", entry.name);
+        }
+        match entry.device.stand_by() {
+            Ok(()) | Err(radix_block::Error::Unsupported) => {}
+            Err(err) => warn!("Disk: {} could not be stopped: {err}", entry.name),
+        }
+    });
+}
+
 /// The name a disk or partition was registered under.
 pub fn name_of(device: &DeviceRef) -> Option<Name> {
     let disks = DISKS.lock();

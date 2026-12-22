@@ -247,6 +247,14 @@ pub trait BlockDevice: Send + Sync {
         Err(Error::Unsupported)
     }
 
+    /// Has a disk with platters stop them, for a machine that goes to
+    /// sleep: they turn again for the next request that needs them. Fails
+    /// with [`Error::Unsupported`] on a device that has none, or whose
+    /// driver cannot, which the default does.
+    fn stand_by(&self) -> Result<(), Error> {
+        Err(Error::Unsupported)
+    }
+
     /// Reads what the disk says of its health into `page`: in its first
     /// 512 bytes the record a SATA disk keeps (SMART READ DATA) or an
     /// NVMe controller's SMART / Health Information log, and for a SATA

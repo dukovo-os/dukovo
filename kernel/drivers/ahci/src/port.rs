@@ -230,6 +230,9 @@ pub enum Op {
     /// standby, and no disk spins up to say it. The answer is
     /// [`Port::power_mode_count`] once the request is done.
     PowerMode,
+    /// STANDBY IMMEDIATE, with no buffer: the disk writes its cache back
+    /// and stops its platters, until the next request that needs them.
+    Standby,
 }
 
 /// How a request ended.
@@ -603,7 +606,8 @@ impl Port {
     /// Whether `op` goes out as a command alone: only while nothing else
     /// is in flight.
     pub fn alone(&self, op: Op) -> bool {
-        !self.info.queued || matches!(op, Op::Flush | Op::Trim(_) | Op::Smart(..) | Op::PowerMode)
+        !self.info.queued
+            || matches!(op, Op::Flush | Op::Trim(_) | Op::Smart(..) | Op::PowerMode | Op::Standby)
     }
 
     /// Starts a request: `op` on the disk's logical sectors from `sector`,
@@ -653,6 +657,7 @@ impl Port {
                 self.power_mode = None;
                 self.fill(slot, Taskfile::check_power_mode(), &[], false);
             }
+            Op::Standby => self.fill(slot, Taskfile::standby(), &[], false),
             Op::Trim(length) => {
                 let memory = self.mem();
                 let mut entries = [0u8; BUFFER_SIZE];
@@ -706,7 +711,7 @@ impl Port {
                 }
                 Ok(sectors)
             }
-            Op::Flush | Op::PowerMode => {
+            Op::Flush | Op::PowerMode | Op::Standby => {
                 if data.is_empty() {
                     Ok(0)
                 } else {

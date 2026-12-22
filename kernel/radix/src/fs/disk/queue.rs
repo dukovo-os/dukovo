@@ -175,6 +175,9 @@ pub enum Op {
     /// standby, asked without waking it. Only the AHCI driver's
     /// [`Controller::health`] asks for it.
     PowerMode,
+    /// STANDBY IMMEDIATE on a SATA disk, with no buffer: it stops its
+    /// platters until a request needs them. Other drivers have none.
+    Standby,
     /// A query of a SCSI disk's health, which reads its answer into the
     /// one buffer, as many bytes as the buffer holds: LOG SENSE of a page,
     /// or READ DEFECT DATA of the grown defect list's header. Only the
@@ -1313,6 +1316,7 @@ impl<C: Controller> Disk<C> {
             Op::Flush => what.write_str("a flush"),
             Op::Smart(..) => what.write_str("a SMART command"),
             Op::PowerMode => what.write_str("a check of the power mode"),
+            Op::Standby => what.write_str("a standby"),
             Op::Query(_) => what.write_str("a health query"),
         };
         let mut after = TextBuf::<16>::new();
@@ -1685,6 +1689,13 @@ impl<C: Controller> BlockDevice for Volume<C> {
             return Ok(());
         }
         self.counted(Stats::FLUSH, 1, 0, || self.request(Op::Flush, 0, &[]))
+    }
+
+    fn stand_by(&self) -> Result<(), Error> {
+        if !self.info.rotational {
+            return Err(Error::Unsupported);
+        }
+        self.request(Op::Standby, 0, &[])
     }
 
     fn health(&self, page: &mut Page) -> Result<Health, Error> {

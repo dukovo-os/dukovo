@@ -177,7 +177,9 @@ impl Controller for PvscsiLun {
             Op::Smart(feature @ (SMART_READ_DATA | SMART_READ_THRESHOLDS), _) => {
                 (Cdb::smart_read(feature), Direction::FromDevice)
             }
-            Op::Discard(_) | Op::Smart(..) | Op::PowerMode => return Err(Error::Unsupported),
+            Op::Discard(_) | Op::Smart(..) | Op::PowerMode | Op::Standby => {
+                return Err(Error::Unsupported);
+            }
         };
         let bytes = cdb.bytes();
         let mut shared = self.adapter.shared.lock_irq();

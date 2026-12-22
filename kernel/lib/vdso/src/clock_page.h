@@ -51,6 +51,9 @@ struct dukovo_clock_page {
 	uint64_t wall_slew_start;
 	/* How far the slew moves the time of day in all. */
 	int64_t wall_slew;
+	/* For how long the monotonic clock has stood still, while the machine
+	 * slept (ADR 1181): what the boot time clock is ahead of it. */
+	uint64_t stood;
 };
 
 struct dukovo_clock_offsets {
@@ -68,6 +71,7 @@ _Static_assert(offsetof(struct dukovo_clock_page, wall_known) == 32, "layout");
 _Static_assert(offsetof(struct dukovo_clock_page, wall_offset) == 40, "layout");
 _Static_assert(offsetof(struct dukovo_clock_page, wall_slew_start) == 48, "layout");
 _Static_assert(offsetof(struct dukovo_clock_page, wall_slew) == 56, "layout");
+_Static_assert(offsetof(struct dukovo_clock_page, stood) == 64, "layout");
 _Static_assert(offsetof(struct dukovo_clock_offsets, monotonic_ns) == 0, "layout");
 _Static_assert(offsetof(struct dukovo_clock_offsets, boottime_ns) == 8, "layout");
 

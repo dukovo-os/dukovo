@@ -321,6 +321,7 @@ impl PortRegs {
                 }
             }
             command::FLUSH_CACHE_EXT => disk.flushes += 1,
+            command::STANDBY_IMMEDIATE => assert!(buffers.is_empty(), "it moves no data"),
             command::SMART => {
                 assert_eq!(lba & !0xff, ata::smart::SIGNATURE);
                 assert_eq!(flags & (1 << 6), 0, "SMART reads");
@@ -943,6 +944,26 @@ fn the_power_mode_goes_alone_and_its_count_is_kept_until_the_next_is_asked() {
     assert_eq!(asked, 3);
     // It moves no data.
     assert_eq!(port.submit(Op::PowerMode, 0, &list), Err(Error::BadRequest));
+}
+
+#[test]
+fn standby_goes_alone_and_moves_no_data() {
+    let mut disk = Disk::new();
+    disk.hold = true;
+    let sim = Sim::new(std::vec![(0, disk)]);
+    let (_, mut port) = one_port(&sim);
+    let (_memory, list) = buffers(1);
+    assert_eq!(port.submit(Op::Standby, 0, &list), Err(Error::BadRequest));
+    port.submit(Op::Read, 0, &list).unwrap();
+    assert!(!port.room(Op::Standby));
+    sim.finish(0, None);
+    wait_all(&mut port);
+    let slot = port.submit(Op::Standby, 0, &[]).unwrap();
+    assert!(!port.room(Op::Read));
+    sim.finish(0, None);
+    assert_eq!(wait_all(&mut port), [(slot, Outcome::Done)]);
+    let last = sim.disk(0, |disk| disk.commands.last().map(|command| command.0));
+    assert_eq!(last, Some(ata::command::STANDBY_IMMEDIATE));
 }
 
 #[test]

@@ -112,7 +112,8 @@ pub fn clock_getres(me: &ThreadRef, user: &UserRef, clock: u64, res: u64) -> Res
 /// Where a wait of `user`'s until `time` on Linux clock `clock` ends on
 /// the kernel's clock: CLOCK_REALTIME's time as far from now as it is from
 /// the wall clock's now; the others' as the process's number space reads
-/// them.
+/// them, CLOCK_BOOTTIME's as far from now as it is from the boot time
+/// clock's.
 fn deadline_of(user: &UserRef, clock: ClockKind, time: Time) -> u64 {
     let ns = time.as_ns();
     match clock {
@@ -120,6 +121,11 @@ fn deadline_of(user: &UserRef, clock: ClockKind, time: Time) -> u64 {
             let wall = <Arch as Timer>::wall_clock_ns().unwrap_or(0);
             sched::now_ns().saturating_add(ns.saturating_sub(wall))
         }
+        ClockKind::Boottime => user
+            .process
+            .clock_offsets()
+            .from_process(clock, ns)
+            .saturating_sub(<Arch as Timer>::stood_ns()),
         _ => user.process.clock_offsets().from_process(clock, ns),
     }
 }
@@ -137,6 +143,25 @@ fn sleep_until(user: &UserRef, deadline: u64, left: u64) -> Result<u64> {
         put_time(left, Time::from_ns(deadline.saturating_sub(sched::now_ns())))?;
     }
     Err(Error::Native(interrupted(Restart::NoHandler)))
+}
+
+/// Sleeps until `time` on Linux clock `clock`, or a signal. While the
+/// machine sleeps the kernel's clock stands still and these clocks go on
+/// (ADR 1181), so the end is worked out again once it has woken.
+fn sleep_until_time(user: &UserRef, clock: ClockKind, time: Time) -> Result<u64> {
+    loop {
+        let (slept, key) = crate::sleep::times();
+        let deadline = deadline_of(user, clock, time);
+        let slept_since = || crate::sleep::times().0 != slept;
+        if !wait::wait_until_or_timeout(key, "sleep", deadline, || {
+            sched::interrupted() || slept_since()
+        }) {
+            return Ok(0);
+        }
+        if sched::interrupted() {
+            return Err(Error::Native(interrupted(Restart::NoHandler)));
+        }
+    }
 }
 
 /// Sleeps `ns` from now, or, as the call that runs again after a signal
@@ -173,7 +198,7 @@ pub fn clock_nanosleep(user: &UserRef, a: &Args) -> Result<u64> {
     let time = read_time(req)?;
     if flags & TIMER_ABSTIME != 0 {
         // The time left is not written for a time on the clock.
-        return sleep_until(user, deadline_of(user, kind, time), 0);
+        return sleep_until_time(user, kind, time);
     }
     sleep_for(user, time.as_ns(), rem)
 }

@@ -106,6 +106,17 @@ impl Supplies {
         before.is_some_and(|before| before.look != look)
     }
 
+    /// Whether the machine runs on a battery that is low: no adapter is
+    /// online, a battery discharges, and none of those that say how full
+    /// they are has more than `percent` left.
+    pub fn low(&self, percent: u32) -> bool {
+        let looks = || self.batteries.iter().flatten().map(|seen| seen.look);
+        !self.adapters.contains(&Some(true))
+            && looks().any(|look| look.status == Some(Status::Discharging))
+            && looks().any(|look| look.percent.is_some())
+            && looks().filter_map(|look| look.percent).all(|left| left <= percent)
+    }
+
     /// When the next battery is due to be read: the soonest of the
     /// batteries that charge or discharge. `None` when none does, and no
     /// timer runs; an adapter's notify, which reads the batteries again,
@@ -221,6 +232,35 @@ mod tests {
         assert_eq!(supplies.next_read_ns(), Some(160 * SECOND));
         supplies.battery_read(0, look(Status::Full, 100), 160 * SECOND);
         assert_eq!(supplies.next_read_ns(), None, "full again");
+    }
+
+    #[test]
+    fn the_battery_is_low_once_every_one_that_says_is() {
+        let mut supplies = Supplies::new();
+        assert!(!supplies.low(5), "a machine with no battery");
+        supplies.battery_read(0, discharging(5), 0);
+        assert!(supplies.low(5));
+        assert!(!supplies.low(4));
+        // The charger may be plugged in though the battery discharges yet.
+        supplies.adapter_read(0, Some(true));
+        assert!(!supplies.low(5));
+        supplies.adapter_read(0, Some(false));
+        assert!(supplies.low(5));
+        // A second battery that has more left, used after the first.
+        supplies.battery_read(1, look(Status::NotCharging, 80), 0);
+        assert!(!supplies.low(5));
+        supplies.battery_read(1, Look::default(), 0);
+        assert!(supplies.low(5));
+        supplies.battery_read(0, charging(5), 0);
+        assert!(!supplies.low(5));
+    }
+
+    #[test]
+    fn a_battery_that_does_not_say_how_full_it_is_is_not_low() {
+        let mut supplies = Supplies::new();
+        let silent = Look { present: true, status: Some(Status::Discharging), percent: None };
+        supplies.battery_read(0, silent, 0);
+        assert!(!supplies.low(100));
     }
 
     #[test]

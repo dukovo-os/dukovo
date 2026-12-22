@@ -1474,10 +1474,12 @@ fn clock(user: &UserRef, clock: ClockKind) -> Result<u64> {
         ClockKind::Realtime | ClockKind::RealtimeCoarse => {
             <Arch as radix_hal::Timer>::wall_clock_ns().unwrap_or(0)
         }
-        ClockKind::Monotonic
-        | ClockKind::MonotonicRaw
-        | ClockKind::MonotonicCoarse
-        | ClockKind::Boottime => user.process.clock_offsets().to_process(clock, sched::now_ns()),
+        ClockKind::Monotonic | ClockKind::MonotonicRaw | ClockKind::MonotonicCoarse => {
+            user.process.clock_offsets().to_process(clock, sched::now_ns())
+        }
+        ClockKind::Boottime => {
+            user.process.clock_offsets().to_process(clock, crate::sleep::boot_ns())
+        }
         ClockKind::Process => cpu_ns(&user.process),
         ClockKind::Thread => sched::current().map_or(0, |me| me.runtime_ns()),
     })

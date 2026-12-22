@@ -97,12 +97,16 @@ pub struct Fadt {
     /// PM1 event registers, rather than a device of the ACPI namespace
     /// whose events only AML can tell (PWR_BUTTON clear).
     pub fixed_power_button: bool,
+    /// Whether the machine, left idle, uses no more power than it would in
+    /// S3 (LOW_POWER_S0_IDLE_CAPABLE): a laptop sold with Modern Standby.
+    pub idles_in_s0: bool,
 }
 
 const FLAG_PWR_BUTTON: u32 = 1 << 4;
 const FLAG_TMR_VAL_EXT: u32 = 1 << 8;
 const FLAG_RESET_REG_SUP: u32 = 1 << 10;
 const FLAG_HW_REDUCED_ACPI: u32 = 1 << 20;
+const FLAG_LOW_POWER_S0_IDLE: u32 = 1 << 21;
 const BOOT_ARCH_8042: u16 = 1 << 1;
 
 impl Fadt {
@@ -195,6 +199,7 @@ impl Fadt {
             pm1b_event: register_block(160, 60, 88),
             gpe: [register_block(220, 80, 92), register_block(232, 84, 93)],
             fixed_power_button: flags & FLAG_PWR_BUTTON == 0,
+            idles_in_s0: flags & FLAG_LOW_POWER_S0_IDLE != 0,
         })
     }
 }
@@ -262,12 +267,14 @@ mod tests {
         assert_eq!((gpe0.address.address, gpe0.length), (0x620, 16));
         assert_eq!(fadt.gpe[1], None);
         assert!(fadt.fixed_power_button);
+        assert!(!fadt.idles_in_s0);
 
         // The extended address wins, and a set PWR_BUTTON flag means the
         // button is a device AML tells of.
         let mut body = fadt_body(276 - 36);
         let flags = u32::from_le_bytes(body[112 - 36..116 - 36].try_into().unwrap());
-        body[112 - 36..116 - 36].copy_from_slice(&(flags | FLAG_PWR_BUTTON).to_le_bytes());
+        let flags = flags | FLAG_PWR_BUTTON | FLAG_LOW_POWER_S0_IDLE;
+        body[112 - 36..116 - 36].copy_from_slice(&flags.to_le_bytes());
         body[148 - 36] = GenericAddress::MEMORY;
         body[148 - 36 + 1] = 32;
         body[148 - 36 + 4..148 - 36 + 12].copy_from_slice(&0xfed8_0800u64.to_le_bytes());
@@ -276,6 +283,7 @@ mod tests {
         let event = fadt.pm1a_event.unwrap();
         assert_eq!((event.address.space, event.address.address), (0, 0xfed8_0800));
         assert!(!fadt.fixed_power_button);
+        assert!(fadt.idles_in_s0);
 
         // An odd length is no block.
         let mut body = fadt_body(276 - 36);

@@ -69,6 +69,7 @@ mod smbus;
 mod smp;
 mod space;
 mod speculation;
+mod standstill;
 mod thread;
 mod thunks;
 mod time;
@@ -418,6 +419,36 @@ impl InterruptController for Arch {
     }
 }
 
+impl radix_hal::Standstill for Arch {
+    fn can_stand_still() -> bool {
+        true
+    }
+
+    fn ask_standstill(gather_ns: u64, most_ns: u64) -> u32 {
+        standstill::ask(gather_ns, most_ns)
+    }
+
+    fn give_up_standstill(round: u32) {
+        standstill::give_up(round);
+    }
+
+    fn standstill_gathers() -> bool {
+        standstill::gathers()
+    }
+
+    fn leads_standstill() -> bool {
+        standstill::leads()
+    }
+
+    fn join_standstill(anyway: bool) -> bool {
+        standstill::join(anyway)
+    }
+
+    fn is_standstill_over(round: u32) -> bool {
+        standstill::is_over(round)
+    }
+}
+
 impl Timer for Arch {
     fn now_ns() -> u64 {
         time::now_ns()
@@ -489,6 +520,10 @@ impl Timer for Arch {
 
     fn clock_page() -> Option<u64> {
         time::clock_page()
+    }
+
+    fn stood_ns() -> u64 {
+        rtc::WALL_CLOCK.stood_ns()
     }
 
     fn rtc_seconds() -> Option<u64> {
@@ -787,6 +822,10 @@ impl radix_hal::Vmware for Arch {
 impl Aml for Arch {
     fn acpi_rsdp() -> Option<u64> {
         firmware::rsdp()
+    }
+
+    fn idles_in_s0() -> bool {
+        acpi::get().and_then(|acpi| acpi.fadt).is_some_and(|fadt| fadt.idles_in_s0)
     }
 
     fn map_firmware(phys: u64, len: usize) -> Option<usize> {

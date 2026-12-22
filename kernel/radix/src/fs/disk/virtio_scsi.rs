@@ -168,7 +168,9 @@ impl Controller for ScsiLun {
             Op::Smart(feature @ (SMART_READ_DATA | SMART_READ_THRESHOLDS), _) => {
                 (Cdb::smart_read(feature), Direction::FromDevice)
             }
-            Op::Discard(_) | Op::Smart(..) | Op::PowerMode => return Err(Error::Unsupported),
+            Op::Discard(_) | Op::Smart(..) | Op::PowerMode | Op::Standby => {
+                return Err(Error::Unsupported);
+            }
         };
         let mut shared = self.adapter.shared.lock_irq();
         let head = shared.scsi.submit_held(self.at, cdb.bytes(), data, direction).map_err(

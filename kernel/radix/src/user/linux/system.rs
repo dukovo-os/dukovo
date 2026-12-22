@@ -35,7 +35,7 @@ use super::files::on_object;
 use super::process::identity;
 use super::{Args, Error, Result, copy_in, copy_out, fail, results, state};
 use crate::Arch;
-use crate::sched::{self, ThreadRef};
+use crate::sched::ThreadRef;
 use crate::user::UserRef;
 use crate::user::posix::exec;
 
@@ -369,7 +369,8 @@ fn cpus(user: &UserRef) -> usize {
 pub fn sysinfo(user: &UserRef, info: u64) -> Result<u64> {
     let kib =
         |key: &[u8]| proc_field(user, b"processes/meminfo", key).unwrap_or(0).saturating_mul(1024);
-    let boottime = user.process.clock_offsets().to_process(ClockKind::Boottime, sched::now_ns());
+    let now = crate::sleep::boot_ns();
+    let boottime = user.process.clock_offsets().to_process(ClockKind::Boottime, now);
     // At most u64::MAX / 10^9 seconds, which an i64 holds.
     let uptime = (boottime / 1_000_000_000) as i64;
     let mut out = [0u8; SYSINFO_SIZE];

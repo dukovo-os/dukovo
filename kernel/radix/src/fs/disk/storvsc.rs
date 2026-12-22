@@ -317,7 +317,9 @@ impl Lane for StorLun {
             Op::Smart(feature @ (SMART_READ_DATA | SMART_READ_THRESHOLDS), _) => {
                 (Cdb::smart_read(feature), Direction::In)
             }
-            Op::Discard(_) | Op::Smart(..) | Op::PowerMode => return Err(Error::Unsupported),
+            Op::Discard(_) | Op::Smart(..) | Op::PowerMode | Op::Standby => {
+                return Err(Error::Unsupported);
+            }
         };
         let asked = data.iter().map(|&(_, len)| len).sum::<u32>();
         let packet = storage::execute(self.target, self.lun, cdb.bytes(), direction, asked);

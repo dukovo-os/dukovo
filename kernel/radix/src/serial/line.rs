@@ -39,6 +39,7 @@
 use alloc::vec::Vec;
 use core::sync::atomic::Ordering;
 
+use radix_abi::power::WakeReason;
 use radix_hal::{Devices, Timer};
 use radix_klog::warn;
 use radix_mm::{Flags, HEAP};
@@ -287,6 +288,9 @@ impl Carrier {
                 if self.held_len == 0 {
                     break;
                 }
+                // Typing wakes a machine that sleeps, and is read once the
+                // programs run.
+                crate::sleep::wake(WakeReason::Key);
             }
             let taken = self.terminal.line_give(&self.held[..self.held_len]);
             self.held.copy_within(taken..self.held_len, 0);

@@ -231,8 +231,14 @@ fn wake_watch() {
     }
 }
 
+/// Whether the machine runs on a battery with at most `percent` left, by
+/// what the batteries and adapters last said.
+pub fn on_low_battery(percent: u32) -> bool {
+    SUPPLIES.lock().low(percent)
+}
+
 /// Reads the state of every battery again, though a second has not gone.
-fn read_batteries_again() {
+pub fn read_batteries_again() {
     for battery in batteries() {
         battery.state_stale.store(true, Ordering::Release);
         let _ = battery.read();

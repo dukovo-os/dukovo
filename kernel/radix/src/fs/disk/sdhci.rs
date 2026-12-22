@@ -469,7 +469,7 @@ impl Controller for SdSlot {
                 self.done = Some((slot, Outcome::Done));
                 return Ok(());
             }
-            Op::Discard(_) | Op::Smart(..) | Op::PowerMode | Op::Query(_) => {
+            Op::Discard(_) | Op::Smart(..) | Op::PowerMode | Op::Standby | Op::Query(_) => {
                 return Err(Error::Unsupported);
             }
         };
