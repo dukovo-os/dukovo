@@ -23,7 +23,7 @@ allow it always.
 
 ```
 $ php -v
-PHP 8.5.12 (cli) ...
+PHP 8.5.14 (cli) ...
 $ php -r 'echo 6 * 7, "\n";'
 42
 $ php script.php

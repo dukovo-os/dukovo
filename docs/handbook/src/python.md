@@ -23,7 +23,7 @@ allow it always.
 
 ```
 $ python3 -c 'import sys; print(sys.platform, sys.version)'
-radix 3.15.2 ...
+radix 3.15.3 ...
 $ python3
 >>> 6 * 7
 42

@@ -2,8 +2,8 @@
   "@context": "https://openvex.dev/ns/v0.2.0",
   "@id": "https://dukovo.org/support/security/vex.json",
   "author": "Dukovo security team",
-  "timestamp": "2026-11-15T19:30:00Z",
-  "version": 3,
+  "timestamp": "2026-12-22T18:45:00Z",
+  "version": 4,
   "statements": [
     {
       "vulnerability": { "name": "OSV-2024-395" },
@@ -35,36 +35,6 @@
       "products": [{ "@id": "pkg:generic/mtr@0.96" }],
       "status": "fixed",
       "status_notes": "Patch 0001 of the mtr port carries upstream commit 48e17944, which limits the length ipinfo_lookup reads to PACKETSZ. No release of mtr holds it yet."
-    },
-    {
-      "vulnerability": { "name": "CVE-2026-95692" },
-      "products": [{ "@id": "pkg:generic/openssl@3.5.9" }],
-      "status": "fixed",
-      "status_notes": "Patch 0002 of the openssl port carries commit 257a3427 of OpenSSL's 3.5 branch, the fix of OpenSSL's advisory of 10 November 2026, which release 3.5.10 holds."
-    },
-    {
-      "vulnerability": { "name": "CVE-2026-88823" },
-      "products": [{ "@id": "pkg:generic/openssl@3.5.9" }],
-      "status": "fixed",
-      "status_notes": "Patch 0003 of the openssl port carries commit 159e1de0 of OpenSSL's 3.5 branch, the fix of OpenSSL's advisory of 10 November 2026, which release 3.5.10 holds."
-    },
-    {
-      "vulnerability": { "name": "CVE-2026-88822" },
-      "products": [{ "@id": "pkg:generic/openssl@3.5.9" }],
-      "status": "fixed",
-      "status_notes": "Patch 0004 of the openssl port carries commit 1a73dc59 of OpenSSL's 3.5 branch, the fix of OpenSSL's advisory of 10 November 2026, which release 3.5.10 holds."
-    },
-    {
-      "vulnerability": { "name": "CVE-2026-95691" },
-      "products": [{ "@id": "pkg:generic/openssl@3.5.9" }],
-      "status": "fixed",
-      "status_notes": "Patch 0005 of the openssl port carries commit f6244675 of OpenSSL's 3.5 branch, the fix of OpenSSL's advisory of 10 November 2026, which release 3.5.10 holds."
-    },
-    {
-      "vulnerability": { "name": "CVE-2026-124249" },
-      "products": [{ "@id": "pkg:generic/python@3.15.2" }],
-      "status": "fixed",
-      "status_notes": "Patch 0006 of the python port carries commit 4e9d037f of CPython's 3.15 branch, which makes http.cookiejar check an expired cookie against the policy before it removes the stored one. No release of 3.15 holds it yet."
     },
     {
       "vulnerability": { "name": "OSV-2021-777" },
