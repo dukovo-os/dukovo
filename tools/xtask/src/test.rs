@@ -5561,6 +5561,9 @@ fn run_case(
             UCSI_TABLE => ("ucsi.aml", UCSI_AML.to_vec()),
             SPCR_TABLE => ("spcr.acpi", spcr_table()),
             DDR4_DEVICE => ("ddr4.smbios", ddr4_device()),
+            cases::hardware_topology::TABLES => {
+                ("server.smbios", cases::hardware_topology::tables())
+            }
             _ => continue,
         };
         let path = dir.join(name);
@@ -9405,10 +9408,19 @@ fn ipmi_bmc_device(dir: &Path) -> Result<String, String> {
 /// DDR4-2666 SO-DIMM in slot `DIMM 0`, made by `Dukovo`, part
 /// `DK-DDR4-1`, of QEMU's memory array (handle 1000h).
 fn ddr4_device() -> Vec<u8> {
-    let mut bytes = vec![17, 0x28, 0x00, 0x11, 0x00, 0x10, 0xfe, 0xff];
-    // Widths, the size in MiB, the form (SO-DIMM), the set, the locators,
-    // the kind (DDR4) and its details (synchronous).
-    bytes.extend_from_slice(&[64, 0, 64, 0, 0x00, 0x04, 0x0d, 0, 1, 0, 0x1a, 0x80, 0]);
+    memory_device(0x1100, "DIMM 0", 1024)
+}
+
+/// An SMBIOS memory device (type 17) of DDR4 with this handle and place,
+/// `mib` MiB in it: 0 for an empty slot.
+fn memory_device(handle: u16, locator: &str, mib: u16) -> Vec<u8> {
+    let mut bytes = vec![17, 0x28];
+    bytes.extend_from_slice(&handle.to_le_bytes());
+    bytes.extend_from_slice(&[0x00, 0x10, 0xfe, 0xff, 64, 0, 64, 0]);
+    // The size, the form (SO-DIMM), the set, the locators, the kind (DDR4)
+    // and its details (synchronous).
+    bytes.extend_from_slice(&mib.to_le_bytes());
+    bytes.extend_from_slice(&[0x0d, 0, 1, 0, 0x1a, 0x80, 0]);
     // The speed, the maker, serial number, asset tag and part number, the
     // rank, the extended size, the speed set, and the voltages (1.2 V).
     bytes.extend_from_slice(&2666u16.to_le_bytes());
@@ -9417,7 +9429,7 @@ fn ddr4_device() -> Vec<u8> {
     for _ in 0..3 {
         bytes.extend_from_slice(&1200u16.to_le_bytes());
     }
-    for string in ["DIMM 0", "Dukovo", "DK-DDR4-1"] {
+    for string in [locator, "Dukovo", "DK-DDR4-1"] {
         bytes.extend_from_slice(string.as_bytes());
         bytes.push(0);
     }

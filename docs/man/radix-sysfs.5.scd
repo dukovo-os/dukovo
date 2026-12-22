@@ -289,7 +289,7 @@ _/kernel/bus/pci/devices/_*address*_/numa_node_
 	bus, not only the first, so a second socket's devices are listed
 	with the node they belong to.
 
-_/kernel/bus/pci/devices/_*address*_/driver_, _/kernel/bus/pci/drivers/_*name*_/_*address*
+_/kernel/bus/pci/devices/_*address*_/driver_, _/kernel/bus/pci/drivers/_*name*
 	The kernel's driver that took the function, as Linux has it: a link to
 	the driver's directory, which has a link back to each function it
 	took. A driver has its crate's name, *radix-nvme* or *radix-ahci*, as
