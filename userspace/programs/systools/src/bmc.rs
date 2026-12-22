@@ -636,6 +636,18 @@ fn users(link: &mut dyn Transport) -> Result<Report, ipmi::Error> {
     Ok(Report::Users(UsersView::new(channel, &users, factory)))
 }
 
+/// The accounts that are on and still have the factory password.
+///
+/// # Errors
+///
+/// If the BMC does not answer.
+pub(crate) fn factory_password_accounts(
+    link: &mut dyn Transport,
+) -> Result<Vec<String>, ipmi::Error> {
+    let Report::Users(view) = users(link)? else { return Ok(Vec::new()) };
+    Ok(view.still_factory())
+}
+
 /// The summary: the BMC, and its clock and watchdog when it has them.
 fn summary(link: &mut dyn Transport, world: &mut World) -> Result<Report, ipmi::Error> {
     let id = ipmi::device_id(link)?;

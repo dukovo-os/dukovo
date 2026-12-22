@@ -11,7 +11,7 @@
 //! (ADR 0666), and `hardware memtest` asks for the memory to be tested at
 //! the next start.
 //!
-//! A check looks at eight areas: the memory (the errors the memory
+//! A check looks at eleven areas: the memory (the errors the memory
 //! controller counted, and a test of a share of the free memory), the
 //! disks (what each says of its health, its own self-test, and a read of
 //! the disk), the CPUs (all of them under load, which must give the same
@@ -20,14 +20,16 @@
 //! cards' links, the hardware errors the kernel has heard of (`hardware
 //! errors` lists them), and the RAID controllers (their volumes, the disks
 //! behind them, their batteries; the disks area reads those disks' health
-//! too). A quick check takes about three minutes; a full one, which
-//! `--full` asks for, takes hours, mostly for the disks. A ninth area, the
+//! too), and on a server the BMC, its
+//! power supplies and how the memory is spread over the processors
+//! (`chassis`, ADR 0669). A quick check takes about three minutes; a full one, which
+//! `--full` asks for, takes hours, mostly for the disks. One more, the
 //! screens, is checked only when it is named, since it asks a person what
 //! they see: `hardware check screens` starts screen-check(8) in the
 //! desktop and makes a check of each answer (ADR 0890).
 //!
 //! Where to look: `check` holds a check's result and its exit status,
-//! and the IDs of what it finds (HW-101 to HW-185, each with a page in
+//! and the IDs of what it finds (HW-101 to HW-212, each with a page in
 //! docs/errors); `plan` what a run does and how long it takes; `run` the
 //! order it does it in; `saved` the result kept in
 //! `/system/state/hardware/last.json`; `history` the line of each kept
@@ -41,6 +43,7 @@
 
 mod backlight;
 mod battery;
+mod chassis;
 pub(crate) mod check;
 mod cpu;
 mod devices;
@@ -55,6 +58,7 @@ mod memory_map;
 pub(crate) mod memtest;
 mod monitors;
 mod network;
+mod pci_place;
 mod plan;
 mod processors;
 mod raid;
@@ -67,6 +71,7 @@ mod seen;
 mod sensors;
 mod server;
 mod show;
+pub(crate) mod topology;
 mod words;
 
 use std::io::{self, BufRead, Write};
@@ -431,7 +436,7 @@ mod tests {
         assert_eq!(
             message(&["video"]),
             "no area named video; the areas are memory, disks, cpu, sensors, battery, network, \
-             errors, raid, screens"
+             errors, raid, screens, bmc, power, population"
         );
         assert_eq!(message(&["--time", "0"]), "--time takes a number of seconds above 0");
         assert_eq!(message(&["--time", "soon"]), "'soon' is not a valid number");

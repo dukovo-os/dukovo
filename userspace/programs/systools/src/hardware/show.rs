@@ -22,6 +22,7 @@ use radix_smbios::processor::Processor as SmbiosProcessor;
 use radix_smbios::{Entry, Table, chassis_name, kind};
 use serde::Serialize;
 
+use super::topology::Topology;
 use super::{inputs, screens};
 use crate::admin_about::{Sources, dmi};
 use crate::hwinfo::{self, Tables};
@@ -46,6 +47,8 @@ pub(crate) struct Show {
     chassis: Option<String>,
     processor: Processor,
     memory: Memory,
+    /// The NUMA nodes; empty where the kernel has no files of them.
+    nodes: Vec<Node>,
     firmware: Firmware,
     /// How many screens have a monitor plugged in; null on a machine
     /// with no graphics card the system draws through.
@@ -89,6 +92,29 @@ struct Processor {
     base_mhz: Option<u32>,
     /// The highest clock it runs at, in MHz, when it says.
     max_mhz: Option<u32>,
+}
+
+/// A NUMA node, its memory and the processors, from 1, that are in it.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+struct Node {
+    node: u32,
+    bytes: u64,
+    processors: Vec<usize>,
+}
+
+/// The nodes of `topology` with their processors.
+fn nodes(topology: &Topology) -> Vec<Node> {
+    topology
+        .nodes
+        .iter()
+        .map(|node| Node {
+            node: node.id,
+            bytes: node.bytes,
+            processors: (1..=topology.packages.len())
+                .filter(|&n| topology.packages[n - 1].nodes.contains(&node.id))
+                .collect(),
+        })
+        .collect()
 }
 
 /// The memory: what the kernel counts, and what the tables say of it.
@@ -168,8 +194,11 @@ pub(crate) fn gather(sources: &Sources, cpu: &Summary, tables: Option<&Tables>) 
         Some(found) => (found.ecc, Some(found.slots), Some(found.modules)),
         None => (None, None, None),
     };
+    let topology = Topology::read(&sources.at("/kernel"));
+    let counted = u32::try_from(topology.packages.len()).ok().filter(|&n| n > 0);
     Show {
         format: 1,
+        nodes: nodes(&topology),
         maker: dmi(sources, "sys_vendor"),
         model: dmi(sources, "product_name"),
         chassis: dmi(sources, "chassis_type")
@@ -178,7 +207,7 @@ pub(crate) fn gather(sources: &Sources, cpu: &Summary, tables: Option<&Tables>) 
             .map(String::from),
         processor: Processor {
             model: cpu.name.as_deref().map(dukofetch::cpu_name).filter(|name| !name.is_empty()),
-            sockets: tables.and_then(sockets),
+            sockets: counted.or_else(|| tables.and_then(sockets)),
             cores: threads.map(|threads| threads.div_ceil(cpu.threads_per_core.max(1))),
             threads,
             base_mhz: cpu.base_mhz,
@@ -324,12 +353,17 @@ impl Show {
             _ => model.clone(),
         });
         let mut parts: Vec<String> = model.into_iter().collect();
+        let many = processor.sockets.filter(|&sockets| sockets > 1);
         if let Some(cores) = processor.cores {
-            parts.push(format!("{cores} core{}", if cores == 1 { "" } else { "s" }));
+            let each = many.map(|sockets| cores / sockets);
+            let count = each.unwrap_or(cores);
+            let each = if each.is_some() { " each" } else { "" };
+            parts.push(format!("{count} core{}{each}", if count == 1 { "" } else { "s" }));
         }
         if let Some(threads) = processor.threads.filter(|threads| Some(*threads) != processor.cores)
         {
-            parts.push(format!("{threads} threads"));
+            let all = if many.is_some() { " in all" } else { "" };
+            parts.push(format!("{threads} threads{all}"));
         }
         match (processor.base_mhz, processor.max_mhz) {
             (Some(base), Some(max)) if max > base => {
@@ -368,6 +402,16 @@ impl Show {
                 parts.push(made.join(" "));
             }
             rows.push(("Module", format!("{}: {}", module.slot, parts.join(", "))));
+        }
+        if self.nodes.len() > 1 {
+            let each = self.nodes.iter().map(|node| node.bytes).min().unwrap_or(0);
+            let same = self.nodes.iter().all(|node| node.bytes == each);
+            let size = if same {
+                format!("{} each", amount(each))
+            } else {
+                self.nodes.iter().map(|node| amount(node.bytes)).collect::<Vec<_>>().join(" and ")
+            };
+            rows.push(("NUMA nodes", format!("{}, {size}", self.nodes.len())));
         }
         let firmware = &self.firmware;
         let parts: Vec<&str> = [&firmware.vendor, &firmware.version, &firmware.date]
@@ -572,6 +616,7 @@ mod tests {
                 "maker": "Dell Inc.",
                 "model": "OptiPlex 7040",
                 "chassis": "Mini Tower",
+                "nodes": [],
                 "processor": {
                     "model": "Intel Core i5-6500", "sockets": null, "cores": 4, "threads": 4,
                     "base_mhz": 3200, "max_mhz": 3600
@@ -763,7 +808,7 @@ mod tests {
         let two = of(&[true, true]);
         assert_eq!(json_of(&two)["processor"]["sockets"], 2);
         assert!(
-            two.text().contains("Processor  2 × Intel Core i5-6500, 4 cores,"),
+            two.text().contains("Processor  2 × Intel Core i5-6500, 2 cores each,"),
             "{}",
             two.text()
         );
@@ -810,5 +855,27 @@ mod tests {
         assert_eq!(clock(2650), "2.65 GHz");
         assert_eq!(clock(800), "0.8 GHz");
         assert_eq!(clock(10_000), "10 GHz");
+    }
+
+    #[test]
+    fn two_processors_are_said_with_their_cores_each_and_the_nodes() {
+        let machine = Machine::new("sockets");
+        crate::hardware::topology::tests::r740(
+            &machine.root.join("kernel"),
+            [16_384_000, 16_384_000],
+        );
+        machine.put("kernel/cpus", "88\n");
+        let cpu = Summary { threads_per_core: 2, ..i5() };
+        let show = gather(&machine.sources(), &cpu, None);
+        let text = show.text();
+        assert!(
+            text.contains("2 × Intel Core i5-6500, 22 cores each, 88 threads in all"),
+            "{text}"
+        );
+        assert!(text.contains("NUMA nodes  2, 15.6 GiB each"), "{text}");
+        let value = serde_json::to_value(&show).unwrap();
+        assert_eq!(value["processor"]["sockets"], json!(2));
+        assert_eq!(value["nodes"][1]["processors"], json!([2]));
+        let _ = fs::remove_dir_all(&machine.root);
     }
 }

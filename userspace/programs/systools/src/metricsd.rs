@@ -29,10 +29,12 @@
 
 pub(crate) mod bmc;
 mod command;
+pub(crate) mod ledger;
 mod prometheus;
 mod ras;
 pub(crate) mod sample;
 mod settings;
+mod sockets;
 mod store;
 mod warnings;
 
@@ -184,6 +186,7 @@ struct Said {
     write: bool,
     now: bool,
     alertd: bool,
+    ledger: bool,
 }
 
 impl Said {
@@ -217,6 +220,8 @@ struct Daemon {
     set_alerts: SetAlerts,
     /// The machine's BMC, which a machine without one leaves idle.
     bmc: bmc::Bmc,
+    /// The hardware errors by day.
+    ledger: ledger::Keeper,
     said: Said,
 }
 
@@ -242,7 +247,9 @@ impl Daemon {
         // The line of a filesystem's filling goes on from the history.
         warnings.backfill(&places.state, unix_seconds());
         warnings.keep_ras_in(&places.state);
+        let ledger = ledger::Keeper::new(&places.state, &places.live);
         let mut daemon = Daemon {
+            ledger,
             places,
             reader: Arc::new(Mutex::new(Reader::new(sources))),
             settings: Settings::default(),
@@ -323,7 +330,30 @@ impl Daemon {
         self.write_now(&row);
         self.keep(snapshot.at, &row);
         self.warn(&snapshot);
+        self.count_errors(&snapshot);
         self.previous = Some(snapshot);
+    }
+
+    /// Adds what the kernel counted of hardware errors to the day's.
+    fn count_errors(&mut self, snapshot: &Snapshot) {
+        if !snapshot.ras.counted {
+            return;
+        }
+        let counts = ledger::counts(&snapshot.ras, &snapshot.topology);
+        let today = ledger::days(snapshot.at, 1).pop().unwrap_or_default();
+        let boot = i64::try_from(snapshot.boot_time_ns / 1_000_000_000).unwrap_or(0);
+        match self.ledger.take(&counts, &today, boot) {
+            Ok(()) => {
+                if Said::ends(&mut self.said.ledger) {
+                    println!("metricsd: the errors by day are written again");
+                }
+            }
+            Err(error) => {
+                if Said::begins(&mut self.said.ledger) {
+                    eprintln!("<4>metricsd: cannot write the errors by day: {error}; trying again");
+                }
+            }
+        }
     }
 
     /// Gives alertd the early warnings the reading shows, if they are due.

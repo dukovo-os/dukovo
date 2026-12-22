@@ -22,7 +22,8 @@ use serde::Serialize;
 
 use super::check::{Area, Check, Problem, counted};
 use super::devices::{self, Failed, Sources};
-use super::ras::{Counts, Dimm, Error, Record, Severity};
+use super::ras::{Counts, Dimm, Error, Kind, Place, Record, Severity};
+use super::topology::Topology;
 use crate::args::{Arg, Args};
 use crate::util::{self, Fail, fail};
 
@@ -186,7 +187,8 @@ fn row(error: &Error) -> [String; 6] {
 /// kernel that keeps none.
 pub(crate) fn command(args: &mut Args) -> Result<i32, Fail> {
     let options = parse(args)?;
-    let record = Record::read(Path::new(super::ras::DIR));
+    let mut record = Record::read(Path::new(super::ras::DIR));
+    locate(&mut record, &Sources::system(), &Topology::read(Path::new("/kernel")));
     let report = Report::of(record, options.since, uptime());
     let mut out = std::io::stdout().lock();
     if options.json {
@@ -196,6 +198,37 @@ pub(crate) fn command(args: &mut Args) -> Result<i32, Fail> {
         write!(out, "{}", report.text(options.since))?;
     }
     Ok(0)
+}
+
+/// The PCI address in `part`, such as `PCIe 0000:3b:00.0`.
+fn address_in(part: &str) -> Option<&str> {
+    part.split_whitespace()
+        .find(|word| word.len() == 12 && word.as_bytes()[4] == b':' && word.as_bytes()[10] == b'.')
+}
+
+/// The processor of an error such as `CPU 3 bank 7 channel 1`.
+fn processor_of(part: &str, topology: &Topology) -> Option<usize> {
+    let cpu: u32 = part.strip_prefix("CPU ")?.split_whitespace().next()?.parse().ok()?;
+    let at = topology.packages.iter().position(|package| package.cpus.contains(&cpu))?;
+    Some(at + 1)
+}
+
+/// Says of each error of `record` where its part is.
+fn locate(record: &mut Record, sources: &Sources, topology: &Topology) {
+    let devices = devices::places(sources);
+    for error in &mut record.errors {
+        let dimm = error
+            .dimm
+            .map(|handle| Place { kind: "dimm", name: dimm_name(&record.counts, handle) });
+        let device = address_in(&error.part).and_then(|address| {
+            let (kind, at, name) = devices.find(address)?;
+            Some(Place { kind, name: format!("{at}: {name}") })
+        });
+        let processor = processor_of(&error.part, topology)
+            .filter(|_| error.kind == Kind::Processor)
+            .map(|number| Place { kind: "processor", name: format!("Processor {number}") });
+        error.place = dimm.or(device).or(processor);
+    }
 }
 
 /// The seconds since the start, on the clock the record's times are on.
@@ -492,7 +525,7 @@ mod tests {
             value["errors"][0],
             serde_json::json!({
                 "seq": 1, "seconds": 12.345, "source": "bert", "severity": "fatal",
-                "kind": "pcie", "count": 1, "dimm": null, "part": "PCIe 0000:3b:00.0",
+                "kind": "pcie", "count": 1, "dimm": null, "part": "PCIe 0000:3b:00.0", "place": null,
                 "what": "PCIe error: x"
             })
         );
@@ -691,5 +724,17 @@ mod tests {
             "DIMM_A1 3 corrected; DIMM_C1 2 uncorrected, 1 corrected"
         );
         assert_eq!(dimms_with_errors(&Record::default()), "");
+    }
+
+    #[test]
+    fn each_part_is_placed_as_a_person_finds_it() {
+        let dir = crate::hardware::topology::tests::folder("errors-place");
+        crate::hardware::topology::tests::r740(&dir, [1000, 1000]);
+        let topology = Topology::read(&dir);
+        assert_eq!(address_in("PCIe 0000:3b:00.0"), Some("0000:3b:00.0"));
+        assert_eq!(address_in("CPU 3 bank 7 channel 1"), None);
+        assert_eq!(processor_of("CPU 3 bank 7 channel 1", &topology), Some(2));
+        assert_eq!(processor_of("DIMM A1", &topology), None);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

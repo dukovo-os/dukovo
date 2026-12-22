@@ -78,17 +78,28 @@ const MEMTEST_TESTS: Tests = Tests {
 };
 
 /// The areas `hardware check` has, in the order it checks them.
-const AREAS: [&str; 8] =
-    ["memory", "disks", "cpu", "sensors", "battery", "network", "errors", "raid"];
+const AREAS: [&str; 11] = [
+    "memory",
+    "disks",
+    "cpu",
+    "sensors",
+    "battery",
+    "network",
+    "errors",
+    "raid",
+    "bmc",
+    "power",
+    "population",
+];
 
 /// What a list of areas is made of: the words of [`AREAS`], with one space
 /// between them. That each is there once is the rule that only `check`
 /// says.
-const AREAS_PATTERN: &str = "^(memory|disks|cpu|sensors|battery|network|errors|raid)\
-                             ( (memory|disks|cpu|sensors|battery|network|errors|raid))*$";
+const AREAS_PATTERN: &str = "^(memory|disks|cpu|sensors|battery|network|errors|raid|bmc|power|population)\
+                             ( (memory|disks|cpu|sensors|battery|network|errors|raid|bmc|power|population))*$";
 
-/// The most characters of a list of areas: all eight, with their spaces.
-const AREAS_MAX: usize = 52;
+/// The most characters of a list of areas: all eleven, with their spaces.
+const AREAS_MAX: usize = 73;
 
 /// What a disk's name is made of: the schema's words, which the rule
 /// [`is_disk_name`] says exactly.
@@ -228,7 +239,7 @@ impl Args for Areas {
     const FIELDS: &'static [Field] = &[
         Field::text(
             "areas",
-            "What to check, as words with a space between: memory, disks, cpu, sensors, battery, network and errors. Left out, all of them.",
+            "What to check, as words with a space between: memory, disks, cpu, sensors, battery, network, errors, raid, bmc, power and population. Left out, all of them.",
             1,
             AREAS_MAX,
             Some(AREAS_PATTERN),
@@ -1181,7 +1192,8 @@ mod tests {
     fn an_area_that_is_not_one_or_is_named_twice_is_refused_in_words_the_page_shows() {
         let end = "Nothing was done.";
         let unknown = format!(
-            "The areas are memory, disks, cpu, sensors, battery, network, errors, raid. {end}"
+            "The areas are memory, disks, cpu, sensors, battery, network, errors, raid, bmc, \
+             power, population. {end}"
         );
         for areas in [
             "gpu",
@@ -1496,7 +1508,7 @@ mod tests {
         assert_eq!(schema["required"], json!([]));
         assert_eq!(schema["additionalProperties"], false);
         let areas = &schema["properties"]["areas"];
-        assert_eq!((&areas["minLength"], &areas["maxLength"]), (&json!(1), &json!(52)));
+        assert_eq!((&areas["minLength"], &areas["maxLength"]), (&json!(1), &json!(73)));
         assert_eq!(areas["pattern"], AREAS_PATTERN);
         let disk = &schema["properties"]["disk"];
         assert_eq!((&disk["minLength"], &disk["maxLength"]), (&json!(1), &json!(32)));
