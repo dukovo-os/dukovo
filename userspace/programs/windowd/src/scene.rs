@@ -4,11 +4,12 @@
 //! What a screen's frame is drawn from.
 //!
 //! From the front: the box around what the screen reader reads, the card
-//! that asks the person, which nothing covers (ADR 1048), the banners,
-//! the box windowd shows over the windows, then each window in the windows' order, and of each window its popups, the
-//! strips of its frame and its own surface. Under a window that is
-//! dragged to an edge of the desktop lies the preview of what it will
-//! fill there (ADR 0727). A frame is drawn for the pixels of its
+//! that asks the person, which nothing covers (ADR 1048), the mark of the
+//! AI clients that act (ADR 1049), the banners, the box windowd shows over
+//! the windows, then each window in the windows' order, and of each window
+//! its popups, the strips of its frame and its own surface. Under a window
+//! that is dragged to an edge of the desktop lies the preview of what it
+//! will fill there (ADR 0727). A frame is drawn for the pixels of its
 //! window's screen, and the surface lies where that frame has its
 //! place, to the pixel (ADR 0878). The surface is cut to the
 //! places the frame's layout gives it, so that a program draws nowhere
@@ -415,8 +416,11 @@ pub struct Scene<'a> {
     /// The card that asks the person ([`crate::cards`]), over everything
     /// but the reading mark.
     pub card: Option<Over<'a>>,
-    /// The on-screen level ([`crate::osd`]), over everything but the
-    /// card.
+    /// The mark of the AI clients that act ([`crate::consent`]), over
+    /// everything but the card.
+    pub acting: Option<Over<'a>>,
+    /// The on-screen level ([`crate::osd`]), over everything but the card
+    /// and that mark.
     pub level: Option<Over<'a>>,
     /// The box around what the screen reader reads, in front of all
     /// but the pointer locator's rings.
@@ -494,7 +498,8 @@ impl Scene<'_> {
         if let Some(mark) = self.mark {
             mark.pieces(theme, onto, &mut pieces);
         }
-        let own = self.card.into_iter().chain(self.level).chain(self.banners.overs());
+        let own =
+            self.card.into_iter().chain(self.acting).chain(self.level).chain(self.banners.overs());
         for over in own.chain(self.over).chain(self.help) {
             pieces.push(onto.own(renderer, over)?);
         }
@@ -539,6 +544,10 @@ impl Scene<'_> {
     pub fn alone(&self, screen: Rectangle<i32, Logical>) -> Option<WlSurface> {
         if self.over.is_some()
             || self.card.is_some()
+            || self.acting.is_some()
+            || self.level.is_some()
+            || self.mark.is_some()
+            || self.locator.is_some()
             || self.help.is_some()
             || self.preview.is_some()
             || !self.banners.is_empty()

@@ -49,6 +49,7 @@ use window_protocols::reader::{self as protocol, HELD_SHIFT, HOW_NOW, Kind, READ
 use window_protocols::reader::{event, request};
 
 use crate::access::Accessible;
+use crate::cards::Id;
 use crate::clients::{self, Peer, Serves};
 use crate::shell::{Shell, app_of};
 use crate::windows::zones::{Fills, Level, Side, Zone};
@@ -107,6 +108,8 @@ pub struct Reader {
     own_serial: u32,
     /// The notices the reader has been told show.
     notices: Vec<String>,
+    /// The card the reader has been told shows, and in what words.
+    card: Option<(Id, String)>,
     /// What a key of the desktop's did, to be said when the desktop
     /// next settles.
     did: Vec<String>,
@@ -198,6 +201,7 @@ impl Reader {
             own: Vec::new(),
             own_serial: 0,
             notices: Vec::new(),
+            card: None,
             did: Vec::new(),
             spots: false,
             speech: Vec::new(),
@@ -571,6 +575,10 @@ impl Reader {
             }
         }
         self.notices = notices;
+        if self.card.as_ref() != own.card() {
+            self.card = own.card().cloned();
+            say.extend(self.card.iter().map(|(_, text)| Say { text: text.clone(), now: false }));
+        }
         let tree = own.update().written();
         if tree == self.own && say.is_empty() {
             return;

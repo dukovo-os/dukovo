@@ -71,7 +71,7 @@ fn card<'a>(parts: &'a [Part<'a>], buttons: &'a [Button<'a>]) -> Card<'a> {
     }
 }
 
-fn themes() -> [Theme; 3] {
+pub(crate) fn themes() -> [Theme; 3] {
     let source = Source::built_in();
     Scheme::ALL.map(|scheme| source.theme(Chosen { scheme, ..source.first() }))
 }

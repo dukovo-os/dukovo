@@ -158,6 +158,9 @@ enum Hold {
     /// The sign-out sheet shows: `choices` is what each row does
     /// ([`crate::sign_out`]).
     SignOut { panel: Panel, choices: Vec<Option<Choice>> },
+    /// The list of what AI clients do now shows ([`crate::consent`]), over
+    /// the mark at `mark` if that shows: the row `log` opens the log.
+    Clients { panel: Panel, log: Option<usize>, mark: Option<Rectangle<i32, Logical>> },
     /// The arrow keys move a window, or resize it, from where its
     /// frame's corner was at `start`; `by` is how far they have.
     Keys { window: Window, size: bool, start: Point<i32, Logical>, by: Point<i32, Logical> },
@@ -176,6 +179,8 @@ pub enum Showing<'a> {
     Offer(&'a Panel, &'a [Window], Zone),
     /// The sign-out sheet.
     SignOut(&'a Panel),
+    /// What AI clients do now.
+    Clients(&'a Panel),
 }
 
 /// A press on a title bar, which a second makes a double click.
@@ -260,7 +265,11 @@ impl Manager {
     pub fn takes_keys(&self) -> bool {
         let keys = matches!(
             self.hold,
-            Hold::Menu { .. } | Hold::List { .. } | Hold::Keys { .. } | Hold::SignOut { .. }
+            Hold::Menu { .. }
+                | Hold::List { .. }
+                | Hold::Keys { .. }
+                | Hold::SignOut { .. }
+                | Hold::Clients { .. }
         );
         keys || self.offers()
     }
@@ -291,6 +300,7 @@ impl Manager {
             Hold::List { panel, listed, first, .. } => Some(Showing::List(panel, listed, *first)),
             Hold::Offer { panel, listed, zone, .. } => Some(Showing::Offer(panel, listed, *zone)),
             Hold::SignOut { panel, .. } => Some(Showing::SignOut(panel)),
+            Hold::Clients { panel, .. } => Some(Showing::Clients(panel)),
             _ => None,
         }
     }
@@ -302,7 +312,8 @@ impl Manager {
             Hold::Menu { panel, .. }
             | Hold::List { panel, .. }
             | Hold::Offer { panel, .. }
-            | Hold::SignOut { panel, .. } => Some(panel.over()),
+            | Hold::SignOut { panel, .. }
+            | Hold::Clients { panel, .. } => Some(panel.over()),
             Hold::Picker { picker, .. } => Some(picker.over()),
             Hold::None => {
                 self.tip.as_ref().map(|tip| Over { at: tip.area().loc, picture: tip.picture() })
@@ -496,7 +507,7 @@ impl Manager {
             shell.windows.framed(window).is_some_and(|framed| !framed.minimized())
         };
         let holds = match &self.hold {
-            Hold::None | Hold::Split { .. } | Hold::SignOut { .. } => true,
+            Hold::None | Hold::Split { .. } | Hold::SignOut { .. } | Hold::Clients { .. } => true,
             Hold::Button { window, .. }
             | Hold::Move { window, .. }
             | Hold::Resize { window, .. }
@@ -508,6 +519,56 @@ impl Manager {
         if !holds {
             self.let_go(shell);
         }
+        // The list of AI clients follows what they do.
+        if let Hold::Clients { panel, mark, .. } = &self.hold {
+            let (rows, log) = shell.consents.listed();
+            if !panel.is_of(&rows) {
+                let (mark, at) = (*mark, panel.area().loc.to_f64());
+                self.show_clients(shell, (rows, log), mark, at);
+            }
+        }
+    }
+
+    /// Shows what AI clients do now, over the mark at `mark` or, with none,
+    /// in the middle of the screen the pointer, at `at`, is on; or puts it
+    /// away if it shows.
+    pub fn clients(
+        &mut self,
+        shell: &mut Shell,
+        mark: Option<Rectangle<i32, Logical>>,
+        at: Point<f64, Logical>,
+    ) {
+        if self.offers() {
+            self.let_go(shell);
+        }
+        match self.hold {
+            Hold::Clients { .. } => self.let_go(shell),
+            Hold::None => {
+                let listed = shell.consents.listed();
+                self.show_clients(shell, listed, mark, at);
+            }
+            _ => {}
+        }
+    }
+
+    fn show_clients(
+        &mut self,
+        shell: &mut Shell,
+        (rows, log): (Vec<Row>, Option<usize>),
+        mark: Option<Rectangle<i32, Logical>>,
+        at: Point<f64, Logical>,
+    ) {
+        let dress = shell.windows.dress();
+        let width = dress.theme.panel.list_width;
+        let panel = match mark {
+            Some(mark) => {
+                let on = shell.windows.on_at(mark.loc.to_f64());
+                Panel::above(dress, width, rows, log, (mark, on))
+            }
+            None => Panel::in_the_middle(dress, width, rows, log, shell.windows.on_at(at)),
+        };
+        self.hold = Hold::Clients { panel, log, mark };
+        shell.changed.windows = true;
     }
 
     /// A button of Linux code `code` went down at `at`, which is over
@@ -535,7 +596,8 @@ impl Manager {
             Hold::Menu { panel, .. }
             | Hold::List { panel, .. }
             | Hold::Offer { panel, .. }
-            | Hold::SignOut { panel, .. } => {
+            | Hold::SignOut { panel, .. }
+            | Hold::Clients { panel, .. } => {
                 // A press beside the panel puts it away, but for the
                 // sign-out sheet's, which only its own buttons end. One
                 // in it chooses the line it is on, which the release
@@ -627,6 +689,7 @@ impl Manager {
             | Hold::List { panel, .. }
             | Hold::Offer { panel, .. }
             | Hold::SignOut { panel, .. }
+            | Hold::Clients { panel, .. }
                 if code == BTN_LEFT =>
             {
                 if let Some(row) = panel.row_at(at) {
@@ -684,7 +747,8 @@ impl Manager {
             Hold::Menu { panel, .. }
             | Hold::List { panel, .. }
             | Hold::Offer { panel, .. }
-            | Hold::SignOut { panel, .. } => {
+            | Hold::SignOut { panel, .. }
+            | Hold::Clients { panel, .. } => {
                 // The pointer chooses the line it comes to, and leaves
                 // the keys' choice when it is on none.
                 let row = panel.row_at(at);
@@ -706,7 +770,8 @@ impl Manager {
             Hold::Menu { panel, .. }
             | Hold::List { panel, .. }
             | Hold::Offer { panel, .. }
-            | Hold::SignOut { panel, .. } => {
+            | Hold::SignOut { panel, .. }
+            | Hold::Clients { panel, .. } => {
                 let back = match code {
                     KEY_UP | KEY_LEFT => Some(true),
                     KEY_DOWN | KEY_RIGHT => Some(false),
@@ -1007,6 +1072,11 @@ impl Manager {
                 let choice = choices.get(row).cloned().flatten();
                 if let Some(choice) = choice {
                     self.cancel_sheet(shell, Some(choice));
+                }
+            }
+            Hold::Clients { log, .. } => {
+                if log == Some(row) {
+                    shell.consents.open_log();
                 }
             }
             Hold::Menu { window, items, .. } => match items.get(row).copied().flatten() {

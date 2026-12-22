@@ -53,6 +53,7 @@ pub mod letters;
 pub mod level;
 pub mod panel;
 pub mod picker;
+pub mod pill;
 pub mod theme;
 pub mod tip;
 pub mod zoom;

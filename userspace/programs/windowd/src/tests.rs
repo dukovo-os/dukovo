@@ -5,6 +5,7 @@
 //! the kernel's own display layer on the other ([`rig`]), and the
 //! desktop told of each thing as `main` tells it.
 
+mod acting;
 mod again;
 mod appearance;
 mod checked;
@@ -494,7 +495,14 @@ fn middle(size: (u32, u32)) -> (u32, u32) {
 /// The look of the test program's window with nothing of it under the
 /// pointer.
 fn look(active: bool) -> Look<'static> {
-    Look { title: "window-test", active, elevated: false, lit: Lit::NONE, pressed: None }
+    Look {
+        title: "window-test",
+        acting: None,
+        active,
+        elevated: false,
+        lit: Lit::NONE,
+        pressed: None,
+    }
 }
 
 #[test]

@@ -270,6 +270,7 @@ struct Shown {
     zoom: Zoom,
     drawn: Layout,
     title: String,
+    acting: Option<String>,
     active: bool,
     lit: Lit,
     pressed: Option<Button>,
@@ -308,6 +309,8 @@ pub struct Framed {
     desk: usize,
     /// The window's title, as its program last gave it.
     title: String,
+    /// The AI client that acts in it, by its name (ADR 1049).
+    acting: Option<String>,
     /// Whether its program is elevated: its frame says so (ADR 0843).
     elevated: bool,
     /// Where a maximized window goes when it is restored.
@@ -413,6 +416,12 @@ impl Framed {
     /// The window's title.
     pub fn title(&self) -> &str {
         &self.title
+    }
+
+    /// The AI client that acts in the window, by its name.
+    #[cfg(test)]
+    pub fn acting(&self) -> Option<&str> {
+        self.acting.as_deref()
     }
 
     /// Whether the window is off the screens.
@@ -600,20 +609,24 @@ impl Framed {
         let theme = dress.theme.zoomed(zoom);
         let layout = self.laid_for(&theme, zoom);
         let (elevated, lit) = (self.elevated, self.lit);
-        let look = Look { title: &self.title, active, elevated, lit, pressed };
+        let acting = self.acting.as_deref();
+        let look = Look { title: &self.title, acting, active, elevated, lit, pressed };
         let before = self.shown.as_ref();
         let framed = before.is_some_and(|shown| {
             shown.zoom == zoom && shown.drawn == layout && shown.active == active
         });
         let titled = before.is_some_and(|shown| {
-            shown.title == self.title && shown.lit == lit && shown.pressed == pressed
+            shown.title == self.title
+                && shown.acting == self.acting
+                && shown.lit == lit
+                && shown.pressed == pressed
         });
         if framed && titled {
             return false;
         }
         (self.zoom, self.drawn) = (zoom, layout);
         // The strip with the title bar is the first: the others show
-        // neither the title nor a button.
+        // neither the title, nor the mark beside it, nor a button.
         let top_alone = framed;
         // What lay beneath the strips of a frame of glass lies there
         // until it is looked at again ([`Windows::glaze`]), unless the
@@ -625,7 +638,8 @@ impl Framed {
         draw_strips(pictures, zoom, &theme, &*dress.letters, &layout, &look, top_alone);
         if !framed {
             self.draw_under(&theme, active);
-            let look = Look { title: "", active, elevated, lit: Lit::NONE, pressed: None };
+            let look =
+                Look { title: "", acting: None, active, elevated, lit: Lit::NONE, pressed: None };
             let rects = layout.halo();
             self.halo.resize_with(rects.len(), Picture::default);
             for (part, rect) in self.halo.iter_mut().zip(rects) {
@@ -634,8 +648,8 @@ impl Framed {
                 });
             }
         }
-        self.shown =
-            Some(Shown { zoom, drawn: layout, title: self.title.clone(), active, lit, pressed });
+        let (title, acting) = (self.title.clone(), self.acting.clone());
+        self.shown = Some(Shown { zoom, drawn: layout, title, acting, active, lit, pressed });
         true
     }
 
@@ -649,6 +663,7 @@ impl Framed {
         let theme = dress.theme.zoomed(zoom);
         let look = Look {
             title: &shown.title,
+            acting: shown.acting.as_deref(),
             active,
             elevated: self.elevated,
             lit: shown.lit,
@@ -670,7 +685,7 @@ impl Framed {
         };
         // The fill is the same whatever the title and the buttons are.
         let (elevated, lit) = (self.elevated, Lit::NONE);
-        let look = Look { title: "", active, elevated, lit, pressed: None };
+        let look = Look { title: "", acting: None, active, elevated, lit, pressed: None };
         // The region is in the bar, which the first strip holds.
         let beneath = self.beneath.first();
         self.under.get_or_insert_default().draw(zoom, rect, |canvas| match beneath {
@@ -1596,6 +1611,7 @@ impl Windows {
             screen: on.clone(),
             desk,
             title,
+            acting: None,
             elevated: elevated(&window),
             restore: Restore::default(),
             fills: screen,
@@ -1745,6 +1761,22 @@ impl Windows {
         if let Some(framed) = self.framed_mut(window) {
             framed.title = title_of(window);
         }
+    }
+
+    /// The title bar of each window names the AI client that acts in it,
+    /// which `acting` says of a window's surface. Returns whether any names
+    /// another than before.
+    pub fn mark_acting<'a>(&mut self, acting: impl Fn(&WlSurface) -> Option<&'a str>) -> bool {
+        let mut changed = false;
+        for framed in &mut self.framed {
+            let toplevel = framed.window.toplevel();
+            let client = toplevel.and_then(|toplevel| acting(toplevel.wl_surface()));
+            if framed.acting.as_deref() != client {
+                framed.acting = client.map(str::to_owned);
+                changed = true;
+            }
+        }
+        changed
     }
 
     /// `window` was given the keyboard: it is in front, and the first

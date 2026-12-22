@@ -650,6 +650,7 @@ where
             preview: None,
             banners: &banners,
             level: None,
+            acting: None,
             mark: None,
             locator: None,
         };

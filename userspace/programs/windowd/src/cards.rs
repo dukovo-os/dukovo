@@ -41,6 +41,7 @@ use crate::scene::Over;
 
 mod press;
 mod queue;
+mod reads;
 mod sheet;
 mod showing;
 #[cfg(test)]
@@ -49,6 +50,7 @@ mod tests;
 use press::{Guard, HOLD_NS, LONG_HOLD_NS};
 pub use queue::Owner;
 use queue::{Queue, Waiting};
+pub use reads::{Reads, What};
 pub use sheet::{Button, Choice, Part, Sheet, Words};
 use showing::{Foot, Look, Showing};
 

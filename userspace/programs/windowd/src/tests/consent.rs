@@ -22,9 +22,9 @@ use crate::clients::{Kind, Serves, Who};
 const HOLD_NS: u64 = 1_100_000_000;
 
 /// actionsd, as a test program speaks for it.
-struct Actionsd {
+pub(super) struct Actionsd {
     program: Program,
-    consent: Consent,
+    pub(super) consent: Consent,
 }
 
 /// Starts a program of the desktop's own that `serves` as this.
@@ -36,19 +36,19 @@ fn started(world: &mut World, serves: Serves) -> Program {
 }
 
 impl Actionsd {
-    fn on(world: &mut World) -> Actionsd {
+    pub(super) fn on(world: &mut World) -> Actionsd {
         let program = started(world, Serves::Actions);
         let consent = world.ask(&program, |client| client.asks_the_person().unwrap());
         Actionsd { program, consent }
     }
 
     /// Everything the desktop said to it since this was last asked.
-    fn told(&self, world: &mut World) -> Vec<Told> {
+    pub(super) fn told(&self, world: &mut World) -> Vec<Told> {
         self.catches_up(world);
         self.consent.told()
     }
 
-    fn catches_up(&self, world: &mut World) {
+    pub(super) fn catches_up(&self, world: &mut World) {
         world.settle();
         world.ask(&self.program, |client| client.caught_up().unwrap());
     }
@@ -58,7 +58,13 @@ impl Actionsd {
         world.ask(&self.program, |client| client.caught_up().is_err())
     }
 
-    fn asks(&self, world: &mut World, client: u32, follows: bool, asks: Asks) -> ConsentCard {
+    pub(super) fn asks(
+        &self,
+        world: &mut World,
+        client: u32,
+        follows: bool,
+        asks: Asks,
+    ) -> ConsentCard {
         let card = Card { client: assistant(), asks };
         let card = self.consent.card(client, follows, &card.write().unwrap()).unwrap();
         self.catches_up(world);
@@ -75,7 +81,7 @@ fn named(name: &str) -> App {
 }
 
 /// What a change of `app`'s asks, which may be relaxed.
-fn change(app: &str) -> Asks {
+pub(super) fn change(app: &str) -> Asks {
     Asks::Change(Change {
         app: named(app),
         does: vec![Piece::Words("Do it.".to_owned())],

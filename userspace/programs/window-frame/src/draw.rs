@@ -35,7 +35,8 @@
 use crate::backdrop::Beneath;
 use crate::canvas::{Canvas, Colour, Line, Radii, Rect, all_round};
 use crate::layout::{Bar, Button, Layout, Shape};
-use crate::letters::{Face, Letters, middle, words};
+use crate::letters::{Face, Letters, fitted, middle, words};
+use crate::pill::{self, Stands::OnBar};
 use crate::theme::{Glass, Pane, Theme, Tone};
 
 /// How long a button's fill takes to become the one under the pointer,
@@ -92,6 +93,8 @@ impl Lit {
 pub struct Look<'a> {
     /// The window's title.
     pub title: &'a str,
+    /// The AI client that acts in the window, by its name ([`crate::pill`]).
+    pub acting: Option<&'a str>,
     /// Whether the window is the one the person works in.
     pub active: bool,
     /// Whether the window is an elevated program's.
@@ -526,6 +529,21 @@ fn button_glow(
     }
 }
 
+/// The name of the AI client that acts in the window, if one does, and the
+/// place of its mark at the end of `room`, the free part of the window's
+/// bar: half of it at the most.
+fn acting<'a>(
+    theme: &Theme,
+    letters: &dyn Letters,
+    look: &Look<'a>,
+    room: Rect,
+) -> Option<(&'a str, Rect)> {
+    let name = look.acting?;
+    let (width, height) = pill::size(theme, letters, OnBar, name, room.w / 2)?;
+    let (x, y) = (room.right() - width, room.y + (room.h - height) / 2);
+    Some((name, Rect::new(x, y, width, height)))
+}
+
 /// What every frame has over its box: the ring and the line around
 /// the content, the icon or the shield, the title, and the buttons.
 fn furnish(
@@ -553,6 +571,18 @@ fn furnish(
             layout.title
         };
         let face = theme.text.title_face();
+        let room = match acting(theme, letters, look, room) {
+            Some((name, mark)) => {
+                // It follows the title, so that the two are read together.
+                let most = room.w - mark.w - theme.title_gap;
+                let title = fitted(letters, face, most, look.title);
+                let title = title.map_or(0, |title| letters.width(face, &title));
+                let from = room.x + if title > 0 { title + theme.title_gap } else { 0 };
+                pill::draw(theme, letters, OnBar, name, Rect { x: from, ..mark }, canvas);
+                Rect { w: title, ..room }
+            }
+            None => room,
+        };
         let at = (room.x, middle(letters, face, room.y, room.h));
         let shadow = tone.title_shadow;
         // On glass the title's shadow is all around its letters; on
@@ -623,6 +653,13 @@ fn whole(
     canvas.open(layout.content);
     if let Some(region) = layout.region {
         canvas.open(region);
+    }
+    if layout.bar == Bar::Shared {
+        // Over what the program draws of the bar, which cannot hide it.
+        let room = layout.region.unwrap_or(layout.title);
+        if let Some((name, at)) = acting(theme, letters, look, room) {
+            pill::draw(theme, letters, OnBar, name, at, canvas);
+        }
     }
 }
 
@@ -714,8 +751,14 @@ pub(crate) mod tests {
         [(value >> 16) as u8, (value >> 8) as u8, value as u8, 255]
     }
 
-    const PLAIN: Look<'static> =
-        Look { title: "Terminal", active: true, elevated: false, lit: Lit::NONE, pressed: None };
+    const PLAIN: Look<'static> = Look {
+        title: "Terminal",
+        acting: None,
+        active: true,
+        elevated: false,
+        lit: Lit::NONE,
+        pressed: None,
+    };
 
     const ELEVATED: Look<'static> = Look { elevated: true, ..PLAIN };
 
@@ -738,6 +781,52 @@ pub(crate) mod tests {
             .map(|x| at(&pixels, bounds, x, layout.frame.h / 2))
             .collect();
         row.chunk_by(|one, next| one == next).map(|run| run.len() as i32).collect()
+    }
+
+    /// The columns of the bar of `layout` in which it looks another way
+    /// with the mark of the client called Assistant.
+    fn marked(layout: &Layout, look: Look<'_>) -> Option<(i32, i32)> {
+        let rect = layout.frame;
+        let without = drawn(layout, &look, rect);
+        let with = drawn(layout, &Look { acting: Some("Assistant"), ..look }, rect);
+        let differs = |x: &i32| {
+            (0..layout.title.h).any(|y| at(&without, rect, *x, y) != at(&with, rect, *x, y))
+        };
+        let mut columns = (0..rect.w).filter(differs);
+        let first = columns.next()?;
+        Some((first, columns.next_back().unwrap_or(first)))
+    }
+
+    #[test]
+    fn the_mark_of_a_client_follows_the_title_and_takes_half_the_bar_at_the_most() {
+        let theme = Theme::basic();
+        let letters = Fixed::new();
+        let layout = normal();
+        let (from, to) = marked(&layout, PLAIN).unwrap();
+        let title = letters.width(theme.text.title_face(), PLAIN.title);
+        assert_eq!(from, layout.title.x + title + theme.title_gap);
+        assert!(to < layout.title.right(), "{to} of {:?}", layout.title);
+        // A long title is cut before it, and with none it is first.
+        let long = Look { title: &"A long title ".repeat(9), ..PLAIN };
+        let (_, to) = marked(&layout, long).unwrap();
+        assert!(to < layout.title.right());
+        assert_eq!(marked(&layout, Look { title: "", ..PLAIN }).unwrap().0, layout.title.x);
+        // A bar too narrow for a letter of the name has no mark.
+        let narrow = Layout::of(&theme, (170, 100), Shape::Normal, Bar::Full, None);
+        assert_eq!(marked(&narrow, PLAIN), None);
+    }
+
+    #[test]
+    fn the_mark_of_a_client_covers_the_end_of_what_a_program_draws_of_the_bar() {
+        let region = Some(Rect::new(0, 0, 4000, 4000));
+        let layout = Layout::of(&Theme::basic(), (420, 240), Shape::Normal, Bar::Shared, region);
+        let region = layout.region.unwrap();
+        let (from, to) = marked(&layout, PLAIN).unwrap();
+        assert_eq!(to, region.right() - 1);
+        assert!(from >= region.x + region.w / 2);
+        let pixels = drawn(&layout, &Look { acting: Some("Assistant"), ..PLAIN }, layout.frame);
+        let middle = at(&pixels, layout.frame, (from + to) / 2, region.y + region.h / 2);
+        assert_eq!(middle[3], 255);
     }
 
     #[test]

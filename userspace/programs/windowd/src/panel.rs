@@ -32,6 +32,8 @@ pub enum Row {
         /// Whether it cannot be chosen now.
         off: bool,
     },
+    /// Words to read, which nobody chooses.
+    Says(String),
     /// The room between two groups of lines.
     Gap,
 }
@@ -42,6 +44,7 @@ impl Row {
             Row::Line { words, key, mark, off } => {
                 Entry::Line { words, key, mark: *mark, off: *off }
             }
+            Row::Says(words) => Entry::Says(words),
             Row::Gap => Entry::Gap,
         }
     }
@@ -108,6 +111,27 @@ impl Panel {
         let mut panel = Panel::new(dress, width, rows, chosen, screen.loc, (screen, zoom));
         panel.at = screen.loc + (screen.size - panel.area().size).downscale(2).to_point();
         panel
+    }
+
+    /// A panel over the box `under`, a gap above it and as far to the
+    /// right, as near to that as leaves it whole on its screen.
+    pub fn above(
+        dress: &Dress,
+        width: i32,
+        rows: Vec<Row>,
+        chosen: Option<usize>,
+        (under, screen): (Rectangle<i32, Logical>, On),
+    ) -> Panel {
+        let mut panel = Panel::new(dress, width, rows, chosen, screen.0.loc, screen);
+        let size = panel.area().size;
+        let at = under.loc + Point::from((under.size.w - size.w, -size.h - dress.theme.banner.gap));
+        panel.at = Point::from((at.x.max(screen.0.loc.x), at.y.max(screen.0.loc.y)));
+        panel
+    }
+
+    /// Whether these are its rows.
+    pub fn is_of(&self, rows: &[Row]) -> bool {
+        self.rows == rows
     }
 
     /// Places the rows from `first` on that the panel has room for, and
@@ -239,6 +263,32 @@ mod tests {
         let area = panel.area();
         assert_eq!(area.loc.x, (1024 - 330) / 2);
         assert_eq!(area.loc.y, (768 - area.size.h) / 2);
+    }
+
+    #[test]
+    fn a_panel_over_a_box_ends_a_gap_above_it_and_stays_on_the_screen() {
+        let dress = Dress::default();
+        let gap = dress.theme.banner.gap;
+        let under = Rectangle::new((900, 700).into(), (110, 40).into());
+        let area = Panel::above(&dress, 330, rows(), None, (under, screen())).area();
+        assert_eq!((area.loc.x + area.size.w, area.loc.y + area.size.h), (1010, 700 - gap));
+        // A box at the left or at the top leaves it no more room.
+        let under = Rectangle::new((14, 20).into(), (110, 40).into());
+        let area = Panel::above(&dress, 330, rows(), None, (under, screen())).area();
+        assert_eq!(area.loc, Point::from((0, 0)));
+    }
+
+    #[test]
+    fn words_to_read_are_not_chosen() {
+        let dress = Dress::default();
+        let says = |words: &str| Row::Says(words.to_owned());
+        let rows = [vec![says("One"), Row::Gap], rows(), vec![says("Two")]].concat();
+        let mut panel = Panel::new(&dress, 330, rows, Some(0), (0, 0).into(), screen());
+        assert_eq!(panel.chosen(), None);
+        for chosen in [3, 5, 3] {
+            panel.step(&dress, false);
+            assert_eq!(panel.chosen(), Some(chosen));
+        }
     }
 
     #[test]

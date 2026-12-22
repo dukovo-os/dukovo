@@ -52,12 +52,7 @@ impl<T> Queue<T> {
         self.waiting.len()
     }
 
-    /// The cards that wait, in no order.
-    pub fn iter(&self) -> impl Iterator<Item = &Waiting<T>> {
-        self.waiting.iter()
-    }
-
-    /// As [`Queue::iter`], to change.
+    /// The cards that wait, in no order, to change.
     pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut Waiting<T>> {
         self.waiting.iter_mut()
     }

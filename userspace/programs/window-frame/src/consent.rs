@@ -20,10 +20,10 @@
 //! plain before it comes here.
 
 mod flow;
-mod icons;
+pub(crate) mod icons;
 mod parts;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use crate::canvas::{Canvas, Colour, Rect, all_round};
 use crate::draw::{shield, tick};

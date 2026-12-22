@@ -82,7 +82,7 @@ fn picture(canvas: &mut Canvas<'_>, at: Rect, size: i32, pixels: &[u8]) {
 }
 
 /// Draws `icon` in the square box `at`.
-pub(super) fn draw(canvas: &mut Canvas<'_>, theme: &Theme, icon: Icon<'_>, at: Rect) {
+pub(crate) fn draw(canvas: &mut Canvas<'_>, theme: &Theme, icon: Icon<'_>, at: Rect) {
     let colors = &theme.consent;
     let ring = |canvas: &mut Canvas<'_>, around: Rect, color: Colour| {
         let width = (at.w / 11).max(theme.hairline);

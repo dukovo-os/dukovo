@@ -41,9 +41,11 @@ use crate::shell::Shell;
 
 mod acting;
 pub mod service;
+mod status;
 mod words;
 
 use acting::Acting;
+pub use status::{HEADING, Status};
 use words::Worded;
 
 /// How long after the person's yes a card that follows it may show before

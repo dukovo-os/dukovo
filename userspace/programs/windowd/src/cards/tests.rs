@@ -607,3 +607,74 @@ fn a_button_draws_lit_under_the_pointer_and_nothing_else_draws_the_card_anew() {
     rig.cards.dress_in(&rig.dress);
     assert_eq!(rig.state(), State::Ready);
 }
+
+#[test]
+fn a_reader_is_told_of_every_part_and_of_what_the_person_made_of_it() {
+    let mut rig = Rig::new();
+    let app = |name: &str| Choice { name: name.into(), says: format!("{name} says this.") };
+    rig.ask(
+        1,
+        sheet(vec![
+            Part::Who {
+                icon: Icon::Client,
+                words: Words::new().name("Terminal"),
+                tag: Some("Remote"),
+            },
+            Part::Sentence(Words::new().say("Use an app?")),
+            Part::Flag { warns: true, words: Words::new().say("You can't undo this.") },
+            Part::Quote { whose: "Notes says:".into(), words: "Hello".into() },
+            Part::Line { label: "To".into(), value: "Bo".into() },
+            Part::Address { before: "https://".into(), host: "a.org".into(), after: "/x".into() },
+            Part::Pick(vec![app("Notes"), app("Mail")]),
+            Part::Tick("Don't ask again"),
+            Part::Details(vec![("To".into(), "Bo Peep".into())]),
+        ]),
+    );
+    rig.pass(SECOND);
+    let said = |rig: &Rig| rig.cards.reads().unwrap().said();
+    assert_eq!(
+        said(&rig),
+        "AI client: Terminal (Remote). Use an app? Warning: You can't undo this. \
+         Notes says: Hello. To: Bo. https://a.org/x. Notes. Mail. None of these. \
+         Press Super A to answer."
+    );
+    let of = |rig: &Rig, what: fn(&What) -> bool| -> Vec<(String, What, Option<&str>)> {
+        let pieces = rig.cards.reads().unwrap().pieces.into_iter();
+        let pieces = pieces.filter(|piece| what(&piece.what));
+        pieces.map(|piece| (piece.words, piece.what, piece.off)).collect()
+    };
+    let choices = |rig: &Rig| of(rig, |what| matches!(what, What::Choice(_)));
+    let buttons = |rig: &Rig| of(rig, |what| *what == What::Button);
+    assert_eq!(choices(&rig)[0], ("Notes".to_owned(), What::Choice(true), None));
+    assert_eq!(buttons(&rig)[YES].2, None);
+    // None of the apps: there is nothing to allow.
+    rig.click(Spot::Row(2));
+    assert_eq!(choices(&rig)[2], ("None of these".to_owned(), What::Choice(true), None));
+    assert_eq!(buttons(&rig)[YES].2, Some("no app is picked"));
+    assert_eq!(buttons(&rig)[NO].2, None);
+    rig.pass(SECOND);
+    rig.click(Spot::Tick);
+    rig.pass(SECOND);
+    rig.click(Spot::Details);
+    assert_eq!(of(&rig, |what| matches!(what, What::Tick(true))).len(), 1);
+    assert_eq!(of(&rig, |what| matches!(what, What::Details(true))).len(), 1);
+    let words = of(&rig, |what| *what == What::Words);
+    assert_eq!(words.last().unwrap().0, "To: Bo Peep");
+}
+
+#[test]
+fn a_reader_is_told_why_a_card_that_was_not_read_cannot_be_allowed() {
+    let mut rig = Rig::new();
+    rig.ask(1, long());
+    rig.cards.take_keyboard(&rig.dress);
+    rig.pass(SECOND);
+    let yes = |rig: &Rig| {
+        let mut pieces = rig.cards.reads().unwrap().pieces.into_iter();
+        let yes = pieces.find(|piece| piece.words == "Allow").unwrap();
+        assert!(pieces.next().unwrap().keyed);
+        yes.off
+    };
+    assert_eq!(yes(&rig), Some("Page Down shows the rest of the card first"));
+    rig.key(KEY_END);
+    assert_eq!(yes(&rig), None);
+}

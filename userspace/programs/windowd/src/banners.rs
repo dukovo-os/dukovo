@@ -166,6 +166,11 @@ impl Banners {
         self.all().map(|shown| shown.area)
     }
 
+    /// Whether they stack from the bottom right corner of their screen.
+    pub fn take_bottom_right(&self) -> bool {
+        self.set.position.bottom() && !self.set.position.left()
+    }
+
     /// When the next notification goes, on the monotonic clock, if any
     /// that shows goes by itself.
     pub fn due(&self) -> Option<u64> {

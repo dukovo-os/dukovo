@@ -31,6 +31,7 @@ use window_protocols::client::{NotSent, Reader};
 use window_protocols::reader::{Kind as Whose, Typed};
 use window_test::{Action, Asked, Heard, ReaderTold};
 
+use super::consent::{Actionsd, change};
 use super::notices::{notice, notify};
 use super::who::app;
 use super::{PATIENCE, PERSON, Program, World, middle};
@@ -940,4 +941,58 @@ fn the_desktop_s_own_reader_reads_a_window_through_the_window_server() {
     // The desktop ends, and the reader with it.
     drop(world);
     assert_eq!(end.recv_timeout(PATIENCE).expect("the reader did not end"), Ok(()));
+}
+
+#[test]
+fn a_card_is_said_as_it_appears_and_the_keys_on_it_are_read() {
+    let mut world = World::one_screen();
+    let reader = world.reads();
+    let mut own = Tree::default();
+    says_of_own(&mut own, world.reader_told(&reader));
+    let actionsd = Actionsd::on(&mut world);
+    let card = actionsd.asks(&mut world, 1, false, change("Notes"));
+    // The person hears all it asks, and who asks first, and is told how to
+    // get to it: the keyboard is where it was.
+    let said = says_of_own(&mut own, world.reader_told(&reader));
+    let [said] = &said[..] else { panic!("{said:?}") };
+    let (client, asks) = (said.find("Assistant").unwrap(), said.find("Do it.").unwrap());
+    assert!(said.starts_with("AI client: ") && client < asks, "{said}");
+    assert!(said.ends_with(" Press Super A to answer."), "{said}");
+    assert!(own.focus().is_none());
+    // The card is a dialog of the desktop's, whose keys are on the button
+    // that says no.
+    world.chord(KEY_LEFTMETA, KEY_A);
+    assert_eq!(says_of_own(&mut own, world.reader_told(&reader)), ["Cancel, button"]);
+    let dialog = own.order().into_iter().filter_map(|id| own.node(id));
+    let dialog = dialog.filter(|node| node.role == Role::AlertDialog).count();
+    assert_eq!(dialog, 1);
+    // Whoever takes a card back leaves nothing of it to answer.
+    world.tap(KEY_ESC);
+    card.withdraw().unwrap();
+    actionsd.catches_up(&mut world);
+    let said = says_of_own(&mut own, world.reader_told(&reader));
+    assert_eq!(said, ["AI client: withdrawn"]);
+    assert!(!own.order().into_iter().any(|id| own.node(id).unwrap().role == Role::Button));
+}
+
+#[test]
+fn each_ai_client_is_said_once_as_it_begins_to_act() {
+    let mut world = World::one_screen();
+    let reader = world.reads();
+    let mut own = Tree::default();
+    says_of_own(&mut own, world.reader_told(&reader));
+    let actionsd = Actionsd::on(&mut world);
+    let mut said_after = |client: u32, name: &'static str, doing: &'static str| {
+        actionsd.consent.client(client, name, doing).unwrap();
+        actionsd.catches_up(&mut world);
+        says_of_own(&mut own, world.reader_told(&reader))
+    };
+    let said = "Assistant, an AI client, is acting.";
+    assert_eq!(said_after(1, "Assistant", "reading Notes"), [said]);
+    assert_eq!(said_after(1, "Assistant", "changing Notes"), [""; 0]);
+    assert_eq!(said_after(2, "Helper", "reading Mail"), ["Helper, an AI client, is acting."]);
+    let status = own.order().into_iter().filter_map(|id| own.node(id));
+    let status: Vec<&str> =
+        status.filter(|node| node.role == Role::Status).map(|node| node.name.as_str()).collect();
+    assert_eq!(status, ["AI clients acting for you now: Assistant, Helper"]);
 }
