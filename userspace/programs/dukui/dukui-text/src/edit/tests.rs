@@ -634,11 +634,15 @@ fn a_key_in_a_box_as_tall_as_its_text_lays_out_only_the_paragraph_it_is_in() {
     let mut text = "A line of a long text\n".repeat(5_000);
     let shaper = Shaper::new(Fonts::for_tests());
     let mut layouts = Stacked::new(shaper, TextStyle::body(), Options::default(), None, 1.0);
-    let splice = Splice::default();
+    let splice = Editing::default().splice();
     assert_eq!(layouts.over(&text, &splice).band(0.0..f64::INFINITY).len(), 5_001);
     for _ in 0..3 {
         let before = layouts.laid_out();
-        let changes = Changes { changes: vec![Change { range: 5..5, text: "x".to_owned() }] };
+        let changes = Changes {
+            changes: vec![Change { range: 5..5, text: "x".to_owned() }],
+            kind: ChangeKind::Replace,
+            starts_new_step: true,
+        };
         changes.apply(&mut text);
         layouts.changed(&text, &changes);
         assert_eq!(layouts.over(&text, &splice).band(0.0..f64::INFINITY).len(), 5_001);
