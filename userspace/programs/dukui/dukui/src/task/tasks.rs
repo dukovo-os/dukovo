@@ -18,8 +18,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::held::Held;
 use super::{
-    Begin, Event, Inbox, KeyMode, Make, OnEnd, OnProgress, Priority, Progress, TaskEnd, TaskId,
-    TaskRecord, TaskShared, Work,
+    Begin, Event, Inbox, KeyMode, Make, OnEnd, OnProgress, Priority, Progress, Sent, TaskEnd,
+    TaskId, TaskRecord, TaskShared, Work,
 };
 use crate::chain::{Chain, WorkOf};
 use crate::command::AnyCommand;
@@ -31,11 +31,18 @@ use crate::stored::store::FileId;
 use crate::subscription::stream::{Flowed, unboxed};
 use crate::{DateTime, FileError, Origin, Text, log};
 
+/// The chain a delivery goes on in, or begins.
+pub(crate) enum Whose {
+    Chain(Arc<Chain>),
+    /// The one the runtime gives a sender's command: it knows the marks.
+    Sent(Sent),
+}
+
 /// A command a task hands its owner, for the runtime to queue.
 pub(crate) struct Delivery {
     pub(crate) owner: Address,
     pub(crate) command: Box<dyn AnyCommand>,
-    pub(crate) chain: Arc<Chain>,
+    pub(crate) chain: Whose,
     /// The priority the command passes on to the tasks its `run` spawns.
     pub(crate) priority: Option<Priority>,
     /// The undo step the command records into.
@@ -54,7 +61,7 @@ pub(crate) struct Outcome {
     /// Owners whose tasks ended with a result that needs no command: their
     /// views are built again.
     pub(crate) refreshed: Vec<Address>,
-    /// `dukui::outbound`'s questions for the marks a chain met.
+    /// What tasks ask of the marks a chain met, as `dukui::outbound` does.
     pub(crate) asks: Vec<Ask>,
     /// What the subscriptions' streams told, oldest first.
     pub(crate) flowed: Vec<(TaskId, Flowed)>,
@@ -482,8 +489,8 @@ impl Tasks {
             {
                 out.deliveries.push(Delivery {
                     owner: landing.owner,
-                    command: on_end(end.clone()),
-                    chain: landing.chain,
+                    command: landing.chain.making(|| on_end(end.clone())),
+                    chain: Whose::Chain(landing.chain),
                     priority: Some(landing.priority),
                     joins: None,
                     task: None,
@@ -530,8 +537,8 @@ impl Tasks {
         {
             out.deliveries.push(Delivery {
                 owner: live.owner,
-                command: on_end(end),
-                chain: live.chain,
+                command: live.chain.making(|| on_end(end)),
+                chain: Whose::Chain(live.chain),
                 priority: Some(live.priority),
                 joins: None,
                 task: None,
@@ -662,23 +669,20 @@ impl Tasks {
                 Event::Reported { task } => self.reported(task, out),
                 Event::Panicked(panic) => std::panic::resume_unwind(panic),
                 Event::Leftover(owned) => drop(owned),
-                Event::Sent { owner, command, chain } => {
+                Event::Sent { owner, command, sent } => {
                     if !self.is_alive(owner) {
                         continue;
                     }
-                    let chain = chain.unwrap_or_else(|| {
-                        Arc::new(Chain::new(Origin::App, command.id(), &command.attributes()))
-                    });
                     out.deliveries.push(Delivery {
                         owner,
                         command,
-                        chain,
+                        chain: Whose::Sent(sent),
                         priority: None,
                         joins: None,
                         task: None,
                     });
                 }
-                Event::Outbound { chain, work, identifier, answer } => {
+                Event::MayUse { chain, work, identifier, answer } => {
                     out.asks.push(Ask { chain, work, identifier, answer });
                 }
                 Event::Stored { file, written } => out.stored.push((file, written)),
@@ -693,7 +697,7 @@ impl Tasks {
         self.forget_key(&live, task);
         let made = match std::mem::replace(&mut live.make, Make::Made) {
             Make::Once(make) if self.is_alive(live.owner) => {
-                let command = make(output);
+                let command = live.chain.making(|| make(output));
                 if command.is_none() {
                     out.refreshed.push(live.owner);
                 }
@@ -707,7 +711,7 @@ impl Tasks {
                 out.deliveries.push(Delivery {
                     owner: live.owner,
                     command,
-                    chain: Arc::clone(&live.chain),
+                    chain: Whose::Chain(Arc::clone(&live.chain)),
                     priority: Some(live.priority),
                     joins: live.joins,
                     task: Some(task),
@@ -744,8 +748,8 @@ impl Tasks {
                 live.coming += 1;
                 out.deliveries.push(Delivery {
                     owner: live.owner,
-                    command: make(item),
-                    chain: Arc::clone(&live.chain),
+                    command: live.chain.making(|| make(item)),
+                    chain: Whose::Chain(Arc::clone(&live.chain)),
                     priority: Some(live.priority),
                     joins: None,
                     task: Some(task),
@@ -768,8 +772,8 @@ impl Tasks {
             live.coming += 1;
             out.deliveries.push(Delivery {
                 owner: live.owner,
-                command: make(report),
-                chain: Arc::clone(&live.chain),
+                command: live.chain.making(|| make(report)),
+                chain: Whose::Chain(Arc::clone(&live.chain)),
                 priority: Some(live.priority),
                 joins: None,
                 task: Some(task),

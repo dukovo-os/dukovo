@@ -337,12 +337,21 @@ dependencies = [
  "manifest",
  "miniz_oxide 0.9.1",
  "ruzstd",
+ "serde",
  "serde_json",
  "sha2",
+ "toml",
 ]
 
 [[package]]
 name = "dukui-tokens"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "toml",
+]
+
+[[package]]
+name = "dukui-tool"
 version = "1.0.0-alpha.1"
 dependencies = [
  "toml",
@@ -1590,6 +1599,7 @@ dependencies = [
  "disk",
  "display-pattern",
  "dkv",
+ "dukui-tool",
  "font-index",
  "manifest",
  "pulldown-cmark",

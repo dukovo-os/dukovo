@@ -801,16 +801,7 @@ impl WindowHost {
         if held.control || held.alt || held.logo {
             return;
         }
-        let step = match &key.key {
-            Key::Named(Named::Tab) => Some(if held.shift { Step::Previous } else { Step::Next }),
-            Key::Named(_) if held.shift => None,
-            Key::Named(Named::Right) => self.tree.arrow_step(true, true),
-            Key::Named(Named::Left) => self.tree.arrow_step(false, true),
-            Key::Named(Named::Down) => self.tree.arrow_step(true, false),
-            Key::Named(Named::Up) => self.tree.arrow_step(false, false),
-            _ => None,
-        };
-        let Some(step) = step else { return };
+        let Some(step) = self.focus_step(key) else { return };
         // An arrow that reaches an item of a radio group chooses it, as a
         // press on it would.
         if let Some(moved) = self.tree.move_focus(step)
@@ -819,6 +810,21 @@ impl WindowHost {
         {
             let chosen = self.tree.deliver(&[item], &Event::Action(Action::Default));
             self.send(app, &chosen.sent);
+        }
+    }
+
+    /// The move of the focus `key` asks for: Tab's, or an arrow's inside a
+    /// group.
+    pub(super) fn focus_step(&self, key: &PlatformKey) -> Option<Step> {
+        let shift = key.modifiers.shift;
+        match &key.key {
+            Key::Named(Named::Tab) => Some(if shift { Step::Previous } else { Step::Next }),
+            Key::Named(_) if shift => None,
+            Key::Named(Named::Right) => self.tree.arrow_step(true, true),
+            Key::Named(Named::Left) => self.tree.arrow_step(false, true),
+            Key::Named(Named::Down) => self.tree.arrow_step(true, false),
+            Key::Named(Named::Up) => self.tree.arrow_step(false, false),
+            _ => None,
         }
     }
 

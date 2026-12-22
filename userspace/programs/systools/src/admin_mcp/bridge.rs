@@ -28,15 +28,14 @@
 //! before the next message while nothing is on its way, so that a
 //! client that stays for days loses no request to a pass that ends.
 
+use ::mcp::protocol;
+use ::mcp::rpc::{self, Error, Id, Incoming, MESSAGE_MAX, Message, Refused};
 use std::collections::VecDeque;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::net::UnixStream;
 
 use sysapi::poll::{self, PollFd};
-
-use crate::admind::mcp::protocol;
-use crate::admind::mcp::rpc::{self, Error, Id, Incoming, MESSAGE_MAX, Message, Refused};
 
 /// The longest line the console's answers may have: a batch of the
 /// longest answers there are, and room for what is around them.
@@ -112,7 +111,7 @@ impl Lines {
 /// taken. What the console answers with no ID, it answers once and at
 /// once, and nothing is to be remembered of it.
 fn asked(line: &[u8]) -> Vec<Id> {
-    match rpc::parse(line) {
+    match rpc::parse(line, MESSAGE_MAX) {
         Ok(Incoming::One(Message::Request { id, .. })) => vec![id],
         Ok(Incoming::One(Message::Notification { .. })) => Vec::new(),
         Ok(Incoming::Batch(messages)) if protocol::batch(&messages, None).is_err() => Vec::new(),

@@ -443,6 +443,7 @@ mod tests {
                     name: "note".to_owned(),
                     ty: <u64 as crate::folder::FolderType>::folder_type(types),
                     choices: None,
+                    description: None,
                 }],
                 returns: <String as crate::folder::FolderType>::folder_type(types),
                 uses: Vec::new(),

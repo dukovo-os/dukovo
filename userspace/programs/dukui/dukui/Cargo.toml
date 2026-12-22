@@ -25,6 +25,8 @@ unstable-dynamic = []
 # driven as the screen reader finds and drives it (sections 23.1 to 23.4
 # of the design).
 testing = [
+    # Random commands send a client's commands by their IDs (section 23.6).
+    "unstable-dynamic",
     "dukui-render/testing",
     "dukui-text/testing",
     "dep:screen-colors",

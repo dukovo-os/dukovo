@@ -92,6 +92,14 @@ pub trait Commands: Clone + fmt::Debug + PartialEq + Send + 'static {
         None
     }
 
+    /// Whether this command carries anything in a field, which may be what
+    /// the chain that sends it met. `#[derive(Commands)]` writes it; a group
+    /// that does not say is taken to carry something.
+    #[doc(hidden)]
+    fn has_args(&self) -> bool {
+        true
+    }
+
     /// Whether this command and `other` are one variant with a value
     /// field and differ in nothing but that value, so that undo merges
     /// their steps while the person keeps editing (section 9.10).
@@ -100,6 +108,15 @@ pub trait Commands: Clone + fmt::Debug + PartialEq + Send + 'static {
     fn same_but_value(&self, other: &Self) -> bool {
         let _ = other;
         false
+    }
+
+    /// What the command's value reads as, when it is one of an enum's
+    /// choices that the label does not say: the palette reads the command
+    /// with it, or its commands of other choices would read the same.
+    /// `#[derive(Commands)]` writes it.
+    #[doc(hidden)]
+    fn choice(&self) -> Option<Text> {
+        None
     }
 
     /// The group's commands a key reaches with no control or offer to take
@@ -238,7 +255,9 @@ pub(crate) trait AnyCommand: Send + 'static {
     fn id(&self) -> &'static str;
     fn attributes(&self) -> Attributes;
     fn message(&self) -> Option<Text>;
+    fn choice(&self) -> Option<Text>;
     fn in_range(&self) -> bool;
+    fn has_args(&self) -> bool;
     fn clone_command(&self) -> Box<dyn AnyCommand>;
     fn same(&self, other: &dyn AnyCommand) -> bool;
     fn same_but_value(&self, other: &dyn AnyCommand) -> bool;
@@ -261,8 +280,16 @@ impl<C: Commands> AnyCommand for C {
         Commands::message(self)
     }
 
+    fn choice(&self) -> Option<Text> {
+        Commands::choice(self)
+    }
+
     fn in_range(&self) -> bool {
         Commands::in_range(self)
+    }
+
+    fn has_args(&self) -> bool {
+        Commands::has_args(self)
     }
 
     fn clone_command(&self) -> Box<dyn AnyCommand> {

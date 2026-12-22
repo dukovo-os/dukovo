@@ -32,6 +32,9 @@ pub(crate) struct Messages {
 pub(crate) struct Message {
     pub value: Option<BTreeSet<String>>,
     pub attributes: BTreeMap<String, BTreeSet<String>>,
+    /// Of the variables each attribute uses, those its text places: the
+    /// rest only choose a variant of a select.
+    pub placed: BTreeMap<String, BTreeSet<String>>,
     /// The entry as Fluent source, without the comment above it, then
     /// each term and message it refers to, directly or through another.
     /// A message embeds it as its English.
@@ -134,6 +137,9 @@ struct Entry<'a> {
 #[derive(Default)]
 struct Uses {
     variables: BTreeSet<String>,
+    /// Those of `variables` that the text places, outside the selector of
+    /// a select.
+    placed: BTreeSet<String>,
     /// The entries it refers to, each by its key and the part named: a
     /// message by its ID, a term by its ID behind a hyphen, as a
     /// placeable names them.
@@ -213,24 +219,32 @@ impl Message {
     fn of(key: &str, entries: &BTreeMap<String, Entry<'_>>) -> Message {
         let mut value = None;
         let mut attributes = BTreeMap::new();
+        let mut placed = BTreeMap::new();
         for (name, uses) in entries.get(key).into_iter().flat_map(|entry| &entry.parts) {
-            let variables = variables(uses, entries);
+            let variables = variables(uses, entries, |uses| &uses.variables);
             if name.is_empty() {
                 value = Some(variables);
             } else {
                 attributes.insert(name.clone(), variables);
+                let of_text = self::variables(uses, entries, |uses| &uses.placed);
+                placed.insert(name.clone(), of_text);
             }
         }
-        Message { value, attributes, source: english(key, entries) }
+        Message { value, attributes, placed, source: english(key, entries) }
     }
 }
 
-/// The variables `uses` names and those of the messages it places,
-/// followed through theirs: a placed message is formatted with the same
-/// arguments. A term is not followed, as it takes only the arguments its
-/// call gives, which `uses` already names.
-fn variables(uses: &Uses, entries: &BTreeMap<String, Entry<'_>>) -> BTreeSet<String> {
-    let mut found = uses.variables.clone();
+/// The variables `uses` names, all or the placed ones as `which` picks,
+/// and those of the messages it places, followed through theirs: a placed
+/// message is formatted with the same arguments. A term is not followed,
+/// as it takes only the arguments its call gives, which `uses` already
+/// names.
+fn variables(
+    uses: &Uses,
+    entries: &BTreeMap<String, Entry<'_>>,
+    which: impl Fn(&Uses) -> &BTreeSet<String>,
+) -> BTreeSet<String> {
+    let mut found = which(uses).clone();
     let mut seen = BTreeSet::new();
     let mut next: Vec<&(String, String)> = uses.references.iter().collect();
     while let Some(reference) = next.pop() {
@@ -241,7 +255,7 @@ fn variables(uses: &Uses, entries: &BTreeMap<String, Entry<'_>>) -> BTreeSet<Str
         let Some(placed) = entries.get(target).and_then(|entry| entry.parts.get(part)) else {
             continue;
         };
-        found.extend(placed.variables.iter().cloned());
+        found.extend(which(placed).iter().cloned());
         next.extend(&placed.references);
     }
     found
@@ -287,7 +301,10 @@ fn pattern_uses(pattern: &ast::Pattern<&str>, uses: &mut Uses) {
 fn expression_uses(expression: &ast::Expression<&str>, uses: &mut Uses) {
     match expression {
         ast::Expression::Select { selector, variants } => {
-            inline_uses(selector, uses);
+            let mut chosen_on = Uses::default();
+            inline_uses(selector, &mut chosen_on);
+            uses.variables.append(&mut chosen_on.variables);
+            uses.references.append(&mut chosen_on.references);
             for variant in variants {
                 pattern_uses(&variant.value, uses);
             }
@@ -303,6 +320,7 @@ fn inline_uses(inline: &ast::InlineExpression<&str>, uses: &mut Uses) {
     match inline {
         ast::InlineExpression::VariableReference { id } => {
             uses.variables.insert(id.name.to_owned());
+            uses.placed.insert(id.name.to_owned());
         }
         ast::InlineExpression::FunctionReference { arguments, .. } => {
             arguments_uses(arguments, uses);
@@ -350,6 +368,21 @@ mod tests {
         assert!(pinned.value.as_ref().unwrap().is_empty());
         assert_eq!(pinned.attributes["undo"].iter().collect::<Vec<_>>(), ["pinned"]);
         assert_eq!(pinned.variables().into_iter().collect::<Vec<_>>(), ["count", "note", "pinned"]);
+    }
+
+    #[test]
+    fn a_variable_only_a_select_chooses_on_is_not_placed() {
+        let messages = english(
+            "who = { $name }\n\
+             note-delete = Delete\n    .card = { $count ->\n        [one] Delete { $note }\n       \
+             *[other] Delete { NUMBER($count) } of { who }\n    }\n    .undo = { $all ->\n        \
+             [true] All\n       *[false] Some\n    }\n",
+        );
+        let delete = messages.get("note-delete").unwrap();
+        let placed = |of: &str| delete.placed[of].iter().map(String::as_str).collect::<Vec<_>>();
+        assert_eq!(placed("card"), ["count", "name", "note"]);
+        assert!(placed("undo").is_empty());
+        assert!(delete.attributes["undo"].contains("all"));
     }
 
     #[test]

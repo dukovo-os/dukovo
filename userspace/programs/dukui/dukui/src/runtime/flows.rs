@@ -15,8 +15,8 @@ use std::time::Duration;
 
 use super::{Runtime, Spawner, tasks};
 use crate::chain::{Chain, WorkOf};
-use crate::context;
-use crate::ids::{Address, ModelId};
+use crate::context::{self, Reads};
+use crate::ids::Address;
 use crate::subscription::stream::{Connection, Flow, Flowed};
 use crate::subscription::{
     Backoff, Delivery, ErasedSubscription, Options, Source, SubscriptionIdentity,
@@ -48,9 +48,9 @@ struct Running {
     owner: Address,
     identity: SubscriptionIdentity,
     options: Options,
-    /// The models its owner's `subscriptions` read as it last asked for
-    /// it: what a client left in them may say where it connects to.
-    reads: Vec<ModelId>,
+    /// What its owner's `subscriptions` read as it last asked for it: what
+    /// a client left there may say where it connects to.
+    reads: Reads,
     /// The backoff as the app gave it, and as it stands.
     backoff: Option<(Backoff, Backoff)>,
     state: FlowState,
@@ -97,13 +97,13 @@ impl Runtime {
         &mut self,
         owner: Address,
         subscription: &ErasedSubscription,
-        reads: &[ModelId],
+        reads: &Reads,
     ) {
         self.flows.running.push(Running {
             owner,
             identity: subscription.identity.clone(),
             options: subscription.options,
-            reads: reads.to_vec(),
+            reads: reads.clone(),
             backoff: subscription.reconnect.clone().map(|backoff| (backoff.clone(), backoff)),
             state: FlowState::Unseen,
         });
@@ -111,12 +111,12 @@ impl Runtime {
     }
 
     /// Gives a stream that goes on what its component's last look asked
-    /// for, having read the models `reads`.
+    /// for, having read `reads`.
     pub(super) fn keep_flow(
         &mut self,
         owner: Address,
         subscription: &ErasedSubscription,
-        reads: &[ModelId],
+        reads: &Reads,
     ) {
         let Some(at) = self.flow_of(owner, &subscription.identity) else { return };
         let flow = &mut self.flows.running[at];
@@ -203,21 +203,18 @@ impl Runtime {
             }
         };
         let mut reads = context::stop_reads();
-        reads.extend(&self.flows.running[at].reads);
+        reads.add(&self.flows.running[at].reads);
         let task = self.run_flow(owner, flow, &reads);
         self.flows.running[at].state = FlowState::Connecting(Some(task));
     }
 
-    /// Runs `flow`, which `owner` made of its own state and of the models
+    /// Runs `flow`, which `owner` made of its own state and of what it read,
     /// `reads`: a chain of the app's own, which meets the marks a client
     /// left on them before it sends anything out (section 8.4).
-    fn run_flow(&mut self, owner: Address, flow: Flow, reads: &[ModelId]) -> TaskId {
+    fn run_flow(&mut self, owner: Address, flow: Flow, reads: &Reads) -> TaskId {
         let chain = Arc::new(Chain::of_app("subscription"));
-        match owner {
-            Address::Instance(instance) => chain.note_instance(instance),
-            Address::Model(model) => chain.note_model(model),
-        }
-        reads.iter().for_each(|read| chain.note_model(*read));
+        chain.note_target(owner);
+        chain.note_reads(reads);
         #[cfg(feature = "testing")]
         self.list_chain(&chain);
         let mut outcome = tasks::Outcome::default();

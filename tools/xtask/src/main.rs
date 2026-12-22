@@ -181,13 +181,19 @@ x86_64-unknown-uefi target (the boot manager and the stub), then runs
 patches."
         }
         "app" => {
-            "Usage: ./ob app <folder> [--no-open]
+            "Usage: ./ob app <folder> [--no-open] [--released]
 
 Builds the app in <folder>, one `dukui new` wrote, for Dukovo with the
 toolchain the ports build, packs its bundle into out/apps and prints the
 bundle's path. Without --no-open it then boots the image in QEMU, as
 `./ob run` does, with a disk that holds the bundle and a script, and prints
-the command that starts the app in the desktop. `dukui run` runs this."
+the command that starts the app in the desktop. `dukui run` runs this.
+
+What the app offers scripts and AI clients is made from its commands
+folder, and each rule it breaks is a line that begins with `error`,
+`warning` or `note` (dukui-commands(5)). With --released, the folder is
+kept in commands/.released as the one of this version, which later builds
+are compared with."
         }
         "crates" => {
             "Usage: ./ob crates

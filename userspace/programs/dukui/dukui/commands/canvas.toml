@@ -13,7 +13,7 @@ range = "0.1..=8.0"
 [commands.set-grid]
 flags = ["view"]
 description = "Shows or hides the grid."
-args = [{ name = "shown", type = "bool" }]
+args = [{ name = "shown", type = "bool", description = "Whether the grid is shown." }]
 value = "shown"
 shortcut = ["Ctrl+'"]
 bind = { "Ctrl+G" = true }
@@ -26,12 +26,12 @@ shortcut = ["Ctrl+Shift+K", "Ctrl+Shift+Delete"]
 [commands.delete]
 standard = "Delete"
 description = "Deletes a shape."
-args = [{ name = "shape", type = "u32" }]
+args = [{ name = "shape", type = "u32", description = "The shape's number." }]
 
 [commands.print]
 flags = ["long"]
 description = "Sends the drawing to a printer."
-args = [{ name = "copies", type = "u8" }]
+args = [{ name = "copies", type = "u8", description = "How many copies to print." }]
 uses = ["print"]
 
 [commands.quit]
@@ -40,7 +40,7 @@ description = "Quits the drawing program."
 
 [commands.layer]
 description = "Puts a shape on a layer."
-args = [{ name = "shape", type = "u32" }, { name = "layer", type = "u8" }]
+args = [{ name = "shape", type = "u32", description = "The shape's number." }, { name = "layer", type = "u8", description = "The layer it goes on." }]
 value = "layer"
 bind = { "Ctrl+2" = 2, "Ctrl+3" = 3 }
 

@@ -24,6 +24,7 @@ impl TestApp {
         let reachable = self.reachable_numbers();
         let rooms = self.engine().host.shown().tree().rooms_for_a_finger();
         let given = self.engine().host.shown().tree().given_names();
+        let rows = self.engine().host.shown().tree().row_numbers();
         let twinless = self.engine_mut().host.drags_without_twin();
         let tree = self.reader();
         let window = Window {
@@ -32,6 +33,7 @@ impl TestApp {
             reachable: &reachable,
             rooms: &rooms,
             given: &given,
+            rows: &rows,
             twinless,
         };
         let failures = check(window);

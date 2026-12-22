@@ -9,16 +9,16 @@
 //! `GET` and `DELETE` are not used here (405). The client's token comes
 //! with every request, as `Authorization: Bearer dkc_...`, and was
 //! checked with authd before this is reached. An answer's status is the
-//! protocol's ([`mcp::protocol`](crate::admind::mcp::protocol)); a
+//! protocol's ([`::mcp::protocol`]); a
 //! notification is answered 202 with no body.
 
+use ::mcp::protocol::Headers;
 use http::StatusCode;
 use http::header::HeaderName;
 
 use super::{Content, Context, Outcome, Reply};
 use crate::admind::errors::{Failure, Kind};
 use crate::admind::mcp::client::Client;
-use crate::admind::mcp::protocol::Headers;
 use crate::admind::mcp::server;
 
 /// The value of the header `name`, if the request has it once.

@@ -12,3 +12,4 @@ dukui = {dukui_testing}
 # The app is a workspace of its own, so that it builds inside a folder
 # whose Cargo.toml is a workspace that does not list it.
 [workspace]
+{patches}

@@ -217,6 +217,6 @@ fn a_chain_a_client_set_going_never_copies_even_as_the_person_types() {
     assert_eq!(copied(&Chain::of_app("tick")), 1);
     let client = Chain::new(Origin::client("Terminal"), "note.add", &Attributes::new());
     assert_eq!(copied(&client), 0);
-    let apart = client.apart("tick", &Attributes::new(), "note.add", DateTime::UNIX_EPOCH);
+    let apart = client.opened("tick", &Attributes::new(), DateTime::UNIX_EPOCH);
     assert_eq!(copied(&apart), 0);
 }

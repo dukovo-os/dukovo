@@ -126,7 +126,8 @@ impl Runtime {
                     "while the window has one"
                 }
             ));
-            self.send_in(by.asker, (by.reply)(Vec::new()), by.chain);
+            let command = by.chain.making(|| (by.reply)(Vec::new()));
+            self.send_in(by.asker, command, by.chain);
             return;
         }
         let home = self.choosers.home();
@@ -173,7 +174,8 @@ impl Runtime {
             self.choosers.last_folder = folder;
         }
         if let Some(By { asker, chain, reply }) = self.end_chooser(window) {
-            self.send_answer(asker, reply(files), chain);
+            let command = chain.making(|| reply(files));
+            self.send_answer(asker, command, chain);
         }
         if let Some(root) = self.roots.get_mut(&window) {
             root.viewed = true;
@@ -227,7 +229,7 @@ impl Runtime {
 
     /// Answers the chooser over `window` as a test does. Returns false
     /// when none is open.
-    #[cfg(feature = "testing")]
+    #[cfg(any(test, feature = "testing"))]
     pub(crate) fn answer_chooser(&mut self, window: InstanceId, files: Vec<FileRef>) -> bool {
         let Some(instance) = self.choosers.open.get(&window).map(|shown| shown.instance) else {
             return false;

@@ -43,6 +43,12 @@ item without sorting the rest. `rebuild_later` sorts on a worker thread:
 
 The model says which keys a command changed with `cx.touched(key)`, after
 declaring `reports_touched`, and the window follows with `changed_keys`.
+`cx.removed(key)` says that the item is gone for good: the marks that AI
+clients and web pages left on it (see
+[Components and commands](dukui-components.md)) end with it. An item in
+the app's own trash is still there, so emptying the trash is what removes
+it. One that comes back under the same key, as from an undo, is the item
+it was, with its marks.
 
 ## Commands on rows, and context menus
 

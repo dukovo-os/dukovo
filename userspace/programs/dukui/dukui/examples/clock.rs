@@ -146,3 +146,17 @@ mod tests {
     }
 }
 // ANCHOR_END: test
+
+#[cfg(all(test, feature = "testing"))]
+mod random_tests {
+    use super::*;
+    use dukui::testing::{Explore, TestApp};
+
+    // ANCHOR: random
+    #[test]
+    fn the_clock_survives_random_use() {
+        let fresh = || App::new("org.dukovo.clock").window(Clock::default);
+        TestApp::new(fresh()).explore(Explore::steps(1_000).seed(7).fresh(fresh));
+    }
+    // ANCHOR_END: random
+}

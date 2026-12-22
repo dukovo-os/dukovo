@@ -49,16 +49,18 @@ prints its JSON Schema, for an editor that checks as you type.
 	manifest for a version newer than this Dukovo reads is refused,
 	with a message to update Dukovo.
 
-Version 2 adds *runtime* (ADR 0625); a version 1 manifest is a version
-2 manifest without it. *bundle upgrade-manifest* changes a version 1
-manifest's number to 2 and nothing else.
+Version 2 adds *runtime* (ADR 0625), and *actions*, *short_name* and
+*arguments_reach_data* (ADR 1044); a version 1 manifest is a version 2
+manifest without them, and one that has any of them is refused.
+*bundle upgrade-manifest* changes a version 1 manifest's number to 2 and
+nothing else.
 
 The names of what later versions bring are reserved, and a manifest
 that uses one is refused: *entries*, where an app shows up on the
 desktop and which files and links it opens (Dukovo 1.6, ADR 0760),
-*actions*, what it can do there (1.4), *display*, what its windows ask
-of the desktop (with a later release; to show windows at all is the
-permission *display*, below), and *plugins* (1.10).
+*display*, what its windows ask of the desktop (with a later release; to
+show windows at all is the permission *display*, below), and *plugins*
+(1.10).
 
 # FIELDS
 
@@ -69,6 +71,13 @@ permission *display*, below), and *plugins* (1.10).
 	the key that signs the bundle. Its last part, without the line,
 	names the bundle's folders (*bundled*(8), FOLDER NAMES): _notes_
 	for _org.example.notes_. Required.
+
+*short_name* = _"name"_
+	What the names of its actions start with for AI clients (see
+	*ACTIONS*): 1 to 32 lowercase letters and digits, and nothing else,
+	such as *"notes"*. Unless given it is the last part of the ID, so a
+	bundle with actions whose ID ends in anything else, as
+	_org.example.photo-album_ does, needs it. From manifest version 2.
 
 *name* = _"text"_
 	What people call it: one line, at most 200 characters. Required.
@@ -354,6 +363,14 @@ permission *display*, below), and *plugins* (1.10).
 	data, which backups keep, and a cache, which is never backed up or
 	snapshotted.
 
+*arguments_reach_data* = *true* | *false*
+	Whether the arguments one of its programs is run with can make it run
+	code, or show or change what is in the bundle's data folder, as an
+	interpreter's or an export command's can; *false* unless given. Any
+	program of a person's may run a bundle's command, so one that says
+	*true* tells the system that running it with arguments is a way to its
+	data. From manifest version 2.
+
 *provides* = [ { *socket* | *interface*, *to* } ]
 	The sockets and interfaces it offers, each a socket by name or an
 	interface by name and major version (*"org.example.sync/1"*), one
@@ -386,6 +403,10 @@ permission *display*, below), and *plugins* (1.10).
 	neither, and the mode refuses the socket if it reached it another
 	way. A person's own programs do not reach a socket offered to the
 	approved.
+
+*actions* = { *description*, *kinds*, *client*, *sends_out*, *ids*, *list*, *skills* }
+	What it offers AI clients, and which of its programs are clients
+	themselves (see *ACTIONS*). From manifest version 2.
 
 *update* = { *feed* = _"https://..."_, *key* = _"minisign key"_ }
 	Its own update feed, for a bundle outside a catalog (ADR 0390): the
@@ -501,7 +522,184 @@ Dukovo may later narrow what a permission gives, or ask again, when that
 protects people: a bundle keeps installing and running, perhaps with
 less.
 
-# EXAMPLE
+# ACTIONS
+
+An app offers its commands, queries and prompts to scripts and AI clients
+under the names the *actions* section gives them (ADR 1044). The bundle
+build writes the section from the app's commands folder
+(*dukui-commands*(5)), and *bundle check*, *bundle sign* and installing
+hold it to the rules below, whoever wrote it.
+
+*description* = _"text"_
+	What the app offers, in its own words, which the person reads when a
+	client asks for the app: one line of at most 500 characters.
+
+*kinds* = [_"kind"_, ...]
+	What kinds of app it is, by which a client asks for one that it
+	cannot name, each once: *"mail"*, *"notes"*, *"calendar"*,
+	*"contacts"*, *"photos"*, *"music"*, *"video"*, *"files"*,
+	*"browser"*, *"chat"*, *"tasks"*, *"documents"*, *"maps"* and
+	*"settings"*.
+
+*client* = [_"program"_, ...]
+	The programs of the bundle that act as AI clients, each one of
+	*programs*. A program named here answers for everything it runs as
+	itself.
+
+*sends_out* = *true* | *false*
+	Whether the app can send data out; *false* unless given. It must be
+	*true* for a bundle that asks for *network.outbound*,
+	*network.local*, *network.listen*, *network.raw*,
+	*runs-with-your-access* or *processes.debug*, that has a command that
+	*runs_with* *"your-access"*, that names another bundle's socket in its
+	own *uses*, or with an action whose *uses* sends data out.
+
+*ids* = [_"type"_, ...]
+	The types in the actions' schemas that are IDs of the app's own, such
+	as *"note-id"*. An ID carries nothing from a client but which item it
+	names, so each is an integer, or an integer's digits as text.
+
+*list* = [ {...} ]
+	The actions, each with:
+
+	*id* = _"group.name"_
+		Its ID, such as *"note.set-pinned"*, which key bindings and
+		scripts name it by too. Required, and each once.
+
+	*kind* = *"command"* | *"query"* | *"prompt"*
+		A command, which may change something; a query, which reads; or
+		a prompt, which a person picks in their client. Required.
+
+	*owner* = *"model"* | *"component"* | *"document"*
+		What runs it: a model, reached with no window open; a component,
+		reached in a window; or a document type, reached through an open
+		document. A document type has queries and prompts alone, each
+		with an argument *document*. Required.
+
+	*name* = _"name"_
+		Its name for a client, without the app's in front: the ID with
+		*\_* for *.* and *-*, such as *"note\_set\_pinned"*. A group
+		named as the app is left out, so that _viewer.find-duplicates_ of
+		the app _viewer_ is *"find\_duplicates"*. With the short name and
+		*\_* in front it has at most 44 characters. No two actions have
+		one name, none has another's with the short name and *\_* in
+		front, and with that in front none is *apps*, *request\_access*
+		or *call*, the tools of actionsd's own. Required.
+
+	*description* = _"text"_
+		What it does, in English, which a client's model reads: one line
+		of at most 1000 characters.
+
+	*label* = _"message"_
+		The ID of the message in the bundle's _i18n_ folder that holds
+		its label, or of DukUI's own for a standard command. Required.
+
+	*icon* = _"name"_
+		Its icon, by its name in the system's set.
+
+	*input_schema*, *output_schema* = {...}
+		The JSON Schemas of its arguments and of its answer. A command
+		and a query have both, a prompt only the first (see *Schemas*).
+
+	*output_wrapped* = *true* | *false*
+		Whether the answer is no record, so that *output_schema* holds it
+		in the property *value*, which is then its one property and
+		required.
+
+	*risk* = *"read"* | *"view"* | *"sensitive"* | *"change"* | *"confirm"* | *"destructive"*
+		What a call of it can do, from the least to the most: read what
+		any client the app is granted to may read; change only what a
+		window shows; read what the person is asked about first; change
+		something, or carry a client's text out of the app; do what the
+		app itself asks about; and lose something for good. A query is
+		*"read"*, *"sensitive"* or *"change"*, a document's never
+		*"read"*; a command is any but *"read"* and *"sensitive"*; and a
+		prompt is *"read"*. Required.
+
+	*scriptable* = *true* | *false*
+		Whether scripts and clients may call it. One they may not call is
+		listed so that the person sees it. Required.
+
+	*always_ask* = *true* | *false*
+		Whether the person is asked at every call, on a card they cannot
+		relax. It is *true* for an action whose *uses* names
+		*"device.camera"*, *"device.microphone"*, *"location"*,
+		*"screen.capture"* or *"system.elevate"*.
+
+	*long* = *true* | *false*
+		Whether a call is answered once the work it started has ended.
+
+	*local* = *true* | *false*
+		Whether its work never sends data out. It is the app's own
+		promise, which DukUI, running inside the app, holds its own calls
+		to. actionsd takes it from the sealed system image and the Dukovo
+		catalog; for any other bundle, an action that only this makes
+		*"read"*, *"view"* or *"sensitive"* counts as a *"change"*, so the
+		person sees a card for such a query.
+
+	*idempotent* = *true* | *false*
+		Whether running it twice leaves what running it once does.
+
+	*uses* = [_"identifier"_, ...]
+		What its work relies on: *"network.outbound"*,
+		*"network.local"*, *"share"*, *"print"*, *"mail.send"*,
+		*"messages.send"* and *"link.open"*, which send data out, and the
+		five of *always_ask*.
+
+	*choices* = { _"argument"_: _"query"_ }
+		For an argument whose values change as the app runs, the ID of
+		the query of *list* that gives them.
+
+	*bridge* = [_"https://..."_, ...]
+		For a command that a page in one of the app's web views may send,
+		the origins of the sites whose pages may.
+
+*skills* = [ { *name*, *description*, *files* } ]
+	The skills it ships for AI clients: each a folder _skills/NAME_ of the
+	bundle in the Agent Skills format, with a _SKILL.md_. *name* is the
+	folder's, the app's short name, *-* and words of lowercase letters and
+	digits joined by *-*, at most 64 characters, such as
+	*"notes-weekly-review"*. *description* says what it is for, in one line
+	of at most 1000 characters. *files* lists each file as { *path*,
+	*sha256*, *size* }: its path in the skill's folder, its SHA-256 in
+	lowercase hex and its size in bytes. A skill has at most 64 files and 1
+	MiB, and all of them at most 4 MiB. A *path* holds no character that
+	does not show. *bundle check*, *bundle sign* and installing check that
+	each file is there and is the one listed.
+
+The fields that are *true* or *false* are *false* unless given, but for
+*scriptable*. A manifest is refused when an action says less than its own
+fields show:
+
+- a *"view"* command that *uses* what sends data out, or that takes a link
+  and is not *local*, since opening one sends it;
+- a *local* action that *uses* what sends data out;
+- in an app whose *sends_out* is *true*, a *"read"*, *"sensitive"* or
+  *"view"* action that is not *local* and takes from a client anything but
+  an ID, a *bool*, one of a fixed set of words, a list of IDs, or a list
+  with a *maxItems* of 8 or less of these;
+- a command that is *scriptable* and takes what only the person can give,
+  or has the label of a standard command that clients may not send;
+- a command with the label of *Revert* whose *risk* is not
+  *"destructive"*.
+
+*Schemas*
+	A schema is JSON Schema (draft 2020-12), with an object at its root
+	that takes no property it does not name. Its arguments' names are in
+	kebab case, and those that begin with *\_* are DukUI's. An answer that
+	is no record is in a property *value*, and a command without an answer
+	has *done* and perhaps *undo*. An integer of 64 bits or more is text.
+	A client runs a schema and its model reads it, so one holds only what
+	the build writes: the keywords *type*, *properties*, *required*,
+	*additionalProperties*, *items*, *prefixItems*, *minItems*, *maxItems*,
+	*minLength*, *maxLength*, *minimum*, *maximum*, *enum*, *const*, *not*,
+	*anyOf*, *oneOf*, *format*, *pattern*, *description*, *$ref* to its own
+	*$defs*, and *$defs*, of which there are at most 256, none made of
+	itself; and of patterns only those of the types of
+	*dukui-commands*(5). No text in one holds a character that does not
+	show.
+
+# EXAMPLES
 
 nginx, as the catalog ships it (ADR 0491): its command, and the program
 its service runs, which starts nginx in the foreground:
@@ -541,6 +739,54 @@ its service runs, which starts nginx in the foreground:
 }
 ```
 
+The *actions* of a notes app, with one of its commands and one skill:
+
+```
+"actions": {
+  "description": "Reads your notes, and adds, pins and deletes them.",
+  "kinds": ["notes"],
+  "sends_out": false,
+  "ids": ["note-id"],
+  "list": [ {
+    "id": "note.set-pinned",
+    "kind": "command",
+    "owner": "model",
+    "name": "note_set_pinned",
+    "description": "Pins a note to the top of the list, or unpins it.",
+    "label": "note-set-pinned",
+    "icon": "pin",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "note": { "$ref": "#/$defs/note-id" },
+        "pinned": { "type": "boolean" }
+      },
+      "required": ["note", "pinned"],
+      "additionalProperties": false,
+      "$defs": { "note-id": { "type": "string", "pattern": "^[0-9]{1,20}$" } }
+    },
+    "output_schema": {
+      "type": "object",
+      "properties": { "done": { "const": true }, "undo": { "type": "string" } },
+      "required": ["done"],
+      "additionalProperties": false
+    },
+    "risk": "change",
+    "scriptable": true,
+    "idempotent": true
+  } ],
+  "skills": [ {
+    "name": "notes-weekly-review",
+    "description": "Reviews the week's notes and lists what is still open.",
+    "files": [ {
+      "path": "SKILL.md",
+      "sha256": "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae",
+      "size": 1480
+    } ]
+  } ]
+}
+```
+
 # SEE ALSO
 
-*bundle*(1), *service.toml*(5), *service*(8)
+*bundle*(1), *dukui-commands*(5), *service.toml*(5), *service*(8)

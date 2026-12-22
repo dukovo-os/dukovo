@@ -94,6 +94,29 @@ pub fn parse_manifest(bytes: &[u8]) -> Result<Manifest, String> {
     })
 }
 
+/// Checks the skills the manifest lists against the bundle's own files:
+/// each has the SHA-256 that `listed` has for it and the size `size` gives.
+/// An AI client is told of a skill by the manifest, and served its files.
+fn check_skills(
+    manifest: &Manifest,
+    listed: &[Entry],
+    size: impl Fn(&str) -> Option<u64>,
+) -> Result<(), String> {
+    let skills = manifest.actions.iter().flat_map(|actions| &actions.skills);
+    for (path, file) in skills.flat_map(|s| s.files.iter().map(|file| (s.path_of(file), file))) {
+        let entry = listed
+            .iter()
+            .find(|entry| entry.path == path)
+            .ok_or_else(|| format!("{path}: {MANIFEST} lists it, and it is not there"))?;
+        if sums::hex(&entry.sha256) != file.sha256.0 || size(&path) != Some(file.size) {
+            return Err(format!(
+                "{path}: it is not the file {MANIFEST} lists, by its SHA-256 or its size"
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// The key a signature names on its first line, and the signature.
 pub fn read_signature(bytes: &[u8]) -> Result<(PublicKey, Signature), String> {
     let text = std::str::from_utf8(bytes).map_err(|_| format!("{SIGNATURE}: not text"))?;
@@ -199,12 +222,14 @@ pub fn sign_folder(
         Err(e) => return Err(format!("{}: {e}", sbom_path.display())),
     }
     let mut entries = Vec::new();
-    for (path, _, _) in folder_files(folder)? {
+    let files = folder_files(folder)?;
+    for (path, _, _) in &files {
         if path == LIST || path == SIGNATURE {
             continue;
         }
-        entries.push(Entry { sha256: hash_file(&folder.join(&path))?, path });
+        entries.push(Entry { sha256: hash_file(&folder.join(path))?, path: path.clone() });
     }
+    check_skills(&manifest, &entries, |path| size_in(&files, path))?;
     if entries.len() > zip::ENTRIES_MAX - 2 {
         return Err(format!("more files than a bundle holds: {}", zip::ENTRIES_MAX - 2));
     }
@@ -265,7 +290,13 @@ pub fn check_folder(folder: &Path) -> Result<Checked, String> {
             return Err(format!("{}: changed since it was signed", entry.path));
         }
     }
+    check_skills(&manifest, &listed, |path| size_in(&files, path))?;
     Ok(Checked { key, trusted, manifest, files: listed.len(), bytes })
+}
+
+/// The size of the file `path` of `files`, what [`folder_files`] gave.
+fn size_in(files: &[(String, u64, bool)], path: &str) -> Option<u64> {
+    files.iter().find(|(name, _, _)| name == path).map(|(_, size, _)| *size)
 }
 
 /// What takes a file's bytes as they come.
@@ -351,6 +382,7 @@ pub fn unpack<S: Source + ?Sized>(
     if let Some(path) = wanted.first() {
         return Err(format!("{path}: in its signed list, but not in the archive"));
     }
+    check_skills(&manifest, &listed, |path| archive.file(path).map(|entry| entry.size))?;
     let bytes: u64 = archive.entries.iter().map(|e| e.size).sum();
     if let Some(free) = target.as_ref().and_then(|t| t.free())
         && bytes > free
@@ -467,6 +499,7 @@ pub fn sign_archive<S: Source + Sync + ?Sized>(
         bytes += entry.size;
         listed.push(Entry { path: entry.path.clone(), sha256: hasher.finish() });
     }
+    check_skills(&manifest, &listed, |path| archive.file(path).map(|entry| entry.size))?;
     if let Some(text) = &sbom_text {
         bytes += text.len() as u64;
         listed.push(Entry { path: sbom::SBOM.into(), sha256: sums::sha256(text.as_bytes()) });
@@ -689,6 +722,47 @@ mod tests {
         assert!(check_folder(&bundle).unwrap_err().contains("signed by key"));
         std::os::unix::fs::symlink("/etc/passwd", bundle.join("link")).unwrap();
         assert!(sign_folder(&bundle, &key(2), 0, "x").unwrap_err().contains("symbolic link"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_skill_is_the_file_the_manifest_lists() {
+        let dir = folder("skill");
+        let bundle = dir.join("hello");
+        let skill = "---\nname: hello-greet\ndescription: Greets.\n---\n";
+        fs::create_dir_all(bundle.join("skills/hello-greet")).unwrap();
+        fs::write(bundle.join("skills/hello-greet/SKILL.md"), skill).unwrap();
+        let list = |sha256: &str, size: usize| {
+            let template = bundle::template("org.example.hello", "Hello", "Example", "MIT");
+            let mut manifest: serde_json::Value = serde_json::from_str(&template).unwrap();
+            manifest["manifest_version"] = 2.into();
+            manifest["actions"] = serde_json::json!({"skills": [{
+                "name": "hello-greet",
+                "description": "Greets.",
+                "files": [{"path": "SKILL.md", "sha256": sha256, "size": size}]
+            }]});
+            fs::write(bundle.join(MANIFEST), manifest.to_string()).unwrap();
+        };
+        let sha256 = sums::hex(&sums::sha256(skill.as_bytes()));
+        let sign = || sign_folder(&bundle, &key(6), 0, "2026-10-31T12:00:00Z").map(|_| ());
+        list(&sha256, skill.len());
+        sign().unwrap();
+        check_folder(&bundle).unwrap();
+        let mut bytes = Vec::new();
+        pack(&bundle, &mut bytes).unwrap();
+        check_archive(&bytes[..]).unwrap();
+        for wrong in [("0".repeat(64), skill.len()), (sha256, skill.len() + 1)] {
+            list(&wrong.0, wrong.1);
+            assert!(sign().unwrap_err().contains("is not the file manifest.json lists"));
+            for name in [LIST, SIGNATURE] {
+                let _ = fs::remove_file(bundle.join(name));
+            }
+            let archive = unsigned(&bundle);
+            let said = sign_archive(&archive[..], &key(6), 7, "x", Vec::new()).unwrap_err();
+            assert!(said.contains("is not the file manifest.json lists"), "{said}");
+        }
+        fs::remove_file(bundle.join("skills/hello-greet/SKILL.md")).unwrap();
+        assert!(sign().unwrap_err().contains("lists it, and it is not there"));
         let _ = fs::remove_dir_all(&dir);
     }
 

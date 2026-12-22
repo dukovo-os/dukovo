@@ -28,11 +28,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use futures_core::Stream;
 
-pub(crate) use shared::{Event, Inbox, TaskId, TaskShared, current_inbox, current_work};
+pub(crate) use shared::{
+    CurrentWork, Event, Handing, Inbox, MadeIn, Sent, TaskId, TaskShared, current_inbox,
+    current_work,
+};
 pub(crate) use tasks::TaskLook;
 
-use crate::chain::Chain;
 use crate::command::AnyCommand;
+use crate::context;
 use crate::ids::Address;
 use crate::key::ElementKey;
 use crate::subscription::stream::Flow;
@@ -159,14 +162,17 @@ impl fmt::Debug for Progress {
 /// Sends its owner commands from any thread, in the order sent: from a
 /// library's callback, a thread the app made, or a task that produces
 /// results as it goes. Made by `cx.sender()`.
+///
+/// DukUI holds what is sent in the work of a client's or a page's request,
+/// in a `run` or a task, to what the person allowed them. It cannot tell
+/// whose words a thread of the app's own sends, or a library's callback:
+/// such a sender carries only what the command that made it had met. Give
+/// what a client asked for to a task and not to a thread.
 pub struct Sender<C> {
     inbox: Arc<Inbox>,
     owner: Address,
     life: Arc<AtomicBool>,
-    /// The chain it was made in, when it leaves marks: a client's or a
-    /// page's, or one such a chain set going apart. Each send of a sender
-    /// made elsewhere begins a chain of the app's own.
-    chain: Option<Arc<Chain>>,
+    made: MadeIn,
     command: PhantomData<fn(C)>,
 }
 
@@ -175,9 +181,9 @@ impl<C: Commands> Sender<C> {
         inbox: Arc<Inbox>,
         owner: Address,
         life: Arc<AtomicBool>,
-        chain: Option<Arc<Chain>>,
+        made: MadeIn,
     ) -> Sender<C> {
-        Sender { inbox, owner, life, chain, command: PhantomData }
+        Sender { inbox, owner, life, made, command: PhantomData }
     }
 
     /// Sends `command` to the owner. Returns `false`, sending nothing,
@@ -186,10 +192,12 @@ impl<C: Commands> Sender<C> {
         if !self.life.load(Ordering::Acquire) {
             return false;
         }
+        let task = current_work().map(|(chain, work, _)| (chain, work.id));
+        let within = task.or_else(context::running);
         self.inbox.push(Event::Sent {
             owner: self.owner,
             command: Box::new(command),
-            chain: self.chain.clone(),
+            sent: Sent { made: self.made.clone(), within },
         });
         true
     }
@@ -201,7 +209,7 @@ impl<C> Clone for Sender<C> {
             inbox: Arc::clone(&self.inbox),
             owner: self.owner,
             life: Arc::clone(&self.life),
-            chain: self.chain.clone(),
+            made: self.made.clone(),
             command: PhantomData,
         }
     }

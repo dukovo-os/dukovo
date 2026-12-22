@@ -8,7 +8,9 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 A subscription is input that lasts as long as the state asks for it.
 `subscriptions` lists what a component or a model wants now. DukUI reads
 it after each view, starts what is new and stops what is gone, so an app
-never starts or cancels a timer by hand.
+never starts or cancels a timer by hand. It also reads it again when a
+model or a part that it read changes, in a hidden window too, so no timer
+sends an item that was removed.
 
 ## Timers and clocks
 

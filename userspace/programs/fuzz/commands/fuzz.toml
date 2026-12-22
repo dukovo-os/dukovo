@@ -16,7 +16,7 @@ value = "value"
 
 [commands.set-words]
 description = "Takes two fields."
-args = [{ name = "row", type = "row-id" }, { name = "words", type = "words" }]
+args = [{ name = "row", type = "row-id", description = "The row." }, { name = "words", type = "words", description = "Its words." }]
 value = "words"
 
 [commands.set-moments]

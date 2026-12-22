@@ -224,9 +224,9 @@ and _Escape_ or _Backspace_ takes it back.
 
 _Ctrl+._ opens the emoji and symbols picker beside the caret. Typing
 searches by name, the arrow keys move among the results, _Enter_ picks,
-_Escape_ closes it, and _Tab_ changes the skin tone of the emoji that
-have one. The
-picker keeps the last choices and the tone while the app runs. What the
+_Escape_ closes it. _Tab_ moves between the search field and the skin
+tones, where the arrow keys choose the tone of the emoji that have one.
+The picker keeps the last choices and the tone while the app runs. What the
 person picks is typed into the field.
 
 ## UNDO IN TEXT

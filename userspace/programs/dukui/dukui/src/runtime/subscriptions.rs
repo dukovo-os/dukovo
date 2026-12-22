@@ -10,16 +10,20 @@
 //! its own in the batch. A timer that starts fires in the batch that
 //! started it, before the frame, so what shows the time never shows
 //! without it: [`Runtime::queue_first_ticks`].
+//!
+//! A subscription holds what its owner's `subscriptions` read as it was
+//! made. When a model that was read changes, the owner is asked again
+//! before the batch ends, so no command is made of what is gone.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
 
 use super::{Queued, Runtime, reach};
-use crate::chain::Chain;
+use crate::chain::{Chain, ChainAge};
 use crate::command::AnyCommand;
-use crate::context;
-use crate::ids::{Address, ModelId};
+use crate::context::{self, Reads};
+use crate::ids::Address;
 use crate::inspector::record::{SystemValue, Via};
 use crate::subscription::{Delivery, ErasedSubscription, SubscriptionIdentity, What};
 use crate::system_event::SystemEvent;
@@ -37,6 +41,30 @@ pub(super) const TICK_ROUNDS: usize = 8;
 pub(super) struct Listeners {
     subscribed: Vec<(Address, SubscriptionIdentity)>,
     events: VecDeque<SystemEvent>,
+    /// The owners whose subscriptions were made of a model or a part they
+    /// read, which are few.
+    readers: BTreeSet<Address>,
+}
+
+/// A command a subscription made, and what it may hold something of: what
+/// `make` read, and what the subscription is made of.
+pub(super) struct Made {
+    command: Box<dyn AnyCommand>,
+    reads: Reads,
+    /// Something of that changed since the subscription was made: the age
+    /// of the chains before the batch that changed it.
+    outdated: Option<ChainAge>,
+}
+
+impl Made {
+    /// The command, for `chain`, which has met all that it holds.
+    pub(super) fn within(self, chain: &Chain) -> Box<dyn AnyCommand> {
+        chain.note_reads(&self.reads);
+        if let Some(age) = self.outdated {
+            chain.reach_back(age);
+        }
+        self.command
+    }
 }
 
 impl Runtime {
@@ -69,16 +97,7 @@ impl Runtime {
             }
             known
         });
-        let old = match owner {
-            Address::Instance(instance) => {
-                self.instances.get_mut(&instance).map(|found| &mut found.subscriptions)
-            }
-            Address::Model(model) => {
-                self.models.get_mut(&model).map(|entry| &mut entry.subscriptions)
-            }
-        };
-        let Some(old) = old else { return };
-        let old = std::mem::replace(old, new.clone());
+        let Some(old) = self.replace_subscriptions(owner, &new, &reads) else { return };
         for subscription in &old {
             if !new.iter().any(|kept| kept.identity == subscription.identity) {
                 self.unsubscribe(owner, &subscription.identity);
@@ -110,13 +129,88 @@ impl Runtime {
         }
     }
 
+    /// Keeps `new`, which were made of `reads`, as what `owner` asks for,
+    /// and gives what it asked for before. None once it has ended.
+    fn replace_subscriptions(
+        &mut self,
+        owner: Address,
+        new: &[ErasedSubscription],
+        reads: &Reads,
+    ) -> Option<Vec<ErasedSubscription>> {
+        let (subscriptions, made_of, outdated) = match owner {
+            Address::Instance(instance) => {
+                let found = self.instances.get_mut(&instance)?;
+                (&mut found.subscriptions, &mut found.subscription_reads, &mut found.outdated)
+            }
+            Address::Model(model) => {
+                let entry = self.models.get_mut(&model)?;
+                (&mut entry.subscriptions, &mut entry.subscription_reads, &mut entry.outdated)
+            }
+        };
+        *outdated = None;
+        made_of.clone_from(reads);
+        if reads.is_empty() {
+            self.listeners.readers.remove(&owner);
+        } else {
+            self.listeners.readers.insert(owner);
+        }
+        Some(std::mem::replace(subscriptions, new.to_vec()))
+    }
+
+    /// `owner` ended, and its subscriptions with it.
+    pub(super) fn forget_subscriptions(&mut self, owner: Address) {
+        self.listeners.readers.remove(&owner);
+    }
+
+    /// `changed`, a model or a component, changed: the subscriptions of
+    /// every other owner that were made of it are read again before the
+    /// batch ends.
+    pub(super) fn outdate_subscriptions(&mut self, changed: Address) {
+        let before = self.batch_age.saturating_sub(1);
+        for &reader in self.listeners.readers.iter().filter(|reader| **reader != changed) {
+            let (reads, outdated) = match reader {
+                Address::Instance(instance) => {
+                    let Some(found) = self.instances.get_mut(&instance) else { continue };
+                    (&found.subscription_reads, &mut found.outdated)
+                }
+                Address::Model(model) => {
+                    let Some(entry) = self.models.get_mut(&model) else { continue };
+                    (&entry.subscription_reads, &mut entry.outdated)
+                }
+            };
+            if reads.has(changed) {
+                outdated.get_or_insert(before);
+            }
+        }
+    }
+
+    /// Since when the subscriptions of `owner` hold what changed: the age
+    /// of the chains before the batch that changed it.
+    fn outdated(&self, owner: Address) -> Option<ChainAge> {
+        match owner {
+            Address::Instance(instance) => self.instances.get(&instance)?.outdated,
+            Address::Model(model) => self.models.get(&model)?.outdated,
+        }
+    }
+
+    /// Reads again the subscriptions that were made of what changed in the
+    /// batch, and that no view read since.
+    pub(super) fn reread_outdated(&mut self) {
+        let readers = self.listeners.readers.iter().copied();
+        let outdated: Vec<Address> =
+            readers.filter(|&reader| self.outdated(reader).is_some()).collect();
+        for owner in outdated {
+            self.read_subscriptions(owner);
+        }
+    }
+
     /// `subscription` was asked for before: it takes the options it is
-    /// asked for with now, by a look that read the models `reads`.
+    /// asked for with now, by a look that read `reads`.
     fn keep_subscription(
         &mut self,
         owner: Address,
         subscription: &ErasedSubscription,
-        reads: &[ModelId],
+        reads: &Reads,
     ) {
         match subscription.identity.what {
             What::Every(_) | What::At(_) => {
@@ -162,15 +256,28 @@ impl Runtime {
         subscriptions.iter().find(|subscription| subscription.identity == *identity)
     }
 
-    /// The command `subscriber`'s subscription `identity` makes for
-    /// `delivery`, with the subscription's latest `make`.
+    /// What `subscriber`'s subscription `identity` makes for `delivery`,
+    /// with the subscription's latest `make`.
     pub(super) fn make(
         &self,
         subscriber: Address,
         identity: &SubscriptionIdentity,
         delivery: Delivery,
-    ) -> Option<Box<dyn AnyCommand>> {
-        (self.subscription(subscriber, identity)?.make)(delivery)
+    ) -> Option<Made> {
+        let make = &self.subscription(subscriber, identity)?.make;
+        let (command, mut reads) = context::reads_of(|| make(delivery));
+        reads.add(self.subscription_reads(subscriber)?);
+        Some(Made { command: command?, reads, outdated: self.outdated(subscriber) })
+    }
+
+    /// What `owner`'s subscriptions were made of when last read.
+    fn subscription_reads(&self, owner: Address) -> Option<&Reads> {
+        match owner {
+            Address::Instance(instance) => {
+                self.instances.get(&instance).map(|found| &found.subscription_reads)
+            }
+            Address::Model(model) => self.models.get(&model).map(|entry| &entry.subscription_reads),
+        }
     }
 
     /// A system value changed that subscriptions may be made of: those no
@@ -273,8 +380,9 @@ impl Runtime {
             Delivery::Item(_) | Delivery::Connection(_) => Via::Stream,
             Delivery::Change(_) => Via::App,
         };
-        let Some(command) = self.make(owner, identity, delivery) else { return };
-        let chain = Chain::new(Origin::App, command.id(), &command.attributes());
+        let Some(made) = self.make(owner, identity, delivery) else { return };
+        let chain = Chain::begun(Origin::App, &*made.command);
+        let command = made.within(&chain);
         self.input.push_back(vec![Queued {
             window: self.window_of(owner),
             reports: true,

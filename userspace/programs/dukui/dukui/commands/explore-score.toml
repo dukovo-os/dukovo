@@ -1,0 +1,9 @@
+format = 1
+prefix = "explore-score"
+
+[commands.point]
+description = "Adds one point."
+
+[internal.back]
+args = [{ name = "value", type = "u32" }]
+value = "value"

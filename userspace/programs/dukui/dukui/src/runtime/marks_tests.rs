@@ -263,14 +263,6 @@ fn a_client_s_arguments_are_not_washed_clean_by_a_chain_apart() {
 }
 
 #[test]
-fn a_chain_apart_from_the_app_s_own_meets_what_that_one_met() {
-    let (mut runtime, _, to) = mail();
-    run(&mut runtime, to, DraftCommand::Put(1, false), terminal());
-    // The timer's chain changes the marked model and sends nothing itself.
-    assert!(run(&mut runtime, to, DraftCommand::SendApart(2), Origin::App).is_empty());
-}
-
-#[test]
 fn a_client_s_command_that_fails_marks_what_it_changed() {
     let (mut runtime, drafts, to) = mail();
     run(&mut runtime, to, DraftCommand::Put(1, true), terminal());
@@ -291,9 +283,17 @@ fn what_the_person_s_command_makes_is_no_client_s() {
 #[test]
 fn a_model_and_a_window_a_client_s_command_makes_are_the_client_s() {
     let (mut runtime, drafts, _) = mail();
-    let to = Address::Instance(runtime.open_root(window(&drafts)));
+    let root = runtime.open_root(window(&drafts));
+    let to = Address::Instance(root);
     run(&mut runtime, to, WindowCommand::MakeNote(1), terminal());
-    assert_eq!(run(&mut runtime, to, WindowCommand::SendNote, Origin::App), [refused()]);
+    // The note is sent from a window that no client changed.
+    let note = runtime.with_component(root, |window| {
+        window.downcast_ref::<Window>().expect("the window").note.clone()
+    });
+    let other = runtime.open_root(Window { note: note.flatten(), ..window(&drafts) });
+    let other = Address::Instance(other);
+    assert!(runtime.marks_on(other).is_empty());
+    assert_eq!(run(&mut runtime, other, WindowCommand::SendNote, Origin::App), [refused()]);
     run(&mut runtime, to, WindowCommand::Open, terminal());
     let made = runtime.take_window_calls().into_iter().find_map(|(_, call)| match call {
         WindowCall::Open { make, .. } => Some(make(&mut runtime)),
@@ -364,23 +364,30 @@ fn changes_held_for_a_hidden_window_are_told_apart_by_what_their_chains_declared
 }
 
 #[test]
-fn a_held_change_meets_the_marks_every_chain_it_tells_of_met() {
+fn changes_held_for_a_hidden_window_are_told_apart_by_what_the_person_was_asked() {
     let (mut runtime, drafts, to) = mail();
-    let root = runtime.open_root(Window { sends_changes: true, ..window(&drafts) });
+    let root = runtime.open_root(window(&drafts));
     runtime.set_hidden(root, true);
-    run(&mut runtime, to, DraftCommand::Put(1, false), Origin::App);
-    // The second chain carries a client's mark, and the first does not.
-    let client = Chain::new(terminal(), "draft.put", &Attributes::new());
-    let now = "2026-12-12T11:32:00Z".parse().unwrap();
-    let apart = client.apart("draft.put", &Attributes::new(), "draft.put", now);
-    let put = Box::new(DraftCommand::Put(2, false));
-    runtime.send_in(to, put, Arc::new(apart));
+    let plain = Attributes::new();
+    for (key, first) in [(1, plain), (2, plain.destructive()), (3, plain), (4, plain.view())] {
+        let origin = if key == 4 { Origin::App } else { terminal() };
+        let chain = Arc::new(Chain::new(origin, "draft.put", &first));
+        runtime.send_in(to, Box::new(DraftCommand::Put(key, false)), chain);
+        runtime.run_until_idle();
+    }
+    // What the app's own chains began with asks the person nothing.
+    let chain = Arc::new(Chain::new(Origin::App, "draft.put", &plain.destructive()));
+    runtime.send_in(to, Box::new(DraftCommand::Put(5, false)), chain);
     runtime.run_until_idle();
     take_trace();
     runtime.set_hidden(root, false);
     runtime.run_until_idle();
-    // The first refusal ends the chain, and with it the second sending,
-    // which gets no answer.
-    let unanswered = format!("refused: {:?}", crate::text::no_answer());
-    assert_eq!(take_trace(), ["changed [1, 2] by App".to_owned(), refused(), unanswered]);
+    assert_eq!(
+        take_trace(),
+        [
+            "changed [1, 3] by Client(\"Terminal\")",
+            "changed [2] by Client(\"Terminal\")",
+            "changed [4, 5] by App",
+        ]
+    );
 }

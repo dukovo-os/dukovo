@@ -22,6 +22,9 @@ pub const TREE_SINCE: u32 = 2;
 /// what the window's text input holds.
 pub const TEXT_INPUT_SINCE: u32 = 3;
 
+/// The version that adds the machine's power.
+pub const POWER_SINCE: u32 = 4;
+
 /// A message of `signature` that makes and ends nothing, since the
 /// version `since`.
 const fn message_since(
@@ -47,7 +50,7 @@ const fn message(name: &'static str, signature: &'static [ArgumentType]) -> Mess
 /// `dukovo_test_input_v1`: the global a test program binds.
 pub static TEST_INPUT: Interface = Interface {
     name: "dukovo_test_input_v1",
-    version: TEXT_INPUT_SINCE,
+    version: POWER_SINCE,
     requests: &[
         MessageDesc {
             name: "destroy",
@@ -70,6 +73,7 @@ pub static TEST_INPUT: Interface = Interface {
         ),
         message_since("commit", TEXT_INPUT_SINCE, &[ArgumentType::Str(AllowNull::No)]),
         message_since("delete_around", TEXT_INPUT_SINCE, &[ArgumentType::Uint, ArgumentType::Uint]),
+        message_since("power", POWER_SINCE, &[ArgumentType::Uint, ArgumentType::Uint]),
     ],
     events: &[
         message(
@@ -132,6 +136,9 @@ pub mod request {
     /// The request `delete_around`: the bytes before the cursor, then
     /// the bytes after it.
     pub const DELETE_AROUND: u16 = 9;
+    /// The request `power`: 1 on the battery and 0 on mains, then 1 to
+    /// save power and 0 not to.
+    pub const POWER: u16 = 10;
     /// The error `untypable`.
     pub const UNTYPABLE: u32 = 0;
     /// The error `bad_axis`.
@@ -215,6 +222,7 @@ mod tests {
             (request::COMPOSE, "compose"),
             (request::COMMIT, "commit"),
             (request::DELETE_AROUND, "delete_around"),
+            (request::POWER, "power"),
         ];
         assert_eq!(TEST_INPUT.requests.len(), requests.len());
         for (number, name) in requests {
@@ -242,10 +250,10 @@ mod tests {
     }
 
     #[test]
-    fn the_tree_is_of_version_two_text_input_of_version_three_and_the_rest_of_version_one() {
-        assert_eq!(TEST_INPUT.version, TEXT_INPUT_SINCE);
+    fn each_message_is_of_the_version_that_added_it() {
+        assert_eq!(TEST_INPUT.version, POWER_SINCE);
         let since = |messages: &[MessageDesc]| messages.iter().map(|m| m.since).collect::<Vec<_>>();
-        assert_eq!(since(TEST_INPUT.requests), [1, 1, 1, 1, 1, 1, 2, 3, 3, 3]);
+        assert_eq!(since(TEST_INPUT.requests), [1, 1, 1, 1, 1, 1, 2, 3, 3, 3, 4]);
         assert_eq!(since(TEST_INPUT.events), [1, 1, 1, 1, 2, 2, 3]);
     }
 

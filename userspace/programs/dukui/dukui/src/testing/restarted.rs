@@ -34,6 +34,13 @@ impl TestApp {
     /// When the app cannot end.
     #[must_use]
     pub fn restarted(mut self, ending: Ending, app: App) -> TestApp {
+        self.start_again(ending, app);
+        self
+    }
+
+    /// Ends the app as `ending` says and has `app` start in its place at
+    /// the next call that needs it running.
+    pub(super) fn start_again(&mut self, ending: Ending, app: App) {
         // An app that ended by itself as it started has nothing to end.
         if self.engine.is_some() {
             self.settle_work();
@@ -43,6 +50,5 @@ impl TestApp {
             ended.unwrap_or_else(|error| panic!("the test's app could not end: {error}"));
         }
         self.waiting = Some(app);
-        self
     }
 }

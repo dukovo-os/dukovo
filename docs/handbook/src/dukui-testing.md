@@ -52,6 +52,23 @@ command)` returns the effects the command asked for:
 and `trim(level)` try what a machine does. `set_text_size`, `set_scheme`,
 `set_languages` and `resize` try what a person sets.
 
+## What a command uses
+
+A test fails by itself when a command's work uses an app permission that
+the command leaves out of `#[command(uses(..))]`, or when the chain of a
+command that scripts and AI clients can send does. No assertion is needed.
+
+`chains()` gives a record of each chain: its commands, the `permissions`
+it used, the `marks` it met and the `stricter` commands it reached, which a
+client's chain is refused because the person is asked about them apart from
+the first. Those that a chain reaches which it set going with
+`cx.run_apart` are among them. `testing::run_as(origin, ..)` runs one command as a client or a
+web page sends it, and its effects have `chain()` and `permissions()`.
+
+The tests leave what they saw in `commands/.tests/`, where the bundle build
+reads it (dukui-commands(5)). Keep that folder out of version control.
+With `CI` set, `DUKUI_RECORD=1` writes it too.
+
 ## Golden images and accessibility
 
 `snapshot("name")` compares the window with a stored image, and
@@ -63,8 +80,54 @@ before committing it.
 [Accessibility](dukui-accessibility.md) lists. Call it in each state of
 a window that a test reaches.
 
+## Random commands
+
+`app.explore(Explore::steps(1_000))` uses the app at random, as a person
+and a client could, and checks it after each step. The clock's test:
+
+```rust
+{{#include ../../../userspace/programs/dukui/dukui/examples/clock.rs:random}}
+```
+
+A step is chosen from the seed alone among what can be done now: what the
+views offer, a shortcut, typed text, a gesture, or a client's command with
+arguments of its own types and IDs the app's commands have carried. Now
+and then the command is one that is unavailable, which must be refused.
+
+A run fails on a panic or a debug build's warning, on what
+`check_accessibility()` fails on, on a command offered as available that
+is refused, on an Undo and Redo that change the window, on undone steps
+that do not bring it back, on a chain that uses what its `uses` leaves out
+or that a client began and that reaches a stricter mark, and on your own
+`check`. Windows are compared as the screen reader reads them, without the
+focus and the selection.
+
+After each client's command the run also fires the timers due within a
+day, takes the network away and back and puts the machine to sleep and
+wakes it, so what the app sends later is checked too. With `fresh` it
+restarts the app after every 25 client commands and at the end.
+
+`Explore` sets the rest:
+
+- `.seed(n)` picks the run. `DUKUI_EXPLORE_SEED=n` replaces it, to run a
+  failure from CI again.
+- `.fresh(app)` takes the function that makes the app. A failure then
+  shrinks to the fewest steps that still fail, and the run can restart the
+  app.
+- `.skip("note.delete")` leaves a command out, by its ID in the commands
+  folder or the ID of one of DukUI's standard commands. An ID that names
+  neither fails the test.
+- `.check(..)`, `.windows(n)` and `.client(percent)` add your own rules,
+  allow more windows and set how often a step is a client's.
+
+A failure prints the seed and its steps as a test with `.replay([..])`.
+Paste it into the app's tests, with `.fresh(..)` and `.check(..)` as the
+failing test has them.
+
 ## Troubleshooting
 
 - A result is not there yet: call `settle()` before the check.
+- "leaves out of its `uses`": add the permission the failure names to that
+  command's `#[command(uses(..))]`.
 - A name is not found: the failure names what was there; names are the
   English messages unless the test sets other languages.

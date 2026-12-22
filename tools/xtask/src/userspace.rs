@@ -564,8 +564,23 @@ pub fn std_cargo_at(
     toolchain: &ports::Toolchain,
     manifest: &Path,
 ) -> Result<Command> {
+    std_cargo_with(ctx, &toolchain.cargo(), subcommand, manifest)
+}
+
+/// [`std_cargo_at`] with `cargo` as Cargo for Radix: `ob app` gives the
+/// toolchain's wrapper for the crates one app takes.
+///
+/// # Errors
+///
+/// If a patched crate cannot be made.
+pub fn std_cargo_with(
+    ctx: &Ctx,
+    cargo: &Path,
+    subcommand: &str,
+    manifest: &Path,
+) -> Result<Command> {
     patched::ensure(ctx, &patched::PROGRAMS)?;
-    let mut cmd = Command::new(toolchain.cargo());
+    let mut cmd = Command::new(cargo);
     cmd.current_dir(&ctx.root)
         .args([subcommand, "--manifest-path"])
         .arg(manifest)
@@ -666,9 +681,6 @@ fn std_sums(ctx: &Ctx, toolchain: &ports::Toolchain) -> Result<String> {
 /// The workspace of programs on Rust's standard library.
 pub const STD_MANIFEST: &str = "userspace/programs/Cargo.toml";
 
-/// The lock of that workspace, which `ob app` gives an app that has none.
-pub const STD_LOCK: &str = "userspace/programs/Cargo.lock";
-
 /// Features that a release build leaves out, each with its package: the
 /// package's host tests and Clippy run again with the features on (a
 /// comma-separated list, as Cargo's `--features` takes), so that code no
@@ -720,6 +732,7 @@ pub const HOST_TESTED: &[&str] = &[
     "keymap",
     "linuxd",
     "manifest",
+    "mcp",
     "meander",
     "mosaic",
     "netproto",
@@ -756,6 +769,7 @@ pub const HOST_TESTED: &[&str] = &[
 /// library. They take the crates the ports patch for Radix from
 /// crates.io, so they keep a lock of their own: with one lock for both,
 /// each build locked the other's crates afresh, to crates.io's newest.
+/// `ob app` gives it to an app that has no lock.
 pub const HOST_LOCK: &str = "userspace/programs/host/Cargo.lock";
 
 /// A Cargo command for the workspace of programs on Rust's standard
@@ -809,18 +823,24 @@ pub fn std_program(ctx: &Ctx, package: &str) -> Result<PathBuf> {
     Ok(ctx.target.join("programs").join(STD_TARGET_NAME).join("release").join(package))
 }
 
-/// Checks that the programs on Rust's standard library take each crate
-/// the ports patch from the port, not from crates.io: Cargo
-/// keeps a version Cargo.lock names that the port has no patch for.
-fn check_patched(ctx: &Ctx, toolchain: &ports::Toolchain) -> Result<()> {
-    let patches = toolchain.crate_patches();
-    let mut patched: Vec<(String, String)> = Vec::new();
-    for entry in std::fs::read_dir(&patches).into_iter().flatten().flatten() {
+/// The name and version of each crate the ports patch for Radix: those the
+/// toolchain has a `[patch]` configuration for.
+pub fn port_patches(toolchain: &ports::Toolchain) -> Vec<(String, String)> {
+    let mut patched = Vec::new();
+    for entry in std::fs::read_dir(toolchain.crate_patches()).into_iter().flatten().flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
         if let Some((name, version)) = name.strip_suffix(".toml").and_then(|n| n.rsplit_once('-')) {
             patched.push((name.to_string(), version.to_string()));
         }
     }
+    patched
+}
+
+/// Checks that the programs on Rust's standard library take each crate
+/// the ports patch from the port, not from crates.io: Cargo
+/// keeps a version Cargo.lock names that the port has no patch for.
+fn check_patched(ctx: &Ctx, toolchain: &ports::Toolchain) -> Result<()> {
+    let patched = port_patches(toolchain);
     let path = ctx.root.join("userspace/programs/Cargo.lock");
     let text = std::fs::read_to_string(&path).context(|| format!("reading {}", path.display()))?;
     let lock: toml::Value = toml::from_str(&text)

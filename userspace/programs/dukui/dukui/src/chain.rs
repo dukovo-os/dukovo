@@ -9,44 +9,69 @@
 //! page's chain may reach only what its first command declared, and it
 //! marks every state it changes, so work that runs later in another chain
 //! is held to what the person allowed the client. A chain that such a
-//! chain set going apart (`cx.run_apart`) carries its mark: it is held to
-//! it from the start, and leaves it on what it changes.
+//! chain set going apart (`cx.run_apart`, or a send by a `Sender` in its
+//! work) carries its mark: it is held to it from the start, leaves it on
+//! what it changes, and reaches no command the person is asked about apart
+//! from that chain's first.
 //!
-//! `chain/saved.rs` keeps marks in files, and `chain/record.rs` what a
-//! test reads of each chain.
+//! A chain of the app's own meets the marks of the keys it named with
+//! `cx.sending_from`, or else of all it read or changed, a holder's parts
+//! only as it reads them. It leaves those of its keys, windows and parts on
+//! the keys it touches, as the app copies what a client left, and hands on
+//! what it met to a chain it sets going with arguments. What ended while
+//! the chain lived it has met still: a mark outlives its model or component
+//! for the chains that began before.
+//!
+//! `chain/met.rs` holds what a chain met and `chain/ages.rs` how old the
+//! living chains are. `chain/terms.rs` says what a chain may reach on the
+//! answer its first command was given, `chain/saved.rs` keeps marks in
+//! files, and `chain/record.rs` keeps what a test reads of each chain.
 
+mod ages;
+mod met;
 mod record;
 mod saved;
+mod terms;
 
 use std::borrow::Cow;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use crate::command::uses;
-use crate::ids::{InstanceId, ModelId};
+use crate::command::AnyCommand;
+use crate::context::{self, Reads};
+use crate::ids::{Address, InstanceId, ModelId};
 use crate::key::ModelKey;
-use crate::{Attributes, DateTime, Origin, Text};
+use crate::{Attributes, DateTime, Origin};
 
+use ages::Life;
+pub(crate) use ages::{ChainAge, age_now, oldest_living};
+use met::MOST_NAMED;
+pub(crate) use met::{Handed, Met};
 pub use record::DialogKind;
 pub(crate) use record::WorkOf;
-pub(crate) use saved::{SavedMark, saved_marks};
-
-/// How many keys a chain names apart: past it, the chain meets every mark
-/// of the models it names.
-const MOST_NAMED: usize = 256;
+pub(crate) use saved::{SavedMark, saved_marks, window_marks};
+#[cfg(test)]
+pub(crate) use terms::Stricter;
+#[cfg(feature = "testing")]
+pub(crate) use terms::stricter;
+pub(crate) use terms::{Refusal, Terms, guarded};
 
 /// How many marks one key or model keeps of the same command's changes
 /// for the same client and first command: past it, the last one stands
 /// for the changes after it.
 const MOST_ALIKE: usize = 8;
 
+/// How many first commands of clients' and pages' chains one chain is held
+/// to apart: past it, it reaches no command that is stricter than a plain
+/// one.
+const MOST_ASKED: usize = 8;
+
 /// One chain: the commands that one command set going, all the way down.
 #[derive(Debug)]
 pub(crate) struct Chain {
-    id: u64,
+    id: ChainAge,
     origin: Origin,
     first: &'static str,
-    first_uses: &'static [&'static str],
+    terms: Terms,
     state: Mutex<Reached>,
     #[cfg(feature = "testing")]
     record: record::Record,
@@ -66,43 +91,116 @@ struct Reached {
     before: Met,
     /// The marks of a client or a page that it carries itself.
     carried: Vec<Mark>,
+    /// The first commands of the clients' and pages' chains that set it
+    /// going apart: on the answers those were given it reaches nothing
+    /// stricter.
+    asked: Vec<Terms>,
+    /// None once a test alone keeps the chain.
+    life: Option<Life>,
 }
 
-static NEXT_CHAIN: AtomicU64 = AtomicU64::new(1);
+impl Reached {
+    /// The chain has met `met` before it began.
+    fn met_before(&mut self, met: &Met) {
+        self.before.add(met);
+        if let Some(life) = &mut self.life {
+            life.reach_back(self.before.since);
+        }
+    }
+
+    /// The chain is held to `terms` as one a client or a page began.
+    fn is_asked(&mut self, terms: &Terms) {
+        if self.answers_for(terms) {
+        } else if self.asked.len() < MOST_ASKED {
+            self.asked.push(terms.clone());
+        } else {
+            self.asked = vec![Terms::plain()];
+        }
+    }
+
+    /// Whether the chain is held to `terms` already.
+    fn answers_for(&self, terms: &Terms) -> bool {
+        self.asked.iter().any(|asked| asked == terms || *asked == Terms::plain())
+    }
+}
 
 impl Chain {
     /// A chain begun by `origin` with a command of `attributes` whose ID is
     /// `first`.
     pub(crate) fn new(origin: Origin, first: &'static str, attributes: &Attributes) -> Chain {
+        let id = ages::next_age();
         Chain {
-            id: NEXT_CHAIN.fetch_add(1, Ordering::Relaxed),
+            id,
             origin,
             first,
-            first_uses: attributes.uses,
-            state: Mutex::default(),
+            terms: Terms::of_attributes(attributes),
+            state: Mutex::new(Reached { life: Some(Life::of(id)), ..Reached::default() }),
             #[cfg(feature = "testing")]
-            record: record::Record::of(attributes),
+            record: record::Record::default(),
         }
     }
 
-    /// The chain `cx.run_apart` begins in this one with a command of
-    /// `attributes` whose ID is `first`, asked for by `command` at `at`: a
-    /// chain of the app's own, which carries this one's mark when this is a
-    /// client's or a page's, and has met what this one had.
-    pub(crate) fn apart(
+    /// The chain that `origin` begins with `command`.
+    pub(crate) fn begun(origin: Origin, command: &dyn AnyCommand) -> Chain {
+        let terms = Terms::of(command);
+        Chain { terms, ..Chain::new(origin, command.id(), &command.attributes()) }
+    }
+
+    /// The chain `cx.run_apart` begins in this one with `then`, asked for
+    /// by the command `by` at `at`: a chain of the app's own, held to all
+    /// that this one is. When this is the app's own too, it has met what
+    /// this one had, if `then` has arguments: without any it takes nothing
+    /// along, and meets the marks of what it reads itself.
+    pub(crate) fn apart(&self, then: &dyn AnyCommand, by: &'static str, at: DateTime) -> Chain {
+        let apart = Chain::begun(Origin::App, then);
+        self.set_going(apart, by, at, then.has_args())
+    }
+
+    /// The chain of the app's own in which it takes what this one, a
+    /// client's or a page's, had it opened with by `first`, a command of
+    /// `attributes`, at `at`.
+    pub(crate) fn opened(
         &self,
         first: &'static str,
         attributes: &Attributes,
-        command: &'static str,
         at: DateTime,
     ) -> Chain {
-        let mut apart = Chain::new(Origin::App, first, attributes);
+        self.set_going(Chain::new(Origin::App, first, attributes), first, at, true)
+    }
+
+    /// `apart`, which the command `by` of this chain sets going at `at`,
+    /// `with` something of what it met or without.
+    fn set_going(&self, mut apart: Chain, by: &'static str, at: DateTime, with: bool) -> Chain {
         let reached = apart.state.get_mut().unwrap_or_else(PoisonError::into_inner);
-        reached.carried = self.leaves(command, at);
-        if self.origin == Origin::App {
-            reached.before = self.met();
+        reached.carried = self.leaves(by, at);
+        if self.is_outside() {
+            reached.is_asked(&self.terms);
+        } else {
+            self.reached().asked.iter().for_each(|terms| reached.is_asked(terms));
+            if with && self.origin == Origin::App {
+                reached.met_before(&self.met());
+            }
         }
+        #[cfg(feature = "testing")]
+        apart.record.answer_to(self);
         apart
+    }
+
+    /// The chain has met what `handed` marks, copies a sender had.
+    pub(crate) fn take_handed(&self, handed: &Handed) {
+        let met = Met { handed: handed.clone(), ..Met::default() };
+        self.reached().met_before(&met);
+    }
+
+    /// The chain holds what one of the age `age` may have met.
+    pub(crate) fn reach_back(&self, age: ChainAge) {
+        self.reached().met_before(&Met { since: age, ..Met::default() });
+    }
+
+    /// The chain is over, though a test keeps it to read.
+    #[cfg(feature = "testing")]
+    pub(crate) fn end(&self) {
+        self.reached().life = None;
     }
 
     /// A chain of the app's own that no command began: `start`'s, and a
@@ -155,7 +253,7 @@ impl Chain {
         }
         // The first stays, which says that keys were named.
         if reached.named.len() == MOST_NAMED {
-            reached.before.add_model(model);
+            reached.before.add_named(model);
         } else {
             reached.named.push((model, key));
         }
@@ -163,6 +261,31 @@ impl Chain {
 
     pub(crate) fn note_model(&self, model: ModelId) {
         self.reached().seen.add_model(model);
+    }
+
+    /// Notes `to`, which runs a command of this chain.
+    pub(crate) fn note_target(&self, to: Address) {
+        match to {
+            Address::Model(model) => self.note_model(model),
+            Address::Instance(instance) => self.note_instance(instance),
+        }
+    }
+
+    /// Notes the models and the parts that the app's code read in this
+    /// chain.
+    pub(crate) fn note_reads(&self, reads: &Reads) {
+        let mut reached = self.reached();
+        reads.models.iter().for_each(|&model| reached.seen.add_model(model));
+        reads.parts.iter().for_each(|&part| reached.seen.add_instance(part));
+    }
+
+    /// Calls `make`, the app's closure that makes a command of this chain,
+    /// and notes what it reads: what it puts into the command may be what a
+    /// client left there. What it sends by a `Sender` is this chain's.
+    pub(crate) fn making<T>(self: &Arc<Chain>, make: impl FnOnce() -> T) -> T {
+        let (made, reads) = context::running_in(self, self.first, || context::reads_of(make));
+        self.note_reads(&reads);
+        made
     }
 
     pub(crate) fn note_instance(&self, instance: InstanceId) {
@@ -182,22 +305,30 @@ impl Chain {
         self.is_outside() || !self.reached().carried.is_empty()
     }
 
-    /// Why a command of `attributes` may not run in this chain, before any
-    /// marks are asked about: a client or a page never reaches a command
-    /// marked `not_scriptable`, nor one whose `uses` names a sending or
-    /// always-asked identifier its first command did not declare.
-    pub(crate) fn refusal(&self, attributes: &Attributes) -> Option<Refusal> {
+    /// Why a command of `terms` may not run in this chain, before any marks
+    /// are asked about: a client or a page never reaches a command marked
+    /// `not_scriptable`, one whose `uses` names a sending or always-asked
+    /// identifier its first command did not declare, nor one the person is
+    /// to be asked about apart from the first. A chain of the app's own that
+    /// one of theirs set going apart is held to that first command too, but
+    /// for the identifiers, which the mark it carries holds back.
+    pub(crate) fn refusal(&self, terms: &Terms) -> Option<Refusal> {
+        if self.is_outside() {
+            return self.terms.refusal(terms);
+        }
+        self.reached().asked.iter().find_map(|asked| asked.refusal_apart(terms))
+    }
+
+    /// Why `work` in this chain may not use `identifier`, before any marks
+    /// are asked about: a client's or a page's chain uses only what its
+    /// first command declared, and the work of a `local` command in it
+    /// sends nothing out of the app.
+    pub(crate) fn use_refusal(&self, work: WorkOf, identifier: &'static str) -> Option<Refusal> {
         if !self.is_outside() {
             return None;
         }
-        if attributes.not_scriptable {
-            return Some(Refusal::NotScriptable);
-        }
-        attributes
-            .uses
-            .iter()
-            .find(|identifier| guarded(identifier) && !self.first_uses.contains(identifier))
-            .map(|identifier| Refusal::Undeclared(identifier))
+        let refusal = self.terms.use_refusal(identifier);
+        refusal.or_else(|| work.keeps_in(identifier).then_some(Refusal::Local(identifier)))
     }
 
     /// What the chain has met, for the marks' check: the keys it named, or
@@ -213,6 +344,7 @@ impl Chain {
                 met.add_key(*model, key);
             }
         }
+        met.since = met.since.min(self.id);
         met
     }
 
@@ -222,31 +354,47 @@ impl Chain {
         if self.id == other.id || self.origin != Origin::App {
             return true;
         }
-        let carried = other.reached().carried.clone();
-        self.met().covers(&other.met())
-            && carried.iter().all(|mark| stand_for(&self.reached().carried, mark))
+        let (carried, asked) = {
+            let other = other.reached();
+            (other.carried.clone(), other.asked.clone())
+        };
+        let met = self.met().covers(&other.met());
+        let reached = self.reached();
+        met && carried.iter().all(|mark| stand_for(&reached.carried, mark))
+            && asked.iter().all(|terms| reached.answers_for(terms))
     }
 
-    /// A chain like this one that also met what `other` met and carries what
-    /// it carried: the one that reports the changes of both.
+    /// A chain like this one that also met what `other` met, carries what it
+    /// carried and is held to all it was: the one that reports the changes
+    /// of both. It has failed when both have.
     pub(crate) fn joined(&self, other: &Chain) -> Chain {
-        let mut joined =
-            Chain::new(self.origin.clone(), self.first, &Attributes::new().uses(self.first_uses));
+        let mut joined = Chain {
+            terms: self.terms.clone(),
+            ..Chain::new(self.origin.clone(), self.first, &Attributes::new())
+        };
         let reached = joined.state.get_mut().unwrap_or_else(PoisonError::into_inner);
-        reached.before = self.met();
-        reached.before.add(&other.met());
-        reached.carried.clone_from(&self.reached().carried);
-        for mark in &other.reached().carried {
-            add_mark(&mut reached.carried, mark.clone());
+        reached.failed = self.has_failed() && other.has_failed();
+        for chain in [self, other] {
+            reached.met_before(&chain.met());
+            let chain = chain.reached();
+            chain.carried.iter().for_each(|mark| add_mark(&mut reached.carried, mark.clone()));
+            chain.asked.iter().for_each(|terms| reached.is_asked(terms));
         }
         #[cfg(feature = "testing")]
-        joined.record.begin_as(&self.record);
+        for chain in [self, other] {
+            joined.record.answer_with(chain);
+        }
         joined
     }
 
-    /// Whether both chains began with commands that declared the same.
+    /// Whether both chains began with commands that hold them to the same,
+    /// so work of the one may be charged to the other.
     pub(crate) fn declares_as(&self, other: &Chain) -> bool {
-        self.first_uses == other.first_uses
+        if self.is_outside() {
+            self.terms.hold_as(&other.terms)
+        } else {
+            self.terms.declare_as(&other.terms)
+        }
     }
 
     /// The marks this chain leaves on what `command` changes, at `at`: a
@@ -258,7 +406,7 @@ impl Chain {
                 chain: self.id,
                 origin: self.origin.clone(),
                 first: Cow::Borrowed(self.first),
-                first_uses: self.first_uses.to_vec(),
+                first_uses: self.terms.allowed(),
                 at,
                 command: Cow::Borrowed(command),
                 allowed: Vec::new(),
@@ -277,115 +425,28 @@ impl Chain {
         self.reached().carried.clone()
     }
 
-    /// The person allowed `identifier` for the marks the chain carries.
+    /// The person allowed `identifier` for the marks the chain carries and
+    /// those a sender handed it.
     pub(crate) fn allow(&self, identifier: &'static str) {
-        self.reached().carried.iter_mut().for_each(|mark| mark.allow(identifier));
-    }
-}
-
-/// Whether an identifier is one a chain is held to: one that sends data
-/// out of the app, or one that is always asked about.
-pub(crate) fn guarded(identifier: &str) -> bool {
-    uses::SENDING.contains(&identifier) || uses::ALWAYS_ASKED.contains(&identifier)
-}
-
-/// Why a chain may not run a command.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Refusal {
-    /// A client or a page sent a command a person alone may send.
-    NotScriptable,
-    /// A client's or a page's chain reached a command whose `uses` names
-    /// an identifier the chain's first command left out.
-    Undeclared(&'static str),
-    /// A mark the chain met was not allowed for this identifier.
-    Marked(&'static str),
-    /// A send was asked for where no chain can be told, so no one can say
-    /// for whom it is.
-    Unknown(&'static str),
-}
-
-impl Refusal {
-    /// What the sender, the script or the client is told.
-    pub(crate) fn reason(self) -> Text {
-        match self {
-            Refusal::NotScriptable => Text::message("dukui-refused-not-scriptable"),
-            Refusal::Undeclared(identifier) => {
-                Text::message("dukui-refused-undeclared").arg("identifier", identifier)
-            }
-            Refusal::Marked(identifier) => {
-                Text::message("dukui-refused-marked").arg("identifier", identifier)
-            }
-            Refusal::Unknown(identifier) => {
-                Text::message("dukui-refused-unknown").arg("identifier", identifier)
-            }
-        }
-    }
-}
-
-/// What a chain met: every mark of each of these models and components,
-/// and the marks of these keys.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct Met {
-    pub(crate) models: Vec<ModelId>,
-    pub(crate) instances: Vec<InstanceId>,
-    pub(crate) keys: Vec<(ModelId, ModelKey)>,
-}
-
-impl Met {
-    fn is_empty(&self) -> bool {
-        self.models.is_empty() && self.instances.is_empty() && self.keys.is_empty()
-    }
-
-    fn add_model(&mut self, model: ModelId) {
-        if !self.models.contains(&model) {
-            self.models.push(model);
-        }
-    }
-
-    fn add_instance(&mut self, instance: InstanceId) {
-        if !self.instances.contains(&instance) {
-            self.instances.push(instance);
-        }
-    }
-
-    fn has_key(&self, model: ModelId, key: &ModelKey) -> bool {
-        self.models.contains(&model) || self.keys.iter().any(|(m, k)| *m == model && k == key)
-    }
-
-    /// Past [`MOST_NAMED`] keys, the key's whole model is met.
-    fn add_key(&mut self, model: ModelId, key: &ModelKey) {
-        if self.has_key(model, key) {
-        } else if self.keys.len() < MOST_NAMED {
-            self.keys.push((model, key.clone()));
-        } else {
-            self.add_model(model);
-        }
-    }
-
-    fn add(&mut self, other: &Met) {
-        other.models.iter().for_each(|&model| self.add_model(model));
-        other.instances.iter().for_each(|&instance| self.add_instance(instance));
-        other.keys.iter().for_each(|(model, key)| self.add_key(*model, key));
-    }
-
-    fn covers(&self, other: &Met) -> bool {
-        other.models.iter().all(|model| self.models.contains(model))
-            && other.instances.iter().all(|instance| self.instances.contains(instance))
-            && other.keys.iter().all(|(model, key)| self.has_key(*model, key))
+        let mut reached = self.reached();
+        reached.carried.iter_mut().for_each(|mark| mark.allow(identifier));
+        reached.before.handed.marks_mut().for_each(|mark| mark.allow(identifier));
     }
 }
 
 /// What a client's or a page's chain left on a state it changed: who, by
 /// which first command, when, and through which command. A mark is never
 /// replaced, and lives as long as the model or component it marks, in
-/// their files too; ending it when its key is removed waits for a call
-/// that tells DukUI of the removal (docs/deferred.md).
+/// their files too, or until `cx.removed` tells that its key is gone. The
+/// chains that began before an end meet it still.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Mark {
     /// The chain that left it: 0 for one of an earlier run of the app.
-    chain: u64,
+    chain: ChainAge,
     pub(crate) origin: Origin,
     pub(crate) first: Cow<'static, str>,
+    /// The guarded identifiers its first command allows, in the order
+    /// `terms` gives them.
     first_uses: Vec<&'static str>,
     pub(crate) at: DateTime,
     pub(crate) command: Cow<'static, str>,
@@ -409,23 +470,35 @@ impl Mark {
         }
     }
 
+    /// The age of the chain that left it, before which nothing was the
+    /// client's by it.
+    pub(crate) fn since(&self) -> ChainAge {
+        self.chain
+    }
+
     /// Whether `other` marks the same change: the same chain and
     /// changing command, while the person has allowed nothing for this
-    /// one. The earlier is kept; a change after an allowing is marked
-    /// anew, so the allowing never covers it.
+    /// one that `other` holds back. The earlier is kept; a change after an
+    /// allowing is marked anew, so the allowing never covers it.
+    ///
+    /// A mark of an earlier run no longer tells its chain, so its instant
+    /// tells it from another call's. One mark stands for every change that
+    /// other programs made, which each start of the app may find.
     pub(crate) fn same_as(&self, other: &Mark) -> bool {
-        self.chain == other.chain && self.is_like(other)
+        self.chain == other.chain
+            && (self.chain != 0 || self.at == other.at || self.is_another_program_s())
+            && self.is_like(other)
     }
 
     /// Whether `other` marks another change of the same kind: the same
-    /// command's, for the same client or page and first command, while the
-    /// person has allowed nothing for this one.
+    /// command's, for the same client or page and first command, while this
+    /// one holds back all that `other` does.
     fn is_like(&self, other: &Mark) -> bool {
         self.command == other.command
             && self.origin == other.origin
             && self.first == other.first
             && self.first_uses == other.first_uses
-            && self.allowed.is_empty()
+            && self.allowed.iter().all(|identifier| other.allowed.contains(identifier))
     }
 }
 
@@ -448,7 +521,9 @@ pub(crate) fn add_mark(marks: &mut Vec<Mark>, mark: Mark) {
     if alike(marks, &mark) >= MOST_ALIKE
         && let Some(last) = marks.iter_mut().rfind(|kept| kept.is_like(&mark))
     {
-        *last = mark;
+        // It stands for the one before too, for which no more was allowed.
+        let allowed = std::mem::take(&mut last.allowed);
+        *last = Mark { allowed, ..mark };
     } else {
         marks.push(mark);
     }

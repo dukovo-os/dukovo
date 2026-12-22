@@ -12,6 +12,7 @@
 //! `now`, `new_id`, `random`, `origin` and `sending_from` act at once.
 
 use std::any::{Any, TypeId};
+use std::cell::OnceCell;
 use std::fmt;
 use std::future::Future;
 use std::hash::Hash;
@@ -43,7 +44,7 @@ use crate::permission::PermissionCall;
 use crate::rng::Rng;
 use crate::runtime::Ask;
 use crate::sign_in::SignInCall;
-use crate::task::{Inbox, Progress, Sender, Spawning, TaskRecord};
+use crate::task::{Handing, Inbox, MadeIn, Progress, Sender, Spawning, TaskRecord};
 use crate::time::{Date, settings::time_settings};
 use crate::window::{IntoWindow, MakeRoot, WindowCall, WindowId};
 use crate::{Commands, Component, DateTime, NewId, Origin, Priority, Reason, Report, Text, Url};
@@ -70,6 +71,8 @@ pub(crate) struct CxCore {
     pub(crate) failed: Option<Text>,
     pub(crate) touched: Vec<ModelKey>,
     pub(crate) touched_all: bool,
+    /// The keys among those touched whose items are gone.
+    pub(crate) removed: Vec<ModelKey>,
     pub(crate) ui: Vec<UiCall>,
     pub(crate) tasks: Vec<TaskRecord>,
     /// Each `cancel`, after how many of `tasks` it was asked.
@@ -94,6 +97,9 @@ pub(crate) struct CxCore {
     pub(crate) notices: Vec<NotifyCall>,
     /// The sign-ins asked for.
     pub(crate) sign_ins: Vec<SignInCall>,
+    /// Where the senders made here read what the chain had met, once the
+    /// command ended; none was made in most.
+    pub(crate) handing: OnceCell<Handing>,
 }
 
 /// What a `cx` needs for the tasks it spawns: the runtime's inbox, the
@@ -130,6 +136,7 @@ impl CxCore {
             failed: None,
             touched: Vec::new(),
             touched_all: false,
+            removed: Vec::new(),
             ui: Vec::new(),
             tasks: Vec::new(),
             cancels: Vec::new(),
@@ -143,6 +150,7 @@ impl CxCore {
             permissions_asked: Vec::new(),
             notices: Vec::new(),
             sign_ins: Vec::new(),
+            handing: OnceCell::new(),
         }
     }
 
@@ -163,6 +171,17 @@ impl CxCore {
 
     fn what(&self) -> &'static str {
         self.command.unwrap_or("start")
+    }
+
+    /// What the sends of a sender made here take from this command.
+    fn made_in(&self) -> MadeIn {
+        if self.chain.leaves_marks() {
+            MadeIn::Chain(Arc::clone(&self.chain))
+        } else if *self.chain.origin() == Origin::App {
+            MadeIn::App(Arc::clone(self.handing.get_or_init(Handing::default)))
+        } else {
+            MadeIn::Person
+        }
     }
 
     fn queue(&mut self, to: Address, command: Box<dyn AnyCommand>) -> usize {
@@ -344,6 +363,14 @@ macro_rules! shared_calls {
             /// the frame, as a subscription's command arrives: for work the
             /// app does on its own after this command, such as the next
             /// send of a queue a client's command added to.
+            ///
+            /// The new chain is held to what this one is (section 8.4). In a
+            /// client's or a page's chain it carries their mark, and runs no
+            /// command the person would be asked about apart from the first
+            /// one. In a chain of the app's own it has met the marks this
+            /// one met when `command` has arguments, which may hold what
+            /// this one read; one with none takes nothing along, so a queue
+            /// goes on past an item that was held back.
             pub fn run_apart(&mut self, command: T::Command) {
                 self.core.apart.push(Box::new(command));
             }
@@ -656,16 +683,35 @@ macro_rules! shared_calls {
             /// thread. Made in a client's or a page's chain, or in one that
             /// such a chain set going apart, it carries that chain;
             /// otherwise each send begins one of the app's own.
+            ///
+            /// Made in a chain of the app's own, its sends have met the
+            /// marks that chain had met by the end of this command, since
+            /// this command may hand what it read to whoever sends. A send
+            /// from a task, or from a `run`, whose chain is a client's or a
+            /// page's, or met a mark of one, begins its chain as
+            /// [`run_apart`](Self::run_apart) there would. DukUI cannot tell
+            /// for whom a thread of the app's own sends, so a client's words
+            /// belong in a task.
             #[must_use]
             pub fn sender(&self) -> Sender<T::Command> {
-                let chain = self.core.chain.leaves_marks().then(|| Arc::clone(&self.core.chain));
-                Sender::new(Arc::clone(&self.core.inbox), self.core.me, Arc::clone(&self.core.life), chain)
+                let core = &self.core;
+                Sender::new(Arc::clone(&core.inbox), core.me, Arc::clone(&core.life), core.made_in())
             }
 
             /// Names the item a later sending call in this chain sends: a
             /// model and one of its keys. A chain of the app's own then
             /// meets that key's marks and no others of what it read; in
             /// any other chain it changes nothing.
+            ///
+            /// It also names the item the chain copies. A chain of the
+            /// app's own leaves the marks of the keys it named on each key
+            /// it touches in a model later, or when it named none, those on
+            /// the windows and the parts it met: a draft saved from a window
+            /// that a client changed is still the client's. It does not
+            /// leave the marks of a model it only read, nor any on a whole
+            /// model or a component. So a command that copies an item from
+            /// one model to another names it first, or the copy is taken
+            /// for the app's own and is sent with no one asked.
             pub fn sending_from<M, K>(&mut self, model: &Shared<M>, key: &K)
             where
                 M: Model,
@@ -905,9 +951,30 @@ impl<T: Model> ModelCx<T> {
         K: Hash + Eq + fmt::Debug + Clone + Serialize + Send + Sync + 'static,
     {
         let key = ModelKey::of_item(key);
+        self.core.removed.retain(|removed| *removed != key);
         if !self.core.touched.contains(&key) {
             self.core.touched.push(key);
         }
+    }
+
+    /// Says this command removed the item of `key` for good, which is a
+    /// change of it as [`touched`](ModelCx::touched) says, and that the
+    /// marks clients and web pages left on the item end with it (section
+    /// 8.4). An item in the app's own trash is still there: the command
+    /// that empties the trash removes it. An undo that brings the item
+    /// back touches its key, which has its marks again, and the work that
+    /// read the item before is still held to them.
+    ///
+    /// A key that comes back is taken to be the item it was, whoever
+    /// touches it, as an app that restores from a trash of its own uses the
+    /// same key: a new item under a removed one's name has that one's marks.
+    /// Where the person chooses the names, give each item an ID as its key.
+    pub fn removed<K>(&mut self, key: K)
+    where
+        K: Hash + Eq + fmt::Debug + Clone + Serialize + Send + Sync + 'static,
+    {
+        self.touched(key.clone());
+        self.core.removed.push(ModelKey::of_item(key));
     }
 
     /// Says this command may have changed every item, as a load that

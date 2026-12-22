@@ -5,10 +5,12 @@
 //! and minisign's signature of it, the SBOM, and the zip a `.dkv` file
 //! is. bundle(1) signs, packs and checks bundles with it on Dukovo, and
 //! ob packs the catalog's bundles of ports with it on the build machine
-//! (ADR 0370), so that both make the same files.
+//! (ADR 0370), so that both make the same files. ob also makes a manifest's
+//! `actions` with it, from the commands folder of an app (ADR 1044).
 
 #![forbid(unsafe_code)]
 
+pub mod actions;
 pub mod apk;
 pub mod base64;
 pub mod dpkg;

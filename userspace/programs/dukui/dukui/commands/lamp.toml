@@ -7,7 +7,7 @@ description = "Lights every lamp."
 
 [commands.set-lit]
 description = "Lights a lamp, or puts it out."
-args = [{ name = "lamp", type = "lamp-id" }, { name = "lit", type = "bool" }]
+args = [{ name = "lamp", type = "lamp-id", description = "The lamp." }, { name = "lit", type = "bool", description = "Whether it is lit." }]
 value = "lit"
 
 [commands.set-level]

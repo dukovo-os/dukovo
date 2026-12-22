@@ -16,7 +16,7 @@ use std::collections::BTreeSet;
 
 use super::{
     ArgSchema, Bind, CommandSchema, FORMAT, Field, GroupSchema, Owner, PromptSchema, QuerySchema,
-    Shape, TypeRef, Variant,
+    Shape, TypeRef, Types, Variant,
 };
 
 /// Another file of the folder, as far as the choice of where a type is
@@ -123,7 +123,12 @@ pub fn render(group: &GroupSchema, others: &[OtherFile]) -> String {
         lines.push(format!("uses = {}", string_array(group.uses.iter().map(String::as_str))));
     }
     for command in group.commands.iter().filter(|command| !command.internal) {
-        table(&mut lines, &format!("commands.{}", command.name), command_entries(command));
+        let mut entries = command_entries(command);
+        let left_out = card_leaves_out(command, &group.types);
+        if !left_out.is_empty() {
+            entries.push(("card-leaves-out", string_array(left_out.into_iter())));
+        }
+        table(&mut lines, &format!("commands.{}", command.name), entries);
     }
     for command in group.commands.iter().filter(|command| command.internal) {
         table(&mut lines, &format!("internal.{}", command.name), command_entries(command));
@@ -205,7 +210,37 @@ fn command_entries(command: &CommandSchema) -> Entries {
     if let Some(id) = &command.id {
         entries.push(("id", string(id)));
     }
+    if let Some(message) = command.message.as_ref().filter(|_| !command.internal) {
+        entries.push(("message", string(message)));
+    }
     entries
+}
+
+/// The arguments the text of the command's `.card` does not place, which
+/// the card shows on lines of their own. One that only a select uses
+/// counts as placed when the select shows its value: a `bool`, or a
+/// choice of an enum. A command without a `.card` leaves none out, since
+/// its card is the label followed by every argument.
+fn card_leaves_out<'a>(command: &'a CommandSchema, types: &Types) -> Vec<&'a str> {
+    let Some(card) = &command.card else { return Vec::new() };
+    let shown = |arg: &&ArgSchema| {
+        let name = arg.name.as_str();
+        card.placed.contains(&name) || card.chosen_on.contains(&name) && is_choice(&arg.ty, types)
+    };
+    command.args.iter().filter(|arg| !shown(arg)).map(|arg| arg.name.as_str()).collect()
+}
+
+/// Whether a value of `ty` is wholly said by the variant a select chooses:
+/// a `bool`, or an enum whose variants carry nothing.
+fn is_choice(ty: &TypeRef, types: &Types) -> bool {
+    match ty {
+        TypeRef::Builtin(name) => ["bool", "weekday", "hour-cycle"].contains(name),
+        TypeRef::Declared(id) => types.iter().any(|(declared, shape)| {
+            let Shape::Variants(variants) = shape else { return false };
+            declared == id && variants.iter().all(|variant| variant.fields.is_empty())
+        }),
+        _ => false,
+    }
 }
 
 fn query_entries(query: &QuerySchema) -> Entries {
@@ -250,22 +285,28 @@ fn variant(variant: &Variant) -> String {
 }
 
 fn fields_array(fields: &[Field]) -> String {
-    array(fields.iter().map(|field| named_type(&field.name, &field.ty, None)))
+    array(fields.iter().map(|field| inline_table(&named_type(&field.name, &field.ty))))
 }
 
 fn args(args: &[ArgSchema]) -> String {
-    array(args.iter().map(|arg| named_type(&arg.name, &arg.ty, arg.choices.as_deref())))
+    array(args.iter().map(|arg| {
+        let mut entries = named_type(&arg.name, &arg.ty);
+        if let Some(query) = &arg.choices {
+            entries.push(("choices", string(query)));
+        }
+        if let Some(description) = &arg.description {
+            entries.push(("description", string(description)));
+        }
+        inline_table(&entries)
+    }))
 }
 
-/// An inline table of a name and a type, which an argument and a field
-/// both are: `{ name = "notes", type = "keys", of = "note-id" }`.
-fn named_type(name: &str, ty: &TypeRef, choices: Option<&str>) -> String {
+/// The keys of a name and a type, which an argument and a field both
+/// have: `{ name = "notes", type = "keys", of = "note-id" }`.
+fn named_type(name: &str, ty: &TypeRef) -> Entries {
     let mut entries = vec![("name", string(name))];
     entries.extend(type_entries(ty));
-    if let Some(query) = choices {
-        entries.push(("choices", string(query)));
-    }
-    inline_table(&entries)
+    entries
 }
 
 /// The keys that name a type: `type`, and `of` for a wrapper or a tuple.
@@ -339,8 +380,8 @@ fn string(text: &str) -> String {
 pub(crate) mod tests {
     use super::{Bind, OtherFile, render, string};
     use crate::folder::{
-        ArgSchema, CommandSchema, Field, GroupSchema, Owner, PromptSchema, QuerySchema, Shape,
-        TypeRef, Types,
+        ArgSchema, Card, CommandSchema, Field, GroupSchema, Owner, PromptSchema, QuerySchema,
+        Shape, TypeRef, Types, Variant,
     };
 
     pub(crate) fn command(name: &str) -> CommandSchema {
@@ -361,11 +402,13 @@ pub(crate) mod tests {
             binds: Vec::new(),
             range: None,
             id: None,
+            message: None,
+            card: None,
         }
     }
 
     pub(crate) fn arg(name: &str, ty: TypeRef) -> ArgSchema {
-        ArgSchema { name: name.to_owned(), ty, choices: None }
+        ArgSchema { name: name.to_owned(), ty, choices: None, description: None }
     }
 
     fn note_id(types: &mut Types) -> TypeRef {
@@ -547,6 +590,61 @@ fields = [{ name = "id", type = "note-id" }, { name = "title", type = "string" }
         assert!(text.contains(
             r#"args = [{ name = "when", type = "option", of = { type = "list", of = "date" } }, { name = "pair", type = "tuple", of = ["u8", { type = "keys", of = "string" }], choices = "notes" }, { name = "outcome", type = "result" }]"#
         ), "{text}");
+    }
+
+    #[test]
+    fn a_card_leaves_out_what_its_text_does_not_place() {
+        let mut group = note_group();
+        let order = group.types.declare::<u8>("order", |_| {
+            Shape::Variants(vec![Variant { name: "title".into(), fields: vec![] }])
+        });
+        let due = group.types.declare::<u16>("due", |_| {
+            let on = Field { name: "value".into(), ty: TypeRef::Builtin("date") };
+            Shape::Variants(vec![Variant { name: "on".into(), fields: vec![on] }])
+        });
+        let sort = CommandSchema {
+            args: vec![
+                arg("folder", TypeRef::Builtin("string")),
+                arg("reversed", TypeRef::Builtin("bool")),
+                arg("order", order),
+                arg("due", due),
+                arg("rows", TypeRef::Builtin("u8")),
+                arg("rest", TypeRef::Builtin("string")),
+            ],
+            ..command("sort")
+        };
+        let written = |sort: &CommandSchema, group: &mut GroupSchema| {
+            group.commands = vec![sort.clone()];
+            let table: toml::Table = render(group, &[]).parse().expect("the file is TOML");
+            table["commands"]["sort"].get("card-leaves-out").map(ToString::to_string)
+        };
+        assert_eq!(written(&sort, &mut group), None, "the label is followed by every argument");
+        let card =
+            Card { placed: vec!["folder"], chosen_on: vec!["reversed", "order", "due", "rows"] };
+        let sort = CommandSchema { card: Some(card), ..sort };
+        assert_eq!(written(&sort, &mut group).as_deref(), Some(r#"["due", "rows", "rest"]"#));
+        let internal = CommandSchema { internal: true, ..sort };
+        group.commands = vec![internal];
+        assert!(!render(&group, &[]).contains("card-leaves-out"), "it has no card");
+    }
+
+    #[test]
+    fn an_arguments_description_and_a_fixed_commands_message_are_recorded() {
+        let mut group = note_group();
+        let days = ArgSchema {
+            description: Some("How many days back.".into()),
+            ..arg("days", TypeRef::Builtin("u8"))
+        };
+        group.commands = vec![CommandSchema {
+            args: vec![days],
+            id: Some("recent".into()),
+            message: Some("note-show-recent".into()),
+            ..command("recent")
+        }];
+        let table: toml::Table = render(&group, &[]).parse().expect("the file is TOML");
+        let recent = &table["commands"]["recent"];
+        assert_eq!(recent["args"][0]["description"].as_str(), Some("How many days back."));
+        assert_eq!(recent["message"].as_str(), Some("note-show-recent"));
     }
 
     #[test]

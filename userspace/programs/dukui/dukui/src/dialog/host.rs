@@ -55,6 +55,11 @@ pub(crate) fn open_of(node: &Node) -> Option<&Open> {
     kind.downcast_ref::<HostKind>()?.open.as_ref()
 }
 
+/// Whether an element of `view` shows a dialog.
+pub(crate) fn shows_dialog(view: &Node) -> bool {
+    open_of(view).is_some() || view.children.iter().any(|child| shows_dialog(child))
+}
+
 /// The kind of an element that shows `open`.
 pub(crate) fn showing(open: Open) -> Kind {
     Kind::Widget(Rc::new(HostKind { open: Some(open) }))

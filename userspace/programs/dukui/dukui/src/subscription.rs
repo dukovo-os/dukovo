@@ -6,10 +6,11 @@
 //!
 //! DukUI reads a component's or a model's `subscriptions` after it starts,
 //! after each of its views (a model's after each command) and when a
-//! system value changes, compares the list with the last, starts the new
-//! ones and stops those that are gone. Two are the same when what they
-//! follow and their `.key` match, with `make` left out: one that stays the
-//! same keeps running and takes the new `make` and options.
+//! system value, a model or a part that they read changes, compares the
+//! list with the last, starts the new ones and stops those that are gone.
+//! Two are the same when what they follow and their `.key` match, with
+//! `make` left out: one that stays the same keeps running and takes the new
+//! `make` and options.
 //!
 //! `changes` and `changed_keys` follow a model, `every` and `at` the clock
 //! (`runtime/timers.rs` keeps when each is due), `system::events` what

@@ -228,20 +228,44 @@ _target/userspace/_).
 	that runs Cargo on a workspace does this first; run it before Cargo
 	commands of your own, such as cargo-deny's, which CI runs after it.
 
-*app* _folder_ [*--no-open*]
+*app* _folder_ [*--no-open*] [*--released*]
 	Build the app in _folder_, one *dukui new* wrote (a Cargo package
 	and a _bundle.toml_ with the app's ID, name and an icon of the
 	system's set), for Dukovo, against the toolchain *ports* builds. The
 	app keeps its own _Cargo.lock_, and its build goes to
-	_target/apps/_. Its bundle, with the manifest *ob* writes from
+	_target/apps/_. An app without a lock gets that of the programs' host
+	builds, as *dukui new* gives it. The build takes, of the crates the
+	tree and the ports patch, those the lock reaches; a crate that the
+	lock has at another version than the patch is moved to the patch's
+	with *cargo update*, and *ob* says so in a line. The build works on a
+	copy of the lock beside what it builds, so that *cargo test* in the
+	app's folder finds every crate where it was. Its bundle, with the manifest *ob* writes from
 	_bundle.toml_, the program, the icon and the _i18n_ folder, is signed
 	with the build's key (see *PORTS*) and packed into _out/apps/_; the
-	command prints the file. Without *--no-open* it then boots the image
-	as *run* does, with a graphics card, a tablet and a disk that holds
-	the bundle and a script, and prints the command that starts the app
-	in the desktop: _desktop sh /volumes/\*/dukui-run.sh_, typed at the
-	system's console. *dukui run* runs this command, so that an app is
-	built as the tree builds its own programs.
+	command prints the file. Without *--no-open* it then boots an
+	installed system as *run --installed* does, with a graphics card, a
+	tablet and a second disk that holds the bundle and a script, since a
+	live system mounts no disk but its own and has no room to install a
+	bundle. It first prints what to do in QEMU's window (the serial line
+	has no desktop): sign in, which on a new image first makes an
+	account, and type _desktop sh /volumes/\*/dukui-run.sh_. What the
+	system writes is gone when QEMU ends. *dukui run* runs this command,
+	so that an app is built as the tree builds its own programs.
+
+	_bundle.toml_ has the app's *id*, *name* and *icon*, and may have
+	*short_name* and *arguments_reach_data*, as *manifest.json*(5) has
+	them, and a table *[actions]* with the app's *description* for the
+	card that grants it, its *kinds* and the programs of it that are AI
+	clients, *client*. The rest of the manifest's *actions* is made from
+	the app's _commands_ folder and its _skills_ folder, which goes into
+	the bundle. Each rule of *dukui-commands*(5) that the app breaks is a
+	line on standard error, and an *error* stops the build.
+
+	*--released*
+		Keep the commands folder in _commands/.released_, with the app's
+		version, once the bundle is packed: what later versions are
+		compared with. Run it when the app is released, and commit the
+		folder.
 
 *wheels* [_project_]... | *--list* | *check* _file.whl_
 	Build the Python packages of _wheels/_ as wheels for Dukovo, from their
@@ -683,8 +707,8 @@ _target/userspace/_).
 	Secure Boot's signatures (ADR 0966), of linuxd's netlink requests
 	(ADR 0621), of Hull's seccomp profiles (ADR 0637), of DukUI's
 	pictures (ADR 1051) and of what its commands carry (ADR 1023), of the
-	system's font index, of DukUI's message formatting, of its shortcuts
-	and of what it pastes, in
+	system's font index, of DukUI's message formatting, of its shortcuts,
+	of what it pastes and of the MCP server's messages (ADR 0692), in
 	_userspace/programs/fuzz_: *release-list*, *tuf-root*, *tuf-targets*,
 	*tuf-snapshot*, *tuf-timestamp*, *rollout*, *advisories*,
 	*canary-report*, *slot-state*, *fatmap-locate* (a FAT volume of 512-byte
@@ -702,8 +726,10 @@ _target/userspace/_).
 	*font-index* (the index of the system's fonts that text is set in),
 	*fluent-args* (a Fluent file and the arguments a DukUI message is
 	formatted with), *shortcut-parse* (a command's shortcut or two-chord
-	sequence, as an app writes it) and *dukui-text-edit* (DukUI's editing
-	core: keys, clicks and input method events on a text in every script).
+	sequence, as an app writes it), *dukui-text-edit* (DukUI's editing
+	core: keys, clicks and input method events on a text in every script)
+	and *mcp-messages* (what an AI client sends an MCP server, on a pipe
+	and as it comes over HTTPS).
 	The TUF targets feed mutated metadata through the trusted-metadata
 	update with a fixed root, so that its signature checks run; a target
 	with an encoder checks that what it reads, it writes back and reads
@@ -3319,7 +3345,12 @@ _recipe.toml_
 	packing does not check for their libraries (ADR 0900); and
 	*runs_with*, _your-access_ (the default, as command-line tools run)
 	or _sandbox_, for commands that run in the bundle's sandbox with what
-	its permissions give, as the desktop's games do (ADR 0950).
+	its permissions give, as the desktop's games do (ADR 0950); its
+	*short_name* and *arguments_reach_data*, as *manifest.json*(5) has
+	them; and *[bundle.actions]*, with the *description*, *kinds* and
+	*client* that _bundle.toml_ has (see *app*), for an app whose
+	_commands_ and _skills_ folders give the *actions* of its manifest
+	(ADR 1044).
 
 _patches/\*.patch_
 	Changes to the source, applied in name order with *patch -p1*. Each

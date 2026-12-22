@@ -11,8 +11,20 @@ a window. The full references are dukui(1) and dukui-commands(5).
 
 Dukovo cannot build Rust programs on itself yet, so you build on another
 machine, inside a checkout of the Dukovo source tree, which provides the
-build that `dukui run` uses. Build the tree's tools once first
-([Building Dukovo with ob](building.md)).
+build that `dukui run` uses. Build the tree once first
+([Building Dukovo with ob](building.md)), then the `dukui` command from
+the tree's root:
+
+```
+$ ./ob crates
+$ export CARGO_RESOLVER_LOCKFILE_PATH=$PWD/userspace/programs/host/Cargo.lock
+$ cargo build -p dukui-tool --manifest-path userspace/programs/Cargo.toml --target-dir target/programs-host
+$ unset CARGO_RESOLVER_LOCKFILE_PATH
+$ export PATH=$PWD/target/programs-host/debug:$PATH
+```
+
+The variable gives Cargo the lock of the tree's host builds, and is unset
+since an app has a lock of its own.
 
 ## Write the app
 
@@ -20,7 +32,7 @@ From a folder below the tree's root, run:
 
 ```
 $ dukui new counter
-Wrote /home/you/dukovo/apps/counter. Next: cd counter; dukui run; cargo test
+Wrote /home/you/dukovo/apps/counter. Next: cd counter; cargo test; dukui run
 ```
 
 The name is the last part of the app's ID, so it uses lowercase letters,
@@ -33,7 +45,15 @@ folder of its own with these files:
 | `bundle.toml` | The bundle's manifest: the app's ID (`org.example.counter`), its name and its icon |
 | `src/main.rs` | The app and its test |
 | `i18n/en-US/main.ftl` | The English messages |
-| `commands/` | Empty until the first build or test writes `counter.toml`, the record of the app's commands |
+| `.gitignore` | What a repository leaves out: the build's `target/`, `.radix-rust`, the link to the toolchain that a build for Dukovo makes, and `commands/.tests/`, what the tests saw the commands do |
+| `Cargo.lock` | Inside the tree, a copy of the lock of the tree's host builds, so that the app is built with the tree's versions of its crates |
+| `commands/` | Empty until the first `cargo test` writes `counter.toml`, the record of the app's commands |
+
+Inside the tree `Cargo.toml` also has a `[patch.crates-io]` table: the
+tree builds some crates with changes of its own, and the app takes those
+that `dukui` needs from `userspace/programs/patched/`. `dukui new` makes
+them with `./ob crates` if they are not there yet. After `./ob clean` or
+a fresh checkout, run `./ob crates` yourself before `cargo test`.
 
 `src/main.rs` is the whole app:
 
@@ -142,9 +162,11 @@ $ cd counter
 $ cargo test
 ```
 
-The first build or test writes `commands/counter.toml`. Keep the file in
-the source tree: after that a test fails only when the commands and
-their file differ, and shows the difference. `DUKUI_BLESS=1 cargo test`
+The first `cargo test` writes `commands/counter.toml`; building alone
+does not, and a bundle built without the file offers no command to
+scripts or AI clients. Keep the file in the source tree: after that a
+test fails only when the commands and their file differ, and shows the
+difference. `DUKUI_BLESS=1 cargo test`
 writes the file again from the code, and with the `CI` variable set a
 missing file fails like a difference.
 
@@ -157,9 +179,23 @@ $ dukui run
 ```
 
 It builds the app for Dukovo, packs and signs its bundle, prints the
-bundle's path, and boots the tree's image in QEMU with the bundle on a
-disk. When the system has started, open a terminal there and type the
-command that `dukui run` printed. The window follows the system's color
+bundle's path, and boots an installed Dukovo system in QEMU with the
+bundle on a second disk. It needs a display, since the desktop shows in
+QEMU's window; the serial line in your terminal has none.
+
+When the system has started, in that window:
+
+1. Sign in. The system has no account yet, so it first asks you to make
+   one: a name, a full name (which may be empty), and a password, twice.
+2. Type the command that `dukui run` printed:
+
+   ```
+   $ desktop sh /volumes/*/dukui-run.sh
+   ```
+
+The script installs the bundle and opens the app. What the system writes
+is gone when you end QEMU, so each `dukui run` starts from a new system.
+The window follows the system's color
 scheme, text size and language, and the screen reader reads its buttons
 by name, with their shortcuts.
 
@@ -215,6 +251,13 @@ widgets.
   run it in the folder `dukui new` wrote.
 - It says the folder is in no Dukovo tree: the app's folder must be
   below the folder that holds the tree's `ob`.
+- The build stops at a line that begins with `error[..]`: what a command
+  says of itself breaks a rule about what scripts and AI clients may be
+  offered. The line names the command and what to do, and
+  dukui-commands(5) lists the rules. `warning[commands-not-recorded]`
+  and `warning[tests-not-run]` go away once `cargo test` has run.
+- `cargo test` cannot read a `patched/` folder: run `./ob crates` in the
+  tree.
 - The window does not show: when the build succeeded, read the
   bundle's lines in `/devices/kmsg` in the booted system.
 - `launch` refuses to start and names two IDs: the ID in `bundle.toml`

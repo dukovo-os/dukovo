@@ -13,7 +13,10 @@
 //! goes on once the last window closed: the app ends, and
 //! [`AppHost::starts_again`] says that the program is to start again. A
 //! window that stays open and asks nothing ends the restart: the person
-//! canceled it.
+//! canceled it. What a window asks, and whether it holds unsaved work, is
+//! read from the view its last command left, not from what has shown: a
+//! dialog opens with a frame that may come after the last write is done,
+//! and a hidden window's changed view is built for this alone.
 //!
 //! From the moment either begins, the list of windows to open again is
 //! what the windows held then, so that one which closed for it comes back.
@@ -147,11 +150,22 @@ impl<P: Platform> AppHost<P> {
     /// Says how a sign-out went once the batches have run and the writes
     /// are done, or gives up a restart that the person canceled.
     pub(super) fn turn_closing(&mut self) {
-        let Some(closing) = &self.session.closing else { return };
-        if closing.said || !self.is_quiet() {
+        let Some(&Closing { why, said: false, .. }) = self.session.closing.as_ref() else {
+            return;
+        };
+        if !self.is_quiet() {
             return;
         }
-        match closing.why {
+        // With no window of the app's left it ends, and starts again after:
+        // one open while it leaves is DukUI's own.
+        let ends = self.open_count() == 0 || self.leaving.is_some();
+        if why == Why::Restart && (ends || self.asks_the_person()) {
+            return;
+        }
+        if self.read_hidden() {
+            return;
+        }
+        match why {
             Why::SignOut { serial, forced } => {
                 if !forced {
                     for window in &self.windows {
@@ -165,19 +179,24 @@ impl<P: Platform> AppHost<P> {
                     closing.said = true;
                 }
             }
-            Why::Restart if self.open_count() > 0 && !self.asks_the_person() => {
+            Why::Restart => {
                 log::info(format_args!("the app was not restarted: a window stayed open"));
                 self.go_on();
             }
-            // With no window left the app ends, and starts again after.
-            Why::Restart => {}
         }
+    }
+
+    /// Has the next turn build the hidden windows' changed views, for what
+    /// they ask and say of unsaved work. Returns whether there are any.
+    fn read_hidden(&mut self) -> bool {
+        self.app.runtime.peek_all();
+        self.behind()
     }
 
     /// Whether a window waits for the person's answer in a dialog, as one
     /// that asks whether to save its changes does.
     fn asks_the_person(&self) -> bool {
-        self.windows.iter().any(|window| window.open && window.surfaces.asks())
+        self.windows.iter().any(|window| window.open && window.asks())
     }
 
     /// Whether a sign-out or a restart is ending the app.

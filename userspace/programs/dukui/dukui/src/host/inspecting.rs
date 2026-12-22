@@ -459,6 +459,7 @@ impl<P: Platform> AppHost<P> {
                     reachable: &window.tree.focusable_numbers(),
                     rooms: &window.tree.rooms_for_a_finger(),
                     given: &window.tree.given_names(),
+                    rows: &window.tree.row_numbers(),
                     twinless: window.drags_without_twin(&mut self.app),
                 };
                 (seen.outline, seen.summary, seen.facts) = inspector::accessibility(window, chosen);

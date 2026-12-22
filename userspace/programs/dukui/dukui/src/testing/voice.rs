@@ -261,7 +261,7 @@ fn spoken_words(words: &str) -> String {
 
 /// The commands `node`, at `path`, and the nodes below it hold: a
 /// control's own, then those it offers.
-fn held_by(node: &Node, path: &mut Vec<usize>, into: &mut Vec<(Vec<usize>, Act)>) {
+pub(super) fn held_by(node: &Node, path: &mut Vec<usize>, into: &mut Vec<(Vec<usize>, Act)>) {
     let own = match &node.kind {
         Kind::Widget(kind) => kind.command(),
         Kind::Empty | Kind::Part(_) => None,
