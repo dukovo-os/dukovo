@@ -287,7 +287,10 @@ impl Coasting {
         let shift = self.shift.take();
         let rest = if shift.any { self.kinetic.target().unwrap_or(at) } else { at };
         self.kinetic.rested();
-        self.sent.set(Some((rest - shift.due) * self.scale.get()));
+        // The render thread was not told of an end that came nearer, and is
+        // past it: the next paint has it jump there.
+        let there = shift.held.is_none().then_some((rest - shift.due) * self.scale.get());
+        self.sent.set(there);
         Some(rest)
     }
 
@@ -706,6 +709,21 @@ mod tests {
         coasting.shifted(40.0);
         let rest = coasting.settled(at, target).expect("the coast arrived");
         assert_eq!(rest, target + 40.0);
+        assert_eq!(coasting.change(rest, 1.0), Scrolled::Jumped(rest));
+    }
+
+    #[test]
+    fn a_coast_that_ends_before_the_render_thread_hears_of_a_nearer_end_is_put_there() {
+        let mut coasting = Coasting::default();
+        let at = drag(&mut coasting, 0.0, 20.0, 5);
+        lift(&mut coasting, at, 50);
+        let Scrolled::Released { target, .. } = coasting.change(at, 1.0) else {
+            panic!("a flick's lift releases a coast");
+        };
+        let here = coasting.follow(150_000_000).expect("a coast runs");
+        coasting.held_to(target - 10.0);
+        let rest = coasting.settled(here, target).expect("the coast arrived");
+        assert_eq!(rest, target - 10.0);
         assert_eq!(coasting.change(rest, 1.0), Scrolled::Jumped(rest));
     }
 

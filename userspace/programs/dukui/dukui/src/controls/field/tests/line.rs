@@ -497,3 +497,22 @@ fn a_paste_into_a_field_keeps_only_its_first_part() {
     app.type_text("x");
     assert!(shown(&mut app) < with_note, "the note under the field goes with the next edit");
 }
+
+#[test]
+fn the_note_on_a_paste_cut_short_goes_as_the_clear_button_empties_the_field() {
+    let mut app = account();
+    app.click(Role::SearchField, "Search accounts");
+    let tall = |app: &mut TestApp| {
+        app.find(Role::SearchField, "Search accounts").place().expect("it shows")[3]
+    };
+    let plain = tall(&mut app);
+    app.set_clipboard(&ClipboardData::text("a".repeat(100_000)));
+    app.press("Ctrl+V");
+    app.settle();
+    let noted = tall(&mut app);
+    assert!(noted > plain, "the note shows");
+    let [x, y, width, height] = node(&mut app, Role::SearchField, "Search accounts").at.unwrap();
+    app.tap_at((f64::from(x + width - 10), f64::from(y + plain / 2)));
+    assert_eq!(app.find(Role::SearchField, "Search accounts").value(), "");
+    assert_eq!(tall(&mut app), plain, "the note stayed");
+}

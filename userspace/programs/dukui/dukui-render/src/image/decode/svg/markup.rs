@@ -48,6 +48,10 @@ pub(super) fn ordinary(bytes: &[u8]) -> bool {
             continue;
         }
         let declaration = rest.starts_with(b"!");
+        let document_type = rest.starts_with(b"!DOCTYPE");
+        // `roxmltree` goes over any other declaration to the first `>`,
+        // whatever quotes are before it.
+        let quotes = !declaration || document_type || rest.starts_with(b"!ENTITY");
         let mut attributes = 0;
         // Where the name of the next attribute begins, at the latest.
         let mut name = 0;
@@ -57,8 +61,8 @@ pub(super) fn ordinary(bytes: &[u8]) -> bool {
                 None => return true,
                 Some(b'>') => break,
                 // The declarations within a document type's are read next.
-                Some(b'[') if declaration => break,
-                Some(&quote @ (b'"' | b'\'')) => {
+                Some(b'[') if document_type => break,
+                Some(&quote @ (b'"' | b'\'')) if quotes => {
                     let value = &rest[at + 1..];
                     let Some(end) = value.iter().position(|&byte| byte == quote) else {
                         return true;

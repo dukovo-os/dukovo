@@ -19,10 +19,12 @@ takes longer than ten seconds to read is refused as one of too many
 elements is, as a few searches, such as for an attribute among all the
 elements around one, are bounded by nothing else. What is converted is
 held to the depth that elements are, and a value of more than four
-kilobytes is left out where it could be inherited. The lists of what the
-elements of a tree share are made with a set, in place of a search of the
-list for each. What only the `text` feature uses is compiled with it
-alone, so that builds without it warn of nothing.
+kilobytes is left out where it could be inherited. The box around a line
+larger than any picture is found by its width, as its outline has up to
+millions of parts. The lists of what the elements of a tree share are made
+with a set, in place of a search of the list for each. What only the
+`text` feature uses is compiled with it alone, so that builds without it
+warn of nothing.
 
 diff -ruN a/src/parser/budget.rs b/src/parser/budget.rs
 --- a/src/parser/budget.rs
@@ -791,7 +793,7 @@ diff -ruN a/src/parser/svgtree/mod.rs b/src/parser/svgtree/mod.rs
 diff -ruN a/src/parser/svgtree/parse.rs b/src/parser/svgtree/parse.rs
 --- a/src/parser/svgtree/parse.rs
 +++ b/src/parser/svgtree/parse.rs
-@@ -8,6 +8,23 @@
+@@ -8,6 +8,28 @@
  use svgtypes::FontShorthand;
  
  use super::{AId, Attribute, Document, EId, NodeData, NodeId, NodeKind, ShortRange, SvgNode};
@@ -802,8 +804,13 @@ diff -ruN a/src/parser/svgtree/parse.rs b/src/parser/svgtree/parse.rs
 +const LONGEST_VALUE: usize = 4096;
 +
 +/// How many parts of CSS selectors count as one more element, for each
-+/// element that they are compared with.
-+const STEPS_AN_ELEMENT: usize = 64;
++/// element that they are compared with: a map of many elements may have a
++/// class of its own for each kind.
++const STEPS_AN_ELEMENT: usize = 128;
++
++/// How many bytes of a style sheet count as one more element, besides each
++/// of its selectors.
++const STYLE_BYTES_AN_ELEMENT: usize = 16;
 +
 +/// How many CSS rules count as one more element each time they are sorted.
 +const RULES_AN_ELEMENT: usize = 64;
@@ -815,7 +822,7 @@ diff -ruN a/src/parser/svgtree/parse.rs b/src/parser/svgtree/parse.rs
  
  const SVG_NS: &str = "http://www.w3.org/2000/svg";
  const XLINK_NS: &str = "http://www.w3.org/1999/xlink";
-@@ -23,6 +40,19 @@
+@@ -23,6 +45,19 @@
          parse(xml, injected_stylesheet, max_depth)
      }
  
@@ -835,7 +842,7 @@ diff -ruN a/src/parser/svgtree/parse.rs b/src/parser/svgtree/parse.rs
      pub(crate) fn append(&mut self, parent_id: NodeId, kind: NodeKind) -> NodeId {
          let new_child_id = NodeId::from(self.nodes.len());
          self.nodes.push(NodeData {
-@@ -63,12 +93,21 @@
+@@ -63,12 +98,21 @@
      }
  }
  
@@ -857,7 +864,7 @@ diff -ruN a/src/parser/svgtree/parse.rs b/src/parser/svgtree/parse.rs
          nodes: Vec::new(),
          attrs: Vec::new(),
          links: HashMap::new(),
-@@ -92,7 +131,7 @@
+@@ -92,7 +136,7 @@
      });
  
      let style_texts = style_texts(xml);
@@ -866,7 +873,7 @@ diff -ruN a/src/parser/svgtree/parse.rs b/src/parser/svgtree/parse.rs
  
      parse_xml_node_children(
          xml.root(),
-@@ -124,7 +163,7 @@
+@@ -124,7 +168,7 @@
      }
      doc.links = links;
  
@@ -875,7 +882,7 @@ diff -ruN a/src/parser/svgtree/parse.rs b/src/parser/svgtree/parse.rs
  
      Ok(doc)
  }
-@@ -193,6 +232,11 @@
+@@ -193,6 +237,11 @@
          return Ok(());
      }
  
@@ -887,7 +894,7 @@ diff -ruN a/src/parser/svgtree/parse.rs b/src/parser/svgtree/parse.rs
      // TODO: remove?
      // Treat links as groups.
      if tag_name == EId::A {
-@@ -238,6 +282,19 @@
+@@ -238,6 +287,19 @@
      ignore_ids: bool,
      doc: &mut Document<'input>,
  ) -> Result<NodeId, Error> {
@@ -907,7 +914,7 @@ diff -ruN a/src/parser/svgtree/parse.rs b/src/parser/svgtree/parse.rs
      let attrs_start_idx = doc.attrs.len();
      let mut href_idx: Option<usize> = None;
  
-@@ -253,6 +310,10 @@
+@@ -253,6 +315,10 @@
              None => continue,
          };
  
@@ -918,7 +925,7 @@ diff -ruN a/src/parser/svgtree/parse.rs b/src/parser/svgtree/parse.rs
          // During a `use` resolving, all `id` attributes must be ignored.
          // Otherwise we will get elements with duplicated id's.
          if ignore_ids && aid == AId::Id {
-@@ -348,16 +409,12 @@
+@@ -348,16 +414,12 @@
      };
  
      // Apply CSS.
@@ -941,7 +948,7 @@ diff -ruN a/src/parser/svgtree/parse.rs b/src/parser/svgtree/parse.rs
      }
  
      // Split a `style` attribute.
-@@ -376,9 +433,7 @@
+@@ -376,9 +438,7 @@
          }
      }
  
@@ -952,7 +959,7 @@ diff -ruN a/src/parser/svgtree/parse.rs b/src/parser/svgtree/parse.rs
  
      let node_id = doc.append(
          parent_id,
-@@ -410,6 +465,10 @@
+@@ -410,6 +470,10 @@
      let imp = declaration.important;
      let val = declaration.value;
  
@@ -963,7 +970,7 @@ diff -ruN a/src/parser/svgtree/parse.rs b/src/parser/svgtree/parse.rs
      if declaration.name == "marker" {
          insert(AId::MarkerStart, storage(val), imp);
          insert(AId::MarkerMid, storage(val), imp);
-@@ -659,9 +718,11 @@
+@@ -659,9 +723,11 @@
      //
      // `use1` should be removed.
      let mut is_recursive = false;
@@ -975,7 +982,7 @@ diff -ruN a/src/parser/svgtree/parse.rs b/src/parser/svgtree/parse.rs
          .filter(|n| n.has_tag_name((SVG_NS, "use")))
      {
          if let Some(link2) = resolve_href(link_child, id_map) {
-@@ -672,6 +733,8 @@
+@@ -672,6 +738,8 @@
          }
      }
  
@@ -984,7 +991,7 @@ diff -ruN a/src/parser/svgtree/parse.rs b/src/parser/svgtree/parse.rs
      if is_recursive {
          log::warn!(
              "Recursive 'use' detected. '{}' will be skipped.",
-@@ -713,7 +776,8 @@
+@@ -713,7 +781,8 @@
  fn resolve_css<'a>(
      style_texts: &'a [String],
      style_sheet: Option<&'a str>,
@@ -994,9 +1001,13 @@ diff -ruN a/src/parser/svgtree/parse.rs b/src/parser/svgtree/parse.rs
      let mut sheet = simplecss::StyleSheet::new();
  
      // Injected style sheets do not override internal ones (we mimic the logic of rsvg-convert),
-@@ -724,9 +788,10 @@
+@@ -723,10 +792,14 @@
+     }
  
      for text in style_texts {
++        // Each selector becomes a rule, and all of them are made at once.
++        let selectors = text.bytes().filter(|b| matches!(b, b',' | b'{')).count();
++        within(budget.count(selectors + text.len() / STYLE_BYTES_AN_ELEMENT))?;
          sheet.parse_more(text);
 +        within(budget.count(sheet.rules.len() / RULES_AN_ELEMENT))?;
      }
@@ -1006,7 +1017,7 @@ diff -ruN a/src/parser/svgtree/parse.rs b/src/parser/svgtree/parse.rs
  }
  
  struct XmlNode<'a, 'input: 'a>(roxmltree::Node<'a, 'input>);
-@@ -760,13 +825,20 @@
+@@ -760,13 +833,20 @@
      }
  }
  
@@ -1030,7 +1041,7 @@ diff -ruN a/src/parser/svgtree/parse.rs b/src/parser/svgtree/parse.rs
  }
  
  #[derive(PartialEq)]
-@@ -775,8 +847,9 @@
+@@ -775,8 +855,9 @@
      Done,
  }
  
@@ -1041,7 +1052,7 @@ diff -ruN a/src/parser/svgtree/parse.rs b/src/parser/svgtree/parse.rs
      visits: HashMap<NodeId, Visit>,
      templates: HashMap<NodeId, NodeId>,
      chain: Vec<NodeId>,
-@@ -791,7 +864,7 @@
+@@ -791,7 +872,7 @@
          }
  
          self.visits.insert(node.id, Visit::InProgress);
@@ -1050,7 +1061,7 @@ diff -ruN a/src/parser/svgtree/parse.rs b/src/parser/svgtree/parse.rs
          while let Some((node_id, references_left)) = stack.last_mut() {
              match references_left.next() {
                  Some((user, aid, target)) => {
-@@ -808,7 +881,8 @@
+@@ -808,7 +889,8 @@
                          Some(Visit::Done) => {}
                          None => {
                              self.visits.insert(content.id, Visit::InProgress);
@@ -1060,7 +1071,7 @@ diff -ruN a/src/parser/svgtree/parse.rs b/src/parser/svgtree/parse.rs
                          }
                      }
                  }
-@@ -860,22 +934,29 @@
+@@ -860,22 +942,29 @@
  
  /// Returns the references that are followed when rendering `node`,
  /// as `(element that uses the reference, attribute, referenced element)`.
@@ -1094,7 +1105,7 @@ diff -ruN a/src/parser/svgtree/parse.rs b/src/parser/svgtree/parse.rs
          }
          Some(EId::Filter) => {
              for child in node.descendants() {
-@@ -891,12 +972,16 @@
+@@ -891,12 +980,16 @@
              }
          }
          Some(EId::Marker) => {
@@ -1113,7 +1124,7 @@ diff -ruN a/src/parser/svgtree/parse.rs b/src/parser/svgtree/parse.rs
          }
      }
  
-@@ -907,16 +992,21 @@
+@@ -907,16 +1000,21 @@
  /// Those are only rendered where they are referenced, and resources are visited on their own.
  fn for_each_content_descendant<'a, 'input: 'a>(
      node: SvgNode<'a, 'input>,
@@ -1168,7 +1179,39 @@ diff -ruN a/src/tree/mod.rs b/src/tree/mod.rs
  use std::fmt::Display;
  use std::sync::{Arc, OnceLock};
  
-@@ -1739,32 +1740,46 @@
+@@ -17,6 +18,10 @@
+ 
+ use crate::OptionLog;
+ 
++/// The largest a line may be, in units, for its box to be found by its
++/// outline.
++const LARGEST_OUTLINED: f32 = 65536.0;
++
+ /// An alias to `NormalizedF32`.
+ pub type Opacity = NormalizedF32;
+ 
+@@ -1498,6 +1503,20 @@
+         // According to the spec, dash should not be accounted during bbox calculation.
+         stroke.dash = None;
+ 
++        // The outline of a curve much larger than any picture may have millions
++        // of parts, as it is made without the scale the path is drawn at.
++        let bounds = path.bounds();
++        if bounds.width() + bounds.height() + stroke.width > LARGEST_OUTLINED {
++            let reach = match stroke.line_join {
++                tiny_skia_path::LineJoin::Miter | tiny_skia_path::LineJoin::MiterClip => {
++                    stroke.miter_limit.max(core::f32::consts::SQRT_2)
++                }
++                _ => core::f32::consts::SQRT_2,
++            };
++            let around = stroke.width / 2.0 * reach;
++            return bounds.outset(around, around);
++        }
++
+         // TODO: avoid for round and bevel caps
+ 
+         // Expensive, but there is not much we can do about it.
+@@ -1739,32 +1758,46 @@
      }
  
      pub(crate) fn collect_paint_servers(&mut self) {
@@ -1232,7 +1275,7 @@ diff -ruN a/src/tree/mod.rs b/src/tree/mod.rs
      }
  }
  
-@@ -1834,18 +1849,14 @@
+@@ -1834,18 +1867,14 @@
  }
  
  impl Group {
@@ -1254,7 +1297,7 @@ diff -ruN a/src/tree/mod.rs b/src/tree/mod.rs
                      }
                  }
              }
-@@ -1858,18 +1869,14 @@
+@@ -1858,18 +1887,14 @@
          }
      }
  
@@ -1276,7 +1319,7 @@ diff -ruN a/src/tree/mod.rs b/src/tree/mod.rs
                      }
                  }
              }
-@@ -1882,13 +1889,11 @@
+@@ -1882,13 +1907,11 @@
          }
      }
  

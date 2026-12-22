@@ -405,7 +405,7 @@ struct Shortfall {
 }
 
 /// How many steps a window's history keeps, the oldest given up first.
-const MOST_STEPS: usize = 1000;
+pub(crate) const MOST_STEPS: usize = 1000;
 
 /// How many inverses a run of typing in an editor merges into one step:
 /// typing that never pauses begins a new one after these.

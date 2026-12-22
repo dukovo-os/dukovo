@@ -26,6 +26,10 @@ pub(super) use cost::affordable;
 /// the namespaces some editors declare as entities.
 pub(super) const ENTITY_BYTES: usize = 1 << 20;
 
+/// The most entities an SVG may declare: each reference is looked for among
+/// them one by one, here and by `roxmltree`.
+const ENTITIES: usize = 256;
+
 /// How deep `roxmltree` follows a reference within references.
 const DEPTH: usize = 10;
 
@@ -62,7 +66,8 @@ fn expansion(bytes: &[u8]) -> Option<usize> {
 }
 
 /// The entities `bytes` declares, by name and literal value, in the order
-/// declared; `None` where a declaration is not a quoted literal.
+/// declared; `None` where a declaration is not a quoted literal, or for more
+/// than [`ENTITIES`].
 fn declarations(bytes: &[u8]) -> Option<Vec<(&[u8], &[u8])>> {
     const DECLARE: &[u8] = b"<!ENTITY";
     let mut declared = Vec::new();
@@ -86,6 +91,9 @@ fn declarations(bytes: &[u8]) -> Option<Vec<(&[u8], &[u8])>> {
         let value = &value[..value_end];
         // A character reference in a value is not followed here.
         if find(value, b"&#").is_some() || value.contains(&b'%') {
+            return None;
+        }
+        if declared.len() == ENTITIES {
             return None;
         }
         declared.push((name, value));

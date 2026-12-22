@@ -17,7 +17,7 @@
 //! those again beside this file.
 
 use resvg::tiny_skia::{IntRect, Path, PathSegment, PathStroker, Rect, Transform};
-use resvg::usvg::filter::{Filter, Kind, Primitive};
+use resvg::usvg::filter::{EdgeMode, Filter, Kind, Primitive};
 use resvg::usvg::{
     ClipPath, Group, LineCap, LineJoin, Mask, Node, Opacity, Paint, Path as Shape, Pattern, Stop,
     Stroke, Tree,
@@ -60,6 +60,13 @@ const TILED: u64 = 208;
 /// The work of a pixel of a layer: to clear it, and to blend it with what
 /// lies beneath in the costliest of the ways there are.
 const LAYER: u64 = 40;
+
+/// The work of making a layer of any size.
+const MADE: u64 = 10_000;
+
+/// The work of the tables that a turbulence is worked out from, however few
+/// its pixels are.
+const NOISE: u64 = 300_000;
 
 /// The work of a pixel of a mask besides its layer's.
 const MASKED: u64 = 48;
@@ -110,9 +117,7 @@ pub(in super::super) fn affordable(
     };
     let work = (WORK + area(canvas) * WORK_A_PIXEL).min(MOST_WORK);
     let mut cost = Cost { held: 0, work };
-    cost.lines(tree.root())
-        .and_then(|()| cost.nodes(tree.root(), On { canvas, bounds, transform }))
-        .is_ok()
+    cost.nodes(tree.root(), On { canvas, bounds, transform, sized: false }).is_ok()
 }
 
 /// The drawing costs more than it may.
@@ -126,6 +131,8 @@ struct On {
     /// What a layer made from here is cut to.
     bounds: IntRect,
     transform: Transform,
+    /// Whether it is within a group whose size was asked for.
+    sized: bool,
 }
 
 impl On {
@@ -133,10 +140,23 @@ impl On {
         On { transform: self.transform.pre_concat(transform), ..self }
     }
 
-    /// How many pixels a unit of the shapes drawn covers, at most.
+    /// How many pixels a unit of the shapes drawn covers in the direction
+    /// that it covers the most in.
     fn scale(self) -> f32 {
-        let (across, down) = self.transform.get_scale();
-        across.max(down)
+        let Transform { sx, kx, ky, sy, .. } = self.transform;
+        ((sx + sy).hypot(ky - kx) + (sx - sy).hypot(ky + kx)) / 2.0
+    }
+
+    /// Whether a line of `width` along `path` is drawn a pixel wide, and
+    /// paler the thinner it is, as `treat_as_hairline` of `tiny-skia` finds;
+    /// any other line has an outline made and filled.
+    fn is_hairline(self, path: &Shape, width: f32) -> bool {
+        let long = |across: f32, down: f32| {
+            let (across, down) = ((across * width).abs(), (down * width).abs());
+            across.max(down) + across.min(down) / 2.0
+        };
+        let Transform { sx, kx, ky, sy, .. } = self.transform;
+        path.rendering_mode().use_shape_antialiasing() && long(sx, ky) <= 1.0 && long(kx, sy) <= 1.0
     }
 
     /// How many pixels of the layer `shape` may touch.
@@ -179,7 +199,7 @@ impl Cost {
         if self.held.saturating_add(more) > HELD {
             return Err(TooMuch);
         }
-        self.works(more.saturating_mul(LAYER))?;
+        self.works(more.saturating_mul(LAYER).saturating_add(layers.saturating_mul(MADE)))?;
         self.held += more;
         let done = f(self);
         self.held -= more;
@@ -189,7 +209,12 @@ impl Cost {
     fn nodes(&mut self, parent: &Group, on: On) -> Result<(), TooMuch> {
         for node in parent.children() {
             match node {
-                Node::Group(group) => self.group(group, on)?,
+                Node::Group(group) => {
+                    if group.should_isolate() && !on.sized {
+                        self.lines(node)?;
+                    }
+                    self.group(group, on)?;
+                }
                 Node::Path(path) => self.path(path, on)?,
                 Node::Text(text) => self.group(text.flattened(), on)?,
                 // No picture inside an SVG is read.
@@ -219,29 +244,27 @@ impl Cost {
         })
     }
 
-    /// Counts each line within `parent` and all that it uses, before the
-    /// size of any group is asked for: that takes the outline of its lines.
-    fn lines(&mut self, parent: &Group) -> Result<(), TooMuch> {
-        for node in parent.children() {
-            match node {
-                Node::Group(group) => self.lines(group)?,
-                Node::Path(path) => {
-                    if let Some(stroke) = path.stroke() {
-                        curves(path.data(), stroke, 1.0)?;
-                        self.joints(path.data(), 0, stroke)?;
-                    }
-                }
-                Node::Text(_) | Node::Image(_) => {}
+    /// Counts the outlines of the lines in `node` and in all that it uses,
+    /// which are made once more to find the size of a group's layer.
+    fn lines(&mut self, node: &Node) -> Result<(), TooMuch> {
+        match node {
+            Node::Group(group) => {
+                group.children().iter().try_for_each(|child| self.lines(child))?;
             }
-            let mut counted = Ok(());
-            node.subroots(|root| {
-                if counted.is_ok() {
-                    counted = self.lines(root);
+            Node::Path(path) => {
+                if let Some(stroke) = path.stroke() {
+                    self.joints(path.data(), 0, stroke)?;
                 }
-            });
-            counted?;
+            }
+            Node::Text(_) | Node::Image(_) => {}
         }
-        Ok(())
+        let mut counted = Ok(());
+        node.subroots(|root| {
+            if counted.is_ok() {
+                counted = root.children().iter().try_for_each(|child| self.lines(child));
+            }
+        });
+        counted
     }
 
     /// Counts the making of the outline of a line along `path`, cut into
@@ -277,7 +300,7 @@ impl Cost {
             self.paint(fill.paint(), fill.opacity(), pixels, on)?;
         }
         if let Some(stroke) = path.stroke() {
-            let pixels = self.line(data, stroke, on)?;
+            let pixels = self.line(path, stroke, on)?;
             self.paint(stroke.paint(), stroke.opacity(), pixels, on)?;
         }
         Ok(())
@@ -291,9 +314,10 @@ impl Cost {
 
     /// Finds the pixels of the line along `path`, and returns how many it
     /// touches at most.
-    fn line(&mut self, path: &Path, stroke: &Stroke, on: On) -> Result<u64, TooMuch> {
-        let wide = f64::from(stroke.width().get() * on.scale());
-        if wide > 1.0 || stroke.dasharray().is_some() {
+    fn line(&mut self, shape: &Shape, stroke: &Stroke, on: On) -> Result<u64, TooMuch> {
+        let path = shape.data();
+        let hairline = on.is_hairline(shape, stroke.width().get());
+        if !hairline || stroke.dasharray().is_some() {
             curves(path, stroke, on.scale())?;
         }
         let ends = stroke.dasharray().map_or(0, |dashes| {
@@ -303,12 +327,12 @@ impl Cost {
             let ends = long / f64::from(interval) * dashes.len() as f64;
             whole(ends.min(2.0 * MOST_DASHES))
         });
-        if wide > 1.0 {
-            self.joints(path, ends, stroke)?;
-        } else {
+        if hairline {
             let points = ends + path.points().len() as u64;
             self.holds(points, FILLED_POINT)?;
             self.works(points.saturating_mul(POINT))?;
+        } else {
+            self.joints(path, ends, stroke)?;
         }
 
         let scale = PathStroker::compute_resolution_scale(&on.transform);
@@ -321,12 +345,13 @@ impl Cost {
             None => None,
         };
         let path = dashed.as_ref().unwrap_or(path);
+        let wide = f64::from(stroke.width().get() * on.scale());
         let long = outline::length(path, on);
         // Each point may have a cap or a corner around it, about as large as
         // the square of the width, or as long as its miter goes.
         let around = (f64::from(stroke.miterlimit().get()) / 4.0).max(1.0) * (wide + 2.0);
         let pixels = whole((long + path.points().len() as f64 * around) * (wide + 2.0));
-        if wide <= 1.0 {
+        if hairline {
             self.works(whole(long).saturating_mul(HAIR))?;
             return Ok(pixels.min(on.touched(path.bounds())));
         }
@@ -432,10 +457,23 @@ impl Cost {
                 let work = match primitive.kind() {
                     Kind::GaussianBlur(_) | Kind::DropShadow(_) => 1000,
                     // Each octave is worked out for four channels.
-                    Kind::Turbulence(noise) => u64::from(noise.num_octaves()) * 400,
-                    Kind::ConvolveMatrix(matrix) => {
-                        let (columns, rows) = (matrix.matrix().columns(), matrix.matrix().rows());
-                        u64::from(columns) * u64::from(rows) * 32
+                    Kind::Turbulence(noise) => {
+                        cost.works(NOISE)?;
+                        u64::from(noise.num_octaves()) * 400
+                    }
+                    Kind::ConvolveMatrix(convolve) => {
+                        let matrix = convolve.matrix();
+                        // A place outside the layer that is taken from its
+                        // other side is found a layer's side at a time.
+                        let sides = match convolve.edge_mode() {
+                            EdgeMode::Wrap => {
+                                u64::from(matrix.target_x() / on.canvas.width())
+                                    + u64::from(matrix.target_y() / on.canvas.height())
+                            }
+                            EdgeMode::None | EdgeMode::Duplicate => 0,
+                        };
+                        (u64::from(matrix.columns()) * u64::from(matrix.rows()))
+                            .saturating_mul(32 + sides)
                     }
                     Kind::Morphology(shape) => {
                         window(shape.radius_x().get() * across, on.canvas.width())
@@ -488,7 +526,7 @@ fn image_place(filter: &Filter, primitive: &Primitive, on: On) -> Option<On> {
         place.x().saturating_sub(region.x()) as f32,
         place.y().saturating_sub(region.y()) as f32,
     );
-    Some(On { canvas, bounds: canvas, transform })
+    Some(On { canvas, bounds: canvas, transform, ..on })
 }
 
 /// The layer of `group`, drawn as `on` has it, and what its content is
@@ -514,7 +552,7 @@ fn layer(group: &Group, on: On) -> Option<On> {
     let canvas = place.translate_to(0, 0)?;
     #[expect(clippy::cast_precision_loss, reason = "a layer's place is a few pixels exact")]
     let shift = Transform::from_translate(-place.x() as f32, -place.y() as f32);
-    Some(On { canvas, bounds, transform: shift.pre_concat(transform) })
+    Some(On { canvas, bounds, transform: shift.pre_concat(transform), sized: true })
 }
 
 /// `number` as a whole one; none for what is no number.

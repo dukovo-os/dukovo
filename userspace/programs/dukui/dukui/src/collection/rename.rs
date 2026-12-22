@@ -56,7 +56,9 @@ impl ListWidget {
         if !self.renames_cursor() {
             return Handled::No;
         }
-        let Some(EntryKey::Item(key)) = self.cursor.and_then(|entry| self.entry_key(entry)) else {
+        let Some(EntryKey::Item(key)) =
+            self.keyboard_entry().and_then(|entry| self.entry_key(entry))
+        else {
             return Handled::No;
         };
         self.open_rename(key);
@@ -88,7 +90,7 @@ impl ListWidget {
     /// renames its rows, the keyboard is on an item, and no row is being
     /// renamed.
     pub(super) fn renames_cursor(&self) -> bool {
-        let on_item = matches!(self.cursor, Some(Entry::Item(_)));
+        let on_item = matches!(self.keyboard_entry(), Some(Entry::Item(_)));
         on_item && self.renaming.is_none() && self.source.renames()
     }
 

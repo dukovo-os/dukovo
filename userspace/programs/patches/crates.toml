@@ -59,9 +59,9 @@ version = "0.2.2"
 sha256 = "7a9c6883ca9c3c7c90e888de77b7a5c849c779d25d74a1269b0218b14e8b136c"
 license = "Apache-2.0 OR MIT"
 
-# The 2D renderer that resvg draws with. The patch keeps the smoothed edge
-# of a path within the row it is painted in, which a picture could make a
-# program panic and end with.
+# The 2D renderer that resvg draws with. The patch keeps the smoothed edges
+# of a path within the rows and the columns that are painted, which a
+# picture could make a program panic and end with.
 [[crate]]
 name = "tiny-skia"
 version = "0.12.0"

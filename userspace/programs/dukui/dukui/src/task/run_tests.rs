@@ -16,7 +16,7 @@ use futures_core::Stream;
 use crate::command::uses;
 use crate::ids::Address;
 use crate::outbound::{OutboundError, outbound};
-use crate::runtime::{Runtime, Undone};
+use crate::runtime::{MOST_STEPS, Runtime, Undone};
 use crate::test_gate::Gate;
 use crate::{
     App, Attributes, Commands, Component, Cx, Element, Model, ModelCommands, ModelCx, Origin,
@@ -632,6 +632,48 @@ fn a_result_after_its_step_was_undone_records_a_step_of_its_own() {
     assert!(matches!(runtime.undo(None), Undone::Ran), "nothing undoes 6's removal");
     runtime.settle();
     assert!(jobs.get().items.contains(&6), "6 cannot be put back");
+}
+
+#[test]
+fn a_result_after_the_history_gave_its_step_up_records_a_step_of_its_own() {
+    let (mut runtime, jobs) = jobs();
+    send(&mut runtime, &jobs, JobCommand::Stock(5));
+    send(&mut runtime, &jobs, JobCommand::Stock(6));
+    // One of its two tasks records, and the other waits at the gate while
+    // the person goes on.
+    send(&mut runtime, &jobs, JobCommand::DeleteBoth(5, 6));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while runtime.steps(None, false).is_empty() {
+        assert!(std::time::Instant::now() < deadline, "the first result never came");
+        runtime.run_until_idle();
+        thread::yield_now();
+    }
+    for n in 0..MOST_STEPS as u64 {
+        send(&mut runtime, &jobs, JobCommand::Trashed(100 + n));
+    }
+    runtime.run_until_idle();
+    assert_eq!(runtime.steps(None, false).len(), MOST_STEPS);
+    jobs.get().gate.open();
+    runtime.settle();
+    assert!(matches!(runtime.undo(None), Undone::Ran));
+    runtime.settle();
+    assert!(jobs.get().items.contains(&6), "6 cannot be put back");
+    assert!(!jobs.get().items.contains(&5), "the step that was given up came back");
+}
+
+#[test]
+fn a_step_that_holds_nothing_yet_takes_no_other_s_place_in_the_history() {
+    let (mut runtime, jobs) = jobs();
+    for n in 0..MOST_STEPS as u64 {
+        send(&mut runtime, &jobs, JobCommand::Trashed(100 + n));
+    }
+    runtime.run_until_idle();
+    assert_eq!(runtime.steps(None, false).len(), MOST_STEPS);
+    send(&mut runtime, &jobs, JobCommand::Save(1));
+    runtime.run_until_idle();
+    assert_eq!(runtime.steps(None, false).len(), MOST_STEPS, "a step was given up for nothing");
+    jobs.get().gate.open();
+    runtime.settle();
 }
 
 #[test]

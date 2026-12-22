@@ -304,6 +304,12 @@ impl Input {
     /// Lays `source`, a text made afresh, out anew.
     pub(super) fn replaced(&mut self, source: &dyn Source) {
         self.cut = false;
+        self.reshaped(source);
+    }
+
+    /// Lays `source` out anew: the text the person has been typing, shown
+    /// otherwise.
+    pub(super) fn reshaped(&mut self, source: &dyn Source) {
         self.layouts.forget();
         self.relay(source);
     }
@@ -724,6 +730,9 @@ impl Input {
         kind: ChangeKind,
     ) -> Outcome {
         self.editing.moved_by_person();
+        if std::mem::take(&mut self.cut) {
+            cx.relayout();
+        }
         let everything = Change { range: 0..source.len(), text: text.to_owned() };
         self.edit(cx, source, rules, Intent::Replace(vec![everything], kind))
     }

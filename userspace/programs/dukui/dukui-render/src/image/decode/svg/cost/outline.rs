@@ -12,36 +12,43 @@
 //! over all that is already in the row, from its start.
 //!
 //! How many edges cross is not worked out one by one: two that cross do so
-//! within one square of the picture, so there are no more crossings than
-//! pairs of edges in each square. Those are few where many edges only lie
+//! within one cell of the picture, so there are no more crossings than
+//! pairs of edges in each cell. Those are few where many edges only lie
 //! side by side, as in the chart of a long recording.
 
 use resvg::tiny_skia::{Path, PathSegment, Point};
 
 use super::{On, POINT, whole};
 
-/// The work of each row an edge goes by.
-const ROW: u64 = 200;
+/// The rows that `tiny-skia` goes by within one of the picture.
+const PARTS: f32 = 4.0;
+
+/// The work of each of those rows that an edge goes by.
+const ROW: u64 = 50;
 
 /// The work of each pixel painted by itself, as an edge covers a part of it.
 const PIXEL: u64 = 400;
 
-/// The work of each part of a row gone over again for an edge, in the
-/// quarter rows of a square.
-const AGAIN: u64 = 48;
+/// The work of going again over two pixels of a row, for one of its edges.
+const AGAIN: u64 = 3;
 
 /// The work of two edges that change places.
 const SWAP: u64 = 32;
 
 /// The work of one step of this count, as it is done for each path before any
-/// is drawn: an edge, or a square that one goes through.
+/// is drawn: an edge, or a cell that one goes through.
 const STEP: u64 = 32;
 
-/// The side of the squares that edges are counted in, in pixels.
-const SQUARE: f32 = 8.0;
+/// The size of the cells that edges are counted in, in pixels. They are
+/// narrow, as most edges of a long line chart go up and down.
+const CELL_WIDTH: f32 = 2.0;
+const CELL_HEIGHT: f32 = 8.0;
+
+/// How long the pieces are that a curve is taken as, in pixels.
+const PIECE: f32 = 8.0;
 
 /// The most parts of a path that are all taken to cross one another, as it
-/// would cost more to count them by squares.
+/// would cost more to count them by cells.
 const FEW: usize = 16;
 
 /// The most straight pieces that a curve is taken as.
@@ -129,18 +136,23 @@ fn parts(path: &Path) -> impl Iterator<Item = [f64; 3]> + '_ {
 /// The edges of a path within a layer.
 struct Edges {
     on: On,
-    /// The squares that the path may touch, from the first of them, with how
+    /// The cells that the path may touch, from the first of them, with how
     /// many edges are in each; none where the path has few parts.
-    squares: Vec<u32>,
-    /// The column and the row of the first square, and how many there are to
-    /// a row.
+    cells: Vec<u32>,
+    /// For each of the rows of `PARTS` that the path may touch, and one more,
+    /// how many edges begin less how many have ended; none where the path
+    /// has few parts.
+    begun: Vec<i64>,
+    /// The first column of cells, the first row of them, and how many there
+    /// are to a row.
     left: usize,
     top: usize,
     across: usize,
     /// How many straight edges there are.
     count: u32,
-    /// How many rows they go by, all together, and how many pixels.
-    rows: f64,
+    /// How many rows of `PARTS` they go by, all together, and how many
+    /// pixels.
+    rows: u64,
     pixels: f64,
     /// The steps of the count so far.
     steps: u64,
@@ -151,11 +163,16 @@ impl Edges {
     fn new(path: &Path, on: On) -> Option<Edges> {
         let place = path.bounds().transform(on.transform)?.round_out()?.intersect(&on.canvas)?;
         let place = place.to_rect();
-        let (left, top) = (square(place.left()), square(place.top()));
-        let across = square(place.right()) - left + 1;
-        let down = square(place.bottom()) - top + 1;
-        let squares = if path.len() > FEW { vec![0; across * down] } else { Vec::new() };
-        Some(Edges { on, squares, left, top, across, count: 0, rows: 0.0, pixels: 0.0, steps: 0 })
+        let (left, top) = (column(place.left()), row(place.top()));
+        let across = column(place.right()) - left + 1;
+        let down = row(place.bottom()) - top + 1;
+        let (cells, begun) = if path.len() > FEW {
+            (vec![0; across * down], vec![0; down * index(CELL_HEIGHT * PARTS) + 1])
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        let (count, rows, pixels, steps) = (0, 0, 0.0, 0);
+        Some(Edges { on, cells, begun, left, top, across, count, rows, pixels, steps })
     }
 
     fn line(&mut self, from: Point, to: Point) {
@@ -169,7 +186,7 @@ impl Edges {
     fn curve(&mut self, mut points: [Point; 4]) {
         self.on.transform.map_points(&mut points);
         let long: f32 = points.windows(2).map(|two| two[0].distance(two[1])).sum();
-        let pieces = (long / SQUARE).ceil().clamp(1.0, PIECES);
+        let pieces = (long / PIECE).ceil().clamp(1.0, PIECES);
         let between = |from: Point, to: Point, at: f32| {
             Point::from_xy(from.x + (to.x - from.x) * at, from.y + (to.y - from.y) * at)
         };
@@ -194,8 +211,10 @@ impl Edges {
         let (above, below) = if from.y <= to.y { (from, to) } else { (to, from) };
         let (width, height) = (self.on.canvas.width() as f32, self.on.canvas.height() as f32);
         let (start, end) = (above.y.max(0.0), below.y.min(height));
-        // A level edge, or one that is above or below the layer, is left out.
-        if start >= end {
+        let (first_row, end_row) = (index((start * PARTS).round()), index((end * PARTS).round()));
+        // An edge between the middles of two rows is left out, as is one
+        // above or below the layer.
+        if start >= end || first_row == end_row {
             return;
         }
         // What is beside the layer goes along its side.
@@ -203,21 +222,27 @@ impl Edges {
         let across_at = |y: f32| (above.x + (y - above.y) * slope).clamp(0.0, width);
         let (first, last) = (across_at(start), across_at(end));
         self.count = self.count.saturating_add(1);
-        self.rows += f64::from(end - start);
+        self.rows += (end_row - first_row) as u64;
         self.pixels += f64::from(end - start + (last - first).abs());
-        let beside = first.total_cmp(&last).is_eq() && (first <= 0.0 || first >= width);
-        if self.squares.is_empty() || beside {
+        if self.cells.is_empty() {
             return;
         }
-        for row in square(start)..=square(end) {
-            let row_top = row as f32 * SQUARE;
+        let begin = self.top * index(CELL_HEIGHT * PARTS);
+        let most = self.begun.len() - 1;
+        self.begun[first_row.saturating_sub(begin).min(most)] += 1;
+        self.begun[end_row.saturating_sub(begin).min(most)] -= 1;
+        if first.total_cmp(&last).is_eq() && (first <= 0.0 || first >= width) {
+            return;
+        }
+        for row in row(start)..=row(end) {
+            let row_top = row as f32 * CELL_HEIGHT;
             let one = across_at(start.max(row_top));
-            let other = across_at(end.min(row_top + SQUARE));
-            for column in square(one.min(other))..=square(one.max(other)) {
+            let other = across_at(end.min(row_top + CELL_HEIGHT));
+            for column in column(one.min(other))..=column(one.max(other)) {
                 self.steps += 1;
                 let row = row.saturating_sub(self.top) * self.across;
                 let column = column.saturating_sub(self.left).min(self.across - 1);
-                if let Some(edges) = self.squares.get_mut(row + column) {
+                if let Some(edges) = self.cells.get_mut(row + column) {
                     *edges = edges.saturating_add(1);
                 }
             }
@@ -226,28 +251,40 @@ impl Edges {
 
     fn work(&self, touched: u64) -> u64 {
         let pairs = |edges: u32| u64::from(edges) * u64::from(edges) / 2;
-        let crossings = if self.squares.is_empty() {
+        let crossings = if self.cells.is_empty() {
             pairs(self.count)
         } else {
-            self.squares.iter().fold(0, |sum: u64, edges| sum.saturating_add(pairs(*edges)))
+            self.cells.iter().fold(0, |sum: u64, edges| sum.saturating_add(pairs(*edges)))
         };
-        let again = self.squares.chunks(self.across).fold(0, |sum: u64, row| {
-            let edges = row.iter().map(|&edges| u64::from(edges)).sum::<u64>();
-            sum.saturating_add(
-                edges.saturating_mul(edges.min(whole(f64::from(SQUARE) * self.across as f64))),
-            )
+        let width = u64::from(self.on.canvas.width());
+        let mut edges = 0;
+        let again = self.begun.iter().fold(0, |sum: u64, begun| {
+            edges += begun;
+            let edges = edges.unsigned_abs();
+            sum.saturating_add(edges.saturating_mul(edges.min(width)))
         });
-        let rows = whole(self.rows).saturating_mul(ROW);
         let pixels = whole(self.pixels).min(touched).saturating_mul(PIXEL);
-        rows.saturating_add(pixels)
+        self.rows
+            .saturating_mul(ROW)
+            .saturating_add(pixels)
             .saturating_add(crossings.saturating_mul(SWAP))
-            .saturating_add(again.saturating_mul(AGAIN))
-            .saturating_add(self.squares.len() as u64)
+            .saturating_add(again.saturating_mul(AGAIN) / 2)
+            .saturating_add((self.cells.len() + self.begun.len()) as u64)
             .saturating_add(self.steps.saturating_mul(STEP))
     }
 }
 
-/// The square that is `at` pixels from the side of the layer.
-fn square(at: f32) -> usize {
-    usize::try_from(whole(f64::from(at / SQUARE))).unwrap_or(usize::MAX)
+/// The column of cells that is `at` pixels from the side of the layer.
+fn column(at: f32) -> usize {
+    index(at / CELL_WIDTH)
+}
+
+/// The row of cells that is `at` pixels from the top of the layer.
+fn row(at: f32) -> usize {
+    index(at / CELL_HEIGHT)
+}
+
+/// `number` as an index; the first for what is no number.
+fn index(number: f32) -> usize {
+    usize::try_from(whole(f64::from(number))).unwrap_or(usize::MAX)
 }

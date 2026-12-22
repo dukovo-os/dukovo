@@ -923,7 +923,7 @@ impl<V: Value> LineWidget<V> {
             }
             None => self.input.editing.reset(&old, &self.text),
         }
-        self.input.replaced(&self.text);
+        self.input.reshaped(&self.text);
     }
 
     /// The notes an error, a paste cut short and the caps lock add under

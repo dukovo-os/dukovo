@@ -47,6 +47,7 @@ enum Task {
     Touch,
     /// Moves the focus to the New Task button.
     FocusNew,
+    Fold(Keys<u8>),
 }
 
 impl Commands for Task {
@@ -57,13 +58,14 @@ impl Commands for Task {
             Task::New => "task.new",
             Task::Remove(_) => "task.remove",
             Task::Touch => "task.touch",
+            Task::Fold(_) => "task.fold",
             Task::FocusNew => "task.focus-new",
         }
     }
 
     fn attributes(&self) -> Attributes {
         match self {
-            Task::Select(_) => Attributes::new().internal(),
+            Task::Select(_) | Task::Fold(_) => Attributes::new().internal(),
             _ => Attributes::new(),
         }
     }
@@ -75,6 +77,7 @@ impl Commands for Task {
             Task::New => "New Task",
             Task::Remove(_) => "Remove Task",
             Task::Touch => "Touch",
+            Task::Fold(_) => "Fold",
             Task::FocusNew => "Focus New Task",
         }))
     }
@@ -87,6 +90,8 @@ struct Tasks {
     selection: Selection<u32>,
     /// How many times the heading changed.
     touched: u32,
+    /// With sections of ten, the ones the app holds folded.
+    folded: Option<Keys<u8>>,
 }
 
 impl Tasks {
@@ -103,7 +108,13 @@ impl Tasks {
             titles: (1..=count).map(|id| (id, title(id))).collect(),
             selection: Selection::default(),
             touched: 0,
+            folded: None,
         }
+    }
+
+    fn sections(&self) -> Vec<(u8, usize)> {
+        let count = self.ids.len();
+        (0..count.div_ceil(10)).map(|at| (at as u8, (count - at * 10).min(10))).collect()
     }
 
     fn ids(&self) -> Keys<u32> {
@@ -126,9 +137,16 @@ impl Component for Tasks {
         let tasks =
             list(Tasks::ids, |tasks: &Tasks, task: &u32| row![text(tasks.titles[task].clone())])
                 .selection(&self.selection, Task::Select)
-                .edit_row(Tasks::title_of, |task, title| Task::SetTitle { task, title })
+                .edit_row(Tasks::title_of, |task, title| Task::SetTitle { task, title });
+        let tasks = match &self.folded {
+            Some(folded) => tasks
+                .sections(Tasks::sections, |_: &Tasks, at: &u8| text(format!("Aisle {at}")))
+                .collapsible()
+                .collapsed(folded, Task::Fold)
                 .accessible_name(Text::verbatim("Tasks"))
-                .id("tasks");
+                .id("tasks"),
+            None => tasks.accessible_name(Text::verbatim("Tasks")).id("tasks"),
+        };
         let new = button(Task::New).id("new");
         col![text(format!("Shopping, changed {} times", self.touched)), tasks, new].into_element()
     }
@@ -161,6 +179,7 @@ impl Component for Tasks {
                 self.ids = self.ids.iter().copied().filter(|id| *id != task).collect();
             }
             Task::Touch => self.touched += 1,
+            Task::Fold(folded) => self.folded = Some(folded),
             Task::FocusNew => cx.focus("new"),
         }
     }
@@ -228,6 +247,22 @@ fn the_reader_hears_rename_and_the_rows_name_as_the_field_opens() {
     assert_eq!(app.find(Role::TextField, "Rename").id(), id);
     // The row being renamed keeps its name and its place for the reader.
     assert_eq!(app.find(Role::ListItem, "Milk").position(), Some((1, 3)));
+}
+
+#[test]
+fn a_row_in_a_section_the_app_folded_is_not_renamed() {
+    let mut app = TestApp::showing(Tasks { folded: Some(Keys::new()), ..Tasks::new(15) });
+    app.resize(400, 300);
+    app.click(Role::ListItem, "Milk");
+    app.run(Task::Fold(Keys::from([0])));
+    app.expect_none(Role::ListItem, "Milk");
+    assert!(focus_on(&mut app, Role::Heading, "Aisle 0"), "the header stands for its rows");
+    app.press("F2");
+    app.run(Task::Fold(Keys::new()));
+    app.expect_none(Role::TextField, "Rename");
+    // Its row is the keyboard's again once it shows.
+    app.press("F2");
+    assert_eq!(app.find(Role::TextField, "Rename").value(), "Milk");
 }
 
 #[test]

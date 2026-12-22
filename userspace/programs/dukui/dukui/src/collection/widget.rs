@@ -283,6 +283,7 @@ impl ListWidget {
     /// Takes what a view's element holds: its source, and the rows the
     /// host filled it with.
     fn take(&mut self, kind: &ListKind) {
+        let started = self.source.selection_start();
         self.source = Rc::clone(&kind.source);
         self.scrolling = kind.scrolling.clone();
         let Some(filled) = &kind.filled else {
@@ -297,6 +298,7 @@ impl ListWidget {
         if fresh {
             self.read(filled.snapshot.clone());
         }
+        self.follow_selection(started.as_ref());
         self.shown.clone_from(&filled.entries);
         if let Some(aids) = &filled.aids {
             self.take_aids(aids);
@@ -307,7 +309,9 @@ impl ListWidget {
 
     /// Leaves no row the keyboard's where the app has selected others since
     /// the selection started at `started`, so that the arrows start from
-    /// them. What the person selects starts at the keyboard's row.
+    /// them. What the person selects starts at the keyboard's row, and a
+    /// selection that starts elsewhere because its first item went is not
+    /// the app's.
     fn follow_selection(&mut self, started: Option<&ElementKey>) {
         let (Some(Entry::Item(row)), Some(snapshot)) = (self.cursor, &self.snapshot) else {
             return;
@@ -318,6 +322,7 @@ impl ListWidget {
             && start.as_ref() != started
             && start.as_ref() != Some(&self.source.item_key(snapshot, item))
             && !self.source.item_selected(snapshot, item)
+            && started.is_none_or(|key| self.source.item_position(snapshot, key).is_some())
         {
             self.cursor = None;
         }
@@ -402,11 +407,13 @@ impl ListWidget {
     fn keep_keyboard(&mut self, keyboard: &Keyboard, last: Option<&Snapshot>) {
         let Some(snapshot) = &self.snapshot else { return };
         let source = &self.source;
+        let now = |key: &ElementKey, was: usize| match source.columns() {
+            1 => source.position_since(snapshot, key, was),
+            _ => source.item_position(snapshot, key),
+        };
         let kept = match (&keyboard.key, keyboard.was) {
-            (EntryKey::Item(key), Entry::Item(row)) if source.columns() == 1 => {
-                source.position_since(snapshot, key, row)
-            }
-            (EntryKey::Item(key), _) => source.item_position(snapshot, key),
+            (EntryKey::Item(key), Entry::Item(row)) => now(key, row),
+            (EntryKey::Item(key), Entry::Header(_)) => source.item_position(snapshot, key),
             (EntryKey::Header(_), _) => {
                 self.cursor = self.find_key(&keyboard.key);
                 None
@@ -421,7 +428,7 @@ impl ListWidget {
             (from..count)
                 .chain((0..from.min(count)).rev())
                 .take(NEAR_ROWS)
-                .filter_map(|at| source.item_position(snapshot, &source.item_key(last, at)))
+                .filter_map(|at| now(&source.item_key(last, at), at))
                 .find(|item| {
                     let row = source.row_of(snapshot, *item).map(Entry::Item);
                     row.is_some_and(|row| self.entries.index_of(row).is_some())
@@ -556,12 +563,12 @@ impl ListWidget {
         // The header of the section at the first row is described too, so
         // the reader has the name of the group that row is in, and so is
         // the keyboard's row's, which may be far from the rest.
-        let cursor = self.cursor.and_then(|entry| self.entries.index_of(entry));
+        let cursor = self.keyboard_entry().and_then(|entry| self.entries.index_of(entry));
         let extra = [section_of(top), section_of(from), cursor.and_then(section_of)]
             .into_iter()
             .flatten()
             .map(Entry::Header)
-            .chain(self.cursor)
+            .chain(self.keyboard_entry())
             .filter_map(|entry| self.entries.index_of(entry));
         // The row being renamed keeps its place among the rows described,
         // wherever the reader's cursor goes, so its field and draft stay.
@@ -970,7 +977,7 @@ impl AnyWidget for ListWidget {
         if self.index.zoom.out {
             return self.zoomed_focus();
         }
-        let Some(row) = self.cursor.and_then(|entry| self.child_of(entry)) else {
+        let Some(row) = self.keyboard_entry().and_then(|entry| self.child_of(entry)) else {
             return Vec::new();
         };
         // A row's wrapper holds the row the source described, which holds

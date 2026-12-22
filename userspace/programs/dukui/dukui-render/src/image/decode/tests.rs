@@ -548,6 +548,19 @@ fn an_svg_whose_entities_expand_past_the_bound_is_refused() {
 }
 
 #[test]
+fn an_svg_of_more_entities_than_editors_declare_is_refused() {
+    let with = |count: usize| {
+        let declared = (0..count).map(|at| format!("<!ENTITY e{at} 'x'>"));
+        let used = format!("<title>{}</title>", "&e0;".repeat(1000));
+        let declared = declared.collect::<Vec<_>>().concat();
+        let start = format!("<!DOCTYPE svg [{declared}]>");
+        svg_tree(&[start.into_bytes(), small(&used)].concat()).map(|_| ())
+    };
+    assert_eq!(with(256), Ok(()));
+    assert_eq!(with(257), Err(ImageError::TooLarge));
+}
+
+#[test]
 fn deeply_nested_svg_groups_are_refused_before_they_reach_the_stack() {
     let nested = |depth: usize| {
         let mut svg =
@@ -591,9 +604,22 @@ fn a_style_sheet_takes_time_by_its_length_alone() {
     let declared = "fill:blue;".repeat(1000);
     let picture = small(&format!("<style>{list}{{{declared}}}</style>{red}"));
     assert_eq!(pixel(&Image::decode(&picture).unwrap(), 1, 1), RED);
-    let compared =
-        format!("<style>{}</style>{}", "a b{x:y}".repeat(100_000), "<g/>".repeat(10_000));
-    assert_eq!(Image::decode(&small(&compared)).err(), Some(ImageError::TooLarge));
+    // A selector takes room though it matches nothing.
+    let selectors = |count: usize| {
+        let picture = small(&format!("<style>{}*{{}}</style>{red}", "*,".repeat(count)));
+        Image::decode(&picture).map(|image| image.width())
+    };
+    assert_eq!(selectors(100_000), Ok(2));
+    assert_eq!(selectors(1_000_000), Err(ImageError::TooLarge));
+}
+
+#[test]
+fn a_map_with_a_class_for_each_kind_of_place_draws() {
+    let kinds = (0..300).map(|at| format!(".k{at}{{fill:red}}")).collect::<Vec<_>>().concat();
+    let places = (0..20_000).map(|at| format!(r#"<path class="k{}" d="M0 0H2V2H0"/>"#, at % 300));
+    let places = places.collect::<Vec<_>>().concat();
+    let image = Image::decode(&small(&format!("<style>{kinds}</style>{places}"))).unwrap();
+    assert_eq!(pixel(&image, 1, 1), RED);
 }
 
 #[test]
@@ -612,6 +638,11 @@ fn an_svg_of_extreme_sizes_is_drawn_or_damaged_and_ends_nothing() {
     let flooded = r#"<filter id="f" filterUnits="userSpaceOnUse" width="64" height="64">
         <feFlood x="2e9" width="2e9"/></filter><rect width="64" height="64" filter="url(#f)"/>"#;
     assert_eq!(decode(512, flooded), Err(ImageError::Damaged));
+    // Shapes a slide's drawing counts in units of a few millionths of a
+    // millimeter.
+    let slide = r#"<svg width="512" height="512" viewBox="0 0 9144000 9144000"><g opacity=".5">
+        <circle cx="4e6" cy="4e6" r="1e6" fill="none" stroke="red" stroke-width="12700"/></g></svg>"#;
+    assert_eq!(decode(512, slide), Ok(512));
 }
 
 /// An SVG with a chain of `count` definitions of the element `kind`, where
@@ -698,7 +729,8 @@ fn what_use_draws_again_counts_with_all_that_is_read_again() {
     assert_eq!(drawn("", &"<g/>".repeat(20)), Ok(()));
     assert_eq!(drawn("", &format!("<g {empty}/>").repeat(20)), refused);
     assert_eq!(drawn("", &format!(r#"<path d="{}"/>"#, "M0 0".repeat(2000))), refused);
-    assert_eq!(drawn(&format!("<style>{}</style>", "a{fill:red}".repeat(20_000)), red), refused);
+    let rules = format!("a{}{{fill:red}}", ".b".repeat(60)).repeat(1000);
+    assert_eq!(drawn(&format!("<style>{rules}</style>"), red), refused);
     let dashed = format!(r#"<g stroke="red" stroke-dasharray="{}">{red}</g>"#, "1 ".repeat(1000));
     assert_eq!(drawn("", &dashed), refused);
     // A longer value is not read at all.

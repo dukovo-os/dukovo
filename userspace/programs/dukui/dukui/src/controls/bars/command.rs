@@ -195,8 +195,8 @@ pub fn command_bar_of<C>(fill: impl FnOnce(&mut Collector<C>)) -> CommandBar<C> 
 impl<C> CommandBar<C> {
     /// Lets the person add, remove and reorder the bar's entries from its
     /// context menu, choosing from the entries given and the `.optional`
-    /// ones, and put the app's layout back. The layout lasts for the app's
-    /// life, under `name`, which no other bar of the app has.
+    /// ones, and put the app's layout back. The layout is kept for the next
+    /// time the app runs, under `name`, which no other bar of the app has.
     #[must_use]
     pub fn customizable(mut self, name: impl AsRef<str>) -> CommandBar<C> {
         self.name = Some(Rc::from(name.as_ref()));

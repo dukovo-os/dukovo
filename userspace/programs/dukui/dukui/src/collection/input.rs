@@ -254,16 +254,15 @@ impl ListWidget {
             }
             return self.step(cx, step, held);
         }
-        let on = self.cursor.map(|entry| self.folded_into(entry));
         match key.key() {
-            Key::Named(Named::Enter) => match on {
+            Key::Named(Named::Enter) => match self.keyboard_entry() {
                 Some(Entry::Item(row)) => self.activate(cx, self.item_at(row)),
                 Some(Entry::Header(section)) => self.toggle_fold(cx, section),
                 None => Handled::No,
             },
             // A space within a word being typed goes on with the word.
             Key::Named(Named::Space) if self.find.typing(nanos(key.time())) => self.typed(cx, key),
-            Key::Named(Named::Space) if !held.alt => match on {
+            Key::Named(Named::Space) if !held.alt => match self.keyboard_entry() {
                 Some(Entry::Item(_)) if self.source.selects() == Selects::Nothing => Handled::No,
                 Some(Entry::Item(row)) => {
                     let index = self.item_at(row);
@@ -353,8 +352,14 @@ impl ListWidget {
         Handled::Yes
     }
 
-    /// The header of the section `entry` is in where that is folded, which
-    /// the keys then act on in its place, else `entry`.
+    /// The row that the keys act on: the keyboard's, or the header of the
+    /// section that it is in while that is folded.
+    pub(super) fn keyboard_entry(&self) -> Option<Entry> {
+        self.cursor.map(|entry| self.folded_into(entry))
+    }
+
+    /// The header of the section `entry` is in where that is folded, else
+    /// `entry`.
     fn folded_into(&self, entry: Entry) -> Entry {
         let (Entry::Item(row), None) = (entry, self.entries.index_of(entry)) else { return entry };
         self.entries.section_of(row).map_or(entry, Entry::Header)
@@ -403,7 +408,7 @@ impl ListWidget {
         };
         let mut moved = self.source.selected_indices(snapshot);
         if moved.is_empty()
-            && let Some(Entry::Item(index)) = self.cursor
+            && let Some(Entry::Item(index)) = self.keyboard_entry()
         {
             moved.push(index);
         }
@@ -427,7 +432,7 @@ impl ListWidget {
             return Handled::No;
         }
         let fold = matches!(key.key(), Key::Named(Named::Left));
-        let section = match self.cursor {
+        let section = match self.keyboard_entry() {
             Some(Entry::Header(section)) => section,
             Some(Entry::Item(item)) if fold => match self.entries.section_of(item) {
                 Some(section) => section,
@@ -513,7 +518,7 @@ impl ListWidget {
                 Some(entry) => Some(*entry),
                 None => return Handled::No,
             },
-            None => self.cursor,
+            None => self.keyboard_entry(),
         };
         match (action, target) {
             (Action::Focus, Some(entry)) if cx.via_child().is_some() => {

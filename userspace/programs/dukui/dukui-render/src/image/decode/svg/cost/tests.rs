@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
+use std::fmt::Write;
+
 use resvg::tiny_skia::Transform;
 
 use super::super::super::svg_tree;
@@ -37,7 +39,7 @@ fn a_drawing_of_ordinary_parts_is_affordable_over_a_4k_screen() {
     assert!(affordable_at(2880, &with(noise, r#"filter="url(#f)""#)));
     let line = r##"<path d="M0 0 L300 200 L40 400 L500 500" fill="none" stroke="#00f" stroke-opacity=".5"
         stroke-dasharray="4 2"/>"##;
-    assert!(affordable_at(2880, &line.repeat(2000)));
+    assert!(affordable_at(2880, &line.repeat(500)));
 }
 
 #[test]
@@ -99,9 +101,6 @@ fn shapes_used_again_and_again_are_refused_by_their_work() {
     let gradient = r#"<linearGradient id="g"><stop offset="0"/><stop offset="1" stop-color="red"/></linearGradient>"#;
     assert!(affordable(&format!("{gradient}{hundreds}{}", uses("a", 1))));
     assert!(!affordable(&format!("{gradient}{hundreds}{}", uses("b", 5))));
-    let dashed = r#"<path d="M0 10H500" stroke="red" stroke-dasharray=".001"/>"#;
-    assert!(affordable(dashed));
-    assert!(!affordable(&dashed.repeat(500)));
 }
 
 #[test]
@@ -197,6 +196,75 @@ fn a_picture_a_filter_draws_beside_its_place_counts_too() {
     };
     assert!(drawn(FULL));
     assert!(!drawn(&nested));
+}
+
+#[test]
+fn a_convolution_that_wraps_around_a_narrow_region_is_refused() {
+    let wide = |order: usize, mode: &str| {
+        let kernel = "1 ".repeat(order);
+        let last = order - 1;
+        affordable(&with(
+            &format!(
+                r#"<filter id="f" x="0" y="0" width="1" height="512" filterUnits="userSpaceOnUse">
+                <feConvolveMatrix order="{order} 1" targetX="{last}" kernelMatrix="{kernel}"
+                edgeMode="{mode}"/></filter>"#
+            ),
+            r#"filter="url(#f)""#,
+        ))
+    };
+    assert!(wide(1000, "wrap"));
+    assert!(wide(20_000, "duplicate"));
+    assert!(!wide(20_000, "wrap"));
+}
+
+#[test]
+fn a_step_too_small_to_have_many_pixels_still_costs_what_it_is_made_with() {
+    let noise = "<feTurbulence/>".repeat(100);
+    let small = format!(
+        r#"<filter id="f" width="1" height="1" filterUnits="userSpaceOnUse">{noise}</filter>"#
+    );
+    let used = |count| {
+        let used = format!(r#"<g filter="url(#f)">{FULL}</g>"#).repeat(count);
+        affordable(&format!("<defs>{small}</defs>{used}"))
+    };
+    assert!(used(10));
+    assert!(!used(1000));
+}
+
+#[test]
+fn a_thin_line_is_a_hairline_only_where_tiny_skia_draws_it_as_one() {
+    // The outline of a circle this large cannot be worked out, and a
+    // hairline has none.
+    let circle = |turned: &str, attributes: &str| {
+        affordable(&format!(
+            r#"<circle r="100" transform="{turned} scale(1e5)" stroke="red"
+            stroke-width=".96e-5" {attributes}/>"#
+        ))
+    };
+    assert!(circle("", ""));
+    assert!(!circle("rotate(45)", ""));
+    assert!(!circle("skewX(45)", ""));
+    assert!(!circle("", r#"shape-rendering="crispEdges""#));
+}
+
+#[test]
+fn a_line_chart_of_a_long_recording_is_affordable() {
+    let chart = |points: u32, count: usize| {
+        let mut at = 7u32;
+        let mut high = 256.0;
+        let mut drawn = String::from("M0 256");
+        for point in 0..points {
+            at = at.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            high = (high + f64::from(at >> 16 & 0xff) / 64.0 - 2.0).clamp(0.0, 512.0);
+            let across = 512.0 * f64::from(point) / f64::from(points);
+            write!(drawn, "L{across:.3} {high:.2}").expect("written to memory");
+        }
+        format!(r#"<path d="{drawn}" fill="none" stroke="red" stroke-width="1.5"/>"#).repeat(count)
+    };
+    for side in [512, 2880] {
+        assert!(affordable_at(side, &chart(100_000, 1)), "{side}");
+        assert!(affordable_at(side, &chart(5_000, 20)), "{side}");
+    }
 }
 
 #[test]

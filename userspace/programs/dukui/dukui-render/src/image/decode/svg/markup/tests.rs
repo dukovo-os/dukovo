@@ -52,6 +52,12 @@ fn a_document_type_hides_no_markup() {
     assert!(!ordinary(with("<g><g>").as_bytes()));
     let inside = format!("<!DOCTYPE svg [<!ENTITY a 'b'>]>{}", "<x>".repeat(257));
     assert!(!ordinary(inside.as_bytes()));
+    // Declarations that the reader of the file passes over to the first `>`.
+    for passed in ["<!ELEMENT a ' >", "<!ATTLIST a [ <!-- >", "<!NOTATION a \"<![CDATA[ >"] {
+        let with = |depth| format!("<!DOCTYPE svg [{passed}]>{}-->", "<x>".repeat(depth));
+        assert!(ordinary(with(256).as_bytes()), "{passed}");
+        assert!(!ordinary(with(257).as_bytes()), "{passed}");
+    }
 }
 
 #[test]

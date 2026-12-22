@@ -70,6 +70,8 @@ enum Note {
     Other(u32),
     /// Selects the note, as the app does.
     Pick(u32),
+    /// Selects a note and puts a heading above the list.
+    PickUnderHeading(u32),
     /// Drops the selected notes, as Delete does.
     Delete,
 }
@@ -91,6 +93,7 @@ impl Commands for Note {
             Note::Add => "note.add",
             Note::Other(_) => "note.other",
             Note::Pick(_) => "note.pick",
+            Note::PickUnderHeading(_) => "note.pick-under-heading",
             Note::Delete => "note.delete",
         }
     }
@@ -149,6 +152,8 @@ struct Notes {
     folded: Keys<u8>,
     /// The pane the activated notes open in.
     pane: u8,
+    /// A heading stands above the button and the list.
+    headed: bool,
     options: Options,
 }
 
@@ -160,6 +165,7 @@ impl Notes {
             selection: Selection::default(),
             folded: Keys::new(),
             pane: 0,
+            headed: false,
             options,
         }
     }
@@ -272,7 +278,11 @@ impl Component for Notes {
         } else {
             notes.accessible_name(Text::verbatim("Notes")).id("notes")
         };
-        if options.button { col![button(Note::SetPane(1)), listed] } else { listed }
+        match (options.button, self.headed) {
+            (true, true) => col![text(Text::verbatim("Found")), button(Note::SetPane(1)), listed],
+            (true, false) => col![button(Note::SetPane(1)), listed],
+            _ => listed,
+        }
     }
 
     fn run(&mut self, command: Note, cx: &mut Cx<Notes>) {
@@ -294,6 +304,10 @@ impl Component for Notes {
                 self.ids = kept.copied().collect();
             }
             Note::Pick(id) => self.selection.select(id),
+            Note::PickUnderHeading(id) => {
+                self.selection.select(id);
+                self.headed = true;
+            }
             Note::Add => {
                 let next = self.ids.len() as u32 + 1;
                 self.ids = self.ids.iter().copied().chain([next]).collect();
@@ -873,6 +887,50 @@ fn the_keyboard_s_row_is_its_own_again_once_the_app_unfolds_its_section() {
 }
 
 #[test]
+fn a_row_in_a_section_the_app_folded_is_not_moved() {
+    let options = Options {
+        sections: true,
+        collapsible: true,
+        app_folds: true,
+        reorders: true,
+        ..Options::default()
+    };
+    let mut app = showing(30, options);
+    app.click(Role::ListItem, "Note 5");
+    // Alt with an arrow moves what is selected, or else the keyboard's row.
+    app.press("Ctrl+Space");
+    assert_eq!(selected(&mut app), [0; 0]);
+    app.press("Alt+Down");
+    assert_eq!(held().moved.len(), 1);
+    app.run(Note::Folded(Keys::from([0])));
+    app.press("Alt+Down");
+    assert_eq!(held().moved.len(), 1, "a note the person does not see moved");
+}
+
+#[test]
+fn the_arrows_start_from_what_the_app_selects_as_the_list_takes_another_place() {
+    let mut app = showing(100, Options { button: true, ..Options::default() });
+    app.click(Role::ListItem, "Note 5");
+    app.run(Note::PickUnderHeading(40));
+    app.expect(Role::Label, "Found");
+    app.press("Down");
+    assert_eq!(selected(&mut app), [41]);
+}
+
+#[test]
+fn the_keyboard_s_row_stays_when_the_first_selected_item_is_removed() {
+    let mut app = showing(100, Options::default());
+    app.click(Role::ListItem, "Note 9");
+    app.click_with(Role::ListItem, "Note 3", Modifiers::CTRL);
+    app.press("Ctrl+Down");
+    app.run(Note::Hide(3));
+    app.settle();
+    assert_eq!(selected(&mut app), [9]);
+    app.press("Down");
+    assert_eq!(selected(&mut app), [5], "on from Note 4, where the person left the keyboard");
+}
+
+#[test]
 fn the_keyboard_goes_to_the_last_row_when_the_last_one_is_removed() {
     let mut app = showing(5, Options::default());
     app.click(Role::ListItem, "Note 5");
@@ -1144,6 +1202,11 @@ fn a_million_items_changed_under_a_selection_cost_work_for_the_change_alone() {
     // that changed, not by comparing the items one by one.
     let [hashes, comparisons, clones] = work(&mut app, Many::Replace(999_990));
     assert!(hashes + comparisons + clones < 6_000, "a replacement near the end");
+    // The keyboard's own row, 4, goes: the one below, 5, takes its place.
+    app.press("Ctrl+Up");
+    let [hashes, comparisons, clones] = work(&mut app, Many::Remove(5));
+    assert!(hashes + comparisons + clones < 6_000, "{hashes} {comparisons} {clones}");
+    app.expect_none(Role::ListItem, "Item 4");
     // The selection lost 7, and the keyboard's row stayed with 5 as the
     // items moved, so Shift+Down extends from it to 6.
     app.expect_none(Role::ListItem, "Item 7");
@@ -1151,7 +1214,7 @@ fn a_million_items_changed_under_a_selection_cost_work_for_the_change_alone() {
     let selected =
         |app: &mut TestApp, id: u32| app.find(Role::ListItem, &format!("Item {id}")).is_selected();
     assert!(selected(&mut app, 5) && selected(&mut app, 6));
-    assert!(!selected(&mut app, 4) && !selected(&mut app, 8));
+    assert!(!selected(&mut app, 3) && !selected(&mut app, 8));
     // Shift's extension looked every key up once; a view made again over
     // the same items shares that, and copies none of it.
     let [hashes, comparisons, clones] = work(&mut app, Many::Touch);

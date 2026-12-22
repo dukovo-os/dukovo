@@ -72,6 +72,21 @@ fn pasting_goes_in_as_one_line() {
 }
 
 #[test]
+fn a_paste_cut_short_that_begins_with_a_mark_says_so_under_the_field() {
+    let mut app = account();
+    typed(&mut app, "e");
+    let tall =
+        |app: &mut TestApp| app.find(Role::PasswordField, "Password").place().expect("it shows")[3];
+    let plain = tall(&mut app);
+    // The mark joins the letter before it, so the dots are counted anew.
+    app.set_clipboard(&ClipboardData::text(format!("\u{301}{}", "b".repeat(100_000))));
+    app.paste();
+    app.settle();
+    assert!(last_sent().expose_secret().starts_with("e\u{301}b"));
+    assert!(tall(&mut app) > plain, "nothing says that a part was left out");
+}
+
+#[test]
 fn copying_and_cutting_never_reach_the_clipboard() {
     let mut app = account();
     typed(&mut app, "hunter2");
