@@ -1,0 +1,59 @@
+SPDX-FileCopyrightText: the SimpleCSS Authors
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+
+simplecss finds the end of each value by an error, and counts the lines
+and columns of the text up to it for that error, which it then drops. So
+a style sheet of a megabyte took minutes. This gives an error the byte it
+is at in place of its line and column.
+
+diff -ruN a/src/stream.rs b/src/stream.rs
+--- a/src/stream.rs
++++ b/src/stream.rs
+@@ -277,41 +277,17 @@
+         Ok(())
+     }
+ 
+-    #[inline(never)]
++    /// The position as one row of bytes. A value's end is found by an error
++    /// that is dropped again, so counting the rows up to it each time takes
++    /// time that grows as the square of the text.
+     pub fn gen_text_pos(&self) -> TextPos {
+-        let row = Self::calc_curr_row(self.text, self.pos);
+-        let col = Self::calc_curr_col(self.text, self.pos);
+-        TextPos::new(row, col)
++        let col = u32::try_from(self.pos + 1).unwrap_or(u32::MAX);
++        TextPos::new(1, col)
+     }
+ 
+-    #[inline(never)]
+     pub fn gen_text_pos_from(&self, pos: usize) -> TextPos {
+         let mut s = *self;
+         s.pos = core::cmp::min(pos, self.text.len());
+         s.gen_text_pos()
+     }
+-
+-    fn calc_curr_row(text: &str, end: usize) -> u32 {
+-        let mut row = 1;
+-        for c in &text.as_bytes()[..end] {
+-            if *c == b'\n' {
+-                row += 1;
+-            }
+-        }
+-
+-        row
+-    }
+-
+-    fn calc_curr_col(text: &str, end: usize) -> u32 {
+-        let mut col = 1;
+-        for c in text[..end].chars().rev() {
+-            if c == '\n' {
+-                break;
+-            } else {
+-                col += 1;
+-            }
+-        }
+-
+-        col
+-    }
+ }

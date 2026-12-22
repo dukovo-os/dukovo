@@ -17,6 +17,10 @@
 
 use std::collections::HashMap;
 
+mod cost;
+
+pub(super) use cost::affordable;
+
 /// The most bytes an SVG's entity references may expand to, far more than
 /// the namespaces some editors declare as entities.
 pub(super) const ENTITY_BYTES: usize = 1 << 20;

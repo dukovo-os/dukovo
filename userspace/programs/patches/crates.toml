@@ -38,3 +38,21 @@ name = "smithay"
 version = "0.7.0"
 sha256 = "740cea6927892bc182d5bf70c8f79806c8bc9f68f2fb96e55a30be171b63af98"
 license = "MIT"
+
+# The SVG reader of resvg, which draws DukUI's pictures and windowd's
+# pointers. The patch bounds what a small file may become: masks, clip
+# paths, patterns and markers that each use the next, and what `use` reads
+# or copies again for each element, all count against its most elements.
+[[crate]]
+name = "usvg"
+version = "0.50.0"
+sha256 = "bdb896f04730b97805bbc3191fc57e4bf03face0f14577dd42e783c4d8c98802"
+license = "Apache-2.0 OR MIT"
+
+# The CSS reader of usvg. The patch has it read a style sheet in time that
+# grows with the sheet and not with its square.
+[[crate]]
+name = "simplecss"
+version = "0.2.2"
+sha256 = "7a9c6883ca9c3c7c90e888de77b7a5c849c779d25d74a1269b0218b14e8b136c"
+license = "Apache-2.0 OR MIT"

@@ -385,9 +385,15 @@ fn frames_of_a_still_window(reach: u32) -> usize {
     };
     let mut runtime = Runtime::for_test("2026-12-18T12:00:00Z");
     let root = runtime.open_root(Rows);
-    let mut host =
-        AppHost::open_for_test(Headless::default(), runtime, root, options, Shared::for_tests(), clock)
-            .unwrap();
+    let mut host = AppHost::open_for_test(
+        Headless::default(),
+        runtime,
+        root,
+        options,
+        Shared::for_tests(),
+        clock,
+    )
+    .unwrap();
     host.windows[0].handed = Some(Vec::new());
     let mut composer: Option<Composer> = None;
     let mut frames = 0;

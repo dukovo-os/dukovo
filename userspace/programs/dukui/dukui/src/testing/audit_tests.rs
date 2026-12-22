@@ -82,9 +82,10 @@ impl Commands for X {
             X::Ask => Text::verbatim("Ask"),
             X::Done => Text::verbatim("Done"),
             X::Say(_) => Text::verbatim("Say"),
-            X::Open(_) => {
-                Text::message_in("x-open", "x-open = Share\n    .tooltip = Share this with others\n")
-            }
+            X::Open(_) => Text::message_in(
+                "x-open",
+                "x-open = Share\n    .tooltip = Share this with others\n",
+            ),
             X::Day(_) => Text::verbatim("Day"),
             X::Locked => Text::verbatim("Locked"),
             X::Ran(id) => Text::verbatim(id),
@@ -184,8 +185,7 @@ fn press_button(pressed: bool) -> PointerKind {
 #[test]
 fn audit_h1_a_popover_opened_by_key_under_its_tooltip_grabs() {
     let mut app = showing(|any| {
-        col![popover_button(any.open, X::Open, || col![button(X::Done)])]
-            .into_element()
+        col![popover_button(any.open, X::Open, || col![button(X::Done)])].into_element()
     });
     app.press("Tab");
     app.advance(MS(700));
@@ -244,8 +244,9 @@ fn audit_h3_the_focus_goes_back_to_the_button_that_opened_the_dialog() {
 }
 
 fn field_and_dialog(any: &Any) -> Element<X> {
-    let asks =
-        any.asking.then(|| dialog(text(Text::verbatim("Sure?"))).button(X::Done).on_cancel(X::Done));
+    let asks = any
+        .asking
+        .then(|| dialog(text(Text::verbatim("Sure?"))).button(X::Done).on_cancel(X::Done));
     col![button(X::Ask), text_field(&any.said, X::Say).id("field")].into_element().dialog(asks)
 }
 
@@ -363,9 +364,8 @@ fn audit_t6_the_keyboard_stays_near_a_row_that_was_removed() {
 
 #[test]
 fn audit_c5_a_calendar_whose_command_is_unavailable_reads_as_disabled() {
-    let mut app = showing(|_| {
-        col![calendar(Date::new(2026, 12, 9).expect("a day"), X::Day)].into_element()
-    });
+    let mut app =
+        showing(|_| col![calendar(Date::new(2026, 12, 9).expect("a day"), X::Day)].into_element());
     app.run(X::Open(true));
     app.settle();
     let enabled = app.find(Role::Grid, "December 2026").is_enabled();
@@ -375,8 +375,11 @@ fn audit_c5_a_calendar_whose_command_is_unavailable_reads_as_disabled() {
 #[test]
 fn audit_c11_an_unavailable_split_button_reads_as_disabled_with_its_reason() {
     let mut app = showing(|_| {
-        col![split_button(X::Locked, crate::menu![Text::verbatim("More"), crate::menu::item(X::Done)])]
-            .into_element()
+        col![split_button(
+            X::Locked,
+            crate::menu![Text::verbatim("More"), crate::menu::item(X::Done)]
+        )]
+        .into_element()
     });
     assert_eq!(app.find(Role::PopupButton, "Locked").reason(), "It is locked");
 }
@@ -385,7 +388,11 @@ fn audit_c11_an_unavailable_split_button_reads_as_disabled_with_its_reason() {
 fn audit_c1_a_menu_rebuilt_while_open_keeps_the_focus_on_its_item() {
     fn menu(any: &Any) -> crate::menu::ContextMenu<X> {
         let more = any.open.then(|| crate::menu::item(X::Ran("x.first")));
-        crate::context_menu![more, crate::menu::item(X::Ran("x.a")), crate::menu::item(X::Ran("x.b"))]
+        crate::context_menu![
+            more,
+            crate::menu::item(X::Ran("x.a")),
+            crate::menu::item(X::Ran("x.b"))
+        ]
     }
     let mut app = showing(|_| col![button(X::Done).context_menu(menu)].into_element());
     app.right_click(Role::Button, "Done");
@@ -484,7 +491,8 @@ fn audit_h8_typing_in_a_dialog_keeps_its_order() {
 #[test]
 fn audit_h8_typing_in_a_popover_keeps_its_order() {
     let mut app = showing(|any| {
-        col![button(X::Ask).popover(any.asking, |_| X::Done, || field_with_copy(any))].into_element()
+        col![button(X::Ask).popover(any.asking, |_| X::Done, || field_with_copy(any))]
+            .into_element()
     });
     app.click(Role::Button, "Ask");
     app.settle();

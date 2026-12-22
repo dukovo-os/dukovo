@@ -181,6 +181,16 @@ pub enum Change {
         /// Its value.
         value: f64,
     },
+    /// A property moved at once with the motion it is in, which goes on as
+    /// far and as fast, as when a scroll's content grows above its view.
+    Shift {
+        /// The layer.
+        layer: LayerId,
+        /// The property.
+        property: Property,
+        /// How far it moves.
+        by: f64,
+    },
     /// The order layers are drawn in, bottom first; a layer not in it is
     /// not drawn until a later order names it. A layer made after the
     /// order goes on top. A layer in another is drawn with that one, just
@@ -298,6 +308,13 @@ impl Layer {
         let moving = &mut self.moving[property as usize];
         *moving = Moving::still(value, moving.settle());
         self.values[property as usize] = value;
+    }
+
+    /// Moves `property` and its motion `by` at once.
+    pub(crate) fn shift(&mut self, property: Property, by: f64) {
+        let moving = &mut self.moving[property as usize];
+        *moving = moving.shifted(by);
+        self.values[property as usize] += by;
     }
 
     /// Samples every property at `time`, starting the motions no frame has

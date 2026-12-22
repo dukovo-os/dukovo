@@ -148,12 +148,19 @@ impl Kinetic {
         Some(here)
     }
 
-    /// The content moved `by` under the fingers, as when the render thread
-    /// stopped a coast elsewhere than this reckoned: they go on from there.
+    /// The content moved `by` under the fingers or the motion that runs, as
+    /// when the render thread stopped a coast elsewhere than this reckoned:
+    /// they go on from there.
     pub(crate) fn shift(&mut self, by: f64) {
         if let Some(finger) = &mut self.finger {
             *finger += by;
         }
+        self.motion = self.motion.map(|motion| motion.shifted(by));
+    }
+
+    /// Where the motion that runs comes to rest.
+    pub(crate) fn target(&self) -> Option<f64> {
+        self.motion.map(|motion| motion.target())
     }
 
     /// The motion came to rest: the render thread said so.

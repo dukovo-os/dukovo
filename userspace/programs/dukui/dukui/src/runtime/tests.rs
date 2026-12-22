@@ -1298,7 +1298,6 @@ struct Folding {
 enum FoldCommand {
     Show(bool),
     Name(&'static str),
-    Apart,
 }
 
 impl Commands for FoldCommand {
@@ -1318,11 +1317,10 @@ impl Component for Folding {
         boxed("fold", self.shown.then(|| part!(self.leaf).into_element()).into_iter().collect())
     }
 
-    fn run(&mut self, command: FoldCommand, cx: &mut Cx<Folding>) {
+    fn run(&mut self, command: FoldCommand, _cx: &mut Cx<Folding>) {
         match command {
             FoldCommand::Show(shown) => self.shown = shown,
             FoldCommand::Name(name) => self.leaf.name = name,
-            FoldCommand::Apart => cx.run_apart(FoldCommand::Show(false)),
         }
     }
 }
@@ -1330,8 +1328,7 @@ impl Component for Folding {
 #[test]
 fn audit_r1_a_part_shown_again_shows_what_its_holder_set_while_it_was_hidden() {
     let mut runtime = Runtime::for_test(NOW);
-    let window =
-        runtime.open_root(Folding { leaf: Part::new(Leaf { name: "old" }), shown: true });
+    let window = runtime.open_root(Folding { leaf: Part::new(Leaf { name: "old" }), shown: true });
     runtime.run_until_idle();
     take_trace();
     for command in [FoldCommand::Show(false), FoldCommand::Name("new"), FoldCommand::Show(true)] {

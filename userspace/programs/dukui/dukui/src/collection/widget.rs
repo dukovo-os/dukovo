@@ -312,7 +312,12 @@ impl ListWidget {
             && let Some(entry) = self.find_since(&key, was)
             && let Some(at) = self.entries.index_of(entry)
         {
-            self.offset = self.entries.top(at) + within;
+            let before = self.offset;
+            self.move_to(self.entries.top(at) + within);
+            // Until the rows are measured the end counts as far below the
+            // view as it was, so items added or dropped above neither take
+            // a list to its end nor away from it.
+            self.limit = (self.limit + self.offset - before).max(0.0);
         }
         // A row that takes the place of the keyboard's, as after Delete,
         // takes the keyboard without being selected, so the next arrow
@@ -580,8 +585,16 @@ impl ListWidget {
             return false;
         }
         self.coasting.rested();
-        self.offset = wanted;
+        self.move_to(wanted);
         true
+    }
+
+    /// Moves the scroll to `offset`, or the rows under it so that they show
+    /// there, by other means than the fingers, which go on from there, as a
+    /// coast does.
+    fn move_to(&mut self, offset: f64) {
+        self.coasting.shifted(offset - self.offset);
+        self.offset = offset;
     }
 
     /// Scrolls so `entry` shows. Returns whether it moved.
@@ -678,13 +691,17 @@ impl ListWidget {
                 break;
             }
         }
-        self.limit = (self.entries.total() - view).max(0.0);
+        let limit = (self.entries.total() - view).max(0.0);
+        let grown = limit - self.limit;
+        self.limit = limit;
         if at_end {
-            self.offset = self.limit;
+            // A stretch past the end stays as far past it.
+            let past = if self.coasting.active() { self.offset + grown } else { limit };
+            self.move_to(past);
         } else if let Some((entry, within)) = top
             && let Some(at) = self.entries.index_of(entry)
         {
-            self.offset = self.entries.top(at) + within;
+            self.move_to(self.entries.top(at) + within);
         }
         if !self.coasting.active() {
             self.offset = self.offset.clamp(0.0, self.limit);
@@ -806,7 +823,7 @@ impl AnyWidget for ListWidget {
         self.viewport = Size::new(width, height);
         if let Some(edge) = self.moving_to.take() {
             self.coasting.rested();
-            self.offset = if edge == Edge::Top { 0.0 } else { self.limit };
+            self.move_to(if edge == Edge::Top { 0.0 } else { self.limit });
         }
         self.reveal_asked();
         self.place_rows(cx, (width - self.track - self.index_room()).max(0.0));

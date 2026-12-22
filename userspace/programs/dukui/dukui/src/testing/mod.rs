@@ -35,11 +35,11 @@
 //! `standin.rs` is the stand-in for Mail's window that the nightly speed
 //! report resizes.
 
-#[cfg(test)]
-mod audit_tests;
 mod app;
 #[cfg(test)]
 mod app_host_tests;
+#[cfg(test)]
+mod audit_tests;
 mod check;
 mod clipboard;
 mod drag;

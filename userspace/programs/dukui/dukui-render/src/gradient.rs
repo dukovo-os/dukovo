@@ -72,7 +72,8 @@ impl Gradient {
         let stops = stops
             .iter()
             .map(|&(offset, color)| {
-                floor = offset.clamp(floor, 1.0);
+                // A NaN sits at the stop before it, and never becomes the next one's floor.
+                floor = if offset.is_nan() { floor } else { offset.clamp(floor, 1.0) };
                 (floor, color)
             })
             .collect();
@@ -251,19 +252,16 @@ mod tests {
     }
 
     #[test]
-    fn no_stops_give_no_ramp() {
-        assert!(Gradient::linear(ORIGIN, ORIGIN, []).ramp().is_empty());
+    fn a_stop_whose_offset_is_not_a_number_sits_at_the_one_before_it() {
+        let (red, blue) = (Color::rgb8(255, 0, 0), Color::rgb8(0, 0, 255));
+        let stops = [(f64::NAN, red), (0.5, blue), (f64::NAN, red), (1.0, blue)];
+        let gradient = Gradient::linear(ORIGIN, ORIGIN, stops);
+        let offsets: Vec<f64> = gradient.stops.iter().map(|(offset, _)| *offset).collect();
+        assert_eq!(offsets, [0.0, 0.5, 0.5, 1.0]);
     }
-}
-
-#[cfg(test)]
-mod audit_tests {
-    use super::*;
 
     #[test]
-    fn audit_d2_a_stop_that_is_not_a_number_does_not_panic() {
-        let color = crate::color::Color::rgb8(0, 0, 0);
-        let stops = [(f64::NAN, color), (1.0, color)];
-        let _ = Gradient::linear(Point::new(0.0, 0.0), Point::new(1.0, 1.0), stops);
+    fn no_stops_give_no_ramp() {
+        assert!(Gradient::linear(ORIGIN, ORIGIN, []).ramp().is_empty());
     }
 }

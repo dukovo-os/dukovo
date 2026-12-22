@@ -433,6 +433,12 @@ impl Moving {
         Moving { settle, ..self }
     }
 
+    /// The same motion `by` further on, from its start to its target.
+    #[must_use]
+    pub fn shifted(self, by: f64) -> Moving {
+        Moving { from: self.from + by, target: self.target + by, ..self }
+    }
+
     /// The value the motion moves toward.
     #[must_use]
     pub fn target(&self) -> f64 {

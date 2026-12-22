@@ -430,6 +430,7 @@ impl ScrollWidget {
 
     /// Moves to `edge` along an axis the scroll runs on.
     fn go_to(&mut self, edge: Edge) {
+        let was = self.offset.y;
         match edge {
             Edge::Top => self.offset.y = 0.0,
             Edge::Bottom => self.offset.y = self.limit.y,
@@ -438,6 +439,8 @@ impl ScrollWidget {
         }
         if matches!(edge, Edge::Top | Edge::Bottom) {
             self.coasting.rested();
+            // The fingers on the touchpad go on from there.
+            self.coasting.shifted(self.offset.y - was);
         }
     }
 

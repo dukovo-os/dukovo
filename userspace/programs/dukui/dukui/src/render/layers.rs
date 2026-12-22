@@ -78,6 +78,9 @@ pub(crate) enum Scrolled {
     /// It stops where the render thread has it, as a new touch stops a
     /// coast.
     Stopped,
+    /// The rows that show moved this far down the content while the render
+    /// thread moves it, which goes on from there.
+    Shifted(f64),
 }
 
 /// A layer that follows a list's scroll.
@@ -270,11 +273,17 @@ impl Layering {
                 value: layer.offset,
             });
         }
-        if layer.scroll != Scrolled::Kept {
+        // A shift leaves the motion that was told before as the latest one.
+        if !matches!(layer.scroll, Scrolled::Kept | Scrolled::Shifted(_)) {
             kept.told = self.frame;
         }
         match layer.scroll {
             Scrolled::Kept => {}
+            // A layer just made starts at the offset, the shift with it.
+            Scrolled::Shifted(_) if made => {}
+            Scrolled::Shifted(by) => {
+                changes.push(Change::Shift { layer: list, property: Property::Scroll, by });
+            }
             Scrolled::Jumped(value) => {
                 changes.push(Change::Jump { layer: list, property: Property::Scroll, value });
             }
@@ -592,6 +601,7 @@ mod tests {
                 Change::Remove(_) => "remove",
                 Change::Animate { .. } => "animate",
                 Change::Jump { .. } => "jump",
+                Change::Shift { .. } => "shift",
                 Change::Order(_) => "order",
             })
             .collect()
@@ -665,6 +675,21 @@ mod tests {
             scrolls.as_slice(),
             [Change::Jump { value, .. }, Change::Animate { .. }] if *value == 130.0
         ));
+    }
+
+    #[test]
+    fn rows_that_moved_under_a_coast_shift_it_and_leave_its_arrival_awaited() {
+        let mut layering = Layering::default();
+        let scenes = (scene(), scene());
+        let made = layering.changes(vec![list(7, &scenes, Scrolled::Shifted(12.0))], Vec::new());
+        assert!(!kinds(&made).contains(&"shift"), "a layer just made starts where it is");
+        layering.changes(vec![list(7, &scenes, Scrolled::Stopped)], Vec::new());
+        let shifted = layering.changes(vec![list(7, &scenes, Scrolled::Shifted(12.0))], Vec::new());
+        assert!(matches!(
+            shifted.as_slice(),
+            [Change::Shift { layer: LayerId(1), property: Property::Scroll, by }] if *by == 12.0
+        ));
+        assert_eq!(layering.scroll_arrived(LayerId(1), 2), Some(7), "the motion told before it");
     }
 
     #[test]

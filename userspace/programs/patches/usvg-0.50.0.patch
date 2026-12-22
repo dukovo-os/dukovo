@@ -1,0 +1,612 @@
+SPDX-FileCopyrightText: the Resvg Authors
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+
+usvg refuses a file of more than a million elements, but converts a
+mask, a clip path, a pattern or a marker again for each element that uses
+it, with all that it uses in turn, or walks what it converted once for
+each. So sixty masks that each use the next one twice, in seven kilobytes,
+never ended and took all the memory there was, and ten thousand that each
+use the next one once overflowed the stack. A few kilobytes of `use` did
+nearly as much with a gradient of many stops, a long attribute, a text or
+a style sheet, all of them read or copied again for each element.
+
+This counts an element each time it is used, with the bytes of its
+attributes and text, its stops and dashes, and the CSS rules it is matched
+against, all against the same million. It holds what is converted to the
+depth that the elements are held to, and leaves out a value of more than
+four kilobytes where it could be inherited. What only the `text`
+feature uses is compiled with it alone, so that builds without it warn
+of nothing.
+
+diff -ruN a/src/parser/clippath.rs b/src/parser/clippath.rs
+--- a/src/parser/clippath.rs
++++ b/src/parser/clippath.rs
+@@ -19,9 +19,6 @@
+         return None;
+     }
+ 
+-    // The whole clip path should be ignored when a transform is invalid.
+-    let mut transform = resolve_clip_path_transform(node, state)?;
+-
+     let units = node
+         .attribute(AId::ClipPathUnits)
+         .unwrap_or(Units::UserSpaceOnUse);
+@@ -34,10 +31,29 @@
+     let cacheable = units == Units::UserSpaceOnUse;
+     if cacheable {
+         if let Some(clip) = cache.clip_paths.get(node.element_id()) {
+-            return Some(clip.clone());
++            let clip = clip.clone();
++            cache.definition_again(node.element_id());
++            return Some(clip);
+         }
+     }
+ 
++    cache.definition(node, converter::DEFINITION, state.opt, |cache| {
++        convert_new(node, state, units, object_bbox, cache)
++    })
++}
++
++fn convert_new(
++    node: SvgNode,
++    state: &converter::State,
++    units: Units,
++    object_bbox: &dyn Fn() -> Option<NonZeroRect>,
++    cache: &mut converter::Cache,
++) -> Option<Arc<ClipPath>> {
++    let cacheable = units == Units::UserSpaceOnUse;
++
++    // The whole clip path should be ignored when a transform is invalid.
++    let mut transform = resolve_clip_path_transform(node, state)?;
++
+     if units == Units::ObjectBoundingBox {
+         let object_bbox = match object_bbox() {
+             Some(v) => v,
+diff -ruN a/src/parser/converter.rs b/src/parser/converter.rs
+--- a/src/parser/converter.rs
++++ b/src/parser/converter.rs
+@@ -36,6 +36,21 @@
+     pub(crate) opt: &'a Options<'a>,
+ }
+ 
++/// The most elements a document may become. An element counts each time it
++/// is used, as the content of a mask is by each element with that mask.
++pub(crate) const MAX_ELEMENTS: usize = 1_000_000;
++
++/// How many bytes of an element's attributes, or of a text, count as one
++/// more element.
++pub(crate) const BYTES_AN_ELEMENT: usize = 64;
++
++/// How many elements the use of a clip path, a mask, a filter or a pattern
++/// counts as, on top of those in it: each use may become one of its own.
++pub(crate) const DEFINITION: usize = 16;
++
++/// How many elements the use of a gradient counts as, on top of its stops.
++pub(crate) const GRADIENT: usize = 4;
++
+ pub struct Cache<'a> {
+     #[cfg(feature = "text")]
+     pub(crate) fonts: crate::text::cache::FontCache,
+@@ -48,11 +63,20 @@
+     /// Generated IDs must not collide with the IDs of this document's elements.
+     svg_doc: &'a svgtree::Document<'a>,
+ 
++    /// How many elements were converted.
++    converted: usize,
++    /// How deep the element being converted is in others, those that refer
++    /// to the definition it is in among them.
++    depth: u32,
++    /// How many elements each converted definition counted as, by its ID.
++    definitions: HashMap<String, usize>,
++
+     // used for ID generation
+     linear_gradient_index: usize,
+     radial_gradient_index: usize,
+     pattern_index: usize,
+     clip_path_index: usize,
++    #[cfg(feature = "text")]
+     text_path_index: usize,
+     mask_index: usize,
+     filter_index: usize,
+@@ -60,6 +84,64 @@
+ }
+ 
+ impl<'a> Cache<'a> {
++    /// Counts `elements` more. Returns whether the document stays within
++    /// [`MAX_ELEMENTS`]; past it, nothing more is converted.
++    pub(crate) fn count(&mut self, elements: usize) -> bool {
++        self.converted = self.converted.saturating_add(elements);
++        self.converted <= MAX_ELEMENTS
++    }
++
++    /// Counts the element `node` with its attributes.
++    pub(crate) fn count_node(&mut self, node: SvgNode) -> bool {
++        let bytes: usize = node.attributes().iter().map(|a| a.value.len()).sum();
++        self.count(1 + bytes / BYTES_AN_ELEMENT)
++    }
++
++    /// Runs `convert` for `node`, an element or a definition, one deeper
++    /// than what it is converted for. Returns `None` for a node too deep
++    /// and past the most elements.
++    fn deeper<T>(
++        &mut self,
++        node: SvgNode,
++        opt: &Options,
++        convert: impl FnOnce(&mut Self) -> Option<T>,
++    ) -> Option<T> {
++        if self.depth > opt.max_depth {
++            self.converted = usize::MAX;
++        }
++        if !self.count_node(node) {
++            return None;
++        }
++        self.depth += 1;
++        let converted = convert(self);
++        self.depth -= 1;
++        converted
++    }
++
++    /// Runs `convert` for the definition `node`, which counts as `elements`
++    /// on top of those in it, and remembers how many that makes.
++    pub(crate) fn definition<T>(
++        &mut self,
++        node: SvgNode,
++        elements: usize,
++        opt: &Options,
++        convert: impl FnOnce(&mut Self) -> Option<T>,
++    ) -> Option<T> {
++        let before = self.converted;
++        self.count(elements);
++        let converted = self.deeper(node, opt, convert);
++        self.definitions
++            .insert(node.element_id().to_string(), self.converted - before);
++        converted
++    }
++
++    /// Counts the definition with the ID `id` once more, for another use of
++    /// what it was converted to.
++    pub(crate) fn definition_again(&mut self, id: &str) {
++        let elements = self.definitions.get(id).copied();
++        self.count(elements.unwrap_or(DEFINITION));
++    }
++
+     pub(crate) fn new(
+         svg_doc: &'a svgtree::Document<'a>,
+         #[cfg(feature = "text")] fontdb: Arc<Database>,
+@@ -74,10 +156,14 @@
+             paint: HashMap::new(),
+ 
+             svg_doc,
++            converted: 0,
++            depth: 0,
++            definitions: HashMap::new(),
+             linear_gradient_index: 0,
+             radial_gradient_index: 0,
+             pattern_index: 0,
+             clip_path_index: 0,
++            #[cfg(feature = "text")]
+             text_path_index: 0,
+             mask_index: 0,
+             filter_index: 0,
+@@ -117,6 +203,9 @@
+     }
+ 
+     pub(crate) fn gen_clip_path_id(&mut self) -> NonEmptyString {
++        // Made for one use alone, as a marker's is.
++        self.count(DEFINITION);
++
+         loop {
+             self.clip_path_index += 1;
+             let new_id = format!("clipPath{}", self.clip_path_index);
+@@ -126,6 +215,7 @@
+         }
+     }
+ 
++    #[cfg(feature = "text")]
+     pub(crate) fn gen_text_path_id(&mut self) -> NonEmptyString {
+         loop {
+             self.text_path_index += 1;
+@@ -363,6 +453,10 @@
+         tree.root.children.push(Node::Group(Box::new(g)));
+     }
+ 
++    if cache.converted > MAX_ELEMENTS {
++        return Err(Error::ElementsLimitReached);
++    }
++
+     // Clear cache to make sure that all `Arc<T>` objects have a single strong reference.
+     cache.clip_paths.clear();
+     cache.masks.clear();
+@@ -516,6 +610,13 @@
+ 
+ #[inline(never)]
+ pub(crate) fn convert_element(node: SvgNode, state: &State, cache: &mut Cache, parent: &mut Group) {
++    cache.deeper(node, state.opt, |cache| {
++        convert_counted_element(node, state, cache, parent);
++        Some(())
++    });
++}
++
++fn convert_counted_element(node: SvgNode, state: &State, cache: &mut Cache, parent: &mut Group) {
+     let tag_name = match node.tag_name() {
+         Some(v) => v,
+         None => return,
+@@ -612,6 +713,10 @@
+     parent: &mut Group,
+ ) {
+     for node in clip_node.children() {
++        if !cache.count_node(node) {
++            return;
++        }
++
+         let tag_name = match node.tag_name() {
+             Some(v) => v,
+             None => continue,
+@@ -827,6 +932,8 @@
+     let has_bbox = tiny_skia_path.bounds().width() > 0.0 && tiny_skia_path.bounds().height() > 0.0;
+     let mut fill = super::style::resolve_fill(node, has_bbox, state, cache);
+     let mut stroke = super::style::resolve_stroke(node, has_bbox, state, cache);
++    let dashes = stroke.as_ref().and_then(|s| s.dasharray.as_ref());
++    cache.count(dashes.map_or(0, Vec::len));
+     let visibility: Visibility = node.find_attribute(AId::Visibility).unwrap_or_default();
+     let mut visible = visibility == Visibility::Visible;
+     let rendering_mode: ShapeRendering = node
+diff -ruN a/src/parser/filter.rs b/src/parser/filter.rs
+--- a/src/parser/filter.rs
++++ b/src/parser/filter.rs
+@@ -46,6 +46,8 @@
+ 
+     let create_base_filter_func =
+         |kind, filters: &mut Vec<Arc<Filter>>, cache: &mut converter::Cache| {
++            cache.count(1);
++
+             // Filter functions, unlike `filter` elements, do not have a filter region.
+             // We're currently do not support an unlimited region, so we simply use a fairly large one.
+             // This if far from ideal, but good for now.
+@@ -177,10 +179,31 @@
+     let cacheable = units == Units::UserSpaceOnUse && primitive_units == Units::UserSpaceOnUse;
+     if cacheable {
+         if let Some(filter) = cache.filters.get(node.element_id()) {
+-            return Ok(Some(filter.clone()));
++            let filter = filter.clone();
++            cache.definition_again(node.element_id());
++            return Ok(Some(filter));
+         }
+     }
+ 
++    // A filter that is not converted is an error, past the limits too.
++    cache
++        .definition(node, converter::DEFINITION, state.opt, |cache| {
++            convert_new(node, state, units, primitive_units, object_bbox, cache).ok()
++        })
++        .ok_or(())
++        .map(Some)
++}
++
++fn convert_new(
++    node: SvgNode,
++    state: &converter::State,
++    units: Units,
++    primitive_units: Units,
++    object_bbox: Option<NonZeroRect>,
++    cache: &mut converter::Cache,
++) -> Result<Arc<Filter>, ()> {
++    let cacheable = units == Units::UserSpaceOnUse && primitive_units == Units::UserSpaceOnUse;
++
+     let rect = NonZeroRect::from_xywh(
+         resolve_number(
+             node,
+@@ -261,7 +284,7 @@
+ 
+     cache.filters.insert(id_copy, filter.clone());
+ 
+-    Ok(Some(filter))
++    Ok(filter)
+ }
+ 
+ fn find_filter_with_primitives<'a>(node: SvgNode<'a, 'a>) -> Option<SvgNode<'a, 'a>> {
+@@ -315,6 +338,10 @@
+     };
+ 
+     for child in filter.children() {
++        if !child.descendants().all(|node| cache.count_node(node)) {
++            break;
++        }
++
+         let tag_name = match child.tag_name() {
+             Some(v) => v,
+             None => continue,
+diff -ruN a/src/parser/mask.rs b/src/parser/mask.rs
+--- a/src/parser/mask.rs
++++ b/src/parser/mask.rs
+@@ -36,10 +36,27 @@
+     let cacheable = units == Units::UserSpaceOnUse && content_units == Units::UserSpaceOnUse;
+     if cacheable {
+         if let Some(mask) = cache.masks.get(node.element_id()) {
+-            return Some(mask.clone());
++            let mask = mask.clone();
++            cache.definition_again(node.element_id());
++            return Some(mask);
+         }
+     }
+ 
++    cache.definition(node, converter::DEFINITION, state.opt, |cache| {
++        convert_new(node, state, units, content_units, object_bbox, cache)
++    })
++}
++
++fn convert_new(
++    node: SvgNode,
++    state: &converter::State,
++    units: Units,
++    content_units: Units,
++    object_bbox: &dyn Fn() -> Option<NonZeroRect>,
++    cache: &mut converter::Cache,
++) -> Option<Arc<Mask>> {
++    let cacheable = units == Units::UserSpaceOnUse && content_units == Units::UserSpaceOnUse;
++
+     let rect = NonZeroRect::from_xywh(
+         node.convert_length(AId::X, units, state, Length::new(-10.0, Unit::Percent)),
+         node.convert_length(AId::Y, units, state, Length::new(-10.0, Unit::Percent)),
+diff -ruN a/src/parser/paint_server.rs b/src/parser/paint_server.rs
+--- a/src/parser/paint_server.rs
++++ b/src/parser/paint_server.rs
+@@ -23,16 +23,24 @@
+ ) -> Option<ServerOrColor> {
+     // Check for existing.
+     if let Some(paint) = cache.paint.get(node.element_id()) {
+-        return Some(ServerOrColor::Server(paint.clone()));
++        let paint = paint.clone();
++        cache.definition_again(node.element_id());
++        return Some(ServerOrColor::Server(paint));
+     }
+ 
+     // Unwrap is safe, because we already checked for is_paint_server().
+-    let paint = match node.tag_name().unwrap() {
+-        EId::LinearGradient => convert_linear(node, state),
+-        EId::RadialGradient => convert_radial(node, state),
++    let tag_name = node.tag_name().unwrap();
++    let elements = if tag_name == EId::Pattern {
++        converter::DEFINITION
++    } else {
++        converter::GRADIENT
++    };
++    let paint = cache.definition(node, elements, state.opt, |cache| match tag_name {
++        EId::LinearGradient => convert_linear(node, state, cache),
++        EId::RadialGradient => convert_radial(node, state, cache),
+         EId::Pattern => convert_pattern(node, state, cache),
+         _ => unreachable!(),
+-    };
++    });
+ 
+     if let Some(ServerOrColor::Server(paint)) = &paint {
+         cache
+@@ -44,10 +52,15 @@
+ }
+ 
+ #[inline(never)]
+-fn convert_linear(node: SvgNode, state: &converter::State) -> Option<ServerOrColor> {
++fn convert_linear(
++    node: SvgNode,
++    state: &converter::State,
++    cache: &mut Cache,
++) -> Option<ServerOrColor> {
+     let id = NonEmptyString::new(node.element_id().to_string())?;
+ 
+     let stops = convert_stops(find_gradient_with_stops(node)?);
++    cache.count(stops.len());
+     if stops.len() < 2 {
+         return stops_to_color(&stops);
+     }
+@@ -82,10 +95,15 @@
+ }
+ 
+ #[inline(never)]
+-fn convert_radial(node: SvgNode, state: &converter::State) -> Option<ServerOrColor> {
++fn convert_radial(
++    node: SvgNode,
++    state: &converter::State,
++    cache: &mut Cache,
++) -> Option<ServerOrColor> {
+     let id = NonEmptyString::new(node.element_id().to_string())?;
+ 
+     let stops = convert_stops(find_gradient_with_stops(node)?);
++    cache.count(stops.len());
+     if stops.len() < 2 {
+         return stops_to_color(&stops);
+     }
+diff -ruN a/src/parser/style.rs b/src/parser/style.rs
+--- a/src/parser/style.rs
++++ b/src/parser/style.rs
+@@ -136,6 +136,19 @@
+     Some(stroke)
+ }
+ 
++/// `paint`, that of a context element, counted for the element it is also
++/// used for.
++fn counted_again(paint: Paint, cache: &mut converter::Cache) -> Paint {
++    match &paint {
++        Paint::Color(_) => {}
++        Paint::LinearGradient(gradient) => cache.definition_again(gradient.id()),
++        Paint::RadialGradient(gradient) => cache.definition_again(gradient.id()),
++        Paint::Pattern(pattern) => cache.definition_again(pattern.id()),
++    }
++
++    paint
++}
++
+ fn convert_paint(
+     node: SvgNode,
+     value: &str,
+@@ -173,12 +186,12 @@
+             .context_element
+             .clone()
+             .and_then(|(f, _)| f)
+-            .map(|f| (f.paint, f.context_element)),
++            .map(|f| (counted_again(f.paint, cache), f.context_element)),
+         svgtypes::Paint::ContextStroke => state
+             .context_element
+             .clone()
+             .and_then(|(_, s)| s)
+-            .map(|s| (s.paint, s.context_element)),
++            .map(|s| (counted_again(s.paint, cache), s.context_element)),
+         svgtypes::Paint::CurrentColor => {
+             let svg_color: svgtypes::Color = node
+                 .find_attribute(AId::Color)
+diff -ruN a/src/parser/svgtree/mod.rs b/src/parser/svgtree/mod.rs
+--- a/src/parser/svgtree/mod.rs
++++ b/src/parser/svgtree/mod.rs
+@@ -22,6 +22,9 @@
+ /// Contains only element and text nodes.
+ /// Text nodes are present only inside the `text` element.
+ pub struct Document<'input> {
++    /// How many elements the document has, with what [`Document::count`]
++    /// counted as more of them.
++    elements: usize,
+     nodes: Vec<NodeData>,
+     attrs: Vec<Attribute<'input>>,
+     links: HashMap<String, NodeId>,
+diff -ruN a/src/parser/svgtree/parse.rs b/src/parser/svgtree/parse.rs
+--- a/src/parser/svgtree/parse.rs
++++ b/src/parser/svgtree/parse.rs
+@@ -8,6 +8,15 @@
+ use svgtypes::FontShorthand;
+ 
+ use super::{AId, Attribute, Document, EId, NodeData, NodeId, NodeKind, ShortRange, SvgNode};
++use crate::parser::converter::{BYTES_AN_ELEMENT, MAX_ELEMENTS};
++
++/// The longest value kept of an attribute that may be inherited, which is
++/// parsed again for each element under it.
++const LONGEST_VALUE: usize = 4096;
++
++/// How many CSS rules and declarations count as one more element for each
++/// element they are matched against.
++const RULES_AN_ELEMENT: usize = 256;
+ 
+ const SVG_NS: &str = "http://www.w3.org/2000/svg";
+ const XLINK_NS: &str = "http://www.w3.org/1999/xlink";
+@@ -23,6 +32,24 @@
+         parse(xml, injected_stylesheet, max_depth)
+     }
+ 
++    /// Counts `elements` more, and refuses the document past
++    /// [`MAX_ELEMENTS`].
++    fn count(&mut self, elements: usize) -> Result<(), Error> {
++        self.elements = self.elements.saturating_add(elements);
++        if self.elements > MAX_ELEMENTS {
++            return Err(Error::NodesLimitReached);
++        }
++
++        Ok(())
++    }
++
++    /// Adds a text to `parent_id`.
++    pub(crate) fn append_text(&mut self, parent_id: NodeId, text: String) -> Result<(), Error> {
++        self.count(1 + text.len() / BYTES_AN_ELEMENT)?;
++        self.append(parent_id, NodeKind::Text(text));
++        Ok(())
++    }
++
+     pub(crate) fn append(&mut self, parent_id: NodeId, kind: NodeKind) -> NodeId {
+         let new_child_id = NodeId::from(self.nodes.len());
+         self.nodes.push(NodeData {
+@@ -69,6 +96,7 @@
+     max_depth: u32,
+ ) -> Result<Document<'input>, Error> {
+     let mut doc = Document {
++        elements: 0,
+         nodes: Vec::new(),
+         attrs: Vec::new(),
+         links: HashMap::new(),
+@@ -238,6 +266,14 @@
+     ignore_ids: bool,
+     doc: &mut Document<'input>,
+ ) -> Result<NodeId, Error> {
++    let bytes: usize = xml_node.attributes().map(|a| a.value().len()).sum();
++    let rules: usize = style_sheet
++        .rules
++        .iter()
++        .map(|rule| 1 + rule.declarations.len())
++        .sum();
++    doc.count(1 + bytes / BYTES_AN_ELEMENT + rules / RULES_AN_ELEMENT)?;
++
+     let attrs_start_idx = doc.attrs.len();
+     let mut href_idx: Option<usize> = None;
+ 
+@@ -253,6 +289,10 @@
+             None => continue,
+         };
+ 
++        if attr.value().len() > LONGEST_VALUE && aid.is_presentation() {
++            continue;
++        }
++
+         // During a `use` resolving, all `id` attributes must be ignored.
+         // Otherwise we will get elements with duplicated id's.
+         if ignore_ids && aid == AId::Id {
+@@ -376,10 +416,6 @@
+         }
+     }
+ 
+-    if doc.nodes.len() > 1_000_000 {
+-        return Err(Error::NodesLimitReached);
+-    }
+-
+     let node_id = doc.append(
+         parent_id,
+         NodeKind::Element {
+@@ -410,6 +446,10 @@
+     let imp = declaration.important;
+     let val = declaration.value;
+ 
++    if val.len() > LONGEST_VALUE {
++        return;
++    }
++
+     if declaration.name == "marker" {
+         insert(AId::MarkerStart, storage(val), imp);
+         insert(AId::MarkerMid, storage(val), imp);
+@@ -659,9 +699,11 @@
+     //
+     // `use1` should be removed.
+     let mut is_recursive = false;
++    let mut descendants = 0;
+     for link_child in link
+         .descendants()
+         .skip(1)
++        .inspect(|_| descendants += 1)
+         .filter(|n| n.has_tag_name((SVG_NS, "use")))
+     {
+         if let Some(link2) = resolve_href(link_child, id_map) {
+@@ -680,6 +722,9 @@
+         return Ok(());
+     }
+ 
++    // What usvg does not know makes no element, and takes time all the same.
++    doc.count(descendants / BYTES_AN_ELEMENT)?;
++
+     parse_xml_node(
+         link,
+         node,
+diff -ruN a/src/parser/svgtree/text.rs b/src/parser/svgtree/text.rs
+--- a/src/parser/svgtree/text.rs
++++ b/src/parser/svgtree/text.rs
+@@ -47,7 +47,7 @@
+     for node in parent.children() {
+         if node.is_text() {
+             let text = trim_text(node.text().unwrap(), space);
+-            doc.append(parent_id, NodeKind::Text(text));
++            doc.append_text(parent_id, text)?;
+             continue;
+         }
+ 
+@@ -89,7 +89,7 @@
+             if let Some(href) = link_value {
+                 if let Some(text) = resolve_tref_text(node.document(), href) {
+                     let text = trim_text(&text, space);
+-                    doc.append(node_id, NodeKind::Text(text));
++                    doc.append_text(node_id, text)?;
+                 }
+             }
+         } else {

@@ -567,8 +567,85 @@ fn deeply_nested_svg_groups_are_refused_before_they_reach_the_stack() {
             .join()
             .unwrap()
     };
-    assert_eq!(decode(nested(1000)), Err(ImageError::Damaged));
+    assert_eq!(decode(nested(1000)), Err(ImageError::TooLarge));
     assert_eq!(decode(nested(100)), Ok(2));
+}
+
+/// An SVG with a chain of `count` definitions of the element `kind`, where
+/// `times` shapes in each have the next one as their `by`.
+fn chain(kind: &str, by: &str, count: usize, times: usize) -> String {
+    let shape = |at: usize| format!(r#"<path d="M0 0L2 2H0" stroke="red" {by}="url(#n{at})"/>"#);
+    let sized = r#"patternUnits="userSpaceOnUse" width="2" height="2""#;
+    let define = |at: usize| {
+        format!(r#"<{kind} id="n{at}" {sized}>{}</{kind}>"#, shape(at + 1).repeat(times))
+    };
+    let definitions = (0..count).map(define).collect::<Vec<_>>().concat();
+    format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2"><defs>{definitions}</defs>{}</svg>"#,
+        shape(0)
+    )
+}
+
+const CHAINED: [(&str, &str); 4] =
+    [("clipPath", "clip-path"), ("mask", "mask"), ("pattern", "fill"), ("marker", "marker-start")];
+
+#[test]
+fn an_svg_whose_definitions_each_use_the_next_twice_is_refused() {
+    for (kind, by) in CHAINED {
+        let svg = chain(kind, by, 60, 2);
+        assert!(svg.len() < 12_000);
+        assert_eq!(Image::decode(svg.as_bytes()).unwrap_err(), ImageError::TooLarge, "{kind}");
+    }
+}
+
+#[test]
+fn an_svg_whose_definitions_nest_deeper_than_elements_may_is_refused() {
+    let decode = |svg: String| {
+        std::thread::Builder::new()
+            .stack_size(2 << 20)
+            .spawn(move || Image::decode(svg.as_bytes()).map(|image| image.width()))
+            .unwrap()
+            .join()
+            .unwrap()
+    };
+    for (kind, by) in CHAINED {
+        assert_eq!(decode(chain(kind, by, 5000, 1)), Err(ImageError::TooLarge), "{kind}");
+        assert_eq!(decode(chain(kind, by, 60, 1)), Ok(2), "{kind}");
+    }
+}
+
+#[test]
+fn what_use_draws_again_counts_with_all_that_is_read_again() {
+    // `shape`, drawn 10,000 times by `use`, after `head`.
+    let drawn = |head: &str, shape: &str| {
+        let uses = |of: &str| format!(r##"<use href="#{of}"/>"##).repeat(10);
+        let groups = [("b", "a"), ("c", "b"), ("d", "c"), ("e", "d")];
+        let groups = groups.map(|(id, of)| format!(r#"<g id="{id}">{}</g>"#, uses(of))).concat();
+        let svg = format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2">{head}<defs>
+            <g id="a">{shape}</g>{groups}</defs><use href="#e"/></svg>"##
+        );
+        svg_tree(svg.as_bytes()).map(|_| ())
+    };
+    let red = r#"<rect width="2" height="2" fill="red"/>"#;
+    assert_eq!(drawn("", red), Ok(()));
+    let gradient = |stops: usize| {
+        let stop = |at: usize| format!(r#"<stop offset="{at}e-3"/>"#);
+        let stops = (0..stops).map(stop).collect::<Vec<_>>().concat();
+        format!(r#"<linearGradient id="g">{stops}</linearGradient>"#)
+    };
+    let filled = r#"<rect width="2" height="2" fill="url(#g)"/>"#;
+    assert_eq!(drawn(&gradient(10), filled), Ok(()));
+    let refused = Err(ImageError::TooLarge);
+    assert_eq!(drawn(&gradient(1000), filled), refused);
+    assert_eq!(drawn("", &format!("<text>{}</text>", "long ".repeat(2000))), refused);
+    assert_eq!(drawn("", &format!(r#"<path d="{}"/>"#, "M0 0".repeat(2000))), refused);
+    assert_eq!(drawn(&format!("<style>{}</style>", "a{fill:red}".repeat(20_000)), red), refused);
+    let dashed = format!(r#"<g stroke="red" stroke-dasharray="{}">{red}</g>"#, "1 ".repeat(1000));
+    assert_eq!(drawn("", &dashed), refused);
+    // A longer value is not read at all.
+    let dashed = format!(r#"<g stroke="red" stroke-dasharray="{}">{red}</g>"#, "1 ".repeat(4000));
+    assert_eq!(drawn("", &dashed), refused, "its own bytes count");
 }
 
 #[test]
@@ -717,4 +794,18 @@ fn a_gif_frame_claiming_more_than_a_picture_is_refused_from_its_header() {
     out.extend_from_slice(&[0x2c, 0, 0, 0, 0, width[0], width[1], height[0], height[1], 0]);
     out.extend_from_slice(&[2, 2, 0x44, 0x01, 0, 0x3b]);
     assert_eq!(probe(&out).map(|header| (header.width, header.height)), Err(ImageError::TooLarge));
+}
+
+#[test]
+fn an_svg_that_costs_too_much_to_draw_is_refused_and_not_drawn() {
+    let nested = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512">{}{}</svg>"#,
+        r#"<g opacity="0.9"><rect x="-2000" y="-2000" width="5000" height="5000"/>"#.repeat(100),
+        "</g>".repeat(100),
+    );
+    assert_eq!(Image::decode(nested.as_bytes()).err(), Some(ImageError::TooLarge));
+    let noisy = br#"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+        <filter id="f"><feTurbulence baseFrequency="0.1" numOctaves="20000"/></filter>
+        <rect width="64" height="64" filter="url(#f)"/></svg>"#;
+    assert_eq!(Image::decode(noisy).err(), Some(ImageError::TooLarge));
 }
