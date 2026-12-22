@@ -209,14 +209,19 @@ impl Controller {
     }
 
     /// A control transfer to the hub in slot `slot`, without data.
-    fn hub_out(&mut self, slot: u8, setup: Setup) -> Result<(), Why> {
+    pub(super) fn hub_out(&mut self, slot: u8, setup: Setup) -> Result<(), Why> {
         let at = self.find(slot).ok_or(Why::Device("its hub is gone"))?;
         let device = &mut self.devices[at].device;
         Ok(device.control_out(&mut self.xhci, &mut self.host, setup, &[])?)
     }
 
     /// The status of port `port` of the hub in slot `slot`.
-    fn port_status(&mut self, slot: u8, port: u8, usb3: bool) -> Result<PortStatus, Why> {
+    pub(super) fn port_status(
+        &mut self,
+        slot: u8,
+        port: u8,
+        usb3: bool,
+    ) -> Result<PortStatus, Why> {
         let mut bytes = [0u8; PortStatus::SIZE as usize];
         let came = self.hub_in(slot, Setup::port_status(port), &mut bytes)?;
         PortStatus::parse(&bytes[..came], usb3).ok_or(Why::Device("its hub's port status is short"))

@@ -265,6 +265,10 @@ pub(super) enum Ask {
     /// Set a touchpad back to mouse mode and read the device no more:
     /// the machine shuts down or restarts.
     ShutDown,
+    /// Have a touchpad stop reporting, or report again when false: the
+    /// machine sleeps, and nothing said by a touch is to be read. A mouse
+    /// reports on, as its buttons wake the machine.
+    Rest(bool),
 }
 
 /// What the thread answered.
@@ -340,6 +344,14 @@ fn take_ask() -> Option<(u64, Ask)> {
 pub fn shutdown() {
     if reading() && ask(Ask::ShutDown, SHUTDOWN_WAIT_NS).is_none() {
         warn!("Mouse: the thread that reads the PS/2 port did not stop in time");
+    }
+}
+
+/// Has a touchpad on the second port stop reporting while the machine
+/// sleeps, or report again when `rests` is false.
+pub fn rest(rests: bool) {
+    if reading() && ask(Ask::Rest(rests), SHUTDOWN_WAIT_NS).is_none() {
+        warn!("Mouse: the thread that reads the PS/2 port did not answer in time");
     }
 }
 
@@ -735,6 +747,24 @@ impl Reading {
                 // A touchpad in mouse mode sends what its own protocol
                 // would take for lost packets and probe again.
                 self.reads = Reads::Nothing;
+            }
+            Ask::Rest(rests) => {
+                if rests {
+                    self.release(sched::now_ns());
+                }
+                let Reads::Pad(pad) = &self.reads else { return Answered::Done };
+                let mut port = KernelPort { simulated: &mut self.simulated };
+                if let Err(failure) = pad.set_reporting(&mut port, !rests) {
+                    warn!(
+                        "Mouse: the touchpad {} the request to {}",
+                        failure_words(failure),
+                        if rests { "rest" } else { "report again" }
+                    );
+                    if !rests {
+                        // It may have lost its power, and its protocol.
+                        self.reprobe_at_once();
+                    }
+                }
             }
         }
         Answered::Done

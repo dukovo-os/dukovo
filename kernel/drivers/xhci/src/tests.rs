@@ -1193,6 +1193,10 @@ impl State {
             current &= !portsc::ENABLED;
         }
         current = (current & !portsc::POWER) | (value & portsc::POWER);
+        if value & portsc::LINK_STROBE != 0 {
+            let field = 0xf << portsc::LINK_SHIFT;
+            current = (current & !field) | (value & field);
+        }
         self.portsc[index] = current;
     }
 
@@ -1448,11 +1452,13 @@ struct TestHost {
     sim: Arc<Sim>,
     now: u64,
     others: Vec<Event>,
+    /// The most that a wait takes before an interrupt ends it.
+    longest_wait: u64,
 }
 
 impl Host for TestHost {
     fn wait(&mut self, us: u32) {
-        self.now += u64::from(us);
+        self.now += u64::from(us).min(self.longest_wait);
         let mut s = self.sim.state();
         s.now = self.now;
         if let Some((at, port)) = s.pull_at
@@ -1481,7 +1487,7 @@ fn alloc(below: &mut Vec<bool>) -> impl FnMut(usize, bool) -> Option<Dma> + '_ {
 }
 
 fn host(sim: &Arc<Sim>) -> TestHost {
-    TestHost { sim: sim.clone(), now: 0, others: Vec::new() }
+    TestHost { sim: sim.clone(), now: 0, others: Vec::new(), longest_wait: u64::MAX }
 }
 
 /// Starts a driver on `sim`.
@@ -1750,6 +1756,49 @@ fn a_usb3_device_needs_no_reset() {
     let device = attach(&mut xhci, &mut host, 2).unwrap();
     assert_eq!(device.max_packet(), 512);
     assert!(sim.state().port_writes.iter().all(|&(_, v)| v & portsc::RESET == 0));
+}
+
+#[test]
+fn a_device_is_suspended_and_resumed_on_its_port() {
+    // A USB 2 port signals the resume for a while, a USB 3 one does not.
+    let resumed = [portsc::LINK_SUSPENDED, portsc::LINK_RESUME, portsc::LINK_UP];
+    for (port, speed, states) in [(5, 3, &resumed[..]), (2, 4, &[3, 0])] {
+        let mut state = State::new();
+        let packet = if speed == 4 { 9 } else { 64 };
+        state.devices[usize::from(port) - 1] = Some(keyboard(speed, packet));
+        let sim = Sim::new(state);
+        let (mut xhci, mut host) = start(&sim);
+        let mut device = attach(&mut xhci, &mut host, port).unwrap();
+        sim.state().port_writes.clear();
+
+        device.stop_endpoints(&mut xhci, &mut host).unwrap();
+        // Stopped already, which is as good.
+        device.stop_endpoints(&mut xhci, &mut host).unwrap();
+        xhci.suspend_port(port);
+        assert_eq!(xhci.port_status(port).link_state(), portsc::LINK_SUSPENDED);
+        assert!(xhci.port_status(port).enabled());
+        // The resume is signalled in full while other devices interrupt.
+        host.longest_wait = 300;
+        let begun = host.now;
+        assert!(xhci.resume_port(port, &mut host));
+        assert!(host.now - begun >= if speed == 3 { 20_000 } else { 0 });
+
+        let written: Vec<u8> = sim
+            .state()
+            .port_writes
+            .iter()
+            .filter(|&&(at, value)| at == port && value & portsc::LINK_STROBE != 0)
+            .map(|&(_, value)| ((value >> portsc::LINK_SHIFT) & 0xf) as u8)
+            .collect();
+        assert_eq!(written, states);
+        let setup = Setup::get_descriptor(descriptor::DEVICE, 0, 0, 18);
+        let mut bytes = [0u8; 18];
+        assert_eq!(device.control_in(&mut xhci, &mut host, setup, &mut bytes), Ok(18));
+        // One pulled out meanwhile does not come back.
+        xhci.suspend_port(port);
+        sim.state().plug(port, None);
+        assert!(!xhci.resume_port(port, &mut host));
+    }
 }
 
 #[test]

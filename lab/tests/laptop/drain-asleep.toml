@@ -1,0 +1,44 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# What a laptop draws from its battery while it sleeps (ADR 1180),
+# counted by the battery gate's script (ADR 1187, lab/battery) over an
+# hour. It is held to no number here, as each laptop has its own: the
+# run's log has what this build used, for the next build's to be held
+# against, and for how much of the hour the clock stood still. The
+# laptop's charger is pulled before the test, and it is skipped on a
+# machine that is plugged in.
+about = "What a laptop draws from its battery in an hour asleep, written down with how much of the hour its processors rested; it is back on the network after"
+time = "90m"
+only_by_name = true
+# An hour of quiet is the test.
+stall = "off"
+host_needs = ["scp", "ssh"]
+
+[[step]]
+run = '''sh -c 'grep -qx Discharging /kernel/class/power_supply/*/status && echo "on its" "battery"' '''
+expect = "on its battery"
+or_skip = "needs a laptop that runs on its battery, from 30% to 95% full: pull its charger first"
+[[step]]
+host = "sh {here}/../services/copy-file.sh {here}/../../battery/measure.sh {machine} {machine-port:22}"
+expect = "copied: measure.sh"
+
+# It sleeps once this step's connection is closed, as that would not
+# outlive the hour. The shell ignores the hangup that closing it sends.
+[[step]]
+run = '''sh -c 'trap "" HUP; (cd /tmp; sleep 3; sh /users/lab/measure.sh asleep 60) > /users/lab/drain.txt 2>&1 < /dev/null & echo "goes" "to sleep"' '''
+root = true
+expect = "goes to sleep"
+[[step]]
+wait = "62m"
+[[step]]
+wait = "ready"
+[[step]]
+run = "cat /users/lab/drain.txt"
+expect = ["run = asleep", "used_mwh = "]
+[[step]]
+run = "power"
+expect = ["was woken by its timer", "Its processors rested for "]
+[[step]]
+run = "rm -f /users/lab/drain.txt /users/lab/measure.sh"
+root = true

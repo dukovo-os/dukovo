@@ -1,0 +1,49 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# The machine sleeps for ten seconds and wakes by itself (ADR 1180), as
+# every machine can, a server too. `power` then says how it slept, the
+# kernel's log names what woke it, and the disk and the network work as
+# before: each step comes in over the network. The lab's SSH connection
+# waits 15 seconds for an answer, so the sleep is shorter. How much of it
+# the clock stood for (ADR 1181) is written in the log to be read, as is
+# what the firmware was told. Lids, keys and batteries wake the machine in
+# the boot test power-sleep, and by hand on a laptop.
+about = "The machine sleeps for ten seconds with power sleep, wakes by its timer, and power says how it slept; the disk and the network work after, and power awake shows what keeps a machine awake"
+time = "3m"
+
+# While a command runs under power awake, power lists it with its reason.
+[[step]]
+run = "power awake --why 'the lab looks' power"
+expect = "keeps the machine awake: the lab looks (process "
+[[step]]
+run = "power"
+expect = "Nothing keeps the machine awake."
+
+# Only root puts it to sleep.
+[[step]]
+run = "sh -c 'power sleep --for 10; echo ended with $?'"
+expect = ["only root", "ended with 4"]
+
+# The command returns once the machine is awake.
+[[step]]
+run = "power sleep --for 10"
+root = true
+expect = "Woken by its timer after 10 seconds."
+
+[[step]]
+run = "power"
+expect = ["It last slept for 10 seconds", "was woken by its timer"]
+[[step]]
+run = "power --json"
+expect = ['"woken_by":"timer"', '"at_rest":']
+expect_not = '"at_rest":0'
+[[step]]
+run = "sh -c 'dmesg | grep -E \"Sleep:|Power:\" | tail -n 5'"
+root = true
+expect = ["Power: going to sleep", "Power: woken by its timer after "]
+
+# The disk writes, and reads what it wrote.
+[[step]]
+run = "sh -c 'dd if=/dev/urandom of=sleep.tmp bs=64k count=64 2>/dev/null && sync && cksum < sleep.tmp > a.tmp && cksum < sleep.tmp | cmp - a.tmp && echo same; rm -f sleep.tmp a.tmp'"
+expect = "same"

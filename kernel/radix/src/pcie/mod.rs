@@ -1,8 +1,9 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! PCI Express errors (Phase 19, ADR 0663): who handles them, the kernel
-//! or the firmware, and what each function has had.
+//! PCI Express: the power states of its links ([`link`]) and its errors
+//! (Phase 19, ADR 0663): who handles them, the kernel or the firmware, and
+//! what each function has had.
 //!
 //! Each PCI host bridge's `_OSC` says whether the kernel takes AER
 //! ([`osc`]). Where it does, [`start`] turns on every function's error
@@ -32,6 +33,7 @@ mod aer;
 mod bay;
 mod dpc;
 mod hotplug;
+pub mod link;
 pub mod osc;
 mod port;
 mod recover;
@@ -40,13 +42,13 @@ use alloc::boxed::Box;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::fmt;
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
 
 use radix_hal::Devices;
 use radix_hw::pci::card::Saved;
 use radix_hw::pci::{self, Address, Function};
 use radix_hw::pcie::aer::{self as regs, Counters};
-use radix_hw::pcie::{PortType, express, extended};
+use radix_hw::pcie::{PortType, aspm, express, extended};
 use radix_klog::warn;
 use radix_mca::record::Severity;
 use radix_mm::{Flags, HEAP, Kmalloc};
@@ -75,6 +77,8 @@ struct Entry {
     control: u32,
     /// A bridge's secondary and subordinate bus: the buses below it.
     below: Option<(u8, u8)>,
+    /// The power states that the firmware let its end of its link use.
+    link_start: AtomicU16,
     /// It had a fatal error, or a port contained one below it: its
     /// driver cannot rely on it until it is recovered.
     failed: AtomicBool,
@@ -157,6 +161,7 @@ fn entry_of(found: &disk::PciFunction, function: Function) -> Option<EntryRef> {
         None => None,
     };
     let below = function.secondary_bus().zip(function.subordinate_bus());
+    let link_start = function.read16(express + express::LINK_CONTROL) & aspm::STATES;
     let entry = Entry {
         function,
         ids: (found.vendor, found.device),
@@ -165,6 +170,7 @@ fn entry_of(found: &disk::PciFunction, function: Function) -> Option<EntryRef> {
         aer,
         control,
         below,
+        link_start: AtomicU16::new(link_start),
         failed: AtomicBool::new(false),
         received: [const { AtomicU64::new(0) }; 3],
         saved: SpinLock::new(None),

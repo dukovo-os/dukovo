@@ -179,6 +179,15 @@ struct State {
     gone: bool,
 }
 
+impl State {
+    /// Drops what was queued, on the device too.
+    fn drop_queued(&mut self) {
+        self.playback.clear();
+        self.epoch += 1;
+        self.flush = false;
+    }
+}
+
 /// An output: a file of `/devices/audio` and the device behind it.
 pub struct Output {
     index: usize,
@@ -637,6 +646,14 @@ fn output(index: usize) -> Option<&'static Arc<Output, Kmalloc>> {
     OUTPUTS.get(index).and_then(Once::get)
 }
 
+/// Wakes every output's worker: the machine goes to sleep, and they are to
+/// see it.
+pub fn kick_all() {
+    for output in (0..MAX_OUTPUTS).filter_map(output) {
+        output.kick();
+    }
+}
+
 /// Wakes `index`'s worker: its device's interrupt.
 pub fn interrupt(index: usize) {
     if let Some(output) = output(index) {
@@ -900,9 +917,7 @@ pub fn control(
                     return if state.holder == 0 { Ok(()) } else { Err(Kernel::Busy.status(0)) };
                 }
                 if matches!(request, abi::HALT | abi::HALT_OUTPUT) {
-                    state.playback.clear();
-                    state.epoch += 1;
-                    state.flush = false;
+                    state.drop_queued();
                 } else {
                     state.playback.fill_out();
                     state.flush = true;
@@ -997,7 +1012,15 @@ fn worker(index: usize) {
             let mut device = Device { prepared: None, epoch: 0, running: false };
             while output.present() {
                 output.kick.store(false, Ordering::Release);
+                let resting = crate::sleep::devices::resting();
+                if resting {
+                    // What is queued is not to play once the machine wakes.
+                    output.state.lock().drop_queued();
+                }
                 step(output, &mut *driver, &mut staging, &mut device);
+                if resting {
+                    crate::sleep::devices::stay("audio");
+                }
                 let wait = if device.running { PLAYING_LOOK_NS } else { IDLE_LOOK_NS };
                 let deadline = sched::now_ns() + wait;
                 wait::wait_until_or_timeout(output.kick_key(), "audio", deadline, || {

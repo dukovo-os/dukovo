@@ -1,0 +1,19 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+#
+# For a machine that should be as quick as it can be, plugged in or not.
+#
+# A profile lists the kernel settings it sets (radix-kernel-settings(2)),
+# each with the reason it gives that value. Every setting it does not list
+# is put back to the value the kernel started with, so a profile changes
+# nothing it does not name. It sets the same while the machine runs on its
+# battery. tune(8) explains how one is chosen, and `tune show performance`
+# says what this one sets.
+
+description = "Full speed, on the battery too"
+
+[settings]
+# The CPUs lean to speed, not to saving power.
+"cpu.energy_preference" = "performance"
+# No PCI Express link rests, so nothing waits for one to wake.
+"pci.link_power" = "performance"

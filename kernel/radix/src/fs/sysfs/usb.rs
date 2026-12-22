@@ -10,7 +10,8 @@
 //! interface's number), with Linux's files: the device descriptor's
 //! fields in hexadecimal (`idVendor`, `bDeviceClass`...), its strings
 //! (`manufacturer`, `product`, `serial`), its `busnum`, `devnum`,
-//! `devpath`, `speed` (in Mb/s) and, for a hub, `maxchild`; an
+//! `devpath`, `speed` (in Mb/s), for a hub, `maxchild`, and
+//! `power/runtime_status`, `active` or `suspended` (ADR 1184); an
 //! interface's descriptor, and its `driver`, a link to `drivers/hub`,
 //! `drivers/usbhid` or another of [`DRIVERS`]. A serial port's interface
 //! holds its terminal's directory, where Linux's does: `ttyUSB0` for an
@@ -184,6 +185,11 @@ fn device_dir(name: &str) -> Result<NodeRef> {
             dir.add(file, device_file(name.clone(), field)?)?;
         }
     }
+    let status: Field = |d, t| {
+        let status = if d.suspended { "suspended" } else { "active" };
+        writeln!(t, "{status}")
+    };
+    dir.add_dir("power", next_id())?.add("runtime_status", device_file(name, status)?)?;
     Ok(dir)
 }
 

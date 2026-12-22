@@ -43,10 +43,12 @@ registers the kernel did not read.
 - **The link is read when asked.** A link may be trained again while the
   system runs, so its speed and width come from the function's registers
   at each read, through the mapping the PCI scan made.
-- **One CPU of each package reads its energy counter,** at most every 100
+- **One CPU of each package reads its energy counters,** at most every 100
   ms, however many ask. Intel's processors and AMD's from family 17h on
   have the counter in registers of their own; one that cannot be read, or
-  that stands at 0, means there is none, as under most hypervisors.
+  that stands at 0, means there is none, as under most hypervisors. Intel's
+  also count the cores, the graphics, the memory and on laptops the whole
+  platform apart, which are shown below the package as Linux shows them.
 - **`energy_uj` is the administrator's alone.** Read often enough, it gives
   away what a processor works on, down to keys (PLATYPUS, CVE-2020-8694),
   which is why Linux closed it. Services that show power run as root and

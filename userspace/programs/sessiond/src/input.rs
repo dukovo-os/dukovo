@@ -13,8 +13,8 @@
 //! connection went and then ever more slowly ([`Retry`]).
 //!
 //! What the devices say comes out as [`Heard`]: keys as the keyboard's
-//! layout reads them, the few chords sessiond has, the brightness keys,
-//! the pointer's place and the lid. inputd hands sessiond each switch
+//! layout reads them, the few chords sessiond has, the brightness and
+//! sleep keys, the pointer's place and the lid. inputd hands sessiond each switch
 //! device untied, so the lid is heard whoever is in front (ADR 1134);
 //! its state is read when it is handed over and again when its reports
 //! resume after a pause or a loss, and a change missed meanwhile, as
@@ -36,8 +36,8 @@ use input::abi::{
     ABS_X, ABS_Y, BTN_LEFT, EV_ABS, EV_KEY, EV_REL, EV_SW, EV_SYN, InputEvent, KEY_BACKSPACE,
     KEY_CAPSLOCK, KEY_DOWN, KEY_ENTER, KEY_ESC, KEY_F1, KEY_F12, KEY_KPENTER, KEY_LEFT,
     KEY_LEFTALT, KEY_LEFTCTRL, KEY_LEFTMETA, KEY_LEFTSHIFT, KEY_RIGHT, KEY_RIGHTALT, KEY_RIGHTCTRL,
-    KEY_RIGHTMETA, KEY_RIGHTSHIFT, KEY_S, KEY_TAB, KEY_UP, REL_X, REL_Y, REPEATED, SW_LID,
-    SYN_DROPPED, SYN_PAUSED, SYN_REPORT, SYN_RESUMED,
+    KEY_RIGHTMETA, KEY_RIGHTSHIFT, KEY_S, KEY_SLEEP, KEY_TAB, KEY_UP, REL_X, REL_Y, REPEATED,
+    SW_LID, SYN_DROPPED, SYN_PAUSED, SYN_REPORT, SYN_RESUMED,
 };
 use input::service::{DEVICE, GONE, Inbox, REFUSED, REFUSED_FULL, Record, SOCKET};
 use input::{Control, Device, kind};
@@ -80,6 +80,8 @@ pub enum Heard {
     CapsLock(bool),
     /// A brightness key went down, or repeats.
     Brightness(Step),
+    /// The sleep key went down.
+    Sleep,
     /// The lid closed, for `true`, or opened. The kernel tells only a
     /// change.
     Lid(bool),
@@ -187,6 +189,11 @@ impl Keys {
         // nothing, so it leaves sticky keys alone.
         if let Some(step) = Step::of_key(code) {
             out.push(if edge == Edge::Up { Heard::Woke } else { Heard::Brightness(step) });
+            return;
+        }
+        if code == KEY_SLEEP {
+            // Held down it asks once.
+            out.push(if edge == Edge::Down { Heard::Sleep } else { Heard::Woke });
             return;
         }
         if code == KEY_CAPSLOCK {
@@ -996,6 +1003,8 @@ mod tests {
         let mut keys = keys("us");
         keys.set_sticky(true);
         tap(&mut keys, KEY_LEFTSHIFT);
+        let pressed = [(KEY_SLEEP, Edge::Down), (KEY_SLEEP, Edge::Repeat), (KEY_SLEEP, Edge::Up)];
+        assert_eq!(hear(&mut keys, &pressed), [Heard::Sleep, Heard::Woke, Heard::Woke]);
         let up = Heard::Brightness(Step::Up);
         assert_eq!(hear(&mut keys, &[(KEY_BRIGHTNESSUP, Edge::Down)]), [up]);
         assert_eq!(hear(&mut keys, &[(KEY_BRIGHTNESSUP, Edge::Repeat)]), [up]);

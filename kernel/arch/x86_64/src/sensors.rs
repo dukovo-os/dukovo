@@ -55,7 +55,7 @@ struct Registers;
 impl coretemp::Msrs for Registers {
     fn read(&mut self, msr: u32) -> Option<u64> {
         // SAFETY: `coretemp` reads only its thermal status and target
-        // registers, and `rapl` its unit, energy and rated power ones,
+        // registers, and `rapl` its units, counters and rated power,
         // which reading does not change; one the CPU lacks faults, which
         // `rdmsr_safe` turns into `None`.
         unsafe { rdmsr_safe(msr) }

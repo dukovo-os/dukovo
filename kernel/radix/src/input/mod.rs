@@ -50,7 +50,10 @@ use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use radix_abi::Status;
 use radix_abi::errors::Kernel;
-use radix_abi::input::{EV_KEY, KEY_ESC};
+use radix_abi::input::{
+    BTN_TOOL_PEN, BUS_HOST, BUS_I2C, BUS_I8042, EV_KEY, EV_SW, KEY_ESC, SW_LID,
+};
+use radix_abi::power::WakeReason;
 pub use radix_input::device::{About, Axis, Few};
 pub use radix_input::event::{FRAME_MAX, Said};
 use radix_input::hub::{Ready, Refused, Source, Wake};
@@ -64,7 +67,7 @@ pub use self::keyboard::{lights, set1_byte, start};
 pub use self::ps2hook::{
     allow as allow_ps2_pad_hook, allowed as ps2_pad_hook_allowed, node as ps2_pad_hook_node,
 };
-pub use self::ps2mouse::{shutdown as shutdown_mouse, start as start_mouse};
+pub use self::ps2mouse::{rest as rest_touchpad, shutdown as shutdown_mouse, start as start_mouse};
 pub use self::requests::{Call, control};
 use crate::fs::FileObject;
 use crate::sched::{self, wait::WaitCount};
@@ -321,8 +324,49 @@ pub fn frame_then_waits(number: u32, time_ns: u64, said: &[Said]) {
     hand_over(number, time_ns, said, true);
 }
 
+/// The key codes that say a tool or a finger touches a surface.
+const TOUCHES: core::ops::Range<u16> = BTN_TOOL_PEN..BTN_TOOL_PEN + 0x10;
+/// Whether the last lid that said anything is closed.
+static LID_CLOSED: AtomicBool = AtomicBool::new(false);
+
+/// What a report said while the machine sleeps, or is about to (ADR 1180):
+/// a press of a key or a mouse button wakes it, and nobody reads it, as it
+/// was meant for no program; so does a lid that opens. Motion and touches
+/// do not, as a desk that is bumped moves a mouse, and neither do the keys
+/// of the laptop itself while its lid is closed, as a lid that is pressed
+/// presses them. A key that is only held, as the one that put the machine
+/// to sleep, is no press. Returns whether the report was used up here.
+fn heard_asleep(number: u32, time_ns: u64, said: &[Said]) -> bool {
+    let presses =
+        |said: &Said| said.kind == EV_KEY && said.value == 1 && !TOUCHES.contains(&said.code);
+    if !said.iter().any(presses) {
+        return false;
+    }
+    let built_in = with_hub(|hub| {
+        let device = hub.devices().iter().find(|device| device.number == number);
+        device.is_some_and(|device| matches!(device.about.bus, BUS_I8042 | BUS_I2C | BUS_HOST))
+    });
+    if !(built_in && LID_CLOSED.load(Ordering::Acquire)) {
+        crate::sleep::wake(WakeReason::Key);
+    }
+    // A key held since before is let go of all the same.
+    for release in said.iter().filter(|said| said.kind == EV_KEY && said.value == 0) {
+        with_hub(|hub| hub.frame(number, time_ns, core::slice::from_ref(release)));
+    }
+    true
+}
+
 /// [`frame`], or with `waits` [`frame_then_waits`].
 fn hand_over(number: u32, time_ns: u64, said: &[Said], waits: bool) {
+    if let Some(lid) = said.iter().rfind(|said| said.kind == EV_SW && said.code == SW_LID) {
+        LID_CLOSED.store(lid.value != 0, Ordering::Release);
+        if lid.value == 0 {
+            crate::sleep::wake(WakeReason::Lid);
+        }
+    }
+    if crate::sleep::is_asleep() && heard_asleep(number, time_ns, said) {
+        return;
+    }
     let (secure, sooner) = with_hub(|hub| {
         WAITS_NEXT.store(waits, Ordering::Relaxed);
         let secure = hub.frame(number, time_ns, said);

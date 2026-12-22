@@ -22,6 +22,7 @@
 //!   Access for writes through the cache), flushes and deallocations, up
 //!   to 63 in flight, their data in PRP lists ([`command::prps`]).
 //! - [`command`] builds the commands and reads their completions.
+//! - [`power`] says when an idle controller rests, and how deeply.
 //! - [`Shadow`] holds the shadow doorbells of a controller that takes
 //!   them, as ones that hypervisors emulate may: a lane writes its
 //!   doorbell registers, each an exit from the virtual machine, only when
@@ -42,6 +43,7 @@
 pub mod command;
 pub mod identify;
 mod lane;
+pub mod power;
 mod shadow;
 
 #[cfg(test)]
@@ -253,6 +255,10 @@ pub struct Nvme {
     /// It is no longer there, or no longer ours: its registers may be
     /// another controller's by now, and are not touched ([`Nvme::forget`]).
     forgotten: bool,
+    /// Whether it was told to rest while it is idle.
+    idle_rest: bool,
+    /// Whether it did before it was first told to, and its table for that.
+    made_rest: Option<(bool, [u8; power::TABLE_SIZE])>,
 }
 
 impl fmt::Debug for Nvme {
@@ -315,6 +321,8 @@ impl Nvme {
             granted: 0,
             shadow: None,
             forgotten: false,
+            idle_rest: false,
+            made_rest: None,
         };
         nvme.enable(delay)?;
         let buffer = nvme.admin.phys() + BUFFER as u64;
@@ -415,6 +423,67 @@ impl Nvme {
         device_barrier();
         self.admin.read(BUFFER, out);
         Ok(())
+    }
+
+    /// Has the controller rest by itself while it is idle ([`power`]), or,
+    /// without `on`, do as its maker had it do. Returns whether it rests. One
+    /// that cannot, or has no power state worth it, is left as it is. Admin
+    /// commands, polled.
+    pub fn set_idle_rest(&mut self, on: bool, delay: &mut dyn FnMut(u32)) -> Result<bool, Error> {
+        if !self.identity.idle_rest {
+            return Ok(false);
+        }
+        let (rests, bytes) = if on {
+            let Some(table) = self.rest_table(delay)? else { return Ok(false) };
+            if self.made_rest.is_none() {
+                self.made_rest = Some(self.how_it_rests(delay)?);
+            }
+            let mut bytes = [0u8; power::TABLE_SIZE];
+            for (entry, target) in bytes.as_chunks_mut::<8>().0.iter_mut().zip(table) {
+                *entry = target.to_le_bytes();
+            }
+            (true, bytes)
+        } else {
+            let Some(made) = self.made_rest else { return Ok(false) };
+            made
+        };
+        self.admin.write(BUFFER, &bytes);
+        let buffer = self.admin.phys() + BUFFER as u64;
+        self.command(Command::idle_rest(rests, buffer), delay)?;
+        self.idle_rest = on;
+        Ok(rests)
+    }
+
+    /// Whether the controller rests by itself now, and the table it goes by.
+    fn how_it_rests(
+        &mut self,
+        delay: &mut dyn FnMut(u32),
+    ) -> Result<(bool, [u8; power::TABLE_SIZE]), Error> {
+        let mut table = [0u8; power::TABLE_SIZE];
+        self.admin.write(BUFFER, &table);
+        let buffer = self.admin.phys() + BUFFER as u64;
+        let answer = self.command(Command::how_idle_rests(buffer), delay)?;
+        device_barrier();
+        self.admin.read(BUFFER, &mut table);
+        Ok((answer & command::IDLE_REST_ON != 0, table))
+    }
+
+    /// The table of the power states the controller is to rest in, from what
+    /// it says of them now.
+    fn rest_table(
+        &mut self,
+        delay: &mut dyn FnMut(u32),
+    ) -> Result<Option<[u64; power::STATES]>, Error> {
+        let buffer = self.admin.phys() + BUFFER as u64;
+        self.command(Command::identify(cns::CONTROLLER, 0, buffer), delay)?;
+        device_barrier();
+        let mut states = [power::State::default(); power::STATES];
+        for (number, state) in states.iter_mut().enumerate() {
+            let at = BUFFER + power::DESCRIPTORS + number * power::DESCRIPTOR_SIZE;
+            *state = power::State::read([0, 4, 8].map(|offset| self.admin.read32(at + offset)));
+        }
+        let count = usize::from(self.identity.power_states).min(states.len());
+        Ok(power::table(&self.identity.model, &states[..count]))
     }
 
     /// Whether it says it failed, or is gone: its registers read all ones
@@ -704,6 +773,13 @@ impl Nvme {
             match self.give_shadow(shadow, delay) {
                 Ok(()) => self.shadow = Some(shadow),
                 Err(Error::Command(_)) => {}
+                Err(err) => return Err(err),
+            }
+        }
+        // Forgotten as well; one that refuses it now stays awake.
+        if self.idle_rest {
+            match self.set_idle_rest(true, delay) {
+                Ok(_) | Err(Error::Command(_)) => {}
                 Err(err) => return Err(err),
             }
         }

@@ -122,6 +122,8 @@ ADR 0690, ADR 0691 and ADR 0692.
 | See what the machine is, how hot it runs, and check it | **Hardware**, then **Check the hardware**, or `elevate hardware check`; see "Hardware" |
 | Test all the memory at the next restart | **Test at the next restart…** under **Memory test** on **Hardware**, or `elevate hardware memtest --next-start`; see "Testing the memory" |
 | Restart the machine, at a time or in a minute, or shut it down | **Restart…**, **Restart at** and **Shut down…** under **Restart or shut down** on **Hardware**, or `elevate shutdown -r +1`; see "Restart or shut down" |
+| Put the machine to sleep, or choose when it sleeps by itself | **Sleep now…** and **Change…** under **Sleep** on **Hardware**, or `elevate power sleep --for 1h` and `elevate session settings --sleep 1800`; see "Sleep" |
+| See what uses the battery, or choose how much power the machine uses | **Show what uses power** and **Change…** under **Power use** on **Hardware**, or `elevate power usage` and `elevate tune set power-saver`; see "Power use" |
 | See whether an update is ready, and stage it | **Updates**, then **Stage it**, or `elevate update apply --only system`; see "Updates" |
 | Take an update back, or keep one from being staged | **Take it back**, **Go back…** and **Hold this version** on **Updates**, or `elevate update undo system` and `elevate update hold system`; see "Going back" and "Holding a version back" |
 | Hold a version and keep the reason | **Hold a version**, then **Hold it…** and **Why (optional)**, or `elevate update hold system --why TEXT`; see "Holding a version back" |
@@ -4953,6 +4955,45 @@ table says that only the consoles read a key. A device's serial number is not
 read. `hardware inputs` prints the same list in a terminal (hardware(8)); see
 [Keyboards and mice](input.md).
 
+### Sleep
+
+**Sleep** says what keeps the machine from going to sleep by itself, as **make
+keeps this machine from going to sleep by itself: make all**, and how it last
+slept: for how long, until when, and what woke it. With the console unlocked
+an administrator reads when it sleeps by itself and what the lid, the power
+button and an almost empty battery do. A machine with no battery has no rows
+for the lid and the battery, and one with no graphical sign-in sleeps only
+when it is asked to.
+
+- **Change…** sets those. They count at once, for everyone who uses the machine
+  at its screen. **Save** runs `session settings`.
+- **Sleep now…** asks for how long and puts the machine to sleep, with `power
+  sleep`. Every program stops where it is, its services and this console do not
+  answer meanwhile, and nothing wakes it over the network. It opens with an
+  hour, so that a machine nobody is near comes back by itself; **Until someone
+  at it wakes it** sets no time. The page says that the machine is asleep and
+  when it wakes, and goes on once it answers.
+
+See [Sleep](laptops.md#sleep) under Laptops for the same at the machine.
+
+### Power use
+
+**Power use** says which performance profile is in use, whether the machine
+runs on its battery, and from which charge a low battery saves power by
+itself. **Saving power** at the top of the card means that the machine runs
+slower to make its battery last.
+
+- **Change…** chooses another profile, with what each is for, and the charge.
+  **Save** runs `tune set`. It counts at once, for the whole machine.
+- **Show what uses power** counts for ten seconds, and then says what the
+  machine draws from its battery, how much its processors rest, and which
+  programs use the most: how often each wakes a processor, its time on them,
+  and its share. The share is an estimate. It runs `power usage`, and needs an
+  administrator.
+
+See [Performance profiles](performance.md) for what each profile does, and
+[Laptops](laptops.md#what-uses-the-battery) for how to read the list.
+
 ### Restart or shut down
 
 **Restart or shut down** says that a restart or a shut down begins a minute after
@@ -4986,8 +5027,11 @@ down. It will not answer again until someone turns it on.**
 
 Anyone who signs in reads every card. Anyone who is not an administrator is told
 **An administrator can check the hardware and restart or shut down this
-machine.**, and reads **An administrator can test the memory.** and **An
-administrator can restart or shut down this machine.** in place of the buttons.
+machine.**, and reads **An administrator can test the memory.**, **An
+administrator can put this machine to sleep and choose when it does so by
+itself.**, **An administrator can choose the profile and see what uses
+power.** and **An administrator can restart or shut down this machine.** in
+place of the buttons.
 The page reads again when a check of its own ends, and the temperatures every
 minute.
 

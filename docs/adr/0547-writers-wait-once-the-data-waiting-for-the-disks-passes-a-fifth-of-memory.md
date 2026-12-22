@@ -77,8 +77,8 @@ for a time it works out from each disk's measured speed.
 - **What can be seen.** `/processes/meminfo` gives `dirty`, as Linux's
   `Dirty`, and kdb's `mem` the dirty pages and how many writers waited and
   gave up.
-- **A boot test, `dirty-limit`.** In 512 MiB, `dd` fills a Btrfs of 768
-  MiB from the console: `dirty` stays under a fifth of memory and a write,
+- **A boot test, `dirty-limit`.** In 1 GiB, `dd` fills a Btrfs of 1.5
+  GiB from the console: `dirty` stays under a fifth of memory and a write,
   nothing runs out of memory, `dd` ends with no space left, a write fits
   again once the file goes, and Linux's `btrfs check` finds the filesystem
   sound.

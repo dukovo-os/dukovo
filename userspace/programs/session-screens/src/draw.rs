@@ -27,8 +27,8 @@ use window_frame::{Theme, Zoom};
 use crate::backdrop::Backdrop;
 use crate::view::{
     Aid, Battery, Button, ChangePassword, Command, Control, Entry, FieldText, FieldView,
-    Line as Words, Mark, NewPassword, Note, PERSON_PICTURE, Page, Panel, People, Person,
-    PowerCheck, PowerItem, Prompt, Purpose, Secure, TILE_PICTURE, TILES_SHOWN, View,
+    Line as Words, Mark, NewPassword, Note, PERSON_PICTURE, POWER_MENU, Page, Panel, People,
+    Person, PowerCheck, PowerItem, Prompt, Purpose, Secure, TILE_PICTURE, TILES_SHOWN, View,
 };
 
 /// What the password panel says where the secure key has to be pressed
@@ -1559,21 +1559,17 @@ impl<'a> Scene<'a> {
     /// The menu of the power button, above it.
     fn power_menu(&mut self, power: Rect) {
         let (row, pad, width) = (self.p(40), self.p(5), self.p(200));
-        let menu = Rect::new(
-            power.right() - width,
-            power.y - self.p(8) - 2 * pad - 2 * row,
-            width,
-            2 * pad + 2 * row,
-        );
+        let height = 2 * pad + POWER_MENU.len() as i32 * row;
+        let menu = Rect::new(power.right() - width, power.y - self.p(8) - height, width, height);
         self.card(menu);
         let face = self.face(15, 400);
         let words = self.theme.panel.words;
-        for (at, item) in [PowerItem::ShutDown, PowerItem::Restart].into_iter().enumerate() {
+        for (at, (control, item)) in POWER_MENU.into_iter().enumerate() {
             let rect =
                 Rect::new(menu.x + pad, menu.y + pad + at as i32 * row, menu.w - 2 * pad, row);
             let top = middle(self.letters, face, rect.y, rect.h);
-            self.left(rect.x + self.p(14), top, rect.w - self.p(28), face, item.words(), words);
-            self.register(Control::PowerItem(item), rect, self.p(4));
+            self.left(rect.x + self.p(14), top, rect.w - self.p(28), face, item, words);
+            self.register(control, rect, self.p(4));
         }
     }
 }

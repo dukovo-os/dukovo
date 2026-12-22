@@ -34,6 +34,7 @@ mod notices;
 mod paced;
 mod pads;
 mod pointers;
+mod power;
 mod primary;
 mod reader;
 mod requests;

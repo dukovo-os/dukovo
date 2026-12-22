@@ -628,6 +628,15 @@ impl Node {
         Ok(value)
     }
 
+    /// Which functions of revision `revision` of the interface `uuid` the
+    /// device's `_DSM` has: bit N for function N, of the first 64, with bit
+    /// 0 clear if it has none. From a thread that may sleep.
+    pub fn dsm_functions(self, uuid: &[u8; 16], revision: u64) -> Result<u64, Error> {
+        let object = self.eval_dsm(uuid, revision, 0)?.ok_or(Error(INVALID_ARGUMENT))?;
+        let bytes = view(object.0.as_ptr()).ok_or(Error(INVALID_ARGUMENT))?;
+        Ok(bytes.iter().take(8).rev().fold(0, |mask, &byte| mask << 8 | u64::from(byte)))
+    }
+
     /// Runs the device's `_DSM` as [`Node::dsm`] does, for a function
     /// whose value, if it has one, means nothing: UCSI's, which pass its
     /// mailbox to and from the firmware.

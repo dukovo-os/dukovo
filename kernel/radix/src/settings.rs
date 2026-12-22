@@ -17,6 +17,14 @@
 //!   highest it may run at ([`pstate::set_held`]);
 //! - `sched.slice_us`: the fair class's base slice, each thread's from its
 //!   next turn ([`sched::set_slice_ns`]);
+//! - `pci.link_power`: whether a PCI Express link with nothing to carry
+//!   rests ([`link::set_power`]);
+//! - `sata.link_power`: whether a SATA disk's link does
+//!   ([`ahci::set_links_rest`]);
+//! - `nvme.idle_power`: whether an NVMe controller rests while it is idle
+//!   ([`nvme::set_idle_rest`]);
+//! - `usb.unused`: whether a USB device that no driver runs is suspended
+//!   ([`unused::set_suspended`]);
 //! - `disk.read_ahead_kib`: the page cache's read-ahead
 //!   ([`radix_vfs::cache::set_read_ahead`]);
 //! - `net.congestion`: the congestion control of new TCP sockets
@@ -32,6 +40,9 @@ use radix_net::Congestion;
 use radix_pstate::Preference;
 use radix_sync::Once;
 
+use crate::fs::disk::{ahci, nvme};
+use crate::pcie::link::{self, Power};
+use crate::usb::unused;
 use crate::{pstate, sched};
 
 /// What a setting takes.
@@ -79,7 +90,7 @@ struct Setting {
 }
 
 /// Every setting, in the order `list` numbers them.
-static SETTINGS: [Setting; 6] = [
+static SETTINGS: [Setting; 10] = [
     Setting {
         name: "cpu.energy_preference",
         takes: Takes::Words("firmware performance balance_performance balance_power power"),
@@ -105,6 +116,39 @@ static SETTINGS: [Setting; 6] = [
         set: |value| {
             let us: u64 = value.parse().unwrap_or(0);
             sched::set_slice_ns(us * 1000);
+            true
+        },
+    },
+    Setting {
+        name: "pci.link_power",
+        takes: Takes::Words("firmware performance save"),
+        get: |out| out.write_str(link::power().name()),
+        set: |value| Power::parse(value).is_some_and(link::set_power),
+    },
+    Setting {
+        name: "sata.link_power",
+        takes: Takes::Words("performance save"),
+        get: |out| out.write_str(if ahci::links_rest() { "save" } else { "performance" }),
+        set: |value| {
+            ahci::set_links_rest(value == "save");
+            true
+        },
+    },
+    Setting {
+        name: "nvme.idle_power",
+        takes: Takes::Words("performance save"),
+        get: |out| out.write_str(if nvme::idle_rest() { "save" } else { "performance" }),
+        set: |value| {
+            nvme::set_idle_rest(value == "save");
+            true
+        },
+    },
+    Setting {
+        name: "usb.unused",
+        takes: Takes::Words("on suspended"),
+        get: |out| out.write_str(if unused::suspended() { "suspended" } else { "on" }),
+        set: |value| {
+            unused::set_suspended(value == "suspended");
             true
         },
     },

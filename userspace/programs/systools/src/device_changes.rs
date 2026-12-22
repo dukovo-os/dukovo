@@ -15,6 +15,9 @@
 //!
 //! On a kernel without the file, a service looks every [`WITHOUT`], as
 //! services did before there was one.
+//!
+//! The kernel counts what its power supplies do in a file of its own,
+//! which [`DeviceChanges::supplies`] waits on in the same way.
 
 use std::fs::File;
 use std::io::{self, Read};
@@ -34,6 +37,10 @@ pub const PATH: &str = "/kernel/device_changes";
 /// [`PATH`].
 const WITHOUT: Duration = Duration::from_secs(2);
 
+/// How often a service looks at the power supplies when the kernel has no
+/// count of their changes.
+const WITHOUT_SUPPLIES: Duration = Duration::from_secs(60);
+
 /// An open of the kernel's count of device changes.
 pub struct DeviceChanges {
     /// None on a kernel without it, and once a read of it has failed.
@@ -46,16 +53,28 @@ impl DeviceChanges {
     /// Opens the kernel's file. If it cannot, the service looks every
     /// [`WITHOUT`], and `say` is given a line for its log that says so.
     pub fn open(say: impl FnOnce(&str)) -> DeviceChanges {
-        let file = File::open(PATH)
+        DeviceChanges::of(PATH, "devices", WITHOUT, say)
+    }
+
+    /// Opens the kernel's count of the changes to the power supplies, as
+    /// [`open`](DeviceChanges::open) does that of the devices.
+    pub fn supplies(say: impl FnOnce(&str)) -> DeviceChanges {
+        DeviceChanges::of(supplies::CHANGES, "power supplies", WITHOUT_SUPPLIES, say)
+    }
+
+    /// Opens the count at `path`, of the changes to `what`, which is looked
+    /// at every `without` if there is none.
+    fn of(path: &str, what: &str, without: Duration, say: impl FnOnce(&str)) -> DeviceChanges {
+        let file = File::open(path)
             .map_err(|error| {
                 say(&format!(
-                    "cannot open {PATH}: {}; looking at the devices every {} seconds",
+                    "cannot open {path}: {}; looking at the {what} every {} seconds",
                     util::strip_os_error(&error),
-                    WITHOUT.as_secs()
+                    without.as_secs()
                 ));
             })
             .ok();
-        DeviceChanges { file, without: WITHOUT }
+        DeviceChanges { file, without }
     }
 
     /// Takes note of the count as it is: the waits that follow end for
