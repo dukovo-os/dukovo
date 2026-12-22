@@ -60,7 +60,7 @@ export async function openNetworking(context, { admin = true, unlocked = true, r
     slot: page.document.createElement('div'),
     signal: controller.signal,
     session: {
-      name: 'chase', admin, terminal: true, kinds: [], host: 'duke-nas',
+      name: 'alice', admin, terminal: true, kinds: [], host: 'duke-nas',
     },
     host: 'duke-nas',
     time: { clock: () => '14:07', when: (at) => `day ${at}` },

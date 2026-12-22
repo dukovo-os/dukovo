@@ -150,6 +150,7 @@ fn a_port_is_listed_with_what_its_card_and_its_neighbor_say() {
     );
     assert_eq!(port["lldp"], json!(true));
     assert_eq!(port["neighbor"]["name"], json!("core-b4"));
+    assert_eq!(port["neighbor"]["switch"], json!(false));
     assert_eq!(port["neighbor"]["port"], json!("Te1/0/12"));
     assert_eq!(port["neighbor"]["age"], json!(12));
     assert_eq!(port["errors"], json!({"receive": 0, "crc": 3, "dropped": 0, "send": 0}));

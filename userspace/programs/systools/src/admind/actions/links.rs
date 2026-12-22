@@ -55,7 +55,8 @@ const NAME_PATTERN: &str = "^[a-z][a-z0-9_-]*$";
 const VLAN_PATTERN: &str = "^[a-z][a-z0-9_-]*\\.[0-9]+$";
 
 /// The errors the changes' commands give, as `network set`'s.
-const CHANGE_ERRORS: &[&str] = &["NET-176", "NET-178", "NET-181"];
+const CHANGE_ERRORS: &[&str] =
+    &["NET-176", "NET-178", "NET-181", "NET-186", "NET-187", "NET-188", "NET-189"];
 
 const NAME: Field = Field::text(
     "name",

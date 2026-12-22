@@ -32,7 +32,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::alerts::protocol::{About, Alert, Severity, key_part};
-use crate::optics::{self, Module};
+use crate::optics::{self, DARK, Module};
 
 /// The file's name in the state folder.
 pub(crate) const FILE: &str = "links.json";
@@ -47,9 +47,6 @@ const FAILOVERS: usize = 200;
 /// much history it is judged by.
 const FALL_DB: f64 = 2.0;
 const FALL_AFTER: i64 = 7 * 86_400;
-/// What a module says for no light at all.
-const DARK: f64 = -40.0;
-
 const OPTICS: &str = "MET-117";
 const BOND: &str = "MET-118";
 const SLOW: &str = "MET-119";
@@ -75,7 +72,7 @@ pub(crate) struct Bond {
     pub(crate) name: String,
     pub(crate) ports: usize,
     pub(crate) ports_up: usize,
-    /// The LACP systems its ports answer to, none twice.
+    /// The LACP systems the ports that are up answer to, none twice.
     pub(crate) partners: Vec<String>,
     /// How often another port became the active one, since the start.
     pub(crate) failovers: u64,
@@ -133,7 +130,10 @@ fn read_bond(root: &Path, name: &str, slaves: &str) -> Bond {
     for port in slaves.split_whitespace() {
         let slave = root.join(port).join("bonding_slave");
         bond.ports += 1;
-        bond.ports_up += usize::from(text(slave.join("mii_status")) == "up");
+        if text(slave.join("mii_status")) != "up" {
+            continue;
+        }
+        bond.ports_up += 1;
         let partner = text(slave.join("ad_partner_system"));
         // `N/A` in other modes, and all zeros until the switch answers.
         if partner.contains(':')

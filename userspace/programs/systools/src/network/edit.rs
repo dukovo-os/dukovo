@@ -18,7 +18,7 @@ use std::path::Path;
 use super::link::{self, Bond, BondChange, Edit};
 use super::sections::File;
 use super::set::{need_root, put, wrong_of};
-use super::view::{Machine, Sources, mac};
+use super::view::{Machine, Sources};
 use crate::ip::{self, Interface, Kind, Network};
 use crate::net_errors;
 use crate::netd::{self, Setup};
@@ -109,7 +109,7 @@ impl Plan<'_> {
 
     /// The name of the section of the card, when it has one.
     fn section_of(&self, card: &Interface) -> Option<String> {
-        let mac = mac(card);
+        let mac = card.own_mac();
         netd::section_of(self.sections, &card.name, &mac).map(|(name, _)| name.clone())
     }
 
@@ -306,7 +306,7 @@ impl Plan<'_> {
     /// VLAN of the machine or of the file; a new card's is its MAC address.
     fn section_for(&self, wanted: &str) -> Result<String, Fail> {
         if let Some(card) = self.machine.card(wanted) {
-            return Ok(self.section_of(card).unwrap_or_else(|| mac(card)));
+            return Ok(self.section_of(card).unwrap_or_else(|| card.own_mac()));
         }
         let linked = self
             .machine
@@ -352,13 +352,13 @@ impl Plan<'_> {
 
 /// Whether `port`, as a `ports` line writes it, is the card.
 fn is(port: &str, card: &Interface) -> bool {
-    port.eq_ignore_ascii_case(&card.name) || port.eq_ignore_ascii_case(&mac(card))
+    port.eq_ignore_ascii_case(&card.name) || port.eq_ignore_ascii_case(&card.own_mac())
 }
 
 /// The `ports` line's value: the cards' MAC addresses, which stay when
 /// the cards are numbered differently.
 fn macs(cards: &[&Interface]) -> String {
-    let macs: Vec<String> = cards.iter().map(|card| mac(card)).collect();
+    let macs: Vec<String> = cards.iter().map(|card| card.own_mac()).collect();
     macs.join(" ")
 }
 
@@ -368,7 +368,7 @@ fn primary_mac(primary: &str, cards: &[&Interface]) -> Result<String, Fail> {
     let card = card.ok_or_else(|| {
         fail(format!("{primary} is not one of the bond's ports, as its primary one must be"))
     })?;
-    Ok(mac(card))
+    Ok(card.own_mac())
 }
 
 /// What the words after `blink PORT` say: how many seconds, 0 to stop.

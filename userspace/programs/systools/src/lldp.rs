@@ -53,7 +53,9 @@ const PORT_NAME: u8 = 5;
 /// IEEE 802.1's organization code with its subtype for the port's VLAN.
 const PORT_VLAN: [u8; 4] = [0x00, 0x80, 0xc2, 1];
 
-/// The bit of the capabilities that says an end station.
+/// The bits of the capabilities that say a bridge, which a switch is, and
+/// an end station.
+const BRIDGE: u16 = 1 << 2;
 const STATION: u16 = 1 << 7;
 
 /// What the other end of a cable says of itself.
@@ -67,6 +69,8 @@ pub struct Neighbor {
     pub port_description: Option<String>,
     /// The machine's name.
     pub name: Option<String>,
+    /// Whether it says that it works as a switch.
+    pub is_switch: bool,
     /// What the machine is and runs.
     pub system: Option<String>,
     /// An address it is managed at.
@@ -89,7 +93,7 @@ pub fn parse(frame: &[u8]) -> Option<Neighbor> {
     let mut rest = &frame[HEADER..];
     let (mut chassis, mut port, mut ttl) = (None, None, None);
     let (mut port_description, mut name, mut system) = (None, None, None);
-    let (mut address, mut vlan) = (None, None);
+    let (mut address, mut vlan, mut is_switch) = (None, None, false);
     while let Some((head, after)) = rest.split_first_chunk::<2>() {
         let head = u16::from_be_bytes(*head);
         let kind = (head >> 9) as u8;
@@ -108,6 +112,12 @@ pub fn parse(frame: &[u8]) -> Option<Neighbor> {
             PORT_DESCRIPTION => port_description = port_description.or_else(|| text(value)),
             SYSTEM_NAME => name = name.or_else(|| text(value)),
             SYSTEM_DESCRIPTION => system = system.or_else(|| text(value)),
+            CAPABILITIES => {
+                // What it can do, then what of that is turned on.
+                if let Some(&[_, _, high, low]) = value.first_chunk() {
+                    is_switch |= u16::from_be_bytes([high, low]) & BRIDGE != 0;
+                }
+            }
             MANAGEMENT => address = address.or_else(|| management(value)),
             ORGANIZATION => {
                 if let Some(&[high, low]) = value.strip_prefix(&PORT_VLAN) {
@@ -123,6 +133,7 @@ pub fn parse(frame: &[u8]) -> Option<Neighbor> {
         port: port?,
         port_description,
         name,
+        is_switch,
         system,
         address,
         vlan,
@@ -278,6 +289,8 @@ mod tests {
             (PORT_DESCRIPTION, b"rack 4"),
             (SYSTEM_NAME, b"core-b4\0"),
             (SYSTEM_DESCRIPTION, b"Switch OS\nVersion 2"),
+            // It can route too, which is not turned on.
+            (CAPABILITIES, &[0, 0x14, 0, 0x04]),
             (MANAGEMENT, &[5, 1, 10, 0, 0, 2, 2, 0, 0, 0, 1, 0]),
             (ORGANIZATION, &[0x00, 0x80, 0xc2, 1, 0, 20]),
             (ORGANIZATION, &[0x00, 0x12, 0x0f, 1, 0, 0]),
@@ -302,6 +315,7 @@ mod tests {
         assert_eq!(neighbor.name.as_deref(), Some("core-b4"));
         assert_eq!(neighbor.system.as_deref(), Some("Switch OS Version 2"));
         assert_eq!(neighbor.address, Some(IpAddr::from([10, 0, 0, 2])));
+        assert!(neighbor.is_switch);
         assert_eq!((neighbor.vlan, neighbor.ttl, neighbor.age), (Some(20), 120, 0));
     }
 
@@ -365,6 +379,7 @@ mod tests {
         assert_eq!(neighbor.port, "net0");
         assert_eq!(neighbor.name.as_deref(), Some("nas"));
         assert_eq!((neighbor.system.as_deref(), neighbor.ttl), (Some("Dukovo"), 120));
+        assert!(!neighbor.is_switch);
         // A name longer than a field takes is cut.
         let long = "x".repeat(600);
         let cut = parse(&frame(&unit([2; 6], "net0", &long))).unwrap();

@@ -77,6 +77,8 @@ function fieldsOf(all, ports, bond, name) {
   const picked = () => boxes.filter((one) => one.input.checked).map((one) => one.port);
   const mode = () => modes.find((one) => one.input.checked)?.id ?? bond.mode;
 
+  let drawn = false;
+
   /** Draws what depends on the choices: the ports with no link, the fields a mode has and the primary port's choices. */
   function follow() {
     mark([...boxes, ...modes].map((one) => one.input));
@@ -86,7 +88,9 @@ function fieldsOf(all, ports, bond, name) {
     hash.disabled = !(lacp || mode() === 'balance-xor');
     for (const one of rates) one.input.disabled = !lacp;
     const backup = mode() === 'active-backup';
-    const before = primary.value || bond?.primary || '';
+    // The bond's own when the form opens, then what is chosen here.
+    const before = drawn ? primary.value : bond?.primary ?? '';
+    drawn = true;
     fill(primary, h('option', { value: '' }, 'None'), picked().map((port) => h('option', { value: port.name }, labelOf(port))));
     primary.value = picked().some((port) => port.name === before) ? before : '';
     primary.disabled = !backup;

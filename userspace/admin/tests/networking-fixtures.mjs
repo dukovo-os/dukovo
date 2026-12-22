@@ -10,7 +10,7 @@ export const NOW = 1_766_400_000;
 const DAY = 86_400;
 
 const neighbor = (name, port, vlan = 20) => ({
-  name, port, description: null, chassis: '00:1e:c9:00:00:01', vlan, address: null, age: 12,
+  name, switch: true, port, description: null, chassis: '00:1e:c9:00:00:01', vlan, address: null, age: 12,
 });
 
 const port = (name, label, more = {}) => ({

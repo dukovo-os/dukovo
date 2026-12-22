@@ -23,7 +23,7 @@ export const portsOf = (answer) => list(answer?.ports);
 /** The bonds of `network bonds --json`. */
 export const bondsOf = (answer) => list(answer?.bonds);
 
-const WHY = Object.freeze({ 'no-module': 'No link: no module', 'no-cable': 'No link: no cable', stopped: 'The card stopped' });
+const WHY = Object.freeze({ 'no-module': 'No link: no module', 'no-cable': 'No link: no cable' });
 
 /** Whether a port runs slower than its card can, which the panel asks a person to look at. */
 export const isSlow = (port) => port.up === true && port.fastest > 0 && port.mbps > 0 && port.mbps < port.fastest;
@@ -67,11 +67,11 @@ export function queueWords(port) {
 /** What a neighbor is called: its system name, else its chassis. */
 const neighborName = (neighbor) => neighbor.name || neighbor.chassis;
 
-/** "switch core-b4, port Te1/0/12, VLAN 20", or null when nothing was heard. */
+/** "switch core-b4, port Te1/0/12, VLAN 20", or null when nothing was heard. What does not say that it is a switch is only named. */
 export function pluggedWords(neighbor) {
   if (!neighbor) return null;
   const vlan = neighbor.vlan == null ? '' : `, VLAN ${neighbor.vlan}`;
-  return `switch ${neighborName(neighbor)}, port ${neighbor.port}${vlan}`;
+  return `${neighbor.switch ? 'switch ' : ''}${neighborName(neighbor)}, port ${neighbor.port}${vlan}`;
 }
 
 /** The errors of 24 hours, from metricsd's count: `{kind, word}`; null while there is none kept. */

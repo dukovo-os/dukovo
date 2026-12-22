@@ -258,9 +258,10 @@ own, also in a bond), *driver*, *model*, *bus*, *queues*, *offloads*
 (it makes checksums and cuts large packets itself), *up*, *mbps*,
 *fastest*, *why* (while down, *no-module* or *no-cable*), *mtu*,
 *mtu_most*, *bond*, *carries* (frames go out of it), *bridge*, *lldp*,
-*blinks*, *cage* (it takes a module), *neighbor* (*name*, *port*,
-*description*, *chassis*, *vlan*, *address*, *age* in seconds) and
-*errors* (*receive*, *crc*, *dropped*, *send*).
+*blinks*, *cage* (it takes a module), *neighbor* (*name*, *switch*
+(it says that it works as one), *port*, *description*, *chassis*, *vlan*,
+*address*, *age* in seconds) and *errors* (*receive*, *crc*, *dropped*,
+*send*).
 
 A bond has: *name*, *up*, *mode*, *hash*, *rate*, *primary*, *active*
 (the port in use in *active-backup*), *mbps*, *mtu*, *addresses*,

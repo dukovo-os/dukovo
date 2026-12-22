@@ -131,7 +131,7 @@ test('a gauge draws the zones of the module\'s limits on a scale that holds them
 test('a tried change is told from the words of its command', () => {
   assert.deepEqual(triedWords(['network', 'bond', 'add', 'bond2', 'net4']), { name: 'bond2', what: 'A new bond, bond2.' });
   assert.deepEqual(triedWords(['network', 'vlan', 'add', 'bond0', '30']), { name: 'bond0.30', what: 'VLAN 30 on bond0.' });
-  assert.equal(triedWords(['network', 'mtu', 'bond0', '9000']).what, 'bond0\'s MTU, to 9000, and its ports\' with it.');
+  assert.equal(triedWords(['network', 'mtu', 'bond0', '9000']).what, 'bond0\'s MTU, to 9000.');
   assert.deepEqual(triedWords(null), { name: null, what: null });
   const row = (action, argv) => ({ action, status: 0, argv, who: 'alice', how: 'console', files: [] });
   const argv = ['network', 'bond', 'remove', 'bond0', '--try', '120'];

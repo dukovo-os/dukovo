@@ -23,7 +23,7 @@ const SFP: [u8; 2] = [0x02, 0x03];
 const QSFP: [u8; 3] = [0x0c, 0x0d, 0x11];
 
 /// What no light reads as, in dBm, in place of minus infinity.
-const DARK: f64 = -40.0;
+pub(crate) const DARK: f64 = -40.0;
 
 /// A module.
 #[derive(Clone, Debug, PartialEq)]

@@ -96,7 +96,7 @@ impl Machine {
 
     /// The card `wanted` names, by its name or its MAC address.
     pub fn card(&self, wanted: &str) -> Option<&Interface> {
-        self.cards().find(|card| card.name == wanted || mac(card).eq_ignore_ascii_case(wanted))
+        self.cards().find(|card| card.name == wanted || card.own_mac().eq_ignore_ascii_case(wanted))
     }
 
     /// The most the interface's MTU can be told to be; `None` where the
@@ -117,20 +117,13 @@ impl Machine {
 
     /// The section that sets up `interface`.
     pub fn section(&self, interface: &Interface) -> Option<&Setup> {
-        let mac = if interface.kind == Kind::Card { mac(interface) } else { String::new() };
+        let mac = if interface.kind == Kind::Card { interface.own_mac() } else { String::new() };
         netd::section_of(&self.sections, &interface.name, &mac).map(|(_, setup)| setup)
     }
 
     fn speed(&self, name: &str) -> Option<u32> {
         self.number::<u32>(name, "speed").filter(|&mbps| mbps > 0)
     }
-}
-
-/// The card's own MAC address, which a bond's port keeps beside the
-/// bond's.
-pub(super) fn mac(interface: &Interface) -> String {
-    let own = interface.bonding.iter().find(|(file, _)| *file == "perm_hwaddr");
-    own.map_or_else(|| interface.mac.clone(), |(_, mac)| mac.clone()).to_ascii_lowercase()
 }
 
 /// The first word of the `bonding` or `bonding_slave` file `file` of
@@ -195,6 +188,8 @@ struct Port {
 #[derive(Debug, PartialEq, Eq, Serialize)]
 struct Heard {
     name: Option<String>,
+    /// Whether it says that it works as a switch.
+    switch: bool,
     port: String,
     description: Option<String>,
     chassis: String,
@@ -223,7 +218,7 @@ fn port(machine: &Machine, card: &Interface) -> Port {
     let cage = machine.dir.join(name).join("module").exists();
     let driver = said("driver");
     // A card that stopped with an error reads as one with no link: the
-    // kernel shows no difference, so `stopped` is never said.
+    // kernel shows no difference.
     let why = (!card.carrier).then(|| {
         let empty = || fs::read(machine.dir.join(name).join("module")).is_ok_and(|m| m.is_empty());
         if cage && empty() { "no-module" } else { "no-cable" }
@@ -238,7 +233,7 @@ fn port(machine: &Machine, card: &Interface) -> Port {
     Port {
         name: name.clone(),
         label: machine.label(name),
-        mac: mac(card),
+        mac: card.own_mac(),
         model: said("model"),
         bus: said("bus"),
         driver,
@@ -258,6 +253,7 @@ fn port(machine: &Machine, card: &Interface) -> Port {
         cage,
         neighbor: heard.map(|heard| Heard {
             name: heard.name,
+            switch: heard.is_switch,
             port: heard.port,
             description: heard.port_description,
             chassis: heard.chassis,

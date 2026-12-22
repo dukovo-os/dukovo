@@ -60,13 +60,13 @@ export function makePorts(view) {
     h('div', { class: 'tbl-box' }, table),
     h('p', { class: 'hint' }, 'Plugged into: what the switch says of itself over LLDP. Blink flashes the port\'s own light for 5 minutes, where the card can.'));
 
-  /** The ports that were told to blink from here. */
-  const blinking = new Set();
+  /** Until when each port that was told to blink from here does. */
+  const until = new Map();
   let data = null;
   let last = null;
 
   function blinkButton(port) {
-    const on = blinking.has(port.name);
+    const on = until.has(port.name);
     const button = h('button', {
       class: 'btn link small', type: 'button', 'data-blink': port.name, 'aria-label': `${on ? 'Stop blinking' : 'Blink'} ${labelOf(port)}`,
     }, on ? 'Stop' : 'Blink');
@@ -77,8 +77,8 @@ export function makePorts(view) {
         where: { slot: errors },
       });
       if (!result.ok) return;
-      if (on) blinking.delete(port.name);
-      else blinking.add(port.name);
+      if (on) until.delete(port.name);
+      else until.set(port.name, Date.now() + BLINK_SECONDS * 1000);
       draw();
     });
     return button;
@@ -103,8 +103,9 @@ export function makePorts(view) {
 
   function draw() {
     const ports = portsOf(data.ports);
+    for (const [name, end] of until) if (Date.now() >= end) until.delete(name);
     // Drawn again only when what it says changes, so that a button in hand stays in hand.
-    const key = JSON.stringify([view.session.admin, [...blinking], { ...data, modules: [...data.modules] }]);
+    const key = JSON.stringify([view.session.admin, [...until.keys()], { ...data, modules: [...data.modules] }]);
     if (key === last) return;
     last = key;
     const slow = ports.filter(isSlow).length;

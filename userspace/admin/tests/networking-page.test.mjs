@@ -6,6 +6,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import { bonds } from './networking-fixtures.mjs';
 import { openNetworking, settle } from './networking-view.mjs';
 
 test('the three panels say what the board says of this server', async (context) => {
@@ -75,4 +76,21 @@ test('Add a bond sends the ticked ports and the mode, tried for 2 minutes', asyn
   assert.deepEqual(world.runs, [['network.bond-add', {
     name: 'bond2', ports: 'net4 net5', mode: '802.3ad', hash: 'layer3+4', rate: 'fast', try: 120,
   }]]);
+});
+
+test('a bond\'s primary port can be given up in its form', async (context) => {
+  const answer = bonds();
+  Object.assign(answer.bonds[0], { mode: 'active-backup', primary: 'net6', rate: null });
+  const world = await openNetworking(context, { reads: { '/api/1/network/bonds': answer } });
+  world.button('Change…').click();
+  await settle();
+  const dialog = world.document.body.querySelector('dialog');
+  const primary = dialog.querySelector('#bond-primary');
+  assert.equal(primary.value, 'net6');
+  primary.value = '';
+  primary.closest('fieldset').fire('change');
+  assert.equal(primary.value, '', 'the choice stays when the form is drawn again');
+  dialog.querySelector('form').fire('submit');
+  await settle();
+  assert.deepEqual(world.runs, [['network.bond-set', { name: 'bond0', primary: 'none', try: 120 }]]);
 });

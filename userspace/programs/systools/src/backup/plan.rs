@@ -82,6 +82,7 @@ fn card_json(pair: &Pair) -> Value {
             "mac": pair.old.mac,
             "addresses": pair.old.addresses,
             "router": pair.old.router,
+            "bond": pair.old.bond(),
         },
         "new": pair.new.as_ref().map(|card| json!({"name": card.name, "mac": card.mac})),
         "choice": pair.choice.to_string(),
@@ -227,7 +228,7 @@ mod tests {
         assert_eq!(
             plan["cards"],
             json!([{
-                "old": {"name": "net0", "mac": "52:54:00:00:00:01", "addresses": ["192.168.1.12/24"], "router": "192.168.1.1"},
+                "old": {"name": "net0", "mac": "52:54:00:00:00:01", "addresses": ["192.168.1.12/24"], "router": "192.168.1.1", "bond": null},
                 "new": {"name": "net0", "mac": "52:54:00:00:00:a1"},
                 "choice": "automatic",
             }])

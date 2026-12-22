@@ -329,6 +329,15 @@ pub struct Interface {
     pub sent: [u64; 4],
 }
 
+impl Interface {
+    /// Its own MAC address, in lower case: a bond gives its ports one that
+    /// is not theirs while it has them.
+    pub fn own_mac(&self) -> String {
+        let own = self.bonding.iter().find(|(file, _)| *file == "perm_hwaddr");
+        own.map_or(&self.mac, |(_, mac)| mac).to_ascii_lowercase()
+    }
+}
+
 /// What a file of a directory says, without its newline.
 fn read(dir: &Path, file: &str) -> Option<String> {
     let text = fs::read_to_string(dir.join(file)).ok()?;

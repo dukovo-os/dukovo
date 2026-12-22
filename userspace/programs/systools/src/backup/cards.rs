@@ -23,6 +23,11 @@
 //! `router`, `dns` and `dhcp` lines out, so that its card asks DHCP.
 //! Every other line stays as it is, comments and order with it.
 //!
+//! The ports of a bond are among these cards too, as the bond's addresses
+//! are nobody's without them: its `ports` line names them, mostly by their
+//! MAC addresses. For a port, `--card` puts NEW in its place in the `ports`
+//! and `primary` lines, or with `automatic` takes it out of them.
+//!
 //! When the restored network is not what it should be, `network show`
 //! on the restored machine says how netd read the file, and the file
 //! before this change is in the backup.
@@ -42,18 +47,22 @@ pub const ASKED_MOST: usize = 64;
 /// The lines `--card OLD=automatic` takes out of a section.
 const FIXED_KEYS: [&str; 4] = ["address", "router", "dns", "dhcp"];
 
-/// A card of the old machine that had addresses of its own.
+/// A card of the old machine that had addresses of its own, or was a port
+/// of a bond.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Old {
     /// The section of network(5) that set it up, as netd reads its name:
-    /// in lower case, a MAC address or a card's name.
+    /// in lower case, a MAC address or a card's name, or the bond's name.
     pub section: String,
+    /// Whether it was a port of the bond that `section` makes.
+    pub in_bond: bool,
     /// Its name, if the section or the record says it.
     pub name: Option<String>,
     /// Its MAC address, in lower case, if the section or the record says
     /// it.
     pub mac: Option<String>,
-    /// Its addresses, IPv4 then IPv6, as `ADDRESS/PREFIX`.
+    /// Its addresses, IPv4 then IPv6, as `ADDRESS/PREFIX`: a port's are its
+    /// bond's and those of the VLANs on it.
     pub addresses: Vec<String>,
     /// Its router, IPv4 then IPv6.
     pub router: Option<String>,
@@ -63,14 +72,19 @@ impl Old {
     /// Whether `wanted`, a MAC address or a name, names this card.
     fn is(&self, wanted: &str) -> bool {
         let wanted = wanted.to_ascii_lowercase();
-        self.section == wanted
+        (self.section == wanted && !self.in_bond)
             || self.mac.as_deref() == Some(wanted.as_str())
             || self.name.as_deref() == Some(wanted.as_str())
     }
 
-    /// How it is named to a person: its name, else its section's.
-    fn shown(&self) -> &str {
-        self.name.as_deref().unwrap_or(&self.section)
+    /// The bond it was a port of.
+    pub fn bond(&self) -> Option<&str> {
+        self.in_bond.then_some(self.section.as_str())
+    }
+
+    /// How it is named to a person: by its name, else its MAC address.
+    pub fn shown(&self) -> &str {
+        self.name.as_deref().or(self.mac.as_deref()).unwrap_or(&self.section)
     }
 }
 
@@ -154,6 +168,49 @@ fn fixed(setup: &Setup) -> bool {
     !setup.addresses.is_empty() || !setup.addresses6.is_empty()
 }
 
+/// The words of `setup` that name the ports of the bond it makes.
+fn ports(setup: &Setup) -> impl Iterator<Item = &str> {
+    setup.bond.ports.iter().flatten().map(String::as_str)
+}
+
+/// The word among `setup`'s ports that names the card with `name` and
+/// `mac`.
+fn port_of<'a>(setup: &'a Setup, name: Option<&str>, mac: Option<&str>) -> Option<&'a str> {
+    let is = |word: &str, one: Option<&str>| one.is_some_and(|one| word.eq_ignore_ascii_case(one));
+    ports(setup).find(|word| is(word, name) || is(word, mac))
+}
+
+/// The addresses of the bond named `bond` and of the VLANs on it, and its
+/// router.
+fn bond_addresses(settings: &[(String, Setup)], bond: &str) -> (Vec<String>, Option<String>) {
+    let mut addresses = Vec::new();
+    let mut router = None;
+    for (section, setup) in settings {
+        let vlan = section.strip_prefix(bond).is_some_and(|rest| rest.starts_with('.'));
+        if section == bond || vlan {
+            let old = old_of(section, setup, None);
+            addresses.extend(old.addresses);
+            router = router.or(old.router);
+        }
+    }
+    (addresses, router)
+}
+
+/// The port that `word` names of the bond that the section `bond` makes.
+fn old_port(settings: &[(String, Setup)], bond: &str, word: &str, card: Option<&Card>) -> Old {
+    let (addresses, router) = bond_addresses(settings, bond);
+    let word = word.to_ascii_lowercase();
+    let by_mac = mac_of(&word).is_some();
+    Old {
+        section: bond.to_string(),
+        in_bond: true,
+        name: card.map(|c| c.name.clone()).or_else(|| (!by_mac).then(|| word.clone())),
+        mac: card.map(|c| c.mac.to_ascii_lowercase()).or_else(|| by_mac.then_some(word)),
+        addresses,
+        router,
+    }
+}
+
 /// The card `old` from the section `section` and how it set it up.
 fn old_of(section: &str, setup: &Setup, card: Option<&Card>) -> Old {
     let by_mac = mac_of(section).is_some();
@@ -164,6 +221,7 @@ fn old_of(section: &str, setup: &Setup, card: Option<&Card>) -> Old {
         (setup.router.map(|ip| ip.to_string())).or_else(|| setup.router6.map(|ip| ip.to_string()));
     Old {
         section: section.to_string(),
+        in_bond: false,
         name: card.map(|c| c.name.clone()).or_else(|| (!by_mac).then(|| section.to_string())),
         mac: card.map(|c| c.mac.to_ascii_lowercase()).or_else(|| by_mac.then(|| section.into())),
         addresses,
@@ -171,22 +229,32 @@ fn old_of(section: &str, setup: &Setup, card: Option<&Card>) -> Old {
     }
 }
 
-/// The cards of the old machine that had addresses of their own, from the
-/// text of its network(5) file and, for a record of format 2, its cards
-/// (`then`): for each of its cards in order, the first section that named
-/// it, when that gave addresses. Without `then`, each section that gives
-/// addresses, in the file's order.
+/// The cards of the old machine that had addresses of their own or were a
+/// bond's ports, from the text of its network(5) file and, for a record of
+/// format 2, its cards (`then`): for each of its cards in order, the bond
+/// that has it, else the first section that named it, when that gave
+/// addresses. Without `then`, the ports of each section that makes a bond
+/// and each other card's that gives addresses, in the file's order.
 pub fn old_cards(text: &str, then: Option<&Hardware>) -> Vec<Old> {
     let (settings, _) = netd::parse_settings(text);
     let Some(then) = then else {
-        return settings
-            .iter()
-            .filter(|(section, setup)| !section.is_empty() && fixed(setup))
-            .map(|(section, setup)| old_of(section, setup, None))
-            .collect();
+        let cards = settings.iter().flat_map(|(section, setup)| {
+            // A VLAN is on a card, and is none.
+            let alone = setup.bond.ports.is_none() && setup.vlan != Some(true) && fixed(setup);
+            let own = (alone && !section.is_empty()).then(|| old_of(section, setup, None));
+            own.into_iter().chain(ports(setup).map(|word| old_port(&settings, section, word, None)))
+        });
+        return cards.collect();
     };
     let mut cards: Vec<Old> = Vec::new();
     for card in &then.cards {
+        let port = settings.iter().find_map(|(section, setup)| {
+            Some((section, port_of(setup, Some(&card.name), Some(&card.mac))?))
+        });
+        if let Some((bond, word)) = port {
+            cards.push(old_port(&settings, bond, word, Some(card)));
+            continue;
+        }
         let Some((section, setup)) = netd::section_of(&settings, &card.name, &card.mac) else {
             continue;
         };
@@ -245,10 +313,12 @@ pub fn pair(text: &str, old: &[Old], here: &[Card], asked: &[Asked]) -> Result<V
         if taken.contains(&mac.as_str()) {
             return Err(util::usage(format!("--card gives two cards of the backup to {mac}")));
         }
-        if let Some(other) = settings.iter().map(|(section, _)| section).find(|section| {
-            *section == mac
+        if let Some((other, _)) = settings.iter().find(|(section, setup)| {
+            (section == mac || port_of(setup, None, Some(mac)).is_some())
                 && !old.iter().zip(&chosen).any(|(card, to)| {
-                    card.section == **section && *to == Some(&Target::Card(mac.clone()))
+                    card.section == *section
+                        && card.is(mac)
+                        && *to == Some(&Target::Card(mac.clone()))
                 })
         }) {
             return Err(util::usage(format!(
@@ -266,10 +336,21 @@ pub fn pair(text: &str, old: &[Old], here: &[Card], asked: &[Asked]) -> Result<V
             if matches!(to, Some(Target::Card(_))) {
                 return None;
             }
+            // The word of the bond's `ports` that names the old card.
+            let port = card.bond().and_then(|bond| {
+                let (_, setup) = settings.iter().find(|(section, _)| section == bond)?;
+                port_of(setup, card.name.as_deref(), card.mac.as_deref())
+            });
             here.iter().find(|c| {
                 !taken.iter().any(|mac| c.mac.eq_ignore_ascii_case(mac))
-                    && netd::section_of(&settings, &c.name, &c.mac)
-                        .is_some_and(|(section, _)| *section == card.section)
+                    && if card.in_bond {
+                        port.is_some_and(|word| {
+                            word.eq_ignore_ascii_case(&c.name) || word.eq_ignore_ascii_case(&c.mac)
+                        })
+                    } else {
+                        netd::section_of(&settings, &c.name, &c.mac)
+                            .is_some_and(|(section, _)| *section == card.section)
+                    }
             })
         })
         .collect();
@@ -310,14 +391,41 @@ fn block(lines: &[String], section: &str) -> Option<(usize, usize)> {
     Some((start, end))
 }
 
+/// Puts `new` in the place of the port `old` in the lines of its bond's
+/// section among `lines` that name ports, or takes it out of them for None.
+/// A bond with no port left has no `ports` line, and netd makes none.
+fn replace_port(lines: &mut Vec<String>, old: &Old, new: Option<&str>) {
+    let Some((start, end)) = block(lines, &old.section) else { return };
+    for line in &mut lines[start + 1..end] {
+        let Some(key @ ("ports" | "primary")) = key_of(line) else { continue };
+        let value = line.split_once('=').map_or("", |(_, value)| value);
+        let words: Vec<&str> = value
+            .split_whitespace()
+            .filter_map(|word| if old.is(word) { new } else { Some(word) })
+            .collect();
+        *line = if words.is_empty() {
+            String::new()
+        } else {
+            format!("{key} = {}\n", words.join(" "))
+        };
+    }
+    lines.retain(|line| !line.is_empty());
+}
+
 /// network(5)'s `text` with the changes `pairs` that `--card` asked for:
 /// a section given to another card renamed to its MAC address and put
 /// first among the sections that name that card; a section given to
-/// DHCP without its address lines. The text is as it was when nothing was
-/// asked.
+/// DHCP without its address lines; a bond's port replaced or taken out. The
+/// text is as it was when nothing was asked.
 pub fn rewritten(text: &str, pairs: &[Pair]) -> String {
     let mut lines = lines_of(text);
     for pair in pairs.iter().filter(|pair| pair.asked) {
+        if pair.old.in_bond {
+            let new = pair.new.as_ref().filter(|_| pair.choice == Choice::Fixed);
+            let mac = new.map(|card| card.mac.to_ascii_lowercase());
+            replace_port(&mut lines, &pair.old, mac.as_deref());
+            continue;
+        }
         let Some((start, end)) = block(&lines, &pair.old.section) else { continue };
         match (pair.choice, &pair.new) {
             (Choice::Fixed, Some(new)) => {
@@ -581,5 +689,73 @@ mod tests {
         let pairs =
             pair(text, &old, &[card("net0", NEW_NET0)], &[asked("net0=automatic")]).unwrap();
         assert_eq!(rewritten(text, &pairs), "[52:54:00:00:00:01]\nmetered = no");
+    }
+
+    /// A bond of the old machine's cards as network(8) writes it, with an
+    /// address on a VLAN too.
+    const BOND: &str = "[bond0]\n\
+        ports = 52:54:00:00:00:01 52:54:00:00:00:02\n\
+        mode = active-backup\n\
+        primary = 52:54:00:00:00:02\n\
+        address = 10.0.20.15/24\n\
+        router = 10.0.20.1\n\
+        \n\
+        [bond0.30]\n\
+        vlan = yes\n\
+        address = 10.0.30.15/24\n";
+
+    #[test]
+    fn a_bonds_ports_are_old_cards_with_the_bonds_addresses() {
+        for then in [Some(&then()), None] {
+            let old = old_cards(BOND, then);
+            let macs: Vec<_> = old.iter().map(|card| card.mac.as_deref().unwrap()).collect();
+            assert_eq!(macs, [OLD_NET0, OLD_NET1]);
+            for card in &old {
+                assert_eq!(card.bond(), Some("bond0"));
+                assert_eq!(card.addresses, ["10.0.20.15/24", "10.0.30.15/24"]);
+                assert_eq!(card.router.as_deref(), Some("10.0.20.1"));
+            }
+            // Not asked, no card takes a port's place: the file is as it was.
+            let here = [card("net0", NEW_NET0), card("net1", NEW_NET1)];
+            let pairs = pair(BOND, &old, &here, &[]).unwrap();
+            assert!(pairs.iter().all(|pair| pair.choice == Choice::Automatic), "{pairs:?}");
+            assert_eq!(rewritten(BOND, &pairs), BOND);
+        }
+    }
+
+    #[test]
+    fn a_bonds_port_gives_its_place_to_a_new_card() {
+        let old = old_cards(BOND, Some(&then()));
+        let here = [card("net0", NEW_NET0), card("net1", NEW_NET1)];
+        let both = [asked(&format!("net0={NEW_NET0}")), asked(&format!("{OLD_NET1}={NEW_NET1}"))];
+        let text = rewritten(BOND, &pair(BOND, &old, &here, &both).unwrap());
+        assert_eq!(text, BOND.replace(":01", ":a1").replace(":02", ":a2"));
+        // One port left out: the bond is of the other.
+        let one = [asked(&format!("net0={NEW_NET0}")), asked("net1=automatic")];
+        let text = rewritten(BOND, &pair(BOND, &old, &here, &one).unwrap());
+        assert!(text.starts_with(&format!("[bond0]\nports = {NEW_NET0}\nmode = ")), "{text}");
+        assert!(!text.contains("primary"), "{text}");
+        // None left: netd makes no bond.
+        let none = [asked("net0=automatic"), asked("net1=automatic")];
+        let text = rewritten(BOND, &pair(BOND, &old, &here, &none).unwrap());
+        assert!(!text.contains("ports"), "{text}");
+        // A card that is a port in the file already is not given twice.
+        let taken = BOND.replace(OLD_NET1, NEW_NET1);
+        let old = old_cards(&taken, Some(&then()));
+        let asks = [asked(&format!("net0={NEW_NET1}"))];
+        let fail = pair(&taken, &old, &here, &asks).unwrap_err();
+        assert!(fail.message.contains("already, in [bond0]"), "{}", fail.message);
+    }
+
+    #[test]
+    fn a_port_named_by_its_name_is_this_machines_card_of_that_name() {
+        let text = "[bond0]\nports = net0 net1\naddress = 10.0.0.5/8\n";
+        let old = old_cards(text, Some(&then()));
+        let here = [card("net0", NEW_NET0)];
+        let pairs = pair(text, &old, &here, &[]).unwrap();
+        assert_eq!(pairs[0].new.as_ref().map(|card| card.name.as_str()), Some("net0"));
+        assert_eq!((pairs[0].choice, pairs[1].choice), (Choice::Fixed, Choice::Automatic));
+        let pairs = pair(text, &old, &here, &[asked("net1=automatic")]).unwrap();
+        assert_eq!(rewritten(text, &pairs), "[bond0]\nports = net0\naddress = 10.0.0.5/8\n");
     }
 }

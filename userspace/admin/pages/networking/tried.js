@@ -12,7 +12,7 @@
 export function triedWords(argv) {
   const [, first, second, third, fourth] = (Array.isArray(argv) ? argv : []);
   if (first === 'set') return { name: second ?? null, what: null };
-  if (first === 'mtu') return { name: second, what: third === 'default' ? `${second}'s MTU, back to the default.` : `${second}'s MTU, to ${third}, and its ports' with it.` };
+  if (first === 'mtu') return { name: second, what: third === 'default' ? `${second}'s MTU, back to the default.` : `${second}'s MTU, to ${third}.` };
   if (first === 'bond') {
     const what = { add: `A new bond, ${third}.`, set: `The settings of ${third}.`, remove: `${third} is taken away.` }[second];
     return what ? { name: third, what } : { name: null, what: null };
