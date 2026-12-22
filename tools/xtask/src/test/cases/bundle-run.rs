@@ -10,8 +10,9 @@
 //! cannot make a socket (netgrant none). authd starts it, beside the
 //! `bundle run` that asked (ADR 1098), and it is a job of her shell's all
 //! the same: it takes a pipe, Ctrl+Z stops it, *fg* and its next line go
-//! on, its exit status is the command's, and Ctrl+C ends it. The second
-//! asks to connect out
+//! on, its exit status is the command's, and Ctrl+C ends it. A signal sent
+//! to the process beside the `bundle run` alone reaches the command, and a
+//! `bundle run` that is killed has it hung up. The second asks to connect out
 //! and to listen on ports 8000 to 8009 and 9000, and gets exactly that,
 //! without the inbound right that would let other machines reach its
 //! ports through the firewall (netgrant bundle, ADR 0334), or the local
@@ -29,7 +30,7 @@ use super::super::*;
 /// The test.
 pub const CASE: Case = Case {
     name: "bundle-run",
-    about: "bundles run in a sandbox of their own (ADR 0225): one that asks for no permission cannot make a socket, sees only its own data of alice's home and cannot change the system's settings, and is a job of the shell's that runs it, with its pipes, Ctrl+Z, fg, Ctrl+C and exit status (ADR 1098); one that asks to connect out and listen on ports gets exactly that; one that asks for the local network gets the local right and discoverd once allowed (ADRs 0337, 0338); commands are on PATH as links to bundle(1); an unsealed bundle does not run",
+    about: "bundles run in a sandbox of their own (ADR 0225): one that asks for no permission cannot make a socket, sees only its own data of alice's home and cannot change the system's settings, and is a job of the shell's that runs it, with its pipes, Ctrl+Z, fg, Ctrl+C, signals and exit status (ADR 1098); one that asks to connect out and listen on ports gets exactly that; one that asks for the local network gets the local right and discoverd once allowed (ADRs 0337, 0338); commands are on PATH as links to bundle(1); an unsealed bundle does not run",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     // As a normal boot: Spark starts the services, bundled among them.
@@ -48,9 +49,12 @@ pub const CASE: Case = Case {
 /// The first bundle's command: a script that tells what its sandbox
 /// holds, then runs netgrant, which it carries, to check that it holds no
 /// network capability. As `offline pass` it passes its input on in
-/// capitals, and as `offline wait` it waits for a line.
+/// capitals, as `offline wait` it waits for a line, and as `offline told` it
+/// notes in its data folder that it runs, and says which signal ends it.
 const OFFLINE: &str = "#!/bin/sh\\ncase $1 in pass) exec tr a-z A-Z;; wait) echo waits; read line; \
-                       echo heard $line; exit 7;; esac\\necho home $HOME\\nls /users/alice\\ncat /users/alice/secret.txt\\n\
+                       echo heard $line; exit 7;; told) for s in HUP TERM; do trap \"echo told \
+                       $s; exit 5\" $s; done; touch $HOME/runs; while :; do sleep 1; done;; \
+                       esac\\necho home $HOME\\nls /users/alice\\ncat /users/alice/secret.txt\\n\
                        echo secret $?\\ntouch $HOME/kept\\necho data $?\\ntouch /system/settings/x\\n\
                        echo settings $?\\nexec $(dirname $0)/netgrant none\\n";
 
@@ -192,5 +196,20 @@ fn is_a_job(vm: &mut Vm) -> Result<(), String> {
     vm.expect_screen(&["waits"])?;
     vm.press(&["ctrl-c"])?;
     answer_prompt(vm, "$", "echo \"status $?\"")?;
-    vm.expect_screen(&["status 130"])
+    vm.expect_screen(&["status 130"])?;
+    // The runner is sent a signal, and then the program that asked for it is
+    // killed, which can pass nothing on.
+    for (ends, told, status) in [
+        ("pkill -f run-started", "told TERM", "status 5"),
+        ("kill -9 $!", "told HUP", "status 137"),
+    ] {
+        let run = format!(
+            "clear; offline told & until [ -e app-data/offline/runs ]; do sleep 1; done; rm \
+             app-data/offline/runs; {ends}; wait $!; echo \"status $?\"; sleep 2; echo \"left \
+             $(pgrep -f run-started | wc -l)\""
+        );
+        answer_prompt(vm, "$", &run)?;
+        vm.expect_screen(&[told, status, "left 0"])?;
+    }
+    Ok(())
 }

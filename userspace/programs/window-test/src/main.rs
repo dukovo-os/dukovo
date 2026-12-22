@@ -500,6 +500,7 @@ fn main() -> ExitCode {
     let outcome = match words[..] {
         [_] if let Some(handed) = handed => return quietly(actions::serve(handed)),
         ["call", ref asks @ ..] => return quietly(actions::call(asks)),
+        ["poses"] => return quietly(actions::poses()),
         ["notes"] => return quietly(actions::app(false)),
         ["notes", "propose"] => return quietly(actions::app(true)),
         ["steps"] => steps(false),

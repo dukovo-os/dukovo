@@ -21,7 +21,10 @@
 //!
 //! A card shows, and Super+A, Left and Enter allow it. The next one shows
 //! as she locks her session, shows again once she unlocks it, and Super+A
-//! and Enter refuse it. Her own `ls` is refused the service's folders.
+//! and Enter refuse it. Her own `ls` is refused the service's folders, and a
+//! program of hers the place where apps are brought to the desktop, by the
+//! window server and by authd. An app she asks for on another desktop than
+//! hers is not started.
 //!
 //! The app, run from her shell, proposes a shortcut, which a card asks
 //! her about, and ends. The key then starts it, launched by the desktop,
@@ -180,7 +183,19 @@ fn names_its_clients(vm: &mut Vm, alice: u64, terminal: u64) -> Result<(), Strin
     heard(vm, "actionsd: the person asks here, by nukesh of terminal")?;
     // Its folders are where no program of hers goes.
     vm.type_text("logger folders \"$(ls /system/state/actionsd 2>&1 | grep -c denied)\"\n")?;
-    vm.expect("alice: folders 1")
+    vm.expect("alice: folders 1")?;
+    // Nor does one pass for an app to her desktop.
+    vm.type_text("actions poses\n")?;
+    heard(
+        vm,
+        "poser: the desktop: permission denied; authd: no authd started no app on a desktop as \
+         this program",
+    )?;
+    vm.type_text(
+        "logger elsewhere \"$(WAYLAND_DISPLAY=/tmp/wayland-0 bundle run org.example.notes 2>&1 | \
+         grep -c 'on the desktop you signed in to')\"\n",
+    )?;
+    vm.expect("alice: elsewhere 1")
 }
 
 /// A card is allowed, and another refused after the lock screen, with the
@@ -207,7 +222,7 @@ fn asks_on_cards(vm: &mut Vm, alice: u64) -> Result<(), String> {
 /// run; and the service starts it.
 fn starts_an_app(vm: &mut Vm, alice: u64) -> Result<(), String> {
     vm.type_text("bundle run org.example.notes propose\n")?;
-    heard(vm, "notes: runs as process ")?;
+    heard(vm, "notes: has proposed its key")?;
     on_the_card(vm, &["left", "left", "ret"])?;
     heard(vm, "notes: has the key Ctrl+Alt+N")?;
     // It ended with that, and its runner after it.

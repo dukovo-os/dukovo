@@ -144,9 +144,12 @@ start of them answers it.
   `/tmp/.app-NAME` was erased at each start of the machine, so nothing is
   moved.
 - The boot test `bundle-run` has a sandboxed command that authd starts take a
-  pipe, stop with Ctrl+Z, go on with `fg`, exit with its own status and end
-  with Ctrl+C. `consent-cards` has a screen session's desktop start an app
-  for its shortcut, `run-of` name it as launched and no longer once it
-  ended, and the service's folders refused to the person's `ls`.
+  pipe, stop with Ctrl+Z, go on with `fg`, exit with its own status, end with
+  Ctrl+C, hear a signal sent to its runner alone, and hang up when the
+  `bundle run` that asked for it is killed. `consent-cards` has a screen
+  session's desktop start an app for its shortcut, `run-of` name it as
+  launched and no longer once it ended, the service's folders refused to the
+  person's `ls`, a program of theirs refused both ways to pass for an app on
+  the desktop, and an app refused that was asked for on another one.
   `desktop-apps` has a bundle show a window on a desktop started at a
   console, and again after the window server was started again.

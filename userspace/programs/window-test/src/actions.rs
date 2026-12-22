@@ -21,6 +21,9 @@
 //! | `app PROCESS` | asks bundled which app the process is |
 //! | `end` | ends, so that the window server starts it again for the next client |
 //!
+//! `actions poses` asks the service nothing: it tries what would have a
+//! program of the person's pass for an app to the desktop ([`poses`]).
+//!
 //! `notes` is an app's program, in its sandbox: it proposes a shortcut
 //! ([`app`]).
 //!
@@ -46,6 +49,7 @@ use crate::{PATIENCE, STEP_PATIENCE, TURN, ensure, say_in_log, write};
 /// The threads' names, with which the log starts their lines.
 const SERVICE: &str = "actionsd";
 const APP: &str = "notes";
+const POSER: &str = "poser";
 
 /// The programs whose files the service knows its clients' by.
 const ACTIONS: &str = "/system/commands/actions";
@@ -53,6 +57,10 @@ const SHELL: &str = "/system/commands/nukesh";
 
 /// The socket the clients connect to, beside the window server's.
 const SOCKET: &str = "actions-0";
+
+/// Where authd answers, and how a runner asks it for the desktop.
+const AUTHD: &str = "/system/live/authd/socket";
+const DESKTOP_PLEASE: &[u8] = b"app-desktop\0";
 
 /// The file in the service's folder that has a line for each start.
 const STARTS: &str = "starts";
@@ -81,6 +89,8 @@ pub fn serve(handed: [RawFd; 4]) -> Outcome {
         |number| handed_down(number).map_err(|err| format!("its descriptor {number}: {err}"));
     let [clients, store, bundled, desktop] = handed;
     let listener = UnixListener::from(take(clients)?);
+    // authd made the socket, and pays for the lineages until this asks.
+    lineage::keep(&listener).map_err(failed("its clients' lineages"))?;
     let starts = started(&take(store)?)?;
     let bundled = BufReader::new(UnixStream::from(take(bundled)?));
     let mut desktop = Client::on(UnixStream::from(take(desktop)?))?;
@@ -132,9 +142,11 @@ fn started(folder: &OwnedFd) -> Outcome<usize> {
     let noted = sysapi::fs::in_folder(folder, || {
         let mut file = std::fs::OpenOptions::new().append(true).create(true).open(STARTS)?;
         file.write_all(b"started\n")?;
-        std::fs::read_to_string(STARTS)
+        Ok((file.metadata()?.uid(), std::fs::read_to_string(STARTS)?))
     });
-    noted.map(|noted| noted.lines().count()).map_err(failed("a file in its folder"))
+    let (owner, noted) = noted.map_err(failed("a file in its folder"))?;
+    ensure(owner == own, || format!("a file it made is {owner}'s, and the service is {own}'s"))?;
+    Ok(noted.lines().count())
 }
 
 /// The service as it runs.
@@ -340,6 +352,27 @@ pub fn call(asks: &[&str]) -> Outcome {
     Ok(())
 }
 
+/// `actions poses`: says how the system refuses to have this program, which
+/// the person runs with their own access, bring a window as an app's: the
+/// window server's socket for the runners of apps, and authd, which connects
+/// there for each runner it started.
+pub fn poses() -> Outcome {
+    say_in_log(POSER)?;
+    let desktop = std::env::var("WAYLAND_DISPLAY").map_err(|err| err.to_string())?;
+    let runners = desktop + display::apps::SUFFIX;
+    let refused = match UnixStream::connect(&runners) {
+        Ok(_) => return Err(format!("{runners} takes any program")),
+        Err(err) => err.kind(),
+    };
+    let mut authd = UnixStream::connect(AUTHD).map_err(failed("authd"))?;
+    authd.write_all(DESKTOP_PLEASE).map_err(failed("authd"))?;
+    authd.shutdown(std::net::Shutdown::Write).map_err(failed("authd"))?;
+    let mut answer = String::new();
+    BufReader::new(authd).read_line(&mut answer).map_err(failed("authd"))?;
+    write(&format!("the desktop: {refused}; authd: {}", answer.trim_end()));
+    Ok(())
+}
+
 /// The app `notes`: it proposes a shortcut and says what it is told of it.
 /// One that `only_proposes` ends once the person answered. One that runs
 /// on ends when the key is pressed a second time, or with the desktop.
@@ -350,6 +383,9 @@ pub fn app(only_proposes: bool) -> Outcome {
     let shortcuts = client.proposes_shortcuts()?;
     let proposed = shortcuts.propose("note", "Take a note", "Ctrl+Alt+N");
     proposed.map_err(|err| err.to_string())?;
+    // The window server has it once it answers what came after.
+    client.caught_up()?;
+    write("has proposed its key");
     let mut presses = 0;
     while client.listen(TURN).is_ok() {
         for told in shortcuts.told() {
