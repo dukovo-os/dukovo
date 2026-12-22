@@ -226,6 +226,7 @@ posix 90
 postgresql 86
 postgresql-service 150
 power-button 17
+power-sleep 120
 principals 23
 problem-report 158
 problem-report-access 135
@@ -258,6 +259,7 @@ session-guest 260
 session-laptop 240
 session-prompts 320
 session-sign-in 200
+session-sleep 330
 session-switching 330
 signin 115
 smap 11
@@ -294,6 +296,7 @@ tlb 15
 tls 22
 troubleshoot 146
 tune 73
+tune-battery 160
 uefi-cdrom 11
 uefi-usb 21
 update-bad-network 81

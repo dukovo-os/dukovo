@@ -55,7 +55,8 @@ const MOST_TIMED: u32 = 20;
 
 /// The most times the machine's processors may wake in the half minute, for
 /// the kernel's own work, the services' and the interrupts of its devices.
-const MOST_WAKES: u32 = 1500;
+/// At rest they wake some 370 times, about 12 times a second.
+const MOST_WAKES: u32 = 750;
 
 /// How long the machine is left alone before the first reading, for the
 /// services to finish what they do after their start.
