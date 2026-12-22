@@ -12,6 +12,7 @@ mod clipboard;
 mod desks;
 mod dialogs;
 mod direct;
+mod dragged;
 mod dukui;
 mod feedback;
 mod full;
@@ -32,6 +33,7 @@ mod pads;
 mod pointers;
 mod primary;
 mod reader;
+mod requests;
 mod rig;
 mod screens;
 mod seeing;
@@ -491,7 +493,14 @@ fn middle(size: (u32, u32)) -> (u32, u32) {
 /// The look of the test program's window with nothing of it under the
 /// pointer.
 fn look(active: bool) -> Look<'static> {
-    Look { title: "window-test", active, elevated: false, lit: Lit::NONE, pressed: None }
+    Look {
+        title: "window-test",
+        active,
+        elevated: false,
+        edited: false,
+        lit: Lit::NONE,
+        pressed: None,
+    }
 }
 
 #[test]

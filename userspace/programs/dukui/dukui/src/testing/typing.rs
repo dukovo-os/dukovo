@@ -96,12 +96,12 @@ impl TestApp {
         self.settle_work();
         let engine = self.engine_mut();
         // The field is told on the window or the surface it is in.
-        let windows = std::iter::once(engine.window).chain(engine.host.surface_windows());
+        let windows = std::iter::once(engine.window()).chain(engine.host.shown().surface_windows());
         let platform = engine.host.platform();
         let window = windows
             .into_iter()
             .find(|window| platform.text_input(*window).is_some())
-            .unwrap_or(engine.window);
+            .unwrap_or(engine.window());
         let told = engine.host.platform_mut().push_text_input(window, event);
         assert!(told, "no text control has the focus for the input method to type into");
         self.settle_work();
@@ -113,7 +113,7 @@ impl TestApp {
     pub(crate) fn told_text_input(&mut self) -> Option<dukui_platform::TextInputState> {
         self.settle_work();
         let engine = self.engine();
-        engine.host.platform().text_input(engine.window).cloned()
+        engine.host.platform().text_input(engine.window()).cloned()
     }
 
     /// Where the window last told the platform its focus and its text
@@ -122,7 +122,7 @@ impl TestApp {
     pub(crate) fn told_spots(&mut self) -> dukui_platform::Spots {
         self.settle_work();
         let engine = self.engine();
-        engine.host.platform().spots(engine.window)
+        engine.host.platform().spots(engine.window())
     }
 
     /// How many times the window told where its focus and text cursor
@@ -141,7 +141,7 @@ impl TestApp {
 
         self.start();
         let engine = self.engine_mut();
-        let (window, size) = (engine.window, engine.host.size());
+        let (window, size) = (engine.window(), engine.host.shown().size());
         let state = WindowState { active: true, ..WindowState::default() };
         let configure = Event::Configure { window, size: Some(size), state, scale, serial: None };
         engine.host.platform_mut().push(configure);
@@ -155,7 +155,7 @@ impl TestApp {
     pub(crate) fn overwrite_told_text_input(&mut self, state: &dukui_platform::TextInputState) {
         self.settle_work();
         let engine = self.engine_mut();
-        let window = engine.window;
+        let window = engine.window();
         let platform = engine.host.platform_mut();
         if let Err(error) = dukui_platform::Platform::set_text_input(platform, window, Some(state))
         {

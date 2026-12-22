@@ -304,6 +304,7 @@ impl Windows {
         for window in self.family_of(&self.holder(window)) {
             self.space.raise_element(&window, false);
         }
+        self.restack();
     }
 
     /// Settles the veil over each window's content: one shows while a

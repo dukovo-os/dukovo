@@ -232,12 +232,17 @@ fn the_shortcuts_window_lists_a_key_a_sequence_and_a_controller_button() {
     app.expect(Role::Dialog, "Keyboard Shortcuts");
     app.expect(Role::SearchField, "Search shortcuts");
     app.expect(Role::Heading, "App");
+    app.expect(Role::ListItem, "New Window");
+    // The list shows eight lines; the search brings the pad's into them.
+    type_in(&mut app, "clear");
     app.expect(Role::Heading, "Pad");
     let clear = app.find(Role::ListItem, "Clear");
     assert_eq!(clear.description(), "Controller: South");
     let id = app.find(Role::ListItem, "Clear").id();
     assert_eq!(app.tree().node(id).expect("the entry is read").hint, "Ctrl+L");
-    // The list shows eight lines; the search brings Fold into them.
+    for _ in 0.."clear".len() {
+        app.press("Backspace");
+    }
     type_in(&mut app, "fold");
     let fold = app.find(Role::ListItem, "Fold");
     assert!(fold.description().is_empty());

@@ -13,7 +13,7 @@ use dukui_platform::{
 };
 use dukui_render::layer::{LayerId, Property};
 
-use super::{WindowHost, lock};
+use super::{AppHost, lock};
 use crate::collection::list;
 use crate::layout::ScrollPosition;
 use crate::render::{Arrived, Report};
@@ -73,7 +73,7 @@ impl Component for Rows {
 }
 
 /// A window of 300 by 200 points around the rows, after its first turns.
-fn rows() -> WindowHost<Headless> {
+fn rows() -> AppHost<Headless> {
     NOW.set(10 * MS);
     let options = WindowOptions {
         app_id: "org.example.rows".into(),
@@ -82,26 +82,32 @@ fn rows() -> WindowHost<Headless> {
     };
     let mut runtime = Runtime::for_test("2026-12-18T12:00:00Z");
     let root = runtime.open_root(Rows);
-    let mut host =
-        WindowHost::open(Headless::default(), runtime, root, options, Shared::for_tests(), clock)
-            .unwrap();
+    let mut host = AppHost::open_for_test(
+        Headless::default(),
+        runtime,
+        root,
+        options,
+        Shared::for_tests(),
+        clock,
+    )
+    .unwrap();
     host.turn().unwrap();
     at(20, &mut host);
     host
 }
 
 /// Moves the clock to `milliseconds` and turns the host there.
-fn at(milliseconds: u64, host: &mut WindowHost<Headless>) {
+fn at(milliseconds: u64, host: &mut AppHost<Headless>) {
     NOW.set(milliseconds * MS);
     host.turn().unwrap();
 }
 
 /// Tells the host the platform's scroll of `y` at the clock's time.
-fn scroll(host: &mut WindowHost<Headless>, y: f64, precise: bool, phase: ScrollPhase) {
+fn scroll(host: &mut AppHost<Headless>, y: f64, precise: bool, phase: ScrollPhase) {
     let kind = PointerKind::Scroll { x: 0.0, y, precise, phase };
     let time = Duration::from_nanos(clock());
-    let (window, modifiers) = (host.id, Modifiers::default());
-    host.platform.push(Event::Pointer(PointerEvent {
+    let (window, modifiers) = (host.windows[0].id, Modifiers::default());
+    host.app.platform.push(Event::Pointer(PointerEvent {
         window,
         kind,
         x: 50.0,
@@ -115,18 +121,18 @@ fn scroll(host: &mut WindowHost<Headless>, y: f64, precise: bool, phase: ScrollP
 /// Tells the host, as the render thread does, that the motion of
 /// `property` of the scroll's layer arrived at `value` once the render
 /// thread had taken the frame numbered `frame`.
-fn arrived(host: &WindowHost<Headless>, property: Property, value: f64, frame: u64) {
+fn arrived(host: &AppHost<Headless>, property: Property, value: f64, frame: u64) {
     let arrived = vec![Arrived { layer: LAYER, property, value }];
-    lock(&host.reports).push(Report::Settled { window: host.id, frame, arrived });
+    lock(&host.app.reports).push(Report::Settled { window: host.windows[0].id, frame, arrived });
 }
 
 /// A press of the primary button in the scroll beside the rows, where no
 /// row takes it, at the clock's time.
-fn press(host: &mut WindowHost<Headless>) {
+fn press(host: &mut AppHost<Headless>) {
     let kind = PointerKind::Button { button: Button::Primary, pressed: true };
     let time = Duration::from_nanos(clock());
-    let (window, modifiers) = (host.id, Modifiers::default());
-    host.platform.push(Event::Pointer(PointerEvent {
+    let (window, modifiers) = (host.windows[0].id, Modifiers::default());
+    host.app.platform.push(Event::Pointer(PointerEvent {
         window,
         kind,
         x: 200.0,
@@ -138,14 +144,14 @@ fn press(host: &mut WindowHost<Headless>) {
 }
 
 /// Where the rows' column starts in the window.
-fn top(host: &mut WindowHost<Headless>) -> f64 {
-    host.lay_out();
-    host.tree.node(&[0, 0]).expect("the scroll holds its content").place.top()
+fn top(host: &mut AppHost<Headless>) -> f64 {
+    host.windows[0].lay_out(&mut host.app);
+    host.windows[0].tree.node(&[0, 0]).expect("the scroll holds its content").place.top()
 }
 
 /// Fingers that move the rows 20 px every 10 ms from 100 ms, and lift at
 /// 140 ms: 2,000 px a second.
-fn flick(host: &mut WindowHost<Headless>) {
+fn flick(host: &mut AppHost<Headless>) {
     for (milliseconds, phase) in [
         (100, ScrollPhase::Begin),
         (110, ScrollPhase::Update),
@@ -186,7 +192,7 @@ fn a_motion_the_render_thread_reports_arrived_leaves_the_scroll_where_it_stopped
     let mut host = rows();
     flick(&mut host);
     at(240, &mut host);
-    arrived(&host, Property::Scroll, 726.0, host.layering.frame());
+    arrived(&host, Property::Scroll, 726.0, host.windows[0].layering.frame());
     at(260, &mut host);
     assert_eq!(top(&mut host), -726.0);
     at(10_000, &mut host);
@@ -198,7 +204,7 @@ fn the_arrival_of_another_property_leaves_the_scroll_going() {
     let mut host = rows();
     flick(&mut host);
     at(240, &mut host);
-    arrived(&host, Property::Y, 726.0, host.layering.frame());
+    arrived(&host, Property::Y, 726.0, host.windows[0].layering.frame());
     at(260, &mut host);
     assert!(top(&mut host) > -726.0);
 }
@@ -206,7 +212,7 @@ fn the_arrival_of_another_property_leaves_the_scroll_going() {
 #[test]
 fn a_motion_that_arrives_from_before_the_frame_that_told_the_coast_is_not_the_coast() {
     let mut host = rows();
-    let before = host.layering.frame();
+    let before = host.windows[0].layering.frame();
     flick(&mut host);
     at(240, &mut host);
     let coasting = top(&mut host);
@@ -230,7 +236,7 @@ fn a_press_that_stops_a_coast_leaves_the_scroll_where_the_render_thread_stopped_
     // The render thread started the coast at its first frame, after the
     // lift, so it has the content a little short of the UI thread's guess.
     let shown = -reckoned - 9.0;
-    arrived(&host, Property::Scroll, shown, host.layering.frame());
+    arrived(&host, Property::Scroll, shown, host.windows[0].layering.frame());
     at(320, &mut host);
     assert_eq!(top(&mut host), -shown, "where the screen shows it");
     scroll(&mut host, 1.0, false, ScrollPhase::Update);
@@ -244,8 +250,8 @@ fn a_scroll_that_nears_the_content_it_was_given_is_laid_out_where_it_coasts() {
     at(240, &mut host);
     let was = top(&mut host);
     NOW.set(340 * MS);
-    host.scroll_wants(LAYER);
-    assert!(host.tree.needs_layout());
+    host.windows[0].scroll_wants(&mut host.app, LAYER);
+    assert!(host.windows[0].tree.needs_layout());
     assert!(top(&mut host) < was, "it follows the motion to the clock's time");
 }
 
@@ -320,9 +326,15 @@ fn heard_of_a_slow_drag(list: bool) -> Vec<Heard> {
     };
     let mut runtime = Runtime::for_test("2026-12-18T12:00:00Z");
     let root = runtime.open_root(Watched { list });
-    let mut host =
-        WindowHost::open(Headless::default(), runtime, root, options, Shared::for_tests(), clock)
-            .unwrap();
+    let mut host = AppHost::open_for_test(
+        Headless::default(),
+        runtime,
+        root,
+        options,
+        Shared::for_tests(),
+        clock,
+    )
+    .unwrap();
     host.turn().unwrap();
     at(20, &mut host);
     HEARD.with_borrow_mut(Vec::clear);

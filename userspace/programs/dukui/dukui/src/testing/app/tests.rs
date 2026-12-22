@@ -154,7 +154,11 @@ fn the_app_starts_at_the_first_call_that_needs_it() {
     app.expect(Role::Heading, "Count: 0");
     assert!(app.engine.is_some());
     let engine = app.engine();
-    assert_eq!(engine.host.tree().env().scheme, Scheme::Light, "a setting from before applies");
+    assert_eq!(
+        engine.host.shown().tree().env().scheme,
+        Scheme::Light,
+        "a setting from before applies"
+    );
 }
 
 #[test]
@@ -162,7 +166,7 @@ fn the_app_stops_when_its_window_closes() {
     let mut app = TestApp::showing(Tally::default());
     app.settle();
     let engine = app.engine_mut();
-    let window = engine.window;
+    let window = engine.window();
     engine.host.platform_mut().push(dukui_platform::Event::Close(window));
     app.settle();
     assert!(!app.is_running());
@@ -256,7 +260,7 @@ fn hovering_shows_the_pointer_the_widget_asks_for() {
     let mut app = TestApp::showing(Probed(probe));
     app.hover(Role::Button, "Mark");
     let engine = app.engine();
-    assert_eq!(engine.host.platform().cursor(engine.window), Some(CursorShape::Pointer));
+    assert_eq!(engine.host.platform().cursor(engine.window()), Some(CursorShape::Pointer));
 }
 
 /// A window of one probe.
@@ -423,7 +427,7 @@ fn the_window_has_its_title_and_the_size_the_test_set() {
     let message = panic_of(|| {
         app.window(1);
     });
-    assert_eq!(message, "the app has 1 window, so there is no window 1");
+    assert_eq!(message, "the app has 1 window open, so there is no window 1");
 }
 
 #[test]
@@ -442,7 +446,7 @@ fn the_look_the_test_sets_reaches_the_window() {
     app.set_scheme(Scheme::HighContrast);
     let (contrast, _) = app.scene();
     assert!(!Arc::ptr_eq(&dark, &contrast), "the new scheme drew a new frame");
-    assert_eq!(app.engine().host.tree().env().scheme, Scheme::HighContrast);
+    assert_eq!(app.engine().host.shown().tree().env().scheme, Scheme::HighContrast);
 }
 
 /// A busy bar, whose sweep shows that work goes on, over a placeholder,
@@ -469,7 +473,7 @@ fn reduce_motion_is_one_setting_for_an_app_s_motion_and_dukui_s() {
     app.settle();
     // The loops that run, and how many of them are decoration.
     let running = |app: &mut TestApp| {
-        let loops = app.engine().host.tree().loops();
+        let loops = app.engine().host.shown().tree().loops();
         (loops.len(), loops.iter().filter(|motion| !motion.while_reduced).count())
     };
     let (all, decoration) = running(&mut app);
@@ -478,11 +482,11 @@ fn reduce_motion_is_one_setting_for_an_app_s_motion_and_dukui_s() {
     // What an app's own drawing reads, what DukUI's widgets read, and
     // which loops run all follow the one setting the window was given.
     assert!(crate::system::accessibility().reduce_motion());
-    assert!(app.engine().host.tree().env().reduce_motion);
+    assert!(app.engine().host.shown().tree().env().reduce_motion);
     assert_eq!(running(&mut app), (all - decoration, 0), "the busy bar sweeps on");
     app.set_reduce_motion(false);
     assert!(!crate::system::accessibility().reduce_motion());
-    assert!(!app.engine().host.tree().env().reduce_motion);
+    assert!(!app.engine().host.shown().tree().env().reduce_motion);
     assert_eq!(running(&mut app), (all, decoration));
 }
 

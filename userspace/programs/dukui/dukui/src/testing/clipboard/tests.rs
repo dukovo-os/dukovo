@@ -189,7 +189,7 @@ fn note_of(app: &mut TestApp) -> String {
 fn send_as(app: &mut TestApp, command: NoteCommand, origin: Origin) {
     app.start();
     let engine = app.engine_mut();
-    let root = engine.host.root();
+    let root = engine.host.shown().root();
     let runtime = engine.host.runtime_mut();
     let to =
         runtime.owner_of(root, TypeId::of::<NoteCommand>()).expect("the note owns its commands");

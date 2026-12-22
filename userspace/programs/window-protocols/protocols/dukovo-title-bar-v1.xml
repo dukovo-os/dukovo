@@ -27,9 +27,14 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
     event: whether the desktop is dark, light or of high contrast, and
     the bar's colors, so that what the program draws in the bar goes
     with it.
+
+    From version 3 a program also says what the window server is to
+    show and keep of its window: its hints, whether it stays above
+    other windows, and the shape it keeps. A program that draws no part
+    of the bar says so with keep_full, and keeps the full title bar.
   </description>
 
-  <interface name="dukovo_title_bar_manager_v1" version="2">
+  <interface name="dukovo_title_bar_manager_v1" version="3">
     <description summary="gives windows a title bar object">
       The global a program binds to share title bars with the window
       server.
@@ -60,7 +65,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
     </request>
   </interface>
 
-  <interface name="dukovo_title_bar_v1" version="2">
+  <interface name="dukovo_title_bar_v1" version="3">
     <description summary="a toplevel's title bar, shared with its program">
       While a toplevel has a title bar object, the window server may
       share the toplevel's title bar with the program. The bar event
@@ -100,10 +105,36 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
              summary="black and white, with lines that show"/>
     </enum>
 
+    <enum name="error" since="3">
+      <entry name="invalid_aspect" value="0"
+             summary="an aspect ratio outside 0.05 to 20"/>
+      <entry name="invalid_hints" value="1"
+             summary="a flag or a kind this version does not name"/>
+    </enum>
+
+    <enum name="flags" since="3" bitfield="true">
+      <entry name="private" value="1"
+             summary="no other program is shown the window"/>
+      <entry name="edited" value="2" summary="there are changes not saved"/>
+      <entry name="glass" value="4"
+             summary="the frame's glass goes on behind the command bar"/>
+    </enum>
+
+    <enum name="kind" since="3">
+      <entry name="normal" value="0" summary="an ordinary window"/>
+      <entry name="utility" value="1"
+             summary="a small window with no taskbar entry of its own"/>
+      <entry name="document" value="2" summary="a window on a document"/>
+      <entry name="game" value="3" summary="a game's window"/>
+    </enum>
+
     <request name="destroy" type="destructor">
       <description summary="give the title bar back">
         The toplevel has the window server's full title bar again, from
-        the commit that answers the next configure event.
+        the commit that answers the next configure event. What the
+        program said of the window goes with the object: its hints, its
+        aspect ratio, and that it is kept above, unless the person was
+        the last to choose that.
       </description>
     </request>
 
@@ -132,6 +163,64 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
       <arg name="y" type="int"/>
       <arg name="width" type="int"/>
       <arg name="height" type="int"/>
+    </request>
+
+    <request name="set_hints" since="3">
+      <description summary="say what the frame is to show of the window">
+        The flags and the kind of the window, in the place of what was
+        said before. An edited window has a dot on its close button. A
+        private window, and each dialog of it, is told to no other
+        program, and what is selected in it is not the primary
+        selection. A utility window has no taskbar entry of its own.
+
+        A flag or a kind this version does not name is the
+        invalid_hints error. The hints are double-buffered state: they
+        take effect with the next wl_surface.commit of the toplevel's
+        surface.
+      </description>
+      <arg name="flags" type="uint" enum="flags"/>
+      <arg name="kind" type="uint" enum="kind"/>
+    </request>
+
+    <request name="set_above" since="3">
+      <description summary="keep the window above other windows">
+        While above is not 0 the window server keeps the window above
+        ordinary windows and below its own menus, cards and banners. It
+        does not give the window the keyboard for that, and a window
+        kept above when it first shows takes the keyboard from no
+        window that is not, unless it is a dialog of that window. The
+        person can turn it off, and on, from the window's menu.
+
+        It takes effect with the next wl_surface.commit of the
+        toplevel's surface.
+      </description>
+      <arg name="above" type="uint"/>
+    </request>
+
+    <request name="set_aspect" since="3">
+      <description summary="keep the window's content in a shape">
+        The content's width over its height, which the window server
+        keeps while the person resizes, maximizes or tiles the window,
+        together with the toplevel's least and greatest sizes. Where
+        a maximized or tiled window cannot fill its area in that shape,
+        it takes the largest size that does and is in the area's
+        middle. The content is the window geometry, without the rows of
+        a shared title bar. 0 is no shape.
+
+        A ratio that is neither 0 nor from 0.05 to 20 is the
+        invalid_aspect error. It takes effect with the next
+        wl_surface.commit of the toplevel's surface.
+      </description>
+      <arg name="ratio" type="fixed"/>
+    </request>
+
+    <request name="keep_full" since="3">
+      <description summary="draw no part of the title bar">
+        The program draws no part of the bar: the window keeps the
+        window server's full title bar, and the object is for what the
+        program says of the window. It takes effect at once, and a bar
+        event follows if the bar was shared.
+      </description>
     </request>
 
     <event name="bar">
@@ -174,6 +263,15 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
       <arg name="scheme" type="uint" enum="scheme"/>
       <arg name="ground" type="uint"/>
       <arg name="words" type="uint"/>
+    </event>
+
+    <event name="above" since="3">
+      <description summary="whether the window is kept above">
+        Sent once after the object is made, and again whenever whether
+        the window is kept above changes: the person turned Keep Above
+        on or off, or the program's set_above took effect.
+      </description>
+      <arg name="above" type="uint"/>
     </event>
   </interface>
 </protocol>

@@ -30,6 +30,7 @@ pub mod desks;
 mod dialogs;
 mod glaze;
 mod known;
+mod shape;
 pub use known::Known;
 pub mod resize;
 mod unseen;
@@ -54,6 +55,7 @@ use window_frame::{
 
 use desks::{Desks, Row};
 use resize::Resize;
+use shape::Lead;
 use zones::{Fills, Outer, Side, Splits, Zone};
 
 use crate::clients;
@@ -270,6 +272,7 @@ struct Shown {
     drawn: Layout,
     title: String,
     active: bool,
+    edited: bool,
     lit: Lit,
     pressed: Option<Button>,
 }
@@ -534,15 +537,64 @@ impl Framed {
 
     /// The size nearest to `width` by `height`, which may be less than
     /// nothing, that the window's surface can have under a title bar
-    /// that is `bar`'s.
-    fn fitted(&self, theme: &Theme, bar: Bar, (width, height): (i32, i32)) -> Size<i32, Logical> {
+    /// that is `bar`'s: within its least and greatest, and in its aspect
+    /// ratio if it has one, kept as `lead` says.
+    fn fitted(
+        &self,
+        theme: &Theme,
+        bar: Bar,
+        (width, height): (i32, i32),
+        lead: Lead,
+    ) -> Size<i32, Logical> {
         let (least, most) = self.limits();
         let own = Layout::least(theme, bar);
-        let fit = |wanted: i32, least: i32, most: i32, own: i32| {
-            let most = if most > 0 { most } else { i32::MAX };
-            wanted.min(most).max(least).max(own)
-        };
-        Size::from((fit(width, least.w, most.w, own.0), fit(height, least.h, most.h, own.1)))
+        let none = |most: i32| if most > 0 { most } else { i32::MAX };
+        let least = (least.w.max(own.0), least.h.max(own.1));
+        let most = (none(most.w), none(most.h));
+        match TitleBar::of(&self.window).aspect() {
+            Some(ratio) => {
+                // The rows of a shared bar are not content.
+                let extra = if bar == Bar::Shared { theme.bar } else { 0 };
+                Size::from(shape::keep(ratio, (width, height), lead, least, most, extra))
+            }
+            None => Size::from((width.min(most.0).max(least.0), height.min(most.1).max(least.1))),
+        }
+    }
+
+    /// Whether the window has a shape or a greatest size to keep where
+    /// it fills an area of a screen.
+    fn bounded(&self) -> bool {
+        let most = self.limits().1;
+        most.w > 0 || most.h > 0 || TitleBar::of(&self.window).aspect().is_some()
+    }
+
+    /// The size a program is asked for, for its surface in a frame of
+    /// `shape` that has `area` to fill: all of it, or the largest its
+    /// limits and ratio allow in it.
+    fn size_in(
+        &self,
+        theme: &Theme,
+        shape: Shape,
+        bar: Bar,
+        area: Size<i32, Logical>,
+    ) -> Size<i32, Logical> {
+        let size = inside(theme, shape, bar, area);
+        if shape == Shape::Full || !self.bounded() {
+            return size;
+        }
+        self.fitted(theme, bar, (size.w, size.h), Lead::Fit)
+    }
+
+    /// Where the corner of the box of a window that fills `fills` is:
+    /// there, or in its middle for a window that keeps a shape or a
+    /// greatest size and takes less of it.
+    fn filled_at(&self) -> Point<i32, Logical> {
+        if !self.bounded() {
+            return self.fills.loc;
+        }
+        // A size's difference is never below zero.
+        let spare = self.fills.size - self.frame().size;
+        self.fills.loc + Point::from((spare.w / 2, spare.h / 2))
     }
 
     /// The button `hot` is under the pointer, or none is: its fill
@@ -599,13 +651,17 @@ impl Framed {
         let theme = dress.theme.zoomed(zoom);
         let layout = self.laid_for(&theme, zoom);
         let (elevated, lit) = (self.elevated, self.lit);
-        let look = Look { title: &self.title, active, elevated, lit, pressed };
+        let edited = TitleBar::of(&self.window).hints().edited;
+        let look = Look { title: &self.title, active, elevated, edited, lit, pressed };
         let before = self.shown.as_ref();
         let framed = before.is_some_and(|shown| {
             shown.zoom == zoom && shown.drawn == layout && shown.active == active
         });
         let titled = before.is_some_and(|shown| {
-            shown.title == self.title && shown.lit == lit && shown.pressed == pressed
+            shown.title == self.title
+                && shown.edited == edited
+                && shown.lit == lit
+                && shown.pressed == pressed
         });
         if framed && titled {
             return false;
@@ -624,7 +680,8 @@ impl Framed {
         draw_strips(pictures, zoom, &theme, &*dress.letters, &layout, &look, top_alone);
         if !framed {
             self.draw_under(&theme, active);
-            let look = Look { title: "", active, elevated, lit: Lit::NONE, pressed: None };
+            let lit = Lit::NONE;
+            let look = Look { title: "", active, elevated, edited: false, lit, pressed: None };
             let rects = layout.halo();
             self.halo.resize_with(rects.len(), Picture::default);
             for (part, rect) in self.halo.iter_mut().zip(rects) {
@@ -633,8 +690,8 @@ impl Framed {
                 });
             }
         }
-        self.shown =
-            Some(Shown { zoom, drawn: layout, title: self.title.clone(), active, lit, pressed });
+        let title = self.title.clone();
+        self.shown = Some(Shown { zoom, drawn: layout, title, active, edited, lit, pressed });
         true
     }
 
@@ -650,6 +707,7 @@ impl Framed {
             title: &shown.title,
             active,
             elevated: self.elevated,
+            edited: shown.edited,
             lit: shown.lit,
             pressed: shown.pressed,
         };
@@ -669,7 +727,7 @@ impl Framed {
         };
         // The fill is the same whatever the title and the buttons are.
         let (elevated, lit) = (self.elevated, Lit::NONE);
-        let look = Look { title: "", active, elevated, lit, pressed: None };
+        let look = Look { title: "", active, elevated, edited: false, lit, pressed: None };
         // The region is in the bar, which the first strip holds.
         let beneath = self.beneath.first();
         self.under.get_or_insert_default().draw(zoom, rect, |canvas| match beneath {
@@ -780,7 +838,7 @@ impl Windows {
             };
             if let (Some(shape), Some(toplevel)) = (shape, framed.window.toplevel()) {
                 let bar = TitleBar::of(&framed.window).told();
-                let size = inside(&theme, shape, bar, framed.fills.size);
+                let size = framed.size_in(&theme, shape, bar, framed.fills.size);
                 toplevel.with_pending_state(|state| state.size = Some(size));
                 toplevel.send_pending_configure();
             }
@@ -916,6 +974,7 @@ impl Windows {
                 self.space.raise_element(&window, false);
             }
         }
+        self.restack();
         true
     }
 
@@ -931,6 +990,75 @@ impl Windows {
         let screen = self.screen_name_at(at)?;
         let shows = |framed: &&Framed| framed.screen == screen && self.showing(&framed.window);
         self.by_use().into_iter().find(shows).map(|framed| framed.window.clone())
+    }
+
+    /// `window`, and the windows it is a dialog of, the nearest first.
+    fn with_parents<'a>(&'a self, window: &'a Window) -> impl Iterator<Item = &'a Window> {
+        std::iter::successors(Some(window), |window| self.parent(window))
+    }
+
+    /// Whether `window` stays above the others: its program or the
+    /// person keeps it, or a window it is a dialog of.
+    fn kept_above(&self, window: &Window) -> bool {
+        self.with_parents(window).any(|window| TitleBar::of(window).above())
+    }
+
+    /// Whether `window` is told to no other program: its program says
+    /// it is private, or says so of a window it is a dialog of.
+    pub fn private(&self, window: &Window) -> bool {
+        self.with_parents(window).any(|window| TitleBar::of(window).hints().private)
+    }
+
+    /// Whether `window`, which shows for the first time, takes the
+    /// keyboard from `has`, the window that has it. A window kept above
+    /// does not take it by itself from one that is not, unless it is a
+    /// dialog of that window (ADR 1055).
+    pub fn takes_keys_as_it_shows(&self, window: &Window, has: Option<&Window>) -> bool {
+        let Some(has) = has.filter(|has| self.showing(has)) else { return true };
+        !self.kept_above(window)
+            || self.kept_above(has)
+            || self.with_parents(window).any(|of| of == has)
+    }
+
+    /// Brings the windows that are kept above in front of the others,
+    /// in the order they are in.
+    pub fn restack(&mut self) {
+        let shows = self.space.elements().count();
+        let kept: Vec<Window> =
+            self.space.elements().filter(|window| self.kept_above(window)).cloned().collect();
+        let in_front = self.space.elements().skip(shows - kept.len());
+        if in_front.filter(|window| self.kept_above(window)).count() == kept.len() {
+            return;
+        }
+        for window in kept {
+            self.space.raise_element(&window, false);
+        }
+    }
+
+    /// The window the keyboard goes to when its window goes: the one in
+    /// front that is not kept above, which never takes it by itself, or
+    /// else the one in front.
+    pub fn next_for_keys(&self) -> Option<Window> {
+        let ordinary = self.space.elements().rev().find(|window| !self.kept_above(window));
+        ordinary.cloned().or_else(|| self.front())
+    }
+
+    /// Asks the program of `window`, which fills a screen's area or a
+    /// zone, for the size that does so as its ratio and limits are now.
+    pub fn reshape(&mut self, window: &Window) {
+        let theme = self.dress.theme;
+        let Some(framed) = self.framed_mut(window) else { return };
+        let shape = match framed.fills() {
+            Fills::All => Shape::Maximized,
+            Fills::Zone(_) => Shape::Normal,
+            Fills::Nothing | Fills::Screen => return,
+        };
+        let bar = TitleBar::of(window).told();
+        let size = framed.size_in(&theme, shape, bar, framed.fills.size);
+        if let Some(toplevel) = framed.window.toplevel() {
+            toplevel.with_pending_state(|state| state.size = Some(size));
+            toplevel.send_pending_configure();
+        }
     }
 
     /// The window in front.
@@ -1127,11 +1255,11 @@ impl Windows {
             let resized = framed.fills.size != fills.size;
             framed.fills = fills;
             if framed.layout.shape == shape {
-                framed.at = fills.loc;
+                framed.at = framed.filled_at();
             }
             if resized && let Some(toplevel) = framed.window.toplevel() {
                 let bar = TitleBar::of(&framed.window).told();
-                let size = inside(&theme, shape, bar, fills.size);
+                let size = framed.size_in(&theme, shape, bar, fills.size);
                 toplevel.with_pending_state(|state| state.size = Some(size));
                 toplevel.send_pending_configure();
             }
@@ -1215,7 +1343,7 @@ impl Windows {
         (framed.screen, framed.desk) = (name.clone(), desk);
         (framed.zone, framed.fills, framed.resize) = (Some(zone), fills, None);
         let bar = TitleBar::of(&framed.window).told();
-        let size = inside(&theme, Shape::Normal, bar, fills.size);
+        let size = framed.size_in(&theme, Shape::Normal, bar, fills.size);
         toplevel.with_pending_state(|state| {
             state.states.unset(State::Maximized);
             state.states.unset(State::Resizing);
@@ -1226,7 +1354,7 @@ impl Windows {
         // A window that was maximized goes there once its program has
         // drawn it with a frame's sides again.
         if framed.layout.shape == Shape::Normal {
-            framed.at = fills.loc;
+            framed.at = framed.filled_at();
             self.put(index);
         }
     }
@@ -1357,7 +1485,7 @@ impl Windows {
     fn least_frame(&self, index: usize) -> (i32, i32) {
         let framed = &self.framed[index];
         let bar = TitleBar::of(&framed.window).told();
-        let least = framed.fitted(&self.dress.theme, bar, (0, 0));
+        let least = framed.fitted(&self.dress.theme, bar, (0, 0), Lead::Width);
         Margins::of(&self.dress.theme, Shape::Normal, bar).around((least.w, least.h))
     }
 
@@ -1406,7 +1534,7 @@ impl Windows {
             let bar = TitleBar::of(&framed.window).told();
             let margins = Margins::of(&theme, Shape::Normal, bar);
             let frame = framed.fills.size;
-            let wanted = framed.fitted(&theme, bar, margins.within((frame.w, frame.h)));
+            let wanted = framed.fitted(&theme, bar, margins.within((frame.w, frame.h)), Lead::Fit);
             if let (Some(resize), Some(toplevel)) = (&mut framed.resize, framed.window.toplevel()) {
                 resize.want(toplevel, wanted);
             }
@@ -1501,6 +1629,7 @@ impl Windows {
         for other in &over {
             self.space.raise_element(other, false);
         }
+        self.restack();
         self.tell(&window);
     }
 
@@ -1614,8 +1743,13 @@ impl Windows {
         self.tell(&window);
         if self.showing(&window) {
             self.space.map_element(window, at + within, false);
+            self.restack();
         }
         let last = self.framed.len() - 1;
+        // A window that shows filling its screen is asked for the size
+        // its ratio and greatest size allow.
+        let shown = self.framed[last].window.clone();
+        self.reshape(&shown);
         if shape == Shape::Full {
             self.framed[last].at = self.framed[last].full_at();
             self.put(last);
@@ -1698,8 +1832,8 @@ impl Windows {
         let back = if shape == Shape::Full { None } else { framed.back.take() };
         match (before.shape, shape) {
             (_, Shape::Full) => framed.at = framed.full_at(),
-            (_, Shape::Maximized) => framed.at = framed.fills.loc,
-            (_, Shape::Normal) if framed.zone.is_some() => framed.at = framed.fills.loc,
+            (_, Shape::Maximized) => framed.at = framed.filled_at(),
+            (_, Shape::Normal) if framed.zone.is_some() => framed.at = framed.filled_at(),
             (Shape::Full, Shape::Normal) => {
                 let fills = framed.fills;
                 let at = back.map_or_else(|| self.first_place(fills, frame), |back| back.at);
@@ -1713,8 +1847,11 @@ impl Windows {
             _ => {}
         }
         let framed = &mut self.framed[index];
+        // A snapped window that keeps a shape stays in its zone's middle
+        // while the splits move.
+        let in_middle = framed.zone.is_some() && framed.bounded();
         if let Some(resize) = &mut framed.resize {
-            if shape == Shape::Normal {
+            if shape == Shape::Normal && !in_middle {
                 framed.at = resize.placed(frame);
             }
             if resize.committed(&toplevel) {
@@ -1890,7 +2027,7 @@ impl Windows {
         }
         (framed.zone, framed.fills, framed.resize) = (None, fills, None);
         let bar = TitleBar::of(&framed.window).told();
-        let size = inside(&theme, Shape::Maximized, bar, framed.fills.size);
+        let size = framed.size_in(&theme, Shape::Maximized, bar, framed.fills.size);
         toplevel.with_pending_state(|state| {
             state.states.set(State::Maximized);
             state.states.unset(State::Resizing);
@@ -1902,7 +2039,7 @@ impl Windows {
         // be restored and is let go at the top of another screen, is
         // there at once.
         if framed.layout.shape == Shape::Maximized {
-            framed.at = fills.loc;
+            framed.at = framed.filled_at();
             self.put(index);
         }
     }
@@ -2039,10 +2176,10 @@ impl Windows {
         let bar = TitleBar::of(window).told();
         let framed = &mut self.framed[index];
         let size = match (maximized, zone, framed.back) {
-            (true, _, _) => Some(inside(&theme, Shape::Maximized, bar, screen.size)),
+            (true, _, _) => Some(framed.size_in(&theme, Shape::Maximized, bar, screen.size)),
             (false, Some(area), _) => {
                 framed.fills = area;
-                Some(inside(&theme, Shape::Normal, bar, area.size))
+                Some(framed.size_in(&theme, Shape::Normal, bar, area.size))
             }
             (false, None, Some(back)) => Some(inside(&theme, Shape::Normal, bar, back.frame)),
             (false, None, None) => None,
@@ -2107,7 +2244,8 @@ impl Windows {
         let Some(frame) = framed.resize.as_ref().map(|resize| resize.dragged(by)) else { return };
         let bar = TitleBar::of(window).told();
         let margins = Margins::of(&theme, Shape::Normal, bar);
-        let wanted = framed.fitted(&theme, bar, margins.within((frame.w, frame.h)));
+        let lead = framed.resize.as_ref().map_or(Lead::Width, Resize::lead);
+        let wanted = framed.fitted(&theme, bar, margins.within((frame.w, frame.h)), lead);
         let (Some(resize), Some(toplevel)) = (&mut framed.resize, framed.window.toplevel()) else {
             return;
         };

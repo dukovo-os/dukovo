@@ -30,8 +30,8 @@ use std::time::Duration;
 
 use dukui_platform::Platform;
 
-use super::WindowHost;
 use super::keys::{command_keys, node_at};
+use super::{Common, WindowHost};
 use crate::element::{Act, Kind, Node};
 use crate::keymap;
 use crate::layout::Rect;
@@ -113,11 +113,11 @@ fn nanos(time: Duration) -> u64 {
     u64::try_from(time.as_nanos()).unwrap_or(u64::MAX)
 }
 
-impl<P: Platform> WindowHost<P> {
+impl WindowHost {
     /// The time the tips go by, in nanoseconds since the window opened: the
     /// app's clock, which a test moves on.
-    pub(super) fn tip_now(&mut self) -> u64 {
-        nanos(self.runtime.time().since(self.started))
+    pub(super) fn tip_now<P: Platform>(&mut self, app: &mut Common<P>) -> u64 {
+        nanos(app.runtime.time().since(self.started))
     }
 
     /// The tip the element at `path` has: its hover card, or its tooltip,
@@ -182,7 +182,7 @@ impl<P: Platform> WindowHost<P> {
     /// Moves the tips on to `now`: starts the rest of an element that
     /// wants one, shows the tip whose rest is over, and hides the one whose
     /// element was left. Returns whether what shows changed.
-    pub(super) fn tick_tips(&mut self, now: u64) -> bool {
+    pub(super) fn tick_tips<P: Platform>(&mut self, app: &mut Common<P>, now: u64) -> bool {
         let mut wanted = self.tip_wanted();
         if let Some(pressed) = &self.tips.pressed {
             if wanted.as_ref().is_some_and(|(path, _)| path == pressed) {
@@ -196,7 +196,7 @@ impl<P: Platform> WindowHost<P> {
             None => self.tip_left(now),
         };
         if changed {
-            self.lay_out();
+            self.lay_out(app);
         }
         changed
     }
@@ -287,26 +287,26 @@ impl<P: Platform> WindowHost<P> {
 
     /// A press hides the tip of the element it is on, which stays hidden
     /// until the pointer or the focus is on another element.
-    pub(super) fn tip_pressed(&mut self) {
+    pub(super) fn tip_pressed<P: Platform>(&mut self, app: &mut Common<P>) {
         self.tips.pressed = self
             .tips
             .shown
             .as_ref()
             .map(|shown| shown.path.clone())
             .or_else(|| self.tips.target.as_ref().map(|target| target.path.clone()));
-        let now = self.tip_now();
+        let now = self.tip_now(app);
         self.tips.target = None;
         if self.hide_tip(now) {
-            self.lay_out();
+            self.lay_out(app);
         }
     }
 
     /// Escape closes the tip that shows. Returns whether one showed, and
     /// so took the key: one Escape hides a tooltip and closes nothing
     /// under it.
-    pub(super) fn tip_escaped(&mut self) -> bool {
+    pub(super) fn tip_escaped<P: Platform>(&mut self, app: &mut Common<P>) -> bool {
         let shown = self.tips.shown.is_some();
-        self.tip_pressed();
+        self.tip_pressed(app);
         shown
     }
 
@@ -379,7 +379,11 @@ impl<P: Platform> WindowHost<P> {
     /// grabs and takes the focus, which closes with Escape or a press
     /// outside; the way Show Details in a context menu opens one. Returns
     /// false when the element has no hover card.
-    pub(crate) fn show_details(&mut self, path: &[usize]) -> bool {
+    pub(crate) fn show_details<P: Platform>(
+        &mut self,
+        app: &mut Common<P>,
+        path: &[usize],
+    ) -> bool {
         let Some(card) = self
             .view
             .as_ref()
@@ -391,7 +395,7 @@ impl<P: Platform> WindowHost<P> {
         self.tips.details = Some((path.to_vec(), Rc::clone(&card.content)));
         self.tips.version += 1;
         self.tips.shown = None;
-        self.lay_out();
+        self.lay_out(app);
         true
     }
 }

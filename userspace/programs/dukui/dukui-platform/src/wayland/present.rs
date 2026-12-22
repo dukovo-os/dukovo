@@ -30,7 +30,7 @@ use std::fs::File;
 use std::io;
 use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::fs::FileExt;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use sysapi::memory::{MemoryFile, SealedMapping};
 use wayland_client::backend::{ReadEventsGuard, WaylandError};
@@ -54,6 +54,22 @@ pub(super) struct Surfaces {
     pub(super) role: xdg_surface::XdgSurface,
     pub(super) viewport: Option<wp_viewport::WpViewport>,
     pub(super) acks: Arc<Mutex<Acks>>,
+    pub(super) turn: Turn,
+}
+
+/// Whose turn it is to commit a window's surface, held from the first
+/// request a commit applies to the commit itself: the UI thread commits
+/// what it says of the window, such as its limits, between two frames of
+/// the render thread's and never amid one, which would show half of it.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Turn(Arc<Mutex<()>>);
+
+impl Turn {
+    /// Waits for the turn, which ends as what this gives is dropped.
+    pub(super) fn take(&self) -> MutexGuard<'_, ()> {
+        // The lock holds nothing a panic could leave half changed.
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 /// Which of a window's configures are acknowledged, shared by the thread
@@ -501,11 +517,13 @@ impl Presenter for WaylandPresenter {
         // the buffers as they were.
         drawing.ledger.send(slot, commit.damage);
         let surfaces = &drawing.surfaces;
+        let turn = surfaces.turn.take();
         surfaces.surface.attach(Some(&buffer.object), 0, 0);
         for [x, y, width, height] in rects {
             surfaces.surface.damage_buffer(x, y, width, height);
         }
         finish(drawing, shape.size, commit, presentation.as_ref(), &handle, window);
+        drop(turn);
         if let Some(single) = drawing.single.take() {
             single.destroy();
         }
@@ -533,9 +551,11 @@ impl Presenter for WaylandPresenter {
         let buffer = colors.create_u32_rgba_buffer(red, green, blue, alpha, &handle, ());
         drawing.ledger.sent_elsewhere();
         drawing.picture_behind = true;
+        let turn = drawing.surfaces.turn.take();
         drawing.surfaces.surface.attach(Some(&buffer), 0, 0);
         drawing.surfaces.surface.damage_buffer(0, 0, 1, 1);
         finish(drawing, size, commit, presentation.as_ref(), &handle, window);
+        drop(turn);
         if let Some(before) = drawing.single.replace(buffer) {
             before.destroy();
         }
@@ -543,9 +563,10 @@ impl Presenter for WaylandPresenter {
     }
 
     fn configured(&mut self, window: WindowId, serial: u32) -> Result<(), PlatformError> {
-        let drawing = self.drawing(window)?;
-        acknowledge(&drawing.surfaces, Some(serial));
-        drawing.surfaces.surface.commit();
+        let surfaces = &self.drawing(window)?.surfaces;
+        let _turn = surfaces.turn.take();
+        acknowledge(surfaces, Some(serial));
+        surfaces.surface.commit();
         Ok(())
     }
 

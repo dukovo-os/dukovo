@@ -15,7 +15,7 @@ use dukui_platform::{
     Event, Headless, Modifiers, PointerEvent, PointerKind, ScrollPhase, Size, WindowOptions,
 };
 
-use super::WindowHost;
+use super::AppHost;
 use crate::collection::list;
 use crate::layout::{Arrangement, arrange};
 use crate::render::frames::{REFRESH, Rig};
@@ -109,7 +109,7 @@ impl Component for Groups {
 
 /// The window around the list, after its first turns, keeping the frames
 /// it hands over.
-fn groups() -> WindowHost<Headless> {
+fn groups() -> AppHost<Headless> {
     NOW.set(10 * MS);
     let options = WindowOptions {
         app_id: "org.example.groups".into(),
@@ -118,26 +118,32 @@ fn groups() -> WindowHost<Headless> {
     };
     let mut runtime = Runtime::for_test("2026-12-18T12:00:00Z");
     let root = runtime.open_root(Groups);
-    let mut host =
-        WindowHost::open(Headless::default(), runtime, root, options, Shared::for_tests(), clock)
-            .unwrap();
-    host.handed = Some(Vec::new());
+    let mut host = AppHost::open_for_test(
+        Headless::default(),
+        runtime,
+        root,
+        options,
+        Shared::for_tests(),
+        clock,
+    )
+    .unwrap();
+    host.windows[0].handed = Some(Vec::new());
     host.turn().unwrap();
     at(20, &mut host);
     host
 }
 
 /// Moves the clock to `milliseconds` and turns the host there.
-fn at(milliseconds: u64, host: &mut WindowHost<Headless>) {
+fn at(milliseconds: u64, host: &mut AppHost<Headless>) {
     NOW.set(milliseconds * MS);
     host.turn().unwrap();
 }
 
 /// Tells the host the fingers' scroll of `y` at the clock's time.
-fn fingers(host: &mut WindowHost<Headless>, y: f64, phase: ScrollPhase) {
+fn fingers(host: &mut AppHost<Headless>, y: f64, phase: ScrollPhase) {
     let kind = PointerKind::Scroll { x: 0.0, y, precise: true, phase };
-    host.platform.push(Event::Pointer(PointerEvent {
-        window: host.id,
+    host.app.platform.push(Event::Pointer(PointerEvent {
+        window: host.windows[0].id,
         kind,
         x: 100.0,
         y: 100.0,
@@ -194,10 +200,10 @@ fn a_list_coasting_across_sections_while_the_ui_thread_is_held_keeps_each_header
     fingers(&mut host, 0.0, ScrollPhase::End);
     // The UI thread builds the lift's frame when it falls due, and from
     // then on sends nothing: it is held.
-    let due = host.due().expect("the lift's frame is due");
+    let due = host.windows[0].due().expect("the lift's frame is due");
     NOW.set(due.max(clock()));
     host.turn().unwrap();
-    let handed = host.handed.take().expect("the host kept its frames");
+    let handed = host.windows[0].handed.take().expect("the host kept its frames");
     let mut rig = Rig::sized(WIDTH, HEIGHT);
     let mut now = 0;
     for (_, frame) in handed {

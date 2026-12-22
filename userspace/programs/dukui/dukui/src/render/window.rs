@@ -119,6 +119,11 @@ impl Window {
         self.state.active
     }
 
+    /// The next time after `now` by which its frame must be committed.
+    pub(crate) fn latch(&self, now: u64) -> u64 {
+        self.pacing.latch(now)
+    }
+
     /// Does `change` to its timeline.
     fn timeline(&self, change: impl FnOnce(&mut Timeline)) {
         if let Some(timeline) = lock(&self.timelines).get_mut(&self.id) {

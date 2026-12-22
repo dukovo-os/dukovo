@@ -20,7 +20,7 @@ use std::rc::Rc;
 use dukui_platform::Platform;
 
 use super::keys::{Reachable, Reached};
-use super::{WindowHost, surfaces};
+use super::{Common, WindowHost, surfaces};
 use crate::controls::menu::{Ask, Group, Need, Spec};
 use crate::element::Node;
 use crate::standard::Standard;
@@ -56,10 +56,10 @@ const VIEW: [&[Standard]; 2] = [
 /// The File menu's last groups.
 const FILE_END: [&[Standard]; 2] = [&[Standard::NewWindow, Standard::Close], &[Standard::Quit]];
 
-impl<P: Platform> WindowHost<P> {
+impl WindowHost {
     /// Answers the menus that wait for the window. Returns whether any
     /// was answered.
-    pub(super) fn answer_menus(&mut self) -> bool {
+    pub(super) fn answer_menus<P: Platform>(&mut self, app: &mut Common<P>) -> bool {
         let mut answered = false;
         for _ in 0..4 {
             let asks = self.tree.menu_asks();
@@ -67,14 +67,14 @@ impl<P: Platform> WindowHost<P> {
                 break;
             }
             for (path, ask) in asks {
-                self.answer(&path, &ask);
+                self.answer(app, &path, &ask);
                 answered = true;
             }
         }
         answered
     }
 
-    fn answer(&mut self, path: &[usize], ask: &Ask) {
+    fn answer<P: Platform>(&mut self, app: &mut Common<P>, path: &[usize], ask: &Ask) {
         let Some(view) = self.view.clone() else { return };
         let in_view = path.first().is_some_and(|first| *first < surfaces::FIRST);
         if in_view {
@@ -89,7 +89,7 @@ impl<P: Platform> WindowHost<P> {
         let specs = match &ask.need {
             Need::Resolve(items) => items.as_ref().clone(),
             Need::Build(source) => {
-                let built = self.runtime.with_component(owner, |component| source.build(component));
+                let built = app.runtime.with_component(owner, |component| source.build(component));
                 match built {
                     Some(Some(built)) => built,
                     Some(None) => {
@@ -109,8 +109,8 @@ impl<P: Platform> WindowHost<P> {
                 }
             }
         };
-        let handled = self.handled(&view, &focus);
-        let resolved = self.resolve(&view, &origin, &handled, &specs);
+        let handled = self.handled(app, &view, &focus);
+        let resolved = self.resolve(app, &view, &origin, &handled, &specs);
         self.tree.menu_give(path, tidy(resolved));
     }
 
@@ -125,8 +125,13 @@ impl<P: Platform> WindowHost<P> {
 
     /// The standard commands the window handles from `focus`, the
     /// nearest offer of each.
-    fn handled(&mut self, view: &Node, focus: &[usize]) -> Vec<Handled> {
-        let reachable: Vec<Reachable> = self.reachable_from(view, focus);
+    fn handled<P: Platform>(
+        &mut self,
+        app: &mut Common<P>,
+        view: &Node,
+        focus: &[usize],
+    ) -> Vec<Handled> {
+        let reachable: Vec<Reachable> = self.reachable_from(app, view, focus);
         let mut found: Vec<Handled> = Vec::new();
         for Reachable { reached, .. } in reachable {
             let entry = match reached {
@@ -137,7 +142,7 @@ impl<P: Platform> WindowHost<P> {
                     else {
                         continue;
                     };
-                    let state = self.runtime.act_state(self.root, view, &path, &act);
+                    let state = app.runtime.act_state(self.root, view, &path, &act);
                     Handled { standard, state, label: None }
                 }
                 Reached::Keyed(to, command) => {
@@ -145,15 +150,13 @@ impl<P: Platform> WindowHost<P> {
                     else {
                         continue;
                     };
-                    let state = self
-                        .runtime
-                        .state_at(to, &*command)
-                        .unwrap_or_else(CommandState::available);
+                    let state =
+                        app.runtime.state_at(to, &*command).unwrap_or_else(CommandState::available);
                     Handled { standard, state, label: None }
                 }
                 Reached::Own(own) => {
                     let Some(standard) = Standard::from_id(own.id()) else { continue };
-                    self.own_entry(standard)
+                    self.own_entry(app, standard)
                 }
             };
             if found.iter().all(|seen| seen.standard != entry.standard) {
@@ -165,24 +168,25 @@ impl<P: Platform> WindowHost<P> {
 
     /// Undo and Redo, which the window answers itself: they read the
     /// next step's name and can run while there is one.
-    fn own_entry(&self, standard: Standard) -> Handled {
+    fn own_entry<P: Platform>(&self, app: &Common<P>, standard: Standard) -> Handled {
         let redo = standard == Standard::Redo;
         if standard == Standard::Undo || redo {
-            let steps = !self.undo_names(redo).is_empty();
+            let steps = !self.undo_names(app, redo).is_empty();
             let state = if steps {
                 CommandState::available()
             } else {
                 CommandState::unavailable(crate::text::nothing_to_undo(redo))
             };
-            return Handled { standard, state, label: Some(self.undo_label(redo)) };
+            return Handled { standard, state, label: Some(self.undo_label(app, redo)) };
         }
         Handled { standard, state: CommandState::available(), label: None }
     }
 
     /// `specs` with the standard commands and menus settled, and each
     /// command item's state asked.
-    fn resolve(
+    fn resolve<P: Platform>(
         &mut self,
+        app: &mut Common<P>,
         view: &Node,
         origin: &[usize],
         handled: &[Handled],
@@ -210,15 +214,15 @@ impl<P: Platform> WindowHost<P> {
                     out.extend(standard);
                     // An entry of the app's that is one of the standard
                     // items above is not shown twice.
-                    let extra = self.resolve(view, origin, handled, extra);
+                    let extra = self.resolve(app, view, origin, handled, extra);
                     out.extend(extra.into_iter().filter(|spec| !repeats(spec, &own)));
                 }
                 Spec::Submenu { label, items } => {
-                    let items = tidy(self.resolve(view, origin, handled, items));
+                    let items = tidy(self.resolve(app, view, origin, handled, items));
                     out.push(Spec::Submenu { label: label.clone(), items: Rc::new(items) });
                 }
                 Spec::Command { act, label, check, state: None } if !origin.is_empty() => {
-                    let state = self.runtime.act_state(self.root, view, origin, act);
+                    let state = app.runtime.act_state(self.root, view, origin, act);
                     out.push(Spec::Command {
                         act: act.clone(),
                         label: label.clone(),
@@ -234,7 +238,7 @@ impl<P: Platform> WindowHost<P> {
 
     /// Runs the standard command a menu item chose, if the menus have
     /// closed and the focus is back: its nearest offer, as its key would.
-    pub(super) fn run_chosen_standard(&mut self) {
+    pub(super) fn run_chosen_standard<P: Platform>(&mut self, app: &mut Common<P>) {
         let Some(standard) = self.surfaces.chosen else { return };
         if self.surfaces.grabbing() || self.focus_back.is_some() {
             return;
@@ -242,17 +246,17 @@ impl<P: Platform> WindowHost<P> {
         self.surfaces.chosen = None;
         let Some(view) = self.view.clone() else { return };
         let focus = self.tree.focus().map_or_else(Vec::new, <[usize]>::to_vec);
-        let reachable = self.reachable_from(&view, &focus);
+        let reachable = self.reachable_from(app, &view, &focus);
         let found = reachable.into_iter().find(|found| reaches(&found.reached, standard));
         if let Some(found) = found {
-            self.reach(&view, found.reached);
+            self.reach(app, &view, found.reached);
         }
     }
 
     /// Opens the hover card a menu's Show Details item chose, once the
     /// menus have closed and the focus is back, since the card takes the
     /// focus.
-    pub(super) fn run_chosen_details(&mut self) {
+    pub(super) fn run_chosen_details<P: Platform>(&mut self, app: &mut Common<P>) {
         if self.details_chosen.is_none() {
             return;
         }
@@ -260,29 +264,34 @@ impl<P: Platform> WindowHost<P> {
             return;
         }
         if let Some(path) = self.details_chosen.take() {
-            self.show_details(&path);
+            self.show_details(app, &path);
         }
     }
 
     /// Opens the menu bar's first menu, as F10 does.
-    pub(super) fn open_menu_bar(&mut self) -> bool {
+    pub(super) fn open_menu_bar<P: Platform>(&mut self, app: &mut Common<P>) -> bool {
         let Some(bar) = self.tree.menu_bar_path() else { return false };
         let sent = self.tree.deliver(&[bar], &Event::Popup(PopupEvent::Pick(0)));
-        self.send(&sent.sent);
+        self.send(app, &sent.sent);
         true
     }
 
     /// Asks the bar the menu `by` places along, for the menu the asker is
     /// in.
-    pub(super) fn step_bar(&mut self, asker: &[usize], by: isize) {
+    pub(super) fn step_bar<P: Platform>(
+        &mut self,
+        app: &mut Common<P>,
+        asker: &[usize],
+        by: isize,
+    ) {
         let Some(owner) = self.surfaces.bar_of(asker) else { return };
         let sent = self.tree.deliver(&[owner], &Event::Popup(PopupEvent::Step(by)));
-        self.send(&sent.sent);
+        self.send(app, &sent.sent);
     }
 }
 
 /// Whether `reached` is the standard command `standard`.
-fn reaches(reached: &Reached, standard: Standard) -> bool {
+pub(super) fn reaches(reached: &Reached, standard: Standard) -> bool {
     match reached {
         Reached::Standard(found, _) => *found == standard,
         Reached::Act(_, act) => {

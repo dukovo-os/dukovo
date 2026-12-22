@@ -1,9 +1,14 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The window host: one window of an app on any platform, windowd's or the
-//! one with no screen that tests drive, from the platform's events to the
+//! The window host: an app's windows on any platform, windowd's or the one
+//! with no screen that tests drive, from the platform's events to the
 //! frames the render thread draws (section 35.1 of the design).
+//!
+//! [`AppHost`] holds the app's windows and runs its loop (`windows`), and
+//! [`Common`] what every window shares, the platform and the runtime among
+//! it. A [`WindowHost`] is one window: its tree, its view, its input and
+//! its frames, and the rest of this describes it.
 //!
 //! The host handles the platform's events one at a time (`input`): a
 //! pointer's goes to the widgets under it, or to those its press went to;
@@ -49,6 +54,7 @@ mod popup;
 #[cfg(test)]
 mod scroll_tests;
 mod shortcuts;
+mod sizes;
 mod spots;
 mod surfaces;
 #[cfg(test)]
@@ -56,16 +62,16 @@ mod tests;
 mod text_input;
 mod tips;
 mod waits;
+mod windows;
 
-use std::io;
 use std::mem;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use dukui_platform::{
-    CursorShape, Event, EventLoop, Look, Platform, PlatformError, PointerKind, Size, WindowId,
-    WindowOptions, WindowState,
+    CursorShape, Event, EventLoop, Hints, Look, Platform, PlatformError, PointerKind, Role, Size,
+    WindowId, WindowOptions, WindowState,
 };
 use dukui_render::damage::Damage;
 use dukui_render::geometry::{self, Rect};
@@ -75,6 +81,7 @@ use dukui_render::tiles::PixelRect;
 
 use crate::access::Politeness;
 use crate::app;
+use crate::deferred::{Idiom, SizeClass};
 use crate::element::{Act, Kind, Node};
 #[cfg(feature = "testing")]
 use crate::feedback::Feedback;
@@ -84,27 +91,105 @@ use crate::log;
 use crate::render::Record;
 use crate::render::{Frame, Layering, Note, RenderThread, Report};
 use crate::runtime::Runtime;
+use crate::window::{WindowId as PublicId, WindowKind, WindowSpec};
 use crate::window_tree::WindowTree;
 #[cfg(feature = "testing")]
 use crate::window_tree::env::Direction;
 use crate::window_tree::env::{CommandStates, Shared};
+use crate::window_tree::window_mods::WindowMods;
 use crate::{CommandState, DateTime};
 use plan::Planner;
+use sizes::Sizes;
 
 #[cfg(test)]
 pub(crate) use deferred::REBUILDS;
 #[cfg(feature = "testing")]
 pub(crate) use drag::START as DRAG_START;
+pub(crate) use windows::{OwnWindow, OwnWindows};
 
-/// The size a window asks for when its app names none, in points.
-const DEFAULT_SIZE: Size = Size { width: 640, height: 480 };
-
-/// One window of an app, on the platform `P`.
-pub(crate) struct WindowHost<P: Platform> {
+/// What every window of an app shares: the connection to the window
+/// server, the runtime its components run in, the loop that waits for
+/// both, the text and pictures, the one render thread, the clock and the
+/// person's look.
+pub(crate) struct Common<P: Platform> {
     platform: P,
     runtime: Runtime,
     event_loop: EventLoop,
+    look: Look,
+    shared: Shared,
+    render: RenderThread,
+    /// What the render thread reported, which the UI thread reads.
+    reports: Arc<Mutex<Vec<Report>>>,
+    /// The monotonic clock, in nanoseconds.
+    clock: fn() -> u64,
+    /// What a window's commands asked of the app as a whole, which the
+    /// app host carries out once the window's event is handled.
+    asks: Vec<windows::AppAsk>,
+    /// How many batches ran a command, by which each window knows whether
+    /// one ran since it last asked its commands' states.
+    batches: u64,
+    /// A drag that left the window it began in, while windowd carries it
+    /// to the app's other windows.
+    drag: Option<drag::AppDrag>,
+    /// How many of the app's windows are open.
+    open_windows: usize,
+    /// Whether `app.new-window` opens another window of the app.
+    new_window: bool,
+    /// Whether the app has a Preferences window, which `app.preferences`
+    /// opens.
+    preferences: bool,
+    /// What the source of the last drag that ended was told, which a test
+    /// reads.
+    #[cfg(feature = "testing")]
+    drag_told: Option<Option<crate::drag::DropOperation>>,
+    /// The sounds and haptics the app asked for, in order, which
+    /// `TestApp` reads.
+    #[cfg(feature = "testing")]
+    feedback: Vec<Feedback>,
+}
+
+/// An app's windows on the platform `P`, served by one loop: the platform's
+/// events go to the window they name, and one batch of the runtime runs
+/// between them for every window (section 7.4 of the design).
+pub(crate) struct AppHost<P: Platform> {
+    app: Common<P>,
+    /// The open windows, in the order they opened.
+    windows: Vec<WindowHost>,
+    /// What every window opens with: the app's ID and its opening title.
+    options: WindowOptions,
+    /// The windows the app described in `main`, which its own commands
+    /// open.
+    own: Option<OwnWindows>,
+    /// When the hidden windows' views were last read for what they say
+    /// of their windows, which is at most once a second (section 7.3).
+    peeked: u64,
+    /// The window a test drives: the first open until it names another.
+    #[cfg(feature = "testing")]
+    selected: Option<PublicId>,
+    /// The windows that closed, the last closed last, which a test still
+    /// reads.
+    #[cfg(feature = "testing")]
+    closed: Vec<WindowHost>,
+}
+
+/// One window of an app: its tree, its view, its input and its frames.
+pub(crate) struct WindowHost {
     id: WindowId,
+    /// The window's ID for the app's code.
+    public: PublicId,
+    /// The window it belongs to, for an `.owned()` window.
+    owner: Option<PublicId>,
+    /// What the window's view last said about the window (section 7.3).
+    mods: WindowMods,
+    /// What windowd was last told to show of the window beside its
+    /// content.
+    hints: Hints,
+    /// The sizes its options ask for.
+    sizes: Sizes,
+    /// Whether windowd was last asked to show the window full screen.
+    full_screen: bool,
+    /// The window's size class and idiom, which its views and layout read.
+    class: (SizeClass, Idiom),
     /// The window's root component.
     root: InstanceId,
     tree: WindowTree,
@@ -114,6 +199,9 @@ pub(crate) struct WindowHost<P: Platform> {
     /// The commands the view holds, each with what its `command_state`
     /// answered when last asked.
     states: Rc<Vec<(Act, CommandState)>>,
+    /// How many of the app's batches had run a command when the window
+    /// last asked those states.
+    asked: u64,
     /// What the render thread holds of the lists' layers.
     layering: Layering,
     /// Whether the window's lists draw into layers of their own, which the
@@ -122,8 +210,6 @@ pub(crate) struct WindowHost<P: Platform> {
     /// The selections typing to find made in the window's lists, each with
     /// its list's path, which the next layout sends.
     found: Vec<(Vec<usize>, Act)>,
-    look: Look,
-    shared: Shared,
     /// The window's size in points and its scale, as last configured.
     size: Size,
     scale: f64,
@@ -180,16 +266,11 @@ pub(crate) struct WindowHost<P: Platform> {
     /// The page stacks that showed another page, which move the focus
     /// into it once the view next lays out (`Effect::FocusPage`).
     pages_due: Vec<effects::PageShown>,
-    render: RenderThread,
-    /// What the render thread reported, which the UI thread reads.
-    reports: Arc<Mutex<Vec<Report>>>,
     planner: Planner,
     /// When the next frame starts to be built, once one is wanted.
     due: Option<u64>,
     /// When the earliest input the next frame answers came.
     input: Option<u64>,
-    /// The monotonic clock, in nanoseconds.
-    clock: fn() -> u64,
     /// When the window opened, on the app's clock, from which the time a
     /// widget's event carries is counted.
     started: DateTime,
@@ -211,64 +292,62 @@ pub(crate) struct WindowHost<P: Platform> {
     /// while a test keeps them to hand to a render thread of its own.
     #[cfg(test)]
     handed: Option<Vec<(WindowId, Frame)>>,
-    /// The sounds and haptics the app asked for, in order, which
-    /// `TestApp` reads.
-    #[cfg(feature = "testing")]
-    feedback: Vec<Feedback>,
 }
 
-impl<P: Platform> WindowHost<P> {
-    /// Opens a window on `platform` showing the component `root` of
-    /// `runtime`, as `options` ask, at a default size if they name none:
-    /// the first frame is drawn once the window server configures it.
-    /// Text is laid out, translated and drawn with `shared`'s shaper,
-    /// catalog and icons, and time read from `clock`.
+impl WindowHost {
+    /// Opens the window `public` of `app` showing the component `root`, as
+    /// `spec` asks with what `base` gives every window of the app, and
+    /// belonging to `owner` if it is given: the first frame is drawn once
+    /// the window server configures it.
     ///
     /// # Errors
     ///
-    /// When the window server is gone or lacks what a window needs, or
-    /// the render thread or the loop's pipe cannot be made.
-    pub(crate) fn open(
-        mut platform: P,
-        mut runtime: Runtime,
+    /// When the window server is gone or lacks what a window needs.
+    pub(crate) fn open<P: Platform>(
+        app: &mut Common<P>,
+        public: PublicId,
         root: InstanceId,
-        options: WindowOptions,
-        mut shared: Shared,
-        clock: fn() -> u64,
-    ) -> Result<WindowHost<P>, PlatformError> {
-        let event_loop = EventLoop::new()?;
-        let reports: Arc<Mutex<Vec<Report>>> = Arc::default();
-        let render = {
-            let (reports, waker) = (Arc::clone(&reports), event_loop.waker());
-            let tell = move |report| {
-                lock(&reports).push(report);
-                waker.wake();
-            };
-            RenderThread::start(platform.presenter()?, Box::new(tell))?
-        };
-        runtime.wake_with(event_loop.waker());
-        shared.pictures.attach(event_loop.waker());
-        runtime.attach_clipboard(platform.clipboard());
-        let started = runtime.time();
-        let size = if options.size == Size::default() { DEFAULT_SIZE } else { options.size };
-        let title = options.title.clone();
-        let id = platform.open(&WindowOptions { size, ..options })?;
-        let look = Look::default();
-        let tree = WindowTree::new(look::env(&look, 1.0, &mut shared));
+        owner: Option<(PublicId, WindowId)>,
+        (base, spec): (&WindowOptions, &WindowSpec),
+    ) -> Result<WindowHost, PlatformError> {
+        let started = app.runtime.time();
+        let tree = WindowTree::new(look::env(&app.look, 1.0, &mut app.shared));
+        let sizes = Sizes::of(spec, base.size);
+        let text_size = tree.env().text_size;
+        let size = sizes.first(text_size, app.platform.screen());
+        let title = base.title.clone();
+        let hints = windows::hints_of(spec);
+        let id = app.platform.open(&WindowOptions {
+            size,
+            limits: sizes.limits(text_size),
+            role: owner.map_or(base.role, |(_, parent)| Role::Dialog { parent, modal: false }),
+            above: spec.keep_above,
+            hints,
+            ..base.clone()
+        })?;
+        // A game's window opens full screen, and F11 or Escape leave it.
+        let full_screen = spec.kind == WindowKind::Game;
+        if full_screen && let Err(error) = app.platform.set_full_screen(id, true) {
+            log::info(format_args!("the game's window could not open full screen: {error}"));
+        }
+        let owner = owner.map(|(owner, _)| owner);
         let mut host = WindowHost {
-            platform,
-            runtime,
-            event_loop,
             id,
+            public,
             root,
+            owner,
+            mods: WindowMods::default(),
+            hints,
+            sizes,
+            full_screen,
+            class: (SizeClass::Regular, Idiom::Desk),
             tree,
             view: None,
             states: Rc::default(),
+            asked: app.batches,
             layering: Layering::default(),
             layered: true,
             found: Vec::new(),
-            look,
-            shared,
             size,
             scale: 1.0,
             state: WindowState::default(),
@@ -294,12 +373,9 @@ impl<P: Platform> WindowHost<P> {
             dock: dock::Dock::default(),
             focus_due: None,
             pages_due: Vec::new(),
-            render,
-            reports,
             planner: Planner::default(),
             due: None,
             input: None,
-            clock,
             started,
             open: true,
             #[cfg(feature = "testing")]
@@ -310,103 +386,69 @@ impl<P: Platform> WindowHost<P> {
             motion_clock: None,
             #[cfg(test)]
             handed: None,
-            #[cfg(feature = "testing")]
-            feedback: Vec::new(),
         };
-        let ran = host.runtime.run_batch();
-        host.show_view(ran);
+        host.retheme(app);
         Ok(host)
     }
 
-    /// Runs the window until it closes, then lets the app's last writes
-    /// end.
-    ///
-    /// # Errors
-    ///
-    /// When the window server goes, or the render thread fails.
-    pub(crate) fn run(&mut self) -> Result<(), PlatformError> {
-        while self.open {
-            let left = self.wake_in();
-            let timer = self.event_loop.at(Instant::now() + left);
-            self.event_loop.wait_with(&mut self.platform, &mut [])?;
-            self.event_loop.cancel(timer);
-            self.turn()?;
-        }
-        self.runtime.quit();
-        // The pastes still being read have no window to go to.
-        self.pastes.clear();
-        while self.runtime.tasks_left() > 0 {
-            self.event_loop.wait(&mut [], None)?;
-            self.runtime.run_batch();
-        }
-        Ok(())
-    }
-
-    /// How long the loop may sleep: until the next frame is due, the copy
-    /// expires, a slow click renames a list's row, a tooltip shows or
-    /// hides, the bar at the window's foot goes, a moving picture's next
-    /// frame is due, or the person's day ends, which each need a batch to
-    /// run with no event to bring one.
-    pub(crate) fn wake_in(&mut self) -> Duration {
-        let now = (self.clock)();
+    /// How long the loop may sleep for the window: until its next frame is
+    /// due, a slow click renames a list's row, a tooltip shows or hides,
+    /// the bar at its foot goes, or a widget's timer ends, which each need
+    /// a batch to run with no event to bring one.
+    pub(crate) fn wake_in<P: Platform>(
+        &mut self,
+        app: &mut Common<P>,
+        now: u64,
+    ) -> Option<Duration> {
         let until = |due: u64| Duration::from_nanos(due.saturating_sub(now));
         let frame = self.due.map(until);
         let slow_click = self.slow_click_due().map(until);
-        let tipped = self.tip_now();
+        let tipped = self.tip_now(app);
         let tip = self.tips_due().map(|due| Duration::from_nanos(due.saturating_sub(tipped)));
-        let bar = self.bar_left();
+        let bar = self.bar_left(app);
         let drag = self.drag_due().map(|due| Duration::from_nanos(due.saturating_sub(tipped)));
-        let widgets = self.widgets_due_in();
-        let animation = self.shared.pictures.next_frame_in();
-        let mut left = self.runtime.midnight_in();
-        for sooner in frame
-            .into_iter()
-            .chain(slow_click)
-            .chain(tip)
-            .chain(drag)
-            .chain(bar)
-            .chain(widgets)
-            .chain(animation)
-            .chain(self.runtime.clipboard_expires_in())
-        {
-            left = left.min(sooner);
-        }
-        left
+        let widgets = self.widgets_due_in(app);
+        [frame, slow_click, tip, drag, bar, widgets].into_iter().flatten().min()
     }
 
-    /// Handles everything that came, then builds the frame if it is due.
-    ///
-    /// # Errors
-    ///
-    /// When the render thread found the window server gone, or failed.
-    pub(crate) fn turn(&mut self) -> Result<(), PlatformError> {
-        self.tree.set_time(self.runtime.time().since(self.started));
-        // A view this turn shows starts its changes from what shows now,
-        // not from the time of the last frame, which in an idle window may
-        // be long ago.
-        let woke = (self.clock)();
+    /// Starts the window's turn: a view this turn shows starts its changes
+    /// from what shows now, not from the time of the last frame, which in
+    /// an idle window may be long ago.
+    pub(crate) fn begin_turn<P: Platform>(&mut self, app: &mut Common<P>, woke: u64) {
+        self.tree.set_time(app.runtime.time().since(self.started));
         self.tree.set_motion_time(self.motion_time(woke));
-        for event in self.platform.events() {
-            self.handle(event);
-        }
-        self.keyboard_settled();
-        self.read_reports()?;
+    }
+
+    /// Hands the batch about to run what the window received outside
+    /// input: pastes read, drops' data, pictures decoded.
+    pub(crate) fn before_batch<P: Platform>(&mut self, app: &mut Common<P>) {
+        self.keyboard_settled(app);
         if self.open {
-            self.deliver_pastes();
-            self.deliver_drops();
-            self.deliver_pictures();
-            let ran = self.runtime.run_batch();
-            self.show_view(ran);
-            // A widget given a new view may ask the reader to say something.
-            self.carry_out_effects();
+            self.deliver_pastes(app);
+            self.deliver_drops(app);
         }
-        let now = (self.clock)();
+    }
+
+    /// Shows what the batch changed of the window, and carries out what
+    /// its widgets asked.
+    pub(crate) fn after_batch<P: Platform>(&mut self, app: &mut Common<P>) {
+        if self.open {
+            self.show_view(app);
+            // A widget given a new view may ask the reader to say something.
+            self.carry_out_effects(app);
+        }
+    }
+
+    /// Ends the window's turn at `now`: its timers, its motions, and its
+    /// frame if it is due; then what the reader, the input method and a
+    /// magnifier are told.
+    pub(crate) fn end_turn<P: Platform>(&mut self, app: &mut Common<P>, now: u64) {
         self.rename_slow_clicks(now);
-        let tipped = self.tip_now();
-        self.tick_tips(tipped);
-        self.tick_drag(tipped);
-        self.tick_widgets();
-        self.retire_bar();
+        let tipped = self.tip_now(app);
+        self.tick_tips(app, tipped);
+        self.tick_drag(app, tipped);
+        self.tick_widgets(app);
+        self.retire_bar(app);
         // A list or a scroll the render thread moves is followed at each
         // frame, which lays it out again where the motion has it.
         self.tree.follow_lists(now);
@@ -414,30 +456,29 @@ impl<P: Platform> WindowHost<P> {
         // An element's motion drawn on the UI thread is drawn again at
         // each frame until it arrives.
         self.tree.set_motion_time(self.motion_time(now));
-        self.plan_frame(now);
+        self.plan_frame(app, now);
         if self.due.is_some_and(|due| due <= now) {
-            self.draw(now);
+            self.draw(app, now);
             // Laying the frame out puts the focus where a new view asked,
             // and what the focus leaving a widget ends may change the view
             // again.
-            self.focus_moved();
-            self.plan_frame(now);
+            self.focus_moved(app);
+            self.plan_frame(app, now);
         }
         if self.due.is_none() {
             // Input that changed nothing is answered by no frame.
             self.input = None;
         }
-        self.describe();
-        self.tell_text_input();
-        self.tell_spots();
-        Ok(())
+        self.describe(app);
+        self.tell_text_input(app);
+        self.tell_spots(app);
     }
 
     /// Plans the next frame, from `now`, if the window wants one and none
     /// is planned.
-    fn plan_frame(&mut self, now: u64) {
+    fn plan_frame<P: Platform>(&mut self, app: &mut Common<P>, now: u64) {
         if self.due.is_none() && self.wants_frame() {
-            self.planner.heard(&self.render.timeline(self.id));
+            self.planner.heard(&app.render.timeline(self.id));
             self.due = Some(self.planner.start(now));
         }
     }
@@ -445,45 +486,39 @@ impl<P: Platform> WindowHost<P> {
     /// Handles one of the platform's events for the window, then what its
     /// widgets asked beyond their commands, and what the focus leaving a
     /// widget ends.
-    fn handle(&mut self, event: Event) {
-        if let Some(event) = self.surface_event(event) {
-            self.handle_event(event);
+    pub(crate) fn handle<P: Platform>(&mut self, app: &mut Common<P>, event: Event) {
+        if let Some(event) = self.surface_event(app, event) {
+            self.handle_event(app, event);
         }
         self.pointer_layer = None;
-        self.carry_out_effects();
-        self.focus_moved();
+        self.carry_out_effects(app);
+        self.focus_moved(app);
     }
 
-    fn handle_event(&mut self, event: Event) {
+    fn handle_event<P: Platform>(&mut self, app: &mut Common<P>, event: Event) {
         match event {
-            Event::Look(look) => {
-                self.look = look;
-                self.retheme();
-            }
             Event::Configure { size, state, scale, serial, .. } => {
-                self.configured(size, state, scale, serial);
+                self.configured(app, size, state, scale, serial);
             }
-            Event::Close(_) => self.close(),
+            Event::Close(_) => self.ask_close(app),
             Event::Key(key) => {
                 self.input.get_or_insert(nanos(key.time));
                 if key.pressed {
-                    self.runtime.person_input();
+                    app.runtime.person_input();
                 }
-                self.key(&key);
+                self.key(app, &key);
             }
             Event::Pointer(pointer) => {
                 self.input.get_or_insert(nanos(pointer.time));
                 if matches!(pointer.kind, PointerKind::Button { pressed: true, .. }) {
-                    self.runtime.person_input();
+                    app.runtime.person_input();
                 }
-                self.pointer(&pointer);
+                self.pointer(app, &pointer);
             }
-            Event::Clipboard(mimes) => self.runtime.clipboard_changed(mimes),
-            Event::Shortcut(told) => self.global_shortcut(told),
             Event::Timing { timing, .. } => {
                 self.planner.timed(&timing);
                 self.pointer.lead = timing.lead;
-                self.render.note(Note::Timing(self.id, timing));
+                app.render.note(Note::Timing(self.id, timing));
             }
             Event::TreeWanted { wanted, .. } => {
                 self.reader = wanted;
@@ -492,20 +527,26 @@ impl<P: Platform> WindowHost<P> {
                 }
             }
             Event::Act { request, .. } => {
-                self.runtime.person_input();
-                self.lay_out();
+                app.runtime.person_input();
+                self.lay_out(app);
                 let dispatched = self.tree.perform(&request);
-                self.send(&dispatched.sent);
+                self.send(app, &dispatched.sent);
             }
             Event::TextInput { event, .. } => {
-                self.runtime.person_input();
-                self.text_input(event);
+                app.runtime.person_input();
+                self.text_input(app, event);
             }
-            Event::AboutToShow(_) => self.render.note(Note::AboutToShow(self.id)),
-            Event::ShowCanceled(_) => self.render.note(Note::ShowCanceled(self.id)),
+            Event::AboutToShow(_) => app.render.note(Note::AboutToShow(self.id)),
+            Event::ShowCanceled(_) => app.render.note(Note::ShowCanceled(self.id)),
+            Event::Focus { focused: false, .. } => self.keyboard_left(app),
+            // The app host takes what no one window owns.
+            Event::Look(_)
+            | Event::Clipboard(_)
+            | Event::Drag { .. }
+            | Event::DragEnded { .. }
+            | Event::Shortcut(_) => {}
             // The frames' presentation and buffers go to the render
             // thread, which took the presenter.
-            Event::Focus { focused: false, .. } => self.keyboard_left(),
             Event::Focus { focused: true, .. }
             | Event::Presented { .. }
             | Event::Discarded { .. }
@@ -516,8 +557,9 @@ impl<P: Platform> WindowHost<P> {
     }
 
     /// The window server has the window be `size`, `state` and `scale`.
-    fn configured(
+    fn configured<P: Platform>(
         &mut self,
+        app: &mut Common<P>,
         size: Option<Size>,
         state: WindowState,
         scale: f64,
@@ -529,22 +571,23 @@ impl<P: Platform> WindowHost<P> {
         {
             self.size = size;
             self.resized = true;
-            self.sync_window_class();
+            self.sync_window_class(app);
         }
         if scale != self.scale {
             self.scale = scale;
-            self.retheme();
+            self.retheme(app);
         }
         if self.pixels().is_none() {
             let Size { width, height } = self.size.pixels(scale);
             log::info(format_args!("a window of {width} by {height} pixels cannot be drawn"));
         }
         if state.suspended != self.state.suspended {
-            self.runtime.set_hidden(self.root, state.suspended);
+            app.runtime.set_hidden(self.root, state.suspended);
             self.tree.set_hidden(state.suspended);
         }
+        self.full_screen_changed(app, state.fullscreen);
         self.state = state;
-        self.render.note(Note::State(self.id, state, serial));
+        app.render.note(Note::State(self.id, state, serial));
         // A hidden window's configure is answered by the render thread at
         // once, since no frame is drawn for it.
         if !state.suspended {
@@ -553,50 +596,64 @@ impl<P: Platform> WindowHost<P> {
     }
 
     /// Gives the window tree the environment of the look and the scale.
-    fn retheme(&mut self) {
-        let translations = Rc::clone(&self.shared.translations);
+    fn retheme<P: Platform>(&mut self, app: &mut Common<P>) {
+        let translations = Rc::clone(&app.shared.translations);
         let settings = crate::system::accessibility();
-        let mut env = look::env(&self.look, self.scale, &mut self.shared);
-        if !Rc::ptr_eq(&translations, &self.shared.translations)
+        let mut env = look::env(&app.look, self.scale, &mut app.shared);
+        if !Rc::ptr_eq(&translations, &app.shared.translations)
             || settings != crate::system::accessibility()
         {
             // A view may have read `system::locale()` or
             // `system::accessibility()`.
-            self.runtime.rebuild_every_view();
+            app.runtime.rebuild_every_view();
         }
         #[cfg(feature = "testing")]
         {
             env.direction = self.direction.unwrap_or(env.direction);
         }
         env.set_command_states(answers(&self.states));
+        let resized = env.text_size != self.tree.env().text_size;
         self.tree.set_env(env);
-        self.sync_window_class();
+        if resized {
+            self.size_again(app);
+        }
+        self.sync_window_class(app);
         // The new environment has no access keys, and the labels they
         // come from may read differently in the person's languages.
         self.keys.access_due = true;
-        self.retitle();
+        self.retitle(app);
     }
 
     /// Titles the window with the app's name in the person's languages,
     /// which the look gives, or as it opened when they do not name it.
-    fn retitle(&mut self) {
-        let title =
-            app::name_in(&self.shared.translations).unwrap_or_else(|| self.opened_title.clone());
+    fn retitle<P: Platform>(&mut self, app: &mut Common<P>) {
+        let title = match &self.mods.title {
+            Some(title) => self.tree.env().text(title),
+            None => {
+                app::name_in(&app.shared.translations).unwrap_or_else(|| self.opened_title.clone())
+            }
+        };
         if title == self.title {
             return;
         }
-        if let Err(error) = self.platform.set_title(self.id, &title) {
+        if let Err(error) = app.platform.set_title(self.id, &title) {
             log::info(format_args!("the window could not be titled {title}: {error}"));
         }
         self.title = title;
     }
 
     /// The person closed the window: it and its components end.
-    fn close(&mut self) {
-        self.close_surfaces();
-        self.runtime.close_root(self.root);
-        self.platform.close(self.id);
-        self.render.note(Note::Closed(self.id));
+    fn close<P: Platform>(&mut self, app: &mut Common<P>) {
+        self.close_surfaces(app);
+        // A drag windowd has over the window goes on without it.
+        if let Some(drag) = &mut app.drag
+            && let Some(given) = self.give_drag()
+        {
+            drag.session = Some(given);
+        }
+        app.runtime.close_root(self.root);
+        app.platform.close(self.id);
+        app.render.note(Note::Closed(self.id));
         self.open = false;
         self.due = None;
     }
@@ -605,94 +662,100 @@ impl<P: Platform> WindowHost<P> {
     /// if a command it holds answers `command_state` otherwise than when
     /// last asked, so that its control shows the answer (section 9.3).
     /// The commands are asked only when a component was viewed or a
-    /// batch `ran` something, as nothing else changes their answers.
-    fn show_view(&mut self, ran: bool) {
-        self.show_rebuilt(ran);
+    /// batch ran something, whichever window's event it was for, as
+    /// nothing else changes their answers.
+    fn show_view<P: Platform>(&mut self, app: &mut Common<P>) {
+        self.show_rebuilt(app);
         // A list or a scroll `cx.reveal` and `cx.scroll_to` name may be one
         // only the build of a deferred view after the layout makes: they
         // wait for that layout, which this asks for.
-        if self.runtime.scrolls_asked(self.root) {
+        if app.runtime.scrolls_asked(self.root) {
             self.tree.relayout_at(&[]);
         }
-        self.edit_rows();
-        self.open_emoji_asks();
+        self.edit_rows(app);
+        self.open_emoji_asks(app);
     }
 
     /// Shows the views the batch rebuilt, if any, with what they ask
     /// of the window.
-    fn show_rebuilt(&mut self, ran: bool) {
-        self.propose_shortcuts();
+    fn show_rebuilt<P: Platform>(&mut self, app: &mut Common<P>) {
+        let ran = mem::replace(&mut self.asked, app.batches) != app.batches;
+        self.propose_shortcuts(app);
         // The speakers and the haptic actuators play these from Phases 32
         // and 31; until then a test is the only one that reads them.
-        let feedback = self.runtime.take_feedback();
+        let feedback = app.runtime.take_feedback();
         #[cfg(feature = "testing")]
-        self.feedback.extend(feedback);
+        app.feedback.extend(feedback);
         #[cfg(not(feature = "testing"))]
         drop(feedback);
-        for text in self.runtime.take_announcements(self.root) {
+        for text in app.runtime.take_announcements(self.root) {
             let words = self.tree.env().text(&text);
             self.tree.say(words, Politeness::Polite);
         }
-        let dock_changed = self.take_bar();
-        let taken = self.runtime.take_window_view(self.root);
+        let dock_changed = self.take_bar(app);
+        let taken = app.runtime.take_window_view(self.root);
         if taken.is_none() && !ran && !dock_changed {
             return;
         }
-        let Some(app) = taken.clone().or_else(|| self.app_view()) else { return };
-        let states = self.ask_states(&app);
+        let Some(shown) = taken.clone().or_else(|| self.app_view()) else { return };
+        let states = self.ask_states(app, &shown);
         if taken.is_none() && !dock_changed && same_states(&states, &self.states) {
             return;
         }
         self.states = Rc::new(states);
         self.tree.set_command_states(answers(&self.states));
-        let framed = self.frame(&app);
-        let built = self.fill_deferred(&framed, false);
-        let view = self.fill_rows(&built, true);
+        let framed = self.frame(app, &shown);
+        let built = self.fill_deferred(app, &framed, false);
+        let view = self.fill_rows(app, &built, true);
         self.tree.show(&view);
         self.keys.access_due = true;
-        let first = self.view.is_none();
-        self.view = Some(view);
+        let first = self.view.replace(view).is_none();
         self.focus_due = Some(self.focus_due.unwrap_or(false) || first);
+        self.apply_mods(app, first);
     }
 
     /// What `command_state` answers now for each command `view` holds.
-    fn ask_states(&mut self, view: &Node) -> Vec<(Act, CommandState)> {
+    fn ask_states<P: Platform>(
+        &mut self,
+        app: &mut Common<P>,
+        view: &Node,
+    ) -> Vec<(Act, CommandState)> {
         let mut held = Vec::new();
         held_commands(view, &mut Vec::new(), &mut held);
         held.into_iter()
             .map(|(path, act)| {
-                let state = self.runtime.act_state(self.root, view, &path, &act);
+                let state = app.runtime.act_state(self.root, view, &path, &act);
                 (act, state)
             })
             .collect()
     }
 
     /// Lays the window out, if something changed its layout or its size.
-    fn lay_out(&mut self) {
+    fn lay_out<P: Platform>(&mut self, app: &mut Common<P>) {
         let text_size = self.tree.env().text_size;
         let logical = |points: u32| f64::from(points) / text_size;
         let size = geometry::Size::new(logical(self.size.width), logical(self.size.height));
-        self.find_in_lists();
+        self.find_in_lists(app);
         let mut relaid = self.tree.layout(size);
         // Deferred views whose room changed their class are built again
         // before their lists are filled; only a layout that ran gives one
         // another room.
         if relaid {
-            self.rebuild_deferred(size);
+            self.rebuild_deferred(app, size);
         }
-        self.reveal_rows();
-        self.scroll_named();
+        self.reveal_rows(app);
+        self.scroll_named(app);
         // Lists scrolled to rows they lack are filled and laid out again,
         // and the commands they send run, before the frame shows.
         for _ in 0..lists::REFILLS {
             if self.tree.lists_ask()
                 && let Some(view) = self.view.clone()
             {
-                let filled = self.fill_rows(&view, false);
+                let filled = self.fill_rows(app, &view, false);
                 self.tree.show(&filled);
                 self.view = Some(filled);
             }
-            self.send_list_commands();
+            self.send_list_commands(app);
             if !self.tree.needs_layout() {
                 break;
             }
@@ -702,22 +765,22 @@ impl<P: Platform> WindowHost<P> {
         self.focus_fields();
         // Menus that wait for the window's answer to their standard
         // commands, or for a component's method, get it.
-        if self.answer_menus() {
+        if self.answer_menus(app) {
             relaid |= self.tree.layout(size);
         }
         // Fields that list suggestions get the component's method's answer.
-        if self.answer_suggestions() {
+        if self.answer_suggestions(app) {
             relaid |= self.tree.layout(size);
         }
         // A surface a widget shows is laid out in the window to learn its
         // size, then opened.
-        if self.sync_surfaces() {
+        if self.sync_surfaces(app) {
             relaid |= self.tree.layout(size);
         }
-        self.open_surfaces();
+        self.open_surfaces(app);
         self.give_focus_back();
-        self.run_chosen_standard();
-        self.run_chosen_details();
+        self.run_chosen_standard(app);
+        self.run_chosen_details(app);
         // What shows may have changed, and access keys go only to the
         // buttons that show.
         if (relaid || std::mem::take(&mut self.keys.access_due))
@@ -727,7 +790,7 @@ impl<P: Platform> WindowHost<P> {
             self.assign_access_keys(&view);
         }
         if let Some(first) = self.focus_due.take() {
-            self.place_focus(first);
+            self.place_focus(app, first);
         }
         // A page's controls take the focus once they are laid out.
         self.focus_pages();
@@ -797,12 +860,12 @@ impl<P: Platform> WindowHost<P> {
 
     /// Builds the window's frame, begun at `start`, and hands it to the
     /// render thread.
-    fn draw(&mut self, start: u64) {
+    fn draw<P: Platform>(&mut self, app: &mut Common<P>, start: u64) {
         self.due = None;
         let Some((width, height)) = self.pixels() else { return };
         // Each frame shows its motions at the time it is to show.
         self.tree.set_motion_time(self.motion_time(self.planner.shows(start)));
-        self.lay_out();
+        self.lay_out(app);
         self.tree.set_layered(self.layered);
         self.tree.set_lifting(self.lifting());
         let scene = Arc::new(self.tree.paint());
@@ -813,7 +876,7 @@ impl<P: Platform> WindowHost<P> {
         let damage = damaged.window().map(|rects| device_damage(&rects, scale));
         let changes =
             self.layering.changes(self.tree.take_scroll_layers(), self.tree.take_element_layers());
-        let end = (self.clock)();
+        let end = (app.clock)();
         #[cfg(feature = "testing")]
         {
             self.last_frame = Some((Arc::clone(&scene), (start, end)));
@@ -829,8 +892,8 @@ impl<P: Platform> WindowHost<P> {
             handed.push((self.id, frame.clone()));
         }
         self.resized = false;
-        self.render.put(self.id, frame);
-        self.draw_surfaces((start, end), &damaged);
+        app.render.put(self.id, frame);
+        self.draw_surfaces(app, (start, end), &damaged);
         self.planner.built((start, end));
     }
 
@@ -838,117 +901,272 @@ impl<P: Platform> WindowHost<P> {
     /// one listens: the whole tree first. The tree is described as last
     /// laid out, so a window waiting for its frame is described once that
     /// frame is built.
-    fn describe(&mut self) {
+    fn describe<P: Platform>(&mut self, app: &mut Common<P>) {
         if !self.open || self.tree.needs_layout() {
             return;
         }
         self.read_layers();
         if self.reader
             && let Some(update) = self.tree.access(&self.title)
-            && let Err(error) = self.platform.access(self.id, update)
+            && let Err(error) = app.platform.access(self.id, update)
         {
             log::info(format_args!("the screen reader could not be told of the window: {error}"));
         }
-        self.describe_dialogs();
+        self.describe_dialogs(app);
     }
 
-    /// Reads what the render thread reported.
-    fn read_reports(&mut self) -> Result<(), PlatformError> {
-        let reports = mem::take(&mut *lock(&self.reports));
-        for report in reports {
-            match report {
-                Report::Gone => return Err(PlatformError::Gone),
-                Report::Failed(None, why) => {
-                    return Err(PlatformError::Io(io::Error::other(format!(
-                        "the render thread failed: {why}"
-                    ))));
-                }
-                Report::Failed(Some(_), why) => {
-                    log::info(format_args!("the window's frame could not be drawn: {why}"));
-                }
-                Report::Settled { frame, arrived, .. } => {
-                    for arrived in arrived {
-                        self.scroll_settled(arrived, frame);
-                        // An element's layer that arrived is painted flat
-                        // again in the frame that removes it.
-                        if let Some(serial) =
-                            self.layering.element_arrived(arrived.layer, arrived.property, frame)
-                        {
-                            self.tree.element_arrived(serial);
-                        }
+    /// Takes what the render thread reported of one of the window's
+    /// surfaces: motions that arrived, and rows its scroll layers want.
+    pub(crate) fn reported<P: Platform>(&mut self, app: &mut Common<P>, report: Report) {
+        match report {
+            Report::Settled { frame, arrived, .. } => {
+                for arrived in arrived {
+                    self.scroll_settled(arrived, frame);
+                    // An element's layer that arrived is painted flat
+                    // again in the frame that removes it.
+                    if let Some(serial) =
+                        self.layering.element_arrived(arrived.layer, arrived.property, frame)
+                    {
+                        self.tree.element_arrived(serial);
                     }
                 }
-                Report::Wants(_, wanted) => {
-                    for (layer, _) in wanted {
-                        self.scroll_wants(layer);
-                    }
-                }
-                // No hidden window waits on its spare buffer.
-                Report::Spare(..) => {}
             }
+            Report::Wants(_, wanted) => {
+                for (layer, _) in wanted {
+                    self.scroll_wants(app, layer);
+                }
+            }
+            Report::Failed(_, why) => {
+                log::info(format_args!("the window's frame could not be drawn: {why}"));
+            }
+            // No hidden window waits on its spare buffer, and the app host
+            // takes the reports of the render thread as a whole.
+            Report::Spare(..) | Report::Gone => {}
         }
-        Ok(())
     }
 
     /// Has the pointer show as `shape` over the window, or over the
     /// surface it is over.
-    fn set_cursor(&mut self, shape: CursorShape) {
+    fn set_cursor<P: Platform>(&mut self, app: &mut Common<P>, shape: CursorShape) {
         let window = self.pointer_window();
         if self.pointer.cursor.replace((window, shape)) == Some((window, shape)) {
             return;
         }
-        if let Err(error) = self.platform.set_cursor(window, shape) {
+        if let Err(error) = app.platform.set_cursor(window, shape) {
             log::info(format_args!("the pointer's shape could not be set: {error}"));
         }
     }
 }
 
-/// What `TestApp` reads of the window it drives, and the little it sets
-/// that no platform event carries: everything else reaches the window
-/// through the platform's events and [`WindowHost::turn`], as it does on
-/// windowd.
+/// What `TestApp` reads of the app it drives, and the little it sets that
+/// no platform event carries: everything else reaches the windows through
+/// the platform's events and [`AppHost::turn`], as it does on windowd.
 #[cfg(feature = "testing")]
-impl<P: Platform> WindowHost<P> {
+impl<P: Platform> AppHost<P> {
     /// The platform, which a test pushes events into and reads the screen
     /// reader's tree from.
     pub(crate) fn platform(&self) -> &P {
-        &self.platform
+        &self.app.platform
     }
 
     /// The platform, to push the person's input and the system's changes
     /// into as its events.
     pub(crate) fn platform_mut(&mut self) -> &mut P {
-        &mut self.platform
+        &mut self.app.platform
     }
 
+    /// The app's runtime, which a test asks whether work is left.
+    pub(crate) fn runtime(&self) -> &Runtime {
+        &self.app.runtime
+    }
+
+    /// The app's runtime, which a test's `run` sends a command through.
+    pub(crate) fn runtime_mut(&mut self) -> &mut Runtime {
+        &mut self.app.runtime
+    }
+
+    /// The work still going on off the UI thread that a window will hear
+    /// of: the app's tasks, the pastes being read, the drops waiting for
+    /// their data and the pictures being decoded.
+    pub(crate) fn tasks_left(&self) -> usize {
+        let windows: usize =
+            self.windows.iter().map(|window| window.pastes_left() + window.drag.waiting()).sum();
+        self.app.runtime.tasks_left() + windows + self.app.shared.pictures.pending()
+    }
+
+    /// When the next frame of any window starts to be built, if one is
+    /// wanted.
+    pub(crate) fn due(&self) -> Option<u64> {
+        self.windows.iter().filter(|window| window.open).filter_map(|window| window.due).min()
+    }
+
+    /// Whether a window of the app is open.
+    pub(crate) fn is_running(&self) -> bool {
+        self.windows.iter().any(|window| window.open)
+    }
+
+    /// The open windows, in the order they opened.
+    pub(crate) fn windows(&self) -> &[WindowHost] {
+        &self.windows
+    }
+
+    /// Has the test drive the window at `index` among the open windows.
+    pub(crate) fn select(&mut self, index: usize) {
+        let Some(window) = self.windows.get(index) else {
+            panic!("the app has {} windows open", self.windows.len());
+        };
+        self.selected = Some(window.public);
+    }
+
+    /// The place among the open windows of the one the test drives: the
+    /// first, until the test names one, and once the one it named closed.
+    fn driven(&self) -> usize {
+        self.windows
+            .iter()
+            .position(|window| Some(window.public) == self.selected)
+            .unwrap_or_default()
+    }
+
+    /// The window the test drives: once every window closed, the last
+    /// that closed.
+    pub(crate) fn shown(&self) -> &WindowHost {
+        let shown = self.windows.get(self.driven()).or_else(|| self.closed.last());
+        shown.expect("the app opened a window")
+    }
+
+    /// The window the test drives, to set what it keeps for a test.
+    pub(crate) fn shown_mut(&mut self) -> &mut WindowHost {
+        let driven = self.driven();
+        let shown = self.windows.get_mut(driven).or_else(|| self.closed.last_mut());
+        shown.expect("the app opened a window")
+    }
+
+    /// The names of the driven window's undo steps, or of its redo steps
+    /// when `redo`, the next first.
+    pub(crate) fn undo_names(&self, redo: bool) -> Vec<String> {
+        self.shown().undo_names(&self.app, redo)
+    }
+
+    /// What the driven window's Undo, or Redo, would undo, as its menu
+    /// item reads.
+    pub(crate) fn undo_label(&self, redo: bool) -> String {
+        self.shown().undo_label(&self.app, redo)
+    }
+
+    /// Opens the details of the element at `path` of the driven window.
+    pub(crate) fn show_details(&mut self, path: &[usize]) -> bool {
+        let (window, app) = self.split();
+        window.show_details(app, path)
+    }
+
+    /// A finger touches, or lifts from, the driven window's surface
+    /// `surface` at `at`.
+    pub(crate) fn touch(&mut self, surface: WindowId, at: (f64, f64), down: bool, time: Duration) {
+        let (window, app) = self.split();
+        window.touch(app, surface, at, down, time);
+    }
+
+    /// Answers the driven window's emoji picker with `text`.
+    pub(crate) fn answer_emoji(&mut self, text: Option<String>) -> bool {
+        let (window, app) = self.split();
+        window.answer_emoji(app, text)
+    }
+
+    /// Drops `paths` from outside the app at `at` in the driven window.
+    pub(crate) fn drop_files(&mut self, at: crate::layout::Point, paths: &[std::path::PathBuf]) {
+        let (window, app) = self.split();
+        window.drop_files(app, at, paths);
+    }
+
+    /// What names each element of the driven window that drags with no
+    /// keyboard twin.
+    pub(crate) fn drags_without_twin(&mut self) -> Vec<String> {
+        let (window, app) = self.split();
+        window.drags_without_twin(app)
+    }
+
+    /// The window the test drives, with what the app's windows share.
+    pub(crate) fn split(&mut self) -> (&mut WindowHost, &mut Common<P>) {
+        let driven = self.driven();
+        let shown = self.windows.get_mut(driven).or_else(|| self.closed.last_mut());
+        let window = shown.expect("the app opened a window");
+        window.enter();
+        (window, &mut self.app)
+    }
+
+    /// The sounds and haptics the app asked for so far, in order.
+    pub(crate) fn feedback(&self) -> &[Feedback] {
+        &self.app.feedback
+    }
+
+    /// What the source of the last drag that ended was told.
+    pub(crate) fn drag_told(&self) -> Option<Option<crate::drag::DropOperation>> {
+        self.app.drag_told
+    }
+
+    /// Wakes the render thread to read its presenter: the platform with
+    /// no screen shows a frame without a wake of its own.
+    pub(crate) fn wake_render(&self) {
+        self.app.render.waker().wake();
+    }
+
+    /// The driven window's recent frames, as the render thread recorded
+    /// them.
+    pub(crate) fn timeline(&self) -> Vec<Record> {
+        self.app.render.timeline(self.shown().id)
+    }
+
+    /// Lays every window out right to left or left to right whatever the
+    /// person's languages say, or as they say with `None`.
+    pub(crate) fn set_direction(&mut self, direction: Option<Direction>) {
+        for window in &mut self.windows {
+            window.direction = direction;
+            window.enter();
+            window.retheme(&mut self.app);
+        }
+    }
+
+    /// Draws the driven window's next frame with the lists' rows in it
+    /// rather than in layers of their own, which a test's picture shows,
+    /// or back in layers.
+    pub(crate) fn draw_flat(&mut self, flat: bool) {
+        let (window, app) = self.split();
+        window.layered = !flat;
+        window.tree.repaint_window();
+        let now = (app.clock)();
+        window.draw(app, now);
+    }
+
+    /// Waits until something wakes the loop: the platform, a task's result
+    /// or the render thread, or `until` passes.
+    ///
+    /// # Errors
+    ///
+    /// When the loop cannot wait.
+    pub(crate) fn wait(&mut self, until: std::time::Instant) -> Result<(), PlatformError> {
+        let timer = self.app.event_loop.at(until);
+        let waited = self.app.event_loop.wait_with(&mut self.app.platform, &mut []);
+        self.app.event_loop.cancel(timer);
+        waited.map(|_| ())
+    }
+}
+
+/// What `TestApp` reads of one of the app's windows.
+#[cfg(feature = "testing")]
+impl WindowHost {
     /// The window's ID on the platform.
     pub(crate) fn window(&self) -> WindowId {
         self.id
     }
 
+    /// The window's ID for the app's code.
+    pub(crate) fn public(&self) -> PublicId {
+        self.public
+    }
+
     /// The window's root component.
     pub(crate) fn root(&self) -> InstanceId {
         self.root
-    }
-
-    /// The app's runtime, which a test asks whether work is left.
-    pub(crate) fn runtime(&self) -> &Runtime {
-        &self.runtime
-    }
-
-    /// The work still going on off the UI thread that the window will
-    /// hear of: the app's tasks, the pastes being read and the pictures
-    /// being decoded.
-    pub(crate) fn tasks_left(&self) -> usize {
-        self.runtime.tasks_left()
-            + self.pastes_left()
-            + self.drag.waiting()
-            + self.shared.pictures.pending()
-    }
-
-    /// The app's runtime, which a test's `run` sends a command through.
-    pub(crate) fn runtime_mut(&mut self) -> &mut Runtime {
-        &mut self.runtime
     }
 
     /// The window's widgets, as last laid out.
@@ -958,7 +1176,6 @@ impl<P: Platform> WindowHost<P> {
 
     /// The window's tree, for a test that reads what it would tell the
     /// screen reader.
-    #[cfg(feature = "testing")]
     pub(crate) fn tree_mut(&mut self) -> &mut WindowTree {
         &mut self.tree
     }
@@ -978,15 +1195,9 @@ impl<P: Platform> WindowHost<P> {
         self.open
     }
 
-    /// Draws the window's next frame with the lists' rows in it rather than
-    /// in layers of their own, which a test's picture shows, or back in
-    /// layers.
-    #[cfg(feature = "testing")]
-    pub(crate) fn draw_flat(&mut self, flat: bool) {
-        self.layered = !flat;
-        self.tree.repaint_window();
-        let now = (self.clock)();
-        self.draw(now);
+    /// The progress the window's view shows on its taskbar entry.
+    pub(crate) fn taskbar_progress(&self) -> Option<f64> {
+        self.mods.progress
     }
 
     /// When the next frame starts to be built, if one is wanted.
@@ -1023,43 +1234,6 @@ impl<P: Platform> WindowHost<P> {
     /// finished being built, on the frames' clock.
     pub(crate) fn last_built(&self) -> Option<(u64, u64)> {
         self.last_frame.as_ref().map(|(_, built)| *built)
-    }
-
-    /// The sounds and haptics the app asked for so far, in order.
-    #[cfg(feature = "testing")]
-    pub(crate) fn feedback(&self) -> &[Feedback] {
-        &self.feedback
-    }
-
-    /// Wakes the render thread to read its presenter: the platform with
-    /// no screen shows a frame without a wake of its own.
-    pub(crate) fn wake_render(&self) {
-        self.render.waker().wake();
-    }
-
-    /// The window's recent frames, as the render thread recorded them.
-    pub(crate) fn timeline(&self) -> Vec<Record> {
-        self.render.timeline(self.id)
-    }
-
-    /// Lays the window out right to left or left to right whatever the
-    /// person's languages say, or as they say with `None`.
-    pub(crate) fn set_direction(&mut self, direction: Option<Direction>) {
-        self.direction = direction;
-        self.retheme();
-    }
-
-    /// Waits until something wakes the loop: the platform, a task's result
-    /// or the render thread, or `until` passes.
-    ///
-    /// # Errors
-    ///
-    /// When the loop cannot wait.
-    pub(crate) fn wait(&mut self, until: Instant) -> Result<(), PlatformError> {
-        let timer = self.event_loop.at(until);
-        let waited = self.event_loop.wait_with(&mut self.platform, &mut []);
-        self.event_loop.cancel(timer);
-        waited.map(|_| ())
     }
 }
 

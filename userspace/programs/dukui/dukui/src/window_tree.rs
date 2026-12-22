@@ -44,6 +44,7 @@ mod preview;
 mod scrolls;
 mod surfaces;
 mod waits;
+pub(crate) mod window_mods;
 
 pub(crate) use surfaces::Declared;
 #[cfg(test)]
