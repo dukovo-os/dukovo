@@ -10,24 +10,21 @@
 //! device IDs.
 //!
 //! [`bind`] maps the controller's registers, gives it one interrupt
-//! (MSI-X entry 0, or MSI) and brings its firmware up. Then, its
-//! interrupts on (QEMU's models move their reply queue only so) but the
-//! handler not yet taking its replies, it asks the firmware what it is
-//! and for its volumes and disks, one management command at a time,
-//! polled, and asks each volume and each pass-through disk what it is and
-//! how big (`radix_scsi::probe`). A controller with no volume and no
-//! pass-through disk is kept: its disks are shown in `/kernel/raid` all
-//! the same.
+//! (MSI-X entry 0, or MSI), brings its firmware up and asks it what it is.
+//! Then it has the volumes and disks the controller has become disks of
+//! the kernel's ([`attach`]). They come and go while the machine runs
+//! (ADR 0670). A controller with no volume and no pass-through disk is
+//! kept: its disks are shown in `/kernel/raid` all the same.
 //!
 //! The disks share the controller's commands, as the PVSCSI adapter's do
-//! ([`super::pvscsi`]): each disk's part of the block queue ([`RaidDisk`])
-//! is a handle on the controller ([`Adapter`]), which notes whose each
-//! command is. Two commands are kept from the disks: one for a management
-//! command and one for the wait on the controller's next event.
-//! Management commands go one at a time ([`Adapter::run`]), their answers
-//! in the controller's own 64 KiB of DMA memory, waited for in 10 ms steps
-//! that each take the replies the interrupt has not, so that they work
-//! without it, as at shutdown.
+//! ([`super::pvscsi`]): each disk's part of the block queue
+//! ([`attach::RaidDisk`]) is a handle on the controller ([`Adapter`]),
+//! which notes whose each command is. Two commands are kept from the
+//! disks: one for a management command and one for the wait on the
+//! controller's next event. Management commands go one at a time
+//! ([`Adapter::run`]), what they move in the controller's own 64 KiB of
+//! DMA memory, waited for in 10 ms steps that each take the replies the
+//! interrupt has not, so that they work without it, as at shutdown.
 //!
 //! The controller's thread (`megaraid<n>`) reads the controller's log of
 //! events, the last 256, then waits on each next one: a volume or disk
@@ -35,10 +32,8 @@
 //! the events stop for half a second, and every 30 seconds while a task
 //! (a rebuild, a check) runs, it asks the controller again what it has
 //! ([`radix_megaraid::report`]), for `/kernel/raid/<n>` (radix-sysfs(5)).
-//! A volume or pass-through disk added while the machine runs is logged,
-//! and not seen until the next boot. `health/<id>` asks a physical disk,
-//! in a volume or not, for its SMART data or log pages, through the
-//! firmware's pass-through ([`Adapter::health`]).
+//! What root asks of the controller there, and of its physical disks, is
+//! in [`control`].
 //!
 //! A volume's write cache is the controller's: a firmware that does not
 //! take SYNCHRONIZE CACHE for a volume keeps its cache with a battery or
@@ -49,51 +44,42 @@
 //! A command that ends busy, short or for a reason the firmware may get
 //! over goes again (the queue's tries).
 
-use alloc::sync::Arc;
+use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::fmt::{self, Write};
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
-use radix_abi::block as request;
-use radix_block::{
-    DeviceRef, Error, Health, Info, Page, SECTOR, SelfTest, SelfTestState,
-};
 use radix_hal::Devices;
 use radix_hw::Dma;
 use radix_hw::pci::{Bar, Function, Msi, MsiX};
 use radix_klog::{TextBuf, info, warn};
+use radix_megaraid::change::{Kind, Refusal};
 use radix_megaraid::dcmd::{
-    Class, CtrlInfo, EventDetail, EventLogState, LdList, PdList, event, locale, mbox, opcode,
+    Class, CtrlInfo, EventDetail, EventLogState, event, locale, mbox, opcode,
 };
-use radix_megaraid::frame::status;
+use radix_megaraid::ids::IdSet;
 use radix_megaraid::regs::{REGISTERS, State};
 use radix_megaraid::report::{self, Files, Place, Summary};
 use radix_megaraid::{Answer, CONTEXTS, Direction, Family, MegaRaid, PAGE, Target};
 use radix_mm::{Flags, HEAP, Kmalloc};
-use radix_scsi::health::{self as queries, Failed, Query, RECORD};
-use radix_scsi::{
-    Absent, Cdb, Data, Found, Meaning, Reply, Sense, Transport as Commands, TransportError,
-    device_type, probe,
-};
 use radix_sync::{Mutex, Once, SpinLock};
-use radix_vfs::{Error as FileError, Text};
+use radix_vfs::Text;
 
-use super::queue::{self, Controller, Disk, Op, Outcome, Request, SLOTS, Volume};
-use super::scsi_health::{self, ATA_VENDOR};
-use super::virtio_scsi::{ident, serial_number};
-use super::{Entry, Name, SERIAL, Size, partitions, register, selftest};
+use super::Name;
+use super::queue::{self, Outcome, SLOTS};
 use crate::Arch;
 use crate::sched::{self, Options, Policy};
+
+mod attach;
+mod control;
+
+use attach::{Attached, Known};
+pub use control::{HEALTH_SIZE, LINE, TEST_SIZE};
 
 /// The most controllers.
 const MAX_CONTROLLERS: usize = 4;
 /// The most volumes and pass-through disks of one controller.
 const MAX_DISKS: usize = 32;
-/// How long a probe's command is polled for before the thread sleeps
-/// between looks.
-const SPIN_NS: u64 = 1_000_000;
-/// How long a management command of the scan may take.
-const SCAN_TIMEOUT_MS: u32 = 10_000;
 /// How long a management command may take: a large cache takes a while
 /// to write out.
 const MANAGE_TIMEOUT_MS: u64 = 60_000;
@@ -119,14 +105,6 @@ const IDLE_REFRESH_NS: u64 = 300_000_000_000;
 const EVENT_RETRY_NS: u64 = 10_000_000_000;
 /// The event waits refused in a row before the thread stops asking.
 const EVENT_TRIES: u32 = 5;
-/// The bytes of a health record as GET_HEALTH writes it: its kind and
-/// flags, then the record.
-pub const HEALTH_SIZE: usize = 8 + RECORD;
-const _: () = assert!(request::HEALTH_SIZE as usize == HEALTH_SIZE);
-/// SCSI statuses the disks end commands with.
-const BUSY: u8 = 0x08;
-const TASK_SET_FULL: u8 = 0x28;
-const CHECK_CONDITION: u8 = 0x02;
 
 /// Whose a command in flight is.
 #[derive(Clone, Copy)]
@@ -152,6 +130,9 @@ enum Owner {
 /// A controller's commands and what its disks have to collect.
 struct Shared {
     raid: MegaRaid,
+    /// The disks whose volume or disk the controller has no more, a bit
+    /// each: they start no command.
+    gone: u32,
     /// Whose each context in flight is.
     owner: Vec<Owner, Kmalloc>,
     /// The slots of each disk whose commands ended, not yet collected.
@@ -188,7 +169,7 @@ impl Shared {
                 Owner::Disk { disk, slot, flush, query } => {
                     let at = usize::from(disk) * SLOTS + usize::from(slot);
                     if let Some(outcome) = self.outcome.get_mut(at) {
-                        *outcome = judge(&answer, flush, query);
+                        *outcome = attach::judge(&answer, flush, query);
                         self.ended[usize::from(disk)] |= 1 << slot;
                         mail |= 1 << disk;
                     }
@@ -222,6 +203,19 @@ impl Shared {
     }
 }
 
+/// A command put on the controller: its context there.
+type Sent = Result<u16, radix_megaraid::Error>;
+
+/// What a command of the management channel moves, through its memory.
+#[derive(Clone, Copy)]
+enum Moves<'a> {
+    Nothing,
+    /// An answer, of so many bytes at most.
+    In(usize),
+    /// These bytes, to the controller or a disk.
+    Out(&'a [u8]),
+}
+
 /// The management channel: its commands' memory, and the room the report
 /// holds the answers in.
 struct Manage {
@@ -238,9 +232,50 @@ struct Report {
     volumes: Text,
     disks: Text,
     battery: Text,
+    patrol: Text,
+    foreign: Text,
     summary: Summary,
     /// It has been gathered once.
     gathered: bool,
+}
+
+impl Report {
+    /// The report before the controller was asked.
+    fn new() -> Report {
+        Report {
+            controller: Text::new(),
+            volumes: Text::new(),
+            disks: Text::new(),
+            battery: Text::new(),
+            patrol: Text::new(),
+            foreign: Text::new(),
+            summary: Summary::default(),
+            gathered: false,
+        }
+    }
+
+    /// Whether memory ran out for one of the texts.
+    fn failed(&self) -> bool {
+        let texts = [
+            &self.controller,
+            &self.volumes,
+            &self.disks,
+            &self.battery,
+            &self.patrol,
+            &self.foreign,
+        ];
+        texts.iter().any(|text| text.failed())
+    }
+}
+
+/// What the kernel had the controller do that it does not tell of, for the
+/// report, by the physical disks' device IDs.
+#[derive(Clone, Copy)]
+struct Marks {
+    /// The disks whose bays' lights blink.
+    blinking: IdSet,
+    /// The disks spun down for their removal.
+    spun_down: IdSet,
 }
 
 /// The events the controller sent, the last [`EVENTS`], as it wrote them.
@@ -271,13 +306,13 @@ impl Events {
 /// A MegaRAID controller that its disks share.
 pub struct Adapter {
     shared: SpinLock<Shared>,
-    /// Which controller it is, from 0.
-    index: usize,
     /// Where it is, for the log and the report.
     place: radix_hw::pci::Address,
     family: Family,
     /// How many commands it keeps in flight.
     commands: usize,
+    /// Its interrupt, for the log: which kind, and its vector.
+    interrupt: (&'static str, u32),
     /// Set when the management command ended, and when the event wait did.
     managed: AtomicBool,
     evented: AtomicBool,
@@ -288,8 +323,12 @@ pub struct Adapter {
     events: Mutex<Events>,
     /// When the report was last gathered, by the scheduler's clock.
     gathered_at: AtomicU64,
-    /// The names its volumes and pass-through disks took.
-    names: Once<Vec<(Target, Name), Kmalloc>>,
+    marks: Mutex<Marks>,
+    /// Its volumes and pass-through disks as disks of the kernel's, each at
+    /// its number: [`MAX_DISKS`] places. The interrupt takes the lock.
+    disks: SpinLock<Vec<Option<Attached>, Kmalloc>>,
+    /// Held while the kernel's disks are made those the controller has.
+    known: Mutex<Known>,
 }
 
 impl Adapter {
@@ -324,45 +363,59 @@ impl Adapter {
         if mail == 0 {
             return;
         }
-        let Some(disks) = DISKS.get(self.index) else { return };
-        for (number, disk) in disks.iter().enumerate() {
-            let Some(disk) = disk.get() else { continue };
+        for (number, attached) in self.disks.lock_irq().iter().enumerate() {
+            let Some(attached) = attached else { continue };
             if mail & (1 << number) != 0 {
-                disk.collect(0);
+                attached.disk.collect(0);
             } else {
                 // Room on the commands the others shared.
-                disk.wake_room();
+                attached.disk.wake_room();
             }
         }
     }
 
     /// Sends a command through the management channel and waits for it,
-    /// at most `timeout_ms`: `send` puts it on the controller, its data
-    /// `len` bytes of `memory`, the channel's. Fails if the controller
-    /// does not take it or does not answer; a command that did not end
-    /// keeps the channel until it does, as the controller may still write
-    /// to the memory.
+    /// at most `timeout_ms`: `send` puts it on the controller, given the
+    /// runs of `memory`, the channel's, that hold what it `moves`, and
+    /// which way. Fails if the controller does not take it or does not
+    /// answer; a command that did not end keeps the channel until it does,
+    /// as the controller may still read or write the memory.
     fn run(
         &self,
         memory: &Dma,
-        len: usize,
+        moves: Moves<'_>,
         timeout_ms: u64,
-        send: impl FnOnce(&mut MegaRaid, &[(u64, u32)]) -> Result<u16, radix_megaraid::Error>,
+        send: impl FnOnce(&mut MegaRaid, &[(u64, u32)], Direction) -> Sent,
     ) -> Result<Answer, &'static str> {
-        let len = len.min(memory.len());
-        // An answer shorter than the room leaves nothing of the last one.
-        zero(memory, len);
+        // Whoever holds the channel's memory is alone to start one.
+        if self.shared.lock_irq().manage.is_some() {
+            return Err("the controller has not ended an earlier command");
+        }
+        let (len, direction) = match moves {
+            Moves::Nothing | Moves::In(0) | Moves::Out(&[]) => (0, Direction::None),
+            Moves::In(len) => {
+                let len = len.min(memory.len());
+                // An answer shorter than the room leaves nothing of the
+                // last one.
+                zero(memory, len);
+                (len, Direction::FromDevice)
+            }
+            Moves::Out(bytes) if bytes.len() > memory.len() => {
+                return Err("the command is too long");
+            }
+            Moves::Out(bytes) => {
+                memory.write(0, bytes);
+                (bytes.len(), Direction::ToDevice)
+            }
+        };
         let whole = [(memory.phys(), len as u32)];
         let runs: &[(u64, u32)] = if len == 0 { &[] } else { &whole };
         {
             let mut shared = self.shared.lock_irq();
-            if shared.manage.is_some() {
-                return Err("an earlier management command has not ended");
-            }
             shared.managed = None;
             self.managed.store(false, Ordering::Release);
-            let context =
-                send(&mut shared.raid, runs).map_err(|_| "the controller refused the command")?;
+            let context = send(&mut shared.raid, runs, direction)
+                .map_err(|_| "the command could not be sent")?;
             if let Some(owner) = shared.owner.get_mut(usize::from(context)) {
                 *owner = Owner::Manage;
             }
@@ -381,26 +434,62 @@ impl Adapter {
                     return Ok(answer);
                 }
                 if shared.raid.status().state() == State::Fault {
-                    return Err("its firmware faulted");
+                    return Err("the controller's firmware faulted");
                 }
             }
             if sched::now_ns() >= deadline {
-                return Err("it did not answer a management command");
+                return Err("the controller did not answer");
             }
         }
     }
 
-    /// Runs the management command `opcode` with `mailbox`, its answer
-    /// `len` bytes at most, into the channel's memory. Returns how many
-    /// bytes it answered with; `None` if it failed.
-    fn dcmd(&self, manage: &Manage, opcode: u32, mailbox: &[u8; 12], len: usize) -> Option<usize> {
-        let direction = if len == 0 { Direction::None } else { Direction::FromDevice };
+    /// Runs a command that answers into `out`, at most `timeout_ms`, as
+    /// [`Adapter::run`] does. Returns how many bytes it answered with.
+    fn answered(
+        &self,
+        memory: &Dma,
+        out: &mut [u8],
+        timeout_ms: u64,
+        send: impl FnOnce(&mut MegaRaid, &[(u64, u32)], Direction) -> Sent,
+    ) -> Result<usize, Refusal> {
+        let len = out.len().min(memory.len());
         let answer = self
-            .run(&manage.memory, len, MANAGE_TIMEOUT_MS, |raid, runs| {
-                raid.submit_dcmd(opcode, mailbox, runs, direction)
-            })
-            .ok()?;
-        answer.good().then(|| (answer.moved as usize).min(len))
+            .run(memory, Moves::In(len), timeout_ms, send)
+            .map_err(|why| Refusal::new(Kind::Lost, why))?;
+        if !answer.good() {
+            return Err(control::refused(&answer));
+        }
+        memory.read(0, &mut out[..len]);
+        Ok((answer.moved as usize).min(len))
+    }
+
+    /// Runs the management command `opcode` with `mailbox`, its answer into
+    /// `out`. Returns how many bytes it answered with.
+    fn ask(
+        &self,
+        memory: &Dma,
+        opcode: u32,
+        mailbox: &[u8; 12],
+        out: &mut [u8],
+    ) -> Result<usize, Refusal> {
+        self.answered(memory, out, MANAGE_TIMEOUT_MS, |raid, runs, direction| {
+            raid.submit_dcmd(opcode, mailbox, runs, direction)
+        })
+    }
+
+    /// Asks the controller what it is.
+    fn facts(&self) -> Result<Facts, Refusal> {
+        let mut manage = self.manage.lock();
+        let Manage { memory, scratch } = &mut *manage;
+        let answer =
+            scratch.get_mut(..CtrlInfo::LEN).ok_or(Refusal::new(Kind::Refused, "out of memory"))?;
+        let len = self.ask(memory, opcode::CTRL_GET_INFO, &[0; 12], answer)?;
+        let mut facts = Facts { model: TextBuf::new(), package: TextBuf::new() };
+        if let Ok(info) = CtrlInfo::parse(&answer[..len]) {
+            let _ = write!(facts.model, "{}", info.product_name());
+            let _ = write!(facts.package, "{}", info.package_version());
+        }
+        Ok(facts)
     }
 
     /// Asks the controller what it has, and keeps its answers as the
@@ -410,51 +499,44 @@ impl Adapter {
         let Manage { memory, scratch } = &mut *manage;
         let mut pci = TextBuf::<16>::new();
         let _ = write!(pci, "{}", self.place);
+        let marks = *self.marks.lock();
         let place = Place {
             interface: if self.family.fusion() { "fusion" } else { "mfi" },
             chip: self.family.name(),
             pci: pci.as_str(),
             numa: numa_of(self.place).map(u32::from),
             commands: self.commands,
+            blinking: marks.blinking,
+            spun_down: marks.spun_down,
         };
-        let names = self.names.get();
         let os = |target: Target, out: &mut dyn Write| -> Result<bool, fmt::Error> {
-            let found = names.and_then(|names| names.iter().find(|(t, _)| *t == target));
-            match found {
-                Some((_, name)) => out.write_str(name.as_str()).map(|()| true),
+            match self.name_of(target) {
+                Some(name) => out.write_str(name.as_str()).map(|()| true),
                 None => Ok(false),
             }
         };
         let memory: &Dma = memory;
         let mut fetch = |opcode: u32, mailbox: &[u8; 12], out: &mut [u8]| {
-            let len = out.len().min(memory.len());
-            let answer = self
-                .run(memory, len, MANAGE_TIMEOUT_MS, |raid, runs| {
-                    raid.submit_dcmd(opcode, mailbox, runs, Direction::FromDevice)
-                })
-                .map_err(|_| report::Failed)?;
-            if !answer.good() {
-                return Err(report::Failed);
-            }
-            memory.read(0, &mut out[..len]);
-            Ok((answer.moved as usize).min(len))
+            self.ask(memory, opcode, mailbox, out).map_err(|_| report::Failed)
         };
-        let (mut controller, mut volumes, mut disks, mut battery) =
-            (Text::new(), Text::new(), Text::new(), Text::new());
+        let mut report = Report::new();
         let mut files = Files {
-            controller: &mut controller,
-            volumes: &mut volumes,
-            disks: &mut disks,
-            battery: &mut battery,
+            controller: &mut report.controller,
+            volumes: &mut report.volumes,
+            disks: &mut report.disks,
+            battery: &mut report.battery,
+            patrol: &mut report.patrol,
+            foreign: &mut report.foreign,
         };
         let gathered = report::gather(&mut fetch, scratch, &place, &os, &mut files);
         drop(manage);
         self.gathered_at.store(sched::now_ns(), Ordering::Relaxed);
-        let short = [&controller, &volumes, &disks, &battery].iter().any(|text| text.failed());
         match gathered {
-            Ok(summary) if !short => {
-                let mut report = self.report.lock();
-                *report = Report { controller, volumes, disks, battery, summary, gathered: true };
+            Ok(summary) if !report.failed() => {
+                report.summary = summary;
+                report.gathered = true;
+                // The old one goes once the lock is let go.
+                core::mem::swap(&mut *self.report.lock(), &mut report);
             }
             Ok(_) => {
                 warn!("Disk: MegaRAID controller at {}: out of memory for its report", self.place);
@@ -475,9 +557,8 @@ impl Adapter {
     /// number of the next event, or `None` if it keeps no log.
     fn read_history(&self) -> Option<u32> {
         let manage = self.manage.lock();
-        let len = self.dcmd(&manage, opcode::CTRL_EVENT_GET_INFO, &[0; 12], EventLogState::LEN)?;
         let mut bytes = [0u8; EventLogState::LEN];
-        manage.memory.read(0, &mut bytes[..len]);
+        self.ask(&manage.memory, opcode::CTRL_EVENT_GET_INFO, &[0; 12], &mut bytes).ok()?;
         let state = EventLogState::parse(&bytes).ok()?;
         let mut seq = state.newest.saturating_sub(EVENTS as u32 - 1).max(state.oldest);
         let class = Class::Info.as_i8();
@@ -486,12 +567,11 @@ impl Adapter {
                 break;
             }
             let mailbox = mbox::event(seq, locale::ALL, class);
-            let Some(len) = self.dcmd(&manage, opcode::CTRL_EVENT_GET, &mailbox, EventDetail::LEN)
-            else {
-                break;
-            };
             let mut detail = [0u8; EventDetail::LEN];
-            manage.memory.read(0, &mut detail[..len]);
+            let asked = self.ask(&manage.memory, opcode::CTRL_EVENT_GET, &mailbox, &mut detail);
+            if asked.is_err() {
+                break;
+            }
             let Ok(parsed) = EventDetail::parse(&detail) else { break };
             // QEMU's model answers with no event; a firmware that went
             // back is not followed.
@@ -538,23 +618,23 @@ impl Adapter {
 
     /// Keeps the event in the wait's memory, and logs it if it is a
     /// warning or worse, or changes what the host sees. Returns its
-    /// sequence number.
-    fn note_event(&self) -> Option<u32> {
+    /// sequence number, and whether it may have changed which volumes and
+    /// disks the controller has.
+    fn note_event(&self) -> Option<(u32, bool)> {
         let mut detail = [0u8; EventDetail::LEN];
         self.event_page.read(0, &mut detail);
         radix_hw::device_wrote(&mut detail);
         let parsed = EventDetail::parse(&detail).ok()?;
         let place = self.place;
         let text = parsed.description();
-        match parsed.code() {
+        let code = parsed.code();
+        match code {
             event::LD_CREATED
             | event::LD_DELETED
             | event::PD_INSERTED
+            | event::PD_REMOVED
             | event::FOREIGN_CFG_IMPORTED
-            | event::CFG_CLEARED => info!(
-                "Disk: MegaRAID controller at {place}: {text}; a volume or pass-through disk it \
-                 adds or takes away is not seen until the next boot"
-            ),
+            | event::CFG_CLEARED => info!("Disk: MegaRAID controller at {place}: {text}"),
             _ => match parsed.class() {
                 Class::Warning | Class::Critical | Class::Fatal | Class::Dead => {
                     warn!("Disk: MegaRAID controller at {place}: {text}");
@@ -562,8 +642,16 @@ impl Adapter {
                 _ => {}
             },
         }
+        // Its light and its motor are a new disk's.
+        if matches!(code, event::PD_INSERTED | event::PD_REMOVED)
+            && let Some(disk) = report::disk_of(&parsed)
+        {
+            let mut marks = self.marks.lock();
+            marks.blinking.remove(disk);
+            marks.spun_down.remove(disk);
+        }
         self.events.lock().keep(&detail);
-        Some(parsed.sequence())
+        Some((parsed.sequence(), event::changes_disks(code)))
     }
 
     /// Writes the `controller` file: what the controller said, then
@@ -611,89 +699,28 @@ impl Adapter {
         text.write_bytes(self.report.lock().battery.bytes())
     }
 
+    /// Whether the controller tells of its patrol reads, which the
+    /// `patrol` file does.
+    pub fn has_patrol(&self) -> bool {
+        self.report.lock().summary.patrol
+    }
+
+    /// Writes the `patrol` file.
+    pub fn write_patrol(&self, text: &mut Text) -> fmt::Result {
+        text.write_bytes(self.report.lock().patrol.bytes())
+    }
+
+    /// Writes the `foreign` file.
+    pub fn write_foreign(&self, text: &mut Text) -> fmt::Result {
+        text.write_bytes(self.report.lock().foreign.bytes())
+    }
+
     /// Writes the `events` file, oldest first.
     pub fn write_events(&self, text: &mut Text) -> fmt::Result {
         let events = self.events.lock();
         for detail in events.oldest_first() {
             report::write_event(detail, text)?;
         }
-        Ok(())
-    }
-
-    /// Calls `f` with the device ID of each physical disk the controller
-    /// has, as its `disks` file lists them.
-    pub fn disk_ids(&self, mut f: impl FnMut(u16) -> bool) {
-        let report = self.report.lock();
-        for line in report.disks.bytes().split(|&b| b == b'\n') {
-            let id = field(line, b"id").and_then(|id| core::str::from_utf8(id).ok());
-            if let Some(id) = id.and_then(|id| id.parse().ok())
-                && !f(id)
-            {
-                return;
-            }
-        }
-    }
-
-    /// Asks physical disk `device` what it says of its health, through
-    /// the firmware's pass-through, into `out` as GET_HEALTH writes it
-    /// (radix-block(2)): its kind and flags, then the record. A SATA disk
-    /// is read as AHCI reads one, SMART data and thresholds; any other is
-    /// asked its log pages and grown defects, as [`scsi_health`] does.
-    pub fn health(&self, device: u16, out: &mut [u8; HEALTH_SIZE]) -> Result<(), FileError> {
-        let ata = {
-            let report = self.report.lock();
-            let line = report
-                .disks
-                .bytes()
-                .split(|&b| b == b'\n')
-                .find(|line| field(line, b"id").is_some_and(|id| u16_of(id) == Some(device)));
-            field(line.ok_or(FileError::NotFound)?, b"interface") == Some(b"sata".as_slice())
-        };
-        out.fill(0);
-        let manage = self.manage.lock();
-        let (head, record) = out.split_at_mut(8);
-        let record: &mut [u8; RECORD] = record.try_into().map_err(|_| FileError::Io)?;
-        // Why a query failed, if the controller did: a disk that refused
-        // is not an error of the controller's.
-        let mut lost = false;
-        let mut ask = |cdb: &Cdb, out: &mut [u8]| -> Result<usize, Failed> {
-            let len = out.len().min(manage.memory.len());
-            let sent = self.run(&manage.memory, len, QUERY_TIMEOUT_MS, |raid, runs| {
-                raid.submit_member(device, cdb.bytes(), runs, Direction::FromDevice)
-            });
-            let Ok(answer) = sent else {
-                lost = true;
-                return Err(Failed);
-            };
-            if !answer.good() {
-                return Err(Failed);
-            }
-            manage.memory.read(0, &mut out[..len]);
-            radix_hw::device_wrote(&mut out[..len]);
-            Ok((answer.moved as usize).min(len))
-        };
-        let kind = if ata {
-            for (feature, at) in
-                [(queries::SMART_READ_DATA, 0), (queries::SMART_READ_THRESHOLDS, 512)]
-            {
-                if ask(&Cdb::smart(feature, 0), &mut record[at..at + 512]).is_err() {
-                    break;
-                }
-            }
-            if record[..512].iter().all(|&byte| byte == 0) {
-                return Err(if lost { FileError::Io } else { FileError::NotSupported });
-            }
-            request::HEALTH_ATA
-        } else {
-            let mut fetch = |query: Query, out: &mut [u8]| {
-                ask(&query.cdb(u16::try_from(out.len()).unwrap_or(u16::MAX)), out)
-            };
-            if queries::gather(&mut fetch, record).is_err() {
-                return Err(if lost { FileError::Io } else { FileError::NotSupported });
-            }
-            request::HEALTH_SCSI
-        };
-        head[..4].copy_from_slice(&kind.to_le_bytes());
         Ok(())
     }
 }
@@ -709,11 +736,6 @@ fn field<'a>(line: &'a [u8], key: &[u8]) -> Option<&'a [u8]> {
 /// A decimal number of 16 bits.
 fn u16_of(text: &[u8]) -> Option<u16> {
     core::str::from_utf8(text).ok()?.parse().ok()
-}
-
-/// Fills `list`, which has room reserved, with `len` of `value`.
-fn filled<T: Copy>(list: &mut Vec<T, Kmalloc>, len: usize, value: T) {
-    while list.len() < len && list.push_within_capacity(value).is_ok() {}
 }
 
 /// Zeroes the first `len` bytes of `memory`.
@@ -739,153 +761,16 @@ fn numa_of(place: radix_hw::pci::Address) -> Option<u8> {
     node
 }
 
-/// A volume or a pass-through disk of a controller, as the block queue
-/// drives it.
-pub struct RaidDisk {
-    adapter: Arc<Adapter, Kmalloc>,
-    /// Which of the controller's disks it is.
-    number: u8,
-    target: Target,
-    /// The 512-byte sectors in one of its blocks.
-    unit: u64,
-    /// Whether its reads and writes take 16-byte commands.
-    sixteen: bool,
-    /// Whether it is a SATA disk passed through (its INQUIRY vendor is
-    /// "ATA"), whose health is SMART.
-    ata: bool,
-}
-
-impl Controller for RaidDisk {
-    fn room(&self, _op: Op, _segments: usize) -> bool {
-        self.adapter.shared.lock_irq().disk_room() > 0
-    }
-
-    fn submit(&mut self, slot: u8, request: &Request<'_>, _more: bool) -> Result<(), Error> {
-        let Request { op, sector, data, .. } = *request;
-        let (cdb, direction) = match op {
-            Op::Read | Op::Write | Op::WriteThrough => {
-                let sectors = data.iter().map(|&(_, len)| u64::from(len)).sum::<u64>() / SECTOR;
-                if !sector.is_multiple_of(self.unit) || !sectors.is_multiple_of(self.unit) {
-                    return Err(Error::OutOfRange);
-                }
-                let (lba, blocks) = (sector / self.unit, sectors / self.unit);
-                let blocks = u32::try_from(blocks).map_err(|_| Error::OutOfRange)?;
-                // Never asked to write through: a volume's cache is kept.
-                let (cdb, direction) = if op == Op::Read {
-                    (Cdb::read(lba, blocks, self.sixteen), Direction::FromDevice)
-                } else {
-                    (Cdb::write(lba, blocks, self.sixteen), Direction::ToDevice)
-                };
-                (cdb.ok_or(Error::OutOfRange)?, direction)
-            }
-            Op::Flush => (Cdb::synchronize_cache(), Direction::None),
-            // A volume's health and tests are its disks', in /kernel/raid.
-            _ if matches!(self.target, Target::Volume(_)) => return Err(Error::Unsupported),
-            Op::Query(_) | Op::Smart(..) | Op::Discard(_) | Op::PowerMode => {
-                let cdb = scsi_health::question(op, data).ok_or(Error::Unsupported)?;
-                (cdb, if data.is_empty() { Direction::None } else { Direction::FromDevice })
-            }
-        };
-        let mut shared = self.adapter.shared.lock_irq();
-        let context =
-            shared.raid.submit(self.target, 0, cdb.bytes(), data, direction).map_err(|err| {
-                match err {
-                    radix_megaraid::Error::BadRequest => Error::OutOfRange,
-                    _ => Error::Io,
-                }
-            })?;
-        let flush = op == Op::Flush;
-        let query = scsi_health::may_refuse(op, data);
-        if let Some(owner) = shared.owner.get_mut(usize::from(context)) {
-            *owner = Owner::Disk { disk: self.number, slot, flush, query };
-        }
-        Ok(())
-    }
-
-    fn complete(&mut self) -> Option<(u8, Outcome)> {
-        self.adapter.shared.lock_irq().take(self.number)
-    }
-
-    fn why(&self, slot: u8) -> Option<&'static str> {
-        let at = usize::from(self.number) * SLOTS + usize::from(slot);
-        self.adapter.shared.lock_irq().outcome.get(at).and_then(|&(_, why)| why)
-    }
-
-    fn health(disk: &Disk<Self>, _target: u32, page: &mut Page) -> Result<Health, Error> {
-        scsi_health::health(disk, page, passed_through(disk)?)
-    }
-
-    fn self_test(
-        disk: &Disk<Self>,
-        _target: u32,
-        test: SelfTest,
-        page: &mut Page,
-    ) -> Result<SelfTestState, Error> {
-        selftest::scsi(disk, passed_through(disk)?, test, page)
-    }
-}
-
-/// Whether `disk`, a pass-through disk, is a SATA one. `Unsupported` for a
-/// volume, which has no health and no self-test of its own.
-fn passed_through(disk: &Disk<RaidDisk>) -> Result<bool, Error> {
-    match disk.controller(|lane| (lane.target, lane.ata)).ok_or(Error::Io)? {
-        (Target::Volume(_), _) => Err(Error::Unsupported),
-        (Target::Disk(_), ata) => Ok(ata),
-    }
-}
-
-/// How a command that ended with `answer` ends its request, and why for
-/// the log: a `flush` the disk does not take did not need doing, and a
-/// `query` it does not take or answers short is answered as it is.
-fn judge(answer: &Answer, flush: bool, query: bool) -> (Outcome, Option<&'static str>) {
-    if answer.good() {
-        if answer.moved >= answer.asked || query {
-            return (Outcome::Done, None);
-        }
-        return (Outcome::Retry, Some("it moved less than asked"));
-    }
-    match answer.status {
-        status::SCSI_DONE_WITH_ERROR => {}
-        status::DEVICE_NOT_FOUND => return (Outcome::Failed, Some("the disk is gone")),
-        status::LD_OFFLINE => return (Outcome::Failed, Some("the volume is offline")),
-        status::SCSI_IO_FAILED => {
-            return (Outcome::Retry, Some("the controller failed the command"));
-        }
-        _ => return (Outcome::Failed, Some(answer.why())),
-    }
-    let sense = match answer.scsi_status {
-        BUSY | TASK_SET_FULL => return (Outcome::Retry, Some("the disk is busy")),
-        CHECK_CONDITION => Sense::parse(answer.sense()),
-        _ => return (Outcome::Failed, Some("the disk ended the command with another status")),
-    };
-    let Some(sense) = sense else {
-        return (Outcome::Retry, Some("it failed the command, and did not say why"));
-    };
-    match sense.meaning() {
-        Meaning::Fine => (Outcome::Done, None),
-        Meaning::Unsupported if flush || query => (Outcome::Done, None),
-        Meaning::Attention | Meaning::Aborted => (Outcome::Retry, Some(sense.key_name())),
-        Meaning::BecomingReady => (Outcome::Retry, Some("it is becoming ready")),
-        Meaning::WriteProtected => (Outcome::Failed, Some("it is write-protected")),
-        _ => (Outcome::Failed, Some(sense.key_name())),
-    }
-}
-
 /// The controllers, for their interrupt handlers and `/kernel/raid`: set
-/// once each, after their disks.
-static ADAPTERS: [Once<Arc<Adapter, Kmalloc>>; MAX_CONTROLLERS] =
+/// once each, before their disks.
+static ADAPTERS: [Once<Box<Adapter, Kmalloc>>; MAX_CONTROLLERS] =
     [const { Once::new() }; MAX_CONTROLLERS];
 /// How many controllers [`bind`] was given, set up or not.
 static BOUND: AtomicUsize = AtomicUsize::new(0);
-/// A disk of a controller, once it is set up.
-type DiskSlot = Once<Arc<Disk<RaidDisk>, Kmalloc>>;
-/// Each controller's disks, in order.
-static DISKS: [[DiskSlot; MAX_DISKS]; MAX_CONTROLLERS] =
-    [const { [const { Once::new() }; MAX_DISKS] }; MAX_CONTROLLERS];
 
 /// The controller numbered `index`, if it is set up.
-pub fn adapter(index: usize) -> Option<&'static Arc<Adapter, Kmalloc>> {
-    ADAPTERS.get(index).and_then(Once::get)
+pub fn adapter(index: usize) -> Option<&'static Adapter> {
+    ADAPTERS.get(index).and_then(Once::get).map(|adapter| &**adapter)
 }
 
 /// How many controller numbers there are: one past the last set up.
@@ -901,228 +786,6 @@ fn on_interrupt(index: usize) {
         shared.drain()
     };
     adapter.deliver(mail, managed, evented);
-}
-
-/// Carries a scan's commands to one volume or disk of a controller, one
-/// at a time, polled, through a page of DMA memory: before the disks
-/// exist.
-struct Scan<'a> {
-    raid: &'a mut MegaRaid,
-    page: &'a Dma,
-    target: Target,
-    /// A command went unanswered: the controller is given up.
-    broken: bool,
-}
-
-impl Commands for Scan<'_> {
-    fn command(
-        &mut self,
-        lun: u8,
-        cdb: &Cdb,
-        data: Data<'_>,
-        timeout_ms: u32,
-    ) -> Result<Reply, TransportError> {
-        if self.broken {
-            return Err(TransportError::Failed("the controller stopped answering"));
-        }
-        let length = u32::try_from(data.len()).unwrap_or(u32::MAX);
-        let page = [(self.page.phys(), length)];
-        let runs: &[(u64, u32)] = match &data {
-            Data::None => &[],
-            Data::Frames { frames, .. } => frames,
-            Data::In(_) | Data::Out(_) if data.len() > self.page.len() => {
-                return Err(TransportError::Failed("its answer does not fit a page"));
-            }
-            Data::Out(bytes) => {
-                self.page.write(0, bytes);
-                &page
-            }
-            Data::In(_) => &page,
-        };
-        let direction = match &data {
-            Data::None => Direction::None,
-            _ if data.into_host() => Direction::FromDevice,
-            _ => Direction::ToDevice,
-        };
-        let context = self
-            .raid
-            .submit(self.target, lun, cdb.bytes(), runs, direction)
-            .map_err(|_| TransportError::Failed("the controller refused the command"))?;
-        let started = sched::now_ns();
-        let deadline = started.saturating_add(u64::from(timeout_ms) * 1_000_000);
-        let answer = loop {
-            if let Some((done, answer)) = self.raid.complete() {
-                if done == context {
-                    break answer;
-                }
-                continue;
-            }
-            let now = sched::now_ns();
-            if now >= deadline {
-                self.broken = true;
-                return Err(TransportError::Failed("the controller did not answer"));
-            }
-            if now < started + SPIN_NS {
-                core::hint::spin_loop();
-            } else {
-                queue::delay(100);
-            }
-        };
-        if let Data::In(bytes) = data {
-            self.page.read(0, bytes);
-        }
-        let residue = u32::try_from(answer.asked.saturating_sub(answer.moved)).unwrap_or(u32::MAX);
-        match (answer.status, answer.scsi_status) {
-            (status::OK, _) => Ok(Reply::Good { residue }),
-            (status::SCSI_DONE_WITH_ERROR, CHECK_CONDITION) => {
-                Ok(Reply::Failed(Sense::parse(answer.sense())))
-            }
-            (status::SCSI_DONE_WITH_ERROR, BUSY | TASK_SET_FULL) => {
-                Err(TransportError::Failed("the disk is busy"))
-            }
-            (status::SCSI_DONE_WITH_ERROR, _) => Ok(Reply::Failed(None)),
-            // Nothing there: it is not there.
-            (status::DEVICE_NOT_FOUND, _) => Err(TransportError::Gone),
-            _ => Err(TransportError::Failed(answer.why())),
-        }
-    }
-}
-
-/// A volume or disk the scan found: where, and what it is.
-#[derive(Clone, Copy)]
-struct Found1 {
-    target: Target,
-    found: Found,
-    /// Its serial number, padded with spaces; blank if it gives none.
-    serial: [u8; SERIAL],
-}
-
-/// What the controller said of itself, for the log.
-struct Facts {
-    model: TextBuf<40>,
-    package: TextBuf<32>,
-    volumes: usize,
-    disks: usize,
-}
-
-/// Runs a management command of the scan into `memory`, polled: `len`
-/// bytes of answer at most. Returns how many it answered with.
-fn scan_dcmd(
-    raid: &mut MegaRaid,
-    memory: &Dma,
-    opcode: u32,
-    mailbox: &[u8; 12],
-    len: usize,
-) -> Result<usize, &'static str> {
-    let len = len.min(memory.len());
-    zero(memory, len);
-    let runs = [(memory.phys(), len as u32)];
-    let mut wait = |ms: u32| queue::delay(ms.saturating_mul(1000));
-    let answer = raid
-        .run_dcmd(opcode, mailbox, &runs, Direction::FromDevice, &mut wait, SCAN_TIMEOUT_MS)
-        .map_err(|_| "it did not answer a management command")?;
-    if !answer.good() {
-        return Err(answer.why());
-    }
-    Ok((answer.moved as usize).min(len))
-}
-
-/// Looks for the volumes and the pass-through disks of `raid`, the
-/// controller at `place`, up to [`MAX_DISKS`] into `found`, holding the
-/// firmware's lists in `scratch`. Fails if the controller stopped
-/// answering. Kept out of [`bind`]'s frame: its answers are large.
-#[inline(never)]
-fn scan(
-    raid: &mut MegaRaid,
-    memory: &Dma,
-    scratch: &mut [u8],
-    place: radix_hw::pci::Address,
-    found: &mut Vec<Found1, Kmalloc>,
-) -> Result<Facts, &'static str> {
-    let mut facts = Facts { model: TextBuf::new(), package: TextBuf::new(), volumes: 0, disks: 0 };
-    let len = scan_dcmd(raid, memory, opcode::CTRL_GET_INFO, &[0; 12], CtrlInfo::LEN)?;
-    memory.read(0, &mut scratch[..len]);
-    // A controller whose facts do not parse is asked for the short list of
-    // volumes, which every firmware answers.
-    let mut ld_request = ([0; 12], LdList::LEN);
-    if let Ok(info) = CtrlInfo::parse(&scratch[..len]) {
-        let _ = write!(facts.model, "{}", info.product_name());
-        let _ = write!(facts.package, "{}", info.package_version());
-        ld_request = LdList::request(&info);
-    }
-    // The volumes, then the disks passed through, each asked what it is
-    // through the controller's memory.
-    let lists = &mut scratch[..PdList::LEN.max(LdList::LEN_256)];
-    let page = memory;
-    let mut targets: Vec<Target, Kmalloc> = Vec::new_in(HEAP.with(Flags::MAY_SLEEP));
-    targets.try_reserve_exact(MAX_DISKS * 2).map_err(|_| "out of memory")?;
-    let (ld_mailbox, ld_len) = ld_request;
-    let len = scan_dcmd(raid, memory, opcode::LD_GET_LIST, &ld_mailbox, ld_len)?;
-    memory.read(0, &mut lists[..len]);
-    let volumes = LdList::parse(&lists[..len]).map_err(|_| "its list of volumes is not valid")?;
-    for volume in volumes.iter() {
-        facts.volumes += 1;
-        let _ = targets.push_within_capacity(Target::Volume(u16::from(volume.target_id)));
-    }
-    // The disks passed through are the ones the firmware lists as handed
-    // to the host, as Linux's driver takes them, whatever PD_GET_INFO says
-    // of their state (QEMU's models say there that every disk is offline).
-    // A firmware with none to hand over may answer with no bytes at all,
-    // which read as an empty list, the answer's memory being zeroed first.
-    let mailbox = mbox::pd_list_query_exposed();
-    let len = scan_dcmd(raid, memory, opcode::PD_LIST_QUERY, &mailbox, PdList::LEN)?;
-    memory.read(0, &mut lists[..len]);
-    let disks = PdList::parse(&lists[..len]).map_err(|_| "its list of disks is not valid")?;
-    for disk in disks.iter().filter(|disk| disk.scsi_device_type == device_type::DISK) {
-        facts.disks += 1;
-        let _ = targets.push_within_capacity(Target::Disk(disk.device_id));
-    }
-    // The volumes by target ID, then the disks by device ID, whatever
-    // order the firmware lists them in (QEMU's models list the newest
-    // first): the names then follow the numbers.
-    targets.sort_unstable_by_key(|&target| match target {
-        Target::Volume(id) => (0, id),
-        Target::Disk(id) => (1, id),
-    });
-    for &target in &targets {
-        let mut commands = Scan { raid: &mut *raid, page, target, broken: false };
-        let mut wait = |ms: u32| queue::delay(ms.saturating_mul(1000));
-        match probe(&mut commands, 0, &mut wait) {
-            Ok(disk) if found.len() < MAX_DISKS => {
-                let serial = serial_number(&mut commands, 0);
-                let _ = found.push_within_capacity(Found1 { target, found: disk, serial });
-            }
-            Ok(_) => warn!(
-                "Disk: MegaRAID controller at {place}: more than {MAX_DISKS} volumes and disks; \
-                 {} is not used",
-                What(target)
-            ),
-            Err(Absent::NotDisk(kind)) => info!(
-                "Disk: MegaRAID controller at {place}: {} is a device of type {kind:#x}, which \
-                 is not used",
-                What(target)
-            ),
-            Err(why) => {
-                warn!("Disk: MegaRAID controller at {place}: {}: {why}", What(target));
-            }
-        }
-        if commands.broken {
-            return Err("it stopped answering");
-        }
-    }
-    Ok(facts)
-}
-
-/// A volume or disk, for the log: `volume 0`, `disk 4`.
-struct What(Target);
-
-impl fmt::Display for What {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.0 {
-            Target::Volume(id) => write!(f, "volume {id}"),
-            Target::Disk(id) => write!(f, "pass-through disk {id}"),
-        }
-    }
 }
 
 /// The interrupt `function` raises for controller `index`: MSI-X entry
@@ -1150,6 +813,12 @@ fn interrupt(function: &Function, index: usize) -> Result<(u32, &'static str, bo
             .ok_or("no interrupt vector is free")?;
     msi.enable(function, message);
     Ok((vector, "MSI", false))
+}
+
+/// What the controller says of itself, for the log.
+struct Facts {
+    model: TextBuf<40>,
+    package: TextBuf<32>,
 }
 
 /// Sets up the MegaRAID controller `function` as controller number
@@ -1181,74 +850,58 @@ pub fn bind(function: &Function, index: usize, disks: &mut usize) -> Result<(), 
         warn!("Disk: MegaRAID controller at {place}: {err}");
         "its firmware did not come up"
     })?;
+    // QEMU's models move their reply queue only with their interrupts on.
     raid.enable_interrupts();
-    let heap = HEAP.with(Flags::MAY_SLEEP);
     let held = (|| {
         let memory = <Arch as Devices>::alloc_dma(place, MANAGE_BYTES / PAGE, true)?;
         let event_page = <Arch as Devices>::alloc_dma(place, 1, true)?;
-        let mut scratch = Vec::new_in(heap);
-        scratch.try_reserve_exact(MANAGE_BYTES).ok()?;
-        filled(&mut scratch, MANAGE_BYTES, 0);
-        let mut found = Vec::new_in(heap);
-        found.try_reserve_exact(MAX_DISKS).ok()?;
-        Some((memory, event_page, scratch, found))
+        Some((memory, event_page))
     })();
-    let Some((memory, event_page, mut scratch, mut found)) = held else {
+    let Some((memory, event_page)) = held else {
         raid.reset();
         return Err("out of memory");
     };
-    let facts = match scan(&mut raid, &memory, &mut scratch, place, &mut found) {
+    let made = new_adapter(raid, (memory, event_page), place, (kind, vector))?;
+    let facts = match made.facts() {
         Ok(facts) => facts,
-        Err(why) => {
-            raid.reset();
-            return Err(why);
+        Err(refusal) => {
+            made.shared.lock_irq().raid.reset();
+            return Err(refusal.why);
         }
     };
-    let manage = Manage { memory, scratch };
-    let adapter = new_adapter(raid, manage, event_page, place, index)?;
-    let mut made = Vec::new_in(heap);
-    made.try_reserve_exact(found.len()).map_err(|_| "out of memory")?;
-    let mut names = Vec::new_in(heap);
-    names.try_reserve_exact(found.len()).map_err(|_| "out of memory")?;
-    for (number, disk) in found.iter().enumerate() {
-        let (letter, name) = super::take_sd_name().ok_or("too many SATA and SCSI disks")?;
-        match add(function, (index, number), &adapter, disk, (vector, kind), &name) {
-            Ok(info) => {
-                let _ = names.push_within_capacity((disk.target, name.clone()));
-                let _ = made.push_within_capacity((number, name, info));
-                *disks += 1;
-            }
-            Err(why) => {
-                super::give_back_sd_letter(letter);
-                warn!("Disk: {name}: {why}");
-            }
+    let _ = ADAPTERS[index].set(made);
+    let adapter = adapter(index).ok_or("a controller has its number")?;
+    // Its interrupts are handled from here; what came before is taken now.
+    on_interrupt(index);
+    let mut known = adapter.known.lock();
+    match adapter.exposed() {
+        Ok(targets) => {
+            let volumes = targets.iter().filter(|t| matches!(t, Target::Volume(_))).count();
+            let passed = targets.len() - volumes;
+            info!(
+                "Disk: MegaRAID {} controller at {place}: {}, firmware package {}, {volumes} {}, \
+                 {passed} pass-through {}, {kind} vector {vector:#x}",
+                family.name(),
+                facts.model,
+                facts.package,
+                if volumes == 1 { "volume" } else { "volumes" },
+                if passed == 1 { "disk" } else { "disks" },
+            );
+            *disks += adapter.follow(&mut known, &targets);
         }
+        Err(refusal) => warn!(
+            "Disk: MegaRAID {} controller at {place}: {}, firmware package {}; it did not say \
+             which volumes and disks it has: {refusal}",
+            family.name(),
+            facts.model,
+            facts.package,
+        ),
     }
-    let _ = adapter.names.set(names);
-    // Its interrupts reach the disks from here; what came before is taken
-    // now. Then what it has, for /kernel/raid, and the disks' partition
-    // tables, read through their queues.
-    let _ = ADAPTERS[index].set(adapter.clone());
-    adapter.service();
+    drop(known);
     adapter.gather();
-    info!(
-        "Disk: MegaRAID {} controller at {place}: {}, firmware package {}, {} {}, {} \
-         pass-through {}, {kind} vector {vector:#x}",
-        family.name(),
-        facts.model,
-        facts.package,
-        facts.volumes,
-        if facts.volumes == 1 { "volume" } else { "volumes" },
-        facts.disks,
-        if facts.disks == 1 { "disk" } else { "disks" },
-    );
-    for (number, name, info) in &made {
-        if let Some(disk) = DISKS[index][*number].get() {
-            let one = &found[*number];
-            publish(disk, ident(&one.found.inquiry, one.serial), name, *info);
-        }
-    }
-    let options = Options::new().held().policy(Policy::Fair { nice: 0 });
+    // Adding a disk takes the stack a system call has, which does so too.
+    let options =
+        Options::new().held().policy(Policy::Fair { nice: 0 }).stack_pages(sched::USER_STACK_PAGES);
     let mut name = TextBuf::<16>::new();
     let _ = write!(name, "megaraid{index}");
     match sched::spawn(name.as_str(), events_main, index, options) {
@@ -1262,147 +915,64 @@ pub fn bind(function: &Function, index: usize, disks: &mut usize) -> Result<(), 
 }
 
 /// The controller that drives `raid`, on the heap, with room for every
-/// context's owner and the events. Kept out of [`bind`]'s frame.
+/// context's owner, the disks and the events; `memory` is the management
+/// channel's and the event wait's. Kept out of [`bind`]'s frame.
 #[inline(never)]
 fn new_adapter(
     raid: MegaRaid,
-    manage: Manage,
-    event_page: Dma,
+    (memory, event_page): (Dma, Dma),
     place: radix_hw::pci::Address,
-    index: usize,
-) -> Result<Arc<Adapter, Kmalloc>, &'static str> {
-    let heap = HEAP.with(Flags::MAY_SLEEP);
-    let mut owner = Vec::new_in(heap);
-    owner.try_reserve_exact(CONTEXTS).map_err(|_| "out of memory")?;
-    filled(&mut owner, CONTEXTS, Owner::None);
-    let mut outcome = Vec::new_in(heap);
-    outcome.try_reserve_exact(MAX_DISKS * SLOTS).map_err(|_| "out of memory")?;
-    filled(&mut outcome, MAX_DISKS * SLOTS, (Outcome::Failed, None));
-    let mut details = Vec::new_in(heap);
-    details.try_reserve_exact(EVENTS).map_err(|_| "out of memory")?;
-    let family = raid.family();
-    let commands = raid.commands();
+    interrupt: (&'static str, u32),
+) -> Result<Box<Adapter, Kmalloc>, &'static str> {
     let shared = Shared {
-        raid,
-        owner,
+        gone: 0,
+        owner: list(CONTEXTS, || Owner::None)?,
         ended: [0; MAX_DISKS],
-        outcome,
+        outcome: list(MAX_DISKS * SLOTS, || (Outcome::Failed, None))?,
         manage: None,
         managed: None,
         event: None,
         evented: None,
+        raid,
     };
-    let report = Report {
-        controller: Text::new(),
-        volumes: Text::new(),
-        disks: Text::new(),
-        battery: Text::new(),
-        summary: Summary::default(),
-        gathered: false,
-    };
+    let heap = HEAP.with(Flags::MAY_SLEEP);
+    let mut details = Vec::new_in(heap);
+    details.try_reserve_exact(EVENTS).map_err(|_| "out of memory")?;
     let adapter = Adapter {
-        shared: SpinLock::new(shared),
-        index,
         place,
-        family,
-        commands,
+        family: shared.raid.family(),
+        commands: shared.raid.commands(),
+        interrupt,
+        shared: SpinLock::new(shared),
         managed: AtomicBool::new(false),
         evented: AtomicBool::new(false),
-        manage: Mutex::new(manage),
+        manage: Mutex::new(Manage { memory, scratch: list(MANAGE_BYTES, || 0)? }),
         event_page,
-        report: Mutex::new(report),
+        report: Mutex::new(Report::new()),
         events: Mutex::new(Events { details, next: 0 }),
         gathered_at: AtomicU64::new(0),
-        names: Once::new(),
+        marks: Mutex::new(Marks { blinking: IdSet::new(), spun_down: IdSet::new() }),
+        disks: SpinLock::new(list(MAX_DISKS, || None)?),
+        known: Mutex::new(Known::new()),
     };
-    Arc::try_new_in(adapter, heap).map_err(|_| "out of memory")
+    Box::try_new_in(adapter, heap).map_err(|_| "out of memory")
 }
 
-/// Makes the disk number `number` of controller `index`, which `disk`
-/// says is there, named `name`, and sets it in [`DISKS`]; returns what it
-/// is. Kept out of [`bind`]'s frame: the disk is built on the stack
-/// before it moves.
-#[inline(never)]
-fn add(
-    function: &Function,
-    (index, number): (usize, usize),
-    adapter: &Arc<Adapter, Kmalloc>,
-    disk: &Found1,
-    (vector, kind): (u32, &'static str),
-    name: &Name,
-) -> Result<Info, &'static str> {
-    let Found1 { target, found, .. } = *disk;
-    let capacity = found.capacity;
-    let unit = u64::from(capacity.block_length) / SECTOR;
-    let (max_segments, flushes) = {
-        let shared = adapter.shared.lock_irq();
-        (shared.raid.max_segments(), shared.raid.volume_sync_cache())
-    };
-    let info = Info {
-        sectors: capacity.blocks.saturating_mul(unit),
-        logical_block: capacity.block_length,
-        block_size: capacity.physical_block(),
-        read_only: found.read_only,
-        max_segments,
-        discard_sectors: 0,
-        // A volume or disk that does not say spins, as Linux takes it.
-        rotational: true,
-    };
-    // A volume's cache is the controller's: where the firmware does not
-    // take SYNCHRONIZE CACHE for one, its battery or flash keeps it.
-    let write_cache = match target {
-        Target::Volume(_) => found.write_cache && flushes,
-        Target::Disk(_) => found.write_cache,
-    };
-    let controller = RaidDisk {
-        adapter: adapter.clone(),
-        number: number as u8,
-        target,
-        unit,
-        sixteen: found.sixteen,
-        ata: found.inquiry.vendor() == ATA_VENDOR,
-    };
-    let part = queue::part(controller).ok_or("out of memory")?;
-    let once = core::iter::once(part);
-    let source = function.address();
-    let made = Disk::new(once, info, write_cache, false, true, name.clone(), source)
-        .ok_or("out of memory")?;
-    let made = Arc::try_new_in(made, HEAP.with(Flags::MAY_SLEEP)).map_err(|_| "out of memory")?;
-    let _ = DISKS[index][number].set(made);
-    info!(
-        "Disk: {name} is {} of {} on the MegaRAID controller at {source}: {} {}, {} bytes a \
-         block{}{}{}, {kind} vector {vector:#x}",
-        What(target),
-        Size(info.sectors * SECTOR),
-        found.inquiry.vendor(),
-        found.inquiry.product(),
-        info.block_size,
-        super::sector_note(&info),
-        if info.read_only { ", read-only" } else { "" },
-        if write_cache { ", write cache" } else { "" },
-    );
-    Ok(info)
+/// `len` of what `value` gives, on the heap.
+fn list<T>(len: usize, value: impl Fn() -> T) -> Result<Vec<T, Kmalloc>, &'static str> {
+    let mut list = Vec::new_in(HEAP.with(Flags::MAY_SLEEP));
+    list.try_reserve_exact(len).map_err(|_| "out of memory")?;
+    while list.len() < len {
+        if list.push_within_capacity(value()).is_err() {
+            break;
+        }
+    }
+    Ok(list)
 }
 
-/// Registers `disk`, named `name`, which says it is `ident` and is
-/// `info`, with its partitions, once its controller's interrupt reaches
-/// it.
-fn publish(disk: &Arc<Disk<RaidDisk>, Kmalloc>, ident: super::Ident, name: &Name, info: Info) {
-    let Some(volume) = Volume::new(disk.clone(), 0, info) else {
-        warn!("Disk: {name}: out of memory");
-        return;
-    };
-    let Ok(device) = Arc::try_new_in(volume, HEAP.with(Flags::MAY_SLEEP)) else {
-        warn!("Disk: {name}: out of memory");
-        return;
-    };
-    let device: DeviceRef = device;
-    register(Entry { name: name.clone(), device: device.clone(), place: None, ident: Some(ident) });
-    partitions(name, &device);
-}
-
-/// The controller's thread: reads its log of events, then follows them,
-/// gathering what it has again after each burst, and every while.
+/// The controller's thread: reads its log of events, then follows them.
+/// After each burst, and every while, the kernel's disks follow what the
+/// controller has, and its report is gathered.
 fn events_main(index: usize) {
     let Some(adapter) = adapter(index) else { return };
     let mut next = adapter.read_history();
@@ -1411,6 +981,8 @@ fn events_main(index: usize) {
     let (mut refused, mut retry_at) = (0, 0);
     let mut waiting = false;
     let mut settle: Option<u64> = None;
+    // Whether an event may have changed which volumes and disks it has.
+    let mut changed = false;
     loop {
         let now = sched::now_ns();
         if !waiting
@@ -1434,8 +1006,9 @@ fn events_main(index: usize) {
             waiting = false;
             if answer.good() {
                 refused = 0;
-                if let Some(seq) = adapter.note_event() {
+                if let Some((seq, disks)) = adapter.note_event() {
                     next = Some(seq.wrapping_add(1));
+                    changed |= disks;
                 }
                 settle.get_or_insert(sched::now_ns().saturating_add(SETTLE_NS));
             } else {
@@ -1454,6 +1027,11 @@ fn events_main(index: usize) {
         }
         let now = sched::now_ns();
         if settle.is_some_and(|settle| now >= settle) || now >= due {
+            // Without an event too, when the machine is not at a task, in
+            // case one was missed.
+            if core::mem::take(&mut changed) || (settle.is_none() && !adapter.task()) {
+                adapter.sync();
+            }
             settle = None;
             adapter.gather();
         }
@@ -1471,9 +1049,12 @@ pub fn shutdown() {
             (opcode::CTRL_SHUTDOWN, mbox::shutdown(false), "it did not shut down"),
         ];
         for (opcode, mailbox, what) in steps {
-            let answer = adapter.run(&manage.memory, 0, MANAGE_TIMEOUT_MS, |raid, runs| {
-                raid.submit_dcmd(opcode, &mailbox, runs, Direction::None)
-            });
+            let answer = adapter.run(
+                &manage.memory,
+                Moves::Nothing,
+                MANAGE_TIMEOUT_MS,
+                |raid, runs, direction| raid.submit_dcmd(opcode, &mailbox, runs, direction),
+            );
             match answer {
                 Ok(answer) if answer.good() => {}
                 Ok(answer) => {

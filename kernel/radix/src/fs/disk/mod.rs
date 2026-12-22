@@ -1570,6 +1570,19 @@ fn health(device: &DeviceRef, argument: u64) -> Result<(), Status> {
 
 const _: () = assert!(request::SELF_TEST_SIZE == 16 + 512);
 
+/// What SELF_TEST writes before a disk's log: its kind of record, whether
+/// a test runs and how much of it is left in percent, and the minutes a
+/// short and an extended one take.
+fn self_test_head(kind: u32, running: bool, percent_left: u8, minutes: (u16, u16)) -> [u8; 16] {
+    let mut head = [0u8; 16];
+    head[..4].copy_from_slice(&kind.to_le_bytes());
+    head[4] = u8::from(running);
+    head[5] = percent_left;
+    head[6..8].copy_from_slice(&minutes.0.to_le_bytes());
+    head[8..10].copy_from_slice(&minutes.1.to_le_bytes());
+    head
+}
+
 /// SELF_TEST: starts or aborts `device`'s self-test as the caller's
 /// `argument` asks, if it may write (`may_write`), and writes back over
 /// it how the test goes and the disk's log of its tests.
@@ -1595,12 +1608,7 @@ fn self_test(device: &DeviceRef, argument: u64, may_write: bool) -> Result<(), S
         Health::Scsi => request::HEALTH_SCSI,
         Health::Ata | Health::AtaOff | Health::Asleep => request::HEALTH_ATA,
     };
-    let mut head = [0u8; 16];
-    head[..4].copy_from_slice(&kind.to_le_bytes());
-    head[4] = u8::from(state.running);
-    head[5] = state.percent_left;
-    head[6..8].copy_from_slice(&state.minutes.0.to_le_bytes());
-    head[8..10].copy_from_slice(&state.minutes.1.to_le_bytes());
+    let head = self_test_head(kind, state.running, state.percent_left, state.minutes);
     let log = argument.checked_add(head.len() as u64);
     let copied = log.is_some_and(|log| {
         <Arch as UserMode>::copy_to_user(argument, &head)

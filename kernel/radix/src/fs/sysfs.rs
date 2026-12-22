@@ -370,10 +370,11 @@ pub fn make() -> Result<FsRef> {
     filesystem(root)
 }
 
-/// The filesystem of the tree at `root`: read-only, but in a kernel with
-/// a test hook, which is written to.
+/// The filesystem of the tree at `root`: read-only, but where it has a file
+/// that is written to, a RAID controller's `control` or a test hook. Every
+/// other file refuses a write itself.
 fn filesystem(root: NodeRef) -> Result<FsRef> {
-    if test_hooks() {
+    if test_hooks() || super::disk::megaraid::count() > 0 {
         SyntheticFs::written(FsKind::Sys, root)
     } else {
         SyntheticFs::make(FsKind::Sys, root)
