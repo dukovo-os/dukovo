@@ -545,6 +545,14 @@ closes the connection, but for a session (below):
 	log. Refused for a session that is not ready or is ending. Only
 	*sessiond* may ask.
 
+*screen-ai-service* _N_
+	What session _N_'s window server starts *actionsd* with
+	(*windowd*(1), *AI CLIENTS*): the answer *ok* comes with two
+	descriptors, the folder in which the service keeps what it knows of
+	the person, and a connection to *bundled*(8) that authd opened for
+	them. authd makes both anew for each start. Refused for a session
+	that is not ready or is ending. Only *sessiond* may ask.
+
 *run-app* _id_ _display_
 	Runs the app _id_ for the person who asks, or the guest, with four
 	descriptors sent with the request's first bytes: the app's 0, 1
@@ -1047,15 +1055,17 @@ person's keyring. Then it:
   leaves it drawing, and *sessiond*'s end does not stop it. authd holds no
   capability to it once the keeper has started;
 - makes the folder _/system/live/authd/screens/_*N*, root's, mode 0755,
-  and in it the listening sockets *wayland-0* and *wayland-0.apps*, the
-  person's, mode 0600, so that no program of theirs can remove or replace
-  them;
+  and in it the listening sockets *wayland-0*, *wayland-0.apps* and
+  *actions-0*, the person's, mode 0600, so that no program of theirs can
+  remove or replace them. AI clients connect to the last
+  (*windowd*(1), *AI CLIENTS*), and authd has the kernel keep who does
+  (*radix-posix*(7));
 - starts the keeper, *windowd --keep-screen* (*windowd*(1)), as the
   person, in that domain and a POSIX session of its own, in a new login
   session of kind *screen* (LOGIN SESSIONS) whose number _N_ is the
   keeper's process number, with */devices/null* as its descriptors 0 to
-  2, the display holder as 3, the link as 4, and the sockets as 5 and
-  6, and answers *ok* _N_.
+  2, the display holder as 3, the link as 4, and the sockets as 5 to 7,
+  and answers *ok* _N_.
 
 The keeper starts the window server, which tells *sessiond* it is up and
 is lent the screens. *screen-ready* then starts *login --screen* in the
@@ -1965,7 +1975,14 @@ _/system/live/authd/run/_*uid*
 
 _/system/live/authd/screens/_*N*
 	A screen session's folder, root's, mode 0755, with its sockets
-	*wayland-0* and *wayland-0.apps*, the person's, mode 0600.
+	*wayland-0*, *wayland-0.apps* and *actions-0*, the person's, mode
+	0600.
+
+_/system/state/actionsd/_*uid*
+	What the service of AI clients keeps of each person, theirs, mode
+	0700, in a folder of root's with the same mode, which no program of
+	the person's walks into. authd makes it when the service first
+	starts (*screen-ai-service*).
 
 _/users/_*name*
 	Each account's home.

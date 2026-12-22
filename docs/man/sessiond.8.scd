@@ -387,6 +387,11 @@ From sessiond:
 *ai-actions* _SERIAL_ *allowed*|*ask*|*never*|*unknown*
 	The answer to *ai-actions*; *unknown* when authd could not say.
 
+*ai-service comes*|*none*
+	The answer to *ai-service*. With *comes* the line carries two
+	descriptors: the folder the service of AI clients keeps what it
+	knows of the person in, and its connection to *bundled*(8).
+
 From the window server:
 
 *up* [*terminal*]
@@ -416,6 +421,11 @@ From the window server:
 *ai-actions* _SERIAL_
 	What do the account's managers allow AI clients? sessiond asks
 	*authd*(8) and answers with the same word.
+
+*ai-service*
+	An AI client connected, and the window server is to start their
+	service: sessiond asks *authd*(8) for what that needs
+	(*screen-ai-service*) and answers with the same word.
 
 *ask-manager* _NAME_
 	The person would have a manager allow the AI client _NAME_:

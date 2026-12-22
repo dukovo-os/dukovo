@@ -101,8 +101,8 @@ have a key keeps it while its program is connected and proposes it.
 # THE PERSON'S ANSWER
 
 A proposal that can be had and was never answered is put to the person
-on a card at the top of the screen, one at a time, drawn like the
-card of a picker. It names the app, the label and the key. *Allow*
+on a card of the window server's (*windowd*(1), *CARDS*), one at a time.
+It names the app, the label and the key. *Allow*
 keeps the key, *Change key* takes the next chord the person presses,
 and *Don't allow* keeps a refusal. A card nobody answers goes after a
 minute: the program is told *refused* with reason 4, and
@@ -125,6 +125,10 @@ locked or the consoles are in front. The key goes to the program that
 proposed it and to no window. While a key is down and the session
 locks, or another desktop comes in front, the program is sent
 *released*.
+
+In a screen session (*windowd*(1), *A SCREEN SESSION*) the key of an app
+that does not run starts the app. The program is sent *pressed* once it
+has proposed the command again, if it does within 30 seconds.
 
 A key that is held down does not repeat: a program is sent one
 *pressed*, and one *released* when the key or a modifier of it is let
