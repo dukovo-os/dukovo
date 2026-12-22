@@ -47,6 +47,7 @@
 pub(super) mod exec;
 pub(super) mod fork;
 pub mod limits;
+pub mod lineage;
 pub mod poll;
 pub mod priority;
 pub mod signal;
@@ -187,6 +188,9 @@ pub struct PosixState {
     /// as `exec` was given it: what its crash record names (ADR 0530). A
     /// child has its parent's until it runs its own.
     pub image: Option<crate::fs::MapName>,
+    /// That file, and how many programs it has run: what a lineage tells
+    /// of it (ADR 1097).
+    pub ran: lineage::Ran,
 }
 
 /// Whether two processes act for the same user, which `kill` asks of
@@ -263,6 +267,7 @@ impl PosixState {
             directory: None,
             program: crate::net::firewall::Program::NONE,
             image: None,
+            ran: lineage::Ran::NONE,
         })
     }
 
@@ -293,6 +298,7 @@ impl PosixState {
             directory,
             program: _,
             image: _,
+            ran: _,
         } = self;
         checkpoint::write_actions(writer, |signal| actions.get(signal));
         signal::save_pending(pending, writer, tags::process::PENDING);
@@ -331,6 +337,7 @@ impl PosixState {
         self.stopped = record.stopped;
         self.children_ns = record.children_times;
         self.file_mask = record.file_mask;
+        self.ran = lineage::Ran::RESTORED;
         Ok(())
     }
 
@@ -342,14 +349,13 @@ impl PosixState {
         self.limits.inherit(&parent.limits, self.started_limits);
         self.started_limits = 0;
         self.file_mask = parent.file_mask;
-        if self.program == crate::net::firewall::Program::NONE {
-            self.program = parent.program;
-        }
         if self.directory.is_none() {
             self.directory.clone_from(&parent.directory);
         }
-        if self.image.is_none() {
+        if self.ran.count == 0 {
+            self.program = parent.program;
             self.image.clone_from(&parent.image);
+            self.ran.file = parent.ran.file;
         }
     }
 }

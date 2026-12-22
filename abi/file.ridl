@@ -354,9 +354,56 @@ const SOCKET_NAME_MAX: u64 = 107;
 /// The largest size `pipe_size` grows a pipe to: Linux's default
 /// /proc/sys/fs/pipe-max-size. (Since Phase 16, ADR 0497.)
 const PIPE_SIZE_MAX: u64 = 1048576;
+/// The most processes a connection's lineage goes back
+/// (`socket_lineage`), the connecting one included. (Since version 17.)
+const LINEAGE_MAX: u64 = 32;
+/// The most bytes of a program's path a LineageEntry keeps. (Since
+/// version 17.)
+const LINEAGE_PATH_MAX: u64 = 104;
+
+/// One process of a connection's lineage (`socket_lineage`), as it was
+/// when the connection was made. (Since version 17, ADR 1097.)
+struct LineageEntry {
+    /// Its number, which no other process has while the machine runs.
+    process: u64;
+    /// Its login session's number (radix-process(2)'s `new_login`), 0 for
+    /// none.
+    login: u64;
+    /// Its controlling terminal, by the file number (stat(2)'s st_ino)
+    /// both sides of the terminal show, 0 for none.
+    terminal: u64;
+    /// The file whose code it ran, a script's interpreter for a script:
+    /// its mount's number (st_dev), 0 with `file` for a process that the
+    /// kernel started, or that a restore made.
+    mount: u64;
+    /// That file's number (st_ino).
+    file: u64;
+    /// The user it acted for.
+    user: u32;
+    /// How many programs it had run by `exec` since it was made: 0 for a
+    /// child that still ran its parent's, 1 for one that ran what the
+    /// process that made it chose, more for one that was another program
+    /// before. One that a restore made has 2 more than it has run since.
+    programs: u32;
+    /// Its login session's kind, a LoginKind's value.
+    login_kind: u8;
+    /// 1 if it was in its terminal's foreground process group, else 0.
+    foreground: u8;
+    /// How many bytes of `path` the file's path takes, 0 if the kernel
+    /// does not know it.
+    path_len: u8;
+    /// 1 if the path was longer than `path` holds and was cut, else 0.
+    path_cut: u8;
+    /// Zero.
+    reserved: [u8; 4];
+    /// The path the file was opened by, as whoever ran it named it: words
+    /// to show a person. A process's own view decides what a path leads
+    /// to, so only `mount` and `file` say which file it was.
+    path: [u8; 104];
+}
 
 /// A file.
-interface file = 0x000c version 16 {
+interface file = 0x000c version 17 {
     kind = file;
     /// Reads from byte `offset` into `buffer`; returns how many bytes it
     /// read, fewer than asked at the end of the file. Needs the read right.
@@ -896,4 +943,42 @@ interface file = 0x000c version 16 {
                          numbers: slot) -> ()
         raises [no_such_slot, empty_slot, wrong_kind, missing_rights, invalid_argument, busy,
                 occupied, gone, not_permitted, denied, bad_address, no_memory, too_many];
+    /// Has a Unix stream or sequenced packet socket that listens keep the
+    /// lineage of each process that connects to it from now on, which
+    /// `socket_lineage` gives. Only the connections of a listener that
+    /// asked pay for it: at most LINEAGE_MAX entries each, charged to the
+    /// process that asked, until the connection's accepted end goes. Asking
+    /// again changes nothing, and nothing takes it back. Fails with
+    /// invalid_argument for a socket that does not listen, and
+    /// not_supported for a datagram socket or a network socket. A restore
+    /// (`restore`) does not carry it over: the program asks again. (Since
+    /// version 17, ADR 1097.)
+    method keep_lineage = 48 () -> ()
+        raises [no_such_slot, empty_slot, not_socket, missing_rights, invalid_argument,
+                not_supported];
+    /// The lineage of the process that made a connection, for the end
+    /// `accept` gave of a socket that `keep_lineage` was called on: the
+    /// process that connected, then its parent, and so on until one that
+    /// has none, LineageEntry structures as the processes were when the
+    /// connection was made, whatever became of them since.
+    ///
+    /// `count` is how many the lineage has, at most LINEAGE_MAX; `cut` says
+    /// that it stopped there, short of the first ancestor. From number
+    /// `first` on, as many as fit `entries` are written there, `written` of
+    /// them.
+    ///
+    /// The kernel reports and does not judge. A process whose parent ended
+    /// before it connected has none here but the subreaper that took it in,
+    /// if one did. Whoever made a process may hold every right to it, so
+    /// what a process runs says something of it only as far as whoever
+    /// started it is trusted.
+    ///
+    /// Fails with not_connected for a Unix socket that is not connected, and
+    /// invalid_argument for a connection that has no lineage: one made
+    /// before its listener asked, the connecting end, one of a pair, a
+    /// restored one, or a network socket's. (Since version 17, ADR 1097.)
+    method socket_lineage = 49 (first: u32, entries: out bytes)
+        -> (count: u32, written: u32, cut: bool)
+        raises [no_such_slot, empty_slot, not_socket, not_connected, invalid_argument,
+                bad_address];
 }

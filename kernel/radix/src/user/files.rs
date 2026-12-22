@@ -33,7 +33,9 @@ use radix_abi::directory::{
     MountFlags, OpenFlags, PathFlags,
 };
 use radix_abi::errors::{File as FileError, Kernel};
-use radix_abi::file::{DescriptionFlags, LockKind, LockOwner, SocketFlags, Whence};
+use radix_abi::file::{
+    DescriptionFlags, LineageEntry, LockKind, LockOwner, SocketFlags, Whence,
+};
 use radix_abi::process::{LimitKind, MAX_SLOTS, UNLIMITED};
 use radix_abi::signal::SIGXFSZ;
 use radix_abi::startup::{SLOT_FD_BASE, SLOT_ROOT};
@@ -1630,7 +1632,7 @@ pub(super) fn directory_call(
             // socket's name.
             who.check(&*named.node, want::WRITE).map_err(fs::status)?;
             let non_blocking = file.description().non_blocking;
-            socket::connect(socket, &named.node, socket::Peer::of(&user.process), non_blocking)?;
+            socket::connect(socket, &named.node, &user.process, non_blocking)?;
             answer(label, 0, [0; 8])
         }
         directory::SEND_DATAGRAM => {
@@ -3400,6 +3402,38 @@ pub fn file_method(user: &UserRef, found: &Found, label: u32, args: &[u64; 8]) -
                 },
             };
             answer(label, file::SocketPeerResults::WORDS, results.encode())
+        }
+        file::KEEP_LINEAGE => {
+            file::KeepLineageArgs::decode(args)?;
+            match any_socket_of(found, Rights::WRITE)?.1 {
+                AnySocket::Unix(socket) => socket.keep_lineage(user.process.account())?,
+                AnySocket::Inet(_) => return Err(error(Kernel::NotSupported)),
+            }
+            answer(label, 0, [0; 8])
+        }
+        file::SOCKET_LINEAGE => {
+            let a = file::SocketLineageArgs::decode(args)?;
+            let (address, len) = user_range(a.entries)?;
+            let lineage = match any_socket_of(found, Rights::NONE)?.1 {
+                AnySocket::Unix(socket) => socket.lineage()?,
+                AnySocket::Inet(_) => return Err(error(Kernel::InvalidArgument)),
+            };
+            let room = len / LineageEntry::SIZE;
+            let mut written = 0;
+            for record in lineage.records(a.first as usize).take(room) {
+                let to = address + (written * LineageEntry::SIZE) as u64;
+                if !Arch::copy_to_user(to, &record) {
+                    return Err(error(Kernel::BadAddress));
+                }
+                written += 1;
+            }
+            let results = file::SocketLineageResults {
+                // At most LINEAGE_MAX.
+                count: lineage.len() as u32,
+                written: written as u32,
+                cut: lineage.is_cut(),
+            };
+            answer(label, file::SocketLineageResults::WORDS, results.encode())
         }
         file::BIND_ADDRESS => {
             let a = file::BindAddressArgs::decode(args)?;

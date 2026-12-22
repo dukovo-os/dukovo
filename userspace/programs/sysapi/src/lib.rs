@@ -9,7 +9,8 @@
 //! accounts' entries, local time, the C library's patterns, a driver's
 //! card, the BMC's interface, mapped memory and accesses a test needs to
 //! happen, memory shared with the kernel by a file, the kernel's own
-//! interface, the sockets of a network space the program holds, the
+//! interface, who connected to a local socket and who started it, the
+//! sockets of a network space the program holds, the
 //! descriptor numbers a shell keeps, jobs that borrow from the thread
 //! that waits for them, and on Linux what the lab's Linux programs need.
 //! It is the one place in user space, beside the runtime, where such a
@@ -35,6 +36,7 @@ pub mod fd;
 pub mod fs;
 pub mod ipmi;
 pub mod kernel;
+pub mod lineage;
 #[cfg(target_os = "linux")]
 pub mod linux;
 pub mod memory;

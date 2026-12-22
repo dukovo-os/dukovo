@@ -61,7 +61,9 @@ use radix_vfs::{NodeRef, SliceMut, want};
 
 use super::{kmalloc, with_tree};
 use crate::fs::{self, FileRef};
+use crate::net::firewall::Program as FileNumbers;
 use crate::sched::{self, Name, wait};
+use crate::user::credentials::CredentialsRef;
 use crate::user::files;
 use crate::user::memory::{Anon, FileSource, Placement, ProgramPages, SpaceObject, SpaceRef};
 use crate::user::methods::{Answer, answer};
@@ -110,9 +112,11 @@ fn read_exact(node: &NodeRef, offset: u64, out: &mut [u8]) -> Result<()> {
     Ok(())
 }
 
-/// A program's file: where it is, its size and its first bytes.
+/// A program's file: where it is, the numbers `stat` names it by, its size
+/// and its first bytes.
 struct File {
     node: NodeRef,
+    numbers: FileNumbers,
     size: u64,
     head: Vec<u8, Kmalloc>,
 }
@@ -144,7 +148,8 @@ impl File {
                 read_exact(&node, 0, &mut head)?;
             }
         }
-        Ok(File { node, size: stat.size, head })
+        let numbers = FileNumbers { mount: at.mount.id, id: stat.id };
+        Ok(File { node, numbers, size: stat.size, head })
     }
 
     /// Reads it as a program, kept on the heap: two of them would not fit
@@ -441,9 +446,10 @@ pub fn exec_from(
     let execfn = extra.next();
 
     // The program, or a script and its interpreter. The firewall knows
-    // it by the file run, the script's for a script (ADR 0334).
-    let ran = crate::net::firewall::Program { mount: file.at.mount.id, id: file.at.node.stat().id };
+    // it by the file run, the script's for a script (ADR 0334), and a
+    // lineage by the interpreter's, whose code it is (ADR 1097).
     let mut program_file = File::open(&file.at)?;
+    let run = program_file.numbers;
     // The path of the file that runs, for crash records (ADR 0530): none
     // if there is no memory for it, which costs only its name there.
     let mut image = named(file.opened);
@@ -546,21 +552,12 @@ pub fn exec_from(
         .unwrap_or("program");
     let name = Name::new(name);
     keep_args(target, &block, script.as_ref(), execfn);
-    let old_image = {
-        let mut posix = target.posix.lock();
-        posix.program = ran;
-        core::mem::replace(&mut posix.image, image)
-    };
-    drop(old_image);
     if let Some(cwd) = cwd {
         super::set_directory(target, cwd);
     }
 
-    if let Some(credentials) = credentials {
-        target.set_credentials(credentials);
-    }
-
-    let start = Begin { space: &space, at: [entry, sp, 0], linux, brk };
+    let runs = Runs { program: run, file: program_file.numbers, image, credentials };
+    let start = Begin { space: &space, at: [entry, sp, 0], linux, brk, runs };
     if own {
         replace_own(user, target, &start, name, run_as)
     } else {
@@ -580,6 +577,40 @@ struct Begin<'a> {
     at: [u64; 3],
     linux: bool,
     brk: u64,
+    runs: Runs,
+}
+
+/// What the new program is, which its process is known by once nothing of
+/// the old one can run on.
+struct Runs {
+    /// The file `exec` was given: a script, not its interpreter.
+    program: FileNumbers,
+    /// The file whose code runs, and its path if there was memory for it.
+    file: FileNumbers,
+    image: Option<fs::MapName>,
+    /// The credentials it runs with, if the file changes them.
+    credentials: Option<CredentialsRef>,
+}
+
+impl Runs {
+    /// Notes in `process` that it is this program from here on. Called once
+    /// the process has no thread that could still run the old one, or has
+    /// run none: before that, an `exec` that failed late, or lost to
+    /// another thread's, would have left the process known by a program it
+    /// does not run, or with that program's credentials.
+    fn note(&self, process: &ProcessObject) {
+        let image = self.image.clone();
+        let old = {
+            let mut posix = process.posix.lock();
+            posix.program = self.program;
+            posix.ran = posix.ran.next(self.file);
+            core::mem::replace(&mut posix.image, image)
+        };
+        drop(old);
+        if let Some(credentials) = &self.credentials {
+            process.set_credentials(credentials.clone());
+        }
+    }
 }
 
 /// A script's interpreter, and the argument its `#!` line gives it.
@@ -809,6 +840,7 @@ fn replace_own(
     if me.should_stop() {
         return Err(super::signal::interrupted(super::signal::Restart::Never));
     }
+    start.runs.note(process);
     // Its parent may no longer move it to another group (EACCES) once a
     // descriptor that closes on exec has closed, which a parent can wait
     // for: mark it before they close.
@@ -910,6 +942,7 @@ fn start_created(
         Ok(())
     })?;
     process.make_posix_child();
+    start.runs.note(process);
     {
         let parent = me.posix.lock();
         // The new process is not in use yet: nothing else takes its lock.

@@ -702,8 +702,12 @@ fn item_code(out: &mut String, abi: &Abi, module: &Module, item: &Item) {
         ItemKind::Struct { fields } => {
             let name = &item.name;
             doc(out, &item.doc, 4);
-            out.push_str(
-                "    #[repr(C)]\n    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]\n",
+            // The standard library gives arrays a default up to 32 long.
+            let long = fields.iter().any(|f| matches!(f.ty, Type::Array(_, len) if len > 32));
+            let default = if long { "" } else { "Default, " };
+            let _ = writeln!(
+                out,
+                "    #[repr(C)]\n    #[derive(Clone, Copy, Debug, {default}PartialEq, Eq)]"
             );
             let _ = writeln!(out, "    pub struct {name} {{");
             for field in fields {
@@ -716,6 +720,18 @@ fn item_code(out: &mut String, abi: &Abi, module: &Module, item: &Item) {
                 );
             }
             out.push_str("    }\n\n");
+            if long {
+                let _ = writeln!(out, "    impl Default for {name} {{");
+                let _ = writeln!(out, "        fn default() -> {name} {{\n            {name} {{");
+                for field in fields {
+                    let value = match field.ty {
+                        Type::Array(_, len) => format!("[Default::default(); {len}]"),
+                        _ => "Default::default()".to_string(),
+                    };
+                    let _ = writeln!(out, "                {}: {value},", field.name);
+                }
+                out.push_str("            }\n        }\n    }\n\n");
+            }
             let (size, _) = abi.layout(&Type::Named(name.clone())).unwrap_or((0, 1));
             let _ = writeln!(out, "    impl {name} {{");
             let _ = writeln!(out, "        /// Its size in bytes.");
