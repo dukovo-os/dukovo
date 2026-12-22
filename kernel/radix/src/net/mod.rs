@@ -1512,6 +1512,15 @@ fn space_stack(segment: Option<(&str, usize)>) -> Option<Arc<Interface, Kmalloc>
     };
     let interface = interface(text, number, stack, slots, true, Some(lent))?;
     let interface = Arc::try_new_in(interface, kmalloc()).ok()?;
+    attend(&interface)?;
+    Some(interface)
+}
+
+/// Has the `netspaces` thread, which the first to come starts, poll
+/// `interface`: `None` without the memory. Never inlined, as
+/// [`space_stack`]'s frame is large.
+#[inline(never)]
+fn attend(interface: &Arc<Interface, Kmalloc>) -> Option<()> {
     let spaces = SPACES
         .call_once(|| Spaces { list: Mutex::new(Vec::new_in(kmalloc())), thread: Once::new() });
     let thread = spaces.thread.call_once(|| {
@@ -1528,8 +1537,8 @@ fn space_stack(segment: Option<(&str, usize)>) -> Option<Arc<Interface, Kmalloc>
     let _ = interface.thread.set(thread.clone());
     let mut list = spaces.list.lock();
     list.try_reserve(1).ok()?;
-    let _ = list.push_within_capacity(Arc::downgrade(&interface));
-    Some(interface)
+    let _ = list.push_within_capacity(Arc::downgrade(interface));
+    Some(())
 }
 
 /// The stack of a LAN port (ADR 0944) of a segment called `name`, on
