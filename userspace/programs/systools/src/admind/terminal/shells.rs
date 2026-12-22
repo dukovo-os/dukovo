@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! A pane's shell, from its start to its end: admind opens the
-//! pseudo-terminal, authd starts the shell on its terminal side
+//! pseudo-terminal, authd starts the shell, or one in a container or a
+//! devbox that admind names (ADR 1151), on its terminal side
 //! (`console\0terminal`), and two tasks read the master's output into the
 //! pane and write the pane's typing to it. When the shell and everything
 //! that held its terminal are gone, the master reads its end, and the pane
@@ -12,7 +13,7 @@ use std::io;
 use std::os::fd::AsFd;
 use std::rc::Rc;
 
-use accounts::console::Console;
+use accounts::console::{Console, Pane as Runs};
 use accounts::request::Answer;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::unix::pipe;
@@ -36,8 +37,11 @@ pub struct Asked<'a> {
     pub terminal: u32,
     /// The console session that asks, as authd names it.
     pub session: &'a str,
-    /// Whether root's shell is asked for.
+    /// Whether it runs as root.
     pub admin: bool,
+    /// What it runs: the shell of the account it runs as, or one in a
+    /// container or a devbox (ADR 1151).
+    pub runs: Runs,
     pub cols: u16,
     pub rows: u16,
 }
@@ -67,6 +71,7 @@ pub async fn start(shared: &Shared, asked: &Asked<'_>) -> Result<Started, Failur
     let request = Console::Terminal {
         session: asked.session.to_string(),
         admin: asked.admin,
+        pane: asked.runs.clone(),
         term: TERM.into(),
         // The machine's language: the console's own words are English.
         language: Vec::new(),
@@ -81,7 +86,7 @@ pub async fn start(shared: &Shared, asked: &Asked<'_>) -> Result<Started, Failur
         Answer::Refused(why) => return Err(errors::refusal(Attempt::Other, &why)),
     };
     let (reader, writer) = pty::ends(&master).map_err(failed)?;
-    let shell = Shell { master, process, tty };
+    let shell = Shell { runs: asked.runs.clone(), master, process, tty };
     let admin = asked.admin.then(|| asked.session.to_string());
     let pane =
         Pane::new(asked.id, asked.terminal, admin, shell, asked.cols, asked.rows, unix_now());

@@ -45,6 +45,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use accounts::console::Pane as Runs;
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 use tokio::task::AbortHandle;
@@ -146,9 +147,12 @@ pub struct Terminal {
     pub panes: Vec<u32>,
 }
 
-/// What admind holds of a pane's shell.
+/// What admind holds of a pane's shell, or of what runs in its place.
 #[derive(Debug)]
 pub struct Shell {
+    /// What it is: the account's shell, or one in a container or a devbox
+    /// (ADR 1151).
+    pub runs: Runs,
     /// Its master.
     pub master: OwnedFd,
     /// Its first process, the session's leader.
@@ -452,6 +456,17 @@ impl Terminals {
                 json!({
                     "id": pane.id,
                     "admin": pane.admin.is_some(),
+                    "container": match &pane.shell.runs {
+                        Runs::Container(name) => json!({
+                            "owner": if pane.admin.is_some() { "machine" } else { "mine" },
+                            "name": name,
+                        }),
+                        Runs::Shell | Runs::Devbox(_) => Value::Null,
+                    },
+                    "devbox": match &pane.shell.runs {
+                        Runs::Devbox(name) => Some(name),
+                        Runs::Shell | Runs::Container(_) => None,
+                    },
                     "cols": pane.cols,
                     "rows": pane.rows,
                     "busy": pane.busy(),

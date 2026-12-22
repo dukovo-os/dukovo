@@ -26,6 +26,8 @@
 
 mod container;
 
+pub(crate) use container::check_spec;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, Read, Write};

@@ -148,7 +148,8 @@ fn every_route_of_the_table_is_an_operation_named_for_it_and_there_are_no_others
                 let kind = if text { "string" } else { "integer" };
                 assert_eq!(parameter["schema"]["type"], kind, "{}", entry.path);
             }
-            assert_eq!(place("query").is_empty(), entry.route != Route::Follow, "{}", entry.path);
+            let asks = matches!(entry.route, Route::Follow | Route::ContainersFollow);
+            assert_eq!(place("query").is_empty(), !asks, "{}", entry.path);
             assert_eq!(parameters.len(), place("path").len() + place("query").len());
         }
         let all: usize = document["paths"]
@@ -264,6 +265,38 @@ fn every_action_s_good_examples_fit_what_the_document_says_and_its_bad_ones_do_n
             }
             // What a tester sends as it is is the first good example.
             assert_eq!(&example_of(operation), &good[0], "{id}");
+        }
+    }
+}
+
+#[test]
+fn a_read_as_an_administrator_says_who_may_ask_and_the_scope_it_needs() {
+    let document = document(REGISTRY);
+    let read = |id: &str| {
+        let action = REGISTRY.iter().find(|action| action.id() == id).unwrap();
+        assert!(!action.changes(), "{id}");
+        let method = if action.posts() { "post" } else { "get" };
+        operation(&document, method, action.path()).clone()
+    };
+    let own = read("containers.list");
+    assert_eq!(
+        own["description"],
+        "Reads, as the person who asks. A token needs the scope containers:read, containers or *."
+    );
+    assert!(!own["responses"].to_string().contains("ADM-122"));
+    for (id, area) in
+        [("containers-machine.list", "containers-machine"), ("service.plan-container", "services")]
+    {
+        let machine = read(id);
+        assert_eq!(
+            machine["description"],
+            format!(
+                "Reads, as an administrator: for an unlocked session of an administrator, or a \
+                 token of one. A token needs the scope {area} or *."
+            )
+        );
+        for error in ["ADM-106", "ADM-122", "ADM-109"] {
+            assert!(machine["responses"].to_string().contains(error), "{id}: {error}");
         }
     }
 }

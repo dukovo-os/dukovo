@@ -263,7 +263,7 @@ test('every action in lab/actions.toml makes a form without the fallback to JSON
 test('the registry\'s schemas are the ones admind\'s own tests state', () => {
   const name = forms.get('service.restart').fields[0];
   assert.deepEqual([name.name, name.control, name.required, name.minLength, name.maxLength], ['name', 'input', true, 1, 23]);
-  assert.equal(name.pattern, '^(?!(check|new|edit|try|keep|undo|secret|admind|authd)$)[A-Za-z0-9_][A-Za-z0-9_.-]*$');
+  assert.equal(name.pattern, '^(?!(check|new|edit|try|keep|undo|secret|add|remove|admind|authd)$)[A-Za-z0-9_][A-Za-z0-9_.-]*$');
   const certificate = forms.get('certificate.show').fields[0];
   assert.deepEqual([certificate.maxLength, certificate.pattern], [64, '^(?!.*\\.\\.)[a-z0-9][a-z0-9.-]*$']);
   const reach = forms.get('console.reach').fields[0];

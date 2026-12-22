@@ -15,6 +15,11 @@
 //! loop; the monitor itself does not stop first, so that its exit files
 //! say how the container ended.
 //!
+//! An exec session on a terminal goes on without its clients, as conmon's
+//! does, unless its process has Hull's mark (`exec::HANGS_UP`): then the
+//! monitor hangs the terminal up once the last client has gone
+//! ([`HangUp`]).
+//!
 //! Where to look when a container's output goes missing: the monitor's own
 //! standard error says `failed to flush buffer to log` for a log it cannot
 //! write, and an output that ends early shows as the last record on the
@@ -50,6 +55,10 @@ const OOM_INTERVAL: Duration = Duration::from_secs(1);
 /// the clients, so that a container that does not read cannot make the
 /// monitor's memory grow.
 const INPUT_PENDING_MAX: usize = 1 << 20;
+/// How long a process whose terminal was hung up may take to end before it
+/// is killed: a shell that waits for a command which ignores SIGHUP would
+/// stay for as long as the container.
+const HANG_UP_TIME: Duration = Duration::from_secs(5);
 
 static CHILD_ENDED: Caught = Caught::new();
 static TERMINATED: Caught = Caught::new();
@@ -188,11 +197,26 @@ pub enum Ended {
     TimedOut,
 }
 
+/// What becomes of an exec session's terminal when its last client goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HangUp {
+    /// Nothing, as conmon has it: the process keeps its terminal.
+    Never,
+    /// It is hung up then.
+    WhenLeft,
+    /// It was, and the process is killed at this time.
+    KillAt(Instant),
+    /// It was, and the process was sent SIGKILL.
+    Killed,
+}
+
 enum Slot {
     Wake,
     Output(usize),
     Listener,
     Client(usize),
+    /// A client that is waited on for its end alone.
+    ClientEnd(usize),
     Ctl,
     Input,
 }
@@ -221,6 +245,8 @@ pub struct Session<'a> {
     pub deadline: Option<Instant>,
     /// The out-of-memory watch.
     pub oom: Option<OomWatcher>,
+    /// What the last client's end does.
+    pub hang_up: HangUp,
 }
 
 impl Session<'_> {
@@ -240,6 +266,7 @@ impl Session<'_> {
                 return Ok(Ended::TimedOut);
             }
             self.check_health();
+            self.check_hang_up();
             for (slot, events) in self.wait()? {
                 self.handle(&slot, events)?;
             }
@@ -292,6 +319,27 @@ impl Session<'_> {
         }
     }
 
+    /// Hangs the terminal up once its last client has gone, and kills the
+    /// process if it stays past [`HANG_UP_TIME`]. The session ends with
+    /// the process, as any does, so that its exit code is the process's.
+    fn check_hang_up(&mut self) {
+        match self.hang_up {
+            HangUp::WhenLeft if self.server.as_ref().is_some_and(AttachServer::deserted) => {
+                // The two are the terminal's only main sides, so a read of
+                // the process's ends now.
+                self.input.close();
+                self.outputs.clear();
+                let _ = process::kill(self.container, libc::SIGHUP);
+                self.hang_up = HangUp::KillAt(Instant::now() + HANG_UP_TIME);
+            }
+            HangUp::KillAt(time) if Instant::now() >= time => {
+                let _ = process::kill(self.container, libc::SIGKILL);
+                self.hang_up = HangUp::Killed;
+            }
+            _ => {}
+        }
+    }
+
     fn wait(&self) -> io::Result<Vec<(Slot, i16)>> {
         let mut slots = vec![Slot::Wake];
         let mut fds = vec![PollFd::new(self.wake.as_fd(), libc::POLLIN)];
@@ -306,10 +354,15 @@ impl Session<'_> {
         if let Some(server) = &self.server {
             slots.push(Slot::Listener);
             fds.push(PollFd::new(server.listener(), libc::POLLIN));
-            if self.input.pending.len() < INPUT_PENDING_MAX {
-                for (index, client) in server.reading_clients() {
+            let room = self.input.pending.len() < INPUT_PENDING_MAX;
+            for (index, client, reading) in server.clients() {
+                if reading && room {
                     slots.push(Slot::Client(index));
                     fds.push(PollFd::new(client, libc::POLLIN));
+                } else if self.hang_up == HangUp::WhenLeft {
+                    // poll tells a hang-up whatever it is asked for.
+                    slots.push(Slot::ClientEnd(index));
+                    fds.push(PollFd::new(client, 0));
                 }
             }
         }
@@ -346,7 +399,11 @@ impl Session<'_> {
             .as_ref()
             .and(self.health.next())
             .map(|due| due.saturating_duration_since(now));
-        [until_deadline, until_look, until_check].into_iter().flatten().min()
+        let until_kill = match self.hang_up {
+            HangUp::KillAt(time) => Some(time.saturating_duration_since(now)),
+            _ => None,
+        };
+        [until_deadline, until_look, until_check, until_kill].into_iter().flatten().min()
     }
 
     fn handle(&mut self, slot: &Slot, events: i16) -> io::Result<()> {
@@ -363,6 +420,11 @@ impl Session<'_> {
                 }
             }
             Slot::Client(index) => self.read_client(*index),
+            Slot::ClientEnd(index) => {
+                if let Some(server) = &mut self.server {
+                    server.drop_client(*index);
+                }
+            }
             Slot::Ctl => self.read_ctl()?,
             Slot::Input => {
                 if events & (libc::POLLOUT | libc::POLLERR | libc::POLLHUP) != 0 {
@@ -569,6 +631,7 @@ mod tests {
             container: 0,
             deadline: Some(Instant::now() + Duration::from_secs(5)),
             oom: None,
+            hang_up: HangUp::Never,
         };
         (session, wake_writer)
     }

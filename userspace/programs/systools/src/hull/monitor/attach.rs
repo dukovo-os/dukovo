@@ -37,6 +37,7 @@ use std::time::Duration;
 
 use super::Stream;
 use super::args::Options;
+use crate::hull::unix::SUN_PATH_MAX;
 
 /// The most the monitor reads from a container's stream in one go.
 pub const STDIO_READ_SIZE: usize = 8192;
@@ -47,9 +48,6 @@ pub const RECORD_MAX: usize = STDIO_READ_SIZE + 1;
 pub const CLIENT_READ_SIZE: usize = 32768;
 /// The size of the buffer the `ctl` fifo is read into.
 pub const CTL_BUFFER: usize = 200;
-/// The longest path a Unix socket address holds on Linux, the zero byte
-/// included.
-pub const SUN_PATH_MAX: usize = 108;
 /// The name of the attach socket in its folder.
 pub const ATTACH: &str = "attach";
 /// The largest height or width a resize may ask for.
@@ -87,9 +85,6 @@ pub fn client_end_closes_stdin(options: &Options) -> bool {
 /// Where the attach socket is made and how a client is told of it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SocketPlace {
-    /// The folder the socket is bound in, from which the monitor binds it
-    /// by its name when its path is too long for a socket address.
-    pub folder: String,
     /// The socket's own path.
     pub path: String,
     /// The symlink to make, as `(link, target)`, when `--full-attach` is
@@ -105,11 +100,7 @@ pub fn socket_place(options: &Options) -> Option<SocketPlace> {
         return None;
     }
     if options.full_attach {
-        return Some(SocketPlace {
-            folder: options.bundle.clone(),
-            path: format!("{}/{ATTACH}", options.bundle),
-            symlink: None,
-        });
+        return Some(SocketPlace { path: format!("{}/{ATTACH}", options.bundle), symlink: None });
     }
     let uuid = options.cuuid.as_deref()?;
     let mut link = format!("{}/{uuid}", options.socket_dir_path);
@@ -119,7 +110,6 @@ pub fn socket_place(options: &Options) -> Option<SocketPlace> {
         link.truncate(SUN_PATH_MAX - 2);
     }
     Some(SocketPlace {
-        folder: link.clone(),
         path: format!("{link}/{ATTACH}"),
         symlink: Some((link, options.bundle.clone())),
     })
@@ -369,7 +359,6 @@ mod tests {
     #[test]
     fn with_full_attach_the_socket_is_in_the_bundle() {
         let place = socket_place(&options(&["-b", "/run/ctr1", "--full-attach"])).unwrap();
-        assert_eq!(place.folder, "/run/ctr1");
         assert_eq!(place.path, "/run/ctr1/attach");
         assert_eq!(place.symlink, None);
     }
@@ -377,7 +366,6 @@ mod tests {
     #[test]
     fn without_it_a_link_in_the_socket_folder_leads_to_the_bundle() {
         let place = socket_place(&options(&["-b", "/run/ctr1"])).unwrap();
-        assert_eq!(place.folder, "/var/run/crio/uuid1");
         assert_eq!(place.path, "/var/run/crio/uuid1/attach");
         assert_eq!(
             place.symlink,

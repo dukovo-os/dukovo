@@ -31,7 +31,9 @@ export async function show(view) {
   await workspace.mount(view);
   const { query } = view;
   const open = Number(query.get('open') ?? query.get('t'));
-  if (query.has('new')) {
+  if (query.has('container') || query.has('devbox')) {
+    await (await workspace.shells()).openFromAddress(workspace, query);
+  } else if (query.has('new')) {
     history.replaceState(null, '', '/terminal');
     await workspace.newTerminal({ admin: query.get('new') === 'admin' });
   } else if (open > 0 && workspace.terminals.some((one) => one.id === open)) {

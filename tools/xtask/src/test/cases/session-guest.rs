@@ -126,7 +126,9 @@ fn erased(vm: &mut Vm, guest: u64) -> Result<(), String> {
     vm.expect_screen(&["note 0"])?;
     answer_prompt(vm, "$", &format!("clear; elevate session end {guest}; echo \"end $?\""))?;
     vm.expect_screen(&["end 0"])?;
-    vm.expect(&format!("sessiond: session {guest} ended: forced"))?;
+    // authd tells sessiond of the end and goes on to erase, so either may
+    // be the first to say so.
+    vm.expect_ahead(&format!("sessiond: session {guest} ended: forced"))?;
     vm.expect("authd: erased the guest's last session, user ")?;
     answer_prompt(
         vm,

@@ -12,7 +12,7 @@ import {
   LAYOUT_WORDS, LAYOUTS, layoutForSplit, movedSizes, neighbour, placeOf, sizeAt, sizesFor,
 } from './layout-model.js';
 
-export { layoutForSplit, neighbour, placeOf };
+export { neighbour, placeOf };
 
 const percent = (n) => `${Math.round(n * 10000) / 100}%`;
 
@@ -106,4 +106,34 @@ export function layoutItems(ws, terminal) {
     }
   }
   return items;
+}
+
+/** A new pane beside those of the terminal shown, running what `from`, the pane split, runs. */
+export async function splitPane(ws, direction, from) {
+  const { terminal } = ws;
+  const target = from?.target;
+  if (target && !(await (await ws.shells()).mayOpen(ws, target))) return;
+  try {
+    await flush(ws);
+    const layout = layoutForSplit(terminal.layout, terminal.panes.length, direction);
+    await ws.opened((await post(`/api/1/terminals/${terminal.id}/panes`, { ...ws.room(), layout, ...target })).terminal);
+  } catch (error) {
+    ws.view?.problem(error);
+  }
+}
+
+/** A phone shows one pane at a time: a tab for each pane of the terminal, in `second`. */
+export function paneTabs(ws, second, panes, index) {
+  second.replaceChildren(...panes.map((pane, i) => h('button', {
+    type: 'button',
+    role: 'tab',
+    class: 'tr-tab-name',
+    'aria-selected': String(i === index),
+    tabindex: i === index ? '0' : '-1',
+    onclick: () => {
+      ws.focused = pane.id;
+      ws.draw();
+      pane.focus();
+    },
+  }, `Pane ${i + 1}`)));
 }

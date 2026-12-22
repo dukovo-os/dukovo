@@ -7,7 +7,7 @@
 //! commands. `image flaws` is hull's (`hull image flaws`).
 
 use std::collections::BTreeMap;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 
 use serde::{Deserialize, Serialize};
 
@@ -96,28 +96,47 @@ pub fn images(podman: &Podman, json: bool) -> Result<(), Fail> {
 }
 
 /// `containers image flaws ID`: hull's check of the image in the store,
-/// its answer on the standard output.
-pub fn flaws(podman: &Podman, id: &str, json: bool) -> Result<i32, Fail> {
+/// its answer on the standard output. With `kept` it reads the list of
+/// known flaws that is kept here, and never fetches one.
+pub fn flaws(podman: &Podman, id: &str, kept: bool, json: bool) -> Result<(), Fail> {
     // Podman says CTR-103 for an image that is not there; hull has no ID.
     podman.output(&["image", "inspect", "--format", "{{.Id}}", id])?;
-    let mut command = Command::new(HULL);
-    command.args(["image", "flaws"]);
-    if let Store::Service { name, .. } = podman.store() {
-        command.args(["--service", name]);
-    }
-    if json {
-        command.arg("--json");
-    }
-    let status = command
-        .arg(id)
+    let output = Command::new(HULL)
+        .args(flaws_words(podman.store(), id, kept, json))
         .stdin(Stdio::null())
-        .status()
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::piped())
+        .spawn()
+        .and_then(Child::wait_with_output)
         .map_err(|error| fail(format!("cannot run hull: {error} (CTR-114)")))?;
+    let said = String::from_utf8_lossy(&output.stderr);
     // Flaws found are an answer of this command, not its failure.
-    Ok(match status.code() {
-        Some(0 | FLAWED) => 0,
-        _ => 1,
-    })
+    if !matches!(output.status.code(), Some(0 | FLAWED)) {
+        return Err(hull_failure(&said));
+    }
+    // What hull says beside its answer: a list it could not fetch anew.
+    eprint!("{said}");
+    Ok(())
+}
+
+/// Hull's arguments for the check of the image `id` of `store`.
+fn flaws_words<'a>(store: &'a Store, id: &'a str, kept: bool, json: bool) -> Vec<&'a str> {
+    let mut words = vec!["image", "flaws"];
+    if let Store::Service { name, .. } = store {
+        words.extend(["--service", name]);
+    }
+    words.extend(kept.then_some("--kept"));
+    words.extend(json.then_some("--json"));
+    words.push(id);
+    words
+}
+
+/// The failure for hull's error output `said`: its last line, which names
+/// hull and has no CTR ID.
+fn hull_failure(said: &str) -> Fail {
+    let line = said.lines().map(str::trim).rfind(|line| !line.is_empty());
+    let line = line.unwrap_or("hull failed and said nothing");
+    fail(format!("{} (CTR-114)", line.strip_prefix("hull: ").unwrap_or(line)))
 }
 
 /// `containers image remove ID`.
@@ -388,6 +407,19 @@ mod tests {
         assert_eq!(images[0].names, ["docker.io/library/alpine:3.22", "localhost/a:1"]);
         assert!(images[1].names.is_empty());
         assert!(serde_json::to_string(&images[0]).unwrap().contains(r#""flaws":null"#));
+    }
+
+    #[test]
+    fn hull_is_asked_for_the_kept_list_and_its_refusal_gets_an_id() {
+        let web = Store::Service { name: "web".into(), account: None };
+        assert_eq!(
+            flaws_words(&web, "a1", true, true),
+            ["image", "flaws", "--service", "web", "--kept", "--json", "a1"]
+        );
+        assert_eq!(flaws_words(&Store::Own, "a1", false, false), ["image", "flaws", "a1"]);
+        let refused = hull_failure("hull: a note\nhull: no list of known flaws is kept\n\n");
+        assert_eq!(refused.message, "no list of known flaws is kept (CTR-114)");
+        assert_eq!(hull_failure("").message, "hull failed and said nothing (CTR-114)");
     }
 
     #[test]

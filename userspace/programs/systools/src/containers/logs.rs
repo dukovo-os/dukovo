@@ -16,6 +16,10 @@ use crate::util::{Fail, fail};
 /// The most bytes of one line's text.
 pub const LINE_MAX: usize = 8 << 10;
 
+/// The most bytes a log takes as JSON. The web console keeps 1 MiB of a
+/// command's answer, and a list cut there would not read.
+const JSON_MAX: usize = 900 << 10;
+
 /// The bytes of a line kept while it is read: its text, and Podman's
 /// timestamp before it.
 const RAW_MAX: usize = LINE_MAX + 64;
@@ -101,6 +105,19 @@ fn order(at: &str) -> String {
     format!("{seconds}.{digits:0<9}")
 }
 
+/// The newest of `lines` that take at most `most` bytes as a JSON list.
+fn newest(lines: &[Line], most: usize) -> Result<&[Line], Fail> {
+    // The list's two brackets; each line has a comma or, once, the newline.
+    let mut taken = 2;
+    for (index, line) in lines.iter().enumerate().rev() {
+        taken += output::to_json(line)?.len() + 1;
+        if taken > most {
+            return Ok(&lines[index + 1..]);
+        }
+    }
+    Ok(lines)
+}
+
 /// `containers logs NAME`: the last `count` lines, both streams in the
 /// order of their times.
 pub fn logs(podman: &Podman, container: &str, count: u32, json: bool) -> Result<(), Fail> {
@@ -119,6 +136,9 @@ pub fn logs(podman: &Podman, container: &str, count: u32, json: bool) -> Result<
     let mut lines = read(&output.stdout, Stream::Out)?;
     lines.extend(read(&output.stderr, Stream::Err)?);
     lines.sort_by_key(|line| order(&line.at));
+    if json {
+        return output::line(&output::to_json(newest(&lines, JSON_MAX)?)?);
+    }
     output::answer(json, &lines, || {
         let texts: Vec<&str> = lines.iter().map(|line| line.text.as_str()).collect();
         texts.join("\n")
@@ -166,6 +186,23 @@ mod tests {
         assert_eq!(read_cut(&mut input).unwrap(), None);
         let endless = vec![b'y'; 3 * RAW_MAX];
         assert_eq!(read_cut(&mut endless.as_slice()).unwrap().unwrap().len(), RAW_MAX);
+    }
+
+    #[test]
+    fn a_log_too_long_for_its_reader_loses_its_oldest_lines() {
+        // Five thousand lines of an access log are 1.4 MB as JSON.
+        let access = "x".repeat(196);
+        let lines: Vec<Line> = (0..5000)
+            .map(|n| line(format!("2026-12-21T10:00:00Z {n} {access}").as_bytes(), Stream::Out))
+            .collect::<Option<_>>()
+            .unwrap();
+        let kept = newest(&lines, JSON_MAX).unwrap();
+        let size = |lines: &[Line]| output::to_json(lines).unwrap().len();
+        assert_eq!(kept.last(), lines.last());
+        assert!(size(kept) < JSON_MAX, "{}", size(kept));
+        assert!(size(&lines[lines.len() - kept.len() - 1..]) >= JSON_MAX);
+        assert_eq!(newest(&lines[..100], JSON_MAX).unwrap().len(), 100);
+        assert!(newest(&lines[..1], 10).unwrap().is_empty());
     }
 
     #[test]

@@ -38,6 +38,7 @@ use sysapi::{net, numbered, poll, terminal};
 
 use super::args::{Invocation, parse};
 use super::run;
+use crate::hull::exec;
 
 /// Names the arguments of the monitor, joined by [`SEPARATOR`], for the
 /// process that is to run it.
@@ -467,6 +468,68 @@ fn a_container_with_a_terminal_is_driven_through_the_master_the_runtime_sent() {
     (&client).write_all(b"quit\n").expect("input goes to the terminal");
     wait_until("the exit file", || contents(&fx.path("exits/ctr1")) == "3");
     assert_eq!(monitor.status(), Some(0));
+}
+
+/// Starts an exec session on a terminal as Podman does for `exec -it`, with
+/// `env` in its process spec, and takes it to where the runtime has run:
+/// the monitor and the client that attached.
+fn exec_on_a_terminal(fx: &Fixture, env: &str, container: &str) -> (Monitor, Socket) {
+    let spec = fx.path("process.json");
+    let text = format!(r#"{{"terminal": true, "args": ["sh"], "env": ["TERM=linux", "{env}"]}}"#);
+    fs::write(&spec, text).expect("the process spec is written");
+    let words = ["-e", "--exec-attach", "--exec-process-spec", &spec, "-t", "-i", "-l", "none"];
+    let monitor = fx.start(&fx.arguments(&words), container);
+    monitor.signal_start();
+    assert_eq!(monitor.message(&monitor.attach, "the word that it is attached"), "{\"data\": 0}\n");
+    let client = connect(&fx.path("bundle/attach"));
+    monitor.signal_start();
+    assert!(monitor.sync_line().starts_with("{\"data\": "));
+    (monitor, client)
+}
+
+#[test]
+fn a_marked_exec_session_is_hung_up_when_its_last_client_goes_and_not_before() {
+    let fx = Fixture::new("hang-up", TERMINAL_RUNTIME_SCRIPT);
+    // It never reads, so only the signal ends it.
+    let container = "echo ready; while :; do sleep 0.05; done";
+    let (mut monitor, client) = exec_on_a_terminal(&fx, exec::HANGS_UP, container);
+    records_until(&client, &["ready"]);
+    let second = connect(&fx.path("bundle/attach"));
+    // Neither the end of what a client sends nor one client's going is the
+    // last client's.
+    second.shutdown(std::net::Shutdown::Write).expect("the client ends its input");
+    drop(client);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(monitor.child.try_wait().expect("a look at the monitor"), None);
+    drop(second);
+    assert_eq!(monitor.sync_line(), "{\"data\": 129}\n");
+    assert_eq!(monitor.status(), Some(129));
+}
+
+#[test]
+fn a_hung_up_process_that_stays_is_killed() {
+    let fx = Fixture::new("hang-up-kill", TERMINAL_RUNTIME_SCRIPT);
+    let container = "trap '' HUP; echo ready; while :; do sleep 0.05; done";
+    let (mut monitor, client) = exec_on_a_terminal(&fx, exec::HANGS_UP, container);
+    records_until(&client, &["ready"]);
+    drop(client);
+    assert_eq!(monitor.sync_line(), "{\"data\": 137}\n");
+    assert_eq!(monitor.status(), Some(137));
+}
+
+#[test]
+fn an_exec_session_without_the_mark_outlives_its_clients() {
+    let fx = Fixture::new("no-hang-up", TERMINAL_RUNTIME_SCRIPT);
+    let stop = fx.path("stop");
+    let container = format!("echo ready; while [ ! -e {stop} ]; do sleep 0.05; done; exit 4");
+    let (mut monitor, client) = exec_on_a_terminal(&fx, "LANG=C", &container);
+    records_until(&client, &["ready"]);
+    drop(client);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(monitor.child.try_wait().expect("a look at the monitor"), None);
+    fs::write(&stop, "").expect("the process is told to end");
+    assert_eq!(monitor.sync_line(), "{\"data\": 4}\n");
+    assert_eq!(monitor.status(), Some(4));
 }
 
 #[test]

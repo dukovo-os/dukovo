@@ -23,7 +23,8 @@
 //! part of its credentials (`super::credentials`), a host name, which
 //! it holds in its SLOT_HOST (`super::host`), a network space, or, by the
 //! file `namespace_of` gives, an IPC or cgroup namespace, which its
-//! record holds (ADR 0639).
+//! record holds (ADR 0639); or on a terminal, which is no membership: its
+//! first run makes it the leader of a session there (ADR 1158).
 
 use alloc::sync::Arc;
 use core::sync::atomic::{AtomicU64, Ordering};
@@ -396,20 +397,30 @@ pub fn join(user: &UserRef, label: u32, args: &[u64; 8]) -> Result<Answer> {
 }
 
 /// The part of [`join`] for the file in the caller's slot `what`: a
-/// namespace file of an IPC or cgroup namespace puts `child`, which has
-/// not run, in it, in its record as `setns` stages it
-/// ([`super::linux::namespaces`]'s `add_join`), the owner being the map the
-/// file guards. Out of line, so that `join`'s frame does not hold it
-/// (ADR 0058).
+/// terminal is the one `child` leads a session on once it runs
+/// (`start_created` in [`super::posix`]'s `exec`), and a namespace file of
+/// an IPC or cgroup namespace puts `child`, which has not run, in it, in its
+/// record as `setns` stages it ([`super::linux::namespaces`]'s `add_join`),
+/// the owner being the map the file guards. Out of line, so that `join`'s
+/// frame does not hold it (ADR 0058).
 ///
 /// # Errors
 ///
-/// invalid_argument if the child has run; wrong_kind for a file that is no
-/// namespace file, or one of another kind than IPC and cgroup.
+/// invalid_argument if the child has run; wrong_kind for a terminal's
+/// master side, for a file that is neither a terminal nor a namespace, and
+/// for a namespace of another kind than IPC and cgroup.
 #[inline(never)]
 fn join_file(user: &UserRef, child: &ProcessObject, what: u32) -> Result<()> {
     let (_, object) = objects::lookup(user.cspace, what, ObjectKind::File, Rights::READ)?;
     let Object::File(file) = object else { return Err(error(Kernel::WrongKind)) };
+    if let Some(side) = file.tty_handle().filter(|side| !side.master) {
+        if !child.not_started() {
+            return Err(error(Kernel::InvalidArgument));
+        }
+        let before = child.posix.lock().leads.replace(side.tty().clone());
+        drop(before);
+        return Ok(());
+    }
     let Some(file) = namespace_file::namespace_file_of(&file.at.node) else {
         return Err(error(Kernel::WrongKind));
     };

@@ -22,7 +22,7 @@ a service's
 
 *containers images* [*--json*]
 
-*containers image flaws* _id_ [*--json*]
+*containers image flaws* _id_ [*--kept*] [*--json*]
 
 *containers image remove* _id_ [*--force*] [*--json*]
 
@@ -47,6 +47,8 @@ a service's
 *containers secrets* [*--json*]
 
 *containers secret remove* _secret_ [*--json*]
+
+*containers checkpoints* [*--json*]
 
 *containers trust*|*usage* [*--json*]
 
@@ -88,6 +90,15 @@ only on a console's bottom line, so for a person who has not answered it,
 run *bundle grant io.podman.podman runs-with-your-access* at the machine's
 own console.
 
+*shell* runs _/bin/sh_ in a running container on the terminal it is typed at
+(CTR-113 for one that does not run). The shell ends when that terminal goes,
+as when its window or its pane in the web console is closed: it is sent
+SIGHUP, and killed if it has not ended 5 seconds later. When the shell ends,
+by itself too, what it started and left in the background is sent SIGHUP. A
+program that is to go on is started in a session of its own, as *setsid*
+starts one. Every key is the shell's, Ctrl+P too, so nothing typed
+detaches from it as Podman's keys do.
+
 A _container_ is a name, *[a-zA-Z0-9][a-zA-Z0-9\_.-]\**, of at most 253
 bytes, or 12 to 64 hex digits; it never starts with *-*. Images are named by
 ID. An image reference given to *pull* or *run* is full,
@@ -120,7 +131,9 @@ after: a stop of a stopped container prints *{"changed": false}* and exits
 *stats*
 	An array of *id*, *cpu_percent*, *memory_bytes*, *memory_limit*,
 	*net_in*, *net_out*, *block_read*, *block_write*, *processes* and
-	*processes_limit*.
+	*processes_limit*. *cpu_percent* is the use now, in percent of one
+	processor: over half a second for *stats* and the first line of
+	*follow*, and since the line before for its later ones.
 
 *inspect*
 	The fields of *list*, with *command*, *entrypoint*, *working_dir*,
@@ -140,11 +153,20 @@ after: a stop of a stopped container prints *{"changed": false}* and exits
 	*elapsed* and *command*.
 
 *logs*
-	An array of *at*, *stream* (*out* or *err*) and *text*.
+	An array of *at*, *stream* (*out* or *err*) and *text*. It holds at
+	most 900 KiB: of a longer log, the oldest of the lines asked for are
+	left out.
 
 *images*
 	An array of *id*, *names*, *size*, *created*, *containers* and
 	*flaws*, which is *null*: *image flaws* _id_ checks them.
+
+*image flaws*
+	The document of *hull image flaws --json* (*hull*(1)). Flaws found
+	are an answer, and containers exits 0. OSV's list is fetched first
+	when the one kept is a day old or there is none. With *--kept* it is
+	never fetched: the one kept is read whatever its age, which
+	*osv.made* tells, and with none the command fails (CTR-114).
 
 *search*
 	An array of *name*, *index*, *description*, *stars* and *official*.
@@ -152,13 +174,19 @@ after: a stop of a stopped container prints *{"changed": false}* and exits
 *networks*
 	An array of *name*, *id*, *driver*, *interface*, *created*, *subnets*
 	(each *subnet* and *gateway*), *ipv6*, *internal*, *dns* and *labels*.
+	*created* is *null* for the network *podman*, which Podman has from the
+	start.
 
 *volumes*
 	An array of *name*, *driver*, *mountpoint*, *created* and *labels*.
 
 *secrets*
-	An array of *name*, *id*, *container* and *created*. *container* is
-	the one *run* made the secret for, else *null*.
+	An array of *name*, *id*, *container* and *created*, by name.
+	*container* is the one *run* made the secret for, else *null*.
+
+*checkpoints*
+	The checkpoint files (CHECKPOINTS), newest first: an array of *file*
+	(its name), *path*, *size* (bytes) and *made*.
 
 *trust*
 	An array of *transport*, *scope*, *type* and *keys*: the signature
@@ -168,6 +196,10 @@ after: a stop of a stopped container prints *{"changed": false}* and exits
 	Disk use in bytes: *totals* (each *type*, *total*, *active*, *size*
 	and *reclaimable*), *images* as *images* gives them, and *volumes*
 	(each *name*, *size* and *containers*).
+
+*volume prune*
+	*changed*. It removes every volume that no container uses, those with
+	a name too, with their data.
 
 *health*
 	*changed* and *health*, the container's health after the check. A
@@ -323,4 +355,4 @@ In Ansible, register the output and take *changed* from it:
 
 # SEE ALSO
 
-*devbox*(1), *hull*(1), *podman*(1), *service*(8), *bundle*(1), *elevate*(8)
+*admind*(8), *devbox*(1), *hull*(1), *podman*(1), *service*(8), *bundle*(1), *elevate*(8)

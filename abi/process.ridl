@@ -1008,8 +1008,8 @@ interface process = 0x000a version 20 {
     /// Puts the process in slot `child`, which the caller made and which
     /// has not run (invalid_argument once it has), in the number space,
     /// user map, host name, network space, or IPC or cgroup namespace in
-    /// slot `what`. A number space (radix-number-space(2)), with the
-    /// write right, must be the caller's
+    /// slot `what`, or on the terminal there. A number space
+    /// (radix-number-space(2)), with the write right, must be the caller's
     /// own or below it, and the child is given its numbers there; a user
     /// map (radix-user-map(2)), with the write right, must be of the
     /// caller's user, and the child becomes the map's root with every
@@ -1031,7 +1031,12 @@ interface process = 0x000a version 20 {
     /// the file guards, as a Linux program's `setns` does (since version
     /// 16, ADR 0639): holding the file is the permission, as
     /// `namespace_of` gives it only to the process's own user, and a file of
-    /// any other kind, a mount namespace's included, is wrong_kind. Fails
+    /// any other kind, a mount namespace's included, is wrong_kind; a
+    /// terminal (radix-terminal(2)) that is no master side, held with the
+    /// read right, has the child lead a new session, as `new_session`
+    /// makes one, from when it first runs, and becomes that session's
+    /// controlling terminal as if the child had opened it then: not if it
+    /// is another session's by that time (since version 19, ADR 1158). Fails
     /// with invalid_argument for a space or map the child may not join, or
     /// one it is in already, and with wrong_kind for anything else in
     /// `what`. Needs the control right on the caller's own process and on

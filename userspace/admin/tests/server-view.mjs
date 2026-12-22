@@ -8,29 +8,17 @@
 // so a page that sends what admind would refuse fails its test. Not a test
 // itself, and never installed.
 
-import assert from 'node:assert/strict';
-import { checkArgs, formFor } from '../lib/schema-model.js';
 import { setUnlockSeconds } from '../unlock.js';
 import { usePage } from './fake-dom.mjs';
 import { settle, refusal } from './hardware-view.mjs';
 import {
   bmc, firmware, fru, NOW, powerRead, r740, series, time, users,
 } from './server-fixtures.mjs';
-import { inputSchemas } from './registry.mjs';
+import { heldToSchema } from './schemas.mjs';
 
 export { buttonOf, refusal, settle } from './hardware-view.mjs';
 
 const SERIES = '/api/1/metrics/series';
-
-/** The input schema of each action, from admind's registry. */
-const SCHEMAS = inputSchemas();
-
-/** Fails the test unless `args` are what admind takes for `action`. */
-function heldToSchema(action, args) {
-  const form = formFor(SCHEMAS.get(action));
-  assert.ok(form.ok, `${action} has a schema the console reads: ${form.why}`);
-  assert.deepEqual(checkArgs(form, args ?? {}).map((one) => one.words), [], `${action} ${JSON.stringify(args)}`);
-}
 
 /** The answer of a series read: the series the address names, as the fixtures make them. */
 function seriesAnswer(path) {

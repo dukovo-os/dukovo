@@ -45,7 +45,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 use std::time::{Duration, Instant, SystemTime};
 
-use socket2::{Domain, SockAddr, Socket, Type};
+use socket2::{Domain, Socket, Type};
 use sysapi::dir::Dir;
 
 use super::assemble::layout::{self, Entry, Kind, Look, Source};
@@ -59,7 +59,7 @@ use super::plan::{self, Ids, Plan, ProcessPlan, clean};
 use super::state::{
     self, Container, Lock, NOT_EXIST, NOT_PAUSED, NOT_RUNNING, PAUSED, Shown, State, Status,
 };
-use super::{exec, features, flaws, hooks, network, seccomp, spec, stats, top};
+use super::{exec, features, flaws, hooks, network, seccomp, spec, stats, top, unix};
 use crate::args::Args;
 use crate::util::{self, Fail, fail, strip_os_error};
 
@@ -549,7 +549,8 @@ impl Context {
             Status::Created | Status::Creating => return Err(fail(NOT_RUNNING.into())),
         }
         let plan = read_plan(&container)?;
-        let process = exec_process_plan(&plan.process, options)?;
+        let mut process = exec_process_plan(&plan.process, options)?;
+        let hangs_up = exec::take_mark(&mut process.env);
         check_console(process.terminal, options.console_socket.as_deref(), options.detach)?;
         let terminal = if process.terminal {
             // A terminal this one copies to starts at this one's size; the
@@ -562,7 +563,7 @@ impl Context {
         };
         let (fds, numbers) =
             exec::descriptors(terminal.as_ref().map(|pty| &pty.terminal), &preserved);
-        let request = ExecRequest { process: process.process(), descriptors: numbers };
+        let request = ExecRequest { process: process.process(), descriptors: numbers, hangs_up };
         // Blocked before the process starts, so that none is lost before
         // the wait passes them on.
         sysapi::signal::block(&PASSED_ON).map_err(|e| failed("its signals", &e))?;
@@ -1050,15 +1051,15 @@ impl Opened {
 /// hull-monitor's socket keeps records' bounds (`SOCK_SEQPACKET`, ADR
 /// 0636); conmon's is a stream, which is tried next.
 fn send_console(path: &str, master: &OwnedFd, name: &Path) -> Result<(), Fail> {
-    let address = SockAddr::unix(path).map_err(|error| failed(path, &error))?;
-    let stream = [Type::SEQPACKET, Type::STREAM]
-        .into_iter()
-        .find_map(|kind| {
-            let socket = Socket::new(Domain::UNIX, kind, None).ok()?;
-            socket.connect(&address).ok()?;
-            Some(UnixStream::from(OwnedFd::from(socket)))
-        })
-        .ok_or_else(|| fail(format!("{path}: cannot connect to the console socket")))?;
+    let connected = |kind| {
+        let socket = Socket::new(Domain::UNIX, kind, None)?;
+        unix::connect(&socket, Path::new(path)).map(|()| UnixStream::from(OwnedFd::from(socket)))
+    };
+    let stream =
+        connected(Type::SEQPACKET).or_else(|_| connected(Type::STREAM)).map_err(|why| {
+            let why = strip_os_error(&why);
+            fail(format!("{path}: cannot connect to the console socket: {why}"))
+        })?;
     sysapi::net::send_with_fds(&stream, name.as_os_str().as_bytes(), &[master.as_fd()])
         .map_err(|error| failed(path, &error))
 }
@@ -1071,7 +1072,7 @@ fn send_console(path: &str, master: &OwnedFd, name: &Path) -> Result<(), Fail> {
 /// and linuxd on the way.
 fn wait_passing_on(number: u64) -> Result<i32, Fail> {
     let pid = libc::pid_t::try_from(number).map_err(|_| fail(format!("process {number}")))?;
-    exec::pass_on(pid, None);
+    exec::pass_on(pid, None, None);
     loop {
         let (ended, status) =
             sysapi::process::wait_any().map_err(|error| failed("waiting", &error))?;

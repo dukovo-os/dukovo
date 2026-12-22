@@ -40,6 +40,12 @@ export const SOON_MINUTES = 2;
 /** Whether an administrator pane offers to reset the unlock: it runs out in `minutes` or less. */
 export const nearsEnd = (minutes) => minutes !== null && minutes !== undefined && minutes <= SOON_MINUTES;
 
+/** A pane's container or devbox as its title names it: "web", "web (the machine's)", "work (devbox)". */
+export function targetWords({ container, devbox }) {
+  if (devbox) return `${devbox} (devbox)`;
+  return container.owner === 'machine' ? `${container.name} (the machine's)` : container.name;
+}
+
 /** The terminal after (`step` 1) or before (-1) `id` in `list`, round the end; the first when `id` is not there. */
 export function tabAfter(list, id, step) {
   if (list.length === 0) return null;

@@ -11,6 +11,7 @@ use serde_json::json;
 use super::*;
 use crate::admind::run::error_id;
 
+pub mod own;
 pub mod secrets;
 pub mod validate;
 
@@ -566,7 +567,11 @@ fn the_list_says_which_changes_compare_a_probe_and_which_always_changed() {
             ("lab.log", &json!(false))
         ]
     );
-    let console = listed(REGISTRY);
+    // A command that says itself what it changed has no probe, and tests of
+    // its own.
+    let probing: Vec<&dyn Registered> =
+        REGISTRY.iter().copied().filter(|action| !action.changed_from_answer()).collect();
+    let console = listed(&probing);
     let comparing: Vec<&str> = console
         .as_array()
         .unwrap()
@@ -743,7 +748,9 @@ fn keeps_the_rules(actions: &'static [&'static dyn Registered]) {
         assert!(crate::admind::scopes::area_name_ok(action.area()), "{id}'s area");
         assert!(action.path().starts_with("/api/1/"), "{id}'s address");
         // A read runs as the person, or as an administrator when its
-        // command needs root (ADR 0518).
+        // command needs root (ADR 0518), and in the person's session a
+        // change alone (ADR 1150).
+        assert!(action.changes() || action.runs() != Runs::InSession, "{id} is a read");
         assert!(
             !action.lines() || !action.changes(),
             "{id}: only a read answers in lines; a change answers its output"
@@ -758,9 +765,8 @@ fn keeps_the_rules(actions: &'static [&'static dyn Registered]) {
         }
         assert!(!action.title().is_empty(), "{id}'s title");
         assert!(
-            !action.long() || (action.changes() && action.runs() == Runs::AsAdministrator),
-            "{id}: a long action is a change that runs as an administrator, which is all a task \
-             runs as"
+            !action.long() || (action.changes() && action.runs() != Runs::AsThePerson),
+            "{id}: a long action is a change that authd runs, which is all a task runs"
         );
         // A change that could cut off its browser is refused before it
         // runs, which a task, started first and answered later, is not.
@@ -813,7 +819,19 @@ fn keeps_the_rules(actions: &'static [&'static dyn Registered]) {
             // example or for none, which `compares` says, and a read has
             // neither.
             let compared = prepared.probe.is_some() || !prepared.files.is_empty();
-            assert_eq!(compared, action.compares(), "{id}: its probe and files");
+            if action.changed_from_answer() {
+                assert!(
+                    action.changes() && prepared.probe.is_none(),
+                    "{id}: a change whose command says what it changed has no probe"
+                );
+                let argv = &prepared.argv;
+                assert!(
+                    action.long() || argv.iter().any(|word| word == "--json"),
+                    "{id}: its command answers JSON"
+                );
+            } else {
+                assert_eq!(compared, action.compares(), "{id}: its probe and files");
+            }
             // admind's service sees the settings and its own folders, and no
             // home or other service's state (service.toml(5)): the journal
             // would find any other file absent, before a change and after
@@ -834,6 +852,7 @@ fn keeps_the_rules(actions: &'static [&'static dyn Registered]) {
 #[test]
 fn every_action_keeps_the_rules() {
     keeps_the_rules(LAB);
+    keeps_the_rules(own::OWN);
     keeps_the_rules(secrets::SECRETS);
     keeps_the_rules(secrets::DOCUMENTS);
     keeps_the_rules(REGISTRY);
@@ -1190,7 +1209,7 @@ fn the_list_gives_each_action_the_schema_of_what_it_takes() {
     assert_eq!(name["properties"]["name"]["maxLength"], 23);
     assert_eq!(
         name["properties"]["name"]["pattern"],
-        "^(?!(check|new|edit|try|keep|undo|secret|admind|authd)$)[A-Za-z0-9_][A-Za-z0-9_.-]*$"
+        "^(?!(check|new|edit|try|keep|undo|secret|add|remove|admind|authd)$)[A-Za-z0-9_][A-Za-z0-9_.-]*$"
     );
     let certificate = input_of(REGISTRY, "certificate.show");
     assert_eq!(certificate["properties"]["name"]["maxLength"], 64);
@@ -1413,6 +1432,18 @@ fn the_service_patterns_are_made_of_the_words_the_checks_refuse() {
 /// describes, which is all the schema promises a client; one the schema
 /// describes may still be refused.
 const CODE_DECIDES: &[(&str, &str)] = &[
+    // A request's text is JSON of the shape its command reads, its secrets
+    // are those it names, and an image's name is one with its registry.
+    ("service.plan-container", "spec"),
+    ("service.add-container", "spec"),
+    ("containers.run", "spec"),
+    ("containers.run", "secrets"),
+    ("containers.pull", "image"),
+    ("containers.network-create", "spec"),
+    ("containers-machine.run", "spec"),
+    ("containers-machine.run", "secrets"),
+    ("containers-machine.pull", "image"),
+    ("containers-machine.network-create", "spec"),
     // The tests' read takes the key or its file, which one is the code's.
     ("lab.unlock", "file"),
     // The guest ends a session only as it goes off: `now` goes with `on` false.
@@ -1567,6 +1598,17 @@ const CODE_DECIDES: &[(&str, &str)] = &[
 /// compile, and a value that the clock, a parser or the other fields rule
 /// out.
 const BEYOND_THE_SCHEMA: &[(&str, &str)] = &[
+    // What a request's text says, and an image's name without its registry.
+    ("service.plan-container", r#"{"name":"web","spec":"{\"image\":\"nginx\"}"}"#),
+    ("service.add-container", r#"{"name":"web","spec":"{\"image\":\"nginx\"}"}"#),
+    ("containers.run", r#"{"spec":"{\"image\":\"nginx\"}"}"#),
+    ("containers.pull", r#"{"image":"nginx"}"#),
+    ("containers.network-create", r#"{"spec":"{}"}"#),
+    ("containers.network-create", r#"{"spec":"{\"name\":\"lan\",\"options\":[]}"}"#),
+    ("containers-machine.run", r#"{"spec":"{\"image\":\"nginx\"}"}"#),
+    ("containers-machine.pull", r#"{"image":"nginx"}"#),
+    ("containers-machine.network-create", r#"{"spec":"{}"}"#),
+    ("containers-machine.network-create", r#"{"spec":"{\"name\":\"lan\",\"options\":[]}"}"#),
     // The guest ends a session only as it goes off; a change needs a setting.
     ("accounts.guest-set", r#"{"now":true,"on":true}"#),
     ("accounts.sign-in-screen-set", "{}"),

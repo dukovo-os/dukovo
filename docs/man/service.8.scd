@@ -464,8 +464,8 @@ sshd is running, and starts at each boot.
 	(CTR-106). Environment values in it are readable by anyone who reads
 	service files, which *add* says when it is given any. With *--json* it
 	prints *changed*, *name* and *file*, the file's path. *--dry-run*
-	writes nothing and prints the file; with *--json*, its text as *file*
-	and an array of *permissions* in words.
+	writes nothing and prints the file; with *--json*, *changed*, which
+	is false, its text as *file* and an array of *permissions* in words.
 
 	Then start it with *service* _name_ *start*, and *enable* it to start
 	at boot.

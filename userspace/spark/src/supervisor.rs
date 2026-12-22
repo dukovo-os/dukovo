@@ -419,7 +419,7 @@ fn grant_jit(jit: Option<u32>, spec: &Spec, child: u32) -> Result<(), String> {
 /// Hull makes each container's there. Either has the copy and transfer
 /// rights so that it lasts through `fork`.
 fn grant_domain(domain: Option<u32>, spec: &Spec, child: u32) -> Result<(), String> {
-    if !spec.domain && !spec.container {
+    if !spec.domain && spec.container.is_none() {
         return Ok(());
     }
     let domain = domain.ok_or("Spark made it no domain to give")?;
@@ -427,7 +427,7 @@ fn grant_domain(domain: Option<u32>, spec: &Spec, child: u32) -> Result<(), Stri
     if spec.domain {
         rights = rights.union(Rights::CONTROL);
     }
-    if spec.container {
+    if spec.container.is_some() {
         rights = rights.union(Rights::WRITE);
     }
     process::share(&SYS, child, domain, SLOT_DOMAIN, rights, 0)
@@ -1530,7 +1530,7 @@ impl Supervisor {
             self.stop_dependents(index);
             return;
         }
-        if spec.container && self.root.stat(&manifest::service::PODMAN[1..]).is_err() {
+        if spec.container.is_some() && self.root.stat(&manifest::service::PODMAN[1..]).is_err() {
             // Not to be tried again until the bundle is installed and
             // someone starts it: each try would fail as this one did.
             let why = String::from(manifest::service::PODMAN_MISSING);

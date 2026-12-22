@@ -12,6 +12,9 @@ use serde_json::{Value, json};
 /// The person's account, as the files say it now.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Who {
+    /// The account's number, which stays its own when its name goes to
+    /// another.
+    pub uid: u32,
     /// The name they sign in with.
     pub name: String,
     /// Their full name, which may be empty.
@@ -73,6 +76,7 @@ pub fn find(passwd: &str, group: &str, account: Account) -> Result<Who, String> 
     // phone, after commas.
     let full_name = user.full_name.split(',').next().unwrap_or_default().trim();
     Ok(Who {
+        uid: user.uid,
         name: user.name.clone(),
         full_name: full_name.to_string(),
         admin: accounts::is_admin(user, &groups),
@@ -124,7 +128,7 @@ mod tests {
     fn an_account_is_found_by_its_number_or_its_name_with_its_groups() {
         let chase = find(PASSWD, GROUP, Account::Number(1000)).unwrap();
         assert_eq!(chase, find(PASSWD, GROUP, Account::Name("chase")).unwrap());
-        assert_eq!(chase.name, "chase");
+        assert_eq!((chase.uid, chase.name.as_str()), (1000, "chase"));
         assert_eq!(chase.full_name, "Chase Y");
         assert!(chase.admin);
         assert_eq!(chase.groups, ["chase", "admins"]);

@@ -11,14 +11,18 @@
 //! own gives while the command runs (ADR 0567, [`Typing`]); its output and
 //! its error output, two pipes admind reads
 //! apart; and the relay, whose closing hangs the command up, which admind
-//! keeps open until the command has ended or ran out of time. Anything
-//! else runs in the person's worker (`run`), as the person, whose input is
-//! the same.
+//! keeps open until the command has ended or ran out of time. A change that
+//! starts or ends a person's own programs, as a container's is, runs
+//! through authd's `console-run` in the same way, as the person, in their
+//! resource domain (ADR 1150). Anything else runs in the person's worker
+//! (`run`), as the person, whose input is the same.
 //!
 //! A command's output is kept up to 1 MiB, and its error output up to 64
 //! KiB; what comes after is read and dropped, so the command never blocks
 //! on a full pipe. At most 32 elevated commands run at once, every session
-//! and token together.
+//! and token together, and 8 of one person's own ([`Pool`]), at most 24 of
+//! everyone's own together. Those take none of the 32: whoever is not an
+//! administrator cannot keep one waiting.
 //!
 //! An MCP client's read as an administrator ([`checked_read`], ADR 0691)
 //! has the same four descriptors and the same place among the 32, and
@@ -26,10 +30,12 @@
 //! the read.
 //!
 //! A long action's command runs the same way, as a task
-//! ([`tasks`](super::tasks), ADR 0516): [`start`] gives it its descriptors
-//! and its place among the 32, and the task reads its output as it comes,
+//! ([`tasks`](super::tasks), ADR 0516): it waits for its place, [`start`]
+//! gives it its descriptors, and the task reads its output as it comes,
 //! without the time limit of a short command.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::{ErrorKind, PipeWriter, Write, pipe};
 use std::os::fd::{AsFd, OwnedFd};
@@ -45,14 +51,16 @@ use tokio::net::unix::pipe::{Receiver, Sender};
 use tokio::task::JoinHandle;
 
 use super::actions::secret::INPUT_MAX;
-use super::actions::{Prepared, Secret};
+use super::actions::{Prepared, Runs, Secret};
 use super::authd::{self, Asked};
 use super::errors::{Attempt, Failure, Kind, refusal};
 use super::link::{CallError, Link};
 use super::shared::Shared;
 
-/// The most elevated commands that run at once.
-const ELEVATED_MAX: usize = 32;
+/// The most of one person's own commands that authd runs at once. Everyone's
+/// together are at most [`request::CONSOLE_RUNS_MAX`], past which authd
+/// refuses one.
+const OWN_MAX: usize = 8;
 
 /// The most of a command's output that is kept, and of its error output.
 pub const OUTPUT_MAX: usize = 1 << 20;
@@ -76,25 +84,117 @@ pub struct Ran {
     pub errors: String,
 }
 
-/// A place among the elevated commands that run at once, given back when
+/// Whose commands a command that authd runs is counted among, and so whom
+/// it runs as.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Pool {
+    /// The administrators', which run as root: every session's and token's
+    /// together.
+    Administrators,
+    /// The ones that this person runs as themselves (ADR 1150).
+    Person(String),
+}
+
+impl Pool {
+    /// The pool of an action that `runs` as it says, asked for by `who`.
+    pub fn of(runs: Runs, who: &str) -> Pool {
+        match runs {
+            Runs::InSession => Pool::Person(who.to_string()),
+            Runs::AsAdministrator | Runs::AsThePerson => Pool::Administrators,
+        }
+    }
+
+    /// Whether its commands are a person's own.
+    pub fn is_person(&self) -> bool {
+        matches!(self, Pool::Person(_))
+    }
+
+    /// The most of its commands that run at once.
+    fn most(&self) -> usize {
+        match self {
+            Pool::Administrators => request::CONSOLE_ELEVATED_MAX,
+            Pool::Person(_) => OWN_MAX,
+        }
+    }
+
+    /// The refusal of a command when as many of its pool's run as may.
+    fn full(&self) -> Failure {
+        let why = match self {
+            Pool::Administrators => "too many elevated commands at once",
+            Pool::Person(_) => "too many of your own commands at once",
+        };
+        Failure::wait(why, 1)
+    }
+}
+
+/// The refusal of a person's own command when everyone's take all the places
+/// there are for them.
+fn everyones_full() -> Failure {
+    Failure::wait("too many people's own commands at once", 1)
+}
+
+/// How many of each pool's commands run.
+#[derive(Debug, Default)]
+pub struct Places(RefCell<HashMap<Pool, usize>>);
+
+impl Places {
+    /// Whether fewer of `pool`'s commands run than may.
+    pub fn has_room(&self, pool: &Pool) -> bool {
+        self.0.borrow().get(pool).is_none_or(|running| *running < pool.most())
+    }
+
+    /// How many people's own commands run, everyone's together.
+    fn people(&self) -> usize {
+        let places = self.0.borrow();
+        let own = places.iter().filter(|(pool, _)| pool.is_person());
+        own.map(|(_, running)| running).sum()
+    }
+
+    /// Whether none of any pool's runs, for the tests.
+    #[cfg(test)]
+    pub fn all_given_back(&self) -> bool {
+        self.0.borrow().is_empty()
+    }
+}
+
+/// A place among the commands of a pool that run at once, given back when
 /// it goes.
-pub struct Place<'a>(&'a Shared);
+pub struct Place<'a> {
+    shared: &'a Shared,
+    pool: Pool,
+}
 
 impl<'a> Place<'a> {
-    /// A place, if one is free.
-    pub fn take(shared: &'a Shared) -> Option<Place<'a>> {
-        let running = shared.elevating.get();
-        (running < ELEVATED_MAX).then(|| {
-            shared.elevating.set(running + 1);
-            Place(shared)
-        })
+    /// A place among `pool`'s.
+    ///
+    /// # Errors
+    ///
+    /// ADM-105 when none is free.
+    pub fn take(shared: &'a Shared, pool: &Pool) -> Result<Place<'a>, Failure> {
+        if !shared.places.has_room(pool) {
+            return Err(pool.full());
+        }
+        if pool.is_person() && shared.places.people() >= request::CONSOLE_RUNS_MAX {
+            return Err(everyones_full());
+        }
+        *shared.places.0.borrow_mut().entry(pool.clone()).or_default() += 1;
+        Ok(Place { shared, pool: pool.clone() })
     }
 }
 
 impl Drop for Place<'_> {
     fn drop(&mut self) {
-        self.0.elevating.set(self.0.elevating.get().saturating_sub(1));
-        self.0.tasks.place_given_back();
+        let mut places = self.shared.places.0.borrow_mut();
+        // A pool with none left goes, so that one is not kept for each
+        // person who ever ran a command.
+        if let Some(running) = places.get_mut(&self.pool) {
+            *running -= 1;
+            if *running == 0 {
+                places.remove(&self.pool);
+            }
+        }
+        drop(places);
+        self.shared.tasks.place_given_back();
     }
 }
 
@@ -113,13 +213,50 @@ pub async fn elevated(
     input: Option<&Secret>,
     limit: Duration,
 ) -> Result<Ran, Failure> {
-    let _place = Place::take(shared)
-        .ok_or_else(|| Failure::wait("too many elevated commands at once", 1))?;
-    start(shared, by, argv, input).await?.finish(limit).await
+    placed(shared, &Pool::Administrators, by, argv, input, limit).await
 }
 
-/// A command authd has started as an administrator: what admind holds of
-/// it until it ends. The caller holds the [`Place`] it runs in.
+/// Runs `argv` as `person`, whose session or token `by` is, in their
+/// resource domain (ADR 1150), with `input` on its standard input, waiting
+/// `limit` for it to end.
+///
+/// # Errors
+///
+/// As [`elevated`], but for a locked session, which runs it too; ADM-105
+/// when 8 of the person's or 24 of everyone's own run already.
+pub async fn in_session(
+    shared: &Shared,
+    person: &str,
+    by: Elevator,
+    argv: &[String],
+    input: Option<&Secret>,
+    limit: Duration,
+) -> Result<Ran, Failure> {
+    placed(shared, &Pool::Person(person.to_string()), by, argv, input, limit).await
+}
+
+/// Runs `argv` in a place of `pool`'s, and gives the place back.
+async fn placed(
+    shared: &Shared,
+    pool: &Pool,
+    by: Elevator,
+    argv: &[String],
+    input: Option<&Secret>,
+    limit: Duration,
+) -> Result<Ran, Failure> {
+    // A place that has just come free is for the task that waits for it,
+    // which takes it when it is next run: commands that do not wait would
+    // otherwise keep it from ever starting.
+    let places = &shared.places;
+    if pool.is_person() && places.has_room(pool) && shared.tasks.next(pool, places).is_some() {
+        return Err(everyones_full());
+    }
+    let _place = Place::take(shared, pool)?;
+    start(shared, pool, by, argv, input).await?.finish(limit).await
+}
+
+/// A command authd has started for admind: what admind holds of it until
+/// it ends. The caller holds the [`Place`] it runs in.
 pub struct Started {
     /// What the command writes to its standard output.
     pub output: Receiver,
@@ -135,9 +272,10 @@ pub struct Started {
     pub typing: Typing,
 }
 
-/// Has authd run `argv` as an administrator by `by`'s right, with its four
-/// descriptors from admind, and gives what admind holds of it. Its input
-/// holds `input`, and then ends. The caller has a [`Place`] for it.
+/// Has authd run `argv` by `by`'s right, as an administrator or as the
+/// person, as `pool` says, with its four descriptors from admind, and gives
+/// what admind holds of it. Its input holds `input`, and then ends. The
+/// caller has a [`Place`] of the pool's for it.
 ///
 /// # Errors
 ///
@@ -145,17 +283,22 @@ pub struct Started {
 /// is not one), ADM-111 when authd is silent.
 pub async fn start(
     shared: &Shared,
+    pool: &Pool,
     by: Elevator,
     argv: &[String],
     input: Option<&Secret>,
 ) -> Result<Started, Failure> {
     let command = argv.iter().map(|word| word.as_bytes().to_vec()).collect();
-    started(shared, Console::Elevate { by, language: Vec::new(), command }, input).await
+    let language = Vec::new();
+    let console = match pool {
+        Pool::Administrators => Console::Elevate { by, language, command },
+        Pool::Person(_) => Console::Run { by, language, command },
+    };
+    started(shared, console, input).await
 }
 
-/// Asks authd `console`, which starts a command as an administrator
-/// with four descriptors from admind, and gives what admind holds of the
-/// command.
+/// Asks authd `console`, which starts a command with four descriptors from
+/// admind, and gives what admind holds of the command.
 async fn started(
     shared: &Shared,
     console: Console,
@@ -201,8 +344,8 @@ pub async fn checked_read(
     arguments: &Value,
     limit: Duration,
 ) -> Result<Ran, Failure> {
-    let _place = Place::take(shared)
-        .ok_or_else(|| Failure::wait("too many elevated commands at once", 1))?;
+    let pool = Pool::Administrators;
+    let _place = Place::take(shared, &pool)?;
     let console = Console::ClientRead {
         token: credential.to_vec(),
         action: action.to_string(),
@@ -428,7 +571,8 @@ pub async fn read_up_to(mut pipe: Receiver, max: usize) -> std::io::Result<Vec<u
 
 /// The API's answer for `prepared`, which ran as `ran`: a read's JSON as
 /// its command printed it, a change's `{done, changed, output}` with the
-/// `changed` it is given (ADR 0515), or ADM-123 with the command's own
+/// `changed` it is given (ADR 0515), and the JSON of a command that says
+/// itself what it changed as `answer` (ADR 1150), or ADM-123 with the command's own
 /// words.
 ///
 /// # Errors
@@ -463,7 +607,24 @@ pub fn answer(prepared: &Prepared, ran: &Ran, changed: bool) -> Result<Value, Fa
         return serde_json::from_str(&ran.output).map_err(|_| not_json());
     }
     let lines: Vec<&str> = ran.output.lines().take(LINES_MAX).collect();
-    Ok(json!({ "done": true, "changed": changed, "output": lines }))
+    let mut answer = json!({ "done": true, "changed": changed, "output": lines });
+    if action.changed_from_answer()
+        && let Ok(said) = serde_json::from_str::<Value>(ran.output.trim())
+    {
+        answer["answer"] = said;
+    }
+    Ok(answer)
+}
+
+/// Whether a change whose command says so itself
+/// ([`Action::CHANGED_FROM_ANSWER`](crate::admind::actions::Action::CHANGED_FROM_ANSWER))
+/// changed anything: the `changed` field of `output`, its answer. True when
+/// it does not say, as for a change that compares nothing.
+pub fn answer_changed(output: &str) -> bool {
+    serde_json::from_str::<Value>(output.trim())
+        .ok()
+        .and_then(|answer| answer.get("changed")?.as_bool())
+        .unwrap_or(true)
 }
 
 /// What the journal says of how a command ended, when it was run: its
@@ -566,13 +727,14 @@ mod tests {
     fn at_most_32_elevated_commands_run_at_once_and_a_place_is_given_back() {
         let console = Console::new("run-places", std::sync::Arc::new(|_, _| Vec::new()));
         let shared = &*console.shared;
-        let held: Vec<Place<'_>> =
-            (0..ELEVATED_MAX).map(|_| Place::take(shared).unwrap()).collect();
-        assert!(Place::take(shared).is_none());
+        let held: Vec<Place<'_>> = (0..request::CONSOLE_ELEVATED_MAX)
+            .map(|_| Place::take(shared, &Pool::Administrators).unwrap())
+            .collect();
+        assert!(Place::take(shared, &Pool::Administrators).is_err());
         drop(held);
-        assert_eq!(shared.elevating.get(), 0);
-        assert!(Place::take(shared).is_some());
-        assert_eq!(shared.elevating.get(), 0);
+        assert!(shared.places.all_given_back());
+        assert!(Place::take(shared, &Pool::Administrators).is_ok());
+        assert!(shared.places.all_given_back());
     }
 
     #[test]

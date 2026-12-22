@@ -5,6 +5,7 @@ use std::cell::{Cell, RefCell};
 use std::os::unix::fs::PermissionsExt;
 
 use super::*;
+use crate::admind::reader::Audience;
 use crate::admind::store::changes::{FileChange, NewChange};
 use crate::cert::fixtures::Scratch;
 use crate::util::fail_with;
@@ -93,6 +94,7 @@ impl Machine {
                 task: None,
                 note: None,
                 files: &files,
+                audience: Audience::default(),
             })
             .ok()
     }
@@ -176,6 +178,7 @@ fn a_service_file_and_its_override_ask_spark_nothing_and_say_when_it_is_read() {
             task: None,
             note: None,
             files: &files,
+            audience: Audience::default(),
         })
         .unwrap();
     let (done, said) = machine.put_back(id, "unreachable");
@@ -286,6 +289,7 @@ fn a_change_of_both_files_puts_both_to_use_once_each() {
             task: None,
             note: None,
             files: &files,
+            audience: Audience::default(),
         })
         .unwrap();
     let (done, said) = machine.put_back(id, "ok: x\n");
@@ -414,6 +418,7 @@ fn each_service_of_the_bundle_files_is_asked_once_and_its_answer_is_said() {
             task: None,
             note: None,
             files: &files,
+            audience: Audience::default(),
         })
         .unwrap();
     let (done, said) = machine.put_back(id, "ok: asked to reload\n");
@@ -497,6 +502,7 @@ fn a_change_that_is_not_there_or_cannot_be_put_back_writes_nothing() {
             task: None,
             note: None,
             files: &files,
+            audience: Audience::default(),
         })
         .unwrap();
     let (done, said) = machine.put_back(id, "");
@@ -531,6 +537,7 @@ fn a_path_that_is_not_absolute_or_climbs_out_is_refused_before_anything_is_writt
                 task: None,
                 note: None,
                 files: &files,
+                audience: Audience::default(),
             })
             .unwrap();
         let failed = machine.put_back(id, "").0.unwrap_err();

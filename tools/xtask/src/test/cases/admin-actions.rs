@@ -404,7 +404,7 @@ fn actions_of(list: &Value) -> Result<Vec<Action>, String> {
         }
         let admin = match row["runs"].as_str() {
             Some("as-administrator") => true,
-            Some("as-the-person") => false,
+            Some("as-the-person" | "in-session") => false,
             _ => return Err(format!("{id} says no one runs it: {}", row["runs"])),
         };
         let route = row["tests"]["route"]
@@ -595,6 +595,12 @@ fn seen(document: &Value, name: &str) -> Result<Seen, String> {
 ///   guest, started from a USB stick, has none of: sysupdate ends with its
 ///   own words, ADM-123, 422. `admin-updates` reads them on an installed
 ///   system.
+/// - The reads of a person's own containers and of the machine's need
+///   Podman, an app this guest has not installed: CTR-101, 422.
+///   `admin-containers` installs it, and reads each.
+/// - `service.container` and `service.container-flaws` read a service that
+///   runs a container, of which this guest has none: CTR-103, 422.
+///   `admin-containers` adds one, and reads it.
 fn may_refuse(id: &str) -> &'static [(u16, &'static str)] {
     match id {
         "checks.last" | "metrics.usage" | "metrics.around" | "service.usage" | "storage.usage" => {
@@ -617,6 +623,10 @@ fn may_refuse(id: &str) -> &'static [(u16, &'static str)] {
         "apps.show" | "updates.slots" => &[(422, "ADM-123")],
         "apps.sheet" => &[(422, "APP-101"), (422, "APP-103")],
         "reports.redact" => &[(422, "RPT-101")],
+        "service.container" | "service.container-flaws" => &[(422, "CTR-103")],
+        id if id.starts_with("containers.") || id.starts_with("containers-machine.") => {
+            &[(422, "CTR-101")]
+        }
         _ => &[],
     }
 }
@@ -884,11 +894,13 @@ fn tokens(vm: &mut Vm, test: &mut Test) -> Result<(), String> {
     line("ci-all", "*")?;
 
     // The first read and the first change of the services, and a read of
-    // another area.
+    // another area that works in this guest.
     let actions = test.actions.clone();
     let read = actions.iter().find(|action| action.area == "services" && !action.changes);
     let change = actions.iter().find(|action| action.area == "services" && action.changes);
-    let other = actions.iter().find(|action| action.area != "services" && !action.changes);
+    let other = actions.iter().find(|action| {
+        action.area != "services" && !action.changes && may_refuse(&action.id).is_empty()
+    });
     let (Some(read), Some(change), Some(other)) = (read, change, other) else {
         return Err("the list has no read and no change in services, or no read in another area".into());
     };
@@ -951,6 +963,10 @@ fn tokens(vm: &mut Vm, test: &mut Test) -> Result<(), String> {
 /// POST /api/1/show gives each action's command, and admin show prints it.
 fn commands_are_shown(vm: &mut Vm, test: &mut Test) -> Result<(), String> {
     let mut problems = Problems::default();
+    // Each action's ID with the line that shows it, and then the commands
+    // the route gives, in the same order.
+    let mut lines = Vec::new();
+    let mut given = Vec::new();
     for action in test.actions.clone() {
         let id = &action.id;
         let body = json!({"action": id, "args": action.args});
@@ -971,17 +987,51 @@ fn commands_are_shown(vm: &mut Vm, test: &mut Test) -> Result<(), String> {
             line.push(' ');
             line.push_str(&word);
         }
-        let typed = test.pane.output(vm, &line)?;
-        let printed = command_of_show(&typed);
+        lines.push(line);
+        given.push((action.id, command));
+    }
+
+    let mut printed = Vec::new();
+    for several in typed_together(&lines) {
+        let typed = test.pane.output(vm, &format!("{{ {}; }}", several.join(&format!("; echo {NEXT}; "))))?;
+        let parts: Vec<String> = typed.split(NEXT).map(str::to_string).collect();
+        if parts.len() != several.len() {
+            return Err(format!("{} lines of admin show printed {} parts: {typed:?}", several.len(), parts.len()));
+        }
+        printed.extend(parts);
+    }
+    for ((id, command), typed) in given.into_iter().zip(&printed) {
+        let printed = command_of_show(typed);
         if printed != Some(command.as_str()) {
             problems.note(
                 &format!("{id} shown by admin show"),
                 Err(format!("it prints {printed:?} under Command, and the route gives {command:?}")),
             );
         }
-        test.commands.insert(id.clone(), command);
+        test.commands.insert(id, command);
     }
     problems.end("the shown commands")
+}
+
+/// What stands between what two commands of one typed line print.
+const NEXT: &str = "@next@";
+
+/// `lines` in groups to type as one line each, of at most 8 commands and
+/// about 600 characters: a line for each of some hundreds of actions, with
+/// a connection to the host for each, takes 20 minutes.
+fn typed_together(lines: &[String]) -> Vec<Vec<&str>> {
+    let mut groups: Vec<Vec<&str>> = Vec::new();
+    for line in lines {
+        match groups.last_mut() {
+            Some(group)
+                if group.len() < 8 && group.iter().map(|l| l.len()).sum::<usize>() + line.len() < 600 =>
+            {
+                group.push(line);
+            }
+            _ => groups.push(vec![line]),
+        }
+    }
+    groups
 }
 
 /// A read's shown command, typed in alice's pane, prints what the route
@@ -1116,7 +1166,9 @@ fn own_changes(vm: &mut Vm, test: &mut Test) -> Result<(), String> {
 
 /// The changes of the services: the route, its undo, and the command.
 fn service_changes(vm: &mut Vm, test: &mut Test) -> Result<(), String> {
-    let changes: Vec<Action> = test.actions.iter().filter(|a| a.changes && a.area == "services").cloned().collect();
+    // Those of a container's service are `admin-containers`' to call.
+    let ours = |action: &&Action| action.changes && action.area == "services" && action.route == ROUTE;
+    let changes: Vec<Action> = test.actions.iter().filter(ours).cloned().collect();
     let Some(first) = changes.first() else { return Err("the list has no change in services".into()) };
     let name = first.args["name"].as_str().ok_or("a change in services has no name")?.to_string();
     let original = test.settled(&name, None)?;
@@ -1522,6 +1574,18 @@ mod tests {
              "path": "/api/1/services/{name}/restart",
              "examples": {"good": [{"name": "diskhealth"}], "undo": null}},
         ])
+    }
+
+    #[test]
+    fn lines_are_typed_a_few_together() {
+        let short: Vec<String> = (0..17).map(|n| format!("admin show a{n}")).collect();
+        let groups = typed_together(&short);
+        assert_eq!(groups.iter().map(Vec::len).collect::<Vec<_>>(), [8, 8, 1]);
+        assert_eq!(groups.concat(), short);
+        // A long line stands alone, and is not left out.
+        let long = ["a".repeat(700), "b".into(), "c".repeat(599)];
+        assert_eq!(typed_together(&long).iter().map(Vec::len).collect::<Vec<_>>(), [1, 1, 1]);
+        assert!(typed_together(&[]).is_empty());
     }
 
     #[test]

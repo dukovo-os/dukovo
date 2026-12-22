@@ -61,6 +61,7 @@ test('the pages a person may see are rows, with their children and sections, and
     'Your account', 'Your account › Display', 'Your account › Time zone', 'Your account › Second step', 'Your account › API tokens',
     'Terminal', 'Terminal › Sessions', 'Terminal › Terminal settings', 'Terminal › Terminal keys',
     'Services', 'Services › Scheduled tasks',
+    'Containers', 'Containers › Images', 'Containers › Networks', 'Containers › Volumes', 'Containers › Secrets',
     'Apps', 'Certificates', 'Security', 'AI clients', 'Hardware', 'Server', 'Updates', 'Report a problem', 'Alerts',
     'Add an app', 'Websites', 'Databases',
   ]);
@@ -109,7 +110,7 @@ test('whether an address is a page that is registered and that this person may s
 
 test('each action admind lists is a row, with who runs it and an icon of its area', () => {
   const rows = actionRows(ACTIONS);
-  assert.equal(rows.length, 279);
+  assert.equal(rows.length, 369);
   const restart = rows.find((one) => one.key === 'action:service.restart');
   assert.deepEqual(restart, {
     key: 'action:service.restart', kind: 'action', group: ACTIONS_GROUP, title: 'Restart a service', detail: '',
@@ -123,6 +124,8 @@ test('each action admind lists is a row, with who runs it and an icon of its are
   assert.equal(rows.find((one) => one.key === 'action:console.about').icon, 'info');
   assert.equal(rows.find((one) => one.key === 'action:metrics.now').icon, 'reliability');
   assert.equal(rows.find((one) => one.key === 'action:databases.add').icon, 'db');
+  assert.equal(rows.find((one) => one.key === 'action:containers-machine.stop').icon, 'containers');
+  assert.equal(rows.find((one) => one.key === 'action:containers.stop').elevated, false);
   assert.deepEqual(rows.filter((one) => one.icon === 'code').map((one) => one.key), [], 'each area admind has has its own icon');
   const all = rows.find((one) => one.key === 'action:logs.read-all');
   assert.deepEqual([all.icon, all.change, all.elevated], ['logs', false, true]);
@@ -303,7 +306,7 @@ test('filters keep what a provider says, and a phrase is an action that has the 
   assert.ok(titles(find(made, 'kind:action nginx')).includes('Restart nginx'));
   assert.deepEqual(titles(find(made, 'kind:certificate')), ['this-machine']);
   assert.deepEqual(titles(find(made, 'kind:page overview')), ['Overview']);
-  assert.deepEqual(titles(find(made, 'kind:action renew')), ['Renew this-machine', 'Renew a certificate']);
+  assert.deepEqual(titles(find(made, 'kind:action renew')).slice(0, 2), ['Renew this-machine', 'Renew a certificate']);
   assert.deepEqual(find(made, 'state:').length, find(made, '').length, 'a filter with no value filters nothing');
   assert.equal(find(made, 'state:failed overview').length, 0, 'a page has no state');
 });
@@ -347,7 +350,7 @@ test('with nothing typed the recent rows are a group of their own, first; with s
   const made = index();
   applyRecent(made.rows, ['thing:service:nginx', 'page:/account']);
   // The list is cut at fifty rows, and the actions are more than that.
-  const empty = groupResults(made, find(made, '', 400), '');
+  const empty = groupResults(made, find(made, '', made.rows.length), '');
   assert.deepEqual(empty.map((group) => group.label), [RECENT_GROUP, 'Actions', 'Services', 'Certificates', 'Settings and pages']);
   assert.deepEqual(titles(empty[0].results), ['nginx', 'Your account'], 'in the order they were used');
   assert.equal(empty.find((group) => group.label === 'Services').results.some((one) => one.row.title === 'nginx'), false, 'and not twice');

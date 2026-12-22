@@ -16,7 +16,7 @@ const HER_OTHER: &str = "s-alice-2";
 /// A pane of terminal `terminal` on a new pseudo-terminal.
 fn pane(id: u32, terminal: u32, admin: Option<&str>) -> Pane {
     let (master, _terminal) = pty::open(80, 24).unwrap();
-    let shell = Shell { master, process: 4242, tty: "pts/9".into() };
+    let shell = Shell { runs: Runs::Shell, master, process: 4242, tty: "pts/9".into() };
     Pane::new(id, terminal, admin.map(str::to_string), shell, 80, 24, 1000)
 }
 
@@ -387,7 +387,7 @@ fn hung_up(terminal: &OwnedFd) -> bool {
 fn a_locked_sessions_panes_are_held_open_until_their_shells_are_ended() {
     let mut terminals = world();
     let (master, shell_side) = pty::open(80, 24).unwrap();
-    let shell = Shell { master, process: 4242, tty: "pts/9".into() };
+    let shell = Shell { runs: Runs::Shell, master, process: 4242, tty: "pts/9".into() };
     terminals.add_pane(Pane::new(3, 1, Some(HERS.into()), shell, 80, 24, 1000));
     let held = terminals.close_admin_panes(HERS, Why::Locked);
     assert_eq!(held.iter().map(|pane| pane.id).collect::<Vec<_>>(), [3]);

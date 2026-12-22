@@ -5,13 +5,19 @@
 //! and what each file was before and after, by its SHA-256. The text of
 //! those versions is in [`versions`](super::versions).
 
-use rusqlite::{OptionalExtension, Row, params};
+use rusqlite::{OptionalExtension, Row, named_params, params};
 use serde::{Deserialize, Serialize};
 
-use super::{Error, Result, Store};
+use super::{Error, Result, Store, readable};
+use crate::admind::reader::{Audience, Reader};
 
-/// The most rows the journal keeps: the newest.
+/// The most rows for everyone that the journal keeps: the newest.
 pub const ROWS_MAX: i64 = 10_000;
+
+/// The most private rows it keeps of each account: the newest. They are
+/// apart from the others, so that no one's own commands push out what was
+/// done to the machine.
+pub const PRIVATE_ROWS_MAX: i64 = 1_000;
 
 /// What a file was before a change or after it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -84,6 +90,8 @@ pub struct NewChange<'a> {
     pub note: Option<&'a str>,
     /// The files it named or changed.
     pub files: &'a [FileChange],
+    /// Who reads it.
+    pub audience: Audience,
 }
 
 /// A row of the journal.
@@ -112,6 +120,9 @@ pub struct Change {
     pub files: Vec<FileChange>,
     /// Who marked a hand edit seen, and when.
     pub seen: Option<Marked>,
+    /// Who reads it, which is not said with it.
+    #[serde(skip)]
+    pub audience: Audience,
 }
 
 /// Who marked a row seen, and when.
@@ -137,7 +148,8 @@ pub enum Marking {
 }
 
 /// The columns of a row, in the order [`Change::read`] takes them.
-const COLUMNS: &str = "id, at, who, how, action, argv, status, task, note, files, seen_by, seen_at";
+const COLUMNS: &str = "id, at, who, how, action, argv, status, task, note, files, seen_by, \
+                       seen_at, uid, private";
 
 impl Change {
     /// Whether it is a change made by hand.
@@ -169,6 +181,7 @@ impl Change {
             note: row.get(8)?,
             files,
             seen,
+            audience: Audience { uid: row.get(12)?, private: row.get(13)? },
         })
     }
 }
@@ -186,8 +199,9 @@ pub fn from_json<T: serde::de::DeserializeOwned>(at: usize, text: &str) -> rusql
 }
 
 impl Store {
-    /// Adds `change` to the journal, and gives its number. Rows past the
-    /// newest [`ROWS_MAX`] are forgotten.
+    /// Adds `change` to the journal, and gives its number. The rows for
+    /// everyone past the newest [`ROWS_MAX`] are forgotten, and the
+    /// account's private ones past its newest [`PRIVATE_ROWS_MAX`].
     ///
     /// # Errors
     ///
@@ -197,8 +211,9 @@ impl Store {
         let files = to_json(&change.files)?;
         self.atomically(|| {
             self.conn.execute(
-                "INSERT INTO changes (at, who, how, action, argv, status, task, note, files)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                "INSERT INTO changes
+                     (at, who, how, action, argv, status, task, note, files, uid, private)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
                 params![
                     change.at,
                     change.who,
@@ -208,26 +223,63 @@ impl Store {
                     change.status,
                     change.task,
                     change.note,
-                    files
+                    files,
+                    change.audience.uid,
+                    change.audience.private,
                 ],
             )?;
             let id = self.conn.last_insert_rowid();
-            self.conn.execute("DELETE FROM changes WHERE id <= ?1", [id - ROWS_MAX])?;
+            self.forget_changes(id, change.audience)?;
             Ok(id)
         })
     }
 
-    /// The rows made at Unix time `since` or later, newest first, at most
-    /// `limit` of them.
+    /// Forgets the rows that the row `newest`, just added for `audience`,
+    /// is one too many for.
+    fn forget_changes(&self, newest: i64, audience: Audience) -> Result<()> {
+        // The numbers begin at 1, so a kind of rows is no more than the
+        // newest number, and until then there is nothing to count.
+        if audience.private {
+            if newest > PRIVATE_ROWS_MAX {
+                self.conn.execute(
+                    "DELETE FROM changes WHERE private = 1 AND uid IS ?1 AND id <= (
+                         SELECT id FROM changes WHERE private = 1 AND uid IS ?1
+                         ORDER BY id DESC LIMIT 1 OFFSET ?2)",
+                    params![audience.uid, PRIVATE_ROWS_MAX],
+                )?;
+            }
+        } else if newest > ROWS_MAX {
+            self.conn.execute(
+                "DELETE FROM changes WHERE private = 0 AND id <= (
+                     SELECT id FROM changes WHERE private = 0
+                     ORDER BY id DESC LIMIT 1 OFFSET ?1)",
+                [ROWS_MAX],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// The rows made at Unix time `since` or later that `reader` reads,
+    /// newest first, at most `limit`.
     ///
     /// # Errors
     ///
     /// If the store fails, or a row does not read.
-    pub fn changes(&self, since: i64, limit: usize) -> Result<Vec<Change>> {
+    pub fn changes(&self, since: i64, limit: usize, reader: Reader) -> Result<Vec<Change>> {
         let mut query = self.conn.prepare(&format!(
-            "SELECT {COLUMNS} FROM changes WHERE at >= ?1 ORDER BY id DESC LIMIT ?2"
+            "SELECT {COLUMNS} FROM changes WHERE at >= :since AND {}
+             ORDER BY id DESC LIMIT :limit",
+            readable("changes")
         ))?;
-        let rows = query.query_map(params![since, limit as i64], Change::read)?;
+        let rows = query.query_map(
+            named_params! {
+                ":since": since,
+                ":admin": reader.is_admin(),
+                ":uid": reader.uid(),
+                ":limit": i64::try_from(limit).unwrap_or(i64::MAX),
+            },
+            Change::read,
+        )?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 

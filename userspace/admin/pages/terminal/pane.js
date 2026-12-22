@@ -16,7 +16,7 @@ import { h } from '../../dom.js';
 import { menu } from '../../shell/menus.js';
 import { Renderer } from './render.js';
 import { Screen } from './term/screen.js';
-import { fitOf } from './workspace-model.js';
+import { fitOf, targetWords } from './workspace-model.js';
 
 const encoder = new TextEncoder();
 
@@ -42,9 +42,12 @@ export class Pane {
 
   #keyFile = null;
 
-  /** `info` is `{id, terminal, admin, cols, rows}`; `settings` is what `configure` takes. */
+  /** `info` is `{id, terminal, admin, cols, rows, container, devbox}`; `settings` is what `configure` takes. */
   constructor(info, on, settings) {
     Object.assign(this, { id: info.id, terminal: info.terminal, admin: info.admin, on });
+    // What admind started the pane in, or null for the person's own shell.
+    const { container, devbox } = info;
+    this.target = (container && { container }) || (devbox && { devbox }) || null;
     this.screen = new Screen({
       cols: info.cols, rows: info.rows, scrollback: settings.scrollback, onBell: () => on.bell(this), onTitle: (title) => { this.title.textContent = title; },
     });
@@ -84,9 +87,11 @@ export class Pane {
 
   /** Names the pane for a screen reader and its head. */
   label({ title, index, count }) {
-    this.element.setAttribute('aria-label', `Pane ${index + 1} of ${count}: ${title}${this.admin ? ', administrator' : ''}`);
+    // A pane in a container is named for it, whatever its terminal is called.
+    const shown = this.target ? targetWords(this.target) : title;
+    this.element.setAttribute('aria-label', `Pane ${index + 1} of ${count}: ${shown}${this.admin ? ', administrator' : ''}`);
     this.input.setAttribute('aria-label', `Terminal input, pane ${index + 1}`);
-    this.name.textContent = `${title} \u00b7 ${index + 1}`;
+    this.name.textContent = `${shown} \u00b7 ${index + 1}`;
   }
 
   /**

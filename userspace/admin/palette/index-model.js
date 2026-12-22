@@ -41,6 +41,7 @@ const AREA_ICONS = {
   snapshots: 'snapshots', backups: 'snapshots', move: 'server', accounts: 'accounts', account: 'accounts',
   ssh: 'security', private: 'security', alerts: 'bell', apps: 'apps', websites: 'globe', databases: 'db',
   hardware: 'hardware', updates: 'updates', reports: 'report', power: 'power', machine: 'server',
+  containers: 'containers', 'containers-machine': 'containers',
 };
 
 // How a state word is drawn: the board's `st` tones.

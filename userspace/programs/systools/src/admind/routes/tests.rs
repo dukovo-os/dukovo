@@ -31,6 +31,7 @@ mod follow;
 mod fuzz;
 mod mcp;
 mod once;
+mod own;
 mod restarts;
 mod secrets;
 mod signed_in;
@@ -165,9 +166,9 @@ fn probe_answer(name: &str, calls: &Calls) -> Value {
     json!({ "status": status, "output": format!("{output}\n"), "errors": errors })
 }
 
-/// What the test authd answers: six accounts that sign in, as
+/// What the test authd answers: seven accounts that sign in, as
 /// `chase` (an administrator), `alice` (who has a second step), `eve`
-/// (who needs to add one), `dave` (who is not an administrator), `frank`
+/// (who needs to add one), `dave` and `carol` (who are not administrators), `frank`
 /// (who is to choose a new password) and `gina` (who has a second step
 /// and is to choose one after it), with the password `right`, and chase
 /// with `elsewhere` too, which starts another authd session, as a second
@@ -193,6 +194,7 @@ fn script(calls: Calls) -> Arc<fixture::Script> {
                 ("dave", "right") => vec!["ok done 0a0b04".into()],
                 ("frank", "right") => vec!["ok new-password 0a0b05".into()],
                 ("gina", "right") => vec!["ok step 0a0b06 app".into()],
+                ("carol", "right") => vec!["ok done 0a0b07".into()],
                 ("bob", "right") => no("bob may not use the web console"),
                 _ => no(WRONG_PASSWORD),
             },
@@ -250,7 +252,8 @@ fn script(calls: Calls) -> Arc<fixture::Script> {
                 (owner, name) => vec![format!("ok {owner} {name} https * 1900000000")],
             },
             "client-read" => client_read(asked, fds, &calls),
-            "elevate" => elevated(asked, fds, &calls),
+            "elevate" => started("elevate", asked, fds, &calls),
+            "run" => started("own", asked, fds, &calls),
             "terminal" => shell(asked, fds, &calls),
             "follow" => follow(asked, fds, &follows),
             "follow-end" => {
@@ -338,7 +341,8 @@ fn token_answer(hex: &str) -> Option<&'static str> {
     }
 }
 
-/// The test authd's elevated command, whose four descriptors are its
+/// The command that the test authd starts, as an administrator or as the
+/// person in their session, whose four descriptors are its
 /// input, its output, its error output and its relay. `.../locked` is
 /// refused as a locked session's; a token's command for `guarded` is
 /// refused as authd refuses one its scopes do not name; `broken` fails
@@ -347,15 +351,16 @@ fn token_answer(hex: &str) -> Option<&'static str> {
 /// command asked for JSON `{"ran": WORDS}`, and ends well; `lab-unlock`,
 /// `lab-key` and `lab-peers` print JSON, and so do `changes bisect
 /// --status --json`, that no search runs, and `lab-search`, that one does.
-/// The command is noted in `calls`
-/// as a call of `elevate`, so that a test sees it among the worker's, and
+/// `lab-own steady --json` answers that it changed nothing, and for any
+/// other name that it did. The command is noted in `calls`
+/// as a call of `noted`, so that a test sees it among the worker's, and
 /// what it read on its input, if anything, as a call of `elevate-input`:
 /// admind has written it, and closed the pipe, before it asks authd.
-fn elevated(asked: &Asked, mut fds: Vec<OwnedFd>, calls: &Calls) -> Vec<String> {
+fn started(noted: &str, asked: &Asked, mut fds: Vec<OwnedFd>, calls: &Calls) -> Vec<String> {
     use std::io::{Read, Write};
     let fields: Vec<String> = (0..asked.fields.len()).map(|at| asked.text(at)).collect();
     let command = &fields[fields.iter().position(|field| field == "--").unwrap() + 1..];
-    calls.lock().unwrap().push(("elevate".into(), json!(command)));
+    calls.lock().unwrap().push((noted.into(), json!(command)));
     let mut input = String::new();
     std::fs::File::from(fds[0].try_clone().unwrap()).read_to_string(&mut input).unwrap();
     if !input.is_empty() {
@@ -372,6 +377,11 @@ fn elevated(asked: &Asked, mut fds: Vec<OwnedFd>, calls: &Calls) -> Vec<String> 
     if command.get(1).is_some_and(|word| word == "broken") {
         errors.write_all(b"starting broken\nbroken.conf did not load (SVC-104)\n").unwrap();
         return vec!["ok 4321".into(), "ended 256".into()];
+    }
+    if command[0] == "lab-own" {
+        let changed = command[1] != "steady";
+        output.write_all(format!("{}\n", json!({ "changed": changed })).as_bytes()).unwrap();
+        return vec!["ok 4321".into(), "ended 0".into()];
     }
     if command[0] == "lab-log" {
         output.write_all(b"{\"n\": 1}\n\n{\"n\": 2}\n").unwrap();
@@ -480,8 +490,11 @@ fn end_follows(follows: &Follows, which: impl Fn(&str, i32) -> bool) -> bool {
     follows.len() < before
 }
 
-/// The test authd's follow of the log, on the two pipes that came with
-/// the request. The service `failing` writes two lines of errors and ends
+/// The test authd's follow, on the two pipes that came with the request.
+/// Of containers it writes what they use and a line of a log, and for the
+/// one named `stops` that it stopped; the one named `old` has a log of the
+/// old lines asked for, a KiB each, and 130 written after, and stops. Of the
+/// log, the service `failing` writes two lines of errors and ends
 /// at once; `many` writes 150 records in a breath; anything else writes a
 /// record, a line that is not JSON and another record. Each but `failing`
 /// then keeps its pipes until it is ended.
@@ -492,7 +505,10 @@ fn follow(asked: &Asked, fds: Vec<OwnedFd>, follows: &Follows) -> Vec<String> {
     };
     let (mut output, mut errors) = (std::fs::File::from(output), std::fs::File::from(errors));
     let process = NEXT_FOLLOW.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let service = asked.text(2);
+    // The service of the log's records, or the container.
+    let service = asked.text(3);
+    let old = asked.text(6).parse().unwrap_or(0);
+    let containers = asked.text(1) == "containers";
     if service == "failing" {
         errors.write_all(b"log: reading the log\nlog: logd is not running\n").unwrap();
         return vec![format!("ok {process}")];
@@ -503,6 +519,19 @@ fn follow(asked: &Asked, fds: Vec<OwnedFd>, follows: &Follows) -> Vec<String> {
         if service == "many" {
             let lines: Vec<String> = (0..150).map(|n| format!("{{\"n\": {n}}}\n")).collect();
             let _ = output.write_all(lines.concat().as_bytes());
+        } else if service == "old" {
+            for n in 0..old + 130 {
+                let line = json!({ "kind": "line", "n": n, "text": "x".repeat(1024) });
+                let _ = writeln!(output, "{line}");
+            }
+            let _ = output.write_all(b"{\"kind\":\"ended\",\"why\":\"stopped\"}\n");
+        } else if containers {
+            let _ = output.write_all(
+                b"{\"kind\":\"stats\",\"rows\":[]}\n{\"kind\":\"line\",\"text\":\"hello\"}\n",
+            );
+            if service == "stops" {
+                let _ = output.write_all(b"{\"kind\":\"ended\",\"why\":\"stopped\"}\n");
+            }
         } else {
             let _ = output.write_all(b"{\"n\": 1}\nnot json\n{ \"n\": 2 }\n");
         }
@@ -794,10 +823,11 @@ fn every_route_is_found_by_its_own_verb_and_no_other_and_no_route_is_in_the_tabl
             Route::ClientAreas,
             Route::ClientRequests,
             Route::ClientHistory,
+            Route::ContainersFollow,
         ];
         assert_eq!(entry.verb == Verb::Get, reads.contains(&entry.route), "{}", entry.path);
     }
-    assert_eq!(TABLE.len(), 66 + usize::from(cfg!(feature = "lab")));
+    assert_eq!(TABLE.len(), 67 + usize::from(cfg!(feature = "lab")));
     // The MCP server takes a POST and nothing else, and nothing under it.
     assert!(matches!(lookup(Verb::Get, MCP), Lookup::WrongVerb));
     assert!(
@@ -2328,7 +2358,7 @@ fn the_lab_route_runs_a_command_for_an_unlocked_session_and_gives_its_output_and
         assert_eq!((locked.status, locked.error().as_str()), (403, "ADM-106"));
         let none = send(&world, run(json!([]))).await;
         assert_eq!(none.error(), "ADM-108");
-        assert_eq!(world.console.shared.elevating.get(), 0);
+        assert!(world.console.shared.places.all_given_back());
         // The route is for a session that is not limited to a second step.
         let eve = sign_in(&world, "eve").await;
         let body = json!({ "command": ["/system/commands/echo"] });

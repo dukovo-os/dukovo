@@ -10,7 +10,7 @@
 import { get, post } from '../../api.js';
 import { h, icon } from '../../dom.js';
 import { menu } from '../../shell/menus.js';
-import { onUnlockChange, setUnlockSeconds, unlockMinutes } from '../../unlock.js';
+import { onUnlockChange, unlockMinutes } from '../../unlock.js';
 import { kept as shown } from './kept.js';
 import { Pane } from './pane.js';
 import { statusWords } from './reconnect-model.js';
@@ -75,7 +75,7 @@ export class Workspace {
       output: (pane, bytes) => this.output(pane, bytes),
       focus: (pane) => this.focusChanged(pane),
       keys: () => this.keys,
-      extend: () => this.extend(),
+      extend: () => this.asides('extend'),
       said: (words) => words && this.view?.notice(words, { kind: 'info' }),
     };
     this.socket = openSocket({
@@ -234,13 +234,15 @@ export class Workspace {
     this.socket.detach(pane.id);
   }
 
-  // A pane that ended: it goes at once when the program ended or someone ended it, else it stays with the words that say why.
+  // A pane that ended: it goes at once when the program ended or someone ended it, else it stays with the words that say why. A shell in a container stays, to be opened again.
   paneEnded(pane, message) {
     pane.attached = false;
     shown.panes.delete(pane.id);
     const terminal = this.terminals.find((one) => one.id === pane.terminal);
-    if (!closesAtOnce(message.why) && terminal) {
+    const shell = pane.target !== null && message.why === 'exited';
+    if ((shell || !closesAtOnce(message.why)) && terminal) {
       pane.end(endedWords(message.why, message.status));
+      if (shell) this.shells().then((shells) => shells.ended(this, pane));
       const old = this.ghosts.get(pane.terminal) ?? { ...terminal, panes: [] };
       this.ghosts.set(pane.terminal, { ...old, panes: [...old.panes, ...terminal.panes.filter((one) => one.id === pane.id)] });
     }
@@ -251,17 +253,7 @@ export class Workspace {
     this.status = status;
     this.drawStatus();
     if (status.state === 'open') this.later();
-    else if (status.refused && status.attempt === 1) this.explain();
-  }
-
-  // A browser hides why a socket was refused: admind's own answer to the list says it.
-  async explain() {
-    try {
-      const { sockets } = await get(API);
-      if (sockets && sockets.open >= sockets.most) this.view?.notice(`This browser has the Terminal open in ${sockets.open} tabs, as many as it may. Close one.`, { kind: 'warn' });
-    } catch (error) {
-      this.view?.problem(error);
-    }
+    else if (status.refused && status.attempt === 1) this.asides('explain');
   }
 
   // ---- what the person does ----
@@ -272,29 +264,33 @@ export class Workspace {
     return { cols: pane?.screen.cols ?? 80, rows: pane?.screen.rows ?? 24 };
   }
 
-  async newTerminal({ admin = false } = {}) {
+  // Shells in containers and devboxes, read when one is first asked for.
+  shells() {
+    return import('./shells.js');
+  }
+
+  /** Opens a tab with the person's own shell, or one in `target` (`targetOf`'s); true when it opened. */
+  async newTerminal({ admin = false, target = null } = {}) {
+    if (target && !(await (await this.shells()).mayOpen(this, target))) return false;
     try {
-      const { terminal } = await post(API, { ...this.room(), admin, keep_days: this.prefs['keep-days'] });
+      const { terminal } = await post(API, {
+        ...this.room(), admin, keep_days: this.prefs['keep-days'], ...target,
+      });
       this.current = terminal.id;
       await this.opened(terminal);
+      return true;
     } catch (error) {
-      this.view?.problem(error, { retry: () => this.newTerminal({ admin }) });
+      this.view?.problem(error, { retry: () => this.newTerminal({ admin, target }) });
+      return false;
     }
   }
 
-  async split(direction) {
+  /** Splits the terminal shown; the new pane runs what `from`, the pane split, runs. */
+  async split(direction, from = this.panes.get(this.focused)) {
     const terminal = this.terminal;
     if (!terminal) return this.newTerminal();
     if (terminal.panes.length >= 4) return this.view.notice('A terminal has 4 panes at most.', { kind: 'info' });
-    try {
-      const splits = await this.needSplits();
-      await splits.flush(this);
-      const layout = splits.layoutForSplit(terminal.layout, terminal.panes.length, direction);
-      await this.opened((await post(`${API}/${terminal.id}/panes`, { ...this.room(), layout })).terminal);
-    } catch (error) {
-      this.view?.problem(error);
-    }
-    return undefined;
+    return (await this.needSplits()).splitPane(this, direction, from);
   }
 
   // A new pane or terminal is listed, shown and given focus.
@@ -450,13 +446,9 @@ export class Workspace {
     }
   }
 
-  // Reset to 15 min, in the head of an administrator pane that is about to end.
-  async extend() {
-    try {
-      setUnlockSeconds((await post('/api/1/unlock/extend')).unlock_seconds);
-    } catch (error) {
-      this.view?.notice(error.title, { kind: 'warn' });
-    }
+  // What is seldom asked of the workspace is read when it first is.
+  async asides(name) {
+    return (await import('./asides.js'))[name](this);
   }
 
   // The key bar is shown on a phone and behind the Keys button elsewhere; its buttons are made the first time.
@@ -464,17 +456,7 @@ export class Workspace {
     const on = this.phone || this.keysOn === true;
     this.dom.keys.hidden = !on;
     this.keysButton.setAttribute('aria-pressed', String(this.keysOn === true));
-    if (!on || !this.dom || this.dom.keys.children.length > 0) return;
-    const module = await import('./keybar.js');
-    this.keys ??= new module.KeyBar();
-    if (!this.dom) return;
-    this.syncKeys = module.fillKeys(this.dom.keys, this.keys, {
-      press: (bytes) => this.panes.get(this.focused)?.send(bytes),
-      modes: () => this.panes.get(this.focused)?.screen,
-      refocus: () => this.panes.get(this.focused)?.focus(),
-    });
-    // A key of the keyboard spends a waiting Ctrl or Alt in the pane: the bar shows it.
-    this.keys.changed = this.syncKeys;
+    if (on && this.dom.keys.children.length === 0) (await import('./keybar.js')).mountKeys(this);
   }
 
   toggleKeys() {
@@ -508,8 +490,8 @@ export class Workspace {
       { label: 'Paste', onSelect: () => pane.paste() },
       { label: 'Clear the scrollback', onSelect: () => pane.clearScrollback() },
       { separator: true },
-      { label: 'Split right', onSelect: () => this.split('right') },
-      { label: 'Split down', onSelect: () => this.split('down') },
+      { label: 'Split right', onSelect: () => this.split('right', pane) },
+      { label: 'Split down', onSelect: () => this.split('down', pane) },
       { separator: true },
       { label: pane.ended ? 'Close this pane' : 'End this pane', onSelect: () => this.endPane(pane) },
     ];
@@ -594,17 +576,7 @@ export class Workspace {
     for (const pane of panes) pane.renderer.refresh();
     this.adminWords();
     second.hidden = !(this.phone && panes.length > 1);
-    second.replaceChildren(...panes.map((pane, i) => button({
-      role: 'tab',
-      class: 'tr-tab-name',
-      'aria-selected': String(i === index),
-      tabindex: i === index ? '0' : '-1',
-      onclick: () => {
-        this.focused = pane.id;
-        this.draw();
-        pane.focus();
-      },
-    }, `Pane ${i + 1}`)));
+    if (panes.length > 1) this.splits.paneTabs(this, second, panes, index);
     requestAnimationFrame(() => this.fit());
     return undefined;
   }

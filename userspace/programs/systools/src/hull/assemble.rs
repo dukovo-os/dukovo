@@ -1473,7 +1473,10 @@ pub struct Made {
 /// Makes `process` in a container, as the keeper makes process 1 and
 /// each process of `exec`: a process in the container's domain, joined to
 /// its spaces, set up, with the view as its root, linuxd's endpoint, and
-/// `descriptors` as its own, not run. It belongs to the caller and ends
+/// `descriptors` as its own, not run. One with a terminal leads a session
+/// of its own there once it runs, as runc's does, so that Ctrl+C and a new
+/// window size reach what runs in it and a shell has job control (ADR
+/// 1158); one without stays in the caller's. It belongs to the caller and ends
 /// with it (radix-process(2)). A process that cannot be made goes with
 /// its capability.
 ///
@@ -1509,6 +1512,11 @@ fn set_up(
     sys.join(child, joined.numbers)?;
     join_spaces(sys, child, joined)?;
     prepare(sys, child, process, filter)?;
+    if process.terminal
+        && let Some(&(terminal, _)) = descriptors.iter().find(|&&(_, number)| number == 0)
+    {
+        sys.join(child, terminal)?;
+    }
     give_objects(sys, child, joined, descriptors)?;
     // Read before the exec, while the process cannot have ended.
     let machine = sys.number(child)?;

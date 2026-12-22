@@ -5,10 +5,11 @@ use std::os::unix::fs::PermissionsExt;
 
 use serde_json::json;
 
-use super::changes::{FileChange, Marking, NewChange, ROWS_MAX, Seen};
-use super::tasks::{LOG_MAX, State};
+use super::changes::{FileChange, Marking, NewChange, PRIVATE_ROWS_MAX, ROWS_MAX, Seen};
+use super::tasks::{KEPT_EACH, LOG_MAX, State, Task};
 use super::versions::{Limits, sha256};
 use super::*;
+use crate::admind::reader::{Audience, Reader};
 use crate::cert::fixtures::Scratch;
 
 /// A text, as a file's side of a change.
@@ -28,6 +29,7 @@ fn console_change<'a>(who: &'a str, files: &'a [FileChange]) -> NewChange<'a> {
         task: None,
         note: None,
         files,
+        audience: Audience::default(),
     }
 }
 
@@ -117,6 +119,46 @@ fn each_schema_version_is_applied_whole_or_not_at_all() {
     assert_eq!(tables, ["b"]);
 }
 
+/// Bob's own, by his account's number.
+const BOBS: Audience = Audience { uid: Some(1001), private: true };
+
+#[test]
+fn the_schema_a_release_had_is_as_it_was() {
+    // The files that release made are at it, and are never brought to an
+    // edited one.
+    let released = sha256(VERSION_1.join(";\n").as_bytes());
+    assert_eq!(released, "234e3a768695ac3a9e49744f3157c1add37fc8393871bffa5f87d18f437c4965");
+}
+
+#[test]
+fn a_store_of_version_1_keeps_its_rows_for_everyone() {
+    let folder = Scratch::new("store-version-1");
+    let path = folder.0.join("store.db");
+    let mut conn = Connection::open(&path).unwrap();
+    migrate(&mut conn, &SCHEMA[..1]).unwrap();
+    conn.execute_batch(
+        "INSERT INTO changes (at, who, how, action, files)
+             VALUES (5, 'alice', 'console', 'service.enable', '[]');
+         INSERT INTO tasks (action, args, argv, who, how, started, state, ended)
+             VALUES ('lab.long', '{}', '[]', 'alice', 'console', 5, 'done', 6);",
+    )
+    .unwrap();
+    drop(conn);
+    let store = Store::open(&path).unwrap();
+    assert_eq!(store.schema_version().unwrap(), SCHEMA.len());
+    for reader in [Reader::Administrator, Reader::Person(Some(1001)), Reader::Person(None)] {
+        let changes = store.changes(0, 10, reader).unwrap();
+        assert_eq!((changes.len(), changes[0].who.as_str()), (1, "alice"));
+        assert_eq!(changes[0].audience, Audience::default());
+        let tasks = store.tasks(0, 10, reader, None).unwrap();
+        assert_eq!((tasks.len(), tasks[0].audience), (1, Audience::default()));
+    }
+    // What is added is by the second version, beside them.
+    store.add_change(&NewChange { audience: BOBS, ..console_change("bob", &[]) }).unwrap();
+    assert_eq!(store.changes(0, 10, Reader::Person(Some(1001))).unwrap().len(), 2);
+    assert_eq!(store.changes(0, 10, Reader::Person(Some(1002))).unwrap().len(), 1);
+}
+
 #[test]
 fn a_reader_opens_the_file_while_admind_has_it_and_cannot_write() {
     let folder = Scratch::new("store-reader");
@@ -151,7 +193,7 @@ fn a_transaction_keeps_all_its_calls_or_none() {
         Err(Error::new("no"))
     });
     assert!(failed.is_err());
-    assert!(store.changes(0, 10).unwrap().is_empty());
+    assert!(store.changes(0, 10, Reader::Administrator).unwrap().is_empty());
     store
         .atomically(|| {
             store.add_change(&console_change("alice", &[]))?;
@@ -159,7 +201,7 @@ fn a_transaction_keeps_all_its_calls_or_none() {
             store.atomically(|| store.add_change(&console_change("bob", &[])))
         })
         .unwrap();
-    assert_eq!(store.changes(0, 10).unwrap().len(), 2);
+    assert_eq!(store.changes(0, 10, Reader::Administrator).unwrap().len(), 2);
 }
 
 #[test]
@@ -288,6 +330,7 @@ fn a_row_of_the_journal_reads_back_as_it_was_written() {
             task: Some(7),
             note: Some("it did not end"),
             files: &files,
+            audience: Audience::default(),
         })
         .unwrap();
     let row = store.change(id).unwrap().unwrap();
@@ -333,11 +376,11 @@ fn the_journal_lists_the_newest_first_from_a_time_and_up_to_a_limit() {
         row.at = at;
         store.add_change(&row).unwrap();
     }
-    let all = store.changes(0, 10).unwrap();
+    let all = store.changes(0, 10, Reader::Administrator).unwrap();
     assert_eq!(all.iter().map(|row| row.at).collect::<Vec<_>>(), [400, 300, 200, 100]);
-    let recent = store.changes(250, 10).unwrap();
+    let recent = store.changes(250, 10, Reader::Administrator).unwrap();
     assert_eq!(recent.iter().map(|row| row.at).collect::<Vec<_>>(), [400, 300]);
-    let limited = store.changes(0, 3).unwrap();
+    let limited = store.changes(0, 3, Reader::Administrator).unwrap();
     assert_eq!(limited.iter().map(|row| row.at).collect::<Vec<_>>(), [400, 300, 200]);
 }
 
@@ -352,10 +395,52 @@ fn the_journal_keeps_the_newest_rows_only() {
             Ok(())
         })
         .unwrap();
-    let all = store.changes(0, 20_000).unwrap();
+    let all = store.changes(0, 20_000, Reader::Administrator).unwrap();
     assert_eq!(all.len() as i64, ROWS_MAX);
     assert_eq!(all[0].id, ROWS_MAX + 5);
     assert_eq!(all.last().unwrap().id, 6);
+}
+
+#[test]
+fn the_private_rows_are_their_account_s_and_do_not_use_up_another_s_list() {
+    let store = Store::in_memory();
+    let add =
+        |audience| store.add_change(&NewChange { audience, ..console_change("bob", &[]) }).unwrap();
+    let everyones = add(Audience { uid: Some(1001), private: false });
+    let bobs = add(BOBS);
+    let carols = add(Audience { uid: Some(1005), private: true });
+    let no_one_s = add(Audience { uid: None, private: true });
+    let ids = |reader, limit| -> Vec<i64> {
+        store.changes(0, limit, reader).unwrap().iter().map(|row| row.id).collect()
+    };
+    assert_eq!(ids(Reader::Administrator, 10), [no_one_s, carols, bobs, everyones]);
+    assert_eq!(ids(Reader::Person(Some(1001)), 10), [bobs, everyones]);
+    assert_eq!(ids(Reader::Person(Some(1005)), 1), [carols]);
+    // One whose account is not known has no rows of their own.
+    assert_eq!(ids(Reader::Person(None), 1), [everyones]);
+}
+
+#[test]
+fn an_account_s_private_rows_push_out_its_own_alone() {
+    let store = Store::in_memory();
+    let private =
+        |uid| NewChange { audience: Audience { uid, private: true }, ..console_change("bob", &[]) };
+    let everyones = store.add_change(&console_change("alice", &[])).unwrap();
+    let carols = store.add_change(&private(Some(1005))).unwrap();
+    store
+        .atomically(|| {
+            for _ in 0..PRIVATE_ROWS_MAX + 5 {
+                store.add_change(&private(Some(1001)))?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    let all = store.changes(0, 20_000, Reader::Administrator).unwrap();
+    let bobs = all.iter().filter(|row| row.audience == BOBS).count();
+    assert_eq!(bobs as i64, PRIVATE_ROWS_MAX);
+    // The newest of his stay, and the others' rows with them.
+    assert_eq!(all[bobs - 1].id, carols + 6);
+    assert_eq!(all[bobs..].iter().map(|row| row.id).collect::<Vec<_>>(), [carols, everyones]);
 }
 
 #[test]
@@ -378,12 +463,34 @@ fn a_hand_edit_is_marked_seen_once_and_nothing_else_is() {
     assert!(store.change(hand).unwrap().unwrap().by_hand());
 }
 
-/// The arguments of a task the tests make.
+/// Adds a task of alice's for `action`, which `audience` reads.
+fn add_task(store: &Store, action: &str, audience: Audience, started: i64) -> i64 {
+    let task = Task {
+        id: 0,
+        action: action.into(),
+        args: json!({ "seconds": 20 }),
+        argv: vec!["admin".into(), "lab".into()],
+        who: "alice".into(),
+        how: "console".into(),
+        started,
+        state: State::Waiting,
+        step: 0,
+        steps: 0,
+        words: String::new(),
+        percent: None,
+        ended: None,
+        status: None,
+        note: None,
+        log: Vec::new(),
+        changed: None,
+        audience,
+    };
+    store.add_task(&task).unwrap()
+}
+
+/// Adds a task everyone reads.
 fn new_task(store: &Store, started: i64) -> i64 {
-    let argv = ["admin".to_string(), "lab".into()];
-    store
-        .add_task("lab.long", &json!({ "seconds": 20 }), &argv, "alice", "console", started)
-        .unwrap()
+    add_task(store, "lab.long", Audience::default(), started)
 }
 
 #[test]
@@ -440,11 +547,17 @@ fn the_list_has_what_waits_or_runs_and_what_ended_lately() {
     let mut task = store.task(running).unwrap().unwrap();
     task.state = State::Running;
     store.save_task(&task).unwrap();
-    let ids =
-        |since| store.tasks(since, 10).unwrap().iter().map(|task| task.id).collect::<Vec<_>>();
+    let ids = |since| {
+        store
+            .tasks(since, 10, Reader::Administrator, None)
+            .unwrap()
+            .iter()
+            .map(|task| task.id)
+            .collect::<Vec<_>>()
+    };
     assert_eq!(ids(500), [waiting, running, recent]);
     assert_eq!(ids(0), [waiting, running, recent, old]);
-    assert_eq!(store.tasks(0, 2).unwrap().len(), 2);
+    assert_eq!(store.tasks(0, 2, Reader::Administrator, None).unwrap().len(), 2);
 }
 
 #[test]
@@ -484,4 +597,46 @@ fn a_task_is_forgotten_30_days_after_it_ended() {
     assert_eq!(store.task(old).unwrap(), None);
     assert!(store.task(young).unwrap().is_some());
     assert!(store.task(running).unwrap().is_some());
+}
+
+#[test]
+fn an_account_keeps_the_last_200_of_its_tasks_to_end() {
+    let store = Store::in_memory();
+    let add = |audience| add_task(&store, "lab.long", audience, 1);
+    let end = |id: i64, at: i64| {
+        let mut task = store.task(id).unwrap().unwrap();
+        (task.state, task.ended) = (State::Done, Some(at));
+        store.save_task(&task).unwrap();
+    };
+    let (long, waiting) = (add(BOBS), add(BOBS));
+    let carols = add(Audience { uid: Some(1005), private: true });
+    end(carols, 1);
+    let ids: Vec<i64> = (0..KEPT_EACH).map(|_| add(BOBS)).collect();
+    for (at, id) in ids.iter().enumerate() {
+        end(*id, 10 + at as i64);
+    }
+    // The first to be asked for is the last to end, and the first of the
+    // others to end goes.
+    end(long, 1_000);
+    assert!(store.task(long).unwrap().is_some());
+    assert!(store.task(ids[0]).unwrap().is_none());
+    assert!(store.task(ids[1]).unwrap().is_some());
+    // What waits is not counted, nor is another account's.
+    assert!(store.task(waiting).unwrap().is_some() && store.task(carols).unwrap().is_some());
+}
+
+#[test]
+fn a_list_of_tasks_has_those_its_reader_reads_of_the_actions_asked_for() {
+    let store = Store::in_memory();
+    let add = |action: &str, audience| add_task(&store, action, audience, 1);
+    let everyones = add("lab.long", Audience { uid: Some(1001), private: false });
+    let bobs = add("own.long", BOBS);
+    let ids = |reader, limit, actions: Option<&[&str]>| -> Vec<i64> {
+        store.tasks(0, limit, reader, actions).unwrap().iter().map(|task| task.id).collect()
+    };
+    let (bob, carol) = (Reader::Person(Some(1001)), Reader::Person(Some(1005)));
+    assert_eq!(ids(bob, 10, None), [bobs, everyones]);
+    assert_eq!(ids(carol, 1, None), [everyones]);
+    assert_eq!(ids(bob, 1, Some(&["lab.long", "x.y"])), [everyones]);
+    assert_eq!(ids(Reader::Administrator, 10, Some(&[])), [0; 0]);
 }

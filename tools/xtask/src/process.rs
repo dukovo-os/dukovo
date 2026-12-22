@@ -148,16 +148,20 @@ pub fn at_once<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> 
 }
 
 /// The arguments every download with curl starts with: HTTPS alone, an
-/// HTTP error taken as a failure, and five more tries, ten seconds apart,
+/// HTTP error taken as a failure, 20 seconds to connect (a host that does
+/// not answer is otherwise waited for as long as the kernel tries, over
+/// two minutes for each try), and five more tries, ten seconds apart,
 /// after any failure. `--retry` alone tries again only after the few
 /// answers curl takes for a passing fault (408, 429, 500, 502, 503 and
 /// 504), not after others a host gives while it recovers, such as the 618
 /// that GitHub's release downloads answered for hours.
-pub const CURL_DOWNLOAD: [&str; 9] = [
+pub const CURL_DOWNLOAD: [&str; 11] = [
     "--proto",
     "=https",
     "--tlsv1.2",
     "-fsSL",
+    "--connect-timeout",
+    "20",
     "--retry",
     "5",
     "--retry-all-errors",

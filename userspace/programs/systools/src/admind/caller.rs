@@ -22,6 +22,9 @@
 //! It is told apart here, and is taken at `/mcp` alone, as an API token is
 //! taken everywhere but there: [`Bearer`]. A client's reads as its owner
 //! run in a worker kept among the tokens' ([`Holder`]).
+//!
+//! Who asks for a change, by a session or by a token, is an [`Asker`], from
+//! which the tasks and the journal say whose it is.
 
 use std::collections::HashMap;
 use std::net::IpAddr;
@@ -31,12 +34,15 @@ use accounts::console::Console;
 use accounts::request::Answer;
 use http::header::{self, HeaderMap, HeaderValue};
 
+use super::actions::Registered;
 use super::authd;
 use super::errors::{Failure, Kind};
 use super::link::{self, Link};
 use super::reach;
+use super::reader::Audience;
 use super::scopes::Scopes;
 use super::shared::Shared;
+use super::who::{self, Account};
 
 /// The longest token admind passes on: `dkv_`, an account's name of up
 /// to 32 bytes, `_` and 64 hex digits fit with room.
@@ -126,6 +132,32 @@ fn of_bearer(value: &[u8]) -> Option<&[u8]> {
     let (scheme, rest) = value.split_at_checked(6)?;
     let apart = rest.first().is_none_or(|&byte| byte == b' ');
     (scheme.eq_ignore_ascii_case(b"bearer") && apart).then(|| rest.trim_ascii_start())
+}
+
+/// Who asks for a change, as the journal names them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Asker {
+    /// The person: the session's, or the token's owner.
+    pub who: String,
+    /// Their account's number when they asked, if the account files have
+    /// it.
+    pub uid: Option<u32>,
+    /// `console`, `token NAME`, or `client NAME of OWNER` for a change an
+    /// administrator approved for an MCP client.
+    pub how: String,
+}
+
+impl Asker {
+    /// The person whose account is `name`, who asks `how`.
+    pub fn of(shared: &Shared, name: &str, how: String) -> Asker {
+        let uid = who::read(&shared.accounts, Account::Name(name)).ok().map(|who| who.uid);
+        Asker { who: name.to_string(), uid, how }
+    }
+
+    /// Who reads what they have `action` do.
+    pub fn audience(&self, action: &dyn Registered) -> Audience {
+        Audience { uid: self.uid, private: action.private() }
+    }
 }
 
 /// A request made with a token, as authd answered for it.

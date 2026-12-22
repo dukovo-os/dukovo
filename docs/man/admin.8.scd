@@ -193,18 +193,27 @@ administrator's inside *elevate*(8).
 	administrator when its command needs root, such as the whole log
 	(ADR 0518), and always asks its command for JSON. A change runs as an administrator, through
 	*authd*(8), as *elevate*(8) does, for an unlocked session of an
-	administrator or a token whose owner is one.
+	administrator or a token whose owner is one. A change to the person's
+	own account or files runs as the person, and so does one to their own
+	containers, which *authd*(8) starts in the person's resource domain
+	(*in-session*, ADR 1150), with no unlock. The list shows both as *the
+	person*.
 
 	With *--json* it prints one JSON value, the list as *GET /api/1/actions*
 	answers it: an array with an object for each action, with *id*,
-	*title*, *area*, *changes*, *method*, *path*, *runs* (*as-the-person*
-	or *as-administrator*), *long* (whether it runs as a task), *compares*
-	(whether a change's *changed* is found by comparing what it moves
-	before and after it, and false for a read), *errors* (the error IDs its
+	*title*, *area*, *changes*, *method*, *path*, *runs* (*as-the-person*,
+	*in-session* or *as-administrator*), *long* (whether it runs as a
+	task), *compares* (whether a change's *changed* says if something
+	moved, found by comparing what it moves before and after it or, for
+	the containers' changes, by the command's own answer; false for a
+	read), *errors* (the error IDs its
 	command can end a line with), *tests* (the five tests that cover it),
 	*input* (the JSON Schema of the arguments it takes) and *examples*.
 	The area is also the scope a token needs: *services* for all of the
-	area, *services:read* for reading it.
+	area, *services:read* for reading it. Containers have two areas:
+	*containers*, the person's own, and *containers-machine*, the
+	machine's, whose reads run as an administrator too and so need the
+	area itself, not its reading alone.
 
 	*examples* is an object with *good*, a list of arguments that work on a
 	machine as it is installed, which a test or a script can try, and
@@ -254,6 +263,20 @@ administrator's inside *elevate*(8).
 
 	Files
 	none
+	```
+
+	The command of a change to a container of the person's own has no
+	*elevate*, and that of the machine's has it:
+
+	```
+	$ admin show containers.stop name=web
+	Command
+	containers stop web --json
+	...
+	$ admin show containers-machine.stop name=web
+	Command
+	elevate containers stop web --json
+	...
 	```
 
 *reach* [*private* | *any*]
@@ -478,7 +501,8 @@ administrator's inside *elevate*(8).
 	*console*, *private*, *security* and *ssh*. A client reads them and
 	is never offered their changes, whatever its scopes. No client is
 	offered an action that takes or shows a password, a key or a token,
-	or one that takes a document.
+	or one that takes a document, or a change to a person's own account,
+	files or containers.
 
 	_name_ is 1 to 32 of *a* to *z*, *0* to *9* and *-*, and not *add*,
 	*list*, *remove* or *help*. The client lasts _n_ days, 1 to 366, 90

@@ -53,10 +53,14 @@ function itemOf(step) {
       state.textContent = STATES[kind];
       line.textContent = words;
     },
-    /** Marks the step failed, says what stands and moves the focus to the message. */
-    fail() {
+    /**
+     * Marks the step failed, says what stands and moves the focus to the
+     * message. `unknown` is a step that may have done its work, of which
+     * nothing can be said to stand.
+     */
+    fail(unknown) {
       item.show('failed');
-      if (step.words?.stands) {
+      if (step.words?.stands && !unknown) {
         stands.textContent = step.words.stands;
         stands.hidden = false;
       }
@@ -135,7 +139,7 @@ async function runOne(view, step, item) {
     if (item.problem.children.length === 0) {
       fill(item.problem, h('p', { class: 'msg' }, icon('warn'), h('span', {}, ran.lost ? LOST_ANSWER : 'It did not start, so nothing was changed.')));
     }
-    return { ok: false };
+    return { ok: false, unknown: ran.lost === true };
   }
   let answer = ran.result;
   if (step.wait === 'task' && typeof ran.task === 'number') {
@@ -143,7 +147,8 @@ async function runOne(view, step, item) {
     if (answer === null) return { ok: false, answer };
     if (answer.state !== 'done') {
       view.problem(taskFailure(step, answer), { slot: item.problem, buttons: [h('button', { class: 'btn small', type: 'button', onclick: () => view.openTask(ran.task) }, 'Open the task')] });
-      return { ok: false, answer };
+      // A task that was stopped, by a person or a restart of the console, may have got anywhere.
+      return { ok: false, answer, unknown: answer.state === 'stopped' };
     }
   }
   if (step.ok && !step.ok(answer)) {
@@ -163,10 +168,11 @@ async function runOne(view, step, item) {
  * error, and `stands`, what stands when this step fails.
  *
  * Gives `{element, finished}`: the list, and a promise of `{done, failed,
- * answers, left}`: whether every step is done, the index of the one that
- * failed or null, each step's answer (a task as it ended; none after the
- * failure) and whether the page was left first. No step is run after a
- * failure.
+ * answers, left, unknown}`: whether every step is done, the index of the one
+ * that failed or null, each step's answer (a task as it ended; none after the
+ * failure), whether the page was left first, and whether the failed step's
+ * end is not known. No step is run after a failure, and a step's `stands` is
+ * not said when its end is not known.
  */
 export function runSteps(view, steps) {
   const items = steps.map(itemOf);
@@ -179,9 +185,11 @@ export function runSteps(view, steps) {
       if (view.signal.aborted) return { done: false, failed: null, answers, left: true };
       answers.push(outcome.answer);
       if (!outcome.ok) {
-        items[at].fail();
+        items[at].fail(outcome.unknown);
         items.slice(at + 1).forEach((item) => item.show('skipped'));
-        return { done: false, failed: at, answers, left: false };
+        return {
+          done: false, failed: at, answers, left: false, unknown: outcome.unknown === true,
+        };
       }
       items[at].show('done', outcome.line);
     }

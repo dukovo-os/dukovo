@@ -185,14 +185,14 @@ test('closing the request while the stream is open ends it as aborted, and nothi
 });
 
 test('a stream that is refused says why, in admind\'s words, with the wait it asks for', async () => {
-  const many = { error: { id: 'ADM-134', title: 'The console follows as many logs as it may', detail: 'Eight are being followed.', fix: 'Try again in a moment.' } };
+  const many = { error: { id: 'ADM-134', title: 'The console has as many follows as it may', detail: 'It has 16 follows already.', fix: 'Try again in a moment.' } };
   const result = await openFollow({ path: '/p', on() {}, fetcher: refusedWith(429, many, { 'Retry-After': '30' }) });
   assert.equal(result.reason, 'refused');
   assert.ok(result.error instanceof ApiError);
   assert.equal(result.error.id, 'ADM-134');
   assert.equal(result.error.status, 429);
   assert.equal(result.error.retryAfter, 30);
-  assert.equal(result.error.title, 'The console follows as many logs as it may');
+  assert.equal(result.error.title, 'The console has as many follows as it may');
   assert.equal(result.error.fix, 'Try again in a moment.');
 });
 

@@ -62,7 +62,7 @@ pub const USAGE: &str = "Usage: hull [--root DIR] [--log FILE] [--log-format tex
           [--no-subreaper] [--no-pivot] [--no-new-keyring] [--lsm-profile P]
           [--lsm-mount-context C] ID
   image unpack LAYOUT[:TAG] DIR
-  image flaws IMAGE|FOLDER [--json] [--refresh] [--osv FILE] [--service NAME]
+  image flaws IMAGE|FOLDER [--json] [--refresh|--kept] [--osv FILE] [--service NAME]
   layer create DIR [--parent PARENT]
   layer apply DIR
   layer remove DIR
@@ -180,6 +180,17 @@ pub struct Global {
     pub rootless: Rootless,
 }
 
+/// Whether `image flaws` fetches OSV's list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fetch {
+    /// When the copy kept is a day old, or there is none.
+    WhenOld,
+    /// Always: `--refresh`.
+    Always,
+    /// Never: `--kept`, the copy kept whatever its age.
+    Never,
+}
+
 /// What `image flaws` takes.
 #[derive(Debug, PartialEq, Eq)]
 pub struct ImageFlaws {
@@ -187,8 +198,8 @@ pub struct ImageFlaws {
     pub target: String,
     /// `--json`.
     pub json: bool,
-    /// `--refresh`: fetch OSV's list even if a copy is under a day old.
-    pub refresh: bool,
+    /// `--refresh` or `--kept`.
+    pub fetch: Fetch,
     /// `--osv`: OSV's zip to read, instead of the copy kept or fetched.
     pub osv: Option<String>,
     /// `--service`: the container service whose store holds the image.
@@ -1146,12 +1157,19 @@ fn layer(args: &mut Args) -> Result<LayerCommand, Fail> {
 
 /// `image flaws`'s options and its one operand.
 fn image_flaws(args: &mut Args) -> Result<ImageFlaws, Fail> {
-    let (mut json, mut refresh, mut osv, mut service) = (false, false, None, None);
+    let (mut json, mut osv, mut service) = (false, None, None);
+    let mut fetch = Fetch::WhenOld;
     let mut operands = Vec::new();
     while let Some(arg) = args.next()? {
         match arg {
             Arg::Long(long) if long == "json" => json = true,
-            Arg::Long(long) if long == "refresh" => refresh = true,
+            Arg::Long(long) if long == "refresh" || long == "kept" => {
+                let asked = if long == "kept" { Fetch::Never } else { Fetch::Always };
+                if fetch != Fetch::WhenOld && fetch != asked {
+                    return Err(wrong("image flaws takes --refresh or --kept, not both"));
+                }
+                fetch = asked;
+            }
             Arg::Long(long) if long == "osv" => osv = Some(args.text()?),
             Arg::Long(long) if long == "service" => service = Some(args.text()?),
             Arg::Operand(operand) => operands.push(text(&operand)),
@@ -1159,7 +1177,7 @@ fn image_flaws(args: &mut Args) -> Result<ImageFlaws, Fail> {
         }
     }
     match <[String; 1]>::try_from(operands) {
-        Ok([target]) => Ok(ImageFlaws { target, json, refresh, osv, service }),
+        Ok([target]) => Ok(ImageFlaws { target, json, fetch, osv, service }),
         Err(_) => Err(wrong("image flaws needs an IMAGE or a FOLDER")),
     }
 }
@@ -1666,13 +1684,13 @@ mod tests {
     }
 
     #[test]
-    fn image_flaws_takes_a_target_and_four_options() {
+    fn image_flaws_takes_a_target_and_its_options() {
         assert_eq!(
             command(&["image", "flaws", "alpine:3.22"]),
             Command::ImageFlaws(ImageFlaws {
                 target: "alpine:3.22".into(),
                 json: false,
-                refresh: false,
+                fetch: Fetch::WhenOld,
                 osv: None,
                 service: None,
             })
@@ -1682,7 +1700,7 @@ mod tests {
             Command::ImageFlaws(ImageFlaws {
                 target: "./root".into(),
                 json: true,
-                refresh: true,
+                fetch: Fetch::Always,
                 osv: Some("/t/a.zip".into()),
                 service: None,
             })
@@ -1692,11 +1710,14 @@ mod tests {
             Command::ImageFlaws(ImageFlaws {
                 target: "nginx".into(),
                 json: false,
-                refresh: false,
+                fetch: Fetch::WhenOld,
                 osv: None,
                 service: Some("web".into()),
             })
         );
+        let kept = command(&["image", "flaws", "--kept", "nginx"]);
+        assert!(matches!(kept, Command::ImageFlaws(ImageFlaws { fetch: Fetch::Never, .. })));
+        assert!(parsed(&["image", "flaws", "--kept", "--refresh", "nginx"]).is_err());
         assert!(parsed(&["image", "flaws"]).is_err());
         assert!(parsed(&["image", "flaws", "a", "b"]).is_err());
         assert!(parsed(&["image", "flaws", "--verbose", "a"]).is_err());

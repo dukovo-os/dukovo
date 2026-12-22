@@ -714,11 +714,13 @@ pub(super) fn power_off(vm: &mut Vm) -> Result<(), String> {
 }
 
 /// What the terminal step types: a container with a terminal that says a
-/// sum's result, reads a line and says it. The text it prints is not in the
+/// sum's result, reads a line and says it, then opens /dev/tty, which only a
+/// process whose session has the terminal can. The text it prints is not in the
 /// command line (`ready-$((40+2))` prints `ready-42`, `echo "pty:" yes`
 /// prints `pty: yes`), so the echo of what was typed cannot be taken for it.
 const TERMINAL_COMMAND: &str = "clear; podman run -it --rm docker.io/library/alpine:3.24.4 sh -c \
-     'echo ready-$((40+2)); read line; echo \"heard: $line\"; test -t 0 && echo \"pty:\" yes'";
+     'echo ready-$((40+2)); read line; echo \"heard: $line\"; test -t 0 && echo \"pty:\" yes; \
+     : < /dev/tty && echo \"session:\" yes'";
 
 /// How long the terminal step waits for each thing it expects, in seconds.
 const TERMINAL_SECONDS: u64 = 120;
@@ -742,7 +744,7 @@ fn terminal_echoes(vm: &mut Vm) -> Result<(), String> {
     answer_prompt(vm, "$", TERMINAL_COMMAND)?;
     expect_screen_within(vm, &["ready-42"], TERMINAL_SECONDS)?;
     vm.type_text("through a pty\n")?;
-    expect_screen_within(vm, &["heard: through a pty", "pty: yes"], TERMINAL_SECONDS)
+    expect_screen_within(vm, &["heard: through a pty", "pty: yes", "session: yes"], TERMINAL_SECONDS)
 }
 
 fn containers_podman(vm: &mut Vm, case: &Case) -> Result<(), String> {

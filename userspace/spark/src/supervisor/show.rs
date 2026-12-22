@@ -137,6 +137,7 @@ fn described(service: &Service, devices: Option<u32>, used: bool) -> show::Servi
         waiting_for: service.waiting_for.clone(),
         started_by: service.wanted_by.clone(),
         health,
+        container: spec.container.clone(),
         complaint: service.complaint.clone(),
         cause: service.cause.clone(),
         last_line: service.last_line.clone(),

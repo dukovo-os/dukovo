@@ -500,9 +500,13 @@ check ck3b-writer 'writer: ready 64 MiB' "$out/ck3b.plog"
 run ck3b-rm podman rm -f ck3b
 exits ck3b-rm 0
 
-# A container with a terminal is restored and entered.
+# A container with a terminal is restored and entered. Its shell leads the
+# session of its terminal (group, session, terminal and foreground group in
+# /proc/1/stat), and has the new terminal after the restore.
 run sh-run podman run -dit --name sh1 $busybox sh
 exits sh-run 0
+run sh-leads podman exec sh1 cut -d ' ' -f 5-8 /proc/1/stat
+check sh-leads-its-terminal '^1 1 [1-9][0-9]* 1$' "$out/sh-leads.out"
 run sh-mark podman exec sh1 sh -c 'echo marked > /tmp/mark'
 exits sh-mark 0
 run sh-checkpoint podman container checkpoint sh1
@@ -511,6 +515,8 @@ run sh-restore podman container restore sh1
 exits sh-restore 0
 run sh-exec podman exec sh1 cat /tmp/mark
 check sh-state-kept '^marked$' "$out/sh-exec.out"
+run sh-again podman exec sh1 cut -d ' ' -f 5-8 /proc/1/stat
+check sh-leads-the-new-terminal '^1 1 [1-9][0-9]* 1$' "$out/sh-again.out"
 run sh-rm podman rm -f sh1
 exits sh-rm 0
 

@@ -3,8 +3,7 @@
 
 //! Tasks (ADR 0516): the actions that take longer than a request waits.
 //! Such an action answers 202 `{"task": ID}` at once, and admind runs its
-//! command as an administrator, through authd's `console-elevate` as any
-//! elevated command, but without the 30 seconds that [`run::RUN_TIME`]
+//! command through authd, as [`run`] does a short one's, but without the 30 seconds that [`run::RUN_TIME`]
 //! gives a short one, and keeps the task in its store, so that a task is
 //! there to read after the browser that asked has gone, from another
 //! browser, and after admind has restarted.
@@ -12,14 +11,30 @@
 //! **States.** A task is `waiting` until it has one of the 32 places for
 //! elevated commands that run at once (the short commands share them), in
 //! the order the tasks were asked for; `running` while its command runs;
-//! and then `done` (status 0), `failed`, or `stopped`.
+//! and then `done` (status 0), `failed`, or `stopped`. A task that runs in
+//! a person's own session (ADR 1150) waits instead for one of that person's
+//! 8 places and one of the 24 that everyone's own commands have together.
+//! Such a place goes to the task that has waited longest among those whose
+//! person has fewer than 8 running, so no one's tasks keep another's from
+//! starting. 64 tasks wait for the administrators' places at most, and 16
+//! for each person's.
+//!
+//! **Whose.** Every signed-in person reads the tasks, but for one of a
+//! private action ([`Registered::private`]), whose arguments and log are
+//! for the account that asked and administrators
+//! ([`reader`](super::reader)). The last 200 tasks to end are kept of each
+//! account, besides the 30 days below.
+//!
+//! [`Registered::private`]: super::actions::Registered::private
 //!
 //! **Progress.** The command's standard output is read a line at a time.
 //! `step N of M: WORDS` says the task is at step N of M and what the step
 //! is; `progress P%` says how far the step has come. Every other line, and
 //! each line of the error output, is the log, of which the last 2,000
 //! lines are kept, as at most 256 KiB, each line cut at 1,024 bytes, so
-//! that 32 tasks that write a lot cannot fill admind's memory.
+//! that tasks that write a lot cannot fill admind's memory. The last line
+//! of the output, up to 64 KiB of it, is read for whether the task changed
+//! anything when its action's command says so itself.
 //!
 //! **Time.** A task may run 12 hours. No action is long yet; the longest
 //! that are planned are a backup of a whole machine and an update over a
@@ -72,10 +87,12 @@ use tokio::sync::{Notify, mpsc, watch};
 use tokio::time::Instant;
 
 use super::actions::Prepared;
+use super::caller::Asker;
 use super::errors::{Failure, Kind};
 use super::journal::Ended;
 use super::log;
-use super::run::{self, Place, Started};
+use super::reader::{Audience, Reader};
+use super::run::{self, Place, Places, Pool, Started};
 use super::shared::{Shared, unix_now};
 use super::store::tasks::{State, Task};
 use super::store::{self, Store};
@@ -102,11 +119,18 @@ pub const EVENT_SPACE: Duration = Duration::from_millis(250);
 /// How long a task that ended is kept in memory for the streams to tell.
 const KEEP_ENDED: Duration = Duration::from_secs(60);
 
-/// The most tasks that wait for a place.
+/// The most tasks that wait for a place of the administrators'.
 pub const WAITING_MAX: usize = 64;
+
+/// The most tasks that wait for a place of one person's own.
+pub const OWN_WAITING_MAX: usize = 16;
 
 /// The longest line of a task's log, in bytes.
 pub const LINE_MAX: usize = 1024;
+
+/// The longest line of a command's output that is read whole, in bytes: its
+/// last one may be its answer, as JSON.
+const ANSWER_MAX: usize = 64 << 10;
 
 /// The most bytes a task's log holds, in all its lines.
 pub const LOG_BYTES_MAX: usize = 256 << 10;
@@ -128,8 +152,9 @@ pub struct Limits {
 pub struct Tasks {
     /// The tasks admind knows of, by number.
     live: RefCell<HashMap<i64, Entry>>,
-    /// The tasks that wait for a place, in the order of their asking.
-    queue: RefCell<VecDeque<i64>>,
+    /// The tasks that wait for a place, and among whose, in the order of
+    /// their asking.
+    queue: RefCell<VecDeque<(i64, Pool)>>,
     /// Woken when a place is given back, a task leaves the queue, or a
     /// stop is asked for.
     wake: Notify,
@@ -209,9 +234,9 @@ impl Tasks {
         self.wake.notify_waiters();
     }
 
-    /// How many tasks wait for a place.
-    pub fn waiting(&self) -> usize {
-        self.queue.borrow().len()
+    /// How many tasks wait for a place of `pool`'s.
+    pub fn waiting(&self, pool: &Pool) -> usize {
+        self.queue.borrow().iter().filter(|(_, queued)| queued == pool).count()
     }
 
     /// How many tasks wait or run, for the tests that wait for them to end.
@@ -233,15 +258,21 @@ impl Tasks {
         store.task(id)
     }
 
-    /// The tasks that wait or run, and those that ended at Unix time
-    /// `since` or later, newest first, at most `limit`, as they are now.
+    /// The tasks of [`Store::tasks`], as they are now.
     ///
     /// # Errors
     ///
     /// If the store fails.
-    pub fn list(&self, store: &Store, since: i64, limit: usize) -> store::Result<Vec<Task>> {
+    pub fn list(
+        &self,
+        store: &Store,
+        since: i64,
+        limit: usize,
+        reader: Reader,
+        actions: Option<&[&str]>,
+    ) -> store::Result<Vec<Task>> {
         let live = self.live.borrow();
-        let mut tasks = store.tasks(since, limit)?;
+        let mut tasks = store.tasks(since, limit, reader, actions)?;
         for task in &mut tasks {
             if let Some(entry) = live.get(&task.id) {
                 *task = entry.full();
@@ -277,8 +308,9 @@ impl Tasks {
         self.live.borrow().get(&id).and_then(|entry| entry.stop.clone())
     }
 
-    /// Adds the task as it waits, in the queue's last place.
-    fn add(&self, task: Task) {
+    /// Adds the task as it waits for a place of `pool`'s, in the queue's
+    /// last place.
+    fn add(&self, task: Task, pool: Pool) {
         let id = task.id;
         let entry = Entry {
             task,
@@ -291,7 +323,7 @@ impl Tasks {
             over: None,
         };
         self.live.borrow_mut().insert(id, entry);
-        self.queue.borrow_mut().push_back(id);
+        self.queue.borrow_mut().push_back((id, pool));
         self.touch(id);
     }
 
@@ -305,14 +337,20 @@ impl Tasks {
         self.changed.send_replace(());
     }
 
-    /// Whether the task `id` is the first to wait.
-    fn at_front(&self, id: i64) -> bool {
-        self.queue.borrow().front() == Some(&id)
+    /// The waiting task that the next free place of `pool`'s kind, the
+    /// administrators' or people's own, is for: the first of them, but for
+    /// those of a person who has as many commands running as one may.
+    pub fn next(&self, pool: &Pool, places: &Places) -> Option<i64> {
+        self.queue
+            .borrow()
+            .iter()
+            .find(|(_, queued)| queued.is_person() == pool.is_person() && places.has_room(queued))
+            .map(|(id, _)| *id)
     }
 
     /// Takes the task `id` out of the queue, and wakes those behind it.
     fn leave_queue(&self, id: i64) {
-        self.queue.borrow_mut().retain(|queued| *queued != id);
+        self.queue.borrow_mut().retain(|(queued, _)| *queued != id);
         self.wake.notify_waiters();
     }
 
@@ -364,7 +402,7 @@ impl Tasks {
                     true
                 }
                 None => {
-                    let line = clean(text);
+                    let line = short(clean(text));
                     if line.is_empty() {
                         return false;
                     }
@@ -437,9 +475,14 @@ impl Tasks {
         self.save(store, id);
     }
 
-    /// The events due for a stream that has `told`, at `now`, and how long
-    /// to wait before the next is due, if one is held back. See [`Told`].
-    pub fn events(&self, told: &mut Told, now: Instant) -> (Vec<Bytes>, Option<Duration>) {
+    /// The events due for a stream that has `told`, at `now`, each with who
+    /// reads its task, and how long to wait before the next is due, if one is
+    /// held back. See [`Told`].
+    pub fn events(
+        &self,
+        told: &mut Told,
+        now: Instant,
+    ) -> (Vec<(Audience, Bytes)>, Option<Duration>) {
         let live = self.live.borrow();
         told.sent.retain(|id, _| live.contains_key(id));
         let mut ids: Vec<i64> = live.keys().copied().collect();
@@ -457,7 +500,7 @@ impl Tasks {
                 _ => {}
             }
             told.sent.insert(id, (entry.rev, now));
-            due.push(event(&entry.task));
+            due.push((entry.task.audience, event(&entry.task)));
         }
         (due, wait)
     }
@@ -537,26 +580,34 @@ fn clean(line: &str) -> String {
     line.chars().map(|c| if c.is_control() && c != '\t' { '\u{fffd}' } else { c }).collect()
 }
 
-/// Cuts a command's bytes into lines, keeping the first [`LINE_MAX`] bytes
-/// of a line that is longer and dropping the rest of it.
-#[derive(Default)]
+/// `line` cut to the [`LINE_MAX`] bytes a log's line has, between two
+/// characters.
+fn short(mut line: String) -> String {
+    line.truncate(line.floor_char_boundary(LINE_MAX));
+    line
+}
+
+/// Cuts a command's bytes into lines, keeping the first `most` bytes of a
+/// line that is longer and dropping the rest of it.
 pub struct LineSplitter {
+    most: usize,
     line: Vec<u8>,
-    dropping: bool,
 }
 
 impl LineSplitter {
+    /// One that keeps `most` bytes of a line.
+    pub fn new(most: usize) -> LineSplitter {
+        LineSplitter { most, line: Vec::new() }
+    }
+
     /// The lines `bytes` ends, after what came before.
     pub fn push(&mut self, bytes: &[u8]) -> Vec<String> {
         let mut lines = Vec::new();
         for &byte in bytes {
             if byte == b'\n' {
                 lines.push(String::from_utf8_lossy(&std::mem::take(&mut self.line)).into_owned());
-                self.dropping = false;
-            } else if self.line.len() < LINE_MAX {
+            } else if self.line.len() < self.most {
                 self.line.push(byte);
-            } else {
-                self.dropping = true;
             }
         }
         lines
@@ -582,20 +633,20 @@ struct End {
 /// What a task is made of, besides its number.
 struct Job {
     prepared: Prepared,
-    who: String,
-    how: String,
+    asker: Asker,
     by: Elevator,
+    pool: Pool,
 }
 
-/// Asks for `prepared` to run as a task of `who`, who asked `how`
-/// (`console`, or `token NAME`), by `by`'s right, and gives its number.
-/// The task waits for a place and runs on its own, whatever becomes of the
-/// request that asked.
+/// Asks for `prepared` to run as a task of `asker`'s, by `by`'s right, and
+/// gives its number. The task waits for a place and runs on its own,
+/// whatever becomes of the request that asked.
 ///
 /// # Errors
 ///
 /// ADM-126 when the console has no store, which keeps the tasks; ADM-105
-/// when 64 tasks wait already.
+/// when 64 tasks wait for the administrators' places already, or 16 for the
+/// person's own.
 ///
 /// # Panics
 ///
@@ -603,29 +654,28 @@ struct Job {
 pub fn start(
     shared: &Rc<Shared>,
     prepared: Prepared,
-    who: &str,
-    how: &str,
+    asker: Asker,
     by: Elevator,
 ) -> Result<i64, Failure> {
     let store = shared.store.as_ref().ok_or_else(|| {
         Failure::new(Kind::NoStore, "the console's store did not open, and keeps no tasks")
     })?;
-    if shared.tasks.waiting() >= WAITING_MAX {
-        return Err(Failure::wait("too many tasks wait for a place already", 30));
+    let pool = Pool::of(prepared.action.runs(), &asker.who);
+    let (most, why) = match pool {
+        Pool::Administrators => (WAITING_MAX, "too many tasks wait for a place already"),
+        Pool::Person(_) => (OWN_WAITING_MAX, "too many of your own tasks wait for a place already"),
+    };
+    if shared.tasks.waiting(&pool) >= most {
+        return Err(Failure::wait(why, 30));
     }
-    let started = unix_now();
-    let action = prepared.action.id();
-    let id = store
-        .add_task(action, &prepared.args, &prepared.argv, who, how, started)
-        .map_err(|why| Failure::new(Kind::Internal, why.to_string()))?;
-    shared.tasks.add(Task {
-        id,
-        action: action.to_string(),
+    let mut task = Task {
+        id: 0,
+        action: prepared.action.id().to_string(),
         args: prepared.args.clone(),
         argv: prepared.argv.clone(),
-        who: who.to_string(),
-        how: how.to_string(),
-        started,
+        who: asker.who.clone(),
+        how: asker.how.clone(),
+        started: unix_now(),
         state: State::Waiting,
         step: 0,
         steps: 0,
@@ -636,8 +686,12 @@ pub fn start(
         note: None,
         log: Vec::new(),
         changed: None,
-    });
-    let job = Job { prepared, who: who.to_string(), how: how.to_string(), by };
+        audience: asker.audience(prepared.action),
+    };
+    let id = store.add_task(&task).map_err(|why| Failure::new(Kind::Internal, why.to_string()))?;
+    task.id = id;
+    shared.tasks.add(task, pool.clone());
+    let job = Job { prepared, asker, by, pool };
     tokio::task::spawn_local(run(Rc::clone(shared), id, job));
     Ok(id)
 }
@@ -647,7 +701,7 @@ pub fn start(
 async fn run(shared: Rc<Shared>, id: i64, mut job: Job) {
     let Some(store) = shared.store.as_ref() else { return };
     let tasks = &shared.tasks;
-    let Some(place) = wait_for_place(&shared, id).await else {
+    let Some(place) = wait_for_place(&shared, id, &job.pool).await else {
         let by = tasks.stop_asked(id).unwrap_or_default();
         let end = End {
             state: State::Stopped,
@@ -664,11 +718,13 @@ async fn run(shared: Rc<Shared>, id: i64, mut job: Job) {
     let argv = &job.prepared.argv;
     let begun = shared.journal.begin(Some(store), &job.prepared.files, unix_now());
     tasks.running(store, id);
-    let started = run::start(&shared, job.by, argv, input.as_ref()).await;
+    let started = run::start(&shared, &job.pool, job.by, argv, input.as_ref()).await;
     drop(input);
+    let mut answer = None;
     let (mut end, row) = match started {
         Ok(started) => {
-            let done = follow(&shared, id, started).await;
+            let mut done = follow(&shared, id, started).await;
+            answer = done.last_output.take();
             let program = argv.first().map_or("the command", String::as_str);
             let answers = job.prepared.action.answers();
             let end = conclude(&done, program, tasks.limits.get(), answers);
@@ -690,17 +746,22 @@ async fn run(shared: Rc<Shared>, id: i64, mut job: Job) {
     match row {
         Some((status, note)) => {
             let ended = Ended {
-                who: &job.who,
-                how: &job.how,
+                who: &job.asker.who,
+                how: &job.asker.how,
                 action: job.prepared.action.id(),
                 argv,
                 status,
                 task: Some(id),
                 note: note.as_deref(),
+                audience: job.asker.audience(job.prepared.action),
             };
             let files_same = begun.end(Some(store), &ended, unix_now()).same;
             if end.state == State::Done {
-                end.changed = Some(task_changed(&job.prepared.files, files_same));
+                end.changed = Some(if job.prepared.action.changed_from_answer() {
+                    run::answer_changed(answer.as_deref().unwrap_or_default())
+                } else {
+                    task_changed(&job.prepared.files, files_same)
+                });
             }
         }
         None => begun.cancel(),
@@ -715,17 +776,17 @@ async fn run(shared: Rc<Shared>, id: i64, mut job: Job) {
         6,
         &format!(
             "task {id} of {} ({}) {how}: {}",
-            job.who,
+            job.asker.who,
             job.prepared.action.id(),
             end.state.word()
         ),
     );
 }
 
-/// Waits for the task `id` to be first in the queue and a place to be
-/// free, and takes it. `None` when someone stopped the task while it
+/// Waits for the next place of `pool`'s to be for the task `id` and for one
+/// to be free, and takes it. `None` when someone stopped the task while it
 /// waited.
-async fn wait_for_place(shared: &Shared, id: i64) -> Option<Place<'_>> {
+async fn wait_for_place<'a>(shared: &'a Shared, id: i64, pool: &Pool) -> Option<Place<'a>> {
     let tasks = &shared.tasks;
     loop {
         let woken = tasks.wake.notified();
@@ -735,8 +796,8 @@ async fn wait_for_place(shared: &Shared, id: i64) -> Option<Place<'_>> {
             tasks.leave_queue(id);
             return None;
         }
-        if tasks.at_front(id)
-            && let Some(place) = Place::take(shared)
+        if tasks.next(pool, &shared.places) == Some(id)
+            && let Ok(place) = Place::take(shared, pool)
         {
             tasks.leave_queue(id);
             return Some(place);
@@ -756,6 +817,8 @@ struct Done {
     out_of_time: bool,
     /// The last line it wrote to its error output.
     last_error: Option<String>,
+    /// The last line it wrote to its output, whole up to [`ANSWER_MAX`].
+    last_output: Option<String>,
 }
 
 /// Whether a task that is done changed anything, given whether the files
@@ -832,7 +895,8 @@ enum Piece {
 
 /// Reads `pipe` a line at a time into `tell`, then says it ended.
 async fn read_lines(mut pipe: Receiver, stream: Stream, tell: mpsc::Sender<Piece>) {
-    let (mut splitter, mut buffer) = (LineSplitter::default(), [0u8; 4096]);
+    let most = if stream == Stream::Output { ANSWER_MAX } else { LINE_MAX };
+    let (mut splitter, mut buffer) = (LineSplitter::new(most), [0u8; 4096]);
     loop {
         match pipe.read(&mut buffer).await {
             Ok(0) | Err(_) => break,
@@ -966,6 +1030,9 @@ async fn follow(shared: &Rc<Shared>, id: i64, started: Started) -> Done {
                     done.last_error = Some(clean(&text));
                 }
                 tasks.line(id, stream, &text);
+                if stream == Stream::Output && !text.trim().is_empty() {
+                    done.last_output = Some(text);
+                }
             }
             Next::Piece(Some(Piece::Eof)) => eofs += 1,
             Next::Piece(Some(Piece::Ended(code))) => ended = Some((code, Instant::now())),
@@ -1028,4 +1095,4 @@ fn plural(count: usize) -> &'static str {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

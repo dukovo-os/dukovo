@@ -48,7 +48,7 @@ use std::collections::BTreeMap;
 use serde_json::{Map, Value, json};
 use spark_api::trial;
 
-use super::actions::{self, Field, Registered, Runs, Through, logs};
+use super::actions::{self, Field, Registered, Runs, Through, containers, logs};
 use super::errors::Kind;
 use super::guard::{CSRF_HEADER, SESSION_COOKIE};
 use super::mcp::offer::{Offer, offer};
@@ -204,6 +204,10 @@ fn schemas() -> Value {
                     "items": { "type": "string" },
                     "description": "The first lines the command printed.",
                 },
+                "answer": {
+                    "description": "What the command answered, for one whose output is JSON \
+                        that says whether it changed anything.",
+                },
             },
         },
         "Started": {
@@ -254,9 +258,13 @@ fn route_operation(entry: &Entry, actions: &[&dyn Registered]) -> Value {
     if !parameters.is_empty() {
         operation["parameters"] = parameters.into();
     }
-    if entry.route == Route::Follow {
-        let query: Vec<Value> =
-            logs::Follow::FIELDS.iter().map(|field| parameter(field, None, "query")).collect();
+    let query: &[Field] = match entry.route {
+        Route::Follow => &logs::Follow::FIELDS,
+        Route::ContainersFollow => &containers::Follow::FIELDS,
+        _ => &[],
+    };
+    if !query.is_empty() {
+        let query: Vec<Value> = query.iter().map(|field| parameter(field, None, "query")).collect();
         operation["parameters"] = query.into();
     }
     if matches!(entry.route, Route::Show | Route::Check) {
@@ -410,17 +418,17 @@ fn action_operation(action: &dyn Registered) -> Value {
 
 /// What an action does and who may ask for it, in words.
 fn describe(action: &dyn Registered) -> String {
-    let needed = Needed { area: action.area(), changes: action.changes() };
-    match (action.changes(), action.runs()) {
-        (false, _) => format!("Reads, as the person who asks. A token needs the scope {needed}."),
-        (true, Runs::AsThePerson) => {
-            format!("Changes something, as the person who asks. A token needs the scope {needed}.")
-        }
-        (true, Runs::AsAdministrator) => format!(
-            "Changes something, as an administrator: for an unlocked session of an \
-             administrator, or a token of one. A token needs the scope {needed}."
-        ),
-    }
+    let elevated = action.runs() == Runs::AsAdministrator;
+    // A token reads as an administrator with its area's full scope alone
+    // (`actions::authorize`).
+    let needed = Needed { area: action.area(), changes: action.changes() || elevated };
+    let does = if action.changes() { "Changes something" } else { "Reads" };
+    let who = if elevated {
+        "as an administrator: for an unlocked session of an administrator, or a token of one"
+    } else {
+        "as the person who asks"
+    };
+    format!("{does}, {who}. A token needs the scope {needed}.")
 }
 
 /// The parameter that `field` describes, `place` being `path` for a part
@@ -742,7 +750,7 @@ fn own_kinds(route: Route) -> &'static [Kind] {
         // A probe that does not answer makes check mode say it cannot
         // tell, not an error.
         Route::Show | Route::Check => &[Kind::BadValue, Kind::OutOfScope],
-        Route::Follow => FOLLOW,
+        Route::Follow | Route::ContainersFollow => FOLLOW,
         // A trial's ID that is none, and a connection opened before the
         // change or a trial that has ended (ADR 0518).
         Route::Fresh => &[Kind::BadRequest, Kind::OldConnection, Kind::NoTrial, Kind::Internal],
@@ -830,8 +838,16 @@ fn action_kinds(action: &dyn Registered) -> Vec<Kind> {
     if parameters_of(action.path()).next().is_some() {
         kinds.push(Kind::NoRoute);
     }
-    if action.changes() {
+    let elevated = action.runs() == Runs::AsAdministrator;
+    if action.changes() || elevated {
         kinds.extend([Kind::Locked, Kind::NotAdmin, Kind::Refused]);
+    }
+    if elevated {
+        // A read as an administrator is refused to another site's page,
+        // as a change is.
+        kinds.push(Kind::ForeignRequest);
+    }
+    if action.changes() {
         if action.not_self().is_some() {
             kinds.push(Kind::NotSelf);
         }
@@ -1068,6 +1084,16 @@ fn success_of(route: Route) -> (&'static str, Value) {
                 "content": { "text/event-stream": {} },
             }),
         ),
+        Route::ContainersFollow => (
+            "200",
+            json!({
+                "description": "A stream of server-sent events: what the containers use every 5 \
+                    seconds, and each line of the log of the one that is named. It goes on until \
+                    the tab closes, the container ends, the session ends or, for the machine's, \
+                    locks.",
+                "content": { "text/event-stream": {} },
+            }),
+        ),
         Route::Fresh => ok(
             "The request came by a connection opened after the change took effect.",
             Some(json!({
@@ -1221,6 +1247,9 @@ fn summary(route: Route) -> &'static str {
         Route::Task => "One task, with its log.",
         Route::StopTask => "Asks a task to stop.",
         Route::Follow => "Follows the log as it is written, filtered, as the person may read it.",
+        Route::ContainersFollow => {
+            "Follows what containers use, and the log of one of them, as they are written."
+        }
         Route::Fresh => {
             "Says whether the browser reaches the console by a connection opened after a tried \
              change took effect."

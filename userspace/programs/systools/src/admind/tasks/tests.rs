@@ -6,7 +6,7 @@ use serde_json::json;
 use super::*;
 
 /// A task that waits, numbered `id`.
-fn task(id: i64) -> Task {
+pub(crate) fn task(id: i64) -> Task {
     Task {
         id,
         action: "lab.long".into(),
@@ -25,6 +25,7 @@ fn task(id: i64) -> Task {
         note: None,
         log: Vec::new(),
         changed: None,
+        audience: Audience::default(),
     }
 }
 
@@ -83,7 +84,7 @@ fn the_words_of_a_step_are_cut_and_have_no_control_characters() {
 
 #[test]
 fn bytes_are_cut_into_lines_wherever_they_split() {
-    let mut splitter = LineSplitter::default();
+    let mut splitter = LineSplitter::new(LINE_MAX);
     assert_eq!(splitter.push(b"one\ntw"), ["one"]);
     assert_eq!(splitter.push(b"o\n\nthree"), ["two", ""]);
     assert!(splitter.push(b"").is_empty());
@@ -96,7 +97,7 @@ fn bytes_are_cut_into_lines_wherever_they_split() {
 
 #[test]
 fn a_line_longer_than_the_limit_keeps_its_start_and_the_next_line_is_whole() {
-    let mut splitter = LineSplitter::default();
+    let mut splitter = LineSplitter::new(LINE_MAX);
     let long = vec![b'x'; LINE_MAX * 3];
     assert!(splitter.push(&long).is_empty());
     let lines = splitter.push(b"\nnext\n");
@@ -105,14 +106,14 @@ fn a_line_longer_than_the_limit_keeps_its_start_and_the_next_line_is_whole() {
     assert_eq!(lines[1], "next");
     // A line of exactly the limit is kept whole.
     let exact = vec![b'y'; LINE_MAX];
-    let mut again = LineSplitter::default();
+    let mut again = LineSplitter::new(LINE_MAX);
     assert_eq!(again.push(&[exact.as_slice(), b"\n"].concat())[0].len(), LINE_MAX);
 }
 
 #[test]
 fn the_log_keeps_the_last_2000_lines_and_at_most_256_kib() {
     let tasks = Tasks::new();
-    tasks.add(task(1));
+    tasks.add(task(1), Pool::Administrators);
     for number in 0..2500 {
         tasks.line(1, Stream::Output, &format!("line {number}"));
     }
@@ -120,7 +121,7 @@ fn the_log_keeps_the_last_2000_lines_and_at_most_256_kib() {
     assert_eq!(log.len(), 2000);
     assert_eq!((log[0].as_str(), log[1999].as_str()), ("line 500", "line 2499"));
     // Long lines fill the bytes before the lines.
-    tasks.add(task(2));
+    tasks.add(task(2), Pool::Administrators);
     let long = "z".repeat(LINE_MAX);
     for _ in 0..1000 {
         tasks.line(2, Stream::Errors, &long);
@@ -133,7 +134,7 @@ fn the_log_keeps_the_last_2000_lines_and_at_most_256_kib() {
 #[test]
 fn a_progress_is_said_on_the_output_a_step_on_either_stream_and_neither_is_the_log() {
     let tasks = Tasks::new();
-    tasks.add(task(1));
+    tasks.add(task(1), Pool::Administrators);
     tasks.line(1, Stream::Output, "step 1 of 3: Starting");
     tasks.line(1, Stream::Output, "progress 40%");
     tasks.line(1, Stream::Errors, "progress 90%");
@@ -158,15 +159,15 @@ fn a_progress_is_said_on_the_output_a_step_on_either_stream_and_neither_is_the_l
 #[test]
 fn what_a_stream_is_told_of_is_each_change_once_and_each_task_four_times_a_second_at_most() {
     let tasks = Tasks::new();
-    tasks.add(task(1));
-    tasks.add(task(2));
+    tasks.add(task(1), Pool::Administrators);
+    tasks.add(task(2), Pool::Administrators);
     let mut told = Told::default();
     let start = Instant::now();
     // A tab that opens is told of each task.
     let (due, wait) = tasks.events(&mut told, start);
     assert_eq!(due.len(), 2);
     assert_eq!(wait, None);
-    let first = String::from_utf8(due[0].to_vec()).unwrap();
+    let first = String::from_utf8(due[0].1.to_vec()).unwrap();
     assert!(first.starts_with("event: task\ndata: {"), "{first}");
     assert!(first.contains("\"id\":1") && first.contains("\"state\":\"waiting\""), "{first}");
     assert!(!first.contains("argv") && !first.contains("log"), "{first}");
@@ -183,7 +184,7 @@ fn what_a_stream_is_told_of_is_each_change_once_and_each_task_four_times_a_secon
     tasks.line(1, Stream::Output, "progress 30%");
     let (due, wait) = tasks.events(&mut told, start + EVENT_SPACE);
     assert_eq!((due.len(), wait), (1, None));
-    assert!(String::from_utf8(due[0].to_vec()).unwrap().contains("\"percent\":30"));
+    assert!(String::from_utf8(due[0].1.to_vec()).unwrap().contains("\"percent\":30"));
     // A task whose change comes at a different time has its own clock.
     tasks.line(2, Stream::Output, "progress 1%");
     assert_eq!(tasks.events(&mut told, start + EVENT_SPACE).0.len(), 1);
@@ -195,7 +196,7 @@ fn what_a_stream_is_told_of_is_each_change_once_and_each_task_four_times_a_secon
 #[test]
 fn a_task_is_never_told_more_than_four_times_in_a_second() {
     let tasks = Tasks::new();
-    tasks.add(task(1));
+    tasks.add(task(1), Pool::Administrators);
     let mut told = Told::default();
     let start = Instant::now();
     let mut times = Vec::new();
@@ -218,8 +219,8 @@ fn a_task_is_never_told_more_than_four_times_in_a_second() {
 fn a_task_that_ended_is_told_once_and_forgotten_after_a_minute() {
     let tasks = Tasks::new();
     let store = Store::in_memory();
-    let id = store.add_task("lab.long", &json!({}), &[], "chase", "console", 1_000).unwrap();
-    tasks.add(task(id));
+    let id = store.add_task(&task(0)).unwrap();
+    tasks.add(task(id), Pool::Administrators);
     let mut told = Told::default();
     let now = Instant::now();
     tasks.events(&mut told, now);
@@ -230,7 +231,7 @@ fn a_task_that_ended_is_told_once_and_forgotten_after_a_minute() {
     );
     let (due, _) = tasks.events(&mut told, now + EVENT_SPACE);
     assert_eq!(due.len(), 1);
-    assert!(String::from_utf8(due[0].to_vec()).unwrap().contains("\"state\":\"done\""));
+    assert!(String::from_utf8(due[0].1.to_vec()).unwrap().contains("\"state\":\"done\""));
     assert!(tasks.get(&store, id).unwrap().is_some());
     tasks.prune(now + Duration::from_secs(30));
     assert_eq!(tasks.live.borrow().len(), 1);
@@ -246,15 +247,14 @@ fn a_task_that_ended_is_told_once_and_forgotten_after_a_minute() {
 fn the_live_task_is_read_before_the_store_s() {
     let tasks = Tasks::new();
     let store = Store::in_memory();
-    let id =
-        store.add_task("lab.long", &json!({}), &["x".to_string()], "chase", "console", 1).unwrap();
-    tasks.add(Task { id, ..task(id) });
+    let id = store.add_task(&task(0)).unwrap();
+    tasks.add(task(id), Pool::Administrators);
     tasks.line(id, Stream::Output, "step 1 of 2: Live");
     tasks.line(id, Stream::Output, "a log line");
     assert_eq!(store.task(id).unwrap().unwrap().steps, 0);
     let live = tasks.get(&store, id).unwrap().unwrap();
     assert_eq!((live.step, live.log.as_slice()), (1, &["a log line".to_string()][..]));
-    let listed = tasks.list(&store, 0, 10).unwrap();
+    let listed = tasks.list(&store, 0, 10, Reader::Administrator, None).unwrap();
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].words, "Live");
     assert_eq!(tasks.get(&store, id + 1).unwrap(), None);
@@ -264,8 +264,8 @@ fn the_live_task_is_read_before_the_store_s() {
 fn a_task_is_saved_when_it_changes_and_five_seconds_have_passed() {
     let tasks = Tasks::new();
     let store = Store::in_memory();
-    let id = store.add_task("lab.long", &json!({}), &[], "chase", "console", 1).unwrap();
-    tasks.add(task(id));
+    let id = store.add_task(&task(0)).unwrap();
+    tasks.add(task(id), Pool::Administrators);
     tasks.running(&store, id);
     assert_eq!(store.task(id).unwrap().unwrap().state, State::Running);
     tasks.line(id, Stream::Output, "progress 10%");
@@ -288,6 +288,7 @@ fn a_command_ends_a_task_by_how_it_ended() {
         stopped_by: stopped_by.map(String::from),
         out_of_time,
         last_error: last_error.map(String::from),
+        last_output: None,
     };
     let concluded = |done: &Done| {
         let end = conclude(done, "admin", limits, &[0, 2]);
@@ -356,15 +357,15 @@ fn a_time_is_said_in_the_unit_that_is_whole() {
 #[test]
 fn only_a_task_that_waits_or_runs_is_stopped_and_once_is_enough() {
     let tasks = Tasks::new();
-    tasks.add(task(1));
+    tasks.add(task(1), Pool::Administrators);
     assert!(tasks.stop(1, "alice").is_ok());
     assert_eq!(tasks.stop_asked(1).as_deref(), Some("alice"));
     // Asked again, it is still alice who stopped it.
     assert!(tasks.stop(1, "chase").is_ok());
     assert_eq!(tasks.stop_asked(1).as_deref(), Some("alice"));
     let store = Store::in_memory();
-    let id = store.add_task("lab.long", &json!({}), &[], "chase", "console", 1).unwrap();
-    tasks.add(task(id));
+    let id = store.add_task(&task(0)).unwrap();
+    tasks.add(task(id), Pool::Administrators);
     tasks.end(
         &store,
         id,
@@ -377,10 +378,7 @@ fn only_a_task_that_waits_or_runs_is_stopped_and_once_is_enough() {
 #[test]
 fn the_tasks_an_admind_left_are_ended_as_stopped_and_the_old_are_forgotten() {
     let store = Store::in_memory();
-    let waiting = store.add_task("a", &json!({}), &[], "chase", "console", 1).unwrap();
-    let running = store.add_task("a", &json!({}), &[], "chase", "console", 2).unwrap();
-    let done = store.add_task("a", &json!({}), &[], "chase", "console", 3).unwrap();
-    let old = store.add_task("a", &json!({}), &[], "chase", "console", 4).unwrap();
+    let [waiting, running, done, old] = [(); 4].map(|()| store.add_task(&task(0)).unwrap());
     let (recent, ancient) = (unix_now() - 100, unix_now() - 31 * 86_400);
     for (id, state, ended) in [
         (running, State::Running, None),

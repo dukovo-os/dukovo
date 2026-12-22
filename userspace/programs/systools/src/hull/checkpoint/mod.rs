@@ -131,6 +131,10 @@ pub enum Make {
     /// The file at `path` in the container's view, with `rights`: a
     /// folder's with `directory`.
     Open { path: Vec<u8>, rights: u64, directory: bool },
+    /// The terminal whose other side the keeper's slot `side` holds, opened
+    /// again with `rights`: the container's new console, which is one of the
+    /// machine's pseudo-terminals and has no name in the view.
+    Console { side: u32, rights: u64 },
     /// A file made anew in the folder of `path` in the view, which then
     /// has no name: a deleted file, which its content fills, held with
     /// radix-capability(2)'s `rights` and the write right.

@@ -919,7 +919,7 @@ fn restore_kind(
             let socket = file.socket().ok_or(wrong)?;
             socket_checkpoint::restore(socket, record, data, passed, peer)?;
         }
-        FileKind::Terminal => restore_terminal(file, record, data, machine)?,
+        FileKind::Terminal => restore_terminal(rights, file, record, data, machine)?,
         FileKind::Counter => {
             let counter = file.counter().ok_or(wrong)?;
             let state = record.counter.ok_or(Kernel::InvalidArgument.status(tag::COUNTER))?;
@@ -1007,11 +1007,16 @@ fn restore_pipe(
     }
 }
 
-/// A side of a terminal: the master takes its number back in its folder,
-/// and the first side restored gives the terminal its state
-/// ([`tty::Tty::restore`]). The processes of its session must be restored
-/// before it, as they are what it controls.
+/// A side of a terminal: the master takes its number back in its folder and
+/// gives the terminal its state ([`tty::Tty::restore`]), after which the
+/// terminal side's record says nothing new. The terminal side of a terminal
+/// that no restore gave its state is of one whose master the checkpoint does
+/// not hold, a container's new console, and takes part of it, with the read
+/// right that a controlling terminal needs ([`tty::Tty::restore_console`]).
+/// The processes of its session must be restored before it, as they are
+/// what it controls.
 fn restore_terminal(
+    rights: Rights,
     file: &FileObject,
     record: &FileRecord<'_>,
     data: &[u8],
@@ -1056,7 +1061,13 @@ fn restore_terminal(
             line_count: count,
         },
     };
-    tty::Tty::restore(tty, state.master, &saved, input, output)
+    if state.master {
+        return tty::Tty::restore(tty, &saved, input, output);
+    }
+    if !tty.is_restored() && !rights.contains(Rights::READ) {
+        return Err(cap_error(CapError::MissingRights(Rights::READ)));
+    }
+    tty::Tty::restore_console(tty, &saved)
 }
 
 /// Takes the locks the record lists again: its description's, and those

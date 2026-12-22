@@ -5,18 +5,23 @@
 //! state they are in, how far they have come, and the last lines of what
 //! their commands wrote.
 
-use rusqlite::{OptionalExtension, Row, params};
+use rusqlite::{OptionalExtension, Row, named_params, params};
 use serde::Serialize;
 use serde_json::{Value, json};
 
 use super::changes::{from_json, to_json};
-use super::{Result, Store};
+use super::{Result, Store, readable};
+use crate::admind::reader::{Audience, Reader};
 
 /// How many lines of a task's log are kept: the last.
 pub const LOG_MAX: usize = 2000;
 
 /// How many days a finished task is kept.
 pub const KEPT_DAYS: i64 = 30;
+
+/// How many finished tasks of one account are kept in those days: the last
+/// to end.
+pub const KEPT_EACH: i64 = 200;
 
 /// Where a task is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -101,6 +106,8 @@ pub struct Task {
     /// names files and the journal found each the same after it as before
     /// (ADR 0515). None until it is done, and for one that is not.
     pub changed: Option<bool>,
+    /// Who reads it, which is not said with it.
+    pub audience: Audience,
 }
 
 impl Task {
@@ -184,45 +191,72 @@ impl Task {
                 log.split('\n').map(String::from).collect()
             },
             changed: row.get(16)?,
+            audience: Audience { uid: row.get(17)?, private: row.get(18)? },
         })
     }
 }
 
 /// The columns of a row, in the order [`Task::read`] takes them.
 const COLUMNS: &str = "id, action, args, argv, who, how, started, state, step, steps, words, \
-                       percent, ended, status, note, log, changed";
+                       percent, ended, status, note, log, changed, uid, private";
 
 impl Store {
-    /// Adds a task for the action `action`, waiting, and gives its
-    /// number.
+    /// Adds `task`, waiting, and gives its number; the one it has is not
+    /// read.
     ///
     /// # Errors
     ///
     /// If the store fails.
-    pub fn add_task(
-        &self,
-        action: &str,
-        args: &Value,
-        argv: &[String],
-        who: &str,
-        how: &str,
-        started: i64,
-    ) -> Result<i64> {
+    pub fn add_task(&self, task: &Task) -> Result<i64> {
         self.conn.execute(
-            "INSERT INTO tasks (action, args, argv, who, how, started, state)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'waiting')",
-            params![action, to_json(args)?, to_json(argv)?, who, how, started],
+            "INSERT INTO tasks (action, args, argv, who, how, uid, private, started, state)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'waiting')",
+            params![
+                task.action,
+                to_json(&task.args)?,
+                to_json(&task.argv)?,
+                task.who,
+                task.how,
+                task.audience.uid,
+                task.audience.private,
+                task.started
+            ],
         )?;
         Ok(self.conn.last_insert_rowid())
     }
 
     /// Writes what `task` is now: its state, step, progress, end and
-    /// the last [`LOG_MAX`] lines of its log.
+    /// the last [`LOG_MAX`] lines of its log. One that has ended is its
+    /// account's newest, and those past the newest [`KEPT_EACH`] are
+    /// forgotten.
     ///
     /// # Errors
     ///
     /// If the store fails.
     pub fn save_task(&self, task: &Task) -> Result<()> {
+        self.atomically(|| {
+            self.write_task(task)?;
+            match (task.ended, task.audience.uid) {
+                (Some(_), Some(uid)) => self.forget_tasks_past(uid),
+                _ => Ok(()),
+            }
+        })
+    }
+
+    /// Forgets the finished tasks of the account numbered `uid` but the
+    /// last [`KEPT_EACH`] to end.
+    fn forget_tasks_past(&self, uid: u32) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM tasks WHERE id IN (
+                 SELECT id FROM tasks WHERE uid = ?1 AND ended IS NOT NULL
+                 ORDER BY ended DESC, id DESC LIMIT -1 OFFSET ?2)",
+            params![uid, KEPT_EACH],
+        )?;
+        Ok(())
+    }
+
+    /// Writes the row of `task`, for [`Store::save_task`].
+    fn write_task(&self, task: &Task) -> Result<()> {
         let skip = task.log.len().saturating_sub(LOG_MAX);
         self.conn.execute(
             "UPDATE tasks SET state = ?2, step = ?3, steps = ?4, words = ?5, percent = ?6,
@@ -257,17 +291,37 @@ impl Store {
     }
 
     /// The tasks that wait or run, and those that ended at Unix time
-    /// `since` or later, newest first, at most `limit` of them.
+    /// `since` or later, that `reader` reads, newest first, at most `limit`.
+    /// With `actions`, only those of the actions with these IDs.
     ///
     /// # Errors
     ///
     /// If the store fails.
-    pub fn tasks(&self, since: i64, limit: usize) -> Result<Vec<Task>> {
+    pub fn tasks(
+        &self,
+        since: i64,
+        limit: usize,
+        reader: Reader,
+        actions: Option<&[&str]>,
+    ) -> Result<Vec<Task>> {
         let mut query = self.conn.prepare(&format!(
             "SELECT {COLUMNS} FROM tasks
-             WHERE state IN ('waiting', 'running') OR ended >= ?1 ORDER BY id DESC LIMIT ?2"
+             WHERE (state IN ('waiting', 'running') OR ended >= :since)
+                 AND (:actions IS NULL OR action IN (SELECT value FROM json_each(:actions)))
+                 AND {}
+             ORDER BY id DESC LIMIT :limit",
+            readable("tasks")
         ))?;
-        let rows = query.query_map(params![since, limit as i64], Task::read)?;
+        let rows = query.query_map(
+            named_params! {
+                ":since": since,
+                ":actions": actions.map(to_json).transpose()?,
+                ":admin": reader.is_admin(),
+                ":uid": reader.uid(),
+                ":limit": i64::try_from(limit).unwrap_or(i64::MAX),
+            },
+            Task::read,
+        )?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
