@@ -12,7 +12,7 @@ import { h, icon, uniqueId } from '../../dom.js';
 import { openFormDialog } from '../../lib/form-dialog.js';
 import { counted } from '../../lib/size-words.js';
 import {
-  bayWord, controllerName, disksOfVolume, foreignModel, mountedOn, testsOfDisk, testState,
+  bayWord, controllerName, disksOfVolume, foreignModel, testable, typedFor, volumeOfDisk,
 } from './raid-actions-model.js';
 import { bayOf } from './raid-actions.js';
 import { baysWords, levelWords, listWords, volumeNameOf } from './raid-model.js';
@@ -118,7 +118,9 @@ export function askCache(actions, entry, volume) {
   });
 }
 
-export function askDelete(actions, entry, volume, name) {
+export function askDelete(actions, entry, volume) {
+  const name = volumeNameOf(volume);
+  const typed = typedFor(volume);
   return ask(actions, {
     title: `Delete the volume ${name}?`,
     icon: 'warn',
@@ -126,8 +128,8 @@ export function askDelete(actions, entry, volume, name) {
       ...(volume.os ? [`The system's disk ${volume.os} goes with it.`] : [])],
     label: 'Delete the volume',
     danger: true,
-    typed: { name, label: `Type ${name} to go on`, why: 'The name is typed so that the volume is not deleted by a slip.' },
-    call: () => ({ id: 'delete', args: { controller: entry.n, volume: volume.target }, unlock: `delete ${name}`, done: `The volume ${name} was deleted.` }),
+    typed: { name: typed, label: `Type ${typed} to go on`, why: 'The name is typed so that the volume is not deleted by a slip.' },
+    call: () => ({ id: 'delete', args: { controller: entry.n, volume: volume.target, confirm: typed }, unlock: `delete ${name}`, done: `The volume ${name} was deleted.` }),
   });
 }
 
@@ -195,7 +197,7 @@ export function askClear(actions, entry) {
     label: `Clear ${counted(found.setups, 'setup')}`,
     danger: true,
     typed: { name: found.name, label: `Type the controller's name, ${found.name}, to clear them`, why: 'The name is typed so that the setups are not cleared by a slip.' },
-    call: () => ({ id: 'clear', args: { controller: entry.n }, unlock: 'clear the foreign setups', done: 'The foreign setups were cleared.' }),
+    call: () => ({ id: 'clear', args: { controller: entry.n, confirm: 'clear' }, unlock: 'clear the foreign setups', done: 'The foreign setups were cleared.' }),
   });
 }
 
@@ -207,14 +209,19 @@ export function askTests(actions, entry, tests) {
       const input = h('input', { type: 'radio', name: group, value, checked: at === 0 });
       return { input, value, element: h('label', { class: 'radio-card' }, input, h('span', {}, h('b', {}, label), h('br'), h('small', { class: 'hint' }, words))) };
     });
-  const able = entry.disks.filter((disk) => {
-    const state = testState(testsOfDisk(tests, disk.id), String);
-    return state.runs && !state.running;
+  const boxes = testable(entry, tests).map((one) => {
+    const input = h('input', { type: 'checkbox', checked: one.first, disabled: one.off !== null });
+    const volume = one.volume === null ? null : volumeOfDisk(entry, one.disk);
+    const words = [one.disk.bay, volume && `in ${volumeNameOf(volume)}`, one.off].filter(Boolean).join(', ');
+    return { ...one, input, element: h('label', { class: 'check' }, input, h('span', {}, words)) };
   });
-  const boxes = able.map((disk) => {
-    const input = h('input', { type: 'checkbox', checked: true });
-    return { disk, input, element: h('label', { class: 'check' }, input, h('span', {}, `${disk.bay}${mountedOn(actions.data().storage, disk.os).length > 0 ? ', in use' : ''}`)) };
-  });
+  for (const box of boxes) {
+    // Choosing a second disk of a volume takes the choice off the first.
+    box.input.addEventListener('change', () => {
+      if (!box.input.checked || box.volume === null) return;
+      for (const other of boxes) if (other !== box && other.volume === box.volume) other.input.checked = false;
+    });
+  }
   const chosen = () => boxes.filter((box) => box.input.checked);
   const kind = () => kinds.find((one) => one.input.checked)?.value ?? 'short';
   return openFormDialog(actions.view, {
@@ -222,7 +229,7 @@ export function askTests(actions, entry, tests) {
     lead: 'Each disk tests itself and goes on serving its volume, a little slower. A test goes on when you leave the page.',
     fields: [
       h('fieldset', { class: 'choices' }, h('legend', {}, 'Which test'), kinds.map((one) => one.element)),
-      h('fieldset', { class: 'choices' }, h('legend', {}, 'Which disks'), boxes.map((one) => one.element)),
+      h('fieldset', { class: 'choices' }, h('legend', {}, 'Which disks, one of each volume at a time'), boxes.map((one) => one.element)),
     ],
     label: 'Start the tests',
     async submit(button, slot) {
@@ -230,8 +237,10 @@ export function askTests(actions, entry, tests) {
         slot.append(h('p', { class: 'msg', role: 'alert' }, icon('warn'), h('span', {}, 'Choose a disk to test.')));
         return false;
       }
-      for (const { disk } of chosen()) {
+      for (const { disk, input } of chosen()) {
         if (!(await actions.test(entry, disk, kind(), { button, slot }))) return false;
+        // Its test runs: pressing the button again after a problem starts only the others.
+        input.checked = false;
       }
       return true;
     },

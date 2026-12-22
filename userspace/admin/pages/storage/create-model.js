@@ -7,7 +7,7 @@
 // raid-create.js draws it.
 
 import { bytesWords, counted } from '../../lib/size-words.js';
-import { bayWord } from './raid-actions-model.js';
+import { bayWords } from './raid-actions-model.js';
 import { baysWords, levelWords, listWords } from './raid-model.js';
 
 const WORDS = Object.freeze({
@@ -95,9 +95,6 @@ export function chosenWords(disks) {
 /** The note above the button: what the volume takes away. */
 export const lossWords = (disks) => (disks.length === 0 ? '' : `Anything on the disks in ${baysWords(disks).replace(/^Bay/, 'bay').replace(/^Slot/, 'slot')} is lost. The change goes in the journal.`);
 
-/** The `bays` argument of the actions and of the levels, in the order of the slots. */
-export const baysOf = (entry, disks) => disks.map((disk) => bayWord(entry, disk));
-
 /**
  * The arguments of `storage.raid-create`, or `{problem}`. `choice` is `{level,
  * spans, usable, name, size, start, stripe, write, read}`, where `spans`,
@@ -109,7 +106,7 @@ export function createArgs(entry, disks, choice) {
   if (!/^$|^[!-~](?:[ -~]{0,13}[!-~])?$/.test(name)) return { problem: 'A name is at most 15 printable characters, with no space at its ends.' };
   const size = sizeOf(choice.size ?? '', choice.usable);
   if (size.problem) return { problem: size.problem };
-  const args = { controller: entry.n, level: choice.level, bays: baysOf(entry, disks), start: choice.start ?? 'fast' };
+  const args = { controller: entry.n, level: choice.level, bays: bayWords(entry, disks), start: choice.start ?? 'fast' };
   if (choice.spans) args.spans = choice.spans;
   if (size.bytes !== null) args.size = String(size.bytes);
   if (choice.stripe) args.stripe = String(choice.stripe);

@@ -11,7 +11,7 @@ import test from 'node:test';
 
 import { makeTime } from '../lib/time.js';
 import {
-  bayWord, diskActions, foreignModel, pageBanner, pagePill, patrolWords, pickedBar, testState, volumeActions,
+  bayWord, bayWords, diskActions, foreignModel, pageBanner, pagePill, patrolWords, pickedBar, testable, testState, typedFor, volumeActions,
 } from '../pages/storage/raid-actions-model.js';
 import {
   chosenWords, createArgs, offersOf, preselect, sizeOf, stripes, survivesWords,
@@ -70,6 +70,7 @@ test('a bay is named with its backplane only when there is more than one', () =>
   entry.disks.push(raidDisk(8, 0, { enclosure: 33, index: 1, bay: 'Bay 0, backplane 2' }));
   assert.equal(bayWord(entry, entry.disks[4]), '0:4');
   assert.equal(bayWord(entry, entry.disks[8]), '1:0');
+  assert.equal(bayWords(entry, [entry.disks[4], entry.disks[8]]), '0:4,1:0');
 });
 
 test('the chosen bays: one has its own actions, several go into a volume only when all are ready', () => {
@@ -133,6 +134,24 @@ test('a self-test says its last result, its progress and time left, or that the 
   assert.equal(testState(logged({ self_tests: null }), time.duration).runs, false);
 });
 
+test('one disk of a volume is tested at a time', () => {
+  const entry = server();
+  const idle = entry.disks.map((disk) => ({ ...logged(), id: disk.id }));
+  const first = testable(entry, idle).filter((one) => one.first).map((one) => one.disk.slot);
+  assert.deepEqual(first, [0, 2, 7]);
+  const busy = idle.map((one) => (one.id === entry.disks.find((disk) => disk.slot === 3).id ? { ...one, running: true, percent_left: 5 } : one));
+  const now = testable(entry, busy);
+  assert.equal(now.some((one) => one.disk.slot === 3), false);
+  assert.equal(now.find((one) => one.disk.slot === 2).off, 'another disk of data is testing itself');
+  assert.deepEqual(now.filter((one) => one.first).map((one) => one.disk.slot), [0, 7]);
+});
+
+test('what is typed to delete a volume is what the command asks for', () => {
+  assert.equal(typedFor({ name: 'data', os: 'sdb', target: 1 }), 'data');
+  assert.equal(typedFor({ name: '', os: 'sdb', target: 1 }), 'sdb');
+  assert.equal(typedFor({ name: null, os: null, target: 1 }), '1');
+});
+
 test('a disk that failed its test while still in use has a banner and a pill to replace it', () => {
   const raid = healthy();
   const tests = new Map([[0, [logged({ id: 1, self_tests: [{ kind: 'extended', result: 'failed', at_hours: 5 }] })]]]);
@@ -173,9 +192,9 @@ test('the create action names the bays and only what differs from the controller
   const entry = server();
   const disks = [entry.disks[7]];
   const choice = { level: 'raid0', spans: null, usable: 1e12, name: 'data', size: '1', start: 'fast', stripe: null, write: null, read: null };
-  assert.deepEqual(createArgs(entry, disks, choice).args, { controller: 0, level: 'raid0', bays: ['7'], start: 'fast', name: 'data' });
+  assert.deepEqual(createArgs(entry, disks, choice).args, { controller: 0, level: 'raid0', bays: '7', start: 'fast', name: 'data' });
   assert.deepEqual(createArgs(entry, disks, { ...choice, name: '', size: '0.5', stripe: '65536', write: 'back', start: 'full' }).args,
-    { controller: 0, level: 'raid0', bays: ['7'], start: 'full', size: '500000000000', stripe: '65536', write: 'back' });
+    { controller: 0, level: 'raid0', bays: '7', start: 'full', size: '500000000000', stripe: '65536', write: 'back' });
   assert.match(createArgs(entry, disks, { ...choice, name: ' x' }).problem, /at most 15/);
   assert.match(createArgs(entry, disks, { ...choice, level: null }).problem, /level first/);
   assert.equal(chosenWords([entry.disks[2], entry.disks[3]]).words, '2 and 3, each a 1.2 TB SAS hard disk.');

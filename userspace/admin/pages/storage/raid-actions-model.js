@@ -36,6 +36,12 @@ export function bayWord(entry, disk) {
   return backplanes.size > 1 && !inNo(disk.enclosure) ? `${disk.index}:${disk.slot}` : String(disk.slot);
 }
 
+/** The bays of `disks` as the actions take several: `4,5`. */
+export const bayWords = (entry, disks) => disks.map((disk) => bayWord(entry, disk)).join(',');
+
+/** What is typed to delete `volume`, as the command asks for it: its name, else its `sd` name, else its number. */
+export const typedFor = (volume) => String(volume.name || volume.os || volume.target);
+
 /** The names of the volumes of `storage show` that are on the disk named `os`, which the controller's volume or disk appears as. */
 export function mountedOn(storage, os) {
   if (!os || !storage) return [];
@@ -335,6 +341,25 @@ export function testState(tests, duration) {
       hour: Number.isFinite(one.at_hours) ? one.at_hours.toLocaleString('en-US') : 'Not logged',
     })),
   };
+}
+
+/**
+ * The disks of `entry` that a test can be started on, `[{disk, volume, off,
+ * first}]`: `volume` is the number of the volume a disk is in, or null, of
+ * which one disk is tested at a time so that its reads stay fast; `off` says
+ * why one cannot be chosen now, and `first` marks those chosen at first.
+ */
+export function testable(entry, tests) {
+  const known = listOf(entry.disks).map((disk) => ({ disk, state: testState(testsOfDisk(tests, disk.id), String), volume: volumeOfDisk(entry, disk) }));
+  const busy = new Set(known.filter((one) => one.state.running && one.volume).map((one) => one.volume.target));
+  const taken = new Set();
+  return known.filter((one) => one.state.runs && !one.state.running).map(({ disk, volume }) => {
+    const target = volume?.target ?? null;
+    const off = busy.has(target) ? `another disk of ${volumeNameOf(volume)} is testing itself` : null;
+    const first = off === null && !taken.has(target);
+    if (target !== null) taken.add(target);
+    return { disk, volume: target, off, first };
+  });
 }
 
 /** The entry of the disk `id` in the tests `disks` of a controller, or undefined. */

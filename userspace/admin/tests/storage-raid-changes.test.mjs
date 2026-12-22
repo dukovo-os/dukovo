@@ -42,7 +42,7 @@ test('a bay is chosen with its button, and the bar blinks it and makes it a spar
   await press(byKey(world, 'picked-blink'));
   await press(byKey(world, 'picked-spare'));
   assert.deepEqual(world.raidRuns(), [
-    ['storage.raid-blink', { controller: 0, bays: ['7'], to: 'on' }],
+    ['storage.raid-blink', { controller: 0, bays: '7', to: 'on' }],
     ['storage.raid-spare', { controller: 0, bay: '7' }],
   ]);
   await press(byKey(world, 'picked-clear'));
@@ -62,7 +62,7 @@ test('a volume in use has Delete off with its reason, and another is deleted onl
   typed.value = 'boot';
   typed.fire('input');
   await press(confirm);
-  assert.deepEqual(world.raidRuns(), [['storage.raid-delete', { controller: 0, volume: 0 }]]);
+  assert.deepEqual(world.raidRuns(), [['storage.raid-delete', { controller: 0, volume: 0, confirm: 'boot' }]]);
 });
 
 test('clearing foreign setups asks for the controller\'s name', async (context) => {
@@ -79,7 +79,7 @@ test('clearing foreign setups asks for the controller\'s name', async (context) 
   typed.value = 'PERC H740P Mini';
   typed.fire('input');
   await press(buttonOf(dialog, 'Clear 1 setup'));
-  assert.deepEqual(world.raidRuns(), [['storage.raid-clear', { controller: 0 }]]);
+  assert.deepEqual(world.raidRuns(), [['storage.raid-clear', { controller: 0, confirm: 'clear' }]]);
 });
 
 test('the tests of the disks are read when the console is unlocked: progress, a failed test and its buttons', async (context) => {
@@ -105,6 +105,22 @@ test('the tests of the disks are read when the console is unlocked: progress, a 
   ]);
 });
 
+test('testing the disks chooses one of each volume, and pressing again after a problem starts only the rest', async (context) => {
+  const log = { running: false, percent_left: 0, short_minutes: 2, extended_minutes: 110, self_tests: [] };
+  const tests = { disks: [0, 1, 2].map((id) => ({ id, ...log })) };
+  const world = await open(context, healthy(), { [`${RAID}/0/tests`]: tests });
+  await world.tick(5000);
+  await press(byKey(world, 'test-all-0'));
+  const dialog = world.dialog();
+  const boxes = [...dialog.querySelectorAll('input')].filter((input) => input.getAttribute('type') === 'checkbox');
+  assert.deepEqual(boxes.map((box) => box.checked), [true, false, true]);
+  boxes[1].checked = true;
+  boxes[1].fire('change');
+  assert.deepEqual(boxes.map((box) => box.checked), [false, true, true]);
+  await press(buttonOf(dialog, 'Start the tests'));
+  assert.deepEqual(world.raidRuns().map(([, args]) => args.bay), ['1', '2']);
+});
+
 test('the walk from the banner blinks the failed bay, follows the disk as it goes and comes, and rebuilds onto it', async (context) => {
   let raid = failedBay();
   raid.controllers[0].disks.splice(6, 1);
@@ -112,7 +128,7 @@ test('the walk from the banner blinks the failed bay, follows the disk as it goe
   await press(buttonOf(world.view.main.querySelector('.sto-banner'), 'Replace the disk in bay 4'));
   const dialog = world.dialog();
   assert.equal(dialog.querySelector('h2').textContent, 'Replace the disk in bay 4');
-  assert.deepEqual(world.raidRuns(), [['storage.raid-blink', { controller: 0, bays: ['4'], to: 'on' }]]);
+  assert.deepEqual(world.raidRuns(), [['storage.raid-blink', { controller: 0, bays: '4', to: 'on' }]]);
   assert.match(text(dialog), /Step 1 of 4/);
   raid.controllers[0].disks.splice(4, 1);
   await world.tick(30_000);
@@ -140,7 +156,7 @@ test('a new volume: the chosen bays are asked for their levels, and the first is
   assert.match(text(dialog), /2 bays chosen: 7 and 8, each a 1\.2 TB SAS hard disk\./);
   assert.match(text(dialog), /RAID 1 .* 1\.2 TB 1 disk/);
   await press(buttonOf(dialog, 'Create the volume'));
-  assert.deepEqual(world.raidRuns(), [['storage.raid-create', { controller: 0, level: 'raid1', bays: ['7', '8'], start: 'fast' }]]);
+  assert.deepEqual(world.raidRuns(), [['storage.raid-create', { controller: 0, level: 'raid1', bays: '7,8', start: 'fast' }]]);
 });
 
 test('a disk\'s own page still acts from the banner, though it has no RAID cards', async (context) => {
@@ -148,6 +164,6 @@ test('a disk\'s own page still acts from the banner, though it has no RAID cards
   context.after(() => setUnlockSeconds(null));
   const world = await openStorage(context, { rest: 'sdc', world: { reads: { [RAID]: failedBay() } } });
   await press(buttonOf(world.view.main.querySelector('.sto-banner'), 'Blink bay 4'));
-  assert.deepEqual(world.runs.filter(([id]) => id === 'storage.raid-blink'), [['storage.raid-blink', { controller: 0, bays: ['4'], to: 'on' }]]);
+  assert.deepEqual(world.runs.filter(([id]) => id === 'storage.raid-blink'), [['storage.raid-blink', { controller: 0, bays: '4', to: 'on' }]]);
   assert.equal(world.card('bays'), null);
 });

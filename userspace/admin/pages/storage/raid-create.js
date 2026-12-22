@@ -10,9 +10,9 @@ import { fill, h, icon, uniqueId } from '../../dom.js';
 import { openFormDialog } from '../../lib/form-dialog.js';
 import { bytesWords } from '../../lib/size-words.js';
 import {
-  baysOf, chosenWords, createArgs, levelNote, lossWords, offersOf, preselect, sizeParts, stripes, stripeWords, survivesWords,
+  chosenWords, createArgs, levelNote, lossWords, offersOf, preselect, sizeParts, stripes, stripeWords, survivesWords,
 } from './create-model.js';
-import { entryOf } from './raid-actions-model.js';
+import { bayWords, entryOf } from './raid-actions-model.js';
 import { bayGroups, controllersOf, levelWords } from './raid-model.js';
 
 const step = (number, title) => h('h3', { class: 'sto-step' }, h('span', { class: 'sto-num', 'aria-hidden': 'true' }, String(number)), title);
@@ -184,7 +184,7 @@ export function openCreate(actions, entry, ids = []) {
     }
     fill(levels, h('p', { class: 'small muted', role: 'status' }, 'Working out the levels…'));
     drawConfirm();
-    const query = new URLSearchParams({ bays: baysOf(current, disks).join(','), ...(stripe.input.value ? { stripe: stripe.input.value } : {}) });
+    const query = new URLSearchParams({ bays: bayWords(current, disks), ...(stripe.input.value ? { stripe: stripe.input.value } : {}) });
     try {
       const answer = await view.api.get(`/api/1/storage/raid/${current.n}/levels?${query}`);
       if (mine !== asked) return;
@@ -219,7 +219,7 @@ export function openCreate(actions, entry, ids = []) {
         levels, why, spansBox),
       h('div', { class: 'sto-create' }, step(3, 'Size and name'),
         h('div', { class: 'sto-fields' },
-          h('div', { class: 'field' }, h('label', { for: nameId }, 'Name'), name, h('span', { id: `${nameId}-hint`, class: 'hint' }, 'Shown on this page and in the controller\'s own set-up.')),
+          h('div', { class: 'field' }, h('label', { for: nameId }, 'Name'), name, h('span', { id: `${nameId}-hint`, class: 'hint' }, 'Shown on this page and in the controller\'s own setup.')),
           h('div', { class: 'field' }, h('label', { for: sizeId }, 'Size'), h('span', { class: 'sto-unit' }, size, unit), sizeHint)),
         start.element,
         h('details', {}, h('summary', {}, 'Stripe size and cache'), h('div', { class: 'sto-fields' }, stripe.element, write.element, read.element))),

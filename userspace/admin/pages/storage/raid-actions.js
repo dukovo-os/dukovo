@@ -8,8 +8,7 @@
 // change is refused, admind's words hold the kernel's, so they are shown as
 // they come; `journalctl -u admind` has the command that ran.
 
-import { bayWord, disksOfVolume, volumeOfDisk } from './raid-actions-model.js';
-import { volumeNameOf } from './raid-model.js';
+import { bayWord, bayWords, disksOfVolume, volumeOfDisk } from './raid-actions-model.js';
 
 /** `bay 4`, for the middle of a sentence. */
 export const bayOf = (disk) => disk.bay.charAt(0).toLowerCase() + disk.bay.slice(1);
@@ -38,7 +37,7 @@ export function makeActions(view, { reread, data, follow }) {
   function blink(entry, disks, where = {}) {
     const to = disks.every((disk) => disk.blink === true) ? 'off' : 'on';
     const words = disks.length === 1 ? bayOf(disks[0]) : 'the bays';
-    return run('blink', { controller: entry.n, bays: disks.map((disk) => bayWord(entry, disk)), to }, {
+    return run('blink', { controller: entry.n, bays: bayWords(entry, disks), to }, {
       ...where, unlock: to === 'on' ? `blink ${words}` : `stop blinking ${words}`, done: to === 'on' ? 'The bays blink.' : 'The blinking is off.',
     });
   }
@@ -106,7 +105,7 @@ export function makeActions(view, { reread, data, follow }) {
         case 'cache':
           return (await dialogs()).askCache(actions, entry, volume);
         case 'delete':
-          return (await dialogs()).askDelete(actions, entry, volume, volumeNameOf(volume));
+          return (await dialogs()).askDelete(actions, entry, volume);
         default:
           return false;
       }

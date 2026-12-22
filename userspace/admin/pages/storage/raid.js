@@ -396,7 +396,7 @@ export function makeRaid(view, { reread, changed }) {
             if (await seeTests()) await actions.testDisks(entry, tests.get(entry.n));
             await readTests();
           }),
-          h('span', { class: 'small muted' }, 'Runs a short or an extended test on every disk you choose.')),
+          h('span', { class: 'small muted' }, 'Runs a short or an extended test on every disk you choose, one disk of each volume at a time.')),
         controller.rows.length === 0 ? h('p', { class: 'muted' }, 'This controller has no disks.') : h('div', { class: 'tbl-box', role: 'region', tabindex: '0', 'aria-labelledby': id },
           h('table', { class: 'tbl stack sto-pd-table' },
             h('caption', { id, class: 'sr-only' }, `Physical disks of ${controller.title}, by bay, with the health the controller reports`),
