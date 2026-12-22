@@ -212,7 +212,9 @@ fn asks_on_cards(vm: &mut Vm, alice: u64) -> Result<(), String> {
     heard(vm, &format!("sessiond: session {alice} is locked"))?;
     heard(vm, &format!("sessiond: the screens show the lock of session {alice}"))?;
     vm.type_text(&format!("{ALICE_PASSWORD}\n"))?;
-    heard(vm, &format!("sessiond: session {alice} is unlocked"))?;
+    // The card comes back as the lock goes, so its program may be the first
+    // to say so.
+    vm.expect_ahead(&format!("sessiond: session {alice} is unlocked"))?;
     heard(vm, "actionsd: its card shows")?;
     on_the_card(vm, &["ret"])?;
     heard(vm, "actionsd: its card was answered: Refused")
