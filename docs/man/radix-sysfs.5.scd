@@ -438,6 +438,12 @@ _/kernel/bus/usb/devices/_*name*_/power/runtime_status_
 	*active*, or *suspended* while the kernel setting *usb.unused* has
 	the device suspended as no driver runs it (*tune*(8), ADR 1184).
 
+_/kernel/bus/usb/devices/_*name*_/removable_
+	*removable*, *fixed* (soldered or built in) or *unknown*, as Linux's
+	file: what the xHCI root port the device is on says, or its hub's
+	descriptor. A device on a root port of an EHCI, OHCI or UHCI
+	controller is *unknown*. Root hubs and interfaces have no such file.
+
 _/kernel/bus/usb/devices/_*name*_/manufacturer_, _product_, _serial_
 	Its strings, read when it was set up, for those it has.
 

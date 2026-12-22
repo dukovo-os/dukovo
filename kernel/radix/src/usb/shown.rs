@@ -105,6 +105,9 @@ pub struct Shown {
     pub hub_ports: u8,
     /// Whether it is suspended, as nothing uses it ([`super::unused`]).
     pub suspended: bool,
+    /// Whether it can be removed from its port, if the root port or the
+    /// hub it is on says.
+    pub removable: Option<bool>,
     /// Its strings, empty where it has none.
     pub manufacturer: TextBuf<64>,
     pub product: TextBuf<64>,

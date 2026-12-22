@@ -62,6 +62,7 @@ use super::STARTS;
 use super::audio::{self, Sound};
 use super::hid::{self, Hid, HidPlan, MAX_HIDS};
 use super::hub::Hub;
+use super::hub::removable_behind;
 use super::net::{self, Ethernet};
 use super::serial::{self, MAX_SERIALS, Serial};
 use super::shown::{self, Interface, MAX_INTERFACES, RootHub, Shown, Tty};
@@ -925,13 +926,25 @@ impl Controller {
             suspended: false,
         };
         let _ = self.devices.push_within_capacity(attached);
-        if let Some(shown) = &shown
-            && !shown::add(shown)
-        {
-            warn!("USB: {}: too many devices to show in /kernel/bus/usb", Name(self.bus, path));
+        if let Some(shown) = &mut shown {
+            shown.removable = self.removable(path);
+            if !shown::add(shown) {
+                warn!("USB: {}: too many devices to show in /kernel/bus/usb", Name(self.bus, path));
+            }
         }
         self.start_drivers(slot, path, &plan, shown.as_ref());
         Ok(())
+    }
+
+    /// Whether the device at `path` can be removed: its root port says, or
+    /// the hub it is on.
+    fn removable(&self, path: Path) -> Option<bool> {
+        if path.route == 0 {
+            return Some(self.xhci.port_status(path.root_port).removable());
+        }
+        self.devices
+            .iter()
+            .find_map(|d| removable_behind(&d.hub.as_ref()?.descriptor, d.path, path))
     }
 
     /// Starts the drivers of the device just configured in slot `slot`,
@@ -1259,6 +1272,7 @@ pub(super) fn read_device(
         listed: listed_count as u8,
         hub_ports: 0,
         suspended: false,
+        removable: None,
         manufacturer: maker,
         product,
         serial,

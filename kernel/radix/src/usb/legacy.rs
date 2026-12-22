@@ -100,6 +100,7 @@ struct Hub {
     /// The ports whose device could not be set up, a bit each.
     failed: u16,
     errors: u8,
+    descriptor: HubDescriptor,
 }
 
 /// What the thread keeps of a HID interface it reads.
@@ -462,7 +463,7 @@ impl Legacy {
         sched::sleep_ns(ADDRESS_NS);
         let target = Target { address, ..target };
         let result = self.configure(path, target, max, name);
-        let configured = match result {
+        let mut configured = match result {
             Ok(done) => done,
             Err(why) => {
                 name.clear();
@@ -471,6 +472,11 @@ impl Legacy {
                 return Err(why);
             }
         };
+        // A root port of these controllers does not say.
+        configured.1.removable = self
+            .devices
+            .iter()
+            .find_map(|d| super::hub::removable_behind(&d.hub.as_ref()?.descriptor, d.path, path));
         let (plan, shown) = &*configured;
         let heap = HEAP.with(Flags::MAY_SLEEP);
         let attached = Attached {
@@ -728,8 +734,8 @@ impl Legacy {
         };
         let pipe = self.listen(endpoint, report)?;
         let address = status.address;
-        self.devices[at].hub =
-            Some(Hub { ports, pipe, endpoint: address, report, failed: 0, errors: 0 });
+        let hub = Hub { ports, pipe, endpoint: address, report, failed: 0, errors: 0, descriptor };
+        self.devices[at].hub = Some(hub);
         for port in 1..=ports {
             self.queue(target.address, port);
         }

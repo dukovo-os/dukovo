@@ -10,8 +10,9 @@
 //! interface's number), with Linux's files: the device descriptor's
 //! fields in hexadecimal (`idVendor`, `bDeviceClass`...), its strings
 //! (`manufacturer`, `product`, `serial`), its `busnum`, `devnum`,
-//! `devpath`, `speed` (in Mb/s), for a hub, `maxchild`, and
-//! `power/runtime_status`, `active` or `suspended` (ADR 1184); an
+//! `devpath`, `speed` (in Mb/s), `removable` (`removable`, `fixed` or
+//! `unknown`), for a hub, `maxchild`, and `power/runtime_status`, `active`
+//! or `suspended` (ADR 1184); an
 //! interface's descriptor, and its `driver`, a link to `drivers/hub`,
 //! `drivers/usbhid` or another of [`DRIVERS`]. A serial port's interface
 //! holds its terminal's directory, where Linux's does: `ttyUSB0` for an
@@ -135,7 +136,7 @@ fn root_hub(bus: &str) -> Result<NodeRef> {
 type Field = fn(&Shown, &mut Text) -> fmt::Result;
 
 /// A device's files, as Linux's.
-const DEVICE_FILES: [(&str, Field); 18] = [
+const DEVICE_FILES: [(&str, Field); 19] = [
     ("busnum", |d, t| writeln!(t, "{}", d.bus)),
     ("devnum", |d, t| writeln!(t, "{}", d.number)),
     ("devpath", |d, t| {
@@ -157,7 +158,17 @@ const DEVICE_FILES: [(&str, Field); 18] = [
     ("bMaxPower", |d, t| writeln!(t, "{}mA", d.max_power_ma)),
     ("speed", |d, t| writeln!(t, "{}", shown::speed_text(d.speed))),
     ("maxchild", |d, t| writeln!(t, "{}", d.hub_ports)),
+    ("removable", |d, t| writeln!(t, "{}", removable_text(d.removable))),
 ];
+
+/// `removable`'s word, as Linux's.
+fn removable_text(removable: Option<bool>) -> &'static str {
+    match removable {
+        Some(true) => "removable",
+        Some(false) => "fixed",
+        None => "unknown",
+    }
+}
 
 /// A file of the device `name` that says what `field` does.
 fn device_file(name: TextBuf<32>, field: Field) -> Result<NodeRef> {
