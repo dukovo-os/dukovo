@@ -215,7 +215,7 @@ fn the_volume_without_raid_and_the_import_give_the_sd_names() {
     assert_eq!(ok(&without), "{\"format\":1,\"volume\":null,\"os\":\"sdc\"}\n");
     let fake = Fake::default().then(None, "result=done\tvolumes=2\tos=sdd,sdc\n");
     let imported = run(&server(), &["foreign", "import"], &[], "", fake);
-    assert!(ok(&imported).starts_with("2 volume(s)") && imported.out.contains("as sdc, sdd"));
+    assert!(ok(&imported).starts_with("2 volumes of") && imported.out.contains("as sdc, sdd"));
 }
 
 #[test]

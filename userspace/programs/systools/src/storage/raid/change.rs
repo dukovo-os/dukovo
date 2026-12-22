@@ -9,8 +9,6 @@
 //! harm; this asks for the name or the bay to be typed before a change that
 //! loses data.
 
-use std::collections::HashSet;
-
 use serde::Serialize;
 
 use super::{Raid, list_foreign, patrol_text, place};
@@ -470,26 +468,26 @@ impl Raid<'_> {
         let controller = self.controller(None)?;
         self.options.finish()?;
         let facts = self.ask(controller.n, &Change::Import, "nothing was imported")?;
-        let os: HashSet<&str> = facts.get("os").map_or_else(HashSet::new, |list| {
-            list.split(',').filter(|name| !name.is_empty() && *name != "-").collect()
+        let mut os = facts.get("os").map_or_else(Vec::new, |list| {
+            let names = list.split(',').filter(|name| !name.is_empty() && *name != "-");
+            names.map(str::to_string).collect()
         });
-        let mut os: Vec<String> = os.into_iter().map(str::to_string).collect();
         os.sort();
         let imported = Imported { volumes: facts.get("volumes").and_then(|v| v.parse().ok()), os };
         if self.json {
             return self.print(&imported);
         }
-        let count = imported.volumes.map_or_else(|| "The".to_string(), |n| n.to_string());
+        let count = match imported.volumes {
+            Some(1) => "1 volume of the other controller's setup is here".to_string(),
+            Some(n) => format!("{n} volumes of the other controller's setup are here"),
+            None => "The volumes of the other controller's setup are here".to_string(),
+        };
         let names = if imported.os.is_empty() {
             String::new()
         } else {
             format!(", as {}", imported.os.join(", "))
         };
-        writeln!(
-            self.out,
-            "{count} volume(s) of the other controller's setup are here{names}. `storage raid` \
-             shows their state."
-        )?;
+        writeln!(self.out, "{count}{names}. `storage raid` shows how they are.")?;
         Ok(())
     }
 
