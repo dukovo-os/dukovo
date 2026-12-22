@@ -251,8 +251,8 @@ fn dpc_reasons_are_named() {
 #[test]
 fn osc_calls_carry_the_support_and_control_dwords() {
     assert_eq!(osc::SUPPORT, 0b11001);
-    assert_eq!(osc::ASKED, 0x98);
-    assert_eq!(osc::dwords(true, osc::ASKED), [1, 0b11001, 0x98]);
+    assert_eq!(osc::ASKED, 0x99);
+    assert_eq!(osc::dwords(true, osc::ASKED), [1, 0b11001, 0x99]);
     assert_eq!(osc::dwords(false, 0x18), [0, 0b11001, 0x18]);
     assert_eq!(
         osc::UUID,
@@ -265,10 +265,12 @@ fn osc_calls_carry_the_support_and_control_dwords() {
 
 #[test]
 fn osc_takes_only_what_it_can_use() {
-    let all = osc::AER | osc::CAPABILITY | osc::DPC;
+    let all = osc::HOTPLUG | osc::AER | osc::CAPABILITY | osc::DPC;
     // Only what the kernel asks for.
     assert_eq!(osc::to_take(0xffff_ffff), all);
     assert_eq!(osc::to_take(osc::PME | osc::HOTPLUG | osc::LTR), 0);
+    let slots = osc::HOTPLUG | osc::CAPABILITY;
+    assert_eq!(osc::to_take(slots | osc::DPC), slots);
     // AER is dropped without the PCIe capability, and DPC with it.
     assert_eq!(osc::to_take(osc::AER | osc::DPC), 0);
     assert_eq!(osc::to_take(osc::AER), 0);

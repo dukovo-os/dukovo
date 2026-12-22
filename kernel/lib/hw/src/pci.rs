@@ -26,6 +26,8 @@ use core::ops::RangeInclusive;
 
 use crate::{Mmio, MsiMessage};
 
+pub mod card;
+
 /// The size of one function's configuration space.
 pub const CONFIG_SIZE: usize = 4096;
 /// Where a function's extended capabilities start in its configuration

@@ -63,6 +63,8 @@ pub mod express {
     }
 }
 
+pub mod slot;
+
 /// What kind of port or endpoint a PCI Express capability says its
 /// function is (bits 7:4 of the capabilities register).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -613,8 +615,9 @@ pub mod osc {
     pub const LTR: u32 = 1 << 5;
     /// Control: Downstream Port Containment.
     pub const DPC: u32 = 1 << 7;
-    /// What the kernel asks for: AER, the PCIe capability and DPC.
-    pub const ASKED: u32 = AER | CAPABILITY | DPC;
+    /// What the kernel asks for: native hot-plug, AER, the PCIe
+    /// capability and DPC.
+    pub const ASKED: u32 = HOTPLUG | AER | CAPABILITY | DPC;
 
     /// The three dwords of a call: the query flag, what the kernel
     /// supports, and the `control` bits it asks for.
@@ -623,13 +626,14 @@ pub mod osc {
     }
 
     /// What to ask for in the call that sets control after a query
-    /// offered `offered`: what the kernel asks for of it, but not AER
-    /// without the PCIe capability (AER needs it to find its registers)
-    /// and not DPC without AER (containment hands its errors to AER).
+    /// offered `offered`: what the kernel asks for of it, but neither AER
+    /// nor hot-plug without the PCIe capability (both write its
+    /// registers) and not DPC without AER (containment hands its errors
+    /// to AER).
     pub fn to_take(offered: u32) -> u32 {
         let mut take = offered & ASKED;
         if take & CAPABILITY == 0 {
-            take &= !AER;
+            take &= !(AER | HOTPLUG);
         }
         if take & AER == 0 {
             take &= !DPC;
