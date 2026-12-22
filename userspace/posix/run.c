@@ -10,11 +10,11 @@
 // dynamic/, the test of Rust's standard library
 // (std-test, userspace/programs), the shell's (shell), the C library's
 // own tests (libc),
-// libc-test's (libc-test), Lua's test suite (lua) and libuv's (libuv);
-// libc:<name> and libc-test:<name> run only that suite's test <name>,
-// with its output as it goes. It prints "posix: <test> passed" or
-// "FAILED" for each, and exits with 0 only if every test passed
-// (radix-posix(7)).
+// libc-test's (libc-test), Lua's test suite (lua), libuv's (libuv) and
+// the test of tree-sitter (tree-sitter); libc:<name> and
+// libc-test:<name> run only that suite's test <name>, with its output as
+// it goes. It prints "posix: <test> passed" or "FAILED" for each, and
+// exits with 0 only if every test passed (radix-posix(7)).
 
 #include <errno.h>
 #include <signal.h>
@@ -51,6 +51,10 @@ static const char *const LIBC_TEST[] = {"/system/tests/libc-test/run", NULL};
 // libuv's own tests, by the script that runs them in a folder of their
 // own (ports/libuv).
 static const char *const LIBUV[] = {"/system/tests/libuv/run", NULL};
+
+// The test of the tree-sitter library, with its JSON grammar
+// (ports/tree-sitter).
+static const char *const TREE_SITTER[] = {"/system/tests/tree-sitter/run", NULL};
 
 // Every test, in the order they run.
 static const struct test TESTS[] = {
@@ -91,6 +95,7 @@ static const struct test TESTS[] = {
 		{"libc-test", NULL, LIBC_TEST},
 		{"lua", "/system/tests/lua/testes", LUA},
 		{"libuv", NULL, LIBUV},
+		{"tree-sitter", NULL, TREE_SITTER},
 		// Memory files and their seals (ADR 0614).
 		{"memfd", NULL, NULL},
 		// inotify's watch files (ADR 0615).
