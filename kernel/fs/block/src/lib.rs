@@ -261,7 +261,7 @@ pub trait BlockDevice: Send + Sync {
     /// as `test` says (radix-block(2)'s SELF_TEST), and reads its log of
     /// them into the first 512 bytes of `page`: a SATA disk's SMART
     /// self-test log, or the head of an NVMe controller's Device
-    /// Self-test log. A partition answers for its disk. Fails with
+    /// Self-test log or of a SCSI disk's log page 0x10. A partition answers for its disk. Fails with
     /// [`Error::Unsupported`] on a device that runs no self-test, which
     /// the default does.
     fn self_test(&self, _test: SelfTest, _page: &mut Page) -> Result<SelfTestState, Error> {
@@ -365,7 +365,8 @@ pub enum SelfTest {
 /// How a disk's self-test goes ([`BlockDevice::self_test`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SelfTestState {
-    /// Which log the page holds: [`Health::Ata`]'s or [`Health::Nvme`]'s.
+    /// Which log the page holds: [`Health::Ata`]'s, [`Health::Nvme`]'s or
+    /// [`Health::Scsi`]'s.
     pub kind: Health,
     /// Whether a self-test runs now.
     pub running: bool,

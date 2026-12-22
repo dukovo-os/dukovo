@@ -120,7 +120,8 @@ pub trait Firmware {
     fn test(&mut self, device: u16, sata: bool, test: Test) -> Result<(), Refusal>;
 
     /// Whether the host uses the disk it made of `target`: it, or a
-    /// partition of it, is mounted, swapped to or held open.
+    /// partition of it, is mounted, swapped to or part of a mounted
+    /// filesystem.
     fn in_use(&self, target: Target) -> bool;
 }
 

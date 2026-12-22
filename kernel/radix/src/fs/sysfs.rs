@@ -77,8 +77,12 @@
 //!   one, its ACPI name (`PNP0C50:00`, the `nn`th of its `_HID`);
 //! - `/kernel/raid/<n>`, for each RAID controller the kernel drives
 //!   (ADR 0664, [`raid`]): its `controller`, `volumes`, `disks`,
-//!   `battery` and `events`, as its firmware last told them, and each
-//!   physical disk's `health/<device id>`, asked when opened;
+//!   `battery`, `patrol`, `foreign` and `events`, as its firmware last
+//!   told them; each physical disk's `health/<device id>` and
+//!   `test/<device id>`, asked when opened; and `control`, which takes
+//!   changes from root (ADR 0670). A machine with a controller has a sysfs
+//!   that is not read-only, which would refuse the write; its other files
+//!   and its directories refuse changes themselves;
 //! - `/kernel/firmware/memmap/<n>/start`, `end` (its last byte, in
 //!   hexadecimal) and `type` (Linux's names: `System RAM`, `Reserved`,
 //!   `ACPI Tables`...), for each range of the firmware's memory map

@@ -549,10 +549,11 @@ _/kernel/fs/space_
 _/kernel/raid/_*n*_/controller_
 	Radix's own (ADR 0664): a RAID controller the kernel drives
 	(*megaraid*(4)), *n* its number, 0 first, in PCI order. The folder is
-	there only when there is a controller. Every file but _health_ shows
-	what the controller last said, which its thread asks again after each
-	burst of events and every 30 seconds while a task runs, so reading
-	never waits on the controller. All are read-only.
+	there only when there is a controller. Every file but _control_ and
+	those in _health_ and _test_ shows what the controller last said,
+	which its thread asks again after each change, after each burst of
+	events and every 30 seconds while a task runs, so reading never waits
+	on the controller. All but _control_ are read-only.
 
 	Two forms of line are used. A key line is a key, a space and a value,
 	which is the rest of the line and may hold spaces. A record line is
@@ -577,7 +578,13 @@ _/kernel/raid/_*n*_/controller_
 	*disks*, *critical* and *failed*, how many physical disks are there,
 	how many the controller calls critical (predicted to fail) and how
 	many have failed; and *commands*, how many commands the driver keeps
-	in flight.
+	in flight. What a volume can be made of: *levels*, the levels the
+	controller makes, comma-separated, as _volumes_ names them; *jbod*,
+	*yes* when it passes disks through beside its volumes, else *no*;
+	*max-disks*, the most disks in one span; *max-spans*; *max-volumes*;
+	and *stripe-min* and *stripe-max*, in bytes; each or *-*. And
+	*foreign*, how many setups of other controllers its disks hold, or
+	*-*.
 
 	```
 	model PERC H740P Mini
@@ -603,8 +610,10 @@ _/kernel/raid/_*n*_/volumes_
 	*none*; *disk-cache*, *on*, *off* or *default*; *disks*, the device
 	IDs of its member disks, comma-separated, in span order; *os*, the
 	*sd* name it has, or *-*; *task*, *none*, *check*, *init*,
-	*background-init* or *reconstruct*; and *percent* and *elapsed*, the
-	task's progress, 0 to 100, and the seconds it has run, or *-*.
+	*background-init* or *reconstruct*; *percent* and *elapsed*, the
+	task's progress, 0 to 100, and the seconds it has run, or *-*; and
+	*consistent*, *yes* when the parity or the copies are known to match,
+	*no* when not, or *-*.
 
 _/kernel/raid/_*n*_/disks_
 	A record line for each physical disk, by device ID. Fields: *id*, the
@@ -621,7 +630,11 @@ _/kernel/raid/_*n*_/disks_
 	or *-*; *volume*, the target ID of the volume it is in, or *-*;
 	*spare*, *global*, *dedicated* or *-*; *os*, the *sd* name when the
 	disk is passed through, or *-*; *task*, *none*, *rebuild*, *patrol*,
-	*clear* or *copyback*; and *percent* and *elapsed*, as in _volumes_.
+	*clear* or *copyback*; *percent* and *elapsed*, as in _volumes_;
+	*foreign*, *yes* when it holds another controller's setup, else *no*;
+	*spun-down*, *yes* when it was spun down to be taken out, else *no*,
+	each or *-*; and *blink*, *on* while its bay's light blinks because
+	_control_ was asked for it, else *off*.
 
 	```
 	id=0	enclosure=32	index=0	slot=0	state=online	interface=sas	media=hdd	volume=0	os=-
@@ -642,6 +655,24 @@ _/kernel/raid/_*n*_/battery_
 	*voltage-low*, *temperature-high*, *charging*, *discharging*,
 	*learn-requested*, *learn-active*, *learn-failed*, *learn-timeout*,
 	*i2c-errors*), or *-*.
+
+_/kernel/raid/_*n*_/patrol_
+	The controller's patrol reads, which look for blocks that have gone
+	bad while the disks are idle; absent when it does not tell of them.
+	Key lines: *mode*, *auto*, *manual* (only when asked) or *off*;
+	*every*, the seconds from one to the next, *continuous* or *-*;
+	*next-in*, the seconds to the next, or *-*; *state*, *stopped*,
+	*ready*, *active* or *aborted*; and *runs*, how many have run, or *-*.
+
+_/kernel/raid/_*n*_/foreign_
+	A record line for each volume that the disks hold in a setup of
+	another controller's, as disks moved here from another server do.
+	Fields: *config*, which setup it is in, from 0; *name*, or *-*;
+	*level* and *size*, as in _volumes_; *disks*, the device IDs of its
+	disks that are here, comma-separated; *members*, how many it was made
+	of, and *missing*, how many of them are not here; and *after*, the
+	state an import would leave it in, *optimal*, *partly-degraded*,
+	*degraded* or *offline*, by the controller's own reckoning, or *-*.
 
 _/kernel/raid/_*n*_/events_
 	The last 256 events the controller told of, a record line each,
@@ -667,6 +698,61 @@ _/kernel/raid/_*n*_/health/*id*_
 	disks keep none), with *EIO* when the controller is lost and with
 	*ENOENT* for a disk that is no longer there. *diskhealth*(8) reads
 	it.
+
+_/kernel/raid/_*n*_/test/*id*_
+	One file for each physical disk, binary: how the tests it runs of
+	itself go, as *SELF_TEST* writes it (*radix-block*(2)), 528 bytes: a
+	kind, 32 bits little-endian (1 for ATA, 3 for SCSI), whether a test
+	runs, how much of it is left, how long each takes, and the disk's log
+	(ADR 0671). It is read anew at each open, as _health_ is, by root
+	only, and fails to open in the same way; *ENOTSUP* means that the disk
+	runs no test. _control_'s *test* starts and stops one.
+
+_/kernel/raid/_*n*_/control_
+	Takes a change to the controller, from root only (ADR 0670). A write
+	is one request: a verb and its fields, each *key*=*value*, all
+	separated by a TAB, at most 1024 bytes, a newline at its end or not.
+	The write returns when the controller has made the change and the
+	kernel's own disks have followed, and fails if it was not made: with
+	*EINVAL* for a request the kernel does not take, *ENOENT* for a disk
+	or volume that is not there, *EBUSY* when what it would change is in
+	use or its state forbids it, *EIO* when the controller refuses, and
+	*ETIMEDOUT* when it does not answer.
+
+	Reading the same open file from its start then gives one record line:
+	*result*=*done* and the facts below, or *result*=*failed* and *why*,
+	in words, which is last. *disk* is a device ID and *volume* a target
+	ID.
+
+	- *blink*: *disk*, one or more, comma-separated; *to*, *on* or *off*.
+	- *create*: *level*; *disks*, span after span; *spans*, for RAID 10,
+	  50 and 60; *size*, in bytes, or *max*; *stripe*, in bytes; *write*,
+	  *back* or *through*; *read*, *ahead* or *none*; *start*, *fast*
+	  (its ends are cleared, and the parity is made while it is used) or
+	  *full* (every block is written first); and *name*, up to 15
+	  characters, last. Gives *volume* and *os*, its *sd* name.
+	- *delete*: *volume*. What is on it is lost.
+	- *set*: *volume* and any of *write*, *read*, *disk-cache* (*on*,
+	  *off* or *default*) and *name*, last.
+	- *spare*: *disk*, and *volume* for a spare of that volume alone.
+	  *unspare*: *disk*.
+	- *disk*: *disk*; *to*, one of *offline*, *online*, *rebuild*, *ready*
+	  (free for a volume) and *jbod* (passed through; gives *os*).
+	- *power*: *disk*; *to*, *off* to spin a disk down before it is taken
+	  out, or *on*.
+	- *test*: *disk*; *kind*, *short*, *extended* or *stop*.
+	- *patrol*: *to*, *start* or *stop*; or *mode*, as in _patrol_, with
+	  *every* and *next* in seconds, the second from now.
+	- *import*: takes over every foreign setup. Gives *volumes*, how many
+	  came, and *os*, their names. *clear-foreign*: forgets them, and what
+	  is on them is lost.
+	- *scan*: changes nothing; the kernel asks the controller again.
+
+	*storage*(8) and the console ask for changes through this file, and
+	have the name of a volume typed before it is deleted; the file does
+	not ask. In a machine with a controller, _/kernel_ is mounted to be
+	written, though this file alone takes writes; services and apps have
+	it read-only.
 
 _/kernel/class/dmi/id/sys_vendor_, _product_name_, _product_version_, _product_family_, _product_sku_
 	Where the firmware has SMBIOS tables (ADR 0231), what it calls the

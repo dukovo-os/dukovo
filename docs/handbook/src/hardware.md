@@ -60,13 +60,14 @@ the exact chips.
 | USB sticks and disks: bulk-only, UAS and USB floppy drives | Works | usb-storage |
 | SD card readers on PCI and in chipsets, and Realtek's RTS5209, RTS5227, RTS5229, RTS522A, RTS5249, RTS525A, RTL8402, RTL8411 and RTL8411B | Works | sdhci, rtsx |
 | PC floppy drives | Works | fdc |
-| Broadcom MegaRAID RAID controllers: Dell PERC 9 to 11 (H740P included), Lenovo, and Broadcom 93xx to 95xx | Works | megaraid |
+| Broadcom MegaRAID RAID controllers: Dell PERC 9 to 11 (H740P included), Lenovo, and Broadcom 93xx to 95xx; volumes are made and disks replaced while the machine runs | Works | megaraid |
 | Broadcom SAS HBAs: Dell HBA330 and HBA355i, LSI 9207, 9211 and 9300 to 9500 | Planned, 1.0 | |
 | HPE Smart Array Gen10 and later, Microchip SmartRAID and SmartHBA | Planned, 1.0 | |
 | Dell PERC 12 and Broadcom 9600 | Planned, 1.0 | |
 | Hot-swap of NVMe and SAS or SATA disks, with the drive bay lights | Planned, 1.0 | |
 | HPE Gen8 and Gen9 Smart Array: P420i, P440ar, P840, H240 and the rest | Planned, 1.0 | |
-| Disk health behind RAID and SAS controllers: SMART, temperatures, predicted failures, degraded arrays and the cache battery | Planned, 1.0 | |
+| Disk health behind MegaRAID controllers: SMART, temperatures, predicted failures, the disks' own tests, degraded volumes and the cache battery | Works | megaraid |
+| Disk health behind SAS HBAs and other RAID controllers | Planned, 1.0 | |
 | Adaptec RAID | Planned | |
 | Intel firmware RAID on SATA (Intel RST and VROC SATA volumes, Dell S140 and S150) | Planned | |
 | LTO tape drives | Planned | |
