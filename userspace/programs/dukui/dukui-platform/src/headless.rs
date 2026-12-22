@@ -339,6 +339,12 @@ impl Headless {
         self.events.push_back(event);
     }
 
+    /// Whether the window server said something the app has not read yet,
+    /// such as the size of a window that just opened.
+    pub fn has_said(&self) -> bool {
+        !self.events.is_empty()
+    }
+
     /// The windows the app said hold a sign-out back, with the sign-out's
     /// serial, in the order it said so.
     pub fn unsaved_told(&self) -> &[(u32, WindowId)] {

@@ -8,7 +8,7 @@ files, and its own: the default socket of the API service
 (/system/live/podman/podman.sock for root), the machine commands left out
 (podman machine, farm and machine os, which run virtual machines on other
 systems; main_machine.go keeps their imports), and podman compose, which
-first makes sure the API service answers (compose_service_radix.go: a
+first makes sure the API service answers (the package apiservice: a
 connection to the socket, else podman system service --time 120 as a
 detached child with its output in service.log, waiting 10 s, polling every
 50 ms) before it runs the compose provider.
@@ -73,6 +73,159 @@ index 80e40b8..171e6d7 100644
  
  package main
  
+diff --git a/cmd/podman/apiservice/ensure_other.go b/cmd/podman/apiservice/ensure_other.go
+new file mode 100644
+index 0000000..be6b56f
+--- /dev/null
++++ b/cmd/podman/apiservice/ensure_other.go
+@@ -0,0 +1,10 @@
++//go:build !radix
++
++// Package apiservice starts Podman's API service when a command needs it, on
++// the systems where nothing else does.
++package apiservice
++
++// Ensure does nothing: systemd or the person starts the service.
++func Ensure(_ string) error {
++	return nil
++}
+diff --git a/cmd/podman/apiservice/ensure_radix.go b/cmd/podman/apiservice/ensure_radix.go
+new file mode 100644
+index 0000000..c31e50c
+--- /dev/null
++++ b/cmd/podman/apiservice/ensure_radix.go
+@@ -0,0 +1,131 @@
++//go:build radix
++
++// Package apiservice starts Podman's API service when a command needs it,
++// as nothing starts it on Dukovo before then.
++package apiservice
++
++import (
++	"errors"
++	"fmt"
++	"net"
++	"os"
++	"os/exec"
++	"path/filepath"
++	"strconv"
++	"strings"
++	"syscall"
++	"time"
++
++	"github.com/sirupsen/logrus"
++	"go.podman.io/podman/v6/cmd/podman/registry"
++)
++
++const (
++	// idleSeconds is how long a service waits for a request before it
++	// ends, so that the next command reuses it.
++	idleSeconds = 120
++	// startTimeout is how long Ensure waits for the socket of the service
++	// it started.
++	startTimeout = 10 * time.Second
++	// pollInterval is how often Ensure looks for the socket.
++	pollInterval = 50 * time.Millisecond
++	// nullDevice is the null device of Dukovo's device tree.
++	nullDevice = "/devices/null"
++)
++
++// Ensure makes sure Podman's API service answers at address, starting
++// `podman system service` when its socket refuses a connection. Only the
++// person's own service is started, at the address Podman gives it: another
++// address is left as it is, and so is a service that already serves.
++func Ensure(address string) error {
++	if address != registry.DefaultAPIAddress() {
++		return nil
++	}
++	socket, ok := strings.CutPrefix(address, "unix://")
++	if !ok {
++		return nil
++	}
++	err := dial(socket)
++	if err == nil {
++		return nil
++	}
++	if err := removeLeftoverSocket(socket, err); err != nil {
++		return err
++	}
++
++	folder := filepath.Dir(socket)
++	if err := os.MkdirAll(folder, 0o700); err != nil {
++		return fmt.Errorf("making the folder of Podman's API socket: %w", err)
++	}
++	logPath := filepath.Join(folder, "service.log")
++	if err := start(address, logPath); err != nil {
++		return err
++	}
++
++	deadline := time.Now().Add(startTimeout)
++	for dial(socket) != nil {
++		if time.Now().After(deadline) {
++			return fmt.Errorf("Podman's API service did not answer on %s within %s: its log is %s", socket, startTimeout, logPath)
++		}
++		time.Sleep(pollInterval)
++	}
++	return nil
++}
++
++// dial connects to socket and gives the error if nothing accepts the
++// connection.
++func dial(socket string) error {
++	conn, err := net.DialTimeout("unix", socket, time.Second)
++	if err != nil {
++		return err
++	}
++	return conn.Close()
++}
++
++// removeLeftoverSocket removes socket when dialErr says it refused the
++// connection and the file is a socket: a service that was killed leaves its
++// socket file, and net.Listen of the next service fails on it.
++func removeLeftoverSocket(socket string, dialErr error) error {
++	if !errors.Is(dialErr, syscall.ECONNREFUSED) {
++		return nil
++	}
++	info, err := os.Lstat(socket)
++	if err != nil || info.Mode().Type() != os.ModeSocket {
++		return nil
++	}
++	if err := os.Remove(socket); err != nil && !errors.Is(err, os.ErrNotExist) {
++		return fmt.Errorf("removing the socket that a service left at %s: %w", socket, err)
++	}
++	return nil
++}
++
++// start starts `podman system service` for address as a child of
++// no one: in a process group of its own, reading the null device, writing
++// its output to logPath.
++func start(address, logPath string) error {
++	executable, err := os.Executable()
++	if err != nil {
++		return fmt.Errorf("finding the podman program to start its API service: %w", err)
++	}
++	null, err := os.Open(nullDevice)
++	if err != nil {
++		return err
++	}
++	defer null.Close()
++	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
++	if err != nil {
++		return fmt.Errorf("opening the log of Podman's API service: %w", err)
++	}
++	defer logFile.Close()
++
++	cmd := exec.Command(executable, "system", "service", "--time", strconv.Itoa(idleSeconds), address)
++	cmd.Stdin = null
++	cmd.Stdout = logFile
++	cmd.Stderr = logFile
++	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
++	if err := cmd.Start(); err != nil {
++		return fmt.Errorf("starting Podman's API service: %w", err)
++	}
++	logrus.Debugf("Started Podman's API service as process %d", cmd.Process.Pid)
++	return cmd.Process.Release()
++}
 diff --git a/cmd/podman/client_supported.go b/cmd/podman/client_supported.go
 index f5a61d3..0be9613 100644
 --- a/cmd/podman/client_supported.go
@@ -94,10 +247,18 @@ index 7abc25b..3eb1f9c 100644
  package main
  
 diff --git a/cmd/podman/compose.go b/cmd/podman/compose.go
-index d8b3dad..03369da 100644
+index d8b3dad..c1ba06c 100644
 --- a/cmd/podman/compose.go
 +++ b/cmd/podman/compose.go
-@@ -115,7 +115,7 @@ func composeDockerHost() (string, error) {
+@@ -16,6 +16,7 @@ import (
+ 	"github.com/sirupsen/logrus"
+ 	"github.com/spf13/cobra"
+ 	"github.com/spf13/pflag"
++	"go.podman.io/podman/v6/cmd/podman/apiservice"
+ 	"go.podman.io/podman/v6/cmd/podman/registry"
+ 	"go.podman.io/podman/v6/pkg/errorhandling"
+ )
+@@ -115,7 +116,7 @@ func composeDockerHost() (string, error) {
  		// If no default connection is set on Linux or FreeBSD,
  		// we just use the local socket by default - just as
  		// the remote client does.
@@ -106,12 +267,16 @@ index d8b3dad..03369da 100644
  			return registry.DefaultAPIAddress(), nil
  		// If there is no default connection on Windows or Mac
  		// OS, we can safely assume that something went wrong.
-@@ -270,5 +270,8 @@ func composeMain(cmd *cobra.Command, args []string) error {
+@@ -270,5 +271,12 @@ func composeMain(cmd *cobra.Command, args []string) error {
  	if err != nil {
  		return err
  	}
-+	if err := ensureAPIService(); err != nil {
-+		return err
++	// A DOCKER_HOST the person set names the service the provider uses, and
++	// a remote connection has its own.
++	if _, ok := os.LookupEnv("DOCKER_HOST"); !ok && !registry.IsRemote() {
++		if err := apiservice.Ensure(registry.DefaultAPIAddress()); err != nil {
++			return err
++		}
 +	}
  	return composeProviderExec(cmd.Context(), args, nil, nil, shouldLog)
  }
@@ -145,157 +310,6 @@ index f1ec7f6..04e916c 100644
  
  package main
  
-diff --git a/cmd/podman/compose_service_other.go b/cmd/podman/compose_service_other.go
-new file mode 100644
-index 0000000..84ec438
---- /dev/null
-+++ b/cmd/podman/compose_service_other.go
-@@ -0,0 +1,8 @@
-+//go:build !radix
-+
-+package main
-+
-+// ensureAPIService does nothing: systemd or the person starts the service.
-+func ensureAPIService() error {
-+	return nil
-+}
-diff --git a/cmd/podman/compose_service_radix.go b/cmd/podman/compose_service_radix.go
-new file mode 100644
-index 0000000..2785783
---- /dev/null
-+++ b/cmd/podman/compose_service_radix.go
-@@ -0,0 +1,131 @@
-+//go:build radix
-+
-+package main
-+
-+import (
-+	"errors"
-+	"fmt"
-+	"net"
-+	"os"
-+	"os/exec"
-+	"path/filepath"
-+	"strconv"
-+	"strings"
-+	"syscall"
-+	"time"
-+
-+	"github.com/sirupsen/logrus"
-+	"go.podman.io/podman/v6/cmd/podman/registry"
-+)
-+
-+const (
-+	// apiServiceIdleSeconds is how long a service started by compose waits
-+	// for a request before it ends, so that the next compose reuses it.
-+	apiServiceIdleSeconds = 120
-+	// apiServiceStartTimeout is how long compose waits for the socket of a
-+	// service it started.
-+	apiServiceStartTimeout = 10 * time.Second
-+	// apiServicePollInterval is how often compose looks for the socket.
-+	apiServicePollInterval = 50 * time.Millisecond
-+	// nullDevice is the null device of Dukovo's device tree.
-+	nullDevice = "/devices/null"
-+)
-+
-+// ensureAPIService makes sure Podman's API service answers on the socket the
-+// compose provider is given, starting `podman system service` when the
-+// socket refuses a connection. Nothing starts the service on Dukovo before
-+// it is needed. A DOCKER_HOST set by the person, or a remote connection, is
-+// left as it is, and so is a service that already serves.
-+func ensureAPIService() error {
-+	if _, ok := os.LookupEnv("DOCKER_HOST"); ok || registry.IsRemote() {
-+		return nil
-+	}
-+	address := registry.DefaultAPIAddress()
-+	socket, ok := strings.CutPrefix(address, "unix://")
-+	if !ok {
-+		return nil
-+	}
-+	err := dialAPIService(socket)
-+	if err == nil {
-+		return nil
-+	}
-+	if err := removeLeftoverSocket(socket, err); err != nil {
-+		return err
-+	}
-+
-+	folder := filepath.Dir(socket)
-+	if err := os.MkdirAll(folder, 0o700); err != nil {
-+		return fmt.Errorf("making the folder of Podman's API socket: %w", err)
-+	}
-+	logPath := filepath.Join(folder, "service.log")
-+	if err := startAPIService(address, logPath); err != nil {
-+		return err
-+	}
-+
-+	deadline := time.Now().Add(apiServiceStartTimeout)
-+	for dialAPIService(socket) != nil {
-+		if time.Now().After(deadline) {
-+			return fmt.Errorf("Podman's API service did not answer on %s within %s: its log is %s", socket, apiServiceStartTimeout, logPath)
-+		}
-+		time.Sleep(apiServicePollInterval)
-+	}
-+	return nil
-+}
-+
-+// dialAPIService connects to socket and gives the error if nothing accepts
-+// the connection.
-+func dialAPIService(socket string) error {
-+	conn, err := net.DialTimeout("unix", socket, time.Second)
-+	if err != nil {
-+		return err
-+	}
-+	return conn.Close()
-+}
-+
-+// removeLeftoverSocket removes socket when dialErr says it refused the
-+// connection and the file is a socket: a service that was killed leaves its
-+// socket file, and net.Listen of the next service fails on it.
-+func removeLeftoverSocket(socket string, dialErr error) error {
-+	if !errors.Is(dialErr, syscall.ECONNREFUSED) {
-+		return nil
-+	}
-+	info, err := os.Lstat(socket)
-+	if err != nil || info.Mode().Type() != os.ModeSocket {
-+		return nil
-+	}
-+	if err := os.Remove(socket); err != nil && !errors.Is(err, os.ErrNotExist) {
-+		return fmt.Errorf("removing the socket that a service left at %s: %w", socket, err)
-+	}
-+	return nil
-+}
-+
-+// startAPIService starts `podman system service` for address as a child of
-+// no one: in a process group of its own, reading the null device, writing
-+// its output to logPath.
-+func startAPIService(address, logPath string) error {
-+	executable, err := os.Executable()
-+	if err != nil {
-+		return fmt.Errorf("finding the podman program to start its API service: %w", err)
-+	}
-+	null, err := os.Open(nullDevice)
-+	if err != nil {
-+		return err
-+	}
-+	defer null.Close()
-+	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
-+	if err != nil {
-+		return fmt.Errorf("opening the log of Podman's API service: %w", err)
-+	}
-+	defer logFile.Close()
-+
-+	cmd := exec.Command(executable, "system", "service", "--time", strconv.Itoa(apiServiceIdleSeconds), address)
-+	cmd.Stdin = null
-+	cmd.Stdout = logFile
-+	cmd.Stderr = logFile
-+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-+	if err := cmd.Start(); err != nil {
-+		return fmt.Errorf("starting Podman's API service: %w", err)
-+	}
-+	logrus.Debugf("Started Podman's API service for compose as process %d", cmd.Process.Pid)
-+	return cmd.Process.Release()
-+}
 diff --git a/cmd/podman/main.go b/cmd/podman/main.go
 index 5a2605e..54eb96e 100644
 --- a/cmd/podman/main.go

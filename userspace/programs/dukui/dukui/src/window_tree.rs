@@ -386,6 +386,11 @@ impl WindowTree {
         self.root.as_ref().is_some_and(|root| root.dirty.layout)
     }
 
+    /// Whether the window was laid out since it got its root.
+    pub(crate) fn is_laid_out(&self) -> bool {
+        self.root.as_ref().is_some_and(|root| root.laid.placed)
+    }
+
     /// Whether the window looks different from its last paint.
     pub(crate) fn needs_paint(&self) -> bool {
         self.root.as_ref().is_some_and(|root| root.dirty.paint)

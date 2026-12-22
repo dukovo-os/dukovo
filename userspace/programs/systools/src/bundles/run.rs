@@ -764,16 +764,32 @@ pub fn given(
     Ok(given)
 }
 
-/// Whether a command of `found`'s bundle that runs with your access may:
-/// once the person allowed runs-with-your-access, asked with a warning.
-fn your_access(found: &Found, said: &[Grant]) -> Result<(), String> {
-    let request = Asked {
+/// What a command that runs with your access asks for: the permission
+/// alone, required, with nothing more in words.
+fn your_access_request() -> Asked {
+    Asked {
         need: Need::Required,
         why: None,
         folders: Vec::new(),
         ports: Vec::new(),
         apps: Vec::new(),
-    };
+    }
+}
+
+/// Whether `found`'s commands that run with your access may run without
+/// asking: the person allowed runs-with-your-access already, as `said`
+/// records it. A program that runs such a command where nobody can be
+/// asked, as containers(1) runs Podman, checks this first (ADR 1156).
+pub(crate) fn allowed_your_access(found: &Found, said: &[Grant]) -> bool {
+    let grant = said.iter().find(|g| g.permission == YOUR_ACCESS);
+    let step = grants::step(&found.id, YOUR_ACCESS, &your_access_request(), grant);
+    matches!(step, Ok(Step::Give(_)))
+}
+
+/// Whether a command of `found`'s bundle that runs with your access may:
+/// once the person allowed runs-with-your-access, asked with a warning.
+fn your_access(found: &Found, said: &[Grant]) -> Result<(), String> {
+    let request = your_access_request();
     let grant = said.iter().find(|g| g.permission == YOUR_ACCESS);
     let step = match grants::step(&found.id, YOUR_ACCESS, &request, grant)? {
         Step::Ask => {

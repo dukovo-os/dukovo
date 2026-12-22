@@ -376,6 +376,13 @@ path = "userspace/programs/systools/src/hull/podman-seccomp.json"
 SPDX-FileCopyrightText = "The Podman and Buildah authors"
 SPDX-License-Identifier = "Apache-2.0"
 
+# The two dumps of a checkpoint that Podman wrote on Dukovo, which the tests
+# of `containers` read (userspace/programs/systools/src/containers/dumps.rs).
+[[annotations]]
+path = "userspace/programs/systools/src/containers/dumps/*.json"
+SPDX-FileCopyrightText = "2026 The Dukovo contributors"
+SPDX-License-Identifier = "Apache-2.0 OR MIT"
+
 # The sectors of an exFAT volume exfat-fuse wrote, which the exFAT
 # driver's tests read (kernel/fs/exfat/src/tests.rs).
 [[annotations]]

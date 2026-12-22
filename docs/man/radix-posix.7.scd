@@ -1093,6 +1093,13 @@ foreground. The tests are:
 	The tree-sitter 0.27.3 library with its JSON grammar: whole, piecewise
 	and incremental parses, a text with a mistake in it, and a query.
 
+*libgit2*
+	libgit2 2.0.0's own test suite: the 468 tests of its utility code and
+	the 3,400 of the library that need no network. It skips, as on Linux,
+	those of other systems, of files of gigabytes, and of what root is
+	never refused. _/system/tests/libgit2/run_ *-s*_suite_ runs only the
+	library's suites whose names begin with _suite_, as *-scheckout*.
+
 A test prints *<name>: every check passed* and exits with 0, or prints
 each check that failed and exits with how many did. The runner prints
 *posix: <test> passed* or *FAILED* for each and *posix: N of M tests

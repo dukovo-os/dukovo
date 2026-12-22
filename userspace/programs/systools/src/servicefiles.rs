@@ -44,7 +44,7 @@ pub(crate) const DEFAULTS: &str = "/system/resources/default-settings/spark/serv
 /// Where Spark keeps the last copy of each service's file, and of its
 /// override beneath `settings.d`, that it read: the copy a service that
 /// runs runs.
-const GOOD: &str = "/system/state/spark/good";
+pub(crate) const GOOD: &str = "/system/state/spark/good";
 
 /// Takes away the copies Spark keeps of service `name`'s file and of its
 /// override in [`GOOD`], when the service's file itself is taken away, as
@@ -56,7 +56,7 @@ pub(crate) fn forget_good(name: &str) -> Result<(), String> {
 }
 
 /// [`forget_good`] for the copies in the folder `good`.
-fn forget_good_in(good: &Path, name: &str) -> Result<(), String> {
+pub(crate) fn forget_good_in(good: &Path, name: &str) -> Result<(), String> {
     let file = format!("{name}.toml");
     for path in [good.join(&file), good.join(service::OVERRIDES).join(&file)] {
         match fs::remove_file(&path) {
@@ -255,6 +255,20 @@ fn read_bytes(path: &Path, bytes: Vec<u8>, brief: bool) -> Result<Checked, Stop>
 fn read_file(path: &Path, brief: bool) -> Result<Checked, Stop> {
     let bytes = fs::read(path).map_err(|e| util::failed(&path.display(), e))?;
     read_bytes(path, bytes, brief)
+}
+
+/// Checks `text` as the file at `path`, as `service check --brief` does,
+/// before it is there.
+///
+/// # Errors
+///
+/// What that would print of it.
+pub(crate) fn check_text(path: &Path, text: &str) -> Result<(), Fail> {
+    match read_bytes(path, text.as_bytes().to_vec(), true) {
+        Ok(_) => Ok(()),
+        Err(Stop::Broken(report)) => Err(fail(report)),
+        Err(Stop::Failed(failed)) => Err(failed),
+    }
 }
 
 /// What Spark can say, to this session, of what putting a file to use
@@ -481,23 +495,28 @@ pub fn new(operands: &[String]) -> Result<i32, Fail> {
     if path.parent() != Some(Path::new(DIR)) {
         return Err(usage(format!("service new takes a service's name, not {name}")));
     }
-    let mut file =
-        OpenOptions::new().write(true).create_new(true).mode(0o644).open(&path).map_err(
-            |e| match e.kind() {
-                io::ErrorKind::AlreadyExists => fail(format!(
-                    "{} is there already; edit it with `service edit {name}`",
-                    path.display()
-                )),
-                _ => util::failed(&path.display(), e),
-            },
-        )?;
-    file.write_all(service::template(name).as_bytes())
-        .map_err(|e| util::failed(&path.display(), e))?;
+    write_new(&path, &service::template(name)).map_err(|e| match e.kind() {
+        io::ErrorKind::AlreadyExists => {
+            fail(format!("{} is there already; edit it with `service edit {name}`", path.display()))
+        }
+        _ => util::failed(&path.display(), e),
+    })?;
     println!(
         "wrote {}: edit it with `service edit {name}`, then start it with `service {name} start`",
         path.display()
     );
     Ok(0)
+}
+
+/// Writes `text` to a new service file at `path`, mode 644, never over a
+/// file that is there. A write that fails leaves no part of one, which
+/// Spark would read.
+pub(crate) fn write_new(path: &Path, text: &str) -> io::Result<()> {
+    let mut file = OpenOptions::new().write(true).create_new(true).mode(0o644).open(path)?;
+    file.write_all(text.as_bytes()).inspect_err(|_| {
+        // The write's failure is what is told, whether or not this works.
+        let _ = fs::remove_file(path);
+    })
 }
 
 /// What becomes of an edited copy that reads.

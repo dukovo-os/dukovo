@@ -440,7 +440,9 @@ impl Look for Listing {
                 entry("motd", Kind::File),
                 entry("current", Kind::Link("commands".into())),
             ]),
-            Source::Person(path) if path == "/system/commands" => Ok(vec![entry("ls", Kind::File)]),
+            Source::Within { folder, path } if folder == "/system" && path == "commands" => {
+                Ok(vec![entry("ls", Kind::File)])
+            }
             _ => Err(format!("{source:?}: not listed")),
         }
     }
@@ -574,12 +576,83 @@ fn a_folder_that_is_a_views_own_is_attached_entry_by_entry() {
         let call = fake.calls.iter().find(|call| call.starts_with("open ") && call.contains(path));
         call.unwrap().rsplit(' ').next().unwrap().to_string()
     };
-    let commands = opened(" /system/commands folder=true write=true");
+    // Each is opened from the folder, which is opened for it.
+    let commands = opened(" commands folder=true write=true");
     assert!(fake.has(&format!("attach {view} system/commands {commands}")), "{:#?}", fake.calls);
-    let motd = opened(" /system/motd folder=false write=false");
+    let motd = opened(" motd folder=false write=false");
     assert!(fake.has(&format!("attach {view} system/motd {motd}")));
     assert!(fake.has(&format!("attach_link {view} system/current commands")));
     assert!(fake.all(&format!("attach {view} system ")).is_empty());
+}
+
+/// The person's root in slot 5, opened from `by_parts`.
+fn sources(by_parts: bool) -> Sources {
+    Sources { rootfs: None, person: 5, by_parts, fs_root: 0, memory: 0, ipc: 0, processes: 0 }
+}
+
+#[test]
+fn what_a_root_container_binds_is_opened_a_part_at_a_time() {
+    let mut attach = Attach {
+        at: "/data".into(),
+        source: Source::Person("/srv/site/web".into()),
+        write: true,
+        folder: true,
+        under: false,
+    };
+    let opens = |attach: &Attach| {
+        let mut fake = Fake::new();
+        let attached =
+            attach_all(&mut fake, 9, std::slice::from_ref(attach), &sources(true), &Listing);
+        attached.unwrap();
+        fake.calls
+    };
+    let calls = [
+        "open 5 srv folder=true write=true -> 1000",
+        "open 1000 site folder=true write=true -> 1001",
+        "close 1000",
+        "open 1001 web folder=true write=true -> 1002",
+        "close 1001",
+    ];
+    assert_eq!(opens(&attach)[..5], calls);
+    // The bound folder that a place is within, too.
+    attach.source = Source::Within { folder: "/srv/site/web".into(), path: "in/it".into() };
+    let within = opens(&attach);
+    assert_eq!(within[..5], calls);
+    assert_eq!(within[5], "open 1002 in/it folder=true write=true -> 1003");
+
+    // The assembly does so for a container made for an administrator.
+    let mut plan = plan();
+    assert!(assembled(&plan, None).1.has(&format!("open {} /devices/null ", startup::SLOT_ROOT)));
+    plan.annotations.insert(layout::ASKER.into(), "alice".into());
+    let (_, fake) = assembled(&plan, None);
+    let devices = fake.made(&format!("open {} devices folder=true", startup::SLOT_ROOT));
+    assert!(fake.has(&format!("open {devices} null folder=false")), "{:#?}", fake.calls);
+}
+
+#[test]
+fn a_place_within_a_folder_is_opened_from_the_folder() {
+    let attach = Attach {
+        at: "/data/sub/file".into(),
+        source: Source::Within { folder: "/home/alice/web".into(), path: "sub/file".into() },
+        write: false,
+        folder: false,
+        under: false,
+    };
+    let from = sources(false);
+    let mut fake = Fake::new();
+    attach_all(&mut fake, 9, std::slice::from_ref(&attach), &from, &Listing).unwrap();
+    let folder = fake.made("open 5 /home/alice/web folder=true write=false");
+    let file = fake.made(&format!("open {folder} sub/file folder=false write=false"));
+    assert!(fake.has(&format!("attach 9 data/sub/file {file}")), "{:#?}", fake.calls);
+    for slot in [folder, file] {
+        assert!(fake.has(&format!("close {slot}")), "{:#?}", fake.calls);
+    }
+
+    // Both are closed when the place cannot be attached.
+    let mut fake = Fake::new();
+    fake.failing = Some("attach");
+    attach_all(&mut fake, 9, &[attach], &from, &Listing).unwrap_err();
+    assert_eq!(fake.all("close ").len(), 2, "{:#?}", fake.calls);
 }
 
 #[test]
@@ -937,7 +1010,8 @@ fn each_place_is_opened_from_its_source_and_attached() {
     let (result, fake) = assembled(&plan(), None);
     result.unwrap();
     let mapped = fake.made("map_owners");
-    let rootfs = fake.made(&format!("open {mapped} /home/alice/b/rootfs folder=true write=true"));
+    let rootfs = fake
+        .made(&format!("open {} /home/alice/b/rootfs folder=true write=true", startup::SLOT_ROOT));
     let usr = fake.made(&format!("open {rootfs} usr folder=true write=true"));
     let view = fake.made_nth("make_view", 1);
     // The view acts through the map, as every path in it is walked from
@@ -952,10 +1026,12 @@ fn each_place_is_opened_from_its_source_and_attached() {
     let dev = fake.at(&format!("attach_under {view} dev "));
     assert!(fake.calls[dev - 1].starts_with("memory_filesystem"));
     assert!(dev < fake.at(&format!("attach {view} dev/null")));
-    let null = fake.made(&format!("open {mapped} /devices/null folder=false write=true"));
+    let null =
+        fake.made(&format!("open {} /devices/null folder=false write=true", startup::SLOT_ROOT));
     assert!(fake.has(&format!("attach {view} dev/null {null}")));
     assert!(fake.has(&format!("attach_link {view} dev/fd /proc/self/fd")));
-    let devices = fake.made(&format!("open {mapped} /devices folder=true write=true"));
+    let devices =
+        fake.made(&format!("open {} /devices folder=true write=true", startup::SLOT_ROOT));
     assert!(fake.has(&format!("attach_names {view} devices {devices} ptmx,tty")));
     // A devpts mount is a folder of pseudo-terminals of the container's
     // own.

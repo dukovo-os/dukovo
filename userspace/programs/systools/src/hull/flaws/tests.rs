@@ -466,6 +466,7 @@ fn the_command_exits_3_with_flaws_and_0_without_reading_the_file_it_is_given() {
         json: true,
         refresh: false,
         osv: Some(osv.to_str().unwrap().into()),
+        service: None,
     };
     assert_eq!(run(&options(&zip)).unwrap(), 3);
     let clean = scratch.path().join("clean.zip");
@@ -474,4 +475,16 @@ fn the_command_exits_3_with_flaws_and_0_without_reading_the_file_it_is_given() {
     let why = run(&options(&scratch.path().join("missing.zip"))).err().unwrap();
     assert!(why.message.contains("missing.zip"), "{}", why.message);
     assert_eq!(why.code, 1);
+}
+
+#[test]
+fn a_services_image_is_looked_up_in_its_store() {
+    let store = Store::Service { name: "web".into(), account: None };
+    let words = inspect_words(&store, "nginx");
+    assert_eq!(words[..store.words().len()], store.words());
+    assert_eq!(
+        words[store.words().len()..],
+        ["image", "inspect", "--format", "json", "--", "nginx"]
+    );
+    assert_eq!(inspect_words(&Store::Own, "nginx")[0], "image");
 }
