@@ -181,8 +181,8 @@ after: a stop of a stopped container prints *{"changed": false}* and exits
 	An array of *name*, *driver*, *mountpoint*, *created* and *labels*.
 
 *secrets*
-	An array of *name*, *id*, *container* and *created*. *container* is
-	the one *run* made the secret for, else *null*.
+	An array of *name*, *id*, *container* and *created*, by name.
+	*container* is the one *run* made the secret for, else *null*.
 
 *checkpoints*
 	The checkpoint files (CHECKPOINTS), newest first: an array of *file*

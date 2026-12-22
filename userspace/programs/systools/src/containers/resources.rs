@@ -338,7 +338,15 @@ fn secret(mut inspected: InspectedSecret) -> Secret {
     }
 }
 
-/// The store's secrets.
+/// The secrets by their names, as Podman gives them in another order each
+/// time.
+fn by_name(inspected: Vec<InspectedSecret>) -> Vec<Secret> {
+    let mut secrets: Vec<Secret> = inspected.into_iter().map(secret).collect();
+    secrets.sort_by(|one, other| one.name.cmp(&other.name));
+    secrets
+}
+
+/// The store's secrets, by name.
 fn every_secret(podman: &Podman) -> Result<Vec<Secret>, Fail> {
     // `secret ls` has no JSON form, so the IDs are inspected.
     let ids = podman.output(&["secret", "ls", "--quiet"])?;
@@ -347,7 +355,7 @@ fn every_secret(podman: &Podman) -> Result<Vec<Secret>, Fail> {
     args.extend(ids.split_whitespace());
     let inspected: Vec<InspectedSecret> =
         if args.len() == 2 { Vec::new() } else { podman_rows(podman, "secret inspect", &args)? };
-    Ok(inspected.into_iter().map(secret).collect())
+    Ok(by_name(inspected))
 }
 
 /// The names of the store's secrets, each with its ID.
@@ -450,8 +458,9 @@ mod tests {
             br#"[{"ID": "s1", "CreatedAt": "t", "UpdatedAt": "t", "Spec": {"Name": "web-K", "Driver": {"Name": "file"}, "Labels": {"io.dukovo.containers.for": "web"}}}, {"ID": "s2", "Spec": {"Name": "mine", "Labels": null}}]"#,
         )
         .unwrap();
-        let shaped: Vec<Secret> = inspected.into_iter().map(secret).collect();
-        assert_eq!(shaped[0].container.as_deref(), Some("web"));
-        assert_eq!(shaped[1].container, None);
+        let shaped = by_name(inspected);
+        let named: Vec<_> =
+            shaped.iter().map(|one| (one.name.as_str(), one.container.as_deref())).collect();
+        assert_eq!(named, [("mine", None), ("web-K", Some("web"))]);
     }
 }
