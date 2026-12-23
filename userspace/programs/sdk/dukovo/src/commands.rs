@@ -10,11 +10,10 @@ use std::path::Path;
 
 use crate::cli::{Command, EVERYWHERE, Flag, Group};
 use crate::project::{init, new};
-use crate::say::{Say, Tone};
-use crate::{check, key, pack, work};
 use crate::say::{Say, Tone, printable, shown_path};
-use crate::{completions, doctor, outside, permissions, words, work};
-use crate::{packages, work};
+use crate::{
+    check, completions, doctor, key, machine, outside, pack, packages, permissions, words, work,
+};
 
 /// The first line of the list.
 const TITLE: &str = "write, see, test and publish apps for Dukovo";
@@ -36,16 +35,20 @@ const GROUPS: &[(Group, &str)] = &[
 
 /// Every command, in the order of the list. Each is written where its work
 /// is done.
-pub const COMMANDS: &[Command] = &[work::BUILD, check::CHECK, pack::PACK, key::KEY];
 pub const COMMANDS: &[Command] = &[
+    new::NEW,
+    init::INIT,
     doctor::DOCTOR,
     permissions::PERMISSIONS,
     words::WORDS,
-    completions::COMPLETIONS,
+    check::CHECK,
     work::BUILD,
+    pack::PACK,
+    key::KEY,
+    machine::commands::MACHINE,
+    packages::SDK,
+    completions::COMPLETIONS,
 ];
-pub const COMMANDS: &[Command] = &[new::NEW, init::INIT, work::BUILD];
-pub const COMMANDS: &[Command] = &[work::BUILD, packages::SDK];
 
 /// What `--help` prints for the command `path`, or the list of them all.
 #[must_use]

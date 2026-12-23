@@ -12,53 +12,49 @@ publish.workspace = true
 
 [dependencies]
 app-build = { path = "../app-build" }
-# A password typed without being shown.
+# The terminal's raw mode and keys: a shell on a machine, and a password
+# typed without being shown.
 crossterm = { version = "0.29.0", default-features = false, features = ["events", "windows"] }
 # The signing and packing of a .dkv file, and the developer key's form.
 dkv = { path = "../../dkv" }
-# The random bytes of a key.
-getrandom = "0.3"
-serde_json = "1.0.140"
-# The commands folder's files, which say which commands are recorded.
-toml = { version = "0.9", default-features = false, features = ["parse", "serde"] }
-
-[dev-dependencies]
-# What a packed bundle's manifest says.
-manifest = { path = "../../manifest", features = ["bundle"] }
 # The app's Fluent files, read as DukUI reads them (`words`).
 fluent-syntax = "0.12.0"
-# The permissions Dukovo has, with the words people read for each.
+# The random bytes of a key, and the seed a test machine is given.
+getrandom = "0.4.3"
+# The rules of an ID, and the permissions Dukovo has with the words people
+# read for each.
 manifest = { path = "../../manifest", features = ["bundle"] }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1.0.140"
-# Reading and changing an app's bundle.toml with its comments and order kept.
-toml_edit = { version = "0.25.17", default-features = false, features = ["parse", "display"] }
-# BCP 47 language tags, as DukUI names the folders of translations.
-unic-langid = "0.9"
-# An ID's rules, which `new` and `init` hold to before a project is written.
-manifest = { path = "../../manifest", features = ["bundle"] }
-serde_json = "1.0.140"
-# Changes `Cargo.toml`, `bundle.toml` and `rust-toolchain.toml` with their
-# comments and order kept.
-toml_edit = { version = "0.25.17", default-features = false, features = ["parse", "display"] }
+# SSH to machines (Apache-2.0), with ring's cryptography, as sshd(8) has it.
+# Its `rsa` feature wants a release candidate of `rsa` that systools' 0.10.0
+# rules out, so an RSA key signs only through the developer's agent.
+russh = { version = "0.65.0", default-features = false, features = ["ring"] }
 # The SDK's packages: files compressed with zstd, read by a decoder written
-# in Rust, so that building `dukovo` takes no C compiler; and their versions.
+# in Rust, so that building `dukovo` takes no C compiler for them.
 ruzstd = "0.9"
 # The index of the packages, a TUF repository (ADR 1240).
 sdk-index = { path = "../sdk-index" }
 semver = "1.0.28"
+serde = { version = "1", features = ["derive"] }
 serde_json = "1.0.140"
+# What a package holds, and what changed in a folder sent to a machine.
 sha2 = { version = "0.10.9", default-features = false }
 tar = { version = "0.4", default-features = false }
-# `bundle.toml` and the choices file are changed with their comments kept.
-toml_edit = "0.25"
+# The runtime russh runs on (MIT).
+tokio = { version = "1.54.1", features = ["rt", "net", "time", "io-util", "sync", "signal", "macros"] }
+toml = { version = "0.9", default-features = false, features = ["parse", "serde", "display"] }
+# Changes a developer's files with their comments and order kept.
+toml_edit = { version = "0.25.17", default-features = false, features = ["parse", "display"] }
 tuf = { path = "../../tuf" }
+# BCP 47 language tags, as DukUI names the folders of translations.
+unic-langid = "0.9"
 
 # The room left on a disk, which the standard library does not say.
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1.1", default-features = false, features = ["fs", "std"] }
 
 [dev-dependencies]
+# The stream of connections the tests' SSH agent takes.
+futures-core = "0.3"
 # Repositories to fetch from, made and signed as `ob sdk` makes them.
 sdk-index = { path = "../sdk-index", features = ["make"] }
 

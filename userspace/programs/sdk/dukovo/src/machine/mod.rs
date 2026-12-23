@@ -5,12 +5,43 @@
 //! runs, and the computers a developer signs in to (ADR 1243).
 //!
 //! Both are reached over SSH, so what runs an app does not ask which it is.
+//! [`open`] gives either as a [`Machine`]. [`commands`] is `dukovo machine`;
+//! [`snapshot`] and [`qemu`] are the test machine, [`computers`] the names
+//! of the others, [`ssh`], [`sftp`] and [`list`] the way there.
+
+pub mod commands;
+mod computers;
+mod list;
+mod qemu;
+mod qmp;
+mod sftp;
+mod snapshot;
+mod ssh;
+mod terminal;
+#[cfg(test)]
+mod testing;
 
 use std::path::Path;
+use std::time::Duration;
 
-use app_build::Result;
+use app_build::{Context, Error, Result};
 
 use crate::Env;
+use crate::home::Home;
+use crate::machine::computers::Computers;
+use crate::machine::snapshot::{Files, InUse, Start, Tools};
+use crate::machine::ssh::{Client, HostKey, Login, Target};
+use crate::machine::terminal::Terminal;
+use crate::packages::{self, Part};
+use crate::say::Say;
+
+/// The file of the SDK's `machine` part that test machines boot from.
+const IMAGE: &str = "disk.qcow2";
+/// The room below which a failed send is put down to a full disk.
+const ROOM_LEAST: u64 = 16 * 1024 * 1024;
+/// The longest name of a machine: the folder of a test machine holds it,
+/// and a socket below it.
+const NAME_MAX: usize = 24;
 
 /// Which machine is meant, and how a test machine starts.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -30,6 +61,7 @@ pub struct Wanted {
 
 /// Which of a command's two outputs a piece of text is from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code, reason = "`dukovo run`, which is written beside this, reads it")]
 pub enum Stream {
     /// Standard output.
     Out,
@@ -38,6 +70,7 @@ pub enum Stream {
 }
 
 /// A machine that is on, and signed in to.
+#[allow(dead_code, reason = "`dukovo run`, which is written beside this, calls it")]
 pub trait Machine {
     /// What it is called in news: `the test machine`, `alex@192.168.1.20`.
     fn name(&self) -> &str;
@@ -77,7 +110,425 @@ pub trait Machine {
 /// # Errors
 ///
 /// If there is none of that name, or it cannot be reached.
+#[allow(dead_code, reason = "`dukovo run`, which is written beside this, calls it")]
 pub fn open(env: &Env, wanted: &Wanted) -> Result<Box<dyn Machine>> {
-    let _ = env;
-    Err(app_build::Error::new(format!("there is no machine for SDK {}", wanted.sdk)))
+    Ok(Box::new(reach(env, wanted)?))
+}
+
+/// A machine reached over SSH.
+struct Reached {
+    client: Client,
+    name: String,
+    /// What a test machine has besides, held while it is used.
+    test: Option<(Files, InUse)>,
+}
+
+/// [`open`], keeping what kind of machine it is.
+fn reach(env: &Env, wanted: &Wanted) -> Result<Reached> {
+    if let Some(name) = &wanted.name {
+        check_name(name)?;
+        if let Some(computer) = Computers::read(env.home.config())?.find(name) {
+            return reach_computer(&Target::parse(&computer.address)?, &wanted.sdk);
+        }
+    }
+    reach_test_machine(env, wanted)
+}
+
+fn reach_computer(target: &Target, sdk: &str) -> Result<Reached> {
+    let client = connect(target)?;
+    let machine = Reached { client, name: target.address(), test: None };
+    check_release(&release_of(&machine)?, sdk, &machine.name)?;
+    Ok(machine)
+}
+
+/// Signs in to a person's computer as they do with `ssh`.
+fn connect(target: &Target) -> Result<Client> {
+    let known = std::env::home_dir()
+        .ok_or_else(|| Error::new("this system does not say where your home folder is"))?
+        .join(".ssh")
+        .join("known_hosts");
+    let host_key = HostKey::Known(known);
+    let client =
+        Client::connect(target, &Login::own(), &host_key, &Terminal::new(), ssh::ANSWER_TIME)?;
+    Ok(client)
+}
+
+/// The text of os-release(5) there.
+fn release_of(machine: &dyn Machine) -> Result<String> {
+    let text = machine.read("/etc/os-release", 16 * 1024)?;
+    Ok(String::from_utf8_lossy(&text).into_owned())
+}
+
+/// The Dukovo version `release` says, if it is as new as `sdk`.
+fn check_release(release: &str, sdk: &str, name: &str) -> Result<String> {
+    let value = |key: &str| {
+        release.lines().find_map(|line| {
+            let value = line.strip_prefix(key)?.strip_prefix('=')?;
+            Some(value.trim_matches(['"', '\'']))
+        })
+    };
+    let version = value("VERSION_ID").filter(|_| value("ID") == Some("dukovo"));
+    let Some(version) = version.filter(|v| !v.chars().any(char::is_control) && v.len() <= 64)
+    else {
+        return Err(Error::new(format!("{name} is not a Dukovo")));
+    };
+    if numbers(version) < numbers(sdk) {
+        return Err(Error::new(format!("{name} has Dukovo {version}, older than SDK {sdk}"))
+            .hint("`system-update` there brings it up to date."));
+    }
+    Ok(version.to_string())
+}
+
+/// The major and minor number of a version such as `1.1.0-beta.1`.
+fn numbers(version: &str) -> (u32, u32) {
+    let mut parts = version.split(['.', '-']).map(|part| part.parse().unwrap_or(0));
+    (parts.next().unwrap_or(0), parts.next().unwrap_or(0))
+}
+
+/// That `name` may name a machine: a folder and a key of a file.
+fn check_name(name: &str) -> Result<()> {
+    let fine = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.');
+    if name.len() <= NAME_MAX
+        && name.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && name.chars().all(fine)
+    {
+        return Ok(());
+    }
+    Err(Error::new(format!("`{name}` is no name for a machine")).hint(format!(
+        "A name is at most {NAME_MAX} letters, digits, `-`, `_` and `.`, and begins with a \
+         letter or digit."
+    )))
+}
+
+/// That `sdk` is an SDK's number, which names a folder.
+fn check_sdk(sdk: &str) -> Result<()> {
+    let number = |part: &str| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit());
+    if sdk.len() <= 16 && sdk.split('.').all(number) {
+        return Ok(());
+    }
+    Err(Error::new(format!("`{sdk}` is no SDK's number, which is as `1.1`")))
+}
+
+/// The folder of the test machine of `sdk` named `name`.
+fn files_of(home: &Home, sdk: &str, name: Option<&str>) -> Files {
+    Files { folder: home.machines().join(snapshot::folder_name(sdk, name)) }
+}
+
+/// The public half of the developer key, which a machine takes to run apps
+/// signed with it.
+fn developer_key(env: &Env) -> Result<String> {
+    let path = env.home.config().join("developer.pub");
+    let text = std::fs::read_to_string(&path)
+        .map_err(|_| Error::new("there is no developer key yet").hint("`dukovo key` makes one."))?;
+    if text.len() > 4096 {
+        return Err(Error::new(format!("{} is no public key", path.display())));
+    }
+    Ok(text)
+}
+
+/// That this system can run a test machine.
+fn check_host(system: &str) -> Result<()> {
+    if system == "radix" {
+        return Err(Error::new(
+            "there is no test machine on Dukovo until it runs virtual machines",
+        )
+        .hint("`dukovo run` uses this computer, and `--on NAME` another one."));
+    }
+    Ok(())
+}
+
+/// The programs a test machine runs by, on this computer.
+fn find_tools() -> Result<Tools> {
+    let system = std::env::consts::OS;
+    let folders = qemu::search_folders(system, &|name| std::env::var_os(name));
+    let (qemu, image_tool) = qemu::locate(system, &folders)?;
+    let version = qemu::version(&qemu, system)?;
+    let firmware = qemu::firmware(system, &qemu, &Path::is_file)?;
+    let kvm = std::fs::OpenOptions::new().read(true).write(true).open("/dev/kvm").is_ok();
+    let accel = qemu::Accel::of(system, std::env::consts::ARCH, kvm);
+    // Translated, a boot takes about ten times as long.
+    let minutes = if accel == qemu::Accel::Tcg { 20 } else { 5 };
+    Ok(Tools {
+        qemu,
+        image_tool,
+        version,
+        system: system.to_string(),
+        firmware,
+        accel,
+        processor: qemu::processor_model(system),
+        display: has_display(system, &|name| {
+            std::env::var_os(name).is_some_and(|value| !value.is_empty())
+        }),
+        keeper: std::env::current_exe().ok(),
+        boot_time: Duration::from_mins(minutes),
+    })
+}
+
+/// Whether a window can be shown: Linux says so by its variables.
+fn has_display(system: &str, set: &dyn Fn(&str) -> bool) -> bool {
+    system != "linux" || set("DISPLAY") || set("WAYLAND_DISPLAY")
+}
+
+fn reach_test_machine(env: &Env, wanted: &Wanted) -> Result<Reached> {
+    check_host(std::env::consts::OS)?;
+    check_sdk(&wanted.sdk)?;
+    let files = files_of(&env.home, &wanted.sdk, wanted.name.as_deref());
+    let tools = find_tools()?;
+    let sdk = packages::need(env, &wanted.sdk, &[Part::Machine])?;
+    let image = sdk.join(Part::Machine.name()).join(IMAGE);
+    if !image.is_file() {
+        return Err(Error::new(format!(
+            "the test machine's image of SDK {} is not there: {}",
+            wanted.sdk,
+            image.display()
+        )));
+    }
+    let asked = Start {
+        sdk: wanted.sdk.clone(),
+        name: wanted.name.clone(),
+        image,
+        headless: wanted.headless,
+        memory: wanted.memory,
+        cpus: wanted.cpus,
+        developer_key: developer_key(env)?,
+    };
+    start_test_machine(&files, &tools, &asked, env.say)
+}
+
+fn start_test_machine(files: &Files, tools: &Tools, asked: &Start, say: Say) -> Result<Reached> {
+    let in_use = files.hold()?;
+    let client = snapshot::start(files, tools, asked, say)?;
+    Ok(Reached { client, name: asked.called(), test: Some((files.clone(), in_use)) })
+}
+
+impl Reached {
+    /// Why sending failed, if a full disk is the reason.
+    fn why_not_sent(&self, why: Error) -> Error {
+        let Some((files, _)) = &self.test else { return why };
+        if let Some(full) = snapshot::stopped_for_room(files) {
+            return full;
+        }
+        // A connection that is gone says nothing about the disk.
+        let room = self.client.with_sftp(async |sftp| Ok(sftp.room(".").await.ok().flatten()));
+        let room = room.ok().flatten();
+        if room.is_some_and(|room| room < ROOM_LEAST) {
+            return Error::new("the test machine's disk is full").hint(format!(
+                "`dukovo machine reset` gives back {}.",
+                size_text(files.disk_size())
+            ));
+        }
+        why
+    }
+}
+
+impl Machine for Reached {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn is_test_machine(&self) -> bool {
+        self.test.is_some()
+    }
+
+    fn send(&self, from: &Path, to: &str) -> Result<u64> {
+        let sent = self.client.with_sftp(async |sftp| list::send(sftp, from, to).await);
+        sent.map_err(|why| self.why_not_sent(why))
+    }
+
+    fn run(&self, words: &[String], hear: &mut dyn FnMut(Stream, &[u8])) -> Result<i32> {
+        self.client.run(words, hear)
+    }
+
+    fn read(&self, path: &str, most: u64) -> Result<Vec<u8>> {
+        let what = || format!("reading {path} on {}", self.name);
+        self.client.with_sftp(async |sftp| {
+            let found = sftp.stat(path).await.context(what)?;
+            let found =
+                found.ok_or_else(|| Error::new(format!("{path} is not on {}", self.name)))?;
+            let large = || Error::new(format!("{path} on {} is over {most} bytes", self.name));
+            if found.size.is_some_and(|size| size > most) {
+                return Err(large());
+            }
+            sftp.read_file(path, most).await.context(what)?.ok_or_else(large)
+        })
+    }
+}
+
+/// The words of a command as one line for the shell there, each quoted if
+/// the shell would read it otherwise.
+fn quoted(words: &[String]) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "_@%+=:,./-".contains(c);
+    let one = |word: &String| {
+        if !word.is_empty() && word.chars().all(plain) {
+            word.clone()
+        } else {
+            format!("'{}'", word.replace('\'', r"'\''"))
+        }
+    };
+    words.iter().map(one).collect::<Vec<_>>().join(" ")
+}
+
+/// `N` random bytes.
+fn random<const N: usize>() -> Result<[u8; N]> {
+    let mut bytes = [0; N];
+    getrandom::fill(&mut bytes)
+        .map_err(|why| Error::new(format!("cannot get random bytes: {why}")))?;
+    Ok(bytes)
+}
+
+/// A size in words, `2.4 GB`.
+fn size_text(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
+    let mut size = bytes;
+    let mut unit = 0;
+    let mut tenths = 0;
+    while unit < UNITS.len() && (size >= 1000 || unit == 0) {
+        tenths = (size % 1000) / 100;
+        size /= 1000;
+        unit += 1;
+    }
+    let name = UNITS[unit.saturating_sub(1)];
+    if size < 10 && unit > 1 { format!("{size}.{tenths} {name}") } else { format!("{size} {name}") }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::machine::testing::{Faults, Folder, Script, Server, client_of};
+
+    #[test]
+    fn a_machine_takes_a_folder_runs_a_program_and_gives_a_file() {
+        let folder = Folder::new("machine");
+        let server = Server::start(folder.path().join("guest"));
+        server.script("app --flag", Script::ok("hello"));
+        server.put("etc/notes", "0123456789");
+        let client = client_of(&server, &folder);
+        let machine: Box<dyn Machine> =
+            Box::new(Reached { client, name: "alex@desk".into(), test: None });
+        assert_eq!((machine.name(), machine.is_test_machine()), ("alex@desk", false));
+        let here = folder.path().join("here");
+        std::fs::create_dir(&here).unwrap();
+        std::fs::write(here.join("f"), "abc").unwrap();
+        assert_eq!(machine.send(&here, "app").unwrap(), 3);
+        let mut out = Vec::new();
+        let words = ["app", "--flag"].map(String::from);
+        let code = machine.run(&words, &mut |_, bytes| out.extend_from_slice(bytes)).unwrap();
+        assert_eq!((code, out.as_slice()), (0, b"hello".as_slice()));
+        assert_eq!(machine.read("etc/notes", 10).unwrap(), b"0123456789");
+        assert!(machine.read("etc/notes", 9).unwrap_err().message.contains("over 9 bytes"));
+        assert!(machine.read("etc/none", 9).unwrap_err().message.ends_with("is not on alex@desk"));
+        server.faults(Faults { full: true, ..Faults::default() });
+        std::fs::write(here.join("f"), "abcd").unwrap();
+        let error = machine.send(&here, "app").unwrap_err();
+        assert!(!error.message.contains("disk is full"), "a person's computer has no reset");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_full_test_machine_says_how_much_reset_gives_back() {
+        use crate::machine::qemu::{Accel, Firmware};
+        use crate::machine::testing::FakeQemu;
+        use crate::say::Form;
+
+        let folder = Folder::new("fulltest");
+        let fake = FakeQemu::new(folder.path());
+        let path = |name: &str| folder.path().join(name);
+        let tools = Tools {
+            qemu: path("qemu-system-x86_64"),
+            image_tool: path("qemu-img"),
+            version: "9.1.0".into(),
+            system: "linux".into(),
+            firmware: Firmware { code: path("code"), variables: path("vars") },
+            accel: Accel::Tcg,
+            processor: "Some CPU".into(),
+            display: true,
+            keeper: None,
+            boot_time: Duration::from_secs(30),
+        };
+        let files = Files { folder: path("m") };
+        let asked = Start {
+            sdk: "1.1".into(),
+            name: Some("two".into()),
+            image: path("image"),
+            headless: true,
+            memory: None,
+            cpus: None,
+            developer_key: "KEY".into(),
+        };
+        let say = Say::new(Form::Quiet, true);
+        let machine = start_test_machine(&files, &tools, &asked, say).unwrap();
+        assert_eq!(machine.name(), "the test machine two");
+        assert!(machine.is_test_machine());
+        let name = fake.args(0);
+        assert!(name.contains(&"Dukovo test machine,, SDK 1.1 (two)".into()), "{name:?}");
+        std::fs::write(files.disk(), vec![0; 7000]).unwrap();
+        let here = folder.path().join("here");
+        std::fs::create_dir(&here).unwrap();
+        std::fs::write(here.join("f"), "abc").unwrap();
+        // The fake's guest is a server of its own process: a folder that
+        // cannot be written to stands in its disk's way.
+        std::fs::create_dir_all(folder.path().join("guest/to/.dukovo-sent.dukovo-new")).unwrap();
+        let error = machine.send(&here, "to").unwrap_err();
+        assert!(error.message.starts_with("writing "), "{error}");
+        fake.put("status", "io-error");
+        let error = machine.send(&here, "to").unwrap_err();
+        assert!(error.message.contains("this computer's disk is full"), "{error}");
+        assert!(error.hint.unwrap().contains("gives back 7 KB"));
+        drop(machine);
+        snapshot::stop(&files).unwrap();
+    }
+
+    #[test]
+    fn words_reach_the_shell_there_as_they_are() {
+        let words: Vec<String> =
+            ["cat", "-n", "a b", "it's", "", "$x", "k=v"].map(String::from).to_vec();
+        assert_eq!(quoted(&words), r"cat -n 'a b' 'it'\''s' '' '$x' k=v");
+    }
+
+    #[test]
+    fn a_computer_must_be_a_dukovo_as_new_as_the_sdk() {
+        let release = |version| format!("NAME=\"Dukovo\"\nID=dukovo\nVERSION_ID=\"{version}\"\n");
+        assert_eq!(check_release(&release("1.1.0-beta.1"), "1.1", "desk").unwrap(), "1.1.0-beta.1");
+        assert!(check_release(&release("1.10.0"), "1.9", "desk").is_ok());
+        assert!(check_release(&release("1.0.3"), "1.1", "desk").is_err());
+        for other in ["ID=debian\nVERSION_ID=13\n", "", "ID=dukovo\n"] {
+            let error = check_release(other, "1.1", "desk").unwrap_err();
+            assert_eq!(error.message, "desk is not a Dukovo");
+        }
+    }
+
+    #[test]
+    fn a_size_is_said_in_words() {
+        for (bytes, said) in [
+            (0, "0 KB"),
+            (999, "0 KB"),
+            (52_000, "52 KB"),
+            (450_000_000, "450 MB"),
+            (2_400_000_000, "2.4 GB"),
+            (25_000_000_000, "25 GB"),
+        ] {
+            assert_eq!(size_text(bytes), said, "{bytes}");
+        }
+    }
+
+    #[test]
+    fn there_is_no_test_machine_on_dukovo_and_no_window_without_a_display() {
+        assert!(check_host("radix").unwrap_err().hint.unwrap().contains("--on NAME"));
+        check_host("linux").unwrap();
+        let none = |_: &str| false;
+        assert!(!has_display("linux", &none));
+        assert!(has_display("linux", &|name| name == "WAYLAND_DISPLAY"));
+        assert!(has_display("macos", &none));
+    }
+
+    #[test]
+    fn two_sdks_and_two_names_have_folders_of_their_own() {
+        assert_eq!(snapshot::folder_name("1.1", None), "1.1");
+        assert_eq!(snapshot::folder_name("1.2", None), "1.2");
+        assert_eq!(snapshot::folder_name("1.1", Some("two")), "1.1-two");
+        for sdk in ["../1", "1.", "", "1.1-beta"] {
+            assert!(check_sdk(sdk).is_err(), "{sdk}");
+        }
+        check_sdk("1.10").unwrap();
+    }
 }
