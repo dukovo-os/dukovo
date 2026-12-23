@@ -235,6 +235,9 @@ impl SuperMenu {
         self.actions = large.as_ref().map_or_else(Vec::new, |id| {
             let desk = self.desk.get();
             let mut lines = flat(menus::app(id, desk.apps(), desk.settings(), desk.rules()));
+            // The pane has no ticks, so a line that is ticked stays in the
+            // app's menu alone.
+            lines.retain(|line| line.ticked.is_none());
             if matches!(self.menu.view(), View::Details(_)) {
                 lines.retain(|line| !matches!(line.action, Some(Action::Details(_))));
             }

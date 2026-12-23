@@ -83,8 +83,9 @@ pub enum WindowCommand {
     Keep,
     /// The row that was found is lit no longer.
     Unlit,
-    /// The program was started again, for the page with this ID.
-    Opened(Option<&'static str>),
+    /// The program was started again, for the page with this ID and what of
+    /// the page's own was named with it.
+    Opened(Option<&'static str>, Option<String>),
 }
 
 impl Commands for WindowCommand {
@@ -104,7 +105,7 @@ impl Commands for WindowCommand {
             WindowCommand::PutBackSo => "settings.put-back-so",
             WindowCommand::Keep => "settings.keep",
             WindowCommand::Unlit => "settings.unlit",
-            WindowCommand::Opened(_) => "settings.opened",
+            WindowCommand::Opened(..) => "settings.opened",
         }
     }
 
@@ -115,7 +116,7 @@ impl Commands for WindowCommand {
             WindowCommand::Back => its.standard("navigate.back").shortcuts(&["Alt+Left"]),
             WindowCommand::Forward => its.standard("navigate.forward").shortcuts(&["Alt+Right"]),
             WindowCommand::Search => its.standard("edit.find").shortcuts(&["Ctrl+F"]),
-            WindowCommand::Opened(_) | WindowCommand::Unlit => its.internal(),
+            WindowCommand::Opened(..) | WindowCommand::Unlit => its.internal(),
             _ => its,
         }
     }
@@ -384,7 +385,8 @@ impl Frame {
             info_bar(InfoKind::Error, why.clone())
                 .command(WindowCommand::Store(StoreCommand::Dismiss))
         });
-        col![trouble, page.height(Length::Fill), Self::foot(&store)].spacing(0.0)
+        col![trouble, page.height(Length::Fill), Self::foot(&store, !self.page.keys().is_empty())]
+            .spacing(0.0)
     }
 
     fn row(&self, row: &Row, store: &Store) -> Element<WindowCommand> {
@@ -398,16 +400,17 @@ impl Frame {
     }
 
     /// The line at the foot of every page.
-    fn foot(store: &Store) -> Element<WindowCommand> {
+    fn foot(store: &Store, put_back: bool) -> Element<WindowCommand> {
         let (said, command, name) = if store.was_reset() {
             (t!("put-back"), WindowCommand::Store(StoreCommand::Undo), t!("undo"))
         } else {
             (t!("shows-at-once"), WindowCommand::PutBack, t!("put-page-back"))
         };
-        let line = wrap([
-            text(said).caption().into_element(),
-            press(Face::Link, name, command).into_element(),
-        ]);
+        // A page without settings of its own has nothing to put back.
+        let link = (put_back || store.was_reset())
+            .then(|| press(Face::Link, name, command).into_element().key("link"));
+        let said = text(said).caption().into_element().key("said");
+        let line = wrap(std::iter::once(said).chain(link));
         let side = Element::empty().width(Length::Fixed(AROUND));
         row![side, line.spacing(Space::Tight)].spacing(0.0).align(Align::Center).min_height(FOOT)
     }
@@ -498,8 +501,14 @@ impl Component for Frame {
             WindowCommand::PutBackSo => self.put_back(self.asks == Some(true), cx),
             WindowCommand::Keep => self.asks = None,
             WindowCommand::Unlit => self.lit = None,
-            WindowCommand::Opened(Some(id)) => self.go(id, cx),
-            WindowCommand::Opened(None) => {}
+            WindowCommand::Opened(id, its) => {
+                if let Some(id) = id {
+                    self.go(id, cx);
+                }
+                if its.is_some() {
+                    cx.send(&self.store, StoreCommand::ShowOwn(its));
+                }
+            }
         }
     }
 }

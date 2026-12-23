@@ -6358,7 +6358,9 @@ name = "settings"
 version = "1.0.0-alpha.1"
 dependencies = [
  "dukui",
+ "launchers",
  "libc",
+ "nukesh",
  "serde_json",
  "settings-file",
  "sysapi",

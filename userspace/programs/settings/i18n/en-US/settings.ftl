@@ -132,3 +132,57 @@ add-folder = Add a folder...
 add-folder-title = Add a folder to the Super menu
 folder-unnamed = This folder cannot be added, as its name is not text.
 places-full = The list has { $most } of your folders, which is the most it takes
+
+## Startup apps
+
+startup-apps = Startup apps
+startup-apps-words = autostart sign in log on boot launch open again
+startup-apps-note = These start when you sign in. An app cannot add itself.
+startup-none = No app starts when you sign in.
+startup-add = Add an app...
+startup-search = Search apps
+startup-remove = Remove
+# What the screen reader calls the button of one app.
+startup-remove-app = Remove { $name }
+startup-took = Took { $seconds } s
+startup-full = No more than { $most } apps start when you sign in.
+open-again = Open my apps again
+sign-in = At sign-in
+
+## Added by you
+
+own-programs = Added by you
+own-programs-words = own programs scripts commands launchers custom
+own-programs-note = Your own programs and scripts. They stand in the Super menu with the other apps, and only you see them.
+own-add = Add a program...
+own-new = New program
+own-name = Name
+own-command = Command
+own-folder = Folder
+own-home = Your home folder
+own-choose = Choose...
+own-folder-title = Choose the folder it starts in
+own-icon = Icon
+own-more = More...
+own-picture-title = Choose a picture for its icon
+own-terminal = Run it in a terminal window
+own-starts = Start it when I sign in
+own-also-on = Also on
+own-taskbar = The taskbar
+own-try = Try it
+own-remove = Remove
+own-removed = { $name } was removed
+own-not-yet = It is not saved yet
+own-no-name = It needs a name.
+own-no-command = It needs a command.
+own-open-quote = The command has a quote mark { $quote } that is not closed.
+own-shell = This needs a shell. Put it in a script, and add that.
+own-no-folder = There is no such folder.
+own-not-there = There is no program { $program } there.
+own-not-started = It did not start: { $why }
+own-full = No more than { $most } launchers of your own are kept.
+icon-terminal = Terminal
+icon-backup = Backup
+icon-pictures = Pictures
+icon-disk = Disk
+icon-server = Server

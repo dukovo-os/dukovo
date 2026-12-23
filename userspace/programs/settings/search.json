@@ -16,5 +16,17 @@
     "id": "super-menu",
     "title": "Super menu",
     "words": "start menu launcher apps Show Pinned Recent All apps My name and picture Power button Shut down Restart Sleep Sign out Lock Places folders shortcuts"
+  },
+  {
+    "group": "Apps",
+    "id": "startup-apps",
+    "title": "Startup apps",
+    "words": "autostart sign in log on boot launch open again Startup apps autostart sign in log on boot launch open again At sign-in Open my apps again"
+  },
+  {
+    "group": "Apps",
+    "id": "added-by-you",
+    "title": "Added by you",
+    "words": "own programs scripts commands launchers custom own programs scripts commands launchers custom"
   }
 ]

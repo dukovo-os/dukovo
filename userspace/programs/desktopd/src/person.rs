@@ -82,6 +82,10 @@ pub struct Places {
     pub programs: Vec<PathBuf>,
     /// The one of them that has the system's commands.
     pub commands: PathBuf,
+    /// The person's runtime folder, if the session has one.
+    pub runtime: Option<PathBuf>,
+    /// The number of the window server's process, which started the desktop.
+    pub server: u32,
 }
 
 impl Places {
@@ -100,6 +104,8 @@ impl Places {
             programs: std::env::var_os("PATH")
                 .map_or_else(Vec::new, |path| std::env::split_paths(&path).collect()),
             commands: "/system/commands".into(),
+            runtime: std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from),
+            server: std::os::unix::process::parent_id(),
         }
     }
 }

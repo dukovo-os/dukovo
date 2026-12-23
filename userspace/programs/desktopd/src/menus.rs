@@ -19,6 +19,7 @@ use window_protocols::shell::How;
 use crate::apps::{App, Apps};
 use crate::preferences::{Bar, Part, Pins};
 use crate::session::Ask;
+use crate::startup::APPS_MOST;
 use crate::taskbar::Button;
 use crate::uninstall::bundle_of;
 
@@ -62,6 +63,8 @@ pub enum Action {
     Uninstall(String),
     /// Remove a launcher of the person's own.
     Remove(String),
+    /// Have an app start at a sign-in, or no longer.
+    Startup(String, bool),
     /// Open the Run box.
     Run,
     /// Open this page of Settings.
@@ -121,6 +124,7 @@ impl Action {
             | Action::Close(_)
             | Action::ClearRecent
             | Action::Run
+            | Action::Startup(..)
             | Action::Show(..)
             | Action::Bar(_)
             | Action::Session(_) => return None,
@@ -268,6 +272,19 @@ fn pin_line(id: &str, pins: Pins, desktop: &Desktop) -> Option<Line> {
     (!desktop.is_fixed(key)).then_some(made)
 }
 
+/// "Start it when I sign in", ticked when it is so; none where the key is
+/// fixed, or where as many start as are started.
+fn startup_line(id: &str, desktop: &Desktop) -> Option<Line> {
+    let session = &desktop.session;
+    let on = session.starts().any(|app| app == id);
+    let there = session.startup.iter().any(|app| app == id);
+    let may = !desktop.is_fixed("session.startup") && (there || session.startup.len() < APPS_MOST);
+    let action = Action::Startup(id.to_owned(), !on);
+    let mut made = line("start-at-sign-in", t!("start-at-sign-in"), action);
+    made.ticked = Some(on);
+    may.then_some(made)
+}
+
 fn details(app: &App) -> Line {
     line("details", t!("app-details"), Action::Details(app.launcher.id.clone()))
 }
@@ -280,15 +297,16 @@ pub const OWN_PAGE: &str = "added-by-you";
 
 /// What stands in place of [`details`] for a launcher of the person's own,
 /// of which nothing is known but what they said: "Change...".
-fn change_line(rules: Rules) -> Option<Line> {
-    page("change", t!("change"), OWN_PAGE, rules)
+fn change_line(app: &App, rules: Rules) -> Option<Line> {
+    let file = launchers::own::file_of(&app.launcher.id)?;
+    page("change", t!("change"), &format!("{OWN_PAGE}/{file}"), rules)
 }
 
 /// The lines about an app: what is known of it, and the one that removes it.
 fn about(app: &App, rules: Rules) -> Vec<Line> {
     let lines = if app.own.is_some() {
         let id = app.launcher.id.clone();
-        [change_line(rules), Some(line("remove", t!("remove"), Action::Remove(id)))]
+        [change_line(app, rules), Some(line("remove", t!("remove"), Action::Remove(id)))]
     } else {
         [Some(details(app)), uninstall_line(app, rules)]
     };
@@ -318,7 +336,7 @@ pub fn app(id: &str, apps: &Apps, desktop: &Desktop, rules: Rules) -> Vec<Entry>
     joined([
         open.into_iter().flatten().collect(),
         tasks(app),
-        pins.into_iter().flatten().collect(),
+        pins.into_iter().flatten().chain(startup_line(id, desktop)).collect(),
         about(app, rules),
     ])
 }
@@ -462,7 +480,7 @@ pub fn button(button: &Button, apps: &Apps, desktop: &Desktop, rules: Rules) -> 
         ..line("open", Text::data(&app.launcher.name), start(app, own))
     };
     let run = administrator_line(app, rules).filter(|_| !button.key.elevated);
-    let about = if app.own.is_some() { change_line(rules) } else { Some(details(app)) };
+    let about = if app.own.is_some() { change_line(app, rules) } else { Some(details(app)) };
     joined([
         tasks(app),
         [Some(more), run, pin_line(id, Pins::Taskbar, desktop), about]

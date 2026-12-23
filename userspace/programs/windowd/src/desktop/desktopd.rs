@@ -183,6 +183,13 @@ where
         self.notified(now_ns, own_notice("The desktop stopped.", &body));
     }
 
+    /// The folder of the person's own launchers is `folder` rather than the
+    /// one below the home folder.
+    #[cfg(test)]
+    pub(crate) fn set_own_launchers(&mut self, folder: std::path::PathBuf) {
+        self.shell.desktopd.own_launchers = Some(folder);
+    }
+
     /// The system's own launchers are `system`.
     pub fn set_system_launchers(&mut self, system: Vec<launchers::System>) {
         self.shell.desktopd.owners.launchers.set_system(system);

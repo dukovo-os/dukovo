@@ -71,14 +71,33 @@ fn an_apps_menu_has_what_can_be_done_with_it() {
     let menu = app("a/x", &apps, &desktop, rules);
     assert_eq!(
         ids(&menu),
-        ["open", "-", "-", "pin-menu", "pin-taskbar", "-", "details", "uninstall"]
+        [
+            "open",
+            "-",
+            "-",
+            "pin-menu",
+            "pin-taskbar",
+            "start-at-sign-in",
+            "-",
+            "details",
+            "uninstall"
+        ]
     );
     let tasks = menu.iter().filter(|e| matches!(e, Entry::Line(l) if l.id.starts_with("task:")));
     assert_eq!(tasks.count(), TASKS_MOST);
     let menu = app("terminal", &apps, &desktop, rules);
     assert_eq!(
         ids(&menu),
-        ["open", "run-as-administrator", "-", "pin-menu", "pin-taskbar", "-", "details"]
+        [
+            "open",
+            "run-as-administrator",
+            "-",
+            "pin-menu",
+            "pin-taskbar",
+            "start-at-sign-in",
+            "-",
+            "details"
+        ]
     );
     assert_eq!(found(&menu, "run-as-administrator").icon, Some(Icon::Set("shield")));
     assert_eq!(english(&found(&menu, "pin-menu").words), "Unpin from Super menu");
@@ -90,11 +109,11 @@ fn an_apps_menu_has_what_can_be_done_with_it() {
 fn a_launcher_of_the_persons_own_is_changed_and_removed_in_place_of_details() {
     let (apps, desktop) = (apps(), Desktop::default());
     let menu = app("own/mine", &apps, &desktop, rules());
-    let all = ["pin-menu", "pin-taskbar", "-", "change", "remove"];
+    let all = ["pin-menu", "pin-taskbar", "start-at-sign-in", "-", "change", "remove"];
     let start = ["open", "run-as-administrator", "-"];
     assert_eq!(ids(&menu), [&start[..], &all].concat());
     assert_eq!(found(&menu, "remove").action, Some(Action::Remove("own/mine".into())));
-    let page = Action::Settings(OWN_PAGE.into());
+    let page = Action::Settings(format!("{OWN_PAGE}/mine"));
     assert_eq!(found(&menu, "change").action, Some(page));
     // Without a Settings program there is no page to open.
     let menu = app("own/mine", &apps, &desktop, Rules { settings: false, ..rules() });
@@ -285,4 +304,28 @@ fn a_page_of_settings_has_a_line_only_where_there_are_settings() {
         assert_eq!(found(&menu, "settings").action, page);
     }
     assert!(!ids(&taskbar(&desktop, without)).contains(&"settings"));
+}
+
+#[test]
+fn an_app_s_menu_ticks_whether_it_starts_at_a_sign_in_and_leaves_the_line_out_when_it_cannot() {
+    let (apps, mut desktop) = (apps(), Desktop::default());
+    let line = |desktop: &Desktop| {
+        let menu = app("a/x", &apps, desktop, rules());
+        ids(&menu).contains(&"start-at-sign-in").then(|| {
+            let line = found(&menu, "start-at-sign-in").clone();
+            (line.ticked, line.action)
+        })
+    };
+    let asks = |on| Some(Action::Startup("a/x".into(), on));
+    assert_eq!(line(&desktop), Some((Some(false), asks(true))));
+    desktop.session.startup = vec!["a/x".into()];
+    assert_eq!(line(&desktop), Some((Some(true), asks(false))));
+    // One that is turned off is not so, and is turned on again.
+    desktop.session.startup_off = vec!["a/x".into()];
+    assert_eq!(line(&desktop), Some((Some(false), asks(true))));
+    desktop.session.startup = (0..APPS_MOST).map(|n| format!("app{n}")).collect();
+    assert_eq!(line(&desktop), None);
+    desktop.session.startup = Vec::new();
+    desktop.fixed.insert("session.startup".into());
+    assert_eq!(line(&desktop), None);
 }

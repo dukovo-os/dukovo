@@ -235,6 +235,10 @@ impl ShellRequest {
             ShellRequest::Clear | ShellRequest::ShowDesktop(..) => {
                 Some("only the person clears the desk and goes to another desktop")
             }
+            // What starts quietly takes no serial: the window server opens
+            // it behind the windows.
+            ShellRequest::Launch { how: How::Quiet, .. }
+            | ShellRequest::Run { how: How::Quiet, .. } => None,
             ShellRequest::Launch { .. } | ShellRequest::Run { .. } => {
                 Some("only the person starts apps from the desktop")
             }

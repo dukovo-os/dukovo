@@ -11,7 +11,9 @@
 //! before asked for is not taken for another's.
 //!
 //! A command of the person's own (launchers(5)) comes in a sealed file, and
-//! is started for the person alone, whose serial it always takes.
+//! is started for the person alone, whose serial it takes. What starts
+//! quietly at a sign-in has no serial, and is started only if it is what the
+//! person's own launcher file says.
 //!
 //! The process tells whose the windows are that open ([`super::started`]).
 //! What a person's input led to opens in front, and what came without one
@@ -19,6 +21,7 @@
 
 use std::ffi::CString;
 use std::os::fd::OwnedFd;
+use std::path::{Path, PathBuf};
 
 use launchers::run::Command;
 use smithay::reexports::wayland_server::backend::protocol::Argument;
@@ -257,7 +260,9 @@ impl Desktopd {
         let known = launchers::check_id(launcher).ok();
         let known = known.and_then(|()| self.owners.launchers.get(launcher));
         let known = known.ok_or("There is no app of that name.")?;
-        if !task.is_empty() && !known.tasks.iter().any(|its| its.id == task) {
+        // A page of the system's launcher is asked for as a task is.
+        let page = || self.owners.launchers.command_of(launcher, Some(task)).is_some();
+        if !task.is_empty() && !known.tasks.iter().any(|its| its.id == task) && !page() {
             return Err("The app has no such task.");
         }
         let how = How::of(how).ok_or("An app cannot be started that way.")?;
@@ -286,7 +291,10 @@ pub fn ask(shell: &mut Shell, asked: Asked<'_>) -> Result<(), Fault> {
             return Ok(());
         }
     };
-    let by_person = shell.person_asked(asked.serial, Use::Request);
+    // What starts quietly spends nothing of the person's and opens behind.
+    let quiet = how == How::Quiet;
+    let by_person = !quiet && shell.person_asked(asked.serial, Use::Request);
+    let how = if quiet { How::Person } else { how };
     if how == How::Administrator && !by_person {
         // The question for a password never comes up by itself.
         let why = "Only the person can start something as the administrator.";
@@ -301,6 +309,18 @@ pub fn ask(shell: &mut Shell, asked: Asked<'_>) -> Result<(), Fault> {
     Ok(())
 }
 
+/// Whether `command`, in a terminal or not, is what the file in `folder`
+/// of the person's own launcher `launcher` says.
+fn is_saved(folder: &Path, launcher: &str, command: &Command, terminal: bool) -> bool {
+    let Some(file) = launchers::own::file_of(launcher) else { return false };
+    let path = folder.join(format!("{file}.json"));
+    let Ok(Some(text)) = settings_file::read_within(&path, launchers::own::FILE_MAX) else {
+        return false;
+    };
+    let saved = launchers::own::Own::parse(file, &text);
+    saved.is_ok_and(|(own, _)| own.command == *command && own.terminal == terminal)
+}
+
 /// Has the command of the person's own started that `asked` holds. Nothing
 /// but what the person did leads to one: a program that got hold of the
 /// desktop's connection would run anything with it.
@@ -308,9 +328,16 @@ pub fn ask_run(shell: &mut Shell, asked: &AskedRun<'_>) -> Result<(), Fault> {
     let launcher = text_of(asked.launcher, ID_MOST)?;
     let now_ns = monotonic_ns();
     shell.desktopd.answer_late(now_ns);
-    let may = shell.desktopd.may_run(asked, launcher).and_then(|may| {
-        let by_person = shell.person_asked(asked.serial, Use::Request);
-        by_person.then_some(may).ok_or("Only the person can start a command of their own.")
+    let may = shell.desktopd.may_run(asked, launcher).and_then(|(how, command)| {
+        let may = if how == How::Quiet {
+            let home = std::env::var_os("HOME").map(PathBuf::from);
+            let folder = home.map(|home| home.join(launchers::own::PERSONAL));
+            let folder = shell.desktopd.own_launchers.as_ref().or(folder.as_ref());
+            folder.is_some_and(|folder| is_saved(folder, launcher, &command, asked.terminal))
+        } else {
+            shell.person_asked(asked.serial, Use::Request)
+        };
+        may.then_some((how, command)).ok_or("Only the person can start a command of their own.")
     });
     let (how, command) = match may {
         Ok(may) => may,
@@ -323,14 +350,16 @@ pub fn ask_run(shell: &mut Shell, asked: &AskedRun<'_>) -> Result<(), Fault> {
     let terminal = asked.terminal || how == How::Administrator;
     let owner = if launcher.is_empty() && terminal { TERMINAL } else { launcher };
     let launches = &mut shell.desktopd.launches;
-    let token = launches.wait(asked.token, owner, First { by_person: true, at_ns: now_ns });
+    let by_person = how != How::Quiet;
+    let how = if by_person { how } else { How::Person };
+    let token = launches.wait(asked.token, owner, First { by_person, at_ns: now_ns });
     launches.queue.push(Start {
         token,
         launcher: launcher.to_owned(),
         task: None,
         how,
         terminal,
-        by_person: true,
+        by_person,
         command: Some(command),
     });
     Ok(())

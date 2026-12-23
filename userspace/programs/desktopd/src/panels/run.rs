@@ -559,7 +559,17 @@ impl Component for Run {
                 cx.focus(Part::Field);
             }
             RunCommand::Change => {
-                let page = Action::Settings(OWN_PAGE.to_owned());
+                let row = {
+                    let desk = self.desk.get();
+                    let added = desk.addable(self.field.line());
+                    added.and_then(|(command, ..)| {
+                        desk.own()
+                            .iter()
+                            .find(|own| own.command == command)
+                            .map(|own| format!("{OWN_PAGE}/{}", own.file))
+                    })
+                };
+                let page = Action::Settings(row.unwrap_or_else(|| OWN_PAGE.to_owned()));
                 acts::act(page, self.screen, &self.desk, cx);
                 cx.close_window();
             }

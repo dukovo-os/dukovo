@@ -435,6 +435,9 @@ pub enum How {
     Person = 0,
     /// As the administrator, which asks for a password.
     Administrator = 1,
+    /// As the person, behind the windows and without their serial: what
+    /// starts at a sign-in.
+    Quiet = 2,
 }
 
 impl How {
@@ -443,6 +446,7 @@ impl How {
         match number {
             0 => Some(How::Person),
             1 => Some(How::Administrator),
+            2 => Some(How::Quiet),
             _ => None,
         }
     }
@@ -651,6 +655,7 @@ mod tests {
             ("pasted.elevated", Pasted::Elevated as u32),
             ("pasted.no_window", Pasted::NoWindow as u32),
             ("pasted.refused", Pasted::Refused as u32),
+            ("how.quiet", How::Quiet as u32),
         ];
         let surface_entries = [
             ("error.bad_size", surface::BAD_SIZE),

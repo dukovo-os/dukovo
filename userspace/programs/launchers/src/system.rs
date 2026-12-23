@@ -48,22 +48,27 @@ pub struct System {
 
 impl System {
     /// The command that starts it, a path and its arguments: with those of
-    /// its task `task`, or at the page of that name, if one is named.
-    /// Nothing when it has neither.
+    /// its task `task`, or at the page of that name, if one is named. A page
+    /// may be followed by a slash and one word for the page itself, named as
+    /// a launcher is, which the program gets as a second argument. Nothing
+    /// when it has neither.
     #[must_use]
     pub fn command(&self, task: Option<&str>) -> Option<Vec<String>> {
-        let page = |name: &str| {
-            let place = self.pages.iter().position(|page| page == name)?;
-            self.pages.get(place..=place)
+        let page = |name: &str| -> Option<Vec<String>> {
+            let (page, its) = name.split_once('/').map_or((name, None), |(p, w)| (p, Some(w)));
+            let known = self.pages.iter().any(|known| known == page);
+            let fits = its.is_none_or(|word| check_launcher_id(word).is_ok());
+            let words = [Some(page), its].into_iter().flatten();
+            (known && fits).then(|| words.map(str::to_owned).collect())
         };
         let arguments = match task {
             Some(task) => match self.task_arguments.get(task) {
-                Some(arguments) => arguments,
+                Some(arguments) => arguments.clone(),
                 None => page(task)?,
             },
-            None => &self.arguments,
+            None => self.arguments.clone(),
         };
-        Some([std::slice::from_ref(&self.program), arguments].concat())
+        Some([vec![self.program.clone()], arguments].concat())
     }
 }
 
@@ -301,5 +306,17 @@ tasks = [{ id = "boot", name = "This start", arguments = ["-b"] }]
         }
         fs::remove_dir_all(&folder).unwrap();
         assert_eq!(system(&folder), (Vec::new(), Vec::new()));
+    }
+
+    #[test]
+    fn a_page_takes_one_word_of_its_own_after_a_slash_named_as_a_launcher_is() {
+        let text = format!("{LOGS}pages = [\"boot\"]\n");
+        let logs = parse("logs", &text, Path::new(DIR)).unwrap();
+        let command = |task| logs.command(Some(task));
+        let program = "/system/commands/log".to_owned();
+        assert_eq!(command("boot/a-b"), Some(vec![program, "boot".into(), "a-b".into()]));
+        for wrong in ["boot/", "boot/A b", "boot/a/b", "boot/-x", "gone/a", "boot/../x"] {
+            assert_eq!(command(wrong), None, "{wrong}");
+        }
     }
 }

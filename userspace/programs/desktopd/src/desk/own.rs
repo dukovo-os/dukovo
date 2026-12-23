@@ -23,6 +23,8 @@ pub struct Gone {
     pub own: Launch,
     /// Its place in each of the lists, where it was pinned.
     places: [Option<usize>; 2],
+    /// Whether it started at a sign-in.
+    starts: bool,
 }
 
 /// What reaches the desk of the Run box and of the launchers.
@@ -196,7 +198,8 @@ impl Desk {
     pub(super) fn remove_own(&self, id: &str, cx: &mut ModelCx<Desk>) {
         let Some(own) = self.own.iter().find(|own| own.id() == id).cloned() else { return };
         let place = |pins: Pins| pins.of(self.settings()).iter().position(|pin| pin == id);
-        let gone = Gone { places: LISTS.map(place), own };
+        let starts = self.settings().session.startup.iter().any(|app| app == id);
+        let gone = Gone { places: LISTS.map(place), starts, own };
         let (folder, file) = (self.own_folder(), gone.own.file.clone());
         cx.spawn_blocking(
             move || own::remove(&folder, &file),
@@ -247,6 +250,10 @@ impl Desk {
                         log::say(&english(&why));
                     }
                 }
+                if gone.starts {
+                    let done = self.preferences.start_at_sign_in(&gone.own.id(), false);
+                    self.changed(done, cx);
+                }
                 self.said = Some(Said::Removed(gone));
                 self.changed(Ok(()), cx);
             }
@@ -256,6 +263,10 @@ impl Desk {
             }
             OwnCommand::IsBack(gone, Ok(())) => {
                 self.look_at_own(cx);
+                if gone.starts {
+                    let done = self.preferences.start_at_sign_in(&gone.own.id(), true);
+                    self.changed(done, cx);
+                }
                 for (pins, place) in LISTS.into_iter().zip(gone.places) {
                     let mut list = pins.of(self.settings()).to_vec();
                     if let Some(place) = place

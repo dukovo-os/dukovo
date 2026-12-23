@@ -328,9 +328,9 @@ impl Sessions {
     pub fn launch(&mut self, start: &Start) -> u32 {
         let how = match start.how {
             How::Administrator => Launches::Administrator,
-            How::Person if start.terminal => Launches::InTerminal,
-            How::Person if start.by_person => Launches::InFront,
-            How::Person => Launches::Behind,
+            How::Person | How::Quiet if start.terminal => Launches::InTerminal,
+            How::Person | How::Quiet if start.by_person => Launches::InFront,
+            How::Person | How::Quiet => Launches::Behind,
         };
         let serial = self.next_number();
         let (launcher, task) = (start.launcher.clone(), start.task.clone());

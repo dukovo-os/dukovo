@@ -24,6 +24,8 @@ use serde_json::{Value, json};
 use settings_file::desktop::{Desktop, Edge, PINS_MOST, Whose, names_a_launcher};
 use settings_file::{Change, Watched, change, read, with};
 
+use crate::startup::APPS_MOST;
+
 /// Which list of pins.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pins {
@@ -377,6 +379,52 @@ impl Preferences {
     /// As [`Preferences::pin`].
     pub fn keep_copies(&mut self) -> Result<(), Text> {
         self.set("clipboard", "history", |_| Value::from(true))
+    }
+
+    /// Has the launcher `id` start at a sign-in, or no longer.
+    ///
+    /// # Errors
+    ///
+    /// As [`Preferences::pin`], and when as many start as are started.
+    pub fn start_at_sign_in(&mut self, id: &str, on: bool) -> Result<(), Text> {
+        let session = &self.desktop.session;
+        if on && !names_a_launcher(id) {
+            return Err(t!("no-pin"));
+        }
+        let there = session.startup.iter().any(|app| app == id);
+        if on && !there && session.startup.len() >= APPS_MOST {
+            return Err(t!("startup-full", most = APPS_MOST));
+        }
+        let turned_off = session.startup_off.iter().any(|app| app == id);
+        let its = id.to_owned();
+        if on != there {
+            self.set("session", "startup", move |desktop| {
+                let mut list = desktop.session.startup.clone();
+                list.retain(|app| *app != its);
+                if on {
+                    list.push(its.clone());
+                }
+                Value::from(list)
+            })?;
+        }
+        if turned_off {
+            let its = id.to_owned();
+            self.set("session", "startup_off", move |desktop| {
+                let mut list = desktop.session.startup_off.clone();
+                list.retain(|app| *app != its);
+                Value::from(list)
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Has the apps that are open at a sign-out open again, or not.
+    ///
+    /// # Errors
+    ///
+    /// As [`Preferences::pin`].
+    pub fn set_open_again(&mut self, on: bool) -> Result<(), Text> {
+        self.set("session", "open_again", move |_| Value::from(on))
     }
 
     /// Shows or hides a part of the Super menu.

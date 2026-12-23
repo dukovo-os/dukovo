@@ -5,6 +5,7 @@
 //! of the test's own.
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -12,6 +13,8 @@ use std::time::Duration;
 use dukui::access::Role;
 use dukui::prelude::{Scheme, Vector};
 use dukui::testing::{Direction, Ending, TestApp, Variants};
+use launchers::own::Own;
+use launchers::run::Command;
 use serde_json::{Value, json};
 
 use crate::app;
@@ -348,4 +351,211 @@ fn the_hours_of_a_copy_are_dimmed_until_the_history_is_on() {
     stage.app.settle();
     assert_eq!(stage.folder.has(Key::Desktop("clipboard.history")), Some(json!(true)));
     assert!(stage.app.find(Role::Slider, "Hours a copy stays").is_enabled());
+}
+
+/// The person's own programs of drawing 20, with programs that every
+/// machine has.
+fn own_programs(folder: &Folder) {
+    let launchers = folder.files().launchers.0;
+    for (file, name, at, words, icon) in [
+        ("backup-photos", "Back up photos", "/usr/bin", "./env", "backup"),
+        ("free-space", "Free space", "", "sh -c usage", "drive-harddisk"),
+        ("notes-server", "Notes server", "", "sleep 8000", "network-server"),
+    ] {
+        let words = words.split(' ').map(str::to_owned).collect();
+        let command = Command { folder: at.into(), words };
+        let own = Own {
+            file: file.into(),
+            name: name.into(),
+            command,
+            icon: icon.into(),
+            terminal: true,
+            ..Own::default()
+        };
+        launchers::own::write(&launchers, &own).unwrap();
+    }
+}
+
+impl Stage {
+    fn with_programs(desktop: &str) -> Stage {
+        let folder = Folder::with(desktop, "");
+        own_programs(&folder);
+        let mut app = TestApp::new(app(folder.files(), false));
+        app.resize(1040, 690);
+        app.settle();
+        Stage { app, folder }
+    }
+
+    fn own(&self) -> Vec<Own> {
+        launchers::own::read(&self.folder.files().launchers.0).0
+    }
+
+    fn typed(&mut self, field: &str, text: &str) {
+        self.app.click(Role::TextField, field);
+        self.app.press("Ctrl+A");
+        self.app.type_text(text);
+        self.app.advance(Duration::from_secs(1));
+        self.app.settle();
+    }
+}
+
+#[test]
+fn added_by_you_as_the_drawing_has_it_and_with_nothing_added() {
+    let mut stage = Stage::new();
+    stage.go("Added by you");
+    stage.app.snapshot("added-empty");
+    stage.app.check_accessibility();
+    drop(stage);
+    let mut stage = Stage::with_programs("");
+    stage.go("Added by you");
+    stage.app.click(Role::Button, "Back up photos");
+    stage.app.settle();
+    stage.app.check_accessibility();
+    stage.app.snapshot("added");
+}
+
+#[test]
+fn a_program_is_added_once_it_has_a_name_and_a_command_that_is_there() {
+    let mut stage = Stage::new();
+    stage.go("Added by you");
+    stage.app.click(Role::Button, "Add a program...");
+    stage.app.expect(Role::Label, "It needs a name.");
+    stage.typed("Name", "My shell");
+    stage.app.expect(Role::Label, "It needs a command.");
+    stage.typed("Command", "no-such-program -x");
+    stage.app.expect(Role::Label, "There is no program no-such-program there.");
+    stage.typed("Command", "sh | cat");
+    stage.app.expect(Role::Label, "This needs a shell. Put it in a script, and add that.");
+    assert_eq!(stage.own(), []);
+    stage.typed("Command", "sh -c 'a b'");
+    let own = stage.own();
+    assert_eq!((own.len(), &*own[0].file, &*own[0].name), (1, "my-shell", "My shell"));
+    assert_eq!(own[0].command.words, ["sh", "-c", "a b"]);
+    // Changes hold at once, and a wrong one is not written.
+    stage.app.click(Role::CheckBox, "Run it in a terminal window");
+    stage.app.settle();
+    assert!(stage.own()[0].terminal);
+    stage.typed("Name", "Shell");
+    assert_eq!((stage.own()[0].name.as_str(), stage.own().len()), ("Shell", 1));
+}
+
+#[test]
+fn removing_a_program_takes_its_pins_and_startup_mark_and_undo_gives_them_back() {
+    let settings = r#"{"taskbar": {"pinned": ["own/free-space", "help"]},
+        "session": {"startup": ["own/free-space"]}}"#;
+    let mut stage = Stage::with_programs(settings);
+    stage.go("Added by you");
+    stage.app.click(Role::Button, "Free space");
+    assert!(stage.app.find(Role::CheckBox, "The taskbar").is_checked());
+    assert!(stage.app.find(Role::CheckBox, "Start it when I sign in").is_checked());
+    stage.app.click(Role::Button, "Remove");
+    stage.app.settle();
+    assert_eq!(stage.own().len(), 2);
+    let pinned = Key::Desktop("taskbar.pinned");
+    let startup = Key::Desktop("session.startup");
+    assert_eq!(stage.folder.has(pinned), Some(json!(["help"])));
+    assert_eq!(stage.folder.has(startup), Some(json!([])));
+    stage.app.click(Role::Button, "Undo");
+    stage.app.settle();
+    assert_eq!(stage.own().len(), 3);
+    assert_eq!(stage.folder.has(pinned), Some(json!(["help", "own/free-space"])));
+    assert_eq!(stage.folder.has(startup), Some(json!(["own/free-space"])));
+    // After ten seconds there is nothing to undo.
+    stage.app.click(Role::Button, "Free space");
+    stage.app.click(Role::Button, "Remove");
+    stage.app.advance(Duration::from_secs(11));
+    stage.app.settle();
+    stage.app.expect_none(Role::Button, "Undo");
+}
+
+#[test]
+fn settings_opens_the_row_of_the_program_it_is_started_with() {
+    let mut stage = Stage::with_programs("");
+    let folder = stage.app.test_folder();
+    let (page, file) = (folder.file("added-by-you", ""), folder.file("free-space", ""));
+    stage.app.open_files([&page, &file]);
+    stage.app.settle();
+    assert!(stage.is_on("Added by you"));
+    assert_eq!(stage.app.find(Role::TextField, "Name").value(), "Free space");
+}
+
+const STARTUP: &str = r#"{"session": {"startup": ["own/notes-server", "own/free-space"],
+    "startup_off": ["own/free-space"]}}"#;
+
+#[test]
+fn startup_apps_filled_and_empty() {
+    let mut stage = Stage::new();
+    stage.go("Startup apps");
+    stage.app.snapshot("startup-empty");
+    drop(stage);
+    let mut stage = Stage::with_programs(STARTUP);
+    let times = stage.folder.files().times;
+    fs::create_dir_all(times.parent().unwrap()).unwrap();
+    fs::write(times, r#"{"own/notes-server": 1240, "own/free-space": 90}"#).unwrap();
+    stage.go("Taskbar");
+    stage.go("Startup apps");
+    // The page reads the times when the settings are read again.
+    stage.app.click(Role::Switch, "Free space");
+    stage.app.settle();
+    stage.app.click(Role::Switch, "Free space");
+    stage.app.settle();
+    stage.app.check_accessibility();
+    stage.app.snapshot("startup");
+}
+
+#[test]
+fn a_startup_app_is_turned_off_added_by_a_search_and_removed() {
+    let mut stage = Stage::with_programs(STARTUP);
+    let (startup, off) = (Key::Desktop("session.startup"), Key::Desktop("session.startup_off"));
+    stage.go("Startup apps");
+    stage.app.click(Role::Switch, "Notes server");
+    stage.app.settle();
+    assert_eq!(stage.folder.has(off), Some(json!(["own/free-space", "own/notes-server"])));
+    stage.app.click(Role::Button, "Add an app...");
+    stage.app.click(Role::SearchField, "Search apps");
+    stage.app.type_text("photos");
+    stage.app.settle();
+    stage.app.click(Role::Button, "Back up photos");
+    stage.app.settle();
+    let all = json!(["own/notes-server", "own/free-space", "own/backup-photos"]);
+    assert_eq!(stage.folder.has(startup), Some(all));
+    stage.app.click(Role::Button, "Remove Notes server");
+    stage.app.settle();
+    let left = json!(["own/free-space", "own/backup-photos"]);
+    assert_eq!(stage.folder.has(startup), Some(left));
+    assert_eq!(stage.folder.has(off), Some(json!(["own/free-space"])));
+    stage.app.click(Role::Switch, "Open my apps again");
+    stage.app.settle();
+    assert_eq!(stage.folder.has(Key::Desktop("session.open_again")), Some(json!(false)));
+}
+
+#[test]
+fn a_folder_and_a_picture_are_chosen_and_try_it_starts_the_command_there() {
+    let mut stage = Stage::new();
+    let at = stage.folder.path().join("scripts");
+    fs::create_dir(&at).unwrap();
+    fs::write(at.join("mark.sh"), "#!/bin/sh\npwd > ran\n").unwrap();
+    fs::set_permissions(at.join("mark.sh"), fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(at.join("icon.svg"), "<svg/>").unwrap();
+    stage.go("Added by you");
+    stage.app.click(Role::Button, "Add a program...");
+    stage.typed("Name", "Mark");
+    stage.app.click(Role::Button, "Choose...");
+    stage.app.answer_file_chooser([at.clone()]);
+    stage.app.settle();
+    stage.typed("Command", "./mark.sh");
+    stage.app.click(Role::Button, "More...");
+    stage.app.answer_file_chooser([at.join("icon.svg")]);
+    stage.app.settle();
+    let own = stage.own().remove(0);
+    assert_eq!(own.command.folder, at.display().to_string());
+    assert_eq!(own.icon, at.join("icon.svg").display().to_string());
+    stage.app.click(Role::Button, "Try it");
+    stage.app.settle();
+    let ran = at.join("ran");
+    let until = std::time::Instant::now() + Duration::from_secs(10);
+    while fs::read_to_string(&ran).map_or(true, |text| !text.ends_with('\n')) {
+        assert!(std::time::Instant::now() < until, "it did not run");
+        std::thread::yield_now();
+    }
 }

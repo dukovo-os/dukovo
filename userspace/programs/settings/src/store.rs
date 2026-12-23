@@ -15,18 +15,23 @@
 //! [`StoreCommand::Set`], and a page's own element [`StoreCommand::Edit`].
 
 use std::collections::VecDeque;
-use std::io;
+use std::io::{self, BufReader, Write as _};
 use std::os::fd::{AsFd, OwnedFd};
+use std::os::unix::fs::MetadataExt;
+use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::thread;
 use std::time::Duration;
 
 use dukui::prelude::*;
 use dukui::{Attributes, ModelCommands, Sender};
+use launchers::Launcher;
+use launchers::own::{self, Own};
 use serde_json::{Value, json};
 use settings_file::desktop::{Desktop, Whose};
 use settings_file::windows::Windows;
 use settings_file::{Change, Watched, read};
+use sysapi::deadline::Deadline;
 use sysapi::poll::{PollFd, poll};
 use sysapi::time::monotonic_ns;
 
@@ -53,6 +58,23 @@ pub struct Changes {
     pub percent: bool,
 }
 
+/// An app that can start at a sign-in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct App {
+    /// Its launcher's ID.
+    pub id: String,
+    /// What the menus call it.
+    pub name: String,
+    /// Whether it is one of the person's own.
+    pub own: bool,
+}
+
+/// The most apps listed: more than any person installs.
+const APPS_MOST: usize = 1024;
+
+/// The most bytes of the file of the startup times.
+const TIMES_MOST: u64 = 16 * 1024;
+
 /// A share of a whole, 0 to 1, as the hundredths that a file has.
 pub(crate) fn hundredths(share: f64) -> Value {
     json!((share.clamp(0.0, 1.0) * 100.0).round() as u32)
@@ -78,6 +100,14 @@ pub enum StoreCommand {
     /// Gives the keys of the last [`StoreCommand::Reset`] what they were
     /// before it.
     Undo,
+    /// Writes the file of a launcher of the person's own.
+    WriteOwn(Box<Own>),
+    /// Removes the file of the launcher of this name.
+    RemoveOwn(String),
+    /// Has the page of the person's own launchers open this one's row.
+    ShowOwn(Option<String>),
+    /// bundled listed the apps that are installed.
+    Listed(Vec<Launcher>),
     /// There is no going back to before the last reset.
     Settle,
     /// The person read why something was not written.
@@ -99,6 +129,10 @@ impl Commands for StoreCommand {
             StoreCommand::Edit(..) => "store.edit",
             StoreCommand::Reset(_) => "store.reset",
             StoreCommand::Undo => "store.undo",
+            StoreCommand::WriteOwn(_) => "store.write-own",
+            StoreCommand::RemoveOwn(_) => "store.remove-own",
+            StoreCommand::ShowOwn(_) => "store.show-own",
+            StoreCommand::Listed(_) => "store.listed",
             StoreCommand::Settle => "store.settle",
             StoreCommand::Dismiss => "store.dismiss",
             StoreCommand::Begin => "store.begin",
@@ -194,6 +228,11 @@ pub struct Store {
     trouble: Option<Text>,
     follows: bool,
     watched: Watched,
+    own: Vec<Own>,
+    bundles: Vec<Launcher>,
+    times: Vec<(String, u64)>,
+    /// The launcher whose row is to open, until the page took it.
+    show: Option<String>,
     /// Lets the thread that waits on the files wait again.
     looked: Option<mpsc::Sender<Waited>>,
 }
@@ -210,7 +249,8 @@ impl Store {
         // Watched first, so that a change before they are read is heard.
         let paths =
             File::ALL.into_iter().flat_map(|file| [files.system(file), files.personal(file)]);
-        let watched = Watched::new(paths, []);
+        let mut watched = Watched::new(paths.chain([files.times.as_path()]), []);
+        watched.watch_folder(&files.launchers.0);
         let mut store = Store {
             built: Arc::default(),
             texts: [None, None],
@@ -223,6 +263,10 @@ impl Store {
             trouble: None,
             follows,
             watched,
+            own: Vec::new(),
+            bundles: Vec::new(),
+            times: Vec::new(),
+            show: None,
             looked: None,
             files,
         };
@@ -304,6 +348,12 @@ impl Store {
         }
         self.built = Arc::new(built);
         self.lay();
+        // What is wrong in a launcher's file the desktop logs.
+        self.own = own::read(&self.files.launchers.0).0;
+        let times = settings_file::read_within(&self.files.times, TIMES_MOST).ok().flatten();
+        let times: Option<std::collections::BTreeMap<String, u64>> =
+            times.and_then(|text| serde_json::from_str(&text).ok());
+        self.times = times.into_iter().flatten().collect();
     }
 
     /// Lays the person's files over the system's.
@@ -315,6 +365,70 @@ impl Store {
             }
         }
         self.held = held;
+    }
+
+    /// The launchers of the person's own.
+    #[must_use]
+    pub fn own(&self) -> &[Own] {
+        &self.own
+    }
+
+    /// The launcher whose row is to open.
+    #[must_use]
+    pub fn show(&self) -> Option<&str> {
+        self.show.as_deref()
+    }
+
+    /// The person's home folder.
+    #[must_use]
+    pub fn home(&self) -> &std::path::Path {
+        &self.files.home
+    }
+
+    /// The folder of the person's own launchers.
+    #[must_use]
+    pub fn own_folder(&self) -> &std::path::Path {
+        &self.files.launchers.0
+    }
+
+    /// How long the startup app `id` took to its first window, in
+    /// milliseconds, if it was timed.
+    #[must_use]
+    pub fn took(&self, id: &str) -> Option<u64> {
+        self.times.iter().find(|(its, _)| its == id).map(|(_, took)| *took)
+    }
+
+    /// Every app there is: the system's, the person's own and the installed
+    /// ones, by name.
+    #[must_use]
+    pub fn apps(&self) -> Vec<App> {
+        let app = |launcher: &Launcher, own| App {
+            id: launcher.id.clone(),
+            name: launcher.name.clone(),
+            own,
+        };
+        let (system, _) = launchers::system(&self.files.launchers.1);
+        let system = system.iter().filter(|s| s.launcher.listed).map(|s| app(&s.launcher, false));
+        let own = self.own.iter().map(|own| app(&own.launcher(), true));
+        let bundles = self.bundles.iter().filter(|l| l.listed).map(|l| app(l, false));
+        let mut apps: Vec<App> = system.chain(own).chain(bundles).take(APPS_MOST).collect();
+        apps.sort_by_cached_key(|app| app.name.to_lowercase());
+        apps
+    }
+
+    /// Writes or removes a launcher's file, and reads them again. A file
+    /// that small is written here and not on another thread.
+    fn change_own(&mut self, done: Result<(), String>) {
+        if let Err(why) = done {
+            self.fails(&why);
+        }
+        self.own = own::read(&self.files.launchers.0).0;
+    }
+
+    /// Asks bundled for the installed apps, once.
+    fn list_bundles(&self, cx: &mut ModelCx<Store>) {
+        let (socket, home) = (self.files.bundled.clone(), self.files.home.clone());
+        cx.spawn_blocking(move || listed(&socket, &home).unwrap_or_default(), StoreCommand::Listed);
     }
 
     fn fails(&mut self, why: &str) {
@@ -464,6 +578,18 @@ impl Store {
     }
 }
 
+/// The installed apps as bundled lists them to the person whose home folder
+/// is `home`.
+fn listed(socket: &std::path::Path, home: &std::path::Path) -> io::Result<Vec<Launcher>> {
+    let uid = std::fs::metadata(home)?.uid();
+    let stream = UnixStream::connect(socket)?;
+    // bundled answers at once; a list that does not come is given up.
+    stream.set_nonblocking(false)?;
+    let mut asked = Deadline::new(&stream, Duration::from_secs(5))?;
+    asked.write_all(launchers::request(uid, false).as_bytes())?;
+    Ok(launchers::read(&mut BufReader::new(asked))?.unwrap_or_default())
+}
+
 /// Has the store look each time that something of the files is to be looked
 /// at, until it waits no more.
 fn tell_of_the_files(waits: &mpsc::Receiver<Waited>, sender: &Sender<StoreCommand>) {
@@ -516,9 +642,22 @@ impl Model for Store {
                     self.put(&before);
                 }
             }
+            StoreCommand::WriteOwn(own) => {
+                let done = own::write(&self.files.launchers.0, &own);
+                self.change_own(done);
+            }
+            StoreCommand::RemoveOwn(file) => {
+                let done = own::remove(&self.files.launchers.0, &file);
+                self.change_own(done);
+            }
+            StoreCommand::ShowOwn(file) => self.show = file,
+            StoreCommand::Listed(bundles) => self.bundles = bundles,
             StoreCommand::Settle => self.before = None,
             StoreCommand::Dismiss => self.trouble = None,
             StoreCommand::Begin => {
+                if self.follows {
+                    self.list_bundles(cx);
+                }
                 if self.follows
                     && let Err(why) = self.follow(cx.sender())
                 {

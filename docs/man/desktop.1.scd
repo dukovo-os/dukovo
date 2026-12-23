@@ -303,7 +303,8 @@ for, what it takes on disk and what it may do.
 # DIALOGS AND NOTICES
 
 *Restart* and *Shut down* ask first, wherever they are chosen: *Restart
-this computer?* or *Shut down this computer?*, with *Cancel*. The other
+this computer?* or *Shut down this computer?*, with *Open my apps again*
+(*STARTUP APPS*) and *Cancel*. The other
 lines of the power menu act at once. When *sessiond*(8) refuses one, as
 while others are signed in, a notice says why.
 
@@ -767,6 +768,24 @@ and for a machine that has no *sessiond*. Where *sessiond* does not run,
 
 *desktop --signed-in* starts nothing and says nothing where *sessiond*
 runs, as the person's graphical session starts their command.
+
+# STARTUP APPS
+
+When the desktop is up, the apps of *Open my apps again* start and then
+your startup apps, one every 200 ms, behind the windows and without
+taking the keyboard, none twice. An app that is gone or may not be
+started is passed over.
+
+*Start it when I sign in* in an app's menu, or *Apps*, *Startup apps*
+in *settings*(1), says which apps start. An app cannot add itself.
+
+*Open my apps again* is on as built, and the dialogs that shut down and
+start again show it. When you sign out, restart or shut down from the
+desktop, it notes which apps have windows, and starts them at your next
+sign-in. After a session that ended without that, as when the desktop or
+the window server crashed, it asks first, with *Open them* and *Not
+now*, so that an app that ends the desktop is not started again and
+again.
 
 # AT SIGN-IN
 

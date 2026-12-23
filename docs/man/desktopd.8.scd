@@ -155,6 +155,19 @@ _~/.local/state/desktopd/run.json_
 _~/.local/share/launchers/_
 	A launcher that the person makes in the Run box, or removes.
 
+_~/.local/state/desktopd/session.json_
+	The apps that have windows, at most 32, and whether you signed out,
+	for *Open my apps again* (*desktop*(1)).
+
+_~/.local/state/desktopd/startup.json_
+	How long each startup app took to show its first window, in
+	milliseconds.
+
+_$XDG_RUNTIME_DIR/desktopd-session_
+	The number of the window server's process. A desktopd that finds its
+	window server's there was started again within a session, and starts
+	nothing.
+
 _~/.local/state/desktopd/first-time_
 	That the first notice has shown.
 

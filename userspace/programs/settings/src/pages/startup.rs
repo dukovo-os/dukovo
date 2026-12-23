@@ -1,0 +1,246 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! Startup apps: what starts at a sign-in, each with a switch and the time
+//! it took last, and whether the apps that were open start again. The
+//! desktop starts them (desktopd(8)); an app cannot add itself.
+
+use dukui::Attributes;
+use dukui::icon::decorative;
+use dukui::prelude::*;
+use serde_json::Value;
+
+use super::added::{STARTUP_MOST, in_list};
+use super::{Group, Page};
+use crate::key::Key::{self, Desktop};
+use crate::look::Ground;
+use crate::rows::{Row, note, own, switch};
+use crate::store::{App, Store};
+
+const STARTUP: Key = Desktop("session.startup");
+const OFF: Key = Desktop("session.startup_off");
+
+/// How wide the list is at the most.
+const LIST: f64 = 560.0;
+
+pub(super) const PAGE: Page = Page {
+    id: "startup-apps",
+    group: Group::Apps,
+    title: || t!("startup-apps"),
+    words: || t!("startup-apps-words"),
+    rows,
+    stays,
+    ..Page::PLAIN
+};
+
+fn rows() -> Vec<Row> {
+    vec![
+        note(t!("startup-apps-note")),
+        own("startup-apps", [STARTUP, OFF], List::new)
+            .words(t!("startup-apps"))
+            .words(t!("startup-apps-words")),
+        switch(Desktop("session.open_again"), t!("open-again")).label(t!("sign-in")),
+    ]
+}
+
+/// The person chose these apps, which putting the page back leaves.
+fn stays(key: Key, value: &Value) -> Option<Value> {
+    (key == STARTUP || key == OFF).then(|| value.clone())
+}
+
+/// What is done with the list.
+#[derive(Clone, Debug, PartialEq)]
+enum ListCommand {
+    /// The app starts, or waits.
+    Starts(String, bool),
+    Remove(String),
+    /// The list of the apps to add shows, or does not.
+    Pick(bool),
+    /// What is searched for there.
+    Asked(String),
+    Add(String),
+    /// The settings changed.
+    Look,
+}
+
+impl Commands for ListCommand {
+    fn id(&self) -> &'static str {
+        match self {
+            ListCommand::Starts(..) => "startup.starts",
+            ListCommand::Remove(_) => "startup.remove",
+            ListCommand::Pick(_) => "startup.pick",
+            ListCommand::Asked(_) => "startup.asked",
+            ListCommand::Add(_) => "startup.add",
+            ListCommand::Look => "startup.look",
+        }
+    }
+
+    fn attributes(&self) -> Attributes {
+        Attributes::new()
+    }
+
+    fn message(&self) -> Option<Text> {
+        Some(match self {
+            // The app's name stands after its icon, not at the switch.
+            ListCommand::Starts(..) => Text::verbatim(""),
+            ListCommand::Remove(_) => t!("startup-remove"),
+            ListCommand::Pick(_) => t!("startup-add"),
+            ListCommand::Asked(_) => t!("startup-search"),
+            _ => return None,
+        })
+    }
+}
+
+impl SetsValue<bool> for ListCommand {
+    fn with_value(self, value: bool) -> ListCommand {
+        match self {
+            ListCommand::Starts(id, _) => ListCommand::Starts(id, value),
+            ListCommand::Pick(_) => ListCommand::Pick(value),
+            other => other,
+        }
+    }
+}
+
+impl SetsValue<String> for ListCommand {
+    fn with_value(self, value: String) -> ListCommand {
+        match self {
+            ListCommand::Asked(_) => ListCommand::Asked(value.chars().take(100).collect()),
+            other => other,
+        }
+    }
+}
+
+struct List {
+    store: Shared<Store>,
+    picks: bool,
+    asked: String,
+}
+
+/// The IDs in the list of `key`.
+fn ids(store: &Store, key: Key) -> Vec<String> {
+    serde_json::from_value(store.value(key)).unwrap_or_default()
+}
+
+/// The time `ms` as the page says it.
+fn took(ms: u64) -> Text {
+    let seconds = format!("{}.{}", ms / 1000, ms % 1000 / 100);
+    t!("startup-took", seconds = Text::data(&seconds))
+}
+
+impl List {
+    fn new(store: Shared<Store>) -> List {
+        List { store, picks: false, asked: String::new() }
+    }
+
+    fn row(store: &Store, apps: &[App], id: &str, off: bool) -> Element<ListCommand> {
+        let app = apps.iter().find(|app| app.id == id);
+        let name = app.map_or(id, |app| &app.name);
+        let icon = match id {
+            "settings" => "preferences-system",
+            "help" => "help-browser",
+            _ if app.is_some_and(|app| app.own) || id == "terminal" => "utilities-terminal",
+            _ => "application-x-executable",
+        };
+        let its = id.to_owned();
+        let tick = toggle(!off, move |on| ListCommand::Starts(its.clone(), on))
+            .switch()
+            .accessible_name(Text::data(name));
+        let time = store.took(id).filter(|_| !off).map(|ms| text(took(ms)).caption());
+        let row = row![
+            tick,
+            decorative(icon).width(Length::Fixed(22.0)).height(Length::Fixed(22.0)),
+            text(Text::data(name)).single_line().width(Length::Fill),
+            time,
+            button(ListCommand::Remove(id.to_owned()))
+                .accessible_name(t!("startup-remove-app", name = Text::data(name))),
+        ]
+        .spacing(12.0)
+        .align(Align::Center)
+        .padding(6.0);
+        Ground::Line.under(row)
+    }
+
+    /// The apps that can be added and are called by what was typed.
+    fn offers(&self, apps: &[App], marked: &[String]) -> Element<ListCommand> {
+        let asked = self.asked.to_lowercase();
+        let found = apps
+            .iter()
+            .filter(|app| !marked.contains(&app.id))
+            .filter(|app| app.name.to_lowercase().contains(&asked));
+        let found = found.map(|app| {
+            let add = button(ListCommand::Add(app.id.clone()))
+                .content(text(Text::data(&app.name)).single_line())
+                .accessible_name(Text::data(&app.name))
+                .width(Length::Fill);
+            add.into_element().key(app.id.clone())
+        });
+        col![
+            search_field(&self.asked, ListCommand::Asked).placeholder(t!("startup-search")),
+            scroll(dukui::col(found).spacing(2.0)).height(Length::Fixed(180.0)),
+        ]
+        .spacing(6.0)
+        .max_width(LIST)
+    }
+}
+
+impl Component for List {
+    type Command = ListCommand;
+
+    fn view(&self) -> Element<ListCommand> {
+        let store = self.store.get();
+        let apps = store.apps();
+        let (marked, off) = (ids(&store, STARTUP), ids(&store, OFF));
+        let rows =
+            marked.iter().map(|id| Self::row(&store, &apps, id, off.contains(id)).key(id.clone()));
+        let list = if marked.is_empty() {
+            text(t!("startup-none")).into_element()
+        } else {
+            Ground::Edge.under(dukui::col(rows).spacing(0.0)).max_width(LIST)
+        };
+        let add = button(ListCommand::Pick(!self.picks));
+        let offers = self.picks.then(|| self.offers(&apps, &marked));
+        col![list, row![add], offers].spacing(12.0)
+    }
+
+    fn command_state(&self, command: &ListCommand) -> CommandState {
+        let store = self.store.get();
+        if store.is_fixed(STARTUP) {
+            return CommandState::unavailable(t!("fixed")).managed();
+        }
+        match command {
+            ListCommand::Pick(true) if ids(&store, STARTUP).len() >= STARTUP_MOST => {
+                CommandState::unavailable(t!("startup-full", most = STARTUP_MOST))
+            }
+            _ => CommandState::available(),
+        }
+    }
+
+    fn subscriptions(&self) -> Subscriptions<ListCommand> {
+        subscriptions![changes(&self.store, ListCommand::Look)]
+    }
+
+    fn run(&mut self, command: ListCommand, cx: &mut Cx<List>) {
+        match command {
+            ListCommand::Starts(id, on) => {
+                cx.send(&self.store, in_list(OFF, id, !on, STARTUP_MOST));
+            }
+            ListCommand::Remove(id) => {
+                cx.send(&self.store, in_list(STARTUP, id.clone(), false, STARTUP_MOST));
+                cx.send(&self.store, in_list(OFF, id, false, STARTUP_MOST));
+            }
+            ListCommand::Pick(picks) => {
+                self.picks = picks;
+                self.asked.clear();
+            }
+            ListCommand::Asked(asked) => self.asked = asked,
+            ListCommand::Add(id) => {
+                self.picks = false;
+                cx.send(&self.store, in_list(STARTUP, id.clone(), true, STARTUP_MOST));
+                if ids(&self.store.get(), OFF).contains(&id) {
+                    cx.send(&self.store, in_list(OFF, id, false, STARTUP_MOST));
+                }
+            }
+            ListCommand::Look => {}
+        }
+    }
+}

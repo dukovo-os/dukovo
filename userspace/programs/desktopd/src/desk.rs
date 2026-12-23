@@ -40,6 +40,7 @@ use crate::preferences::{Pins, Preferences, set_dark};
 use crate::run::Runs;
 use crate::search::{self, Index, Results};
 use crate::session::{self, Ask};
+use crate::startup::{APPS_MOST, EVERY, Startup};
 use crate::taskbar::ink::Ink;
 use crate::taskbar::{self, Button, Deed, History, Press};
 use crate::text::{Language, english};
@@ -50,9 +51,11 @@ use crate::wallpaper::{self, Painter, Shown};
 
 mod copies;
 mod own;
+mod startup;
 
 pub use copies::CopiesCommand;
 pub use own::{Gone, OwnCommand};
+pub use startup::StartupCommand;
 
 /// How often a button fills a little more while its app starts.
 const FILLS_EVERY: Duration = Duration::from_millis(100);
@@ -90,6 +93,9 @@ pub enum Said {
     First(Notice),
     /// A launcher of theirs was removed, which can be undone for a moment.
     Removed(Gone),
+    /// The session ended without a sign-out: whether these apps, which were
+    /// open, are to be opened again.
+    OpenAgain(Vec<String>),
 }
 
 /// The Super menu, while it is open.
@@ -179,6 +185,8 @@ pub enum DeskCommand {
     Own(OwnCommand),
     /// Something of what was copied.
     Copies(CopiesCommand),
+    /// Something of the starts at a sign-in.
+    Startup(StartupCommand),
     /// Remove an app, whose windows have closed.
     Remove {
         /// Its bundle's ID.
@@ -229,6 +237,7 @@ impl Commands for DeskCommand {
             DeskCommand::AsksToRemove(_) => "desk.asks-to-remove",
             DeskCommand::Own(_) => "desk.own",
             DeskCommand::Copies(_) => "desk.copies",
+            DeskCommand::Startup(_) => "desk.startup",
             DeskCommand::Remove { .. } => "desk.remove",
             DeskCommand::Removed(..) => "desk.removed",
             DeskCommand::Done(_) => "desk.done",
@@ -295,6 +304,9 @@ pub struct Desk {
     own_wrong: Vec<String>,
     runs: Runs,
     copies: Copies,
+    startup: Startup,
+    /// Whether bundled answered, with its list or without.
+    apps_listed: bool,
     /// The window server's settings, and the desktop's keys by them.
     windows: Windows,
     keys: Table,
@@ -382,6 +394,9 @@ impl Desk {
         log_all(wrong);
         let (usage, wrong) = Usage::load(places.home.join(crate::usage::PERSONAL));
         log_all(wrong);
+        let (startup, wrong) =
+            Startup::begin(&places.home, places.runtime.as_deref(), places.server);
+        log_all(wrong);
         let cache = Some(places.home.join(wallpaper::CACHE));
         let painter = Painter::new(places.wallpapers.clone(), cache);
         let language = Language::new(&system::locale().to_string());
@@ -403,6 +418,8 @@ impl Desk {
             own_wrong,
             runs,
             copies: Copies::default(),
+            startup,
+            apps_listed: false,
             keys: keys_by(&windows),
             windows,
             apps: Apps::default(),
@@ -718,6 +735,7 @@ impl Desk {
             ShellEvent::Windows(list) => {
                 self.history.windows(&list.windows, self.now);
                 self.list = list;
+                self.note_open();
             }
             ShellEvent::Key(key) => self.key(key, cx),
             ShellEvent::Copy(copy) => self.copy_told(&copy, cx),
@@ -836,6 +854,7 @@ impl Desk {
                 Ok(())
             }
             Action::Session(ask) => self.ask(ask, cx),
+            Action::Startup(id, on) => self.preferences.start_at_sign_in(&id, on),
             Action::Remove(id) => {
                 self.remove_own(&id, cx);
                 Ok(())
@@ -926,7 +945,10 @@ impl Desk {
         self.removals.insert(bundle, done);
     }
 
-    fn ask(&self, ask: Ask, cx: &mut ModelCx<Desk>) -> Result<(), Text> {
+    fn ask(&mut self, ask: Ask, cx: &mut ModelCx<Desk>) -> Result<(), Text> {
+        if matches!(ask, Ask::SignOut | Ask::Restart | Ask::ShutDown) {
+            self.startup.leave();
+        }
         let sender = cx.sender();
         let heard = move |answer| {
             sender.send(DeskCommand::Done(answer));
@@ -1136,8 +1158,14 @@ impl Model for Desk {
                 }
             }
             DeskCommand::Told(event) => self.told(event, cx),
-            DeskCommand::Apps(Ok(list)) => self.listed(list, cx),
-            DeskCommand::Apps(Err(why)) => log::say(&why),
+            DeskCommand::Apps(Ok(list)) => {
+                self.apps_listed = true;
+                self.listed(list, cx);
+            }
+            DeskCommand::Apps(Err(why)) => {
+                self.apps_listed = true;
+                log::say(&why);
+            }
             DeskCommand::Icons(made) => {
                 self.icons.made(&made);
                 log_all(made.failed);
@@ -1193,8 +1221,11 @@ impl Model for Desk {
             DeskCommand::Removed(bundle, done) => self.removed(bundle, done, cx),
             DeskCommand::Own(command) => self.own_command(command, cx),
             DeskCommand::Copies(command) => self.copies_command(command, cx),
+            DeskCommand::Startup(command) => self.startup_command(command, cx),
             DeskCommand::Done(done) => {
                 if let Err(why) = done {
+                    // A sign-out that was refused leaves the session.
+                    self.startup.stay();
                     self.refused(why);
                 }
             }
@@ -1214,13 +1245,19 @@ impl Model for Desk {
             DeskCommand::Opened(open) => {
                 self.openings = open.number;
                 self.super_menu = Ok(open);
-                // Who opens it knows the way.
-                self.read();
+                // Who opens it knows the way. A question is still to be
+                // answered.
+                if !matches!(self.said, Some(Said::OpenAgain(_))) {
+                    self.read();
+                }
             }
             DeskCommand::Closed(number) if number == self.openings => {
                 self.super_menu = Err(Some(self.now));
             }
             DeskCommand::Closed(_) => {}
+        }
+        if self.startup.finds() {
+            self.sign_in();
         }
     }
 
@@ -1232,6 +1269,8 @@ impl Model for Desk {
             system::events(|_| DeskCommand::Look),
             self.shows().then(|| every(POLL_EVERY, |_| DeskCommand::Look)),
             starting.then(|| every(FILLS_EVERY, |_| DeskCommand::Starting)),
+            (self.startup.waiting() && self.shows())
+                .then(|| every(EVERY, |_| DeskCommand::Startup(StartupCommand::Next))),
             keep.map(|due| at(due, |_| DeskCommand::Keep).in_background()),
             self.copies_due().map(|due| {
                 at(due, |_| DeskCommand::Copies(CopiesCommand::Late)).in_background()
@@ -1300,6 +1339,8 @@ mod tests {
             sessiond: nowhere.clone(),
             programs: Vec::new(),
             commands: nowhere,
+            runtime: None,
+            server: 1,
         };
         let shown = crate::super_menu::Person::default();
         let person = Person { uid: 1000, shown, administrator: false, guest: false };

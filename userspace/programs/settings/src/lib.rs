@@ -49,7 +49,10 @@ pub fn app(files: Files, follows: bool) -> App {
         .model_with(move || Store::new(files, follows))
         .window(|| Frame::window(Shared::of_app(), Shared::of_app()))
         .single_window()
-        .on_open(|opened| WindowCommand::Opened(page_of(&opened)))
+        .on_open(|opened| {
+            let its = opened.files().get(1).map(dukui::prelude::FileRef::name);
+            WindowCommand::Opened(page_of(&opened), its)
+        })
 }
 
 /// The page that a command line names, which DukUI gives as the file it

@@ -18,12 +18,20 @@ use serde_json::Value;
 use crate::key::Key;
 use crate::rows::Row;
 
+mod added;
 mod clipboard;
+mod startup;
 mod super_menu;
 mod taskbar;
 
 /// Every page, in the order of the tree: those of a group together.
-pub const PAGES: &[Page] = &[clipboard::PAGE, taskbar::PAGE, super_menu::PAGE];
+pub const PAGES: &[Page] = &[
+    clipboard::PAGE,
+    taskbar::PAGE,
+    super_menu::PAGE,
+    startup::PAGE,
+    added::PAGE,
+];
 
 /// What the pages are grouped by in the tree.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

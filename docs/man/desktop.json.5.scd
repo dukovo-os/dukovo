@@ -200,6 +200,20 @@ its program ends, whatever is here.
 	*fit* or both, 64 screens at the most. It has none as built. While
 	*wallpaper.span* is *true* it is not looked at.
 
+# SIGN-IN
+
+*session.open_again*
+	Whether the apps that had windows when you signed out start again at
+	your next sign-in. *true* as built.
+
+*session.startup*
+	The launchers that start at a sign-in, by their IDs, in order. The
+	desktop starts at most 32. *[]* as built.
+
+*session.startup_off*
+	Those of *session.startup* that are turned off, and wait to be turned
+	on again. *[]* as built.
+
 # KEYS THE SYSTEM FIXES
 
 *fixed*

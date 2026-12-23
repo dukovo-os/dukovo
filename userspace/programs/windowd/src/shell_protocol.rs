@@ -138,6 +138,9 @@ pub struct Desktopd {
     pub keys: keys::Taken,
     /// The apps it asked to have started.
     pub launches: launch::Launches,
+    /// The folder of the person's own launchers where it is not below the
+    /// home folder that the environment names, for a test.
+    pub own_launchers: Option<std::path::PathBuf>,
     /// What windows are told apart by.
     pub owners: belongs::Owners,
     /// What clearing the desk minimized, until it is put back.
@@ -175,6 +178,7 @@ impl Desktopd {
             windows: windows::Told::default(),
             keys: keys::Taken::default(),
             launches: launch::Launches::default(),
+            own_launchers: None,
             owners: belongs::Owners::default(),
             cleared: None,
             copies: copies::Copies::default(),

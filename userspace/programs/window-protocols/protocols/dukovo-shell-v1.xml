@@ -84,6 +84,9 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
       <entry name="person" value="0" summary="as the person"/>
       <entry name="administrator" value="1"
              summary="as the administrator, which asks for a password"/>
+      <entry name="quiet" value="2"
+             summary="as the person, behind the windows, with no serial: what
+                      starts at a sign-in"/>
     </enum>
 
     <enum name="copy">
@@ -232,7 +235,10 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
         window belongs to, or empty for none. With `terminal` 1 it runs
         in a terminal that stays once it ended. The answer is `launched`
         or `not_launched` with the same token. Nothing is started without
-        a person's serial, or while the session is locked.
+        a person's serial, or while the session is locked. The one
+        exception is `how` quiet, which starts only what the person's
+        launcher `launcher` itself says: the command, its folder and
+        whether it has a terminal have to be those of its file.
       </description>
       <arg name="token" type="uint"/>
       <arg name="command" type="fd"/>

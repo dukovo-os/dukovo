@@ -74,7 +74,8 @@ file of the system's. No text may hold a control character.
 
 *pages* = [_"name"_, ...]
 	Only in a system file: the pages its program opens at, at most 64,
-	each given as its only argument. The desktop's menus lead to them;
+	each given as its only argument, or, followed by a slash and a word
+	named as an *id* is, as two. The desktop's menus lead to them;
 	the launcher's own does not list them.
 
 *listed* = _true_ | _false_
@@ -152,7 +153,10 @@ command of any kind, which the menus show as they show an app. *Add to
 Super menu* in the desktop's Run box writes one, and *Remove* in its menu
 on the desktop removes it, for 10 seconds with a way back. The desktop
 follows the folder, so one that you write by hand shows at once. _NAME_ is
-one word as an *id* is.
+one word as an *id* is. *Apps*, *Added by you* in *settings*(1) changes
+and removes them too. One that is marked to start when you sign in is
+started without your press only if its command, folder and *terminal* are
+what its file says.
 
 ```
 {

@@ -15,7 +15,10 @@ const APP: &str = "org.example.zed/main";
 
 /// Answers each request to the socket `at` with what `answer` makes of its
 /// line; the lines come out of the receiver.
-fn serve(at: &Path, answer: impl Fn(&str) -> String + Send + 'static) -> mpsc::Receiver<String> {
+pub(super) fn serve(
+    at: &Path,
+    answer: impl Fn(&str) -> String + Send + 'static,
+) -> mpsc::Receiver<String> {
     let listener = UnixListener::bind(at).unwrap();
     let (heard, asked) = mpsc::channel();
     std::thread::spawn(move || {

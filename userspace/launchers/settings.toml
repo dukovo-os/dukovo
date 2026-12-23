@@ -8,5 +8,5 @@ name = "Settings"
 summary = "Set how the desktop looks and works"
 program = "/system/commands/settings"
 icon = "icons/settings.svg"
-pages = ["clipboard", "taskbar", "super-menu"]
+pages = ["clipboard", "taskbar", "super-menu", "startup-apps", "added-by-you"]
 keywords = ["preferences", "options", "control", "personalize"]

@@ -42,6 +42,7 @@ pub mod preferences;
 pub mod run;
 pub mod search;
 pub mod session;
+pub mod startup;
 mod store;
 pub mod super_menu;
 pub mod taskbar;

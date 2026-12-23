@@ -47,7 +47,7 @@ fn system() -> Vec<System> {
         program: "/system/commands/log".to_owned(),
         arguments: words(&["-f"]),
         task_arguments: BTreeMap::from([("boot".to_owned(), words(&["-b"]))]),
-        pages: Vec::new(),
+        pages: vec!["this-week".to_owned()],
     };
     vec![terminal, logs]
 }
@@ -163,6 +163,14 @@ fn sessiond_starts_what_a_launcher_names_and_its_answer_reaches_desktopd() {
     assert_eq!(desktopd.told(&mut world), [refused(72, gone), refused(73, gone)]);
     world.desktop.app_started(numbers[2], Ok(41));
     assert_eq!(desktopd.told(&mut world), []);
+}
+
+#[test]
+fn a_page_of_a_system_launcher_is_asked_for_as_a_task_is() {
+    let (mut world, desktopd) = with_launchers();
+    desktopd.shell.launch(9, "logs", "this-week", How::Person, 0).unwrap();
+    desktopd.catches_up(&mut world);
+    assert_eq!(world.desktop.take_launches().len(), 1);
 }
 
 #[test]
@@ -430,4 +438,42 @@ fn one_serial_starts_one_command() {
     let starts = world.desktop.take_launches();
     let [start] = &starts[..] else { panic!("{starts:?}") };
     assert_eq!((&start.command, start.by_person), (&Some(backup()), true));
+}
+
+#[test]
+fn what_starts_quietly_is_only_what_the_person_s_launcher_says_and_it_opens_behind() {
+    let (mut world, desktopd) = with_launchers();
+    let folder = std::env::temp_dir().join(format!("windowd-quiet-{}", std::process::id()));
+    let own = launchers::own::Own {
+        file: "backup".into(),
+        name: "Backup".into(),
+        command: backup(),
+        ..launchers::own::Own::default()
+    };
+    launchers::own::write(&folder, &own).unwrap();
+    world.desktop.set_own_launchers(folder.clone());
+    let quiet = |world: &mut World, command: &Command, launcher: &str, terminal| {
+        let file = command.seal().unwrap();
+        let run = ShellRun { command: file.as_fd(), launcher, terminal, how: How::Quiet };
+        desktopd.shell.run(9, run, 0).unwrap();
+        desktopd.catches_up(world);
+        world.desktop.take_launches()
+    };
+    let starts = quiet(&mut world, &backup(), "own/backup", false);
+    let [start] = &starts[..] else { panic!("{starts:?}") };
+    assert_eq!((start.how, start.by_person), (How::Person, false));
+    let other = Command { folder: String::new(), words: vec!["rm".into()] };
+    assert!(quiet(&mut world, &other, "own/backup", false).is_empty());
+    assert!(quiet(&mut world, &backup(), "own/backup", true).is_empty());
+    assert!(quiet(&mut world, &backup(), "own/gone", false).is_empty());
+    assert!(quiet(&mut world, &backup(), "", false).is_empty());
+    // An app is started quietly as one without the person's serial is, even
+    // when a serial of theirs is given.
+    let serial = desktopd.serial(&mut world);
+    desktopd.shell.launch(10, "logs", "", How::Quiet, serial).unwrap();
+    desktopd.catches_up(&mut world);
+    let starts = world.desktop.take_launches();
+    let [start] = &starts[..] else { panic!("{starts:?}") };
+    assert_eq!((start.how, start.by_person), (How::Person, false));
+    std::fs::remove_dir_all(folder).unwrap();
 }

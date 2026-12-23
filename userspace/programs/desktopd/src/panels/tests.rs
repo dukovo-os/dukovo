@@ -29,6 +29,7 @@ mod dialogs;
 mod keys;
 mod notice;
 mod run;
+mod startup;
 mod states;
 mod super_menu;
 mod taskbar;
@@ -106,6 +107,8 @@ impl Stage {
             sessiond: home.join("sessiond"),
             programs: vec![home.join("commands"), home.join("bin")],
             commands: home.join("commands"),
+            runtime: Some(home.join(".run")),
+            server: 1,
             home: home.clone(),
         };
         let mut app =

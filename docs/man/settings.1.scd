@@ -11,6 +11,8 @@ settings - set how the desktop looks and works
 
 *settings* [_page_]
 
+*settings* *added-by-you* _program_
+
 *settings* *--list* | *--search-list*
 
 # DESCRIPTION
@@ -92,6 +94,23 @@ to the row, which is lit for a moment.
 *super-menu*
 	What the Super menu shows, its power button, and the places on its
 	left.
+
+*startup-apps*
+	What starts when you sign in: each app with a switch, how long it
+	took to show its first window last, and a button that removes it.
+	"Add an app..." lists the apps, with a search. An app cannot add
+	itself. "Open my apps again" starts, at a sign-in, what had windows
+	when you signed out (*desktop*(1)).
+
+*added-by-you*
+	Your own programs and scripts (*launchers*(5)). A press on a row
+	opens it: name, command, folder, icon, whether it runs in a terminal
+	window, whether it starts when you sign in and whether it is on the
+	taskbar, "Try it" and "Remove", which can be undone for ten
+	seconds. The command is split into words as *nukesh*(1) splits them,
+	and nothing is run through a shell. A change is written once the
+	program has a name and a command that is there. With the ID of a
+	program, the name of its file without _.json_, its row is open.
 
 # FILES
 

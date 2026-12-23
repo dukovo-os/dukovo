@@ -15,7 +15,7 @@ use dukui::{Attributes, Commands, Weight, keys_label};
 
 use super::lay::{self, Over};
 use super::{EDGE, beside, over, own_picture, points};
-use crate::desk::{Desk, DeskCommand, Gone, OwnCommand, Said};
+use crate::desk::{Desk, DeskCommand, Gone, OwnCommand, Said, StartupCommand};
 use crate::first_time::Notice as First;
 use crate::look::{Face, Ground, Stroke, cross, ground, mark, plate, strokes};
 use crate::pictures::Own;
@@ -48,6 +48,10 @@ enum NoticeCommand {
     Keys,
     /// Put back what was removed.
     Undo,
+    /// Open the apps that were open again.
+    OpenThem,
+    /// Leave them closed.
+    NotNow,
     /// It was read.
     Close,
 }
@@ -60,6 +64,8 @@ impl Commands for NoticeCommand {
             NoticeCommand::Late => "notice.late",
             NoticeCommand::Keys => "notice.keys",
             NoticeCommand::Undo => "notice.undo",
+            NoticeCommand::OpenThem => "notice.open-them",
+            NoticeCommand::NotNow => "notice.not-now",
             NoticeCommand::Close => "notice.close",
         }
     }
@@ -72,6 +78,8 @@ impl Commands for NoticeCommand {
         match self {
             NoticeCommand::Keys => Some(t!("see-keys")),
             NoticeCommand::Undo => Some(t!("undo")),
+            NoticeCommand::OpenThem => Some(t!("open-them")),
+            NoticeCommand::NotNow => Some(t!("not-now")),
             _ => None,
         }
     }
@@ -177,12 +185,28 @@ impl Notice {
             Said::First(First::Moved) => (t!("moved"), t!("moved-rest")),
             Said::Refused(why) => (t!("not-done"), why.clone()),
             Said::Removed(gone) => (removed(gone), t!("own-removed")),
+            Said::OpenAgain(open) => (t!("open-again-asks"), self.were_open(open)),
         };
         cx.announce(title);
         cx.announce(why);
         if let Some(keys) = self.desk.get().keys().shown("area") {
             cx.announce(t!("notice-key", keys = keys));
         }
+    }
+
+    /// Which apps were open, by their names, at most a handful of them.
+    fn were_open(&self, open: &[String]) -> Text {
+        /// What the notice has room for.
+        const NAMED_MOST: usize = 6;
+        let desk = self.desk.get();
+        let names: Vec<&str> = open
+            .iter()
+            .filter_map(|id| desk.apps().get(id))
+            .map(|app| app.launcher.name.as_str())
+            .take(NAMED_MOST)
+            .collect();
+        let more = if open.len() > NAMED_MOST { ", ..." } else { "" };
+        t!("open-again-says", apps = Text::data(&format!("{}{more}", names.join(", "))))
     }
 
     fn says(&self) -> Element<NoticeCommand> {
@@ -206,6 +230,14 @@ impl Notice {
                     .spacing(8.0)
                     .align(Align::Start)
             }
+            Said::OpenAgain(open) => col![
+                title(t!("open-again-asks")),
+                text(self.were_open(open)),
+                row![button(NoticeCommand::OpenThem).primary(), button(NoticeCommand::NotNow)]
+                    .spacing(8.0),
+            ]
+            .spacing(8.0)
+            .align(Align::Start),
         }
     }
 }
@@ -274,6 +306,16 @@ impl Component for Notice {
                 }
                 cx.send(&self.desk, DeskCommand::Read);
             }
+            NoticeCommand::OpenThem => {
+                if let Said::OpenAgain(open) = &self.said {
+                    let again = StartupCommand::OpenAgain(open.clone());
+                    cx.send(&self.desk, DeskCommand::Startup(again));
+                }
+                cx.send(&self.desk, DeskCommand::Read);
+            }
+            NoticeCommand::NotNow => {
+                cx.send(&self.desk, DeskCommand::Read);
+            }
             NoticeCommand::Keys => {
                 let (app, task) = ("help".to_owned(), Some("desktop".to_owned()));
                 let open = DeskCommand::Open { app, task, how: How::Person, typed: String::new() };
@@ -289,7 +331,8 @@ impl Component for Notice {
 
     fn subscriptions(&self) -> Subscriptions<NoticeCommand> {
         let shown = match self.said {
-            Said::First(_) => None,
+            // A question waits for its answer.
+            Said::First(_) | Said::OpenAgain(_) => None,
             Said::Refused(_) => Some(SHOWN),
             Said::Removed(_) => Some(UNDO),
         };

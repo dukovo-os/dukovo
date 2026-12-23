@@ -256,3 +256,16 @@ setting-fixed = { $name } is set for everyone in { $file } and cannot be changed
 no-pin = This app cannot be pinned.
 own-full = No more than { $most } launchers of your own are kept.
 pins-full = No more than { $most } apps can be pinned there.
+
+## What starts at a sign-in
+
+# A line of an app's menu, ticked when it is so.
+start-at-sign-in = Start it when I sign in
+startup-full = No more than { $most } apps start when you sign in.
+# A switch of the dialogs that shut down and start again.
+open-again-switch = Open my apps again
+# The notice after a session that ended without a sign-out.
+open-again-asks = Open your apps again?
+open-again-says = The desktop ended before you signed out. These apps were open: { $apps }.
+open-them = Open them
+not-now = Not now

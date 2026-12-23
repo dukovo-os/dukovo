@@ -30,6 +30,7 @@ use window_protocols::client::{
     Global, NotSent, Shell, ShellKeys, ShellRun, ShellSurface, ShellTold, ShellWindows,
     SurfaceTold, Wallpaper,
 };
+use window_protocols::shell::How;
 
 use super::Told;
 use super::access::not_sent;
@@ -300,11 +301,13 @@ impl Told {
             }
             ShellRequest::Launch { token, launcher, task, how } => {
                 let task = task.as_deref().unwrap_or_default();
+                let serial = if *how == How::Quiet { 0 } else { serial };
                 shell.launch(*token, launcher, task, *how, serial)
             }
             ShellRequest::Run { token, command, launcher, terminal, how } => {
                 let command = command.as_fd();
                 let run = ShellRun { command, launcher, terminal: *terminal, how: *how };
+                let serial = if *how == How::Quiet { 0 } else { serial };
                 shell.run(*token, run, serial)
             }
             ShellRequest::ReadCopy { number, kind, into } => {

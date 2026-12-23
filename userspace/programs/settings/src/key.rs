@@ -69,6 +69,12 @@ impl Key {
     }
 }
 
+/// Where desktopd(8) keeps the startup apps' times, below the home folder.
+const TIMES: &str = ".local/state/desktopd/startup.json";
+
+/// Where bundled(8) answers.
+const BUNDLED: &str = "/system/live/bundled/socket";
+
 /// Where the two files are, the system's of each and the person's.
 #[derive(Clone, Debug)]
 pub struct Files {
@@ -76,6 +82,14 @@ pub struct Files {
     pub desktop: (PathBuf, PathBuf),
     /// The system's windowd.json and the person's.
     pub windows: (PathBuf, PathBuf),
+    /// The folder of the person's own launchers, and of the system's.
+    pub launchers: (PathBuf, PathBuf),
+    /// How long each startup app took, which the desktop keeps.
+    pub times: PathBuf,
+    /// bundled's socket, for the apps that are installed.
+    pub bundled: PathBuf,
+    /// The person's home folder.
+    pub home: PathBuf,
 }
 
 impl Files {
@@ -86,6 +100,10 @@ impl Files {
         Files {
             desktop: (desktop::SYSTEM.into(), home.join(desktop::PERSONAL)),
             windows: (windows::SYSTEM.into(), home.join(windows::PERSONAL)),
+            launchers: (home.join(launchers::own::PERSONAL), launchers::DIR.into()),
+            times: home.join(TIMES),
+            bundled: BUNDLED.into(),
+            home: home.into(),
         }
     }
 
@@ -95,6 +113,10 @@ impl Files {
         Files {
             desktop: (folder.join("system/desktop.json"), folder.join(desktop::PERSONAL)),
             windows: (folder.join("system/windowd.json"), folder.join(windows::PERSONAL)),
+            launchers: (folder.join(launchers::own::PERSONAL), folder.join("system/launchers")),
+            times: folder.join(TIMES),
+            bundled: folder.join("bundled"),
+            home: folder.into(),
         }
     }
 
