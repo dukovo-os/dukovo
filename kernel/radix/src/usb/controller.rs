@@ -62,11 +62,13 @@ use super::STARTS;
 use super::audio::{self, Sound};
 use super::hid::{self, Hid, HidPlan, MAX_HIDS};
 use super::hub::Hub;
+use super::hub::removable_behind;
 use super::net::{self, Ethernet};
 use super::serial::{self, MAX_SERIALS, Serial};
 use super::shown::{self, Interface, MAX_INTERFACES, RootHub, Shown, Tty};
 use super::storage::{LinkRef, StoragePlan};
 use crate::Arch;
+use crate::fs::disk;
 use crate::sched;
 
 /// How long the thread sleeps between looks at a controller without an
@@ -368,7 +370,7 @@ pub fn run(index: usize) {
         super::looked();
         return;
     };
-    crate::fs::disk::set_driver(start.address, "radix-xhci");
+    disk::set_driver(start.address, start.kind.driver());
     let ports = controller.xhci.info().ports;
     for port in 1..=ports {
         controller.port_changed(port);
@@ -517,6 +519,7 @@ impl Controller {
             || work.try_reserve_exact(WORK).is_err()
         {
             error!("USB: out of memory for the controller at {}", start.address);
+            disk::set_failure(start.address, start.kind.driver(), &"out of memory");
             return None;
         }
         while buffer.push_within_capacity(0).is_ok() {}
@@ -525,6 +528,7 @@ impl Controller {
             Ok(xhci) => xhci,
             Err(err) => {
                 warn!("USB: the xHCI controller at {} could not be started: {err}", start.address);
+                disk::set_failure(start.address, start.kind.driver(), &err);
                 return None;
             }
         };
@@ -537,6 +541,7 @@ impl Controller {
         shown::add_root_hub(bus, root);
         let Ok(xhci) = Box::try_new_in(xhci, heap) else {
             error!("USB: out of memory for the controller at {}", start.address);
+            disk::set_failure(start.address, start.kind.driver(), &"out of memory");
             return None;
         };
         let dbc = super::dbc::claim(bus, start.address, &xhci);
@@ -921,13 +926,25 @@ impl Controller {
             suspended: false,
         };
         let _ = self.devices.push_within_capacity(attached);
-        if let Some(shown) = &shown
-            && !shown::add(shown)
-        {
-            warn!("USB: {}: too many devices to show in /kernel/bus/usb", Name(self.bus, path));
+        if let Some(shown) = &mut shown {
+            shown.removable = self.removable(path);
+            if !shown::add(shown) {
+                warn!("USB: {}: too many devices to show in /kernel/bus/usb", Name(self.bus, path));
+            }
         }
         self.start_drivers(slot, path, &plan, shown.as_ref());
         Ok(())
+    }
+
+    /// Whether the device at `path` can be removed: its root port says, or
+    /// the hub it is on.
+    fn removable(&self, path: Path) -> Option<bool> {
+        if path.route == 0 {
+            return Some(self.xhci.port_status(path.root_port).removable());
+        }
+        self.devices
+            .iter()
+            .find_map(|d| removable_behind(&d.hub.as_ref()?.descriptor, d.path, path))
     }
 
     /// Starts the drivers of the device just configured in slot `slot`,
@@ -1255,6 +1272,7 @@ pub(super) fn read_device(
         listed: listed_count as u8,
         hub_ports: 0,
         suspended: false,
+        removable: None,
         manufacturer: maker,
         product,
         serial,

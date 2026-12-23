@@ -15,6 +15,8 @@
 //! Past either, the client's own ended task that is the oldest makes room.
 //! When it has none, [`Tasks::create`] says [`Full::Tasks`], and the server
 //! holds the request open, as it does for a client without the extension.
+//! What the ended tasks of one client hold is bounded too, by [`HELD_MAX`]:
+//! past it the oldest ended one goes before its time.
 
 use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime};
@@ -33,6 +35,9 @@ pub const EXTENSION: &str = "io.modelcontextprotocol/tasks";
 pub const TASKS_EACH: usize = 64;
 /// The most tasks the store holds of all clients together.
 pub const TASKS_MAX: usize = 512;
+/// The most bytes the answers of one client's ended tasks hold together,
+/// the last one that ended aside: a few of the largest.
+pub const HELD_MAX: usize = 16 << 20;
 /// How long a task and its answer are kept after it ends, while its client
 /// has room for them.
 pub const KEPT: Duration = Duration::from_secs(600);
@@ -83,6 +88,9 @@ pub struct Task {
     updated: SystemTime,
     /// How many forms it has asked.
     forms: u32,
+    /// Its place among those that ended, and the bytes its answer holds.
+    ended: u64,
+    held: usize,
 }
 
 impl Task {
@@ -137,6 +145,20 @@ impl Task {
     }
 }
 
+/// Roughly the bytes `value` holds in memory: a long list of small numbers
+/// takes many times its length as JSON.
+fn weight(value: &Value) -> usize {
+    size_of::<Value>()
+        + match value {
+            Value::String(text) => text.len(),
+            Value::Array(items) => items.iter().map(weight).sum(),
+            Value::Object(members) => {
+                members.iter().map(|(name, value)| name.len() + weight(value)).sum()
+            }
+            Value::Null | Value::Bool(_) | Value::Number(_) => 0,
+        }
+}
+
 /// Why no task was made.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Full {
@@ -185,6 +207,8 @@ pub enum Served {
 #[derive(Debug, Default)]
 pub struct Tasks {
     all: BTreeMap<String, Task>,
+    /// How many have ended.
+    ended: u64,
 }
 
 impl Tasks {
@@ -210,6 +234,8 @@ impl Tasks {
             created: now,
             updated: now,
             forms: 0,
+            ended: 0,
+            held: 0,
         };
         Ok(self.all.entry(id).or_insert(task))
     }
@@ -244,10 +270,37 @@ impl Tasks {
         now: SystemTime,
     ) -> Option<&Task> {
         let task = self.all.get_mut(id).filter(|task| !task.state.is_final())?;
+        if state.is_final() {
+            self.ended += 1;
+            task.ended = self.ended;
+            task.held = match &state {
+                State::Completed(value) | State::Failed(value) => weight(value),
+                _ => 0,
+            };
+        }
         task.state = state;
         task.message = message;
         task.updated = now;
-        Some(task)
+        let owner = task.owner.clone();
+        self.make_room(&owner, id);
+        self.all.get(id)
+    }
+
+    /// Lets the oldest ended tasks of `owner` go, `keep` aside, until the
+    /// others hold no more than [`HELD_MAX`].
+    fn make_room(&mut self, owner: &str, keep: &str) {
+        loop {
+            let ended =
+                || self.all.values().filter(|one| one.owner == owner && one.state.is_final());
+            if ended().map(|one| one.held).sum::<usize>() <= HELD_MAX {
+                return;
+            }
+            let others = ended().filter(|one| one.id != keep);
+            let Some(oldest) = others.min_by_key(|one| one.ended).map(|one| one.id.clone()) else {
+                return;
+            };
+            self.all.remove(&oldest);
+        }
     }
 
     /// Serves a request of the client `owner`.
@@ -339,6 +392,28 @@ mod tests {
             Served::State(task) => Ok(task),
             other => panic!("not a state: {other:?}"),
         }
+    }
+
+    #[test]
+    fn ended_tasks_hold_no_more_than_their_bound_and_the_oldest_goes_first() {
+        let mut tasks = Tasks::default();
+        let working = made(&mut tasks, at(0));
+        let answer = || State::Completed(json!({ "text": "x".repeat(HELD_MAX / 3) }));
+        let ended: Vec<String> = (1..=4)
+            .map(|second| {
+                let id = made(&mut tasks, at(second));
+                tasks.set(&id, answer(), None, at(second)).expect("it ends");
+                id
+            })
+            .collect();
+        let there: Vec<bool> = ended.iter().map(|id| tasks.get("c", id).is_some()).collect();
+        assert_eq!(there, [false, false, true, true]);
+        assert!(tasks.get("c", &working).is_some(), "one that goes on stays");
+        // Small numbers take far more memory than their length as JSON.
+        let numbers = State::Completed(vec![1; HELD_MAX / 16].into());
+        tasks.set(&working, numbers, None, at(5)).expect("it ends");
+        assert!(tasks.get("c", &working).is_some(), "the last to end is kept");
+        assert!(ended.iter().all(|id| tasks.get("c", id).is_none()));
     }
 
     #[test]

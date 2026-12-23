@@ -1,0 +1,21 @@
+{
+  "format": "dukovo-hardware-profile 1",
+  "system": {"version": "1.0.0-alpha.2", "channel": "beta", "edition": "server"},
+  "first_share": true,
+  "machine": {"maker": "Dell Inc.", "model": "OptiPlex 7040", "family": "OptiPlex", "kind": "desktop", "virtual": null},
+  "board": {"maker": "Dell Inc.", "name": "0Y7WYT"},
+  "firmware": {"maker": "Dell Inc.", "version": "1.23.0", "year": 2023, "boot": "uefi", "secure_boot": false, "tpm": "2.0"},
+  "processor": {"vendor": "GenuineIntel", "family": 6, "model": 94, "stepping": 3, "microcode": "0xf0", "name": "Intel(R) Core(TM) i7-6700 CPU @ 3.40GHz", "sockets": 1, "cores": 4, "threads": 8, "hybrid": false},
+  "memory": {"gib": 32, "kind": "DDR4", "speed": 2133, "modules": 4, "ecc": false},
+  "devices": [
+    {"bus": "pci", "id": "8086:15b7", "subsystem": "1028:06b9", "class": "0200", "driver": "radix-e1000", "state": "working"},
+    {"bus": "pci", "id": "8086:1912", "subsystem": "1028:06b9", "class": "0300", "driver": "simple-framebuffer", "state": "basic", "marked": "problems"},
+    {"bus": "usb", "id": "046d:c52b", "class": "03", "place": "plugged-in", "driver": "usbhid", "state": "working"}
+  ],
+  "disks": [
+    {"bus": "nvme", "model": "Samsung SSD 970 EVO Plus 1TB", "firmware": "2B2QEXM7", "gb": 1000, "solid_state": true}
+  ],
+  "monitors": [
+    {"maker": "DEL", "product": "a0c4", "name": "DELL U2415", "width": 1920, "height": 1200, "hz": 60}
+  ]
+}

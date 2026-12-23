@@ -13,16 +13,26 @@
 //! front, so that nothing of a locked desktop shows under a prompt; the
 //! rest wait their turn. authd gives up a prompt after five minutes
 //! itself, and says `done`. A session has one confirming open at most.
+//!
+//! Before a password prompt of an app's shows, the session's window server
+//! is asked what the app is called and which AI client may be behind the
+//! ask, for a second at the most ([`Naming`]).
 
 use std::fmt;
 
 use accounts::request::{Prompt, Prompted, Question};
+use display::screen_link::Behind;
 
 use crate::sessions::Number;
 
 /// The most prompts that wait at once: more is a program asking without
 /// end, whose prompts are canceled as they come.
 pub const WAITING_MOST: usize = 32;
+
+/// How long a prompt waits for its session's window server to name its
+/// app, in nanoseconds, before it shows without: the window server only
+/// asks actionsd, which answers at once when it runs well.
+pub const NAMED_WITHIN: u64 = 1_000_000_000;
 
 /// Which prompt one is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,14 +68,106 @@ pub struct Asked {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum What {
     /// The password of `name`, for the program `asker`, started in the
-    /// app `app`, to run `shown`, or to unlock elevate when it is empty.
-    Password { name: String, asker: String, app: String, shown: String },
+    /// app `app` and in the run of the app of the bundle `bundle`, to run
+    /// `shown`, or to unlock elevate when it is empty. `named` is what the
+    /// window server said of the bundle, on the prompt as it shows.
+    Password {
+        name: String,
+        asker: String,
+        app: String,
+        bundle: String,
+        shown: String,
+        named: Option<Named>,
+    },
     /// One of bundled's questions about an app's permission, for `name`.
     Choose { name: String, question: Question, text: String },
     /// `name`'s password, to confirm to the app `app` that the person
     /// is at the screens, for the app's reason `words`; a yes is kept
     /// for `bundle`, if the app is one's.
     Verify { name: String, app: String, words: String, bundle: Option<String>, within_ms: u32 },
+}
+
+/// What a window server said of the app a prompt is of.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Named {
+    /// What the app is called.
+    pub app: String,
+    /// The AI client that may be behind the ask, if one may.
+    pub client: Option<Behind>,
+}
+
+/// What is to happen with a prompt that is about to show.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Step {
+    /// The window server is to be asked, by this number, and the prompt
+    /// waits.
+    Ask(u32),
+    /// The prompt waits for the answer.
+    Wait,
+    /// The prompt shows, with what was said, if anything was.
+    Show(Option<Named>),
+}
+
+/// The one question to a window server that a prompt waits for.
+#[derive(Debug)]
+struct Asking {
+    prompt: u64,
+    session: Number,
+    serial: u32,
+    until: u64,
+    said: Option<Named>,
+}
+
+/// The wait of the prompt that is about to show for its window server's
+/// words.
+#[derive(Debug, Default)]
+pub struct Naming {
+    serial: u32,
+    asked: Option<Asking>,
+}
+
+impl Naming {
+    /// Prompt `prompt` of session `session` is about to show, at `now`. Its
+    /// window server is asked once, and again only after [`Naming::forget`]
+    /// or a prompt that showed, so that the words are fresh.
+    pub fn step(&mut self, prompt: u64, session: Number, now: u64) -> Step {
+        match &self.asked {
+            Some(asked) if asked.prompt == prompt => {
+                if asked.said.is_none() && now < asked.until {
+                    return Step::Wait;
+                }
+                Step::Show(self.asked.take().and_then(|asked| asked.said))
+            }
+            _ => {
+                self.serial = self.serial.wrapping_add(1);
+                let (serial, until) = (self.serial, now.saturating_add(NAMED_WITHIN));
+                self.asked = Some(Asking { prompt, session, serial, until, said: None });
+                Step::Ask(serial)
+            }
+        }
+    }
+
+    /// Session `session`'s window server answered the question `serial`.
+    /// Whether a prompt waited for it: an answer of another session, of
+    /// another number or too late changes nothing.
+    pub fn answer(&mut self, session: Number, serial: u32, said: Named, now: u64) -> bool {
+        let waits = self.asked.as_mut().filter(|asked| {
+            (asked.session, asked.serial) == (session, serial) && now < asked.until
+        });
+        let Some(asked) = waits.filter(|asked| asked.said.is_none()) else { return false };
+        asked.said = Some(said);
+        true
+    }
+
+    /// No prompt is about to show: what was asked is dropped.
+    pub fn forget(&mut self) {
+        self.asked = None;
+    }
+
+    /// When the prompt that waits shows without an answer.
+    pub fn due(&self) -> Option<u64> {
+        self.asked.as_ref().filter(|asked| asked.said.is_none()).map(|asked| asked.until)
+    }
 }
 
 /// The prompts that wait.
@@ -80,10 +182,10 @@ impl Prompts {
     /// to tell authd of it, if anything.
     pub fn heard(&mut self, prompt: Prompt) -> Option<(u64, Prompted)> {
         let asked = match prompt {
-            Prompt::ScreenAsk { id, session, name, asker, app, shown } => Asked {
+            Prompt::ScreenAsk { id, session, name, asker, app, bundle, shown } => Asked {
                 id: Key::Authd(id),
                 session,
-                what: What::Password { name, asker, app, shown },
+                what: What::Password { name, asker, app, bundle, shown, named: None },
             },
             Prompt::ScreenChoose { id, session, name, question, text } => {
                 Asked { id: Key::Authd(id), session, what: What::Choose { name, question, text } }
@@ -168,6 +270,7 @@ mod tests {
             name: "ana".into(),
             asker: "elevate".into(),
             app: "terminal".into(),
+            bundle: String::new(),
             shown: "ls".into(),
         }
     }
@@ -212,6 +315,52 @@ mod tests {
         assert_eq!(prompts.heard(ask(more, 40)), Some((more, Prompted::Cancelled)));
         prompts.clear();
         assert_eq!(prompts.sessions().count(), 0);
+    }
+
+    fn disks() -> Named {
+        Named { app: "disks".into(), client: None }
+    }
+
+    #[test]
+    fn a_prompt_waits_a_second_at_the_most_for_its_apps_name() {
+        let mut naming = Naming::default();
+        assert_eq!(naming.due(), None);
+        assert_eq!(naming.step(7, 40, 10), Step::Ask(1));
+        assert_eq!(naming.due(), Some(10 + NAMED_WITHIN));
+        assert_eq!(naming.step(7, 40, 9 + NAMED_WITHIN), Step::Wait);
+        assert_eq!(naming.step(7, 40, 10 + NAMED_WITHIN), Step::Show(None));
+        assert_eq!(naming.due(), None);
+        // A later answer is dropped.
+        assert!(!naming.answer(40, 1, disks(), 11 + NAMED_WITHIN));
+    }
+
+    #[test]
+    fn a_prompt_shows_with_the_answer_to_its_own_question_alone() {
+        let mut naming = Naming::default();
+        assert_eq!(naming.step(7, 40, 0), Step::Ask(1));
+        assert!(!naming.answer(41, 1, disks(), 1), "another session");
+        assert!(!naming.answer(40, 2, disks(), 1), "another number");
+        assert!(!naming.answer(40, 1, disks(), NAMED_WITHIN), "too late");
+        assert_eq!(naming.step(7, 40, 1), Step::Wait);
+        assert!(naming.answer(40, 1, disks(), 1));
+        assert_eq!(naming.due(), None);
+        let other = Named { app: "other".into(), client: None };
+        assert!(!naming.answer(40, 1, other, 1), "answered already");
+        assert_eq!(naming.step(7, 40, 2), Step::Show(Some(disks())));
+    }
+
+    #[test]
+    fn a_prompt_that_did_not_show_is_asked_about_again() {
+        let mut naming = Naming::default();
+        assert_eq!(naming.step(7, 40, 0), Step::Ask(1));
+        naming.forget();
+        assert_eq!(naming.due(), None);
+        assert!(!naming.answer(40, 1, disks(), 1));
+        assert_eq!(naming.step(7, 40, 2), Step::Ask(2));
+        // Another prompt comes first: the question of the one before is
+        // answered for no one.
+        assert_eq!(naming.step(8, 40, 3), Step::Ask(3));
+        assert!(!naming.answer(40, 2, disks(), 4));
     }
 
     fn verify(session: Number, id: u32) -> Asked {

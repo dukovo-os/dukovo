@@ -24,7 +24,8 @@
 //! as the read begins and as it ends: `exec` may have put a
 //! pseudo-terminal in its place whose other end a program types at.
 //!
-//! The command must be `actions call` alone with literal words
+//! The command must be one `actions` command alone with literal words,
+//! any but `actions mcp`, whose input could be another program's
 //! ([`Line`]), run from the line itself and never by a trap, a hook or a
 //! sourced file, and its input, output and errors the shell's own
 //! terminal. Its child is held before it runs while actionsd is told
@@ -188,8 +189,9 @@ pub struct Line {
 }
 
 impl Line {
-    /// The command of `complete` if it is `actions call` with literal
-    /// words, standing alone.
+    /// The command of `complete` if it is one `actions` command with
+    /// literal words, standing alone, and its first argument is not
+    /// `mcp`.
     pub fn of(complete: &CompleteCommand) -> Option<Line> {
         let [(list, Sep::Seq)] = complete.items.as_slice() else { return None };
         let pipeline = &list.first;
@@ -201,8 +203,10 @@ impl Line {
             return None;
         }
         let words: Vec<String> = command.words.iter().map(literal).collect::<Option<_>>()?;
-        let call = words.len() >= 2 && words[0] == "actions" && words[1] == "call";
-        call.then_some(Line { command, words })
+        // actions(1) takes its subcommand from the first argument alone.
+        let told = words.first().is_some_and(|name| name == "actions")
+            && words.get(1).is_none_or(|first| first != "mcp");
+        told.then_some(Line { command, words })
     }
 
     /// Whether `command`, which expanded to `fields` and runs the
@@ -411,9 +415,13 @@ mod tests {
     }
 
     #[test]
-    fn only_actions_call_alone_with_literal_words_is_a_typed_command() {
+    fn only_an_actions_command_alone_with_literal_words_is_typed() {
         for (text, words) in [
-            ("actions call", &["actions", "call"][..]),
+            ("actions", &["actions"][..]),
+            ("actions log --app notes", &["actions", "log", "--app", "notes"]),
+            ("actions remote on", &["actions", "remote", "on"]),
+            ("actions remove 'A client' mcp", &["actions", "remove", "A client", "mcp"]),
+            ("actions call", &["actions", "call"]),
             ("actions call mail send", &["actions", "call", "mail", "send"]),
             (
                 r#"actions call mail send to='a b' text="*~ {x}" n=\$1"#,
@@ -423,9 +431,10 @@ mod tests {
             assert_eq!(of(text).unwrap_or_else(|| panic!("{text}")), words, "{text}");
         }
         for text in [
-            "actions",
-            "actions list",
             "actions mcp",
+            "actions 'mcp'",
+            "actions mcp --as-plugin search",
+            "actions $SUBCOMMAND",
             "/system/commands/actions call a",
             "command actions call a",
             "actions call a | cat",

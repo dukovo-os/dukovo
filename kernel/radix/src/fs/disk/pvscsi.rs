@@ -669,6 +669,12 @@ fn publish(disk: &Arc<Disk<PvscsiLun>, Kmalloc>, ident: super::Ident, name: &Nam
         return;
     };
     let device: DeviceRef = device;
-    register(Entry { name: name.clone(), device: device.clone(), place: None, ident: Some(ident) });
+    register(Entry {
+        name: name.clone(),
+        device: device.clone(),
+        place: None,
+        transport: Some("scsi"),
+        ident: Some(ident),
+    });
     partitions(name, &device);
 }

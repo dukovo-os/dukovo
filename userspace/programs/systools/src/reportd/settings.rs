@@ -11,10 +11,11 @@
 //! server = "https://reports.dukovo.org"
 //! security-recipients = "/system/resources/report/security-recipients.txt"
 //! ca = ["/system/settings/report/staging-ca.pem"]
+//! profiles = false
 //! ```
 //!
-//! There is no setting that sends a report by itself: nothing leaves the
-//! machine without the person's `send`.
+//! There is no setting that sends a report or a hardware profile by
+//! itself: nothing leaves the machine without the person's `send`.
 
 use std::fs;
 use std::io;
@@ -38,21 +39,39 @@ pub struct Settings {
     pub recipients: String,
     /// PEM files of root certificates trusted besides the system's.
     pub ca: Vec<String>,
+    /// Whether hardware profiles may be offered and sent (ADR 0750).
+    pub profiles: bool,
 }
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { server: SERVER.into(), recipients: RECIPIENTS.into(), ca: Vec::new() }
+        Settings {
+            server: SERVER.into(),
+            recipients: RECIPIENTS.into(),
+            ca: Vec::new(),
+            profiles: true,
+        }
     }
 }
 
 impl Settings {
+    /// The server's host, as a person is shown it: `reports.dukovo.org`.
+    pub fn host(&self) -> &str {
+        self.server.strip_prefix("https://").unwrap_or(&self.server)
+    }
+
+    /// What a file that cannot be read leaves: the defaults, but that no
+    /// hardware profile goes out, as the file may have said so.
+    fn unread() -> Settings {
+        Settings { profiles: false, ..Settings::default() }
+    }
+
     /// The settings in [`FILE`], and the mistakes in it.
     pub fn load() -> (Settings, Vec<String>) {
         match fs::read_to_string(FILE) {
             Ok(text) => Settings::parse(&text),
             Err(err) if err.kind() == io::ErrorKind::NotFound => (Settings::default(), Vec::new()),
-            Err(err) => (Settings::default(), vec![format!("{FILE}: {err}")]),
+            Err(err) => (Settings::unread(), vec![format!("{FILE}: {err}")]),
         }
     }
 
@@ -64,7 +83,7 @@ impl Settings {
             Ok(table) => table,
             Err(err) => {
                 problems.push(format!("{FILE}: {}", err.message()));
-                return (settings, problems);
+                return (Settings::unread(), problems);
             }
         };
         for (key, value) in &table {
@@ -86,8 +105,13 @@ impl Settings {
                         }
                     }
                 }
+                ("profiles", Value::Boolean(profiles)) => settings.profiles = *profiles,
                 ("security-recipients", _) => {
                     problems.push(format!("{FILE}: security-recipients: a file's whole path"));
+                }
+                ("profiles", _) => {
+                    settings.profiles = false;
+                    problems.push(format!("{FILE}: profiles: true or false; taken as false"));
                 }
                 ("server" | "ca", _) => {
                     problems.push(format!("{FILE}: {key}: not the kind of value it takes"));
@@ -133,6 +157,20 @@ mod tests {
         assert_eq!(settings.server, "https://10.0.2.2:8443");
         assert_eq!(settings.ca, ["/system/settings/report/ca.pem"]);
         assert_eq!(settings.recipients, "/system/settings/report/keys.txt");
+        assert_eq!(settings.host(), "10.0.2.2:8443");
+    }
+
+    #[test]
+    fn hardware_profiles_are_allowed_unless_the_file_says_no() {
+        assert!(Settings::default().profiles);
+        let (settings, problems) = Settings::parse("profiles = false\n");
+        assert!(!settings.profiles && problems.is_empty(), "{problems:?}");
+        // What may have said no counts as no, and is said.
+        for text in ["profiles = \"never\"\n", "profiles = false\nserver = https\n"] {
+            let (settings, problems) = Settings::parse(text);
+            assert!(!settings.profiles && problems.len() == 1, "{text}: {problems:?}");
+        }
+        assert!(!Settings::unread().profiles);
     }
 
     #[test]

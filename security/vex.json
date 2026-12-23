@@ -2,14 +2,14 @@
   "@context": "https://openvex.dev/ns/v0.2.0",
   "@id": "https://dukovo.org/support/security/vex.json",
   "author": "Dukovo security team",
-  "timestamp": "2026-12-22T18:45:00Z",
-  "version": 4,
+  "timestamp": "2026-12-23T02:00:00Z",
+  "version": 5,
   "statements": [
     {
       "vulnerability": { "name": "OSV-2024-395" },
-      "products": [{ "@id": "pkg:generic/libpcap@1.10.7" }],
+      "products": [{ "@id": "pkg:generic/libpcap@1.11.1" }],
       "status": "fixed",
-      "status_notes": "Release 1.10.7 holds commit af077f9e, \"Initialize the scratch memory store to 0\", the 1.10 branch's copy of commit 360f7fa6, which gives pcapint_filter_with_aux_data's scratch memory a value before a filter reads it. OSV's record names no fixed commit, so it matches every commit after the one that brought the flaw."
+      "status_notes": "Release 1.11.1 holds commit 360f7fa6, \"Initialize the scratch memory store to 0\", which gives pcapint_filter_with_aux_data's scratch memory a value before a filter reads it. OSV's record names no fixed commit, so it matches every commit after the one that brought the flaw."
     },
     {
       "vulnerability": { "name": "OSV-2026-343" },
@@ -18,23 +18,10 @@
       "status_notes": "The commit pinned, nginx's PCRE2 at release 10.49, holds commit ec9c286, \"Fix compiler integer overflows\" (GHSA-fmgr-6ggq-9859), of OSS-Fuzz's fixed range a2b146a3..e19e76ad. The commits of that range that 10.49 lacks change no code of pcre2_compile: they are release bookkeeping, CI, CMake, pcre2test, pcre2grep, and a fix of pcre2_convert, which nginx does not call. nginx builds only PCRE2's 8-bit library, so pcre2_compile_32 is not built. OSV's range ends at a commit of the main branch that 10.49's release branch does not hold, so it matches 10.49."
     },
     {
-      "vulnerability": { "name": "CVE-2026-119586" },
-      "products": [{ "@id": "pkg:generic/sqlite@3.54.1" }],
-      "status": "not_affected",
-      "justification": "vulnerable_code_not_present",
-      "impact_statement": "The flaw is in the .recover command of SQLite's shell. Dukovo's shell, which the sqlite-cli port builds from this source's shell.c, is compiled with the options of the sqlite port's library, and they leave out SQLITE_ENABLE_DBPAGE_VTAB. The shell has .recover only with that option (SQLITE_SHELL_HAVE_RECOVER, src/shell.c.in), so Dukovo's has none; the lab's SQLite test checks that the shell refuses .recover."
-    },
-    {
       "vulnerability": { "name": "CVE-2026-93658", "aliases": ["GHSA-cgg3-923w-v53m"] },
       "products": [{ "@id": "pkg:generic/uutils-coreutils@0.9.0" }],
       "status": "not_affected",
       "impact_statement": "install sets a file's mode before its owner, and leaves the file set-user-ID if changing the owner fails. Radix has no set-user-ID execution: a process keeps its name through exec, and a name is given only when a process is started (ADR 0214, ADR 0219). A file left set-user-ID gives no one any privilege on Dukovo."
-    },
-    {
-      "vulnerability": { "name": "CVE-2026-14461" },
-      "products": [{ "@id": "pkg:generic/mtr@0.96" }],
-      "status": "fixed",
-      "status_notes": "Patch 0001 of the mtr port carries upstream commit 48e17944, which limits the length ipinfo_lookup reads to PACKETSZ. No release of mtr holds it yet."
     },
     {
       "vulnerability": { "name": "OSV-2021-777" },
@@ -48,6 +35,116 @@
       "products": [{ "@id": "pkg:generic/libxml2@2.15.4" }],
       "status": "fixed",
       "status_notes": "Commit 36ea881b made xmlOutputBufferCreateFilename close the encoding handler on failure, which htmlSaveFileFormat closed again; commit a530ff12 removed the second close three days later. Every release that holds the first holds the second, so no release has the flaw. In 2.15.4 xmlOutputBufferCreateFilename leaves the handler to its caller on failure (commit fcb7a777), and htmlSaveFileFormat closes it once. OSV's record names no fixed commit, so it matches every commit after the one that brought the flaw."
+    },
+    {
+      "vulnerability": { "name": "PSF-2026-47", "aliases": ["CVE-2026-103995"] },
+      "products": [{ "@id": "pkg:generic/python3.12@3.12.16" }],
+      "status": "fixed",
+      "status_notes": "Patch 0011 of the python3.12 port carries commit 2b773ede, with which http.client takes only digits as a Content-Length and only hexadecimal digits as a chunk's size. No release of 3.12 holds it yet."
+    },
+    {
+      "vulnerability": { "name": "PSF-2026-48", "aliases": ["CVE-2026-116566"] },
+      "products": [{ "@id": "pkg:generic/python3.12@3.12.16" }],
+      "status": "fixed",
+      "status_notes": "Patch 0012 of the python3.12 port carries commit e79b33bf, with which socket.getaddrinfo() refuses a null byte in a host or a port. No release of 3.12 holds it yet."
+    },
+    {
+      "vulnerability": { "name": "PSF-2026-49", "aliases": ["CVE-2026-107784"] },
+      "products": [{ "@id": "pkg:generic/python3.12@3.12.16" }],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "The flaw is in what tarfile's filters make of a name with a Windows drive, such as C:foo. Python on Radix has POSIX paths, in which no name has a drive: os.path.join puts C:foo below the destination, as it does any other name."
+    },
+    {
+      "vulnerability": { "name": "PSF-2026-50", "aliases": ["CVE-2026-115559"] },
+      "products": [{ "@id": "pkg:generic/python3.12@3.12.16" }],
+      "status": "fixed",
+      "status_notes": "Patch 0013 of the python3.12 port carries commit 712ab1d4, with which IMAP4.starttls() drops the responses read before TLS. 3.12 has no read buffer of its own to empty as well: it reads through a file object, which starttls() makes anew. No release of 3.12 holds it yet."
+    },
+    {
+      "vulnerability": { "name": "PSF-2026-51", "aliases": ["CVE-2026-115791"] },
+      "products": [{ "@id": "pkg:generic/python3.12@3.12.16" }],
+      "status": "fixed",
+      "status_notes": "Patch 0014 of the python3.12 port carries commit 57d1e4ca, with which the commands of tarfile, zipfile and gzip no longer look for modules in the current folder. No release of 3.12 holds it yet."
+    },
+    {
+      "vulnerability": { "name": "PSF-2026-53", "aliases": ["CVE-2026-124249"] },
+      "products": [{ "@id": "pkg:generic/python3.12@3.12.16" }],
+      "status": "fixed",
+      "status_notes": "Patch 0006 of the python3.12 port carries commit c43d8adf, with which http.cookiejar asks the cookie policy before an expired cookie deletes a stored one. No release of 3.12 holds it yet."
+    },
+    {
+      "vulnerability": { "name": "PSF-2026-54", "aliases": ["CVE-2026-147483"] },
+      "products": [{ "@id": "pkg:generic/python@3.15.3" }],
+      "status": "fixed",
+      "status_notes": "Patch 0011 of the python port carries commit 095a8c22, with which http.client refuses a response whose Content-Length headers differ. No release of 3.15 holds it yet."
+    },
+    {
+      "vulnerability": { "name": "PSF-2026-55", "aliases": ["CVE-2026-16052"] },
+      "products": [{ "@id": "pkg:generic/python3.12@3.12.16" }],
+      "status": "fixed",
+      "status_notes": "Patch 0015 of the python3.12 port carries commit f35432b2, with which http.cookies refuses a semicolon in every attribute of a cookie but Comment, which is quoted. No release of 3.12 holds it yet."
+    },
+    {
+      "vulnerability": { "name": "PSF-2026-56", "aliases": ["CVE-2026-19552"] },
+      "products": [{ "@id": "pkg:generic/python@3.15.3" }],
+      "status": "fixed",
+      "status_notes": "Patch 0012 of the python port carries commit 5ae6ca4a, with which ssl.get_server_certificate(), given ca_certs, checks the name a certificate is for. No release of 3.15 holds it yet."
+    },
+    {
+      "vulnerability": { "name": "GO-2025-3557", "aliases": ["CVE-2025-0315", "GHSA-fccc-8m69-8r78"] },
+      "products": [{ "@id": "pkg:golang/github.com/ollama/ollama@v0.40.19" }],
+      "status": "fixed",
+      "status_notes": "A model file could give a length that the server then allocated. The package that reads GGUF files now, fs/gguf, refuses a string of more than 16 MiB and an array of more than 64 Mi items, and lets an array grow as it reads it, so what it allocates follows what the file holds. GitHub's record of it ends at 0.3.14; Go's names no release that fixes it, so it matches every one."
+    },
+    {
+      "vulnerability": { "name": "GO-2025-3558", "aliases": ["CVE-2024-12055", "GHSA-89qx-m49c-8crf"] },
+      "products": [{ "@id": "pkg:golang/github.com/ollama/ollama@v0.40.19" }],
+      "status": "fixed",
+      "status_notes": "A model file could make the server read past the end of a buffer. The package that reads GGUF files now, fs/gguf, checks each length before it reads or indexes by it, and that each tensor lies within the file. GitHub's record of it ends at 0.3.14; Go's names no release that fixes it, so it matches every one."
+    },
+    {
+      "vulnerability": { "name": "GO-2025-3559", "aliases": ["CVE-2025-0317", "GHSA-9gcr-28rp-cc24"] },
+      "products": [{ "@id": "pkg:golang/github.com/ollama/ollama@v0.40.19" }],
+      "status": "fixed",
+      "status_notes": "A model file with an alignment of 0 made ggufPadding divide by it. That function is gone: the package that reads GGUF files now, fs/gguf, refuses an alignment of 0. GitHub's record of it ends at 0.3.14; Go's names no release that fixes it, so it matches every one."
+    },
+    {
+      "vulnerability": { "name": "GO-2025-3582", "aliases": ["CVE-2025-0312", "GHSA-p2wh-w96x-w232"] },
+      "products": [{ "@id": "pkg:golang/github.com/ollama/ollama@v0.40.19" }],
+      "status": "fixed",
+      "status_notes": "A model file that lacked what the server looked for made it follow a null pointer. The package that reads GGUF files now, fs/gguf, gives a default for a key that is missing or of another type, and a panic while a model is created is an answer to that request and does not end the server. GitHub's record of it ends at 0.3.14; Go's names no release that fixes it, so it matches every one."
+    },
+    {
+      "vulnerability": { "name": "GO-2025-3689", "aliases": ["CVE-2024-8063", "GHSA-2xf2-gjm6-g2c6"] },
+      "products": [{ "@id": "pkg:golang/github.com/ollama/ollama@v0.40.19" }],
+      "status": "fixed",
+      "status_notes": "A model file whose block_count had an unexpected type made the server divide by zero. A block_count that is not a whole number now counts as 0, and nothing divides by it: the estimate of a model's memory divides by the number of attention heads alone, and only when there are any. GitHub's record of it ends at 0.3.3; Go's names no release that fixes it, so it matches every one."
+    },
+    {
+      "vulnerability": { "name": "GO-2025-3695", "aliases": ["CVE-2025-1975", "GHSA-wrh5-cmwx-q2qr"] },
+      "products": [{ "@id": "pkg:golang/github.com/ollama/ollama@v0.40.19" }],
+      "status": "fixed",
+      "status_notes": "A registry's manifest with a short digest made the server index past its end on /api/pull. A digest must now be sha256 and 64 hexadecimal digits before the server takes a part of it (manifest.ValidateDigest). GitHub's record of it ends at 0.5.11; Go's names no release that fixes it, so it matches every one."
+    },
+    {
+      "vulnerability": { "name": "GO-2025-3824", "aliases": ["CVE-2025-51471", "GHSA-x9hg-5q6g-q3jr"] },
+      "products": [{ "@id": "pkg:golang/github.com/ollama/ollama@v0.40.19" }],
+      "status": "fixed",
+      "status_notes": "A registry could name another host as the realm to sign in at, and get the token meant for it. getAuthorizationToken now refuses a realm whose host is not the registry's own. GitHub's record of it ends at 0.9.6; Go's names no release that fixes it, so it matches every one."
+    },
+    {
+      "vulnerability": { "name": "GO-2025-4251", "aliases": ["CVE-2025-63389", "GHSA-f6mr-38g8-39rg"] },
+      "products": [{ "@id": "pkg:golang/github.com/ollama/ollama@v0.40.19" }],
+      "status": "not_affected",
+      "justification": "inline_mitigations_already_exist",
+      "impact_statement": "Ollama's API has no sign-in of its own, in any release, so whoever reaches it can manage the models. On Dukovo no one reaches it from another machine: the service answers on 127.0.0.1 alone (ADR 0902), and the machine's own programs may use it. An administrator can set another address in ollama.conf, which says beside the setting that anyone who reaches the port can then run and pull models. Hollama's page, which is for other machines, asks for a password (ADR 0906)."
+    },
+    {
+      "vulnerability": { "name": "GO-2026-5750", "aliases": ["CVE-2026-7020", "GHSA-x99g-8v8j-25j2"] },
+      "products": [{ "@id": "pkg:golang/github.com/ollama/ollama@v0.40.19" }],
+      "status": "fixed",
+      "status_notes": "A registry's manifest could give a digest with a path in it, which digestToPath made a file name of. The package, transfer now, refuses every digest that is not sha256 and 64 hexadecimal digits before it downloads or uploads anything. GitHub's record of it ends at 0.20.2; Go's names no release that fixes it, so it matches every one."
     }
   ]
 }

@@ -504,7 +504,7 @@ fn approve(token: &str) {
 /// git was built with https, and the system names the keyring's helper.
 fn built() {
     let version = git(DIR, &["version", "--build-options"]).unwrap_or_default();
-    check!(version.contains("libcurl: 8.23.0"), "git version --build-options: {version}");
+    check!(version.contains("libcurl: 8.24.0"), "git version --build-options: {version}");
     let system = git(DIR, &["config", "--system", "--get", "credential.helper"]);
     check!(system.as_deref() == Some("keyring"), "the system's credential.helper is {system:?}");
     let helper = git(DIR, &["config", "--get", "credential.helper"]).unwrap_or_default();

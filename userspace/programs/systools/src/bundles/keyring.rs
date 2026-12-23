@@ -259,7 +259,8 @@ mod tests {
             assert_eq!(names(true).forwarded(rules), None);
         }
         assert_eq!(names(true).forwarded(Request::Asks { password: None, ask: false }), None);
-        assert_eq!(names(true).forwarded(Request::AiActions { number: 1001 }), None);
+        let ai_actions = Request::AiActions { number: 1001, client: String::new() };
+        assert_eq!(names(true).forwarded(ai_actions), None);
         assert_eq!(names(true).forwarded(Request::AskTime { minutes: 1 }), None);
     }
 }

@@ -197,16 +197,26 @@ pub(super) fn add() {
 pub(super) fn step_aside(function: &Function) -> bool {
     let mut card = CARD.lock();
     let Some((id, start)) = *card else { return false };
-    let holds = |bar| match function.bar(bar) {
-        Some(Bar::Memory { address, size, .. }) => start >= address && start - address < size,
-        _ => false,
-    };
-    if !(0..6).any(holds) {
+    if !holds(function, start) {
         return false;
     }
     *card = None;
     drop(card);
     super::remove_card(id)
+}
+
+/// Whether the firmware's framebuffer, while it is a card, is memory of
+/// `function`: its screen shows, with no driver of its own.
+pub fn shows_on(function: &Function) -> bool {
+    CARD.lock().is_some_and(|(_, start)| holds(function, start))
+}
+
+/// Whether the physical address `start` is in memory of `function`.
+fn holds(function: &Function, start: u64) -> bool {
+    (0..6).any(|bar| match function.bar(bar) {
+        Some(Bar::Memory { address, size, .. }) => start >= address && start - address < size,
+        _ => false,
+    })
 }
 
 /// What a row of a frame is drawn from.

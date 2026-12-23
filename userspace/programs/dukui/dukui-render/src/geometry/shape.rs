@@ -6,7 +6,9 @@
 
 use super::arc::{ArcOnEllipse, svg_arc};
 use super::{Point, Rect, Vector};
-use core::f64::consts::FRAC_PI_2;
+use crate::stroke::{Join, StrokeStyle};
+use core::f64::consts::{FRAC_PI_2, SQRT_2};
+use std::sync::LazyLock;
 
 /// One step of a path, in logical pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -28,7 +30,34 @@ mod sealed {
 pub trait Shape: sealed::Sealed {
     /// The shape's outline as a path.
     fn to_path(&self) -> Path;
+
+    /// What a stroke of `style` along the outline fills, by the even-odd
+    /// rule, where the shape knows it from its own measures: the band
+    /// between two shapes of its kind, half the stroke's width outside it
+    /// and inside it. Any other stroke is expanded from the path.
+    #[doc(hidden)]
+    fn band(&self, _style: &StrokeStyle) -> Option<Path> {
+        None
+    }
 }
+
+/// The quarters of a unit circle about the origin, clockwise from its top,
+/// each as the handles and ends of the cubics of an [`ArcOnEllipse`].
+static QUARTERS: LazyLock<[Vec<PathElement>; 4]> = LazyLock::new(|| {
+    [-FRAC_PI_2, 0.0, FRAC_PI_2, 2.0 * FRAC_PI_2].map(|start| {
+        let mut cubics = Vec::new();
+        ArcOnEllipse {
+            center: Point::default(),
+            radius_x: 1.0,
+            radius_y: 1.0,
+            rotation: 0.0,
+            start,
+            sweep: FRAC_PI_2,
+        }
+        .push_cubics(&mut cubics);
+        cubics
+    })
+});
 
 /// A rectangle with rounded corners.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -44,6 +73,11 @@ impl RoundedRect {
     pub fn new(rect: Rect, radius: f64) -> Self {
         let most = rect.size.width.min(rect.size.height) / 2.0;
         Self { rect, radius: radius.clamp(0.0, most.max(0.0)) }
+    }
+
+    /// Whether the rectangle has no side of a negative length.
+    fn is_upright(&self) -> bool {
+        self.rect.size.width >= 0.0 && self.rect.size.height >= 0.0
     }
 
     /// The radius of the corners as drawn.
@@ -183,6 +217,22 @@ impl Path {
         (along_x_first || along_y_first).then(|| Rect::from_points(a, c))
     }
 
+    /// Appends quarter `quarter` of the circle of `radius` about `center`,
+    /// clockwise from its top; the path is already where it starts.
+    fn quarter(&mut self, quarter: usize, center: Point, radius: f64) {
+        let on = |p: Point| Point::new(center.x + radius * p.x, center.y + radius * p.y);
+        self.elements.extend(QUARTERS[quarter].iter().map(|element| match *element {
+            PathElement::Cubic(c1, c2, to) => PathElement::Cubic(on(c1), on(c2), on(to)),
+            other => other,
+        }));
+    }
+
+    /// The path and then `inner`'s, if there is one.
+    fn around(mut self, inner: Option<Path>) -> Path {
+        self.elements.extend(inner.into_iter().flat_map(|inner| inner.elements));
+        self
+    }
+
     /// The path as the renderer's own, for painting.
     pub(crate) fn to_kurbo(&self) -> kurbo::BezPath {
         let point = |p: Point| kurbo::Point::new(p.x, p.y);
@@ -231,23 +281,30 @@ impl Shape for Rect {
         path.close();
         path
     }
+
+    fn band(&self, style: &StrokeStyle) -> Option<Path> {
+        RoundedRect::new(*self, 0.0).band(style)
+    }
 }
 
 impl Shape for Circle {
     fn to_path(&self) -> Path {
         let mut path = Path::new();
         path.move_to(Point::new(self.center.x + self.radius, self.center.y));
-        ArcOnEllipse {
-            center: self.center,
-            radius_x: self.radius,
-            radius_y: self.radius,
-            rotation: 0.0,
-            start: 0.0,
-            sweep: 4.0 * FRAC_PI_2,
+        for quarter in [1, 2, 3, 0] {
+            path.quarter(quarter, self.center, self.radius);
         }
-        .push_cubics(&mut path.elements);
         path.close();
         path
+    }
+
+    fn band(&self, style: &StrokeStyle) -> Option<Path> {
+        let half = style.solid()? / 2.0;
+        let of = |radius: f64| Circle::new(self.center, radius).to_path();
+        (self.radius > 0.0).then(|| {
+            let inside = self.radius - half;
+            of(self.radius + half).around((inside > 0.0).then(|| of(inside)))
+        })
     }
 }
 
@@ -260,25 +317,38 @@ impl Shape for RoundedRect {
         path.move_to(Point::new(left + r, top));
         // Clockwise from the top edge; each corner is a quarter turn about its own center.
         let sides = [
-            (Point::new(right - r, top), Point::new(right - r, top + r), -FRAC_PI_2),
-            (Point::new(right, bottom - r), Point::new(right - r, bottom - r), 0.0),
-            (Point::new(left + r, bottom), Point::new(left + r, bottom - r), FRAC_PI_2),
-            (Point::new(left, top + r), Point::new(left + r, top + r), 2.0 * FRAC_PI_2),
+            (Point::new(right - r, top), Point::new(right - r, top + r)),
+            (Point::new(right, bottom - r), Point::new(right - r, bottom - r)),
+            (Point::new(left + r, bottom), Point::new(left + r, bottom - r)),
+            (Point::new(left, top + r), Point::new(left + r, top + r)),
         ];
-        for (side_end, corner_center, start) in sides {
+        for (quarter, (side_end, corner_center)) in sides.into_iter().enumerate() {
             path.line_to(side_end);
-            ArcOnEllipse {
-                center: corner_center,
-                radius_x: r,
-                radius_y: r,
-                rotation: 0.0,
-                start,
-                sweep: FRAC_PI_2,
-            }
-            .push_cubics(&mut path.elements);
+            path.quarter(quarter, corner_center, r);
         }
         path.close();
         path
+    }
+
+    fn band(&self, style: &StrokeStyle) -> Option<Path> {
+        let half = style.solid()? / 2.0;
+        if !self.is_upright() {
+            return None;
+        }
+        let of = |rect: Rect, radius: f64| {
+            if radius > 0.0 { RoundedRect::new(rect, radius).to_path() } else { rect.to_path() }
+        };
+        // Corners that are square are joined as the style has it.
+        let outside = match style.joined() {
+            _ if self.radius > 0.0 => self.radius + half,
+            (Join::Round, _) => half,
+            (Join::Miter, limit) if limit >= SQRT_2 => 0.0,
+            (Join::Miter | Join::Bevel, _) => return None,
+        };
+        let inner = self.rect.inset(half);
+        let hollow = inner.size.width > 0.0 && inner.size.height > 0.0;
+        let inside = hollow.then(|| of(inner, self.radius - half));
+        Some(of(self.rect.outset(half), outside).around(inside))
     }
 }
 
@@ -328,6 +398,64 @@ mod tests {
             let path = Circle::new(center, radius).to_path();
             assert!(worst_miss(&path, center, radius) < 1e-6, "radius {radius}");
         }
+    }
+
+    #[test]
+    fn a_band_is_what_the_stroker_fills() {
+        let rect = Rect::new(Point::new(3.0, 5.0), Size::new(40.0, 22.0));
+        let round = StrokeStyle::new(2.0);
+        let miter = StrokeStyle::new(3.0).join(Join::Miter);
+        let shapes: [(&str, Box<dyn Shape>, &StrokeStyle); 7] = [
+            ("rounded", Box::new(RoundedRect::new(rect, 6.0)), &round),
+            ("a radius under half the width", Box::new(RoundedRect::new(rect, 0.4)), &round),
+            ("a pill", Box::new(RoundedRect::new(rect, 11.0)), &miter),
+            ("square, round joins", Box::new(rect), &round),
+            ("square, miters", Box::new(rect), &miter),
+            ("a circle", Box::new(Circle::new(Point::new(20.0, 16.0), 9.0)), &round),
+            ("a small circle", Box::new(Circle::new(Point::new(20.0, 16.0), 1.2)), &round),
+        ];
+        for (name, shape, style) in shapes {
+            let band = shape.band(style).expect(name).to_kurbo();
+            let stroked = crate::stroke::stroke(&shape.to_path().to_kurbo(), style, 1e-4);
+            let mut held = 0;
+            for down in 0..320 {
+                for across in 0..460 {
+                    let at = kurbo::Point::new(
+                        f64::from(across) / 10.0 + 0.013,
+                        f64::from(down) / 10.0 + 0.017,
+                    );
+                    let inside = kurbo::Shape::winding(&band, at) % 2 != 0;
+                    let wanted = kurbo::Shape::winding(&stroked, at) != 0;
+                    if inside != wanted {
+                        // Only where an edge of the two passes.
+                        let near = [(0.01, 0.0), (-0.01, 0.0), (0.0, 0.01), (0.0, -0.01)];
+                        let edge = near
+                            .iter()
+                            .any(|&by| (kurbo::Shape::winding(&stroked, at + by) != 0) != wanted);
+                        assert!(edge, "{name} at {at:?}");
+                    }
+                    held += i32::from(inside);
+                }
+            }
+            assert!(held > 0, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_stroke_that_is_no_band_is_left_to_the_stroker() {
+        let rect = Rect::new(Point::new(3.0, 5.0), Size::new(40.0, 22.0));
+        let line = StrokeStyle::new(1.0);
+        assert!(rect.band(&line.clone().dashes(&[2.0, 1.0])).is_none());
+        assert!(rect.band(&line.clone().join(Join::Bevel)).is_none());
+        assert!(rect.band(&line.clone().join(Join::Miter).miter_limit(1.0)).is_none());
+        assert!(Circle::new(Point::default(), 0.0).band(&line).is_none());
+        assert!(rect.to_path().band(&line).is_none());
+        // One wider than the shape has no hole.
+        let dot = Circle::new(Point::default(), 0.7).band(&StrokeStyle::new(2.0)).unwrap();
+        assert_eq!(kurbo::Shape::winding(&dot.to_kurbo(), kurbo::Point::new(0.1, 0.3)), 1);
+        let wide = rect.band(&StrokeStyle::new(30.0)).unwrap();
+        let moves = wide.elements.iter().filter(|step| matches!(step, PathElement::Move(_)));
+        assert_eq!(moves.count(), 1);
     }
 
     #[test]

@@ -28,6 +28,8 @@ pub const DAYS_TRIED: u64 = 30;
 const DAY: u64 = 86_400;
 /// The waits after each failed try, in seconds; the last repeats.
 const WAITS: [u64; 4] = [60, 5 * 60, 15 * 60, 60 * 60];
+/// The longest of them.
+pub(super) const WAIT_MAX: u64 = WAITS[WAITS.len() - 1];
 
 /// A report in the queue, as its `.json` holds it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -217,13 +219,13 @@ impl Queue {
 }
 
 /// How long to wait after the `tries`th failed try.
-pub fn wait_after(tries: u32) -> u64 {
+pub(super) fn wait_after(tries: u32) -> u64 {
     let at = (tries.max(1) as usize - 1).min(WAITS.len() - 1);
     WAITS[at]
 }
 
 /// Every `.json` in `dir` that reads as a `T`.
-fn read_all<T: serde::de::DeserializeOwned>(dir: &Path) -> Vec<T> {
+pub(super) fn read_all<T: serde::de::DeserializeOwned>(dir: &Path) -> Vec<T> {
     let Ok(entries) = fs::read_dir(dir) else { return Vec::new() };
     entries
         .flatten()

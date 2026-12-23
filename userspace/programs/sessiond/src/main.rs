@@ -87,7 +87,7 @@ use crate::input::{Heard as Input, Input as Devices};
 use crate::link::Link;
 use crate::pictures::Pictures;
 use crate::power::{Asked, Open};
-use crate::prompts::{Asked as Prompt, Key, Prompts, What};
+use crate::prompts::{Asked as Prompt, Key, Named, Naming, Prompts, Step as NamingStep, What};
 use crate::saving::Saving;
 use crate::sessions::{Do, Layer, Locks, Number, Phase, Session, Sessions};
 use crate::settings::Settings;
@@ -314,6 +314,8 @@ struct Sessiond {
     going: Option<Going>,
     /// The passwords and answers programs of the sessions ask for.
     prompts: Prompts,
+    /// The wait of the prompt about to show for its app's name.
+    naming: Naming,
     /// The sessions told that a prompt waits for them, whose window
     /// servers show the banner of `secure-key = "required"`.
     told_waiting: BTreeSet<Number>,
@@ -404,6 +406,7 @@ impl Sessiond {
             power_check: None,
             going: None,
             prompts: Prompts::default(),
+            naming: Naming::default(),
             told_waiting: BTreeSet::new(),
             backdrop: None,
             confirmed: BTreeMap::new(),
@@ -527,6 +530,7 @@ impl Sessiond {
             self.backlight.as_ref().and_then(Backlight::due),
             self.borrowed.due(),
             self.ui.due(),
+            self.naming.due(),
             self.idle(now).map(|(at, _)| at),
             self.dimmed_watch(now),
             self.going.map(|going| going.until),
@@ -671,7 +675,13 @@ impl Sessiond {
                 }
                 Do::LeaveFor(console) => self.leave_for(console, now),
                 Do::Terminal(number) => {
-                    let request = Request::ScreenTerminal { number };
+                    let request = Request::ScreenTerminal { number, log: false };
+                    self.authd.ask(request, &[], For::Terminal(number), now);
+                }
+                // Answered as any terminal is, so that the window server
+                // hears that the system started it.
+                Do::ActionsLog(number) => {
+                    let request = Request::ScreenTerminal { number, log: true };
                     self.authd.ask(request, &[], For::Terminal(number), now);
                 }
                 Do::App { number, serial, id, quiet } => {
@@ -682,9 +692,9 @@ impl Sessiond {
                     let request = Request::ScreenAiService { number };
                     self.authd.ask(request, &[], For::AiService(number), now);
                 }
-                Do::AiActions(number, serial) => match self.account_of(number) {
+                Do::AiActions(number, serial, client) => match self.account_of(number) {
                     Some(account) => {
-                        let request = Request::AiActions { number: account };
+                        let request = Request::AiActions { number: account, client };
                         self.authd.ask(request, &[], For::AiActions(number, serial), now);
                     }
                     None => self.ai_actions(number, serial, AiRule::Unknown),
@@ -876,7 +886,6 @@ impl Sessiond {
                 if let Some(asked) = self.prompts.first_for(number).cloned() {
                     let (shows, done) = self.sessions.prompt(number, now);
                     if shows {
-                        eprintln!("sessiond: {} of session {number} shows", asked.id);
                         // The window server keeps the front under the
                         // raise: its picture is asked for now.
                         self.backdrop = None;
@@ -884,7 +893,13 @@ impl Sessiond {
                         if let (Some(size), Some(link)) = (picture, self.links.get_mut(&number)) {
                             link.ask_picture(size);
                         }
-                        self.ui.prompt_screen(&asked, true);
+                        match self.prompt_as_shown(&asked, now) {
+                            Some(asked) => {
+                                eprintln!("sessiond: {} of session {number} shows", asked.id);
+                                self.ui.prompt_screen(&asked, true);
+                            }
+                            None => self.ui.wait_screen(true),
+                        }
                         self.perform(done, now);
                         return;
                     }
@@ -1468,6 +1483,14 @@ impl Sessiond {
                 Says::Picture => self.picture_drawn(number),
                 Says::Brightness(step) => self.brighten(number, step, now),
                 Says::Sleep => self.sleep_key(number, now),
+                Says::WhoAsked { serial, app, client } => {
+                    let said = Named { app, client };
+                    if !self.naming.answer(number, serial, said, now) {
+                        eprintln!(
+                            "sessiond: session {number} named an app no prompt waits for any more"
+                        );
+                    }
+                }
                 Says::Verify { id, bundle, within_ms, app, words } => {
                     let what = What::Verify { name: String::new(), app, words, bundle, within_ms };
                     self.verify(number, id, what, now);
@@ -1839,6 +1862,7 @@ impl Sessiond {
         }
         let first = self.sessions.chosen().and_then(|number| self.prompts.first_for(number));
         let Some(asked) = first.cloned() else {
+            self.naming.forget();
             if self.ui.prompt_shown().is_some() || self.sessions.prompting().is_some() {
                 self.leave_prompt(now);
             }
@@ -1846,9 +1870,24 @@ impl Sessiond {
         };
         let raised = self.sessions.raised();
         let opens = self.sessions.prompting() != Some(asked.session);
-        if opens && (raised || required) {
+        if (opens && (raised || required)) || !self.sessions.may_prompt(asked.session) {
+            // Asked about again when it is about to show.
+            self.naming.forget();
             return;
         }
+        let asked = if self.ui.prompt_shown() == Some(asked.id) {
+            self.naming.forget();
+            asked
+        } else if let Some(asked) = self.prompt_as_shown(&asked, now) {
+            asked
+        } else {
+            // In front already, for the prompt before: its page goes.
+            if self.sessions.prompting().is_some() {
+                self.ui.wait_screen(false);
+                self.dirty = true;
+            }
+            return;
+        };
         let (shows, done) = self.sessions.prompt(asked.session, now);
         if shows && self.ui.prompt_shown() != Some(asked.id) {
             eprintln!("sessiond: {} of session {} shows", asked.id, asked.session);
@@ -1856,6 +1895,37 @@ impl Sessiond {
             self.dirty = true;
         }
         self.perform(done, now);
+    }
+
+    /// The prompt `asked`, which is about to show, as it is to show, or
+    /// nothing while it waits for its session's window server to name its
+    /// app, which it is asked to.
+    fn prompt_as_shown(&mut self, asked: &Prompt, now: u64) -> Option<Prompt> {
+        let bundle = match (&asked.id, &asked.what) {
+            (Key::Authd(id), What::Password { bundle, .. }) if !bundle.is_empty() => {
+                Some((*id, bundle.clone()))
+            }
+            _ => None,
+        };
+        let link = self.links.get_mut(&asked.session);
+        let (Some((id, app)), Some(link)) = (bundle, link) else {
+            self.naming.forget();
+            return Some(asked.clone());
+        };
+        match self.naming.step(id, asked.session, now) {
+            NamingStep::Ask(serial) => {
+                link.say(&Said::WhoAsks { serial, app });
+                None
+            }
+            NamingStep::Wait => None,
+            NamingStep::Show(said) => {
+                let mut asked = asked.clone();
+                if let What::Password { named, .. } = &mut asked.what {
+                    *named = said;
+                }
+                Some(asked)
+            }
+        }
     }
 
     /// No prompt waits for the session sessiond showed prompts for, at

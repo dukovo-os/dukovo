@@ -115,6 +115,9 @@ pub struct Commit<'a> {
     pub configure: Option<u32>,
     /// Pixels to a point: the window shows at its size in points.
     pub scale: f64,
+    /// Whether every pixel of the frame is known to be opaque, so that
+    /// the window server copies it and draws nothing under it.
+    pub covers: bool,
 }
 
 /// The buffers a window holds, as its tests and its frame timeline count

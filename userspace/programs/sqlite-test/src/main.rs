@@ -31,7 +31,7 @@ use rusqlite::{Connection, ErrorCode};
 const NAME: &str = "sqlite-test";
 
 /// The version of the sqlite port.
-const VERSION: &str = "3.54.1";
+const VERSION: &str = "3.55.0";
 
 /// How many rows the first table gets.
 const ROWS: i64 = 1000;
@@ -229,7 +229,7 @@ fn compile_options(conn: &Connection) -> rusqlite::Result<Vec<String>> {
 
 /// That the library is the port's, built with the options the port gives.
 fn linked(report: &mut Report) {
-    report.check("linked SQLite 3.54.1, threadsafe, without extension loading", |r| {
+    report.check("linked SQLite 3.55.0, threadsafe, without extension loading", |r| {
         r.expect("the linked SQLite's version", VERSION, rusqlite::version());
         let Some(conn) = r.ok("opening a database", Connection::open_in_memory()) else {
             return;

@@ -11,7 +11,7 @@ use std::any::Any;
 use crate::layout::{Edge, ScrollWidget};
 use crate::reconcile::Retained;
 
-use super::WindowTree;
+use super::{WindowTree, node_at_mut};
 
 impl WindowTree {
     /// Moves each scroll that follows the render thread's motion to where
@@ -19,13 +19,11 @@ impl WindowTree {
     /// moves.
     pub(crate) fn follow_scrolls(&mut self, now: u64) -> bool {
         let mut moving = Vec::new();
-        if let Some(root) = self.root.as_mut() {
-            each_scroll(root, &mut Vec::new(), &mut |path, scroll| {
-                if scroll.follow(now) {
-                    moving.push(path.to_vec());
-                }
-            });
-        }
+        self.each_scroll(|path, scroll| {
+            if scroll.follow(now) {
+                moving.push(path.to_vec());
+            }
+        });
         for path in &moving {
             self.relayout_at(path);
         }
@@ -44,8 +42,11 @@ impl WindowTree {
 
     /// Calls `visit` with each scroll widget, at its path, in view order.
     pub(crate) fn each_scroll(&mut self, mut visit: impl FnMut(&[usize], &mut ScrollWidget)) {
-        if let Some(root) = self.root.as_mut() {
-            each_scroll(root, &mut Vec::new(), &mut visit);
+        let Some(root) = self.root.as_mut() else { return };
+        for path in &self.paths.scrolls {
+            if let Some(scroll) = node_at_mut(root, path).and_then(as_scroll) {
+                visit(path, scroll);
+            }
         }
     }
 
@@ -84,25 +85,8 @@ impl WindowTree {
     }
 }
 
-/// Calls `visit` with each scroll widget under `node`, at `path`, in view
-/// order.
-fn each_scroll(
-    node: &mut Retained,
-    path: &mut Vec<usize>,
-    visit: &mut dyn FnMut(&[usize], &mut ScrollWidget),
-) {
-    if let Some(scroll) = as_scroll(node) {
-        visit(path, scroll);
-    }
-    for (index, child) in node.children.iter_mut().enumerate() {
-        path.push(index);
-        each_scroll(child, path, visit);
-        path.pop();
-    }
-}
-
 /// `node`'s widget, if it is a scroll's.
-fn as_scroll(node: &mut Retained) -> Option<&mut ScrollWidget> {
+pub(super) fn as_scroll(node: &mut Retained) -> Option<&mut ScrollWidget> {
     let widget: &mut dyn Any = node.state.as_mut()?.as_mut();
     widget.downcast_mut::<ScrollWidget>()
 }

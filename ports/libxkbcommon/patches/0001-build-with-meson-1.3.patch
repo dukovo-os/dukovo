@@ -1,0 +1,18 @@
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+
+Lets Meson 1.3 build libxkbcommon, where 1.13.2 and later ask for 1.4:
+Ubuntu 24.04, the oldest build host, has 1.3.2. The build files use
+nothing newer than 1.3, or Meson would warn of it once they ask for 1.3.
+
+--- a/meson.build
++++ b/meson.build
+@@ -6,7 +6,7 @@
+         'c_std=c11',
+         'warning_level=3',
+     ],
+-    meson_version : '>= 1.4.0', # Released on March 2024
++    meson_version : '>= 1.3.0', # Released on November 2023
+ )
+ 
+ xkbcommon_project_version = meson.project_version().split('.')

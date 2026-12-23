@@ -14,7 +14,7 @@
 # or the GPL it is taken under the former. The release archive is
 # tcpdump's, from Ubuntu's pool, which keeps it unchanged.
 name = "tcpdump"
-version = "4.99.6"
+version = "4.99.7"
 summary = "tcpdump, which prints and saves the packets of a network"
 license = "BSD-4-Clause-Shortened AND BSD-4-Clause-UC AND BSD-4-Clause AND BSD-3-Clause AND BSD-2-Clause AND ISC AND BSD-4.3RENO AND BSD-4.3TAHOE AND LicenseRef-tcpdump-notices"
 homepage = "https://www.tcpdump.org/"
@@ -26,9 +26,9 @@ image = [
 ]
 
 [source]
-url = "https://archive.ubuntu.com/ubuntu/pool/main/t/tcpdump/tcpdump_4.99.6.orig.tar.xz"
-sha256 = "40a8cefd45f0d2a06827e6658efb830d484868c449ad80f7efb33516af44f3da"
+url = "https://archive.ubuntu.com/ubuntu/pool/main/t/tcpdump/tcpdump_4.99.7.orig.tar.xz"
+sha256 = "39675dfa06fb0e99be8da5d4a1784acbaab58ae0870231d956ff7870cb99eec1"
 
 [upstream]
 git = "https://github.com/the-tcpdump-group/tcpdump.git"
-tag = "tcpdump-4.99.6"
+tag = "tcpdump-4.99.7"

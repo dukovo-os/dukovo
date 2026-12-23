@@ -866,6 +866,10 @@ impl<K: Clone + PartialEq + From<String> + 'static> AnyWidget for TokenWidget<K>
         if self.shown.available { Focus::Stop } else { Focus::None }
     }
 
+    fn wants_window(&self) -> bool {
+        true
+    }
+
     fn surface(&self) -> Option<Surface> {
         let name = label_message(&*self.kind.shown.command);
         self.suggesting.surface(name, self.size.width, self.rtl)

@@ -340,9 +340,12 @@ impl Link {
     /// takes it.
     fn present_here(&mut self) -> Result<(), PlatformError> {
         let told = &self.told;
-        let (_, _, shm) = told.windowing()?;
+        let (compositor, _, shm) = told.windowing()?;
+        let whole = compositor.create_region(&self.queue.handle(), ());
+        whole.add(0, 0, i32::MAX, i32::MAX);
         let offered = Offered {
             shm: shm.clone(),
+            whole,
             single_pixels: told.single_pixels.clone(),
             presentation: told
                 .presentation

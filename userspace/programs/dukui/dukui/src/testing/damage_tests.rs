@@ -110,6 +110,13 @@ impl Drawn {
 }
 
 #[test]
+fn an_app_s_window_says_that_it_covers_all_under_it() {
+    let sign = Drawn::new();
+    assert!(sign.rig.covers());
+    assert!(sign.rig.shown().iter().all(|pixel| pixel >> 24 == 0xff));
+}
+
+#[test]
 fn a_typed_letter_draws_the_places_that_it_changes() {
     let whole = u64::from(SIZE.0) * u64::from(SIZE.1);
     let mut sign = Drawn::new();

@@ -149,7 +149,7 @@ impl Error {
     }
 
     /// The message is longer than the `most` bytes that are taken.
-    pub(crate) fn too_long(most: usize) -> Error {
+    pub fn too_long(most: usize) -> Error {
         Error::invalid(format!("the message is longer than {most} bytes"))
     }
 
@@ -297,14 +297,18 @@ fn message(value: Value) -> Result<Message, Refused> {
 }
 
 /// The answer to the request `id`: its result, or why there is none.
-/// With no ID, the answer to bytes no request could be read from, whose
-/// `id` is null, as JSON-RPC has it.
+/// With no ID, the answer to bytes no request could be read from, which
+/// has no `id`: JSON-RPC would have it null, and no revision's schema of
+/// MCP lets it be.
 pub fn answer(id: Option<&Id>, outcome: Result<Value, Error>) -> Value {
-    let id = id.map_or(Value::Null, Id::json);
-    match outcome {
-        Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
-        Err(error) => json!({ "jsonrpc": "2.0", "id": id, "error": error.json() }),
+    let mut answer = match outcome {
+        Ok(result) => json!({ "jsonrpc": "2.0", "result": result }),
+        Err(error) => json!({ "jsonrpc": "2.0", "error": error.json() }),
+    };
+    if let Some(id) = id {
+        answer["id"] = id.json();
     }
+    answer
 }
 
 #[cfg(test)]
@@ -509,7 +513,6 @@ mod tests {
             answer(None, Err(Error::parse())),
             json!({
                 "jsonrpc": "2.0",
-                "id": null,
                 "error": { "code": -32700, "message": "the message is not JSON" },
             })
         );

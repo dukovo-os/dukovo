@@ -31,8 +31,11 @@ memory = "128M"
 # which it asks for a service's log and the names of the services; the
 # network, to reach the reports server; the crashes and reports it keeps,
 # its folder where it answers on a socket, and the notice the next
-# sign-in shows.
+# sign-in shows; and the firmware's tables and variables, read only, for
+# the serial numbers that a report must not hold and for a hardware
+# profile (ADR 0750).
 [permissions]
 network.outbound = true
+admin.hardware-read = true
 files.read = ["/devices/crashes", "/system/state/crash", "/system/tests", "/processes", "/system/live/log", "/system/live/spark"]
 files.read-write = ["/system/state/reports", "/system/live/reports", "/system/live/sign-in"]

@@ -5,7 +5,7 @@
 //! 0511). Dukovo's root is on a Btrfs disk, and alice signs in as the
 //! owner and runs sqlite-test, a Rust program on rusqlite and
 //! libsqlite3-sys that links the sqlite port's library, in a folder of
-//! her home. It says the library is 3.54.1, threadsafe and without
+//! her home. It says the library is 3.55.0, threadsafe and without
 //! extension loading; a rollback journal commits and a second connection
 //! counts the rows; a reader is not held up by a writer; a second writer
 //! waits for its busy timeout and gets SQLITE_BUSY; another process
@@ -41,7 +41,7 @@ pub const CASE: Case = Case {
 
 /// The lines sqlite-test prints, in order, as the screen shows them.
 const LINES: &[&str] = &[
-    "sqlite-test: linked SQLite 3.54.1, threadsafe, without extension loading",
+    "sqlite-test: linked SQLite 3.55.0, threadsafe, without extension loading",
     "sqlite-test: a rollback journal on btrfs",
     "sqlite-test: a reader is not held up by a writer",
     "sqlite-test: a second writer waits, then gets SQLITE_BUSY",

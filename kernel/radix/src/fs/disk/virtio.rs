@@ -207,7 +207,13 @@ pub fn bind(function: &Function, index: usize) -> Result<(), &'static str> {
     let volume = Volume::new(disk, 0, info).ok_or("out of memory")?;
     let device: DeviceRef =
         Arc::try_new_in(volume, HEAP.with(Flags::MAY_SLEEP)).map_err(|_| "out of memory")?;
-    register(Entry { name: name.clone(), device: device.clone(), place: None, ident: None });
+    register(Entry {
+        name: name.clone(),
+        device: device.clone(),
+        place: None,
+        transport: Some("virtio"),
+        ident: None,
+    });
     partitions(&name, &device);
     Ok(())
 }

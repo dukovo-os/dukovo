@@ -3,8 +3,9 @@
 
 //! The cards that ask the person before an AI client uses their apps, and
 //! what the system tells the service that has them shown (ADRs 1048, 1097
-//! and 1098). Dukovo has no actionsd(8) yet, so window-test stands in its
-//! place and in its command's (its `actions.rs` says what each ask does).
+//! and 1098). window-test stands in the place of actionsd(8) and of its
+//! command, so that the test says what each asks the system for, as
+//! window-test's `actions.rs` describes each ask.
 //!
 //! The first boot sets the machine up as session-sign-in's does, with
 //! nothing locking by itself, installs an app of window-test's, and makes
@@ -39,7 +40,7 @@
 
 use super::super::*;
 use super::desktop_windows::CARD_AND_TABLET;
-use super::session_prompts::{alice_in_front, rest_of_line, terminal};
+use super::session_prompts::{alice_in_front, by_hand, heard, number_after, on_the_card, terminal};
 use super::session_sign_in::{ALICE_PASSWORD, DISKS, prepare};
 use super::session_switching::alice_at_console;
 
@@ -63,19 +64,11 @@ pub const CASE: Case = Case {
 
 /// What a root shell runs to make the second slot, with the links.
 const STAND_INS: &str = "d=$(dirname /volumes/*/@system.a); subvolume snapshot $d/@system.a \
-                         $d/@system.b > /dev/null && for name in actionsd actions; do ln -s \
+                         $d/@system.b > /dev/null && for name in actionsd actions; do ln -sf \
                          ../tests/posix/window-test $d/@system.b/commands/$name || exit 1; done";
 
 /// The app's command, a script beside the program it runs.
 const APP: &str = "#!/bin/sh\\nexec $(dirname $0)/window-test notes \"$@\"\\n";
-
-/// How long a card may take to be on the screen and to take a key once the
-/// program that asked for it says so.
-const CARD_SHOWS: Duration = Duration::from_secs(3);
-
-/// How long each key of a line typed by hand has: longer than the shell
-/// takes to draw it, as two characters at once are a paste's to it.
-const KEYSTROKE: Duration = Duration::from_millis(250);
 
 fn set_up_first(vm: &mut Vm, case: &Case) -> Result<(), String> {
     // Zero is never, for lock_after and for both screens' times.
@@ -99,45 +92,6 @@ fn set_up_first(vm: &mut Vm, case: &Case) -> Result<(), String> {
     vm.press_power_button()?;
     vm.expect("spark: every service has stopped")?;
     vm.expect_exit(QEMU_EXIT_POWER_OFF)
-}
-
-/// Waits for `line` in the log, and fails at once where a stand-in says
-/// that it failed.
-fn heard(vm: &mut Vm, line: &str) -> Result<(), String> {
-    match vm.expect_first(&[line, "window-test: FAILED"])? {
-        0 => Ok(()),
-        _ => {
-            let failed = rest_of_line(vm)?;
-            Err(format!("a stand-in failed in place of \"{line}\"{failed}"))
-        }
-    }
-}
-
-/// Waits for `start` in the log, and gives the number that ends its line.
-fn number_after(vm: &mut Vm, start: &str) -> Result<u64, String> {
-    heard(vm, start)?;
-    let rest = rest_of_line(vm)?;
-    rest.parse().map_err(|_| format!("no number after \"{start}\": \"{rest}\""))
-}
-
-/// Types `line` a key at a time, as a person does, and Enter.
-fn by_hand(vm: &mut Vm, line: &str) -> Result<(), String> {
-    for key in line.chars().chain(['\n']) {
-        vm.type_text(key.encode_utf8(&mut [0; 4]))?;
-        std::thread::sleep(KEYSTROKE);
-    }
-    Ok(())
-}
-
-/// Gives the card that shows the keyboard, which is then on the button
-/// that says no, and presses `keys` there.
-fn on_the_card(vm: &mut Vm, keys: &[&str]) -> Result<(), String> {
-    std::thread::sleep(CARD_SHOWS);
-    for key in ["meta_l-a"].iter().chain(keys) {
-        vm.press(&[key])?;
-        std::thread::sleep(KEYSTROKE);
-    }
-    Ok(())
 }
 
 fn cards(vm: &mut Vm, _case: &Case) -> Result<(), String> {

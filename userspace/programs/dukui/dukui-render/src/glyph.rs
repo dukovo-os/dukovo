@@ -339,18 +339,22 @@ impl Run {
     /// grown by two pixels for rounding to the pixel grid and the LCD
     /// filter's reach.
     pub(crate) fn bounds(&self) -> Bounds {
-        let [left, top, right, bottom] = self.font.extent(self.size);
-        let mut out = Bounds::EMPTY;
-        for glyph in self.glyphs.iter() {
-            let rect = vello_common::kurbo::Rect::new(
-                f64::from(glyph.x + left) - 2.0,
-                f64::from(glyph.y + top) - 2.0,
-                f64::from(glyph.x + right) + 2.0,
-                f64::from(glyph.y + bottom) + 2.0,
-            );
-            out = out.union(Bounds::around(rect));
+        if self.glyphs.is_empty() {
+            return Bounds::EMPTY;
         }
-        out
+        // Where the glyphs begin, from the first to the last across and
+        // down: the box round them all is that of these four.
+        let from = [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY];
+        let [x0, y0, x1, y1] = self.glyphs.iter().fold(from, |[x0, y0, x1, y1], glyph| {
+            [x0.min(glyph.x), y0.min(glyph.y), x1.max(glyph.x), y1.max(glyph.y)]
+        });
+        let [left, top, right, bottom] = self.font.extent(self.size);
+        Bounds::around(vello_common::kurbo::Rect::new(
+            f64::from(x0 + left) - 2.0,
+            f64::from(y0 + top) - 2.0,
+            f64::from(x1 + right) + 2.0,
+            f64::from(y1 + bottom) + 2.0,
+        ))
     }
 }
 

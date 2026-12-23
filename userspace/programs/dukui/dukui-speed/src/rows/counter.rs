@@ -14,9 +14,12 @@ use super::start::{self, FIRST_FRAME, REST};
 use super::{Asks, Pace, Play, Row, Step, Way, rest};
 use crate::machine;
 use crate::report::{Amount, Report};
-use crate::stage::{Program, Stage};
+use crate::stage::{Place, Program, Stage};
 
 const PROGRAM: Program = Program { file: "speed-counter", app_id: COUNTER };
+
+/// How often the pointer moves before the row rests.
+const MOVES: u32 = 50;
 
 pub(super) const ROWS: &[Row] = &[
     Row {
@@ -28,10 +31,20 @@ pub(super) const ROWS: &[Row] = &[
         name: "hover",
         about: "the pointer moves from one button to another, whose glow comes and goes",
         play: Play::Steps {
-            counted: Some(Pace::counted(50)),
+            counted: Some(Pace::counted(MOVES)),
             timed: Some(Pace::timed(200)),
             wire: Some(Asks::Input(Input::Motion)),
             set: hover,
+        },
+    },
+    Row {
+        name: "tips",
+        about: "the pointer moves from one button to another, whose tips follow at once",
+        play: Play::Steps {
+            counted: Some(Pace::counted(MOVES)),
+            timed: None,
+            wire: None,
+            set: tips,
         },
     },
     Row {
@@ -50,10 +63,26 @@ fn start(stage: &mut Stage, way: Way, report: &mut Report) -> Result<(), String>
     start::measure(stage, way, report, PROGRAM, &[], &FIRST_FRAME)
 }
 
-fn hover(stage: &mut Stage) -> Result<Step, String> {
+/// Opens the counter and finds its two buttons.
+fn buttons(stage: &mut Stage) -> Result<(u32, [Place; 2]), String> {
     let window = stage.open(PROGRAM, &[])?;
-    let places =
-        [stage.find(window, "button", "Decrement")?, stage.find(window, "button", "Increment")?];
+    let decrement = stage.find(window, "button", "Decrement")?;
+    Ok((window, [decrement, stage.find(window, "button", "Increment")?]))
+}
+
+/// The row rests with the pointer on the count, which has no tip: a button's
+/// would show there, and the next button's at once.
+fn hover(stage: &mut Stage) -> Result<Step, String> {
+    let (window, places) = buttons(stage)?;
+    let count = stage.find(window, "heading", "Count: 0")?;
+    Ok(Box::new(move |stage, number| {
+        let rests = number % MOVES == MOVES - 1;
+        stage.point(if rests { count } else { places[number as usize % places.len()] })
+    }))
+}
+
+fn tips(stage: &mut Stage) -> Result<Step, String> {
+    let (_, places) = buttons(stage)?;
     Ok(Box::new(move |stage, number| stage.point(places[number as usize % places.len()])))
 }
 

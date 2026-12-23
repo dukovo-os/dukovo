@@ -44,7 +44,7 @@ use std::ffi::CString;
 use std::os::fd::{OwnedFd, RawFd};
 use std::sync::Arc;
 
-use display::screen_link::{Says, Verdict, WITHIN_MOST_MS, WORDS_MAX, is_id};
+use display::screen_link::{Behind, Says, Verdict, WITHIN_MOST_MS, WORDS_MAX, is_id};
 use smithay::reexports::wayland_server::backend::protocol::{Argument, Message};
 use smithay::reexports::wayland_server::backend::{ClientId, Handle, ObjectData, ObjectId};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
@@ -316,18 +316,29 @@ impl Sessions {
         })
     }
 
-    /// Asks what the account's managers allow AI clients. Returns the
-    /// number sessiond answers with.
-    pub fn ask_rule(&mut self) -> u32 {
+    /// Asks what the account's managers allow AI clients, or, with its
+    /// name, the client `client`. Returns the number sessiond answers
+    /// with.
+    pub fn ask_rule(&mut self, client: &str) -> u32 {
         let serial = self.next_number();
-        self.says.push(Says::AiActions(serial));
+        self.says.push(Says::AiActions(serial, client_name(client)));
         serial
+    }
+
+    /// Answers sessiond's question `serial`: the app is called `app`, and
+    /// `client` is the AI client that may be behind what it asks.
+    pub fn who_asked(&mut self, serial: u32, app: String, client: Option<Behind>) {
+        self.says.push(Says::WhoAsked { serial, app, client });
+    }
+
+    /// The person wants to see the log of what AI clients did.
+    pub fn open_log(&mut self) {
+        self.says.push(Says::ActionsLog);
     }
 
     /// The person would have a manager allow the AI client `name`.
     pub fn ask_manager(&mut self, name: &str) {
-        let name = &name[..name.floor_char_boundary(WORDS_MAX)];
-        self.says.push(Says::AskManager(name.to_owned()));
+        self.says.push(Says::AskManager(client_name(name)));
     }
 
     /// What sessiond is to be told, since this was last asked.
@@ -534,6 +545,13 @@ impl Sessions {
     }
 }
 
+/// A client's name as the link carries it. The ask for a manager's yes
+/// and the question whether one said it name the client by this, so that
+/// both mean the same one.
+fn client_name(name: &str) -> String {
+    name[..name.floor_char_boundary(WORDS_MAX)].to_owned()
+}
+
 /// The name in the text of `/processes/N/status`, a program's file
 /// name.
 fn name_in(status: &[u8]) -> Option<String> {
@@ -544,7 +562,9 @@ fn name_in(status: &[u8]) -> Option<String> {
 
 /// What an app of the bundle `id` is called: the last part of the ID,
 /// as `notes` of `org.example.notes`, or the whole ID if that is empty.
-fn app_of_bundle(id: &str) -> String {
+pub fn app_of_bundle(id: &str) -> String {
+    // A version line is of the bundle, not of its name.
+    let id = id.split_once('@').map_or(id, |(id, _)| id);
     id.rsplit('.').next().filter(|last| !last.is_empty()).unwrap_or(id).to_owned()
 }
 

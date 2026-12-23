@@ -984,6 +984,12 @@ impl XdgShellHandler for Shell {
         self.changed.windows = true;
     }
 
+    /// What was under it shows again, also where its program changes
+    /// nothing else with it.
+    fn popup_destroyed(&mut self, _surface: PopupSurface) {
+        self.changed.windows = true;
+    }
+
     fn parent_changed(&mut self, surface: ToplevelSurface) {
         let Some(window) = self.window(&surface) else { return };
         let parent = self.parent_of(&surface);

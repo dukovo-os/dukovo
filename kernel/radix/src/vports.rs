@@ -100,7 +100,10 @@ pub fn bind(function: &Function) {
     let address = function.address();
     match try_bind(function) {
         Ok(()) => crate::fs::disk::set_driver(address, "radix-virtio"),
-        Err(why) => warn!("Ports: could not set up the virtio console at {address}: {why}"),
+        Err(why) => {
+            crate::fs::disk::set_failure(address, "radix-virtio", &why);
+            warn!("Ports: could not set up the virtio console at {address}: {why}");
+        }
     }
 }
 

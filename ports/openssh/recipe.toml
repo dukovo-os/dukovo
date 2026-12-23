@@ -16,7 +16,7 @@
 # from which its configure script is made, as the release archive comes
 # from a host the build machine may not reach.
 name = "openssh"
-version = "10.6p1"
+version = "10.6p2"
 summary = "OpenSSH's client: ssh, scp, sftp, ssh-agent and ssh-keygen; and sftp-server, for sshd(8)"
 license = "SSH-OpenSSH AND SSH-short AND BSD-2-Clause AND BSD-3-Clause AND ISC AND ssh-keyscan AND snprintf AND X11-distribute-modifications-variant AND LicenseRef-IBM-base64 AND LicenseRef-OpenSSH-public-domain AND (MIT OR Apache-2.0)"
 homepage = "https://www.openssh.com/portable.html"
@@ -25,5 +25,5 @@ notices = ["LICENCE"]
 
 [source]
 git = "https://github.com/openssh/openssh-portable.git"
-commit = "a8c72b842423f0774f542d3c2197247c3dd28d74"
-tag = "V_10_6_P1"
+commit = "d449e662b6b8b8cb20e852d8084c269af1c5e8f1"
+tag = "V_10_6_P2"

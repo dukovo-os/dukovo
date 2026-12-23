@@ -762,20 +762,29 @@ person's apps through *actionsd*, a service of the session. In a screen
 session windowd holds the socket AI clients connect to, *actions-0*, which
 authd bound beside the desktop's own. When a client connects and no
 actionsd runs, windowd asks *sessiond*(8) for what the service needs and
-starts _/system/commands/actionsd_, at most 3 times a minute. Dukovo has
-no program of that name yet, so nothing answers there, and no client acts.
+starts _/system/commands/actionsd_ (*actionsd*(8)), at most 3 times a
+minute.
 
 actionsd is started with one argument, the numbers of four descriptors
 with commas between them: that socket; the folder in which it keeps what
 it knows of the person, _/system/state/actionsd/_*uid*; a connection to
 *bundled*(8) that authd opened for the person; and its connection to this
 desktop, the only one *dukovo_consent_v1* is offered on. It ends when the
-connection to bundled does, and is started again for the next client.
+connection to bundled does, and is started again for the next client. As
+the desktop ends, windowd ends its own connection to actionsd, which writes
+what changed and ends; one that has not after a second is killed.
 
 Through that protocol actionsd has windowd ask the person (*CARDS*), start
 an app of the person's, whose windows open behind the one in front, and
 say whether the person pressed Enter in a terminal (*THE PERSON'S
-TYPING*).
+TYPING*). It also says what the person's managers allow a client, which
+windowd asks *sessiond*(8).
+
+When an app asks for an administrator's rights in a screen session,
+sessiond asks windowd which client may be behind it (*sessiond*(8),
+*who-asks*). windowd asks actionsd, and answers with what it calls the
+app and with the client actionsd names, if it names one. With no actionsd
+there, or one that ends, the answer is that no client is.
 
 While a client acts, windowd shows its name (ADR 1049): on the title bar
 of each window it acts in, after the title or over the end of the part the
@@ -798,7 +807,10 @@ A press on any of these marks, or Super+A while no card shows, opens the
 list of the clients and what each does now, and puts it away again. A press
 on a title bar's mark reaches no program. The list opens at its first row,
 and the arrow keys, Page Up, Page Down, Home, End, the wheel and a drag
-scroll it. *Open the actions log* asks actionsd to show what clients did.
+scroll it. *Open the actions log* shows what clients did: windowd asks
+*sessiond*(8), which has *authd*(8) start *terminal*(1) as the person,
+as for Ctrl+Alt+T, with *actions log --wait* in the shell's place
+(*actions*(1)). The row is there while actionsd runs.
 
 # THE PERSON'S TYPING
 

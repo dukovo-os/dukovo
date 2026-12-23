@@ -603,6 +603,11 @@ where
         self.shell.sessions.due()
     }
 
+    /// The person's languages, as language tags, the most wanted first.
+    pub fn languages(&self) -> Vec<String> {
+        self.shell.appearance.languages()
+    }
+
     /// What sessiond is to be told of the programs' session objects
     /// and the sign-out, since this was last asked.
     pub fn take_says(&mut self) -> Vec<Says> {
@@ -1214,6 +1219,12 @@ where
         self.clients.take_in_started(&self.display, stream, who, serves)
     }
 
+    /// The desktop ends, which the program windowd started that `serves`
+    /// as this reads from its connection.
+    pub fn hang_up(&self, serves: Serves) {
+        self.clients.hang_up(serves);
+    }
+
     /// What the screen reader asked to have said, and the text screen
     /// it last sent whole for a braille display, since this was last
     /// asked.
@@ -1651,6 +1662,13 @@ where
     /// account's managers allow AI clients.
     pub fn ai_rule(&mut self, serial: u32, rule: AiRule) {
         self.shell.consents.rule(serial, rule);
+    }
+
+    /// sessiond asks, as its question `serial`, which AI client had the app
+    /// of the bundle `app` ask for an administrator's rights.
+    pub fn who_asks(&mut self, serial: u32, app: &str) {
+        let Shell { consents, sessions, .. } = &mut self.shell;
+        consents.who_asks(sessions, serial, app);
     }
 
     /// A key that counts went down or up at `time_ns`. While a screen

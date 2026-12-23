@@ -541,6 +541,7 @@ impl Told {
             damage: frame.damage,
             configure: None,
             scale: window.scale(),
+            covers: false,
         };
         if let Some(color) = one_color(frame.pixels)
             && presenter.commit_color(id, color, (width, height), &commit)?

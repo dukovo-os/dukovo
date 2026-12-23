@@ -1,0 +1,79 @@
+SPDX-FileCopyrightText: 2001-present Python Software Foundation
+SPDX-License-Identifier: Python-2.0
+
+Commit e79b33bf3427390b8b1532463d18001a08f23c39 of CPython's 3.12
+branch, which fixes CVE-2026-116566. socket.getaddrinfo() passes a host
+or a port with a null byte in it to the C library, which reads up to
+that byte: a name that a program checked whole is looked up cut short.
+The patch refuses both with a ValueError. 3.12.16 does not hold the fix.
+
+From: Seth Larson <seth@python.org>
+Date: Wed, 9 Dec 2026 08:00:51 -0600
+Subject: [3.12] gh-160898: Reject null bytes in `socket.getaddrinfo()` host
+ and port (GH-160899) (#160975)
+---
+ Modules/socketmodule.c | 20 +++++++++++++++++---
+ 1 file changed, 17 insertions(+), 3 deletions(-)
+
+diff --git a/Modules/socketmodule.c b/Modules/socketmodule.c
+index 27afd73..dfa34e3 100644
+--- a/Modules/socketmodule.c
++++ b/Modules/socketmodule.c
+@@ -6746,6 +6746,7 @@ socket_getaddrinfo(PyObject *self, PyObject *args, PyObject* kwargs)
+     PyObject *pobj = (PyObject *)NULL;
+     PyObject *pstr = NULL;
+     const char *hptr, *pptr;
++    Py_ssize_t hlen = 0, plen = 0;
+     int family, socktype, protocol, flags;
+     int error;
+     PyObject *all = (PyObject *)NULL;
+@@ -6766,33 +6767,46 @@ socket_getaddrinfo(PyObject *self, PyObject *args, PyObject* kwargs)
+             return NULL;
+         assert(PyBytes_Check(idna));
+         hptr = PyBytes_AS_STRING(idna);
++        hlen = PyBytes_GET_SIZE(idna);
+     } else if (PyBytes_Check(hobj)) {
+-        hptr = PyBytes_AsString(hobj);
++        hptr = PyBytes_AS_STRING(hobj);
++        hlen = PyBytes_GET_SIZE(hobj);
+     } else {
+         PyErr_SetString(PyExc_TypeError,
+                         "getaddrinfo() argument 1 must be string or None");
+         return NULL;
+     }
++    if (hptr != NULL && strlen(hptr) != (size_t)hlen) {
++        PyErr_SetString(PyExc_ValueError,
++                        "getaddrinfo() host must not contain null characters");
++        goto err;
++    }
+     if (PyLong_CheckExact(pobj)) {
+         pstr = PyObject_Str(pobj);
+         if (pstr == NULL)
+             goto err;
+         assert(PyUnicode_Check(pstr));
+-        pptr = PyUnicode_AsUTF8(pstr);
++        pptr = PyUnicode_AsUTF8AndSize(pstr, &plen);
+         if (pptr == NULL)
+             goto err;
+     } else if (PyUnicode_Check(pobj)) {
+-        pptr = PyUnicode_AsUTF8(pobj);
++        pptr = PyUnicode_AsUTF8AndSize(pobj, &plen);
+         if (pptr == NULL)
+             goto err;
+     } else if (PyBytes_Check(pobj)) {
+         pptr = PyBytes_AS_STRING(pobj);
++        plen = PyBytes_GET_SIZE(pobj);
+     } else if (pobj == Py_None) {
+         pptr = (char *)NULL;
+     } else {
+         PyErr_SetString(PyExc_OSError, "Int or String expected");
+         goto err;
+     }
++    if (pptr != NULL && strlen(pptr) != (size_t)plen) {
++        PyErr_SetString(PyExc_ValueError,
++                        "getaddrinfo() port must not contain null characters");
++        goto err;
++    }
+ #if defined(__APPLE__) && defined(AI_NUMERICSERV)
+     if ((flags & AI_NUMERICSERV) && (pptr == NULL || (pptr[0] == '0' && pptr[1] == 0))) {
+         /* On OSX up to at least OSX 10.8 getaddrinfo crashes

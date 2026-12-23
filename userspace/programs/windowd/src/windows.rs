@@ -52,7 +52,7 @@ use window_frame::draw::FADE_NS;
 use window_frame::letters::Letters;
 use window_frame::pill::Who;
 use window_frame::{
-    Bar, Beneath, Button, Edge, Layout, Lit, Look, Margins, Part, Rect, Shape, Theme, Zoom,
+    Bar, Beneath, Button, Canvas, Edge, Layout, Lit, Look, Margins, Part, Rect, Shape, Theme, Zoom,
 };
 
 use desks::{Desks, Row};
@@ -697,21 +697,24 @@ impl Framed {
         let framed = before.is_some_and(|shown| {
             shown.zoom == zoom && shown.drawn == layout && shown.active == active
         });
-        let titled = before.is_some_and(|shown| {
-            shown.title == self.title
-                && shown.acting == self.acting
+        let titled = before.is_some_and(|shown| shown.title == self.title);
+        let beside_as_before = before.is_some_and(|shown| {
+            shown.acting == self.acting
                 && shown.edited == edited
                 && shown.lit == lit
                 && shown.pressed == pressed
         });
-        if framed && titled {
+        if framed && titled && beside_as_before {
             return false;
         }
+        let anew = match (framed, beside_as_before) {
+            (false, _) => Anew::Frame,
+            // The mark of an AI client follows the title.
+            (true, true) if acting.is_none() => Anew::Title,
+            (true, _) => Anew::Bar,
+        };
         let mark = window_frame::draw::mark_at(&theme, &*dress.letters, &layout, &look);
         (self.zoom, self.drawn) = (zoom, layout);
-        // The strip with the title bar is the first: the others show
-        // neither the title, nor the mark beside it, nor a button.
-        let top_alone = framed;
         // What lay beneath the strips of a frame of glass lies there
         // until it is looked at again ([`Windows::glaze`]), unless the
         // strips are others now.
@@ -719,7 +722,7 @@ impl Framed {
             self.beneath.clear();
         }
         let pictures = (&mut self.strips, self.beneath.as_slice());
-        draw_strips(pictures, zoom, &theme, &*dress.letters, &layout, &look, top_alone);
+        draw_strips(pictures, zoom, &theme, &*dress.letters, &layout, &look, anew);
         if !framed {
             self.draw_under(&theme, active);
             let look = Look {
@@ -764,7 +767,7 @@ impl Framed {
             pressed: shown.pressed,
         };
         let pictures = (&mut self.strips, self.beneath.as_slice());
-        draw_strips(pictures, zoom, &theme, &*dress.letters, &shown.drawn, &look, false);
+        draw_strips(pictures, zoom, &theme, &*dress.letters, &shown.drawn, &look, Anew::Frame);
         self.draw_under(&theme, active);
     }
 
@@ -792,11 +795,22 @@ impl Framed {
     }
 }
 
+/// How much of a frame looks different from what its strips show.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Anew {
+    Frame,
+    /// Its title bar alone, which is in the first strip: the others show
+    /// neither the title, nor the mark beside it, nor a button.
+    Bar,
+    /// The title alone.
+    Title,
+}
+
 /// Draws the strips of the frame of `layout` as `look` has it, each a
 /// picture of `strips` for a screen at `zoom`, from `theme`, the theme
 /// in that screen's pixels: over what lies beneath it, for a frame of
-/// glass of which that is known. The first strip alone is drawn for
-/// `top_alone`.
+/// glass of which that is known. What stays as it was drawn before, by
+/// `anew`, is not drawn again.
 fn draw_strips(
     (strips, beneath): (&mut Vec<Picture>, &[Beneath]),
     zoom: Zoom,
@@ -804,20 +818,26 @@ fn draw_strips(
     letters: &dyn Letters,
     layout: &Layout,
     look: &Look<'_>,
-    top_alone: bool,
+    anew: Anew,
 ) {
     let rects = layout.strips();
     strips.resize_with(rects.len(), Picture::default);
     for (at, (strip, rect)) in strips.iter_mut().zip(rects).enumerate() {
-        if top_alone && at > 0 {
-            continue;
-        }
-        strip.draw(zoom, rect, |canvas| match beneath.get(at) {
+        let draw = |canvas: &mut Canvas<'_>| match beneath.get(at) {
             Some(beneath) => {
                 window_frame::draw::frame_over(theme, letters, layout, look, beneath, canvas);
             }
             None => window_frame::draw::frame(theme, letters, layout, look, canvas),
-        });
+        };
+        match (at, anew) {
+            (_, Anew::Frame) | (0, Anew::Bar) => strip.draw(zoom, rect, draw),
+            (0, Anew::Title) => {
+                if let Some(part) = window_frame::draw::title_part(theme, layout) {
+                    strip.draw_part(part, draw);
+                }
+            }
+            (_, Anew::Bar | Anew::Title) => {}
+        }
     }
 }
 

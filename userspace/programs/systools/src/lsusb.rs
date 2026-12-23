@@ -70,9 +70,13 @@ pub(crate) struct Device {
     pub(crate) ports: Vec<u8>,
     pub(crate) vendor: u16,
     pub(crate) product: u16,
+    /// The class of the whole device; 0 when each interface has its own.
+    pub(crate) class: u8,
     pub(crate) speed: String,
     /// A hub's ports.
     pub(crate) hub_ports: u8,
+    /// Whether it can be removed from its port, if the port or hub says.
+    pub(crate) removable: Option<bool>,
     /// Its own strings.
     pub(crate) manufacturer: Option<String>,
     pub(crate) name: Option<String>,
@@ -152,8 +156,14 @@ pub(crate) fn read_devices(dir: &Path) -> io::Result<(Vec<RootHub>, Vec<Device>)
                     ports,
                     vendor,
                     product,
+                    class: read_hex(&path, "bDeviceClass").unwrap_or(0) as u8,
                     speed: read(&path, "speed").unwrap_or_default(),
                     hub_ports: read_decimal(&path, "maxchild").unwrap_or(0),
+                    removable: match read(&path, "removable").as_deref() {
+                        Some("removable") => Some(true),
+                        Some("fixed") => Some(false),
+                        _ => None,
+                    },
                     manufacturer: read(&path, "manufacturer"),
                     name: read(&path, "product"),
                     interfaces: Vec::new(),
@@ -474,6 +484,9 @@ HID 00  Undefined
         device("1-1.2", "3", "046d", "c52b", "12");
         device("1-1.4", "5", "32ac", "9999", "480");
         write("1-1.4", &[("manufacturer", "Framework"), ("product", "HDMI Expansion Card")]);
+        write("1-1.2", &[("removable", "fixed")]);
+        write("1-1.4", &[("removable", "removable")]);
+        write("1-3", &[("removable", "unknown")]);
         device("1-3", "4", "0781", "5581", "5000");
         let interface = |name: &str, number: &str, class: &str, driver: Option<&str>| {
             write(name, &[("bInterfaceNumber", number), ("bInterfaceClass", class)]);
@@ -524,6 +537,9 @@ HID 00  Undefined
              |__ Port 004: Dev 005, If 0, Class=[unknown], Driver=[none], 480M\n    \
              |__ Port 003: Dev 004, If 0, Class=Mass Storage, Driver=uas, 5000M\n"
         );
+        let (_, devices) = read_devices(&dir).unwrap();
+        let removable: Vec<_> = devices.iter().map(|d| d.removable).collect();
+        assert_eq!(removable, [None, Some(false), None, Some(true)]);
         // Without the database: the devices' own strings.
         let mut out = Vec::new();
         run(&dir, &dir.join("none"), false, &Filter::default(), &mut out).unwrap();
@@ -559,8 +575,10 @@ HID 00  Undefined
             ports: vec![1],
             vendor,
             product,
+            class: 0,
             speed: "12".into(),
             hub_ports: 0,
+            removable: None,
             manufacturer: None,
             name: None,
             interfaces: Vec::new(),

@@ -631,6 +631,16 @@ pub fn mark_at(
     })
 }
 
+/// The part of the frame of `layout` that another title changes, where no
+/// AI client is named beside it: the title's room, and around it as far
+/// as a letter reaches past its own column and its shadow past the letter.
+/// None on a shared bar, whose title the program shows.
+pub fn title_part(theme: &Theme, layout: &Layout) -> Option<Rect> {
+    let shadow = theme.pane.map_or(0, |pane| 2 * pane.title_halo);
+    (layout.shape.framed() && layout.bar == Bar::Full)
+        .then(|| layout.title.grown(shadow.max(theme.title_gap)))
+}
+
 /// What every frame has over its box: the ring and the line around
 /// the content, the icon or the shield, the title, and the buttons.
 fn furnish(
@@ -829,6 +839,41 @@ pub(crate) mod tests {
         let index = ((y - rect.y) * rect.w + (x - rect.x)) as usize * PIXEL;
         let [blue, green, red, cover] = pixels[index..index + PIXEL].try_into().unwrap();
         [red, green, blue, cover]
+    }
+
+    #[test]
+    fn another_title_changes_nothing_outside_its_part() {
+        let source = crate::theme::Source::built_in();
+        let chosen = source.chosen(crate::theme::Scheme::Dark, None, None);
+        let glass = source.theme(crate::theme::Chosen { glass: true, ..chosen });
+        for (theme, zoom) in
+            [(Theme::basic(), 1.0), (Theme::basic(), 1.5), (glass, 1.0), (glass, 2.0)]
+        {
+            let theme = theme.zoomed(Zoom::of(zoom).unwrap());
+            let layout = Layout::of(&theme, (900, 90), Shape::Normal, Bar::Full, None);
+            let (bounds, part) = (layout.bounds(), title_part(&theme, &layout).unwrap());
+            for (active, elevated) in [(true, false), (false, false), (true, true)] {
+                let of = |title: &str| {
+                    let look = Look { title, active, elevated, ..PLAIN };
+                    let mut pixels = vec![0; Canvas::bytes_of(&bounds)];
+                    let canvas = &mut Canvas::over(bounds, &mut pixels);
+                    frame(&theme, &Fixed::new(), &layout, &look, canvas);
+                    pixels
+                };
+                let (none, long) = (of(""), of(&"Wide title j".repeat(9)));
+                let changed = none.as_chunks::<PIXEL>().0.iter().zip(long.as_chunks::<PIXEL>().0);
+                let places =
+                    changed.enumerate().filter(|(_, (old, new))| old != new).map(|(at, _)| {
+                        (bounds.x + at as i32 % bounds.w, bounds.y + at as i32 / bounds.w)
+                    });
+                let places: Vec<_> = places.collect();
+                assert!(places.len() > 100, "the title shows");
+                let outside = places.iter().find(|(x, y)| !part.contains(*x, *y));
+                assert_eq!(outside, None, "{part:?} of {:?}", layout.title);
+            }
+        }
+        let shared = Layout::of(&Theme::basic(), (400, 90), Shape::Normal, Bar::Shared, None);
+        assert_eq!(title_part(&Theme::basic(), &shared), None);
     }
 
     fn rgb(value: u32) -> [u8; 4] {

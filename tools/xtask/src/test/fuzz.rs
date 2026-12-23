@@ -7,8 +7,10 @@
 //! the boot manager's readers of the EFI system partition and of a startup
 //! image (ADR 0960), and the readers of Secure Boot's signatures and key
 //! variables (ADR 0966), DukUI's formatting of translated messages
-//! with arguments, and the MCP server's reading of a client's messages
-//! (ADR 0692), which are in `userspace/programs/fuzz`.
+//! with arguments, the MCP server's reading of a client's messages (ADR
+//! 0692), and actionsd's reading of apps' frames and clients' arguments and
+//! the window server's of a card (ADRs 1048 and 1098), which are in
+//! `userspace/programs/fuzz`.
 //!
 //! Each target runs for `--seconds` (60 without it) on the corpus kept in
 //! `.cache/fuzz/<target>/`, which starts from the seeds in git under
@@ -30,7 +32,7 @@ use crate::{Args, Context, Ctx, Error, Result};
 
 /// The fuzz targets, each named for the file in the fuzz crate's
 /// `fuzz_targets` folder.
-pub const TARGETS: [&str; 24] = [
+pub const TARGETS: [&str; 27] = [
     "release-list",
     "tuf-root",
     "tuf-targets",
@@ -55,6 +57,9 @@ pub const TARGETS: [&str; 24] = [
     "shortcut-parse",
     "dukui-text-edit",
     "mcp-messages",
+    "actions-protocol",
+    "actions-arguments",
+    "consent-card",
 ];
 
 /// The fuzz crate, relative to the root of the tree.

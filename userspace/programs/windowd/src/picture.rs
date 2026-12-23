@@ -127,6 +127,37 @@ impl Picture {
         self.opaque = opaque;
     }
 
+    /// Draws `part` of the picture anew, as [`Picture::draw`] would: the
+    /// rest stays as it is.
+    pub fn draw_part(&mut self, part: Rect, draw: impl FnOnce(&mut Canvas<'_>)) {
+        let (rect, part) = (self.rect, part.shared(&self.rect));
+        if part.is_empty() {
+            return;
+        }
+        let mut anew = vec![0; Canvas::bytes_of(&part)];
+        draw(&mut Canvas::over(part, &mut anew));
+        let place =
+            Rectangle::new((part.x - rect.x, part.y - rect.y).into(), (part.w, part.h).into());
+        let opaque = &mut self.opaque;
+        let drawn = self.buffer.render().draw(|pixels| {
+            let (width, across) = (rect.w as usize, part.w as usize);
+            let (left, top) = ((part.x - rect.x) as usize, (part.y - rect.y) as usize);
+            let rows = pixels.as_chunks_mut::<4>().0.chunks_exact_mut(width).skip(top);
+            let mut covers_as_before = true;
+            for (row, anew) in rows.zip(anew.as_chunks::<4>().0.chunks_exact(across)) {
+                let row = &mut row[left..left + across];
+                let alike = |(old, new): (&[u8; 4], &[u8; 4])| old[3] == new[3];
+                covers_as_before &= row.iter().zip(anew).all(alike);
+                row.copy_from_slice(anew);
+            }
+            if !covers_as_before {
+                *opaque = opaque_rects(rect, pixels);
+            }
+            Ok::<_, Infallible>(vec![place])
+        });
+        let Ok(()) = drawn;
+    }
+
     /// The places of the desktop, from the corner of what the picture
     /// is a picture of, that the picture covers all of: each rectangle
     /// is as far in from the pixels it was drawn in as whole points
@@ -199,6 +230,38 @@ impl Picture {
     }
 }
 
+/// How many pixels of a row are looked at together.
+const TOGETHER: usize = 16;
+
+/// The runs of `row` whose every pixel covers all, each from a column up
+/// to another.
+fn runs_that_cover(row: &[[u8; 4]]) -> Vec<(usize, usize)> {
+    let mut runs = Vec::new();
+    let mut from = None;
+    for (at, pixels) in row.chunks(TOGETHER).enumerate() {
+        // Most of a frame is as what is left of it, where no run begins or
+        // ends.
+        let covers = |pixel: &[u8; 4]| pixel[3] == u8::MAX;
+        let as_before =
+            pixels.iter().fold(true, |all, pixel| all & (covers(pixel) == from.is_some()));
+        if as_before {
+            continue;
+        }
+        for (column, pixel) in (at * TOGETHER..).zip(pixels) {
+            match (covers(pixel), from) {
+                (true, None) => from = Some(column),
+                (false, Some(start)) => {
+                    runs.push((start, column));
+                    from = None;
+                }
+                _ => {}
+            }
+        }
+    }
+    runs.extend(from.map(|start| (start, row.len())));
+    runs
+}
+
 /// The rectangles of the plane `rect` whose every pixel covers all,
 /// from `pixels`, each blue, green, red and how much it covers, a row
 /// after another from the top. Rows that cover all in the same columns
@@ -211,23 +274,11 @@ fn opaque_rects(rect: Rect, pixels: &[u8]) -> Vec<Rect> {
     let mut done = Vec::new();
     // The rectangles whose last row is the one before.
     let mut growing: Vec<Rect> = Vec::new();
-    for (row, bytes) in pixels.chunks_exact(width * 4).enumerate() {
+    for (row, pixels) in pixels.as_chunks::<4>().0.chunks_exact(width).enumerate() {
         let y = rect.y + row as i32;
-        let mut runs = Vec::new();
-        let mut from = None;
-        for column in 0..=width {
-            let covers = column < width && bytes[column * 4 + 3] == u8::MAX;
-            match (covers, from) {
-                (true, None) => from = Some(column),
-                (false, Some(start)) => {
-                    runs.push((rect.x + start as i32, (column - start) as i32));
-                    from = None;
-                }
-                _ => {}
-            }
-        }
         let mut next = Vec::new();
-        for (x, w) in runs {
+        for (from, to) in runs_that_cover(pixels) {
+            let (x, w) = (rect.x + from as i32, (to - from) as i32);
             match growing.iter().position(|above| above.x == x && above.w == w) {
                 Some(at) => {
                     let mut above = growing.swap_remove(at);
@@ -393,6 +444,58 @@ mod tests {
         found.sort_by_key(|found| (found.y, found.x));
         // A pixel that covers 254 of 255 hides nothing entirely.
         assert_eq!(found, [Rect::new(0, 2, 2, 2), Rect::new(-1, 4, 3, 1)]);
+    }
+
+    #[test]
+    fn a_run_of_a_row_ends_where_its_last_pixel_covers_all() {
+        // Runs that begin and end at every place around the pixels that
+        // are looked at together.
+        let length = 3 * TOGETHER + 5;
+        for from in 0..length {
+            for to in from + 1..=length {
+                let row: Vec<_> = (0..length)
+                    .map(|column| [9, 9, 9, if (from..to).contains(&column) { 255 } else { 254 }])
+                    .collect();
+                assert_eq!(runs_that_cover(&row), [(from, to)]);
+            }
+        }
+        let row = [[0, 0, 0, 255], [0; 4], [0, 0, 0, 255]].repeat(TOGETHER);
+        let runs = runs_that_cover(&row);
+        assert_eq!(runs.len(), TOGETHER + 1);
+        assert!(runs.iter().all(|&(from, to)| row[from..to].iter().all(|pixel| pixel[3] == 255)));
+        assert_eq!(runs.iter().map(|(from, to)| to - from).sum::<usize>(), 2 * TOGETHER);
+        assert_eq!(runs_that_cover(&[[255; 4]; 20]), [(0, 20)]);
+        assert_eq!(runs_that_cover(&[[0; 4]; 20]), []);
+    }
+
+    #[test]
+    fn a_part_drawn_anew_leaves_the_rest_and_says_that_it_alone_changed() {
+        let rect = Rect::new(-2, -2, 8, 6);
+        let gray = window_frame::Colour::written("#808080").unwrap();
+        let filled = |canvas: &mut Canvas<'_>| canvas.fill(rect, window_frame::Colour::WHITE);
+        let anew = |canvas: &mut Canvas<'_>| canvas.fill(rect, gray);
+        let mut picture = Picture::of(Zoom::ONE, rect, filled);
+        let mut renderer = PixmanRenderer::new().unwrap();
+        let laid = |picture: &Picture, renderer: &mut PixmanRenderer| {
+            picture.laid(renderer, (10, 10).into(), 1.0).unwrap()
+        };
+        let before = laid(&picture, &mut renderer).current_commit();
+        // What of the part is outside the picture is not drawn.
+        picture.draw_part(Rect::new(3, -5, 9, 5), anew);
+        let part = Rect::new(3, -2, 3, 2);
+        let is_gray = |at: usize| part.contains(at as i32 % 8 - 2, at as i32 / 8 - 2);
+        let pixels = picture.pixels();
+        for (at, pixel) in pixels.as_chunks::<4>().0.iter().enumerate() {
+            assert_eq!(*pixel, if is_gray(at) { [128, 128, 128, 255] } else { [255; 4] });
+        }
+        assert_eq!(picture.opaque, [rect]);
+        let damage = laid(&picture, &mut renderer).damage_since(Scale::from(1.0), Some(before));
+        assert_eq!(&damage[..], [Rectangle::new((5, 0).into(), (3, 2).into())]);
+        // A part that covers less is no longer among what covers all.
+        picture.draw_part(part, |_| {});
+        let left = [Rect::new(-2, -2, 5, 2), Rect::new(-2, 0, 8, 4)];
+        assert_eq!(picture.opaque, left);
+        picture.draw_part(Rect::new(20, 20, 4, 4), |_| panic!("nothing of the picture is there"));
     }
 
     #[test]

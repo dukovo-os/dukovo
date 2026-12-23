@@ -4,8 +4,9 @@
 # The fuzz targets of the update path's parsers (ADR 0536), of linuxd's
 # netlink request parser (ADR 0621) and of the kernel's classic BPF
 # (radix-bpf: packet filters and seccomp filters, ADRs 0346 and 0623), of
-# Hull's seccomp profiles (ADR 0637) and of the MCP server's messages (ADR
-# 0692), run by `./ob test fuzz` with
+# Hull's seccomp profiles (ADR 0637), of the MCP server's messages (ADR
+# 0692), and of what actionsd(8) reads from apps and clients and writes for
+# the window server (ADRs 1048 and 1098), run by `./ob test fuzz` with
 # cargo-fuzz on the pinned nightly. They build on the host, in a workspace
 # and with a Cargo.lock of their own, apart from the programs' for Radix
 # and from their host builds.
@@ -23,9 +24,12 @@ publish = false
 cargo-fuzz = true
 
 [dependencies]
+actionsd = { path = "../actionsd" }
 authenticode = { path = "../authenticode" }
+consent = { path = "../consent" }
 dukui = { path = "../dukui/dukui", features = ["unstable-dynamic"] }
 dukui-render = { path = "../dukui/dukui-render" }
+dukui-actions-protocol = { path = "../dukui/dukui-actions-protocol" }
 dukui-text = { path = "../dukui/dukui-text", features = ["testing"] }
 fatmap = { path = "../../../boot/fatmap" }
 font-index = { path = "../font-index" }
@@ -34,6 +38,7 @@ font-index = { path = "../font-index" }
 gif = { version = "0.14.2", default-features = false, features = ["std"] }
 libfuzzer-sys = "0.4.13"
 linuxd = { path = "../linuxd" }
+manifest = { path = "../manifest", features = ["bundle"] }
 mcp = { path = "../mcp" }
 moxcms = { version = "0.9.3", default-features = false }
 png = "0.18.1"
@@ -41,7 +46,9 @@ radix-bpf = { path = "../../../kernel/lib/bpf" }
 radix-linux = { path = "../../../kernel/lib/linux" }
 ring = "0.17.14"
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.140"
+# So that a number reads back as the one that was written, which the
+# targets hold what they read to.
+serde_json = { version = "1.0.140", features = ["float_roundtrip"] }
 slots = { path = "../slots" }
 startup-image = { path = "../../../boot/startup-image", features = ["test-stub"] }
 system-release = { path = "../system-release" }
@@ -218,6 +225,27 @@ bench = false
 [[bin]]
 name = "mcp-messages"
 path = "fuzz_targets/mcp-messages.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "actions-protocol"
+path = "fuzz_targets/actions-protocol.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "actions-arguments"
+path = "fuzz_targets/actions-arguments.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "consent-card"
+path = "fuzz_targets/consent-card.rs"
 test = false
 doc = false
 bench = false

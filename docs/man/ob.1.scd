@@ -708,7 +708,8 @@ _target/userspace/_).
 	(ADR 0621), of Hull's seccomp profiles (ADR 0637), of DukUI's
 	pictures (ADR 1051) and of what its commands carry (ADR 1023), of the
 	system's font index, of DukUI's message formatting, of its shortcuts,
-	of what it pastes and of the MCP server's messages (ADR 0692), in
+	of what it pastes, of the MCP server's messages (ADR 0692) and of what
+	the service for AI clients reads and writes (ADRs 1048 and 1098), in
 	_userspace/programs/fuzz_: *release-list*, *tuf-root*, *tuf-targets*,
 	*tuf-snapshot*, *tuf-timestamp*, *rollout*, *advisories*,
 	*canary-report*, *slot-state*, *fatmap-locate* (a FAT volume of 512-byte
@@ -727,9 +728,12 @@ _target/userspace/_).
 	*fluent-args* (a Fluent file and the arguments a DukUI message is
 	formatted with), *shortcut-parse* (a command's shortcut or two-chord
 	sequence, as an app writes it), *dukui-text-edit* (DukUI's editing
-	core: keys, clicks and input method events on a text in every script)
-	and *mcp-messages* (what an AI client sends an MCP server, on a pipe
-	and as it comes over HTTPS).
+	core: keys, clicks and input method events on a text in every script),
+	*mcp-messages* (what an AI client sends an MCP server, on a pipe
+	and as it comes over HTTPS), *actions-protocol* (the frames an app and
+	*actionsd*(8) read from each other), *actions-arguments* (a tool
+	call's arguments against an action's schema) and *consent-card* (the
+	file of a card that asks the person).
 	The TUF targets feed mutated metadata through the trusted-metadata
 	update with a fixed root, so that its signature checks run; a target
 	with an encoder checks that what it reads, it writes back and reads

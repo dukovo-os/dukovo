@@ -76,6 +76,8 @@ pub struct Shown {
     /// The scale its commit named, if it was committed through the
     /// presenter.
     pub scale: Option<f64>,
+    /// Whether its commit said that every pixel is opaque.
+    pub covers: bool,
 }
 
 /// A window with no screen to be on.
@@ -836,6 +838,7 @@ impl Platform for Headless {
             pixels: frame.pixels.to_vec(),
             damage: frame.damage.to_vec(),
             scale: None,
+            covers: false,
         };
         if let Some(number) = glass.hand_over(shown, None) {
             screen.told.push_back(Event::Discarded { window, frame: number });
@@ -1035,6 +1038,7 @@ impl Presenter for HeadlessPresenter {
                 pixels: words(&glass.buffers[slot], shape.stride, shape.size),
                 damage: commit.damage.to_vec(),
                 scale: Some(commit.scale),
+                covers: commit.covers,
             };
             if let Some(number) = glass.hand_over(shown, Some(slot)) {
                 told.push_back(Event::Discarded { window, frame: number });
@@ -1065,6 +1069,7 @@ impl Presenter for HeadlessPresenter {
                 pixels,
                 damage: commit.damage.to_vec(),
                 scale: Some(commit.scale),
+                covers: commit.covers,
             };
             if let Some(number) = glass.hand_over(shown, None) {
                 told.push_back(Event::Discarded { window, frame: number });
@@ -1550,7 +1555,7 @@ mod tests {
     }
 
     fn commit(number: u64, damage: &[Rect]) -> Commit<'_> {
-        Commit { number, damage, configure: None, scale: 1.0 }
+        Commit { number, damage, configure: None, scale: 1.0, covers: false }
     }
 
     #[test]

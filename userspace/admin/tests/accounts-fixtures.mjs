@@ -80,6 +80,7 @@ export const rulesShown = (more = {}) => ({
   managers: ['alice', 'chase'],
   preset: 'balanced',
   installs: 'ask',
+  ai_actions: 'ask',
   places: ['screen'],
   hours: [],
   more_until_ms: null,

@@ -1624,6 +1624,9 @@ pub struct RulesChange {
     /// What the person installs for themselves.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub installs: Option<String>,
+    /// Whether an AI client may act for them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ai_actions: Option<String>,
     /// Where they sign in, with commas between the places.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub places: Option<String>,
@@ -1644,6 +1647,12 @@ impl Args for RulesChange {
         Field::one_of(
             "installs",
             "What the person installs for themselves: allowed, ask a manager first, or never.",
+            &["allowed", "ask", "never"],
+        )
+        .optional(),
+        Field::one_of(
+            "ai_actions",
+            "Whether an AI client may act for the person: allowed, ask a manager first, or never.",
             &["allowed", "ask", "never"],
         )
         .optional(),
@@ -1678,6 +1687,14 @@ impl Args for RulesChange {
                 why: "Installs are allowed, ask or never. Nothing was changed.".into(),
             });
         }
+        if let Some(rule) = &self.ai_actions
+            && managed::AiActions::parse(rule).is_none()
+        {
+            return Err(Bad {
+                field: "ai_actions",
+                why: "AI clients are allowed, ask or never. Nothing was changed.".into(),
+            });
+        }
         if let Some(more) = self.more
             && !(0..=i64::from(MORE_MAX)).contains(&more)
         {
@@ -1688,14 +1705,15 @@ impl Args for RulesChange {
         }
         if self.preset.is_none()
             && self.installs.is_none()
+            && self.ai_actions.is_none()
             && self.places.is_none()
             && self.hours.is_none()
             && self.more.is_none()
         {
             return Err(Bad {
                 field: "installs",
-                why: "Say what to change: preset, installs, places, hours or more. Nothing was \
-                      changed."
+                why: "Say what to change: preset, installs, AI clients, places, hours or more. \
+                      Nothing was changed."
                     .into(),
             });
         }
@@ -1703,8 +1721,8 @@ impl Args for RulesChange {
     }
 }
 
-/// `user rules [--preset PRESET] [--installs RULE] [--places PLACES]
-/// [--hours WINDOW]... [--no-hours] [--more MINUTES] NAME`: changes a
+/// `user rules [--preset PRESET] [--installs RULE] [--ai-actions RULE]
+/// [--places PLACES] [--hours WINDOW]... [--no-hours] [--more MINUTES] NAME`: changes a
 /// managed account's rules.
 ///
 /// It has no probe, for the reason [`Manage`] gives: it always did
@@ -1729,6 +1747,9 @@ impl Action for RulesSet {
         }
         if let Some(installs) = &args.installs {
             argv.extend(["--installs".to_string(), installs.clone()]);
+        }
+        if let Some(rule) = &args.ai_actions {
+            argv.extend(["--ai-actions".to_string(), rule.clone()]);
         }
         if let Some(places) = &args.places {
             argv.extend(["--places".to_string(), places.clone()]);
@@ -1760,6 +1781,7 @@ impl Action for RulesSet {
                 name: "lab-made".into(),
                 preset: None,
                 installs: Some("never".into()),
+                ai_actions: Some("never".into()),
                 places: Some("screen,ssh".into()),
                 hours: Some("mon-fri 07:00-20:00;sat,sun 08:00-12:00".into()),
                 more: None,
@@ -1767,6 +1789,7 @@ impl Action for RulesSet {
             bad: vec![
                 json!({ "name": "lab-made" }),
                 with(json!({ "installs": "sometimes" })),
+                with(json!({ "ai_actions": "sometimes" })),
                 with(json!({ "places": "kitchen" })),
                 with(json!({ "places": "" })),
                 with(json!({ "hours": "mon-fri 20:00-07:00" })),
@@ -2879,7 +2902,7 @@ mod tests {
         );
         let whole = set
             .prepare(json!({
-                "name": "sam", "preset": "light", "installs": "never",
+                "name": "sam", "preset": "light", "installs": "never", "ai_actions": "ask",
                 "places": "screen,ssh,shares",
                 "hours": "mon-fri 07:00-20:00; sat,sun 08:00-12:00", "more": 30
             }))
@@ -2893,6 +2916,8 @@ mod tests {
                 "light",
                 "--installs",
                 "never",
+                "--ai-actions",
+                "ask",
                 "--places",
                 "screen,ssh,shares",
                 "--hours",
@@ -2914,8 +2939,8 @@ mod tests {
             (
                 Kind::BadValue,
                 Some("installs"),
-                "Say what to change: preset, installs, places, hours or more. Nothing was \
-                 changed."
+                "Say what to change: preset, installs, AI clients, places, hours or more. Nothing \
+                 was changed."
                     .to_string()
             )
         );

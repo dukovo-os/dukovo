@@ -7,6 +7,7 @@
 
 use std::io;
 use std::os::fd::{AsRawFd, OwnedFd};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use sysapi::memory::MemoryFile;
@@ -49,8 +50,14 @@ pub enum Told {
         /// What the person's managers allow.
         rule: Rule,
     },
-    /// The person wants to see the log.
-    OpenLog,
+    /// An app asks for an administrator's rights: [`Consent::who_asked`]
+    /// is to answer.
+    WhoAsks {
+        /// The serial that the answer carries.
+        serial: u32,
+        /// The app's bundle ID.
+        app: String,
+    },
 }
 
 /// What the window server told of one card.
@@ -67,23 +74,27 @@ pub enum CardTold {
     },
 }
 
-/// What an object heard since it was last asked.
+/// What an object heard since it was last asked, each with its place among
+/// all that a [`Consent`] and its cards heard.
 #[derive(Debug)]
-struct Hears<T>(Mutex<Vec<T>>);
-
-impl<T> Default for Hears<T> {
-    fn default() -> Hears<T> {
-        Hears(Mutex::new(Vec::new()))
-    }
+struct Hears<T> {
+    told: Mutex<Vec<(u64, T)>>,
+    /// How many things they all heard.
+    count: Arc<AtomicU64>,
 }
 
 impl<T> Hears<T> {
-    fn push(&self, told: Option<T>) {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).extend(told);
+    fn new(count: Arc<AtomicU64>) -> Hears<T> {
+        Hears { told: Mutex::new(Vec::new()), count }
     }
 
-    fn take(&self) -> Vec<T> {
-        core::mem::take(&mut *self.0.lock().unwrap_or_else(PoisonError::into_inner))
+    fn push(&self, told: Option<T>) {
+        let told = told.map(|told| (self.count.fetch_add(1, Ordering::Relaxed), told));
+        self.told.lock().unwrap_or_else(PoisonError::into_inner).extend(told);
+    }
+
+    fn take(&self) -> Vec<(u64, T)> {
+        core::mem::take(&mut *self.told.lock().unwrap_or_else(PoisonError::into_inner))
     }
 }
 
@@ -131,7 +142,9 @@ impl ObjectData for Hears<Told> {
             (RULE, &[Argument::Uint(serial), Argument::Uint(rule)]) => {
                 Some(Told::Rule { serial, rule: Rule::of(rule) })
             }
-            (OPEN_LOG, []) => Some(Told::OpenLog),
+            (WHO_ASKS, [Argument::Uint(serial), Argument::Str(Some(app))]) => {
+                Some(Told::WhoAsks { serial: *serial, app: string(app) })
+            }
             _ => None,
         };
         self.push(told);
@@ -214,7 +227,7 @@ impl Consent {
         registry: &ObjectId,
         global: Global,
     ) -> Result<Consent, NotSent> {
-        let hears = Arc::new(Hears::default());
+        let hears = Arc::new(Hears::new(Arc::default()));
         let object = bind_with(backend, registry, global, &CONSENT, hears.clone())?;
         Ok(Consent { backend: backend.clone(), object, hears })
     }
@@ -251,7 +264,7 @@ impl Consent {
             Argument::Fd(file.as_raw_fd()),
             Argument::Uint(size),
         ];
-        let hears = Arc::new(Hears::default());
+        let hears = Arc::new(Hears::new(self.hears.count.clone()));
         let makes = Some(hears.clone() as Arc<dyn ObjectData>);
         let object = request(&self.backend, &self.object, CARD, args, makes, None)
             .map_err(io::Error::other)?;
@@ -323,18 +336,47 @@ impl Consent {
         self.send(TYPED, [Argument::Uint(serial), high, low, terminal_high, terminal_low])
     }
 
-    /// Asks what the person's managers allow.
+    /// Asks what the person's managers allow every client, or, with the
+    /// name of a `client` that the person asked them about, whether they
+    /// said yes to it.
     ///
     /// # Errors
     ///
-    /// When the connection is gone.
-    pub fn ask_rule(&self, serial: u32) -> Result<(), NotSent> {
-        self.send(ASK_RULE, [Argument::Uint(serial)])
+    /// As [`Consent::client`].
+    pub fn ask_rule(&self, serial: u32, client: &str) -> Result<(), NotSent> {
+        checked(client)?;
+        self.send(ASK_RULE, [Argument::Uint(serial), text(client)])
+    }
+
+    /// Answers [`Told::WhoAsks`]: the client's name, the title of the
+    /// command it called in the app, and how many seconds ago; an empty
+    /// name when no client had the app ask.
+    ///
+    /// # Errors
+    ///
+    /// As [`Consent::client`].
+    pub fn who_asked(
+        &self,
+        serial: u32,
+        name: &str,
+        command: &str,
+        ago: u32,
+    ) -> Result<(), NotSent> {
+        checked(name)?;
+        checked(command)?;
+        let args = [Argument::Uint(serial), text(name), text(command), Argument::Uint(ago)];
+        self.send(WHO_ASKED, args)
     }
 
     /// What the window server told since this was last asked, in the
     /// order it was told.
     pub fn told(&self) -> Vec<Told> {
+        self.told_in_places().into_iter().map(|(_, told)| told).collect()
+    }
+
+    /// The same, each with its place among all that this and its cards were
+    /// told: the lower came first.
+    pub fn told_in_places(&self) -> Vec<(u64, Told)> {
         self.hears.take()
     }
 }
@@ -359,6 +401,11 @@ impl Card {
     /// What the window server told of the card since this was last
     /// asked, in the order it was told.
     pub fn told(&self) -> Vec<CardTold> {
+        self.told_in_places().into_iter().map(|(_, told)| told).collect()
+    }
+
+    /// The same, each with its place as [`Consent::told_in_places`] has it.
+    pub fn told_in_places(&self) -> Vec<(u64, CardTold)> {
         self.hears.take()
     }
 }
@@ -401,17 +448,18 @@ mod tests {
     /// An object of a connection that is there, bound to nothing.
     fn gone() -> (Consent, UnixStream) {
         let (backend, theirs) = connected();
-        let consent =
-            Consent { backend, object: ObjectId::null(), hears: Arc::new(Hears::default()) };
-        (consent, theirs)
+        let hears = Arc::new(Hears::new(Arc::default()));
+        (Consent { backend, object: ObjectId::null(), hears }, theirs)
     }
 
     #[test]
     fn what_the_window_server_sends_is_told_in_the_order_it_came() {
         let (backend, _theirs) = connected();
-        let hears = Arc::new(Hears::<Told>::default());
+        let hears = Arc::new(Hears::<Told>::new(Arc::default()));
         let mut started = uints(&[7, 1, 2]);
         started.push(Argument::Str(Some(Box::new(CString::new("no such app").unwrap()))));
+        let mut asks = uints(&[10]);
+        asks.push(Argument::Str(Some(Box::new(CString::new("org.example.notes").unwrap()))));
         let events = [
             event(SESSION, uints(&[0, 5])),
             event(TERMINAL, uints(&[1, 9])),
@@ -419,15 +467,17 @@ mod tests {
             event(STARTED, started),
             event(WAS_TYPED, uints(&[8, 0])),
             event(RULE, uints(&[9, 42])),
-            event(OPEN_LOG, Vec::new()),
+            event(WHO_ASKS, asks),
             // A message of another shape is no event of this object.
             event(RULE, uints(&[9])),
         ];
         for event in events {
             assert!(hears.clone().event(&backend, event).is_none());
         }
+        let (places, told): (Vec<u64>, Vec<Told>) = hears.take().into_iter().unzip();
+        assert_eq!(places, [0, 1, 2, 3, 4, 5, 6]);
         assert_eq!(
-            hears.take(),
+            told,
             [
                 Told::Session(5),
                 Told::Terminal((1 << 32) + 9),
@@ -435,7 +485,7 @@ mod tests {
                 Told::Started { serial: 7, process: (1 << 32) + 2, why: "no such app".into() },
                 Told::WasTyped { serial: 8, typed: false },
                 Told::Rule { serial: 9, rule: Rule::Never },
-                Told::OpenLog,
+                Told::WhoAsks { serial: 10, app: "org.example.notes".into() },
             ]
         );
     }
@@ -443,13 +493,26 @@ mod tests {
     #[test]
     fn a_card_hears_that_it_shows_and_what_was_answered() {
         let (backend, _theirs) = connected();
-        let hears = Arc::new(Hears::<CardTold>::default());
+        let hears = Arc::new(Hears::<CardTold>::new(Arc::default()));
         for event in [event(card::SHOWN, Vec::new()), event(card::ANSWERED, uints(&[2, 3]))] {
             assert!(hears.clone().event(&backend, event).is_none());
         }
         let answered = CardTold::Answered { answer: Answer::Relaxed, choice: 3 };
-        assert_eq!(hears.take(), [CardTold::Shown, answered]);
+        assert_eq!(hears.take(), [(0, CardTold::Shown), (1, answered)]);
         assert_eq!(hears.take(), []);
+    }
+
+    #[test]
+    fn a_lock_between_what_two_cards_hear_has_its_place_between_them() {
+        let (backend, _theirs) = connected();
+        let session = Arc::new(Hears::<Told>::new(Arc::default()));
+        let cards = [(); 2].map(|()| Arc::new(Hears::<CardTold>::new(session.count.clone())));
+        cards[1].clone().event(&backend, event(card::SHOWN, Vec::new()));
+        session.clone().event(&backend, event(LOCKED, uints(&[1])));
+        cards[0].clone().event(&backend, event(card::SHOWN, Vec::new()));
+        assert_eq!(cards[1].take(), [(0, CardTold::Shown)]);
+        assert_eq!(session.take(), [(1, Told::Locked(true))]);
+        assert_eq!(cards[0].take(), [(2, CardTold::Shown)]);
     }
 
     #[test]
@@ -495,7 +558,8 @@ mod tests {
             consent.done(1, 2, 3),
             consent.start(4, "org.example.notes", How::Shown),
             consent.typed(5, 6, 7),
-            consent.ask_rule(8),
+            consent.ask_rule(8, "Assistant"),
+            consent.who_asked(9, "Assistant", "New note", 60),
         ];
         assert!(sent.iter().all(|sent| *sent == Err(NotSent::Gone)), "{sent:?}");
     }

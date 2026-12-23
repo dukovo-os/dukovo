@@ -244,7 +244,7 @@ export const unmanageCall = ({ name }) => ({ action: 'accounts.unmanage', args: 
 
 /**
  * The call that changes the rules of the managed account `name`: each of
- * `installs`, `places` (names), `hours` (the windows' text, empty for any
+ * `installs`, `ai_actions`, `places` (names), `hours` (the windows' text, empty for any
  * time), `more` (minutes) and `preset` that is given.
  */
 export const rulesCall = ({ name, places, ...change }) => ({

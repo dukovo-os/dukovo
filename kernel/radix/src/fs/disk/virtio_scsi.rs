@@ -666,6 +666,12 @@ fn publish(disk: &Arc<Disk<ScsiLun>, Kmalloc>, ident: Ident, name: &Name, info: 
         return;
     };
     let device: DeviceRef = device;
-    register(Entry { name: name.clone(), device: device.clone(), place: None, ident: Some(ident) });
+    register(Entry {
+        name: name.clone(),
+        device: device.clone(),
+        place: None,
+        transport: Some("virtio"),
+        ident: Some(ident),
+    });
     partitions(name, &device);
 }
