@@ -1355,6 +1355,33 @@ impl Client {
         self.sent()
     }
 
+    /// Draws no part of the bar, or asks for one again (`share`).
+    ///
+    /// # Errors
+    ///
+    /// As [`Client::region`].
+    pub fn share(&mut self, share: bool) -> Outcome {
+        let bar = self.window()?.bar.as_ref().ok_or("the program shares no title bar")?;
+        if share {
+            bar.share()?;
+        } else {
+            bar.keep_full()?;
+        }
+        self.sent()
+    }
+
+    /// Has the frame go on under the first `rows` rows below the bar,
+    /// from the window's next commit.
+    ///
+    /// # Errors
+    ///
+    /// As [`Client::region`].
+    pub fn glass(&mut self, rows: u32) -> Outcome {
+        let bar = self.window()?.bar.as_ref().ok_or("the program shares no title bar")?;
+        bar.glass(rows)?;
+        self.sent()
+    }
+
     /// Gives the title bar back to the window server, which then asks
     /// for the window to be drawn under its full bar.
     ///
