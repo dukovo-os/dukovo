@@ -1845,9 +1845,10 @@ where
         // XKB's codes are Linux's and 8.
         let xkb = (u32::from(code) + 8).into();
         let down = keyboard.pressed_keys();
-        let secure = keys::secure(code, |key| down.contains(&(u32::from(key) + 8).into()));
+        let is_down = |key: u16| down.contains(&(u32::from(key) + 8).into());
+        let secure = keys::secure(code, is_down);
         let locks = self.locks;
-        let left_shift = down.contains(&(u32::from(KEY_LEFTSHIFT) + 8).into());
+        let left_shift = is_down(KEY_LEFTSHIFT);
         let dress = self.shell.windows.dress().clone();
         let (what, modifiers_changed) =
             keyboard.input_intercept(&mut self.shell, xkb, state, |shell, held, _| {
@@ -1909,13 +1910,16 @@ where
                 kept.push(code);
                 FilterResult::Intercept(Some(what))
             });
-        if keys::is_alt(code) && pressed {
+        let other_alt =
+            [KEY_LEFTALT, KEY_RIGHTALT].into_iter().any(|key| key != code && is_down(key));
+        if keys::is_alt(code) && pressed && !other_alt {
             self.alt_used = false;
         }
         // A program takes an Alt that goes down and up with nothing between
         // as asking for its menu bar. It was not told of a key windowd kept
         // meanwhile, so it loses the keyboard before Alt comes up, and hears
-        // of no Alt let go.
+        // of no Alt let go. One with a menu open keeps the keyboard while
+        // the menu holds it, and hears of it.
         let had = keyboard.current_focus();
         let spent = keys::is_alt(code) && !pressed && std::mem::take(&mut self.alt_used);
         if spent {

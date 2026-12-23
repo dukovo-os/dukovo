@@ -54,7 +54,7 @@ fn circle(x: f64, y: f64, radius: f64) -> Geometry {
 /// LCD text across a tile corner, and gray text in a layer and a blur.
 fn gallery() -> Scene {
     let mut scene = Scene::new(1.0);
-    scene.fill(solid(Geometry::Rect(Rect::new(0.0, 0.0, 700.0, 530.0)), AlphaColor::WHITE));
+    scene.fill(solid(Geometry::Rect(Rect::new(0.0, 0.0, 702.0, 530.0)), AlphaColor::WHITE));
     scene.shadow(Shadow {
         geometry: Geometry::Rect(Rect::new(40.5, 60.25, 330.0, 300.0)),
         color: AlphaColor::new([0.0, 0.0, 0.0, 0.4]),
@@ -88,8 +88,13 @@ fn gallery() -> Scene {
     scene
 }
 
+/// The target's size, neither side of which is a whole number of blocks.
+const WIDTH: u16 = 702;
+const HEIGHT: u16 = 530;
+const STRIDE: usize = WIDTH as usize * 4 + 64;
+
 fn draw(scene: &Scene, workers: &dyn TileWorkers, damage: Option<PixelRect>, base: u8) -> Vec<u8> {
-    let (width, height, stride) = (700u16, 530u16, 700 * 4 + 64);
+    let (width, height, stride) = (WIDTH, HEIGHT, STRIDE);
     let mut data = vec![base; stride * usize::from(height)];
     let mut pixels = Pixels::new(&mut data, width, height, stride).unwrap();
     Renderer::with_level(Level::fallback()).draw(scene, &mut pixels, damage, workers);
@@ -110,20 +115,19 @@ fn any_number_of_workers_draws_the_same_bytes() {
 fn damage_draws_its_pixels_as_a_whole_draw_does_and_only_the_blocks_around() {
     let scene = gallery();
     let whole = draw(&scene, &Threads(1), None, 0);
-    let stride = 700 * 4 + 64;
     // Within a tile, across four, of one pixel, and to the target's edges,
     // which end amid a block.
     let cases = [
         ((300, 201, 10, 20), (300..312, 200..224)),
         ((250, 250, 13, 9), (248..264, 248..260)),
         ((130, 77, 1, 1), (128..132, 76..80)),
-        ((511, 300, 189, 230), (508..700, 300..530)),
+        ((511, 300, 191, 230), (508..702, 300..530)),
     ];
     for ((x, y, width, height), (columns, rows)) in cases {
         let damage = PixelRect { x, y, width, height };
         let part = draw(&scene, &Threads(2), Some(damage), 7);
-        for (y, x) in (0..530).flat_map(|y| (0..700).map(move |x| (y, x))) {
-            let at = y * stride + x * 4;
+        for (y, x) in (0..530).flat_map(|y| (0..702).map(move |x| (y, x))) {
+            let at = y * STRIDE + x * 4;
             let drawn = columns.contains(&x) && rows.contains(&y);
             let wanted = if drawn { &whole[at..at + 4] } else { &[7; 4] };
             assert_eq!(&part[at..at + 4], wanted, "({x}, {y}) of {damage:?}");

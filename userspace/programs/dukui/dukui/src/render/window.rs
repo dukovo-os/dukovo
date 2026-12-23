@@ -497,8 +497,8 @@ impl Window {
             self.number += 1;
         }
         if committed {
-            // Rows the frame draws across the whole width need no copy; other
-            // rows it touches are drawn only in the tiles it damages.
+            // Rows the frame draws across the whole width need no copy; of
+            // other rows it touches it draws only the blocks it damages.
             if !canvas.catch_up(whole_rows(&damage, size.0)) {
                 // Nothing kept to copy the rows behind from: they are drawn.
                 let behind = canvas.behind.clone();

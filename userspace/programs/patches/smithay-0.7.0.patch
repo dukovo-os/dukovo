@@ -24,7 +24,9 @@ Also everywhere, less is drawn. An element's place in the stack is counted
 among the elements that were there before and still are, so that a popup
 which opens or closes damages its own pixels and not those of every window
 behind it. And the pixman renderer copies the opaque regions of a texture
-it draws whole, at its own size, where it blended all of it.
+it draws whole, at its own size, where it blended all of it. A surface
+shown at another size has no opaque region: its last pixels are blended
+with nothing past the buffer's edge, and what is under them is drawn.
 
 diff -ruN a/src/backend/allocator/dmabuf.rs b/src/backend/allocator/dmabuf.rs
 --- a/src/backend/allocator/dmabuf.rs
@@ -145,6 +147,27 @@ diff -ruN a/src/backend/renderer/damage/mod.rs b/src/backend/renderer/damage/mod
                      )
                  })
                  .unwrap_or(true)
+diff -ruN a/src/backend/renderer/element/surface.rs b/src/backend/renderer/element/surface.rs
+--- a/src/backend/renderer/element/surface.rs
++++ b/src/backend/renderer/element/surface.rs
+@@ -343,7 +343,16 @@
+     }
+ 
+     fn opaque_regions(&self, scale: Scale<f64>) -> OpaqueRegions<i32, Physical> {
+-        if self.alpha < 1.0 {
++        // A buffer shown at another size is blended with nothing past its
++        // edges, so that the pixels there cover less than the client says.
++        let shown = self
++            .size(scale)
++            .to_logical(1)
++            .to_buffer(1, self.buffer_transform)
++            .to_f64();
++        let is_resized =
++            matches!(self.texture, WaylandSurfaceTexture::Texture(_)) && shown != self.src().size;
++        if self.alpha < 1.0 || is_resized {
+             return OpaqueRegions::default();
+         }
+ 
 diff -ruN a/src/backend/renderer/pixman/mod.rs b/src/backend/renderer/pixman/mod.rs
 --- a/src/backend/renderer/pixman/mod.rs
 +++ b/src/backend/renderer/pixman/mod.rs
