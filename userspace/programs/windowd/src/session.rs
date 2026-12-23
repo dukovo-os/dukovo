@@ -37,7 +37,7 @@ use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use std::os::unix::fs::FileExt;
 
@@ -47,7 +47,7 @@ use display::loan::{Asked, Told};
 use display::screen_link::Look;
 use radix_abi::file::socket_peer;
 use screen_loan::{Borrowed, Retry, lendable};
-use sysapi::poll::{PollFd, poll};
+use sysapi::poll::{PollFd, poll_until};
 use sysapi::signal::Caught;
 use sysapi::{fd, kernel, net, process, time};
 use window_frame::theme::Size;
@@ -285,6 +285,14 @@ impl Screen {
     }
 }
 
+/// The moment `due_ns` on the monotonic clock, or now if it has passed.
+fn instant(due_ns: u64) -> Instant {
+    // The clock is read before the instant is taken: a wait may end some
+    // nanoseconds late, and one that ends early is waited for again.
+    let left = Duration::from_nanos(due_ns.saturating_sub(time::monotonic_ns()));
+    Instant::now() + left
+}
+
 /// How the person's desktop looks, in the words of the link.
 fn look_of(looks: &Looks) -> Look {
     let size = Size::WORDS.iter().find(|(_, size)| *size == looks.size);
@@ -349,8 +357,7 @@ impl Session {
                 self.desktop.sign_out_due(),
             ];
             let due = due.into_iter().flatten().min();
-            let until = due.map(|due| Duration::from_nanos(due.saturating_sub(now)));
-            let woke = self.wait(now, until).map_err(|err| format!("poll: {err}"))?;
+            let woke = self.wait(now, due).map_err(|err| format!("poll: {err}"))?;
             if let Some(ended) = self.hear(woke)? {
                 return Ok(ended);
             }
@@ -610,16 +617,17 @@ impl Session {
         self.service.as_ref()?.waited_on(now_ns)
     }
 
-    /// Waits from `now_ns` until something windowd waits on speaks, or
-    /// `until` passes.
-    fn wait(&self, now_ns: u64, until: Option<Duration>) -> io::Result<Woke> {
+    /// Waits at `now_ns` until something windowd waits on speaks, or it
+    /// is `due_ns`, to less than a millisecond: a frame drawn that much
+    /// after it was due misses its beat ([`crate::screens`]).
+    fn wait(&self, now_ns: u64, due_ns: Option<u64>) -> io::Result<Woke> {
         let heard = libc::POLLIN;
         // consoled is waited for to take more while speech or a text
         // screen waits to be written to it.
         let consoled = if self.borrowed.writes() { heard | libc::POLLOUT } else { heard };
         // What consoled told with its answer is there to hear already.
         let told = self.borrowed.told_early();
-        let until = if told { Some(Duration::ZERO) } else { until };
+        let due_ns = if told { Some(0) } else { due_ns };
         // sessiond is waited for to take more while lines wait.
         let link_events = match &self.screen {
             Some(screen) if screen.link.writes() => heard | libc::POLLOUT,
@@ -641,7 +649,7 @@ impl Session {
         fds.extend(self.desktop.waited_on().map(|fd| PollFd::new(fd, heard)));
         let programs = fds.len() - fixed - devices;
         fds.extend(self.listening.apps.waited_on().map(|fd| PollFd::new(fd, heard)));
-        match poll(&mut fds, until) {
+        match poll_until(&mut fds, due_ns.map(instant)) {
             // A signal's byte is in the pipe, which the next wait finds.
             Err(error) if error.kind() == io::ErrorKind::Interrupted => return Ok(Woke::default()),
             polled => polled?,
@@ -941,6 +949,16 @@ mod tests {
 
     fn locking() -> Locking {
         Locking { lock_after: 300, lock_on_lid: true }
+    }
+
+    #[test]
+    fn a_time_on_the_monotonic_clock_is_that_moment_and_never_sooner() {
+        let before = Instant::now();
+        let moment = instant(time::monotonic_ns() + 5 * SECOND);
+        let after = Instant::now();
+        let away = Duration::from_secs(5);
+        assert!((before + away..=after + away).contains(&moment));
+        assert!(instant(0) <= Instant::now(), "what is past is due now");
     }
 
     #[test]
