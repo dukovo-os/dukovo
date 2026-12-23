@@ -69,7 +69,7 @@ use super::data_ask::Reach;
 use super::develop::end;
 use super::developed::opened;
 use super::protocol::{self, Answer, Found};
-use super::run::{self, ACTIVATION_TOKEN, By, Ended};
+use super::run::{self, ACTIVATION_TOKEN, By, Choice, ChoiceOptions, Ended};
 use super::{answer, grants::Grant};
 use crate::args::{Arg, Args};
 use crate::util::{self, Fail, fail, fail_with, usage};
@@ -100,8 +100,8 @@ const LINE_MAX: u64 = 64;
 /// What to run of the app, and with what of the asker's.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(super) struct Order {
-    /// The command, or the bundle's program with none.
-    pub(super) command: Option<String>,
+    /// Which of its programs.
+    pub(super) choice: Choice,
     /// For a command that finds the app's data, what it does with that;
     /// its words are then `args`.
     pub(super) reach: Option<Reach>,
@@ -122,7 +122,7 @@ impl Order {
     /// with a NUL between each two, as none holds one.
     fn bytes(&self) -> Vec<u8> {
         let mut fields: Vec<Vec<u8>> = vec![
-            self.command.clone().unwrap_or_default().into_bytes(),
+            self.choice.words().into_bytes(),
             self.reach.as_ref().map_or_default(Reach::word).into_bytes(),
             if self.news { b"news".to_vec() } else { Vec::new() },
             self.folder.as_os_str().as_bytes().to_vec(),
@@ -143,7 +143,7 @@ impl Order {
         let fields = block(input, length)?;
         let mut fields = fields.split(|&byte| byte == 0).map(<[u8]>::to_vec);
         let mut text = || String::from_utf8(fields.next()?).ok();
-        let command = Some(text()?).filter(|command| !command.is_empty());
+        let choice = Choice::from_words(&text()?)?;
         let reach = match text()? {
             word if word.is_empty() => None,
             word => Some(Reach::from_word(&word)?),
@@ -163,7 +163,7 @@ impl Order {
             env.push((name, value));
         }
         let args = fields.map(OsString::from_vec).collect();
-        Some(Order { command, reach, news, folder, nice, env, args })
+        Some(Order { choice, reach, news, folder, nice, env, args })
     }
 }
 
@@ -256,13 +256,13 @@ static ASKER_SENT: Caught = Caught::new();
 /// its developer's folder is written to `news`, if it is given.
 pub(super) fn ask(
     found: &Found,
-    command: Option<&str>,
+    choice: &Choice,
     args: Vec<OsString>,
     caller: &[(String, String)],
     news: Option<&File>,
 ) -> Result<i32, Fail> {
     let token = run::activation_token(caller).map(|token| (ACTIVATION_TOKEN.into(), token.into()));
-    let mut order = Order { command: command.map(String::from), args, ..Order::here(caller) };
+    let mut order = Order { choice: choice.clone(), args, ..Order::here(caller) };
     order.env.extend(token);
     order.news = news.is_some();
     let request = Request::RunApp { id: found.id.clone(), display: elevate::own_display() };
@@ -710,15 +710,18 @@ pub(super) struct Shows {
 }
 
 /// `bundle run-started [--desktop-from-authd] [--no-windows WHY]
-/// [--quiet|--windowless] ID`: the runner of an app that authd starts, with its proof and its link
-/// where [`signin::start_runner`] puts them. `bundle run-started --lend-data
-/// ID` is that of a command that finds the app's data.
+/// [--quiet|--windowless] [--launcher ID [--task ID]] ID`: the runner of an
+/// app that authd starts, with its proof and its link where
+/// [`signin::start_runner`] puts them. The launcher is the one the person
+/// chose of an app that nobody waits for. `bundle run-started --lend-data ID`
+/// is the runner of a command that finds the app's data.
 pub(super) fn main(args: &mut Args) -> Result<i32, Fail> {
     // First of all, as what is opened next takes the lowest free numbers.
     let proof = sysapi::fd::handed_down(signin::RUNNER_PROOF as RawFd)
         .map_err(|_| usage("bundle run-started is authd's: `bundle run ID` runs an app".into()))?;
     let link = sysapi::fd::handed_down(signin::RUNNER_LINK as RawFd).ok();
     let (mut shows, mut lends) = (Shows::default(), false);
+    let mut chosen = ChoiceOptions::default();
     args.stop_at_operand();
     let id = loop {
         match args.next()? {
@@ -729,6 +732,7 @@ pub(super) fn main(args: &mut Args) -> Result<i32, Fail> {
             Some(Arg::Long(l)) if l == "windowless" => {
                 (shows.quiet, shows.windowless) = (true, true);
             }
+            Some(Arg::Long(l)) if chosen.takes(&l, args)? => {}
             Some(Arg::Operand(id)) => break id.to_string_lossy().into_owned(),
             _ => return Err(usage("bundle run-started is authd's: `bundle run ID`".into())),
         }
@@ -742,7 +746,7 @@ pub(super) fn main(args: &mut Args) -> Result<i32, Fail> {
         news: false,
         last: AtomicU64::new(0),
     };
-    let result = started(&id, &mut run, (!lends).then_some(shows));
+    let result = started(&id, &mut run, chosen.choice()?, (!lends).then_some(shows));
     if run.link.is_none() {
         return result;
     }
@@ -758,8 +762,9 @@ pub(super) fn main(args: &mut Args) -> Result<i32, Fail> {
 }
 
 /// Runs for `run` the app `id`, showing its windows as `shows` says, or with
-/// none a command that finds its data: its exit status.
-fn started(id: &str, run: &mut Run, shows: Option<Shows>) -> Result<i32, Fail> {
+/// none a command that finds its data: its exit status. Who asked says what
+/// of it runs, and `choice` does for an app that nobody waits for.
+fn started(id: &str, run: &mut Run, choice: Choice, shows: Option<Shows>) -> Result<i32, Fail> {
     let (order, input) = match &run.link {
         Some(link) => {
             let link = link.lock().unwrap_or_else(PoisonError::into_inner).try_clone();
@@ -771,7 +776,7 @@ fn started(id: &str, run: &mut Run, shows: Option<Shows>) -> Result<i32, Fail> {
         // Started by a desktop: out of authd's process group.
         None => {
             let _ = process::new_session();
-            (Order { folder: "/".into(), ..Order::default() }, None)
+            (Order { choice, folder: "/".into(), ..Order::default() }, None)
         }
     };
     // The handler does not wait for room, as the asker's does not.
@@ -800,7 +805,7 @@ fn run_app(id: &str, order: Order, run: &mut Run, mut shows: Shows) -> Result<i3
     // A Linux bundle's program may be told where it was started; a folder
     // that is gone is not where it is.
     let _ = std::env::set_current_dir(&order.folder);
-    let Order { command, news, folder, mut env, mut args, .. } = order;
+    let Order { mut choice, news, folder, mut env, mut args, .. } = order;
     let options = run::options(&args);
     // The person is asked of arguments that reach the app's data once: an
     // app that is started again has some of those they allowed.
@@ -816,7 +821,7 @@ fn run_app(id: &str, order: Order, run: &mut Run, mut shows: Shows) -> Result<i3
         let by = By::authd(env.clone(), shows.clone(), proof, (run, asks_in.take()))
             .of_developer(developed.as_ref());
         let given = std::mem::replace(&mut args, options.clone());
-        match run::start_here(&found, &said, command.as_deref(), given, by)? {
+        match run::start_here(&found, &said, &choice, &given, by)? {
             Ended::ToStartAgain if run.begin_again()? => {}
             Ended::ToStartAgain => return Ok(START_AGAIN),
             Ended::With(code) => {
@@ -830,6 +835,7 @@ fn run_app(id: &str, order: Order, run: &mut Run, mut shows: Shows) -> Result<i3
         // The person asked for it in the app, so its window comes to the
         // front, with no token for that but the first run's, which is spent.
         env.retain(|(name, _)| name != ACTIVATION_TOKEN);
+        choice = choice.again();
         (shows.quiet, shows.windowless) = (false, false);
     }
 }
@@ -868,7 +874,7 @@ mod tests {
             Order { reach: Some(Reach::Snapshot("daily 2".into())), ..Order::default() },
             Order { news: true, ..Order::default() },
             Order {
-                command: Some("notes".into()),
+                choice: Choice::Launcher { id: "list".into(), task: Some("new".into()) },
                 reach: None,
                 news: false,
                 folder: "/users/anna/a folder\nof two lines".into(),

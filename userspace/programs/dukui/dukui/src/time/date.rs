@@ -59,7 +59,8 @@ impl Weekday {
     }
 
     /// How many days after Monday it is, from 0 to 6.
-    pub(crate) fn days_from_monday(self) -> u8 {
+    #[must_use]
+    pub fn days_from_monday(self) -> u8 {
         self.as_jiff().to_monday_zero_offset().cast_unsigned()
     }
 

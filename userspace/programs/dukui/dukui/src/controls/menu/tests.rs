@@ -10,9 +10,17 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use dukui_render::tiles::{CallingThread, Pixels, Renderer};
+
+use super::spec::Link;
+use super::widget::content;
 use crate::access::{Action, Role};
 use crate::element::{Element, IntoElement};
+use crate::i18n::Translations;
+use crate::layout::{Rect, Size};
 use crate::testing::TestApp;
+use crate::window_tree::WindowTree;
+use crate::window_tree::env::{Direction, Env};
 use crate::{
     Attributes, CommandArg, CommandState, Commands, Component, Cx, Standard, Text, col, menu,
     text_field,
@@ -710,4 +718,169 @@ fn a_split_button_whose_command_cannot_run_says_why_and_still_opens_its_menu() {
     app.find(Role::PopupButton, "x.locked").perform(Action::Expand);
     app.settle();
     app.expect(Role::MenuItem, "x.more");
+}
+
+/// A list with a menu of its own, whose command opens the menu of what it
+/// names.
+struct Named;
+
+#[derive(Clone, Debug, PartialEq)]
+struct Open(&'static str);
+
+impl Commands for Open {
+    fn id(&self) -> &'static str {
+        "list.open-menu"
+    }
+
+    fn attributes(&self) -> Attributes {
+        Attributes::new()
+    }
+
+    fn message(&self) -> Option<Text> {
+        Some(Text::verbatim("Open the menu"))
+    }
+}
+
+impl Component for Named {
+    type Command = Open;
+
+    fn view(&self) -> Element<Open> {
+        let menu = crate::context_menu![menu::item(Standard::Copy)];
+        col![
+            col![text(Text::verbatim("Within")).id("within")].context_menu(menu),
+            text(Text::verbatim("Bare")).id("bare")
+        ]
+        .into_element()
+    }
+
+    fn run(&mut self, Open(name): Open, cx: &mut Cx<Named>) {
+        cx.show_menu(name);
+    }
+}
+
+#[test]
+fn cx_show_menu_opens_the_menu_of_the_element_it_names_or_of_the_one_around_it() {
+    for (name, opens) in [("within", true), ("bare", false), ("nothing", false)] {
+        let mut app = TestApp::showing(Named);
+        app.run(Open(name));
+        assert_eq!(app.surfaces().len(), usize::from(opens), "{name}");
+    }
+}
+
+/// A list with a menu, and in it a line whose menu has no entries now.
+struct Emptied;
+
+impl Component for Emptied {
+    type Command = Open;
+
+    fn view(&self) -> Element<Open> {
+        let line = button(Open("line")).id("line").context_menu(crate::context_menu![]);
+        let menu = crate::context_menu![menu::item(Standard::Copy)];
+        col![line.id("menu")].context_menu(menu)
+    }
+
+    fn run(&mut self, Open(name): Open, cx: &mut Cx<Emptied>) {
+        cx.show_menu(name);
+    }
+}
+
+#[test]
+fn a_context_menu_with_no_entries_leaves_the_press_to_what_is_around_it() {
+    let asks: [fn(&mut TestApp); 3] = [
+        |app| app.right_click(Role::Button, "Open the menu"),
+        |app| app.press("Tab Shift+F10"),
+        |app| app.run(Open("menu")),
+    ];
+    for (at, ask) in asks.iter().enumerate() {
+        let mut app = TestApp::showing(Emptied);
+        ask(&mut app);
+        app.expect(Role::MenuItem, "Copy");
+        assert_eq!(app.surfaces().len(), 1, "{at}");
+    }
+}
+
+/// An item with a shortcut of the Super key.
+#[derive(Clone, Debug, PartialEq)]
+struct Files;
+
+impl Commands for Files {
+    fn id(&self) -> &'static str {
+        "desk.files"
+    }
+
+    fn attributes(&self) -> Attributes {
+        Attributes::new().shortcuts(&["Super+E"])
+    }
+
+    fn message(&self) -> Option<Text> {
+        Some(Text::verbatim("Files"))
+    }
+}
+
+/// A menu of an item, a line and a submenu, laid out as its popup is.
+fn drawn_menu(direction: Direction) -> WindowTree {
+    let menu = menu::Menu::<Files>::untitled(|entries| {
+        entries.push(menu::item(Files));
+        entries.push(menu::separator());
+        entries.push(menu::submenu_of(Text::verbatim("More"), |more| {
+            more.push(menu::item(Files));
+        }));
+    });
+    let mut env = Env::for_tests();
+    env.direction = direction;
+    let mut window = WindowTree::new(env);
+    window.show(&content(&menu.specs, &Link::new(), &Translations::english(), true));
+    window.layout(Size::new(200.0, 100.0));
+    window
+}
+
+#[test]
+fn a_menu_s_rows_are_25_high_and_a_shortcut_with_super_is_read_with_its_item() {
+    let mut window = drawn_menu(Direction::LeftToRight);
+    for item in [0, 2] {
+        assert_eq!(window.node(&[item]).expect("an item").place.height(), 25.0);
+    }
+    let mut nodes = window.access_nodes();
+    let mut shortcuts = Vec::new();
+    while let Some(node) = nodes.pop() {
+        shortcuts.extend(node.node.shortcut().map(str::to_owned));
+        nodes.extend(node.children);
+    }
+    assert_eq!(shortcuts, ["Super+E"]);
+}
+
+#[test]
+fn a_submenu_s_arrow_is_at_the_end_of_its_row_and_a_line_parts_marks_from_labels() {
+    for direction in [Direction::LeftToRight, Direction::RightToLeft] {
+        let mut window = drawn_menu(direction);
+        let rows: Vec<Rect> = (0..3).map(|row| window.node(&[row]).expect("a row").place).collect();
+        let scene = window.paint();
+        let mut data = vec![0_u8; 200 * 100 * 4];
+        let mut pixels = Pixels::new(&mut data, 200, 100, 800).expect("a picture");
+        Renderer::new().draw(&scene, &mut pixels, None, &CallingThread);
+        // The pixel `along` points from where the row `row` starts to read,
+        // `down` from its top.
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "a place in a small picture"
+        )]
+        let pixel = |row: usize, along: f64, down: f64| {
+            let place = rows[row];
+            let x = match direction {
+                Direction::LeftToRight => place.left() + along,
+                Direction::RightToLeft => place.right() - along - 1.0,
+            };
+            let at = ((place.top() + down) as usize * 200 + x as usize) * 4;
+            data[at..at + 4].to_vec()
+        };
+        // The line is 3 points before the labels, in every row.
+        for row in 0..3 {
+            assert_ne!(pixel(row, 29.0, 1.0), pixel(row, 28.0, 1.0), "{direction:?} {row}");
+            assert_eq!(pixel(row, 28.0, 1.0), pixel(row, 30.0, 1.0), "{direction:?} {row}");
+        }
+        // The arrow ends 8 points before the row does.
+        let end = rows[2].width() - 8.0;
+        assert_ne!(pixel(2, end - 4.0, 12.0), pixel(2, end + 2.0, 12.0), "{direction:?}");
+    }
 }

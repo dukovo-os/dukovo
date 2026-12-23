@@ -19,6 +19,7 @@
 //! developer's folder alone. A command that runs with the person's access
 //! has no view, and finds the folder where it is.
 
+use std::ffi::OsString;
 use std::fs::File;
 use std::io::Seek;
 use std::os::fd::OwnedFd;
@@ -30,7 +31,7 @@ use super::folder::{self, Signed};
 use crate::bundles::folder::fd_stat;
 use crate::bundles::protocol::Found;
 use crate::bundles::registry::Place;
-use crate::bundles::run::{ARCH, Chosen, Sealed};
+use crate::bundles::run::{ARCH, Choice, Chosen, Sealed};
 use crate::bundles::sheet;
 
 /// Opens the folder at `from`, which is the one of the app `found`, to be
@@ -92,15 +93,17 @@ pub fn open_program(sealed: &Sealed, uid: u32, path: &str) -> Result<OwnedFd, St
     Ok(file.into())
 }
 
-/// The service `name` of `manifest` as a program to run, or with no name its
-/// first, when it adds no command: with its arguments and environment, in the
-/// terminal, until it ends. None when a command or a program is meant.
-pub fn service(manifest: &Manifest, name: Option<&str>) -> Option<Chosen> {
+/// The service of `manifest` that `choice` names as a command, as a program
+/// to run, or with nothing named its first, when it adds no command: with its
+/// arguments and environment, in the terminal, until it ends. None when a
+/// command or a program is meant.
+pub fn service(manifest: &Manifest, choice: &Choice) -> Option<Chosen> {
     let is_command = |name: &str| manifest.commands.iter().any(|command| command.name == *name);
-    let service = match name {
-        Some(name) if is_command(name) => None,
-        Some(name) => manifest.services.iter().find(|service| service.name.0 == name),
-        None => manifest.services.first().filter(|_| manifest.commands.is_empty()),
+    let service = match choice {
+        Choice::Command(name) if is_command(name) => None,
+        Choice::Command(name) => manifest.services.iter().find(|s| s.name.0 == *name),
+        Choice::First => manifest.services.first().filter(|_| manifest.commands.is_empty()),
+        Choice::Launcher { .. } => None,
     }?;
     let program = manifest.programs.get(service.program.0.as_str())?;
     let environment = service.environment.0.iter();
@@ -109,7 +112,7 @@ pub fn service(manifest: &Manifest, name: Option<&str>) -> Option<Chosen> {
         path: program.path.get(&ARCH)?.0.clone(),
         runs_with: RunsWith::Sandbox,
         arg0: service.name.0.clone(),
-        arguments: service.arguments.clone(),
+        arguments: service.arguments.iter().map(OsString::from).collect(),
         environment: environment.map(|(name, value)| format!("{name}={value}")).collect(),
     })
 }
@@ -179,19 +182,20 @@ mod tests {
         let commands = r#",
   "commands": [{ "name": "notes", "program": "notes", "runs_with": "sandbox" }]"#;
         let read = |more: &str| manifest::bundle::from_json(&testing::manifest(more)).unwrap();
+        let command = |name: &str| Choice::Command(name.into());
         let only = read(services);
-        let chosen = service(&only, None).unwrap();
+        let chosen = service(&only, &Choice::First).unwrap();
         assert_eq!((chosen.path.as_str(), chosen.arg0.as_str()), ("bin/notes", "syncd"));
         assert_eq!(
             (chosen.arguments, chosen.environment),
-            (vec!["--serve".to_string()], vec!["MODE=fast".to_string()],)
+            (vec![OsString::from("--serve")], vec!["MODE=fast".to_string()],)
         );
-        assert_eq!(service(&only, Some("other")), None);
+        assert_eq!(service(&only, &command("other")), None);
         let both = read(&format!("{services}{commands}"));
-        assert_eq!(service(&both, None), None, "its command runs");
-        assert_eq!(service(&both, Some("notes")), None);
-        assert!(service(&both, Some("syncd")).is_some());
-        assert_eq!(service(&read(""), None), None);
+        assert_eq!(service(&both, &Choice::First), None, "its command runs");
+        assert_eq!(service(&both, &command("notes")), None);
+        assert!(service(&both, &command("syncd")).is_some());
+        assert_eq!(service(&read(""), &Choice::First), None);
     }
 
     #[test]

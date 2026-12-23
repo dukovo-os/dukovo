@@ -73,7 +73,7 @@ bundle - make, check, sign, pack, install, update and run bundles, and say what 
 
 *bundle forget* _id_ [*--for-everyone*]
 
-*bundle run* [*--command* _name_] _id_ [_argument_...]
+*bundle run* [*--command* _name_ | *--launcher* _launcher_ [*--task* _task_]] _id_ [_argument_...]
 
 *bundle develop* _folder_ [*--news*] [*--fresh*] [*--open* _file_]... [*--command* _name_] [*--release-id*] [*--* _argument_...]
 
@@ -457,10 +457,12 @@ folder and as a _.dkv_ file, which is a zip of the folder.
 	keeps which key was forgotten. An ID bound to no key there is left
 	as it is.
 
-*run* [*--command* _name_] _id_ [_argument_...]
+*run* [*--command* _name_ | *--launcher* _launcher_ [*--task* _task_]] _id_ [_argument_...]
 	Runs the bundle's command _name_, or its first command, or with no
 	command its only program, with each _argument_, options included;
-	see RUNNING.
+	see RUNNING. With *--launcher* it runs what that launcher of the
+	bundle's starts on the desktop, or the launcher's _task_, in the
+	bundle's sandbox (*launchers*(5)).
 
 *data* _app_ [*--change* | *--snapshot* _name_] *--* _command_ [_argument_...]
 	Runs _command_, which finds the data of the app at

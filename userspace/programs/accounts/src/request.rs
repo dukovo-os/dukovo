@@ -232,6 +232,8 @@ pub enum Opens {
     Behind,
     /// It opens no window until the person asks for one.
     Nothing,
+    /// Its program has no window and runs in a terminal's, in front.
+    InTerminal,
 }
 
 impl Opens {
@@ -240,12 +242,23 @@ impl Opens {
             Opens::InFront => b"shown",
             Opens::Behind => b"quiet",
             Opens::Nothing => b"windowless",
+            Opens::InTerminal => b"terminal",
         }
     }
 
     fn of(word: &[u8]) -> Option<Opens> {
-        [Opens::InFront, Opens::Behind, Opens::Nothing].into_iter().find(|how| how.word() == word)
+        let all = [Opens::InFront, Opens::Behind, Opens::Nothing, Opens::InTerminal];
+        all.into_iter().find(|how| how.word() == word)
     }
+}
+
+/// A launcher of an app's, which says what of the app starts (ADR 1203).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Launched {
+    /// The launcher's ID in the bundle.
+    pub launcher: String,
+    /// The ID of the launcher's task, if one was chosen.
+    pub task: Option<String>,
 }
 
 /// A request. Its `Debug` leaves out the passwords.
@@ -990,6 +1003,23 @@ pub enum Request {
         id: String,
         /// How it opens.
         opens: Opens,
+        /// What of it starts: a launcher the person chose, or with none its
+        /// first command.
+        launched: Option<Launched>,
+    },
+    /// The person in screen session `number` chose a launcher of the
+    /// system's own (launchers(5)): authd starts its program as it starts a
+    /// terminal, and in one if the launcher says so. Answered `ok PROCESS`,
+    /// or `ok PROCESS terminal` where the process is the system's terminal.
+    ScreenProgram {
+        /// The session.
+        number: u64,
+        /// The launcher's ID, the name of its file.
+        name: String,
+        /// The ID of the launcher's task, if one was chosen.
+        task: Option<String>,
+        /// Whether it runs as the administrator, through elevate(8).
+        administrator: bool,
     },
     /// The window server of screen session `number` starts actionsd(8), the
     /// service that answers AI clients for the session's person, and asks
@@ -2379,9 +2409,22 @@ impl Request {
                 number = session.to_string();
                 vec![b"screen-ai-service", number.as_bytes()]
             }
-            Request::ScreenApp { number: session, id, opens } => {
+            Request::ScreenApp { number: session, id, opens, launched } => {
                 number = session.to_string();
-                vec![b"screen-app", number.as_bytes(), id.as_bytes(), opens.word()]
+                let mut fields =
+                    vec![b"screen-app", number.as_bytes(), id.as_bytes(), opens.word()];
+                if let Some(Launched { launcher, task }) = launched {
+                    fields.push(launcher.as_bytes());
+                    fields.extend(task.as_ref().map(String::as_bytes));
+                }
+                fields
+            }
+            Request::ScreenProgram { number: session, name, task, administrator } => {
+                number = session.to_string();
+                let whose: &[u8] = if *administrator { b"administrator" } else { b"person" };
+                let mut fields = vec![b"screen-program", number.as_bytes(), whose, name.as_bytes()];
+                fields.extend(task.as_ref().map(String::as_bytes));
+                fields
             }
             Request::ScreenUnlock { number: session, password } => {
                 number = session.to_string();
@@ -2930,11 +2973,35 @@ impl Request {
             [b"screen-ai-service", number] => Ok(Request::ScreenAiService {
                 number: text(number)?.parse().map_err(|_| malformed())?,
             }),
-            [b"screen-app", number, id, how] => Ok(Request::ScreenApp {
+            [b"screen-app", number, id, how, ref launched @ ..] => Ok(Request::ScreenApp {
                 number: text(number)?.parse().map_err(|_| malformed())?,
                 id: text(id)?,
                 opens: Opens::of(how).ok_or_else(malformed)?,
+                launched: match launched {
+                    [] => None,
+                    [launcher] => Some(Launched { launcher: text(launcher)?, task: None }),
+                    [launcher, task] => {
+                        Some(Launched { launcher: text(launcher)?, task: Some(text(task)?) })
+                    }
+                    _ => return Err(malformed()),
+                },
             }),
+            [b"screen-program", number, whose @ (b"person" | b"administrator"), name] => {
+                Ok(Request::ScreenProgram {
+                    number: text(number)?.parse().map_err(|_| malformed())?,
+                    name: text(name)?,
+                    task: None,
+                    administrator: whose == b"administrator",
+                })
+            }
+            [b"screen-program", number, whose @ (b"person" | b"administrator"), name, task] => {
+                Ok(Request::ScreenProgram {
+                    number: text(number)?.parse().map_err(|_| malformed())?,
+                    name: text(name)?,
+                    task: Some(text(task)?),
+                    administrator: whose == b"administrator",
+                })
+            }
             [b"screen-unlock", number, password] => Ok(Request::ScreenUnlock {
                 number: text(number)?.parse().map_err(|_| malformed())?,
                 password: password.to_vec(),
@@ -3109,6 +3176,7 @@ impl Request {
             | Request::ScreenReady { .. }
             | Request::ScreenTerminal { .. }
             | Request::ScreenApp { .. }
+            | Request::ScreenProgram { .. }
             | Request::ScreenAiService { .. }
             | Request::RunApp { .. }
             | Request::RunData { .. }
@@ -3334,9 +3402,16 @@ impl std::fmt::Debug for Request {
             Request::ScreenAiService { number } => {
                 write!(f, "ScreenAiService {{ number: {number} }}")
             }
-            Request::ScreenApp { number, id, opens } => {
-                write!(f, "ScreenApp {{ number: {number}, id: {id:?}, opens: {opens:?} }}")
-            }
+            Request::ScreenApp { number, id, opens, launched } => write!(
+                f,
+                "ScreenApp {{ number: {number}, id: {id:?}, opens: {opens:?}, launched: \
+                 {launched:?} }}"
+            ),
+            Request::ScreenProgram { number, name, task, administrator } => write!(
+                f,
+                "ScreenProgram {{ number: {number}, name: {name:?}, task: {task:?}, \
+                 administrator: {administrator} }}"
+            ),
             Request::AppDesktop => f.write_str("AppDesktop"),
             Request::AppAgain => f.write_str("AppAgain"),
             Request::RunApp { id, display } => {

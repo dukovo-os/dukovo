@@ -296,6 +296,8 @@ name = "dukui"
 version = "1.0.0-alpha.1"
 dependencies = [
  "accesskit",
+ "consent",
+ "dukui-actions-protocol",
  "dukui-macros",
  "dukui-platform",
  "dukui-render",
@@ -323,6 +325,7 @@ dependencies = [
  "reading",
  "ropey",
  "serde",
+ "serde_json",
  "sha2",
  "supplies",
  "sysapi",
@@ -1174,6 +1177,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "launchers"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "manifest",
+ "toml",
+]
+
+[[package]]
 name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1589,8 +1600,6 @@ checksum = "ad8553b9b26413251cbf30e620595c7a41b3887f03da04579c0e6b0d6a06b4b2"
 [[package]]
 name = "resvg"
 version = "0.50.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "77bb4b284cf8a5c8ae721594af53387fb755d2196fddb32b2acfb4fa9251fa0c"
 dependencies = [
  "bytemuck",
  "log",
@@ -1780,6 +1789,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9c187e0a369471c550af028cba56d4f4fa2a489ad28151ae95a4d340a2a8b782"
 dependencies = [
  "serde_core",
+]
+
+[[package]]
+name = "settings-file"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "libc",
+ "serde_json",
+ "sysapi",
 ]
 
 [[package]]
@@ -2147,6 +2165,7 @@ dependencies = [
  "fatmap",
  "font-index",
  "gif",
+ "launchers",
  "libfuzzer-sys",
  "linuxd",
  "manifest",
@@ -2158,6 +2177,7 @@ dependencies = [
  "ring",
  "serde",
  "serde_json",
+ "settings-file",
  "slots",
  "startup-image",
  "system-release",

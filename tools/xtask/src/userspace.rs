@@ -155,6 +155,7 @@ pub const STD_ARCHIVE: &[(&str, &str)] = &[
     ("system/commands/actionsd", "actionsd"),
     ("system/commands/consoled", "consoled"),
     ("system/commands/desktop-reader", "desktop-reader"),
+    ("system/commands/desktopd", "desktopd"),
     ("system/commands/dukovo-install", "dukovo-install"),
     ("system/commands/inputd", "inputd"),
     ("system/commands/linuxd", "linuxd"),
@@ -409,6 +410,17 @@ pub const STD_LINKS: &[(&str, &str)] = &[
 pub const SHELL_CASES: &str = "userspace/programs/nukesh/tests/cases";
 pub const SHELL_CASES_DIR: &str = "system/tests/shell";
 
+/// The system's own launchers (launchers(5), ADR 1203) with their icons,
+/// and where in the boot archive they go: where the desktop reads the apps
+/// that are no bundle's. Both editions have the desktop and these.
+pub const LAUNCHERS: &str = "userspace/launchers";
+pub const LAUNCHERS_DIR: &str = "system/resources/launchers";
+
+/// The desktop's own pictures, SVG drawings, and where in the boot archive
+/// they go: where desktopd looks for a wallpaper named in desktop.json(5).
+pub const WALLPAPERS: &str = "userspace/wallpapers";
+pub const WALLPAPERS_DIR: &str = "system/resources/wallpapers";
+
 /// The system's own default settings (ADR 0090), and where in the boot
 /// archive they go: among the ports' defaults, which Spark copies into
 /// `/system/settings` (spark(8)).
@@ -625,68 +637,89 @@ pub fn sqlite_env(sysroot: &Path) -> [(&'static str, PathBuf); 3] {
     ]
 }
 
-/// Forgets what `target/programs` built for Radix against another build
-/// of Rust's standard library, before Cargo builds there. Cargo does not
-/// see the standard library change under it, so it would keep crates
-/// built against the old one, which rustc cannot load (E0463, E0460): a
-/// change to the C library builds the rust-std port again, `ob clean`
-/// takes `out/` away and the port is built afresh beside the old crates,
-/// and CI restores a target directory another branch built.
+/// Forgets what `target/programs` built for Radix against other libraries
+/// than the ones there now, before Cargo builds there: Rust's standard
+/// library, and the ports' static libraries in the sysroot. Cargo does not
+/// see either change under it. It would keep crates built against the old
+/// standard library, which rustc cannot load (E0463, E0460), and, with no
+/// error, programs that hold a port's old library: libsqlite3-sys keeps a
+/// copy of `libsqlite3.a` from when it was compiled, and a program linked
+/// with `libxkbcommon.a` is not linked again. A port that moves changes
+/// them, `ob clean` takes `out/` away and the ports are built afresh
+/// beside the old crates, and CI restores a target directory another
+/// branch built.
 ///
-/// The libraries themselves say which build Cargo built against, not the
-/// port's stamp: a build from the same recipe gives the same stamp, but
-/// not the same libraries, and rustc refuses crates built against other
-/// bytes.
+/// The libraries themselves say what Cargo built against, not the ports'
+/// stamps: a build from the same recipe gives the same stamp, but not the
+/// same libraries, and rustc refuses crates built against other bytes.
 ///
 /// # Errors
 ///
 /// If the libraries cannot be read, or the old builds taken away.
-pub fn forget_stale_std(ctx: &Ctx, toolchain: &ports::Toolchain) -> Result<()> {
-    forget_stale_std_in(ctx, toolchain, &ctx.target.join("programs"))
+pub fn forget_stale_programs(ctx: &Ctx, toolchain: &ports::Toolchain) -> Result<()> {
+    forget_stale_programs_in(ctx, toolchain, &ctx.target.join("programs"))
 }
 
-/// [`forget_stale_std`] for the programs built into `dir`, a target
+/// [`forget_stale_programs`] for the programs built into `dir`, a target
 /// directory of their own.
 ///
 /// # Errors
 ///
 /// If the libraries cannot be read, or the old builds taken away.
-pub fn forget_stale_std_in(ctx: &Ctx, toolchain: &ports::Toolchain, dir: &Path) -> Result<()> {
-    let sums = std_sums(ctx, toolchain)?;
-    let seen = dir.join("rust-std.sha256");
+pub fn forget_stale_programs_in(ctx: &Ctx, toolchain: &ports::Toolchain, dir: &Path) -> Result<()> {
+    let sums = linked_sums(ctx, toolchain)?;
+    let seen = dir.join("linked.sha256");
     if std::fs::read_to_string(&seen).ok().as_deref() == Some(sums.as_str()) {
         return Ok(());
     }
     let built = dir.join(STD_TARGET_NAME);
     if built.exists() {
-        step("Rust's standard library was built again: building its programs afresh");
+        step("The libraries that programs link changed: building the programs afresh");
         std::fs::remove_dir_all(&built).context(|| format!("removing {}", built.display()))?;
     }
     process::create_dir(dir)?;
     ports::write_file(&seen, &sums)
 }
 
-/// The SHA-256 of each library of Rust's standard library for Radix that
-/// the rust-std port installed, a line each in `sha256sum`'s form, by
-/// name.
-fn std_sums(ctx: &Ctx, toolchain: &ports::Toolchain) -> Result<String> {
-    let lib = toolchain.rust().join("lib/rustlib").join(STD_TARGET_NAME).join("lib");
-    let mut names: Vec<std::ffi::OsString> = std::fs::read_dir(&lib)
-        .context(|| format!("reading {}", lib.display()))?
-        .map(|entry| entry.map(|entry| entry.file_name()))
-        .collect::<std::io::Result<_>>()
-        .context(|| format!("reading {}", lib.display()))?;
-    // Given no files, sha256sum reads its standard input instead.
-    if names.is_empty() {
+/// The SHA-256 of each library a program for Radix links: Rust's standard
+/// library, as the rust-std port installed it, then the ports' static
+/// libraries.
+fn linked_sums(ctx: &Ctx, toolchain: &ports::Toolchain) -> Result<String> {
+    let std = toolchain.rust().join("lib/rustlib").join(STD_TARGET_NAME).join("lib");
+    let std_names = file_names(&std)?;
+    if std_names.is_empty() {
         return Err(Error::new(format!(
             "{} holds no libraries: build the rust-std port again with \
              `./ob ports --rebuild rust-std`",
-            lib.display()
+            std.display()
         )));
     }
+    let ports = ctx.out.join("sysroot/system/libraries");
+    let mut port_names = file_names(&ports)?;
+    port_names.retain(|name| Path::new(name).extension().is_some_and(|end| end == "a"));
+    Ok(sums_of(ctx, &std, &std_names)? + &sums_of(ctx, &ports, &port_names)?)
+}
+
+/// The names of what is in the folder `dir`, in order.
+fn file_names(dir: &Path) -> Result<Vec<std::ffi::OsString>> {
+    let mut names: Vec<std::ffi::OsString> = std::fs::read_dir(dir)
+        .context(|| format!("reading {}", dir.display()))?
+        .map(|entry| entry.map(|entry| entry.file_name()))
+        .collect::<std::io::Result<_>>()
+        .context(|| format!("reading {}", dir.display()))?;
     names.sort();
+    Ok(names)
+}
+
+/// The SHA-256 of each file of `dir` that `names` names, a line each in
+/// `sha256sum`'s form.
+fn sums_of(ctx: &Ctx, dir: &Path, names: &[std::ffi::OsString]) -> Result<String> {
+    // Given no files, sha256sum reads its standard input instead.
+    if names.is_empty() {
+        return Ok(String::new());
+    }
     let out =
-        process::output(ctx, Command::new("sha256sum").arg("--").args(&names).current_dir(&lib))?;
+        process::output(ctx, Command::new("sha256sum").arg("--").args(names).current_dir(dir))?;
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
@@ -698,12 +731,13 @@ pub const STD_MANIFEST: &str = "userspace/programs/Cargo.toml";
 /// comma-separated list, as Cargo's `--features` takes), so that code no
 /// release image holds is checked all the same. windowd's test input
 /// exists only in test images (ADR 1039), DukUI's `testing` module only in
-/// apps' tests, its widget API only in system apps (ADR 1091) and commands
-/// by their IDs only in what sends them (ADR 1023), and dukui-text's test
-/// fonts only in DukUI's. DukUI's run together: the custom widget's test
-/// needs two, and every other test runs with them all.
+/// apps' tests, its widget API only in system apps (ADR 1091), commands
+/// by their IDs only in what sends them (ADR 1023) and the desktop's panels
+/// only in desktopd (ADR 1202), and dukui-text's test fonts only in
+/// DukUI's. DukUI's run together: the custom widget's test needs two, and
+/// every other test runs with them all.
 pub const TEST_FEATURES: &[(&str, &str)] = &[
-    ("dukui", "testing,unstable-widget-api,unstable-dynamic"),
+    ("dukui", "testing,unstable-widget-api,unstable-dynamic,shell"),
     ("dukui-text", "testing"),
     ("windowd", "test-input"),
 ];
@@ -722,6 +756,7 @@ pub const HOST_TESTED: &[&str] = &[
     "consent",
     "consoled",
     "desktop-reader",
+    "desktopd",
     "disk",
     "display",
     "display-pattern",
@@ -746,6 +781,7 @@ pub const HOST_TESTED: &[&str] = &[
     "inputd",
     "kerberos",
     "keymap",
+    "launchers",
     "linuxd",
     "manifest",
     "mcp",
@@ -763,6 +799,7 @@ pub const HOST_TESTED: &[&str] = &[
     "sdk-index",
     "session-screens",
     "sessiond",
+    "settings-file",
     "slots",
     "smb",
     "smbd",
@@ -833,7 +870,7 @@ pub fn host_cargo_of(ctx: &Ctx, subcommand: &str, packages: &[&str]) -> Result<C
 pub fn with_test_input(ctx: &Ctx, packages: &[&str]) -> Result<PathBuf> {
     let toolchain = ports::find_toolchain(ctx)?;
     let target = ctx.target.join("programs-test-input");
-    forget_stale_std_in(ctx, &toolchain, &target)?;
+    forget_stale_programs_in(ctx, &toolchain, &target)?;
     let mut cmd = std_cargo(ctx, "build", &toolchain)?;
     cmd.env("CARGO_TARGET_DIR", &target).args(["--release", "--features", "windowd/test-input"]);
     for package in packages {
@@ -854,7 +891,7 @@ pub fn with_test_input(ctx: &Ctx, packages: &[&str]) -> Result<PathBuf> {
 pub fn std_program(ctx: &Ctx, package: &str) -> Result<PathBuf> {
     install_headers(ctx)?;
     let ports = ports::build_all(ctx, &[])?;
-    forget_stale_std(ctx, &ports.toolchain)?;
+    forget_stale_programs(ctx, &ports.toolchain)?;
     step(&format!("Building {package} for Radix"));
     let mut cmd = std_cargo(ctx, "build", &ports.toolchain)?;
     cmd.args(["-p", package, "--release"]);
@@ -995,6 +1032,8 @@ pub fn build_for(ctx: &Ctx, profile: Profile, lab: bool) -> Result<Programs> {
     let mut files = build_posix(ctx, &ports.toolchain)?;
     install_tree(ctx, DEFAULTS, DEFAULTS_DIR, &[], &mut files)?;
     install_tree(ctx, FEATURES, FEATURES_DIR, &[], &mut files)?;
+    install_tree(ctx, LAUNCHERS, LAUNCHERS_DIR, &[], &mut files)?;
+    install_tree(ctx, WALLPAPERS, WALLPAPERS_DIR, &[], &mut files)?;
     install_tree(ctx, TROUBLESHOOT, TROUBLESHOOT_DIR, &[], &mut files)?;
     install_tree(ctx, TUNE, TUNE_DIR, &[], &mut files)?;
     install_tree(ctx, DEVBOX, DEVBOX_DIR, &[], &mut files)?;
@@ -1411,7 +1450,7 @@ fn build_std(
     toolchain: &ports::Toolchain,
     lab: bool,
 ) -> Result<Vec<(String, PathBuf)>> {
-    forget_stale_std(ctx, toolchain)?;
+    forget_stale_programs(ctx, toolchain)?;
     let routes = if lab { ", with the lab's routes" } else { "" };
     step(&format!("Building the programs on Rust's standard library ({profile}{routes})"));
     let mut cmd = std_cargo(ctx, "build", toolchain)?;
@@ -1715,6 +1754,7 @@ fn is_executable(path: &Path) -> Result<bool> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
     use std::fs::Permissions;
     use std::os::unix::fs::PermissionsExt;
 
@@ -1794,6 +1834,7 @@ mod tests {
             config: crate::config::Config::default(),
             verbose: false,
         };
+        std::fs::create_dir_all(ctx.out.join("sysroot/system/libraries")).unwrap();
         let toolchain = ports::Toolchain::bare(ctx.out.join("toolchain"));
         (ctx, toolchain)
     }
@@ -1818,16 +1859,34 @@ mod tests {
     fn programs_are_built_afresh_when_the_standard_library_is() {
         let (ctx, toolchain) = std_tree("rebuilt");
         put_std(&toolchain, "first build");
-        forget_stale_std(&ctx, &toolchain).unwrap();
+        forget_stale_programs(&ctx, &toolchain).unwrap();
         let program = build_program(&ctx);
-        forget_stale_std(&ctx, &toolchain).unwrap();
+        forget_stale_programs(&ctx, &toolchain).unwrap();
         assert!(program.exists(), "the same library forgot the programs built against it");
         // The same recipe, built again after `ob clean`: the same names and
         // the same length, but other bytes.
         put_std(&toolchain, "other build");
-        forget_stale_std(&ctx, &toolchain).unwrap();
+        forget_stale_programs(&ctx, &toolchain).unwrap();
         let _ = std::fs::remove_dir_all(&ctx.root);
         assert!(!program.exists(), "kept programs built against another library");
+    }
+
+    #[test]
+    fn programs_are_built_afresh_when_a_port_s_static_library_changes() {
+        let (ctx, toolchain) = std_tree("port");
+        put_std(&toolchain, "std");
+        let libraries = ctx.out.join("sysroot/system/libraries");
+        std::fs::write(libraries.join("libsqlite3.a"), "3.54.1").unwrap();
+        forget_stale_programs(&ctx, &toolchain).unwrap();
+        let program = build_program(&ctx);
+        // What no program links into itself: a build of the system writes it.
+        std::fs::write(libraries.join("os-release"), "VERSION=1.0.0").unwrap();
+        forget_stale_programs(&ctx, &toolchain).unwrap();
+        assert!(program.exists(), "a file that is no static library forgot the programs");
+        std::fs::write(libraries.join("libsqlite3.a"), "3.55.0").unwrap();
+        forget_stale_programs(&ctx, &toolchain).unwrap();
+        let _ = std::fs::remove_dir_all(&ctx.root);
+        assert!(!program.exists(), "kept programs that hold a port's old library");
     }
 
     #[test]
@@ -1835,7 +1894,7 @@ mod tests {
         let (ctx, toolchain) = std_tree("empty");
         let lib = toolchain.rust().join("lib/rustlib").join(STD_TARGET_NAME).join("lib");
         std::fs::create_dir_all(&lib).unwrap();
-        let err = forget_stale_std(&ctx, &toolchain).unwrap_err().to_string();
+        let err = forget_stale_programs(&ctx, &toolchain).unwrap_err().to_string();
         let _ = std::fs::remove_dir_all(&ctx.root);
         assert!(err.contains("holds no libraries"), "{err}");
     }
@@ -1964,6 +2023,51 @@ mod tests {
                  which no port patches"
             );
         }
+    }
+
+    /// The names of the packages each program of this workspace needs, by
+    /// the program's name, as the lock file `text` has them. A package that
+    /// comes from elsewhere has a `source`, and one the ports patch has the
+    /// version of the crate it stands for.
+    fn needs_of_the_programs(text: &str) -> BTreeMap<String, BTreeSet<String>> {
+        let lock: toml::Value = toml::from_str(text).unwrap();
+        let ours = env!("CARGO_PKG_VERSION");
+        let packages = lock["package"].as_array().unwrap().iter();
+        packages
+            .filter(|package| {
+                package.get("source").is_none() && package["version"].as_str() == Some(ours)
+            })
+            .map(|package| {
+                let needs = package.get("dependencies").and_then(toml::Value::as_array);
+                // `name`, or `name version` where there are several.
+                let name = |need: &toml::Value| {
+                    need.as_str().unwrap().split(' ').next().unwrap().to_string()
+                };
+                let needs = needs.into_iter().flatten().map(name).collect();
+                (package["name"].as_str().unwrap().to_string(), needs)
+            })
+            .collect()
+    }
+
+    /// The programs have a lock file for Radix and one for the host's tests
+    /// ([`HOST_LOCK`]). A dependency added while testing on the host is
+    /// written to the second alone, and the image's build, which is
+    /// `--locked`, stops at the first.
+    #[test]
+    fn both_lock_files_have_the_same_needs_of_each_program() {
+        let radix = needs_of_the_programs(include_str!("../../../userspace/programs/Cargo.lock"));
+        let host =
+            needs_of_the_programs(include_str!("../../../userspace/programs/host/Cargo.lock"));
+        assert!(radix.len() > 100, "{} programs are too few", radix.len());
+        for (program, needs) in &host {
+            assert_eq!(
+                radix.get(program),
+                Some(needs),
+                "userspace/programs/Cargo.lock (left) has other needs of {program} than \
+                 userspace/programs/host/Cargo.lock"
+            );
+        }
+        assert_eq!(radix.len(), host.len());
     }
 
     #[test]

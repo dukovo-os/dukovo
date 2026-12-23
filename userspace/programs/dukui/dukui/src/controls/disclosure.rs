@@ -152,7 +152,7 @@ impl AnyWidget for HeaderWidget {
             (true, true) => Token::LinkHover,
             (true, false) => Token::Link,
         };
-        let color = cx.color(ink);
+        let color = cx.ink(ink);
         let left = from_start(bounds, direction, 0.0, CHEVRON);
         paint_chevron(
             painter,

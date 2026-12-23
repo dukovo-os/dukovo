@@ -135,7 +135,7 @@ fn build(ctx: &Ctx, app: &Project) -> Result<PathBuf> {
     let ports = ports::build_all(ctx, &[])?;
     let target = target_of(ctx, app)?;
     let name = package(app)?;
-    userspace::forget_stale_std_in(ctx, &ports.toolchain, &target)?;
+    userspace::forget_stale_programs_in(ctx, &ports.toolchain, &target)?;
     step(&format!("Building {} for Dukovo", app.bundle.id));
     seed_lock(ctx, app)?;
     let manifest = app.folder.join("Cargo.toml");

@@ -135,7 +135,7 @@ const TYPE_IT: &str = "actions: Type this at the prompt of a terminal window you
 pub fn make_disk(ctx: &Ctx, disk: &Disk, path: &Path) -> Result<(), String> {
     let toolchain = crate::ports::find_toolchain(ctx).map_err(|err| err.to_string())?;
     let target = ctx.target.join(TARGET);
-    userspace::forget_stale_std_in(ctx, &toolchain, &target).map_err(|err| err.to_string())?;
+    userspace::forget_stale_programs_in(ctx, &toolchain, &target).map_err(|err| err.to_string())?;
     let mut cmd = userspace::std_cargo(ctx, "build", &toolchain).map_err(|err| err.to_string())?;
     cmd.env("CARGO_TARGET_DIR", &target).args(["--release", "-p", "dukui-test"]);
     process::run(ctx, &mut cmd).map_err(|err| err.to_string())?;

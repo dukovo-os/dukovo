@@ -3280,6 +3280,33 @@ fn a_directory_under_a_view_s_folder_read_only_stays_so() {
     assert_eq!(read_all(&root.node.lookup("hostname").unwrap()), b"box2");
 }
 
+/// A file that a view shows for reading alone gets no second name beside
+/// it where the view may write, though one filesystem holds both.
+#[test]
+fn a_file_read_only_in_a_view_gets_no_name_where_the_view_writes() {
+    let vfs = vfs();
+    let root = vfs.root();
+    for folder in ["settings", "scratch"] {
+        vfs.make_directory(&K, &root, folder, owned(&ALICE, 0o755)).unwrap();
+    }
+    vfs.open(&K, &root, "settings/desktop", makes(owned(&ALICE, 0o644))).unwrap();
+    let place = |path: &str| vfs.open(&ALICE, &root, path, OpenFlags::default()).unwrap();
+    let view = vfs.make_view(&ALICE, 1, 0).unwrap();
+    vfs.attach(&view, "settings", &place("settings"), &ALICE, RO).unwrap();
+    vfs.attach(&view, "file", &place("settings/desktop"), &ALICE, RO).unwrap();
+    vfs.attach(&view, "scratch", &place("scratch"), &ALICE, RW).unwrap();
+    for from in ["settings/desktop", "file"] {
+        assert_eq!(
+            vfs.link(&ALICE, &view, from, &ALICE, &view, "scratch/mine", false),
+            Err(Error::CrossMount),
+            "{from}"
+        );
+    }
+    // Its owner links it where nothing holds it to reading.
+    vfs.link(&ALICE, &root, "settings/desktop", &ALICE, &root, "scratch/mine", false).unwrap();
+    assert_eq!(vfs.stat(&K, &root, "settings/desktop").unwrap().links, 2);
+}
+
 /// An access list's attribute value, from (tag, perm, id) entries.
 fn acl_value(entries: &[(u16, u16, u32)]) -> Vec<u8> {
     let mut value = 2u32.to_le_bytes().to_vec();

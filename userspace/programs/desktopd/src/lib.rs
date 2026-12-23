@@ -1,0 +1,52 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! Dukovo's desktop, desktopd(8), in three layers.
+//!
+//! What it knows without any panel: the apps its menus show ([`apps`]) and
+//! their icons ([`icons`]), how they are used ([`usage`]), the Super menu's
+//! search ([`search`]), the pictures behind the windows ([`wallpaper`]),
+//! the state the notification area shows ([`machine`]), the person
+//! ([`person`]) and their settings ([`preferences`]).
+//!
+//! Over those are the models of the panels, which say what a panel shows
+//! and take what was pressed: the taskbar's buttons ([`taskbar`]), the
+//! Super menu ([`super_menu`]), the right-press menus ([`menus`]), what is
+//! asked of the sign-in service ([`session`]), removing an app
+//! ([`uninstall`]) and the notice of the first time ([`first_time`]). None
+//! of these draws a widget or opens a window. Where a file or a socket is,
+//! the caller says: the system's places are constants beside what reads
+//! them.
+//!
+//! What is on the screen: one [`desk`] holds the state, the [`panels`] read
+//! it and send it what was pressed, and [`look`] has how they are drawn.
+//!
+//! What goes wrong is said to the person where they asked for it, and
+//! otherwise in the system log, which `log` shows.
+
+#![forbid(unsafe_code)]
+
+pub mod apps;
+pub mod desk;
+pub mod first_time;
+pub mod icons;
+pub mod log;
+pub mod look;
+pub mod machine;
+pub mod menus;
+pub mod panels;
+pub mod person;
+pub mod pictures;
+pub mod preferences;
+pub mod search;
+pub mod session;
+mod store;
+pub mod super_menu;
+pub mod taskbar;
+pub mod text;
+pub mod uninstall;
+pub mod usage;
+pub mod wallpaper;
+
+#[cfg(test)]
+mod scratch;

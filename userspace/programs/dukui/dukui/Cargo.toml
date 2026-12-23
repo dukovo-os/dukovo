@@ -20,6 +20,9 @@ unstable-widget-api = []
 # 27.5 and 41 of the design), which the actions protocol and the apps of
 # other languages send. A preview until the SDK preview in Phase 24.
 unstable-dynamic = []
+# `dukui::shell`: the desktop's own half, for desktopd(8) alone: its panels
+# on the screens, what the window server tells it and what it asks for.
+shell = []
 # `dukui::testing`: running a component's or a model's command alone and
 # reading what it asked for, and a whole app run headless, found and
 # driven as the screen reader finds and drives it (sections 23.1 to 23.4

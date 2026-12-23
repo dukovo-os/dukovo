@@ -14,7 +14,7 @@
 # itself; its settings and models are in its data folder, and its log in
 # the system's.
 name = "ollama"
-version = "0.40.19"
+version = "0.40.25"
 summary = "runs large language models on this machine"
 # Ollama's own code, with the declarations of MLX's C interface by Apple
 # that its MLX glue includes, is under the MIT license.
@@ -29,23 +29,23 @@ depends = ["mlibc", "llvm-runtimes", "go", "go-modules"]
 
 [source]
 git = "https://github.com/ollama/ollama.git"
-commit = "8ae8acb81afba9c3c67adf08190964eb7d1207ef"
-tag = "v0.40.19"
+commit = "8a71c43b48a2f3adc89651b62d0ee95060f08cea"
+tag = "v0.40.25"
 
-# llama.cpp b12734, the release Ollama 0.40.19 builds its engine from
+# llama.cpp b13494, the release Ollama 0.40.25 builds its engine from
 # (LLAMA_CPP_VERSION in llama/server/CMakeLists.txt), which its CMake
 # patches for Ollama's older models as it configures (llama/compat). ggml
 # and llama.cpp are MIT, as are what they build in: cpp-httplib,
 # nlohmann/json, rotate-bits and llamafile's matrix code; xxHash is
 # BSD-2-Clause; SHA-1 and SHA-256 are in the public domain; sheredom's
-# subprocess.h is under the Unlicense; and stb_image, under the MIT
-# license or the Unlicense, and miniaudio, under MIT-0 or the Unlicense,
-# are in libmtmd, which reads images and sounds.
+# subprocess.h is under the Unlicense; and Wuffs, under the Apache License
+# 2.0 or the MIT license, and miniaudio, under MIT-0 or the Unlicense, are
+# in libmtmd, which reads images and sounds.
 [[extra]]
 path = "llama.cpp"
 git = "https://github.com/ggml-org/llama.cpp.git"
-commit = "52f6e0247a5a7b0aecaa8e70ac128f6942899c4c"
-license = "MIT AND BSD-2-Clause AND LicenseRef-llama-cpp-hash-public-domain AND Unlicense AND (MIT OR Unlicense) AND (MIT-0 OR Unlicense)"
+commit = "22089e2be17c78565b3a63f3d3a2285ff008f83e"
+license = "MIT AND BSD-2-Clause AND LicenseRef-llama-cpp-hash-public-domain AND Unlicense AND (Apache-2.0 OR MIT) AND (MIT-0 OR Unlicense)"
 
 [bundle]
 id = "com.ollama.ollama"

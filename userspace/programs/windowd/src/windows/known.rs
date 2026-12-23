@@ -55,18 +55,17 @@ impl Windows {
     }
 
     /// Where the corner of the frame of a window that was at `place`
-    /// is on the screen whose area is `screen`: as far across and down
-    /// it as it was, with some of a title bar `width` wide on the
-    /// screen. Nothing, for a window that never filled nothing.
+    /// is on `screen`: as far across and down it as it was, with some
+    /// of a title bar `width` wide in its work area. Nothing, for a window that never filled nothing.
     pub(super) fn corner_for(
         &self,
         place: &Place,
-        screen: Rectangle<i32, Logical>,
+        screen: &Screen,
         width: i32,
     ) -> Option<Point<i32, Logical>> {
         let then = Rectangle::from_size(Size::from(place.screen_size));
-        let at = layout::across(then, screen, Point::from(place.at?));
-        Some(self.reachable_on(screen, at, width))
+        let at = layout::across(then, screen.1, Point::from(place.at?));
+        Some(self.reachable_on(self.work_of(screen), at, width))
     }
 
     /// The desktop a window that is known again as `known` says is on,
@@ -94,13 +93,14 @@ impl Windows {
         bar: Bar,
     ) -> Point<f64, Logical> {
         let place = known.place;
-        let (name, area) = self.screen_for(place, pointer);
+        let screen = self.screen_for(place, pointer);
+        let (name, area) = (&screen.0, self.work_of(&screen));
         let room = inside(&self.dress.theme, Shape::Normal, bar, area.size);
         let size = match place.fills {
             Fills::All => Some(inside(&self.dress.theme, Shape::Maximized, bar, area.size)),
             Fills::Zone(zone) => {
-                let desk = self.desk_for(Some(known), &name);
-                let fills = self.splits_of(&name, desk).area(area, zone);
+                let desk = self.desk_for(Some(known), name);
+                let fills = self.splits_of(name, desk).area(area, zone);
                 Some(inside(&self.dress.theme, Shape::Normal, bar, fills.size))
             }
             Fills::Nothing | Fills::Screen => place.frame.map(|frame| {
@@ -127,11 +127,10 @@ impl Windows {
     /// where it was before that when it fills it no more.
     pub(super) fn settle_known(&mut self, index: usize, known: Known<'_>, screen: &Screen) {
         let place = known.place;
-        let (name, area) = screen;
         let frame = place.frame.map(Size::from);
         let width =
             frame.map_or(self.framed[index].layout.frame.w, |frame: Size<i32, Logical>| frame.w);
-        let before = Restore { at: self.corner_for(place, *area, width), frame };
+        let before = Restore { at: self.corner_for(place, screen, width), frame };
         let shape = self.framed[index].layout.shape;
         match place.fills {
             _ if shape == Shape::Full => {}
@@ -139,7 +138,7 @@ impl Windows {
                 // A program that drew the window maximized as it was
                 // asked has it so already.
                 if shape == Shape::Normal {
-                    self.maximize_on(index, *area);
+                    self.maximize_on(index, self.work_of(screen));
                 }
                 self.framed[index].restore = before;
             }
@@ -149,7 +148,7 @@ impl Windows {
             }
             Fills::Zone(_) | Fills::Nothing | Fills::Screen => {}
         }
-        if *name != place.screen {
+        if screen.0 != place.screen {
             // Its own screen is not there: it goes back when it is.
             let then = Rectangle::from_size(Size::from(place.screen_size));
             let desk = self.desk_for(Some(known), &place.screen);

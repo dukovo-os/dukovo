@@ -468,3 +468,18 @@ fn a_transform_moves_what_is_drawn_and_leaves_the_layout() {
     assert_eq!(transform.apply(Point::new(10.0, 10.0)), Point::new(20.0, 15.0), "about its center");
     assert_eq!(transform.apply(Point::new(0.0, 0.0)), Point::new(0.0, -5.0));
 }
+
+#[test]
+fn a_row_and_a_column_of_an_iterator_lie_as_those_written_out() {
+    let sizes = [(50.0, 20.0), (30.0, 10.0)];
+    let keyed = || sizes.iter().enumerate().map(|(at, &(wide, high))| probe(wide, high).key(at));
+    let written =
+        [col![probe(50.0, 20.0), probe(30.0, 10.0)], row![probe(50.0, 20.0), probe(30.0, 10.0)]];
+    let yielded = [crate::col(keyed()), crate::row(keyed())];
+    for (written, yielded) in written.iter().zip(&yielded) {
+        let (written, yielded) = (shown(written, 200.0, 100.0), shown(yielded, 200.0, 100.0));
+        for child in 0..sizes.len() {
+            assert_eq!(place(&yielded, &[child]), place(&written, &[child]));
+        }
+    }
+}

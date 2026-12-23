@@ -6,7 +6,7 @@ use super::lifecycle::{Day, Expiry, LifecycleChange};
 use super::managed::{AiActions, Installs, Places, RulesChange, Window};
 use super::request::{
     Answer, BlockedEntry, CONTINUE, Choice, HelpEnded, HelpEvent, HelpKept, HelpProof, HelpStarted,
-    INSTALL_FIELD_MAX, InstallCheck, JOB_TEXT_MAX, KeepRunning, Kind, Mode, Opens,
+    INSTALL_FIELD_MAX, InstallCheck, JOB_TEXT_MAX, KeepRunning, Kind, Launched, Mode, Opens,
     PROMPT_SHOWN_MAX, Prompt, Prompted, Question, REQUEST_MAX, Relay, Request, SSH_COMMAND_MAX,
     SshProof, SshRun, ended, ended_status, signal, stopped, stopped_signal,
 };
@@ -1805,6 +1805,7 @@ fn the_screen_sessions_requests_read_back_and_hide_their_secrets() {
                 number: 412,
                 id: "org.example.notes".into(),
                 opens: Opens::Behind,
+                launched: None,
             },
             b"screen-app\x00412\0org.example.notes\0quiet\0".to_vec(),
         ),
@@ -1813,6 +1814,7 @@ fn the_screen_sessions_requests_read_back_and_hide_their_secrets() {
                 number: 412,
                 id: "org.nodejs.node@24".into(),
                 opens: Opens::InFront,
+                launched: None,
             },
             b"screen-app\x00412\0org.nodejs.node@24\0shown\0".to_vec(),
         ),
@@ -1821,8 +1823,45 @@ fn the_screen_sessions_requests_read_back_and_hide_their_secrets() {
                 number: 412,
                 id: "org.example.notes".into(),
                 opens: Opens::Nothing,
+                launched: None,
             },
             b"screen-app\x00412\0org.example.notes\0windowless\0".to_vec(),
+        ),
+        (
+            Request::ScreenApp {
+                number: 412,
+                id: "org.example.notes".into(),
+                opens: Opens::InTerminal,
+                launched: Some(Launched { launcher: "list".into(), task: None }),
+            },
+            b"screen-app\x00412\0org.example.notes\0terminal\0list\0".to_vec(),
+        ),
+        (
+            Request::ScreenApp {
+                number: 412,
+                id: "org.example.notes".into(),
+                opens: Opens::InFront,
+                launched: Some(Launched { launcher: "main".into(), task: Some("today".into()) }),
+            },
+            b"screen-app\x00412\0org.example.notes\0shown\0main\0today\0".to_vec(),
+        ),
+        (
+            Request::ScreenProgram {
+                number: 412,
+                name: "terminal".into(),
+                task: None,
+                administrator: true,
+            },
+            b"screen-program\x00412\0administrator\0terminal\0".to_vec(),
+        ),
+        (
+            Request::ScreenProgram {
+                number: 412,
+                name: "logs".into(),
+                task: Some("boot".into()),
+                administrator: false,
+            },
+            b"screen-program\x00412\0person\0logs\0boot\0".to_vec(),
         ),
         (
             Request::RunApp {

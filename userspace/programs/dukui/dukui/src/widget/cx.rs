@@ -219,6 +219,18 @@ impl LayoutCx<'_> {
         icon::side(self.inherited.control_size)
     }
 
+    /// `text` in the person's language, for
+    /// [`layout_text`](LayoutCx::layout_text): a widget is laid out again
+    /// when the language or the formats change.
+    #[cfg_attr(
+        not(feature = "unstable-widget-api"),
+        expect(dead_code, reason = "a custom widget reads its words through it")
+    )]
+    #[must_use]
+    pub fn words(&self, text: &Text) -> String {
+        self.pass.env.translations.format(text)
+    }
+
     /// `text` laid out in `style` for this region's direction and the
     /// person's language, wrapped at `width` when there is one: what a
     /// widget measures its text with, and draws with
@@ -455,22 +467,41 @@ impl PaintCx<'_> {
         self.walk.layers
     }
 
-    /// Whether the focus ring is drawn around the widget: it has the
-    /// keyboard's focus, and the person uses the keyboard.
-    pub(crate) fn ringed(&self) -> bool {
+    /// Whether the focus ring is drawn around the widget, which the widget
+    /// does with [`PaintCx::focus_ring`]: it has the keyboard's focus, and
+    /// the person uses the keyboard.
+    #[must_use]
+    pub fn ringed(&self) -> bool {
         self.ringed
     }
 
     /// Whether the person reduces transparency: a translucent ground is
     /// drawn solid.
-    pub(crate) fn reduce_transparency(&self) -> bool {
+    #[must_use]
+    pub fn reduce_transparency(&self) -> bool {
         self.walk.env.reduce_transparency
+    }
+
+    /// The window color, for the desktop's panels.
+    #[cfg(any(test, feature = "shell"))]
+    pub(crate) fn window_color(&self) -> dukui_platform::WindowColor {
+        self.walk.env.window_color
     }
 
     /// The color of `token` in this region's scheme, which follows the
     /// person's scheme and high contrast.
     pub fn color(&self, token: Token) -> Color {
         painting::color(self.inherited.tokens.color(token))
+    }
+
+    /// The color for words of `token`, and for lines like them, that the
+    /// widget draws over whatever is behind it: the token's own, and on a
+    /// selected item in high contrast, whose ground is the accent color,
+    /// the one that reads there. What a widget draws on a ground of its
+    /// own is in [`PaintCx::color`].
+    pub fn ink(&self, token: Token) -> Color {
+        let on_accent = self.inherited.on_selected && self.high_contrast();
+        self.color(if on_accent { Token::OnAccent } else { token })
     }
 
     /// The color of the color token `name` in this region's scheme.
@@ -563,6 +594,20 @@ impl PaintCx<'_> {
         if child.laid.placed {
             painting::paint_node(self.walk, child, painter, self.inherited);
         }
+    }
+
+    /// Paints child `index` as [`PaintCx::paint_child`] does, on an item's
+    /// ground, which the widget drew before with [`PaintCx::item`]: the
+    /// words on a `selected` one are in the color that reads on it
+    /// ([`PaintCx::ink`]).
+    ///
+    /// # Panics
+    ///
+    /// If the widget holds no child `index`.
+    pub fn paint_child_of_item(&self, index: usize, selected: bool, painter: &mut Painter<'_>) {
+        let on_selected = selected || self.inherited.on_selected;
+        PaintCx { inherited: Inherited { on_selected, ..self.inherited }, ..*self }
+            .paint_child(index, painter);
     }
 }
 

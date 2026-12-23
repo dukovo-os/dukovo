@@ -18,6 +18,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use dukui_platform::Claim;
+use dukui_platform::shell::Panel;
 use serde::{Deserialize, Serialize};
 
 use crate::file::uri;
@@ -184,6 +185,10 @@ pub(crate) struct WindowSpec {
     pub(crate) unique: Option<UniqueKey>,
     /// Whether it belongs to the window that opens it.
     pub(crate) owned: bool,
+    /// Where it is on a screen, for a panel of the desktop's, which is
+    /// never saved.
+    #[serde(skip)]
+    pub(crate) panel: Option<Box<Panel>>,
 }
 
 impl WindowSpec {
@@ -218,6 +223,7 @@ impl Default for WindowSpec {
             tab_group: None,
             unique: None,
             owned: false,
+            panel: None,
         }
     }
 }
@@ -354,6 +360,26 @@ impl<C: Component> Window<C> {
         self
     }
 
+    /// The window is a panel of the desktop's, fixed to a screen as `panel`
+    /// says: it has no frame and no ground of its own, and `.panel_place`
+    /// in its view moves it. Its lengths are the screen's points, as
+    /// [`Screen::size`](crate::shell::Screen::size) is, which the person's
+    /// text size does not change
+    /// ([`Accessibility::text_size`](crate::system::Accessibility::text_size)).
+    /// One whose width is given is as high as its view where its height is
+    /// 0, unless it lies at both the top and the bottom.
+    ///
+    /// It closes with its screen. One that has `dismiss` closes when the
+    /// person is done with it, or at an Escape that nothing in it took, as
+    /// a window does that they close; any other is never the person's to
+    /// close.
+    #[cfg(any(test, feature = "shell"))]
+    #[must_use]
+    pub fn panel(mut self, panel: Panel) -> Window<C> {
+        self.options.panel = Some(Box::new(panel));
+        self
+    }
+
     /// The component and the options it opens with, its tabbing decided.
     pub(crate) fn into_parts(self) -> (C, WindowSpec) {
         let mut options = self.options;
@@ -401,6 +427,8 @@ pub(crate) enum WindowCall {
     /// the person began, as a window that opens
     /// ([`claim_of`]).
     Focus { id: WindowId, origin: Origin },
+    /// Gives the keyboard to the panel the call came from.
+    TakeKeyboard { origin: Origin },
     /// Closes the window `id` as the person's close does, through its
     /// Close command if it has one; or, with `None`, the asking
     /// component's own window, at once, as that command does.
@@ -425,6 +453,9 @@ impl fmt::Debug for WindowCall {
                 .finish_non_exhaustive(),
             WindowCall::Focus { id, origin } => {
                 f.debug_struct("Focus").field("id", id).field("origin", origin).finish()
+            }
+            WindowCall::TakeKeyboard { origin } => {
+                f.debug_struct("TakeKeyboard").field("origin", origin).finish()
             }
             WindowCall::Close(id) => f.debug_tuple("Close").field(id).finish(),
         }

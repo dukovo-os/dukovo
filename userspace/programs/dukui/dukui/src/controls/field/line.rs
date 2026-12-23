@@ -1193,7 +1193,7 @@ impl<V: Value> AnyWidget for LineWidget<V> {
                         },
                         outer.top() + view.top(),
                     );
-                    laid.paint(painter, at, cx.color_named("placeholder"), Antialias::Gray);
+                    laid.paint(painter, at, cx.color(Token::Muted), Antialias::Gray);
                 }
                 _ => self.input.paint(
                     cx,

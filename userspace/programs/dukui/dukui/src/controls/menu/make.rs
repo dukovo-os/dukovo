@@ -13,6 +13,7 @@ use super::spec::{Check, Group, Method, Spec};
 use crate::arg::Choices;
 use crate::command::{Commands, Uses};
 use crate::element::{Act, MadeAt};
+use crate::image::Image;
 use crate::standard::Standard;
 use crate::{Component, Text};
 
@@ -38,6 +39,20 @@ pub struct Entry<C> {
 impl<C> Entry<C> {
     pub(crate) fn of(specs: Vec<Spec>) -> Entry<C> {
         Entry { specs, _commands: PhantomData }
+    }
+
+    /// The same item with `image` before its label, in place of its
+    /// command's icon: for what is not in the system's set, such as an
+    /// app's own icon. A check item or a radio item keeps its mark, and a
+    /// command bar shows the command's own icon.
+    #[must_use]
+    pub fn picture(mut self, image: &Image) -> Entry<C> {
+        for spec in &mut self.specs {
+            if let Spec::Command { check: check @ Check::None, .. } = spec {
+                *check = Check::Picture(image.clone());
+            }
+        }
+        self
     }
 }
 
@@ -296,7 +311,11 @@ macro_rules! menu {
 #[macro_export]
 macro_rules! context_menu {
     ($($entry:expr),* $(,)?) => {
-        $crate::menu::Menu::untitled(|entries| { $(entries.push($entry);)* })
+        $crate::menu::Menu::untitled(|entries| {
+            // Of a menu with no entries, too.
+            let _ = &entries;
+            $(entries.push($entry);)*
+        })
     };
 }
 

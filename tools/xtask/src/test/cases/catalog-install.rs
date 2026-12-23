@@ -128,7 +128,7 @@ fn catalog_install(vm: &mut Vm, case: &Case) -> Result<(), String> {
     answer_prompt(vm, "$", "clear; bundle search RIP; bundle search bat; echo \"bat $?\"")?;
     vm.expect_screen(&[
         "VERSION  CATALOG  FLAWS    NAME",
-        "io.github.burntsushi.ripgrep  15.2.0   test     2, high  ripgrep",
+        "io.github.burntsushi.ripgrep  16.0.0   test     2, high  ripgrep",
         "no bundle found",
         "bat 1",
     ])?;
@@ -150,7 +150,7 @@ fn catalog_install(vm: &mut Vm, case: &Case) -> Result<(), String> {
     // the sheet warns that this replaces it.
     answer_prompt(vm, "$", "clear; bundle install rg")?;
     vm.expect_screen(&[
-        "ripgrep 15.2.0, for yourself",
+        "ripgrep 16.0.0, for yourself",
         "  From catalog test, which this computer trusts: it lists this very",
         "  file and vouches for the publisher of io.github.burntsushi.ripgrep.",
         "  Warning: io.github.burntsushi.ripgrep has been the app of key ",
@@ -168,7 +168,7 @@ fn catalog_install(vm: &mut Vm, case: &Case) -> Result<(), String> {
     ])?;
     vm.expect_screen_without("does not know this key")?;
     answer_prompt(vm, "Install it? [y/N]", "y")?;
-    vm.expect_screen(&["installed io.github.burntsushi.ripgrep 15.2.0"])?;
+    vm.expect_screen(&["installed io.github.burntsushi.ripgrep 16.0.0"])?;
     // bundled's audit line says the catalog took the ID from the old key.
     vm.expect_anywhere(
         "(from catalog test, which vouches for its publisher and took it from key ",
@@ -188,19 +188,19 @@ fn catalog_install(vm: &mut Vm, case: &Case) -> Result<(), String> {
     answer_prompt(vm, "$", "clear; rg --version | head -1")?;
     vm.expect_screen(&["[warning] ", "A: always"])?;
     vm.type_text("a")?;
-    vm.expect_screen(&["ripgrep 15.2.0"])?;
+    vm.expect_screen(&["ripgrep 16.0.0"])?;
     // Flagged where it is listed; found by its short name.
     answer_prompt(vm, "$", "clear; bundle list; bundle info ripgrep | grep '  In '")?;
     vm.expect_screen(&[
         "FOR        FLAWS    NAME",
-        "io.github.burntsushi.ripgrep  ripgrep  15.2.0   you        2, high  ripgrep",
+        "io.github.burntsushi.ripgrep  ripgrep  16.0.0   you        2, high  ripgrep",
         "  In /users/alice/applications/ripgrep",
     ])?;
     // The daily check, which turning updates by themselves on starts at
     // once, writes the flaws in the history, and the log.
     answer_prompt(vm, "$", "clear; bundle update --automatic on")?;
     vm.expect_anywhere(
-        "bundled: io.github.burntsushi.ripgrep 15.2.0 for alice has known flaws: TEST-0001 \
+        "bundled: io.github.burntsushi.ripgrep 16.0.0 for alice has known flaws: TEST-0001 \
          (high) in regex-automata ",
     )?;
     answer_prompt(
@@ -210,7 +210,7 @@ fn catalog_install(vm: &mut Vm, case: &Case) -> Result<(), String> {
          | tr ',' '\\n'",
     )?;
     vm.expect_screen(&[
-        "15.2.0 has known flaws: TEST-0001 (high) in regex-automata ",
+        "16.0.0 has known flaws: TEST-0001 (high) in regex-automata ",
         " TEST-0002 (low) in memchr ",
         " by itself",
     ])?;
@@ -218,7 +218,7 @@ fn catalog_install(vm: &mut Vm, case: &Case) -> Result<(), String> {
     answer_prompt(vm, "$", "clear; tr ':' '\\n' < /system/live/sign-in/bundled")?;
     vm.expect_screen(&[
         "bundled",
-        " io.github.burntsushi.ripgrep 15.2.0 for alice has known flaws",
+        " io.github.burntsushi.ripgrep 16.0.0 for alice has known flaws",
         " TEST-0001 (high) in regex-automata",
     ])?;
     // bat's file: no catalog lists it.
@@ -226,11 +226,11 @@ fn catalog_install(vm: &mut Vm, case: &Case) -> Result<(), String> {
         vm,
         "$",
         &format!(
-            "clear; bundle install {VOLUME}/io.github.sharkdp.bat-0.26.1.dkv; echo \"status $?\""
+            "clear; bundle install {VOLUME}/io.github.sharkdp.bat-0.27.0.dkv; echo \"status $?\""
         ),
     )?;
     vm.expect_screen(&[
-        "bat 0.26.1, for yourself",
+        "bat 0.27.0, for yourself",
         "  Warning: this computer does not know this key.",
         "  No catalog it trusts lists this file. That the bundle comes from",
     ])?;
@@ -240,7 +240,7 @@ fn catalog_install(vm: &mut Vm, case: &Case) -> Result<(), String> {
     answer_prompt(
         vm,
         "$",
-        &format!("clear; cd {VOLUME}; bundle install io.github.burntsushi.ripgrep-15.2.0.dkv"),
+        &format!("clear; cd {VOLUME}; bundle install io.github.burntsushi.ripgrep-16.0.0.dkv"),
     )?;
     vm.expect_screen(&[
         "  From catalog test, which this computer trusts: it lists this very file.",
@@ -248,7 +248,7 @@ fn catalog_install(vm: &mut Vm, case: &Case) -> Result<(), String> {
     ])?;
     answer_prompt(vm, "Install it? [y/N]", "y")?;
     vm.expect_screen(&[
-        "installed io.github.burntsushi.ripgrep 15.2.0 in place of 15.2.0, for you",
+        "installed io.github.burntsushi.ripgrep 16.0.0 in place of 16.0.0, for you",
     ])?;
     // An ID no catalog lists moves to a new key: its publisher signs the
     // second file with the new key and adds a rollover file, which the
@@ -282,7 +282,7 @@ fn catalog_install(vm: &mut Vm, case: &Case) -> Result<(), String> {
     answer_prompt(
         vm,
         "$",
-        "clear; bundle install --yes io.github.burntsushi.ripgrep-15.2.0.dkv 2>&1 | grep -o \
+        "clear; bundle install --yes io.github.burntsushi.ripgrep-16.0.0.dkv 2>&1 | grep -o \
          'comes from catalog test, since its first install'",
     )?;
     vm.expect_screen(&["comes from catalog test, since its first install"])?;

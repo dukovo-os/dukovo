@@ -50,8 +50,8 @@ use sysapi::poll::{self, PollFd};
 use super::app_data::{Given, Runs, Tree};
 use super::develop::{self, Files};
 use super::{
-    Shared, account, bundle_folder, data_name, from_folder, is_named, new_name, readable, runnable,
-    with_manifest,
+    Shared, account, bundle_folder, data_name, from_folder, is_named, menus, new_name, readable,
+    runnable, with_manifest,
 };
 use crate::bundles::catalogs;
 use crate::bundles::data_ask::{ASK_MAX, Asker, DataAsk, Reach};
@@ -607,6 +607,7 @@ fn answer(shared: &Shared, account: &Account, request: Result<Request, String>) 
 /// of: everyone's, or that person's alone, who hears nothing of another's.
 /// The caller holds no lock of the registry's.
 pub(super) fn changed(shared: &Shared, place: Place) {
+    menus::changed(shared, place);
     let told: Vec<Arc<Account>> = shared
         .accounts()
         .iter()

@@ -49,16 +49,16 @@ prints its JSON Schema, for an editor that checks as you type.
 	manifest for a version newer than this Dukovo reads is refused,
 	with a message to update Dukovo.
 
-Version 2 adds *runtime* (ADR 0625), and *actions*, *short_name* and
-*arguments_reach_data* (ADR 1044); a version 1 manifest is a version 2
-manifest without them, and one that has any of them is refused.
+Version 2 adds *runtime* (ADR 0625), *actions*, *short_name* and
+*arguments_reach_data* (ADR 1044), and *entries* (ADR 1203); a version 1
+manifest is a version 2 manifest without them, and one that has any of
+them is refused.
 *bundle upgrade-manifest* changes a version 1 manifest's number to 2 and
 nothing else.
 
 The names of what later versions bring are reserved, and a manifest
-that uses one is refused: *entries*, where an app shows up on the
-desktop and which files and links it opens (Dukovo 1.6, ADR 0760),
-*display*, what its windows ask of the desktop (with a later release; to
+that uses one is refused: *entries.opens* and *entries.types*, which
+files and links an app opens (ADR 0760), *display*, what its windows ask of the desktop (with a later release; to
 show windows at all is the permission *display*, below), and *plugins*
 (1.10).
 
@@ -449,6 +449,14 @@ show windows at all is the permission *display*, below), and *plugins*
 	*bundle feed* makes and signs one (*bundle*(1), OWN FEEDS). It lists
 	each bundle as a catalog does.
 
+*entries* = { *launchers* = [...] }
+	How its apps show on the desktop, from manifest version 2, a preview
+	until Dukovo 1.0.0 (ADR 1203). Each of at most 16 *launchers* has an
+	*id*, unique in the bundle, a *program* of *programs*, and if wanted
+	a *name*, *summary*, *arguments*, *icon*, *keywords*, *terminal* and
+	at most 8 *tasks*; *launchers*(5) says each. A bundle that asks for
+	*display* and names none has one made from its first program.
+
 *translations* = { _"language"_: { *name*, *summary*, *description*, *why* } }
 	Its texts in other languages, by BCP 47 tag such as *"de"* or
 	*"pt-BR"*; *why* gives the reason for each permission it asks for.
@@ -820,4 +828,5 @@ The *actions* of a notes app, with one of its commands and one skill:
 
 # SEE ALSO
 
-*bundle*(1), *dukui-commands*(5), *service.toml*(5), *service*(8)
+*bundle*(1), *dukui-commands*(5), *launchers*(5), *service.toml*(5),
+*service*(8)

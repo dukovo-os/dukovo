@@ -1,0 +1,279 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The panels in a stand-in for the window server, with the system's own
+//! launchers and a few apps beside them.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use dukui::access::Role;
+use dukui::shell::{
+    How, ScreenId, ShellEvent, ShellKey, ShellKeyKind, ShellList, ShellLook, ShellRequest,
+    ShellSession, ShellWindow, state,
+};
+use dukui::testing::{Direction, Modifiers, TestApp, Variants, screen};
+use launchers::Launcher;
+
+use supplies::{Charge, State};
+
+use super::*;
+use crate::desk::{DeskCommand, Follows};
+use crate::machine::{Battery, Machine, Network, Volume};
+use crate::person::{Person, Places};
+
+mod dialogs;
+mod keys;
+mod notice;
+mod states;
+mod super_menu;
+mod taskbar;
+
+/// The looks of the pictures that are taken in more than one.
+const LOOKS: [(Scheme, u32, Direction); 5] = [
+    (Scheme::Dark, 100, Direction::LeftToRight),
+    (Scheme::Light, 100, Direction::LeftToRight),
+    (Scheme::HighContrast, 100, Direction::LeftToRight),
+    (Scheme::Dark, 200, Direction::LeftToRight),
+    (Scheme::Dark, 100, Direction::RightToLeft),
+];
+
+/// Apps beside the system's own, by their ID, name and icon.
+const APPS: [(&str, &str, &str); 9] = [
+    ("calculator", "Calculator", "accessories-calculator"),
+    ("camera", "Camera", "camera-photo"),
+    ("mail", "Mail", "internet-mail"),
+    ("music", "Music", "music"),
+    ("notes", "Notes", "notes"),
+    ("paint", "Paint", "paint"),
+    ("photos", "Photos", "photos"),
+    ("store", "Store", "software-store"),
+    ("web", "Web", "web-browser"),
+];
+
+/// The desktop of a test, whose person's home folder goes with it.
+struct Stage {
+    app: TestApp,
+    home: PathBuf,
+}
+
+impl Drop for Stage {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.home);
+    }
+}
+
+impl Stage {
+    /// A desktop with the pins `pins` on a screen of 1280 by 800.
+    fn new(pins: &[&str]) -> Stage {
+        Stage::with(&format!(r#"{{"taskbar": {{"pinned": {pins:?}}}}}"#))
+    }
+
+    /// A desktop whose person's settings are `settings`.
+    fn with(settings: &str) -> Stage {
+        Stage::made(settings, |home| crate::first_time::shown(home).unwrap())
+    }
+
+    /// A desktop whose person's settings are `settings` and whose home
+    /// folder `made` made ready.
+    fn made(settings: &str, made: impl FnOnce(&Path)) -> Stage {
+        Stage::seated(Stage::person(), settings, made)
+    }
+
+    /// The person of a test, who is an administrator.
+    fn person() -> Person {
+        let shown = crate::super_menu::Person { name: "Dana Reyes".into(), picture: None };
+        Person { uid: 1000, shown, administrator: true, guest: false }
+    }
+
+    /// As [`Stage::made`], for `person`.
+    fn seated(person: Person, settings: &str, made: impl FnOnce(&Path)) -> Stage {
+        let home = crate::scratch::folder("panels");
+        let personal = home.join(settings_file::desktop::PERSONAL);
+        fs::create_dir_all(personal.parent().unwrap()).unwrap();
+        fs::write(&personal, settings).unwrap();
+        made(&home);
+        let places = Places {
+            launchers: launchers_at(&home.join("launchers")),
+            settings: home.join("system.json"),
+            wallpapers: wallpapers_at(&home.join("wallpapers")),
+            bundled: home.join("bundled"),
+            sessiond: home.join("sessiond"),
+            home: home.clone(),
+        };
+        let mut app =
+            TestApp::new(desktop(Desk::new(person, places, Follows::Nothing(Box::new(machine())))));
+        app.tell_shell(ShellEvent::Session(ShellSession { front: true, ..Default::default() }));
+        Stage { app, home }
+    }
+
+    /// Has the windows be `windows`, the last the one used last.
+    fn windows(&mut self, windows: Vec<ShellWindow>) {
+        let list = ShellList { windows, ..ShellList::default() };
+        self.app.tell_shell(ShellEvent::Windows(Arc::new(list)));
+    }
+
+    /// Opens the Super menu with its key, for the test to go on with it.
+    fn menu(&mut self) {
+        self.key(ShellKeyKind::Menu, 0);
+        self.app.window(1);
+    }
+
+    fn key(&mut self, kind: ShellKeyKind, number: u32) {
+        let screen = ScreenId(1);
+        self.app.tell_shell(ShellEvent::Key(ShellKey { kind, number, screen }));
+    }
+
+    /// Has the person use `scheme`, `text_size` percent text and
+    /// `direction`, as the window server tells it.
+    fn look(&mut self, (scheme, text_size, direction): (Scheme, u32, Direction)) {
+        self.app.tell_shell(ShellEvent::Look(ShellLook { scheme, text_size }));
+        self.app.set_scheme(scheme);
+        self.app.set_text_size(text_size);
+        self.app.set_direction(direction);
+    }
+
+    /// Has the apps of bundles be `bundles`.
+    fn apps(&mut self, bundles: Vec<Launcher>) {
+        self.app.run(DeskCommand::Apps(Ok(bundles)));
+    }
+
+    /// What the screen reader was told last, once all that was started is
+    /// done.
+    fn said(&mut self) -> String {
+        self.heard().pop().unwrap_or_default()
+    }
+
+    /// All that the screen reader was told, once all that was started is
+    /// done.
+    fn heard(&mut self) -> Vec<String> {
+        self.app.settle();
+        self.app.announcements().into_iter().map(|said| said.text).collect()
+    }
+
+    /// How many windows are open once all that was started is done.
+    fn open(&mut self) -> usize {
+        self.app.settle();
+        self.app.windows()
+    }
+
+    /// The person's settings file once all that was started is done.
+    fn settings(&mut self) -> serde_json::Value {
+        self.app.settle();
+        let text = fs::read(self.home.join(settings_file::desktop::PERSONAL)).unwrap();
+        serde_json::from_slice(&text).unwrap()
+    }
+
+    /// The apps asked to start since the last call, each with as whom.
+    fn launched(&mut self) -> Vec<(String, How)> {
+        launches(self.asked())
+    }
+
+    /// What was asked of the window server since the last call, but the
+    /// pictures behind the windows and the words for the screen reader.
+    fn asked(&mut self) -> Vec<ShellRequest> {
+        let asked = self.app.shell_asked().into_iter().map(|(request, _)| request);
+        let shown = |request: &ShellRequest| {
+            !matches!(request, ShellRequest::Wallpaper { .. } | ShellRequest::Say(_))
+        };
+        asked.filter(shown).collect()
+    }
+}
+
+/// The apps that `asked` asks to start, each with as whom.
+fn launches(asked: Vec<ShellRequest>) -> Vec<(String, How)> {
+    let launches = asked.into_iter().filter_map(|request| match request {
+        ShellRequest::Launch { launcher, how, .. } => Some((launcher, how)),
+        _ => None,
+    });
+    launches.collect()
+}
+
+/// The launch of `app` by the person.
+fn launch(app: &str) -> (String, How) {
+    (app.to_owned(), How::Person)
+}
+
+/// A picture `name` of what `open` leaves on a desktop of `stage`, in every
+/// one of [`LOOKS`].
+fn pictures(name: &str, stage: impl Fn() -> Stage, open: impl Fn(&mut Stage)) {
+    for look in LOOKS {
+        let mut stage = stage();
+        stage.look(look);
+        open(&mut stage);
+        stage.app.settle();
+        let (scheme, text_size, direction) = look;
+        stage.app.snapshot_in(name, Variants::one(scheme, text_size, direction));
+    }
+}
+
+/// A laptop on its battery, connected by cable.
+fn machine() -> Machine {
+    let charge = Charge {
+        percent: 82,
+        state: State::Discharging,
+        on_mains: false,
+        energy_uwh: None,
+        full_uwh: None,
+        power_uw: None,
+    };
+    Machine {
+        battery: Some(Battery { charge, seconds: Some(4 * 3600) }),
+        network: Some(Network { plugged: true, address: "192.168.1.20".parse().ok() }),
+        volume: Some(Volume { percent: 60, muted: false }),
+    }
+}
+
+/// A folder with a plain picture under the default one's name. No test here
+/// looks at it, and the real one takes seconds to draw without optimization.
+fn wallpapers_at(folder: &Path) -> PathBuf {
+    let plain = r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="10"><rect width="16" height="10" fill="#102a4c"/></svg>"##;
+    fs::create_dir_all(folder).unwrap();
+    fs::write(folder.join("twilight.svg"), plain).unwrap();
+    folder.to_owned()
+}
+
+/// The system's launchers and [`APPS`] in `folder`, with their icons where
+/// the tree has them.
+fn launchers_at(folder: &Path) -> PathBuf {
+    let tree = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let system = tree.join("../../launchers").canonicalize().unwrap();
+    let icons = tree.join("../dukui/dukui-render/icons").canonicalize().unwrap();
+    fs::create_dir_all(folder.join("icons")).unwrap();
+    for at in [&system, &system.join("icons")] {
+        for file in fs::read_dir(at).unwrap().map(|entry| entry.unwrap().path()) {
+            if file.is_file() {
+                fs::copy(&file, folder.join(file.strip_prefix(&system).unwrap())).unwrap();
+            }
+        }
+    }
+    for (id, name, icon) in APPS {
+        let picture = format!("icons/{id}.svg");
+        fs::copy(icons.join(format!("{icon}.svg")), folder.join(&picture)).unwrap();
+        let program = format!("/system/commands/{id}");
+        let text = format!(
+            "id = {id:?}\nname = {name:?}\nsummary = {name:?}\nprogram = {program:?}\nicon = {picture:?}\n"
+        );
+        fs::write(folder.join(format!("{id}.toml")), text).unwrap();
+    }
+    folder.to_owned()
+}
+
+/// The window `id` of the app `app` on the first screen, last used at `id`.
+fn window(id: u64, app: &str) -> ShellWindow {
+    ShellWindow {
+        id,
+        title: format!("{app} {id}"),
+        launcher: Some(app.to_owned()),
+        program: app.to_owned(),
+        screen: Some(ScreenId(1)),
+        used: id as u32,
+        ..ShellWindow::default()
+    }
+}
+
+/// `window`, with the bits `bits` of its state.
+fn with(window: ShellWindow, bits: u32) -> ShellWindow {
+    ShellWindow { state: bits, ..window }
+}

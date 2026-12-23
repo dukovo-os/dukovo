@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 0421. A pull request runs the boot tests its changes reach
 
-- Status: Accepted
+- Status: Accepted; at most twenty-four shards since [0938](0938-the-boot-tests-run-on-twenty-four-shards-and-each-machine-keeps-memory-beside-the-boot-archive.md)
 - Date: 2026-11-09
 
 ## Context

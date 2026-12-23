@@ -30,8 +30,8 @@ root's in each person's home.
 It answers on _/system/live/bundled/socket_, which anyone may connect to,
 one request per connection, and knows who asks by the user the kernel
 gives for the connection, never by what the request says. Each request
-is a line of tab-separated words; *bundle*(1) is the only program meant
-to speak it.
+is a line of tab-separated words; *bundle*(1) speaks it, and for the
+requests under LAUNCHERS, the desktop's programs.
 
 # PLACES
 
@@ -351,6 +351,41 @@ When a bundle of the account's, or of everyone's, is installed, updated,
 rolled back, stopped or removed, or a catalog is added, the connection gets a
 line *changed*, between two answers and never inside one, and the service
 asks *apps* again. A connection that does not read is closed.
+
+# LAUNCHERS
+
+*launchers* _UID_ answers with the launchers (*launchers*(5)) of the
+bundles the account _UID_ can run, their own of an ID before everyone's,
+in the order of their IDs: for each, a line with its full ID, whether it
+is the person's or everyone's, whether menus list it, whether it runs in
+a terminal, whether an update of its bundle is listed and not installed,
+the bundle's version and publisher, the icon's path in the bundle, its
+name and its summary; then a line for each of its keywords and tasks; and
+last the line *end*:
+
+```
+launcher\tID\tme|everyone\tlisted|unlisted\tterminal|window\tupdate|current\tVERSION\tPUBLISHER\tICON\tNAME\tSUMMARY
+keyword\tWORD
+task\tID\tNAME
+end
+```
+
+The fields are tab-separated. A list holds at most 512 launchers. A
+stopped version shows none. An account asks for its own, and root for
+anyone's.
+
+With *follow*, the connection stays, and the whole list comes again when
+it changes: after an install, an update or a removal, and when an update
+starts or stops waiting. The follower says nothing more; one that takes a
+list too slowly is closed. Such connections are not among the 16 that
+bundled answers at once: an account has at most 8, and all of them
+together at most 64.
+
+*launcher-icon* _ID_ _FILE_ answers with an *ok* line that carries a
+read-only descriptor to _FILE_ in the sealed bundle of the asker's or
+everyone's launcher _ID_, which only recvmsg(2) receives. _FILE_ is the
+icon the list gives that launcher, and no other file, and it is reached
+without following a link.
 
 # GRANTS
 
@@ -915,4 +950,4 @@ _/system/resources/bundled/app-data_, _/system/resources/bundled/folder-names_
 
 # SEE ALSO
 
-*bundle*(1), *manifest.json*(5), *authd*(8), *consoled*(8), *service*(8), *elevate*(8), *log*(1)
+*bundle*(1), *launchers*(5), *manifest.json*(5), *authd*(8), *consoled*(8), *service*(8), *elevate*(8), *log*(1)

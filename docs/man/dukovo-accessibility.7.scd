@@ -39,7 +39,8 @@ _dukovo-accessibility-v1.xml_ of the window protocols. In short:
 . The program binds *dukovo_accessibility_manager_v1* and asks it for
   the accessible object of a toplevel, *get_accessible*. A toplevel has
   one at the most, for the window and all that shows in it, its popups
-  too.
+  too. From version 3 the desktop asks for one of each of its panels'
+  surfaces, *get_shell_accessible*.
 . The window server answers with the event *wanted*, and sends it again
   whenever its value changes. The value is bits: 1, the tree, for a
   screen reader; 2, the spot, for a magnifier. With 0 nothing listens.

@@ -18,8 +18,10 @@ mod appearance;
 mod asks;
 mod clipboard;
 mod described;
+mod desktop_shell;
 mod dialogs;
 mod paced;
+pub mod panels;
 mod power;
 mod primary;
 mod text_input;
@@ -37,7 +39,7 @@ use sysapi::memory::MemoryFile;
 use wayland_client::backend::WaylandError;
 use wayland_client::protocol::{
     wl_buffer, wl_callback, wl_compositor, wl_keyboard, wl_output, wl_pointer, wl_region,
-    wl_registry, wl_seat, wl_shm, wl_shm_pool, wl_surface,
+    wl_registry, wl_seat, wl_shm, wl_shm_pool, wl_subcompositor, wl_surface,
 };
 use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum, delegate_noop};
 pub use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::Shape as PointerShape;
@@ -321,6 +323,9 @@ struct Told {
     /// The global actionsd asks the person through, which the window
     /// server offers to none but the one it started.
     consent: Option<client::Global>,
+    /// The global desktopd draws the desktop through, which the window
+    /// server offers to none but the one it started.
+    desk: Option<client::Global>,
     /// The global an app asks for actionsd through.
     app_actions: Option<client::Global>,
     /// The global an app proposes shortcuts through.
@@ -340,6 +345,8 @@ struct Told {
     decorations: Option<zxdg_decoration_manager_v1::ZxdgDecorationManagerV1>,
     times: Option<zwp_input_timestamps_manager_v1::ZwpInputTimestampsManagerV1>,
     viewporter: Option<wp_viewporter::WpViewporter>,
+    /// What lays a surface over a part of another.
+    parts: Option<wl_subcompositor::WlSubcompositor>,
     fractions: Option<wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1>,
     presentation: Option<wp_presentation::WpPresentation>,
     tearing: Option<wp_tearing_control_manager_v1::WpTearingControlManagerV1>,
@@ -390,6 +397,10 @@ struct Told {
     input_serial: Option<u32>,
     /// The serial of the last press of a key.
     key_press: Option<u32>,
+    /// The modifiers the window server last said are down, and the last key
+    /// that went down with those that were then.
+    modifiers: u32,
+    pressed_with: Option<(u32, u32)>,
     /// How many times the window server gave a buffer back
     /// (`wl_buffer.release`).
     given_back: u32,
@@ -506,6 +517,8 @@ pub struct Client {
     look: Option<client::Look>,
     /// The object the program hears of the machine's power through.
     power: Option<client::Power>,
+    /// What the program has in the place of desktopd.
+    desk: panels::Kept,
 }
 
 /// The object a window holds the pointer with.
@@ -575,6 +588,7 @@ impl Client {
             reader,
             look,
             power: None,
+            desk: panels::Kept::default(),
         })
     }
 
@@ -1857,6 +1871,8 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Told {
             wl_registry::Event::Global { name, interface, version } => match interface.as_str() {
                 "dukovo_typed_v1" => told.typed = Some((name, version)),
                 "dukovo_consent_v1" => told.consent = Some((name, version)),
+                "dukovo_shell_manager_v1" => told.desk = Some((name, version)),
+                "wl_subcompositor" => told.parts = Some(registry.bind(name, 1, handle, ())),
                 "dukovo_app_actions_v1" => told.app_actions = Some((name, version)),
                 "dukovo_global_shortcuts_v1" => told.shortcuts = Some((name, version)),
                 "wl_compositor" => {
@@ -2014,8 +2030,12 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for Told {
                 let pressed = state == WEnum::Value(wl_keyboard::KeyState::Pressed);
                 if pressed {
                     told.key_press = Some(serial);
+                    told.pressed_with = Some((key, told.modifiers));
                 }
                 told.heard.push_back(Heard::Key { code: key, pressed });
+            }
+            wl_keyboard::Event::Modifiers { mods_depressed, .. } => {
+                told.modifiers = mods_depressed;
             }
             _ => {}
         }

@@ -54,23 +54,23 @@ fn catalog_bundles(vm: &mut Vm, case: &Case) -> Result<(), String> {
     vm.expect_anywhere(&format!("spark: mounted the FAT filesystem of vdb at {VOLUME}"))?;
     answer_prompt(vm, "$", &format!("clear; cd {VOLUME}; ls"))?;
     vm.expect_screen(&[
-        "io.github.burntsushi.ripgrep-15.2.0.dkv",
-        "io.github.sharkdp.bat-0.26.1.dkv",
+        "io.github.burntsushi.ripgrep-16.0.0.dkv",
+        "io.github.sharkdp.bat-0.27.0.dkv",
         "io.github.jonas.tig-2.6.1.dkv",
     ])?;
     // ripgrep's sheet: who made it, the unknown key, and its command,
     // which runs with her access.
-    answer_prompt(vm, "$", "clear; bundle install io.github.burntsushi.ripgrep-15.2.0.dkv")?;
+    answer_prompt(vm, "$", "clear; bundle install io.github.burntsushi.ripgrep-16.0.0.dkv")?;
     vm.expect_screen(&[
-        "ripgrep 15.2.0, for yourself",
+        "ripgrep 16.0.0, for yourself",
         "  io.github.burntsushi.ripgrep, by Dukovo catalog",
         "  Warning: this computer does not know this key.",
         "  Commands that run with your access, outside its sandbox: rg",
     ])?;
     answer_prompt(vm, "Install it? [y/N]", "y")?;
-    vm.expect_screen(&["installed io.github.burntsushi.ripgrep 15.2.0, for you"])?;
-    answer_prompt(vm, "$", "clear; bundle install --yes io.github.sharkdp.bat-0.26.1.dkv | tail -1")?;
-    vm.expect_screen(&["installed io.github.sharkdp.bat 0.26.1, for you"])?;
+    vm.expect_screen(&["installed io.github.burntsushi.ripgrep 16.0.0, for you"])?;
+    answer_prompt(vm, "$", "clear; bundle install --yes io.github.sharkdp.bat-0.27.0.dkv | tail -1")?;
+    vm.expect_screen(&["installed io.github.sharkdp.bat 0.27.0, for you"])?;
     answer_prompt(vm, "$", "clear; bundle install --yes io.github.jonas.tig-2.6.1.dkv | tail -1")?;
     vm.expect_screen(&["installed io.github.jonas.tig 2.6.1, for you"])?;
     // rg's first run asks, with a warning.

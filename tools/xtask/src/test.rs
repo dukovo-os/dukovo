@@ -672,6 +672,10 @@ const DUKUI_GALLERY_FILES: u8 = 73;
 /// test ([`cases::dukui_actions::make_disk`]).
 const DUKUI_ACTIONS_FILES: u8 = 74;
 
+/// [`Disk::fat`] for the programs of [`DUKUI_FILES`] with the script of the
+/// `desktop-restart` test ([`cases::desktop_restart::make_disk`]).
+const DESKTOP_RESTART_FILES: u8 = 75;
+
 /// [`Disk::fat`] for a [`BUNDLE_FILES`] disk that holds the bundles of the
 /// catalog's developer tools built with Go, for the `developer-tools` test
 /// ([`cases::developer_tools::make_disk`]).
@@ -1989,7 +1993,7 @@ const PULL_SPAN: u32 = 48;
 /// raw bytes, of no filesystem, until the second boot rebuilds onto it.
 const RAID_NEW: Disk = Disk { fat: 0, label: "", ..RAID_DISK };
 
-/// The `swap` test's disk: a 1 GiB swap area on a virtio disk, `vda`.
+/// The `swap` test's disk: a swap area of 1.5 GiB on a virtio disk, `vda`.
 const SWAP_DISKS: &[Disk] = &[Disk {
     kib: SWAP_KIB,
     fat: SWAP,
@@ -2004,8 +2008,9 @@ const SWAP_DISKS: &[Disk] = &[Disk {
     check: swap_kept,
 }];
 
-/// The size of the `swap` test's area, in KiB.
-const SWAP_KIB: u64 = 1 << 20;
+/// The size of the `swap` test's area, in KiB: room for all the test fills
+/// and its child's copies, however much memory the boot archive takes.
+const SWAP_KIB: u64 = 3 << 19;
 
 /// The UUID the host's `mkswap` gives the `swap` test's area.
 const SWAP_UUID: &str = "6c6f9a34-1b7e-4f0e-9a51-0d2f3c5b8e17";
@@ -2256,41 +2261,83 @@ fn needs_packing(case: &Case) -> bool {
     })
 }
 
-/// About how long packing the catalog's bundles takes on CI, in seconds,
-/// once for a run that has a test needing them: as many at once as the
-/// runner has CPUs, Go's, the longest, about a minute.
-const PACKING_SECONDS: u32 = 90;
+/// Whether `case` runs the test programs of DukUI's windows, which the
+/// first such test of a run builds (`dukui_window::make_disk_of`).
+/// `dukui-actions` is not one: it builds its program apart from theirs.
+fn needs_dukui_programs(case: &Case) -> bool {
+    case.disks.iter().any(|disk| {
+        matches!(
+            disk.fat,
+            DUKUI_FILES
+                | DUKUI_FRAMES_FILES
+                | DUKUI_GALLERY_FILES
+                | DUKUI_INPUT_FILES
+                | DUKUI_RECONNECT_FILES
+                | DUKUI_TEXT_FILES
+                | DUKUI_TIME_FILES
+                | DUKUI_WIDGETS_FILES
+        )
+    })
+}
 
-/// How long `cases` take on CI by test/times.txt, packing included.
+/// What a run makes once, for the first of its tests that needs it.
+struct Preparation {
+    /// Whether a test needs it.
+    needed: fn(&Case) -> bool,
+    /// About how long it takes on CI.
+    seconds: u32,
+}
+
+/// The preparations test/times.txt leaves out of the lines of the tests
+/// that need them, as only the first test of a run waits for one.
+const PREPARATIONS: [Preparation; 2] = [
+    // The catalog's bundles, packed as many at once as the runner has
+    // CPUs: Go's, the longest, takes about a minute.
+    Preparation { needed: needs_packing, seconds: 90 },
+    Preparation { needed: needs_dukui_programs, seconds: 240 },
+];
+
+/// How long `cases` take on CI by test/times.txt, with what they need made
+/// before them.
 fn cases_seconds(cases: &[&Case]) -> u32 {
-    let packing = cases.iter().any(|case| needs_packing(case));
-    cases.iter().map(|case| case_seconds(case)).sum::<u32>() + u32::from(packing) * PACKING_SECONDS
+    let preparing = PREPARATIONS
+        .iter()
+        .filter(|preparation| cases.iter().any(|case| (preparation.needed)(case)))
+        .map(|preparation| preparation.seconds);
+    preparing.chain(cases.iter().map(|case| case_seconds(case))).sum()
 }
 
 /// The cases of shard `part` of `parts`, chosen so that every shard takes
 /// about as long: the slowest test goes first, each to the shard it would
 /// end soonest in by test/times.txt ("longest first", which ends within one
-/// test of even). A shard pays for packing the bundles once, with its first
-/// test that needs them, so those tests tend to share a shard. Every
-/// shard's job works this out for itself, so it depends only on the cases
-/// and the times file; within a shard the cases keep their order in `cases`.
+/// test of even). A shard pays for each of [`PREPARATIONS`] once, with its
+/// first test that needs it, so the tests that need one tend to share a
+/// shard. Every shard's job works this out for itself, so it depends only
+/// on the cases and the times file; within a shard the cases keep their
+/// order in `cases`.
 fn in_shard(cases: Vec<&Case>, part: usize, parts: usize) -> Vec<&Case> {
     let mut slowest_first: Vec<usize> = (0..cases.len()).collect();
     // A stable sort: equal times stay in the cases' own order.
     slowest_first.sort_by_key(|&i| std::cmp::Reverse(case_seconds(cases[i])));
     let mut busy = vec![0u32; parts];
-    let mut packs = vec![false; parts];
+    let mut prepared = vec![[false; PREPARATIONS.len()]; parts];
     let mut shard_of = vec![0usize; cases.len()];
     for i in slowest_first {
         let case = cases[i];
         let cost = |shard: usize| {
-            let packing = needs_packing(case) && !packs[shard];
-            case_seconds(case) + u32::from(packing) * PACKING_SECONDS
+            let missing = PREPARATIONS
+                .iter()
+                .zip(prepared[shard])
+                .filter(|&(preparation, made)| !made && (preparation.needed)(case))
+                .map(|(preparation, _)| preparation.seconds);
+            case_seconds(case) + missing.sum::<u32>()
         };
         // The shard that would end soonest; of equals, the first.
         let shard = (0..parts).min_by_key(|&shard| (busy[shard] + cost(shard), shard)).unwrap_or(0);
         busy[shard] += cost(shard);
-        packs[shard] |= needs_packing(case);
+        for (made, preparation) in prepared[shard].iter_mut().zip(&PREPARATIONS) {
+            *made |= (preparation.needed)(case);
+        }
         shard_of[i] = shard;
     }
     let mine = cases.into_iter().enumerate().filter(|&(i, _)| shard_of[i] == part - 1);
@@ -2600,7 +2647,7 @@ pub const CASES: &[Case] = &[
         media: Media::Usb,
         cmdline: "lockdep -- --service-dir /system/tests/services",
         cpus: 2,
-        memory: "512M",
+        memory: "1G",
         reboot: false,
         image: TestImage::Plain,
         cpu_model: None,
@@ -2611,12 +2658,12 @@ pub const CASES: &[Case] = &[
     },
     Case {
         name: "swap",
-        about: "a swap area Linux's mkswap made on a virtio disk: swapon turns it on, a program fills 640 MiB of a 512 MiB machine and gets it all back, through a fork too, and swapoff turns it off with pages still on it; the area stays as mkswap made it",
+        about: "a swap area Linux's mkswap made on a virtio disk: swapon turns it on, a program fills 1152 MiB of a 1 GiB machine and gets it all back, through a fork too, and swapoff turns it off with pages still on it; the area stays as mkswap made it",
         firmware: Firmware::Uefi,
         media: Media::Usb,
-        cmdline: "lockdep -- --posix /system/tests/posix/swaptest /devices/vda 640",
+        cmdline: "lockdep -- --posix /system/tests/posix/swaptest /devices/vda 1152",
         cpus: 2,
-        memory: "512M",
+        memory: "1G",
         reboot: false,
         image: TestImage::Plain,
         cpu_model: None,
@@ -2632,7 +2679,7 @@ pub const CASES: &[Case] = &[
         media: Media::Usb,
         cmdline: "lockdep -- --service-dir /system/tests/services/stop",
         cpus: 2,
-        memory: "512M",
+        memory: "1G",
         reboot: false,
         image: TestImage::Plain,
         cpu_model: None,
@@ -2648,7 +2695,7 @@ pub const CASES: &[Case] = &[
         media: Media::Usb,
         cmdline: "lockdep -- --services --posix /system/tests/posix/graphtest",
         cpus: 2,
-        memory: "512M",
+        memory: "1G",
         reboot: false,
         image: TestImage::Plain,
         cpu_model: None,
@@ -2664,7 +2711,7 @@ pub const CASES: &[Case] = &[
         media: Media::Usb,
         cmdline: "lockdep -- --services --posix /system/tests/posix/logtest",
         cpus: 2,
-        memory: "512M",
+        memory: "1G",
         reboot: false,
         image: TestImage::Plain,
         cpu_model: None,
@@ -2680,7 +2727,7 @@ pub const CASES: &[Case] = &[
         media: Media::Usb,
         cmdline: "lockdep -- --posix --names /system/tests/posix/principals",
         cpus: 2,
-        memory: "512M",
+        memory: "1G",
         reboot: false,
         image: TestImage::Plain,
         cpu_model: None,
@@ -2696,7 +2743,7 @@ pub const CASES: &[Case] = &[
         media: Media::Usb,
         cmdline: "lockdep -- --posix --names /system/tests/posix/views",
         cpus: 2,
-        memory: "512M",
+        memory: "1G",
         reboot: false,
         image: TestImage::Plain,
         cpu_model: None,
@@ -2712,7 +2759,7 @@ pub const CASES: &[Case] = &[
         media: Media::Usb,
         cmdline: "lockdep -- --services --posix /system/tests/posix/servicetest",
         cpus: 2,
-        memory: "512M",
+        memory: "1G",
         reboot: false,
         image: TestImage::Plain,
         cpu_model: None,
@@ -2799,7 +2846,7 @@ pub const CASES: &[Case] = &[
         media: Media::Usb,
         cmdline: "lockdep -- --service-dir /system/tests/services/network",
         cpus: 2,
-        memory: "512M",
+        memory: "1G",
         reboot: false,
         image: TestImage::Plain,
         cpu_model: None,
@@ -4122,11 +4169,67 @@ fn build_for(ctx: &Ctx, profile: crate::config::Profile, cases: &[&Case]) -> Res
     upgrade::adopt_keys(ctx, cases)?;
     let built =
         Built { kernel: kernel::build(ctx, profile)?, programs: userspace::build(ctx, profile)? };
+    let archive = &built.programs.bootfs;
+    let bytes = std::fs::metadata(archive).context(|| format!("reading {}", archive.display()))?;
+    check_memory_beside_archive(bytes.len())?;
     pack_for(ctx, cases)?;
     if cases.iter().any(|case| case.name == cases::sdk_machine::CASE.name) {
         cases::sdk_machine::make(ctx, profile)?;
     }
     Ok(built)
+}
+
+/// The least memory a boot test's machine keeps beside the boot archive, in
+/// MiB: what the services of a normal start use, with the 64 MiB authd
+/// hashes a password in, and room for the test itself.
+const MIB_BESIDE_ARCHIVE: u64 = 256;
+
+/// Whether a machine with this image starts the whole system from the boot
+/// archive, which GRUB loads into its memory, where an installed system
+/// loads the small startup archive.
+fn holds_archive_in_memory(image: TestImage) -> bool {
+    match image {
+        TestImage::Plain | TestImage::Microcode | TestImage::Live | TestImage::LiveMenu => true,
+        TestImage::Installed | TestImage::Cloud | TestImage::Fixture => false,
+    }
+}
+
+/// The boot tests whose machines keep less than [`MIB_BESIDE_ARCHIVE`]
+/// beside a boot archive of `bytes`, each with its memory.
+fn short_of_memory(bytes: u64) -> Vec<String> {
+    let needed = bytes.div_ceil(1 << 20) + MIB_BESIDE_ARCHIVE;
+    all_cases()
+        .filter(|case| holds_archive_in_memory(case.image) && memory_mib(case.memory) < needed)
+        .map(|case| format!("{} ({})", case.name, case.memory))
+        .collect()
+}
+
+/// A machine's memory in QEMU's notation (`512M`, `2G`), in MiB.
+fn memory_mib(memory: &str) -> u64 {
+    let (digits, mib) = match memory.strip_suffix('G') {
+        Some(gib) => (gib, 1024),
+        None => (memory.trim_end_matches('M'), 1),
+    };
+    digits.parse::<u64>().expect("a boot test's memory is a number and M or G") * mib
+}
+
+/// Refuses a boot archive of `bytes` that has outgrown the memory of any
+/// boot test's machine, chosen for this run or not: the services such a
+/// machine then stops for want of memory make its test fail in words that
+/// name neither, and a pull request that only adds a program to the image
+/// may not run that test.
+fn check_memory_beside_archive(bytes: u64) -> Result<()> {
+    let short = short_of_memory(bytes);
+    if short.is_empty() {
+        return Ok(());
+    }
+    Err(Error::new(format!(
+        "the boot archive takes {} MiB, which leaves less than {MIB_BESIDE_ARCHIVE} MiB of \
+         memory to the machines of {}",
+        bytes.div_ceil(1 << 20),
+        short.join(", ")
+    ))
+    .hint("give these boot tests more `memory`, or take what they do not need out of the image"))
 }
 
 /// Packs the catalog's bundles if one of `cases` installs them, and only
@@ -6253,6 +6356,11 @@ fn make_disks(
         }
         if disk.fat == DUKUI_RECONNECT_FILES {
             cases::dukui_reconnect::make_disk(ctx, disk, &image.path)?;
+            made.push(image);
+            continue;
+        }
+        if disk.fat == DESKTOP_RESTART_FILES {
+            cases::desktop_restart::make_disk(ctx, disk, &image.path)?;
             made.push(image);
             continue;
         }
@@ -12203,7 +12311,7 @@ fn swap(vm: &mut Vm, case: &Case) -> Result<(), String> {
     let slots = SWAP_KIB / 4 - 1;
     vm.expect(&format!("Swap: vda: {} MiB in {slots} slots, priority -2", slots * 4 / 1024))?;
     vm.expect(&format!("swaptest: swap is on, {} KiB", slots * 4))?;
-    vm.expect("swaptest: filled 640 MiB")?;
+    vm.expect("swaptest: filled 1152 MiB")?;
     vm.expect("swaptest: read it back, ")?;
     vm.expect("swaptest: a child changed its copy")?;
     vm.expect("Swap: vda: off")?;
@@ -13873,15 +13981,45 @@ mod tests {
             let mut all: Vec<&str> = cases.iter().map(|case| case.name).collect();
             all.sort_unstable();
             assert_eq!(seen, all, "each case in exactly one of {parts} shards");
-            // Longest first ends with no shard more than one test, and its
-            // packing, behind.
+            // Longest first ends with no shard more than one test, and what
+            // is made for it, behind.
             let spread = busy.iter().max().unwrap() - busy.iter().min().unwrap();
-            assert!(spread <= slowest + PACKING_SECONDS, "{parts} shards take {busy:?} seconds");
+            let preparing: u32 = PREPARATIONS.iter().map(|preparation| preparation.seconds).sum();
+            assert!(spread <= slowest + preparing, "{parts} shards take {busy:?} seconds");
         }
         assert_eq!(parse_shard("2/3").unwrap(), (2, 3));
         for bad in ["0/3", "4/3", "3", "a/b", "1/0"] {
             assert!(parse_shard(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn tests_that_build_the_same_programs_share_a_shard() {
+        let cases: Vec<&Case> = all_cases().collect();
+        let building = (1..=affected::MOST_PARTS)
+            .filter(|&part| {
+                let shard = in_shard(cases.clone(), part, affected::MOST_PARTS);
+                shard.iter().any(|case| needs_dukui_programs(case))
+            })
+            .count();
+        assert_eq!(building, 1);
+    }
+
+    #[test]
+    fn a_boot_archive_too_large_for_a_machine_names_its_test() {
+        assert_eq!(memory_mib("512M"), 512);
+        assert_eq!(memory_mib("2G"), 2048);
+        let kept = MIB_BESIDE_ARCHIVE;
+        let least = all_cases()
+            .filter(|case| holds_archive_in_memory(case.image))
+            .map(|case| memory_mib(case.memory))
+            .min()
+            .unwrap();
+        assert!(check_memory_beside_archive((least - kept) << 20).is_ok());
+        let refused = check_memory_beside_archive(((least - kept) << 20) + 1).unwrap_err();
+        assert!(refused.to_string().contains("swap (1G)"), "{refused}");
+        // An installed system's machine never holds the archive.
+        assert!(!refused.to_string().contains("installed-uefi"), "{refused}");
     }
 
     #[test]

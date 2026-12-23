@@ -16,8 +16,9 @@ use crate::controls::button;
 use crate::element::{Element, IntoElement};
 use crate::key::ElementKey;
 use crate::layout::Vector;
-use crate::testing::{Modifiers, TestApp};
-use crate::widget::Length;
+use crate::style::Scheme;
+use crate::testing::{Modifiers, TestApp, Variants};
+use crate::widget::{Direction, Length};
 use crate::{Attributes, Commands, Component, Cx, Keys, Text, col, text};
 
 thread_local! {
@@ -362,6 +363,17 @@ fn a_click_selects_one_row_ctrl_adds_one_and_shift_extends_from_the_anchor() {
     app.click_with(Role::ListItem, "Note 7", Modifiers::SHIFT);
     assert_eq!(selected(&mut app), [4, 5, 6, 7]);
     assert!(app.find(Role::ListItem, "Note 5").is_selected());
+}
+
+/// The ground of a selected row is the accent color there.
+#[test]
+fn the_words_of_a_selected_row_read_in_high_contrast() {
+    let mut app = showing(4, Options::default());
+    app.set_scheme(Scheme::HighContrast);
+    app.click(Role::ListItem, "Note 2");
+    app.settle();
+    let variant = Variants::one(Scheme::HighContrast, 100, Direction::LeftToRight);
+    app.snapshot_in("collection-selected", variant);
 }
 
 #[test]

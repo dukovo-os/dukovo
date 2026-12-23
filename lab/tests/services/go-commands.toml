@@ -20,7 +20,7 @@ root = true
 expect = "installed dev.go.go"
 [[step]]
 run = "/applications/go/bin/go version"
-expect = "go1.27.4 radix/amd64"
+expect = "go1.27.5 radix/amd64"
 # The bundle is its own root, no other toolchain is fetched, and C code is
 # not built, as the system has no C compiler.
 [[step]]

@@ -138,8 +138,8 @@ struct Held {
 #[derive(Debug)]
 pub struct Keys {
     layout: Keymap,
-    /// The modifier keys the person holds down.
-    down: Vec<u16>,
+    /// The modifier keys the person holds down, and when each went down.
+    down: Vec<(u16, u64)>,
     caps: bool,
     /// An accent typed that waits for the letter it goes on.
     dead: Option<Dead>,
@@ -157,24 +157,34 @@ impl Keys {
         self.sticky.set(on);
     }
 
-    /// Every key counts as let go: the screens went to the back, or
-    /// events were lost, and nothing says which keys went up.
-    pub fn let_go(&mut self) {
-        self.down.clear();
-        self.dead = None;
-        self.sticky.let_go();
+    /// Every key that went down by `time_ns` counts as let go: the
+    /// screens went to the back then, or events were lost, and nothing says
+    /// which keys went up. A key that went down since stays down: each
+    /// device says by itself that the screens went to the back, and one may
+    /// be read only after another's keys.
+    pub fn let_go(&mut self, time_ns: u64) {
+        self.down.retain(|(_, since)| *since > time_ns);
+        if self.down.is_empty() {
+            self.dead = None;
+            self.sticky.let_go();
+        }
+    }
+
+    /// Whether the person holds the modifier key `code` down.
+    fn is_down(&self, code: u16) -> bool {
+        self.down.iter().any(|(down, _)| *down == code)
     }
 
     /// The modifiers in effect now: those held down, and those sticky
     /// keys hold.
     fn held(&self) -> Held {
-        let down = |codes: &[u16]| codes.iter().any(|code| self.down.contains(code));
+        let down = |codes: &[u16]| codes.iter().any(|&code| self.is_down(code));
         let sticks = |modifier| self.sticky.holds(modifier);
-        let right_alt = self.down.contains(&KEY_RIGHTALT);
+        let right_alt = self.is_down(KEY_RIGHTALT);
         Held {
             shift: down(&[KEY_LEFTSHIFT, KEY_RIGHTSHIFT]) || sticks(Modifier::Shift),
             ctrl: down(&[KEY_LEFTCTRL, KEY_RIGHTCTRL]) || sticks(Modifier::Ctrl),
-            alt: self.down.contains(&KEY_LEFTALT)
+            alt: self.is_down(KEY_LEFTALT)
                 || (right_alt && !self.layout.altgr)
                 || sticks(Modifier::Alt),
             altgr: right_alt && self.layout.altgr,
@@ -182,9 +192,9 @@ impl Keys {
         }
     }
 
-    /// The key of Linux code `code` changed as `edge` says: what it
-    /// came to is added to `out`.
-    fn key(&mut self, code: u16, edge: Edge, out: &mut Vec<Heard>) {
+    /// The key of Linux code `code` changed at `time_ns` as `edge` says:
+    /// what it came to is added to `out`.
+    fn key(&mut self, time_ns: u64, code: u16, edge: Edge, out: &mut Vec<Heard>) {
         // Whatever is held: a brightness key is no chord and types
         // nothing, so it leaves sticky keys alone.
         if let Some(step) = Step::of_key(code) {
@@ -208,7 +218,7 @@ impl Keys {
             return;
         }
         if Modifier::of(code).is_some() {
-            self.modifier(code, edge, out);
+            self.modifier(time_ns, code, edge, out);
             return;
         }
         match edge {
@@ -219,16 +229,16 @@ impl Keys {
 
     /// A modifier key changed. Its press and release are no key to the
     /// screens, only a sign of the person; sticky keys hear them.
-    fn modifier(&mut self, code: u16, edge: Edge, out: &mut Vec<Heard>) {
+    fn modifier(&mut self, time_ns: u64, code: u16, edge: Edge, out: &mut Vec<Heard>) {
         match edge {
             Edge::Down => {
-                if !self.down.contains(&code) {
-                    self.down.push(code);
+                if !self.is_down(code) {
+                    self.down.push((code, time_ns));
                 }
                 self.sticky.pressed(code);
             }
             Edge::Up => {
-                self.down.retain(|down| *down != code);
+                self.down.retain(|(down, _)| *down != code);
                 // Whether it turned sticky keys on or off or holds
                 // shows in the keys that follow.
                 self.sticky.released(code);
@@ -419,7 +429,7 @@ impl Hearing {
             (EV_SYN, SYN_REPORT) => motion.flush(&mut self.pointer, spans, out),
             (EV_SYN, SYN_PAUSED | SYN_DROPPED) => {
                 *motion = Motion::default();
-                self.keys.let_go();
+                self.keys.let_go(event.time_ns);
             }
             (EV_SYN, SYN_RESUMED) => *motion = Motion::default(),
             (EV_SYN, _) => {}
@@ -433,7 +443,7 @@ impl Hearing {
                 });
             }
             (EV_KEY, code) if !NOT_KEYS.contains(&code) => {
-                self.keys.key(code, Edge::of(event.value), out);
+                self.keys.key(event.time_ns, code, Edge::of(event.value), out);
             }
             (EV_REL, REL_X) => motion.dx = motion.dx.saturating_add(event.value),
             (EV_REL, REL_Y) => motion.dy = motion.dy.saturating_add(event.value),
@@ -786,7 +796,8 @@ impl Input {
             );
         }
         if self.handed.iter().any(|handed| handed.before) {
-            self.hearing.keys.let_go();
+            // Whatever they held is not heard to go up.
+            self.hearing.keys.let_go(u64::MAX);
             self.handed.retain(|handed| !handed.before);
         }
     }
@@ -867,7 +878,7 @@ mod tests {
     fn hear(keys: &mut Keys, changes: &[(u16, Edge)]) -> Vec<Heard> {
         let mut out = Vec::new();
         for &(code, edge) in changes {
-            keys.key(code, edge, &mut out);
+            keys.key(0, code, edge, &mut out);
         }
         out
     }
@@ -994,7 +1005,7 @@ mod tests {
     fn letting_go_forgets_the_modifiers_held() {
         let mut keys = keys("us");
         hear(&mut keys, &[(KEY_LEFTSHIFT, Edge::Down)]);
-        keys.let_go();
+        keys.let_go(0);
         assert_eq!(hear(&mut keys, &[(KEY_A, Edge::Down)]), [CHAR_A]);
     }
 
@@ -1063,6 +1074,22 @@ mod tests {
     }
 
     const END: InputEvent = InputEvent { time_ns: 7, kind: EV_SYN, code: SYN_REPORT, value: 0 };
+
+    #[test]
+    fn a_pause_read_late_lets_go_only_of_what_was_down_before_it() {
+        let said = |time_ns, kind, code, value| InputEvent { time_ns, kind, code, value };
+        let down = |time_ns, code| said(time_ns, EV_KEY, code, i32::from(PRESSED));
+        // Another device says after Ctrl and Alt that the screens were in
+        // the back, at 20, before they went down.
+        let paused = said(20, EV_SYN, SYN_PAUSED, 0);
+        let alt = [down(40, KEY_LEFTCTRL), down(50, KEY_LEFTALT)];
+        let heard = hearing(&[alt[0], alt[1], paused, down(60, KEY_F1)], [None, None]);
+        assert_eq!(heard.last(), Some(&Heard::Console(1)));
+        // What was down when they went is let go.
+        let paused = said(55, EV_SYN, SYN_PAUSED, 0);
+        let heard = hearing(&[alt[0], alt[1], paused, down(60, KEY_F1)], [None, None]);
+        assert_eq!(heard.last(), Some(&Heard::Woke));
+    }
 
     #[test]
     fn a_lid_handed_over_again_is_told_if_it_moved_and_the_first_is_not() {

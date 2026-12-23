@@ -1,0 +1,247 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! A settings file read, and changed in one step that no other writer
+//! comes between.
+//!
+//! [`change`] holds a lock while it reads the file, has the text changed,
+//! writes a new file beside the old one and puts it in the old one's
+//! place with one rename. A reader finds the old file or the new one,
+//! never a part of either, and a write that is cut leaves the old one.
+//!
+//! The lock is flock(2)'s, on a file of its own, `.windowd.json.lock` for
+//! windowd.json: the settings file cannot hold it, since each change
+//! puts another file in its place. The lock's file stays, empty; taking
+//! it away would let two writers each lock a file of that name.
+//!
+//! The new file has a random name and is made only where nothing has that
+//! name, so that no program that sees the folder can have opened it
+//! before it is the settings file. A symbolic link at the settings file's
+//! place, as a person has who keeps their settings elsewhere, stays: the
+//! file it leads to is the one that changes.
+
+use std::fmt::Display;
+use std::fs::{self, DirBuilder, File, OpenOptions, TryLockError};
+use std::io::{self, Read, Write};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, fchown};
+use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use sysapi::dir::{self, Dir};
+use sysapi::random;
+
+/// How many bytes a settings file has at the most: many times what a
+/// person writes, and little enough to hold whole.
+pub const FILE_MOST: u64 = 1024 * 1024;
+
+/// How many symbolic links lead to the file at the most, which is how
+/// many the kernel follows.
+const LINKS_MOST: usize = 40;
+
+/// How long a writer waits for another to finish, and how often it looks:
+/// flock(2) has no wait that ends by itself.
+const LOCK_WAIT: Duration = Duration::from_secs(1);
+const LOCK_POLL: Duration = Duration::from_millis(10);
+
+/// What a change made of a file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Change {
+    /// The file's text before it, if there was a file.
+    pub before: Option<String>,
+    /// Its text now.
+    pub after: String,
+}
+
+/// The text of a file's `bytes`.
+fn text_of(bytes: Vec<u8>) -> io::Result<String> {
+    String::from_utf8(bytes)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "not text in UTF-8"))
+}
+
+/// The text of the settings file `file`, or none if it is not there.
+///
+/// # Errors
+///
+/// Why it cannot be read: also that it is no file, is no text in UTF-8 or
+/// has more than [`FILE_MOST`] bytes.
+pub fn read(file: &Path) -> io::Result<Option<String>> {
+    // A named pipe there is not waited for.
+    let opened = OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(file);
+    let opened = match opened {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        opened => opened?,
+    };
+    if !opened.metadata()?.is_file() {
+        return Err(io::Error::other("not a file"));
+    }
+    let mut bytes = Vec::new();
+    opened.take(FILE_MOST + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > FILE_MOST {
+        return Err(io::Error::other(format!("more than {FILE_MOST} bytes")));
+    }
+    text_of(bytes).map(Some)
+}
+
+/// The file `file` leads to: itself, or what the symbolic links at its
+/// place lead to, whether or not that is there.
+fn led_to(file: &Path) -> io::Result<PathBuf> {
+    let mut at = file.to_owned();
+    for _ in 0..LINKS_MOST {
+        match fs::symlink_metadata(&at) {
+            Ok(found) if found.is_symlink() => {
+                let target = fs::read_link(&at)?;
+                at = at.parent().unwrap_or(Path::new("/")).join(target);
+            }
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+            _ => return Ok(at),
+        }
+    }
+    Err(io::Error::from_raw_os_error(libc::ELOOP))
+}
+
+/// The folder `path` is in, open, which is made if it is not there, for
+/// its owner alone; and the file's name in it.
+fn place_of(path: &Path) -> io::Result<(Dir, &str)> {
+    let folder = path.parent().filter(|folder| !folder.as_os_str().is_empty());
+    let folder = folder.unwrap_or(Path::new("."));
+    let name = path.file_name().and_then(|name| name.to_str());
+    let name = name.ok_or_else(|| io::Error::other("its name is not text"))?;
+    DirBuilder::new().recursive(true).mode(0o700).create(folder)?;
+    // The folder itself may be reached through a link.
+    let folder = fs::canonicalize(folder)?;
+    let folder =
+        folder.to_str().ok_or_else(|| io::Error::other("its folder's name is not text"))?;
+    Ok((Dir::open(folder)?, name))
+}
+
+/// Takes the lock of the file `name` in `folder`, which holds until the
+/// file that is returned is closed.
+fn lock(folder: &Dir, name: &str, wait: Duration) -> io::Result<File> {
+    let lock = format!(".{name}.lock");
+    let opened = match folder.create_new(&lock, 0o600) {
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => folder.open_at(&lock, false),
+        made => made,
+    };
+    let file = File::from(opened?);
+    let deadline = Instant::now() + wait;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(TryLockError::WouldBlock) if Instant::now() < deadline => thread::sleep(LOCK_POLL),
+            Err(TryLockError::WouldBlock) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    format!("another program is changing it and has not finished in {wait:?}"),
+                ));
+            }
+            Err(TryLockError::Error(error)) => return Err(error),
+        }
+    }
+}
+
+/// A file beside the settings file, which goes when it is dropped unless
+/// it took the settings file's place.
+struct Beside<'a> {
+    folder: &'a Dir,
+    name: String,
+    placed: bool,
+}
+
+impl Beside<'_> {
+    /// Writes `text` into a new file for the file `name` of `folder`, with
+    /// the owner and the mode `old` has, if there is an old one, and has it
+    /// on the disk.
+    fn written<'a>(
+        folder: &'a Dir,
+        name: &str,
+        text: &str,
+        old: Option<&libc::stat>,
+    ) -> io::Result<Beside<'a>> {
+        let unguessed = u128::from_ne_bytes(random::bytes::<16>()?);
+        let beside = format!(".{name}.{unguessed:032x}");
+        let mode = if old.is_some() { 0o600 } else { 0o644 };
+        let mut file = File::from(folder.create_new(&beside, mode)?);
+        let beside = Beside { folder, name: beside, placed: false };
+        file.write_all(text.as_bytes())?;
+        if let Some(old) = old {
+            let new = dir::stat(&file)?;
+            if (new.st_uid, new.st_gid) != (old.st_uid, old.st_gid) {
+                fchown(&file, Some(old.st_uid), Some(old.st_gid)).map_err(|error| {
+                    io::Error::new(error.kind(), format!("its owner cannot be kept: {error}"))
+                })?;
+            }
+            sysapi::fs::set_mode(&file, old.st_mode & 0o7777)?;
+        }
+        file.sync_all()?;
+        Ok(beside)
+    }
+
+    /// Puts the file in the place of the file `name`.
+    fn place(mut self, name: &str) -> io::Result<()> {
+        self.folder.rename(&self.name, name)?;
+        self.placed = true;
+        Ok(())
+    }
+}
+
+impl Drop for Beside<'_> {
+    fn drop(&mut self) {
+        if !self.placed {
+            // What failed is said already, and the old file is whole.
+            let _ = self.folder.unlink(&self.name);
+        }
+    }
+}
+
+/// Writes the settings file `file` as `edit` makes it of its text, or of
+/// none when it is not there. `edit` returns no text when nothing is to
+/// be written, and a text that is as it was is not written either: then
+/// the file stays, and there is no [`Change`]. The file keeps its owner
+/// and its mode. Its folder is made if it is not there, for the person
+/// alone.
+///
+/// The lock is held from the reading to the end, so `edit` does nothing
+/// that waits. A lock another holds is waited for one second at the most.
+///
+/// # Errors
+///
+/// Why the file was not written, for the person to read, `edit`'s reason
+/// among them. The file is as it was.
+pub fn change(
+    file: &Path,
+    edit: impl FnOnce(Option<&str>) -> Result<Option<String>, String>,
+) -> Result<Option<Change>, String> {
+    change_within(file, LOCK_WAIT, edit)
+}
+
+/// [`change`], which waits `wait` for the lock.
+fn change_within(
+    file: &Path,
+    wait: Duration,
+    edit: impl FnOnce(Option<&str>) -> Result<Option<String>, String>,
+) -> Result<Option<Change>, String> {
+    let said = |why: &dyn Display| format!("{}: {why}", file.display());
+    let real = led_to(file).map_err(|err| said(&err))?;
+    let (folder, name) = place_of(&real).map_err(|err| said(&err))?;
+    let _lock = lock(&folder, name, wait).map_err(|err| said(&err))?;
+    let (before, old) = match folder.read(name, FILE_MOST) {
+        Ok((bytes, old)) => (Some(text_of(bytes).map_err(|err| said(&err))?), Some(old)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => (None, None),
+        Err(error) => return Err(said(&error)),
+    };
+    let after = edit(before.as_deref()).map_err(|why| said(&why))?;
+    let Some(after) = after.filter(|after| Some(after) != before.as_ref()) else {
+        return Ok(None);
+    };
+    if after.len() as u64 > FILE_MOST {
+        return Err(said(&format_args!("it would have more than {FILE_MOST} bytes")));
+    }
+    Beside::written(&folder, name, &after, old.as_ref())
+        .and_then(|beside| beside.place(name))
+        .map_err(|err| said(&err))?;
+    Ok(Some(Change { before, after }))
+}
+
+#[cfg(test)]
+mod tests;

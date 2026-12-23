@@ -190,8 +190,8 @@ fn unknown_reserved_and_vendor_fields() {
          vendor's own fields start with x-"
     );
     assert_eq!(
-        error(&with(",\n  \"entries\": {}")),
-        "line 12: entries comes in a later manifest version: version 2 reserves its name"
+        error(&with(",\n  \"display\": {}")),
+        "line 12: display comes in a later manifest version: version 2 reserves its name"
     );
     for reserved in RESERVED {
         assert!(error(&with(&format!(",\n  \"{reserved}\": 1"))).contains("reserves its name"));
@@ -1190,5 +1190,148 @@ fn a_service_stops_and_backs_up_as_a_service_file_says() {
     ] {
         let said_now = errors(&with_service(&format!(", {more}"), "")).join("\n");
         assert!(said_now.contains(said), "{more}: {said_now}");
+    }
+}
+
+/// A version 2 manifest whose one launcher holds `fields`.
+fn with_launcher(fields: &str) -> String {
+    version_two(&format!(",\n  \"entries\": {{ \"launchers\": [{{ {fields} }}] }}"))
+}
+
+/// The one error a launcher of `fields` gets, without its line.
+fn launcher_error(fields: &str) -> String {
+    let said = error(&with_launcher(fields));
+    said.split_once(": ").map_or(said.clone(), |(_, why)| why.into())
+}
+
+const MAIN: &str = r#""id": "main", "program": "app""#;
+
+#[test]
+fn a_launcher_reads_with_every_key() {
+    let text = with_launcher(
+        r#""id": "main", "name": "Mosaic", "summary": "Clear the board without a guess",
+           "program": "app", "arguments": ["--x"], "icon": "icons/mosaic.svg",
+           "keywords": ["mines", "puzzle"], "terminal": true,
+           "tasks": [{ "id": "daily", "name": "Today's board", "arguments": ["--daily"] }]"#,
+    );
+    let launchers = from_json(&text).unwrap().launchers();
+    let [launcher] = launchers.as_slice() else { panic!("{launchers:?}") };
+    assert_eq!(launcher.id.0, "main");
+    assert_eq!(launcher.name.as_ref().unwrap().0, "Mosaic");
+    assert_eq!(launcher.icon.as_ref().unwrap().0, "icons/mosaic.svg");
+    assert!(launcher.terminal);
+    assert_eq!(launcher.tasks[0].arguments[0].0, "--daily");
+}
+
+#[test]
+fn a_launcher_takes_the_bundles_name_summary_and_icon_where_it_names_none() {
+    let long = "N".repeat(60);
+    let text = with_launcher(MAIN)
+        .replace("\"name\": \"App\"", &format!("\"name\": \"{long}\""))
+        .replace("\"license\"", "\"icon\": \"app.svg\", \"license\"");
+    let launcher = from_json(&text).unwrap().launchers().remove(0);
+    assert_eq!(launcher.name.unwrap().0, "N".repeat(launchers::NAME_MAX));
+    assert_eq!(launcher.summary.unwrap().0, "Does things");
+    assert_eq!(launcher.icon.unwrap().0, "app.svg");
+}
+
+#[test]
+fn a_launchers_name_hides_nothing() {
+    // It would pass for the calculator's, or turn what stands after it.
+    for hidden in ["\\u200b", "\\u202e", "\\u00ad"] {
+        let named = with_launcher(&format!(r#"{MAIN}, "name": "Calcu{hidden}lator""#));
+        let why = format!("{:?}", from_json(&named).unwrap_err());
+        assert!(why.contains("does not show"), "{why}");
+        let bundles = with_launcher(MAIN).replace("\"App\"", &format!("\"Calcu{hidden}lator\""));
+        let launcher = from_json(&bundles).unwrap().launchers().remove(0);
+        assert_eq!(launcher.name.unwrap().0, "Calculator");
+        let bare = with_launcher(MAIN).replace("\"App\"", &format!("\"{hidden}\""));
+        let launcher = from_json(&bare).unwrap().launchers().remove(0);
+        assert_eq!(launcher.name.unwrap().0, "app", "its program's");
+    }
+}
+
+#[test]
+fn only_a_bundle_with_display_and_no_launcher_gets_one_made() {
+    let display = r#",
+  "permissions": { "display": { "need": "required" } }"#;
+    let made = from_json(&with(display)).unwrap().launchers();
+    assert_eq!(made.len(), 1);
+    assert_eq!((made[0].id.0.as_str(), made[0].program.as_str()), ("main", "app"));
+    assert!(from_json(&with("")).unwrap().launchers().is_empty());
+    let own = version_two(&format!(
+        "{display},\n  \"entries\": {{ \"launchers\": [{{ \"id\": \"own\", \"program\": \"app\" }}] }}"
+    ));
+    let own = from_json(&own).unwrap().launchers();
+    assert_eq!(own.iter().map(|l| l.id.0.as_str()).collect::<Vec<_>>(), ["own"]);
+}
+
+#[test]
+fn entries_is_of_version_two_and_keeps_opens_and_types_reserved() {
+    assert_eq!(
+        error(&with(",\n  \"entries\": {}")),
+        "line 12: entries comes with manifest version 2: make manifest_version 2"
+    );
+    for key in ["opens", "types"] {
+        assert_eq!(
+            error(&version_two(&format!(",\n  \"entries\": {{ \"{key}\": [] }}"))),
+            format!(
+                "line 12: {key} comes in a later manifest version: version 2 reserves its name"
+            )
+        );
+    }
+    let unknown = error(&version_two(",\n  \"entries\": { \"menus\": [] }"));
+    assert!(unknown.contains("`menus` is not a field here"), "{unknown}");
+    assert!(error(&with_launcher(&format!("{MAIN}, \"listed\": false"))).contains("listed"));
+}
+
+#[test]
+fn every_rule_of_a_launcher_has_its_own_message() {
+    let rules = [
+        (r#""id": "two words", "program": "app""#, "is not a launcher's or a task's id"),
+        (r#""id": "main", "program": "other""#, "runs other, which programs does not name"),
+        (r#""id": "main", "program": "app", "name": """#, "this text is empty"),
+        (r#""id": "main", "program": "app", "name": "a\tb""#, "without control characters"),
+        (r#""id": "main", "program": "app", "summary": "a\u0007""#, "without control characters"),
+        (r#""id": "main", "program": "app", "arguments": ["a\nb"]"#, "holds a control character"),
+        (r#""id": "main", "program": "app", "keywords": ["a\u001bb"]"#, "without control"),
+        (r#""id": "main", "program": "app", "icon": "icon.png""#, "icon is an SVG file"),
+        (r#""id": "main", "program": "app", "icon": "../icon.svg""#, "is not a path in the bundle"),
+        (
+            r#""id": "main", "program": "app", "tasks": [{ "id": "a", "name": "A" }, { "id": "a", "name": "B" }]"#,
+            "has two tasks a",
+        ),
+    ];
+    for (fields, why) in rules {
+        let said = launcher_error(fields);
+        assert!(said.contains(why), "{fields}: {said}");
+    }
+    let long = "x".repeat(launchers::NAME_MAX + 1);
+    assert!(launcher_error(&format!("{MAIN}, \"name\": \"{long}\"")).contains("longer than 40"));
+    let twice = version_two(&format!(
+        ",\n  \"entries\": {{ \"launchers\": [{{ {MAIN} }}, {{ {MAIN} }}] }}"
+    ));
+    assert!(error(&twice).contains("two launchers are main"));
+}
+
+#[test]
+fn a_launchers_counts_are_bounded() {
+    let many =
+        |n: usize, one: &dyn Fn(usize) -> String| (0..n).map(one).collect::<Vec<_>>().join(", ");
+    let launcher = |i: usize| format!("{{ \"id\": \"l{i}\", \"program\": \"app\" }}");
+    let bundle = |n| {
+        version_two(&format!(",\n  \"entries\": {{ \"launchers\": [{}] }}", many(n, &launcher)))
+    };
+    assert!(from_json(&bundle(16)).is_ok());
+    assert!(error(&bundle(17)).contains("at most 16 launchers"));
+    let task = |i: usize| format!("{{ \"id\": \"t{i}\", \"name\": \"T\" }}");
+    let tasks = |n| format!("{MAIN}, \"tasks\": [{}]", many(n, &task));
+    assert!(from_json(&with_launcher(&tasks(8))).is_ok());
+    assert!(launcher_error(&tasks(9)).contains("at most 8 tasks"));
+    let word = |_: usize| "\"w\"".to_string();
+    for (key, why) in [("keywords", "at most 16 keywords"), ("arguments", "at most 16 arguments")] {
+        let fields = |n| format!("{MAIN}, \"{key}\": [{}]", many(n, &word));
+        assert!(from_json(&with_launcher(&fields(16))).is_ok(), "{key}");
+        assert!(launcher_error(&fields(17)).contains(why), "{key}");
     }
 }

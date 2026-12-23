@@ -395,6 +395,43 @@ impl AnyWidget for ScrollWidget {
         });
     }
 
+    fn reveal(&mut self, area: Rect) -> bool {
+        let to = |at: f64, start: f64, length: f64, view: f64, limit: f64| {
+            let past = start + length - view;
+            let by = if start < 0.0 && past > 0.0 {
+                // It fills the view, whatever of it lies above and below.
+                0.0
+            } else if start < 0.0 {
+                start
+            } else {
+                // Of what is longer than the view its start shows.
+                past.clamp(0.0, start)
+            };
+            (at + by).clamp(0.0, limit)
+        };
+        let (from, view) = (self.offset, self.viewport);
+        let mut offset = from;
+        if self.axes.across() {
+            let width = view.width - self.track.x;
+            offset.x = to(from.x, area.left(), area.width(), width, self.limit.x);
+        }
+        if self.axes.down() {
+            let height = view.height - self.track.y;
+            offset.y = to(from.y, area.top(), area.height(), height, self.limit.y);
+        }
+        let by = offset - from;
+        if by.x.abs().max(by.y.abs()) < SLACK {
+            return false;
+        }
+        if by.y != 0.0 {
+            self.coasting.rested();
+            self.coasting.shifted(by.y);
+        }
+        self.returning = None;
+        self.offset = offset;
+        true
+    }
+
     fn accessibility(&self, _cx: &AccessCx, _node: &mut access::Node) {}
 }
 

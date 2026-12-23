@@ -848,7 +848,7 @@ impl<K: Clone + PartialEq + From<String> + 'static> AnyWidget for TokenWidget<K>
                         outer.left() + view.left()
                     };
                     let at = Point::new(left, outer.top() + view.top() + CHIP_DOWN);
-                    laid.paint(painter, at, cx.color_named("placeholder"), Antialias::Gray);
+                    laid.paint(painter, at, cx.color(Ink::Muted), Antialias::Gray);
                 }
                 _ => self.input.paint(
                     cx,

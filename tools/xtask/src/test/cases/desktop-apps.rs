@@ -126,6 +126,15 @@ fn desktop_apps(vm: &mut Vm, case: &Case) -> Result<(), String> {
     install(vm, "org.example.hidden", "hidden", "{}")?;
     vm.expect_screen_without("Show windows")?;
 
+    // bundled names one launcher, made for the bundle that shows windows,
+    // and ends the list.
+    answer_prompt(
+        vm,
+        "$",
+        "clear; printf 'launchers\\t%s\\n' $(id -u) | nc -U /system/live/bundled/socket | cut -f 2",
+    )?;
+    vm.expect_screen(&["org.example.shows/main", "end"])?;
+
     answer_prompt(
         vm,
         "$",

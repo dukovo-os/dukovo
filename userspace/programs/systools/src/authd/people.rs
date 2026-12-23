@@ -174,6 +174,13 @@ pub(super) fn screen_domain_name(user: &User) -> String {
     if name.len() as u64 <= NAME_MAX { name } else { format!("=screen-{}", user.uid) }
 }
 
+/// Whether the domain at `path` is of a screen session, or in one: the
+/// window server and the desktop run there, away from the person's own
+/// programs.
+pub(super) fn is_of_screen(path: &str) -> bool {
+    path.starts_with("people/=screen-")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -202,6 +209,11 @@ mod tests {
         assert!(accounts::check_name("=screen-alice").is_err());
         let long = "a".repeat(NAME_MAX as usize - 3);
         assert_eq!(screen_domain_name(&user(&long, 1003)), "=screen-1003");
+        for uid in [1000, 1003] {
+            let of = user(if uid == 1000 { "alice" } else { &long }, uid);
+            assert!(is_of_screen(&format!("people/{}", screen_domain_name(&of))));
+            assert!(!is_of_screen(&format!("people/{}", domain_name(&of))));
+        }
     }
 
     #[test]
