@@ -954,7 +954,7 @@ impl WindowTree {
         // as a list's rows, has the reader's focus on the part.
         let focus_path = self.focus_path();
         let focus = focus_path.as_deref().and_then(|path| focused(&nodes, path));
-        self.adapter.update(&nodes, title, focus, &self.env)
+        self.adapter.update(&nodes, (title, self.size), focus, &self.env)
     }
 
     /// Has the screen reader say `words`: why a key's command cannot run,

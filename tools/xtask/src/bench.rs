@@ -847,6 +847,10 @@ pub fn command(ctx: &Ctx, args: &mut Args) -> Result<()> {
             .map_err(|err| err.hint("--affected measures nothing, so it takes no other option"))?;
         return affected_by(ctx, &commit);
     }
+    // It has its own --gate, --runs and --summary.
+    if args.flag("--dukui") {
+        return crate::dukui_speed::command(ctx, args);
+    }
     let linux = !args.flag("--no-linux");
     let instructions = args.flag("--instructions");
     let gate = args.flag("--gate");
@@ -860,9 +864,6 @@ pub fn command(ctx: &Ctx, args: &mut Args) -> Result<()> {
     let scaling = args.flag("--scaling");
     let display_only = args.flag("--display");
     let desktop_only = args.flag("--desktop");
-    if args.flag("--dukui") {
-        return crate::dukui_speed::command(ctx, args);
-    }
     let profile = args.profile(&ctx.config)?;
     args.finish()?;
     let runs = match runs {
