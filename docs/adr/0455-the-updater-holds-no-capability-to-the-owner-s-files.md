@@ -5,7 +5,8 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 0455. The updater holds no capability to the owner's files
 
-- Status: Accepted
+- Status: Accepted; what an app
+  keeps is in `/users/.app-data/NUMBER/NAME` since [1099](1099-app-data-leaves-the-home-and-bundled-hands-it-to-each-app.md)
 - Date: 2026-11-11
 
 ## Context

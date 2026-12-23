@@ -17,6 +17,7 @@ use toml::Value;
 use super::super::TestApp;
 use super::steps::WORDS;
 use crate::dynamic;
+use crate::folder::{TypeRef, Types};
 use crate::rng::Rng;
 
 /// The IDs seen, by the name of their type as `Debug` writes it.
@@ -45,17 +46,80 @@ impl Ids {
         }
     }
 
+    /// Notes the IDs that the app's own queries list, of each type the
+    /// folder declares.
+    pub(super) fn learn(&mut self, folder: &Folder, app: &mut TestApp) {
+        let runtime = app.engine_mut().host.runtime_mut();
+        for kind in folder.types.keys() {
+            let seen = self.0.entry(rust_name(kind)).or_default();
+            for number in runtime.listed_ids(kind) {
+                if !seen.contains(&number) {
+                    seen.push(number);
+                }
+            }
+        }
+    }
+
     /// The IDs of the type the folder calls `id`, `note-id` for `NoteId`.
     fn of(&self, id: &str) -> &[u64] {
-        let rust: String = id
-            .split('-')
-            .flat_map(|word| {
-                let mut letters = word.chars();
-                letters.next().map(|first| first.to_ascii_uppercase()).into_iter().chain(letters)
-            })
-            .collect();
-        self.0.get(&rust).map_or(&[], Vec::as_slice)
+        self.0.get(&rust_name(id)).map_or(&[], Vec::as_slice)
     }
+}
+
+fn rust_name(id: &str) -> String {
+    id.split('-')
+        .flat_map(|word| {
+            let mut letters = word.chars();
+            letters.next().map(|first| first.to_ascii_uppercase()).into_iter().chain(letters)
+        })
+        .collect()
+}
+
+/// Now and then a query a client could ask and arguments for it, each a value that the
+/// app offers for it (a choice, an ID one of its queries lists, a variant
+/// or a `bool`), as JSON. None when an argument it needs has no such value.
+pub(super) fn query(
+    folder: &Folder,
+    app: &mut TestApp,
+    rng: &mut Rng,
+    skip: &[String],
+) -> Option<(String, String)> {
+    let runtime = app.engine_mut().host.runtime_mut();
+    let mut offered = Vec::new();
+    for owner in runtime.owners() {
+        let Some(queries) = runtime.offering_of(owner).and_then(|of| of.queries) else {
+            continue;
+        };
+        for query in (queries.schemas)(&mut Types::default()) {
+            let id = format!("{}.{}", queries.prefix, query.name);
+            let is_private = query.flags.contains(&"private");
+            if folder.queries.contains(&id) && !is_private && !skip.contains(&id) {
+                offered.push((id, query.args));
+            }
+        }
+    }
+    // Nothing is drawn in an app with no query, so its runs stay the same.
+    if offered.is_empty() {
+        return None;
+    }
+    let mut below = |n: usize| usize::try_from(rng.next_u64() % n.max(1) as u64).unwrap_or(0);
+    if below(4) != 0 {
+        return None;
+    }
+    let (id, args) = offered.get(below(offered.len()))?;
+    let mut arguments = serde_json::Map::new();
+    for argument in args {
+        let optional = matches!(&argument.ty, TypeRef::Of { kind: "option", .. });
+        let (values, _) = runtime.complete(id, &argument.name, "");
+        if optional && (values.is_empty() || below(3) == 0) {
+            continue;
+        }
+        let value = values.get(below(values.len()))?;
+        let text = matches!(&argument.ty, TypeRef::Builtin("string"));
+        let number = serde_json::from_str::<serde_json::Value>(value).ok().filter(|_| !text);
+        arguments.insert(argument.name.clone(), number.unwrap_or_else(|| value.clone().into()));
+    }
+    Some((id.clone(), serde_json::Value::Object(arguments).to_string()))
 }
 
 /// The app's commands folder: each command's table by its ID, and the
@@ -63,6 +127,7 @@ impl Ids {
 pub(super) struct Folder {
     commands: BTreeMap<String, Value>,
     internal: Vec<String>,
+    queries: Vec<String>,
     types: BTreeMap<String, Value>,
 }
 
@@ -70,8 +135,12 @@ impl Folder {
     /// The folder of the crate under test, which Cargo names to the test it
     /// runs, as it does for the app's messages.
     pub(super) fn read() -> Folder {
-        let mut folder =
-            Folder { commands: BTreeMap::new(), internal: Vec::new(), types: BTreeMap::new() };
+        let mut folder = Folder {
+            commands: BTreeMap::new(),
+            internal: Vec::new(),
+            queries: Vec::new(),
+            types: BTreeMap::new(),
+        };
         let Some(manifest) = std::env::var_os("CARGO_MANIFEST_DIR") else { return folder };
         let Ok(entries) = std::fs::read_dir(PathBuf::from(manifest).join("commands")) else {
             return folder;
@@ -105,14 +174,18 @@ impl Folder {
         for (name, command) in table("internal") {
             self.internal.push(id_of(name, command));
         }
+        for (name, query) in table("queries") {
+            self.queries.push(id_of(name, query));
+        }
         for (name, shape) in table("types") {
             self.types.insert(name.clone(), shape.clone());
         }
     }
 
-    /// Whether the folder has a command of the ID `id`.
+    /// Whether the folder has a command or a query of the ID `id`.
     pub(super) fn has(&self, id: &str) -> bool {
-        self.commands.contains_key(id) || self.internal.iter().any(|internal| internal == id)
+        let named = self.internal.iter().chain(&self.queries).any(|named| named == id);
+        named || self.commands.contains_key(id)
     }
 
     fn flagged(command: &Value, flag: &str) -> bool {

@@ -58,9 +58,9 @@ use radix_abi::process::LoginKind;
 use ring::rand::{SecureRandom, SystemRandom};
 
 use super::people::{self, People};
-use super::run_notes;
 use super::{Authd, Checked, Files, Peer, Session, disabled_words, guest, lifecycle, managing};
 use super::{console, note_first_sign_in, password_changed, password_policy, read_text, record};
+use super::{run_notes, runs};
 use crate::signin::{self, Keeper, Spares, Starts};
 use crate::{proc, sessions, sys};
 
@@ -729,6 +729,7 @@ impl Authd {
         } else {
             self.open_keyring_at_sign_in(files, user, password);
         }
+        runs::tell_home(user.uid);
         let groups = guest::other_groups(files, user);
         let keeper = Keeper {
             null: null.as_fd(),

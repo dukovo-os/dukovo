@@ -602,8 +602,8 @@ pub enum Says {
         serial: u32,
         /// The bundle's ID.
         id: String,
-        /// Whether its first window waits behind the one in front.
-        quiet: bool,
+        /// How it opens.
+        opens: Opens,
     },
     /// What the account's managers allow AI clients is asked:
     /// [`Said::AiActions`] with this number answers. With a client's
@@ -654,6 +654,32 @@ pub fn ago(seconds: u64) -> String {
         _ => (seconds / 86_400, "day"),
     };
     format!("{number} {unit}{} ago", if number == 1 { "" } else { "s" })
+}
+
+/// How an app opens that is started in the session (ADR 1098).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Opens {
+    /// Its first window comes to the front.
+    InFront,
+    /// Its first window waits behind the one in front.
+    Behind,
+    /// It opens no window until the person asks for one: it was started for
+    /// what an AI client asked of it.
+    Nothing,
+}
+
+impl Opens {
+    fn word(self) -> &'static str {
+        match self {
+            Opens::InFront => "shown",
+            Opens::Behind => "quiet",
+            Opens::Nothing => "windowless",
+        }
+    }
+
+    fn of(word: &str) -> Option<Opens> {
+        [Opens::InFront, Opens::Behind, Opens::Nothing].into_iter().find(|how| how.word() == word)
+    }
 }
 
 /// What a brightness key asks (ADR 1135).
@@ -740,9 +766,9 @@ impl Says {
             ("app", rest) => {
                 let (serial, rest) = rest.split_once(' ')?;
                 let (how, id) = rest.split_once(' ')?;
-                let quiet = yes_or_no(how, "quiet", "shown")?;
+                let opens = Opens::of(how)?;
                 let id = Some(id).filter(|id| is_id(id))?.to_owned();
-                Says::App { serial: number_of(serial)?, id, quiet }
+                Says::App { serial: number_of(serial)?, id, opens }
             }
             ("ai-actions", rest) => match rest.split_once(' ') {
                 Some((serial, client)) => Says::AiActions(number_of(serial)?, client_name(client)?),
@@ -793,9 +819,7 @@ impl fmt::Display for Says {
             Says::Sleep => f.write_str("sleep"),
             Says::AiService => f.write_str("ai-service"),
             Says::Brightness(step) => write!(f, "brightness {}", step.word()),
-            Says::App { serial, id, quiet } => {
-                write!(f, "app {serial} {} {id}", if *quiet { "quiet" } else { "shown" })
-            }
+            Says::App { serial, id, opens } => write!(f, "app {serial} {} {id}", opens.word()),
             Says::AiActions(serial, client) if client.is_empty() => {
                 write!(f, "ai-actions {serial}")
             }
@@ -1185,8 +1209,9 @@ mod tests {
         let says = [
             Says::Up { terminal: false },
             Says::Up { terminal: true },
-            Says::App { serial: 3, id: "org.dukovo.notes".into(), quiet: true },
-            Says::App { serial: 4, id: "org.dukovo.notes".into(), quiet: false },
+            Says::App { serial: 3, id: "org.dukovo.notes".into(), opens: Opens::Behind },
+            Says::App { serial: 4, id: "org.dukovo.notes".into(), opens: Opens::InFront },
+            Says::App { serial: 5, id: "org.dukovo.notes".into(), opens: Opens::Nothing },
             Says::AiActions(5, String::new()),
             Says::AiActions(6, "Terminal's client".into()),
             Says::AskManager("Desk Helper".into()),

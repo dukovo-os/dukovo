@@ -100,38 +100,38 @@ pub fn folder(name: &str, full_id: &str) -> String {
     }
 }
 
-/// Whether names are in force when the system's slots are at `slots`,
-/// the running one's and the other's, or it has none, as the live system
-/// has not: when the other holds no system, or holds a release that reads
-/// apps' folders by their names. What cannot be read keeps the IDs: a
-/// slot that cannot be searched, and a running slot whose own system is
-/// not seen there, which says the slots are not where they are looked
-/// for.
+/// Whether what `mark` marks is in force when the system's slots are at
+/// `slots`, the running one's and the other's, or it has none, as the live
+/// system has not: when the other holds no system, or holds a release that
+/// ships the mark, as [`MARK`], and so finds what this one writes. What
+/// cannot be read keeps things as they are: a slot that cannot be
+/// searched, and a running slot whose own system is not seen there, which
+/// says the slots are not where they are looked for.
 #[must_use]
-pub fn in_force_at(slots: Option<(&Path, &Path)>) -> bool {
+pub fn in_force_at(slots: Option<(&Path, &Path)>, mark: &str) -> bool {
     let Some((running, other)) = slots else { return true };
     if !running.join(SYSTEM).try_exists().unwrap_or(false) {
         return false;
     }
     match other.join(SYSTEM).try_exists() {
         Ok(false) => true,
-        Ok(true) => other.join(MARK).try_exists().unwrap_or(false),
+        Ok(true) => other.join(mark).try_exists().unwrap_or(false),
         Err(_) => false,
     }
 }
 
-/// Whether names are in force on this system ([`in_force_at`]): with no
-/// record of the root Spark started from, as on the live system, they
-/// are; with one that cannot be read, they are not.
+/// Whether what `mark` marks is in force on this system
+/// ([`in_force_at`]): with no record of the root Spark started from, as on
+/// the live system, it is; with one that cannot be read, it is not.
 #[must_use]
-pub fn in_force() -> bool {
+pub fn in_force(mark: &str) -> bool {
     match std::fs::symlink_metadata(spark_api::root::PATH) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return in_force_at(None),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return in_force_at(None, mark),
         Err(_) => return false,
         Ok(_) => {}
     }
     crate::sysupdate::place::root().is_ok_and(|root| {
-        in_force_at(Some((&root.slot(root.running), &root.slot(root.running.other()))))
+        in_force_at(Some((&root.slot(root.running), &root.slot(root.running.other()))), mark)
     })
 }
 
@@ -273,12 +273,12 @@ mod tests {
         std::fs::create_dir(path.join("notes")).unwrap();
         link_by_id(&place, "io.podman.podman", "podman").unwrap();
         link_by_id(&place, "org.example.notes", "notes").unwrap();
-        assert_eq!(place.read_link("io.podman.podman").unwrap().as_deref(), Some("podman"));
+        assert_eq!(place.read_link("io.podman.podman").unwrap(), Some("podman".into()));
         assert_eq!(place.stat_at("org.example.notes").unwrap().map(|st| st.st_ino), None);
         // Once there, or with its folder by its ID, it is left as it is.
         link_by_id(&place, "io.podman.podman", "podman").unwrap();
         link_by_id(&place, "io.podman.podman", "io.podman.podman").unwrap();
-        assert_eq!(place.read_link("io.podman.podman").unwrap().as_deref(), Some("podman"));
+        assert_eq!(place.read_link("io.podman.podman").unwrap(), Some("podman".into()));
         std::fs::remove_dir_all(&path).unwrap();
     }
 
@@ -333,20 +333,22 @@ mod tests {
             std::fs::write(slot.join(SYSTEM), b"").unwrap();
         };
         // The live system has no slots.
-        assert!(in_force_at(None));
+        assert!(in_force_at(None, MARK));
         // A running slot not seen where it is looked for tells nothing.
-        assert!(!in_force_at(Some((&running, &other))));
+        assert!(!in_force_at(Some((&running, &other)), MARK));
         system(&running);
         // No other slot, or one without a system.
-        assert!(in_force_at(Some((&running, &other))));
+        assert!(in_force_at(Some((&running, &other)), MARK));
         std::fs::create_dir_all(&other).unwrap();
-        assert!(in_force_at(Some((&running, &other))));
+        assert!(in_force_at(Some((&running, &other)), MARK));
         // An older release, then one that ships the mark.
         system(&other);
-        assert!(!in_force_at(Some((&running, &other))));
+        assert!(!in_force_at(Some((&running, &other)), MARK));
         std::fs::create_dir_all(other.join("resources/bundled")).unwrap();
         std::fs::write(other.join(MARK), b"").unwrap();
-        assert!(in_force_at(Some((&running, &other))));
+        assert!(in_force_at(Some((&running, &other)), MARK));
+        // Each mark is its own.
+        assert!(!in_force_at(Some((&running, &other)), "resources/bundled/app-data"));
         std::fs::remove_dir_all(&top).unwrap();
     }
 
@@ -392,8 +394,8 @@ mod tests {
                 Moved::Left { from: "org.example.jot".into(), to: "jot".into() },
             ]
         );
-        assert_eq!(dir.read_link("org.example.notes").unwrap().as_deref(), Some("notes"));
-        assert_eq!(dir.read_link("org.nodejs.node@24").unwrap().as_deref(), Some("node@24"));
+        assert_eq!(dir.read_link("org.example.notes").unwrap(), Some("notes".into()));
+        assert_eq!(dir.read_link("org.nodejs.node@24").unwrap(), Some("node@24".into()));
         assert!(dir.stat_at(".previous-org.example.notes").unwrap().is_none());
         // Moved, it moves no more: the link is not a folder.
         assert_eq!(move_place(&dir, &bundles[..2]).unwrap(), []);

@@ -75,6 +75,7 @@ use crate::dhcp_server::{
 use crate::dhcp6;
 use crate::ip::{self, Cidr, Cidr6, Interface, Network};
 use crate::util::{self, Fail};
+use crate::wake::Wake;
 
 mod links;
 
@@ -1845,7 +1846,8 @@ impl Netd {
         }
     }
 
-    fn run(&mut self) -> io::Result<()> {
+    /// Serves until SIGTERM, which wakes it through `wake`, as SIGHUP does.
+    fn run(&mut self, wake: &Wake) -> io::Result<()> {
         loop {
             if STOP.is_set() {
                 // Nobody would keep it true: without it, an app counts the
@@ -1872,30 +1874,7 @@ impl Netd {
                 };
                 self.act(at, actions);
             }
-            let mut fds: Vec<PollFd> = Vec::new();
-            let mut deadline = self.scanned.map_or(now, |scanned| scanned + SCAN);
-            for card in &self.cards {
-                if let Some(until) = card.held {
-                    deadline = deadline.min(until);
-                }
-                if let How::Dhcp { socket, client } = &card.how {
-                    fds.push(PollFd::new(socket.as_fd(), libc::POLLIN));
-                    deadline = deadline.min(client.next());
-                }
-                if let Some(dhcp6) = &card.dhcp6 {
-                    fds.push(PollFd::new(dhcp6.socket.as_fd(), libc::POLLIN));
-                    deadline = deadline.min(dhcp6.client.next());
-                }
-            }
-            let timeout = deadline.saturating_duration_since(now).min(Duration::from_secs(60))
-                + Duration::from_millis(1);
-            if let Err(error) = poll::poll(&mut fds, Some(timeout)) {
-                if error.kind() != io::ErrorKind::Interrupted {
-                    return Err(error);
-                }
-                continue;
-            }
-            drop(fds);
+            self.wait(wake, now)?;
             let now = Instant::now();
             let mut buffer = [0u8; dhcp::MESSAGE_MAX as usize];
             for at in 0..self.cards.len() {
@@ -1920,6 +1899,36 @@ impl Netd {
                     self.act6(at, actions);
                 }
             }
+        }
+    }
+
+    /// Waits from `now` until a server answers, something is due, or a
+    /// signal comes through `wake`: also one that came since its flag was
+    /// looked at, as a second change of the settings does while those of the
+    /// first are put to use.
+    fn wait(&self, wake: &Wake, now: Instant) -> io::Result<()> {
+        let mut fds = vec![PollFd::new(wake.fd(), libc::POLLIN)];
+        let mut deadline = self.scanned.map_or(now, |scanned| scanned + SCAN);
+        for card in &self.cards {
+            if let Some(until) = card.held {
+                deadline = deadline.min(until);
+            }
+            if let How::Dhcp { socket, client } = &card.how {
+                fds.push(PollFd::new(socket.as_fd(), libc::POLLIN));
+                deadline = deadline.min(client.next());
+            }
+            if let Some(dhcp6) = &card.dhcp6 {
+                fds.push(PollFd::new(dhcp6.socket.as_fd(), libc::POLLIN));
+                deadline = deadline.min(dhcp6.client.next());
+            }
+        }
+        let timeout = deadline.saturating_duration_since(now).min(Duration::from_secs(60))
+            + Duration::from_millis(1);
+        let polled = poll::poll(&mut fds, Some(timeout));
+        wake.after(&polled, fds[0].revents());
+        match polled {
+            Err(error) if error.kind() != io::ErrorKind::Interrupted => Err(error),
+            _ => Ok(()),
         }
     }
 
@@ -2254,9 +2263,8 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
     if let Some(arg) = args.next()? {
         return Err(args.unknown(&arg));
     }
+    let wake = Wake::on_each(&[&STOP, &RELOAD]).map_err(|e| util::failed(&"a pipe", e))?;
     for (number, caught) in [(libc::SIGTERM, &STOP), (libc::SIGHUP, &RELOAD)] {
-        // Without SA_RESTART, so that the signal ends the wait for a
-        // packet.
         let _ = signal::catch(number, caught, 0);
     }
     let mut netd = Netd {
@@ -2276,7 +2284,7 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         links: links::Links::read(),
     };
     netd.read_settings();
-    netd.run().map_err(|e| util::failed(&"netd", e))?;
+    netd.run(&wake).map_err(|e| util::failed(&"netd", e))?;
     Ok(0)
 }
 
@@ -2999,6 +3007,17 @@ mod tests {
         assert!(!resolv_text(&servers[..1], &[]).contains("search"));
         let six = [IpAddr::V6("fec0::3".parse().unwrap())];
         assert!(resolv_text(&six, &[]).ends_with("\nnameserver fec0::3\n"));
+    }
+
+    #[test]
+    fn a_signal_that_came_since_its_flag_was_looked_at_ends_the_next_wait() {
+        let now = Instant::now();
+        let netd = Netd { scanned: Some(now), ..netd() };
+        let wake = Wake::new().unwrap();
+        // As the handler does while the settings are read again.
+        wake.poke().unwrap().wake();
+        netd.wait(&wake, now).unwrap();
+        assert!(now.elapsed() < SCAN, "not only at the next look at the cards");
     }
 
     #[test]

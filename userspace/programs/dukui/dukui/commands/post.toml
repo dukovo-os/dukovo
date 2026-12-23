@@ -1,0 +1,14 @@
+format = 1
+prefix = "post"
+owner = "model"
+
+[commands.send]
+description = "Can never run."
+
+[commands.deliver]
+description = "Sends out of the app."
+uses = ["mail.send"]
+
+[commands.empty-tray]
+flags = ["destructive"]
+description = "Throws away what was not sent."

@@ -72,8 +72,8 @@ use wayland_protocols::xdg::activation::v1::client::xdg_activation_v1;
 use wayland_protocols::xdg::dialog::v1::client::{xdg_dialog_v1, xdg_wm_dialog_v1};
 use wayland_protocols::xdg::shell::client::{xdg_positioner, xdg_wm_base};
 use window_protocols::client::{
-    Global, GlobalShortcuts, Look as LookObject, NotSent, Power as PowerObject, PowerTold,
-    Session as SessionObject, SessionTold, ShortcutTold,
+    AppActions, Global, GlobalShortcuts, Look as LookObject, NotSent, Power as PowerObject,
+    PowerTold, Session as SessionObject, SessionTold, ShortcutTold,
 };
 use window_protocols::frame_clock::clock;
 use window_protocols::global_shortcuts::Reason;
@@ -179,6 +179,9 @@ struct Told {
     shortcuts: Option<GlobalShortcuts>,
     /// The machine's power, bound when the window server offered it.
     power: Option<PowerObject>,
+    /// What the app asks for actionsd through, bound when the window server
+    /// offered it.
+    app_actions: Option<AppActions>,
     windows: BTreeMap<WindowId, Window>,
     /// Where the presenter finds the windows' surfaces.
     doors: Doors,
@@ -666,6 +669,21 @@ impl Platform for Wayland {
         });
     }
 
+    fn wants_service(&mut self) {
+        // As for `unsaved`: with no window server there is no one to ask.
+        let _ = self.ask(|link| {
+            if let Some(actions) = &link.told.app_actions {
+                actions.wants_service().map_err(access::not_sent)?;
+            }
+            link.flush().map(drop)
+        });
+    }
+
+    fn surface(&self, window: WindowId) -> Option<u32> {
+        let shown = self.link.as_ref()?.told.windows.get(&window)?;
+        Some(shown.surface.id().protocol_id())
+    }
+
     fn set_name(&mut self, window: WindowId, name: &str) -> Result<(), PlatformError> {
         self.ask(|link| {
             let backend = link.connection.backend();
@@ -938,6 +956,11 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Told {
             "dukovo_power_v1" => {
                 let global = (name, version);
                 told.power = PowerObject::bind(&connection.backend(), &registry.id(), global).ok();
+            }
+            "dukovo_app_actions_v1" => {
+                let global = (name, version);
+                told.app_actions =
+                    AppActions::bind(&connection.backend(), &registry.id(), global).ok();
             }
             "dukovo_look_v1" => {
                 let global = (name, version);

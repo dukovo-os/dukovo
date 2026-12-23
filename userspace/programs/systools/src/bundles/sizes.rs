@@ -13,6 +13,10 @@
 //! mount inside a folder is not entered. bundled keeps the answer in
 //! `sizes.json`, beside its registry and not one of its files, which
 //! `bundle info` reads.
+//!
+//! The data of a person's own app is walked as they ask of it
+//! ([`asked`]), within bounds they can wait for: it is where no program
+//! of theirs sees it (ADR 1099), so nothing else tells them what it takes.
 
 use std::collections::HashSet;
 use std::fs;
@@ -24,6 +28,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
+use sysapi::dir::Dir;
 
 /// The file, in `/system/state/bundled`.
 pub const FILE: &str = "sizes.json";
@@ -35,6 +40,10 @@ pub const MODE: &str = "measure";
 pub const APP_TIME: Duration = Duration::from_mins(10);
 /// The most entries one app's folders are walked for.
 pub const APP_ENTRIES: u64 = 5_000_000;
+/// The most time a walk of a person's app takes as they ask, who waits for
+/// it, and the most entries it goes through.
+pub const ASKED_TIME: Duration = Duration::from_secs(2);
+const ASKED_ENTRIES: u64 = 200_000;
 /// The most time a day's walk takes before it starts no more apps.
 pub const DAY_TIME: Duration = Duration::from_mins(60);
 /// When bundled ends a walk that is still going.
@@ -55,6 +64,12 @@ pub enum Kind {
     Folder,
     /// A file, a link or anything else: counted, never followed.
     Other,
+}
+
+impl Kind {
+    fn of(folder: bool) -> Kind {
+        if folder { Kind::Folder } else { Kind::Other }
+    }
 }
 
 /// An entry as the walk sees it: its metadata alone.
@@ -89,32 +104,53 @@ pub trait Tree {
 }
 
 /// The disk, read as the walk's own process may.
-pub struct Disk;
+///
+/// The walk is root's, and the programs whose folders it counts run
+/// meanwhile and can put a link in the place of a folder it has seen. So
+/// each folder is opened name by name from the one the walk began at, and
+/// no link is followed: it would count another account's files.
+#[derive(Debug, Default)]
+pub struct Disk {
+    top: PathBuf,
+}
 
 impl Disk {
-    fn entry(path: PathBuf, meta: &fs::Metadata) -> Entry {
-        Entry {
-            kind: if meta.is_dir() { Kind::Folder } else { Kind::Other },
-            device: meta.dev(),
-            inode: meta.ino(),
-            links: meta.nlink(),
-            bytes: meta.blocks().saturating_mul(BLOCK),
-            path,
-        }
+    /// The folder `path`, which is the one the walk began at or below it.
+    fn open(&self, path: &Path) -> io::Result<Dir> {
+        let below = path.strip_prefix(&self.top).map_err(io::Error::other)?;
+        let top = Dir::open(&self.top.to_string_lossy())?;
+        below.iter().try_fold(top, |folder, name| folder.dir_at(name))
     }
 }
 
 impl Tree for Disk {
     fn stat(&mut self, path: &Path) -> io::Result<Entry> {
+        self.top = path.to_path_buf();
         let meta = fs::symlink_metadata(path)?;
-        Ok(Disk::entry(path.to_path_buf(), &meta))
+        Ok(Entry {
+            path: path.to_path_buf(),
+            kind: Kind::of(meta.is_dir()),
+            device: meta.dev(),
+            inode: meta.ino(),
+            links: meta.nlink(),
+            bytes: meta.blocks().saturating_mul(BLOCK),
+        })
     }
 
     fn each(&mut self, path: &Path, visit: &mut dyn FnMut(Entry) -> bool) -> io::Result<()> {
-        for found in fs::read_dir(path)? {
-            let found = found?;
-            let Ok(meta) = fs::symlink_metadata(found.path()) else { continue };
-            if !visit(Disk::entry(found.path(), &meta)) {
+        let folder = self.open(path)?;
+        let mut names = folder.names_iter()?;
+        while let Some(name) = names.read()? {
+            let Ok(Some(st)) = folder.stat_at(&name) else { continue };
+            let entry = Entry {
+                path: path.join(&name),
+                kind: Kind::of(st.st_mode & libc::S_IFMT == libc::S_IFDIR),
+                device: st.st_dev,
+                inode: st.st_ino,
+                links: st.st_nlink,
+                bytes: u64::try_from(st.st_blocks).unwrap_or(0).saturating_mul(BLOCK),
+            };
+            if !visit(entry) {
                 break;
             }
         }
@@ -363,6 +399,18 @@ pub fn run(
     Ok(())
 }
 
+/// What the folder at `path` takes, walked at once and for no longer than
+/// [`ASKED_TIME`], as of `now_ms`; none when it is not there.
+#[must_use]
+pub fn asked(path: &Path, now_ms: u64) -> Option<DataSize> {
+    let started = Instant::now();
+    let mut budget = Budget { entries: ASKED_ENTRIES, until: ASKED_TIME };
+    let clock = || started.elapsed();
+    let walked = walk(&mut Disk::default(), path, &mut budget, &mut HashSet::new(), &clock).ok()?;
+    let Walked { bytes, files, complete } = walked;
+    Some(DataSize { bytes, files, complete, measured_ms: now_ms })
+}
+
 /// Puts this process's disk requests in the idle class and its nice level
 /// at 19, as work that can wait does.
 ///
@@ -400,7 +448,7 @@ pub fn child(words: &[String]) -> i32 {
         return 1;
     }
     let started = Instant::now();
-    match run(&mut Disk, &requests, &|| started.elapsed(), &mut out) {
+    match run(&mut Disk::default(), &requests, &|| started.elapsed(), &mut out) {
         Ok(()) => 0,
         Err(_) => 1,
     }
@@ -758,12 +806,40 @@ mod tests {
         fs::write(dir.join("sub/a"), vec![7u8; 10_000]).unwrap();
         fs::hard_link(dir.join("sub/a"), dir.join("b")).unwrap();
         std::os::unix::fs::symlink("/", dir.join("up")).unwrap();
-        let walked = walk(&mut Disk, &dir, &mut budget(), &mut HashSet::new(), &never).unwrap();
+        let walked =
+            walk(&mut Disk::default(), &dir, &mut budget(), &mut HashSet::new(), &never).unwrap();
         let _ = fs::remove_dir_all(&dir);
         // The file once, and the link as one more.
         assert_eq!(walked.files, 2);
         assert!(walked.complete);
         assert!(walked.bytes >= 10_000 && walked.bytes.is_multiple_of(BLOCK));
+    }
+
+    #[test]
+    fn a_link_in_the_place_of_a_folder_that_was_seen_is_not_followed() {
+        let dir = std::env::temp_dir().join(format!("sizes-link-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("theirs/in")).unwrap();
+        fs::write(dir.join("theirs/in/file"), b"another account's").unwrap();
+        fs::create_dir_all(dir.join("app/a/in")).unwrap();
+        let mut disk = Disk::default();
+        let top = dir.join("app");
+        disk.stat(&top).unwrap();
+        let mut names = |path: &Path| {
+            let mut names = Vec::new();
+            disk.each(path, &mut |entry| {
+                names.push(entry.path);
+                true
+            })
+            .map(|()| names)
+        };
+        assert_eq!(names(&top.join("a")).unwrap(), [top.join("a/in")]);
+        // The app puts a link there between the two looks.
+        fs::remove_dir_all(top.join("a")).unwrap();
+        std::os::unix::fs::symlink(dir.join("theirs"), top.join("a")).unwrap();
+        assert!(names(&top.join("a")).is_err(), "the link itself");
+        assert!(names(&top.join("a/in")).is_err(), "what is beyond it");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -891,6 +967,19 @@ mod tests {
         assert_eq!(lines.len(), 2);
         assert!(matches!(&lines[1], Line::Error(why) if why.contains("was ended")));
         assert!(measure("/nonexistent/walker", &requests, Duration::from_secs(1)).is_err());
+    }
+
+    #[test]
+    fn the_data_someone_asks_about_is_measured_at_once() {
+        let folder = std::env::temp_dir().join(format!("sizes-asked-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(folder.join("notes")).unwrap();
+        fs::write(folder.join("notes/letter"), [1; 5000]).unwrap();
+        let found = asked(&folder, 7).unwrap();
+        assert_eq!((found.files, found.complete, found.measured_ms), (1, true, 7));
+        assert!(found.bytes >= 5000, "{}", found.bytes);
+        assert!(asked(&folder.join("none"), 7).is_none());
+        fs::remove_dir_all(&folder).unwrap();
     }
 
     fn app_line() -> Line {

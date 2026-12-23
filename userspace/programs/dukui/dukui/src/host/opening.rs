@@ -193,22 +193,25 @@ impl<P: Platform> AppHost<P> {
         self.open_made((own.make)(), claim)
     }
 
-    /// Serves the launches after this one from `serving`.
-    pub(crate) fn serve(&mut self, serving: Serving) {
-        serving.wake_with(self.app.event_loop.waker());
-        self.serving = Some(serving);
-    }
-
     /// Opens what the launches that came ask for. An app that quits, or
     /// that a sign-out is ending, leaves them unanswered: each waits, and
     /// is the app itself once this process has ended.
     pub(super) fn answer_launches(&mut self) {
-        if self.open_count() == 0 || self.leaving.is_some() || self.is_closing() {
+        let runs = self.open_count() > 0 || self.is_quiet_start();
+        if !runs || self.leaving.is_some() || self.is_closing() {
             return;
         }
         let launches = self.serving.as_ref().map_or_else(Vec::new, Serving::take);
         for mut launch in launches {
-            self.open_request(mem::take(&mut launch.request));
+            let request = mem::take(&mut launch.request);
+            // For a client it is enough that the app runs.
+            if !request.quiet {
+                if self.is_quiet_start() {
+                    self.wake_quiet(request);
+                } else {
+                    self.open_request(request);
+                }
+            }
             launch.taken();
         }
     }

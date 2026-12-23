@@ -52,6 +52,11 @@ icu_properties = { version = "2.4.0", default-features = false, features = ["com
 # The tree the screen reader reads, which the platform writes as version 2
 # of the reader's format (section 17.6 of the design).
 accesskit = "0.25.2"
+# What the service that AI clients use apps through, actionsd(8), and an
+# app tell each other.
+dukui-actions-protocol = { path = "../dukui-actions-protocol" }
+# What a card takes: the limits of its texts.
+consent = { path = "../../consent" }
 dukui-macros = { path = "../dukui-macros" }
 # The app's English Fluent files, which the commands folder's check reads
 # for the messages of sensitive queries and prompts.
@@ -103,6 +108,8 @@ sha2 = { version = "0.10.9", default-features = false }
 # Dates, times, zones, decimals and documents written as their text in
 # commands, files and queries.
 serde = { version = "1.0.229", default-features = false, features = ["derive", "std"] }
+# A client's arguments and the answers it is given.
+serde_json = "1.0.140"
 # BCP 47 language identifiers, as the translations name languages.
 unic-langid = "0.9"
 # The tree the screen reader keeps of a window, which the inspector shows
@@ -120,8 +127,6 @@ dukui-text = { path = "../dukui-text", features = ["testing"] }
 # What a reader asks, for the tests that a window's nodes reach it as
 # section 17.8 names them.
 window-protocols = { path = "../../window-protocols" }
-# The JSON the time types are written to and read from in the tests.
-serde_json = "1.0.140"
 # The animations the tests of playing them write.
 gif = { version = "0.14.2", default-features = false, features = ["std"] }
 
@@ -144,6 +149,10 @@ required-features = ["testing"]
 # whose tests need it.
 [[example]]
 name = "clock"
+test = true
+
+[[example]]
+name = "groceries"
 test = true
 
 [lints]

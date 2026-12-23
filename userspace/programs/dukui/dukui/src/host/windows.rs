@@ -33,6 +33,7 @@ use super::network::{self, NetworkWatch};
 use super::notices::Notices;
 use super::power::ChargeWatch;
 use super::saving::{Returning, Saving};
+use super::service::Service;
 use super::session::Session;
 use super::{AppHost, Common, WindowHost, lock};
 use crate::context;
@@ -97,7 +98,19 @@ impl<P: Platform> Common<P> {
     /// commands' states again, whichever window's event ran it.
     pub(super) fn run_batch(&mut self) {
         if self.runtime.run_batch() {
-            self.batches += 1;
+            self.batch_ran_something();
+        }
+    }
+
+    /// Counts a batch that ran a command, and notes it if one was a
+    /// client's.
+    pub(super) fn batch_ran_something(&mut self) {
+        self.batches += 1;
+        if let Some(views) = self.runtime.take_by_client() {
+            self.client_ran = self.batches;
+            if views {
+                self.client_viewed = self.batches;
+            }
         }
     }
 }
@@ -123,6 +136,7 @@ impl<P: Platform> AppHost<P> {
         runtime.wake_with(event_loop.waker());
         shared.pictures.attach(event_loop.waker());
         runtime.attach_clipboard(platform.clipboard());
+        runtime.set_app_name(options.title.clone());
         let app = Common {
             platform,
             runtime,
@@ -134,6 +148,8 @@ impl<P: Platform> AppHost<P> {
             clock,
             asks: Vec::new(),
             batches: 0,
+            client_ran: 0,
+            client_viewed: 0,
             outbox: None,
             notices: Notices::default(),
             drag: None,
@@ -162,6 +178,7 @@ impl<P: Platform> AppHost<P> {
             session: Session::default(),
             leaving: None,
             serving: None,
+            service: Service::default(),
             inspecting: None,
             peeked: 0,
             #[cfg(feature = "testing")]
@@ -299,15 +316,15 @@ impl<P: Platform> AppHost<P> {
         self.power_is(self.app.machine.power.charged(self.charge.step()));
     }
 
-    /// Runs the app until its last window closes, then lets its last
-    /// writes end.
+    /// Runs the app until its last window closes, or clients need one no
+    /// more that was started for them, then lets its last writes end.
     ///
     /// # Errors
     ///
     /// When there is no window server for too long, or the render thread
     /// fails.
     pub(crate) fn run(&mut self) -> Result<(), PlatformError> {
-        while self.open_count() > 0 {
+        while self.open_count() > 0 || self.is_quiet_start() {
             let left = self.wake_in();
             self.wait(Instant::now() + left)?;
             self.turn()?;
@@ -342,6 +359,7 @@ impl<P: Platform> AppHost<P> {
         let own = self.saving_due().into_iter().chain(self.connection_due());
         let own = own.chain(self.charge.due()).chain(self.trim_due());
         let own = own.chain(self.leaving_due()).chain(self.inspector_due());
+        let own = own.chain(self.service_due());
         let own = own.map(|due| Duration::from_nanos(due.saturating_sub(now)));
         let others = [animation, expires, notified, stored, timer].into_iter().flatten();
         for sooner in others.chain(own) {
@@ -355,8 +373,8 @@ impl<P: Platform> AppHost<P> {
     }
 
     /// Handles everything that came, runs the batch, carries out the
-    /// windows the app asked for, and builds each window's frame if it is
-    /// due.
+    /// windows the app asked for, builds each window's frame if it is due,
+    /// and tells the service what became of its calls.
     ///
     /// # Errors
     ///
@@ -376,6 +394,7 @@ impl<P: Platform> AppHost<P> {
             self.carry_out_asks();
         }
         self.answer_launches();
+        self.hear_service();
         if self.charge.turn(woke) {
             self.tell_charge();
         }
@@ -387,27 +406,36 @@ impl<P: Platform> AppHost<P> {
         self.deliver_pictures();
         self.peek_hidden(woke);
         self.turn_memory(woke);
-        self.run_batch();
+        self.run_first_batch();
         self.settle_windows();
         let now = (self.app.clock)();
         self.turn_connection(now)?;
         self.turn_saving(now);
         self.app.runtime.turn_stored(now);
         self.show_notices();
+        self.follow_frames();
         for window in &mut self.windows {
             window.enter();
             window.end_turn(&mut self.app, now);
         }
         self.turn_inspector(now);
+        self.answer_service(now);
         self.turn_closing();
+        self.turn_quiet(now);
         self.turn_leaving(now);
         Ok(())
     }
 
     /// Runs a batch, shows what it changed in every window, and carries
     /// out what their widgets asked.
-    fn run_batch(&mut self) {
+    pub(super) fn run_batch(&mut self) {
         self.app.run_batch();
+        self.batch_ran();
+    }
+
+    /// Shows what a batch changed in every window, and carries out what
+    /// their widgets asked.
+    pub(super) fn batch_ran(&mut self) {
         self.post_notifications();
         self.refuse_sign_in();
         for window in &mut self.windows {
@@ -427,10 +455,21 @@ impl<P: Platform> AppHost<P> {
                 self.carry_out(from, call);
             }
             self.retire_closed();
+            self.open_links_of_no_window();
             if !self.behind() {
                 return;
             }
             self.run_batch();
+        }
+    }
+
+    /// Opens the addresses asked for while no window was open, as an app that
+    /// runs for a client alone has none.
+    fn open_links_of_no_window(&mut self) {
+        for link in self.app.runtime.take_links(None) {
+            if !self.app.platform.open_link(link.as_str()) {
+                log::info(format_args!("no app opens web links, and {} stays closed", link.host()));
+            }
         }
     }
 
@@ -699,6 +738,7 @@ impl<P: Platform> AppHost<P> {
                 Report::Failed(Some(window), _)
                 | Report::Settled { window, .. }
                 | Report::Wants(window, _)
+                | Report::Drawn(window, _)
                 | Report::Spare(window, _) => *window,
             };
             if let Some(index) = self.index_showing(window) {

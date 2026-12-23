@@ -92,13 +92,18 @@ impl Digest {
     }
 
     /// The digest that a yes to work of the app's own carries
-    /// ([`Held::Marked`](crate::Held::Marked)): of each mark's number and
-    /// the name of its item, in the order of the numbers.
-    pub fn of_marks<'a>(marks: impl IntoIterator<Item = (u64, &'a str)>) -> Digest {
+    /// ([`Held::Marked`](crate::Held::Marked)): of the address it would
+    /// open, if any, and of each mark's number and the name of its item, in
+    /// the order of the numbers.
+    pub fn of_marks<'a>(
+        address: Option<&str>,
+        marks: impl IntoIterator<Item = (u64, &'a str)>,
+    ) -> Digest {
         let pieces = marks.into_iter().flat_map(|(number, item)| {
             [Piece::Words(number.to_string()), Piece::Name(item.into())]
         });
-        Digest::of_pieces(pieces.collect())
+        let address = address.map(|address| Piece::Name(address.into()));
+        Digest::of_pieces(address.into_iter().chain(pieces).collect())
     }
 
     fn of_pieces(says: Vec<Piece>) -> Digest {

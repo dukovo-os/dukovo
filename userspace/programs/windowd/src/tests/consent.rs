@@ -8,13 +8,14 @@
 use std::os::unix::net::UnixStream;
 
 use ::consent::{App, Asks, Card, Change, Client, Line, Offer, Piece, Rule as Managers};
-use display::screen_link::{AiRule, Behind, Says};
+use display::screen_link::{AiRule, Behind, Opens, Says};
 use input::abi::{
     BTN_LEFT, KEY_A, KEY_ENTER, KEY_ESC, KEY_LEFTALT, KEY_LEFTCTRL, KEY_LEFTMETA, KEY_LEFTSHIFT,
     KEY_RIGHT, KEY_SPACE, KEY_TAB, KEY_UP,
 };
+use sysapi::time::monotonic_ns;
 use window_frame::consent::Spot;
-use window_protocols::client::{CardTold, Consent, ConsentCard, ConsentTold as Told};
+use window_protocols::client::{AppActions, CardTold, Consent, ConsentCard, ConsentTold as Told};
 use window_protocols::consent::{Answer, CARDS_MOST, CLIENTS_MOST, How, Rule, TEXT_MOST};
 use window_test::Heard;
 
@@ -377,10 +378,10 @@ fn sessiond_answers_what_actionsd_asks_of_it() {
     actionsd.consent.ask_rule(70, "").unwrap();
     assert_eq!(actionsd.told(&mut world), []);
     let says = world.desktop.take_says();
-    let app = |serial, id: &str| Says::App { serial, id: id.to_owned(), quiet: true };
+    let app = |serial, id: &str, opens| Says::App { serial, id: id.to_owned(), opens };
     let expected = [
-        app(1, "org.example.Notes"),
-        app(2, "org.example.None"),
+        app(1, "org.example.Notes", Opens::Behind),
+        app(2, "org.example.None", Opens::Nothing),
         Says::AiActions(3, String::new()),
     ];
     assert_eq!(says, expected);
@@ -466,6 +467,50 @@ fn with_no_actionsd_nobody_had_an_app_ask() {
     drop(actionsd);
     world.settle();
     assert_eq!(world.desktop.take_says(), [who_asked(41, "disks", None)]);
+}
+
+/// A program of the process `process` with its object for asking for
+/// actionsd, and what comes of a word it says with it.
+fn wanting(world: &mut World, process: u64) -> (Program, AppActions) {
+    let (ours, theirs) = UnixStream::pair().unwrap();
+    let who = Who { user: PERSON, process, kind: Kind::Own };
+    world.desktop.take_in(ours, who).unwrap();
+    let program = Program::on(theirs);
+    let actions = world.ask(&program, |client| client.app_actions().unwrap());
+    (program, actions)
+}
+
+#[test]
+fn an_app_that_wants_the_service_is_told_of_by_its_process_once_in_ten_seconds() {
+    const APP: u64 = 0x1_0000_0029;
+    let mut world = World::one_screen();
+    let actionsd = Actionsd::on(&mut world);
+    actionsd.told(&mut world);
+    let (program, actions) = wanting(&mut world, APP);
+    for _ in 0..3 {
+        actions.wants_service().unwrap();
+    }
+    world.ask(&program, |client| client.caught_up().unwrap());
+    assert_eq!(actionsd.told(&mut world), [Told::AppWants(APP)]);
+    let (other, others) = wanting(&mut world, 7);
+    others.wants_service().unwrap();
+    world.ask(&other, |client| client.caught_up().unwrap());
+    assert_eq!(actionsd.told(&mut world), [Told::AppWants(7)], "each connection has its own");
+    assert!(!world.desktop.wants_actionsd(monotonic_ns()));
+}
+
+#[test]
+fn an_app_that_wants_the_service_has_it_started_and_is_told_of_then() {
+    let mut world = World::one_screen();
+    let (program, actions) = wanting(&mut world, 41);
+    assert!(!world.desktop.wants_actionsd(monotonic_ns()));
+    actions.wants_service().unwrap();
+    world.ask(&program, |client| client.caught_up().unwrap());
+    assert!(world.desktop.wants_actionsd(monotonic_ns()));
+    let actionsd = Actionsd::on(&mut world);
+    assert!(!world.desktop.wants_actionsd(monotonic_ns()));
+    let said = [Told::Session(0), Told::Locked(false), Told::AppWants(41)];
+    assert_eq!(actionsd.told(&mut world), said);
 }
 
 #[test]

@@ -6,7 +6,8 @@
 //! the app after each step.
 //!
 //! `explore/steps.rs` finds what can be done now and does it,
-//! `explore/client.rs` makes a client's commands from the commands folder,
+//! `explore/client.rs` makes a client's commands and queries from the
+//! commands folder,
 //! `explore/checks.rs` holds the app to its rules and runs the work that
 //! waits, and `explore/report.rs` shrinks a failure and prints it as a
 //! test. A failure's message names the step, the seed and the steps to
@@ -173,7 +174,8 @@ impl Trial<'_> {
         let ran = self.chooser.hear(app);
         checks::after(app, step, &before, &ran, &mut self.checked)?;
         self.baseline.follow(app, step, &before, &ran)?;
-        if matches!(step, Step::Client { .. }) && app.is_running() {
+        // A yes to a card lets work go on, as a client's command does.
+        if matches!(step, Step::Client { .. } | Step::Answer(_)) && app.is_running() {
             self.clients += 1;
             let restart = self.clients.is_multiple_of(RESTART_EVERY);
             self.waiting_work(app, restart)?;

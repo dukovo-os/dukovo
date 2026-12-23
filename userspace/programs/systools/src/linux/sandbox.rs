@@ -34,6 +34,7 @@ use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 
 use super::view::View;
+use crate::bundles::app_data::Folder;
 use crate::bundles::run::{Given, Sealed};
 use crate::bundles::started;
 
@@ -56,6 +57,9 @@ pub struct Plan<'a> {
     pub given: &'a Given,
     /// The bundle it is of, whose folder the view's attach of it is.
     pub bundle: Option<&'a Sealed>,
+    /// The folders of apps' data that bundled gave, each attached at its
+    /// path.
+    pub handed: &'a [Folder],
     /// What to do, the person is told, when the program ended badly after
     /// it was refused memory that is writable and executable.
     pub jit_hint: &'a str,
@@ -507,6 +511,14 @@ mod radix {
                 let slot = sysapi::kernel::slot_of(&sealed.folder);
                 capability::derive(&SYS, slot, s.scratch, READ_ONLY, 0)
             }
+            // The very folder bundled gave: no path leads to it.
+            Source::Handed => {
+                let given = ctx.plan.handed.iter().find(|folder| folder.path == attach.at);
+                let given = given.and_then(|folder| folder.handed.as_ref());
+                let given = given.ok_or_else(|| format!("{}: not given", attach.at))?;
+                let slot = sys::slot_of(given.as_raw_fd());
+                capability::derive(&SYS, slot, s.scratch, rights, 0)
+            }
             Source::Person(path) => {
                 let is_dir = fs::symlink_metadata(path)
                     .map_err(|e| format!("{path}: {}", strip_os_error(&e)))?
@@ -536,6 +548,9 @@ mod radix {
                     list.push(0);
                 }
                 directory::attach_names(&SYS, s.view, at.as_bytes(), s.scratch, &list, false)
+            }
+            _ if attach.under => {
+                directory::attach_under(&SYS, s.view, at.as_bytes(), s.scratch, false)
             }
             _ => directory::attach(&SYS, s.view, at.as_bytes(), s.scratch, false),
         };

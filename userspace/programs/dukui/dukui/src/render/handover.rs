@@ -50,6 +50,11 @@ pub(crate) struct Frame {
     /// Its number among the window's frames, which the UI thread counts
     /// from one, so that a report says which frames it follows.
     pub(crate) serial: u64,
+    /// Whether the UI thread is told once it was committed, as the answer
+    /// to a client's call waits for that ([`Report::Drawn`]).
+    ///
+    /// [`Report::Drawn`]: super::Report::Drawn
+    pub(crate) tells: bool,
 }
 
 impl Frame {
@@ -66,6 +71,7 @@ impl Frame {
             configured: None,
             built: (start, end),
             serial: 0,
+            tells: false,
         }
     }
 
@@ -90,6 +96,7 @@ impl Frame {
         self.configured = self.configured.or(newer.configured);
         self.built = newer.built;
         self.serial = newer.serial;
+        self.tells |= newer.tells;
     }
 }
 

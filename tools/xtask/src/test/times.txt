@@ -49,6 +49,7 @@ admin-websites 430
 aer 112
 aml-off 30
 ansible 121
+app-data 430
 audio-cd 60
 audio-usb 66
 audio-virtio 64
@@ -140,7 +141,7 @@ disk-raw 17
 disk-raw-4k 29
 disk-readers 139
 dukovo-check 240
-dukui-actions 240
+dukui-actions 430
 dukui-frames 264
 dukui-gallery 330
 dukui-input 296

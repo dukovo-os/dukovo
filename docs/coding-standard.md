@@ -30,6 +30,11 @@ pointer casts that do not say what they keep (`ptr_as_ptr`,
 once in each manifest, the four workspaces' and the bench program's, and
 a test of xtask's checks that the five agree.
 
+The user programs also have `userspace/programs/clippy.toml`, which names
+the methods they may not call: `set_read_timeout` and `set_write_timeout`
+of a Unix socket, which work on Linux, where the unit tests run, and fail
+on Dukovo. `sysapi::deadline` gives a Unix stream a time limit instead.
+
 The rest of the pedantic group stays off. Most of it is taste
 (`must_use_candidate`, `module_name_repetitions`, `doc_markdown`), and the
 casting lints (`cast_possible_truncation`, `cast_possible_wrap`,

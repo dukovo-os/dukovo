@@ -106,7 +106,31 @@ macro_rules! by_serde {
     )*};
 }
 
-by_serde! { bool, char, String, Date, Time, DateTime }
+by_serde! { bool, char, String }
+
+/// The types that are their own serde implementation, and that a reader of
+/// the form for people tells from text by a newtype of their folder name,
+/// which JSON and TOML write as what is inside: a card writes a date in the
+/// person's language, not as ISO 8601.
+macro_rules! named_by_serde {
+    ($($kind:ident => $name:literal),*) => {$(
+        impl Value for $kind {
+            fn write<S: Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+                if to.is_human_readable() {
+                    to.serialize_newtype_struct($name, self)
+                } else {
+                    self.serialize(to)
+                }
+            }
+
+            fn read<'de, D: Deserializer<'de>>(from: D) -> Result<$kind, D::Error> {
+                <$kind>::deserialize(from)
+            }
+        }
+    )*};
+}
+
+named_by_serde!(Date => "date", Time => "time", DateTime => "date-time");
 
 /// Reads a value from its text. DukUI's encoding has only the one text that
 /// the type writes for a value, so there `#FFF` is no color and `.5` no

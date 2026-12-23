@@ -8,6 +8,7 @@
 use input::abi::{KEY_F4, KEY_LEFTALT, KEY_LEFTSHIFT};
 use window_test::{Heard, Open};
 
+use super::who::quiet_app;
 use super::*;
 use crate::clipboard::input::PASTE_WINDOW;
 
@@ -158,6 +159,17 @@ fn a_new_window_first_shows_where_the_token_it_names_brings_it() {
     let token = world.token_of_a_key(&front);
     world.opens_with(&asked, token, 3);
     assert!(world.works_in(&asked) && !world.works_in(&front));
+}
+
+#[test]
+fn a_quiet_app_the_person_asks_for_opens_its_first_window_in_front() {
+    let mut world = World::one_screen();
+    let front = world.program();
+    world.show(&front, SIZE, 1);
+    let quiet = world.program_as(quiet_app("org.example.notes"));
+    let token = world.token_of_a_key(&front);
+    world.opens_with(&quiet, token, 2);
+    assert!(world.works_in(&quiet) && !world.works_in(&front));
 }
 
 #[test]

@@ -186,7 +186,7 @@ impl Calls {
     /// The app's own work met marks: whether what they are on is used.
     fn advance_marked(&mut self, state: &mut State, number: Number, now: Now) {
         let Some(open) = self.open.get(&number) else { return };
-        let (Some(key), Kind::Work(Work { held: Held::Marked { wants, marks }, .. })) =
+        let (Some(key), Kind::Work(Work { held: Held::Marked { wants, address, marks }, .. })) =
             (&open.app, &open.kind)
         else {
             return;
@@ -202,7 +202,7 @@ impl Calls {
             return self.answer_app(state, number, Err(Told::NotAllowed));
         }
         let met: Vec<Met<'_>> = kept.into_iter().map(|kept| Met::of(kept, app)).collect();
-        let digest = digest(&met);
+        let digest = digest(address.as_deref(), &met);
         let sends = sends(wants);
         if let Some(sends) = sends
             && met
@@ -215,6 +215,7 @@ impl Calls {
         let card = Marked {
             app: card::shown(app),
             wants,
+            address: address.clone(),
             items: met.iter().map(|met| met.item(state, app, now)).collect(),
             // It can be kept only for clients that are known, and may use
             // the app still.
@@ -445,14 +446,15 @@ fn stranger(app: &AppKey, name: &str) -> Named {
 }
 
 /// The identifier that an answer for good to what an app `wants` is kept
-/// with, for what sends data out.
+/// with, for what sends data out. An address is itself what goes out, so
+/// the person sees each before it opens.
 fn sends(wants: Wants) -> Option<&'static str> {
     match wants {
         Wants::Send => Some("network.outbound"),
-        Wants::Open => Some("link.open"),
         Wants::Share => Some("share"),
         Wants::Print => Some("print"),
-        Wants::Copy
+        Wants::Open
+        | Wants::Copy
         | Wants::Notify
         | Wants::Camera
         | Wants::Microphone
@@ -462,7 +464,9 @@ fn sends(wants: Wants) -> Option<&'static str> {
     }
 }
 
-/// The digest of a card about `met`, in the order of the marks' numbers.
-fn digest(met: &[Met<'_>]) -> Digest {
-    Digest::of_marks(met.iter().map(|met| (met.kept.mark.number, met.kept.mark.item.as_str())))
+/// The digest of a card about `met`, in the order of the marks' numbers, and
+/// about the `address` it would open.
+fn digest(address: Option<&str>, met: &[Met<'_>]) -> Digest {
+    let marks = met.iter().map(|met| (met.kept.mark.number, met.kept.mark.item.as_str()));
+    Digest::of_marks(address, marks)
 }

@@ -227,6 +227,7 @@ fn send(socket: &Path, line: &str) -> io::Result<()> {
 /// The line the next connection to `listener` sends, which is answered as
 /// notifyd answers, waiting no longer than 10 s for it.
 #[cfg(test)]
+#[expect(clippy::disallowed_methods, reason = "a test runs on Linux, whose sockets take a limit")]
 pub(crate) fn line_taken(listener: &std::os::unix::net::UnixListener) -> String {
     listener.set_nonblocking(true).expect("the test's socket");
     let deadline = Instant::now() + Duration::from_secs(10);

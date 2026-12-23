@@ -119,6 +119,13 @@ fn a_request_is_on_its_way_until_it_is_answered_and_the_oldest_are_forgotten() {
     assert_eq!(flight.0.front(), Some(&number(3)));
 }
 
+/// `stream`, whose reads fail once they have waited [`PATIENCE`].
+#[expect(clippy::disallowed_methods, reason = "a test runs on Linux, whose sockets take a limit")]
+fn patient(stream: UnixStream) -> UnixStream {
+    stream.set_read_timeout(Some(PATIENCE)).unwrap();
+    stream
+}
+
 /// The far end of a socket pair, read a line at a time.
 struct End {
     reader: BufReader<UnixStream>,
@@ -127,8 +134,7 @@ struct End {
 
 impl End {
     fn of(stream: UnixStream) -> End {
-        stream.set_read_timeout(Some(PATIENCE)).unwrap();
-        End { reader: BufReader::new(stream.try_clone().unwrap()), writer: stream }
+        End { reader: BufReader::new(patient(stream.try_clone().unwrap())), writer: stream }
     }
 
     fn say(&mut self, line: &str) {
@@ -170,8 +176,7 @@ const UNTIL: i64 = 1_800_000_000;
 fn running() -> Running {
     let (input, client_writes) = UnixStream::pair().unwrap();
     let (out, client_reads) = UnixStream::pair().unwrap();
-    client_reads.set_read_timeout(Some(PATIENCE)).unwrap();
-    let client = End { reader: BufReader::new(client_reads), writer: client_writes };
+    let client = End { reader: BufReader::new(patient(client_reads)), writer: client_writes };
     let (made, consoles) = mpsc::channel();
     let refusal = Arc::new(Mutex::new(None::<String>));
     let now = Arc::new(AtomicI64::new(UNTIL - 3600));

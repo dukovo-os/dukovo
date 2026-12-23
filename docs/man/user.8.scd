@@ -206,7 +206,9 @@ removes its own _/tmp_ (*authd*(8)); its sign-in records stay, for root
 to read. Its number is never given to an account again, so the files it
 leaves are no one else's. At a terminal it asks what becomes of the
 account's home, _/users/_*name*: whether to keep it, archive it or
-delete it; a script says so with an option. A home elsewhere is kept.
+delete it; a script says so with an option. What the account's apps kept,
+in _/users/.app-data/_*number*, goes with the home. A home elsewhere is
+kept.
 
 *user rename* gives the account _name_ the name _new-name_, and its own
 group too, and moves its home if it is _/users/_*name*. It waits until
@@ -511,16 +513,18 @@ resets a disabled administrator's password and enables the account.
 	With *user remove*: keep the home where it is. Its files stay
 	those of the removed account's number, which no account gets
 	again, so only administrators reach them; a new account of the
-	same name is told so, and how to give it the files.
+	same name is told so, and how to give it the files. What its apps
+	kept stays where it is too.
 
 *--archive-home*
 	With *user remove*: pack the home with *tar*(1) and zstd into a
 	file in _/users/.removed_, root's alone, named for the account and
-	the day, as _bob-2026-10-31.tar.zst_, then delete it.
+	the day, as _bob-2026-10-31.tar.zst_, then delete it. What its apps
+	kept is in the file as _.app-data/NUMBER_.
 
 *--delete-home*
-	With *user remove*: delete the home and every file in it. At a
-	terminal it asks first.
+	With *user remove*: delete the home and every file in it, and what
+	the account's apps kept. At a terminal it asks first.
 
 *-y*, *--yes*
 	Go on without asking before deleting a home, or before ending an
@@ -661,6 +665,9 @@ _/system/state/authd/retired_
 
 _/users/.removed_
 	The archives of removed accounts' homes, root's alone.
+
+_/users/.app-data/NUMBER_
+	What the apps of the account of that number keep (*bundled*(8)).
 
 _/system/state/authd/managed_
 	The managed accounts' managers and rules, root's alone (ADR 1110).

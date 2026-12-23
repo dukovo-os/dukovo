@@ -410,6 +410,22 @@ impl TaskRecord {
         TaskRecord::new(begin, make_landing::<C, O, V>(land), reports_progress)
     }
 
+    /// A task of DukUI's own, which awaits `work` and hands its output to
+    /// `land`: no command of the app's hears it.
+    pub(crate) fn own<O: Send + 'static>(
+        work: Pin<Box<dyn Future<Output = O> + Send>>,
+        land: impl FnOnce(O) + 'static,
+    ) -> TaskRecord {
+        let begin: Begin = Box::new(move |_| {
+            Work::Async(Box::pin(async move { Box::new(work.await) as Box<dyn Any + Send> }))
+        });
+        let make = Make::Once(Box::new(move |output: Box<dyn Any + Send>| {
+            land(unbox::<O>(output));
+            None
+        }));
+        TaskRecord::new(begin, make, false)
+    }
+
     /// A task that sends each item of a stream.
     pub(crate) fn stream<C, S, V>(stream: S, mut make: impl FnMut(V) -> C + 'static) -> TaskRecord
     where

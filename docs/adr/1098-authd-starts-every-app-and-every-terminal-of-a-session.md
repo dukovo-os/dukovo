@@ -77,12 +77,16 @@ start of them answers it.
 - **The desktop's own starts.** `screen-app` starts an app for a session's
   window server, noted as launched, in front or quietly: a quiet app's
   windows open behind the one in front, without the keyboard, until the
-  person uses one. `screen-terminal` starts the terminal of Ctrl+Alt+T, as
-  before, and `screen-ready` now also starts the one a session begins with,
-  where the person's settings name nothing else. authd answers each with
-  the process, and sessiond passes it to the window server, so it knows
-  the session's terminals for the system's. A terminal that a program
-  starts is a program's.
+  person uses one. A windowless one, started for a client's call that takes
+  no window, is told so by its runner (`DUKUI_STARTED_FOR=client` in its
+  environment) and opens none until the person opens it, or a client calls
+  for what only a window has.
+  `screen-terminal` starts the terminal of Ctrl+Alt+T, as before, and
+  `screen-ready` now also starts the one a session begins with, where the
+  person's settings name nothing else. authd answers each with the process,
+  and sessiond passes it to the window server, so it knows the session's
+  terminals for the system's. A terminal that a program starts is a
+  program's.
 - **Whose desktop.** An app shows its windows on the desktop of the login
   session it was asked for in. Another desktop named in `WAYLAND_DISPLAY`
   is refused in words, since a person's own window server would see what an

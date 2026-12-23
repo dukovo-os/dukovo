@@ -38,7 +38,7 @@ use super::windows::AppAsk;
 use super::windows::{Opening, nanos, or_logged};
 use super::{AppHost, WindowHost};
 use crate::DateTime;
-use crate::chain::{self, SavedMark};
+use crate::chain::{self, Mark, SavedMark};
 use crate::context;
 use crate::ids::InstanceId;
 use crate::keep::{Here, Place};
@@ -211,6 +211,15 @@ impl<P: Platform> AppHost<P> {
         let saved = load_windows(&windows, now);
         self.saving.files = Some((store.own(windows), store.own(places)));
         self.restore(saved, WINDOWS, claim);
+    }
+
+    /// The marks on the windows of the last run, for an app that opens none
+    /// of them yet. One with no number is on none the service knows.
+    pub(super) fn saved_marks(&mut self) -> Vec<Mark> {
+        let file = own_file(self.app.runtime.store().folder(), WINDOWS);
+        let saved = load_windows(&Disk::new(file), self.app.runtime.now());
+        let marks = saved.windows.into_iter().flat_map(|window| window.marks);
+        marks.filter(SavedMark::has_number).map(|mark| mark.into_mark().1).collect()
     }
 
     /// Opens the windows of the restore that did not end, as the person

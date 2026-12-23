@@ -1,0 +1,15 @@
+format = 1
+prefix = "outbox"
+owner = "model"
+
+[internal.queue]
+args = [{ name = "note", type = "option", of = "u32" }, { name = "to", type = "string" }, { name = "text", type = "string" }]
+
+[internal.flush]
+uses = ["network.outbound"]
+
+[internal.deliver]
+uses = ["network.outbound"]
+
+[internal.sent]
+args = [{ name = "refused", type = "option", of = "string" }]

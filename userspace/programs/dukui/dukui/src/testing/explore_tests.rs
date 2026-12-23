@@ -13,8 +13,8 @@ use super::{Explore, Step, TestApp};
 use crate::access::Role;
 use crate::element::IntoElement;
 use crate::{
-    App, CommandState, Commands, Component, Cx, Element, Subscriptions, Text, Url, button, col,
-    every, subscriptions, text,
+    App, CommandState, Commands, Component, Cx, Declare, Element, Subscriptions, Text, Url, button,
+    col, every, queries, subscriptions, text,
 };
 
 /// The message a run of `explore` over `app` fails with.
@@ -176,6 +176,56 @@ fn an_undo_that_does_not_restore_is_found() {
     let message = failure(app, Explore::steps(10));
     assert!(message.contains("did not bring the window back"), "{message}");
     assert_eq!(printed(&message).len(), 1, "{message}");
+}
+
+#[derive(Commands)]
+#[commands(component = Tally, prefix = "explore-tally")]
+enum TallyCommand {
+    /// Adds one.
+    Count,
+    #[command(internal)]
+    Uncount,
+}
+
+/// A tally that its view does not show, and that its undo leaves as it is.
+struct Tally(u32);
+
+impl Component for Tally {
+    type Command = TallyCommand;
+
+    fn declare(d: &mut Declare<Tally>) {
+        d.queries();
+    }
+
+    fn view(&self) -> Element<TallyCommand> {
+        col![button(TallyCommand::Count)].into_element()
+    }
+
+    fn run(&mut self, command: TallyCommand, cx: &mut Cx<Tally>) {
+        match command {
+            TallyCommand::Count => {
+                cx.undo(TallyCommand::Uncount);
+                self.0 += 1;
+            }
+            TallyCommand::Uncount => cx.undo(TallyCommand::Count),
+        }
+    }
+}
+
+#[queries]
+impl Tally {
+    /// How many were counted.
+    fn counted(&self) -> u32 {
+        self.0
+    }
+}
+
+#[test]
+fn an_undo_that_does_not_restore_what_a_query_answers_is_found() {
+    let app = || App::new("org.example.tally").window(|| Tally(0));
+    let message = failure(app, Explore::steps(10));
+    assert!(message.contains("changed the window"), "{message}");
+    assert!(message.contains("explore-tally.counted"), "{message}");
 }
 
 #[derive(Commands)]

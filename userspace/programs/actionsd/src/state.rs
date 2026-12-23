@@ -75,6 +75,16 @@ pub enum Does {
         /// The process.
         process: u64,
     },
+    /// Ask bundled(8) what the run that waits under this number asks.
+    Asked {
+        /// The run.
+        run: u64,
+    },
+    /// Tell bundled(8) that the person allowed that run.
+    Allow {
+        /// The run.
+        run: u64,
+    },
     /// Ask bundled(8) for a connection to a running app.
     Reach {
         /// The app.

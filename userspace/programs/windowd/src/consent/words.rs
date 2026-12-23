@@ -9,11 +9,12 @@
 //! a name, a path, a quote or a line of its own, so none of it reads as the
 //! card's own words: a name is always a [`Words::name`], and is in no label
 //! under Details. A text too long for its place is cut there, and whole
-//! under Details. An address is never cut.
+//! under Details. An address is never cut, and neither is a command that
+//! would reach an app's data: a yes is for the whole of it.
 
 use consent::{
-    Asks, Card, Change, Client, Item, Line, Marked, Note, Offer, Over, Piece, Read, Rule, Wants,
-    plain, plain_address,
+    Asks, Card, Change, Client, Data, Item, Line, Marked, Note, Offer, Over, Piece, Reach, Read,
+    Rule, Wants, plain, plain_address,
 };
 use display::screen_link::ago;
 use window_frame::consent::Icon;
@@ -292,7 +293,7 @@ fn says(writes: &mut Writes, client: &Client, asks: &Asks) -> Says {
     // On its first card and where an app's own data is asked for, a client
     // is told of before anything it chose. On the others its short name
     // does, but for one the person may not know of.
-    let first = matches!(asks, Asks::Use { .. } | Asks::Data { .. } | Asks::Remotes);
+    let first = matches!(asks, Asks::Use { .. } | Asks::Data(_) | Asks::Remotes);
     let who = who(client).filter(|_| first || matches!(client, Client::Remote { .. }));
     let (asker, wants) = match (&who, client) {
         (Some(_), Client::Remote { over: Over::Ssh | Over::Web | Over::Console, .. }) if first => {
@@ -309,13 +310,7 @@ fn says(writes: &mut Writes, client: &Client, asks: &Asks) -> Says {
         Asks::Read(asks) => read(writes, &asker, asks),
         Asks::Link { address } => link(asker, address),
         Asks::Marked(asks) => marked(writes, asks),
-        Asks::Data { app, change } => {
-            let does = if *change { "read and change " } else { "read " };
-            let asks = asker.say(wants).say(does).name(short(&app.name)).say("'s data.");
-            let again = "You are asked each time a program wants this.";
-            let parts = vec![Part::Sentence(asks), text(again)];
-            Says { about: "App data", ..Says::new(Icon::Note, parts, once("Allow", "Cancel")) }
-        }
+        Asks::Data(asks) => data(asker.say(wants), asks),
         Asks::Remotes => {
             let asks = asker.say(wants);
             let asks = asks.say("let AI clients outside this desktop ask to use your apps.");
@@ -499,7 +494,8 @@ fn read(writes: &mut Writes, asker: &Words, asks: &Read) -> Says {
 fn marked(writes: &mut Writes, asks: &Marked) -> Says {
     let (does, with) = match asks.wants {
         Wants::Send => ("send ", ""),
-        Wants::Open => ("open ", " in the browser"),
+        // The address is shown apart.
+        Wants::Open => ("open ", ""),
         Wants::Copy => ("copy ", ""),
         Wants::Notify => ("show ", " as a notification"),
         Wants::Share => ("give ", " to another app"),
@@ -510,23 +506,33 @@ fn marked(writes: &mut Writes, asks: &Marked) -> Says {
         Wants::Screen => ("record the screen with ", ""),
         Wants::Elevate => ("make changes to this computer with ", ""),
     };
-    let begins = Words::new().name(short(&asks.app.name)).say(" wants to ").say(does);
+    let wants = Words::new().name(short(&asks.app.name)).say(" wants to ");
     let changed = |words: Words, item: &Item| {
         let words = words.name(short(&item.client)).say(" changed through ");
         words.name(short(&item.through)).say(format!(" {}.", ago(item.ago)))
     };
-    let parts = if let [item] = &asks.items[..] {
-        let words = begins.name(writes.short("Name", &item.name)).say(with).say(", which ");
-        vec![Part::Sentence(changed(words, item))]
+    let mut one = |words: Words, item: &Item| {
+        changed(words.name(writes.short("Name", &item.name)).say(with).say(", which "), item)
+    };
+    let mut parts = Vec::new();
+    // What is asked, and what may be behind it, which an address says in a
+    // sentence of its own.
+    let begins = match &asks.address {
+        Some(address) => {
+            parts.push(Part::Sentence(wants.say("open this address in the browser:")));
+            parts.extend(whole_address(address));
+            Words::new().say("It may lead there because of ")
+        }
+        None => wants.say(does),
+    };
+    let part = if asks.address.is_some() { Part::Text } else { Part::Sentence };
+    if let [item] = &asks.items[..] {
+        parts.push(part(one(begins, item)));
     } else {
         let number = asks.items.len();
-        let asked = begins.say(format!("{number} things{with} that AI clients changed:"));
-        let items = asks.items.iter().map(|item| {
-            let words = Words::new().name(writes.short("Name", &item.name)).say(", which ");
-            Part::Text(changed(words, item))
-        });
-        [Part::Sentence(asked)].into_iter().chain(items).collect()
-    };
+        parts.push(part(begins.say(format!("{number} things{with} that AI clients changed:"))));
+        parts.extend(asks.items.iter().map(|item| Part::Text(one(Words::new(), item))));
+    }
     let mut buttons = allows("Cancel");
     if asks.always {
         buttons.insert(1, (Button::yes("Always allow"), Answer::Always, false));
@@ -534,20 +540,68 @@ fn marked(writes: &mut Writes, asks: &Marked) -> Says {
     Says::new(Icon::Client, parts, buttons)
 }
 
+/// A command would reach an app's own data, for a client that `wants` it.
+/// The command is framed as an address is, its program in the place of the
+/// site, and it and the folder it runs in show whole.
+fn data(wants: Words, asks: &Data) -> Says {
+    let app = short(&asks.app.name);
+    let sentence = match &asks.reach {
+        Reach::Read => wants.say("read ").name(&app).say("'s data with this command:"),
+        Reach::Change => wants.say("read and change ").name(&app).say("'s data with this command:"),
+        Reach::Snapshot(name) => {
+            let words = wants.say("read ").name(&app).say("'s data, as the snapshot ");
+            words.name(shown(name)).say(" has it, with this command:")
+        }
+        Reach::Arguments { .. } => wants.say("run ").name(&app).say(" with these arguments:"),
+    };
+    let args = if asks.args.is_empty() { String::new() } else { format!(" {}", asks.args) };
+    let mut parts = vec![
+        Part::Sentence(sentence),
+        Part::Address {
+            before: String::new(),
+            host: plain_address(&asks.program),
+            after: plain_address(&args),
+        },
+        Part::Line { label: "In the folder".to_owned(), value: shown(&asks.folder) },
+    ];
+    let of_it = |words: &str| Part::Text(Words::new().name(&app).say(words));
+    parts.push(match &asks.reach {
+        Reach::Read | Reach::Snapshot(_) => {
+            text("The command can read all the app keeps, and give it to other programs.")
+        }
+        Reach::Change => text("The command can read, change and delete all the app keeps."),
+        Reach::Arguments { .. } => {
+            of_it(" gives out or changes your data as its arguments say, without asking you.")
+        }
+    });
+    let again = match asks.reach {
+        Reach::Arguments { once: true } => {
+            of_it(" then runs with any arguments for this program, until the program ends.")
+        }
+        _ => text("You are asked each time a program wants this."),
+    };
+    parts.push(again);
+    Says { about: "App data", ..Says::new(Icon::Note, parts, once("Allow", "Cancel")) }
+}
+
 /// The client `asker` would open `address`, which shows whole.
 fn link(asker: Words, address: &str) -> Says {
+    let mut parts = vec![Part::Sentence(asker.say(" wants to open this address:"))];
+    parts.extend(whole_address(address));
+    Says::new(Icon::Address, parts, once("Open", "Cancel"))
+}
+
+/// `address`, whole, with what the person should know of its site.
+fn whole_address(address: &str) -> Vec<Part> {
     // The site is found in the address itself: the escapes it is shown
     // with hold a backslash, which ends a site's name.
     let site = Site::of(address);
     let host = &address[site.start..site.end];
-    let mut parts = vec![
-        Part::Sentence(asker.say(" wants to open this address:")),
-        Part::Address {
-            before: plain_address(&address[..site.start]),
-            host: plain_address(host),
-            after: plain_address(&address[site.end..]),
-        },
-    ];
+    let mut parts = vec![Part::Address {
+        before: plain_address(&address[..site.start]),
+        host: plain_address(host),
+        after: plain_address(&address[site.end..]),
+    }];
     if host.is_empty() {
         parts.push(text("The whole address is shown."));
     } else {
@@ -562,7 +616,7 @@ fn link(asker: Words, address: &str) -> Says {
         let words = "The site's name is written in a way that can look like another site's.";
         parts.push(warns(Words::new().say(words)));
     }
-    Says::new(Icon::Address, parts, once("Open", "Cancel"))
+    parts
 }
 
 /// Whether the site's name `host` can read as another's: with letters

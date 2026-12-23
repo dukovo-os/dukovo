@@ -233,9 +233,10 @@ pub struct Step {
 /// for the person whose home is `home`, or `None` if it may (ADR 1156):
 /// the folders [`WHOLE`] lists, the system's folders and what is beneath
 /// them, a system's subvolumes and a disk's snapshots where the volume is
-/// mounted, the services' own folders, other people's home folders, and the
-/// checkpoint files of root's containers, which a container could change
-/// between the check of one and its restore.
+/// mounted, the services' own folders, what people's apps keep (ADR 1099),
+/// other people's home folders, and the checkpoint files of root's
+/// containers, which a container could change between the check of one and
+/// its restore.
 pub fn refused_place(path: &str, home: Option<&str>) -> Option<String> {
     if WHOLE.contains(&path) {
         return Some(format!("{path} holds folders that no container may be given"));
@@ -251,6 +252,9 @@ pub fn refused_place(path: &str, home: Option<&str>) -> Option<String> {
     }
     if path == ROOT_CHECKPOINTS || beneath(path, ROOT_CHECKPOINTS) {
         return Some(format!("{path} is where the checkpoints of root's containers are"));
+    }
+    if path == accounts::APP_DATA || beneath(path, accounts::APP_DATA) {
+        return Some(format!("{path} is where people's apps keep their data"));
     }
     let own = home.is_some_and(|home| path == home || beneath(path, home));
     if beneath(path, "/users") && !own {
@@ -914,6 +918,7 @@ mod tests {
             .chain(["/snapshots", "/snapshots/state/monday/authd", "/volumes"])
             .chain(["/volumes/sda5/@state/authd", "/volumes/sda5/@snapshots"])
             .chain(["/shared/checkpoints", "/shared/checkpoints/.work"])
+            .chain(["/users/.app-data", "/users/.app-data/1000/notes"])
         {
             assert!(refused_place(refused, home).is_some(), "{refused}");
         }

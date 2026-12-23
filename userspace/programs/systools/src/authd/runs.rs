@@ -14,7 +14,9 @@
 //! each run, says on it as root whose app it is and how it was started,
 //! and gives it to the runner; bundled takes the word of that connection
 //! for what the runner does next, and tells the service that serves AI
-//! clients which processes are apps.
+//! clients which processes are apps. With what it says goes the tree as
+//! the person sees it ([`signin::open_tree`]), through which bundled opens
+//! the folder of the app's data for the run (ADR 1099).
 //!
 //! authd has no part in a run once it started it. The program that asked
 //! holds one end of a link to the runner, on which it says what to run and
@@ -31,16 +33,23 @@
 //! that ended (ADR 0866). It writes on it which app the runner is of, as
 //! root, whose word alone the window server takes.
 //!
+//! One command of a person's that finds an app's data (`run-data`, ADR 1099)
+//! has a runner of authd's as an app has, on a connection that says so. It
+//! runs the person's own program, in their own view of the tree, but nothing
+//! of theirs makes the runner or the command, so nothing of theirs has the
+//! rights over them that whoever makes a process keeps, and the folder in
+//! the command's view is reached by no other.
+//!
 //! An app that was updated while it ran ends to be started again (ADR
 //! 1093). Its runner does that, and asks authd for the proof of another run
 //! (`app-again`), as bundled has one for each.
 
 use std::io::{self, Write};
-use std::os::fd::{AsFd, OwnedFd};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::path::Path;
 
 use accounts::User;
-use accounts::request::Answer;
+use accounts::request::{Answer, Opens};
 use display::apps::Noted;
 use radix_abi::process::LoginKind;
 
@@ -110,41 +119,54 @@ impl Authd {
         display: &[u8],
         peer: Peer,
     ) -> Answer {
+        let shows = |authd: &Authd| authd.shows(peer, display);
+        let runs = Runs::App(Started::Asked);
+        let started = self.run_beside(i, files, (id, runs), shows, peer);
+        started.map_or_else(Answer::Refused, |process| Answer::Done(process.to_string()))
+    }
+
+    /// `run-data`: runs a command that finds the data of the app `id` for
+    /// `peer`, client `i`, with the descriptors it sent, as [`Authd::run_app`]
+    /// runs an app: once the person said yes, which the runner waits for.
+    /// The answer is the runner's process number.
+    pub(super) fn run_data(&mut self, i: usize, files: &Files, id: &str, peer: Peer) -> Answer {
+        let shows = |_: &Authd| Ok(Shows::Nowhere);
+        let started = self.run_beside(i, files, (id, Runs::Command), shows, peer);
+        started.map_or_else(Answer::Refused, |process| Answer::Done(process.to_string()))
+    }
+
+    /// Starts a runner for what `runs` of the app `id`, beside `peer`,
+    /// client `i`, which waits for it: its process number.
+    fn run_beside(
+        &mut self,
+        i: usize,
+        files: &Files,
+        (id, runs): (&str, Runs),
+        shows: impl FnOnce(&Authd) -> Result<Shows, String>,
+        peer: Peer,
+    ) -> Result<u64, String> {
         let descriptors = std::mem::take(&mut self.clients[i].descriptors);
-        let Ok([input, output, error, link]) = <[OwnedFd; 4]>::try_from(descriptors) else {
-            return refused("a run-app request comes with the app's three descriptors and a link");
-        };
+        let [input, output, error, link] = <[OwnedFd; 4]>::try_from(descriptors)
+            .map_err(|_| "the request comes with the program's three descriptors and a link")?;
         let user = files.users.entries().find(|user| user.uid == peer.user).cloned();
-        let Some(user) = user.filter(|user| user.is_person() || files.is_guest(user)) else {
-            return refused("authd starts apps for people alone");
-        };
+        let user = user.filter(|user| user.is_person() || files.is_guest(user));
+        let user = user.ok_or("authd starts apps for people alone")?;
         // In a help screen, in its domain, which the session's end stops
         // (ADR 0540).
-        let help = match self.help_domain(peer) {
-            Ok(domain) => domain,
-            Err(why) => return Answer::Refused(why),
-        };
-        let shows = match self.shows(peer, display) {
-            Ok(shows) if help.is_none() => shows,
-            Ok(_) => Shows::Nowhere,
-            Err(why) => return Answer::Refused(why),
-        };
-        let domain = help.or_else(|| self.people.of(&user));
+        let help = self.help_domain(peer)?;
+        let shows = shows(self)?;
         let app = App {
             id,
-            started: Started::Asked,
+            runs,
             descriptors: [&input, &output, &error],
             link: Some(&link),
-            shows,
-            quiet: false,
+            shows: if help.is_none() { shows } else { Shows::Nowhere },
+            opens: Opens::InFront,
             beside: Some(peer.process),
             login: peer.login,
-            domain,
+            domain: help.or_else(|| self.people.of(&user)),
         };
-        match self.start_app(files, &user, app) {
-            Ok(process) => Answer::Done(process.to_string()),
-            Err(why) => Answer::Refused(why),
-        }
+        self.start_app(files, &user, app)
     }
 
     /// `screen-app`: the desktop of screen session `number` starts the app
@@ -154,7 +176,7 @@ impl Authd {
         files: &Files,
         number: u64,
         id: &str,
-        quiet: bool,
+        opens: Opens,
         peer: Peer,
     ) -> Answer {
         let user = match self.running_screen(files, number, peer) {
@@ -168,11 +190,11 @@ impl Authd {
         let domain = self.people.of(&user);
         let app = App {
             id,
-            started: Started::Launched,
+            runs: Runs::App(Started::Launched),
             descriptors: [&null; 3],
             link: None,
             shows: Shows::Screen(number),
-            quiet,
+            opens,
             beside: None,
             login: number,
             domain,
@@ -190,22 +212,28 @@ impl Authd {
     fn start_app(&self, files: &Files, user: &User, app: App<'_>) -> Result<u64, String> {
         manifest::bundle::check_full_id(app.id).map_err(|why| format!("{:?}: {why}", app.id))?;
         let names = self.names.ok_or("authd holds no names capability to start apps with")?;
-        let proof = proof(app.id, user.uid, app.started)?;
         let groups = guest::other_groups(files, user);
+        let line = app.line(user.uid)?;
+        let proof = proof(&line, names, (user, &groups))?;
         let screen = match app.shows {
             Shows::Screen(screen) => Some(Some(screen)),
             Shows::At(_) => Some(None),
             Shows::Nowhere | Shows::Refused(_) => None,
         };
-        let (uid, how, id) = (user.uid, app.started, app.id.into());
-        let noted = screen.map(|screen| Note { uid, screen, how, id });
+        let noted = match app.runs {
+            Runs::App(how) => {
+                screen.map(|screen| Note { uid: user.uid, screen, how, id: app.id.into() })
+            }
+            Runs::Command => None,
+        };
         let runner = Runner {
             id: app.id,
+            lends: app.runs == Runs::Command,
             descriptors: app.descriptors.map(AsFd::as_fd),
             link: app.link.map(AsFd::as_fd),
             proof: proof.as_fd(),
             shows: app.shows,
-            quiet: app.quiet,
+            opens: app.opens,
             beside: app.beside,
             login: app.login,
             domain: app.domain,
@@ -255,12 +283,21 @@ impl Authd {
     /// `app-again`: the proof of another run of its app, for the runner that
     /// is client `i`, whose app was updated while it showed windows and asks
     /// to be started again. Any other program is refused.
-    pub(super) fn app_again(&mut self, i: usize, peer: Peer) -> Answer {
+    pub(super) fn app_again(&mut self, i: usize, files: &Files, peer: Peer) -> Answer {
         let folder = Path::new(run_notes::FOLDER);
         let Some(note) = run_notes::read(folder, peer.process, peer.user) else {
             return refused("authd started no app on a desktop as this program");
         };
-        self.hand(i, proof(&note.id, note.uid, note.how))
+        let user = files.users.entries().find(|user| user.uid == note.uid);
+        let (Some(user), Some(names)) = (user, self.names) else {
+            return refused("the account the app ran for is gone");
+        };
+        let groups = guest::other_groups(files, user);
+        // Nobody asked for this run, so nobody is asked of its arguments:
+        // it has none but the options of the run before it.
+        let (id, uid, how) = (note.id, user.uid, note.how);
+        let line = protocol::Request::Started { id, uid, how, by: None }.line();
+        self.hand(i, proof(&line, names, (user, &groups)))
     }
 
     /// Answers client `i` with `connection`, or why there is none.
@@ -279,7 +316,7 @@ impl Authd {
 /// which the app `id` was noted.
 fn to_window_server(socket: &Path, id: &str) -> Result<OwnedFd, String> {
     let line = Noted(id.to_owned()).line().ok_or("no desktop takes that app's ID")?;
-    connected(socket, &line)
+    connected(socket, &line, None)
         .map_err(|err| format!("the desktop is not reached: {}", util::strip_os_error(&err)))
 }
 
@@ -308,7 +345,7 @@ impl Authd {
         let groups = guest::other_groups(files, &user);
         let line = protocol::Request::Account { uid: user.uid }.line();
         let store = ai_store::open(names, &user, &groups);
-        match store.and_then(|store| Ok([store, tell_bundled(&line)?])) {
+        match store.and_then(|store| Ok([store, tell_bundled(&line, None)?])) {
             Ok(descriptors) => {
                 self.clients[i].answer_fds = descriptors.into();
                 Answer::Done(String::new())
@@ -318,39 +355,82 @@ impl Authd {
     }
 }
 
-/// An app to start.
+/// What a runner runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Runs {
+    /// The app, started so.
+    App(Started),
+    /// One command of the person's, which finds the app's data.
+    Command,
+}
+
+/// An app to start, or a command that finds the data of one.
 struct App<'a> {
     id: &'a str,
-    started: Started,
+    runs: Runs,
     descriptors: [&'a OwnedFd; 3],
     link: Option<&'a OwnedFd>,
     shows: Shows,
-    quiet: bool,
+    opens: Opens,
     beside: Option<u64>,
     login: u64,
     domain: Option<u32>,
 }
 
-/// A connection to bundled that says, as root, that the app `id` runs for
-/// the account `uid`, and how it was `started`.
-fn proof(id: &str, uid: u32, started: Started) -> Result<OwnedFd, String> {
-    tell_bundled(&protocol::Request::Started { id: id.into(), uid, how: started }.line())
+impl App<'_> {
+    /// What bundled is told of its run for the account `uid`.
+    fn line(&self, uid: u32) -> Result<String, String> {
+        let (id, by) = (self.id.to_owned(), self.beside);
+        let request = match self.runs {
+            Runs::App(how) => protocol::Request::Started { id, uid, how, by },
+            Runs::Command => {
+                protocol::Request::Lend { id, uid, by: by.ok_or("nobody asked for the command")? }
+            }
+        };
+        Ok(request.line())
+    }
 }
 
-/// A connection to bundled that has said `line`, as root.
-fn tell_bundled(line: &str) -> Result<OwnedFd, String> {
-    connected(Path::new(protocol::SOCKET), line).map_err(|err| {
+/// A connection to bundled that says `line` as root, which is of a run for
+/// `user`, with the tree as they and the groups `groups` see it, opened by
+/// the names capability in slot `names`.
+fn proof(line: &str, names: u32, (user, groups): (&User, &[u32])) -> Result<OwnedFd, String> {
+    let tree = signin::open_tree(names, user, groups)?;
+    tell_bundled(line, Some(tree.as_fd()))
+}
+
+/// Tells bundled that the home of the account `uid` is there, as its
+/// person signs in and before a program of theirs runs: it moves what apps
+/// kept in it before to where that is kept (ADR 1099). The sign-in waits
+/// for none of it, and goes on whatever comes of it.
+pub(super) fn tell_home(uid: u32) {
+    if let Err(why) = tell_bundled(&protocol::Request::Home { uid }.line(), None) {
+        eprintln!("authd: the apps' data in the home of user {uid} is not looked for: {why}");
+    }
+}
+
+/// A connection to bundled that has said `line`, as root, with the
+/// descriptor `fd` if there is one.
+fn tell_bundled(line: &str, fd: Option<BorrowedFd<'_>>) -> Result<OwnedFd, String> {
+    connected(Path::new(protocol::SOCKET), line, fd).map_err(|err| {
         format!("bundled, which keeps the apps, does not answer: {}", util::strip_os_error(&err))
     })
 }
 
-/// A connection to `socket` that has said `line`. This never waits: the
-/// server may be busy, and authd is not to stop for it. The line is far
-/// shorter than what a new connection takes at once. Whoever is handed the
-/// connection waits for its answers, as on any other.
-fn connected(socket: &Path, line: &str) -> io::Result<OwnedFd> {
+/// A connection to `socket` that has said `line`, with the descriptor `fd`
+/// if there is one. This never waits: the server may be busy, and authd is
+/// not to stop for it. The line is far shorter than what a new connection
+/// takes at once. Whoever is handed the connection waits for its answers,
+/// as on any other.
+fn connected(socket: &Path, line: &str, fd: Option<BorrowedFd<'_>>) -> io::Result<OwnedFd> {
     let mut stream = sysapi::net::connect_now(socket)?;
-    stream.write_all(line.as_bytes())?;
+    let said = match fd {
+        Some(fd) => sysapi::net::send_once_with_fds(&stream, line.as_bytes(), &[fd])?,
+        None => stream.write(line.as_bytes())?,
+    };
+    if said != line.len() {
+        return Err(io::ErrorKind::WriteZero.into());
+    }
     stream.set_nonblocking(false)?;
     Ok(stream.into())
 }
@@ -430,6 +510,31 @@ mod tests {
     }
 
     #[test]
+    fn bundled_hears_which_program_asked_for_a_run() {
+        let null = OwnedFd::from(std::fs::File::open("/dev/null").unwrap());
+        let line = |runs, beside| {
+            let app = App {
+                id: "org.example.mail",
+                runs,
+                descriptors: [&null; 3],
+                link: None,
+                shows: Shows::Nowhere,
+                opens: Opens::InFront,
+                beside,
+                login: 9,
+                domain: None,
+            };
+            app.line(1000)
+        };
+        let asked = line(Runs::App(Started::Asked), Some(310)).unwrap();
+        assert_eq!(asked, "started\torg.example.mail\t1000\tasked\t310\n");
+        let launched = line(Runs::App(Started::Launched), None).unwrap();
+        assert_eq!(launched, "started\torg.example.mail\t1000\tlaunched\t-\n");
+        assert_eq!(line(Runs::Command, Some(310)).unwrap(), "lend\torg.example.mail\t1000\t310\n");
+        assert!(line(Runs::Command, None).is_err());
+    }
+
+    #[test]
     fn a_window_server_reads_the_note_before_anything_of_the_runners() {
         let folder = std::env::temp_dir().join(format!("authd-desktop-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
@@ -454,7 +559,7 @@ mod tests {
         std::fs::create_dir(&folder).unwrap();
         let socket = folder.join("socket");
         let listener = UnixListener::bind(&socket).unwrap();
-        let handed = connected(&socket, "ask\n").unwrap();
+        let handed = connected(&socket, "ask\n", None).unwrap();
         let answers = std::thread::spawn(move || {
             let mut server = listener.accept().unwrap().0;
             let mut asked = [0; 4];
@@ -467,6 +572,22 @@ mod tests {
         UnixStream::from(handed).read_to_string(&mut answer).unwrap();
         assert_eq!(answer, "ok\n");
         answers.join().unwrap();
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_descriptor_goes_with_the_line_it_is_of() {
+        let folder = std::env::temp_dir().join(format!("authd-with-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir(&folder).unwrap();
+        let socket = folder.join("socket");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let tree = std::fs::File::open(&folder).unwrap();
+        let _handed = connected(&socket, "ask\n", Some(tree.as_fd())).unwrap();
+        let server = listener.accept().unwrap().0;
+        let (mut asked, mut fds) = ([0; 16], Vec::new());
+        let read = signin::receive(&server, &mut asked, &mut fds).unwrap();
+        assert_eq!((&asked[..read], fds.len()), (&b"ask\n"[..], 1));
         std::fs::remove_dir_all(folder).unwrap();
     }
 }

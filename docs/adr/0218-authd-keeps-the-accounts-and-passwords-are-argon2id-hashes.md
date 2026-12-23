@@ -5,7 +5,8 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 0218. authd keeps the accounts, and passwords are Argon2id hashes only it reads
 
-- Status: Accepted
+- Status: Accepted; a home has no
+  `app-data`, and what apps keep is in `/users/.app-data/NUMBER` since [1099](1099-app-data-leaves-the-home-and-bundled-hands-it-to-each-app.md)
 - Date: 2026-10-31
 
 ## Context

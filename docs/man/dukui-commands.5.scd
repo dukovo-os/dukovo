@@ -392,6 +392,10 @@ uses = ["network.outbound"]
 	A *command* whose own work used something, and what it *uses*. A
 	command that used nothing has no table.
 
+*bare =* _["id", ..]_
+	The commands of *ran* for which the app's *acts_on* named nothing as
+	they ran. It is left out when there are none.
+
 A reader passes over a key it does not know. The digest is the SHA-256, in
 hex, of the folder's _\*.toml_ files in the order of their names' bytes: for
 each its name, a zero byte, its length in decimal, a zero byte and its
@@ -515,6 +519,10 @@ the build, a *warning* or a *note* does not.
 *tests-saw-uses*, *tests-saw-chain-uses*
 	Error: a test saw the work of a command, or the whole chain of one a
 	client may call, use a permission that its *uses* leaves out.
+
+*acts-on-missing*
+	Warning: a command that sends data out or cannot be undone ran in the
+	tests, and the app's *acts_on* named nothing for it in any of them.
 
 *chain-stricter*
 	Warning: a command that a client may call runs another that has a

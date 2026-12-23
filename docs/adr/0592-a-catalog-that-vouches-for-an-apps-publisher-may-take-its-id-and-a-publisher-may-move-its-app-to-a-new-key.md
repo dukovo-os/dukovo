@@ -5,7 +5,8 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 0592. A catalog that vouches for an app's publisher may take its ID, and a publisher may move its app to a new key
 
-- Status: Accepted; its folders are named by the app's name since [0930](0930-an-app-s-folders-are-named-by-the-last-part-of-its-id-bound-to-it-for-good-on-the-machine.md)
+- Status: Accepted; its folders are named by the app's name since [0930](0930-an-app-s-folders-are-named-by-the-last-part-of-its-id-bound-to-it-for-good-on-the-machine.md); what is set
+  aside of an app's data is in `/users/.app-data/NUMBER/.set-aside` since [1099](1099-app-data-leaves-the-home-and-bundled-hands-it-to-each-app.md)
 - Date: 2026-11-20
 
 ## Context

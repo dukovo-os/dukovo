@@ -24,7 +24,8 @@
 //! are timed (`times.rs`), and `check_accessibility` holds the tree to
 //! the screen reader's rules (`check.rs`).
 //! [`TestApp::explore`] uses the app at random and checks it after each
-//! step (`explore.rs`).
+//! step (`explore.rs`), and [`TestApp::mcp_call`] calls it as an AI client
+//! does, with the person's cards for the test to answer (`service.rs`).
 //!
 //! When a test misbehaves, start with the panic message: a refused command
 //! names its ID and the reason `command_state` gave, and a search names
@@ -107,12 +108,16 @@ mod popups;
 mod power;
 #[cfg(test)]
 mod power_tests;
+mod query;
 #[cfg(test)]
 mod reconnect_tests;
 mod recorded;
 mod restarted;
 #[cfg(test)]
 mod restore_tests;
+mod service;
+#[cfg(test)]
+mod service_tests;
 mod session;
 #[cfg(test)]
 mod session_tests;
@@ -168,6 +173,8 @@ pub use notifications::PostedNotification;
 pub use pictures::Variants;
 pub use power::TestPower;
 pub use restarted::Ending;
+pub use serde_json::json;
+pub use service::{Answer, CallResult, ShownCard, TestCall};
 pub use session::SignOut;
 pub use sign_in::PendingAuthentication;
 pub use streams::TestStream;

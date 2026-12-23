@@ -462,9 +462,10 @@ pub const ICONS_DIR: &str = "system/resources/icons";
 pub const REPORT: &str = "userspace/report";
 pub const REPORT_DIR: &str = "system/resources/report";
 
-/// The mark that this system finds apps' folders by their short names
-/// (bundled(8), ADR 0930), and where in the boot archive it goes: where
-/// bundled looks for it in the machine's other system.
+/// The marks that this system finds apps' folders by their short names
+/// (bundled(8), ADR 0930) and their data out of each home (ADR 1099), and
+/// where in the boot archive they go: where bundled looks for them in the
+/// machine's other system.
 pub const BUNDLED: &str = "userspace/bundled";
 pub const BUNDLED_DIR: &str = "system/resources/bundled";
 

@@ -191,8 +191,12 @@ impl CxCore {
 
     fn reply(&mut self, value: Box<dyn Any>, type_id: TypeId, type_name: &'static str) {
         let what = self.what();
-        let wrong = match self.returns {
-            None => Some(format!("{what} replied, but it is not marked `returns`")),
+        // A later command, as the one a task ends in, replies for the first.
+        let wrong = match self.returns.or(self.chain.returns()) {
+            None => Some(format!(
+                "{what} replied, but neither it nor the command its chain began with is marked \
+                 `returns`"
+            )),
             Some(returns) if returns.id() != type_id => {
                 Some(format!("{what} returns {}, but replied with {type_name}", returns.name()))
             }
@@ -391,12 +395,15 @@ macro_rules! shared_calls {
             }
 
             /// Answers whoever sent this command, which is marked
-            /// `returns`: a sender's `.then`, a script or a client.
+            /// `returns`: a sender's `.then`, a script or a client. A script
+            /// or a client may also be answered by a later command, such as
+            /// the internal one that a task of the marked command ends in.
             ///
             /// # Panics
             ///
-            /// In a debug build, if the command is not marked `returns`,
-            /// returns another type, or has replied already.
+            /// In a debug build, if neither this command nor the first of its
+            /// chain is marked `returns`, if that returns another type, or if
+            /// the command has replied already.
             pub fn reply<V: Send + 'static>(&mut self, value: V) {
                 self.core.reply(Box::new(value), TypeId::of::<V>(), std::any::type_name::<V>());
             }
@@ -673,8 +680,8 @@ macro_rules! shared_calls {
             /// `link.open` in its `uses`.
             ///
             /// In a client's or a page's chain, and in one of the app's own
-            /// that met a mark of one, it opens nothing until the system
-            /// can ask the person about the address.
+            /// that met a mark of one, the person is asked first on a card
+            /// that shows the address, and a yes opens that address alone.
             pub fn open_url(&mut self, url: &Url) {
                 self.core.links.push(url.clone());
             }

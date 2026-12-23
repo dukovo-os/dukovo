@@ -43,6 +43,11 @@ impl Terms {
         self.attributes.internal
     }
 
+    /// Whether the command changes only what a window shows.
+    pub(super) fn views(&self) -> bool {
+        self.attributes.view
+    }
+
     /// Whether a chain the command begins may use `identifier`: its `uses`
     /// names it, and a `local` command's sends nothing out of the app.
     fn allows(&self, identifier: &str) -> bool {
@@ -205,12 +210,13 @@ pub(crate) enum Refusal {
     /// for the work of a `local` command.
     Local(&'static str),
     /// A client's or a page's chain, or one it set going apart, reached a
-    /// command with a stricter mark than its first command's, which waits
-    /// for a yes of its own. Until the actions service shows the card that
-    /// asks (Phase 23b), no one can give it.
+    /// command with a stricter mark than its first command's, which needs a
+    /// yes of its own. A client's call waits for the card that asks, and any
+    /// other chain has no call for a card to name.
     Stricter(Stricter),
     /// A client's or a page's `view` command, which no one is asked about,
-    /// reached a change, which someone is. It waits for the same card.
+    /// reached a change, which someone is. It waits for the same card, or is
+    /// refused as one with a stricter mark is.
     Change,
     /// A mark the chain met was not allowed for this identifier.
     Marked(&'static str),

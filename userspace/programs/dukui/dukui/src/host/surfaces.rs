@@ -876,6 +876,14 @@ impl WindowHost {
         self.show_stack(app);
     }
 
+    /// The platform's window of the popup opened last, and its corner in the
+    /// window's logical pixels.
+    #[cfg(test)]
+    pub(super) fn last_popup(&self) -> Option<(WindowId, Point)> {
+        let (index, layer) = self.surfaces.open().next_back()?;
+        Some((layer.window?, self.layer_place(index)?))
+    }
+
     /// The layer of the platform's window `window`, if it is one.
     fn layer_of(&self, window: WindowId) -> Option<usize> {
         self.surfaces.open().find(|(_, layer)| layer.window == Some(window)).map(|(index, _)| index)

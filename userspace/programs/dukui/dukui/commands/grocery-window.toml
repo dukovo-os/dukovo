@@ -1,0 +1,6 @@
+format = 1
+prefix = "grocery-window"
+
+[commands.refresh]
+flags = ["view"]
+description = "Shows the list again."

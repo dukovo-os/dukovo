@@ -15,19 +15,40 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use super::{Runtime, UndoStep};
+use crate::Origin;
 use crate::chain::{
-    self, Chain, ChainAge, ConsentRequest, Handed, Mark, Met, Refusal, SavedMark, add_mark,
-    age_now, oldest_living,
+    self, Chain, ChainAge, Handed, Mark, Met, SavedMark, add_mark, age_now, oldest_living,
 };
 use crate::command::AnyCommand;
 use crate::ids::{Address, InstanceId, ModelId};
 use crate::key::{KeyName, ModelKey};
 use crate::task::{Handing, MadeIn, Sent};
-use crate::{Origin, log};
 
 /// How many keys of a model are marked apart: past it, a client's change
 /// marks the whole model, which holds back at least as much.
 pub(super) const MOST_MARKED_KEYS: usize = 4096;
+
+/// How many marks one card names: as many items as windowd(8) shows on one.
+/// The person's yes is for those, and the rest are asked about after them.
+pub(super) const MARKS_ON_A_CARD: usize = 64;
+
+/// A mark that a chain met or that is on the app's state, with what it is
+/// on: the model and the text of the key, for one on a single item.
+#[derive(Clone, Debug)]
+pub(super) struct Found {
+    pub(super) on: Option<(ModelId, String)>,
+    pub(super) mark: Mark,
+}
+
+impl Found {
+    pub(super) fn new(on: On<'_>, mark: &Mark) -> Found {
+        Found { on: on.map(|(model, key)| (model, key.to_owned())), mark: mark.clone() }
+    }
+}
+
+/// The model and the text of the key that a mark is on, or none for one on
+/// a whole model or component, or on what a chain carries.
+pub(super) type On<'a> = Option<(ModelId, &'a str)>;
 
 /// The marks on one model.
 #[derive(Debug, Default)]
@@ -93,11 +114,14 @@ fn names<'a>(keys: impl Iterator<Item = &'a ModelKey>) -> BTreeSet<KeyName> {
 }
 
 impl ModelMarks {
-    pub(super) fn on_whole(marks: Vec<Mark>) -> ModelMarks {
-        ModelMarks { whole: marks, ..ModelMarks::default() }
+    /// Copies of `marks` on a whole model that is made with them, each a
+    /// mark of its own.
+    pub(super) fn on_whole(marks: &[Mark]) -> ModelMarks {
+        let whole = marks.iter().map(|mark| mark.clone().unnumbered().numbered()).collect();
+        ModelMarks { whole, ..ModelMarks::default() }
     }
 
-    fn is_empty(&self) -> bool {
+    pub(super) fn is_empty(&self) -> bool {
         self.whole.is_empty() && self.keys.is_empty() && self.gone.is_empty()
     }
 
@@ -105,10 +129,14 @@ impl ModelMarks {
     /// are told apart are marked.
     pub(super) fn mark_key(&mut self, name: KeyName, mark: Mark) {
         if self.keys.len() < MOST_MARKED_KEYS || self.keys.contains_key(&name) {
-            add_mark(self.keys.entry(name).or_default(), mark);
+            add_mark(self.keys.entry(name).or_default(), mark.numbered());
         } else {
-            add_mark(&mut self.whole, mark);
+            self.mark_whole(mark);
         }
+    }
+
+    pub(super) fn mark_whole(&mut self, mark: Mark) {
+        add_mark(&mut self.whole, mark.numbered());
     }
 
     /// Adds the marks `left` by a client's or a page's chain, or one it set
@@ -126,7 +154,7 @@ impl ModelMarks {
                     left.iter().for_each(|mark| self.mark_key(key.clone(), mark.clone()));
                 }
             }
-            _ => left.into_iter().for_each(|mark| add_mark(&mut self.whole, mark)),
+            _ => left.into_iter().for_each(|mark| self.mark_whole(mark)),
         }
     }
 
@@ -144,9 +172,10 @@ impl ModelMarks {
                     continue;
                 }
                 changed = true;
+                let copy = mark.clone().unnumbered();
                 match &name {
-                    Some(name) => self.mark_key(name.clone(), mark.clone()),
-                    None => add_mark(&mut self.whole, mark.clone()),
+                    Some(name) => self.mark_key(name.clone(), copy),
+                    None => self.mark_whole(copy),
                 }
             }
         }
@@ -248,6 +277,30 @@ impl ModelMarks {
         }
     }
 
+    /// Calls `visit` with each mark on the model `id`, whose marks these
+    /// are, and what it is on.
+    fn each(&self, id: ModelId, visit: &mut dyn FnMut(On<'_>, &Mark)) {
+        self.whole.iter().for_each(|mark| visit(None, mark));
+        for (name, marks) in &self.keys {
+            marks.iter().for_each(|mark| visit(Some((id, name.text())), mark));
+        }
+    }
+
+    /// Drops the marks that the person ended, and says whether there were
+    /// any.
+    fn drop_ended(&mut self) -> bool {
+        let mut dropped = drop_ended(&mut self.whole);
+        self.keys.retain(|_, marks| {
+            dropped |= drop_ended(marks);
+            !marks.is_empty()
+        });
+        self.gone.retain(|_, gone| {
+            dropped |= drop_ended(&mut gone.marks);
+            !gone.marks.is_empty()
+        });
+        dropped
+    }
+
     /// The model's marks as its file keeps them.
     pub(super) fn saved(&self) -> Vec<SavedMark> {
         let whole = self.whole.iter().map(|mark| SavedMark::of(mark, None));
@@ -256,6 +309,14 @@ impl ModelMarks {
         });
         whole.chain(on_keys).collect()
     }
+}
+
+/// Drops those of `marks` that the person ended, and says whether there were
+/// any.
+fn drop_ended(marks: &mut Vec<Mark>) -> bool {
+    let before = marks.len();
+    marks.retain(|mark| !mark.has_ended());
+    marks.len() < before
 }
 
 /// The marks of the models and the components that ended, a part's with its
@@ -287,72 +348,105 @@ impl Ended {
 }
 
 impl Runtime {
-    /// Why `chain` may not go on to `used`, the identifiers that `command`
-    /// declares or its work uses: a chain of the app's own that met a mark
-    /// whose first command did not declare one of them is held for the
-    /// marks' card, and fails when the card is not allowed.
-    pub(super) fn marks_refusal(
+    /// The marks that hold `chain`, one of the app's own, back from
+    /// `identifier`, which `command` or its work is to use, the oldest
+    /// first and at most as many as a card names. An address that the chain
+    /// would open the person is to see first, so a mark holds it back unless
+    /// it is among those they allowed for this very one, `for_address`,
+    /// whatever they allowed for others; and of the marks the chain carries
+    /// each does, whatever its first command declared.
+    pub(super) fn holding(
         &mut self,
         chain: &Chain,
         command: &'static str,
-        used: &[&'static str],
-    ) -> Option<Refusal> {
-        // Only the app's own chains meet marks; a client's or a page's is
-        // held to its first command's `uses` (section 8.4).
-        if *chain.origin() != Origin::App {
-            return None;
-        }
-        for &identifier in used.iter().filter(|identifier| chain::guarded(identifier)) {
-            let mut met = chain.met();
-            let mut marks: Vec<(Option<String>, Mark)> =
-                chain.carried().into_iter().map(|mark| (None, mark)).collect();
-            self.visit_marks(&mut met, &mut |key, mark| {
-                marks.push((key.map(str::to_owned), mark.clone()));
-            });
-            // One change may be marked on several keys: it is told of once.
-            let mut holding: Vec<Mark> = Vec::new();
-            for (_, mark) in marks.iter().filter(|(_, mark)| mark.holds(identifier, chain)) {
-                if !holding.iter().any(|kept| kept.same_as(mark)) {
-                    holding.push(mark.clone());
-                }
+        identifier: &'static str,
+        for_address: Option<&[u64]>,
+    ) -> Vec<Found> {
+        let carried = chain.carried_numbered();
+        let holds = |mark: &Mark, carried: bool| match for_address {
+            None => mark.holds(identifier, chain),
+            Some(allowed) => {
+                (carried || mark.is_apart(identifier, chain))
+                    && !mark.has_ended()
+                    && !mark.is_of(allowed)
             }
+        };
+        let (mut held, mut known): (Vec<Found>, HashSet<Option<u64>>) = Default::default();
+        // One that a sender handed the chain may be on the app's state too.
+        let mut hold = |found: Found| {
+            if known.insert(found.mark.known_by()) {
+                held.push(found);
+            }
+        };
+        #[cfg(feature = "testing")]
+        let mut all: Vec<_> = carried.iter().map(|mark| (None, mark.clone())).collect();
+        for mark in &carried {
+            if holds(mark, true) {
+                hold(Found::new(None, mark));
+            }
+        }
+        self.visit_marks(&mut chain.met(), &mut |on, mark| {
+            // A card names each by its number, and so does the yes to it.
+            mark.give_number();
             #[cfg(feature = "testing")]
-            chain.note_marks(marks, command, identifier);
-            if holding.is_empty() {
-                continue;
+            all.push((on.map(|(_, key)| key.to_owned()), mark.clone()));
+            if holds(mark, false) {
+                hold(Found::new(on, mark));
             }
-            let request = ConsentRequest { identifier, command, marks: &holding };
-            let allowed = (self.consent)(&request);
-            log::info(format_args!(
-                "{} reaches {} after {} mark(s) of {:?}: {}",
-                request.command,
-                request.identifier,
-                request.marks.len(),
-                request
-                    .marks
-                    .iter()
-                    .map(|mark| (&mark.origin, &mark.first, &mark.command, mark.at))
-                    .collect::<Vec<_>>(),
-                if allowed { "allowed" } else { "not allowed" }
-            ));
-            if !allowed {
-                return Some(Refusal::Marked(identifier));
-            }
-            self.visit_marks(&mut met, &mut |_, mark| {
-                if mark.holds(identifier, chain) {
-                    mark.allow(identifier);
-                }
-            });
-            chain.allow(identifier);
-            for model in met.models.iter().chain(met.keys.iter().map(|(model, _)| model)) {
-                self.marks_changed(*model);
-            }
-        }
-        None
+        });
+        #[cfg(feature = "testing")]
+        chain.note_marks(all, command, identifier);
+        #[cfg(not(feature = "testing"))]
+        let _ = command;
+        // Those of one instant stay in the order the chain meets them.
+        held.sort_by_key(|found| found.mark.at);
+        held.truncate(MARKS_ON_A_CARD);
+        held
     }
 
-    /// The marks of a stored model changed, and so does its file.
-    fn marks_changed(&mut self, model: ModelId) {
+    /// The person allowed `chain` to use `identifier` with what the marks
+    /// `met` are on: none of them holds it back from now on.
+    pub(super) fn allow(&mut self, chain: &Chain, identifier: &'static str, met: &[Found]) {
+        let numbers: Vec<u64> = met.iter().filter_map(|found| found.mark.known_by()).collect();
+        let mut met = chain.met();
+        self.visit_marks(&mut met, &mut |_, mark| {
+            if mark.is_of(&numbers) {
+                mark.allow(identifier);
+            }
+        });
+        chain.allow(identifier, &numbers);
+        for model in met.models.iter().chain(met.keys.iter().map(|(model, _)| model)) {
+            self.marks_changed(*model);
+        }
+    }
+
+    /// Calls `visit` with each mark on the app's state, and what it is on.
+    pub(super) fn each_mark(&self, visit: &mut dyn FnMut(On<'_>, &Mark)) {
+        self.models.iter().for_each(|(id, entry)| entry.marks.each(*id, visit));
+        let of_components = self.instances.values().flat_map(|found| &found.marks);
+        of_components.for_each(|mark| visit(None, mark));
+    }
+
+    /// Ends the marks of these `numbers`, wherever they or copies of them
+    /// are.
+    pub(super) fn drop_marks(&mut self, numbers: &[u64]) {
+        chain::end_numbers(numbers);
+        let mut dropped = Vec::new();
+        for (model, entry) in &mut self.models {
+            if entry.marks.drop_ended() {
+                dropped.push(*model);
+            }
+        }
+        dropped.into_iter().for_each(|model| self.marks_changed(model));
+        self.instances.values_mut().for_each(|found| _ = drop_ended(&mut found.marks));
+        self.ended.models.values_mut().for_each(|(_, marks)| _ = marks.drop_ended());
+        self.ended.instances.values_mut().for_each(|(_, marks)| _ = drop_ended(marks));
+    }
+
+    /// The marks of a model changed: the service is to hear of it, and the
+    /// file of a stored one keeps them.
+    pub(super) fn marks_changed(&mut self, model: ModelId) {
+        self.asking.marks_changed();
         if let Some(file) = self.stored_models.get(&model) {
             self.store.changed(*file);
             self.marked.insert(model);
@@ -369,18 +463,15 @@ impl Runtime {
         outside
     }
 
-    /// Calls `visit` with each mark a chain met, once, and the text of the
-    /// key it is on: those a sender handed it, those on the app's state, and
-    /// those of what ended since.
-    pub(super) fn visit_marks(
-        &mut self,
-        met: &mut Met,
-        visit: &mut dyn FnMut(Option<&str>, &mut Mark),
-    ) {
-        met.handed.marks_mut().for_each(|mark| visit(None, mark));
+    /// Calls `visit` with each mark a chain met, once, and what it is on:
+    /// those a sender handed it, those on the app's state, and those of what
+    /// ended since.
+    pub(super) fn visit_marks(&mut self, met: &mut Met, visit: &mut dyn FnMut(On<'_>, &mut Mark)) {
+        let handed = met.handed.marks_mut().filter(|mark| !mark.has_ended());
+        handed.for_each(|mark| visit(None, mark));
         for model in &met.models {
             if let Some(marks) = self.marks_of(*model, met) {
-                marks.visit(met, visit);
+                marks.visit(met, &mut |key, mark| visit(key.map(|key| (*model, key)), mark));
             }
         }
         // A named key meets its own marks and its model's whole ones (a
@@ -391,7 +482,7 @@ impl Runtime {
             if whole.insert(*model) {
                 marks.whole.iter_mut().for_each(|mark| visit(None, mark));
             }
-            marks.visit_key(key, met, visit);
+            marks.visit_key(key, met, &mut |key, mark| visit(key.map(|key| (*model, key)), mark));
         }
         // A component's mark covers its parts: a chain that ran in a part
         // meets its holders' marks.
@@ -462,7 +553,10 @@ impl Runtime {
             }
             Address::Instance(instance) => {
                 if let Some(found) = self.instances.get_mut(&instance) {
-                    left.into_iter().for_each(|mark| add_mark(&mut found.marks, mark));
+                    if !left.is_empty() {
+                        self.asking.marks_changed();
+                    }
+                    left.into_iter().for_each(|mark| add_mark(&mut found.marks, mark.numbered()));
                 }
             }
         }
@@ -591,8 +685,8 @@ impl Runtime {
             Address::Model(model) => Met { models: vec![model], ..Met::default() },
         };
         let mut marks = Vec::new();
-        self.visit_marks(&mut met, &mut |key, mark| {
-            marks.push((key.map(str::to_owned), mark.clone()));
+        self.visit_marks(&mut met, &mut |on, mark| {
+            marks.push((on.map(|(_, key)| key.to_owned()), mark.clone()));
         });
         marks
     }

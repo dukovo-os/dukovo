@@ -185,8 +185,10 @@ fails is also said once, and the game goes on.
 	bundle that has the permission to show windows (*desktop*(1)).
 
 *HOME*
-	The folder the scores are kept in: the bundle's own folder,
-	_~/app-data/rubble_.
+	The folder the scores are kept in: the bundle's own folder, which
+	rubble finds at _~/app-data/rubble_. The system keeps it at
+	_/users/.app-data/NUMBER/rubble_, for the person of that number, out
+	of other programs' reach (*radix-files*(7)).
 
 # FILES
 

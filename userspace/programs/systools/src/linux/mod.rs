@@ -40,6 +40,7 @@ pub(crate) use self::sandbox::Follow;
 use self::view::{Base, Entry, Inputs, Terminal, View};
 use crate::args::{Arg, Args};
 use crate::bundled;
+use crate::bundles::app_data::{Folder, Folders};
 use crate::bundles::folder::Dir;
 use crate::bundles::protocol::Find;
 use crate::bundles::run::{self, Given, Sealed, Target};
@@ -188,6 +189,7 @@ fn run(options: &Options) -> Result<i32, Fail> {
         base,
         bundle: None,
         data: text(&data)?,
+        handed: Vec::new(),
         your_home: false,
         started_in: Some(started_in),
         allow: resolve_all(&options.allow, "--allow")?,
@@ -225,8 +227,10 @@ struct Launch<'a> {
     /// The bundle it is of, checked.
     bundle: Option<&'a Sealed>,
     user: accounts::User,
-    /// Its data folder, made.
+    /// Its data folder, or the home for one that keeps its data there.
     data: String,
+    /// The folders of apps' data that bundled gave, its own first.
+    handed: Vec<Folder>,
     /// Whether its `HOME` is the person's home, as for a command that runs
     /// with their access; otherwise its data folder.
     your_home: bool,
@@ -275,6 +279,9 @@ fn launch(run: Launch<'_>) -> Result<i32, Fail> {
         bundle: run.bundle.map(|sealed| sealed.path.clone()),
         home: home.clone(),
         data: run.data.clone(),
+        handed: (run.handed.iter().enumerate())
+            .map(|(at, folder)| (folder.path.clone(), at == 0))
+            .collect(),
         private: private.path().to_string(),
         base: layout,
         zoneinfo: Path::new(etc::DUKOVO_ZONEINFO).is_dir(),
@@ -325,6 +332,7 @@ fn launch(run: Launch<'_>) -> Result<i32, Fail> {
         daemon_env: &daemon_env,
         given: &run.given,
         bundle: run.bundle,
+        handed: &run.handed,
         jit_hint: run.jit_hint,
         run: run.run,
     };
@@ -345,13 +353,11 @@ pub(crate) struct BundleRun<'a> {
     pub args: Vec<OsString>,
     /// What its permissions give it.
     pub given: Given,
-    /// It runs with the person's access: all of their files, the folder
-    /// it was started in, the network, and `HOME` their own.
-    pub your_access: bool,
-    /// Its data folder, made.
-    pub data: String,
-    /// The data folders of the other apps it reads (`files.app-data`).
-    pub others: Vec<String>,
+    /// Its data folder, and those of the other apps it reads
+    /// (`files.app-data`); none for a program that runs with the person's
+    /// access: all of their files, the folder it was started in, the
+    /// network, and `HOME` their own.
+    pub folders: Option<Folders>,
     /// Its line's add-ons folder, which it may change, and the variables
     /// that name it.
     pub add_ons: Option<(String, Vec<String>)>,
@@ -374,14 +380,26 @@ pub(crate) fn run_bundle(run: BundleRun<'_>) -> Result<i32, Fail> {
     let given = run.given;
     let mut allow = Vec::new();
     let mut allow_write = Vec::new();
-    let whole_home = run.your_access || given.home;
+    let your_access = run.folders.is_none();
+    let whole_home = your_access || given.home;
     if !whole_home {
         for (folder, write) in &given.folders {
             let path = format!("{home}/{folder}");
             if *write { allow_write.push(path) } else { allow.push(path) }
         }
-        allow.extend(run.others);
     }
+    let (data, handed) = match run.folders {
+        // What it keeps is in the home, as any program's of theirs.
+        None => (home.clone(), Vec::new()),
+        Some(folders) if folders.own.handed.is_some() => {
+            let data = folders.own.path.clone();
+            (data, std::iter::once(folders.own).chain(folders.others).collect())
+        }
+        Some(folders) => {
+            allow.extend(folders.others.into_iter().map(|other| other.path));
+            (folders.own.path, Vec::new())
+        }
+    };
     if given.volumes && fs::symlink_metadata(run::VOLUMES).is_ok() {
         allow_write.push(run::VOLUMES.into());
     }
@@ -400,7 +418,7 @@ pub(crate) fn run_bundle(run: BundleRun<'_>) -> Result<i32, Fail> {
             path_first.push(format!("{folder}/{}", commands.commands));
         }
     }
-    let given = if run.your_access {
+    let given = if your_access {
         Given { outbound: true, local: true, jit: given.jit, ..Given::default() }
     } else {
         given
@@ -414,16 +432,17 @@ pub(crate) fn run_bundle(run: BundleRun<'_>) -> Result<i32, Fail> {
         base: Some(base),
         bundle: Some(run.sealed),
         user,
-        data: run.data,
-        your_home: run.your_access,
-        started_in: if run.your_access { Some(here()?) } else { None },
+        data,
+        handed,
+        your_home: your_access,
+        started_in: if your_access { Some(here()?) } else { None },
         allow,
         allow_write,
         whole_home,
         given,
         path_first,
         more_env,
-        ask: run.your_access,
+        ask: your_access,
         jit_hint: &hint,
         follow: run.follow,
         private: &private,
@@ -459,6 +478,7 @@ struct Facts {
     bundle: Option<String>,
     home: String,
     data: String,
+    handed: Vec<(String, bool)>,
     private: String,
     base: Option<Base>,
     zoneinfo: bool,
@@ -483,6 +503,7 @@ impl Facts {
             bundle: self.bundle.as_deref(),
             home: &self.home,
             data: &self.data,
+            handed: &self.handed,
             private: &self.private,
             base: self.base.as_ref(),
             zoneinfo: self.zoneinfo,

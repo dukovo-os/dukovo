@@ -416,12 +416,13 @@ fn enable(args: &mut Args) -> Result<i32, Fail> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Home {
     /// It stays where it is, its files still the removed account's
-    /// number, which no account gets again.
+    /// number, which no account gets again, and what its apps kept beside
+    /// it (ADR 1099).
     Keep,
     /// It goes into one compressed file in `/users/.removed`, for
-    /// administrators only.
+    /// administrators only, with what its apps kept.
     Archive,
-    /// It goes.
+    /// It goes, with what its apps kept.
     Delete,
 }
 
@@ -499,10 +500,12 @@ fn remove(args: &mut Args) -> Result<i32, Fail> {
     let Answer::Done(home_path) = answer else {
         return done(answer, |_| {});
     };
+    let app_data = app_data(accounts::USERS, user.uid);
     let said = match home {
         Home::Keep => format!(
-            "its home, {home_path}, is kept, its files still number {}'s, which no account gets \
-             again",
+            "its home, {home_path}, is kept{}, its files still number {}'s, which no account \
+             gets again",
+            app_data.map_or_default(|at| format!(", and its apps' data, {}/{at}", accounts::USERS)),
             user.uid
         ),
         Home::Archive => {
@@ -519,8 +522,18 @@ fn remove(args: &mut Args) -> Result<i32, Fail> {
     Ok(0)
 }
 
-/// Packs `user`'s home into a new file in [`accounts::REMOVED`], with
-/// tar(1) and zstd; the file's path.
+/// The folder of what the apps of the account `uid` kept (ADR 1099), from
+/// `users`, the folder of the homes, if it is there: [`accounts::USERS`],
+/// but in the tests.
+fn app_data(users: &str, uid: u32) -> Option<String> {
+    let place = accounts::APP_DATA.strip_prefix(accounts::USERS)?.trim_matches('/');
+    let at = format!("{place}/{uid}");
+    let there = std::fs::symlink_metadata(format!("{users}/{at}")).is_ok_and(|st| st.is_dir());
+    there.then_some(at)
+}
+
+/// Packs `user`'s home, and what their apps kept, into a new file in
+/// [`accounts::REMOVED`], with tar(1) and zstd; the file's path.
 fn archive_home(user: &User) -> Result<String, Fail> {
     let removed = std::path::Path::new(accounts::REMOVED);
     std::fs::DirBuilder::new()
@@ -538,6 +551,7 @@ fn archive_home(user: &User) -> Result<String, Fail> {
         .unwrap_or_default();
     let status = std::process::Command::new("/system/commands/tar")
         .args(["--zstd", "-cf", &path, "-C", accounts::USERS, &user.name])
+        .args(app_data(accounts::USERS, user.uid))
         .status()
         .map_err(|e| util::failed(&"/system/commands/tar", e))?;
     if !status.success() {
@@ -549,12 +563,17 @@ fn archive_home(user: &User) -> Result<String, Fail> {
     Ok(path)
 }
 
-/// Deletes `user`'s home, its own in /users.
+/// Deletes `user`'s home, its own in /users, and what their apps kept.
 fn delete_home(user: &User) -> Result<(), Fail> {
-    match std::fs::remove_dir_all(&user.home) {
-        Err(err) if err.kind() != io::ErrorKind::NotFound => Err(util::failed(&user.home, err)),
-        _ => Ok(()),
+    for folder in [user.home.clone(), format!("{}/{}", accounts::APP_DATA, user.uid)] {
+        match std::fs::remove_dir_all(&folder) {
+            Err(err) if err.kind() != io::ErrorKind::NotFound => {
+                return Err(util::failed(&folder, err));
+            }
+            _ => {}
+        }
     }
+    Ok(())
 }
 
 /// `user rename`: the account gets a new name, with its own group and
@@ -881,5 +900,17 @@ mod tests {
         assert_eq!(state(Some(true), false), "disabled");
         // Disabled shows first.
         assert_eq!(state(Some(true), true), "disabled");
+    }
+
+    #[test]
+    fn what_an_accounts_apps_kept_is_found_by_its_number_and_is_a_folder() {
+        let users = std::env::temp_dir().join(format!("account-users-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&users);
+        std::fs::create_dir_all(users.join(".app-data/1000/notes")).unwrap();
+        std::os::unix::fs::symlink("1000", users.join(".app-data/1001")).unwrap();
+        let of = |uid| app_data(users.to_str().unwrap(), uid);
+        assert_eq!(of(1000).as_deref(), Some(".app-data/1000"));
+        assert_eq!((of(1001), of(1002)), (None, None));
+        std::fs::remove_dir_all(&users).unwrap();
     }
 }

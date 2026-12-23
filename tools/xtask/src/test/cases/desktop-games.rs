@@ -42,6 +42,7 @@
 //! tests'.
 
 use super::super::*;
+use super::help_session::as_root;
 use crate::screen::Image;
 
 /// The version of the games' bundles, as their recipes have it.
@@ -262,10 +263,13 @@ pub(super) fn alice_installs_games(
 
 /// What alice's second program does: waits until Meander has made its
 /// records file, which it does as a game starts (`Play::start`), and
-/// starts the window server again. A program of hers because no shell is
-/// in reach while the desktop has the screens and the keys.
-const RESTART: &str =
-    "until [ -e app-data/meander/scores.json ]; do sleep 1; done; pkill -USR2 -x desktop";
+/// starts the window server again. The file is out of her programs' reach
+/// (ADR 1099), so she looks for it as an administrator. A program of hers
+/// because no shell is in reach while the desktop has the screens and the
+/// keys.
+const RESTART: &str = "echo \"queen of hearts\" | elevate -S sh -c \"until [ -e \
+                       /users/.app-data/1000/meander/scores.json ]; do sleep 1; done\" \
+                       > /dev/null 2>&1; pkill -USR2 -x desktop";
 
 /// Meander, from its menu to its end.
 fn meander(vm: &mut Vm) -> Result<(), String> {
@@ -325,8 +329,13 @@ fn meander(vm: &mut Vm) -> Result<(), String> {
     answer_prompt(
         vm,
         "$",
-        "clear; grep -e '\"mode\"' -e '\"speed\"' -e '\"edges\"' -e '\"board\"' \
-         app-data/meander/scores.json; echo \"scores $?\"",
+        &format!(
+            "clear; {}; echo \"scores $?\"",
+            as_root(
+                "grep -e '\"mode\"' -e '\"speed\"' -e '\"edges\"' -e '\"board\"' \
+                 /users/.app-data/1000/meander/scores.json"
+            )
+        ),
     )?;
     vm.expect_screen(&[
         "\"mode\": \"classic\"",
@@ -383,8 +392,12 @@ fn rubble(vm: &mut Vm) -> Result<(), String> {
     answer_prompt(
         vm,
         "$",
-        "clear; grep -e '\"speed\"' -e '\"shards\"' app-data/rubble/scores.json; \
-         echo \"scores $?\"",
+        &format!(
+            "clear; {}; echo \"scores $?\"",
+            as_root(
+                "grep -e '\"speed\"' -e '\"shards\"' /users/.app-data/1000/rubble/scores.json"
+            )
+        ),
     )?;
     vm.expect_screen(&["\"speed\": \"normal\"", "\"shards\": true", "scores 0"])
 }

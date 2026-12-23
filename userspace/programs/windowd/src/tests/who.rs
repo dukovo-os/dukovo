@@ -38,7 +38,7 @@ fn elevated(active: bool) -> Look<'static> {
 }
 
 /// A program of the bundle `id`, which was started quietly.
-fn quiet_app(id: &str) -> Kind {
+pub(super) fn quiet_app(id: &str) -> Kind {
     Kind::App(Arc::new(App { id: id.to_owned(), reads_clipboard: false, quiet: true }))
 }
 
@@ -217,8 +217,9 @@ fn every_program_is_offered_the_same_interfaces_but_for_watching_the_clipboard()
     // Whatever is added here acts on a program's own windows alone, or
     // is listed with who may have it (ADR 0843): nothing a program is
     // offered shows it another program's windows or sends them input.
-    const EVERY: [&str; 30] = [
+    const EVERY: [&str; 31] = [
         "dukovo_accessibility_manager_v1",
+        "dukovo_app_actions_v1",
         "dukovo_frame_clock_manager_v1",
         "dukovo_global_shortcuts_v1",
         "dukovo_look_v1",

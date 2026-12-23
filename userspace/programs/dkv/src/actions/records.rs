@@ -86,6 +86,30 @@ pub(super) fn check(
             chain(first, record, &known, findings);
         }
     }
+    for action in offered {
+        if action.scriptable && (action.sends() || action.destructive()) {
+            acts_on(&action.id, records, findings);
+        }
+    }
+}
+
+/// Warns about a command that sends data out, or cannot be undone, and ran
+/// in the tests with nothing its `acts_on` named: its card is not asked
+/// again when what it acts on changes. A command that named something in
+/// one run has an `acts_on`, which may rightly find nothing in another.
+fn acts_on(id: &String, records: &[Record], findings: &mut Findings) {
+    let mut ran = records.iter().filter(|record| record.ran.contains(id)).peekable();
+    if ran.peek().is_some() && ran.all(|record| record.bare.contains(id)) {
+        findings.push(Finding::warns(
+            "acts-on-missing",
+            format!(
+                "{id} sends data out or cannot be undone, and the app's `acts_on` named nothing \
+                 for it in any test, so the person's yes holds however what it acts on changes \
+                 before it runs. Name in `acts_on` what it reads besides its arguments, such as a \
+                 draft's recipients."
+            ),
+        ));
+    }
 }
 
 /// Refuses a command whose own work used what its `uses` leaves out.
