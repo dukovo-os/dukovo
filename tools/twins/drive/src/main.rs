@@ -10,7 +10,7 @@
 //! steps. A line for each number, the toolkit in the row's name:
 //!
 //! ```text
-//! SPEED typing.gtk wire_p50 1200000 ns
+//! SPEED typing.gtk wire_median 1200000 ns
 //! SPEED memory_counter.qt private 9012 KiB
 //! SPEED-FAILED scroll.electron the twin wrote no `TWIN ready 1` in 180s
 //! ```

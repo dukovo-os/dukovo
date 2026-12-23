@@ -7,8 +7,9 @@ use std::time::Duration;
 
 use dukui_driver::command::Button;
 use dukui_speed::NOTES;
+use wire_times::Input;
 
-use super::{Pace, Play, Row, Step};
+use super::{Asks, Pace, Play, Row, Step, Way};
 use crate::stage::{Place, Program, Stage};
 
 const PROGRAM: Program = Program { file: "speed-notes", app_id: NOTES };
@@ -44,13 +45,19 @@ pub(super) const ROWS: &[Row] = &[
         play: Play::Steps {
             counted: Some(Pace::counted(50)),
             timed: Some(Pace::timed(200)),
+            wire: Some(Asks::Input(Input::Key)),
             set: typing,
         },
     },
     Row {
         name: "typing_busy",
         about: "the same while the app keeps every core busy",
-        play: Play::Steps { counted: None, timed: Some(Pace::timed(200)), set: typing_busy },
+        play: Play::Steps {
+            counted: None,
+            timed: Some(Pace::timed(200)),
+            wire: None,
+            set: typing_busy,
+        },
     },
     Row {
         name: "scroll",
@@ -58,13 +65,14 @@ pub(super) const ROWS: &[Row] = &[
         play: Play::Steps {
             counted: Some(Pace::counted(2 * ONE_WAY)),
             timed: Some(SCROLL),
+            wire: Some(Asks::Input(Input::Wheel)),
             set: scroll,
         },
     },
     Row {
         name: "scroll_busy",
         about: "the same while the app keeps every core busy",
-        play: Play::Steps { counted: None, timed: Some(SCROLL), set: scroll_busy },
+        play: Play::Steps { counted: None, timed: Some(SCROLL), wire: None, set: scroll_busy },
     },
     Row {
         name: "type_ahead",
@@ -72,6 +80,7 @@ pub(super) const ROWS: &[Row] = &[
         play: Play::Steps {
             counted: Some(Pace::new(5, BETWEEN_WORDS)),
             timed: Some(Pace::new(20, BETWEEN_WORDS)),
+            wire: None,
             set: type_ahead,
         },
     },
@@ -81,6 +90,7 @@ pub(super) const ROWS: &[Row] = &[
         play: Play::Steps {
             counted: Some(Pace::counted(2 * DRAGS)),
             timed: Some(Pace::timed(8 * DRAGS)),
+            wire: Some(Asks::Size),
             set: resize,
         },
     },
@@ -142,13 +152,18 @@ fn scroll_busy(stage: &mut Stage) -> Result<Step, String> {
     set_to_scroll(stage, &["--busy"])
 }
 
-/// The pointer over the list, and the fingers down.
+/// The pointer over the list, and the fingers down. Off the wire it is a
+/// wheel that turns, which the desktops of other toolkits have too: a frame
+/// answers a click of it, where fingers would never leave a silence.
 fn set_to_scroll(stage: &mut Stage, args: &[&str]) -> Result<Step, String> {
     let window = open(stage, args)?;
     let row = stage.find(window, "item", NEWEST)?;
     stage.point(row)?;
     Ok(Box::new(|stage, number| {
         let down = (number / ONE_WAY).is_multiple_of(2);
+        if stage.way() == Way::Wire {
+            return stage.wheel(down);
+        }
         stage.fingers(if down { FINGERS } else { -FINGERS })
     }))
 }

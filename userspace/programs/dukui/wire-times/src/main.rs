@@ -6,8 +6,9 @@
 //! be answered, in the form of `dukui-speed`'s reports:
 //!
 //! ```text
-//! SPEED key wire_p50 1200000 ns
+//! SPEED key wire_median 1200000 ns
 //! SPEED key wire_p99 2500000 ns
+//! SPEED key wire_worst 2600000 ns
 //! SPEED key answered 40 times
 //! SPEED key unanswered 0 times
 //! SPEED key dropped 1 times
@@ -24,7 +25,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::time::Duration;
 
-use wire_times::{Answers, Input, Passed, Relay, answers, sizes};
+use wire_times::{Answers, Input, Passed, Relay, answers, server_socket, sizes};
 
 const USAGE: &str = "\
 Usage: wire-times [--server PATH] -- PROGRAM [ARGUMENT...]
@@ -67,17 +68,6 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Asked, String> {
     Ok(Asked::Run { server, program, arguments: args.collect() })
 }
 
-/// The window server's socket as libwayland finds it, from the values of
-/// `WAYLAND_DISPLAY` and `XDG_RUNTIME_DIR`.
-fn server_socket(display: Option<OsString>, runtime: Option<OsString>) -> Result<PathBuf, String> {
-    let display = PathBuf::from(display.unwrap_or_else(|| "wayland-0".into()));
-    if display.is_absolute() {
-        return Ok(display);
-    }
-    let runtime = runtime.ok_or("XDG_RUNTIME_DIR is not set; give --server")?;
-    Ok(Path::new(&runtime).join(display))
-}
-
 /// The lines for what passed: each kind of input that was seen.
 fn report(passed: &[Passed]) -> Vec<String> {
     let kinds = [
@@ -92,8 +82,9 @@ fn report(passed: &[Passed]) -> Vec<String> {
             continue;
         }
         if let Some(spread) = answers.spread() {
-            lines.push(format!("SPEED {kind} wire_p50 {} ns", spread.median.as_nanos()));
+            lines.push(format!("SPEED {kind} wire_median {} ns", spread.median.as_nanos()));
             lines.push(format!("SPEED {kind} wire_p99 {} ns", spread.p99.as_nanos()));
+            lines.push(format!("SPEED {kind} wire_worst {} ns", spread.worst.as_nanos()));
         }
         lines.push(format!("SPEED {kind} answered {} times", answers.times.len()));
         lines.push(format!("SPEED {kind} unanswered {} times", answers.unanswered));
@@ -178,15 +169,6 @@ mod tests {
     }
 
     #[test]
-    fn the_window_servers_socket_is_found_as_libwayland_does() {
-        let some = |text: &str| Some(OsString::from(text));
-        assert_eq!(server_socket(None, some("/run/u")), Ok("/run/u/wayland-0".into()));
-        assert_eq!(server_socket(some("w-1"), some("/run/u")), Ok("/run/u/w-1".into()));
-        assert_eq!(server_socket(some("/s/w"), None), Ok("/s/w".into()));
-        assert!(server_socket(some("w-1"), None).is_err());
-    }
-
-    #[test]
     fn a_line_is_printed_for_each_kind_of_input_seen() {
         let at = |ms: u64, what| Passed { at_ns: ms * 1_000_000, app: 1, what };
         let drew = What::Commit { surface: 1, pixels: true, acked: None };
@@ -198,8 +180,9 @@ mod tests {
         assert_eq!(
             report(&passed),
             [
-                "SPEED key wire_p50 2000000 ns",
+                "SPEED key wire_median 2000000 ns",
                 "SPEED key wire_p99 2000000 ns",
+                "SPEED key wire_worst 2000000 ns",
                 "SPEED key answered 1 times",
                 "SPEED key unanswered 0 times",
                 "SPEED key dropped 0 times",

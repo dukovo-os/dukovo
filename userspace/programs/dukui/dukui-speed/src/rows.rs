@@ -24,6 +24,8 @@ mod window;
 use std::time::Duration;
 
 use dukui::measure::Frame;
+use sysapi::time::monotonic_ns;
+use wire_times::{Input, answers, sizes};
 
 use crate::cost::{self, Reading};
 use crate::frames::Times;
@@ -40,6 +42,20 @@ pub enum Way {
     /// By every frame of the steps that are counted, in the apps of the
     /// measuring build: what a count that grew is made of.
     Frames,
+    /// By the clock too, but read from what passes between the apps as they
+    /// ship and the window server, as the apps of other toolkits are timed
+    /// (`tools/twins/drive`): no toolkit's own word is taken for it.
+    Wire,
+}
+
+/// What a step asks of an app, whose answer is read off the wire.
+#[derive(Clone, Copy, Debug)]
+pub enum Asks {
+    /// An input, which the last frame before silence answers. A step comes
+    /// once the one before is answered.
+    Input(Input),
+    /// A size, which the frame that acknowledges it answers.
+    Size,
 }
 
 /// What a row does each time, given how many times it did before.
@@ -79,6 +95,9 @@ pub enum Play {
         counted: Option<Pace>,
         /// The steps when it is timed.
         timed: Option<Pace>,
+        /// What a step asks, when it is timed off the wire too, beside the
+        /// same row of other toolkits.
+        wire: Option<Asks>,
         /// Opens the apps, brings them to where the row starts, and returns
         /// what each step does.
         set: fn(&mut Stage) -> Result<Step, String>,
@@ -116,6 +135,7 @@ impl Row {
         match (self.play, way) {
             (Play::Steps { counted, .. }, Way::Counted | Way::Frames) => counted.is_some(),
             (Play::Steps { timed, .. }, Way::Timed) => timed.is_some(),
+            (Play::Steps { wire, .. }, Way::Wire) => wire.is_some(),
             (Play::Own { ways, .. }, way) => ways.contains(&way),
         }
     }
@@ -130,13 +150,13 @@ impl Row {
         let mut report = Report::new(self.name);
         stage.begin(way)?;
         let played = match self.play {
-            Play::Steps { counted, timed, set } => {
-                let pace = if way == Way::Timed { timed } else { counted };
-                let pace = pace.ok_or("the row has no steps for this way")?;
-                set(stage).and_then(|step| match way {
-                    Way::Counted => count(stage, pace, step, &mut report),
-                    Way::Timed => time(stage, pace, step, &mut report),
-                    Way::Frames => list(stage, pace, step, &mut report),
+            Play::Steps { counted, timed, wire, set } => {
+                set(stage).and_then(|step| match (way, counted, timed, wire) {
+                    (Way::Counted, Some(pace), ..) => count(stage, pace, step, &mut report),
+                    (Way::Timed, _, Some(pace), _) => time(stage, pace, step, &mut report),
+                    (Way::Frames, Some(pace), ..) => list(stage, pace, step, &mut report),
+                    (Way::Wire, .., Some(asks)) => watch(stage, asks, step, &mut report),
+                    _ => Err("the row has no steps for this way".to_owned()),
                 })
             }
             Play::Own { measure, .. } => measure(stage, way, &mut report),
@@ -170,6 +190,39 @@ const FIRST: u32 = 10;
 /// Times the frames of each step.
 fn time(stage: &mut Stage, pace: Pace, step: Step, report: &mut Report) -> Result<(), String> {
     report.say_times(&Times::of(&frames_of(stage, FIRST, pace, step)?));
+    Ok(())
+}
+
+/// The steps of a row that is timed off the wire, as many as the other
+/// toolkits' apps are given.
+const WATCHED: u32 = 200;
+
+/// Between two steps that ask for a size, which need no silence.
+const BETWEEN_SIZES: Duration = Duration::from_millis(103);
+
+/// Times what answers each step off the wire.
+fn watch(stage: &mut Stage, asks: Asks, mut step: Step, report: &mut Report) -> Result<(), String> {
+    let wire = stage.wire()?;
+    wire.settle();
+    wire.forget();
+    for number in 0..WATCHED {
+        let sent = monotonic_ns();
+        step(stage, number)?;
+        match asks {
+            Asks::Input(_) => stage.wire()?.settle_after(sent),
+            Asks::Size => std::thread::sleep(BETWEEN_SIZES),
+        }
+    }
+    let wire = stage.wire()?;
+    wire.settle();
+    let answers = match asks {
+        Asks::Input(input) => answers(wire.passed(), input),
+        Asks::Size => sizes(wire.passed()),
+    };
+    if answers.times.is_empty() {
+        return Err("nothing answered a step on the wire".to_owned());
+    }
+    report.say_answers(&answers);
     Ok(())
 }
 

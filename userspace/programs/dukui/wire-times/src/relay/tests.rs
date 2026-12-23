@@ -185,3 +185,12 @@ fn an_app_is_let_go_when_no_window_server_is_there() {
     drop(relay);
     std::fs::remove_dir_all(&folder).unwrap();
 }
+
+#[test]
+fn the_window_servers_socket_is_found_as_libwayland_does() {
+    let some = |text: &str| Some(OsString::from(text));
+    assert_eq!(server_socket(None, some("/run/u")), Ok("/run/u/wayland-0".into()));
+    assert_eq!(server_socket(some("w-1"), some("/run/u")), Ok("/run/u/w-1".into()));
+    assert_eq!(server_socket(some("/s/w"), None), Ok("/s/w".into()));
+    assert!(server_socket(some("w-1"), None).is_err());
+}

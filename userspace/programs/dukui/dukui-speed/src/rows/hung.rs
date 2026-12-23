@@ -14,7 +14,12 @@ use crate::stage::Stage;
 pub(super) const ROWS: &[Row] = &[Row {
     name: "typing_hung",
     about: "a letter in a note's title while 64 reads of the app never return",
-    play: Play::Steps { counted: None, timed: Some(Pace::timed(200)), set: typing_hung },
+    play: Play::Steps {
+        counted: None,
+        timed: Some(Pace::timed(200)),
+        wire: None,
+        set: typing_hung,
+    },
 }];
 
 fn typing_hung(stage: &mut Stage) -> Result<Step, String> {

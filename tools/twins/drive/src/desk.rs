@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use wire_times::Relay;
+use wire_times::{Relay, Watch};
 
 use crate::hand::Hand;
 
@@ -56,7 +56,8 @@ const POINTER: &str = "E:ID_INPUT=1\nE:ID_INPUT_MOUSE=1\n";
 #[derive(Debug)]
 pub struct Desk {
     pub hand: Hand,
-    pub relay: Relay,
+    /// The relay between the twins and labwc.
+    pub watch: Watch,
     /// The socket the twins connect to.
     pub socket: PathBuf,
     /// The screen's size in pixels.
@@ -78,7 +79,7 @@ impl Desk {
         wait_for(&server)?;
         let relay = Relay::start(&socket, &server)
             .map_err(|why| format!("cannot listen at {}: {why}", socket.display()))?;
-        Ok(Desk { hand, relay, socket, screen, labwc })
+        Ok(Desk { hand, watch: Watch::new(relay), socket, screen, labwc })
     }
 
     /// labwc's process.

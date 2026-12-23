@@ -24,11 +24,13 @@
 mod pairing;
 mod relay;
 mod spread;
+mod watch;
 mod wire;
 
 pub use pairing::{Answers, Input, LATE, SILENCE, answers, first_frame, sizes};
-pub use relay::Relay;
+pub use relay::{Relay, server_socket};
 pub use spread::Spread;
+pub use watch::{Watch, beats, last_frame};
 
 /// One thing that passed.
 #[derive(Clone, Copy, Debug, PartialEq)]

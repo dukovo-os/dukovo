@@ -18,6 +18,8 @@ use dukui_driver::keys::chord;
 use dukui_driver::tree::{self, Found};
 use dukui_driver::{Driver, Error};
 use window_protocols::client::{NotSent, TestInput, TreeSaid, WindowsSaid};
+use window_protocols::test_input::Axis;
+use wire_times::{Relay, Watch, server_socket};
 
 use crate::frames::Listener;
 use crate::machine;
@@ -34,6 +36,9 @@ const WINDOW_SERVER: &str = "windowd";
 /// How long an app may take to open, or to show what a row waits for: a
 /// million notes are made and sorted within it, on the slowest machine.
 const PATIENCE: Duration = Duration::from_mins(2);
+
+/// The relay's socket in the home folder of a row's apps.
+const RELAY: &str = "wayland";
 
 /// Between two looks at a window for something it does not show yet.
 const LOOK_AGAIN: Duration = Duration::from_millis(250);
@@ -104,6 +109,9 @@ pub struct Stage {
     way: Way,
     /// The home folder of the row's apps.
     home: PathBuf,
+    /// What passes between the row's apps and the window server, when that
+    /// is what is timed.
+    wire: Option<Watch>,
     apps: Vec<App>,
 }
 
@@ -131,7 +139,8 @@ impl Stage {
         let apps = Vec::new();
         let way = Way::Counted;
         let home = std::env::temp_dir().join(format!("dukui-speed-home-{}", std::process::id()));
-        let mut stage = Stage { driver, window_server, programs, timed, way, home, apps };
+        let wire = None;
+        let mut stage = Stage { driver, window_server, programs, timed, way, home, wire, apps };
         stage.send(|input| input.want_trees(false))?;
         Ok(stage)
     }
@@ -163,7 +172,29 @@ impl Stage {
         self.way = way;
         self.forget_home();
         std::fs::create_dir(&self.home).map_err(|why| format!("{}: {why}", self.home.display()))?;
+        // The last row's relay takes its socket away, which has the same path.
+        self.wire = None;
+        self.wire = (way == Way::Wire).then(|| self.new_wire()).transpose()?;
         self.put_pointer_away()
+    }
+
+    /// A relay for the row's apps to come through, at a socket in their home
+    /// folder.
+    fn new_wire(&self) -> Result<Watch, String> {
+        let env = std::env::var_os;
+        let server = server_socket(env("WAYLAND_DISPLAY"), env("XDG_RUNTIME_DIR"))?;
+        let socket = self.home.join(RELAY);
+        let relay = Relay::start(&socket, &server);
+        relay.map(Watch::new).map_err(|why| format!("{}: {why}", socket.display()))
+    }
+
+    /// What passes between the row's apps and the window server.
+    ///
+    /// # Errors
+    ///
+    /// When the row is not timed by it.
+    pub fn wire(&mut self) -> Result<&mut Watch, String> {
+        self.wire.as_mut().ok_or_else(|| "the row's apps come through no relay".to_owned())
     }
 
     /// Removes the home folder of the last row's apps.
@@ -235,6 +266,10 @@ impl Stage {
         let frames = if self.timed { Some(Listener::new(program.file)?) } else { None };
         if let Some(frames) = &frames {
             command.env("DUKUI_MEASURE", frames.path());
+        }
+        if self.wire.is_some() {
+            // A connection handed down would go around the relay.
+            command.env("WAYLAND_DISPLAY", self.home.join(RELAY)).env_remove("WAYLAND_SOCKET");
         }
         let child = command.spawn().map_err(|why| format!("{}: {why}", path.display()))?;
         self.apps.push(App { program, child, frames });
@@ -531,6 +566,15 @@ impl Stage {
         self.point(place)?;
         self.button(button, true)?;
         self.button(button, false)
+    }
+
+    /// Turns the wheel by a click, `down` or up.
+    ///
+    /// # Errors
+    ///
+    /// When the window server is gone.
+    pub fn wheel(&mut self, down: bool) -> Result<(), String> {
+        self.send(|input| input.scroll(Axis::Vertical, if down { -1 } else { 1 }))
     }
 
     /// Two fingers on a touchpad move `down` logical pixels; 0 lifts them.

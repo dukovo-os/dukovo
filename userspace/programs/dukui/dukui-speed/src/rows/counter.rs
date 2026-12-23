@@ -8,9 +8,10 @@ use std::time::Duration;
 
 use dukui_driver::command::Button;
 use dukui_speed::COUNTER;
+use wire_times::Input;
 
 use super::start::{self, FIRST_FRAME, REST};
-use super::{Pace, Play, Row, Step, Way, rest};
+use super::{Asks, Pace, Play, Row, Step, Way, rest};
 use crate::machine;
 use crate::report::{Amount, Report};
 use crate::stage::{Program, Stage};
@@ -29,6 +30,7 @@ pub(super) const ROWS: &[Row] = &[
         play: Play::Steps {
             counted: Some(Pace::counted(50)),
             timed: Some(Pace::timed(200)),
+            wire: Some(Asks::Input(Input::Motion)),
             set: hover,
         },
     },

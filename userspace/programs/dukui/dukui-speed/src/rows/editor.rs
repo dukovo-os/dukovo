@@ -11,10 +11,11 @@ use std::path::PathBuf;
 use dukui_driver::command::Button;
 use dukui_speed::editor::write_text;
 use dukui_speed::{CANVAS, EDITOR};
+use wire_times::Input;
 
 use super::notes::letters;
 use super::start::{self, FIRST_FRAME, Shown};
-use super::{Pace, Play, Row, Step, Way};
+use super::{Asks, Pace, Play, Row, Step, Way};
 use crate::report::Report;
 use crate::stage::{Program, Stage};
 
@@ -59,13 +60,19 @@ pub(super) const ROWS: &[Row] = &[
         play: Play::Steps {
             counted: Some(Pace::counted(50)),
             timed: Some(Pace::timed(200)),
+            wire: Some(Asks::Input(Input::Key)),
             set: typing_end,
         },
     },
     Row {
         name: "typing_canvas",
         about: "a letter in a text field beside a still drawing of 2,000 shapes",
-        play: Play::Steps { counted: None, timed: Some(Pace::timed(200)), set: typing_canvas },
+        play: Play::Steps {
+            counted: None,
+            timed: Some(Pace::timed(200)),
+            wire: None,
+            set: typing_canvas,
+        },
     },
 ];
 
@@ -109,7 +116,7 @@ fn open_file(stage: &mut Stage, way: Way, report: &mut Report) -> Result<(), Str
 /// listing of frames is of the steps that are counted, so it takes their
 /// file.
 fn large(way: Way) -> u64 {
-    if way == Way::Timed { LARGE } else { LARGE_COUNTED }
+    if matches!(way, Way::Timed | Way::Wire) { LARGE } else { LARGE_COUNTED }
 }
 
 /// The cursor at the end of the large file.

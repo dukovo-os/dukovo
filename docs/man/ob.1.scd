@@ -2359,7 +2359,7 @@ _target/userspace/_).
 	_tools/linux-bench_; _tools/twins/drive_ makes a keyboard and a
 	pointer through _/dev/uinput_, puts *wire-times* between each twin and
 	labwc, and prints a line for each number, such as
-	_SPEED typing.gtk wire_p50 1200000 ns_, or _SPEED-FAILED_ with the
+	_SPEED typing.gtk wire_median 1200000 ns_, or _SPEED-FAILED_ with the
 	reason for a row that could not be measured. Without *--kit* it then
 	runs in QEMU with 4 CPUs, 4 GB and a virtio screen of 1920 by 1080,
 	and keeps the console in _out/twins/serial.log_. Without KVM the

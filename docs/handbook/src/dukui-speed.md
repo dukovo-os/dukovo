@@ -97,6 +97,26 @@ the pools and the renderer behave as on `N` CPUs. Neither variable does
 anything in an app as it ships. The times come from the clock, so they
 differ from machine to machine, and no timed row gates.
 
+## Beside other toolkits
+
+`./ob twins` boots Linux with the same small apps written in GTK 4, Qt 6
+Widgets and Electron, and plays the rows on them. Their numbers have the
+names of DukUI's, so two reports are read side by side.
+
+What answers a step is read off the wire for all of them, by a relay
+between the app and its window server (`wire-times`), and no toolkit's own
+word is taken for it. `wire` is the time from the moment an input went to
+the app to the last frame it committed before 300 ms without one, or from
+a new size to the frame that acknowledged it. `--timed` gives DukUI's rows
+the same number, from its apps as they ship. It stands beside `response`,
+which an app of the measuring build tells itself and which starts earlier,
+at the input's stamp in the window server.
+
+`answered`, `unanswered` and `dropped` say how many of the steps had an
+answer, how many had none within 2 seconds, and how many came while a
+frame was still under way. A comparison with many in the last two says
+little.
+
 ## Adding a row
 
 A row is in `dukui-speed/src/rows/`: its name, what it is, and either

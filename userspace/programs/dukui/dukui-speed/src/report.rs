@@ -24,6 +24,7 @@ use std::fmt;
 use std::time::Duration;
 
 use dukui::measure::Frame;
+use wire_times::Answers;
 
 use crate::cost::Passed;
 use crate::frames::{Spread, Times};
@@ -102,6 +103,15 @@ impl Report {
         self.say_spread("build", times.build);
         self.say_spread("draw", times.draw);
         self.say_spread("beat", times.beat);
+    }
+
+    /// The times read off the wire, and how many steps had one.
+    pub fn say_answers(&mut self, answers: &Answers) {
+        let count = |count: usize| Amount::Times(count.try_into().unwrap_or(u64::MAX));
+        self.say_spread("wire", answers.spread());
+        self.say("answered", count(answers.times.len()));
+        self.say("unanswered", count(answers.unanswered));
+        self.say("dropped", count(answers.dropped));
     }
 
     /// The spread of the row's time `name`, if it has one.

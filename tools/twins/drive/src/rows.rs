@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use sysapi::time::monotonic_ns;
 use wire_times::{
-    Answers, Input, LATE, Passed, SILENCE, Spread, What, answers, first_frame, sizes,
+    Answers, Input, LATE, Spread, What, answers, beats, first_frame, last_frame, sizes,
 };
 
 use crate::desk::Desk;
@@ -35,13 +35,6 @@ const HOMES: &str = "/tmp/twins";
 const LARGE_MB: u64 = 100;
 const SMALL_MB: u64 = 1;
 const MB: u64 = 1_000_000;
-
-/// How far past the silence a step waits, so that the next input is not
-/// left out for a commit at its edge.
-const MARGIN: Duration = Duration::from_millis(50);
-
-/// How long a step waits for the frames that answer it to end.
-const NEVER_QUIET: Duration = Duration::from_secs(10);
 
 /// How long an app at rest may take no more CPU time than [`AT_REST`], and
 /// how long it may take to get there: GTK measures every line of a large
@@ -142,8 +135,6 @@ struct Run<'a> {
     /// The row's name with the toolkit's.
     name: String,
     twin: Option<Twin>,
-    /// What passed since the row last forgot it.
-    log: Vec<Passed>,
     /// Where the pointer's window is on the screen.
     origin: (f64, f64),
     /// How many homes the row has made.
@@ -153,17 +144,8 @@ struct Run<'a> {
 /// Plays `row` for `toolkit` and prints its lines, or why it could not be.
 pub fn play(row: &Row, desk: &mut Desk, toolkit: Toolkit, length: Length) {
     let name = format!("{}.{}", row.name, toolkit.name());
-    let mut run = Run {
-        desk,
-        toolkit,
-        length,
-        name,
-        twin: None,
-        log: Vec::new(),
-        origin: (0.0, 0.0),
-        started: 0,
-    };
-    run.forget();
+    let mut run = Run { desk, toolkit, length, name, twin: None, origin: (0.0, 0.0), started: 0 };
+    run.desk.watch.forget();
     if let Err(why) = (row.measure)(&mut run) {
         println!("SPEED-FAILED {} {}", run.name, why.replace('\n', " "));
         for line in run.twin.iter().flat_map(Twin::errors) {
@@ -181,10 +163,10 @@ impl Run<'_> {
     }
 
     fn say_spread(&self, name: &str, spread: Option<Spread>) {
-        if let Some(Spread { median, p99, .. }) = spread {
-            self.say(&format!("{name}_p50"), Amount::Time(median));
-            self.say(&format!("{name}_p99"), Amount::Time(p99));
-        }
+        let Some(Spread { median, p99, worst }) = spread else { return };
+        self.say(&format!("{name}_median"), Amount::Time(median));
+        self.say(&format!("{name}_p99"), Amount::Time(p99));
+        self.say(&format!("{name}_worst"), Amount::Time(worst));
     }
 
     /// The times of `answers`, and how many there were of each kind.
@@ -219,57 +201,23 @@ impl Run<'_> {
     fn close(&mut self) {
         if self.twin.take().is_some() {
             // What is still on its way would be read as the next twin's.
-            self.desk.relay.wait_gone(Duration::from_secs(5));
-        }
-        self.forget();
-    }
-
-    fn forget(&mut self) {
-        self.desk.relay.take();
-        self.log.clear();
-    }
-
-    fn gather(&mut self) {
-        self.log.extend(self.desk.relay.take());
-    }
-
-    /// Waits until no frame has come for the silence `wire-times` reads by.
-    fn quiet(&mut self) {
-        let began = monotonic_ns();
-        loop {
-            std::thread::sleep(Duration::from_millis(20));
-            self.gather();
-            let last = last_frame(&self.log, u64::MAX).map_or(began, |at| at.max(began));
-            let still = since(last, monotonic_ns());
-            if still >= SILENCE + MARGIN || since(began, monotonic_ns()) >= NEVER_QUIET {
-                return;
-            }
+            self.desk.watch.wait_gone(Duration::from_secs(5));
         }
     }
 
     /// Does `input`, and waits for the frames that answer it to end.
     fn step(&mut self, input: impl FnOnce(&Hand) -> Result<(), String>) -> Result<(), String> {
-        let began = monotonic_ns();
+        let sent = monotonic_ns();
         input(&self.desk.hand)?;
-        loop {
-            std::thread::sleep(Duration::from_millis(10));
-            self.gather();
-            let now = monotonic_ns();
-            let over = match last_frame(&self.log, u64::MAX).filter(|&at| at >= began) {
-                Some(last) => since(last, now) >= SILENCE + MARGIN,
-                None => since(began, now) >= LATE,
-            };
-            if over || since(began, now) >= NEVER_QUIET {
-                return self.twin()?.alive();
-            }
-        }
+        self.desk.watch.settle_after(sent);
+        self.twin()?.alive()
     }
 
     /// Starts the twin and waits for its first window to stand.
     fn open(&mut self, args: &[&str], patience: Duration) -> Result<(), String> {
         self.start(args)?;
         self.twin()?.ready(1, patience)?;
-        self.quiet();
+        self.desk.watch.settle();
         Ok(())
     }
 
@@ -282,11 +230,12 @@ impl Run<'_> {
             self.hand().point(at_x, at_y)?;
             std::thread::sleep(Duration::from_millis(100));
         }
-        self.quiet();
-        let on_surface = self.log.iter().rev().find_map(|passed| match passed.what {
-            What::Motion { x, y, .. } => Some((x, y)),
-            _ => None,
-        });
+        self.desk.watch.settle();
+        let on_surface =
+            self.desk.watch.passed().iter().rev().find_map(|passed| match passed.what {
+                What::Motion { x, y, .. } => Some((x, y)),
+                _ => None,
+            });
         let (left, top) =
             on_surface.ok_or("the pointer in the middle of the screen is on no window")?;
         self.origin = (f64::from(x) - left, f64::from(y) - top);
@@ -330,15 +279,16 @@ impl Run<'_> {
         steps: u32,
         mut input: impl FnMut(&Hand, u32) -> Result<(), String>,
     ) -> Result<(), String> {
-        self.quiet();
-        self.log.clear();
+        self.desk.watch.settle();
+        self.desk.watch.forget();
         let before = self.cost()?;
         for number in 0..steps {
             self.step(|hand| input(hand, number))?;
         }
         let (cpu, _) = self.cost_since(&before)?;
-        self.say("cpu", Amount::Time(cpu / steps));
-        self.say_answers(&answers(&self.log, kind))
+        self.say("window", Amount::Time(cpu / steps));
+        let answered = answers(self.desk.watch.passed(), kind);
+        self.say_answers(&answered)
     }
 
     /// Waits until the twin has been at rest for [`REST_SPAN`], and gives
@@ -364,24 +314,6 @@ impl Run<'_> {
 
 fn since(from_ns: u64, to_ns: u64) -> Duration {
     Duration::from_nanos(to_ns.saturating_sub(from_ns))
-}
-
-/// When the last commit with pixels up to `until_ns` came.
-fn last_frame(log: &[Passed], until_ns: u64) -> Option<u64> {
-    let drew = |passed: &&Passed| {
-        passed.at_ns <= until_ns && matches!(passed.what, What::Commit { pixels: true, .. })
-    };
-    log.iter().rev().find(drew).map(|passed| passed.at_ns)
-}
-
-/// The times between each commit with pixels and the one before it.
-fn beats(log: &[Passed]) -> Vec<Duration> {
-    let frames: Vec<u64> = log
-        .iter()
-        .filter(|passed| matches!(passed.what, What::Commit { pixels: true, .. }))
-        .map(|passed| passed.at_ns)
-        .collect();
-    frames.windows(2).map(|pair| since(pair[0], pair[1])).collect()
 }
 
 fn pixel(origin: (f64, f64), at: (f64, f64)) -> (i32, i32) {
@@ -453,13 +385,15 @@ fn time_starts(run: &mut Run<'_>, args: &[&str], starts: u32, until: Until) -> R
         run.start(args)?;
         let limit = patience(run.length);
         let ready = run.twin()?.ready(1, limit)?;
-        run.quiet();
+        run.desk.watch.settle();
         let leader = run.twin()?.leader();
         let taken = Threads::of(&procs::family(leader)).since(&Threads::default()).0
             + Threads::of(&[run.desk.labwc()]).since(&labwc).0;
         let time = match until {
-            Until::FirstFrame => first_frame(&run.log, began),
-            Until::Content => last_frame(&run.log, ready + RACE_NS).map(|at| since(began, at)),
+            Until::FirstFrame => first_frame(run.desk.watch.passed(), began),
+            Until::Content => {
+                last_frame(run.desk.watch.passed(), ready + RACE_NS).map(|at| since(began, at))
+            }
         };
         // The first start reads the program in, which is not timed.
         if number > 0 {
@@ -467,9 +401,10 @@ fn time_starts(run: &mut Run<'_>, args: &[&str], starts: u32, until: Until) -> R
             cpu += taken;
         }
     }
-    run.say("cpu", Amount::Time(cpu / starts));
+    run.say("window", Amount::Time(cpu / starts));
     run.say("starts", Amount::Times(starts.into()));
-    run.say_spread("wire", Spread::of(times));
+    let shown = if until == Until::Content { "first_screen" } else { "first_frame" };
+    run.say_spread(shown, Spread::of(times));
     Ok(())
 }
 
@@ -509,7 +444,7 @@ fn idle(run: &mut Run<'_>) -> Result<(), String> {
     let (cpu, wakes) = run.cost_since(&before)?;
     run.twin()?.alive()?;
     run.say("wakes", Amount::Times(wakes));
-    run.say("cpu", Amount::Time(cpu));
+    run.say("window", Amount::Time(cpu));
     Ok(())
 }
 
@@ -548,7 +483,7 @@ fn typing(run: &mut Run<'_>) -> Result<(), String> {
     run.step(|hand| hand.chord(&[hand::LEFT_CTRL, hand::LEFT_SHIFT], letter('n')?))?;
     let limit = patience(run.length);
     run.twin()?.ready(2, limit)?;
-    run.quiet();
+    run.desk.watch.settle();
     run.step(|hand| hand.chord(&[hand::LEFT_CTRL], letter('n')?))?;
     type_letters(run)
 }
@@ -574,7 +509,7 @@ fn resize(run: &mut Run<'_>) -> Result<(), String> {
     run.locate()?;
     let (x, y) = run.pixel(CORNER);
     run.hand().point(x, y)?;
-    run.quiet();
+    run.desk.watch.settle();
     run.hand().key(hand::LEFT_META, true)?;
     run.hand().button(hand::LEFT, true)?;
     // labwc takes hold of the window at the first motion, and says so to it
@@ -582,21 +517,20 @@ fn resize(run: &mut Run<'_>) -> Result<(), String> {
     for by in [DRAG, 0] {
         run.step(|hand| hand.point(x + by, y))?;
     }
-    run.log.clear();
+    run.desk.watch.forget();
     let before = run.cost()?;
     let steps = run.length.pick(8 * DRAGS, 8);
     for number in 0..steps {
         run.hand().point(x + dragged(number), y)?;
         std::thread::sleep(DRAG_PACE);
-        run.gather();
     }
-    run.quiet();
+    run.desk.watch.settle();
     let (cpu, _) = run.cost_since(&before)?;
     run.hand().button(hand::LEFT, false)?;
     run.hand().key(hand::LEFT_META, false)?;
     run.twin()?.alive()?;
-    run.say("cpu", Amount::Time(cpu / steps));
-    let resized = sizes(&run.log);
+    run.say("window", Amount::Time(cpu / steps));
+    let resized = sizes(run.desk.watch.passed());
     run.say_answers(&resized)
 }
 
@@ -611,7 +545,7 @@ fn typing_end(run: &mut Run<'_>) -> Result<(), String> {
     for down in [true, false] {
         run.hand().button(hand::LEFT, down)?;
     }
-    run.quiet();
+    run.desk.watch.settle();
     run.hand().chord(&[hand::LEFT_CTRL], hand::END)?;
     settled += run.rest()?;
     run.say("settle", Amount::Time(settled));
@@ -624,14 +558,13 @@ fn motion(run: &mut Run<'_>) -> Result<(), String> {
     run.hand().point(1, 1)?;
     std::thread::sleep(run.length.pick(Duration::from_secs(3), Duration::from_secs(1)));
     let span = run.length.pick(Duration::from_secs(10), Duration::from_secs(3));
-    run.forget();
+    run.desk.watch.forget();
     let before = run.cost()?;
     std::thread::sleep(span);
     let (cpu, _) = run.cost_since(&before)?;
-    run.gather();
     run.twin()?.alive()?;
-    let beats = beats(&run.log);
-    run.say("cpu", Amount::Time(cpu / u32::try_from(span.as_secs()).unwrap_or(1)));
+    let beats = beats(run.desk.watch.passed());
+    run.say("window", Amount::Time(cpu / u32::try_from(span.as_secs()).unwrap_or(1)));
     run.say("frames", Amount::count(beats.len() + usize::from(!beats.is_empty())));
     // A frame a second would still say that the mark stands.
     if beats.len() < 5 {
@@ -647,29 +580,18 @@ fn motion(run: &mut Run<'_>) -> Result<(), String> {
 mod tests {
     use super::*;
 
-    fn frame(at_ns: u64, pixels: bool) -> Passed {
-        Passed { at_ns, app: 1, what: What::Commit { surface: 1, pixels, acked: None } }
-    }
-
     #[test]
     fn a_line_is_in_the_form_of_dukui_speeds() {
         let ns = Amount::Time(Duration::from_micros(1200));
-        assert_eq!(line("typing.gtk", "wire_p50", ns), "SPEED typing.gtk wire_p50 1200000 ns");
+        assert_eq!(
+            line("typing.gtk", "wire_median", ns),
+            "SPEED typing.gtk wire_median 1200000 ns"
+        );
         assert_eq!(line("idle.qt", "wakes", Amount::Times(0)), "SPEED idle.qt wakes 0 times");
         assert_eq!(
             line("memory_counter.qt", "private", Amount::Kib(9)),
             "SPEED memory_counter.qt private 9 KiB"
         );
-    }
-
-    #[test]
-    fn the_last_frame_and_the_beats_are_of_commits_with_pixels() {
-        let log = [frame(10, true), frame(20, false), frame(40, true), frame(45, false)];
-        assert_eq!(last_frame(&log, u64::MAX), Some(40));
-        assert_eq!(last_frame(&log, 39), Some(10));
-        assert_eq!(last_frame(&log, 9), None);
-        assert_eq!(beats(&log), [Duration::from_nanos(30)]);
-        assert_eq!(beats(&log[..1]), []);
     }
 
     #[test]

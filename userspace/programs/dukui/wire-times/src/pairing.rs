@@ -174,11 +174,12 @@ pub fn first_frame(passed: &[Passed], began_ns: u64) -> Option<Duration> {
     Some(since(began_ns, first.at_ns))
 }
 
-fn drew(what: What) -> bool {
+/// Whether it was a commit with pixels: a frame.
+pub(crate) fn drew(what: What) -> bool {
     matches!(what, What::Commit { pixels: true, .. })
 }
 
-fn since(from_ns: u64, to_ns: u64) -> Duration {
+pub(crate) fn since(from_ns: u64, to_ns: u64) -> Duration {
     Duration::from_nanos(to_ns.saturating_sub(from_ns))
 }
 

@@ -24,6 +24,7 @@ pub(super) const ROWS: &[Row] = &[
         play: Play::Steps {
             counted: Some(Pace::counted(THERE_AND_BACK)),
             timed: Some(Pace::timed(100)),
+            wire: None,
             set: tabs,
         },
     },
@@ -33,6 +34,7 @@ pub(super) const ROWS: &[Row] = &[
         play: Play::Steps {
             counted: Some(Pace::counted(THERE_AND_BACK)),
             timed: Some(Pace::timed(40)),
+            wire: None,
             set: full_screen,
         },
     },
@@ -42,6 +44,7 @@ pub(super) const ROWS: &[Row] = &[
         play: Play::Steps {
             counted: Some(Pace::counted(2 * DRAGS)),
             timed: Some(Pace::timed(8 * DRAGS)),
+            wire: None,
             set: masonry,
         },
     },

@@ -11,6 +11,7 @@
 //! as it has read the server's `wl_display.delete_id`, so the server's words
 //! must be read before the app's answer to them can be.
 
+use std::ffi::OsString;
 use std::io;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -73,6 +74,24 @@ impl Link {
 struct Threads {
     link: Weak<Link>,
     both: [JoinHandle<()>; 2],
+}
+
+/// The window server's socket as libwayland finds it, from the values of
+/// `WAYLAND_DISPLAY` and `XDG_RUNTIME_DIR`.
+///
+/// # Errors
+///
+/// When the values name none.
+pub fn server_socket(
+    display: Option<OsString>,
+    runtime: Option<OsString>,
+) -> Result<PathBuf, String> {
+    let display = PathBuf::from(display.unwrap_or_else(|| "wayland-0".into()));
+    if display.is_absolute() {
+        return Ok(display);
+    }
+    let runtime = runtime.ok_or("XDG_RUNTIME_DIR is not set")?;
+    Ok(Path::new(&runtime).join(display))
 }
 
 /// A relay between apps and their window server.

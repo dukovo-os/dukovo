@@ -116,9 +116,14 @@ fn asked(words: &[&str]) -> Result<(Way, Vec<&'static Row>), String> {
     named.collect::<Result<_, _>>().map(|rows| (way, rows))
 }
 
-/// Measures `rows` one after another. Returns whether all could be.
+/// Measures `rows` one after another, and those that are timed again off the
+/// wire, where they can be. Returns whether all could be.
 fn run(way: Way, rows: &[&Row]) -> Result<bool, String> {
-    let (_, passed) = play(&mut stage(way)?, way, rows);
+    let (_, mut passed) = play(&mut stage(way)?, way, rows);
+    let wired: Vec<&Row> = rows.iter().copied().filter(|row| row.is_for(Way::Wire)).collect();
+    if way == Way::Timed && !wired.is_empty() {
+        passed &= play(&mut stage(Way::Wire)?, Way::Wire, &wired).1;
+    }
     println!("SPEED-DONE {} rows", rows.len());
     Ok(passed)
 }
@@ -127,7 +132,7 @@ fn run(way: Way, rows: &[&Row]) -> Result<bool, String> {
 fn stage(way: Way) -> Result<Stage, String> {
     let itself = std::env::current_exe().map_err(|why| format!("this program's path: {why}"))?;
     let folder = itself.parent().ok_or("this program is in no folder")?;
-    let tells = way != Way::Counted;
+    let tells = matches!(way, Way::Timed | Way::Frames);
     let apps = folder.join(if tells { stage::MEASURED } else { "shipped" });
     Stage::new(&apps, tells)
 }
