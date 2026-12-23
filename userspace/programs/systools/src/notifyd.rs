@@ -9,12 +9,16 @@
 //! that process acts for, as the kernel gives them (`socket_state`),
 //! keeps the last 64 in memory and sends each to the programs that
 //! follow them: consoled(8) shows it on the console's bottom line, and a
-//! desktop shows those of its person and of the system as banners
-//! (ADR 0845). One that root addresses to some accounts goes to them and
-//! to root alone, as authd(8) does with what tells that an account is
-//! managed (ADR 1110). `notify-send` sends one, and `notifications` lists
-//! or follows them. Nothing of a notification is written to the disk or to
-//! the log.
+//! desktop as a banner (ADR 0845). `notify-send` sends one, and
+//! `notifications` lists or follows them. Nothing of a notification is
+//! written to the disk or to the log.
+//!
+//! A notification may hold private text, so a program is sent its own
+//! account's and the system's alone, and root's programs every one
+//! (ADR 1210). One that root addresses to some accounts goes to them and
+//! to root, as authd(8) does with what tells that an account is managed
+//! (ADR 1110). An app in a sandbox reaches a socket of its own, which
+//! takes notifications and gives none back.
 //!
 //! notifyd answers on one thread: each connection sends one request and
 //! has until [`REQUEST_TIME`] to send it, and an answer that the other end
@@ -25,6 +29,7 @@ use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, AsRawFd};
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -40,6 +45,22 @@ use crate::{proc, sys};
 
 /// The socket notifyd answers on.
 pub const SOCKET: &str = "/system/live/notify/socket";
+
+/// The folder an app's sandbox has in place of the one [`SOCKET`] is in,
+/// so that an app sends as any other program does.
+#[cfg_attr(not(target_os = "radix"), allow(dead_code))]
+pub const APPS_FOLDER: &str = "/system/live/notify/apps";
+
+/// Where a sandbox has [`APPS_FOLDER`]: a path in the view, which only
+/// Dukovo's sandbox builds.
+#[cfg_attr(not(target_os = "radix"), allow(dead_code))]
+pub const APPS_AT: &str = "system/live/notify";
+
+/// The socket in [`APPS_FOLDER`].
+const APPS_SOCKET: &str = "/system/live/notify/apps/socket";
+
+/// Root's account, whose notifications are the system's.
+const ROOT: u32 = 0;
 
 /// The notifications notifyd keeps, for `notifications`.
 pub const KEPT: usize = 64;
@@ -124,7 +145,7 @@ pub struct Request {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub terminal: Option<String>,
     /// send: the accounts, by number, that alone are shown it, besides
-    /// root; everyone when empty. Root's to set.
+    /// root. Root's to set.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub to: Vec<u32>,
     /// list: the newest this many of those kept; all if not given.
@@ -148,8 +169,7 @@ pub struct Notification {
     pub process: u64,
     pub name: String,
     /// The account the sender acted for when it connected, as the
-    /// kernel gives it; none if the kernel did not say. A desktop shows
-    /// its own person's and the system's (account 0).
+    /// kernel gives it; none if the kernel did not say.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user: Option<u32>,
     /// The name the program said it goes by.
@@ -169,21 +189,29 @@ pub struct Notification {
     /// The terminal the sender said it runs on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal: Option<String>,
-    /// The accounts it is addressed to; everyone when empty. A reader is
-    /// not told who else has it.
-    #[serde(skip)]
+    /// The accounts it is addressed to, if it is. Root alone is told: a
+    /// reader does not learn who else has it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub to: Vec<u32>,
 }
 
 impl Notification {
-    /// It as the account `reader` is sent it, if it is. One addressed to
-    /// the reader says it is theirs, so that their desktop shows it.
+    /// It as the account `reader` is sent it, if it is: root has every
+    /// one, and another account its own, the system's and those addressed
+    /// to it. One addressed to the reader says it is theirs, so that
+    /// their desktop shows it.
     pub fn for_reader(&self, reader: Option<u32>) -> Option<Cow<'_, Notification>> {
-        if self.to.is_empty() || reader == Some(0) {
+        let reader = reader?;
+        if reader == ROOT {
             return Some(Cow::Borrowed(self));
         }
-        let reader = reader.filter(|reader| self.to.contains(reader))?;
-        Some(Cow::Owned(Notification { user: Some(reader), ..self.clone() }))
+        if self.to.is_empty() {
+            let theirs = self.user == Some(reader) || self.user == Some(ROOT);
+            return theirs.then_some(Cow::Borrowed(self));
+        }
+        self.to.contains(&reader).then(|| {
+            Cow::Owned(Notification { user: Some(reader), to: Vec::new(), ..self.clone() })
+        })
     }
 
     /// Who sent it, for showing: the program's name, then the name it
@@ -254,7 +282,7 @@ pub fn notification(
         (_, None) => SECONDS_DEFAULT,
         (_, Some(seconds)) => seconds.min(SECONDS_MAX),
     };
-    if !request.to.is_empty() && sender.user != Some(0) {
+    if !request.to.is_empty() && sender.user != Some(ROOT) {
         return Err("only root addresses a notification to accounts".into());
     }
     let app = request.app.as_deref().map(|app| clean(app, 64, false)).filter(|a| !a.is_empty());
@@ -303,9 +331,18 @@ impl Limiter {
     }
 }
 
+/// A socket notifyd answers on.
+struct Door {
+    listener: UnixListener,
+    /// It is the one apps in a sandbox reach, who may send alone.
+    apps: bool,
+}
+
 /// One connection.
 struct Client {
     stream: UnixStream,
+    /// It came to the apps' socket.
+    app: bool,
     /// The process at the other end, its name and the account it acted
     /// for, when it connected.
     sender: Sender,
@@ -363,7 +400,7 @@ impl Client {
 
 /// notifyd's state.
 struct Notifyd {
-    listener: UnixListener,
+    doors: Vec<Door>,
     clients: Vec<Client>,
     kept: VecDeque<Notification>,
     next: u64,
@@ -382,9 +419,23 @@ fn now_rfc3339() -> String {
 }
 
 impl Notifyd {
-    fn accept(&mut self, now: Instant) {
+    fn new(doors: Vec<Door>) -> Notifyd {
+        Notifyd {
+            doors,
+            clients: Vec::new(),
+            kept: VecDeque::with_capacity(KEPT),
+            next: 1,
+            limiter: Limiter::default(),
+            refused: HashMap::new(),
+        }
+    }
+
+    /// Takes in those who wait at door `door`.
+    fn accept(&mut self, door: usize, now: Instant) {
         while self.clients.len() < CLIENTS_MAX {
-            let stream = match self.listener.accept() {
+            let Door { listener, apps } = &self.doors[door];
+            let app = *apps;
+            let stream = match listener.accept() {
                 Ok((stream, _)) => stream,
                 Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
                 Err(_) => return,
@@ -399,6 +450,7 @@ impl Notifyd {
             let held = self.clients.iter().filter(|c| c.sender.process == process).count();
             self.clients.push(Client {
                 stream,
+                app,
                 sender: Sender {
                     process,
                     name: clean(&name, 64, false),
@@ -468,6 +520,10 @@ impl Notifyd {
         };
         match request.ask.as_str() {
             "send" => self.send(i, &request, now),
+            "list" if self.clients[i].app => {
+                let error = "an app in a sandbox sends notifications and does not read them";
+                self.refuse(i, error.into(), now);
+            }
             "list" => {
                 let client = &mut self.clients[i];
                 let reader = client.sender.user;
@@ -503,10 +559,14 @@ impl Notifyd {
             let error = "too many notifications; try again in a few seconds";
             return self.refuse(i, error.into(), now);
         }
-        let notification = match notification(request, self.next, now_rfc3339(), &sender) {
+        let mut notification = match notification(request, self.next, now_rfc3339(), &sender) {
             Ok(notification) => notification,
             Err(error) => return self.refuse(i, error, now),
         };
+        if self.clients[i].app && sender.user == Some(ROOT) {
+            // An app that root runs does not speak for the system.
+            notification.to = vec![ROOT];
+        }
         self.next += 1;
         let client = &mut self.clients[i];
         client.queue(&Sent { id: notification.id }, now);
@@ -531,8 +591,11 @@ impl Notifyd {
             }
             let now = Instant::now();
             let listening = self.clients.len() < CLIENTS_MAX;
-            let mut fds =
-                vec![PollFd::optional(listening.then(|| self.listener.as_fd()), libc::POLLIN)];
+            let mut fds = Vec::with_capacity(self.doors.len() + self.clients.len());
+            for door in &self.doors {
+                let listener = listening.then(|| door.listener.as_fd());
+                fds.push(PollFd::optional(listener, libc::POLLIN));
+            }
             for client in &self.clients {
                 let out = if client.out.is_empty() { 0 } else { libc::POLLOUT };
                 fds.push(PollFd::new(client.stream.as_fd(), libc::POLLIN | out));
@@ -557,10 +620,11 @@ impl Notifyd {
             }
             let events: Vec<i16> = fds.iter().map(PollFd::revents).collect();
             drop(fds);
+            let (doors, clients) = events.split_at(self.doors.len());
             let now = Instant::now();
             // The clients that were there when poll was called, in order;
             // accepted ones come after them.
-            for (i, &revents) in events[1..].iter().enumerate() {
+            for (i, &revents) in clients.iter().enumerate() {
                 if revents & libc::POLLOUT != 0 {
                     let client = &mut self.clients[i];
                     let before = client.out.len();
@@ -580,11 +644,29 @@ impl Notifyd {
                 }
             }
             self.clients.retain(|c| !c.done);
-            if events[0] != 0 {
-                self.accept(now);
+            for (door, &revents) in doors.iter().enumerate() {
+                if revents != 0 {
+                    self.accept(door, now);
+                }
             }
         }
     }
+}
+
+/// Listens at `socket`, which every program may connect to, whoever runs
+/// it: the limiter keeps any one from flooding.
+fn listen(socket: &str) -> Result<UnixListener, Fail> {
+    let path = Path::new(socket);
+    let folder = path.parent().unwrap_or(Path::new("/"));
+    std::fs::create_dir_all(folder).map_err(|e| util::failed(&folder.display(), e))?;
+    let _ = std::fs::remove_file(path);
+    let listener = UnixListener::bind(path).map_err(|e| util::failed(&socket, e))?;
+    for (path, mode) in [(folder, 0o755), (path, 0o666)] {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+            .map_err(|e| util::failed(&path.display(), e))?;
+    }
+    listener.set_nonblocking(true).map_err(|e| util::failed(&socket, e))?;
+    Ok(listener)
 }
 
 /// notifyd(8).
@@ -596,34 +678,15 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
     // fails instead.
     let _ = signal::ignore(libc::SIGPIPE);
     let _ = signal::catch(libc::SIGTERM, &STOP, 0);
-    let dir = Path::new(SOCKET).parent().unwrap_or(Path::new("/"));
-    std::fs::create_dir_all(dir).map_err(|e| util::failed(&dir.display(), e))?;
-    let _ = std::fs::remove_file(SOCKET);
-    let listener = UnixListener::bind(SOCKET).map_err(|e| util::failed(&SOCKET, e))?;
-    // Every program may send, whoever runs it (the limiter keeps any one
-    // from flooding): the folder and the socket are open to all, as
-    // authd's is.
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let open = |path: &Path, mode| {
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
-                .map_err(|e| util::failed(&path.display(), e))
-        };
-        open(dir, 0o755)?;
-        open(Path::new(SOCKET), 0o666)?;
-    }
-    listener.set_nonblocking(true).map_err(|e| util::failed(&SOCKET, e))?;
+    let doors = vec![
+        Door { listener: listen(SOCKET)?, apps: false },
+        Door { listener: listen(APPS_SOCKET)?, apps: true },
+    ];
     eprintln!("notifyd: taking notifications at {SOCKET}");
-    let mut notifyd = Notifyd {
-        listener,
-        clients: Vec::new(),
-        kept: VecDeque::with_capacity(KEPT),
-        next: 1,
-        limiter: Limiter::default(),
-        refused: HashMap::new(),
-    };
-    notifyd.run().map_err(|e| util::failed(&"notifyd", e))?;
-    let _ = std::fs::remove_file(SOCKET);
+    Notifyd::new(doors).run().map_err(|e| util::failed(&"notifyd", e))?;
+    for socket in [SOCKET, APPS_SOCKET] {
+        let _ = std::fs::remove_file(socket);
+    }
     Ok(0)
 }
 
@@ -664,8 +727,8 @@ pub fn send(app: &str, title: &str, body: &str, urgency: Urgency) -> Result<(), 
     send_to(app, title, body, urgency, &[])
 }
 
-/// As [`send`], to the accounts numbered `to` alone when there are some,
-/// which is root's to ask.
+/// As [`send`], to the accounts numbered `to` and root alone when there
+/// are some, which is root's to ask.
 pub fn send_to(
     app: &str,
     title: &str,
@@ -943,8 +1006,9 @@ mod tests {
             ..Request::default()
         };
         let sent = notification(&request, 1, "t".into(), &root).unwrap();
-        // Root's readers have it as it came.
-        assert_eq!(sent.for_reader(Some(0)).unwrap().user, Some(0));
+        // Root's readers have it as it came, and are told whom it is for.
+        let line = serde_json::to_string(&*sent.for_reader(Some(0)).unwrap()).unwrap();
+        assert!(line.contains(r#""user":0,"#) && line.contains(r#""to":[1001,1000]"#), "{line}");
         for reader in [1000, 1001] {
             let theirs = sent.for_reader(Some(reader)).unwrap();
             assert_eq!(theirs.user, Some(reader));
@@ -957,10 +1021,120 @@ mod tests {
         }
         // A person's program addresses nothing.
         assert!(notification(&request, 2, "t".into(), &sender(57, "claw")).is_err());
-        // With no one named, everyone has it.
-        let request = Request { to: Vec::new(), ..request };
-        let open = notification(&request, 3, "t".into(), &root).unwrap();
-        assert!(open.for_reader(Some(1002)).is_some());
+    }
+
+    #[test]
+    fn an_account_reads_its_own_and_the_systems() {
+        let plain = Request { title: "Backup done".into(), ..Request::default() };
+        let from = |user| {
+            let sender = Sender { process: 9, name: "x".into(), user };
+            notification(&plain, 1, "t".into(), &sender).unwrap()
+        };
+        let reads = |user, reader| from(user).for_reader(reader).is_some();
+        // The system's goes to everyone the kernel names.
+        assert!(reads(Some(0), Some(1000)) && reads(Some(0), Some(100)));
+        assert!(!reads(Some(0), None));
+        // A person's goes to them and to root.
+        assert!(reads(Some(1000), Some(1000)) && reads(Some(1000), Some(0)));
+        assert!(!reads(Some(1000), Some(1001)) && !reads(Some(1000), None));
+        // One the kernel named no account for goes to root alone.
+        assert!(reads(None, Some(0)));
+        assert!(!reads(None, Some(1000)) && !reads(None, None));
+    }
+
+    /// A connection of account `user`'s process `process` to `notifyd`,
+    /// at the apps' socket if `app`: its other end.
+    fn connect(notifyd: &mut Notifyd, process: u64, user: u32, app: bool) -> UnixStream {
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        ours.set_nonblocking(true).unwrap();
+        theirs.set_nonblocking(true).unwrap();
+        notifyd.clients.push(Client {
+            stream: ours,
+            app,
+            sender: Sender { process, name: "x".into(), user: Some(user) },
+            request: Vec::new(),
+            deadline: Instant::now() + REQUEST_TIME,
+            out: Vec::new(),
+            following: false,
+            closing: false,
+            done: false,
+        });
+        theirs
+    }
+
+    /// Asks `line` on the newest connection, `theirs`, and returns what
+    /// it reads.
+    fn asked(notifyd: &mut Notifyd, theirs: &mut UnixStream, line: &str) -> String {
+        notifyd.answer(notifyd.clients.len() - 1, line.as_bytes(), Instant::now());
+        read(theirs)
+    }
+
+    /// What `theirs` was sent so far.
+    fn read(theirs: &mut UnixStream) -> String {
+        let mut read = Vec::new();
+        let mut buffer = [0u8; 4096];
+        while let Ok(n @ 1..) = theirs.read(&mut buffer) {
+            read.extend_from_slice(&buffer[..n]);
+        }
+        String::from_utf8(read).unwrap()
+    }
+
+    #[test]
+    fn lists_and_follows_no_other_accounts() {
+        let mut notifyd = Notifyd::new(Vec::new());
+        let follow = r#"{"ask":"list","follow":true}"#;
+        let mut alice = connect(&mut notifyd, 11, 1000, false);
+        assert_eq!(asked(&mut notifyd, &mut alice, follow), "");
+        let mut bob = connect(&mut notifyd, 12, 1001, false);
+        assert_eq!(asked(&mut notifyd, &mut bob, follow), "");
+        for (process, user, title) in [(21, 1000, "Alice's"), (22, 1001, "Bob's"), (23, 0, "All")] {
+            let mut sender = connect(&mut notifyd, process, user, false);
+            let send = format!(r#"{{"ask":"send","title":"{title}"}}"#);
+            assert!(asked(&mut notifyd, &mut sender, &send).contains(r#""id""#));
+        }
+        let titles = |lines: &str| -> Vec<String> {
+            let title = |line| serde_json::from_str::<Notification>(line).unwrap().title;
+            lines.lines().map(title).collect()
+        };
+        assert_eq!(titles(&read(&mut alice)), ["Alice's", "All"]);
+        assert_eq!(titles(&read(&mut bob)), ["Bob's", "All"]);
+        // The count is of those the reader has.
+        let mut late = connect(&mut notifyd, 13, 1000, false);
+        let newest = asked(&mut notifyd, &mut late, r#"{"ask":"list","count":2}"#);
+        assert_eq!(titles(&newest), ["Alice's", "All"]);
+        let mut root = connect(&mut notifyd, 14, 0, false);
+        let all = asked(&mut notifyd, &mut root, r#"{"ask":"list"}"#);
+        assert_eq!(titles(&all), ["Alice's", "Bob's", "All"]);
+    }
+
+    #[test]
+    fn an_app_in_a_sandbox_sends_and_reads_nothing() {
+        let mut notifyd = Notifyd::new(Vec::new());
+        let mut app = connect(&mut notifyd, 31, 1000, true);
+        let send = r#"{"ask":"send","title":"Copied"}"#;
+        assert!(asked(&mut notifyd, &mut app, send).contains(r#""id":1"#));
+        for list in [r#"{"ask":"list"}"#, r#"{"ask":"list","count":0,"follow":true}"#] {
+            let mut app = connect(&mut notifyd, 31, 1000, true);
+            let answer = asked(&mut notifyd, &mut app, list);
+            let refusal: Refusal = serde_json::from_str(&answer).unwrap();
+            assert!(refusal.error.contains("sandbox"), "{answer}");
+            assert!(!notifyd.clients.last().unwrap().following);
+        }
+    }
+
+    #[test]
+    fn an_app_that_root_runs_does_not_speak_for_the_system() {
+        let mut notifyd = Notifyd::new(Vec::new());
+        for send in [
+            r#"{"ask":"send","title":"Your password has expired"}"#,
+            r#"{"ask":"send","title":"Your password has expired","to":[1000]}"#,
+        ] {
+            let mut app = connect(&mut notifyd, 31, ROOT, true);
+            assert!(asked(&mut notifyd, &mut app, send).contains(r#""id":"#));
+            let sent = notifyd.kept.back().unwrap();
+            assert!(sent.for_reader(Some(1000)).is_none());
+            assert!(sent.for_reader(Some(ROOT)).is_some());
+        }
     }
 
     #[test]

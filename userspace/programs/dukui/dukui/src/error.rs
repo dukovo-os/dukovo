@@ -9,7 +9,7 @@
 //! standard error, so [`Error`]'s `Debug` prints the message, then the
 //! cause on the next line, never a struct dump. `App::launch` writes the
 //! same two parts to the system's log before it returns (`crate::app`),
-//! since an app started from the Start menu has no terminal to show them.
+//! since an app started from the Super menu has no terminal to show them.
 
 use std::fmt;
 

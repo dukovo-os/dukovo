@@ -456,7 +456,7 @@ impl Authd {
             && told.is_none_or(|(_, fewest)| minutes < fewest)
         {
             super::managing::notify(
-                Vec::new(),
+                vec![number],
                 format!("{}'s account ends at {}", user.name, util::local_time(end, "%H:%M")),
                 "Save your work: what runs for it ends then. An administrator can give it a new \
                  end date."

@@ -25,6 +25,15 @@ const INTERACTIVE: &[&str] = &[
     "telnet", "nc", "journal", "fg",
 ];
 
+/// The account a root shell's notification is addressed to: the one
+/// elevate opened the shell for, or root. What root sends to nobody in
+/// particular is the system's, which everyone reads (ADR 1210), and a
+/// command line may hold a secret.
+fn addressee() -> Option<u32> {
+    let asker = || std::env::var("SUDO_UID").ok()?.parse().ok();
+    (crate::sys::geteuid() == 0).then(|| asker().unwrap_or(0))
+}
+
 /// Whether `command` is worth a notification.
 pub fn worth_telling(command: &str) -> bool {
     let first = command
@@ -58,7 +67,13 @@ pub fn json(text: &str) -> String {
 }
 
 /// The request, as a line of JSON.
-pub fn request(command: &str, status: i32, millis: u64, terminal: Option<&str>) -> String {
+pub fn request(
+    command: &str,
+    status: i32,
+    millis: u64,
+    terminal: Option<&str>,
+    to: Option<u32>,
+) -> String {
     let shown: String = command.replace('\n', " ").chars().take(60).collect();
     let how =
         if status == 0 { "finished".to_string() } else { format!("failed with status {status}") };
@@ -75,6 +90,9 @@ pub fn request(command: &str, status: i32, millis: u64, terminal: Option<&str>) 
     if let Some(terminal) = terminal {
         line.push_str(&format!(",\"terminal\":{}", json(terminal)));
     }
+    if let Some(to) = to {
+        line.push_str(&format!(",\"to\":[{to}]"));
+    }
     line.push_str("}\n");
     line
 }
@@ -89,7 +107,8 @@ pub fn after_command(shell: &crate::shell::Shell, command: &str, status: i32, mi
     }
     let Ok(socket) = std::os::unix::net::UnixStream::connect(SOCKET) else { return };
     let Ok(mut socket) = Quiet::new(socket, std::time::Duration::from_millis(200)) else { return };
-    let _ = socket.write_all(request(command, status, millis, terminal().as_deref()).as_bytes());
+    let request = request(command, status, millis, terminal().as_deref(), addressee());
+    let _ = socket.write_all(request.as_bytes());
 }
 
 #[cfg(test)]
@@ -107,10 +126,12 @@ mod tests {
 
     #[test]
     fn the_request_is_a_line_of_json() {
-        let line = request("make \"all\"", 2, 95_000, Some("pts/1"));
+        let line = request("make \"all\"", 2, 95_000, Some("pts/1"), None);
         assert_eq!(
             line,
             "{\"ask\":\"send\",\"title\":\"make \\\"all\\\" failed with status 2\",\"body\":\"after 1m 35s on pts/1\",\"app\":\"nukesh\",\"terminal\":\"pts/1\"}\n"
         );
+        let line = request("mkfs /devices/sdb", 0, 95_000, None, Some(1000));
+        assert!(line.ends_with(",\"app\":\"nukesh\",\"to\":[1000]}\n"), "{line}");
     }
 }

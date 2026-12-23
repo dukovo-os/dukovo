@@ -229,7 +229,7 @@ fn place_words(place: Place) -> &'static str {
 /// waits for no other service: one that is not sent is said in the log.
 ///
 /// What tells that an account is managed names its readers, since every
-/// program may ask notifyd for what it keeps.
+/// account is sent what root addresses to none.
 pub(super) fn notify(to: Vec<u32>, title: String, body: String) {
     let sent = std::thread::Builder::new().name("notify".into()).spawn(move || {
         if let Err(fail) = notifyd::send_to("authd", &title, &body, Urgency::Normal, &to) {

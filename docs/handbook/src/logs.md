@@ -235,9 +235,11 @@ $ notify-send -a backup 'Backup done' 'All 3 disks are copied.'
 red, until you press a key. The name in front is the one the kernel
 gives, so a program cannot pass a notification off as another's; a
 name it gives itself with `-a` comes after it. `notifications` lists
-the last 64, and `notifications -f` follows them. The notifyd service
-keeps them in memory only, never on the disk or in the log, and
-refuses more than 10 in 10 seconds from one program.
+yours and the system's of the last 64, and `notifications -f` follows
+them. Nobody but root reads another account's, and a program in a
+sandbox reads none at all. The notifyd service keeps them in memory
+only, never on the disk or in the log, and refuses more than 10 in 10
+seconds from one program.
 
 ## When a service does not run
 

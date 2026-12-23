@@ -27,7 +27,7 @@ use sysapi::terminal::{self, Pty, WindowSize};
 use sysapi::{Pid, signal, system};
 
 use crate::term::Terminal;
-use crate::welcome;
+use crate::{descent, welcome};
 
 /// A session that ends sooner than this after it started ended at once.
 const QUICK: Duration = Duration::from_secs(2);
@@ -179,6 +179,11 @@ impl Console {
     pub fn session(&self) -> Option<Pid> {
         let session = terminal::session(self.master_fd()?).ok()?;
         (session > 0).then_some(session)
+    }
+
+    /// The account of whoever is signed in.
+    pub fn person(&self) -> Option<u32> {
+        descent::account_of(u64::try_from(self.session()?).ok()?)
     }
 
     /// Whether someone is signed in.
