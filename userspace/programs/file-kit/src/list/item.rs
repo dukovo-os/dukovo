@@ -1,0 +1,213 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! One thing in a folder, and what is known of it.
+//!
+//! The folder itself gives the names and what each is; that is there at
+//! once, for 100,000 files too. The size, the dates and who may use it take
+//! a call for each file and come after, as [`Facts`].
+
+use std::sync::Arc;
+
+use file_work::plan::{Item as Planned, Moment, Seen};
+
+use crate::kinds::{self, Kind};
+use crate::names::Name;
+
+/// What a folder says that a name in it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum What {
+    /// A file.
+    File,
+    /// A folder.
+    Folder,
+    /// A link to a file or a folder: [`Facts::leads`] says to which.
+    Link,
+    /// A socket, a pipe or a device, which holds nothing that could be
+    /// copied.
+    Special,
+}
+
+/// What the person may do with a file or a folder.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct May {
+    /// Whether they may open it, or look into a folder.
+    pub open: bool,
+    /// Whether they may change what is in it.
+    pub change: bool,
+}
+
+/// What is where a link leads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum There {
+    /// This.
+    Is(What),
+    /// Nothing.
+    Nothing,
+    /// It was not asked, so as not to wait for it: it is on another drive or
+    /// another computer.
+    NotAsked,
+}
+
+/// Where a link leads.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Leads {
+    /// The path the link holds, as it was written.
+    pub to: String,
+    /// What is there.
+    pub there: There,
+}
+
+/// What is known of a file once it was asked for.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Facts {
+    /// The size of a file. What a folder holds is [`Item::inside`].
+    pub size: u64,
+    /// What it takes on the drive.
+    pub on_drive: u64,
+    /// When its content was changed last.
+    pub modified: Moment,
+    /// When it was opened last, where the drive keeps that.
+    pub opened: Option<Moment>,
+    /// When it was made, where the drive keeps that.
+    pub made: Option<Moment>,
+    /// The type and the rights, as stat(2) gives them.
+    pub mode: u32,
+    /// The numbers of its owner and its group.
+    pub owner: (u32, u32),
+    /// What its owner is called, or the number of one who has no account
+    /// here.
+    pub owner_name: Arc<str>,
+    /// What the person may do with it.
+    pub may: May,
+    /// Whether an access list lets others at it whom its rights do not
+    /// name.
+    pub shared: bool,
+    /// Whether it was downloaded and is a program that nobody allowed to run
+    /// yet.
+    pub downloaded: bool,
+    /// Where a link leads.
+    pub leads: Option<Leads>,
+    /// What tells it from another file with its name, for work on it to
+    /// find the one that was meant. None in a folder that an administrator
+    /// let the person look at.
+    pub seen: Option<Seen>,
+}
+
+/// What a folder holds, with everything beneath it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Inside {
+    /// The bytes of its files.
+    pub bytes: u64,
+    /// How many files.
+    pub files: u64,
+    /// How many folders.
+    pub folders: u64,
+    /// How many folders could not be looked into.
+    pub closed: u64,
+    /// Whether that is all, or what was counted so far.
+    pub whole: bool,
+}
+
+/// What the Trash knows of something in it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InTrash {
+    /// Its path before, if the Trash says so.
+    pub from: Option<String>,
+    /// When it was put there.
+    pub deleted: Option<Moment>,
+    /// When it goes for good, if it does by itself.
+    pub goes: Option<Moment>,
+    /// The folder where its drive is attached, if it is not on the disk the
+    /// home is on.
+    pub drive: Option<String>,
+}
+
+/// One row of a folder. It is shared, never changed: a change to the file
+/// makes a new one.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Item {
+    /// What the row is known by, in the list, the selection and commands:
+    /// its name, or, in the Trash, its path there.
+    pub key: Name,
+    /// Its name. [`names::shown`](crate::names::shown) makes it safe to
+    /// show.
+    pub name: Name,
+    /// What it is.
+    pub what: What,
+    /// Its kind, as far as its name and [`Facts::mode`] tell.
+    pub kind: Kind,
+    /// Whether it is hidden: its name begins with a dot, or the folder's
+    /// `.hidden` file lists it.
+    pub hidden: bool,
+    /// The rest, once it was asked for.
+    pub facts: Option<Facts>,
+    /// What a folder holds, once somebody began to count.
+    pub inside: Option<Inside>,
+    /// What the Trash knows of it, in the Trash.
+    pub trashed: Option<Arc<InTrash>>,
+    /// The place of the name in the person's language.
+    pub(crate) sort_key: Arc<[u8]>,
+}
+
+impl Item {
+    /// Whether it is a folder or a link to one: what opens in the window.
+    #[must_use]
+    pub fn is_folder(&self) -> bool {
+        self.what == What::Folder || self.there() == Some(There::Is(What::Folder))
+    }
+
+    /// What is where a link leads.
+    #[must_use]
+    pub fn there(&self) -> Option<There> {
+        Some(self.facts.as_ref()?.leads.as_ref()?.there)
+    }
+
+    /// Whether it is a program or a script that may be run, so that a press
+    /// runs it. A picture on a stick has the right to be run too, and is
+    /// none.
+    #[must_use]
+    pub fn runs(&self) -> bool {
+        let may = self.facts.as_ref().is_some_and(|facts| facts.mode & kinds::RUNS != 0);
+        self.what == What::File && may && self.kind.is_run()
+    }
+
+    /// Its path in `folder`.
+    #[must_use]
+    pub fn path(&self, folder: &str) -> String {
+        if self.trashed.is_some() {
+            return self.key.to_string();
+        }
+        file_work::join(folder, &self.name)
+    }
+
+    /// The item of a plan for it, a row of `folder`, with where it goes for
+    /// work that makes something.
+    #[must_use]
+    pub fn planned(&self, folder: &str, to: Option<String>) -> Planned {
+        Planned {
+            path: self.path(folder),
+            to,
+            free: false,
+            seen: self.facts.as_ref().and_then(|facts| facts.seen),
+            into: None,
+        }
+    }
+
+    /// The size a row says: that of a file, or what a folder holds once it
+    /// was counted.
+    #[must_use]
+    pub fn size(&self) -> Option<u64> {
+        match self.what {
+            What::Folder => self.inside.filter(|inside| inside.whole).map(|inside| inside.bytes),
+            What::File => self.facts.as_ref().map(|facts| facts.size),
+            What::Link | What::Special => None,
+        }
+    }
+
+    /// The same with `facts`, and the kind that goes with them.
+    pub(crate) fn with_facts(&self, facts: Facts) -> Item {
+        let kind = kinds::of(&self.name, self.what, Some(&facts));
+        Item { kind, facts: Some(facts), ..self.clone() }
+    }
+}

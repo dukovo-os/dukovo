@@ -1,0 +1,592 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+### What Atlas, the desktop and Settings say of files, and the lines of their
+### menus.
+
+## Kinds of files
+
+file-kit-kind-folder = Folder
+file-kit-kind-link-to-folder = Link to a folder
+file-kit-kind-link = Link
+file-kit-kind-broken-link = Link that leads nowhere
+file-kit-kind-text = Text document
+file-kit-kind-markdown = Markdown document
+file-kit-kind-rich-text = Rich text document
+file-kit-kind-log = Log
+file-kit-kind-settings = Settings file
+file-kit-kind-toml = TOML file
+file-kit-kind-yaml = YAML file
+file-kit-kind-json = JSON file
+file-kit-kind-xml = XML file
+file-kit-kind-html = Web page
+file-kit-kind-css = Style sheet
+file-kit-kind-script = Shell script
+file-kit-kind-python = Python script
+file-kit-kind-java-script = JavaScript file
+file-kit-kind-type-script = TypeScript file
+file-kit-kind-c = C source
+file-kit-kind-header = C header
+file-kit-kind-cpp = C++ source
+file-kit-kind-rust = Rust source
+file-kit-kind-go = Go source
+file-kit-kind-java = Java source
+file-kit-kind-kotlin = Kotlin source
+file-kit-kind-swift = Swift source
+file-kit-kind-lua = Lua script
+file-kit-kind-php = PHP script
+file-kit-kind-ruby = Ruby script
+file-kit-kind-sql = SQL file
+file-kit-kind-patch = Patch
+file-kit-kind-pdf = PDF document
+file-kit-kind-document = Document
+file-kit-kind-spreadsheet = Spreadsheet
+file-kit-kind-presentation = Presentation
+file-kit-kind-book = Book
+file-kit-kind-mail = Email message
+file-kit-kind-calendar = Calendar
+file-kit-kind-contact = Contact
+file-kit-kind-jpeg = JPEG picture
+file-kit-kind-png = PNG picture
+file-kit-kind-gif = GIF picture
+file-kit-kind-webp = WebP picture
+file-kit-kind-avif = AVIF picture
+file-kit-kind-heic = HEIC picture
+file-kit-kind-jpeg-xl = JPEG XL picture
+file-kit-kind-tiff = TIFF picture
+file-kit-kind-bitmap = Bitmap picture
+file-kit-kind-icon = Icon
+file-kit-kind-svg = SVG drawing
+file-kit-kind-raw-picture = Raw picture
+file-kit-kind-layered = Picture with layers
+file-kit-kind-mp3 = MP3 song
+file-kit-kind-flac = FLAC song
+file-kit-kind-ogg = Ogg song
+file-kit-kind-aac = AAC song
+file-kit-kind-wave = WAV sound
+file-kit-kind-midi = MIDI song
+file-kit-kind-playlist = Playlist
+file-kit-kind-mp4 = MP4 video
+file-kit-kind-matroska = Matroska video
+file-kit-kind-webm = WebM video
+file-kit-kind-quick-time = QuickTime video
+file-kit-kind-video = Video
+file-kit-kind-zip = ZIP archive
+file-kit-kind-tar = TAR archive
+file-kit-kind-seven-zip = 7-Zip archive
+file-kit-kind-rar = RAR archive
+file-kit-kind-compressed = Compressed file
+file-kit-kind-disk-image = Disk image
+file-kit-kind-virtual-disk = Virtual disk
+file-kit-kind-program = Program
+file-kit-kind-library = Shared library
+file-kit-kind-wasm = WebAssembly module
+file-kit-kind-windows-program = Windows program
+file-kit-kind-linux-program = Linux program
+file-kit-kind-linux-package = Linux package
+file-kit-kind-java-program = Java program
+file-kit-kind-font = Font
+file-kit-kind-database = Database
+file-kit-kind-certificate = Certificate
+file-kit-kind-key = Key or signature
+file-kit-kind-torrent = Torrent
+# A file whose ending is not one of the above: "RAW2 file".
+file-kit-kind-ending = { $ending } file
+file-kit-kind-file = File
+file-kit-kind-special = Special file
+
+## The lines of menus.
+file-kit-line-new-window = New window
+file-kit-line-new-tab = New tab
+file-kit-line-close-tab = Close
+file-kit-line-close-others = Close the others
+file-kit-line-reopen = Reopen
+file-kit-line-next-tab = Next tab
+file-kit-line-tab-before = The tab before
+file-kit-line-pin-tab = Pin
+file-kit-line-duplicate-tab = Duplicate
+file-kit-line-tab-to-window = Move to a new window
+file-kit-line-tab-beside = Put beside this one
+file-kit-line-back = Back
+file-kit-line-forward = Forward
+file-kit-line-up = The folder above
+file-kit-line-home = Home
+file-kit-line-edit-path = Edit the path
+file-kit-line-search = Search
+file-kit-line-open = Open
+file-kit-line-open-in-tab = Open in a new tab
+file-kit-line-open-in-window = Open in a new window
+file-kit-line-open-beside = Open on the other side
+file-kit-line-open-its-folder = Open its folder
+file-kit-line-open-in-terminal = Open in Terminal
+file-kit-line-run = Run…
+file-kit-line-look-inside = Look inside
+file-kit-line-uninstall = Uninstall…
+file-kit-line-show-target = Show what it points to
+file-kit-line-point-elsewhere = Point it elsewhere…
+file-kit-line-cut = Cut
+file-kit-line-copy = Copy
+file-kit-line-paste = Paste
+file-kit-line-paste-into = Paste into it
+file-kit-line-paste-link = Paste as a link
+file-kit-line-copy-to = Choose a folder…
+file-kit-line-move-to = Choose a folder…
+file-kit-line-copy-beside = Copy to the other side
+file-kit-line-move-beside = Move to the other side
+file-kit-line-duplicate = Duplicate
+file-kit-line-make-link = Make a link
+file-kit-line-new-folder = Folder
+file-kit-line-new-folder-with-these = New folder with these
+file-kit-line-use-as-template = Use as a template
+file-kit-line-open-templates = Open the templates folder
+file-kit-line-trash = Move to the Trash
+file-kit-line-delete-for-good = Delete for good…
+file-kit-line-put-back = Put back
+file-kit-line-put-back-to = Put back to…
+file-kit-line-empty-trash = Empty the Trash…
+file-kit-line-select-all = Select all
+file-kit-line-select-others = Choose the others
+file-kit-line-select-by-name = Choose by name…
+file-kit-line-larger = Larger
+file-kit-line-smaller = Smaller
+file-kit-line-usual-size = The usual size
+file-kit-line-show-hidden = Hidden files
+file-kit-line-view-for-all = Use this view for every folder
+file-kit-line-fit-column = Fit this one
+file-kit-line-fit-columns = Fit all
+file-kit-line-columns-back = Put the columns back
+file-kit-line-sidebar = Sidebar
+file-kit-line-details = Details
+file-kit-line-two-sides = Two folders side by side
+file-kit-line-other-side = The other side
+file-kit-line-full-screen = Full screen
+file-kit-line-read-again = Read again
+file-kit-line-show-menu = Menu
+file-kit-line-add-favorite = Add to Favorites
+file-kit-line-remove-favorite = Remove from Favorites
+file-kit-line-rename-here = Rename here
+file-kit-line-hide-from-sidebar = Hide from the sidebar
+file-kit-line-eject = Eject
+file-kit-line-unlock = Unlock…
+file-kit-line-rename-drive = Rename the drive…
+file-kit-line-what-uses-space = See what uses space
+file-kit-line-properties = Properties
+file-kit-line-folder-properties = Properties of this folder
+file-kit-line-edit-menu = Edit this menu…
+file-kit-line-show-work = Show running work
+file-kit-line-settings = Atlas settings
+file-kit-line-every-key = Every key
+file-kit-line-find-command = Find a command…
+file-kit-line-handbook = Your files
+file-kit-line-drop-copy = Copy here
+file-kit-line-drop-move = Move here
+file-kit-line-drop-link = Link here
+file-kit-line-never-mind = Never mind
+file-kit-line-undo = Undo
+file-kit-line-redo = Redo
+file-kit-line-rename = { $count ->
+    [0] Rename
+    [1] Rename
+   *[other] Rename { $count } items…
+}
+file-kit-line-copy-path = { $count ->
+    [0] Copy path
+    [1] Copy path
+   *[other] Copy paths
+}
+file-kit-line-first-to-last = From the first
+file-kit-line-last-to-first = From the last
+file-kit-line-text-document = Text document
+file-kit-line-markdown-document = Markdown document
+file-kit-line-new-file = File
+file-kit-line-more = More
+file-kit-line-view = View
+file-kit-line-sort = Sort
+file-kit-line-group = Group
+file-kit-line-new = New
+file-kit-line-panes = Panes
+file-kit-line-organize = Organize
+file-kit-line-share = Share
+file-kit-line-pinned = Pinned
+file-kit-line-recent = Recent folders
+file-kit-look-extra-large = Extra large icons
+file-kit-look-large = Large icons
+file-kit-look-medium = Medium icons
+file-kit-look-small = Small icons
+file-kit-look-list = List
+file-kit-look-details = Details
+file-kit-look-tiles = Tiles
+file-kit-look-content = Content
+file-kit-look-columns = Columns
+file-kit-groups-no = No groups
+file-kit-groups-name = By name
+file-kit-groups-kind = By kind
+file-kit-groups-day = By day
+file-kit-groups-size = By size
+
+## Why a line cannot be used now.
+file-kit-cannot-undo = There is nothing to undo
+file-kit-cannot-redo = There is nothing to do again
+file-kit-cannot-reopen = No tab was closed
+file-kit-cannot-choose = There is nothing here to choose
+file-kit-cannot-empty = The Trash is empty
+file-kit-cannot-paste = No files were cut or copied
+file-kit-cannot-with-nothing = Nothing is chosen
+file-kit-cannot-looking = You are only looking here, as administrator
+file-kit-cannot-here = Nothing can be put here
+
+## Sizes, whose number is written before the unit.
+file-kit-size-kb = { $value } KB
+file-kit-size-mb = { $value } MB
+file-kit-size-gb = { $value } GB
+file-kit-size-tb = { $value } TB
+file-kit-size-pb = { $value } PB
+file-kit-size-kib = { $value } KiB
+file-kit-size-mib = { $value } MiB
+file-kit-size-gib = { $value } GiB
+file-kit-size-tib = { $value } TiB
+file-kit-size-pib = { $value } PiB
+file-kit-size-and-bytes = { $size } ({ $bytes } bytes)
+
+## Dates.
+file-kit-when-today = Today, { $time }
+file-kit-when-yesterday = Yesterday, { $time }
+file-kit-today = Today
+file-kit-yesterday = Yesterday
+file-kit-when-in-full = { $date }, { $time }
+
+## What a screen reader says of a row, its parts joined one by one.
+file-kit-read-changed = changed { $when }
+file-kit-read-and = { $before }, { $next }
+
+## Places.
+file-kit-place-main-disk = Main disk
+file-kit-place-home = Home
+file-kit-place-documents = Documents
+file-kit-place-downloads = Downloads
+file-kit-place-desktop = Desktop
+file-kit-place-development = Development
+file-kit-place-music = Music
+file-kit-place-pictures = Pictures
+file-kit-place-videos = Videos
+file-kit-place-applications = Applications
+file-kit-place-shared = Shared
+file-kit-place-system = System
+file-kit-place-users = Users
+file-kit-place-snapshots = Snapshots
+file-kit-place-volumes = Drives
+file-kit-place-processes = Processes
+file-kit-place-devices = Devices
+file-kit-place-computer = Computer
+file-kit-place-trash = Trash
+file-kit-place-applications-line = Apps for everyone
+file-kit-place-shared-line = Files that people and services share
+file-kit-place-system-line = Dukovo itself
+file-kit-place-users-line = Each person's own files
+file-kit-place-snapshots-line = The disk as it was earlier
+file-kit-place-volumes-line = The drives that are plugged in
+file-kit-place-processes-line = What is running, shown as files
+file-kit-place-devices-line = The parts of this computer, shown as files
+
+## Marks on an icon.
+file-kit-mark-link = A link
+file-kit-mark-closed = You may not open it
+file-kit-mark-downloaded = Downloaded, and not allowed to run yet
+file-kit-mark-locked = You may not change it
+file-kit-mark-shared = Shared with others
+
+## Columns.
+file-kit-column-name = Name
+file-kit-column-changed = Changed
+file-kit-column-kind = Kind
+file-kit-column-size = Size
+file-kit-column-made = Made
+file-kit-column-opened = Opened
+file-kit-column-owner = Owner
+file-kit-column-rights = Rights
+file-kit-column-ending = Ending
+file-kit-column-deleted = Deleted
+file-kit-column-from = From
+file-kit-column-goes = Goes on
+
+## The headings of groups.
+file-kit-group-all = All
+file-kit-group-digits = 0 to 9
+file-kit-group-signs = Other signs
+file-kit-group-later = Later than today
+file-kit-group-this-month = Earlier this month
+file-kit-group-size-empty = Empty
+file-kit-group-size-tiny = Up to 100 KB
+file-kit-group-size-small = 100 KB to 1 MB
+file-kit-group-size-medium = 1 MB to 100 MB
+file-kit-group-size-large = 100 MB to 1 GB
+file-kit-group-size-huge = More than 1 GB
+file-kit-group-folders = Folders
+file-kit-group-unknown = Not known
+
+## What runs, as the window of running work says it
+
+file-kit-doing-back = Undo: { $what }
+file-kit-doing-copy-from = { $count ->
+    [1] Copying { $name } from { $from } to { $to }
+   *[other] Copying { $count } items from { $from } to { $to }
+}
+file-kit-doing-copy = { $count ->
+    [1] Copying { $name } to { $to }
+   *[other] Copying { $count } items to { $to }
+}
+file-kit-doing-move-from = { $count ->
+    [1] Moving { $name } from { $from } to { $to }
+   *[other] Moving { $count } items from { $from } to { $to }
+}
+file-kit-doing-move = { $count ->
+    [1] Moving { $name } to { $to }
+   *[other] Moving { $count } items to { $to }
+}
+file-kit-doing-link = { $count ->
+    [1] Linking { $name } in { $to }
+   *[other] Linking { $count } items in { $to }
+}
+file-kit-doing-rename = { $count ->
+    [1] Renaming { $name }
+   *[other] Renaming { $count } items
+}
+file-kit-doing-trash = { $count ->
+    [1] Moving { $name } to the Trash
+   *[other] Moving { $count } items to the Trash
+}
+file-kit-doing-put-back = { $count ->
+    [1] Putting back { $name }
+   *[other] Putting back { $count } items
+}
+file-kit-doing-delete = { $count ->
+    [1] Deleting { $name }
+   *[other] Deleting { $count } items
+}
+file-kit-doing-make-folder = { $count ->
+    [1] Making the folder { $name }
+   *[other] Making { $count } folders
+}
+file-kit-doing-make-file = { $count ->
+    [1] Making { $name }
+   *[other] Making { $count } files
+}
+file-kit-doing-rights = { $count ->
+    [1] Changing who may use { $name }
+   *[other] Changing who may use { $count } items
+}
+file-kit-doing-empty = Emptying the Trash
+file-kit-doing-undo = Undoing
+file-kit-doing-look = Looking into { $name }
+
+## What Undo and Redo name, after "Undo": "moving 3 items"
+
+file-kit-act-copy = { $count ->
+    [1] copying { $name }
+   *[other] copying { $count } items
+}
+file-kit-act-move = { $count ->
+    [1] moving { $name }
+   *[other] moving { $count } items
+}
+file-kit-act-link = { $count ->
+    [1] linking { $name }
+   *[other] linking { $count } items
+}
+file-kit-act-rename = { $count ->
+    [1] renaming { $name }
+   *[other] renaming { $count } items
+}
+file-kit-act-trash = { $count ->
+    [1] moving { $name } to the Trash
+   *[other] moving { $count } items to the Trash
+}
+file-kit-act-put-back = { $count ->
+    [1] putting back { $name }
+   *[other] putting back { $count } items
+}
+file-kit-act-delete = { $count ->
+    [1] deleting { $name }
+   *[other] deleting { $count } items
+}
+file-kit-act-make-folder = the new folder { $name }
+file-kit-act-make-file = the new file { $name }
+file-kit-act-rights = { $count ->
+    [1] changing who may use { $name }
+   *[other] changing who may use { $count } items
+}
+file-kit-act-last = the last change
+file-kit-undo = Undo { $what }
+file-kit-redo = Redo { $what }
+
+## What was done, in the bar at the bottom and in notices
+
+file-kit-done-copy = { $count ->
+    [1] { $name } copied to { $to }
+   *[other] { $count } items copied to { $to }
+}
+file-kit-done-move = { $count ->
+    [1] { $name } moved to { $to }
+   *[other] { $count } items moved to { $to }
+}
+file-kit-done-link = { $count ->
+    [1] { $name } linked in { $to }
+   *[other] { $count } items linked in { $to }
+}
+file-kit-done-rename = { $count ->
+    [1] { $name } renamed
+   *[other] { $count } items renamed
+}
+file-kit-done-trash = { $count ->
+    [1] { $name } moved to the Trash
+   *[other] { $count } items moved to the Trash
+}
+file-kit-done-put-back = { $count ->
+    [1] { $name } put back
+   *[other] { $count } items put back
+}
+file-kit-done-delete = { $count ->
+    [1] { $name } deleted for good
+   *[other] { $count } items deleted for good
+}
+file-kit-done-make = { $count ->
+    [1] { $name } made
+   *[other] { $count } items made
+}
+file-kit-done-rights = { $count ->
+    [1] Who may use { $name } was changed
+   *[other] Who may use { $count } items was changed
+}
+file-kit-done-empty = The Trash is empty
+file-kit-done-undo = Undone
+
+## How long work takes yet
+
+file-kit-left-few = A few seconds left
+file-kit-left-seconds = About { $count } seconds left
+file-kit-left-minutes = { $count ->
+    [1] About a minute left
+   *[other] About { $count } minutes left
+}
+file-kit-left-hours = { $count ->
+    [1] About an hour left
+   *[other] About { $count } hours left
+}
+
+## How work stands
+
+file-kit-state-waiting = Waits for the work above
+file-kit-state-running = Working
+file-kit-state-stopping = Stopping
+file-kit-state-paused = Paused
+file-kit-state-before = Has to be answered before it starts
+file-kit-state-clashes = { $count ->
+    [1] A name is in use there already
+   *[other] { $count } names are in use there already
+}
+file-kit-state-asking = Waits for an administrator
+file-kit-held-full = { $drive } is full. Make room on it, then try again
+file-kit-held-drive-gone = { $drive } was taken out. Plug it in again to go on
+file-kit-held-server-again = { $drive } does not answer. It is tried again by itself
+file-kit-held-server-gone = { $drive } does not answer
+file-kit-held-denied = You may not do this without an administrator
+file-kit-held-read-only = { $drive } can only be read
+file-kit-held-other = It cannot go on: { $why }
+
+## How work ended. $left is a sentence of its own
+
+file-kit-ended-stopped = Stopped after { $done } of { $of }
+file-kit-ended-checked = { $done } and checked
+file-kit-ended-some-checked = { $done }, { $count } of them checked
+file-kit-ended-some-copied = { $done } of { $of } copied. { $left }
+file-kit-ended-some-moved = { $done } of { $of } moved. { $left }
+file-kit-ended-some-deleted = { $done } of { $of } deleted. { $left }
+file-kit-ended-some-done = { $done } of { $of } done. { $left }
+file-kit-left-out = { $count ->
+    [1] One was left out
+   *[other] { $count } were left out
+}
+file-kit-left-out-unreadable = { $count ->
+    [1] One could not be read
+   *[other] { $count } could not be read
+}
+file-kit-left-out-denied = { $count ->
+    [1] One is not yours to change
+   *[other] { $count } are not yours to change
+}
+file-kit-left-out-missing = { $count ->
+    [1] One was gone already
+   *[other] { $count } were gone already
+}
+file-kit-left-out-changed = { $count ->
+    [1] One was changed since and stays
+   *[other] { $count } were changed since and stay
+}
+file-kit-left-out-in-use = { $count ->
+    [1] One is in use
+   *[other] { $count } are in use
+}
+file-kit-cut-off = { $what } was cut off after { $done }
+
+## Why something was left out, after its name
+
+file-kit-why-denied = It is not yours to change
+file-kit-why-missing = It is not there any more
+file-kit-why-unreadable = It cannot be read. The drive may be failing
+file-kit-why-full = There is no room
+file-kit-why-read-only = It can only be read there
+file-kit-why-name = Its name cannot be used there
+file-kit-why-too-large = It is too large for that drive
+file-kit-why-in-use = A program is using it
+file-kit-why-changed = It was changed since
+file-kit-why-taken = The name is in use there
+file-kit-why-special = It is no file that can be copied
+file-kit-why-other-drive = It is on another drive
+file-kit-why-into-itself = A folder cannot go into itself
+file-kit-why-no-links = That drive cannot hold links
+file-kit-why-no-trash = That drive has no Trash
+file-kit-why-too-deep = Its path is too long
+file-kit-why-differs = What was written is not what was read. The drive may be failing
+file-kit-why-drive-gone = The drive was taken out
+file-kit-why-server-gone = The other computer does not answer
+file-kit-why-other = { $words }
+
+## Why something cannot be moved, renamed or deleted by hand
+
+file-kit-kept-system = This belongs to Dukovo. Changing it by hand could stop the computer from starting
+file-kit-kept-app = This belongs to an app. It goes when the app is uninstalled
+file-kit-kept-home = This is your home folder
+file-kit-kept-home-folder = Apps look for this folder, so it stays
+
+## Why docd did not take what it was asked
+
+file-kit-refused-not-last = Something else was done since
+file-kit-refused-not-allowed = An administrator did not allow it
+file-kit-refused-no-job = This work is over
+file-kit-refused-too-much = That is too much at once
+file-kit-refused-no-service = The file service does not answer
+
+## What stands in the way before work starts
+
+file-kit-limit-room = This needs { $needs } and { $drive } has { $has } free
+file-kit-limit-too-large = { $count ->
+    [1] { $name } has { $size }, which is too large for { $drive }
+   *[other] { $count } files are too large for { $drive }. The first is { $name } with { $size }
+}
+file-kit-limit-renamed = { $count ->
+    [1] { $name } cannot have that name on { $drive }. It would be { $instead }
+   *[other] { $count } names cannot be used on { $drive }. { $name } would be { $instead }
+}
+file-kit-delete-question = { $count ->
+    [1] Delete { $name } for good?
+   *[other] Delete { $count } items for good?
+}
+
+## What a drop does, beside the pointer
+
+file-kit-drop-into-itself = A folder cannot go into itself
+file-kit-drop-trash = Move to the Trash
+file-kit-drop-move = Move to { $to }
+file-kit-drop-copy = Copy to { $to }
+file-kit-drop-link = Link in { $to }
+file-kit-drop-ask = Drop to choose what to do in { $to }

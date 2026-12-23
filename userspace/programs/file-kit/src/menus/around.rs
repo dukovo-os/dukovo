@@ -1,0 +1,267 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! What is around when a menu opens, and what each line says and allows
+//! there.
+
+use std::sync::Arc;
+
+use dukui::{Text, t};
+use file_work::ask::Doing;
+use file_work::places::{Keeper, closed, in_the_way, keeper};
+use file_work::plan::{Act, Item as Planned};
+
+use super::templates::Template;
+use super::{Does, Line, Part, Ticked, groups_words, look_words, plain_words};
+use crate::list::Item;
+use crate::places::{Places, Where};
+use crate::settings::{Favorite, PLACES_MOST};
+use crate::views::View;
+use crate::work::words;
+
+/// A folder that files can be sent to from a menu: a drive, a favorite, one
+/// of the folders used last.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Goal {
+    /// Its path.
+    pub path: String,
+    /// Its words.
+    pub words: Text,
+}
+
+/// What is around when a menu opens.
+#[derive(Clone, Debug)]
+pub struct Around<'a> {
+    /// The names of the folders.
+    pub places: &'a Places,
+    /// Where the window is.
+    pub at: &'a Where,
+    /// How the folder is shown.
+    pub view: &'a View,
+    /// The rows that are chosen, or the one that was pressed.
+    pub chosen: &'a [Arc<Item>],
+    /// How many rows there are.
+    pub rows: usize,
+    /// How many files the clipboard holds.
+    pub pasting: usize,
+    /// What Undo undoes and Redo does again, as docd tells it.
+    pub undo: Option<&'a Doing>,
+    /// What Redo does again.
+    pub redo: Option<&'a Doing>,
+    /// Whether hidden files are shown.
+    pub hidden: bool,
+    /// Whether two folders are side by side.
+    pub two_sides: bool,
+    /// Whether the sidebar shows.
+    pub sidebar: bool,
+    /// Whether the pane with details shows.
+    pub details: bool,
+    /// Whether a tab was closed that can be opened again.
+    pub closed_tabs: bool,
+    /// The favorites.
+    pub favorites: &'a [Favorite],
+    /// Where Copy to and Move to offer to go.
+    pub goals: &'a [Goal],
+    /// The templates of New.
+    pub templates: &'a [Template],
+}
+
+impl<'a> Around<'a> {
+    /// A window at `at` that shows its folder as `view`, with nothing else
+    /// around.
+    #[must_use]
+    pub fn new(places: &'a Places, at: &'a Where, view: &'a View) -> Around<'a> {
+        Around {
+            places,
+            at,
+            view,
+            chosen: &[],
+            rows: 0,
+            pasting: 0,
+            undo: None,
+            redo: None,
+            hidden: false,
+            two_sides: false,
+            sidebar: true,
+            details: true,
+            closed_tabs: false,
+            favorites: &[],
+            goals: &[],
+            templates: &[],
+        }
+    }
+
+    /// The path of the folder shown, if it is one the person may work in.
+    pub(super) fn folder(&self) -> Option<&'a str> {
+        match self.at {
+            Where::Folder(path) => Some(path),
+            Where::Administrator(_) | Where::Computer | Where::Trash => None,
+        }
+    }
+
+    /// The paths of what is chosen.
+    pub(super) fn paths(&self) -> impl Iterator<Item = String> + '_ {
+        let folder = match self.at {
+            Where::Folder(path) | Where::Administrator(path) => path.as_str(),
+            // A row of these is known by its whole path.
+            Where::Computer | Where::Trash => "/",
+        };
+        self.chosen.iter().map(move |item| item.path(folder))
+    }
+
+    /// Whether the one thing that is chosen is an installed app.
+    pub(super) fn is_app(&self) -> bool {
+        let [item] = self.chosen else { return false };
+        let home = self.places.home();
+        let is_of_app = |path: String| {
+            keeper(&path, home) == Some(Keeper::App)
+                && self.folder().is_some_and(|folder| {
+                    folder == "/applications" || folder == file_work::join(home, "applications")
+                })
+        };
+        item.is_folder() && self.paths().next().is_some_and(is_of_app)
+    }
+
+    /// Whether what is chosen is a favorite, for one thing.
+    pub(super) fn is_favorite(&self) -> bool {
+        let Some(path) = self.paths().next() else { return false };
+        self.favorites.iter().any(|favorite| favorite.path == path)
+    }
+
+    /// The line that does `does`, as it stands here.
+    #[must_use]
+    pub fn line(&self, does: Does) -> Line {
+        Line {
+            words: self.words(&does),
+            icon: does.icon(),
+            ticked: self.ticked(&does),
+            refusal: self.refusal(&does),
+            does,
+        }
+    }
+
+    pub(super) fn part(&self, does: Does) -> Part {
+        Part::Line(self.line(does))
+    }
+
+    fn ticked(&self, does: &Does) -> Option<Ticked> {
+        let order = self.view.order;
+        Some(match does {
+            Does::Look(look) => Ticked::Dot(self.view.look == *look),
+            Does::Sort(column) => Ticked::Dot(order.by == *column),
+            Does::Down(down) => Ticked::Dot(order.down == *down),
+            Does::Group(groups) => Ticked::Dot(order.groups == *groups),
+            Does::ShowColumn(column) => Ticked::Tick(self.view.columns.contains(column)),
+            Does::ShowHidden => Ticked::Tick(self.hidden),
+            Does::TwoSides => Ticked::Tick(self.two_sides),
+            Does::Sidebar => Ticked::Tick(self.sidebar),
+            Does::Details => Ticked::Tick(self.details),
+            _ => return None,
+        })
+    }
+
+    /// Why `does` cannot be done now, in words for a tip.
+    #[must_use]
+    pub fn refusal(&self, does: &Does) -> Option<Text> {
+        match does {
+            Does::Undo if self.undo.is_none() => Some(t!("file-kit-cannot-undo")),
+            Does::Redo if self.redo.is_none() => Some(t!("file-kit-cannot-redo")),
+            Does::Reopen if !self.closed_tabs => Some(t!("file-kit-cannot-reopen")),
+            Does::SelectAll | Does::SelectOthers | Does::SelectByName if self.rows == 0 => {
+                Some(t!("file-kit-cannot-choose"))
+            }
+            Does::EmptyTrash if *self.at == Where::Trash && self.rows == 0 => {
+                Some(t!("file-kit-cannot-empty"))
+            }
+            Does::Paste | Does::PasteInto | Does::PasteLink if self.pasting == 0 => {
+                Some(t!("file-kit-cannot-paste"))
+            }
+            Does::Paste | Does::PasteLink | Does::NewFolder | Does::NewFrom(_) => self.shut_here(),
+            Does::PasteInto => self.paths().find_map(|path| self.shut(&path)),
+            _ => self.refusal_for_chosen(does),
+        }
+    }
+
+    /// The part of [`Around::refusal`] for what is done with files.
+    fn refusal_for_chosen(&self, does: &Does) -> Option<Text> {
+        let act = match does {
+            Does::Cut | Does::MoveTo | Does::MoveInto(_) | Does::MoveBeside | Does::Trash => {
+                Act::Move
+            }
+            Does::NewFolderWithThese => Act::Move,
+            Does::DeleteForGood => Act::Delete,
+            Does::Rename => Act::Rename,
+            Does::Copy | Does::CopyTo | Does::CopyInto(_) | Does::CopyBeside => Act::Copy,
+            Does::Duplicate | Does::MakeLink | Does::UseAsTemplate => Act::Copy,
+            Does::PutBack | Does::PutBackTo => Act::PutBack,
+            Does::CopyPath | Does::Open => Act::Look,
+            _ => return None,
+        };
+        if self.chosen.is_empty() {
+            return Some(t!("file-kit-cannot-with-nothing"));
+        }
+        let looks_only = matches!(act, Act::Look);
+        if matches!(self.at, Where::Administrator(_)) && !looks_only {
+            return Some(t!("file-kit-cannot-looking"));
+        }
+        // What is in the Trash has a place of docd's own.
+        if *self.at == Where::Trash {
+            return None;
+        }
+        let beside = matches!(does, Does::Duplicate | Does::MakeLink | Does::NewFolderWithThese);
+        if beside && let Some(why) = self.shut_here() {
+            return Some(why);
+        }
+        let home = self.places.home();
+        self.paths().find_map(|path| in_the_way(&act, &Planned::new(path), home)).map(words::kept)
+    }
+
+    /// Why nothing can be put into the folder shown.
+    fn shut_here(&self) -> Option<Text> {
+        match self.at {
+            Where::Folder(path) => self.shut(path),
+            Where::Administrator(_) => Some(t!("file-kit-cannot-looking")),
+            Where::Computer | Where::Trash => Some(t!("file-kit-cannot-here")),
+        }
+    }
+
+    fn shut(&self, folder: &str) -> Option<Text> {
+        closed(folder, self.places.home()).map(words::kept)
+    }
+
+    /// The words of the line that does `does`.
+    fn words(&self, does: &Does) -> Text {
+        let count = self.chosen.len();
+        match does {
+            Does::Undo => self.undo.map_or_else(|| t!("file-kit-line-undo"), words::undo),
+            Does::Redo => self.redo.map_or_else(|| t!("file-kit-line-redo"), words::redo),
+            Does::Rename => t!("file-kit-line-rename", count = count),
+            Does::CopyPath => t!("file-kit-line-copy-path", count = count),
+            Does::CopyInto(path) | Does::MoveInto(path) => self.goal(path),
+            Does::Go(path) => self.places.words(path),
+            Does::NewFrom(path) => self.template(path),
+            Does::Look(look) => look_words(*look),
+            Does::Sort(column) | Does::ShowColumn(column) => column.words(),
+            Does::Down(false) => t!("file-kit-line-first-to-last"),
+            Does::Down(true) => t!("file-kit-line-last-to-first"),
+            Does::Group(groups) => groups_words(*groups),
+            _ => plain_words(does),
+        }
+    }
+
+    /// The words of the folder `path` as a goal of Copy to and Move to.
+    fn goal(&self, path: &str) -> Text {
+        let goal = self.goals.iter().find(|goal| goal.path == path);
+        goal.map_or_else(|| self.places.words(path), |goal| goal.words.clone())
+    }
+
+    fn template(&self, path: &str) -> Text {
+        let template = self.templates.iter().find(|template| template.path == path);
+        template.map_or_else(|| t!("file-kit-line-new-file"), Template::words)
+    }
+
+    /// Whether one more favorite fits into the sidebar.
+    pub(super) fn has_room_for_favorite(&self) -> bool {
+        self.favorites.len() < PLACES_MOST
+    }
+}

@@ -1,0 +1,182 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The client of docd(8), the service that does a person's work on files,
+//! and the words for that work.
+//!
+//! A program has one [`Docd`], and hands copies of it to whoever needs one:
+//! they share a connection, which is made when something is first asked and
+//! again when docd ended. A request gives a [`Told`], a stream of what docd
+//! answers:
+//!
+//! ```ignore
+//! let copies = chosen.map(|item| item.planned(folder, Some(join(to, &item.name))));
+//! cx.stream(self.docd.act(Act::Copy, copies.collect()), Command::Copied);
+//! ```
+//!
+//! What is done within half a second gives one [`Step::Ended`]; what takes
+//! longer gives its job's number first. A window that goes away in between stops
+//! nothing. The list of all jobs ([`Docd::jobs`], [`Jobs`]) and what can be
+//! undone ([`Docd::back`]) are followed the same way, once for a program.
+//!
+//! When nothing that is asked is done, `log docd` says what docd made of it.
+
+mod client;
+pub mod jobs;
+mod thread;
+pub mod words;
+
+use std::path::PathBuf;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::task::{Context, Poll};
+
+use file_work::ask::{Ask, Back, End, Items, Refusal, Say, Saying, Trashed, Work};
+use file_work::plan::{Act, Item};
+use file_work::said::{Clash, Entry, Left};
+use futures_core::Stream;
+use tokio::sync::mpsc::UnboundedReceiver;
+
+pub(crate) use client::NoLook;
+use client::{Client, Dropped};
+pub use jobs::{Jobs, JobsNews};
+
+/// One answer to work that was asked for.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Step {
+    /// It is in the list of jobs under this number: it was not done within
+    /// half a second, it waits for an answer, or it left something out.
+    Job(u64),
+    /// It ended, and this is how. Nothing follows.
+    Ended(Box<End>),
+    /// It was not done. Nothing follows.
+    Refused(Refusal),
+    /// docd ended before the work did. Nothing follows: the next docd lists
+    /// a job that was cut off.
+    Lost,
+}
+
+/// What docd answers to one request, as it comes: a stream for
+/// [`Cx::stream`](dukui::Cx::stream) or a subscription. Letting go of it
+/// stops no work.
+#[derive(Debug)]
+#[must_use = "what docd answers is lost with it"]
+pub struct Told<T> {
+    answers: UnboundedReceiver<T>,
+    /// For what is followed: docd need not go on telling.
+    #[expect(dead_code, reason = "it does its work when it is dropped")]
+    dropped: Option<Dropped>,
+}
+
+impl<T> Stream for Told<T> {
+    type Item = T;
+
+    fn poll_next(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Option<T>> {
+        self.answers.poll_recv(context)
+    }
+}
+
+/// The connection to a person's docd. A copy is the same connection.
+#[derive(Clone, Debug)]
+pub struct Docd(Arc<Client>);
+
+impl Docd {
+    /// The docd that listens at `socket`. Nothing is connected before
+    /// something is asked.
+    #[must_use]
+    pub fn new(socket: impl Into<PathBuf>) -> Docd {
+        Docd(Arc::new(Client::new(socket.into())))
+    }
+
+    /// The docd of the person with the number `uid`, which authd starts when
+    /// somebody connects.
+    #[must_use]
+    pub fn of(uid: u32) -> Docd {
+        Docd::new(file_work::allow::socket(uid))
+    }
+
+    /// Does `act` with `items`.
+    pub fn act(&self, act: Act, items: Vec<Item>) -> Told<Step> {
+        self.act_checked(act, items, false)
+    }
+
+    /// The same, with each copy read back from the drive and compared if
+    /// `check` says so.
+    pub fn act_checked(&self, act: Act, items: Vec<Item>, check: bool) -> Told<Step> {
+        self.0.steps(Ask::Do(Work { act, items: Items { items, more: false }, check }))
+    }
+
+    /// Takes back what was done last: the act with the number `act`, as
+    /// [`Docd::back`] gave it.
+    pub fn undo(&self, act: u64) -> Told<Step> {
+        self.0.steps(Ask::Undo { act })
+    }
+
+    /// Does again what was taken back last, likewise.
+    pub fn redo(&self, act: u64) -> Told<Step> {
+        self.0.steps(Ask::Redo { act })
+    }
+
+    /// Deletes what is in the Trash for good: of the drive attached at
+    /// `drive`, or of each.
+    pub fn empty_trash(&self, drive: Option<String>) -> Told<Step> {
+        self.0.steps(Ask::Empty { drive })
+    }
+
+    /// Does what the job with the number `job` left out once more, as an
+    /// administrator if `administrator` says so.
+    pub fn again(&self, job: u64, administrator: bool) -> Told<Step> {
+        self.0.steps(Ask::Say(Say { job, say: Saying::Again { administrator } }))
+    }
+
+    /// Says something to the job with the number `job`: pause, go on, stop,
+    /// the answer to names that were taken.
+    ///
+    /// # Errors
+    ///
+    /// Why docd did not take it.
+    pub async fn say(&self, job: u64, say: Saying) -> Result<(), Refusal> {
+        self.0.said(Say { job, say }).await
+    }
+
+    /// The names that were taken in the job with the number `job`.
+    ///
+    /// # Errors
+    ///
+    /// Why docd did not say.
+    pub async fn clashes(&self, job: u64) -> Result<Vec<Clash>, Refusal> {
+        self.0.clashes(job).await
+    }
+
+    /// What the job with the number `job` left out.
+    ///
+    /// # Errors
+    ///
+    /// Why docd did not say.
+    pub async fn left(&self, job: u64) -> Result<Vec<Left>, Refusal> {
+        self.0.left(job).await
+    }
+
+    /// The list of all jobs and each change to it, for [`Jobs::hear`]. It
+    /// goes on when docd ended and is there again.
+    pub fn jobs(&self) -> Told<JobsNews> {
+        self.0.jobs()
+    }
+
+    /// What undo and redo would do now, and each change to that. It goes on
+    /// when docd ended and is there again.
+    pub fn back(&self) -> Told<Back> {
+        self.0.back()
+    }
+
+    /// What is in the Trash of each drive.
+    pub(crate) async fn trashed(&self) -> Result<Vec<Trashed>, Refusal> {
+        self.0.trash().await
+    }
+
+    /// What is in the folder `path`, once an administrator agreed that the
+    /// person may look.
+    pub(crate) async fn look(&self, path: String) -> Result<Vec<Entry>, NoLook> {
+        self.0.look(path).await
+    }
+}
