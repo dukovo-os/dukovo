@@ -25,6 +25,7 @@ use crate::why::{error, why};
 
 mod clashes;
 mod copy;
+mod look;
 mod make;
 mod moves;
 mod remove;
@@ -294,7 +295,11 @@ impl<'a, F: Files, T: Talk> Job<'a, F, T> {
 
     /// Does the plan with `items`, or undoes `steps`, and says how it ended.
     pub fn run(mut self, items: &[Item], steps: Vec<Step>) {
-        let done = if self.plan.act == Act::Undo { self.undo(steps) } else { self.act(items) };
+        let done = match self.plan.act {
+            Act::Undo => self.undo(steps),
+            Act::Look => self.look(items),
+            _ => self.act(items),
+        };
         self.end(done);
     }
 
@@ -369,7 +374,8 @@ impl<'a, F: Files, T: Talk> Job<'a, F, T> {
             Act::MakeFolder => self.make_folder_item(item),
             Act::MakeFile => self.make_file_item(item),
             Act::Rights(change) => self.rights_item(item, change),
-            Act::Undo => Ok(()),
+            // They have no items.
+            Act::Undo | Act::Look => Ok(()),
         }
     }
 
@@ -541,7 +547,12 @@ impl<'a, F: Files, T: Talk> Job<'a, F, T> {
                 self.talk.say(Report::Going);
             }
             // Words that came too late or were not asked for.
-            Word::Go | Word::Begin | Word::Items(_) | Word::Steps(_) | Word::Answer(_) => {}
+            Word::Go
+            | Word::Begin
+            | Word::Items(_)
+            | Word::Steps(_)
+            | Word::Answer(_)
+            | Word::Look(_) => {}
         }
         Ok(())
     }

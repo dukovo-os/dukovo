@@ -12,7 +12,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::plan::{Act, Item, Moment};
-use crate::said::{Answer as Choices, Clash, Ended, Left, Limits, Progress, Why};
+use crate::said::{Answer as Choices, Clash, Ended, Entry, Group, Left, Limits, Progress, Why};
 
 /// The version of these words.
 pub const VERSION: u32 = 1;
@@ -213,16 +213,6 @@ pub struct Back {
     pub redo: Option<Doing>,
 }
 
-/// Rows, as many as a line holds.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Group<T> {
-    /// These.
-    pub rows: Vec<T>,
-    /// Whether more follow. The request is over with the last group.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub more: bool,
-}
-
 /// Why something could not be asked.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -369,21 +359,6 @@ pub struct Trashed {
     pub size: u64,
     /// Where the drive is attached that it is on.
     pub drive: String,
-}
-
-/// Something in a folder that an administrator let the person look into.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Entry {
-    /// Its name.
-    pub name: String,
-    /// The type and the rights, as stat(2) gives them.
-    pub mode: u32,
-    /// Its size.
-    pub size: u64,
-    /// When it was changed.
-    pub modified: Moment,
-    /// Its owner and group.
-    pub owner: (u32, u32),
 }
 
 #[cfg(test)]

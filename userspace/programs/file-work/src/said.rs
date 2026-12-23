@@ -223,6 +223,31 @@ pub struct Ended {
     pub checked: bool,
 }
 
+/// Rows, as many as a line holds.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Group<T> {
+    /// These.
+    pub rows: Vec<T>,
+    /// Whether more follow in lines of their own.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub more: bool,
+}
+
+/// Something in a folder that an administrator let the person look into.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Entry {
+    /// Its name.
+    pub name: String,
+    /// The type and the rights, as stat(2) gives them.
+    pub mode: u32,
+    /// Its size.
+    pub size: u64,
+    /// When it was changed.
+    pub modified: Moment,
+    /// Its owner and group.
+    pub owner: (u32, u32),
+}
+
 /// Each line a job writes.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -256,6 +281,20 @@ pub enum Report {
     Steps(Vec<Step>),
     /// What it left out.
     Left(Vec<Left>),
+    /// What is in a folder it was to look into.
+    Folder {
+        /// The folder.
+        path: String,
+        /// What is in it.
+        rows: Group<Entry>,
+    },
+    /// A folder it could not look into.
+    NoFolder {
+        /// The folder.
+        path: String,
+        /// Why.
+        why: Why,
+    },
     /// It ended.
     Ended(Ended),
 }

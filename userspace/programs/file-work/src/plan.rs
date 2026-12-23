@@ -86,7 +86,14 @@ pub enum Act {
     Rights(Rights),
     /// Undoes the steps of another job.
     Undo,
+    /// Says what is in the folder, and in those beneath it that
+    /// [`Word::Look`] names, for [`LOOK_SECONDS`]: names, sizes and dates,
+    /// for a person whom an administrator let look.
+    Look,
 }
+
+/// How long a job goes on looking into folders.
+pub const LOOK_SECONDS: u64 = 5 * 60;
 
 /// One thing a plan is about.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -238,6 +245,8 @@ pub enum Word {
     Stop,
     /// What to do where a name was taken.
     Answer(Answer),
+    /// Look into this folder too.
+    Look(String),
 }
 
 /// One thing a job did, so that it can be undone. The steps of a job are

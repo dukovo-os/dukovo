@@ -34,6 +34,7 @@ pub mod files;
 #[cfg(test)]
 mod model;
 pub mod pace;
+pub mod start;
 pub mod system;
 pub mod talk;
 pub mod why;
