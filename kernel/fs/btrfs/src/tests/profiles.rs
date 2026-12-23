@@ -80,6 +80,10 @@ fn a_mirror_is_as_large_as_its_smaller_disk() {
         assert_eq!(size, DISK);
         // What it says is used is what its trees and their chunks take.
         assert!(free <= size && size - free < DISK / 2, "{free} of {size} free");
+        // One disk alone holds as much, and what is on it takes as much.
+        let alone = size_of(&mount_all(&mirror[..1], writable, true).unwrap());
+        assert_eq!(alone.0, DISK);
+        assert!(alone.0 - alone.1 >= size - free, "{alone:?} is not {free} of {size} free");
         let striped = disks_of(&mkfs_disks(2, &["-d", "raid0", "-m", "raid1"]));
         assert_eq!(size_of(&mount_all(&striped, writable, false).unwrap()).0, 2 * DISK);
     }
