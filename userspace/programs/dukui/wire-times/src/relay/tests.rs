@@ -20,6 +20,10 @@ struct Ends {
 }
 
 impl Ends {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a test runs on Linux, whose sockets take a limit"
+    )]
     fn new() -> Ends {
         static MADE: AtomicU32 = AtomicU32::new(0);
         let number = MADE.fetch_add(1, Ordering::Relaxed);
