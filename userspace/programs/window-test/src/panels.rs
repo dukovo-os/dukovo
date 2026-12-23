@@ -527,8 +527,8 @@ impl Client {
     /// # Errors
     ///
     /// When the program is not desktopd.
-    pub fn has_said(&mut self, words: &str) -> Outcome {
-        self.desk()?.say(words)?;
+    pub fn has_said(&mut self, words: &str, now: bool) -> Outcome {
+        self.desk()?.say(words, now)?;
         self.sent()
     }
 

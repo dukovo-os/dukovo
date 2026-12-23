@@ -17,8 +17,16 @@ fn note(id: u64, name: &str) -> Notification {
     }
 }
 
+/// The words that the screen reader has of `told`, after "now" those that
+/// cannot wait.
 fn hear(notes: &mut Notes, told: Told) -> Vec<String> {
-    notes.hear(Heard { told, picture: Vec::new() }, SHOWN).0
+    let says = notes.hear(Heard { told, picture: Vec::new() }, SHOWN).0;
+    let words = says.into_iter().map(|says| match says {
+        ShellRequest::Say(words) => words,
+        ShellRequest::SayNow(words) => format!("now {words}"),
+        other => panic!("{other:?}"),
+    });
+    words.collect()
 }
 
 fn came(notes: &mut Notes, note: Notification) -> Vec<String> {
@@ -38,6 +46,9 @@ fn a_known_number_replaces_and_moves_to_the_front() {
     assert_eq!(came(&mut notes, other), [] as [&str; 0], "it is said once");
     assert_eq!(ids(&notes), (vec![1, 2], vec![1, 2]));
     assert_eq!(notes.get(1).unwrap().title, "other");
+    let critical = Notification { urgency: Urgency::Critical, ..note(3, "a") };
+    assert_eq!(came(&mut notes, critical), ["now title 3"]);
+    hear(&mut notes, Told::Gone(vec![3]));
     hear(&mut notes, Told::Gone(vec![1]));
     assert_eq!(ids(&notes), (vec![2], vec![2]));
 }

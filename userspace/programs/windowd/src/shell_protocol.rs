@@ -445,8 +445,13 @@ impl ObjectData<Shell> for Offer {
                 Ok(None)
             }
             (manager::SAY, Some(Argument::Str(Some(words)))) => {
+                let Some(Argument::Uint(now)) = args.next() else { return None };
                 text_of(&words, SAID_MOST).map(|words| {
-                    shell.reader.did(words);
+                    if now == 0 {
+                        shell.reader.did(words);
+                    } else {
+                        shell.reader.say_now(words);
+                    }
                     None
                 })
             }

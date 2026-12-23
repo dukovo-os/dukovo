@@ -405,7 +405,7 @@ impl Notes {
     /// Takes in what a connection told, at `now`, where a banner shows for
     /// `shown` unless its sender said how long. Returns what the screen
     /// reader is to say, and the pictures to ask for.
-    pub fn hear(&mut self, heard: Heard, shown: Duration) -> (Vec<String>, Vec<u64>) {
+    pub fn hear(&mut self, heard: Heard, shown: Duration) -> (Vec<ShellRequest>, Vec<u64>) {
         let (mut says, mut wants) = (Vec::new(), Vec::new());
         match heard.told {
             Told::Settings(settings) => self.settings = *settings,
@@ -431,7 +431,7 @@ impl Notes {
             Told::QuietOver(count) if count > 0 => {
                 self.missed = count;
                 self.show(0, Some(shown));
-                says.push(english(&t!("quiet-over", count = count)));
+                says.push(ShellRequest::Say(english(&t!("quiet-over", count = count))));
             }
             Told::Picture { id, .. } if heard.picture.is_empty() => {
                 self.pictures.remove(&id);
@@ -445,7 +445,7 @@ impl Notes {
         &mut self,
         note: Notification,
         shown: Duration,
-        says: &mut Vec<String>,
+        says: &mut Vec<ShellRequest>,
         wants: &mut Vec<u64>,
     ) {
         let (id, banner) = (note.id, note.banner);
@@ -464,7 +464,8 @@ impl Notes {
             let new = !self.banners.iter().any(|b| b.id == id);
             self.show(id, (!endless).then_some(seconds));
             if new {
-                says.push(words);
+                let say = if urgent { ShellRequest::SayNow } else { ShellRequest::Say };
+                says.push(say(words));
             }
         }
         if pictured && (shows || in_center) {
@@ -790,7 +791,7 @@ impl Model for Notes {
                 if came && self.loading.is_none() && self.center().is_some() {
                     self.see();
                 }
-                says.into_iter().for_each(|words| cx.ask_shell(ShellRequest::Say(words)));
+                says.into_iter().for_each(|says| cx.ask_shell(says));
                 self.fetch(&wants);
                 self.tell_full_screen();
             }

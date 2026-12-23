@@ -106,7 +106,7 @@ pub static MANAGER: Interface = Interface {
             &[Uint, Str(AllowNull::No), Str(AllowNull::No), Str(AllowNull::No), Uint, Uint],
         ),
         message("pong", &[Uint]),
-        message("say", &[Str(AllowNull::No)]),
+        message("say", &[Str(AllowNull::No), Uint]),
         message("take_picture", &[Uint, Uint]),
     ],
     events: &[
@@ -229,7 +229,7 @@ pub mod manager {
     pub const LAUNCH: u16 = 6;
     /// The request `pong`: serial.
     pub const PONG: u16 = 7;
-    /// The request `say`: words.
+    /// The request `say`: words, and whether at once.
     pub const SAY: u16 = 8;
     /// The request `take_picture`: of, serial.
     pub const TAKE_PICTURE: u16 = 9;

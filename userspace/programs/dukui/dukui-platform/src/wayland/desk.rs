@@ -291,7 +291,8 @@ impl Told {
                 let folder = folder.as_deref().and_then(Path::to_str).unwrap_or_default();
                 shell.launch(*token, launcher, task, folder, *how, serial)
             }
-            ShellRequest::Say(words) => shell.say(words),
+            ShellRequest::Say(words) => shell.say(words, false),
+            ShellRequest::SayNow(words) => shell.say(words, true),
             ShellRequest::Notifications => area.get_notifications(),
             ShellRequest::Mark(name) => area.set_mark(name.unwrap_or_default()),
             ShellRequest::ShowClients => area.show_clients(serial),

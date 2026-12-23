@@ -192,6 +192,9 @@ pub enum ShellRequest {
     /// Has the screen reader say this, whatever has the keyboard: the
     /// reader reads the window that does, which a panel may not.
     Say(String),
+    /// Has the screen reader say this at once, in place of what waits to be
+    /// said: what cannot wait, such as a battery that runs out.
+    SayNow(String),
     /// Asks for a connection to notifyd(8) that speaks for the account and
     /// its session: [`ShellEvent::Notifications`] answers.
     Notifications,

@@ -199,11 +199,13 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
       <description summary="have the screen reader say something">
         The reader reads the window with the keyboard, which most of the
         desktop's surfaces do not have when something in them changes. It
-        says these words whatever has the keyboard, after what it is
-        saying. They have at most 512 bytes, and go nowhere while no
-        reader listens.
+        says these words whatever has the keyboard: after what it is
+        saying, or where "now" is not 0 at once and in place of what
+        waits, for what cannot wait. They have at most 512 bytes, and go
+        nowhere while no reader listens.
       </description>
       <arg name="words" type="string"/>
+      <arg name="now" type="uint"/>
     </request>
 
     <request name="take_picture">

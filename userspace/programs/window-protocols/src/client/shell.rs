@@ -315,17 +315,18 @@ impl Shell {
         self.send(manager::PONG, [Argument::Uint(serial)])
     }
 
-    /// Has the screen reader say `words`, whatever has the keyboard. Of
-    /// more than [`SAID_MOST`] bytes it says the first, and a control
-    /// character is a space.
+    /// Has the screen reader say `words`, whatever has the keyboard: after
+    /// what it is saying, or `now`, in place of what waits. Of more than
+    /// [`SAID_MOST`] bytes it says the first, and a control character is a
+    /// space.
     ///
     /// # Errors
     ///
     /// When the connection is gone.
-    pub fn say(&self, words: &str) -> Result<(), NotSent> {
+    pub fn say(&self, words: &str, now: bool) -> Result<(), NotSent> {
         let mut words = words.replace(char::is_control, " ");
         words.truncate(words.floor_char_boundary(SAID_MOST));
-        self.send(manager::SAY, [text(&words)])
+        self.send(manager::SAY, [text(&words), Argument::Uint(now.into())])
     }
 
     /// Has a picture of the screen taken, for the input event of `serial`.

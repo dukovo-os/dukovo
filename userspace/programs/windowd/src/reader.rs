@@ -327,6 +327,14 @@ impl Reader {
         }
     }
 
+    /// `words` are said at once, in place of what waits to be, if a reader
+    /// listens.
+    pub fn say_now(&mut self, words: &str) {
+        if self.listens() {
+            self.say(Speech::Now(words.to_owned()));
+        }
+    }
+
     /// What the reader asked to have said, and the text screen it last
     /// sent whole, since this was last asked.
     pub fn take(&mut self) -> (Vec<Speech>, Option<Screen>) {
