@@ -313,6 +313,19 @@ fn a_person_who_wants_no_desktopd_any_more_has_the_whole_screen_for_windows() {
 }
 
 #[test]
+fn the_help_line_shows_only_while_there_is_no_taskbar() {
+    let mut world = World::one_screen();
+    let desk = Desk::on(&mut world);
+    // A menu alone is no taskbar.
+    desk.shows(&mut world, Layer::Top, super::corner((10, 10)), Ink::Pattern(1));
+    assert!(world.desktop.help_words().is_some());
+    desk.shows(&mut world, Layer::Panel, TASKBAR, Ink::Pattern(2));
+    assert_eq!(world.desktop.help_words(), None);
+    desk.ends(&mut world);
+    assert!(world.desktop.help_words().is_some());
+}
+
+#[test]
 fn no_panel_keeps_more_than_a_third_of_the_screen() {
     let mut world = World::one_screen();
     let desk = Desk::on(&mut world);

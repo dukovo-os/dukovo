@@ -145,6 +145,13 @@ where
         self.shell.desktopd.ready(self.shell.windows.space.outputs())
     }
 
+    /// Whether desktopd has a taskbar on the first screen, or what does
+    /// for one.
+    pub fn has_a_taskbar(&self) -> bool {
+        let first = self.screens.outputs().into_iter().next();
+        first.is_some_and(|screen| self.shell.desktopd.surfaces.furnishes(&screen))
+    }
+
     /// Tells the person at `now_ns` that desktopd ended again and again.
     pub fn desktopd_stopped(&mut self, now_ns: u64) {
         let body = "Ctrl+Alt+T opens a terminal; signing out starts it again.";

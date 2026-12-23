@@ -678,12 +678,13 @@ Two things to know:
   console. Your password is safe either way: it is never typed into a
   window.
 
-## When no window is open
+## When the taskbar is not there
 
-With no window open, the desktop shows one line in the middle of the
-screen: Press Ctrl+Alt+T to open a terminal. When you signed in at the
-screen, it adds that Ctrl+Alt+Delete locks, signs out or shuts down. The
-line goes when a window opens and comes back when the last one closes.
+With no window open and no taskbar, as when the desktop's own program
+stopped, the screen shows one line in its middle: Press Ctrl+Alt+T to
+open a terminal. When you signed in at the screen, it adds that
+Ctrl+Alt+Delete locks, signs out or shuts down. The line goes when a
+window opens or the taskbar is back.
 
 ## Signing out with work unsaved
 

@@ -1343,13 +1343,13 @@ where
         let _ = self.display.flush_clients();
     }
 
-    /// Shows the help line while no window is open on an unlocked
-    /// desktop, in the middle of the first screen, and takes it away
-    /// when a window shows or the desktop locks.
+    /// Shows the help line in the middle of the first screen of an
+    /// unlocked desktop while no window is open and no taskbar is there,
+    /// whose menu has all that the line tells of, and takes it away when
+    /// one of the two shows or the desktop locks.
     fn settle_help(&mut self) {
-        let empty = self.shell.windows.by_use().is_empty();
-        let screen = self.screens.first().filter(|_| empty && !self.locked);
-        let Some(screen) = screen else {
+        let helps = !self.locked && self.shell.windows.by_use().is_empty() && !self.has_a_taskbar();
+        let Some(screen) = self.screens.first().filter(|_| helps) else {
             if self.help.take().is_some() {
                 self.shell.changed.windows = true;
             }
