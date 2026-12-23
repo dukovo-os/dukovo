@@ -81,6 +81,20 @@ pub(super) fn volumes<T: Component>(
     cx.open_window(Window::new(list).panel(panel).unique(()))
 }
 
+/// Opens a terminal in the volume `name` of `quick`, if it is still there.
+pub(super) fn open<T: Component>(name: &str, quick: &Shared<Quick>, cx: &mut Cx<T>) {
+    let place = quick.get().volumes().iter().find(|volume| volume.name == name).map(Volume::place);
+    if let Some(place) = place {
+        cx.ask_shell(ShellRequest::Launch {
+            token: 0,
+            launcher: TERMINAL.into(),
+            task: None,
+            folder: Some(place.into()),
+            how: How::Person,
+        });
+    }
+}
+
 /// The picture of what a volume is on.
 fn sign(kind: Kind) -> &'static str {
     match kind {
@@ -143,16 +157,7 @@ impl Component for Volumes {
     fn run(&mut self, command: ListCommand, cx: &mut Cx<Volumes>) {
         match command {
             ListCommand::Open(name) => {
-                let quick = self.quick.get();
-                let volume = quick.volumes().iter().find(|volume| volume.name == name);
-                let folder = volume.map(|volume| volume.place().into());
-                cx.ask_shell(ShellRequest::Launch {
-                    token: 0,
-                    launcher: TERMINAL.into(),
-                    task: None,
-                    folder,
-                    how: How::Person,
-                });
+                open(&name, &self.quick, cx);
                 cx.close_window();
             }
             ListCommand::Eject(name) => {

@@ -10,10 +10,12 @@ use dukui::menu::Menu;
 use dukui::prelude::*;
 use dukui::render::StrokeStyle;
 use dukui::style::Token;
+use dukui::time::Weekday;
 use dukui::widget::{
     AccessCx, BuildCx, Constraints, Event, EventCx, Handled, KeyCode, LayoutCx, PaintCx, UpdateCx,
     Widget,
 };
+use notifications::{Quiet, Schedule, Why};
 use supplies::mode::Mode;
 
 use super::super::{lines, own_picture};
@@ -21,8 +23,9 @@ use super::notes::NoteCommand;
 use crate::desk::Desk;
 use crate::look::{Face, Ground, Stroke, Way, arrow, aside, dot, ground, name, plate, strokes};
 use crate::menus;
+use crate::notes::Notes;
 use crate::pictures::Own;
-use crate::quick::{Asker, List, Quick, QuickCommand, Switch, Tile, Warmth, mode_name};
+use crate::quick::{Asker, List, Quick, QuickCommand, Sign, Switch, Tile, Warmth, mode_name};
 
 /// The room between two tiles, and how many stand beside each other.
 const GAP: f64 = 6.0;
@@ -74,21 +77,35 @@ const UNDER: f64 = 3.0;
 
 /// `face` with `last` on its foot. What is not pressed on `last` is pressed
 /// on `face`, which layers of the same size would not let through.
-fn cornered(face: Element<NoteCommand>, last: Element<NoteCommand>) -> Element<NoteCommand> {
-    <Cornered as Widget<NoteCommand>>::element_with((), [face, last])
+/// While the tile is `lit` it is drawn as `face` is, in the colors of what is
+/// on.
+fn cornered(
+    lit: bool,
+    face: Element<NoteCommand>,
+    last: Element<NoteCommand>,
+) -> Element<NoteCommand> {
+    <Cornered as Widget<NoteCommand>>::element_with(Cornered { lit }, [face, last])
 }
 
-/// The widget half of [`cornered`].
-struct Cornered;
+/// The widget of [`cornered`].
+#[derive(Clone, Copy, PartialEq)]
+struct Cornered {
+    lit: bool,
+}
 
 impl<C: Commands> Widget<C> for Cornered {
-    type Element = ();
+    type Element = Cornered;
 
-    fn build((): &(), _cx: &mut BuildCx<'_>) -> Self {
-        Cornered
+    fn build(element: &Cornered, _cx: &mut BuildCx<'_>) -> Self {
+        *element
     }
 
-    fn update(&mut self, (): &(), _cx: &mut UpdateCx<'_>) {}
+    fn update(&mut self, element: &Cornered, cx: &mut UpdateCx<'_>) {
+        if *self != *element {
+            *self = *element;
+            cx.repaint();
+        }
+    }
 
     fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
         let size = cx.layout_child(0, room);
@@ -102,7 +119,7 @@ impl<C: Commands> Widget<C> for Cornered {
 
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
         cx.paint_child(0, painter);
-        cx.paint_child(1, painter);
+        cx.paint_child_of_item(1, self.lit, painter);
     }
 
     fn event(&mut self, _cx: &mut EventCx<'_, C>, _event: &Event) -> Handled {
@@ -156,7 +173,7 @@ fn tile(sign: Element<NoteCommand>, called: Tile, how: Text, press: Press) -> El
         .min_width(ARROW)
         .height(Length::Fixed(ARROW));
     let last = row![under, more].spacing(0.0).width(Length::Fill);
-    cornered(face, last.into_element()).width(Length::Fill)
+    cornered(press.lit, face, last.into_element()).width(Length::Fill)
 }
 
 fn unfold(list: Option<List>) -> NoteCommand {
@@ -246,12 +263,12 @@ fn tile_of(quick: &Quick, desk: &Desk, quiet: bool, tile_is: Tile) -> Element<No
 
 /// The menu of `tile`: what its arrow has, or on and off, and then what
 /// takes it off or chooses the tiles.
-fn menu_of(quick: &Quick, desk: &Desk, tile: Tile) -> Menu<NoteCommand> {
+fn menu_of(quick: &Quick, desk: &Desk, quiet: bool, tile: Tile) -> Menu<NoteCommand> {
     let turn = |on| check_item(on, move |on| quick_of(QuickCommand::On(tile, on)));
     let modes = quick.power().filter(|now| now.may_change);
     Menu::untitled(|menu| {
         match tile {
-            Tile::Quiet => lines::fill(menu, desk, menus::quiet(), NoteCommand::Act),
+            Tile::Quiet => lines::fill(menu, desk, menus::quiet(quiet), NoteCommand::Act),
             Tile::Night => {
                 menu.push(turn(quick.is_on(Switch::NightLight)));
                 menu.push(separator());
@@ -309,7 +326,7 @@ fn tiles_of(quick: &Quick, desk: &Desk, quiet: bool) -> Element<NoteCommand> {
             (KeyCode::ArrowDown, go(Some(at + ACROSS))),
         ];
         let keys = keys.into_iter().filter_map(|(code, to)| Some((plain(code), to?))).collect();
-        let face = tile_of(quick, desk, quiet, of).context_menu(menu_of(quick, desk, of));
+        let face = tile_of(quick, desk, quiet, of).context_menu(menu_of(quick, desk, quiet, of));
         strokes(keys, face).width(Length::Fill).key(of.key())
     };
     let mut cells: Vec<_> = shown.iter().enumerate().map(cell).collect();
@@ -536,8 +553,47 @@ fn chooser(quick: &Quick, desk: &Desk) -> Vec<Element<NoteCommand>> {
     all.into_iter().enumerate().map(row).chain(said(quick, Asker::Settings)).collect()
 }
 
+/// Until when do not disturb is on, and what turned it on.
+fn quiet_now(now: Quiet) -> Text {
+    let until = now.until.and_then(|until| {
+        let begins: DateTime = "1970-01-01T00:00:00Z".parse().ok()?;
+        let until = begins.checked_add(Duration::from_secs(until.try_into().ok()?))?;
+        Some(format::time(until.time()))
+    });
+    match (now.why, until) {
+        (Why::Person, Some(until)) => t!("quiet-until", time = until),
+        (Why::Person, None) => t!("quiet-without-end"),
+        (Why::Schedule, Some(until)) => t!("quiet-by-schedule", time = until),
+        (Why::Schedule, None) => t!("on"),
+        (Why::FullScreen, _) => t!("quiet-full-screen"),
+    }
+}
+
+/// When do not disturb comes on by itself.
+fn quiet_hours(hours: &Schedule) -> Text {
+    let (from, to) = (time(hours.from.of_day()), time(hours.to.of_day()));
+    if hours.days.len() == 7 {
+        return t!("quiet-schedule-daily", from = from, to = to);
+    }
+    // From the first, as the schedule numbers them.
+    let week = [
+        Weekday::Monday,
+        Weekday::Tuesday,
+        Weekday::Wednesday,
+        Weekday::Thursday,
+        Weekday::Friday,
+        Weekday::Saturday,
+        Weekday::Sunday,
+    ];
+    let days = (1..).zip(week).filter(|(number, _)| hours.days.contains(number));
+    let days = days.map(|(_, day)| format::weekday(day, format::Width::Short));
+    let days = days.reduce(|before, day| t!("quiet-days", before = before, day = day));
+    let days = days.unwrap_or_else(|| Text::data(""));
+    t!("quiet-schedule", from = from, to = to, days = days)
+}
+
 /// The list `list` in place of the tiles.
-fn list_of(quick: &Quick, desk: &Desk, list: List) -> Element<NoteCommand> {
+fn list_of(quick: &Quick, desk: &Desk, notes: &Notes, list: List) -> Element<NoteCommand> {
     let (title, rows): (Text, Vec<Element<NoteCommand>>) = match list {
         List::Outputs => {
             let rows = quick.outputs().iter().map(|output| {
@@ -559,14 +615,17 @@ fn list_of(quick: &Quick, desk: &Desk, list: List) -> Element<NoteCommand> {
             (t!("accessibility"), rows.collect())
         }
         List::Quiet => {
-            let rows = menus::quiet().into_iter().filter_map(|entry| match entry {
+            let rows = menus::quiet(notes.quiet()).into_iter().filter_map(|entry| match entry {
                 menus::Entry::Line(line) => {
                     let words = line.words.clone();
                     Some(choice(false, NoteCommand::Act(line), words))
                 }
                 _ => None,
             });
-            (t!("do-not-disturb"), rows.collect())
+            let asked = &notes.settings().do_not_disturb;
+            let now = asked.now.map(|now| caption(quiet_now(now)));
+            let hours = asked.schedule.as_ref().map(|hours| caption(quiet_hours(hours)));
+            (t!("do-not-disturb"), now.into_iter().chain(rows).chain(hours).collect())
         }
         List::Night => {
             let warmth = Warmth::ALL.map(|warmth| {
@@ -583,7 +642,15 @@ fn list_of(quick: &Quick, desk: &Desk, list: List) -> Element<NoteCommand> {
         }
         List::Power => (t!("power-mode"), power(quick)),
         List::Network => (t!("network"), network(quick, desk)),
-        List::Tiles => (t!("choose-tiles"), chooser(quick, desk)),
+        List::Tiles => (t!("tiles-title"), chooser(quick, desk)),
+        List::Signs => {
+            let rows = Sign::ALL.map(|sign| {
+                let show = move |on| quick_of(QuickCommand::ShowSign(sign, on));
+                toggle(!quick.hides(sign), show).into_element().width(Length::Fill)
+            });
+            let rows = rows.into_iter().chain(said(quick, Asker::Settings));
+            (t!("signs-title"), rows.collect())
+        }
     };
     let side = Length::Fixed(24.0);
     let back = plate(Face::Item, t!("back"), unfold(None))
@@ -606,9 +673,12 @@ fn foot(desk: &Desk) -> Element<NoteCommand> {
     let side = Length::Fixed(SIGN);
     let battery = desk.machine().battery.map(|battery| {
         let sign = system_icon("battery");
-        row![sign.width(side).height(side), aside(battery.words())]
-            .spacing(8.0)
-            .align(Align::Center)
+        row![
+            sign.width(side).height(side),
+            name(battery.words()).style(TextStyle::body().size(12.0))
+        ]
+        .spacing(8.0)
+        .align(Align::Center)
     });
     let gear = plate(Face::Item, t!("choose-tiles"), unfold(Some(List::Tiles)))
         .opens(false)
@@ -622,12 +692,12 @@ fn foot(desk: &Desk) -> Element<NoteCommand> {
         .width(Length::Fill)
 }
 
-/// The quick settings of `quick`, and do not disturb, which is `quiet`.
-pub(super) fn tiles(quick: &Quick, desk: &Desk, quiet: bool) -> Element<NoteCommand> {
+/// The quick settings of `quick`, and do not disturb, which `notes` have.
+pub(super) fn tiles(quick: &Quick, desk: &Desk, notes: &Notes) -> Element<NoteCommand> {
     let inside = match quick.unfolded() {
-        Some(list) => list_of(quick, desk, list),
+        Some(list) => list_of(quick, desk, notes, list),
         None => col![
-            tiles_of(quick, desk, quiet),
+            tiles_of(quick, desk, notes.quiet()),
             said(quick, Asker::Settings),
             said(quick, Asker::Power),
             sound(quick),

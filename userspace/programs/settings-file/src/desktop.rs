@@ -59,8 +59,15 @@ pub const TILES: [&str; 6] =
 /// and more that a later version's file may have.
 pub const TILES_MOST: usize = 32;
 
-/// How many bytes the name of a tile has at the most: a few words.
-const TILE_MOST: usize = 64;
+/// The signs of the notification area that can be hidden, from its start.
+pub const SIGNS: [&str; 3] = ["network", "volume", "battery"];
+
+/// How many names `taskbar.hidden_icons` holds: far more than a taskbar
+/// has room for, as a later version's file may have signs of its own.
+pub const SIGNS_MOST: usize = 32;
+
+/// How many bytes the name of a tile or a sign has at the most: a few words.
+const NAME_MOST: usize = 64;
 
 /// Whose file is laid.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -140,6 +147,13 @@ pub enum Picture {
 pub struct Taskbar {
     /// The launchers that are always on it, by their IDs, in order.
     pub pinned: Vec<String>,
+    /// The signs of the notification area that are hidden, by their names.
+    /// A name that is no sign's stays in the file.
+    pub hidden_icons: Vec<String>,
+    /// Whether the clock has the date.
+    pub date: bool,
+    /// Whether the clock has the seconds.
+    pub seconds: bool,
 }
 
 /// `super_menu`: the menu of the Super button.
@@ -223,7 +237,12 @@ impl Default for Desktop {
     fn default() -> Desktop {
         let pins = |ids: &[&str]| ids.iter().map(|&id| id.to_owned()).collect();
         Desktop {
-            taskbar: Taskbar { pinned: pins(&["terminal"]) },
+            taskbar: Taskbar {
+                pinned: pins(&["terminal"]),
+                hidden_icons: Vec::new(),
+                date: true,
+                seconds: false,
+            },
             main_screen: None,
             super_menu: SuperMenu {
                 pinned: pins(&["terminal", "help"]),
@@ -257,6 +276,16 @@ const KEYS: &[(&str, Lay)] = &[
     ("taskbar.pinned", |set, file, key, value| {
         put(&mut set.taskbar.pinned, file.pins(key, value));
     }),
+    ("taskbar.hidden_icons", |set, file, key, value| {
+        let read = file.names(key, value, &NamesOf::SIGNS);
+        put(&mut set.taskbar.hidden_icons, read);
+    }),
+    ("taskbar.date", |set, file, key, value| {
+        put(&mut set.taskbar.date, file.flag(key, value));
+    }),
+    ("taskbar.seconds", |set, file, key, value| {
+        put(&mut set.taskbar.seconds, file.flag(key, value));
+    }),
     ("super_menu.pinned", |set, file, key, value| {
         put(&mut set.super_menu.pinned, file.pins(key, value));
     }),
@@ -288,12 +317,24 @@ const KEYS: &[(&str, Lay)] = &[
         file.wallpapers(key, value, &mut set.wallpaper.screens);
     }),
     ("center.tiles", |set, file, key, value| {
-        put(&mut set.center.tiles, file.tiles(key, value));
+        put(&mut set.center.tiles, file.names(key, value, &NamesOf::TILES));
     }),
     ("clock.week_numbers", |set, file, key, value| {
         put(&mut set.clock.week_numbers, file.flag(key, value));
     }),
 ];
+
+/// What a list of names is of, as a mistake in it is said.
+struct NamesOf {
+    one: &'static str,
+    all: &'static str,
+    most: usize,
+}
+
+impl NamesOf {
+    const TILES: NamesOf = NamesOf { one: "a tile", all: "tiles", most: TILES_MOST };
+    const SIGNS: NamesOf = NamesOf { one: "an icon", all: "icons", most: SIGNS_MOST };
+}
 
 /// Has `set` be what was read, if it was right.
 fn put<T>(set: &mut T, read: Option<T>) {
@@ -377,31 +418,32 @@ impl Reading<'_> {
 
     /// `value`, which is to be a list of tiles' names. One that is in it
     /// twice shows once.
-    fn tiles(&mut self, key: &str, value: &Value) -> Option<Vec<String>> {
+    fn names(&mut self, key: &str, value: &Value, of: &NamesOf) -> Option<Vec<String>> {
+        let NamesOf { one, all, most } = of;
         let Some(list) = value.as_array() else {
-            self.complain(key, format_args!("is {value}, not a list of tiles"));
+            self.complain(key, format_args!("is {value}, not a list of {all}"));
             return None;
         };
         let plain = |name: &str| {
             let fits = |byte: u8| byte.is_ascii_lowercase() || byte == b'-';
-            !name.is_empty() && name.len() <= TILE_MOST && name.bytes().all(fits)
+            !name.is_empty() && name.len() <= NAME_MOST && name.bytes().all(fits)
         };
-        let mut tiles: Vec<String> = Vec::new();
+        let mut names: Vec<String> = Vec::new();
         for entry in list {
             let Some(name) = entry.as_str().filter(|name| plain(name)) else {
-                self.complain(key, format_args!("has {entry}, not a tile such as \"network\""));
+                self.complain(key, format_args!("has {entry}, not {one} such as \"network\""));
                 continue;
             };
-            if tiles.iter().any(|tile| tile == name) {
+            if names.iter().any(|other| other == name) {
                 continue;
             }
-            if tiles.len() == TILES_MOST {
-                self.complain(key, format_args!("has more than {TILES_MOST} tiles"));
+            if names.len() == *most {
+                self.complain(key, format_args!("has more than {most} {all}"));
                 break;
             }
-            tiles.push(name.to_owned());
+            names.push(name.to_owned());
         }
-        Some(tiles)
+        Some(names)
     }
 
     /// `value`, which is to be a screen's key.
@@ -720,6 +762,27 @@ mod tests {
         assert_eq!(desktop.center.tiles, ["network", "later-one"]);
         assert!(desktop.clock.week_numbers);
         assert_eq!(wrong.len(), 2, "{wrong:?}");
+    }
+
+    #[test]
+    fn the_taskbar_has_every_sign_and_the_date_until_the_person_hides_them() {
+        let built = Desktop::default().taskbar;
+        assert_eq!((built.hidden_icons, built.date, built.seconds), (vec![], true, false));
+        let (desktop, wrong) = laid(
+            "{}",
+            r#"{"taskbar": {"hidden_icons": ["battery", "later-one", "battery", 3],
+                "date": false, "seconds": true}}"#,
+        );
+        let taskbar = desktop.taskbar;
+        assert_eq!(taskbar.hidden_icons, ["battery", "later-one"]);
+        assert!(!taskbar.date && taskbar.seconds);
+        assert_eq!(
+            wrong,
+            ["person: `taskbar.hidden_icons` has 3, not an icon such as \"network\""]
+        );
+        let most: Vec<String> = (0..=SIGNS_MOST).map(|at| "a".repeat(at + 1)).collect();
+        let text = serde_json::json!({ "taskbar": { "hidden_icons": most } }).to_string();
+        assert_eq!(laid("{}", &text).0.taskbar.hidden_icons.len(), SIGNS_MOST);
     }
 
     #[test]

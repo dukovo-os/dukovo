@@ -458,34 +458,33 @@ pub fn notification(note: &Notification, sender: &str, shown: Show, all: Vec<u64
     menu
 }
 
-/// For how long do not disturb is on, or that it is not: the lines of the
-/// bell's submenu and of the tile's menu.
+/// For how long do not disturb is to be on, and while it is `on` that it is
+/// not to be: the lines of the bell's menu and of the tile's.
 #[must_use]
-pub fn quiet() -> Vec<Entry> {
+pub fn quiet(on: bool) -> Vec<Entry> {
     let switch = |name: &str, words: Text, switch: Switch| {
         Entry::Line(line(name, words, Action::Notes(NoteAsk::Quiet(switch))))
     };
-    vec![
-        switch("quiet-on", t!("quiet-on"), Switch::On),
+    let mut lines = vec![
         switch("quiet-hour", t!("quiet-hour"), Switch::Hour),
         switch("quiet-tomorrow", t!("quiet-tomorrow"), Switch::Tomorrow),
-        switch("quiet-off", t!("quiet-off"), Switch::Off),
-    ]
+        switch("quiet-on", t!("quiet-on"), Switch::On),
+    ];
+    if on {
+        lines.push(switch("quiet-off", t!("quiet-off"), Switch::Off));
+    }
+    lines
 }
 
-/// The menu of the bell.
+/// The menu of the bell while do not disturb is `on` or not.
 #[must_use]
-pub fn bell() -> Vec<Entry> {
-    let menu = Line {
-        id: "do-not-disturb".into(),
-        words: t!("do-not-disturb"),
-        ticked: None,
-        icon: None,
-        action: None,
-        submenu: quiet(),
-    };
-    let clear = line("clear-all", t!("clear-all"), Action::Notes(NoteAsk::ClearAll));
-    joined([vec![menu], vec![clear]])
+pub fn bell(on: bool) -> Vec<Entry> {
+    let mut clear = line("clear-all", t!("clear-all"), Action::Notes(NoteAsk::ClearAll));
+    clear.icon = Some(Icon::Set("list-remove"));
+    let mut menu = vec![Entry::Heading(t!("do-not-disturb"))];
+    menu.extend(quiet(on));
+    menu.extend([Entry::Separator, Entry::Line(clear)]);
+    menu
 }
 
 #[cfg(test)]

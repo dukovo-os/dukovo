@@ -10,7 +10,7 @@ use std::os::unix::net::UnixStream;
 use dukui::shell::Handed;
 use notifications::{
     Action, Change, Does, Group, Heard, Kind, Notification, Picture, Progress, ROOT, Request, Show,
-    Told,
+    Told, Urgency,
 };
 use sysapi::deadline::Deadline;
 
@@ -598,4 +598,187 @@ fn the_center_looks_as_drawn() {
 #[test]
 fn the_empty_center_looks_as_drawn() {
     pictures("center-empty", || Stage::new(&[]), center);
+}
+
+/// The notification `id` that shows until it is answered.
+fn critical(id: u64) -> Notification {
+    Notification { urgency: Urgency::Critical, ..note(id, "power", "Battery almost empty", "") }
+}
+
+#[test]
+fn banners_show_again_after_the_screen_with_the_open_center_went() {
+    let mut stage = Stage::new(&[]);
+    stage.app.set_screens(vec![screen(1), screen(2)]);
+    let key = ShellKey { kind: ShellKeyKind::Center, number: 0, screen: ScreenId(2) };
+    stage.app.tell_shell(ShellEvent::Key(key));
+    assert_eq!(stage.open(), 3);
+    stage.app.set_screens(vec![screen(1)]);
+    assert_eq!(stage.open(), 1);
+    came(&mut stage, note(1, "a", "Backup done", ""));
+    assert_eq!(stage.open(), 2);
+}
+
+#[test]
+fn the_oldest_banner_gives_way_but_none_that_waits_for_an_answer_or_is_written_in() {
+    let mut stage = shown(ana(1));
+    stage.app.give_panel_keyboard();
+    stage.app.click(Role::TextField, "Reply");
+    stage.app.type_text("Yes");
+    came(&mut stage, critical(2));
+    (3..=6).for_each(|id| came(&mut stage, note(id, "a", &format!("Build {id}"), "")));
+    stage.app.settle();
+    stage.app.expect(Role::TextField, "Reply");
+    stage.app.expect(Role::Button, "power: Battery almost empty");
+    stage.app.expect(Role::Button, "a: Build 6");
+    stage.app.expect_none(Role::Button, "a: Build 5");
+}
+
+#[test]
+fn what_comes_into_the_open_center_is_seen_and_has_its_picture() {
+    let mut stage = Stage::new(&[]);
+    let notifyd = linked(&mut stage);
+    center(&mut stage);
+    let picture = Some(Picture { kind: Kind::Jpeg, bytes: 10 });
+    let photo = Notification { picture, ..note(1, "photos", "Imported", "") };
+    tell_on(&mut stage, 1, Told::Notification(Box::new(photo)));
+    stage.app.window(0);
+    stage.app.expect(Role::Button, "Notifications");
+    let asked = asked(&mut stage, &notifyd);
+    assert!(asked.contains(&Request::Picture { id: 1 }), "{asked:?}");
+    assert_eq!(asked.iter().filter(|asked| **asked == Request::Seen).count(), 2, "{asked:?}");
+}
+
+#[test]
+fn a_long_name_and_four_long_buttons_stay_on_the_card() {
+    let label = |id: &str| format!("An answer of forty letters, that is all {id}");
+    let long = Notification {
+        app: Some("n".repeat(notifications::NAME_MAX)),
+        actions: ["a", "b", "c", "d"].map(|id| action(id, &label(id))).into(),
+        ..note(1, &"p".repeat(notifications::NAME_MAX), &"t".repeat(120), &"b".repeat(1000))
+    };
+    let mut stage = shown(long);
+    let title = "t".repeat(120);
+    let buttons = ["a", "b", "c", "d"].map(label);
+    for name in buttons.into_iter().chain([format!("Dismiss {title}")]) {
+        let [left, _, width, _] = stage.app.find(Role::Button, &name).place().unwrap();
+        assert!(left >= 10 && left + width <= 290, "{name} is {width} wide at {left}");
+    }
+}
+
+#[test]
+fn the_reader_says_how_many_came_when_do_not_disturb_ends() {
+    let mut stage = Stage::new(&[]);
+    tell(&mut stage, Told::QuietOver(4));
+    let words = "4 notifications came while you were not to be disturbed";
+    let mut asked = stage.app.shell_asked().into_iter();
+    assert!(asked.any(|(asked, _)| matches!(asked, ShellRequest::Say(said) if said == words)));
+}
+
+#[test]
+fn the_banners_go_over_to_another_main_screen() {
+    let mut stage = Stage::new(&[]);
+    stage.app.set_screens(vec![screen(1), screen(2)]);
+    came(&mut stage, note(1, "a", "Backup done", ""));
+    assert_eq!(stage.open(), 3);
+    // The second is the largest one from here on.
+    let mut large = screen(2);
+    (large.size.width, large.size.height) = (2560, 1440);
+    stage.app.set_screens(vec![screen(1), large]);
+    stage.app.settle();
+    assert_eq!(stage.open(), 3);
+    stage.app.window(2);
+    stage.app.expect(Role::Button, "a: Backup done");
+    assert!(stage.app.panel_area().origin.x > 2000.0, "{:?}", stage.app.panel_area());
+}
+
+#[test]
+fn banners_that_have_no_room_wait_in_the_center() {
+    let mut stage = Stage::new(&[]);
+    stage.app.set_screen(0, 0, 800, 600);
+    stage.look((Scheme::Dark, 200, Direction::LeftToRight));
+    let body = "This one is as long as a banner shows, which is four lines of the text. ".repeat(4);
+    (1..=3).for_each(|id| came(&mut stage, note(id, "a", &format!("Build {id}"), &body)));
+    stage.app.settle();
+    stage.app.window(1);
+    let shown = |stage: &mut Stage, id| {
+        stage.app.find(Role::Button, &format!("Dismiss Build {id}")).place()
+    };
+    let [_, _, _, height] = shown(&mut stage, 3).unwrap();
+    assert_eq!(height, 36, "its cross is as high as the text's size has it");
+    stage.app.expect_none(Role::Button, "Dismiss Build 1");
+}
+
+#[test]
+fn a_reply_that_was_sent_is_not_in_the_field_again() {
+    let mut stage = Stage::new(&[]);
+    came(&mut stage, ana(1));
+    center(&mut stage);
+    stage.app.click(Role::TextField, "Reply");
+    stage.app.type_text("Yes");
+    stage.app.click(Role::Button, "Send");
+    stage.app.expect_none(Role::TextField, "Reply");
+    came(&mut stage, ana(1));
+    stage.app.settle();
+    assert_eq!(stage.app.find(Role::TextField, "Reply").value(), "");
+}
+
+#[test]
+fn what_is_answered_without_notifyd_is_told_to_the_next_one() {
+    let mut stage = shown(ana(1));
+    stage.app.run(NotesCommand::Ask(Request::Reply { id: 1, text: "Yes".into() }));
+    came(&mut stage, note(2, "a", "Backup done", ""));
+    stage.app.run(NotesCommand::Ask(Request::ClearAll));
+    let notifyd = linked(&mut stage);
+    let asked = asked(&mut stage, &notifyd);
+    let waited = [Request::Reply { id: 1, text: "Yes".into() }, Request::Clear { ids: vec![2] }];
+    assert!(asked.starts_with(&waited), "{asked:?}");
+}
+
+#[test]
+fn the_list_of_do_not_disturb_says_until_when_and_its_schedule() {
+    let mut stage = Stage::new(&[]);
+    let quiet = r#"{"do_not_disturb": {"now": {"why": "person", "until": 1797082200},
+        "schedule": {"days": [1, 2], "from": "22:00", "to": "07:00"}}}"#;
+    tell(&mut stage, Told::Settings(serde_json::from_str(quiet).unwrap()));
+    center(&mut stage);
+    stage.app.run(crate::quick::QuickCommand::Unfold(Some(crate::quick::List::Quiet)));
+    stage.app.expect(Role::Label, "On until 13:30");
+    stage.app.expect(Role::Label, "Comes on by itself from 22:00 to 07:00 on Mon, Tue");
+    stage.app.click(Role::ToggleButton, "Turn it off");
+}
+
+#[test]
+fn a_time_of_the_sender_s_grows_with_the_text_too() {
+    let mut stage = Stage::new(&[]);
+    stage.look((Scheme::Dark, 200, Direction::LeftToRight));
+    came(&mut stage, Notification { timed: true, seconds: 4, ..note(1, "a", "Backup done", "") });
+    stage.app.advance(Duration::from_secs(7));
+    assert_eq!(stage.open(), 2);
+    stage.app.advance(Duration::from_secs(2));
+    assert_eq!(stage.open(), 1);
+}
+
+#[test]
+fn the_keyboard_goes_to_the_next_when_one_is_removed() {
+    let mut stage = Stage::new(&[]);
+    (1..=3).for_each(|id| came(&mut stage, note(id, &format!("a{id}"), "Done", "")));
+    center(&mut stage);
+    while !stage.app.find(Role::Button, "a3: Done").has_focus() {
+        stage.app.press("Tab");
+    }
+    stage.app.press("Delete");
+    stage.app.settle();
+    assert!(stage.app.find(Role::Button, "a2: Done").has_focus());
+}
+
+#[test]
+fn a_reply_that_is_begun_is_not_folded_away() {
+    let mut stage = Stage::new(&[]);
+    came(&mut stage, ana(1));
+    center(&mut stage);
+    stage.app.click(Role::TextField, "Reply");
+    stage.app.type_text("Yes");
+    (2..=5).for_each(|id| came(&mut stage, note(id, "mail", "Ben Ode", "Hello.")));
+    stage.app.settle();
+    stage.app.expect(Role::TextField, "Reply");
 }

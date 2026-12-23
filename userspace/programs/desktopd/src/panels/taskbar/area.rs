@@ -5,21 +5,23 @@
 //! are, the network, the sound, the battery and the AI clients that act, and
 //! the clock on every one.
 
+use audio::state::Output;
 use dukui::CanvasCx;
-use dukui::menu::Entry;
+use dukui::menu::{Entry, Menu};
 use dukui::prelude::*;
 use dukui::render::{Painter, StrokeStyle};
 use dukui::time::Weekday;
-use supplies::mode::Mode;
+use supplies::mode::{Mode, Now};
 
 use super::super::center::week;
 use super::super::{BAR, lines, own_picture};
 use super::{Part, Taskbar, TaskbarCommand, fixed, gap, point};
 use crate::desk::Desk;
 use crate::look::{Face, plate, wheel, words};
-use crate::machine::{Battery, Machine, Volume};
+use crate::machine::{Battery, Machine, Network, Volume};
 use crate::menus;
 use crate::pictures::Own;
+use crate::quick::{Beside, List, QuickCommand, Sign};
 
 /// The place of a mark, and the mark in it.
 const PLACE: Size = Size::new(24.0, 30.0);
@@ -40,18 +42,9 @@ pub(super) const NAMED_FOR: Duration = Duration::from_secs(10);
 /// The most characters of an AI client's name shown.
 const NAME_MOST: usize = 32;
 
-/// What a sign's menu asks.
-#[derive(Clone, Debug, PartialEq)]
-pub(in super::super) enum SignAct {
-    /// Mute, or unmute.
-    Mute,
-    /// The sound on the output of this name, which is called the second.
-    Output(String, String),
-    /// This power mode.
-    Mode(Mode),
-    /// Open the center, at what has the settings.
-    Settings,
-}
+/// The most volumes that the menu of their sign has lines for. The list
+/// that the sign opens has them all.
+const VOLUMES_MOST: usize = 8;
 
 /// The sign of how something is, drawn as `drawing`, whose tip is `said`: a
 /// press opens what `press` opens, a middle press does `middle`.
@@ -95,12 +88,67 @@ fn star() -> Element<TaskbarCommand> {
     .into_element()
 }
 
-fn item_of(act: SignAct, chosen: Option<bool>) -> Entry<TaskbarCommand> {
-    let command = TaskbarCommand::Sign(act);
-    match chosen {
-        Some(chosen) => check_item(chosen, move |_| command.clone()),
-        None => item(command),
+fn quick(command: QuickCommand) -> TaskbarCommand {
+    TaskbarCommand::Quick(command)
+}
+
+/// What the menu of each sign ends with.
+fn choose_signs() -> [Entry<TaskbarCommand>; 2] {
+    [separator(), item(TaskbarCommand::OpenAt(List::Signs))]
+}
+
+/// The menu of the network's sign.
+fn network_menu(network: &Network) -> Menu<TaskbarCommand> {
+    let mut rows = vec![item(TaskbarCommand::Nothing(network.words()))];
+    rows.extend(network.address.map(|address| item(TaskbarCommand::CopyAddress(address))));
+    rows.push(item(TaskbarCommand::OpenAt(List::Network)));
+    rows.extend(choose_signs());
+    context_menu![rows]
+}
+
+/// The menu of the sound's sign.
+fn sound_menu(outputs: &[Output], muted: bool) -> Menu<TaskbarCommand> {
+    let mut rows = vec![check_item(muted, |_| quick(QuickCommand::Mute))];
+    if !outputs.is_empty() {
+        rows.extend([separator(), heading(t!("play-on"))]);
     }
+    rows.extend(outputs.iter().map(|output| {
+        let (name, label) = (output.name.clone(), output.label.clone());
+        radio_item(output.plays, TaskbarCommand::Output(name, label))
+    }));
+    rows.extend(choose_signs());
+    context_menu![rows]
+}
+
+/// The menu of the battery's sign, with the modes if the person may change
+/// that of `power`.
+fn battery_menu(power: Option<&Now>) -> Menu<TaskbarCommand> {
+    let mut rows = Vec::new();
+    if let Some(now) = power.filter(|now| now.may_change) {
+        rows.push(heading(t!("power-mode")));
+        rows.extend(
+            Mode::ALL
+                .map(|mode| radio_item(now.mode() == Some(mode), quick(QuickCommand::Mode(mode)))),
+        );
+        rows.push(separator());
+    }
+    rows.push(item(TaskbarCommand::OpenAt(List::Power)));
+    rows.extend(choose_signs());
+    context_menu![rows]
+}
+
+/// The menu of the volumes' sign: each with what its row in the list has.
+fn volumes_menu(volumes: &[volumes::Volume]) -> Menu<TaskbarCommand> {
+    let rows = volumes.iter().take(VOLUMES_MOST).enumerate().flat_map(|(at, volume)| {
+        let name = &volume.name;
+        [
+            (at > 0).then(separator),
+            Some(item(TaskbarCommand::OpenVolume(name.clone()))),
+            Some(item(TaskbarCommand::Eject(name.clone()))),
+        ]
+    });
+    let rows: Vec<_> = rows.flatten().collect();
+    context_menu![rows]
 }
 
 /// The number of the ISO week that `day` is in.
@@ -163,16 +211,14 @@ impl Taskbar {
                 .width(fixed(PLACE.width))
                 .height(fixed(PLACE.height))
                 .tooltip(said)
+                .context_menu(volumes_menu(quick.volumes()))
                 .key("volumes")
         });
         let network = network.map(|network| {
             let own = if network.connected() { Own::Network } else { Own::NetworkOff };
             let words = network.words();
             let drawing = own_picture(&desk, own);
-            let menu = context_menu![
-                item(TaskbarCommand::Nothing(words.clone())),
-                item_of(SignAct::Settings, None),
-            ];
+            let menu = network_menu(&network);
             sign(words, drawing, TaskbarCommand::Center, None).context_menu(menu).key("network")
         });
         // audiod's word, and without it what audio.toml(5) keeps.
@@ -184,36 +230,47 @@ impl Taskbar {
             let own = if muted { Own::VolumeMuted } else { Own::Volume };
             let words = Volume { percent, muted }.words();
             let drawing = own_picture(&desk, own);
-            let mute = TaskbarCommand::Sign(SignAct::Mute);
-            let outputs = quick.outputs().iter().map(|output| {
-                let act = SignAct::Output(output.name.clone(), output.label.clone());
-                item_of(act, Some(output.plays))
-            });
-            let rows: Vec<_> = outputs
-                .chain([separator(), item_of(SignAct::Mute, Some(muted))])
-                .chain([item_of(SignAct::Settings, None)])
-                .collect();
+            let mute = self::quick(QuickCommand::Mute);
             let drawn = sign(words, drawing, TaskbarCommand::Center, Some(mute))
-                .context_menu(context_menu![rows]);
-            let step = |by| TaskbarCommand::Step(by);
+                .context_menu(sound_menu(quick.outputs(), muted));
+            let step = |by| self::quick(QuickCommand::Step(by));
             wheel(drawn, step(2), step(-2)).key("sound")
         });
         let charge = charge.map(|charge| {
-            let may = quick.power().filter(|now| now.may_change);
-            let modes = may.into_iter().flat_map(|now| {
-                Mode::ALL.map(|mode| item_of(SignAct::Mode(mode), Some(now.mode() == Some(mode))))
-            });
-            let rows: Vec<_> = modes.chain([item_of(SignAct::Settings, None)]).collect();
             sign(charge.words(), battery(charge), TaskbarCommand::Center, None)
-                .context_menu(context_menu![rows])
+                .context_menu(battery_menu(quick.power()))
                 .key("battery")
         });
+        // Those the person hid show while the chevron before them is open.
+        let hides = |sign| quick.hides(sign);
+        let hidden = (network.is_some() && hides(Sign::Network))
+            || (sound.is_some() && hides(Sign::Volume))
+            || (charge.is_some() && hides(Sign::Battery));
+        let shows = |sign| self.hidden_show || !hides(sign);
+        let network = network.filter(|_| shows(Sign::Network));
+        let sound = sound.filter(|_| shows(Sign::Volume));
+        let charge = charge.filter(|_| shows(Sign::Battery));
+        let more = hidden.then(|| self.more_signs());
         let ai = self.ai().filter(|_| main);
         let bell = main.then(|| self.bell(&desk));
-        row![ai, volumes, network, sound, charge, bell, self.clock(), gap(2.0)]
+        row![more, ai, volumes, network, sound, charge, bell, self.clock(), gap(2.0)]
             .spacing(2.0 * point())
             .align(Align::Center)
             .id(Part::Area)
+    }
+
+    /// The chevron that shows the signs the person hid, and hides them.
+    fn more_signs(&self) -> Element<TaskbarCommand> {
+        let side = fixed(MARK);
+        plate(Face::Tray, t!("hidden-signs"), TaskbarCommand::HiddenSigns)
+            .in_points(point())
+            .opens(self.hidden_show)
+            .holds([icon_of("chevron-up").width(side).height(side)])
+            .width(fixed(PLACE.width))
+            .height(fixed(PLACE.height))
+            .tooltip(t!("hidden-signs"))
+            .context_menu(context_menu![item(TaskbarCommand::OpenAt(List::Signs))])
+            .key("hidden signs")
     }
 
     /// The mark of the AI clients that act: the sign, and for [`NAMED_FOR`]
@@ -269,19 +326,27 @@ impl Taskbar {
             .width(fixed(wide))
             .height(fixed(PLACE.height))
             .tooltip(name)
-            .context_menu(lines::menu(desk, menus::bell(), TaskbarCommand::Act))
+            .context_menu(lines::menu(desk, menus::bell(quiet), TaskbarCommand::Act))
     }
 
     /// The time over the date, or beside it where the person's text size
-    /// leaves no room for two lines.
+    /// leaves no room for two lines, and each as the person has it shown.
     fn clock(&self) -> Element<TaskbarCommand> {
         let (time, day) = (self.now.time(), self.now.date());
+        let quick = self.quick.get();
+        let (dated, seconds) = (quick.clock_has(Beside::Date), quick.clock_has(Beside::Seconds));
         let high = HIGH * point();
         // Words too high for the taskbar are as high as it.
         let size = CLOCK * (high / LINE).min(1.0);
         let line =
             |text: Text| words(text).style(TextStyle::caption().size(size as f32)).centered();
-        let (clock, date) = (line(format::time(time)), line(format::date(day, DateStyle::Digits)));
+        let clock = line(if seconds {
+            let minutes = i64::from(time.hour()) * 60 + i64::from(time.minute());
+            t!("time-seconds", when = (minutes * 60 + i64::from(time.second())) * 1000)
+        } else {
+            format::time(time)
+        });
+        let date = dated.then(|| line(format::date(day, DateStyle::Digits)));
         let lines = if 2.0 * LINE <= high {
             col![clock, date].spacing(0.0)
         } else {
@@ -296,6 +361,12 @@ impl Taskbar {
             .holds([row![gap(8.0), lines, gap(8.0)].spacing(0.0)])
             .height(fixed(PLACE.height))
             .tooltip(t!("clock-tip", date = full, week = iso_week(day)))
+            .context_menu(context_menu![
+                check_item(dated, |on| self::quick(QuickCommand::Clock(Beside::Date, on))),
+                check_item(seconds, |on| self::quick(QuickCommand::Clock(Beside::Seconds, on))),
+                separator(),
+                item(TaskbarCommand::CopyClock),
+            ])
     }
 }
 

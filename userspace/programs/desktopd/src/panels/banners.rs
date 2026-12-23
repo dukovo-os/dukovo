@@ -12,7 +12,7 @@ use dukui::prelude::*;
 use dukui::shell::{PanelPlace, ScreenId, edge};
 
 use super::center::notes::{self, NoteCommand, card};
-use super::{EDGE, over, own_picture, points};
+use super::{BAR, EDGE, over, own_picture, points};
 use crate::desk::Desk;
 use crate::look::{Face, Ground, Watch, aside, ground, held, plate, small_cross};
 use crate::notes::{Notes, NotesCommand};
@@ -64,7 +64,36 @@ pub(super) fn open<T: Component>(
         replies: HashMap::new(),
         now: cx.now(),
     };
-    cx.open_window(Window::new(banners).panel(panel).unique(()))
+    cx.open_window(Window::new(banners).panel(panel).unique(screen.0))
+}
+
+/// How high the banner `id` is at the most: its frame and first line, and
+/// then each part that it has.
+fn height(notes: &Notes, id: u64) -> f64 {
+    let lines = |text: &str, across: usize, most: usize| {
+        (text.chars().count().div_ceil(across).min(most) * 16) as f64
+    };
+    let Some(note) = notes.get(id) else { return 80.0 };
+    let part = |there: bool, height: f64| if there { height } else { 0.0 };
+    let buttons = note.actions.len().div_ceil(2) as f64;
+    60.0 + lines(&note.title, 30, 2)
+        + lines(&note.body, 34, 4)
+        + part(note.progress.is_some(), 14.0)
+        + part(notes.picture(id).is_some(), 100.0)
+        + 32.0 * buttons
+        + part(note.reply.is_some(), 34.0)
+        + part(note.asks, 84.0)
+}
+
+/// How many of the banners, the newest first, have room in `room`. One
+/// always shows.
+fn that_fit(notes: &Notes, room: f64) -> usize {
+    let mut left = room;
+    let fit = notes.banners().iter().take_while(|banner| {
+        left -= height(notes, banner.id) + EDGE;
+        left >= 0.0
+    });
+    fit.count().max(1)
 }
 
 /// `inside` on a sheet of its own in a frame, as a panel has them.
@@ -105,8 +134,11 @@ impl Component for Banners {
     fn view(&self) -> Element<NoteCommand> {
         let desk = self.desk.get();
         let notes = self.notes.get();
+        let high = desk.screen(self.screen).map_or(600, |screen| screen.size.height);
+        let room = (f64::from(high) - BAR) / system::accessibility().text_size();
+        let fit = that_fit(&notes, room);
         // The newest is the last, which lies nearest the corner.
-        let banners = notes.banners().iter().rev().filter_map(|banner| {
+        let banners = notes.banners().iter().take(fit).rev().filter_map(|banner| {
             let id = banner.id;
             let inside = if id == 0 {
                 quiet_over(&desk, notes.missed())
@@ -140,7 +172,9 @@ impl Component for Banners {
     fn run(&mut self, command: NoteCommand, cx: &mut Cx<Banners>) {
         match &command {
             NoteCommand::Look => {
-                if self.notes.get().banners().is_empty() {
+                // Another screen's taskbar has them when it is the main one.
+                let here = self.desk.get().main_screen() == Some(self.screen);
+                if !here || self.notes.get().banners().is_empty() {
                     cx.close_window();
                 }
             }
@@ -156,7 +190,7 @@ impl Component for Banners {
             NoteCommand::Minute(now) => self.now = *now,
             other => {
                 let reply = match other {
-                    NoteCommand::Reply(id) => self.replies.get(id).cloned().unwrap_or_default(),
+                    NoteCommand::Reply(id) => self.replies.remove(id).unwrap_or_default(),
                     _ => String::new(),
                 };
                 notes::run(other, self.screen, &self.notes, &self.desk, &reply, cx);
@@ -167,6 +201,7 @@ impl Component for Banners {
     fn subscriptions(&self) -> Subscriptions<NoteCommand> {
         subscriptions![
             changes(&self.notes, NoteCommand::Look),
+            changes(&self.desk, NoteCommand::Look),
             every(Duration::from_secs(60), NoteCommand::Minute),
         ]
     }

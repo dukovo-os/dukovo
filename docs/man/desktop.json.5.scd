@@ -27,7 +27,10 @@ Each is one JSON object, which has no comments:
 ```
 {
   "taskbar": {
-    "pinned": ["terminal"]
+    "pinned": ["terminal"],
+    "hidden_icons": [],
+    "date": true,
+    "seconds": false
   },
   "main_screen": "DEL U2720Q",
   "super_menu": {
@@ -72,6 +75,18 @@ monitor's maker and model, or by its name.
 	The launchers that are always on the taskbar, in their order, 256 at
 	the most, each ID of 256 bytes at the most. A launcher written twice
 	counts once. *["terminal"]* as built.
+
+*taskbar.hidden_icons*
+	The signs beside the clock that do not show, 32 at the most:
+	*"network"*, *"volume"* and *"battery"*. As built none. A name that is
+	none of these is passed over and stays in the list. A chevron before
+	the signs shows those that are hidden, and *Choose which icons show...*
+	in the menu of each changes the list.
+
+*taskbar.date*, *taskbar.seconds*
+	Whether the clock has the date under the time, and the seconds in it:
+	each *true* or *false*. As built it has the date and no seconds, which
+	have the taskbar drawn once each second. The clock's menu changes both.
 
 *main_screen*
 	The screen whose taskbar has the network, volume and battery, and on

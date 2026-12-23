@@ -37,6 +37,22 @@ volume-muted = Sound muted
 # What the screen reader calls it: "9:41 AM, Wednesday, December 23, 2026".
 clock = { $time }, { $date }
 clock-tip = { $date }, week { $week }
+clock-date = Show the date
+clock-seconds = Show seconds
+clock-copy = Copy the date and time
+time-seconds = { DATETIME($when, timeStyle: "medium", timeZone: "UTC") }
+
+## The signs' menus
+
+battery-sign = Battery
+address-copy = Copy the address
+network-status = Network status
+play-on = Play sound on
+what-uses-power = What uses power
+choose-signs = Choose which icons show...
+signs-title = Choose which icons show
+hidden-signs = Hidden icons
+only-says = This line says how it is.
 
 ## The Super menu
 
@@ -212,8 +228,6 @@ sound-volume = Volume
 brightness = Brightness
 mute = Mute
 output = Output
-battery-line = { $battery }
-settings = Settings
 network-change = Changes are made in the terminal, with: network
 warmth = Warmth
 warmth-less = Less
@@ -223,6 +237,7 @@ night-hours = From { $from } to { $to }
 night-no-hours = On until you turn it off
 reader-change = The screen reader is turned on with: reader on
 choose-tiles = Choose tiles...
+tiles-title = Choose tiles
 take-tile-off = Take this tile off
 move-up = Move { $name } up
 move-down = Move { $name } down
@@ -290,10 +305,17 @@ when-yesterday = Yesterday
 group-folded = { $app } · { $count }
 progress-of = { $title }: progress
 picture-of = Picture of { $title }
-quiet-on = On
 quiet-hour = For an hour
 quiet-tomorrow = Until tomorrow morning
-quiet-off = Off
+quiet-on = Until I turn it off
+quiet-off = Turn it off
+quiet-until = On until { $time }
+quiet-without-end = On until you turn it off
+quiet-by-schedule = On by its schedule, until { $time }
+quiet-full-screen = On while a window fills the screen
+quiet-schedule = Comes on by itself from { $from } to { $to } on { $days }
+quiet-days = { $before }, { $day }
+quiet-schedule-daily = Comes on by itself every day from { $from } to { $to }
 bell = { $count ->
     [0] Notifications
     [one] Notifications, one not seen

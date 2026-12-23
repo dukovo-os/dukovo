@@ -13,7 +13,7 @@ use std::time::Duration;
 use dukui::layout::Vector;
 
 use super::*;
-use crate::quick::{List, QuickCommand, Switch};
+use crate::quick::{List, QuickCommand, Switch, Tile};
 
 const SOUND: &str = r#"{"percent":60,"muted":false,"outputs":[
     {"name":"hda-0","label":"Speakers","plays":true},{"name":"usb-1","label":"Headset"}]}"#;
@@ -366,21 +366,129 @@ fn the_signs_have_their_wheel_middle_press_and_menus_without_the_center() {
     let asked = heard.unwrap();
     stage.app.settle();
     stage.app.right_click(Role::Button, "On battery, 82%, about 4 h left");
-    stage.app.expect(Role::CheckMenuItem, "Balanced");
-    stage.app.click(Role::CheckMenuItem, "Saver");
+    stage.app.expect(Role::RadioMenuItem, "Balanced");
+    stage.app.click(Role::RadioMenuItem, "Saver");
     stage.app.scroll(Role::Button, "Volume 60%", Vector::new(0.0, -40.0));
     stage.app.settle();
     stage.app.middle_click(Role::Button, "Volume 60%");
     stage.app.settle();
     stage.app.right_click(Role::Button, "Volume 60%");
-    stage.app.click(Role::CheckMenuItem, "Headset");
+    stage.app.click(Role::RadioMenuItem, "Headset");
     stage.app.settle();
     let lines = lines(&asked);
     for line in ["power-mode saver", "volume 62%", "volume mute", "volume output usb-1"] {
         assert!(lines.iter().any(|asked| asked == line), "{line}: {lines:?}");
     }
+}
+
+#[test]
+fn the_network_s_menu_copies_the_address_and_opens_its_list() {
+    let mut stage = stage();
     stage.app.right_click(Role::Button, "Connected by cable, 192.168.1.20");
-    stage.app.expect(Role::MenuItem, "Settings");
+    let how = stage.app.find(Role::MenuItem, "Connected by cable, 192.168.1.20");
+    assert!(!how.is_enabled(), "it only says how it is");
+    stage.app.click(Role::MenuItem, "Copy the address");
+    stage.app.settle();
+    let copied = stage.app.clipboard().expect("the address is copied");
+    assert_eq!(copied.as_text(), Some("192.168.1.20"));
+    stage.app.right_click(Role::Button, "Connected by cable, 192.168.1.20");
+    stage.app.click(Role::MenuItem, "Network status");
+    assert_eq!(stage.open(), 2);
+    stage.app.window(1);
+    stage.app.expect(Role::Button, "Back");
+    stage.app.expect_none(Role::ToggleButton, "Night light");
+}
+
+#[test]
+fn a_sign_that_is_hidden_shows_while_the_chevron_is_open() {
+    let mut stage = stage();
+    let battery = "On battery, 82%, about 4 h left";
+    stage.app.expect_none(Role::PopupButton, "Hidden icons");
+    stage.app.right_click(Role::Button, battery);
+    stage.app.click(Role::MenuItem, "Choose which icons show...");
+    stage.app.settle();
+    stage.app.window(1);
+    stage.app.click(Role::CheckBox, "Battery");
+    assert_eq!(stage.settings()["taskbar"]["hidden_icons"], serde_json::json!(["battery"]));
+    stage.app.window(0);
+    stage.app.expect_none(Role::Button, battery);
+    stage.app.click(Role::PopupButton, "Hidden icons");
+    stage.app.expect(Role::Button, battery);
+    stage.app.click(Role::PopupButton, "Hidden icons");
+    stage.app.expect_none(Role::Button, battery);
+}
+
+#[test]
+fn the_clock_s_menu_shows_the_seconds_hides_the_date_and_copies_both() {
+    let mut stage = stage();
+    let clock = "12:00, Saturday, December 12, 2026";
+    stage.app.right_click(Role::PopupButton, clock);
+    stage.app.click(Role::CheckMenuItem, "Show seconds");
+    assert_eq!(stage.settings()["taskbar"]["seconds"], true);
+    stage.app.right_click(Role::PopupButton, clock);
+    stage.app.click(Role::CheckMenuItem, "Show the date");
+    assert_eq!(stage.settings()["taskbar"]["date"], false);
+    stage.app.right_click(Role::PopupButton, clock);
+    stage.app.click(Role::MenuItem, "Copy the date and time");
+    stage.app.settle();
+    let copied = stage.app.clipboard().expect("the date and the time are copied");
+    assert_eq!(copied.as_text(), Some(clock));
+    stage.app.snapshot("clock-seconds");
+}
+
+#[test]
+fn the_volumes_menu_opens_and_ejects_each() {
+    let (mut stage, asked) = accepting();
+    stage.app.right_click(Role::PopupButton, "Sticks and cards");
+    stage.app.expect(Role::MenuItem, "Open CAMERA");
+    stage.app.click(Role::MenuItem, "Eject HOLIDAY");
+    stage.app.settle();
+    assert!(lines(&asked).iter().any(|line| line == "eject HOLIDAY"), "{:?}", lines(&asked));
+}
+
+#[test]
+fn what_a_sign_was_refused_is_a_notice_while_no_center_is_open() {
+    let mut stage = stage();
+    sessiond(&stage, |_| "no only root changes the sound\n");
+    stage.app.middle_click(Role::Button, "Volume 60%");
+    assert_eq!(stage.open(), 2);
+    stage.app.window(1);
+    stage.app.expect(Role::Label, "Volume: only root changes the sound");
+}
+
+#[test]
+fn what_was_read_before_a_change_was_written_does_not_undo_it() {
+    let (mut stage, _) = open();
+    stage.app.run_unasked(QuickCommand::Show(Tile::Dark, false));
+    stage.app.run_unasked(QuickCommand::Files(Box::default()));
+    stage.app.run_unasked(QuickCommand::Show(Tile::Night, false));
+    stage.app.expect(Role::ToggleButton, "Do not disturb");
+    let tiles = stage.settings()["center"]["tiles"].clone();
+    assert_eq!(
+        tiles,
+        serde_json::json!(["do-not-disturb", "accessibility", "power-mode", "network"])
+    );
+}
+
+#[test]
+fn the_signs_menus_look_as_drawn() {
+    for (name, role, sign) in [
+        ("network", Role::Button, "Connected by cable, 192.168.1.20"),
+        ("volume", Role::Button, "Volume 60%"),
+        ("battery", Role::Button, "On battery, 82%, about 4 h left"),
+        ("bell", Role::Button, "Notifications"),
+        ("clock", Role::PopupButton, "12:00, Saturday, December 12, 2026"),
+    ] {
+        let mut stage = Stage::made("{}", |home| {
+            laptop(home);
+            serve(home, accepts);
+        });
+        stage.app.set_screen(0, 0, 1280, 800);
+        stage.app.settle();
+        stage.app.right_click(role, sign);
+        stage.app.settle();
+        stage.app.snapshot(&format!("menu-{name}"));
+    }
 }
 
 #[test]

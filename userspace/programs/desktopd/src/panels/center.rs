@@ -23,7 +23,7 @@ use super::{ABOVE, BAR, EDGE, banners, over, points};
 use crate::desk::Desk;
 use crate::look::{Face, Ground, Stroke, Way, arrow, aside, ground, plate, strokes, words};
 use crate::notes::{Notes, NotesCommand};
-use crate::quick::{Quick, QuickCommand};
+use crate::quick::{List, Quick, QuickCommand};
 
 /// How wide it is.
 const WIDE: f64 = 344.0;
@@ -74,9 +74,34 @@ pub(super) fn toggle<T: Component>(
         return;
     }
     // The press that closed it does not open it again.
-    if closed {
-        return;
+    if !closed {
+        open_on(screen, notes, quick, desk, cx);
     }
+}
+
+/// Opens the center on `screen` at `list` of its quick settings.
+pub(super) fn open_at<T: Component>(
+    list: List,
+    screen: ScreenId,
+    notes: &Shared<Notes>,
+    quick: &Shared<Quick>,
+    desk: &Shared<Desk>,
+    cx: &mut Cx<T>,
+) {
+    let open = notes.get().center().is_some();
+    if !open {
+        open_on(screen, notes, quick, desk, cx);
+    }
+    cx.send(quick, QuickCommand::Unfold(Some(list)));
+}
+
+fn open_on<T: Component>(
+    screen: ScreenId,
+    notes: &Shared<Notes>,
+    quick: &Shared<Quick>,
+    desk: &Shared<Desk>,
+    cx: &mut Cx<T>,
+) {
     let mut center = Center {
         notes: notes.clone(),
         quick: quick.clone(),
@@ -183,7 +208,7 @@ impl Component for Center {
     type Command = NoteCommand;
 
     fn view(&self) -> Element<NoteCommand> {
-        let tiles = quick::tiles(&self.quick.get(), &self.desk.get(), self.notes.get().quiet());
+        let tiles = quick::tiles(&self.quick.get(), &self.desk.get(), &self.notes.get());
         let month = month::month(&self.quick.get(), self.now.date(), self.ahead);
         let scrolled = |at: ScrollPosition| NoteCommand::Scrolled(at.fraction().y > 0.8);
         let tall = f64::from(self.height()) / system::accessibility().text_size();
@@ -232,6 +257,7 @@ impl Component for Center {
                     self.open.push(key.clone());
                 }
                 self.settle();
+                self.want(cx);
             }
             NoteCommand::Typed(id, typed) => {
                 self.replies.insert(*id, typed.clone());
@@ -264,7 +290,7 @@ impl Component for Center {
             }
             other => {
                 let reply = match other {
-                    NoteCommand::Reply(id) => self.replies.get(id).cloned().unwrap_or_default(),
+                    NoteCommand::Reply(id) => self.replies.remove(id).unwrap_or_default(),
                     _ => String::new(),
                 };
                 notes::run(other, self.screen, &self.notes, &self.desk, &reply, cx);

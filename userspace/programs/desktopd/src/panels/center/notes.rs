@@ -241,7 +241,7 @@ pub(in crate::panels) fn card(
             let pressed = NoteCommand::Press(id, Some((a.id.clone(), a.label.clone())));
             button(pressed).into_element().key(a.id.clone())
         });
-        dukui::row(opens.chain(buttons).collect::<Vec<_>>()).spacing(6.0)
+        dukui::layout::wrap(opens.chain(buttons).collect::<Vec<_>>()).spacing(6.0).line_spacing(6.0)
     });
     let field = note.reply.as_ref().map(|empty| {
         row![
@@ -266,12 +266,13 @@ pub(in crate::panels) fn card(
         col![
             ground(Ground::Divide, spacer().width(Length::Fill).height(Length::Fixed(1.0))),
             aside(t!("keep-asks")),
-            row![
+            wrap![
                 keep.into_element().key(0),
                 choose(Show::Center).into_element().key(1),
                 choose(Show::Off).into_element().key(2)
             ]
-            .spacing(6.0),
+            .spacing(6.0)
+            .line_spacing(6.0),
         ]
         .spacing(6.0)
         .width(Length::Fill)
@@ -315,7 +316,8 @@ impl Row {
 }
 
 /// The rows of `kept`, which is the newest first: by sender, the one with the
-/// newest first, and more than [`UNFOLDED`] folded unless in `open`.
+/// newest first, and more than [`UNFOLDED`] folded unless in `open` or while
+/// the person writes a reply to one.
 pub(super) fn rows(
     desk: &Desk,
     kept: &[Notification],
@@ -336,7 +338,8 @@ pub(super) fn rows(
     for (key, notes) in groups {
         let note = |note: &Notification| Row::Note(Box::new(note.clone()), replies(note.id));
         if notes.len() > UNFOLDED {
-            let unfolded = open.contains(&key);
+            let written = notes.iter().any(|note| !replies(note.id).is_empty());
+            let unfolded = written || open.contains(&key);
             rows.push(Row::Fold {
                 key,
                 app: Notes::sender(notes[0], desk.apps()),

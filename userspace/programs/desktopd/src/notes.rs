@@ -31,6 +31,8 @@ use crate::apps::Apps;
 use crate::log;
 use crate::menus::Icon;
 use crate::pictures::Portrait;
+use crate::preferences::banner_seconds;
+use crate::text::english;
 use crate::uninstall::bundle_of;
 
 /// How many banners show at once, as the design has it.
@@ -48,6 +50,10 @@ const PICTURE_SIDE: u16 = 256;
 /// How long a banner shows whose sender and person did not say.
 const SHOWN: Duration = Duration::from_secs(6);
 
+/// How many of the person's requests wait for a connection: more than
+/// anyone makes by hand in the minute that the next may take.
+const WAITING_MOST: usize = 64;
+
 /// The longest wait between two asks for the connection.
 const RETRY_MOST: Duration = Duration::from_secs(60);
 
@@ -63,6 +69,8 @@ pub enum NotesCommand {
     Told(ShellEvent),
     /// The connection with this number told something.
     Heard(u64, Heard),
+    /// The seconds the person has a banner show for, if they said so.
+    Seconds(Option<u32>),
     /// The connection with this number ended.
     Ended(u64),
     /// Ask notifyd.
@@ -90,6 +98,7 @@ impl Commands for NotesCommand {
             NotesCommand::Begin => "notes.begin",
             NotesCommand::Told(_) => "notes.told",
             NotesCommand::Heard(..) => "notes.heard",
+            NotesCommand::Seconds(_) => "notes.seconds",
             NotesCommand::Ended(_) => "notes.ended",
             NotesCommand::Ask(_) => "notes.ask",
             NotesCommand::Tick => "notes.tick",
@@ -150,6 +159,8 @@ pub struct Notes {
     missed: u32,
     /// The requests go to the thread that writes.
     link: Option<mpsc::Sender<Request>>,
+    /// What the person asked while there was no connection.
+    waiting: Vec<Request>,
     /// Which connection this is, so that an old one is not heard.
     number: u64,
     /// How long until the next ask, once one failed.
@@ -157,6 +168,8 @@ pub struct Notes {
     retry_at: Option<DateTime>,
     /// The window server's settings files, for the time a banner shows.
     windows: Vec<PathBuf>,
+    /// The seconds they say.
+    seconds: Option<u32>,
     /// Whether the person may update the computer.
     updates: bool,
     /// The pictures decoded, and those asked for, which are none yet.
@@ -207,7 +220,7 @@ impl Notes {
     /// The banners, the newest first: none while the center is open.
     #[must_use]
     pub fn banners(&self) -> &[Banner] {
-        if self.center.is_some() { &[] } else { &self.banners }
+        if self.center().is_some() { &[] } else { &self.banners }
     }
 
     /// How many came while do not disturb was on, for the banner that says
@@ -229,10 +242,11 @@ impl Notes {
         self.kept.iter().filter(|note| !note.seen).count()
     }
 
-    /// The center, while it is open.
+    /// The center, while it is open. One whose screen went says nothing of
+    /// its end.
     #[must_use]
     pub fn center(&self) -> Option<WindowId> {
-        self.center
+        self.center.filter(|window| system::window_is_open(*window))
     }
 
     /// Whether the center closed just before `now`, by the press that now
@@ -344,9 +358,12 @@ impl Notes {
     /// the computer, unless they are an administrator.
     fn shown_to(&self, mut note: Notification) -> Notification {
         if !self.updates {
-            note.actions.retain(|action| {
-                !matches!(action.does, Some(Does::UpdateNow | Does::UpdateTonight))
-            });
+            let updates = |action: &mut Action| {
+                matches!(action.does, Some(Does::UpdateNow | Does::UpdateTonight))
+            };
+            let taken: Vec<Action> = note.actions.extract_if(.., updates).collect();
+            // A press on it asks for no more than its buttons do.
+            note.open = note.open.filter(|open| taken.iter().all(|action| action.id != *open));
         }
         note
     }
@@ -414,6 +431,7 @@ impl Notes {
             Told::QuietOver(count) if count > 0 => {
                 self.missed = count;
                 self.show(0, Some(shown));
+                says.push(english(&t!("quiet-over", count = count)));
             }
             Told::Picture { id, .. } if heard.picture.is_empty() => {
                 self.pictures.remove(&id);
@@ -432,7 +450,7 @@ impl Notes {
     ) {
         let (id, banner) = (note.id, note.banner);
         let urgent = note.urgency == Urgency::Critical;
-        let seconds = if note.timed { Duration::from_secs(u64::from(note.seconds)) } else { shown };
+        let seconds = if note.timed { patient(u64::from(note.seconds)) } else { shown };
         let endless = urgent || note.seconds == 0;
         let words = (!note.body.is_empty()).then(|| format!("{}. {}", note.title, note.body));
         let words = words.unwrap_or_else(|| note.title.clone());
@@ -440,23 +458,31 @@ impl Notes {
         // Its picture may be another one.
         self.pictures.remove(&id);
         keep(&mut self.kept, note);
-        if banner && self.center.is_none() && (!self.full_screen || urgent) {
+        let in_center = self.center().is_some();
+        let shows = banner && !in_center && (!self.full_screen || urgent);
+        if shows {
             let new = !self.banners.iter().any(|b| b.id == id);
             self.show(id, (!endless).then_some(seconds));
             if new {
                 says.push(words);
             }
-            if pictured {
-                wants.push(id);
-            }
+        }
+        if pictured && (shows || in_center) {
+            wants.push(id);
         }
     }
 
-    /// Puts the banner of `id` in front.
+    /// Puts the banner of `id` in front. Of too many the oldest goes, but
+    /// one that the person is in, or that waits for an answer, only where
+    /// there is no other.
     fn show(&mut self, id: u64, left: Option<Duration>) {
         self.banners.retain(|banner| banner.id != id);
         self.banners.insert(0, Banner { id, left });
-        self.banners.truncate(BANNERS_MOST);
+        while self.banners.len() > BANNERS_MOST {
+            let free = |b: &Banner| b.left.is_some() && !self.held.contains(&b.id);
+            let oldest = self.banners.iter().rposition(free).filter(|&at| at > 0);
+            self.banners.remove(oldest.unwrap_or(self.banners.len() - 1));
+        }
     }
 
     fn gone(&mut self, ids: &[u64]) {
@@ -474,8 +500,7 @@ impl Notes {
             Request::Press { id, .. } | Request::Reply { id, .. } => self.gone(&[*id]),
             Request::Clear { ids } => self.gone(ids),
             Request::ClearAll => {
-                let done = self.kept.iter().filter(|note| note.progress.is_none());
-                let ids: Vec<u64> = done.map(|note| note.id).collect();
+                let ids = self.done();
                 self.gone(&ids);
             }
             Request::Seen => self.kept.iter_mut().for_each(|note| note.seen = true),
@@ -511,7 +536,7 @@ impl Notes {
     /// Whether a banner's time runs.
     fn counts(&self) -> bool {
         self.held.is_empty()
-            && self.center.is_none()
+            && self.center().is_none()
             && self.banners.iter().any(|b| b.left.is_some())
     }
 
@@ -550,10 +575,17 @@ impl Notes {
                 }
             }
         })?;
+        let windows = self.windows.clone();
         thread::Builder::new().name("notes-read".into()).spawn(move || {
             loop {
                 match client.read(None) {
                     Ok(Some(heard)) => {
+                        // Read here, as a disk may keep the reader waiting.
+                        if matches!(&heard.told, Told::QuietOver(_))
+                            || matches!(&heard.told, Told::Notification(note) if note.banner)
+                        {
+                            sender.send(NotesCommand::Seconds(banner_seconds(&windows)));
+                        }
                         if !sender.send(NotesCommand::Heard(number, heard)) {
                             return;
                         }
@@ -570,6 +602,9 @@ impl Notes {
         self.link = Some(requests);
         self.loading = Some(Vec::new());
         self.told_full = None;
+        for request in std::mem::take(&mut self.waiting) {
+            self.ask(request);
+        }
         Ok(())
     }
 
@@ -578,6 +613,27 @@ impl Notes {
             // A connection that ended is asked for again by its reader.
             let _ = link.send(request);
         }
+    }
+
+    /// Asks what the person did, which waits for the next connection while
+    /// there is none: a reply that was written is not lost.
+    fn ask_or_wait(&mut self, request: Request) {
+        // What comes by then is not among what the person cleared.
+        let request = match request {
+            Request::ClearAll if self.link.is_none() => Request::Clear { ids: self.done() },
+            request => request,
+        };
+        self.asked(&request);
+        if self.link.is_some() {
+            self.ask(request);
+        } else if self.waiting.len() < WAITING_MOST {
+            self.waiting.push(request);
+        }
+    }
+
+    /// Those that "Clear all" clears: what is still under way stays.
+    fn done(&self) -> Vec<u64> {
+        self.kept.iter().filter(|note| note.progress.is_none()).map(|note| note.id).collect()
     }
 
     /// Lets the connection go, and asks for another after a while.
@@ -641,6 +697,12 @@ impl Notes {
         }
     }
 
+    /// The person has all before them.
+    fn see(&mut self) {
+        self.asked(&Request::Seen);
+        self.ask(Request::Seen);
+    }
+
     fn fetch(&mut self, ids: &[u64]) {
         for id in self.wanted(ids) {
             self.ask(Request::Picture { id });
@@ -660,9 +722,15 @@ fn keep(list: &mut Vec<Notification>, note: Notification) {
 /// time.
 #[must_use]
 pub fn shown_for(setting: Option<u32>) -> Duration {
-    let base = setting.map_or(SHOWN, |seconds| Duration::from_secs(seconds.into()));
+    patient(setting.map_or(SHOWN.as_secs(), u64::from))
+}
+
+/// `seconds`, grown with the person's text size and their wish for more
+/// time.
+fn patient(seconds: u64) -> Duration {
     let accessibility = system::accessibility();
-    accessibility.timeout(base).mul_f64(accessibility.text_size().max(1.0))
+    let base = accessibility.timeout(Duration::from_secs(seconds));
+    base.mul_f64(accessibility.text_size().max(1.0))
 }
 
 /// Whether do not disturb is on.
@@ -716,22 +784,24 @@ impl Model for Notes {
                     );
                     return;
                 }
-                let setting = crate::preferences::banner_seconds(&self.windows);
-                let (says, wants) = self.hear(heard, shown_for(setting));
+                let came = matches!(heard.told, Told::Notification(_));
+                let (says, wants) = self.hear(heard, shown_for(self.seconds));
+                // What comes into the open center is seen there.
+                if came && self.loading.is_none() && self.center().is_some() {
+                    self.see();
+                }
                 says.into_iter().for_each(|words| cx.ask_shell(ShellRequest::Say(words)));
                 self.fetch(&wants);
                 self.tell_full_screen();
             }
             NotesCommand::Heard(..) => {}
+            NotesCommand::Seconds(seconds) => self.seconds = seconds,
             NotesCommand::Ended(number) => {
                 if number == self.number {
                     self.lost(cx);
                 }
             }
-            NotesCommand::Ask(request) => {
-                self.asked(&request);
-                self.ask(request);
-            }
+            NotesCommand::Ask(request) => self.ask_or_wait(request),
             NotesCommand::Tick => {
                 let now = cx.now();
                 let passed = self.ticked.map_or(TICK, |then| now.since(then)).min(TICK);
@@ -748,8 +818,7 @@ impl Model for Notes {
             NotesCommand::CenterOpened(window) => {
                 self.center = Some(window);
                 self.banners.clear();
-                self.asked(&Request::Seen);
-                self.ask(Request::Seen);
+                self.see();
             }
             NotesCommand::CenterClosed(window) => {
                 if self.center == Some(window) {

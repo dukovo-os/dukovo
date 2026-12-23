@@ -14,7 +14,8 @@
 //! the last value is always sent. While one is under way the slider keeps
 //! its own value, whatever the files say.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
+use std::fmt;
 use std::fs;
 use std::io;
 use std::os::fd::AsFd;
@@ -26,16 +27,17 @@ use accounts::request::Answer;
 use dukui::clipboard::ClipboardData;
 use dukui::prelude::*;
 use dukui::{Attributes, ModelCommands, Sender};
-use serde_json::Value;
-use settings_file::desktop::{Desktop, TILES};
+use serde_json::{Value, json};
+use settings_file::desktop::{Desktop, SIGNS, TILES, Whose};
 use settings_file::{Watched, change, with};
 use supplies::mode::{Mode, Now};
 use sysapi::poll::{PollFd, poll};
 use sysapi::time::monotonic_ns;
 use volumes::Volume;
 
-use crate::desk::{Desk, Follows};
+use crate::desk::{Desk, DeskCommand, Follows};
 use crate::machine::{Card, cards, costs, uses};
+use crate::notes::Notes;
 use crate::text::english;
 use crate::{log, session};
 
@@ -140,6 +142,49 @@ pub enum List {
     Night,
     /// Which tiles show, and in which order.
     Tiles,
+    /// Which signs the notification area shows.
+    Signs,
+}
+
+/// A sign of the notification area that the person can hide.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sign {
+    /// The network's.
+    Network,
+    /// The sound's.
+    Volume,
+    /// The battery's.
+    Battery,
+}
+
+impl Sign {
+    /// All of them, in the order of [`SIGNS`].
+    pub const ALL: [Sign; 3] = [Sign::Network, Sign::Volume, Sign::Battery];
+
+    /// Its name in desktop.json(5).
+    #[must_use]
+    pub fn key(self) -> &'static str {
+        SIGNS[self as usize]
+    }
+
+    /// What it is called.
+    #[must_use]
+    pub fn name(self) -> Text {
+        match self {
+            Sign::Network => t!("network"),
+            Sign::Volume => t!("sound-volume"),
+            Sign::Battery => t!("battery-sign"),
+        }
+    }
+}
+
+/// What the clock can have beside the time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Beside {
+    /// The date.
+    Date,
+    /// The seconds.
+    Seconds,
 }
 
 /// A tile of the quick settings.
@@ -255,6 +300,14 @@ pub struct Files {
     volumes: Vec<Volume>,
     /// 0 to 100, where there is a backlight.
     brightness: Option<u8>,
+    settings: Settings,
+    /// The network's cards and tunnels.
+    cards: Vec<Card>,
+}
+
+/// What the settings files say, which the person changes here.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Settings {
     /// The switches that are on.
     on: Vec<Switch>,
     /// The minutes of the day the night light begins and ends at.
@@ -262,13 +315,42 @@ pub struct Files {
     night_to: Option<u16>,
     /// `tint.warmth`, where it is set.
     warmth: Option<u64>,
-    /// `center.tiles` of desktop.json(5).
-    tiles: Vec<String>,
-    week_numbers: bool,
-    /// The keys of desktop.json that the system's file fixes.
-    fixed: Vec<&'static str>,
-    /// The network's cards and tunnels.
-    cards: Vec<Card>,
+    /// What desktop.json(5) sets, or none before it was read.
+    desktop: Option<Desktop>,
+}
+
+/// A change of a settings file, which waits for the disk.
+type Write = Box<dyn FnOnce() -> Result<(), String> + Send>;
+
+/// The changes that are to be written, one after another in the order the
+/// person made them.
+#[derive(Default)]
+struct Writes {
+    waiting: VecDeque<Write>,
+    /// Whether one is under way.
+    writing: bool,
+}
+
+impl Writes {
+    /// Whether the files do not have all yet that the person changed.
+    fn behind(&self) -> bool {
+        self.writing || !self.waiting.is_empty()
+    }
+}
+
+impl fmt::Debug for Writes {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Writes({}, {})", self.waiting.len(), self.writing)
+    }
+}
+
+impl Drop for Writes {
+    fn drop(&mut self) {
+        for write in self.waiting.drain(..) {
+            // Nothing is left to tell of a failure at the end.
+            let _ = write();
+        }
+    }
 }
 
 /// Where the files are.
@@ -352,20 +434,19 @@ impl Sources {
         };
         // What is wrong in it is said when it is read for the desktop.
         let (desktop, _) = Desktop::read(&self.desktop_system, Some(&self.desktop));
-        let mut fixed = vec!["center.tiles", "clock.week_numbers"];
-        fixed.retain(|key| desktop.is_fixed(key));
+        let settings = Settings {
+            on,
+            night_from: minute_of("from"),
+            night_to: minute_of("to"),
+            warmth: value("tint", "warmth").and_then(Value::as_u64),
+            desktop: Some(desktop),
+        };
         Files {
             sound,
             volumes,
             brightness: brightness(&self.backlights),
-            night_from: minute_of("from"),
-            night_to: minute_of("to"),
-            warmth: value("tint", "warmth").and_then(Value::as_u64),
-            tiles: desktop.center.tiles,
-            week_numbers: desktop.clock.week_numbers,
-            fixed,
+            settings,
             cards: cards(&self.cards),
-            on,
         }
     }
 }
@@ -419,7 +500,7 @@ pub enum QuickCommand {
     /// Read the files again.
     Look,
     /// They were read.
-    Files(Files),
+    Files(Box<Files>),
     /// The panel opened: read all, and ask for the power mode.
     Opened,
     /// The volume's slider moved to this.
@@ -466,6 +547,12 @@ pub enum QuickCommand {
     Move(Tile, bool),
     /// Show the numbers of the weeks in the month, or not.
     WeekNumbers(bool),
+    /// Show the sign in the notification area, or not.
+    ShowSign(Sign, bool),
+    /// Have the clock show this too, or not.
+    Clock(Beside, bool),
+    /// The first of the changes to write is written, or why it is not.
+    Wrote(Result<(), Text>),
     /// Copy this day's date.
     CopyDate(Date),
     /// What used the most power.
@@ -501,6 +588,9 @@ impl Commands for QuickCommand {
             QuickCommand::TakeOff(_) => "quick.take-off",
             QuickCommand::Move(..) => "quick.move",
             QuickCommand::WeekNumbers(_) => "quick.week-numbers",
+            QuickCommand::ShowSign(..) => "quick.show-sign",
+            QuickCommand::Clock(..) => "quick.clock",
+            QuickCommand::Wrote(_) => "quick.wrote",
             QuickCommand::CopyDate(_) => "quick.copy-date",
             QuickCommand::Uses(_) => "quick.uses",
         }
@@ -521,6 +611,9 @@ impl Commands for QuickCommand {
             QuickCommand::Flip(switch, _) => Some(switch.name()),
             QuickCommand::Dark(_) => Some(t!("dark-theme")),
             QuickCommand::Mute => Some(t!("mute")),
+            QuickCommand::ShowSign(sign, _) => Some(sign.name()),
+            QuickCommand::Clock(Beside::Date, _) => Some(t!("clock-date")),
+            QuickCommand::Clock(Beside::Seconds, _) => Some(t!("clock-seconds")),
             QuickCommand::Mode(mode) => Some(mode_name(*mode)),
             QuickCommand::Unfold(None) => Some(t!("back")),
             QuickCommand::Unfold(Some(List::Tiles)) => Some(t!("choose-tiles")),
@@ -552,6 +645,8 @@ impl SetsValue<bool> for QuickCommand {
             QuickCommand::On(tile, _) => QuickCommand::On(tile, value),
             QuickCommand::Show(tile, _) => QuickCommand::Show(tile, value),
             QuickCommand::WeekNumbers(_) => QuickCommand::WeekNumbers(value),
+            QuickCommand::ShowSign(sign, _) => QuickCommand::ShowSign(sign, value),
+            QuickCommand::Clock(beside, _) => QuickCommand::Clock(beside, value),
             other => other,
         }
     }
@@ -584,6 +679,7 @@ pub struct Quick {
     rooms: BTreeMap<String, Room>,
     said: BTreeMap<Asker, Text>,
     uses: Vec<(String, u8)>,
+    writes: Writes,
 }
 
 impl Quick {
@@ -602,6 +698,7 @@ impl Quick {
             rooms: BTreeMap::new(),
             said: BTreeMap::new(),
             uses: Vec::new(),
+            writes: Writes::default(),
         }
     }
 
@@ -640,37 +737,60 @@ impl Quick {
     /// Whether the switch is on.
     #[must_use]
     pub fn is_on(&self, switch: Switch) -> bool {
-        self.files.on.contains(&switch)
+        self.files.settings.on.contains(&switch)
     }
 
     /// The minute of the day the night light begins at, if it has hours.
     #[must_use]
     pub fn night_from(&self) -> Option<u16> {
-        self.files.night_from
+        self.files.settings.night_from
     }
 
     /// The minute of the day the night light ends at.
     #[must_use]
     pub fn night_to(&self) -> Option<u16> {
-        self.files.night_to
+        self.files.settings.night_to
     }
 
     /// How warm the night light is.
     #[must_use]
     pub fn warmth(&self) -> Warmth {
-        self.files.warmth.map_or(Warmth::Medium, Warmth::of)
+        self.files.settings.warmth.map_or(Warmth::Medium, Warmth::of)
     }
 
     /// The tiles that are chosen to show, in order.
     #[must_use]
     pub fn chosen(&self) -> Vec<Tile> {
-        self.files.tiles.iter().filter_map(|name| Tile::named(name)).collect()
+        let names = self.desktop().map_or(&[][..], |desktop| &desktop.center.tiles);
+        names.iter().filter_map(|name| Tile::named(name)).collect()
+    }
+
+    fn desktop(&self) -> Option<&Desktop> {
+        self.files.settings.desktop.as_ref()
+    }
+
+    /// Whether the person hid the sign.
+    #[must_use]
+    pub fn hides(&self, sign: Sign) -> bool {
+        let hides =
+            |desktop: &Desktop| desktop.taskbar.hidden_icons.iter().any(|name| name == sign.key());
+        self.desktop().is_some_and(hides)
+    }
+
+    /// Whether the clock has this too.
+    #[must_use]
+    pub fn clock_has(&self, beside: Beside) -> bool {
+        match (self.desktop(), beside) {
+            (None, beside) => beside == Beside::Date,
+            (Some(desktop), Beside::Date) => desktop.taskbar.date,
+            (Some(desktop), Beside::Seconds) => desktop.taskbar.seconds,
+        }
     }
 
     /// Whether the month says the numbers of its weeks.
     #[must_use]
     pub fn week_numbers(&self) -> bool {
-        self.files.week_numbers
+        self.desktop().is_some_and(|desktop| desktop.clock.week_numbers)
     }
 
     /// The network's cards and tunnels.
@@ -757,7 +877,7 @@ impl Quick {
         match heard {
             Err(why) => {
                 paced.held = None;
-                self.said.insert(asker, why);
+                self.refused(asker, why, cx);
             }
             Ok(_) if paced.held == sent => paced.held = None,
             Ok(_) => return self.pace(asker, cx),
@@ -770,19 +890,40 @@ impl Quick {
         cx.spawn_blocking(move || power(&socket, &line), QuickCommand::PowerIs);
     }
 
-    /// Writes the switch in the person's windowd.json(5).
-    fn write(&mut self, switch: Switch, on: bool, cx: &mut ModelCx<Quick>) {
+    /// Has `write` done after those before it.
+    fn write(&mut self, write: Write, cx: &mut ModelCx<Quick>) {
+        self.said.remove(&Asker::Settings);
+        self.writes.waiting.push_back(write);
+        self.next_write(cx);
+    }
+
+    /// Begins the next change that is to be written, unless one is under
+    /// way: two at once could end in the other order.
+    fn next_write(&mut self, cx: &mut ModelCx<Quick>) {
+        if self.writes.writing {
+            return;
+        }
+        if let Some(write) = self.writes.waiting.pop_front() {
+            self.writes.writing = true;
+            cx.spawn_blocking(write, |done: Result<(), String>| {
+                QuickCommand::Wrote(done.map_err(Text::from))
+            });
+        }
+    }
+
+    /// Writes a key of the person's windowd.json(5).
+    fn window_key(
+        &mut self,
+        section: &'static str,
+        key: &'static str,
+        value: Value,
+        cx: &mut ModelCx<Quick>,
+    ) {
         let path = self.sources.personal.clone();
-        cx.spawn_blocking(
-            move || {
-                let (section, key) = switch.key();
-                let value = switch.value(on);
-                change(&path, |before| with(before, &[section], key, &value).map(Some))
-                    .map(|_| String::new())
-                    .map_err(Text::from)
-            },
-            |done| QuickCommand::Answered(Asker::Settings, done),
-        );
+        let write = move || {
+            change(&path, |before| with(before, &[section], key, &value).map(Some)).map(|_| ())
+        };
+        self.write(Box::new(write), cx);
     }
 
     fn read_rooms(&self, cx: &mut ModelCx<Quick>) {
@@ -791,8 +932,9 @@ impl Quick {
         cx.spawn_blocking(move || rooms(&mounts, names), QuickCommand::Rooms);
     }
 
-    /// Writes a key of the person's desktop.json(5), unless the system's
-    /// fixes it.
+    /// Has the key `within`.`key` of desktop.json(5) be `value`, here at once
+    /// and then in the person's file, unless the system's fixes it, which is
+    /// then said.
     fn keep(
         &mut self,
         within: &'static str,
@@ -800,49 +942,48 @@ impl Quick {
         value: Value,
         cx: &mut ModelCx<Quick>,
     ) {
-        self.said.remove(&Asker::Settings);
-        let path = self.sources.desktop.clone();
-        cx.spawn_blocking(
-            move || {
-                change(&path, |before| with(before, &[within], key, &value).map(Some))
-                    .map(|_| String::new())
-                    .map_err(Text::from)
-            },
-            |done| QuickCommand::Answered(Asker::Settings, done),
-        );
-    }
-
-    /// Whether the system's desktop.json fixes `key`, which is then said.
-    fn fixed(&mut self, key: &str) -> bool {
-        let fixed = self.files.fixed.contains(&key);
-        if fixed {
+        // Nothing of it shows before it was read.
+        let Some(desktop) = &mut self.files.settings.desktop else { return };
+        let name = format!("{within}.{key}");
+        if desktop.is_fixed(&name) {
             let file = self.sources.desktop_system.display().to_string();
-            let why = t!("setting-fixed", name = key.to_owned(), file = file);
-            self.said.insert(Asker::Settings, why);
+            return self.refused(
+                Asker::Settings,
+                t!("setting-fixed", name = name, file = file),
+                cx,
+            );
         }
-        fixed
+        let shown = json!({ within: { key: value } }).to_string();
+        let _ = desktop.lay("what was changed", &shown, Whose::Person);
+        let path = self.sources.desktop.clone();
+        let write = move || {
+            change(&path, |before| with(before, &[within], key, &value).map(Some)).map(|_| ())
+        };
+        self.write(Box::new(write), cx);
     }
 
     /// Has the tiles be as `edit` leaves their names.
     fn tiles(&mut self, edit: impl FnOnce(&mut Vec<String>), cx: &mut ModelCx<Quick>) {
-        if self.fixed("center.tiles") {
-            return;
+        let Some(desktop) = self.desktop() else { return };
+        let mut tiles = desktop.center.tiles.clone();
+        edit(&mut tiles);
+        self.keep("center", "tiles", tiles.into(), cx);
+    }
+
+    /// Shows `why` where `asker` asked, or as a notice of the desktop's
+    /// while no center is open that would show it.
+    fn refused(&mut self, asker: Asker, why: Text, cx: &mut ModelCx<Quick>) {
+        if Shared::<Notes>::of_app().get().center().is_none() {
+            cx.send(&Shared::<Desk>::of_app(), DeskCommand::Done(Err(why.clone())));
         }
-        edit(&mut self.files.tiles);
-        let tiles = Value::from(self.files.tiles.clone());
-        self.keep("center", "tiles", tiles, cx);
+        self.said.insert(asker, why);
     }
 
     /// Writes high contrast on, or what there was before it.
     fn contrast(&mut self, on: bool, cx: &mut ModelCx<Quick>) {
         let (path, before) = (self.sources.personal.clone(), self.sources.before.clone());
         let dark = self.sources.system.clone();
-        cx.spawn_blocking(
-            move || contrast(&path, &dark, &before, on).map_err(Text::from),
-            |done: Result<(), Text>| {
-                QuickCommand::Answered(Asker::Settings, done.map(|()| String::new()))
-            },
-        );
+        self.write(Box::new(move || contrast(&path, &dark, &before, on)), cx);
     }
 
     fn count_uses(&mut self, cx: &mut ModelCx<Quick>) {
@@ -861,7 +1002,7 @@ impl Quick {
 
     fn look(&self, cx: &mut ModelCx<Quick>) {
         let sources = self.sources.clone();
-        cx.spawn_blocking(move || sources.read(), QuickCommand::Files).latest("quick");
+        cx.spawn_blocking(move || Box::new(sources.read()), QuickCommand::Files).latest("quick");
     }
 }
 
@@ -998,7 +1139,25 @@ impl Model for Quick {
                 );
             }
             QuickCommand::Look => self.look(cx),
-            QuickCommand::Files(files) => self.files = files,
+            QuickCommand::Files(files) => {
+                let settings = std::mem::take(&mut self.files.settings);
+                self.files = *files;
+                // Those read before the last change was written would show it
+                // undone for a moment.
+                if self.writes.behind() {
+                    self.files.settings = settings;
+                }
+            }
+            QuickCommand::Wrote(done) => {
+                self.writes.writing = false;
+                if let Err(why) = done {
+                    self.refused(Asker::Settings, why, cx);
+                }
+                if self.writes.waiting.is_empty() {
+                    self.look(cx);
+                }
+                self.next_write(cx);
+            }
             QuickCommand::Opened => {
                 self.unfolded = None;
                 self.said.clear();
@@ -1035,15 +1194,15 @@ impl Model for Quick {
                 }
             }
             QuickCommand::Flip(switch, on) => {
-                self.said.remove(&Asker::Settings);
-                self.files.on.retain(|s| *s != switch);
+                self.files.settings.on.retain(|s| *s != switch);
                 if on {
-                    self.files.on.push(switch);
+                    self.files.settings.on.push(switch);
                 }
                 if switch == Switch::Contrast {
                     self.contrast(on, cx);
                 } else {
-                    self.write(switch, on, cx);
+                    let (section, key) = switch.key();
+                    self.window_key(section, key, switch.value(on), cx);
                 }
             }
             QuickCommand::On(Tile::Night, on) => {
@@ -1052,19 +1211,8 @@ impl Model for Quick {
             QuickCommand::On(Tile::Dark, on) => cx.run_next(QuickCommand::Dark(on)),
             QuickCommand::On(..) => {}
             QuickCommand::Warmth(warmth) => {
-                self.said.remove(&Asker::Settings);
-                self.files.warmth = Some(warmth.value().into());
-                let path = self.sources.personal.clone();
-                cx.spawn_blocking(
-                    move || {
-                        change(&path, |before| {
-                            with(before, &["tint"], "warmth", &warmth.value().into()).map(Some)
-                        })
-                        .map(|_| String::new())
-                        .map_err(Text::from)
-                    },
-                    |done| QuickCommand::Answered(Asker::Settings, done),
-                );
+                self.files.settings.warmth = Some(warmth.value().into());
+                self.window_key("tint", "warmth", warmth.value().into(), cx);
             }
             QuickCommand::Show(tile, shown) => self.tiles(
                 |names| {
@@ -1097,11 +1245,22 @@ impl Model for Quick {
                     cx,
                 );
             }
-            QuickCommand::WeekNumbers(on) => {
-                if !self.fixed("clock.week_numbers") {
-                    self.files.week_numbers = on;
-                    self.keep("clock", "week_numbers", on.into(), cx);
+            QuickCommand::WeekNumbers(on) => self.keep("clock", "week_numbers", on.into(), cx),
+            QuickCommand::ShowSign(sign, shown) => {
+                let Some(desktop) = self.desktop() else { return };
+                let mut hidden = desktop.taskbar.hidden_icons.clone();
+                hidden.retain(|name| name != sign.key());
+                if !shown {
+                    hidden.push(sign.key().to_owned());
                 }
+                self.keep("taskbar", "hidden_icons", hidden.into(), cx);
+            }
+            QuickCommand::Clock(beside, on) => {
+                let key = match beside {
+                    Beside::Date => "date",
+                    Beside::Seconds => "seconds",
+                };
+                self.keep("taskbar", key, on.into(), cx);
             }
             QuickCommand::CopyDate(day) => {
                 // The date is in the person's own way already.
@@ -1110,17 +1269,7 @@ impl Model for Quick {
             QuickCommand::Uses(uses) => self.uses = uses,
             QuickCommand::Dark(dark) => {
                 let theme = if dark { "dark" } else { "light" };
-                let path = self.sources.personal.clone();
-                cx.spawn_blocking(
-                    move || {
-                        change(&path, |before| {
-                            with(before, &["look"], "theme", &theme.into()).map(Some)
-                        })
-                        .map(|_| String::new())
-                        .map_err(Text::from)
-                    },
-                    |done| QuickCommand::Answered(Asker::Settings, done),
-                );
+                self.window_key("look", "theme", theme.into(), cx);
             }
             QuickCommand::NextMode => {
                 if let Some(now) = self.power.as_ref().filter(|now| now.may_change)
@@ -1134,9 +1283,7 @@ impl Model for Quick {
                 self.ask_power(format!("power-mode {}", mode.name()), cx);
             }
             QuickCommand::PowerIs(Ok(now)) => self.power = Some(now),
-            QuickCommand::PowerIs(Err(why)) => {
-                self.said.insert(Asker::Power, why);
-            }
+            QuickCommand::PowerIs(Err(why)) => self.refused(Asker::Power, why, cx),
             QuickCommand::Unfold(list) => {
                 self.unfolded = list;
                 match list {
@@ -1158,9 +1305,7 @@ impl Model for Quick {
                     }
                     // What was refused says why in sessiond's words, which
                     // for a volume name the program that holds it.
-                    Err(why) => {
-                        self.said.insert(asker, why);
-                    }
+                    Err(why) => self.refused(asker, why, cx),
                 }
                 self.look(cx);
             }
