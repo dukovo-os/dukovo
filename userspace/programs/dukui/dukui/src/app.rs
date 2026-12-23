@@ -14,14 +14,8 @@
 //! menu.
 
 use std::any::TypeId;
-#[cfg(any(test, feature = "shell"))]
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
 
-#[cfg(any(test, feature = "shell"))]
-use dukui_platform::Platform as _;
-use dukui_platform::{PlatformError, Wayland, WindowOptions};
 use manifest::bundle::Manifest;
 use unic_langid::LanguageIdentifier;
 
@@ -29,14 +23,11 @@ use crate::about::{About, Facts};
 use crate::component::Component;
 use crate::context;
 use crate::error::{Error, Result};
-use crate::host::{AppHost, MakePanel, Opens, OwnWindow, OwnWindows};
+use crate::host::{MakePanel, Opens, OwnWindow, OwnWindows};
 use crate::i18n::{self, Catalog, Translations};
-use crate::image::{DEFAULT_BUDGET, Pictures};
-use crate::launch::single::{self, Joined};
-use crate::launch::{self, Request};
+use crate::image::DEFAULT_BUDGET;
 use crate::log;
 use crate::model::Model;
-use crate::notification::Outbox;
 use crate::opened::Opened;
 use crate::restore::{Restore, Restorer};
 use crate::rng::Rng;
@@ -44,8 +35,13 @@ use crate::runtime::Runtime;
 use crate::stored::{StoredFile, StoredStatus};
 use crate::task;
 use crate::window::{IntoWindow, WindowKind};
-use crate::window_tree::env::Shared;
 use crate::{Commands, DateTime, FileRef, Text};
+
+#[cfg_attr(
+    not(any(target_os = "radix", feature = "wayland", all(test, target_os = "linux"))),
+    path = "app/elsewhere.rs"
+)]
+mod desktop;
 
 /// The priority of the line an app that cannot start writes to the
 /// system's log (logd(8)): the user facility's error, `<11>`.
@@ -403,106 +399,7 @@ impl App {
     /// version starts.
     pub fn launch(self) -> Result {
         let id = self.id.clone();
-        reported(&id, self.run())
-    }
-
-    /// Runs the app as [`App::launch_as_desktop`] says.
-    #[cfg(any(test, feature = "shell"))]
-    pub(crate) fn run_as_desktop(mut self, connection: UnixStream) -> Result {
-        let id = self.id.clone();
-        let platform =
-            Wayland::from_socket(connection).map_err(|error| desktop_error(&id, &error))?;
-        if !platform.is_desktop() {
-            return Err(Error::new(
-                format!("{id} cannot start: the window server did not start it as its desktop"),
-                "only what the window server runs as the desktop is one",
-            ));
-        }
-        let panels = std::mem::take(&mut self.panels);
-        let mut host = self.host(platform, Catalog::new(), None)?;
-        host.be_desktop(panels);
-        host.send_notifications(Outbox::to_notifyd());
-        match host.run() {
-            Ok(()) | Err(PlatformError::Gone) => Ok(()),
-            Err(error) => Err(Error::new(format!("{id} stopped: it could not go on"), error)),
-        }
-    }
-
-    fn run(mut self) -> Result {
-        let bundle = match std::env::current_exe() {
-            Ok(program) => checked_bundle(&self.id, &program)?,
-            Err(_) => None,
-        };
-        let catalog =
-            bundle.as_ref().map_or_else(Catalog::new, |(bundle, _)| Catalog::read(bundle));
-        let named =
-            name_in(&Translations::new(&["en-US"], &catalog)).map(|_| Text::message(APP_NAME));
-        let facts = match &bundle {
-            Some((bundle, manifest)) => Facts::of_bundle(named, bundle, manifest),
-            None => Facts::of_system(named.unwrap_or_else(|| Text::data(&self.id))),
-        };
-        let bundle = bundle.map(|(bundle, _)| bundle);
-        let in_bundle = bundle.is_some();
-        let id = self.id.clone();
-        let Some(windows) = self.take_windows(facts) else {
-            return Err(Error::new(
-                format!("{id} has no window to show"),
-                "`App::window` names the function that makes the app's first window",
-            ));
-        };
-        let request = Request::of_this_process();
-        let serving = match joined(&id, &request) {
-            Ok(Some(Joined::HandedOver)) => return Ok(()),
-            Ok(Some(Joined::App(serving))) => Some(serving),
-            Ok(None) => None,
-            Err(error) => return Err(Error::new(format!("{id} could not start"), error)),
-        };
-        let platform = Wayland::connect().map_err(|error| desktop_error(&id, &error))?;
-        let mut host = self.host(platform, catalog, bundle)?;
-        if request.quiet {
-            host.open_quietly(windows);
-        } else {
-            host.open_first(windows, request).map_err(|error| desktop_error(&id, &error))?;
-        }
-        host.send_notifications(Outbox::to_notifyd());
-        host.serve(serving);
-        let ran = host.run();
-        let again = host.starts_again();
-        // With it go the app's lock and its last notifications.
-        drop(host);
-        if again {
-            start_again(in_bundle);
-        }
-        ran.map_err(|error| Error::new(format!("{id} stopped: its window could not go on"), error))
-    }
-
-    /// Starts the app on `platform`, with the messages of `catalog` and, for
-    /// one in a bundle, the bundle's folder: its models are made, and it has
-    /// no window yet.
-    fn host(
-        self,
-        platform: Wayland,
-        catalog: Catalog,
-        bundle: Option<PathBuf>,
-    ) -> Result<AppHost<Wayland>> {
-        let id = self.id.clone();
-        let image_cache = self.image_cache;
-        let home = std::env::home_dir().unwrap_or_else(|| PathBuf::from("/"));
-        let folders = Folders::of(&id, &home, bundle.is_some());
-        let runtime = self.start(Box::new(DateTime::now), Rng::from_system(), folders);
-        let options = WindowOptions {
-            title: opening_title(&id, &catalog),
-            app_id: id.clone(),
-            ..WindowOptions::default()
-        };
-        let shaper = dukui_text::Shaper::new(logged(dukui_text::Fonts::system()));
-        let mut shared = Shared::new(shaper, catalog);
-        shared.pictures = Rc::new(Pictures::new(bundle, image_cache));
-        let mut host =
-            AppHost::start(platform, runtime, shared, options, sysapi::time::monotonic_ns)
-                .map_err(|error| desktop_error(&id, &error))?;
-        host.follow_machine();
-        Ok(host)
+        reported(&id, desktop::run(self))
     }
 
     /// The windows `main` described, if it named the first, and the About
@@ -560,46 +457,10 @@ impl App {
 /// written to the system's log.
 pub(crate) fn reported(id: &str, ran: Result) -> Result {
     if let Err(error) = &ran {
-        let line = journal_line(id, error);
-        // The log is a courtesy: `main` returns the error, which standard
-        // error shows, whether or not the line is written. Through the
-        // kernel log capability, which an app's sandbox holds though its
-        // view has no `/devices/kmsg`.
-        let _ = sysapi::kernel::log(JOURNAL_ERROR, &line);
+        // `main` returns the error too, which standard error shows.
+        log::journal(JOURNAL_ERROR, &journal_line(id, error));
     }
     ran
-}
-
-/// Has the program start again as it is installed now, without the files
-/// and links it was started with: the windows that show them open again as
-/// they were.
-fn start_again(in_bundle: bool) {
-    if in_bundle {
-        // The sandbox holds the version that it was made for, so what made
-        // it makes another for the new one.
-        std::process::exit(manifest::bundle::START_AGAIN);
-    }
-    let started = std::env::current_exe().and_then(|program| {
-        std::process::Command::new(program).args(launch::own_arguments()).spawn()
-    });
-    // The child is left to run on: this process ends at once.
-    if let Err(error) = started {
-        log::info(format_args!("the app could not be started again: {error}"));
-    }
-}
-
-/// Finds out whether this process is the app `id`, or hands `request` to
-/// the one that is. None where nothing can tell, as outside a session: the
-/// app then runs beside any other of its ID.
-fn joined(id: &str, request: &Request) -> std::io::Result<Option<Joined>> {
-    match single::folder() {
-        Ok(Some(folder)) => single::join(&folder, id, request, single::PATIENCE).map(Some),
-        Ok(None) => Ok(None),
-        Err(error) => {
-            log::info(format_args!("the app cannot tell whether it runs already: {error}"));
-            Ok(None)
-        }
-    }
 }
 
 /// The app's name in `translations`, from its own messages, or none when
@@ -616,18 +477,6 @@ pub(crate) fn name_in(translations: &Translations) -> Option<String> {
 /// opens, and the window host gives the name in them once they come.
 fn opening_title(id: &str, catalog: &Catalog) -> String {
     name_in(&Translations::new(&["en-US"], catalog)).unwrap_or_else(|| id.to_owned())
-}
-
-/// The error of an app `id` that cannot reach the desktop, or that the
-/// desktop cannot give a window.
-fn desktop_error(id: &str, error: &PlatformError) -> Error {
-    match error {
-        PlatformError::Lacks(what) => Error::new(
-            format!("{id} cannot start: the desktop lacks {what}, which DukUI needs"),
-            error,
-        ),
-        _ => Error::new(format!("{id} cannot start: it cannot reach the desktop"), error),
-    }
 }
 
 /// `fonts`, with a line in the app's log when their index went unused: an

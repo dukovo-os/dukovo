@@ -10,18 +10,18 @@
 //! this one ends; if not, this one is the app, and serves the launches
 //! after it.
 
+#[cfg_attr(not(any(target_os = "linux", target_os = "radix")), path = "launch/elsewhere.rs")]
 pub(crate) mod single;
 #[cfg(test)]
 mod tests;
 
 use std::ffi::{OsStr, OsString};
-use std::os::unix::ffi::OsStrExt;
 
 use dukui_platform::Claim;
 
 use crate::file::uri::path_of;
 use crate::opened::Opened;
-use crate::{FileRef, Origin, Url, log};
+use crate::{FileRef, Origin, Url};
 
 /// The environment variable in which a program that starts another gives
 /// it the token its window comes forward by (`xdg-activation-v1`).
@@ -63,10 +63,11 @@ impl Request {
     pub(crate) fn of_this_process() -> Request {
         let token = std::env::var(ACTIVATION_TOKEN).ok().filter(|token| !token.is_empty());
         let quiet = is_for_client(std::env::var_os(STARTED_FOR).as_deref());
+        #[cfg(any(target_os = "linux", target_os = "radix"))]
         if let Err(error) = sysapi::process::remove_env(STARTED_FOR.as_ref()) {
             // What the app starts then opens no window either, if it is
             // made with DukUI.
-            log::debug(format_args!("{STARTED_FOR} stays in the environment: {error}"));
+            crate::log::debug(format_args!("{STARTED_FOR} stays in the environment: {error}"));
         }
         let opened = opened(std::env::args_os().skip(1));
         Request { opened, token, by: Origin::Person, quiet }
@@ -85,7 +86,8 @@ impl Request {
 /// The arguments of this process that are the app's own to read: those
 /// that name no file or link to open.
 pub(crate) fn own_arguments() -> Vec<OsString> {
-    let own = |argument: &OsString| argument.as_bytes().starts_with(b"-") && argument != "--";
+    let own =
+        |argument: &OsString| argument.as_encoded_bytes().starts_with(b"-") && argument != "--";
     std::env::args_os().skip(1).take_while(|argument| argument != "--").filter(own).collect()
 }
 
@@ -98,7 +100,7 @@ fn opened(arguments: impl Iterator<Item = OsString>) -> Opened {
     let mut opened = Opened::default();
     let mut only_names = false;
     for argument in arguments {
-        if !only_names && argument.as_bytes().starts_with(b"-") {
+        if !only_names && argument.as_encoded_bytes().starts_with(b"-") {
             only_names = argument == "--";
             continue;
         }

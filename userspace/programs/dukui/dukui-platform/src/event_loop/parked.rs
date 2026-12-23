@@ -63,7 +63,10 @@ impl Bell {
     /// `first` and `sources` are always empty: no [`Descriptor`] can be
     /// made.
     #[expect(clippy::unnecessary_wraps, reason = "the wait of the other systems can fail")]
-    #[expect(clippy::needless_pass_by_ref_mut, reason = "the other systems keep the room they used")]
+    #[expect(
+        clippy::needless_pass_by_ref_mut,
+        reason = "the other systems keep the room they used"
+    )]
     pub(super) fn wait(
         &mut self,
         _first: Option<(Descriptor<'_>, Interest)>,

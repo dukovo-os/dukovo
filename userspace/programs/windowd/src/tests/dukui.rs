@@ -988,7 +988,7 @@ fn an_app_connects_to_the_next_window_server_and_opens_its_window_there_again() 
         // What is asked of no one does nothing.
         pump.platform.set_title(window, "Lost").unwrap();
         let lost = pump.platform.open(&WindowOptions::default()).unwrap();
-        assert!(pump.platform.fd().is_none());
+        assert!(matches!(pump.platform.wait(), dukui_platform::Wait::Waker));
         pump.turn(Duration::ZERO);
         assert!(pump.told.is_empty(), "{:?}", pump.told);
 

@@ -22,6 +22,7 @@
 //! window when the person launches it or a call is for what only a window
 //! has, and ends with the connection.
 
+#[cfg(any(target_os = "linux", target_os = "radix"))]
 use std::os::unix::net::UnixStream;
 use std::rc::Rc;
 use std::time::Duration;
@@ -142,6 +143,7 @@ impl<P: Platform> AppHost<P> {
     /// Takes what the service said since the last turn, and the service
     /// itself when it came.
     pub(super) fn hear_service(&mut self) {
+        #[cfg(any(target_os = "linux", target_os = "radix"))]
         if let Some(stream) = self.serving.as_ref().and_then(Serving::take_service) {
             self.meet(stream);
         }
@@ -170,6 +172,7 @@ impl<P: Platform> AppHost<P> {
     }
 
     /// The service came with the connection `stream`.
+    #[cfg(any(target_os = "linux", target_os = "radix"))]
     fn meet(&mut self, stream: UnixStream) {
         match Link::open(stream, self.app.event_loop.waker()) {
             Ok(link) => self.greet(link),

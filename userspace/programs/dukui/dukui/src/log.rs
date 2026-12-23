@@ -44,16 +44,25 @@ pub(crate) fn info(line: fmt::Arguments<'_>) {
 
 /// Writes a line to the system's log too, for what must be found after the
 /// app ran in a session: a program that the desktop starts has a standard
-/// error nobody reads. It goes through the kernel log capability, which an
-/// app's sandbox holds though its view has no `/devices/kmsg`.
+/// error nobody reads.
 pub(crate) fn system(line: fmt::Arguments<'_>) {
     let text: String = format!("{}: {line}", name())
         .chars()
         .map(|letter| if letter.is_control() { ' ' } else { letter })
         .collect();
-    // The log is a courtesy: the app goes on whether or not it is written.
-    let _ = sysapi::kernel::log(WARNING, &text);
+    journal(WARNING, &text);
     write(line);
+}
+
+/// Writes `line` to the system's log at `priority`, through the kernel log
+/// capability, which an app's sandbox holds though its view has no
+/// `/devices/kmsg`. The log is a courtesy: the app goes on whether or not
+/// the line is written, and a developer's macOS or Windows has none.
+pub(crate) fn journal(priority: u8, line: &str) {
+    #[cfg(any(target_os = "linux", target_os = "radix"))]
+    let _ = sysapi::kernel::log(priority, line);
+    #[cfg(not(any(target_os = "linux", target_os = "radix")))]
+    let _ = (priority, line);
 }
 
 /// A bug in the app: a debug build panics with `problem`, and a release

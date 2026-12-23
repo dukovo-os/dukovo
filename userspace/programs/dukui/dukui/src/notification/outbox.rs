@@ -12,13 +12,17 @@
 
 use std::collections::VecDeque;
 use std::fmt::Write as _;
-use std::io::{self, BufRead as _, BufReader, Read as _, Write as _};
+use std::io;
+#[cfg(any(target_os = "linux", target_os = "radix"))]
+use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+#[cfg(any(target_os = "linux", target_os = "radix"))]
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+#[cfg(any(target_os = "linux", target_os = "radix"))]
 use sysapi::deadline::Deadline;
 
 use super::{NotificationKey, Urgency};
@@ -39,6 +43,7 @@ const WINDOW: Duration = Duration::from_secs(10);
 const MOST_WAITING: usize = 32;
 
 /// How long notifyd has to take one notification.
+#[cfg(any(target_os = "linux", target_os = "radix"))]
 const ANSWER_TIME: Duration = Duration::from_secs(2);
 
 /// One notification as notifyd takes it.
@@ -211,6 +216,7 @@ fn run(shared: &Shared, socket: &Path) {
 
 /// Sends one request and reads notifyd's answer: the number it gave, or
 /// why it refused.
+#[cfg(any(target_os = "linux", target_os = "radix"))]
 fn send(socket: &Path, line: &str) -> io::Result<()> {
     let stream = UnixStream::connect(socket)?;
     let mut notifyd = Deadline::new(&stream, ANSWER_TIME)?;
@@ -222,6 +228,12 @@ fn send(socket: &Path, line: &str) -> io::Result<()> {
     } else {
         Err(io::Error::other(format!("it answered {:?}", answer.trim_end())))
     }
+}
+
+/// Sends nothing: only Dukovo has a notifyd.
+#[cfg(not(any(target_os = "linux", target_os = "radix")))]
+fn send(_socket: &Path, _line: &str) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
 }
 
 /// The line the next connection to `listener` sends, which is answered as

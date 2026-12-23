@@ -542,8 +542,8 @@ mod tests {
             fn prepare(&mut self) -> Result<dukui_platform::Interest, PlatformError> {
                 self.0.prepare()
             }
-            fn fd(&self) -> Option<std::os::fd::BorrowedFd<'_>> {
-                self.0.fd()
+            fn wait(&self) -> dukui_platform::Wait<'_> {
+                self.0.wait()
             }
             fn deadline(&self) -> Option<Instant> {
                 self.0.deadline()

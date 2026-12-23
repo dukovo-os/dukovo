@@ -16,7 +16,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use dukui_platform::{Event, EventLoop, Interest, PlatformError, Presenter, Source, WindowId};
+use dukui_platform::{
+    Event, EventLoop, Interest, PlatformError, Presenter, Source, Wait, WindowId,
+};
 use dukui_render::tiles::Renderer;
 
 use super::Report;
@@ -272,19 +274,13 @@ fn wait(
     let due = windows.values().filter_map(|window| window.due(now)).min();
     let until = due.map(|due| Instant::now() + Duration::from_nanos(due.saturating_sub(now)));
     let (readable, writable) = {
-        let mut sources: Vec<Source<'_>> = presenter
-            .fd()
-            .map(|fd| {
-                if interest == Interest::ReadWrite {
-                    Source::read_write(fd)
-                } else {
-                    Source::read(fd)
-                }
-            })
-            .into_iter()
-            .collect();
-        event_loop.wait(&mut sources, until)?;
-        sources.first().map_or((false, false), |source| (source.readable(), source.writable()))
+        let mut source = match presenter.wait() {
+            Wait::For(fd) if interest == Interest::ReadWrite => Some(Source::read_write(fd)),
+            Wait::For(fd) => Some(Source::read(fd)),
+            Wait::Waker => None,
+        };
+        event_loop.wait(source.as_mut_slice(), until)?;
+        source.map_or((false, false), |source| (source.readable(), source.writable()))
     };
     presenter.ready(readable, writable)?;
     Ok(())

@@ -26,6 +26,8 @@ mod engine;
 mod keeper;
 #[cfg(test)]
 mod stress;
+#[cfg_attr(not(any(target_os = "linux", target_os = "radix")), path = "elsewhere.rs")]
+mod system;
 #[cfg(test)]
 mod tests;
 pub(crate) mod work;
@@ -92,15 +94,7 @@ impl Class {
 
     /// Puts the calling thread, which the keeper made, in this class.
     fn enter(self) {
-        use sysapi::process::{Policy, Who, set_policy, set_priority};
-        let refused = match self {
-            Class::Normal => None,
-            Class::Utility => set_priority(Who::Process(0), 5).err(),
-            Class::Idle => {
-                set_policy(Policy::Idle).or_else(|_| set_priority(Who::Process(0), 19)).err()
-            }
-        };
-        if let Some(error) = refused {
+        if let Err(error) = system::enter(self) {
             log::debug(format_args!(
                 "a pool thread for the {} class keeps its maker's class: {error}",
                 self.name()
@@ -275,24 +269,8 @@ fn async_runtime() -> &'static tokio::runtime::Runtime {
 /// Radix tells a program nothing of which CPUs share a core, so this
 /// counts CPUs, not cores, until sysapi gives the topology.
 pub(crate) fn cpu_count() -> usize {
-    sysapi::process::allowed_cpus()
-        .ok()
-        .map(|cpus| cpus.len())
+    system::allowed()
         .filter(|&cpus| cpus > 0)
         .or_else(|| std::thread::available_parallelism().ok().map(std::num::NonZero::get))
         .unwrap_or(1)
-}
-
-/// The CPU time the calling thread has used, where the system tells it:
-/// Linux. Radix has no thread clock yet, so the debug lines that need it
-/// say nothing there.
-fn thread_cpu() -> Option<Duration> {
-    #[cfg(target_os = "linux")]
-    {
-        Some(Duration::from_nanos(sysapi::linux::thread_cpu_ns()))
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        None
-    }
 }

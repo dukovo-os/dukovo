@@ -7,13 +7,12 @@
 //! (section 45.7, PRs 2f and 4b). Other tests hand the frames a real
 //! window built to the [`Rig`] here, to see what the screen shows.
 
-use std::os::fd::BorrowedFd;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use dukui_platform::{
     Canvas, Commit, Event, FrameTiming, Headless, Held, Interest, Platform, PlatformError,
-    Presenter, Size, WindowId, WindowOptions, WindowState,
+    Presenter, Size, Wait, WindowId, WindowOptions, WindowState,
 };
 use dukui_render::color::Color;
 use dukui_render::geometry::{Point, Rect, Size as Area};
@@ -628,8 +627,8 @@ impl Presenter for Faulty {
         self.presenter.prepare()
     }
 
-    fn fd(&self) -> Option<BorrowedFd<'_>> {
-        self.presenter.fd()
+    fn wait(&self) -> Wait<'_> {
+        self.presenter.wait()
     }
 
     fn ready(&mut self, readable: bool, writable: bool) -> Result<(), PlatformError> {

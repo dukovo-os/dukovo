@@ -17,16 +17,18 @@
 //! writes all but the first to the system's log.
 
 use std::collections::VecDeque;
-use std::io::{self, ErrorKind, Read, Write};
-use std::os::fd::AsFd;
-use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::thread::JoinHandle;
+use std::time::Duration;
 
 use dukui_actions_protocol::frame::{FRAME_MAX, Fault, Frames, frame};
 use dukui_actions_protocol::{FromApp, ToApp, VERSION};
-use dukui_platform::{EventLoop, Source, Waker};
+use dukui_platform::Waker;
+
+/// What carries the connection to a service on the same machine, which only
+/// Dukovo has. It is built on Linux too, where its tests run.
+#[cfg(any(target_os = "linux", target_os = "radix"))]
+mod carried;
 
 /// The most bytes that wait to be written: eight of the longest messages.
 /// The service reads what an app says as it comes, so one that leaves this
@@ -38,9 +40,6 @@ const UNWRITTEN_MOST: usize = 32 << 20;
 /// whole while the last one waits. The rest stays with the kernel, which
 /// has the service wait.
 const UNTAKEN_MOST: usize = 2 * FRAME_MAX;
-
-/// How much is read at once.
-const AT_ONCE: usize = 64 << 10;
 
 /// How long the last messages may take to go once the app is done with the
 /// connection. The service has them within a few milliseconds if it reads
@@ -174,26 +173,6 @@ impl Ear {
 }
 
 impl Link {
-    /// The connection `stream`, which wakes the app's loop with `app` when
-    /// something was heard on it.
-    ///
-    /// # Errors
-    ///
-    /// When there is no descriptor or no thread for it.
-    pub(crate) fn open(stream: UnixStream, app: Waker) -> io::Result<Link> {
-        stream.set_nonblocking(true)?;
-        let mut events = EventLoop::new()?;
-        let (mail, nudge) = (Mail::new(app), events.waker());
-        let to = Arc::clone(&mail);
-        let thread = thread::Builder::new().name("clients".into()).spawn(move || {
-            to.end(match carry(&stream, &mut events, &to) {
-                Ok(()) => Over::HungUp,
-                Err(why) => Over::Fault(why),
-            });
-        })?;
-        Ok(Link { mail, carrier: Some(Carrier { thread, nudge }) })
-    }
-
     /// Sends `message`, which is written as soon as the service reads.
     ///
     /// # Errors
@@ -266,75 +245,6 @@ impl Drop for Link {
     }
 }
 
-/// Reads and writes `stream` until it is over: the service hung up, or the
-/// app let it go.
-///
-/// # Errors
-///
-/// Why it cannot go on.
-fn carry(stream: &UnixStream, events: &mut EventLoop, mail: &Mail) -> Result<(), String> {
-    let mut ear = Ear::default();
-    let mut bytes = vec![0; AT_ONCE];
-    let (mut writing, mut written) = (Vec::new(), 0);
-    let mut until = None;
-    loop {
-        let reads = {
-            let mut waiting = mail.locked();
-            if waiting.over.is_some() {
-                return Ok(());
-            }
-            if written == writing.len() {
-                writing = std::mem::take(&mut waiting.to_write);
-                written = 0;
-            }
-            if waiting.let_go {
-                until.get_or_insert_with(|| Instant::now() + LAST_WITHIN);
-            }
-            waiting.has_room() && !waiting.let_go
-        };
-        let writes = written < writing.len();
-        if until.is_some_and(|until| !writes || until <= Instant::now()) {
-            return Ok(());
-        }
-        let fd = stream.as_fd();
-        let mut source = match (reads, writes) {
-            (true, true) => Some(Source::read_write(fd)),
-            (true, false) => Some(Source::read(fd)),
-            (false, true) => Some(Source::write(fd)),
-            (false, false) => None,
-        };
-        events.wait(source.as_mut_slice(), until).map_err(|error| error.to_string())?;
-        let Some(source) = source else { continue };
-        if source.readable() {
-            let mut from = stream;
-            match from.read(&mut bytes) {
-                Ok(0) => return Ok(()),
-                Ok(came) => mail.put(ear.hear(&bytes[..came])?, came),
-                Err(error) => passes(&error)?,
-            }
-        }
-        if source.writable() && writes {
-            let mut to = stream;
-            match to.write(&writing[written..]) {
-                Ok(went) => {
-                    written += went;
-                    mail.locked().unwritten -= went;
-                }
-                Err(error) if error.kind() == ErrorKind::BrokenPipe => return Ok(()),
-                Err(error) => passes(&error)?,
-            }
-        }
-    }
-}
-
-/// Whether `error` only says to try again.
-fn passes(error: &io::Error) -> Result<(), String> {
-    match error.kind() {
-        ErrorKind::WouldBlock | ErrorKind::Interrupted => Ok(()),
-        _ => Err(error.to_string()),
-    }
-}
-
 /// The service's end of a connection within a test's process: the same
 /// frames, with no socket and no thread between.
 #[cfg(any(test, feature = "testing"))]
@@ -391,7 +301,13 @@ impl Far {
 
 #[cfg(test)]
 mod tests {
+    use std::io::{ErrorKind, Read, Write};
+    use std::os::unix::net::UnixStream;
+    use std::thread;
+    use std::time::Instant;
+
     use dukui_actions_protocol::{Client, Watched};
+    use dukui_platform::EventLoop;
 
     use super::*;
 

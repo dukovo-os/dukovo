@@ -13,7 +13,6 @@ use std::fmt;
 use std::fs::File;
 use std::future::Future;
 use std::io::{self, SeekFrom, Write};
-use std::os::unix::fs::FileExt;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll, ready};
@@ -22,6 +21,7 @@ use tokio::io::{AsyncRead, AsyncSeek, AsyncWrite, ReadBuf};
 
 use super::FileError;
 use super::job::Job;
+use super::system::{read_at, write_all_at};
 
 /// The most one job reads or writes.
 const PART: usize = 256 << 10;
@@ -131,7 +131,7 @@ impl AsyncRead for FileHandle {
             let most = buffer.remaining().min(PART);
             self.busy = Busy::Reading(Job::start(move || {
                 let mut part = vec![0; most];
-                let read = file.read_at(&mut part, position)?;
+                let read = read_at(&file, &mut part, position)?;
                 part.truncate(read);
                 Ok(part)
             }));
@@ -191,7 +191,7 @@ impl AsyncWrite for FileHandle {
                 // The system puts each write of an appending file at its end.
                 (&*file).write_all(&part)
             } else {
-                file.write_all_at(&part, position)
+                write_all_at(&file, &part, position)
             }
         });
         // The write was reported as done, so dropping the handle must not

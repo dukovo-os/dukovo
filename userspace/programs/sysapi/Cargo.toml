@@ -10,10 +10,6 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
-[dependencies]
-# For `watch::AsyncWatch`, which a program with tokio's runtime turns on.
-tokio = { version = "1.54.1", default-features = false, features = ["net"], optional = true }
-
 [target.'cfg(any(target_os = "linux", target_os = "radix"))'.dependencies]
 # The libc crate with its Radix module, which ob patches in from the
 # rust-std port (ADR 0070).
@@ -24,6 +20,8 @@ radix-abi = { path = "../../../kernel/abi" }
 # The registers and DMA memory of a card a driver program holds, as the
 # kernel's drivers reach theirs (ADR 0198).
 radix-hw = { path = "../../../kernel/lib/hw" }
+# For `watch::AsyncWatch`, which a program with tokio's runtime turns on.
+tokio = { version = "1.54.1", default-features = false, features = ["net"], optional = true }
 
 # macOS and Windows, where an app is previewed on a developer's computer.
 [target.'cfg(not(any(target_os = "linux", target_os = "radix")))'.dependencies]

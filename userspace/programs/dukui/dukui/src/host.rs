@@ -36,6 +36,7 @@
 
 #[cfg(feature = "testing")]
 mod chooser;
+#[cfg_attr(not(any(target_os = "linux", target_os = "radix")), path = "host/elsewhere/clock.rs")]
 mod clock;
 mod connection;
 mod deferred;
@@ -62,6 +63,7 @@ mod memory;
 mod menus;
 #[cfg(test)]
 mod motion_tests;
+#[cfg_attr(not(any(target_os = "linux", target_os = "radix")), path = "host/elsewhere/network.rs")]
 mod network;
 mod notices;
 mod notifications;

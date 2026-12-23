@@ -132,6 +132,7 @@ impl<P: Platform> AppHost<P> {
         clock: fn() -> u64,
     ) -> Result<AppHost<P>, PlatformError> {
         let event_loop = EventLoop::new()?;
+        platform.wake_with(event_loop.waker());
         let (render, reports) = render_with(platform.presenter()?, &event_loop)?;
         runtime.wake_with(event_loop.waker());
         shared.pictures.attach(event_loop.waker());

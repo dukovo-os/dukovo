@@ -415,7 +415,7 @@ impl<R: Rules> Engine<R> {
     fn run(&self, priority: Priority, job: Job) {
         let started = Instant::now();
         // The clock reads feed debug lines alone.
-        let cpu_before = if cfg!(debug_assertions) { super::thread_cpu() } else { None };
+        let cpu_before = if cfg!(debug_assertions) { super::system::thread_cpu() } else { None };
         let outcome =
             super::with_role(self.role, priority, || panic::catch_unwind(AssertUnwindSafe(job)));
         if outcome.is_err() {
@@ -423,7 +423,7 @@ impl<R: Rules> Engine<R> {
             // panic here is DukUI's.
             log::info(format_args!("a job of the {} pool panicked", self.role.name()));
         }
-        if let (Some(before), Some(after)) = (cpu_before, super::thread_cpu()) {
+        if let (Some(before), Some(after)) = (cpu_before, super::system::thread_cpu()) {
             let (wall, cpu) = (started.elapsed(), after.saturating_sub(before));
             self.note_time(priority, wall, cpu);
         }

@@ -21,7 +21,6 @@ mod tests;
 
 use std::cell::RefCell;
 use std::fmt;
-use std::os::unix::ffi::OsStrExt;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -166,7 +165,7 @@ impl ClipboardData {
         for file in files {
             let path = file.into().path();
             list.extend_from_slice(b"file://");
-            list.extend_from_slice(escaped(path.as_os_str().as_bytes()).as_bytes());
+            list.extend_from_slice(escaped(path.as_os_str().as_encoded_bytes()).as_bytes());
             // RFC 2483: each URI ends its line with a carriage return and
             // a line feed.
             list.extend_from_slice(b"\r\n");

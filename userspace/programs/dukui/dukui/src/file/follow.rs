@@ -26,13 +26,11 @@
 
 use std::fs::{self, File, Metadata};
 use std::io;
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use super::held::Held;
-use super::{At, FileError, FileErrorKind, FileRef, Identity, Seen, known};
+use super::{At, FileError, FileErrorKind, FileRef, Identity, Seen, known, system};
 
 /// Where a call reaches the file.
 pub(super) enum Located {
@@ -45,9 +43,7 @@ pub(super) enum Located {
 /// A handle on the regular file or folder at `path`, where it can be had.
 /// Opening a pipe would wait for its other end.
 pub(super) fn keep_open(path: &Path) -> Option<Held> {
-    let kind = fs::metadata(path).ok()?.file_type();
-    let waits = kind.is_fifo() || kind.is_socket() || kind.is_char_device();
-    if waits {
+    if system::waits(fs::metadata(path).ok()?.file_type()) {
         return None;
     }
     File::open(path).ok().map(Held::new)
@@ -84,7 +80,7 @@ pub(super) fn in_its_folder(
     created: Option<u64>,
 ) -> io::Result<Option<PathBuf>> {
     let Some(folder) = path.parent() else { return Ok(None) };
-    let on = fs::metadata(folder)?.dev();
+    let (on, _) = system::numbers(&fs::metadata(folder)?);
     if device.is_some_and(|device| device != on) {
         return Ok(None);
     }
@@ -111,8 +107,8 @@ pub(super) fn in_its_folder(
 fn is_backup(other: &Path, path: &Path) -> bool {
     let (Some(other), Some(name)) = (other.file_name(), path.file_name()) else { return false };
     other
-        .as_bytes()
-        .strip_prefix(name.as_bytes())
+        .as_encoded_bytes()
+        .strip_prefix(name.as_encoded_bytes())
         .is_some_and(|ending| ending.ends_with(b"~") || ending == b".bak")
 }
 
@@ -197,7 +193,7 @@ impl FileRef {
         // A file with no name left is in no folder, whatever has its number.
         let mut replaced = handle
             .as_ref()
-            .is_some_and(|handle| handle.metadata().is_ok_and(|held| held.nlink() == 0));
+            .is_some_and(|handle| handle.metadata().is_ok_and(|held| system::is_nameless(&held)));
         let created = identity.created.filter(|_| handle.is_none());
         let renamed = if replaced || (handle.is_none() && created.is_none()) {
             None

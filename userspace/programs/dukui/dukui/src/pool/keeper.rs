@@ -78,7 +78,7 @@ pub(super) fn start(orders: Orders, cpu: Arc<Engine<CpuRules>>) {
 }
 
 fn keep(orders: &Receiver<Order>, cpu: &Arc<Engine<CpuRules>>) {
-    if let Ok(nice) = sysapi::process::priority(sysapi::process::Who::Process(0))
+    if let Some(nice) = super::system::nice()
         && nice > 0
     {
         log::debug(format_args!(

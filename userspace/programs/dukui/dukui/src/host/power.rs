@@ -16,6 +16,7 @@
 
 use std::fs::File;
 use std::io::{ErrorKind, Read};
+#[cfg(any(target_os = "linux", target_os = "radix"))]
 use std::os::fd::AsFd;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -68,8 +69,16 @@ impl ChargeWatch {
     }
 
     /// What the loop waits on for it.
+    #[cfg(any(target_os = "linux", target_os = "radix"))]
     pub(super) fn source(&self) -> Option<Source<'_>> {
         self.changes.as_ref().map(|changes| Source::read(changes.as_fd()))
+    }
+
+    /// Nothing: no other system has such a file.
+    #[cfg(not(any(target_os = "linux", target_os = "radix")))]
+    #[expect(clippy::unused_self, reason = "Dukovo and Linux have the file")]
+    pub(super) fn source(&self) -> Option<Source<'_>> {
+        None
     }
 
     /// The count moved: the batteries are read, and a step that differs

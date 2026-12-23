@@ -22,7 +22,11 @@ unstable-widget-api = []
 unstable-dynamic = []
 # `dukui::shell`: the desktop's own half, for desktopd(8) alone: its panels
 # on the screens, what the window server tells it and what it asks for.
-shell = []
+shell = ["wayland"]
+# `App::launch` on Linux: an app that runs on Dukovo's window server there,
+# as the desktop's tests do. On Dukovo it always does; an app's developer
+# needs none of it, nor the C library for keyboards that comes with it.
+wayland = ["dukui-platform/wayland"]
 # `dukui::testing`: running a component's or a model's command alone and
 # reading what it asked for, and a whole app run headless, found and
 # driven as the screen reader finds and drives it (sections 23.1 to 23.4
@@ -120,6 +124,7 @@ window-protocols = { path = "../../window-protocols", optional = true }
 screen-colors = { path = "../../screen-colors", optional = true }
 
 [dev-dependencies]
+dukui-platform = { path = "../dukui-platform", features = ["wayland"] }
 dukui-render = { path = "../dukui-render", features = ["testing"] }
 # The fonts every machine has the same, for the tests of text's runs.
 dukui-text = { path = "../dukui-text", features = ["testing"] }

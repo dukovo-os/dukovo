@@ -7,7 +7,6 @@ use std::fmt;
 use std::fs;
 use std::hash::{Hash, Hasher};
 use std::io;
-use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
@@ -58,7 +57,7 @@ impl FileToken {
     /// says nothing of the path, since a window's name is in the app's log.
     #[must_use]
     pub fn window_name(&self) -> String {
-        digest(self.path.as_os_str().as_bytes())
+        digest(self.path.as_os_str().as_encoded_bytes())
     }
 
     /// The file again: the one at the path, or, where the path holds
@@ -127,7 +126,7 @@ struct Record {
 
 impl Serialize for FileToken {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let path = uri::escaped(self.path.as_os_str().as_bytes());
+        let path = uri::escaped(self.path.as_os_str().as_encoded_bytes());
         let digits = |(number, created): (u64, u64)| (number.to_string(), created.to_string());
         let (number, created) = self.number.map(digits).unzip();
         Record { path, number, created }.serialize(serializer)
