@@ -15,130 +15,133 @@ qemu = "8.2.2"
 
 [rows.clocks]
 [rows.clocks.counted]
-machine = 136_248_483
-wakes = 1_248
-wakes_1 = 499
-wakes_2 = 492
-window = 130_292_330
+machine = 133_527_870
+wakes = 1_258
+wakes_1 = 518
+wakes_2 = 517
+window = 127_603_164
 
 [rows.full_screen]
 [rows.full_screen.counted]
-machine = 34_030_070
-window = 33_835_124
+machine = 34_190_628
+window = 33_996_641
 
 [rows.hidden]
 [rows.hidden.counted]
-machine = 3_356_199
+machine = 3_363_456
 wakes = 0
 window = 0
 
 [rows.hover]
 [rows.hover.counted]
-machine = 1_576_398
-window = 1_525_111
+machine = 1_590_564
+window = 1_539_182
 
 [rows.idle]
 [rows.idle.counted]
-machine = 2_833_482
+machine = 2_850_998
 wakes = 0
 window = 0
 
 [rows.layout]
 [rows.layout.counted]
-machine = 37_443_589
-window = 37_393_468
+machine = 37_484_566
+window = 37_434_339
 
 [rows.memory_counter]
+why = "The first desktop of Phase 25 in DukUI and the window server, and lists that look for what is drawn over them"
 [rows.memory_counter.counted]
-private = 7_168
-private_idle = 7_168
-private_menu = 7_212
-program = 6_420
-program_idle = 6_420
-program_menu = 7_056
+private = 7_188
+private_idle = 7_188
+private_menu = 7_276
+program = 6_552
+program_idle = 6_552
+program_menu = 7_172
 windows = 3_920
 windows_idle = 3_920
-windows_menu = 3_984
+windows_menu = 4_008
 
 [rows.motion]
 [rows.motion.counted]
-machine = 43_636_302
-window = 42_873_957
+machine = 44_433_071
+window = 43_673_099
 
 [rows.motion_dialog]
 why = "What the UI thread moves shows at every refresh of 60 a second, where it showed at every second one"
 [rows.motion_dialog.counted]
-machine = 129_507_582
-window = 128_636_260
+machine = 130_759_872
+window = 129_895_280
 
 [rows.motion_row]
-why = "What the UI thread moves shows at every refresh of 60 a second, where it showed at every second one"
+why = "The first desktop of Phase 25 in DukUI and the window server, and lists that look for what is drawn over them"
 [rows.motion_row.counted]
-machine = 75_462_142
-window = 74_655_738
+machine = 77_172_953
+window = 76_364_567
 
 [rows.open_file]
 [rows.open_file.counted]
-machine = 537_333_262
-program = 29_556_440
-read = 20_685_340
-window = 529_615_298
+machine = 537_666_051
+program = 29_877_320
+read = 20_685_360
+window = 529_865_327
 
 [rows.redraw_split]
 [rows.redraw_split.counted]
-machine = 9_643_877
-window = 9_583_265
+machine = 9_662_636
+window = 9_601_926
 
 [rows.resize]
 [rows.resize.counted]
-machine = 13_763_330
-window = 13_711_989
+machine = 14_009_419
+window = 13_958_038
 
 [rows.scroll]
+why = "The first desktop of Phase 25 in DukUI and the window server, and lists that look for what is drawn over them"
 [rows.scroll.counted]
-machine = 6_351_969
-window = 6_324_723
+machine = 6_495_715
+window = 6_468_321
 
 [rows.start_counter]
 [rows.start_counter.counted]
-machine = 82_619_950
-program = 29_470_128
-read = 685_281
-window = 75_410_567
+machine = 83_041_916
+program = 29_769_392
+read = 685_301
+window = 75_802_669
 
 [rows.start_editor]
 [rows.start_editor.counted]
-machine = 176_043_796
-program = 29_556_440
-read = 1_685_340
-window = 168_349_054
+machine = 176_511_669
+program = 29_877_320
+read = 1_685_360
+window = 168_777_847
 
 [rows.tabs]
 [rows.tabs.counted]
-machine = 15_751_741
-window = 15_629_135
+machine = 15_858_660
+window = 15_733_487
 
 [rows.theme]
 [rows.theme.counted]
-machine = 57_517_294
-window = 57_381_805
+machine = 58_606_970
+window = 58_471_594
 
 [rows.tips]
 [rows.tips.counted]
-machine = 3_533_896
-window = 3_467_069
+machine = 3_556_592
+window = 3_489_887
 
 [rows.type_ahead]
+why = "The first desktop of Phase 25 in DukUI and the window server, and lists that look for what is drawn over them"
 [rows.type_ahead.counted]
-machine = 32_674_318
-window = 32_043_639
+machine = 33_709_923
+window = 33_081_364
 
 [rows.typing]
 [rows.typing.counted]
-machine = 9_394_591
-window = 9_323_568
+machine = 9_457_495
+window = 9_386_379
 
 [rows.typing_end]
 [rows.typing_end.counted]
-machine = 10_558_346
-window = 10_498_119
+machine = 10_564_471
+window = 10_504_203
