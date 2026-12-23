@@ -636,10 +636,8 @@ impl Consoled {
             reader::Key::Passed => value,
             reader::Key::Itself => PRESSED,
         };
-        // A key takes a notification that waits for one off the line; the
-        // key itself goes on as usual.
         if value == PRESSED {
-            self.notices.key();
+            self.key_takes_notice();
         }
         let action = self.keyboard.key(code, value, modes);
         self.act(action);
@@ -712,7 +710,7 @@ impl Consoled {
                 if lent {
                     self.lender.pass(Told::Key(BrailleKey { key, shift, ctrl, alt }));
                 } else if let Some(action) = keys::named(key, (shift, ctrl, alt), modes) {
-                    self.notices.key();
+                    self.key_takes_notice();
                     self.act(action);
                 }
             }
@@ -1010,12 +1008,24 @@ impl Consoled {
             Some(Bar::Note(text)) => return Some(prompts::note_cells(cols, text)),
             None => {}
         }
-        let here = self.consoles[self.active].terminal();
-        self.notices
-            .shown
-            .as_ref()
-            .filter(|shown| shown.terminal.is_none() || shown.terminal.as_deref() != here)
-            .map(|shown| shown.cells(cols))
+        self.notice().map(|shown| shown.cells(cols))
+    }
+
+    /// The notification on the shown console's bottom line, for whoever
+    /// is signed in on it.
+    fn notice(&self) -> Option<&notices::Shown> {
+        let console = &self.consoles[self.active];
+        // Only then does it cost a look at who is signed in.
+        self.notices.any().then(|| self.notices.shown_to(console.person(), console.terminal()))?
+    }
+
+    /// Has a key pressed on the shown console take a notification that
+    /// waits for one off its line; the key itself goes on as usual.
+    fn key_takes_notice(&mut self) {
+        if self.notices.any() {
+            let console = &self.consoles[self.active];
+            self.notices.key(console.person(), console.terminal());
+        }
     }
 
     /// Tells the screen reader what changed: readerd started or went, the
@@ -1065,14 +1075,8 @@ impl Consoled {
             None => None,
         };
         self.reader.bar(bar.filter(|_| ask.is_none()));
-        let here = self.consoles[self.active].terminal();
-        let notice = self
-            .notices
-            .shown
-            .as_ref()
-            .filter(|shown| shown.terminal.is_none() || shown.terminal.as_deref() != here)
-            .map(|shown| shown.text.as_str());
-        self.reader.notice(notice);
+        let notice = self.notice().map(|shown| shown.text.clone());
+        self.reader.notice(notice.as_deref());
     }
 
     /// Reaps the ended children and starts new sessions for them.

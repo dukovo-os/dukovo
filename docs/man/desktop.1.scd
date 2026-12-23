@@ -260,7 +260,7 @@ for one whose sender asked for none. A critical one, and one whose
 sender asked for 0 seconds, stays until it is closed. With the screen
 reader on, *Super+N* has it say the notifications that show.
 With *notifications.do_not_disturb* set, only critical ones show, and
-the others are not kept for later; *notifications*(1) lists them all.
+the others are not kept for later; *notifications*(1) lists them too.
 
 A banner is not a window. It never has the keyboard, and a press on it
 reaches no program. While one shows over a full-screen window, the
