@@ -27,6 +27,7 @@ use super::super::moves::Step;
 use super::super::source::{Folds, Gesture, ListSource, Selects, Snapshot};
 use super::cells::{CellKind, RowKind};
 use super::rows::{Rows, section_rows};
+use super::{GridColumns, Shape};
 
 /// What a grid keeps in the snapshot it gives the list.
 struct Held {
@@ -35,13 +36,22 @@ struct Held {
     rows: Rc<Rows>,
 }
 
-/// A list's source whose entries are rows of `columns` cells.
+/// A list's source whose entries are rows of cells.
 pub(super) struct Cells {
-    pub(super) list: Rc<dyn ListSource>,
-    pub(super) columns: usize,
+    list: Rc<dyn ListSource>,
+    columns: usize,
 }
 
 impl Cells {
+    /// The items of `list` in cells laid out as `shape` says.
+    pub(super) fn new(list: Rc<dyn ListSource>, shape: Shape) -> Cells {
+        let columns = match shape.columns {
+            GridColumns::Count(count) => count.max(1),
+            GridColumns::Spread(_) | GridColumns::Fill(_) => 1,
+        };
+        Cells { list, columns }
+    }
+
     fn held(snapshot: &Snapshot) -> Option<&Held> {
         snapshot.held.downcast_ref::<Held>()
     }

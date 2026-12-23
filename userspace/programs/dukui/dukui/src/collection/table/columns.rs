@@ -209,6 +209,13 @@ pub(super) struct Meta {
     pub(super) align: Align,
     pub(super) hidden: bool,
     pub(super) required: bool,
+    /// Whether the menu of columns lists it under More.
+    pub(super) rare: bool,
+    /// The least it is wide, when it shares the room, before the columns
+    /// that leave do.
+    pub(super) least: f64,
+    /// Its turn to leave a table that is too narrow, if it leaves.
+    pub(super) leaves: Option<u32>,
     /// What a click on the header sorts by.
     pub(super) sort: Option<ElementKey>,
 }
@@ -266,6 +273,9 @@ mod tests {
             align: Align::Start,
             hidden,
             required,
+            rare: false,
+            least: 0.0,
+            leaves: None,
             sort: None,
         }
     }

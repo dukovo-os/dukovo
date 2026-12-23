@@ -32,13 +32,13 @@ use crate::Keys;
 use crate::Uses;
 use crate::drag::{
     AcceptSource, DragData, DragSource, DropData, DropOffer, DropOperation, DropPlace, DropSpec,
-    accept_source,
+    PreviewSource, WordsSource, accept_source, words_source,
 };
-use crate::element::Element;
+use crate::element::{Element, Node};
 use crate::layout::{Point, Rect, Size};
 use crate::window_tree::DROP_LINE;
 use crate::window_tree::env::Direction;
-use crate::{Commands, Component};
+use crate::{Commands, Component, Text};
 
 use super::entries::Entry;
 use super::widget::ListWidget;
@@ -66,6 +66,10 @@ pub(crate) struct Dragger {
     /// The operations the collection supports as a target; all three
     /// when not given.
     operations: Option<Vec<DropOperation>>,
+    /// What is drawn at the pointer in place of the row a drag began on.
+    preview: Option<Rc<dyn PreviewSource>>,
+    /// What is said under the preview of a drop here.
+    words: Option<Rc<dyn WordsSource>>,
 }
 
 impl Dragger {
@@ -104,6 +108,22 @@ impl Dragger {
         self.operations = Some(operations.to_vec());
     }
 
+    /// Draws `picture`'s element for the keys of the rows dragged.
+    pub(crate) fn preview<T, K>(
+        &mut self,
+        picture: impl Fn(&T, &Keys<K>) -> Element<T::Command> + 'static,
+    ) where
+        T: Component,
+        K: Clone + 'static,
+    {
+        self.preview = Some(Rc::new(Rows { method: picture, owner: PhantomData::<fn(&T, &K)> }));
+    }
+
+    /// Says `words` of a drop at the place an offer names.
+    pub(crate) fn words<T: Component>(&mut self, words: impl Fn(&T, &DropOffer) -> Text + 'static) {
+        self.words = Some(words_source(words));
+    }
+
     /// Whether the rows are dragged.
     pub(crate) fn drags(&self) -> bool {
         self.source.is_some()
@@ -125,11 +145,14 @@ impl Dragger {
             dragging.drop = self.drop;
             dragging.accepts = self.accepts;
             dragging.operations = self.operations;
+            dragging.preview = self.preview;
+            dragging.words = self.words;
         })
     }
 }
 
-/// `.drag`'s method of the component `T`, given the keys of type `K`.
+/// A method of the component `T` that is given the keys of type `K` of the
+/// rows dragged: `.drag`'s, or `.drag_preview`'s.
 struct Rows<T, K, F> {
     method: F,
     owner: PhantomData<fn(&T, &K)>,
@@ -154,6 +177,18 @@ where
         };
         let data = (self.method)(owner, keys);
         Some(Some(data.counted_unless_given(keys.len())))
+    }
+}
+
+impl<T, K, F> PreviewSource for Rows<T, K, F>
+where
+    T: Component,
+    K: Clone + 'static,
+    F: Fn(&T, &Keys<K>) -> Element<T::Command>,
+{
+    fn build(&self, owner: &dyn Any, keys: Option<&dyn Any>) -> Option<Rc<Node>> {
+        let (owner, keys) = (owner.downcast_ref::<T>()?, keys?.downcast_ref::<Keys<K>>()?);
+        Some(Rc::clone(&(self.method)(owner, keys).node))
     }
 }
 

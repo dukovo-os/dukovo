@@ -1016,6 +1016,19 @@ pub trait IntoElement<C>: Sized {
         crate::drag::preview(self.into_element(), method)
     }
 
+    /// Says `method`'s words under what is dragged while a drop on the
+    /// element would land, as "Move to Receipts": a method of the
+    /// component, given the offer with the operation the drop would
+    /// perform.
+    #[track_caller]
+    fn drop_words<T, F>(self, method: F) -> Element<C>
+    where
+        T: crate::Component<Command = C>,
+        F: Fn(&T, &crate::drag::DropOffer) -> crate::Text + 'static,
+    {
+        crate::drag::drop_words(self.into_element(), method)
+    }
+
     /// Sends `make`'s command when a drag rests over the element for the
     /// system's spring time (700 ms, longer where the person's
     /// accessibility settings lengthen timeouts), as a folder row or a tab
