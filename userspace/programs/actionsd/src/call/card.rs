@@ -45,17 +45,17 @@ const NO_NAME: &str = "(no name)";
 
 /// Why a card is not shown.
 #[derive(Debug, PartialEq, Eq)]
-pub(super) struct DoesNotFit(String);
+pub(crate) struct DoesNotFit(String);
 
 impl DoesNotFit {
     /// What the client hears, whose arguments made it so.
-    pub(super) fn told(self) -> Told {
+    pub(crate) fn told(self) -> Told {
         Told::Arguments(format!("The person cannot be asked about this: {}.", self.0))
     }
 }
 
 /// A name as a card takes one: some text, and no longer than it may be.
-pub(super) fn name(text: &str) -> String {
+pub(crate) fn name(text: &str) -> String {
     if text.trim().is_empty() { NO_NAME.to_owned() } else { fit(text, NAME_MOST) }
 }
 
@@ -178,7 +178,7 @@ pub(super) fn notes(
 }
 
 /// The card of `asks` for `who`, if the window server takes it.
-pub(super) fn made(who: &Named, asks: Asks) -> Result<Box<Card>, DoesNotFit> {
+pub(crate) fn made(who: &Named, asks: Asks) -> Result<Box<Card>, DoesNotFit> {
     let asked = managers_name(who).unwrap_or_else(|| name(&who.name));
     let card = Card { client: client(&who.shown), name: asked, asks };
     match card.write() {

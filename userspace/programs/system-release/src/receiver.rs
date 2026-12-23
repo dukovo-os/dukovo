@@ -21,7 +21,9 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use sysapi::deadline::Deadline;
 
 use crate::canary::{self, Canaries, KeepError};
 
@@ -30,6 +32,16 @@ pub const HEAD_MAX: usize = 8 * 1024;
 
 /// How long a connection may take, from accept to answer.
 pub const DEADLINE: Duration = Duration::from_secs(10);
+
+/// How long an answer may take to be written.
+const ANSWER_WAIT: Duration = Duration::from_secs(5);
+
+/// How long what a client still sends after its answer is read.
+const LINGER: Duration = Duration::from_secs(2);
+
+/// The same when it is told that the receiver is busy, which holds up the
+/// next connection.
+const BUSY_LINGER: Duration = Duration::from_millis(500);
 
 /// The most connections served at once; more are answered 503.
 pub const CONNECTIONS: usize = 8;
@@ -68,21 +80,20 @@ pub fn serve(socket: &Path, paths: &Paths) -> Result<(), String> {
     eprintln!("canary-receive: listening on {}", socket.display());
     let busy = Arc::new(AtomicUsize::new(0));
     for stream in listener.incoming() {
-        let mut stream = match stream {
+        let stream = match stream {
             Ok(stream) => stream,
             Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(err) => return Err(format!("accepting: {err}")),
         };
         if busy.fetch_add(1, Ordering::SeqCst) >= CONNECTIONS {
             busy.fetch_sub(1, Ordering::SeqCst);
-            let _ = stream.set_write_timeout(Some(Duration::from_secs(1)));
-            let _ = answer(&mut stream, 503, "busy, try again later");
+            let _ = answer(&stream, BUSY_LINGER, 503, "busy, try again later");
             continue;
         }
         let counter = Arc::clone(&busy);
         let paths = paths.clone();
         let spawned = std::thread::Builder::new().name("canary-receive".into()).spawn(move || {
-            serve_one(stream, &paths);
+            serve_one(&stream, &paths);
             counter.fetch_sub(1, Ordering::SeqCst);
         });
         if spawned.is_err() {
@@ -96,21 +107,24 @@ pub fn serve(socket: &Path, paths: &Paths) -> Result<(), String> {
 }
 
 /// Answers one connection, and says what became of it in the log.
-fn serve_one(mut stream: UnixStream, paths: &Paths) {
-    let (status, said) = match receive(&mut stream, paths, tuf::time::now()) {
+fn serve_one(stream: &UnixStream, paths: &Paths) {
+    let received = Deadline::new(stream, DEADLINE)
+        .map_err(|err| (500, format!("the connection takes no time limit: {err}")))
+        .and_then(|mut stream| receive(&mut stream, paths, tuf::time::now()));
+    let (status, said) = match received {
         Ok(name) => (200, format!("kept {name}'s report")),
         Err((status, why)) => (status, why),
     };
     eprintln!("canary-receive: {status}: {said}");
     let body = if status == 200 { String::new() } else { said };
-    let _ = answer(&mut stream, status, &body);
+    let _ = answer(stream, LINGER, status, &body);
 }
 
 /// Reads one request from `stream` and keeps its report: the canary's
-/// name, or the status to answer and why.
-fn receive(stream: &mut UnixStream, paths: &Paths, now: i64) -> Result<String, (u16, String)> {
-    let started = Instant::now();
-    let (head, mut body) = read_head(stream, started)?;
+/// name, or the status to answer and why. `stream` ends the wait when the
+/// time is up.
+fn receive(stream: &mut impl Read, paths: &Paths, now: i64) -> Result<String, (u16, String)> {
+    let (head, mut body) = read_head(stream)?;
     let length = parse_head(&head)?;
     if length > canary::REPORT_MAX {
         return Err((413, canary::Refusal::TooLarge.to_string()));
@@ -118,7 +132,7 @@ fn receive(stream: &mut UnixStream, paths: &Paths, now: i64) -> Result<String, (
     if body.len() > length {
         return Err((400, "more bytes than the length said".into()));
     }
-    read_rest(stream, &mut body, length, started)?;
+    read_rest(stream, &mut body, length)?;
     let canaries =
         Canaries::load(&paths.canaries).map_err(|why| (500, format!("the canary list: {why}")))?;
     let verified = canary::verify(&body, &canaries, now)
@@ -130,20 +144,9 @@ fn receive(stream: &mut UnixStream, paths: &Paths, now: i64) -> Result<String, (
     }
 }
 
-/// The time left before `started` + [`DEADLINE`], or 408 if none is.
-fn left(started: Instant) -> Result<Duration, (u16, String)> {
-    DEADLINE
-        .checked_sub(started.elapsed())
-        .filter(|left| !left.is_zero())
-        .ok_or((408, "too slow".to_string()))
-}
-
 /// Reads until the end of the head: the head, and what of the body came
 /// with it.
-fn read_head(
-    stream: &mut UnixStream,
-    started: Instant,
-) -> Result<(Vec<u8>, Vec<u8>), (u16, String)> {
+fn read_head(stream: &mut impl Read) -> Result<(Vec<u8>, Vec<u8>), (u16, String)> {
     let mut buffer = Vec::with_capacity(1024);
     let mut chunk = [0u8; 1024];
     loop {
@@ -154,7 +157,6 @@ fn read_head(
         if buffer.len() >= HEAD_MAX {
             return Err((431, "the head is too large".into()));
         }
-        let _ = stream.set_read_timeout(Some(left(started)?));
         let want = chunk.len().min(HEAD_MAX + canary::REPORT_MAX - buffer.len());
         match stream.read(&mut chunk[..want]) {
             Ok(0) => return Err((400, "the connection closed before the head ended".into())),
@@ -202,14 +204,12 @@ fn parse_head(head: &[u8]) -> Result<usize, (u16, String)> {
 
 /// Reads the body until it is `length` bytes.
 fn read_rest(
-    stream: &mut UnixStream,
+    stream: &mut impl Read,
     body: &mut Vec<u8>,
     length: usize,
-    started: Instant,
 ) -> Result<(), (u16, String)> {
     let mut chunk = [0u8; 4096];
     while body.len() < length {
-        let _ = stream.set_read_timeout(Some(left(started)?));
         let want = chunk.len().min(length - body.len());
         match stream.read(&mut chunk[..want]) {
             Ok(0) => return Err((400, "the connection closed before the report ended".into())),
@@ -222,9 +222,8 @@ fn read_rest(
 }
 
 /// Writes the answer: `status`, and `words` as JSON's `error` when it is
-/// not 200, then closes.
-fn answer(stream: &mut UnixStream, status: u16, words: &str) -> std::io::Result<()> {
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+/// not 200, then ends its side and reads what still comes for `linger`.
+fn answer(stream: &UnixStream, linger: Duration, status: u16, words: &str) -> std::io::Result<()> {
     let body = if status == 200 {
         "{\"kept\":true}\n".to_string()
     } else {
@@ -255,18 +254,18 @@ fn answer(stream: &mut UnixStream, status: u16, words: &str) -> std::io::Result<
         head.push_str("Allow: POST\r\n");
     }
     head.push_str("\r\n");
-    stream.write_all(head.as_bytes())?;
-    stream.write_all(body.as_bytes())?;
-    stream.flush()?;
+    let mut out = Deadline::new(stream, ANSWER_WAIT)?;
+    out.write_all(head.as_bytes())?;
+    out.write_all(body.as_bytes())?;
     stream.shutdown(std::net::Shutdown::Write)?;
     // A lingering close: what the client still sends after an early
     // answer is read and dropped, briefly and up to a limit, so that the
     // close does not reset the connection before the answer is read.
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+    let mut rest = Deadline::new(stream, linger)?;
     let mut sink = [0u8; 4096];
     let mut drained = 0;
     while drained < HEAD_MAX + canary::REPORT_MAX {
-        match stream.read(&mut sink) {
+        match rest.read(&mut sink) {
             Ok(0) | Err(_) => break,
             Ok(read) => drained += read,
         }
@@ -354,6 +353,21 @@ mod tests {
         Canaries::default().save(&paths.canaries).unwrap();
         assert_eq!(send(&socket, &post(&report(now + 1))).0, 403);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_connection_that_stops_sending_is_given_up() {
+        let dir = scratch("receiver-slow");
+        let paths = Paths { canaries: dir.join("canaries.json"), reports: dir.join("reports") };
+        let slow = Err((408, "too slow".to_string()));
+        for sent in
+            ["POST /canary/v1/rep", "POST /canary/v1/report HTTP/1.1\r\nContent-Length: 9\r\n\r\n{"]
+        {
+            let (mut client, server) = UnixStream::pair().unwrap();
+            client.write_all(sent.as_bytes()).unwrap();
+            let mut server = Deadline::new(&server, Duration::from_millis(50)).unwrap();
+            assert_eq!(receive(&mut server, &paths, 0), slow, "{sent}");
+        }
     }
 
     #[test]

@@ -6,8 +6,8 @@
 //! installs beacon, a test bundle with a service, for everyone, which
 //! starts and writes its data. Before the installs and after each removal
 //! root lists every path of the system's folders and of /shared, with its
-//! type, mode, owner, group and a file's size, and Alice's own app-data and
-//! applications folders. Removed without --purge, both leave only beacon's
+//! type, mode, owner, group and a file's size, and what apps keep for
+//! people and Alice's own applications folder. Removed without --purge, both leave only beacon's
 //! data in /shared/services, what she allowed ripgrep, which runs with her
 //! access and so has no data folder of its own, and the records that
 //! outlive a bundle; beacon's account is gone. Installed again, beacon's
@@ -73,7 +73,7 @@ const RECORD: &[&str] = &[
     "find /applications /shared /system/settings /system/state \\( -type d -printf \
      \"%p %y %m %U %G\\n\" \\) -o -printf \"%p %y %m %U %G %s\\n\" | sort > \"/users/alice/$1\"",
     "find /system/live -maxdepth 2 -printf \"%p %y %U %G\\n\" | sort >> \"/users/alice/$1\"",
-    "find /users/alice/app-data /users/alice/applications \\( -type d -printf \
+    "find /users/.app-data /users/alice/applications \\( -type d -printf \
      \"%p %y %m %U %G\\n\" \\) -o -printf \"%p %y %m %U %G %s\\n\" 2> /dev/null | sort >> \
      \"/users/alice/$1\"",
 ];
@@ -113,14 +113,16 @@ const OUTLIVES: &[&str] = &[
     // timed's status, which it writes first when its first look at a time
     // server ends, however long after the start that is.
     "/system/live/timed(/.*)?",
-    // Alice's own folders, which her first install and first run make in
-    // her home: no one bundle's.
-    "/users/alice/(app-data|app-data/.snapshots|applications|applications/commands)",
+    // Alice's own folders, which her first install makes in her home, and
+    // her first run of an app where apps keep their data (ADR 1099): no one
+    // bundle's.
+    "/users/alice/applications(/commands)?",
+    "/users/[.]app-data(/1000(/[.]snapshots)?)?",
 ];
 
 /// What a removal without --purge keeps besides [`OUTLIVES`]: beacon's
 /// data and what Alice allowed ripgrep, which stays as its data would.
-/// ripgrep runs with her access, so it has no folder in her app-data.
+/// ripgrep runs with her access, so it has no folder of data.
 /// --purge takes both.
 const DATA_KEPT: &[&str] =
     &["/shared/services/org.example.beacon(/.*)?", "/system/state/grants/1000"];

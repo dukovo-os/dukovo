@@ -52,6 +52,13 @@ command)` returns the effects the command asked for:
 and `trim(level)` try what a machine does. `set_text_size`, `set_scheme`,
 `set_languages` and `resize` try what a person sets.
 
+## AI clients
+
+`mcp_call(id, json!(..))` calls a command or a query as an AI client does
+that the person let use the app, and `card()`, `answer_card(..)` and
+`relax_for_client(..)` play the person. See
+[Letting AI clients use your app](dukui-ai-clients.md).
+
 ## What a command uses
 
 A test fails by itself when a command's work uses an app permission that
@@ -91,8 +98,11 @@ and a client could, and checks it after each step. The clock's test:
 
 A step is chosen from the seed alone among what can be done now: what the
 views offer, a shortcut, typed text, a gesture, or a client's command with
-arguments of its own types and IDs the app's commands have carried. Now
-and then the command is one that is unavailable, which must be refused.
+arguments of its own types and IDs that the app's commands have carried
+or its queries list. Now and then the command is one that is unavailable,
+which must be refused. A client also asks the app's queries, with values
+the app offers for their arguments, and a card that is open is answered at
+random before anything else happens.
 
 A run fails on a panic or a debug build's warning, on what
 `check_accessibility()` fails on, on a command offered as available that

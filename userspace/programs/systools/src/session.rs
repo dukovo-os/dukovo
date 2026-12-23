@@ -22,6 +22,7 @@ use std::time::Duration;
 use accounts::request::{Answer, Request};
 use manifest::service;
 use serde::Serialize;
+use sysapi::deadline::Deadline;
 
 use crate::args::Args;
 use crate::servicefiles;
@@ -336,9 +337,8 @@ fn follow(reader: &mut impl BufRead) -> Result<(), Fail> {
 /// sign-in has no sessiond, and nothing is said. It waits for
 /// [`UPDATED_WAIT`] at most.
 pub fn tell_updated(id: &str, version: &str) {
-    let Ok(mut stream) = UnixStream::connect(SOCKET) else { return };
-    let _ = stream.set_write_timeout(Some(UPDATED_WAIT));
-    let _ = stream.set_read_timeout(Some(UPDATED_WAIT));
+    let Ok(stream) = UnixStream::connect(SOCKET) else { return };
+    let Ok(mut stream) = Deadline::new(&stream, UPDATED_WAIT) else { return };
     if let Err(err) = stream.write_all(format!("updated {id} {version}\n").as_bytes()) {
         eprintln!("bundled: cannot tell sessiond {id} is updated: {err}");
         return;

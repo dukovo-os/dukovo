@@ -1,0 +1,7 @@
+format = 1
+prefix = "page"
+owner = "component"
+
+[commands.zoom]
+flags = ["view"]
+description = "Makes the page larger."

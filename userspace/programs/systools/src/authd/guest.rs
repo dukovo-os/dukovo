@@ -19,8 +19,9 @@
 //! its screen session's, which ends every process in them and below them
 //! at once, and waits until none is left; renames the home into
 //! [`WIPING`], root's, on the same volume, from where a child, `authd
-//! --erase`, deletes it with the number's `/tmp` and runtime folder
-//! while authd goes on answering; removes the keyring, the sign-in
+//! --erase`, deletes it with what the apps kept for the guest (ADR 1099),
+//! which goes there the same way, and with the number's `/tmp` and runtime
+//! folder, while authd goes on answering; removes the keyring, the sign-in
 //! records, the notices, bundled's grants and the shared memory of the
 //! number; then gives the account the next number of the block and a
 //! fresh home. Until then the guest's sign-in is refused (SES-103), and
@@ -229,6 +230,9 @@ pub(super) enum Step {
     TellEnded(u64),
     /// Rename the home to this folder of [`WIPING`].
     MoveHome(String),
+    /// Rename what the apps kept for the last number to this folder of
+    /// [`WIPING`].
+    MoveData(String),
     /// Start the child that deletes what waits in [`WIPING`], and the
     /// last number's `/tmp`, runtime folder and [`ai_store`].
     Erase,
@@ -254,14 +258,15 @@ pub(super) enum Step {
 /// The steps that erase the guest's last session, numbered `old`, at
 /// `time`, in seconds since 1970: nothing is removed before the domains
 /// are stopped and emptied, the sessions in `leftovers`, which ran as
-/// authd started, are told ended only then, the home is moved before it
-/// is deleted, and the account takes `next` last, or goes when there is
-/// none.
+/// authd started, are told ended only then, the home and the apps' data
+/// are moved before they are deleted, and the account takes `next` last,
+/// or goes when there is none.
 pub(super) fn plan(old: u32, next: Option<u32>, time: i64, leftovers: &[u64]) -> Vec<Step> {
     let mut steps = vec![Step::TellWiping, Step::StopDomains, Step::WaitUntilEmpty];
     steps.extend(leftovers.iter().map(|&number| Step::TellEnded(number)));
     steps.extend([
         Step::MoveHome(format!("{WIPING}/guest-{time}-{old}")),
+        Step::MoveData(format!("{WIPING}/app-data-{time}-{old}")),
         Step::Erase,
         Step::ForgetKeyring,
         Step::RemoveFile(signins::of(old)),
@@ -384,9 +389,10 @@ fn stale_marks(files: &Files) -> Vec<u32> {
     files.lifecycle.guests().filter(|&number| Some(number) != guest).collect()
 }
 
-/// Renames the guest's home to `to`, in [`WIPING`], which is made root's
-/// first: a home not there is nothing to move.
-fn move_home(to: &str) -> Result<(), String> {
+/// Renames `from`, the guest's home or what the apps kept for it, to `to`,
+/// in [`WIPING`], which is made root's first: a folder not there is nothing
+/// to move.
+fn move_to_wiping(from: &str, to: &str) -> Result<(), String> {
     match fs::DirBuilder::new().mode(0o700).create(WIPING) {
         Err(err) if err.kind() != io::ErrorKind::AlreadyExists => {
             return Err(format!("cannot make {WIPING}: {}", util::strip_os_error(&err)));
@@ -399,10 +405,10 @@ fn move_home(to: &str) -> Result<(), String> {
     if !staging.is_dir() || staging.uid() != 0 || staging.mode() & 0o077 != 0 {
         return Err(format!("{WIPING} is not a folder of root's alone, mode 0700"));
     }
-    match fs::rename(HOME, to) {
+    match fs::rename(from, to) {
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
         other => other
-            .map_err(|err| format!("cannot move {HOME} to {to}: {}", util::strip_os_error(&err))),
+            .map_err(|err| format!("cannot move {from} to {to}: {}", util::strip_os_error(&err))),
     }
 }
 
@@ -602,10 +608,12 @@ fn start_eraser(numbers: &[u32]) -> io::Result<i32> {
 
 /// What `authd --erase` deletes for `numbers`, with `waiting`, the
 /// folders in [`WIPING`]: those, and each number's `/tmp` and runtime
-/// folder and what it allowed AI clients. Only a number of the guests' block is taken, and nothing of
-/// a number in `running`, whose processes run on (a session from before
-/// authd started again is taken back, not ended): what they still hold
-/// open they could change under the deleting, so it waits, in
+/// folder, what it allowed AI clients, and what an app that started as the
+/// session ended may have been given a folder for since. Only a number of
+/// the guests' block is taken, and nothing of a number in `running`, whose
+/// processes run on (a session from before authd started again is taken
+/// back, not ended): what they still hold open they could change under the
+/// deleting, so it waits, in
 /// [`WIPING`], for an authd start when none runs.
 fn erased(numbers: &[u32], waiting: impl Iterator<Item = String>, running: &[u32]) -> Vec<String> {
     let runs = |path: &String| {
@@ -618,6 +626,7 @@ fn erased(numbers: &[u32], waiting: impl Iterator<Item = String>, running: &[u32
         paths.push(format!("{}/{number}", signin::APPS_TMP));
         paths.push(format!("{}/{number}", signin::RUN));
         paths.push(format!("{}/{number}", ai_store::FOLDER));
+        paths.push(format!("{}/{number}", accounts::APP_DATA));
     }
     paths
 }
@@ -813,7 +822,8 @@ impl Authd {
                     self.guest.ended_at_start.push(*number);
                 }
             }
-            Step::MoveHome(to) => move_home(to)?,
+            Step::MoveHome(to) => move_to_wiping(HOME, to)?,
+            Step::MoveData(to) => move_to_wiping(&format!("{}/{old}", accounts::APP_DATA), to)?,
             Step::Erase => self.erase_in_background(Some(old)),
             Step::ForgetKeyring => {
                 self.keyrings.remove(&old);
@@ -1139,6 +1149,7 @@ pub(super) mod tests {
                 Step::StopDomains,
                 Step::WaitUntilEmpty,
                 Step::MoveHome(format!("{WIPING}/guest-1765000000-59001")),
+                Step::MoveData(format!("{WIPING}/app-data-1765000000-59001")),
                 Step::Erase,
                 Step::ForgetKeyring,
                 Step::RemoveFile("/system/state/sign-ins/59001".into()),
@@ -1209,11 +1220,14 @@ pub(super) mod tests {
                 "/system/live/bundled/tmp/59001",
                 "/system/live/authd/run/59001",
                 "/system/state/actionsd/59001",
+                "/users/.app-data/59001",
             ]
         );
         assert!(erased(&[], std::iter::empty(), &[]).is_empty());
         // What a session from before authd's start still runs as waits.
         assert!(erased(&[59_000], waiting.into_iter(), &[59_000]).is_empty());
+        let data = "/users/.wiping/app-data-7-59000".to_string();
+        assert!(erased(&[], std::iter::once(data), &[59_000]).is_empty());
         let other = ["/users/.wiping/guest-7-59000".to_string()];
         assert_eq!(erased(&[], other.into_iter(), &[59_003]), ["/users/.wiping/guest-7-59000"]);
     }

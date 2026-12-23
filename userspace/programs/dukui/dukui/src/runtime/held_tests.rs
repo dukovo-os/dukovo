@@ -13,6 +13,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
+use dukui_actions_protocol::Client;
+
 use super::Runtime;
 use crate::chain::Chain;
 use crate::command::uses;
@@ -851,6 +853,30 @@ fn nor_is_one_lost_to_a_chain_that_fails_later() {
     test.write_in(2, app_chain());
     going.fail();
     assert_eq!(test.show(), [sent("2 drafts")]);
+}
+
+#[test]
+fn a_held_change_joins_no_other_client_s_call() {
+    let writes = |calls: [(u32, u64); 2]| {
+        let mut test = Test::with(Post::default(), |window| {
+            let news = |changed: Changed<u64>| {
+                let count = changed.keys().iter().count();
+                act(move |_, _| trace(format!("{count} drafts")))
+            };
+            subscriptions![changed_keys(&window.drafts, news)]
+        });
+        test.runtime.set_hidden(test.root, true);
+        for (key, (number, call)) in calls.into_iter().enumerate() {
+            let client = Client { number, name: "Terminal".to_owned() };
+            let call = test.runtime.client_call(client, call);
+            let write = DraftCommand::Write(1, String::new());
+            test.write_in(key as u64, Arc::new(Chain::called(call, &write)));
+        }
+        test.show()
+    };
+    assert_eq!(writes([(1, 1), (1, 1)]), ["2 drafts"]);
+    assert_eq!(writes([(1, 1), (2, 2)]), ["1 drafts", "1 drafts"], "two of one name");
+    assert_eq!(writes([(1, 1), (1, 2)]), ["1 drafts", "1 drafts"], "each may end by itself");
 }
 
 // What the app copies.

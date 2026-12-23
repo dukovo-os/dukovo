@@ -47,6 +47,9 @@ struct Record {
     /// The commands whose own work used something.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     own: Vec<Own>,
+    /// The commands of `ran` for which `acts_on` named nothing.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    bare: Vec<&'static str>,
 }
 
 /// What the own work of one command used, its tasks among it.
@@ -82,7 +85,8 @@ impl Record {
             .iter()
             .map(|(&command, uses)| Own { command, uses: uses.iter().copied().collect() });
         let (folder, own) = (String::new(), own.collect());
-        Some(Record { format: RECORD_FORMAT, folder, first: chain.first(), ran, uses, own })
+        let bare = ran.iter().copied().filter(|command| seen.bare.contains(command)).collect();
+        Some(Record { format: RECORD_FORMAT, folder, first: chain.first(), ran, uses, own, bare })
     }
 }
 

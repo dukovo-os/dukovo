@@ -3,7 +3,8 @@
 
 //! actionsd's side of `dukovo_consent_v1` (ADR 1048): the cards it has
 //! shown and what the person answered them, what each client is doing,
-//! and what only the window server knows of the session.
+//! and what only the window server knows of the session. An app's side of
+//! `dukovo_app_actions_v1`, which asks for actionsd, is here too.
 
 use std::io;
 use std::os::fd::{AsRawFd, OwnedFd};
@@ -14,8 +15,10 @@ use sysapi::memory::MemoryFile;
 use wayland_backend::client::{Backend, ObjectData, ObjectId};
 use wayland_backend::protocol::{Argument, Message};
 
-use super::{Global, NotSent, bind_with, request, string, text};
-use crate::consent::{Answer, CONSENT, FILE_MOST, How, Rule, TEXT_MOST, card, object::*};
+use super::{Global, NotSent, bind, bind_with, request, string, text};
+use crate::consent::{
+    APP_ACTIONS, Answer, CONSENT, FILE_MOST, How, Rule, TEXT_MOST, app_actions, card, object::*,
+};
 
 /// What the window server told actionsd.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -58,6 +61,8 @@ pub enum Told {
         /// The app's bundle ID.
         app: String,
     },
+    /// The program of this process asks for actionsd to connect to it.
+    AppWants(u64),
 }
 
 /// What the window server told of one card.
@@ -144,6 +149,9 @@ impl ObjectData for Hears<Told> {
             }
             (WHO_ASKS, [Argument::Uint(serial), Argument::Str(Some(app))]) => {
                 Some(Told::WhoAsks { serial: *serial, app: string(app) })
+            }
+            (APP_WANTS, &[Argument::Uint(high), Argument::Uint(low)]) => {
+                Some(Told::AppWants(long(high, low)))
             }
             _ => None,
         };
@@ -417,6 +425,46 @@ impl Drop for Card {
     }
 }
 
+/// An app's object for asking for actionsd.
+#[derive(Debug)]
+pub struct AppActions {
+    backend: Backend,
+    object: ObjectId,
+}
+
+impl AppActions {
+    /// Binds the object from the global `global` of `registry`.
+    ///
+    /// # Errors
+    ///
+    /// When the registry is gone.
+    pub fn bind(
+        backend: &Backend,
+        registry: &ObjectId,
+        global: Global,
+    ) -> Result<AppActions, NotSent> {
+        let object = bind(backend, registry, global, &APP_ACTIONS)?;
+        Ok(AppActions { backend: backend.clone(), object })
+    }
+
+    /// Asks for actionsd to connect to this app. The window server lets one
+    /// such request in ten seconds count.
+    ///
+    /// # Errors
+    ///
+    /// When the connection is gone.
+    pub fn wants_service(&self) -> Result<(), NotSent> {
+        request(&self.backend, &self.object, app_actions::WANTS_SERVICE, [], None, None).map(|_| ())
+    }
+}
+
+impl Drop for AppActions {
+    fn drop(&mut self) {
+        // A connection that is gone took the object with it.
+        let _ = request(&self.backend, &self.object, app_actions::DESTROY, [], None, None);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::ffi::CString;
@@ -468,6 +516,7 @@ mod tests {
             event(WAS_TYPED, uints(&[8, 0])),
             event(RULE, uints(&[9, 42])),
             event(WHO_ASKS, asks),
+            event(APP_WANTS, uints(&[1, 3])),
             // A message of another shape is no event of this object.
             event(RULE, uints(&[9])),
         ];
@@ -475,7 +524,7 @@ mod tests {
             assert!(hears.clone().event(&backend, event).is_none());
         }
         let (places, told): (Vec<u64>, Vec<Told>) = hears.take().into_iter().unzip();
-        assert_eq!(places, [0, 1, 2, 3, 4, 5, 6]);
+        assert_eq!(places, [0, 1, 2, 3, 4, 5, 6, 7]);
         assert_eq!(
             told,
             [
@@ -486,6 +535,7 @@ mod tests {
                 Told::WasTyped { serial: 8, typed: false },
                 Told::Rule { serial: 9, rule: Rule::Never },
                 Told::WhoAsks { serial: 10, app: "org.example.notes".into() },
+                Told::AppWants((1 << 32) + 3),
             ]
         );
     }
@@ -562,5 +612,12 @@ mod tests {
             consent.who_asked(9, "Assistant", "New note", 60),
         ];
         assert!(sent.iter().all(|sent| *sent == Err(NotSent::Gone)), "{sent:?}");
+    }
+
+    #[test]
+    fn an_app_whose_window_server_is_gone_is_told_that_it_asked_nobody() {
+        let (backend, _theirs) = connected();
+        let app = AppActions { backend, object: ObjectId::null() };
+        assert_eq!(app.wants_service(), Err(NotSent::Gone));
     }
 }

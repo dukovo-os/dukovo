@@ -1966,6 +1966,7 @@ dependencies = [
  "serde_json",
  "slots",
  "startup-image",
+ "sysapi",
  "tuf",
 ]
 

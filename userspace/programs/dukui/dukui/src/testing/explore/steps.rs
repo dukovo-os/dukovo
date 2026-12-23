@@ -14,6 +14,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use reading::tree::{Action as Offered, Node, State};
 
 use super::super::TestApp;
+use super::super::service::Answer;
 use super::Explore;
 use super::checks::{Came, Failure};
 use super::client::{self, Folder, Ids};
@@ -97,6 +98,15 @@ pub enum Step {
         /// Its arguments in DukUI's encoding.
         args: Vec<u8>,
     },
+    /// Asks a query as a client does, by its ID and arguments in JSON.
+    Query {
+        /// The query's ID.
+        id: String,
+        /// Its arguments, an object.
+        args: String,
+    },
+    /// Answers the card that shows as the person could.
+    Answer(Answer),
     /// Turns to the `n`th open window.
     Window(usize),
 }
@@ -178,6 +188,17 @@ pub(super) fn perform(app: &mut TestApp, step: &Step) -> Result<bool, Failure> {
             true
         }
         Step::Client { id, args } => send(app, &dynamic::Command::new(id.as_str(), args.clone()))?,
+        Step::Query { id, args } => {
+            // What the client is answered is not judged: a query may fail.
+            app.mcp_call(id, serde_json::from_str(args).unwrap_or_default());
+            true
+        }
+        Step::Answer(answer) => {
+            app.card().is_some() && {
+                app.answer_card(*answer);
+                true
+            }
+        }
         Step::Window(n) => {
             *n < open_windows(app) && {
                 app.window(*n);
@@ -332,6 +353,11 @@ impl Chooser {
 
     /// The next step, or none when nothing can be done.
     pub(super) fn choose(&mut self, app: &mut TestApp, explore: &Explore) -> Option<Step> {
+        // A card is answered before anything else, so none pile up.
+        if app.card().is_some() {
+            let allows = self.below(2) == 0;
+            return Some(Step::Answer(if allows { Answer::Allow } else { Answer::Deny }));
+        }
         let held = held(app);
         for held in &held {
             self.ids.note(&format!("{:?}", held.act.command));
@@ -527,6 +553,10 @@ impl Chooser {
     /// A command a client could send, mostly one the app says is available,
     /// and now and then one it says is not.
     fn client_step(&mut self, app: &mut TestApp, explore: &Explore) -> Option<Step> {
+        if let Some((id, args)) = client::query(&self.folder, app, &mut self.rng, &explore.skip) {
+            return Some(Step::Query { id, args });
+        }
+        self.ids.learn(&self.folder, app);
         let mut ids = self.folder.scriptable(app);
         ids.retain(|id| !explore.skip.contains(id));
         for _ in 0..4 {

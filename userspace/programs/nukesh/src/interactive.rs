@@ -354,9 +354,10 @@ fn run_line(shell: &mut Shell, line: &str, first_line: u32, typed: bool) -> Opti
         shell.parse_warnings(&mut parser);
         match next {
             Ok(Some(command)) => {
-                // `actions` as an alias would have put other words in.
-                let typed = typed && !shell.aliases.contains_key("actions");
-                shell.typed = typed.then(|| crate::typed::Line::of(&command)).flatten();
+                shell.typed = typed
+                    .then(|| crate::typed::Line::of(&command))
+                    .flatten()
+                    .and_then(|told| told.without_alias(&line, &shell.parse_options()));
                 let result = shell.run_complete(&command);
                 shell.typed = None;
                 shell.close_procsubs();

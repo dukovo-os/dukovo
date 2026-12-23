@@ -16,6 +16,7 @@
 //! name for the bundle's ID (ADR 0931). The power button ends it.
 
 use super::super::*;
+use super::help_session::as_root;
 
 /// The test.
 pub const CASE: Case = Case {
@@ -81,7 +82,7 @@ fn bundle_folder_names(vm: &mut Vm, case: &Case) -> Result<(), String> {
         "home /users/alice/app-data/notes-2",
         "nothing kept",
         "  In /users/alice/applications/notes-2",
-        "  Its data: /users/alice/app-data/notes-2",
+        "  Its data: /users/.app-data/1000/notes-2",
     ])?;
     // Removed, the first keeps its name, and its data stays.
     answer_prompt(vm, "$", "clear; bundle remove --keep-data notes | head -1")?;
@@ -102,18 +103,15 @@ fn bundle_folder_names(vm: &mut Vm, case: &Case) -> Result<(), String> {
     vm.expect_screen(&["home /users/alice/app-data/linux-2", "nothing kept"])?;
     answer_prompt(vm, "$", &folders("applications"))?;
     vm.expect_screen(&["applications: [commands linux-2 notes notes-2 notes-3]"])?;
-    // ls names the app each data folder is of, by its manifest's name.
-    answer_prompt(
-        vm,
-        "$",
-        "clear; ls -ld --app app-data/notes app-data/notes-2 app-data/notes-3 app-data/linux-2 \
-         | tr -s ' '",
-    )?;
+    // ls names the app each data folder is of, by its manifest's name, to
+    // an administrator, who alone sees them (ADR 1099).
+    let data = "sh -c 'cd /users/.app-data/1000; ls -ld --app notes notes-2 notes-3 linux-2'";
+    answer_prompt(vm, "$", &format!("clear; {} | tr -s ' '", as_root(data)))?;
     vm.expect_screen(&[
-        "Notes data app-data/notes",
-        "Jottings data app-data/notes-2",
-        "Memos data app-data/notes-3",
-        "Penguin data app-data/linux-2",
+        "Notes data notes",
+        "Jottings data notes-2",
+        "Memos data notes-3",
+        "Penguin data linux-2",
     ])?;
     vm.press_power_button()?;
     vm.expect("spark: every service has stopped")?;

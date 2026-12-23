@@ -399,10 +399,12 @@ on it at every boot. Each folder is named for what it holds:
    name (the last part of its ID: _notes_ for _org.example.notes_; a
    folder from before keeps the ID until the machine moves it), and
    _commands_, a link by each of their commands, which every session's
-   *PATH* names; each person's own are in _applications_ in their home,
-   and each bundle's data in _app-data/NAME_ there (*bundled*(8))
+   *PATH* names; each person's own are in _applications_ in their home
 |  _/users_
-:< the users' homes
+:< the users' homes, and in _.app-data/NUMBER_ what the apps of the
+   person of that number keep, a folder for each by its name, which the
+   app itself finds at _app-data/NAME_ in the home: only that app, those
+   the person lets read it and an administrator reach it (*bundled*(8))
 |  _/shared_
 :< files that users and services share
 |  _/snapshots_

@@ -67,6 +67,7 @@ pub struct Timer(u64);
 #[derive(Debug)]
 pub struct Source<'fd> {
     fd: BorrowedFd<'fd>,
+    read: bool,
     write: bool,
     readable: bool,
     writable: bool,
@@ -75,12 +76,17 @@ pub struct Source<'fd> {
 impl<'fd> Source<'fd> {
     /// Waits for `fd` to be readable.
     pub fn read(fd: BorrowedFd<'fd>) -> Source<'fd> {
-        Source { fd, write: false, readable: false, writable: false }
+        Source { fd, read: true, write: false, readable: false, writable: false }
     }
 
     /// Waits for `fd` to be readable or writable.
     pub fn read_write(fd: BorrowedFd<'fd>) -> Source<'fd> {
-        Source { fd, write: true, readable: false, writable: false }
+        Source { fd, read: true, write: true, readable: false, writable: false }
+    }
+
+    /// Waits for `fd` to be writable, whatever there is to read.
+    pub fn write(fd: BorrowedFd<'fd>) -> Source<'fd> {
+        Source { fd, read: false, write: true, readable: false, writable: false }
     }
 
     /// Whether the last wait found it readable, or its other end
@@ -234,17 +240,19 @@ impl EventLoop {
             (Some(timer), Some(until)) => Some(timer.min(until)),
             (timer, until) => timer.or(until),
         };
-        let read_write = libc::POLLIN | libc::POLLOUT;
-        let events = |write: bool| if write { read_write } else { libc::POLLIN };
+        let events = |read: bool, write: bool| {
+            (if read { libc::POLLIN } else { 0 }) | (if write { libc::POLLOUT } else { 0 })
+        };
         let mut fds = std::mem::take(&mut self.fds);
         fds.reserve(sources.len() + 2);
         fds.push(PollFd::new(self.woken.as_fd(), libc::POLLIN));
         let platform = first.map(|(fd, interest)| (fd, interest == Interest::ReadWrite));
         fds.push(PollFd::optional(
             platform.map(|(fd, _)| fd),
-            events(platform.is_some_and(|(_, write)| write)),
+            events(true, platform.is_some_and(|(_, write)| write)),
         ));
-        fds.extend(sources.iter().map(|source| PollFd::new(source.fd, events(source.write))));
+        let wanted = |source: &Source<'_>| events(source.read, source.write);
+        fds.extend(sources.iter().map(|source| PollFd::new(source.fd, wanted(source))));
         let polled = match poll_until(&mut fds, deadline) {
             Err(error) if error.kind() == io::ErrorKind::Interrupted => false,
             Err(error) => return Err(error),
@@ -391,6 +399,12 @@ mod tests {
         let mut sources = [Source::read(read.as_fd())];
         waits.wait(&mut sources, None).unwrap();
         assert!(sources[0].readable());
+        // One that is waited for to be written is not one to read.
+        let (near, mut far) = std::os::unix::net::UnixStream::pair().unwrap();
+        std::io::Write::write_all(&mut far, b"x").unwrap();
+        let mut sources = [Source::write(near.as_fd())];
+        waits.wait(&mut sources, None).unwrap();
+        assert!(sources[0].writable() && !sources[0].readable());
         // An end that closed is readable: the read says so.
         drop(write);
         let mut bytes = [0; 1];

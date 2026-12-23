@@ -189,7 +189,6 @@ pub fn phrase(permission: &Permission, request: Option<&Asked>, words: &[String]
         "files.app-data" if !words.is_empty() => {
             format!("read the private data of {}", words.join(", "))
         }
-        "files.home" => "use all of your files, which every other app keeps there too".into(),
         "keyring.shared" => {
             "use every secret in your keyring: your tokens and passphrases, and other apps'".into()
         }
@@ -655,10 +654,7 @@ mod tests {
             "use your documents folder, to read and change it, and your music folder, to read it"
         );
         let home = permissions::find("files.home").unwrap();
-        assert_eq!(
-            phrase(home, None, &[]),
-            "use all of your files, which every other app keeps there too"
-        );
+        assert_eq!(phrase(home, None, &[]), "use all of your files");
         let serial = permissions::find("devices.serial").unwrap();
         assert_eq!(phrase(serial, None, &[]), "use a serial port or USB serial device");
         assert!(check_word(folder, "documents=read").is_ok());

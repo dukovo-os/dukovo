@@ -492,7 +492,7 @@ From the window server:
 	*terminal*, with a terminal that shows the log (*screen-terminal*
 	_N_ *log*).
 
-*app* _SERIAL_ *shown*|*quiet* _ID_
+*app* _SERIAL_ *shown*|*quiet*|*windowless* _ID_
 	Start the app _ID_ in the session: sessiond has *authd*(8) start
 	it (*screen-app*) and answers *started* or *not-started*.
 

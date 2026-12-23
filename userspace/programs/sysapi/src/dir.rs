@@ -7,9 +7,10 @@
 //! while it does, as bundled(8) works in the folders of the people it
 //! installs for, so that nothing there leads it elsewhere.
 
-use std::ffi::{CStr, CString};
+use std::ffi::{CStr, CString, OsStr, OsString};
 use std::io::{self, Read};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 
 use crate::checked;
 
@@ -27,11 +28,13 @@ pub struct Dir(OwnedFd);
 /// # Errors
 ///
 /// `ErrorKind::InvalidInput` for a name that is none of these.
-pub fn c_name(name: &str) -> io::Result<CString> {
-    if name.is_empty() || name.contains('/') || name == "." || name == ".." {
+pub fn c_name(name: impl AsRef<OsStr>) -> io::Result<CString> {
+    let name = name.as_ref();
+    let bytes = name.as_bytes();
+    if bytes.is_empty() || bytes.contains(&b'/') || name == "." || name == ".." {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{name:?}: not a name")));
     }
-    crate::c_string(name.as_bytes())
+    crate::c_string(bytes)
 }
 
 /// A descriptor the C library just made, owned.
@@ -62,7 +65,7 @@ impl Dir {
     /// # Errors
     ///
     /// ELOOP for a link, ENOTDIR for a `folder` that is none.
-    pub fn open_at(&self, name: &str, folder: bool) -> io::Result<OwnedFd> {
+    pub fn open_at(&self, name: impl AsRef<OsStr>, folder: bool) -> io::Result<OwnedFd> {
         let mut flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK;
         if folder {
             flags |= libc::O_DIRECTORY;
@@ -88,13 +91,18 @@ impl Dir {
     /// # Errors
     ///
     /// EEXIST when something has the name.
-    pub fn create_new(&self, name: &str, mode: libc::mode_t) -> io::Result<OwnedFd> {
+    pub fn create_new(&self, name: impl AsRef<OsStr>, mode: libc::mode_t) -> io::Result<OwnedFd> {
         let flags =
             libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC;
         self.open_with(name, flags, mode)
     }
 
-    fn open_with(&self, name: &str, flags: libc::c_int, mode: libc::mode_t) -> io::Result<OwnedFd> {
+    fn open_with(
+        &self,
+        name: impl AsRef<OsStr>,
+        flags: libc::c_int,
+        mode: libc::mode_t,
+    ) -> io::Result<OwnedFd> {
         let name = c_name(name)?;
         // SAFETY: the name is a C string, which openat only reads; the mode
         // is read only with O_CREAT.
@@ -106,7 +114,7 @@ impl Dir {
     /// # Errors
     ///
     /// As [`Dir::open_at`]'s.
-    pub fn dir_at(&self, name: &str) -> io::Result<Dir> {
+    pub fn dir_at(&self, name: impl AsRef<OsStr>) -> io::Result<Dir> {
         self.open_at(name, true).map(Dir)
     }
 
@@ -124,7 +132,7 @@ impl Dir {
     /// # Errors
     ///
     /// EACCES when the folder may not be searched.
-    pub fn stat_at(&self, name: &str) -> io::Result<Option<libc::stat>> {
+    pub fn stat_at(&self, name: impl AsRef<OsStr>) -> io::Result<Option<libc::stat>> {
         let name = c_name(name)?;
         // SAFETY: all zeros is a valid stat, which is numbers alone.
         let mut st: libc::stat = unsafe { std::mem::zeroed() };
@@ -146,7 +154,7 @@ impl Dir {
     /// # Errors
     ///
     /// EEXIST when something has the name.
-    pub fn make(&self, name: &str, mode: libc::mode_t) -> io::Result<()> {
+    pub fn make(&self, name: impl AsRef<OsStr>, mode: libc::mode_t) -> io::Result<()> {
         let name = c_name(name)?;
         // SAFETY: the name is a C string, which mkdirat only reads.
         checked(unsafe { libc::mkdirat(self.0.as_raw_fd(), name.as_ptr(), mode) })?;
@@ -206,6 +214,22 @@ impl Dir {
         Ok(self.names_iter()?.collect())
     }
 
+    /// The names in it, but `.` and `..`, each as the disk has it: all of
+    /// them or none, for a caller that copies or removes what they name.
+    ///
+    /// # Errors
+    ///
+    /// EMFILE when the process has no descriptor to spare, EIO when the
+    /// disk does not give the folder to its end.
+    pub fn entries(&self) -> io::Result<Vec<OsString>> {
+        let mut names = self.names_iter()?;
+        let mut entries = Vec::new();
+        while let Some(name) = names.read()? {
+            entries.push(name);
+        }
+        Ok(entries)
+    }
+
     /// The names [`Dir::names`] gives, read through the folder's own
     /// descriptor, which goes with it: for a folder whose descriptor no
     /// copy can be made of, as a resource domain's `/processes` given with
@@ -258,20 +282,22 @@ impl Dir {
     /// # Errors
     ///
     /// EEXIST when something has the name.
-    pub fn symlink(&self, target: &str, name: &str) -> io::Result<()> {
-        let target = crate::c_string(target.as_bytes())?;
+    pub fn symlink(&self, target: impl AsRef<OsStr>, name: impl AsRef<OsStr>) -> io::Result<()> {
+        let target = crate::c_string(target.as_ref().as_bytes())?;
         let name = c_name(name)?;
         // SAFETY: both are C strings, which symlinkat only reads.
         checked(unsafe { libc::symlinkat(target.as_ptr(), self.0.as_raw_fd(), name.as_ptr()) })?;
         Ok(())
     }
 
-    /// Where the link `name` leads; none if `name` is not a link.
+    /// Where the link `name` leads, byte for byte; none if `name` is not a
+    /// link.
     ///
     /// # Errors
     ///
-    /// ENOENT when there is no such name.
-    pub fn read_link(&self, name: &str) -> io::Result<Option<String>> {
+    /// ENOENT when there is no such name; ENAMETOOLONG for a target longer
+    /// than any path.
+    pub fn read_link(&self, name: impl AsRef<OsStr>) -> io::Result<Option<OsString>> {
         let name = c_name(name)?;
         let mut buffer = [0u8; 4096];
         // SAFETY: the name is a C string, and readlinkat writes at most
@@ -288,7 +314,11 @@ impl Dir {
             let e = io::Error::last_os_error();
             return if e.raw_os_error() == Some(libc::EINVAL) { Ok(None) } else { Err(e) };
         };
-        Ok(Some(String::from_utf8_lossy(&buffer[..n]).into_owned()))
+        // A target that fills the buffer may go on past it.
+        if n == buffer.len() {
+            return Err(io::Error::from_raw_os_error(libc::ENAMETOOLONG));
+        }
+        Ok(Some(OsString::from_vec(buffer[..n].to_vec())))
     }
 
     /// Gives `name` beneath it, itself and not what a link leads to, the
@@ -297,7 +327,7 @@ impl Dir {
     /// # Errors
     ///
     /// EPERM without the right to.
-    pub fn set_owner_at(&self, name: &str, uid: u32, gid: u32) -> io::Result<()> {
+    pub fn set_owner_at(&self, name: impl AsRef<OsStr>, uid: u32, gid: u32) -> io::Result<()> {
         let name = c_name(name)?;
         // SAFETY: the name is a C string, which fchownat only reads.
         checked(unsafe {
@@ -311,7 +341,7 @@ impl Dir {
     /// # Errors
     ///
     /// EISDIR (EPERM on some systems) for a folder.
-    pub fn unlink(&self, name: &str) -> io::Result<()> {
+    pub fn unlink(&self, name: impl AsRef<OsStr>) -> io::Result<()> {
         self.unlink_with(name, 0)
     }
 
@@ -320,11 +350,11 @@ impl Dir {
     /// # Errors
     ///
     /// ENOTEMPTY when it holds anything.
-    pub fn remove_dir(&self, name: &str) -> io::Result<()> {
+    pub fn remove_dir(&self, name: impl AsRef<OsStr>) -> io::Result<()> {
         self.unlink_with(name, libc::AT_REMOVEDIR)
     }
 
-    fn unlink_with(&self, name: &str, flags: libc::c_int) -> io::Result<()> {
+    fn unlink_with(&self, name: impl AsRef<OsStr>, flags: libc::c_int) -> io::Result<()> {
         let name = c_name(name)?;
         // SAFETY: the name is a C string, which unlinkat only reads.
         checked(unsafe { libc::unlinkat(self.0.as_raw_fd(), name.as_ptr(), flags) })?;
@@ -361,19 +391,39 @@ impl Dir {
     /// # Errors
     ///
     /// `ErrorKind::Other` beyond [`DEPTH_MAX`]; what a removal fails with.
-    pub fn remove_tree(&self, name: &str, depth: usize) -> io::Result<()> {
+    pub fn remove_tree(&self, name: impl AsRef<OsStr>, depth: usize) -> io::Result<()> {
+        let name = name.as_ref();
         let Some(st) = self.stat_at(name)? else { return Ok(()) };
         if st.st_mode & libc::S_IFMT == libc::S_IFDIR {
             if depth > DEPTH_MAX {
                 return Err(io::Error::other("too deep"));
             }
-            let inner = self.dir_at(name)?;
-            for entry in inner.names()? {
-                inner.remove_tree(&entry, depth + 1)?;
-            }
+            self.dir_at(name)?.clear(depth + 1)?;
             return self.remove_dir(name);
         }
         self.unlink(name)
+    }
+
+    /// Removes all that is in it, as [`Dir::remove_tree`] does, for a
+    /// folder whose name may have become another's since it was opened.
+    ///
+    /// # Errors
+    ///
+    /// As [`Dir::remove_tree`]'s.
+    pub fn clear(&self, depth: usize) -> io::Result<()> {
+        for entry in self.entries()? {
+            self.remove_tree(&entry, depth)?;
+        }
+        Ok(())
+    }
+
+    /// Has the names in it on the disk (fsync(2)).
+    ///
+    /// # Errors
+    ///
+    /// EIO when the disk does not take them.
+    pub fn sync(&self) -> io::Result<()> {
+        std::fs::File::from(self.0.try_clone()?).sync_all()
     }
 }
 
@@ -423,25 +473,42 @@ pub struct Names {
     dir: *mut libc::DIR,
 }
 
-impl Iterator for Names {
-    type Item = String;
-
-    fn next(&mut self) -> Option<String> {
+impl Names {
+    /// The next name, as the disk has it; none at the folder's end.
+    ///
+    /// # Errors
+    ///
+    /// EIO when the disk does not give the folder to its end.
+    pub fn read(&mut self) -> io::Result<Option<OsString>> {
         loop {
+            // SAFETY: __errno_location gives this thread's errno, which alone
+            // tells an error from the end: readdir leaves it as it is there.
+            unsafe { *libc::__errno_location() = 0 };
             // SAFETY: `dir` is open until `drop`; an entry readdir gives
             // lives until the next call on the stream, and its name is a
             // C string in it, copied out before the next.
             let name = unsafe {
                 let entry = libc::readdir(self.dir);
                 if entry.is_null() {
-                    return None;
+                    return match io::Error::last_os_error() {
+                        e if e.raw_os_error() == Some(0) => Ok(None),
+                        e => Err(e),
+                    };
                 }
-                CStr::from_ptr((*entry).d_name.as_ptr()).to_string_lossy().into_owned()
+                CStr::from_ptr((*entry).d_name.as_ptr()).to_bytes().to_vec()
             };
-            if name != "." && name != ".." {
-                return Some(name);
+            if name != b"." && name != b".." {
+                return Ok(Some(OsString::from_vec(name)));
             }
         }
+    }
+}
+
+impl Iterator for Names {
+    type Item = String;
+
+    fn next(&mut self) -> Option<String> {
+        self.read().ok().flatten().map(|name| name.to_string_lossy().into_owned())
     }
 }
 
@@ -507,6 +574,27 @@ mod tests {
     }
 
     #[test]
+    fn names_and_targets_that_are_no_text_are_taken_byte_for_byte() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+        let (path, dir) = scratch("bytes");
+        let (folder, odd) = (OsStr::from_bytes(b"in\xffner"), OsStr::from_bytes(b"caf\xe9"));
+        dir.make(folder, 0o700).unwrap();
+        let inner = dir.dir_at(folder).unwrap();
+        drop(inner.create_new(odd, 0o600).unwrap());
+        inner.symlink(odd, "link").unwrap();
+        assert_eq!(inner.read_link("link").unwrap().as_deref(), Some(odd));
+        assert_eq!(dir.entries().unwrap(), [folder]);
+        assert_eq!(dir.names().unwrap(), ["in\u{fffd}ner"]);
+        inner.clear(0).unwrap();
+        assert!(inner.entries().unwrap().is_empty());
+        drop(inner.create_new(odd, 0o600).unwrap());
+        dir.remove_tree(folder, 0).unwrap();
+        assert!(dir.entries().unwrap().is_empty());
+        std::fs::remove_dir_all(&path).unwrap();
+    }
+
+    #[test]
     fn a_second_name_never_replaces_a_file() {
         let (path, dir) = scratch("link-to");
         dir.make("inner", 0o700).unwrap();
@@ -555,7 +643,7 @@ mod tests {
         let (path, dir) = scratch("link");
         dir.make("target", 0o700).unwrap();
         dir.symlink("target", "link").unwrap();
-        assert_eq!(dir.read_link("link").unwrap().as_deref(), Some("target"));
+        assert_eq!(dir.read_link("link").unwrap(), Some("target".into()));
         assert_eq!(dir.read_link("target").unwrap(), None, "a folder is no link");
         let followed = dir.dir_at("link").unwrap_err();
         assert!(matches!(followed.raw_os_error(), Some(libc::ELOOP | libc::ENOTDIR)), "{followed}");

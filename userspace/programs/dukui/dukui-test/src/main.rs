@@ -96,6 +96,10 @@
 //! the power, what becomes of FILE, and each second while somebody can see
 //! its window. It is described in `time.rs`, and takes no socket.
 //!
+//! `dukui-test sample [LINK]` runs the app of notes for the `dukui-actions`
+//! test, which has actions that AI clients call. The test installs the
+//! program in a bundle. It is described in `sample.rs`, and takes no socket.
+//!
 //! The program ends with status 1 when the window server does not take
 //! a request for a size, or gives no configure for one within 5 seconds.
 //! The same socket as the other modes' takes `timeline` and `quit`.
@@ -129,6 +133,7 @@ mod frames;
 mod input;
 mod notes;
 mod resize;
+mod sample;
 mod socket;
 mod text;
 mod time;
@@ -143,7 +148,7 @@ use dukui_platform::{EventLoop, Platform, PlatformError, Wayland};
 use socket::Listening;
 use window::TestWindow;
 
-const USAGE: &str = "usage: dukui-test window|frames [--name NAME]\n       dukui-test resize [--name NAME] [--screen WIDTHxHEIGHT]\n       dukui-test input pad|copier\n       dukui-test text\n       dukui-test widgets\n       dukui-test notes [LINK]\n       dukui-test time FILE";
+const USAGE: &str = "usage: dukui-test window|frames [--name NAME]\n       dukui-test resize [--name NAME] [--screen WIDTHxHEIGHT]\n       dukui-test input pad|copier\n       dukui-test text\n       dukui-test widgets\n       dukui-test notes [LINK]\n       dukui-test sample [LINK]\n       dukui-test time FILE";
 
 /// How the window is drawn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -165,6 +170,8 @@ enum Mode {
     Notes,
     /// The app of the `dukui-time` test, run whole.
     Time,
+    /// The app of the `dukui-actions` test, run whole.
+    Sample,
 }
 
 /// What the command line asks for: the mode and the window's name.
@@ -186,6 +193,9 @@ fn command_of(words: &[String]) -> Result<(Mode, String), String> {
     }
     if words.first().is_some_and(|word| word == "notes") && words.len() <= 2 {
         return Ok((Mode::Notes, "notes".to_owned()));
+    }
+    if words.first().is_some_and(|word| word == "sample") && words.len() <= 2 {
+        return Ok((Mode::Sample, "sample".to_owned()));
     }
     if words.first().is_some_and(|word| word == "time") && words.len() == 2 {
         return Ok((Mode::Time, "time".to_owned()));
@@ -266,6 +276,7 @@ fn main() -> ExitCode {
         Mode::Widgets => widgets::run(),
         Mode::Notes => notes::run(),
         Mode::Time => time::run(),
+        Mode::Sample => sample::run(),
     });
     match ran {
         Ok(()) => ExitCode::SUCCESS,
@@ -357,6 +368,13 @@ mod tests {
         assert_eq!(command_of(&words("widgets")), Ok((Mode::Widgets, "widgets".to_owned())));
         for line in ["widgets --name w", "widgets menu", "widgets widgets"] {
             assert_eq!(command_of(&words(line)), Err(USAGE.to_owned()), "{line}");
+        }
+    }
+
+    #[test]
+    fn the_sample_mode_takes_the_links_it_is_opened_with_and_names_the_app_for_it() {
+        for line in ["sample", "sample notes://send/1"] {
+            assert_eq!(command_of(&words(line)), Ok((Mode::Sample, "sample".to_owned())), "{line}");
         }
     }
 

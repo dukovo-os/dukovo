@@ -158,6 +158,64 @@ fn an_app_with_a_window_or_one_the_person_started_is_not_left() {
     assert!(!world.is_left(link));
 }
 
+/// An app that holds work and asks for the service, and one work of its.
+fn wants(world: &mut World, app: &App) -> Ask {
+    world.calls.app_wants(&mut world.state, &app.key, world.now);
+    let held = Held::Marked { wants: consent::Wants::Send, address: None, marks: vec![1] };
+    Ask { ask: 1, follows: None, held }
+}
+
+#[test]
+fn an_app_that_asks_is_connected_and_kept_while_it_holds_work() {
+    let mut world = World::new("wants");
+    let ask = wants(&mut world, &board());
+    let mark = Mark {
+        number: 1,
+        item: "Milk".into(),
+        action: "note.set-pinned".into(),
+        by: dukui_actions_protocol::By::Client { name: "Assistant".into() },
+        at: world.now.wall - 60,
+    };
+    let link = world.app_runs_with(&board(), Vec::new(), vec![mark]);
+    world.app_says(link, FromApp::Ask(ask));
+    let card = world.card_shows(MINUTE - SECOND);
+    assert!(!world.is_left(link), "the person has not answered");
+    world.answer(card, Answer::Allowed);
+    world.wait(MINUTE - SECOND);
+    assert!(!world.is_left(link));
+    world.wait(SECOND);
+    assert!(world.is_left(link), "it has no window and nothing to ask");
+    world.is_at_rest();
+}
+
+#[test]
+fn an_app_that_is_connected_or_has_no_actions_is_not_reached_for_asking() {
+    let mut world = World::new("wants-again");
+    wants(&mut world, &board());
+    wants(&mut world, &board());
+    let link = world.app_runs_with(&board(), vec![window(1)], Vec::new());
+    wants(&mut world, &board());
+    let mut other = board();
+    other.key.id = "org.example.unknown".into();
+    wants(&mut world, &other);
+    assert_eq!(world.reaches(), []);
+    world.wait(5 * MINUTE);
+    assert!(!world.is_left(link), "it has a window");
+}
+
+#[test]
+fn an_app_that_asks_and_does_not_answer_is_neither_started_nor_waited_for() {
+    let mut world = World::new("wants-gone");
+    wants(&mut world, &board());
+    world.app_is_not_there(&board());
+    assert_eq!(world.starts(), [], "it does not run any more");
+    world.is_at_rest();
+    wants(&mut world, &board());
+    let link = world.app_is_reached(&board());
+    world.wait(10 * SECOND);
+    assert!(world.is_left(link), "it never said hello");
+}
+
 #[test]
 fn an_app_that_ends_ends_its_calls_and_those_that_waited_start_it_again() {
     let mut world = World::new("ends");
@@ -196,7 +254,7 @@ fn an_app_that_breaks_the_protocol_is_left_and_its_calls_end() {
         FromApp::Ask(Ask {
             ask,
             follows: None,
-            held: Held::Marked { wants: consent::Wants::Send, marks: vec![1] },
+            held: Held::Marked { wants: consent::Wants::Send, address: None, marks: vec![1] },
         })
     };
     let breaks: Vec<(&str, Vec<FromApp>)> = vec![

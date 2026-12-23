@@ -44,6 +44,14 @@ aer kernel/radix/src/fs/sysfs.rs userspace/programs/systools/src/hardware/device
 apei kernel/lib/acpi/ kernel/lib/mca/ kernel/lib/smbios/ kernel/radix/src/apei.rs
 apei kernel/radix/src/ras.rs kernel/radix/src/dmi.rs kernel/hal/src/cmdline.rs
 apei kernel/arch/x86_64/src/memory.rs
+app-data userspace/bundled/ userspace/posix/appdatatest.c userspace/programs/accounts/
+app-data userspace/programs/dkv/ userspace/programs/manifest/ userspace/programs/systools/src/authd.rs
+app-data userspace/programs/systools/src/authd/ userspace/programs/systools/src/bundled.rs
+app-data userspace/programs/systools/src/bundled/ userspace/programs/systools/src/bundles.rs
+app-data userspace/programs/systools/src/bundles/ userspace/programs/systools/src/signin.rs
+app-data userspace/programs/systools/src/snap.rs kernel/fs/btrfs/ kernel/fs/vfs/
+app-data userspace/programs/actions/ userspace/programs/actionsd/ userspace/programs/consent/
+app-data userspace/programs/nukesh/src/typed.rs userspace/programs/windowd/src/consent/
 admin userspace/programs/systools/src/admin.rs userspace/admin/ userspace/defaults/admin.toml userspace/defaults/spark/services/admind.toml
 admin userspace/programs/accounts/ userspace/programs/consoled/ userspace/programs/systools/src/admind.rs
 admin userspace/programs/systools/src/admind/ userspace/programs/systools/src/authd.rs
@@ -682,6 +690,8 @@ dukui-actions userspace/programs/consent/ userspace/programs/mcp/ userspace/prog
 dukui-actions userspace/programs/windowd/ userspace/programs/window-protocols/ userspace/programs/window-frame/ userspace/programs/nukesh/src/typed.rs
 dukui-actions userspace/programs/sessiond/ userspace/programs/systools/src/authd.rs userspace/programs/systools/src/authd/
 dukui-actions userspace/programs/systools/src/bundled/ userspace/programs/systools/src/bundles/
+dukui-actions userspace/programs/dukui/dukui/ userspace/programs/dukui/dukui-macros/ userspace/programs/dukui/dukui-test/ userspace/programs/dkv/
+dukui-actions tools/xtask/src/app.rs tools/xtask/src/bundles/actions.rs tools/xtask/src/test/cases/dukui-actions.rs
 dukui-window userspace/programs/windowd/ userspace/programs/window-protocols/ userspace/programs/dukui/ userspace/programs/consoled/
 dukui-window userspace/programs/inputd/ userspace/programs/display/ userspace/programs/input/ userspace/programs/keymap/
 dukui-window kernel/lib/display/ kernel/radix/src/display/ kernel/lib/input/ kernel/radix/src/input/ kernel/radix/src/fs/shm/ kernel/radix/src/fs/kmsg.rs

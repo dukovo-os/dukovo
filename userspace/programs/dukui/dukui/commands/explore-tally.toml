@@ -1,0 +1,12 @@
+format = 1
+prefix = "explore-tally"
+owner = "component"
+
+[commands.count]
+description = "Adds one."
+
+[internal.uncount]
+
+[queries.counted]
+description = "How many were counted."
+returns = "u32"

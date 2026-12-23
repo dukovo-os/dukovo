@@ -41,6 +41,7 @@ use radix_abi::process::LoginKind;
 use radix_abi::{Status, names, network, process, resource_domain, startup};
 
 use accounts::User;
+use accounts::request::Opens;
 
 use crate::proc;
 use crate::sys::{self, SYS};
@@ -210,6 +211,32 @@ pub fn open_folder(names: u32, user: &User, groups: &[u32], path: &str) -> Resul
     .map_err(failed)
 }
 
+/// What bundled is given of the tree for a run of an app
+/// ([`open_tree`]): to read and change what is in it past every folder's
+/// mode, and to copy and pass on; never control, so nothing is attached to
+/// it or mounted in it.
+const TREE: Rights = Rights(GIVEN.bits() | Rights::BYPASS.bits());
+
+/// The whole tree, open for `user`, acting for them and the groups `groups`
+/// as [`open_folder`]'s folder does, but with authd's right to pass every
+/// folder: for bundled, which finds through it the folder of an app's data,
+/// that is theirs in folders that are root's alone, and hands on that one
+/// without the right (ADR 1099). It is for no program of theirs.
+///
+/// # Errors
+///
+/// Why it cannot be opened, in words.
+pub fn open_tree(names: u32, user: &User, groups: &[u32]) -> Result<OwnedFd, String> {
+    let failed = |status: Status| format!("the tree: {}", sys::status_name(status.0));
+    let spares = Spares::new(1).map_err(|err| format!("no slots: {err}"))?;
+    let stamped = spares.slot(0);
+    let others: Vec<u8> = groups.iter().flat_map(|g| g.to_le_bytes()).collect();
+    names::stamp(&SYS, names, startup::SLOT_ROOT, stamped, user.uid, user.gid, &others)
+        .map_err(failed)?;
+    sysapi::kernel::new_descriptor(|to| capability::derive(&SYS, stamped, to, TREE, 0))
+        .map_err(failed)
+}
+
 /// Builds an NFS worker's view in `view`, acting for `root`'s name
 /// without the bypass right: each of the shares' `folders` at `.nfs-`
 /// and its key, opened through `stamped`, with the bypass right, into
@@ -261,8 +288,8 @@ pub fn names_slot() -> Option<u32> {
 }
 
 /// The most descriptors a request comes with: an `elevate` request's
-/// three for the command and its pipe, and a `run-app` request's three for
-/// the app and its link.
+/// three for the command and its pipe, and a `run-app` or `run-data`
+/// request's three for the program and its link.
 pub const DESCRIPTORS_MAX: usize = 4;
 
 /// Reads from `stream` into `buffer`, as read(2) does, and keeps the
@@ -1149,6 +1176,10 @@ pub fn apps_tmp(uid: u32, gid: u32) -> io::Result<String> {
     Ok(path)
 }
 
+/// The word that tells a runner it runs a command that finds the app's
+/// data, and not the app.
+pub const RUNNER_LENDS: &str = "lend-data";
+
 /// The word that tells a runner its connection to the window server is
 /// authd's to make.
 pub const RUNNER_ASKS: &str = "desktop-from-authd";
@@ -1172,16 +1203,18 @@ pub enum Shows {
 pub struct Runner<'a> {
     /// The app's full ID.
     pub id: &'a str,
+    /// Whether it runs a command that finds the app's data, and not the
+    /// app.
+    pub lends: bool,
     /// The app's 0, 1 and 2.
     pub descriptors: [BorrowedFd<'a>; 3],
     /// Its [`RUNNER_LINK`].
     pub link: Option<BorrowedFd<'a>>,
     /// Its [`RUNNER_PROOF`].
     pub proof: BorrowedFd<'a>,
-    /// Where the app shows its windows, and whether they open behind the
-    /// one in front.
+    /// Where the app shows its windows, and how it opens.
     pub shows: Shows,
-    pub quiet: bool,
+    pub opens: Opens,
     /// The program that asked, beside which the runner starts.
     pub beside: Option<u64>,
     /// The number of the login session it joins, 0 for none.
@@ -1193,7 +1226,9 @@ pub struct Runner<'a> {
 /// Starts an app's runner as `user`, acting for them and the groups
 /// `groups`, in a view authd builds, which holds the folder of their apps'
 /// own `/tmp`s at [`APPS_TMP_AT`]: nothing the person's other programs do
-/// changes what it runs or takes its libraries from. `note` notes the
+/// changes what it runs or takes its libraries from. The runner of a command
+/// has no use for that folder, and its view, which the command's is made
+/// from, is without it. `note` notes the
 /// number of its process before it runs. Returns that number, of a child of
 /// authd's.
 pub fn start_runner(
@@ -1203,20 +1238,29 @@ pub fn start_runner(
     runner: &Runner<'_>,
     note: impl FnOnce(u64) -> Result<(), String>,
 ) -> Result<u64, String> {
-    let tmp = apps_tmp(user.uid, user.gid)
-        .map_err(|err| format!("cannot start the app: the folder of its /tmp: {err}"))?;
+    let mut places = Vec::new();
+    if !runner.lends {
+        let tmp = apps_tmp(user.uid, user.gid)
+            .map_err(|err| format!("cannot start the app: the folder of its /tmp: {err}"))?;
+        places.push((tmp, APPS_TMP_AT));
+    }
     let mut args: Vec<&[u8]> = vec![b"bundle", RUNNER_WORD.as_bytes()];
     let mut env = environment(user, "");
     env.retain(|setting| !setting.starts_with("TERM="));
-    let asks = format!("--{RUNNER_ASKS}");
+    let (asks, lends) = (format!("--{RUNNER_ASKS}"), format!("--{RUNNER_LENDS}"));
+    if runner.lends {
+        args.push(lends.as_bytes());
+    }
     match &runner.shows {
         Shows::Screen(_) => args.push(asks.as_bytes()),
         Shows::At(display) => env.push(format!("WAYLAND_DISPLAY={display}")),
         Shows::Nowhere => {}
         Shows::Refused(why) => args.extend([b"--no-windows".as_slice(), why.as_bytes()]),
     }
-    if runner.quiet {
-        args.push(b"--quiet");
+    match runner.opens {
+        Opens::InFront => {}
+        Opens::Behind => args.push(b"--quiet"),
+        Opens::Nothing => args.push(b"--windowless"),
     }
     args.push(runner.id.as_bytes());
     let [input, output, error] = runner.descriptors;
@@ -1238,7 +1282,7 @@ pub fn start_runner(
     };
     launch_then(names, user, groups, &program, |number| {
         note(number)?;
-        Ok(Late { places: vec![(tmp, APPS_TMP_AT)], beside: runner.beside, ..Late::default() })
+        Ok(Late { places, beside: runner.beside, ..Late::default() })
     })
 }
 

@@ -1,0 +1,31 @@
+format = 1
+prefix = "desk"
+owner = "component"
+
+[commands.note]
+description = "Writes a note."
+args = [{ name = "note", type = "string" }]
+
+[commands.name]
+description = "Shows other names."
+args = [{ name = "names", type = "list", of = "string" }]
+
+[commands.level]
+description = "Sets the level."
+args = [{ name = "value", type = "u32" }]
+value = "value"
+
+[commands.size]
+description = "Sets the size."
+args = [{ name = "value", type = "u32" }]
+value = "value"
+
+[commands.query]
+flags = ["view"]
+description = "Looks for a name."
+args = [{ name = "value", type = "string" }]
+value = "value"
+
+[commands.pick]
+description = "Picks a name."
+args = [{ name = "name", type = "string" }]

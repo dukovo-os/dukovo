@@ -126,8 +126,10 @@ scores. If the scores seem to have vanished, look for that file.
 	bundle that has the permission to show windows (*desktop*(1)).
 
 *HOME*
-	The folder the scores are kept in: the bundle's own folder,
-	_~/app-data/meander_.
+	The folder the scores are kept in: the bundle's own folder, which
+	meander finds at _~/app-data/meander_. The system keeps it at
+	_/users/.app-data/NUMBER/meander_, for the person of that number, out
+	of other programs' reach (*radix-files*(7)).
 
 # FILES
 

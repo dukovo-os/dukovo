@@ -277,6 +277,7 @@ mod tests {
     use std::path::PathBuf;
     use std::time::Duration;
 
+    use sysapi::deadline::Deadline;
     use sysapi::poll::{PollFd, poll};
 
     use super::*;
@@ -333,9 +334,9 @@ mod tests {
     }
 
     /// The line `runner` was answered with.
-    fn answered(mut runner: &UnixStream) -> String {
+    fn answered(runner: &UnixStream) -> String {
         let mut bytes = [0u8; LINE_MAX];
-        runner.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut runner = Deadline::new(runner, Duration::from_secs(5)).unwrap();
         let read = runner.read(&mut bytes).unwrap();
         String::from_utf8_lossy(&bytes[..read]).into_owned()
     }
@@ -482,7 +483,7 @@ mod tests {
         assert!(scratch.apps.hear(spoke, |_| false).is_empty());
         assert_eq!(scratch.apps.runners.len(), 0);
         let mut end = [0u8; 1];
-        runner.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-        assert_eq!((&runner).read(&mut end).unwrap(), 0);
+        let mut runner = Deadline::new(&runner, Duration::from_secs(5)).unwrap();
+        assert_eq!(runner.read(&mut end).unwrap(), 0);
     }
 }

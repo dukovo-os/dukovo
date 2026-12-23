@@ -369,13 +369,19 @@ fn arms(text: &str, function: &str) -> BTreeSet<String> {
     answered
 }
 
+/// The name strace writes for a call whose registers it could not read: the
+/// thread was ended as it began the call, by the end of its process, so the
+/// call was not made. A call that strace reads and does not know has its
+/// number in its name.
+const UNREAD: &str = "???";
+
 /// The calls each program made in `trace`, the output of `strace -f`: by
 /// the path of the program, as the `execve` that started it gave it, the
 /// calls each of its processes and threads made. A process made with
 /// `clone`, `clone3`, `fork` or `vfork` runs its parent's program until it
 /// starts one of its own, even where strace wrote its calls before the
 /// line where the parent's call returned. Calls before the first program
-/// started are left out.
+/// started are left out, and so is what strace writes as [`UNREAD`].
 fn traced_calls(trace: &str) -> BTreeMap<String, BTreeSet<String>> {
     struct Call<'a> {
         pid: &'a str,
@@ -394,7 +400,7 @@ fn traced_calls(trace: &str) -> BTreeMap<String, BTreeSet<String>> {
                 Some(resumed) => resumed.split_once(' ')?.0,
                 None => rest.split_once('(')?.0,
             };
-            Some(Call { pid, name, rest })
+            (name != UNREAD).then_some(Call { pid, name, rest })
         })
         .collect();
     // Each process's programs, by where its execve returned, and its
@@ -695,6 +701,12 @@ mod tests {
 103 execve(\"/p/node_modules/.bin/esbuild\", [\"esbuild\"], 0x7f /* 3 vars */ <unfinished ...>
 103 <... execve resumed>)             = 0
 103 sched_getaffinity(0, 8192, [0])   = 8
+103 clone(child_stack=0xc0, flags=CLONE_VM) = 104
+104 syscall_0x3e7(0x1, 0x2)           = -1 ENOSYS (Function not implemented)
+104 ???( <unfinished ...>
+103 exit_group(0)                     = ?
+104 <... ??? resumed>)                = ?
+104 +++ exited with 0 +++
 ";
         let made = traced_calls(trace);
         // The child's calls before its execve are node's, the execve that
@@ -703,15 +715,20 @@ mod tests {
         assert_eq!(node, ["brk", "clone3", "execve", "set_robust_list", "vfork"]);
         assert!(made["/bin/sh"].contains("wait4"));
         assert!(made["/p/node_modules/.bin/esbuild"].contains("sched_getaffinity"));
+        // A call that strace did not know counts, and one it could not read
+        // does not: its thread had ended.
+        assert!(made["/p/node_modules/.bin/esbuild"].contains("syscall_0x3e7"));
+        assert!(!made.values().any(|calls| calls.contains(UNREAD)));
         // 102 has no parent in the trace and started nothing.
         assert!(!made.values().any(|calls| calls.contains("rseq")));
 
         let answered: BTreeSet<String> =
-            ["brk", "clone3", "execve", "set_robust_list", "vfork", "wait4"]
+            ["brk", "clone", "clone3", "execve", "exit_group", "set_robust_list", "vfork", "wait4"]
                 .map(String::from)
                 .into();
         let error = check_calls(&made, &answered).unwrap_err();
-        assert!(error.contains("/p/node_modules/.bin/esbuild made sched_getaffinity"), "{error}");
+        let unknown = "/p/node_modules/.bin/esbuild made sched_getaffinity, syscall_0x3e7";
+        assert!(error.contains(unknown), "{error}");
         assert!(!error.contains("/bin/sh made"), "{error}");
     }
 }

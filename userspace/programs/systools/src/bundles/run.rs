@@ -17,10 +17,12 @@
 //! runs in the bundle's sandbox: a process of its own whose root is a
 //! view (ADR 0215) of the system's commands, libraries, resources and
 //! settings, read-only, the devices every program has, the bundle's
-//! folder, read-only, its data folder, `~/app-data/NAME`, which it may
-//! change, each at its real path, and a `/tmp` of its own. NAME is the
-//! app's folder name, which bundled gives it (ADR 0930); a data folder by
-//! its ID, from before names, is taken first. It
+//! folder, read-only, each at its real path, its data folder at
+//! `~/app-data/NAME`, which it may change, and a `/tmp` of its own. NAME is
+//! the app's folder name, which bundled gives it (ADR 0930). The data
+//! folder itself comes from bundled, open, as no program of the person's
+//! finds the way to it (`bundles::app_data`, ADR 1099): so all of their
+//! files (`files.home`) show an app no other's data. It
 //! runs with the network only as its manifest asks, a clean environment,
 //! and the terminal as descriptors 0 to 2. One that was given `display` also
 //! finds the desktop it was started in, through a socket of its own
@@ -52,13 +54,14 @@ use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
 
 use manifest::bundle::{
     AddOns, Arch, BUNDLE_LINES, Manifest, Need, Request as Asked, RunsWith, Runtime, Wish,
 };
 use manifest::service::Ports;
 
+use super::app_data::{self, Folders, Wanted};
+use super::data_ask::{self, DataAsk, Reach};
 use super::desktop;
 use super::folder::{Dir, fd_stat};
 use super::grants::{self, Grant, Step, YOUR_ACCESS};
@@ -66,7 +69,7 @@ use super::names;
 use super::protocol::{AddOn, Answer, FOLDERS_MAX, Find, Found, Lines, Request};
 use super::registry::Place;
 use super::signed::{self, LIST_MAX, MANIFEST_MAX, SIGNATURE_MAX};
-use super::started;
+use super::started::{self, Said as Says};
 use super::sums::{self, Entry, LIST, SIGNATURE};
 use super::{MANIFEST, answer, ask};
 use crate::bundled;
@@ -143,6 +146,11 @@ const RUNTIME: &str = "runtime";
 /// The variable in which a program that starts another gives it the token
 /// its window comes forward by (`xdg-activation-v1`, ADR 1040).
 pub(super) const ACTIVATION_TOKEN: &str = "XDG_ACTIVATION_TOKEN";
+
+/// What the environment of an app says that was started for a call of an AI
+/// client's which takes no window: DukUI opens none until the person asks
+/// for one.
+const STARTED_FOR_CLIENT: &str = "DUKUI_STARTED_FOR=client";
 
 /// The most characters of an activation token that is passed on.
 const TOKEN_MOST: usize = 256;
@@ -441,17 +449,6 @@ fn add_ons_folder(found: &Found, uid: u32) -> Result<String, String> {
     Ok(folder)
 }
 
-/// The data folder of the app `found` names in `app_data`, the person's
-/// apps' data folder, both made theirs if they are not there: by its full
-/// ID where a folder has it, from before names, else by the name its new
-/// folders take (ADR 0930). Its name there.
-fn data_folder(app_data: &str, found: &Found, uid: u32) -> Result<String, String> {
-    own_folder(app_data, uid)?;
-    let entry = names::entry_at(app_data, &found.id, &found.name);
-    own_folder(&format!("{app_data}/{entry}"), uid)?;
-    Ok(entry)
-}
-
 /// The folder names bundled gives the apps `ids` that are installed for
 /// the asker or for everyone, or were (ADR 0930): each one's full ID and
 /// name.
@@ -473,27 +470,6 @@ pub(crate) fn folder_names(ids: &[String]) -> Result<Vec<(String, String)>, Stri
         }
     }
     Ok(named)
-}
-
-/// The data folders of the apps `apps` other than `own`, which a program
-/// given `files.app-data` reads, as paths in `app_data`, the person's
-/// apps' data folder: each by its full ID where a folder has it, from
-/// before names, else by the name bundled gives it (ADR 0930). An app
-/// bundled names no folder of, or with no data, is left out.
-fn other_apps_data(app_data: &str, apps: &[String], own: &str) -> Vec<String> {
-    let others: Vec<String> = apps.iter().filter(|app| *app != own).cloned().collect();
-    if others.is_empty() {
-        return Vec::new();
-    }
-    let named = folder_names(&others).unwrap_or_else(|why| {
-        eprintln!("bundle: {own}: the data of other apps is left out: {why}");
-        Vec::new()
-    });
-    named
-        .iter()
-        .map(|(id, name)| format!("{app_data}/{}", names::entry_at(app_data, id, name)))
-        .filter(|path| std::fs::symlink_metadata(path).is_ok())
-        .collect()
 }
 
 /// When the folder at `path` last changed, and which it is; none if
@@ -850,6 +826,16 @@ pub(super) fn activation_token(caller: &[(String, String)]) -> Option<&str> {
     sound.then_some(token)
 }
 
+/// What an app's environment says of its first window: the token in `caller`
+/// by which it comes forward, or, for a `windowless` start, that there is to
+/// be none.
+fn first_window(caller: &[(String, String)], windowless: bool) -> Option<String> {
+    if windowless {
+        return Some(STARTED_FOR_CLIENT.to_owned());
+    }
+    activation_token(caller).map(|token| format!("{ACTIVATION_TOKEN}={token}"))
+}
+
 /// Opens the program at `path` in the sealed folder, one part at a time,
 /// never through a link: a regular file of root's, nobody's to change,
 /// that may run, and that the signed list names.
@@ -968,22 +954,28 @@ pub(crate) struct By<'a> {
     no_windows: Option<String>,
     /// Its first window opens behind the one in front.
     quiet: bool,
+    /// It was started for a client, and opens none at first.
+    windowless: bool,
     /// bundled's connection, which says what ends the run; none for one
     /// that is still to ask for it.
     watching: Option<BufReader<UnixStream>>,
     /// The run authd started, for its runner.
     pub(crate) run: Option<&'a started::Run>,
+    /// The folder the program that asked is in, while the person is still to
+    /// be asked of arguments that reach the app's data.
+    asks_in: Option<PathBuf>,
 }
 
 impl<'a> By<'a> {
-    /// For a run that authd started.
+    /// For a run that authd started, for a program in the folder `asks_in`
+    /// if the person was not asked of its arguments yet.
     pub(super) fn authd(
         caller: Vec<(String, String)>,
         shows: started::Shows,
         watching: BufReader<UnixStream>,
-        run: &'a started::Run,
+        (run, asks_in): (&'a started::Run, Option<PathBuf>),
     ) -> By<'a> {
-        let started::Shows { from_authd, no_windows, quiet } = shows;
+        let started::Shows { from_authd, no_windows, quiet, windowless } = shows;
         let desktop = if from_authd {
             Some(desktop::from_authd())
         } else {
@@ -995,8 +987,10 @@ impl<'a> By<'a> {
             desktop,
             no_windows,
             quiet,
+            windowless,
             watching: Some(watching),
             run: Some(run),
+            asks_in,
         }
     }
 
@@ -1013,8 +1007,37 @@ impl<'a> By<'a> {
             caller,
             no_windows: None,
             quiet: false,
+            windowless: false,
             watching: None,
             run: None,
+            asks_in: None,
+        }
+    }
+
+    /// Has the person asked before the app's program `name` runs with
+    /// `args`, for an app that says its arguments reach its data
+    /// (`arguments_reach_data`): any program of theirs may run it, and would
+    /// have that data by them. Without arguments nobody is asked, and
+    /// nobody where no program asked for the run.
+    fn ask_of_arguments(
+        &mut self,
+        manifest: &Manifest,
+        name: &str,
+        args: &[OsString],
+    ) -> Result<(), String> {
+        let (Some(run), Some(input)) = (self.run, &mut self.watching) else { return Ok(()) };
+        let folder = self.asks_in.take().filter(|_| manifest.arguments_reach_data);
+        let Some(folder) = folder.filter(|_| !args.is_empty()) else { return Ok(()) };
+        let ask = DataAsk::new(Reach::Arguments, folder.as_os_str(), name.as_ref(), args)?;
+        data_ask::allowed(run.proof(), input, &ask, |number| run.say(&Says::Asks(number)))
+    }
+
+    /// The folders of apps' data for the run `wanted`: from bundled for a
+    /// person's, and in the account's home for any other.
+    fn folders(&mut self, wanted: Wanted<'_>) -> Result<Folders, String> {
+        match (self.run, &mut self.watching) {
+            (Some(_), Some(input)) => app_data::ask(input, wanted),
+            _ => app_data::at_home(wanted, sysapi::process::uid()),
         }
     }
 
@@ -1062,7 +1085,7 @@ impl<'a> By<'a> {
 
 /// Whether authd starts the apps of the account `uid`: a person's, or the
 /// guest's.
-fn started_by_authd(uid: u32) -> bool {
+pub(crate) fn started_by_authd(uid: u32) -> bool {
     (accounts::FIRST_USER..=accounts::LAST_USER).contains(&uid)
 }
 
@@ -1155,13 +1178,14 @@ pub(super) fn start_here(
     said: &[Grant],
     command: Option<&str>,
     args: Vec<OsString>,
-    by: By<'_>,
+    mut by: By<'_>,
 ) -> Result<Ended, Fail> {
     let sealed = open_sealed(found).map_err(fail)?;
     let chosen = choose(&sealed.manifest, command).map_err(fail)?;
     if chosen.runs_with == RunsWith::YourAccess {
         return Err(fail(format!("{} runs with your access, not as an app", chosen.arg0)));
     }
+    by.ask_of_arguments(&sealed.manifest, &chosen.arg0, &args).map_err(fail)?;
     start_chosen(found, said, (&sealed, &chosen), args, by)
 }
 
@@ -1211,23 +1235,8 @@ fn start_chosen(
         }
     }
     let serial = if given.serial { serial_ports() } else { Vec::new() };
-    let app_data = format!("{home}/{}", bundled::APP_DATA);
-    let entry = data_folder(&app_data, found, uid).map_err(fail)?;
-    let data = format!("{app_data}/{entry}");
-    // Another version than last ran: its data as that one left it is
-    // kept first, or brought back (ADR 0384). As the person, so only what
-    // they may read is copied.
     let version = &sealed.manifest.version.0;
-    match super::snapshots::carry(Path::new(&app_data), &entry, version, SystemTime::now()) {
-        Ok(Some(said)) => eprintln!("bundle: {said}"),
-        Ok(None) => {}
-        Err(why) => eprintln!("bundle: {}: its data as it was is not kept: {why}", found.id),
-    }
-    let others = if given.home {
-        Vec::new()
-    } else {
-        other_apps_data(&app_data, &given.app_data, &found.id)
-    };
+    let folders = by.folders(Wanted { found, version, given: &given, home }).map_err(fail)?;
     let tmp = by.tmp(&found.name);
     own_folder(&tmp, uid).map_err(fail)?;
     // Its keyring, served for this run at authd's path in its view (ADR
@@ -1238,7 +1247,7 @@ fn start_chosen(
         .and_then(|()| super::keyring::serve(keyring, &found.id, given.keyring_shared))
         .inspect_err(|why| eprintln!("bundle: {}: no keyring: {why}", found.id))
         .ok();
-    let mut env = environment(&user, &data, &by.caller);
+    let mut env = environment(&user, &folders.own.path, &by.caller);
     let shown = by.shown(found, &given, &tmp, uid);
     if shown.is_some() {
         env.push(desktop::Shown::environment());
@@ -1247,7 +1256,7 @@ fn start_chosen(
         if own_folder(&format!("{tmp}/{RUNTIME}"), uid).is_ok() {
             env.push(format!("XDG_RUNTIME_DIR=/tmp/{RUNTIME}"));
         }
-        env.extend(activation_token(&by.caller).map(|token| format!("{ACTIVATION_TOKEN}={token}")));
+        env.extend(first_window(&by.caller, by.windowless));
     }
     let mut argv: Vec<Vec<u8>> = vec![chosen.arg0.clone().into_bytes()];
     argv.extend(args.iter().map(|a| a.as_bytes().to_vec()));
@@ -1266,8 +1275,7 @@ fn start_chosen(
         env: &env,
         given: &given,
         home,
-        data: &data,
-        others: &others,
+        data: &folders,
         tmp: &tmp,
         serial: &serial,
         keyring: served.as_ref(),
@@ -1321,24 +1329,12 @@ impl Linux<'_> {
                 own_folder(&format!("{home}/{folder}"), uid).map_err(fail)?;
             }
         }
-        let app_data = format!("{home}/{}", bundled::APP_DATA);
-        let entry = data_folder(&app_data, found, uid).map_err(fail)?;
-        let data = format!("{app_data}/{entry}");
-        if !self.your_access {
-            let version = &manifest.version.0;
-            match super::snapshots::carry(Path::new(&app_data), &entry, version, SystemTime::now())
-            {
-                Ok(Some(said)) => eprintln!("bundle: {said}"),
-                Ok(None) => {}
-                Err(why) => {
-                    eprintln!("bundle: {}: its data as it was is not kept: {why}", found.id);
-                }
-            }
-        }
-        let others = if self.your_access || given.home {
-            Vec::new()
+        // With your access, it keeps what it keeps in your home.
+        let folders = if self.your_access {
+            None
         } else {
-            other_apps_data(&app_data, &given.app_data, &found.id)
+            let version = &manifest.version.0;
+            Some(by.folders(Wanted { found, version, given: &given, home }).map_err(fail)?)
         };
         let add_ons = match &manifest.add_ons {
             Some(add_ons) => {
@@ -1368,9 +1364,7 @@ impl Linux<'_> {
             arg0,
             args,
             given,
-            your_access: self.your_access,
-            data,
-            others,
+            folders,
             add_ons: add_ons.map(|(folder, variables, _)| (folder, variables)),
             follow,
             by,
@@ -1413,10 +1407,10 @@ pub struct Plan<'a> {
     pub given: &'a Given,
     /// The person's home.
     pub home: &'a str,
-    /// Its data folder and its `/tmp`, which it may change.
-    pub data: &'a str,
-    /// The data folders of the other apps it reads (`files.app-data`).
-    pub others: &'a [String],
+    /// Its data folder, which it may change, and those of the other apps
+    /// it reads (`files.app-data`).
+    pub data: &'a Folders,
+    /// Its `/tmp`, which it may change.
     pub tmp: &'a str,
     /// The serial ports' terminals it is given.
     pub serial: &'a [String],
@@ -1446,7 +1440,7 @@ mod sandbox {
 #[cfg(target_os = "radix")]
 pub(crate) mod sandbox {
     use std::io::{BufReader, Write};
-    use std::os::fd::AsRawFd;
+    use std::os::fd::{AsRawFd, OwnedFd};
     use std::os::unix::net::UnixStream;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
@@ -1634,6 +1628,30 @@ pub(crate) mod sandbox {
         links
     }
 
+    /// Puts the folder at `path` of the root under the view's folder there,
+    /// to read and change: what is attached in it after shows on top.
+    fn put_under(s: &Slots, path: &str) -> Result<(), String> {
+        let at = path.trim_start_matches('/').as_bytes();
+        let flags = OpenFlags(OpenFlags::DIRECTORY.bits() | OpenFlags::NO_FOLLOW.bits());
+        directory::open(&SYS, s.base, at, flags, GIVEN, s.scratch, 0)
+            .map_err(failed(format!("opening {path}")))?;
+        let attached = directory::attach_under(&SYS, s.view, at, s.scratch, false);
+        let _ = capability::delete(&SYS, s.scratch);
+        attached.map_err(failed(format!("attaching {path}")))
+    }
+
+    /// Attaches `folder`, which bundled gave, at `path`, to change with
+    /// `write` and else to read.
+    fn attach_handed(s: &Slots, path: &str, folder: &OwnedFd, write: bool) -> Result<(), String> {
+        let rights = if write { GIVEN } else { READ_ONLY };
+        capability::derive(&SYS, sysapi::kernel::slot_of(folder), s.scratch, rights, 0)
+            .map_err(failed(path.into()))?;
+        let at = path.trim_start_matches('/').as_bytes();
+        let attached = directory::attach(&SYS, s.view, at, s.scratch, false);
+        let _ = capability::delete(&SYS, s.scratch);
+        attached.map_err(failed(format!("attaching {path}")))
+    }
+
     fn build_and_start(
         plan: &Plan<'_>,
         s: &Slots,
@@ -1677,18 +1695,18 @@ pub(crate) mod sandbox {
         if plan.given.local && std::fs::symlink_metadata(DISCOVERY).is_ok() {
             attach(DISCOVERY, false)?;
         }
-        // What the person gave it: all of their files, which hold its
-        // data, or the folders given and its data; the drives, the
-        // folders of /shared and the serial ports given.
-        if plan.given.home {
+        // What the person gave it: all of their files, or the folders
+        // given; the drives, the folders of /shared and the serial ports
+        // given. The folders of apps' data that bundled gave go on top of
+        // the home, which is put under them (ADR 0640); others are in it.
+        let handed = plan.data.own.handed.is_some();
+        if plan.given.home && handed {
+            put_under(s, plan.home)?;
+        } else if plan.given.home {
             attach(plan.home, true)?;
         } else {
             for (folder, write) in &plan.given.folders {
                 attach(&format!("{}/{folder}", plan.home), *write)?;
-            }
-            // Its own is its data folder, attached as it may change it.
-            for path in plan.others {
-                attach(path, false)?;
             }
         }
         if plan.given.volumes && std::fs::symlink_metadata(VOLUMES).is_ok() {
@@ -1719,9 +1737,14 @@ pub(crate) mod sandbox {
             let _ = capability::delete(&SYS, s.scratch);
             attached.map_err(failed(format!("attaching {}", plan.sealed.path)))?;
         }
-        // In the home, if that is attached.
-        if !plan.given.home {
-            attach(plan.data, true)?;
+        let others = plan.data.others.iter().map(|other| (other, false));
+        for (folder, write) in std::iter::once((&plan.data.own, true)).chain(others) {
+            match &folder.handed {
+                Some(fd) => attach_handed(s, &folder.path, fd, write)?,
+                // In the home, if that is attached.
+                None if plan.given.home => {}
+                None => attach(&folder.path, write)?,
+            }
         }
         // Its own /tmp, at /tmp.
         let tmp = plan.tmp.trim_start_matches('/');
@@ -1778,8 +1801,12 @@ pub(crate) mod sandbox {
             give_jit(s.child, required)?;
         }
         let argv: Vec<&[u8]> = plan.argv.iter().map(Vec::as_slice).collect();
-        let block =
-            signin::exec_block_in(plan.data.as_bytes(), plan.path.as_bytes(), &argv, plan.env);
+        let block = signin::exec_block_in(
+            plan.data.own.path.as_bytes(),
+            plan.path.as_bytes(),
+            &argv,
+            plan.env,
+        );
         let program = sys::slot_of(plan.program.as_raw_fd());
         let number = process::info(&SYS, s.child).map_err(failed("its number".into()))?.number;
         let starting = plan.run.map(|run| run.starting(number)).transpose()?;
@@ -1920,6 +1947,14 @@ mod tests {
             assert_eq!(token(wrong), None, "{wrong:?}");
         }
         assert_eq!(activation_token(&[]), None);
+    }
+
+    #[test]
+    fn an_app_started_for_a_client_alone_is_told_to_open_no_window() {
+        let caller = [(ACTIVATION_TOKEN.into(), "a1".into())];
+        assert_eq!(first_window(&caller, false).as_deref(), Some("XDG_ACTIVATION_TOKEN=a1"));
+        assert_eq!(first_window(&caller, true).as_deref(), Some("DUKUI_STARTED_FOR=client"));
+        assert_eq!(first_window(&[], false), None);
     }
 
     #[test]

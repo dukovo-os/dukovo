@@ -1,0 +1,44 @@
+format = 1
+prefix = "tray"
+owner = "component"
+
+[commands.open]
+flags = ["view"]
+description = "Opens a memo."
+args = [{ name = "memo", type = "u32" }]
+
+[commands.open-first]
+flags = ["view"]
+description = "Opens the first memo."
+shortcut = ["Ctrl+Shift+J"]
+
+[commands.delete]
+description = "Deletes a memo."
+args = [{ name = "memo", type = "u32" }]
+
+[commands.delete-open]
+description = "Deletes the memo that is open."
+shortcut = ["Ctrl+Shift+K"]
+
+[commands.file]
+description = "Takes the first memo out of the tray."
+
+[commands.read]
+flags = ["view"]
+description = "Opens a memo once it is read from the disk."
+args = [{ name = "memo", type = "u32" }]
+
+[commands.file-and-open]
+description = "Files the first memo, and has the app open another."
+args = [{ name = "memo", type = "u32" }]
+
+[commands.tell]
+description = "Tells the person of the memo that is open."
+
+[commands.empty]
+flags = ["confirm"]
+description = "Empties the tray, once the person says yes."
+shortcut = ["Ctrl+Shift+E"]
+
+[internal.was-read]
+args = [{ name = "memo", type = "u32" }]

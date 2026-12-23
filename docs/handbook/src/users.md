@@ -15,8 +15,10 @@ An account on Dukovo is a name you choose and a password, which may be
 empty. Nothing else is asked: never an age, a birth date or an identity.
 Each account has a number from 1000, a group of its own, and a home in
 `/users/NAME` that only it can open, with `documents`, `downloads`,
-`desktop`, `development`, `music`, `pictures`, `videos`, `applications`
-and `app-data` in it.
+`desktop`, `development`, `music`, `pictures`, `videos` and
+`applications` in it. What your apps keep for you is outside it, where
+only each app reaches its own ([What an app
+keeps](bundles.md#what-an-app-keeps)).
 
 An administrator's account is also in the `admins` group, which only
 means they may run a command as root with `elevate` (see below).
@@ -212,6 +214,9 @@ account files. `user` asks what becomes of its home:
 - **archive** packs it into one compressed file in `/users/.removed`,
   which only administrators open, and deletes it;
 - **delete** deletes it, after asking again.
+
+What the account's apps kept goes with the home: it stays, is packed into
+the same file, or is deleted.
 
 In a script, `--keep-home`, `--archive-home` or `--delete-home` says
 which. A removed account's number is never given to another account, so
@@ -472,6 +477,7 @@ recovery key.
 | `/system/state/sign-ins` | Who signed in, when, and the wrong passwords typed: a file for each account, which that person reads, and one of the computer's starts and stops |
 | `/system/live/authd/tmp` | Each person's own `/tmp`, a folder named by their account's number |
 | `/users/.removed` | The archived homes of removed accounts |
+| `/users/.app-data` | What each person's apps keep, a folder for each account, named by its number |
 
 `/etc/passwd` and `/etc/group` lead to the first two, so programs from
 Linux find them where they look. Only authd changes these files, and it

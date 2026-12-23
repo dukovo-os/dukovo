@@ -101,11 +101,14 @@ fn a_yes_is_to_what_the_card_said_and_to_nothing_near_it() {
 
 #[test]
 fn a_yes_to_marks_is_to_those_marks_on_those_items() {
-    let of = |marks: &[(u64, &str)]| Digest::of_marks(marks.iter().copied());
+    let of = |marks: &[(u64, &str)]| Digest::of_marks(None, marks.iter().copied());
     let yes = of(&[(1, "Milk"), (2, "Bread")]);
     assert_eq!(of(&[(1, "Milk"), (2, "Bread")]), yes);
     for other in [&[(1, "Milk")][..], &[(1, "Milk"), (3, "Bread")], &[(1, "Milk"), (2, "Rye")]] {
         assert_ne!(of(other), yes, "{other:?}");
     }
+    let opens = |address| Digest::of_marks(Some(address), [(1, "Milk"), (2, "Bread")]);
+    assert_ne!(opens("https://example.org/a"), yes);
+    assert_ne!(opens("https://example.org/a"), opens("https://example.org/b"));
     assert_ne!(Digest::of_link("https://example.org/a"), Digest::of_link("https://example.org/b"));
 }

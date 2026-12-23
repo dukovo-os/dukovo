@@ -5,7 +5,7 @@
 //! (`dukovo_global_shortcuts_v1`, ADR 1087): which keys are the card's
 //! while it asks, and an app that is started for its key.
 
-use display::screen_link::Says;
+use display::screen_link::{Opens, Says};
 use input::abi::{KEY_A, KEY_L, KEY_LEFTALT, KEY_LEFTCTRL, KEY_LEFTMETA, KEY_N};
 use window_frame::consent::Spot;
 use window_protocols::client::{GlobalShortcuts, ShortcutTold as Told};
@@ -81,7 +81,7 @@ fn a_key_starts_its_app_and_reaches_it() {
     world.settle();
     let keys = [KEY_LEFTCTRL, KEY_LEFTALT];
     chord(&mut world, &keys, KEY_N);
-    let starts = Says::App { serial: 1, id: NOTES.to_owned(), quiet: false };
+    let starts = Says::App { serial: 1, id: NOTES.to_owned(), opens: Opens::InFront };
     assert_eq!(world.desktop.take_says(), [starts]);
     let (notes, shortcuts) = proposes(&mut world);
     let quick = || "quick".to_owned();

@@ -18,8 +18,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::held::Held;
 use super::{
-    Begin, Event, Inbox, KeyMode, Make, OnEnd, OnProgress, Priority, Progress, Sent, TaskEnd,
-    TaskId, TaskRecord, TaskShared, Work,
+    Begin, Event, Inbox, KeyMode, Make, OnEnd, OnProgress, Priority, Progress, Report, Sent,
+    TaskEnd, TaskId, TaskRecord, TaskShared, Work,
 };
 use crate::chain::{Chain, WorkOf};
 use crate::command::AnyCommand;
@@ -67,6 +67,33 @@ pub(crate) struct Outcome {
     pub(crate) flowed: Vec<(TaskId, Flowed)>,
     /// The writes of stored files that ended.
     pub(crate) stored: Vec<(FileId, Result<(), FileError>)>,
+    /// The tasks of clients' calls that the app stopped, each by the chain
+    /// of its call, with why, when the app said.
+    pub(crate) stopped: Vec<(Arc<Chain>, Option<Text>)>,
+    /// What tasks of clients' calls reported of their progress.
+    pub(crate) told: Vec<(Arc<Chain>, Report)>,
+}
+
+impl Outcome {
+    /// Notes that a task of `chain` ended as `end` says, with none for one
+    /// whose owner ended, when that is news to a client: one that gave up
+    /// its call knows.
+    fn stopped(&mut self, chain: &Arc<Chain>, end: Option<&TaskEnd>) {
+        let why = match end {
+            Some(TaskEnd::CallerCanceled) => return,
+            Some(TaskEnd::Canceled(why)) => Some(why.clone()),
+            Some(TaskEnd::Replaced) | None => None,
+        };
+        if chain.call().is_some() {
+            self.stopped.push((Arc::clone(chain), why));
+        }
+    }
+
+    /// The tasks stopped from the `from`th on made room for one of `chain`:
+    /// work of the same call goes on in it, so nothing of that call stopped.
+    fn goes_on(&mut self, from: usize, chain: &Arc<Chain>) {
+        self.stopped.extract_if(from.., |(stopped, _)| Arc::ptr_eq(stopped, chain)).for_each(drop);
+    }
 }
 
 /// Whether the marks `chain` met allow it to use `identifier`, and where
@@ -121,7 +148,7 @@ struct Live {
 
 /// A task whose work is over and whose last commands have not run yet: it
 /// may still be canceled, and then they never do.
-struct Landing {
+pub(crate) struct Landing {
     owner: Address,
     chain: Arc<Chain>,
     priority: Priority,
@@ -289,7 +316,9 @@ impl Tasks {
         let Spawner { owner, chain, work, priority, joins } = by;
         let TaskRecord { begin, make, key, priority: asked, on_progress, on_end, label, .. } = task;
         if let Some((key, KeyMode::Replacing)) = &key {
+            let stopped = out.stopped.len();
             self.end_key(owner, key.clone(), &TaskEnd::Replaced, out);
+            out.goes_on(stopped, &chain);
         }
         let priority = task_priority(asked, priority);
         let id = TaskId::new();
@@ -337,15 +366,17 @@ impl Tasks {
     /// ends another.
     fn begin(&mut self, id: TaskId, out: &mut Outcome) {
         let Some(live) = self.live.get(&id) else { return };
-        let (owner, priority) = (live.owner, live.priority);
+        let (owner, priority, chain) = (live.owner, live.priority, Arc::clone(&live.chain));
         if let Some((key, mode)) = live.key.clone() {
             let slot = (owner, key);
+            let stopped = out.stopped.len();
             match mode {
                 KeyMode::Replacing => {
                     let keyed = self.keys.remove(&slot).unwrap_or_default();
                     for earlier in [keyed.running, keyed.waiting].into_iter().flatten() {
                         self.cancel(earlier, Some(TaskEnd::Replaced), out);
                     }
+                    out.goes_on(stopped, &chain);
                     self.keys.insert(slot, Keyed { running: Some(id), waiting: None });
                 }
                 KeyMode::Latest => {
@@ -354,6 +385,7 @@ impl Tasks {
                         let replaced = keyed.waiting.replace(id);
                         if let Some(replaced) = replaced {
                             self.cancel(replaced, Some(TaskEnd::Replaced), out);
+                            out.goes_on(stopped, &chain);
                         }
                         // Nothing waits behind less urgent work.
                         self.raise(running, priority, true);
@@ -484,6 +516,7 @@ impl Tasks {
             .map(|(_, landing)| landing)
             .collect();
         for landing in canceled {
+            out.stopped(&landing.chain, Some(end));
             if let Some(on_end) = landing.on_end
                 && self.is_alive(landing.owner)
             {
@@ -502,7 +535,9 @@ impl Tasks {
 
     /// A command that `task` handed back is about to run. Returns false
     /// when the task was canceled since, and then the command must not.
-    pub(crate) fn landed(&mut self, task: TaskId) -> bool {
+    /// `last` gets what is known of a task whose last command it is, for
+    /// [`Tasks::hold_back`].
+    pub(crate) fn landed(&mut self, task: TaskId, last: &mut Option<Landing>) -> bool {
         if let Some(live) = self.live.get_mut(&task) {
             live.coming -= 1;
             return true;
@@ -510,9 +545,28 @@ impl Tasks {
         let Some(landing) = self.landing.get_mut(&task) else { return false };
         landing.coming -= 1;
         if landing.coming == 0 {
-            self.landing.remove(&task);
+            *last = self.landing.remove(&task);
         }
         true
+    }
+
+    /// The command of `task` that was about to run waits for the person
+    /// instead: a cancel stops it until it runs. `last` is what
+    /// [`Tasks::landed`] gave with it, and its undo step is held open for
+    /// the command itself from here on.
+    pub(crate) fn hold_back(&mut self, task: TaskId, last: Option<Landing>) {
+        if let Some(live) = self.live.get_mut(&task) {
+            live.coming += 1;
+        } else if let Some(landing) = self.landing.get_mut(&task) {
+            landing.coming += 1;
+        } else if let Some(last) = last {
+            self.landing.insert(task, Landing { coming: 1, joins: None, ..last });
+        }
+    }
+
+    /// Whether a command that `task` handed back may run still.
+    pub(crate) fn is_coming(&self, task: TaskId) -> bool {
+        self.live.contains_key(&task) || self.landing.contains_key(&task)
     }
 
     /// Ends the task `id`, a subscription's stream, which nothing asks for
@@ -527,6 +581,7 @@ impl Tasks {
     /// comes.
     fn cancel(&mut self, id: TaskId, end: Option<TaskEnd>, out: &mut Outcome) {
         let Some(live) = self.live.remove(&id) else { return };
+        out.stopped(&live.chain, end.as_ref());
         if let State::Running { task, .. } = &live.state {
             task.cancel();
         }
@@ -596,7 +651,37 @@ impl Tasks {
     fn forget_landing(&mut self, which: impl Fn(&Landing) -> bool, out: &mut Outcome) {
         let forgotten =
             self.landing.extract_if(|_, landing| which(landing) && !landing.is_latest());
-        out.released.extend(forgotten.filter_map(|(_, landing)| landing.joins));
+        for (_, landing) in forgotten {
+            out.stopped(&landing.chain, None);
+            out.released.extend(landing.joins);
+        }
+    }
+
+    /// Whether a task of `chain`, a client's call's, has yet to end, with
+    /// what it handed back.
+    pub(crate) fn work_for(&self, chain: &Arc<Chain>) -> bool {
+        self.live.values().any(|live| Arc::ptr_eq(&live.chain, chain))
+            || self.landing.values().any(|landing| Arc::ptr_eq(&landing.chain, chain))
+    }
+
+    /// The client gave up the call of `chain`: its tasks end, and their
+    /// owners hear it, but `.latest` ones, whose writes keep what the call
+    /// changed already.
+    pub(crate) fn give_up(&mut self, chain: &Arc<Chain>, out: &mut Outcome) {
+        let ending: Vec<TaskId> = self
+            .live
+            .iter()
+            .filter(|(_, live)| {
+                Arc::ptr_eq(&live.chain, chain) && !matches!(live.key, Some((_, KeyMode::Latest)))
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        for id in ending {
+            self.cancel(id, Some(TaskEnd::CallerCanceled), out);
+        }
+        let of_call =
+            |landing: &Landing| Arc::ptr_eq(&landing.chain, chain) && !landing.is_latest();
+        self.cancel_landing(of_call, &TaskEnd::CallerCanceled, out);
     }
 
     /// The app quits: every task ends but `.latest` ones, which run at
@@ -766,6 +851,9 @@ impl Tasks {
         let Some(live) = self.live.get_mut(&task) else { return };
         let State::Running { task: shared, .. } = &live.state else { return };
         let Some(report) = shared.take_report() else { return };
+        if live.chain.call().is_some() {
+            out.told.push((Arc::clone(&live.chain), report.clone()));
+        }
         if let Some(make) = &mut live.on_progress
             && alive
         {

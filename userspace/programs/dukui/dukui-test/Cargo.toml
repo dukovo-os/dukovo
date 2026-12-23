@@ -3,7 +3,7 @@
 
 [package]
 name = "dukui-test"
-description = "A DukUI window for the tests of test images: it shows one color, a moving layer drawn by the render thread, the stand-in for Mail resized through a fixed sequence, two whole apps that take keys and a paste, a whole app of text fields that takes keys, an input method and a middle click, or one that tells what it hears of the clock, the network and a file; it says what it hears of the window server on its standard output, and takes lines on a socket that change the color or close it"
+description = "A DukUI window for the tests of test images: it shows one color, a moving layer drawn by the render thread, the stand-in for Mail resized through a fixed sequence, two whole apps that take keys and a paste, a whole app of text fields that takes keys, an input method and a middle click, one that tells what it hears of the clock, the network and a file, or an app of notes that AI clients call; it says what it hears of the window server on its standard output, and takes lines on a socket that change the color or close it"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

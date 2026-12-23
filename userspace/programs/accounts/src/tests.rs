@@ -6,9 +6,9 @@ use super::lifecycle::{Day, Expiry, LifecycleChange};
 use super::managed::{AiActions, Installs, Places, RulesChange, Window};
 use super::request::{
     Answer, BlockedEntry, CONTINUE, Choice, HelpEnded, HelpEvent, HelpKept, HelpProof, HelpStarted,
-    INSTALL_FIELD_MAX, InstallCheck, JOB_TEXT_MAX, KeepRunning, Kind, Mode, PROMPT_SHOWN_MAX,
-    Prompt, Prompted, Question, REQUEST_MAX, Relay, Request, SSH_COMMAND_MAX, SshProof, SshRun,
-    ended, ended_status, signal, stopped, stopped_signal,
+    INSTALL_FIELD_MAX, InstallCheck, JOB_TEXT_MAX, KeepRunning, Kind, Mode, Opens,
+    PROMPT_SHOWN_MAX, Prompt, Prompted, Question, REQUEST_MAX, Relay, Request, SSH_COMMAND_MAX,
+    SshProof, SshRun, ended, ended_status, signal, stopped, stopped_signal,
 };
 use super::*;
 
@@ -1801,12 +1801,28 @@ fn the_screen_sessions_requests_read_back_and_hide_their_secrets() {
         ),
         (Request::ScreenAiService { number: 412 }, b"screen-ai-service\x00412\0".to_vec()),
         (
-            Request::ScreenApp { number: 412, id: "org.example.notes".into(), quiet: true },
+            Request::ScreenApp {
+                number: 412,
+                id: "org.example.notes".into(),
+                opens: Opens::Behind,
+            },
             b"screen-app\x00412\0org.example.notes\0quiet\0".to_vec(),
         ),
         (
-            Request::ScreenApp { number: 412, id: "org.nodejs.node@24".into(), quiet: false },
+            Request::ScreenApp {
+                number: 412,
+                id: "org.nodejs.node@24".into(),
+                opens: Opens::InFront,
+            },
             b"screen-app\x00412\0org.nodejs.node@24\0shown\0".to_vec(),
+        ),
+        (
+            Request::ScreenApp {
+                number: 412,
+                id: "org.example.notes".into(),
+                opens: Opens::Nothing,
+            },
+            b"screen-app\x00412\0org.example.notes\0windowless\0".to_vec(),
         ),
         (
             Request::RunApp {
@@ -1814,6 +1830,10 @@ fn the_screen_sessions_requests_read_back_and_hide_their_secrets() {
                 display: b"/system/live/authd/screens/412/wayland-0".to_vec(),
             },
             b"run-app\0org.example.notes\0/system/live/authd/screens/412/wayland-0\0".to_vec(),
+        ),
+        (
+            Request::RunData { id: "org.example.notes".into() },
+            b"run-data\0org.example.notes\0".to_vec(),
         ),
         (Request::AppDesktop, b"app-desktop\0".to_vec()),
         (Request::AppAgain, b"app-again\0".to_vec()),

@@ -376,6 +376,11 @@ pub(crate) fn window_active(id: WindowId, active: bool) {
     });
 }
 
+/// Whether the window `id` has the keyboard.
+pub(crate) fn is_active(id: WindowId) -> bool {
+    with(|context| context.active == Some(id)).unwrap_or(false)
+}
+
 /// The connection to the window server ended with the window `id` open.
 /// Returns whether it had the keyboard, which it has no more; the person
 /// went nowhere with that.

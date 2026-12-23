@@ -81,6 +81,7 @@ impl<P: Platform> AppHost<P> {
         loop {
             self.turn()?;
             if !self.is_leaving() {
+                self.let_service_go();
                 return Ok(());
             }
             let left = self.wake_in();
@@ -109,7 +110,7 @@ impl<P: Platform> AppHost<P> {
     /// it at `now`.
     pub(super) fn turn_leaving(&mut self, now: u64) {
         if self.leaving.is_none() {
-            if self.open_count() > 0 || self.behind() {
+            if self.open_count() > 0 || self.is_quiet_start() || self.behind() {
                 return;
             }
             self.save_at_quit();
@@ -211,7 +212,7 @@ impl<P: Platform> AppHost<P> {
     }
 
     /// The app's name, as its windows are titled by.
-    pub(super) fn app_name(&self) -> String {
+    pub(crate) fn app_name(&self) -> String {
         app::name_in(&self.app.shared.translations).unwrap_or_else(|| self.options.title.clone())
     }
 

@@ -11,6 +11,10 @@ use std::sync::OnceLock;
 
 static APP: OnceLock<String> = OnceLock::new();
 
+/// The priority of the lines [`system`] writes to the system's log
+/// (logd(8)): the user facility's warning, `<12>`.
+const WARNING: u8 = 12;
+
 thread_local! {
     /// The lines this thread wrote, which a unit test reads.
     #[cfg(test)]
@@ -38,6 +42,20 @@ pub(crate) fn info(line: fmt::Arguments<'_>) {
     write(line);
 }
 
+/// Writes a line to the system's log too, for what must be found after the
+/// app ran in a session: a program that the desktop starts has a standard
+/// error nobody reads. It goes through the kernel log capability, which an
+/// app's sandbox holds though its view has no `/devices/kmsg`.
+pub(crate) fn system(line: fmt::Arguments<'_>) {
+    let text: String = format!("{}: {line}", name())
+        .chars()
+        .map(|letter| if letter.is_control() { ' ' } else { letter })
+        .collect();
+    // The log is a courtesy: the app goes on whether or not it is written.
+    let _ = sysapi::kernel::log(WARNING, &text);
+    write(line);
+}
+
 /// A bug in the app: a debug build panics with `problem`, and a release
 /// build writes it to the log and goes on as the caller says.
 #[track_caller]
@@ -48,9 +66,14 @@ pub(crate) fn bug(problem: fmt::Arguments<'_>) {
     write(problem);
 }
 
+/// The app's ID, or DukUI's name before it is known.
+fn name() -> &'static str {
+    APP.get().map_or("dukui", String::as_str)
+}
+
 fn write(line: fmt::Arguments<'_>) {
     let line = line.to_string();
-    eprintln!("{}: {line}", APP.get().map_or("dukui", String::as_str));
+    eprintln!("{}: {line}", name());
     #[cfg(test)]
     WRITTEN.with_borrow_mut(|written| written.push(line));
 }

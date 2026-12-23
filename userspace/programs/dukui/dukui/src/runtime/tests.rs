@@ -580,7 +580,7 @@ fn a_later_chain_that_meets_a_client_s_mark_is_held_for_the_card() {
     let courier = runtime.open_root(Courier { library: library.clone() });
     runtime.run_until_idle();
     take_trace();
-    // No card can be answered yet: the send is refused.
+    // Nobody allows it on the marks' card: the send is refused.
     runtime.send(Address::Instance(courier), Box::new(WindowCommand::Add(9)), Origin::App);
     runtime.run_until_idle();
     assert_eq!(

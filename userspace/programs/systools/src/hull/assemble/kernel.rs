@@ -222,7 +222,7 @@ impl Kernel {
         let processes = Kernel::processes_folder(domain)?;
         // A process that ended since the list was read has no file.
         let status = |number: &u64| {
-            let folder = processes.dir_at(&number.to_string()).ok()?;
+            let folder = processes.dir_at(number.to_string()).ok()?;
             folder.read("status", STATUS_MAX).ok().map(|(bytes, _)| proc::parse_status(&bytes))
         };
         Ok(numbers.iter().filter_map(status).collect())
@@ -244,7 +244,7 @@ impl Kernel {
             |number: u64| number_space::local(&SYS, numbers, number).ok().map(|found| found.number);
         let mut records = Vec::new();
         for number in machine {
-            let Ok(folder) = processes.dir_at(&number.to_string()) else { continue };
+            let Ok(folder) = processes.dir_at(number.to_string()) else { continue };
             // A process that ended since the list was read has no file.
             let read = |name: &str| folder.read(name, STATUS_MAX).map(|(bytes, _)| bytes);
             let (Ok(status), Ok(threads), Ok(cmdline)) =

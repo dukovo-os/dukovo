@@ -24,6 +24,8 @@ use std::rc::Rc;
 use serde::{Deserializer, Serializer, ser};
 
 use crate::Text;
+use crate::actions::{Node, Treed};
+use crate::encoding::{Out, Value};
 
 /// A group of commands: an enum whose variants are a component's or a
 /// model's verbs. `#[derive(Commands)]` writes it, with `Clone`, `Debug`
@@ -258,6 +260,8 @@ pub(crate) trait AnyCommand: Send + 'static {
     fn choice(&self) -> Option<Text>;
     fn in_range(&self) -> bool;
     fn has_args(&self) -> bool;
+    /// The arguments with what each is, none for an internal command.
+    fn args_tree(&self) -> Option<Node>;
     fn clone_command(&self) -> Box<dyn AnyCommand>;
     fn same(&self, other: &dyn AnyCommand) -> bool;
     fn same_but_value(&self, other: &dyn AnyCommand) -> bool;
@@ -290,6 +294,10 @@ impl<C: Commands> AnyCommand for C {
 
     fn has_args(&self) -> bool {
         Commands::has_args(self)
+    }
+
+    fn args_tree(&self) -> Option<Node> {
+        Commands::write_args(self, Treed).ok()
     }
 
     fn clone_command(&self) -> Box<dyn AnyCommand> {
@@ -334,6 +342,20 @@ pub(crate) type Read = Result<Box<dyn AnyCommand>, crate::dynamic::DecodeError>;
 pub(crate) fn read<C: Commands>(command: &crate::dynamic::Command) -> Option<Read> {
     let read = command.read::<C>()?;
     Some(read.map(|command| Box::new(command) as Box<dyn AnyCommand>))
+}
+
+/// The command `id` of the group `C` with a client's `arguments`, if the
+/// group has it and does not keep it internal, or why they are not its
+/// arguments.
+pub(crate) fn read_called<C: Commands>(
+    id: &str,
+    arguments: &dukui_actions_protocol::Arguments,
+) -> Option<Result<Box<dyn AnyCommand>, String>> {
+    let read = C::read_args(id, arguments)?;
+    Some(match read {
+        Ok(command) => Ok(Box::new(command)),
+        Err(why) => Err(why.to_string()),
+    })
 }
 
 impl fmt::Debug for dyn AnyCommand {
@@ -660,6 +682,7 @@ pub struct Attributes {
 pub struct Returns {
     id: fn() -> TypeId,
     name: fn() -> &'static str,
+    json: fn(&dyn Any) -> Option<serde_json::Value>,
 }
 
 impl Returns {
@@ -679,6 +702,17 @@ impl Returns {
     pub fn name(self) -> &'static str {
         (self.name)()
     }
+
+    /// The reply `value` as a client reads it, or none when it is not of
+    /// this type or has no such form, as NaN.
+    pub(crate) fn json(self, value: &dyn Any) -> Option<serde_json::Value> {
+        (self.json)(value)
+    }
+}
+
+fn json_of<T: Value + 'static>(value: &dyn Any) -> Option<serde_json::Value> {
+    let value = value.downcast_ref::<T>().filter(|value| !value.holds_nan())?;
+    serde_json::to_value(Out(value)).ok()
 }
 
 impl PartialEq for Returns {
@@ -843,8 +877,12 @@ impl Attributes {
 
     /// `#[command(returns = T)]`.
     #[must_use]
-    pub const fn returns<T: 'static>(mut self) -> Attributes {
-        self.returns = Some(Returns { id: TypeId::of::<T>, name: std::any::type_name::<T> });
+    pub const fn returns<T: Value + 'static>(mut self) -> Attributes {
+        self.returns = Some(Returns {
+            id: TypeId::of::<T>,
+            name: std::any::type_name::<T>,
+            json: json_of::<T>,
+        });
         self
     }
 }
@@ -1034,6 +1072,9 @@ mod tests {
         assert_eq!(returns.name(), "u64");
         assert_eq!(returns, Attributes::new().returns::<u64>().returns.unwrap());
         assert_eq!(format!("{returns:?}"), "Returns(\"u64\")");
+        // A client reads a long integer as its digits.
+        assert_eq!(returns.json(&7_u64), Some("7".into()));
+        assert_eq!(returns.json(&7_u32), None);
     }
 
     #[test]

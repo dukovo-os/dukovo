@@ -465,8 +465,8 @@ impl Session {
         true
     }
 
-    /// An AI client waits for its service: sessiond is asked for what that
-    /// needs.
+    /// An AI client waits for its service, or an app does: sessiond is asked
+    /// for what that needs.
     fn ask_for_service(&mut self) {
         if let (Some(service), Some(screen)) = (&mut self.service, &mut self.screen) {
             service.ask(time::monotonic_ns());
@@ -832,6 +832,12 @@ impl Session {
         self.hear_apps(woke.apps);
         self.devices.devices_wrote(woke.devices, &mut self.desktop);
         self.desktop.programs_wrote(woke.programs);
+        // An app that asks for the service has it started as a client that
+        // connects does.
+        let now = time::monotonic_ns();
+        if self.desktop.wants_actionsd(now) && self.clients_waited_on(now).is_some() {
+            self.ask_for_service();
+        }
         Ok(None)
     }
 

@@ -251,8 +251,6 @@ fn hers(path: &str) -> Way {
 
 const BUNDLE: &str = "/users/alice/applications/org.example.notes";
 
-/// Her home, as on a machine from before names (ADR 0930): each app's
-/// folders by its full ID.
 /// A file in her app's own `/tmp`, whose folder's name is `name`.
 fn app_tmp(name: &str) -> Way {
     let folder = |owner: u32, mode: u32| node(owner, owner, mode, true);
@@ -267,6 +265,8 @@ fn app_tmp(name: &str) -> Way {
     way(&format!("/system/live/bundled/tmp/1000/{name}/x"), &above, file)
 }
 
+/// Her home, as on a machine from before names (ADR 0930): each app's
+/// folders by its full ID.
 const ALICE: Home<'static> = Home { uid: 1000, path: "/users/alice", names: &[] };
 
 #[test]
@@ -336,6 +336,45 @@ fn an_apps_own_folders_are_found_by_their_names() {
     assert_eq!(app_reach(&by_id, &m, BUNDLE, &[], &home, &alice), None);
     let tmp = app_tmp("notes");
     assert_eq!(app_reach(&tmp, &m, BUNDLE, &[], &home, &alice).unwrap().1, "its /tmp");
+}
+
+/// A file that the app of the folder name `name` keeps for her, where
+/// bundled keeps it.
+fn kept(name: &str) -> Way {
+    let root = node(0, 0, 0o700, true);
+    let folders = [root.clone(), root, node(1000, 1000, 0o700, true)];
+    let file = node(1000, 1000, 0o600, false);
+    way(&format!("/users/.app-data/1000/{name}/notes.db"), &folders, file)
+}
+
+#[test]
+fn what_an_app_keeps_is_its_own_and_of_those_she_lets_read_it() {
+    let alice = who(1000, 1000, &[]);
+    let named: [(String, String); 2] =
+        ["notes", "mail"].map(|name| (format!("org.example.{name}"), name.into()));
+    let home = Home { uid: 1000, path: "/users/alice", names: &named };
+    // No program of hers finds the way.
+    let (own, other) = (kept("notes"), kept("mail"));
+    assert_eq!(own.can(&alice, 0), Can::NOTHING);
+    let m = manifest("{}", "");
+    let (can, why, _) = app_reach(&own, &m, BUNDLE, &[], &home, &alice).unwrap();
+    assert_eq!((can, why.as_str()), (Can { read: true, write: true }, "its own data"));
+    assert_eq!(app_reach(&other, &m, BUNDLE, &[], &home, &alice), None);
+    // All of her files show none of it, and another's data is asked for.
+    let both = r#"{"files.home": {"need": "required"},
+        "files.app-data": {"need": "required", "apps": ["org.example.mail"]}}"#;
+    let m = manifest(both, "");
+    let said = [grant("files.home", Said::Allow, &[])];
+    assert_eq!(app_reach(&other, &m, BUNDLE, &said, &home, &alice), None);
+    let said = [grant("files.app-data", Said::Allow, &["org.example.mail"])];
+    let (can, why, _) = app_reach(&other, &m, BUNDLE, &said, &home, &alice).unwrap();
+    assert_eq!((can, why.as_str()), (Can { read: true, write: false }, "org.example.mail's data"));
+    assert_eq!(kept_by(&own), Some((1000, Some("notes".into()))));
+    let root = node(0, 0, 0o700, true);
+    let above = [root.clone(), root.clone()];
+    let copies = way("/users/.app-data/1000/.snapshots", &above, root);
+    assert_eq!(kept_by(&copies), Some((1000, None)));
+    assert_eq!(kept_by(&hers("/users/alice/app-data/notes/notes.db")), None);
 }
 
 #[test]

@@ -857,6 +857,20 @@ pub trait Platform {
         let _ = serial;
     }
 
+    /// Asks for the service that answers AI clients (actionsd(8)) to connect
+    /// to this app, for work the app holds. The window server lets one such
+    /// request in ten seconds count, and answers nothing. One that offers no
+    /// way to ask does nothing.
+    fn wants_service(&mut self) {}
+
+    /// The number of `window`'s surface on the app's connection to the
+    /// window server, by which another program that knows the app's process
+    /// names the window to it. None while the window is not open.
+    fn surface(&self, window: WindowId) -> Option<u32> {
+        let _ = window;
+        None
+    }
+
     /// Opens a window as `options` ask. It shows once it has drawn its
     /// first frame, after its first [`Event::Configure`].
     ///

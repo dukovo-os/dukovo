@@ -44,7 +44,7 @@ use std::ffi::CString;
 use std::os::fd::{OwnedFd, RawFd};
 use std::sync::Arc;
 
-use display::screen_link::{Behind, Says, Verdict, WITHIN_MOST_MS, WORDS_MAX, is_id};
+use display::screen_link::{Behind, Opens, Says, Verdict, WITHIN_MOST_MS, WORDS_MAX, is_id};
 use smithay::reexports::wayland_server::backend::protocol::{Argument, Message};
 use smithay::reexports::wayland_server::backend::{ClientId, Handle, ObjectData, ObjectId};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
@@ -305,13 +305,13 @@ impl Sessions {
         self.numbered
     }
 
-    /// Has the app of the bundle `id` started, its windows behind the one
-    /// in front if `quiet` (ADR 1098). Returns the number sessiond answers
+    /// Has the app of the bundle `id` started, to open as `opens` says (ADR
+    /// 1098). Returns the number sessiond answers
     /// with, or nothing if `id` can be no bundle's.
-    pub fn start_app(&mut self, id: &str, quiet: bool) -> Option<u32> {
+    pub fn start_app(&mut self, id: &str, opens: Opens) -> Option<u32> {
         is_id(id).then(|| {
             let serial = self.next_number();
-            self.says.push(Says::App { serial, id: id.to_owned(), quiet });
+            self.says.push(Says::App { serial, id: id.to_owned(), opens });
             serial
         })
     }
