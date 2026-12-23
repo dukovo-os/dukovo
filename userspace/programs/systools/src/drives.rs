@@ -302,11 +302,22 @@ fn mount_of(drive: &Drive) -> Result<Mount, Refused> {
     mounts.into_iter().find(is_it).ok_or(Refused::Gone)
 }
 
-/// The device of the locked drive called `name`, which `person` may have
-/// unlocked.
-pub(crate) fn locked(name: &str, person: u32) -> Result<String, Refused> {
+/// The locked drive called `name`, which `person` may have unlocked.
+pub(crate) fn locked(name: &str, person: u32) -> Result<Drive, Refused> {
     let drive = drive(name, person)?;
-    if drive.state == State::Locked { Ok(drive.device) } else { Err(Refused::Gone) }
+    if drive.state == State::Locked { Ok(drive) } else { Err(Refused::Gone) }
+}
+
+/// The drive called `name`, if `person` may ask that it is everyone's, or
+/// no longer; its own number, and how it is mounted.
+pub(crate) fn shareable(name: &str, person: u32) -> Result<(Drive, String, Mount), Refused> {
+    let drive = drive(name, person)?;
+    let mount = mount_of(&drive)?;
+    let number = drive.number.clone().ok_or(Refused::NotAllowed)?;
+    if !volumed::keeps_no_owners(mount.kind.as_bytes()) {
+        return Err(Refused::NotAllowed);
+    }
+    Ok((drive, number, mount))
 }
 
 /// Does what `person`, whose session is in front, asks of a drive. authd
@@ -332,12 +343,7 @@ pub(crate) fn act(
             again(&mount, called, || set_label(&drive.device, to).map(|()| mount.owner))
         }
         Ask::Everyone { name, everyone } => {
-            let drive = drive(name, person)?;
-            let mount = mount_of(&drive)?;
-            let number = drive.number.ok_or(Refused::NotAllowed)?;
-            if !volumed::keeps_no_owners(mount.kind.as_bytes()) {
-                return Err(Refused::NotAllowed);
-            }
+            let (drive, number, mount) = shareable(name, person)?;
             let _turn = Turn::take(&drive.device)?;
             again(&mount, called, || {
                 set_everyones(&number, *everyone).map_err(Refused::Failed)?;

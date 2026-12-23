@@ -239,6 +239,9 @@ Password or recovery key for sdb:
 unlock: sdb is unlocked as /devices/sdb-unlocked
 ```
 
+Without a terminal, open the drive in Atlas: Dukovo asks for the password or the
+recovery key, and no administrator is needed.
+
 A disc image written to a USB stick or kept on a
 disk, ISO 9660 (with Rock Ridge's or Joliet's long names) or UDF (DVDs,
 Blu-ray discs and Windows' installation media), mounts read-only, as a
