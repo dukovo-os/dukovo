@@ -28,9 +28,9 @@ const VOLUME: &str = "/volumes/vdb";
 /// version.
 const BUNDLES: &[(&str, &str, &str)] = &[
     ("io.github.zyedidia.micro-2.0.15.dkv", "micro -version", "Version: 2.0.15"),
-    ("io.github.junegunn.fzf-0.75.0.dkv", "fzf --version", "0.75.0 (c7bf2b8)"),
+    ("io.github.junegunn.fzf-0.76.0.dkv", "fzf --version", "0.76.0 (96b2a98)"),
     ("io.github.muesli.duf-0.9.1.dkv", "duf --version", "duf 0.9.1"),
-    ("io.github.jesseduffield.lazygit-0.66.3.dkv", "lazygit --version", "version=0.66.3, os=radix"),
+    ("io.github.jesseduffield.lazygit-0.68.0.dkv", "lazygit --version", "version=0.68.0, os=radix"),
 ];
 
 /// How long a step may take under emulation: a program of up to 20 MiB

@@ -37,9 +37,9 @@ target/ports/work/mlibc/src, in unix/:
         GOOS_TARGET=radix GOOS=linux go run mkpost.go > ztypes_radix_amd64.go
     GOOS=linux go run mkasm.go radix amd64
 
-diff -ruN a/golang.org_x_sys@v0.50.0/go.mod b/golang.org_x_sys@v0.50.0/go.mod
---- a/golang.org_x_sys@v0.50.0/go.mod
-+++ b/golang.org_x_sys@v0.50.0/go.mod
+diff -ruN a/golang.org_x_sys@v0.51.0/go.mod b/golang.org_x_sys@v0.51.0/go.mod
+--- a/golang.org_x_sys@v0.51.0/go.mod
++++ b/golang.org_x_sys@v0.51.0/go.mod
 @@ -1,3 +1,6 @@
  module golang.org/x/sys
  
@@ -48,9 +48,9 @@ diff -ruN a/golang.org_x_sys@v0.50.0/go.mod b/golang.org_x_sys@v0.50.0/go.mod
 +// the newest it was released for, so that a program that names an older
 +// Go may take it (ADR 0600).
 +go 1.22
-diff -ruN a/golang.org_x_sys@v0.50.0/unix/aliases.go b/golang.org_x_sys@v0.50.0/unix/aliases.go
---- a/golang.org_x_sys@v0.50.0/unix/aliases.go
-+++ b/golang.org_x_sys@v0.50.0/unix/aliases.go
+diff -ruN a/golang.org_x_sys@v0.51.0/unix/aliases.go b/golang.org_x_sys@v0.51.0/unix/aliases.go
+--- a/golang.org_x_sys@v0.51.0/unix/aliases.go
++++ b/golang.org_x_sys@v0.51.0/unix/aliases.go
 @@ -2,7 +2,7 @@
  // Use of this source code is governed by a BSD-style
  // license that can be found in the LICENSE file.
@@ -60,9 +60,9 @@ diff -ruN a/golang.org_x_sys@v0.50.0/unix/aliases.go b/golang.org_x_sys@v0.50.0/
  
  package unix
  
-diff -ruN a/golang.org_x_sys@v0.50.0/unix/auxv.go b/golang.org_x_sys@v0.50.0/unix/auxv.go
---- a/golang.org_x_sys@v0.50.0/unix/auxv.go
-+++ b/golang.org_x_sys@v0.50.0/unix/auxv.go
+diff -ruN a/golang.org_x_sys@v0.51.0/unix/auxv.go b/golang.org_x_sys@v0.51.0/unix/auxv.go
+--- a/golang.org_x_sys@v0.51.0/unix/auxv.go
++++ b/golang.org_x_sys@v0.51.0/unix/auxv.go
 @@ -2,7 +2,7 @@
  // Use of this source code is governed by a BSD-style
  // license that can be found in the LICENSE file.
@@ -72,9 +72,9 @@ diff -ruN a/golang.org_x_sys@v0.50.0/unix/auxv.go b/golang.org_x_sys@v0.50.0/uni
  
  package unix
  
-diff -ruN a/golang.org_x_sys@v0.50.0/unix/auxv_unsupported.go b/golang.org_x_sys@v0.50.0/unix/auxv_unsupported.go
---- a/golang.org_x_sys@v0.50.0/unix/auxv_unsupported.go
-+++ b/golang.org_x_sys@v0.50.0/unix/auxv_unsupported.go
+diff -ruN a/golang.org_x_sys@v0.51.0/unix/auxv_unsupported.go b/golang.org_x_sys@v0.51.0/unix/auxv_unsupported.go
+--- a/golang.org_x_sys@v0.51.0/unix/auxv_unsupported.go
++++ b/golang.org_x_sys@v0.51.0/unix/auxv_unsupported.go
 @@ -2,7 +2,7 @@
  // Use of this source code is governed by a BSD-style
  // license that can be found in the LICENSE file.
@@ -84,9 +84,9 @@ diff -ruN a/golang.org_x_sys@v0.50.0/unix/auxv_unsupported.go b/golang.org_x_sys
  
  package unix
  
-diff -ruN a/golang.org_x_sys@v0.50.0/unix/constants.go b/golang.org_x_sys@v0.50.0/unix/constants.go
---- a/golang.org_x_sys@v0.50.0/unix/constants.go
-+++ b/golang.org_x_sys@v0.50.0/unix/constants.go
+diff -ruN a/golang.org_x_sys@v0.51.0/unix/constants.go b/golang.org_x_sys@v0.51.0/unix/constants.go
+--- a/golang.org_x_sys@v0.51.0/unix/constants.go
++++ b/golang.org_x_sys@v0.51.0/unix/constants.go
 @@ -2,7 +2,7 @@
  // Use of this source code is governed by a BSD-style
  // license that can be found in the LICENSE file.
@@ -96,9 +96,9 @@ diff -ruN a/golang.org_x_sys@v0.50.0/unix/constants.go b/golang.org_x_sys@v0.50.
  
  package unix
  
-diff -ruN a/golang.org_x_sys@v0.50.0/unix/dev_radix.go b/golang.org_x_sys@v0.50.0/unix/dev_radix.go
---- a/golang.org_x_sys@v0.50.0/unix/dev_radix.go
-+++ b/golang.org_x_sys@v0.50.0/unix/dev_radix.go
+diff -ruN a/golang.org_x_sys@v0.51.0/unix/dev_radix.go b/golang.org_x_sys@v0.51.0/unix/dev_radix.go
+--- a/golang.org_x_sys@v0.51.0/unix/dev_radix.go
++++ b/golang.org_x_sys@v0.51.0/unix/dev_radix.go
 @@ -0,0 +1,42 @@
 +// Copyright 2017 The Go Authors. All rights reserved.
 +// Use of this source code is governed by a BSD-style
@@ -142,9 +142,9 @@ diff -ruN a/golang.org_x_sys@v0.50.0/unix/dev_radix.go b/golang.org_x_sys@v0.50.
 +	dev |= (uint64(minor) & 0xffffff00) << 12
 +	return dev
 +}
-diff -ruN a/golang.org_x_sys@v0.50.0/unix/dirent.go b/golang.org_x_sys@v0.50.0/unix/dirent.go
---- a/golang.org_x_sys@v0.50.0/unix/dirent.go
-+++ b/golang.org_x_sys@v0.50.0/unix/dirent.go
+diff -ruN a/golang.org_x_sys@v0.51.0/unix/dirent.go b/golang.org_x_sys@v0.51.0/unix/dirent.go
+--- a/golang.org_x_sys@v0.51.0/unix/dirent.go
++++ b/golang.org_x_sys@v0.51.0/unix/dirent.go
 @@ -2,7 +2,7 @@
  // Use of this source code is governed by a BSD-style
  // license that can be found in the LICENSE file.
@@ -154,9 +154,9 @@ diff -ruN a/golang.org_x_sys@v0.50.0/unix/dirent.go b/golang.org_x_sys@v0.50.0/u
  
  package unix
  
-diff -ruN a/golang.org_x_sys@v0.50.0/unix/env_unix.go b/golang.org_x_sys@v0.50.0/unix/env_unix.go
---- a/golang.org_x_sys@v0.50.0/unix/env_unix.go
-+++ b/golang.org_x_sys@v0.50.0/unix/env_unix.go
+diff -ruN a/golang.org_x_sys@v0.51.0/unix/env_unix.go b/golang.org_x_sys@v0.51.0/unix/env_unix.go
+--- a/golang.org_x_sys@v0.51.0/unix/env_unix.go
++++ b/golang.org_x_sys@v0.51.0/unix/env_unix.go
 @@ -2,7 +2,7 @@
  // Use of this source code is governed by a BSD-style
  // license that can be found in the LICENSE file.
@@ -166,9 +166,9 @@ diff -ruN a/golang.org_x_sys@v0.50.0/unix/env_unix.go b/golang.org_x_sys@v0.50.0
  
  // Unix environment variables.
  
-diff -ruN a/golang.org_x_sys@v0.50.0/unix/fdset.go b/golang.org_x_sys@v0.50.0/unix/fdset.go
---- a/golang.org_x_sys@v0.50.0/unix/fdset.go
-+++ b/golang.org_x_sys@v0.50.0/unix/fdset.go
+diff -ruN a/golang.org_x_sys@v0.51.0/unix/fdset.go b/golang.org_x_sys@v0.51.0/unix/fdset.go
+--- a/golang.org_x_sys@v0.51.0/unix/fdset.go
++++ b/golang.org_x_sys@v0.51.0/unix/fdset.go
 @@ -2,7 +2,7 @@
  // Use of this source code is governed by a BSD-style
  // license that can be found in the LICENSE file.
@@ -178,9 +178,9 @@ diff -ruN a/golang.org_x_sys@v0.50.0/unix/fdset.go b/golang.org_x_sys@v0.50.0/un
  
  package unix
  
-diff -ruN a/golang.org_x_sys@v0.50.0/unix/ioctl_unsigned.go b/golang.org_x_sys@v0.50.0/unix/ioctl_unsigned.go
---- a/golang.org_x_sys@v0.50.0/unix/ioctl_unsigned.go
-+++ b/golang.org_x_sys@v0.50.0/unix/ioctl_unsigned.go
+diff -ruN a/golang.org_x_sys@v0.51.0/unix/ioctl_unsigned.go b/golang.org_x_sys@v0.51.0/unix/ioctl_unsigned.go
+--- a/golang.org_x_sys@v0.51.0/unix/ioctl_unsigned.go
++++ b/golang.org_x_sys@v0.51.0/unix/ioctl_unsigned.go
 @@ -2,7 +2,7 @@
  // Use of this source code is governed by a BSD-style
  // license that can be found in the LICENSE file.
@@ -190,9 +190,9 @@ diff -ruN a/golang.org_x_sys@v0.50.0/unix/ioctl_unsigned.go b/golang.org_x_sys@v
  
  package unix
  
-diff -ruN a/golang.org_x_sys@v0.50.0/unix/mkall.sh b/golang.org_x_sys@v0.50.0/unix/mkall.sh
---- a/golang.org_x_sys@v0.50.0/unix/mkall.sh
-+++ b/golang.org_x_sys@v0.50.0/unix/mkall.sh
+diff -ruN a/golang.org_x_sys@v0.51.0/unix/mkall.sh b/golang.org_x_sys@v0.51.0/unix/mkall.sh
+--- a/golang.org_x_sys@v0.51.0/unix/mkall.sh
++++ b/golang.org_x_sys@v0.51.0/unix/mkall.sh
 @@ -12,6 +12,7 @@
  # defaults
  mksyscall="go run mksyscall.go"
@@ -227,9 +227,9 @@ diff -ruN a/golang.org_x_sys@v0.50.0/unix/mkall.sh b/golang.org_x_sys@v0.50.0/un
 +	if [ -n "$mktypes" ]; then echo "$mktypes types_$GOOS.go | $mkpost > ztypes_$GOOSARCH.go"; fi
  	if [ -n "$mkasm" ]; then echo "$mkasm $GOOS $GOARCH"; fi
  ) | $run
-diff -ruN a/golang.org_x_sys@v0.50.0/unix/mkerrors.sh b/golang.org_x_sys@v0.50.0/unix/mkerrors.sh
---- a/golang.org_x_sys@v0.50.0/unix/mkerrors.sh
-+++ b/golang.org_x_sys@v0.50.0/unix/mkerrors.sh
+diff -ruN a/golang.org_x_sys@v0.51.0/unix/mkerrors.sh b/golang.org_x_sys@v0.51.0/unix/mkerrors.sh
+--- a/golang.org_x_sys@v0.51.0/unix/mkerrors.sh
++++ b/golang.org_x_sys@v0.51.0/unix/mkerrors.sh
 @@ -35,6 +35,10 @@
  fi
  
@@ -241,7 +241,7 @@ diff -ruN a/golang.org_x_sys@v0.50.0/unix/mkerrors.sh b/golang.org_x_sys@v0.50.0
  
  includes_AIX='
  #include <net/if.h>
-@@ -422,6 +426,35 @@
+@@ -423,6 +427,35 @@
  #define WALTSIG			0x4
  '
  
@@ -277,7 +277,7 @@ diff -ruN a/golang.org_x_sys@v0.50.0/unix/mkerrors.sh b/golang.org_x_sys@v0.50.0
  includes_SunOS='
  #include <limits.h>
  #include <sys/types.h>
-@@ -470,7 +503,7 @@
+@@ -471,7 +504,7 @@
  	echo package unix
  	echo
  	echo '/*'
@@ -286,7 +286,7 @@ diff -ruN a/golang.org_x_sys@v0.50.0/unix/mkerrors.sh b/golang.org_x_sys@v0.50.0
  	echo "${!indirect} $includes"
  	echo '*/'
  	echo 'import "C"'
-@@ -485,7 +518,7 @@
+@@ -486,7 +519,7 @@
  		$1 != "#define" || $2 ~ /\(/ || $3 == "" {next}
  
  		$2 ~ /^E([ABCD]X|[BIS]P|[SD]I|S|FL)$/ {next}  # 386 registers
@@ -295,7 +295,7 @@ diff -ruN a/golang.org_x_sys@v0.50.0/unix/mkerrors.sh b/golang.org_x_sys@v0.50.0
  		$2 ~ /^(SCM_SRCRT)$/ {next}
  		$2 ~ /^(MAP_FAILED)$/ {next}
  		$2 ~ /^ELF_.*$/ {next}# <asm/elf.h> contains ELF_ARCH, etc.
-@@ -670,7 +703,7 @@
+@@ -672,7 +705,7 @@
  signals=$(
  	echo '#include <signal.h>' | $CC -x c - -E -dM $ccflags |
  	awk '$1=="#define" && $2 ~ /^SIG[A-Z0-9]+$/ { print $2 }' |
@@ -304,7 +304,7 @@ diff -ruN a/golang.org_x_sys@v0.50.0/unix/mkerrors.sh b/golang.org_x_sys@v0.50.0
  	sort
  )
  
-@@ -680,7 +713,7 @@
+@@ -682,7 +715,7 @@
  	sort >_error.grep
  echo '#include <signal.h>' | $CC -x c - -E -dM $ccflags |
  	awk '$1=="#define" && $2 ~ /^SIG[A-Z0-9]+$/ { print "^\t" $2 "[ \t]*=" }' |
@@ -313,7 +313,7 @@ diff -ruN a/golang.org_x_sys@v0.50.0/unix/mkerrors.sh b/golang.org_x_sys@v0.50.0
  	sort >_signal.grep
  
  echo '// mkerrors.sh' "$@"
-@@ -702,6 +735,104 @@
+@@ -704,6 +737,104 @@
  cat _error.out | grep -f _signal.grep | sed 's/=\(.*\)/= syscall.Signal(\1)/'
  echo ')'
  
@@ -418,9 +418,9 @@ diff -ruN a/golang.org_x_sys@v0.50.0/unix/mkerrors.sh b/golang.org_x_sys@v0.50.0
  # Run C program to print error and syscall strings.
  (
  	echo -E "
-diff -ruN a/golang.org_x_sys@v0.50.0/unix/mkpost.go b/golang.org_x_sys@v0.50.0/unix/mkpost.go
---- a/golang.org_x_sys@v0.50.0/unix/mkpost.go
-+++ b/golang.org_x_sys@v0.50.0/unix/mkpost.go
+diff -ruN a/golang.org_x_sys@v0.51.0/unix/mkpost.go b/golang.org_x_sys@v0.51.0/unix/mkpost.go
+--- a/golang.org_x_sys@v0.51.0/unix/mkpost.go
++++ b/golang.org_x_sys@v0.51.0/unix/mkpost.go
 @@ -45,6 +45,19 @@
  		log.Fatal(err)
  	}
@@ -441,9 +441,9 @@ diff -ruN a/golang.org_x_sys@v0.50.0/unix/mkpost.go b/golang.org_x_sys@v0.50.0/u
  	if goos == "aix" {
  		// Replace type of Atim, Mtim and Ctim by Timespec in Stat_t
  		// to avoid having both StTimespec and Timespec.
-diff -ruN a/golang.org_x_sys@v0.50.0/unix/mmap_nomremap.go b/golang.org_x_sys@v0.50.0/unix/mmap_nomremap.go
---- a/golang.org_x_sys@v0.50.0/unix/mmap_nomremap.go
-+++ b/golang.org_x_sys@v0.50.0/unix/mmap_nomremap.go
+diff -ruN a/golang.org_x_sys@v0.51.0/unix/mmap_nomremap.go b/golang.org_x_sys@v0.51.0/unix/mmap_nomremap.go
+--- a/golang.org_x_sys@v0.51.0/unix/mmap_nomremap.go
++++ b/golang.org_x_sys@v0.51.0/unix/mmap_nomremap.go
 @@ -2,7 +2,7 @@
  // Use of this source code is governed by a BSD-style
  // license that can be found in the LICENSE file.
@@ -453,9 +453,9 @@ diff -ruN a/golang.org_x_sys@v0.50.0/unix/mmap_nomremap.go b/golang.org_x_sys@v0
  
  package unix
  
-diff -ruN a/golang.org_x_sys@v0.50.0/unix/mount_radix.go b/golang.org_x_sys@v0.50.0/unix/mount_radix.go
---- a/golang.org_x_sys@v0.50.0/unix/mount_radix.go
-+++ b/golang.org_x_sys@v0.50.0/unix/mount_radix.go
+diff -ruN a/golang.org_x_sys@v0.51.0/unix/mount_radix.go b/golang.org_x_sys@v0.51.0/unix/mount_radix.go
+--- a/golang.org_x_sys@v0.51.0/unix/mount_radix.go
++++ b/golang.org_x_sys@v0.51.0/unix/mount_radix.go
 @@ -0,0 +1,18 @@
 +// Copyright 2026 The Dukovo contributors. All rights reserved.
 +// Use of this source code is governed by a BSD-style
@@ -475,9 +475,9 @@ diff -ruN a/golang.org_x_sys@v0.50.0/unix/mount_radix.go b/golang.org_x_sys@v0.5
 +func Unmount(target string, flags int) error {
 +	return ENOSYS
 +}
-diff -ruN a/golang.org_x_sys@v0.50.0/unix/pagesize_unix.go b/golang.org_x_sys@v0.50.0/unix/pagesize_unix.go
---- a/golang.org_x_sys@v0.50.0/unix/pagesize_unix.go
-+++ b/golang.org_x_sys@v0.50.0/unix/pagesize_unix.go
+diff -ruN a/golang.org_x_sys@v0.51.0/unix/pagesize_unix.go b/golang.org_x_sys@v0.51.0/unix/pagesize_unix.go
+--- a/golang.org_x_sys@v0.51.0/unix/pagesize_unix.go
++++ b/golang.org_x_sys@v0.51.0/unix/pagesize_unix.go
 @@ -2,7 +2,7 @@
  // Use of this source code is governed by a BSD-style
  // license that can be found in the LICENSE file.
@@ -487,9 +487,9 @@ diff -ruN a/golang.org_x_sys@v0.50.0/unix/pagesize_unix.go b/golang.org_x_sys@v0
  
  // For Unix, get the pagesize from the runtime.
  
-diff -ruN a/golang.org_x_sys@v0.50.0/unix/race0.go b/golang.org_x_sys@v0.50.0/unix/race0.go
---- a/golang.org_x_sys@v0.50.0/unix/race0.go
-+++ b/golang.org_x_sys@v0.50.0/unix/race0.go
+diff -ruN a/golang.org_x_sys@v0.51.0/unix/race0.go b/golang.org_x_sys@v0.51.0/unix/race0.go
+--- a/golang.org_x_sys@v0.51.0/unix/race0.go
++++ b/golang.org_x_sys@v0.51.0/unix/race0.go
 @@ -2,7 +2,7 @@
  // Use of this source code is governed by a BSD-style
  // license that can be found in the LICENSE file.
@@ -499,9 +499,9 @@ diff -ruN a/golang.org_x_sys@v0.50.0/unix/race0.go b/golang.org_x_sys@v0.50.0/un
  
  package unix
  
-diff -ruN a/golang.org_x_sys@v0.50.0/unix/readdirent_getdents.go b/golang.org_x_sys@v0.50.0/unix/readdirent_getdents.go
---- a/golang.org_x_sys@v0.50.0/unix/readdirent_getdents.go
-+++ b/golang.org_x_sys@v0.50.0/unix/readdirent_getdents.go
+diff -ruN a/golang.org_x_sys@v0.51.0/unix/readdirent_getdents.go b/golang.org_x_sys@v0.51.0/unix/readdirent_getdents.go
+--- a/golang.org_x_sys@v0.51.0/unix/readdirent_getdents.go
++++ b/golang.org_x_sys@v0.51.0/unix/readdirent_getdents.go
 @@ -2,7 +2,7 @@
  // Use of this source code is governed by a BSD-style
  // license that can be found in the LICENSE file.
@@ -511,9 +511,9 @@ diff -ruN a/golang.org_x_sys@v0.50.0/unix/readdirent_getdents.go b/golang.org_x_
  
  package unix
  
-diff -ruN a/golang.org_x_sys@v0.50.0/unix/readv_unix.go b/golang.org_x_sys@v0.50.0/unix/readv_unix.go
---- a/golang.org_x_sys@v0.50.0/unix/readv_unix.go
-+++ b/golang.org_x_sys@v0.50.0/unix/readv_unix.go
+diff -ruN a/golang.org_x_sys@v0.51.0/unix/readv_unix.go b/golang.org_x_sys@v0.51.0/unix/readv_unix.go
+--- a/golang.org_x_sys@v0.51.0/unix/readv_unix.go
++++ b/golang.org_x_sys@v0.51.0/unix/readv_unix.go
 @@ -2,7 +2,7 @@
  // Use of this source code is governed by a BSD-style
  // license that can be found in the LICENSE file.
@@ -523,9 +523,9 @@ diff -ruN a/golang.org_x_sys@v0.50.0/unix/readv_unix.go b/golang.org_x_sys@v0.50
  
  package unix
  
-diff -ruN a/golang.org_x_sys@v0.50.0/unix/sockcmsg_unix.go b/golang.org_x_sys@v0.50.0/unix/sockcmsg_unix.go
---- a/golang.org_x_sys@v0.50.0/unix/sockcmsg_unix.go
-+++ b/golang.org_x_sys@v0.50.0/unix/sockcmsg_unix.go
+diff -ruN a/golang.org_x_sys@v0.51.0/unix/sockcmsg_unix.go b/golang.org_x_sys@v0.51.0/unix/sockcmsg_unix.go
+--- a/golang.org_x_sys@v0.51.0/unix/sockcmsg_unix.go
++++ b/golang.org_x_sys@v0.51.0/unix/sockcmsg_unix.go
 @@ -2,7 +2,7 @@
  // Use of this source code is governed by a BSD-style
  // license that can be found in the LICENSE file.
@@ -535,9 +535,9 @@ diff -ruN a/golang.org_x_sys@v0.50.0/unix/sockcmsg_unix.go b/golang.org_x_sys@v0
  
  // Socket control messages
  
-diff -ruN a/golang.org_x_sys@v0.50.0/unix/sockcmsg_unix_other.go b/golang.org_x_sys@v0.50.0/unix/sockcmsg_unix_other.go
---- a/golang.org_x_sys@v0.50.0/unix/sockcmsg_unix_other.go
-+++ b/golang.org_x_sys@v0.50.0/unix/sockcmsg_unix_other.go
+diff -ruN a/golang.org_x_sys@v0.51.0/unix/sockcmsg_unix_other.go b/golang.org_x_sys@v0.51.0/unix/sockcmsg_unix_other.go
+--- a/golang.org_x_sys@v0.51.0/unix/sockcmsg_unix_other.go
++++ b/golang.org_x_sys@v0.51.0/unix/sockcmsg_unix_other.go
 @@ -2,7 +2,7 @@
  // Use of this source code is governed by a BSD-style
  // license that can be found in the LICENSE file.
@@ -547,9 +547,9 @@ diff -ruN a/golang.org_x_sys@v0.50.0/unix/sockcmsg_unix_other.go b/golang.org_x_
  
  package unix
  
-diff -ruN a/golang.org_x_sys@v0.50.0/unix/syscall.go b/golang.org_x_sys@v0.50.0/unix/syscall.go
---- a/golang.org_x_sys@v0.50.0/unix/syscall.go
-+++ b/golang.org_x_sys@v0.50.0/unix/syscall.go
+diff -ruN a/golang.org_x_sys@v0.51.0/unix/syscall.go b/golang.org_x_sys@v0.51.0/unix/syscall.go
+--- a/golang.org_x_sys@v0.51.0/unix/syscall.go
++++ b/golang.org_x_sys@v0.51.0/unix/syscall.go
 @@ -2,7 +2,7 @@
  // Use of this source code is governed by a BSD-style
  // license that can be found in the LICENSE file.
@@ -559,9 +559,9 @@ diff -ruN a/golang.org_x_sys@v0.50.0/unix/syscall.go b/golang.org_x_sys@v0.50.0/
  
  // Package unix contains an interface to the low-level operating system
  // primitives. OS details vary depending on the underlying system, and
-diff -ruN a/golang.org_x_sys@v0.50.0/unix/syscall_radix.go b/golang.org_x_sys@v0.50.0/unix/syscall_radix.go
---- a/golang.org_x_sys@v0.50.0/unix/syscall_radix.go
-+++ b/golang.org_x_sys@v0.50.0/unix/syscall_radix.go
+diff -ruN a/golang.org_x_sys@v0.51.0/unix/syscall_radix.go b/golang.org_x_sys@v0.51.0/unix/syscall_radix.go
+--- a/golang.org_x_sys@v0.51.0/unix/syscall_radix.go
++++ b/golang.org_x_sys@v0.51.0/unix/syscall_radix.go
 @@ -0,0 +1,734 @@
 +// Copyright 2026 The Dukovo contributors. All rights reserved.
 +// Use of this source code is governed by a BSD-style
@@ -1297,9 +1297,9 @@ diff -ruN a/golang.org_x_sys@v0.50.0/unix/syscall_radix.go b/golang.org_x_sys@v0
 +//sys	Unlink(path string) (err error)
 +//sys	Unlinkat(dirfd int, path string, flags int) (err error)
 +//sys	write(fd int, p []byte) (n int, err error)
-diff -ruN a/golang.org_x_sys@v0.50.0/unix/syscall_radix_amd64.go b/golang.org_x_sys@v0.50.0/unix/syscall_radix_amd64.go
---- a/golang.org_x_sys@v0.50.0/unix/syscall_radix_amd64.go
-+++ b/golang.org_x_sys@v0.50.0/unix/syscall_radix_amd64.go
+diff -ruN a/golang.org_x_sys@v0.51.0/unix/syscall_radix_amd64.go b/golang.org_x_sys@v0.51.0/unix/syscall_radix_amd64.go
+--- a/golang.org_x_sys@v0.51.0/unix/syscall_radix_amd64.go
++++ b/golang.org_x_sys@v0.51.0/unix/syscall_radix_amd64.go
 @@ -0,0 +1,37 @@
 +// Copyright 2026 The Dukovo contributors. All rights reserved.
 +// Use of this source code is governed by a BSD-style
@@ -1338,9 +1338,9 @@ diff -ruN a/golang.org_x_sys@v0.50.0/unix/syscall_radix_amd64.go b/golang.org_x_
 +func (cmsg *Cmsghdr) SetLen(length int) {
 +	cmsg.Len = uint32(length)
 +}
-diff -ruN a/golang.org_x_sys@v0.50.0/unix/syscall_unix.go b/golang.org_x_sys@v0.50.0/unix/syscall_unix.go
---- a/golang.org_x_sys@v0.50.0/unix/syscall_unix.go
-+++ b/golang.org_x_sys@v0.50.0/unix/syscall_unix.go
+diff -ruN a/golang.org_x_sys@v0.51.0/unix/syscall_unix.go b/golang.org_x_sys@v0.51.0/unix/syscall_unix.go
+--- a/golang.org_x_sys@v0.51.0/unix/syscall_unix.go
++++ b/golang.org_x_sys@v0.51.0/unix/syscall_unix.go
 @@ -2,7 +2,7 @@
  // Use of this source code is governed by a BSD-style
  // license that can be found in the LICENSE file.
@@ -1350,9 +1350,9 @@ diff -ruN a/golang.org_x_sys@v0.50.0/unix/syscall_unix.go b/golang.org_x_sys@v0.
  
  package unix
  
-diff -ruN a/golang.org_x_sys@v0.50.0/unix/timestruct.go b/golang.org_x_sys@v0.50.0/unix/timestruct.go
---- a/golang.org_x_sys@v0.50.0/unix/timestruct.go
-+++ b/golang.org_x_sys@v0.50.0/unix/timestruct.go
+diff -ruN a/golang.org_x_sys@v0.51.0/unix/timestruct.go b/golang.org_x_sys@v0.51.0/unix/timestruct.go
+--- a/golang.org_x_sys@v0.51.0/unix/timestruct.go
++++ b/golang.org_x_sys@v0.51.0/unix/timestruct.go
 @@ -2,7 +2,7 @@
  // Use of this source code is governed by a BSD-style
  // license that can be found in the LICENSE file.
@@ -1362,9 +1362,9 @@ diff -ruN a/golang.org_x_sys@v0.50.0/unix/timestruct.go b/golang.org_x_sys@v0.50
  
  package unix
  
-diff -ruN a/golang.org_x_sys@v0.50.0/unix/types_radix.go b/golang.org_x_sys@v0.50.0/unix/types_radix.go
---- a/golang.org_x_sys@v0.50.0/unix/types_radix.go
-+++ b/golang.org_x_sys@v0.50.0/unix/types_radix.go
+diff -ruN a/golang.org_x_sys@v0.51.0/unix/types_radix.go b/golang.org_x_sys@v0.51.0/unix/types_radix.go
+--- a/golang.org_x_sys@v0.51.0/unix/types_radix.go
++++ b/golang.org_x_sys@v0.51.0/unix/types_radix.go
 @@ -0,0 +1,234 @@
 +// Copyright 2026 The Dukovo contributors. All rights reserved.
 +// Use of this source code is governed by a BSD-style
@@ -1600,9 +1600,9 @@ diff -ruN a/golang.org_x_sys@v0.50.0/unix/types_radix.go b/golang.org_x_sys@v0.5
 +// Uname
 +
 +type Utsname C.struct_utsname
-diff -ruN a/golang.org_x_sys@v0.50.0/unix/zerrors_radix_amd64.go b/golang.org_x_sys@v0.50.0/unix/zerrors_radix_amd64.go
---- a/golang.org_x_sys@v0.50.0/unix/zerrors_radix_amd64.go
-+++ b/golang.org_x_sys@v0.50.0/unix/zerrors_radix_amd64.go
+diff -ruN a/golang.org_x_sys@v0.51.0/unix/zerrors_radix_amd64.go b/golang.org_x_sys@v0.51.0/unix/zerrors_radix_amd64.go
+--- a/golang.org_x_sys@v0.51.0/unix/zerrors_radix_amd64.go
++++ b/golang.org_x_sys@v0.51.0/unix/zerrors_radix_amd64.go
 @@ -0,0 +1,1239 @@
 +// mkerrors.sh
 +// Code generated by the command above; see README.md. DO NOT EDIT.
@@ -2843,9 +2843,9 @@ diff -ruN a/golang.org_x_sys@v0.50.0/unix/zerrors_radix_amd64.go b/golang.org_x_
 +	{30, "SIGPWR", "power failure"},
 +	{31, "SIGSYS", "bad system call"},
 +}
-diff -ruN a/golang.org_x_sys@v0.50.0/unix/zsyscall_radix_amd64.go b/golang.org_x_sys@v0.50.0/unix/zsyscall_radix_amd64.go
---- a/golang.org_x_sys@v0.50.0/unix/zsyscall_radix_amd64.go
-+++ b/golang.org_x_sys@v0.50.0/unix/zsyscall_radix_amd64.go
+diff -ruN a/golang.org_x_sys@v0.51.0/unix/zsyscall_radix_amd64.go b/golang.org_x_sys@v0.51.0/unix/zsyscall_radix_amd64.go
+--- a/golang.org_x_sys@v0.51.0/unix/zsyscall_radix_amd64.go
++++ b/golang.org_x_sys@v0.51.0/unix/zsyscall_radix_amd64.go
 @@ -0,0 +1,2583 @@
 +// go run mksyscall.go -libc -tags radix,amd64 syscall_radix.go syscall_radix_amd64.go
 +// Code generated by the command above; see README.md. DO NOT EDIT.
@@ -5430,9 +5430,9 @@ diff -ruN a/golang.org_x_sys@v0.50.0/unix/zsyscall_radix_amd64.go b/golang.org_x
 +var libc_write_trampoline_addr uintptr
 +
 +//go:cgo_import_dynamic libc_write write "libc.so"
-diff -ruN a/golang.org_x_sys@v0.50.0/unix/zsyscall_radix_amd64.s b/golang.org_x_sys@v0.50.0/unix/zsyscall_radix_amd64.s
---- a/golang.org_x_sys@v0.50.0/unix/zsyscall_radix_amd64.s
-+++ b/golang.org_x_sys@v0.50.0/unix/zsyscall_radix_amd64.s
+diff -ruN a/golang.org_x_sys@v0.51.0/unix/zsyscall_radix_amd64.s b/golang.org_x_sys@v0.51.0/unix/zsyscall_radix_amd64.s
+--- a/golang.org_x_sys@v0.51.0/unix/zsyscall_radix_amd64.s
++++ b/golang.org_x_sys@v0.51.0/unix/zsyscall_radix_amd64.s
 @@ -0,0 +1,744 @@
 +// go run mkasm.go radix amd64
 +// Code generated by the command above; DO NOT EDIT.
@@ -6178,9 +6178,9 @@ diff -ruN a/golang.org_x_sys@v0.50.0/unix/zsyscall_radix_amd64.s b/golang.org_x_
 +	JMP	libc_write(SB)
 +GLOBL	·libc_write_trampoline_addr(SB), RODATA, $8
 +DATA	·libc_write_trampoline_addr(SB)/8, $libc_write_trampoline<>(SB)
-diff -ruN a/golang.org_x_sys@v0.50.0/unix/ztypes_radix_amd64.go b/golang.org_x_sys@v0.50.0/unix/ztypes_radix_amd64.go
---- a/golang.org_x_sys@v0.50.0/unix/ztypes_radix_amd64.go
-+++ b/golang.org_x_sys@v0.50.0/unix/ztypes_radix_amd64.go
+diff -ruN a/golang.org_x_sys@v0.51.0/unix/ztypes_radix_amd64.go b/golang.org_x_sys@v0.51.0/unix/ztypes_radix_amd64.go
+--- a/golang.org_x_sys@v0.51.0/unix/ztypes_radix_amd64.go
++++ b/golang.org_x_sys@v0.51.0/unix/ztypes_radix_amd64.go
 @@ -0,0 +1,320 @@
 +// cgo -godefs types_radix.go | go run mkpost.go
 +// Code generated by the command above; see README.md. DO NOT EDIT.
