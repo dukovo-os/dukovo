@@ -17,7 +17,7 @@ use dukui_driver::command::{self, Button};
 use dukui_driver::keys::chord;
 use dukui_driver::tree::{self, Found};
 use dukui_driver::{Driver, Error};
-use window_protocols::client::{NotSent, TestInput, WindowsSaid};
+use window_protocols::client::{NotSent, TestInput, TreeSaid, WindowsSaid};
 
 use crate::frames::Listener;
 use crate::machine;
@@ -105,7 +105,21 @@ impl Stage {
         // It is several processes: the one that was started holds the screen,
         // and starts those that serve the windows.
         let window_server = machine::running(&machine::ancestor(WINDOW_SERVER)?)?;
-        Ok(Stage { driver, window_server, programs: programs.into(), timed, apps: Vec::new() })
+        let programs = programs.into();
+        let mut stage = Stage { driver, window_server, programs, timed, apps: Vec::new() };
+        stage.send(|input| input.want_trees(false))?;
+        Ok(stage)
+    }
+
+    /// Puts the pointer where no window opens, so that a row does not find it
+    /// where the one before left it: a window that opens under the pointer
+    /// draws more.
+    ///
+    /// # Errors
+    ///
+    /// When the window server is gone.
+    pub fn put_pointer_away(&mut self) -> Result<(), String> {
+        self.point(Place { x: 1.0, y: 1.0 })
     }
 
     /// The window server's processes.
@@ -234,21 +248,14 @@ impl Stage {
     ///
     /// When it shows none in time.
     pub fn find(&mut self, window: u32, role: &str, name: &str) -> Result<Place, String> {
-        let until = Instant::now() + PATIENCE;
-        loop {
-            let tree = self.driver.tree(window, TREE_PATIENCE).map_err(|why| why.to_string())?;
-            if let Some(tree) = tree {
-                let found = tree::find(&tree.json, role, name)?;
-                if let Some((x, y)) = found.first().map(Found::center) {
-                    let (left, top) = tree.at;
-                    return Ok(Place { x: f64::from(left) + x, y: f64::from(top) + y });
-                }
-            }
-            if Instant::now() >= until {
-                return Err(format!("no {role} called {name} came in {PATIENCE:?}"));
-            }
-            std::thread::sleep(LOOK_AGAIN);
-        }
+        let missing = format!("no {role} called {name} came in {PATIENCE:?}");
+        self.look(window, &missing, |tree| {
+            let found = tree::find(&tree.json, role, name)?;
+            Ok(found.first().map(Found::center).map(|(x, y)| {
+                let (left, top) = tree.at;
+                Place { x: f64::from(left) + x, y: f64::from(top) + y }
+            }))
+        })
     }
 
     /// Where `window` is on the desktop.
@@ -257,15 +264,37 @@ impl Stage {
     ///
     /// When its tree does not say.
     pub fn area(&mut self, window: u32) -> Result<Area, String> {
-        let tree = self
-            .driver
-            .tree(window, TREE_PATIENCE)
-            .map_err(|why| why.to_string())?
-            .ok_or("the window has no tree")?;
-        let [_, _, width, height] =
-            tree::root(&tree.json)?.ok_or("the window has no place yet")?.at;
-        let corner = Place { x: f64::from(tree.at.0), y: f64::from(tree.at.1) };
-        Ok(Area { corner, width, height })
+        self.look(window, "the window's tree does not say how large it is", |tree| {
+            Ok(tree::root(&tree.json)?.map(|Found { at: [_, _, width, height], .. }| Area {
+                corner: Place { x: f64::from(tree.at.0), y: f64::from(tree.at.1) },
+                width,
+                height,
+            }))
+        })
+    }
+
+    /// What `read` makes of the tree of `window`, once there is something,
+    /// or else `missing`. The app describes its window only meanwhile: it
+    /// does so for a screen reader, and without one no frame pays for it.
+    fn look<T>(
+        &mut self,
+        window: u32,
+        missing: &str,
+        read: impl Fn(&TreeSaid) -> Result<Option<T>, String>,
+    ) -> Result<T, String> {
+        self.send(|input| input.want_trees(true))?;
+        let until = Instant::now() + PATIENCE;
+        loop {
+            let tree = self.driver.tree(window, TREE_PATIENCE).map_err(|why| why.to_string())?;
+            if let Some(found) = tree.as_ref().map(&read).transpose()?.flatten() {
+                self.send(|input| input.want_trees(false))?;
+                return Ok(found);
+            }
+            if Instant::now() >= until {
+                return Err(missing.to_owned());
+            }
+            std::thread::sleep(LOOK_AGAIN);
+        }
     }
 
     /// Waits for the window that has the keyboard to edit a text.

@@ -25,7 +25,8 @@ pub const TEXT_INPUT_SINCE: u32 = 3;
 /// The version that adds the machine's power.
 pub const POWER_SINCE: u32 = 4;
 
-/// The version that adds two fingers on a touchpad.
+/// The version that adds two fingers on a touchpad, and a test that wants
+/// no trees.
 pub const FINGERS_SINCE: u32 = 5;
 
 /// The farthest one `fingers` request scrolls along an axis, either
@@ -82,6 +83,7 @@ pub static TEST_INPUT: Interface = Interface {
         message_since("delete_around", TEXT_INPUT_SINCE, &[ArgumentType::Uint, ArgumentType::Uint]),
         message_since("power", POWER_SINCE, &[ArgumentType::Uint, ArgumentType::Uint]),
         message_since("fingers", FINGERS_SINCE, &[ArgumentType::Fixed, ArgumentType::Fixed]),
+        message_since("trees", FINGERS_SINCE, &[ArgumentType::Uint]),
     ],
     events: &[
         message(
@@ -150,6 +152,8 @@ pub mod request {
     /// The request `fingers`: the distance right, then down, in
     /// logical pixels.
     pub const FINGERS: u16 = 11;
+    /// The request `trees`: 1 to want the windows' trees and 0 not to.
+    pub const TREES: u16 = 12;
     /// The error `untypable`.
     pub const UNTYPABLE: u32 = 0;
     /// The error `bad_axis`.
@@ -235,6 +239,7 @@ mod tests {
             (request::DELETE_AROUND, "delete_around"),
             (request::POWER, "power"),
             (request::FINGERS, "fingers"),
+            (request::TREES, "trees"),
         ];
         assert_eq!(TEST_INPUT.requests.len(), requests.len());
         for (number, name) in requests {
@@ -271,7 +276,7 @@ mod tests {
     fn each_message_is_of_the_version_that_added_it() {
         assert_eq!(TEST_INPUT.version, FINGERS_SINCE);
         let since = |messages: &[MessageDesc]| messages.iter().map(|m| m.since).collect::<Vec<_>>();
-        assert_eq!(since(TEST_INPUT.requests), [1, 1, 1, 1, 1, 1, 2, 3, 3, 3, 4, 5]);
+        assert_eq!(since(TEST_INPUT.requests), [1, 1, 1, 1, 1, 1, 2, 3, 3, 3, 4, 5, 5]);
         assert_eq!(since(TEST_INPUT.events), [1, 1, 1, 1, 2, 2, 3]);
     }
 

@@ -211,6 +211,19 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
       <arg name="dy" type="fixed"/>
     </request>
 
+    <request name="trees" since="5">
+      <description summary="say whether the trees of windows are wanted">
+        Binding asks the program of each window for its tree, and each
+        program then says what changed of it with every frame, as it
+        does for a screen reader. A test that measures what the programs
+        cost without a reader says so with 0: once no bound test wants
+        the trees, no program is asked for one, unless a reader listens,
+        and the request tree finds none. With 1 the programs are asked
+        again. Another number is the invalid error.
+      </description>
+      <arg name="wanted" type="uint"/>
+    </request>
+
     <event name="window">
       <description summary="a window is there">
         A toplevel window maps, or its app ID or its title changed.

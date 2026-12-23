@@ -41,7 +41,8 @@
 //! ([`Input::Power`]), as sessiond does.
 //!
 //! Version 5 lets a test scroll as two fingers on a touchpad do
-//! ([`Input::Fingers`]).
+//! ([`Input::Fingers`]), and lets one that measures what programs cost
+//! say that it wants no trees, which no program then makes for it.
 //!
 //! The protocol is spoken from the tables of `window-protocols`, with
 //! no code written by a tool.
@@ -110,11 +111,14 @@ enum Change {
     Active(u32),
 }
 
-/// A test's object, and whether it was told of the windows yet.
+/// A test's object.
 #[derive(Debug)]
 struct Bound {
     object: ObjectId,
+    /// Whether it was told of the windows yet.
     told: bool,
+    /// Whether it wants their trees.
+    trees: bool,
 }
 
 /// What windowd keeps for the tests that drive the desktop.
@@ -214,10 +218,10 @@ impl TestInput {
         }
     }
 
-    /// Whether a test is bound, which has the programs asked for their
-    /// trees.
-    pub fn bound(&self) -> bool {
-        !self.objects.is_empty()
+    /// Whether a test is bound that wants the windows' trees, which has the
+    /// programs asked for them.
+    pub fn wants_trees(&self) -> bool {
+        self.objects.iter().any(|bound| bound.trees)
     }
 
     /// Sends `object` the tree of the window `number`, as its program
@@ -498,6 +502,16 @@ impl TestInput {
                 };
                 Some(Input::Fingers { dx, dy })
             }
+            (request::TREES, &[Argument::Uint(wanted)]) => {
+                if wanted > 1 {
+                    invalid(handle, object, c"whether the trees are wanted is 0 or 1");
+                    return;
+                }
+                for bound in self.objects.iter_mut().filter(|bound| bound.object == object) {
+                    bound.trees = wanted == 1;
+                }
+                return;
+            }
             _ => None,
         };
         self.asked.extend(input.map(|input| (object, input)));
@@ -526,14 +540,14 @@ pub fn settle(shell: &mut Shell) {
 }
 
 /// Asks the program of each window described for its tree while a test
-/// is bound, and stops asking when none is.
+/// that wants the trees is bound, and stops asking when none is.
 fn want_trees(shell: &mut Shell) {
     let Shell { test_input, windows, reader, .. } = shell;
-    let bound = test_input.bound();
+    let wanted = test_input.wants_trees();
     for framed in windows.by_use() {
         let listens = reader.listens_to(&framed.window);
         let mut accessible = Accessible::of(&framed.window);
-        accessible.tests = bound && !windows.private(&framed.window);
+        accessible.tests = wanted && !windows.private(&framed.window);
         accessible.want(&test_input.display, listens);
     }
 }
@@ -555,7 +569,7 @@ impl GlobalHandler<Shell> for Global {
         _global: GlobalId,
         object: ObjectId,
     ) -> Arc<dyn ObjectData<Shell>> {
-        shell.test_input.objects.push(Bound { object, told: false });
+        shell.test_input.objects.push(Bound { object, told: false, trees: true });
         want_trees(shell);
         self
     }
@@ -570,7 +584,11 @@ impl ObjectData<Shell> for Global {
         request: Message<ObjectId, OwnedFd>,
     ) -> Option<Arc<dyn ObjectData<Shell>>> {
         let Shell { test_input, windows, .. } = shell;
+        let wanted = test_input.wants_trees();
         test_input.asked(handle, windows, &request);
+        if test_input.wants_trees() != wanted {
+            want_trees(shell);
+        }
         None
     }
 

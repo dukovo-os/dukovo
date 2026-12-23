@@ -506,6 +506,32 @@ fn the_tree_of_a_window_that_described_itself_is_what_its_program_sent() {
 }
 
 #[test]
+fn no_program_makes_a_tree_for_a_test_that_wants_none() {
+    let mut world = World::one_screen();
+    let program = world.describing(7);
+    let tester = start(&mut world);
+    world.ask(&program, |client| client.update(SAVE, None).unwrap());
+    windows_of(&mut world, &tester, 1);
+    send(&mut world, &tester, |driver| driver.input().want_trees(false).unwrap()).unwrap();
+    assert!(!world.wants_tree(&program));
+    assert_eq!(tree_of(&mut world, &tester, 1).unwrap(), None);
+
+    // Another test wants them, as each does until it says so.
+    let other = start(&mut world);
+    assert!(world.wants_tree(&program));
+    send(&mut world, &other, |driver| driver.input().want_trees(false).unwrap()).unwrap();
+    assert!(!world.wants_tree(&program));
+
+    // Wanted again, the tree is waited for as after binding.
+    send(&mut world, &tester, |driver| driver.input().want_trees(true).unwrap()).unwrap();
+    assert!(world.wants_tree(&program));
+    let answered = asks_tree(&tester, 1);
+    turn_until(&mut world, |world| world.desktop.trees_held() == 1);
+    world.ask(&program, |client| client.update(SAVE, None).unwrap());
+    assert!(wait_for(&mut world, &answered).unwrap().is_some());
+}
+
+#[test]
 fn a_number_no_window_has_is_answered_with_none() {
     let mut world = World::one_screen();
     let _program = world.describing(7);

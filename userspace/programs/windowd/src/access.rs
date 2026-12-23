@@ -391,7 +391,7 @@ impl ObjectData<Shell> for Manager {
             object: Some(object.clone()),
             version,
             #[cfg(feature = "test-input")]
-            tests: shell.test_input.bound(),
+            tests: shell.test_input.wants_trees(),
             ..Accessible::default()
         };
         // The program is answered at once, with what is wanted of a

@@ -328,6 +328,20 @@ impl TestInput {
         self.ask(asks::FINGERS, [distance(dx), distance(dy)])
     }
 
+    /// Says whether the test wants the windows' trees, which it does until
+    /// it says so: while no test does, a window's program does not pay for
+    /// describing itself, and [`TestInput::ask_tree`] finds no tree.
+    ///
+    /// # Errors
+    ///
+    /// As [`TestInput::fingers`].
+    pub fn want_trees(&self, wanted: bool) -> Result<(), NotSent> {
+        if version(&self.backend, &self.object) < FINGERS_SINCE {
+            return Err(NotSent::Older);
+        }
+        self.ask(asks::TREES, [Argument::Uint(wanted.into())])
+    }
+
     /// Sends the request `opcode` of version 3 with `args`.
     fn ask_text(
         &self,
