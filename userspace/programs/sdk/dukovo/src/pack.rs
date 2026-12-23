@@ -18,7 +18,7 @@
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
-use app_build::bundle::Kind;
+use app_build::bundle::{Bundle, Kind};
 use app_build::cargo::Profile;
 use app_build::project::Project;
 use app_build::stage::{self, Stage};
@@ -115,7 +115,9 @@ pub fn stage_app(env: &Env, profile: Profile, purpose: For) -> Result<Staged> {
         return Err(Error::new("the project cannot be read"));
     };
     let (builds, kit, program, licenses) = if project.bundle.kind == Kind::Files {
-        let sdk = packages::need(env, &project.bundle.sdk, &[Part::Rust])?;
+        // Read as an app's is, so that one without an SDK is told to name it.
+        let sdk = Bundle::read(&folder)?.sdk;
+        let sdk = packages::need(env, &sdk, &[Part::Rust])?;
         let builds = folder.join("target").join("dukovo");
         (builds, sdk.join(Part::Rust.name()), None, None)
     } else {

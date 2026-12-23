@@ -54,6 +54,25 @@ fn the_same_files_pack_to_the_same_bytes_whatever_their_modes_and_order() {
 }
 
 #[test]
+fn files_without_an_sdk_are_told_to_name_it() {
+    let scratch = scratch("no-sdk");
+    std::fs::write(
+        scratch.0.join("bundle.toml"),
+        "id = \"org.example.fonts\"\nname = \"Fonts\"\nkind = \"files\"\nversion = \"1.0.0\"\n",
+    )
+    .unwrap();
+    let env = Env {
+        say: crate::say::Say::uncolored(crate::say::Form::Quiet),
+        home: crate::home::Home::in_folder(&scratch.0.join("home")),
+        here: scratch.0.clone(),
+        package: None,
+    };
+    let error = stage_app(&env, Profile::Release, For::Pack).unwrap_err();
+    assert!(error.message.ends_with("has no `sdk` line"), "{error}");
+    assert!(error.hint.unwrap().contains("sdk = "));
+}
+
+#[test]
 fn the_time_is_the_environments_or_the_start_of_1980() {
     assert_eq!(epoch(None).unwrap(), EPOCH);
     assert_eq!(epoch(Some("")).unwrap(), EPOCH);

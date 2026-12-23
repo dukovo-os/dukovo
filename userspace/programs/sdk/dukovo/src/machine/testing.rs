@@ -18,10 +18,10 @@ use russh::keys::ssh_key::LineEnding;
 use russh::keys::ssh_key::private::{Ed25519Keypair, KeypairData};
 use russh::keys::{PrivateKey, PublicKey};
 use russh::server::{self, Auth, ChannelOpenHandle, Msg, Session};
-use russh::{Channel, ChannelId, Sig};
+use russh::{Channel, ChannelId};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-use crate::machine::ssh::{Ask, Client, HostKey, Login, Target};
+use crate::machine::ssh::{self, Ask, Client, HostKey, Login, Target};
 
 /// A folder for one test, removed with it.
 pub struct Folder(PathBuf);
@@ -107,7 +107,7 @@ pub struct Faults {
     pub endless_read: bool,
     /// Sends a packet of a length no client takes.
     pub huge_packet: bool,
-    /// Ignores a signal, as sshd(8) of Dukovo does.
+    /// Its commands go on when their input ends.
     pub deaf: bool,
 }
 
@@ -166,12 +166,25 @@ pub const CLIENT_SEED: u8 = 2;
 impl Server {
     pub fn start(root: PathBuf) -> Server {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        Server::serve(listener, root, None)
+        Server::serve(listener, root, None, None)
+    }
+
+    /// One that asks its client `every` so often whether it is there, and
+    /// ends the connection of one that does not answer three times, as
+    /// sshd(8) does.
+    pub fn that_asks(root: PathBuf, every: Duration) -> Server {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        Server::serve(listener, root, None, Some(every))
     }
 
     /// Serves on `listener`, writing what it is asked to run to `log_file`
-    /// too.
-    pub fn serve(listener: TcpListener, root: PathBuf, log_file: Option<PathBuf>) -> Server {
+    /// too, and asking its client `every` so often whether it is there.
+    pub fn serve(
+        listener: TcpListener,
+        root: PathBuf,
+        log_file: Option<PathBuf>,
+        every: Option<Duration>,
+    ) -> Server {
         fs::create_dir_all(&root).unwrap();
         let port = listener.local_addr().unwrap().port();
         listener.set_nonblocking(true).unwrap();
@@ -193,6 +206,8 @@ impl Server {
                     keys: vec![key(HOST_SEED)],
                     auth_rejection_time: Duration::from_millis(1),
                     auth_rejection_time_initial: Some(Duration::from_millis(1)),
+                    keepalive_interval: every,
+                    keepalive_max: 3,
                     ..server::Config::default()
                 });
                 loop {
@@ -201,6 +216,7 @@ impl Server {
                         state: Arc::clone(&shared),
                         channels: HashMap::new(),
                         waiting: HashMap::new(),
+                        running: HashMap::new(),
                     };
                     let config = Arc::clone(&config);
                     tokio::spawn(async move {
@@ -287,6 +303,8 @@ struct Connection {
     channels: HashMap<ChannelId, Channel<Msg>>,
     /// Commands whose input is not all here yet.
     waiting: HashMap<ChannelId, (String, Vec<u8>)>,
+    /// Commands that run until their input ends.
+    running: HashMap<ChannelId, String>,
 }
 
 impl Connection {
@@ -367,6 +385,15 @@ impl server::Handler for Connection {
     ) -> Result<(), Self::Error> {
         session.channel_success(id)?;
         let command = String::from_utf8_lossy(command).into_owned();
+        // The words around a command that Ctrl+C ends are the client's own.
+        let around = format!("{} ", ssh::until_input_ends(&[]));
+        let command = match command.strip_prefix(&around) {
+            None => command,
+            Some(inner) => {
+                self.running.insert(id, inner.to_string());
+                inner.to_string()
+            }
+        };
         // A command that reads its input is answered once that has ended.
         if command.contains("--add-key") {
             self.waiting.insert(id, (command, Vec::new()));
@@ -398,18 +425,11 @@ impl server::Handler for Connection {
             self.state.note(format!("{command} <{}", String::from_utf8_lossy(&input)));
             self.answer(id, &command, session);
         }
-        Ok(())
-    }
-
-    async fn signal(
-        &mut self,
-        id: ChannelId,
-        signal: Sig,
-        session: &mut Session,
-    ) -> Result<(), Self::Error> {
-        self.state.note(format!("signal {signal:?}"));
-        if !locked(&self.state.faults).deaf {
-            finish(id, 143, session);
+        if let Some(command) = self.running.remove(&id) {
+            self.state.note(format!("{command} input ended"));
+            if !locked(&self.state.faults).deaf {
+                finish(id, 143, session);
+            }
         }
         Ok(())
     }
@@ -654,7 +674,9 @@ pub fn script(path: &Path, text: &str) {
 /// | `port-taken` | Refuses the next forwarded port |
 /// | `bad-snapshot` | Ends at the next start from a snapshot |
 /// | `no-ready` | Has a guest whose `machine-ready` fails |
+/// | `no-snapshot` | Keeps no snapshot, as with Windows' hypervisor |
 /// | `status` | Says this run state until it is told to go on |
+/// | `still-full` | Stays in that state when it is told to go on |
 #[cfg(unix)]
 pub struct FakeQemu(pub PathBuf);
 
@@ -758,35 +780,41 @@ fn fake_qemu() {
                 "query-uuid" => json!({"UUID": after("-uuid")[0]}),
                 "query-status" => json!({"status": status.as_deref().unwrap_or("running")}),
                 "cont" => {
-                    let _ = fs::remove_file(dir.join("status"));
+                    if !dir.join("still-full").exists() {
+                        let _ = fs::remove_file(dir.join("status"));
+                    }
                     json!({})
+                }
+                "human-monitor-command"
+                    if monitor.starts_with("savevm") && dir.join("no-snapshot").exists() =>
+                {
+                    json!("Error: State blocked due to dirty memory tracking support\r\n")
                 }
                 "screendump" => {
                     fs::write(arguments["filename"].as_str().unwrap(), "\u{89}PNG").unwrap();
                     json!({})
                 }
                 "human-monitor-command" if monitor.starts_with("hostfwd_add") => {
-                    if fs::remove_file(dir.join("port-taken")).is_ok() {
-                        json!("Could not set up host forwarding rule\r\n")
-                    } else {
-                        let port = monitor.split("127.0.0.1:").nth(1).unwrap();
-                        let port: u16 = port.split("-:").next().unwrap().parse().unwrap();
-                        let listener = TcpListener::bind(("127.0.0.1", port)).unwrap();
-                        let log = dir.join("guest.log");
-                        let server = Server::serve(listener, dir.join("guest"), Some(log));
-                        server.accept(&authorized);
-                        if dir.join("no-ready").exists() {
-                            server.script(
-                                "machine-ready",
-                                Script {
-                                    out: Vec::new(),
-                                    err: b"no desktop".to_vec(),
-                                    code: Some(1),
-                                },
-                            );
+                    let port = monitor.split("127.0.0.1:").nth(1).unwrap();
+                    let port: u16 = port.split("-:").next().unwrap().parse().unwrap();
+                    // Another program may have taken the port since `dukovo`
+                    // found it free, which QEMU says in these words.
+                    let taken = fs::remove_file(dir.join("port-taken")).is_ok();
+                    match TcpListener::bind(("127.0.0.1", port)) {
+                        Ok(listener) if !taken => {
+                            let log = dir.join("guest.log");
+                            let server =
+                                Server::serve(listener, dir.join("guest"), Some(log), None);
+                            server.accept(&authorized);
+                            if dir.join("no-ready").exists() {
+                                let (out, err) = (Vec::new(), b"no desktop".to_vec());
+                                let script = Script { out, err, code: Some(1) };
+                                server.script("machine-ready", script);
+                            }
+                            machines.push(server);
+                            json!("")
                         }
-                        machines.push(server);
-                        json!("")
+                        _ => json!("Could not set up host forwarding rule\r\n"),
                     }
                 }
                 "quit" => {

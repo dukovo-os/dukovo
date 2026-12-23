@@ -120,14 +120,15 @@ fn the_script_runs_the_app_then_each_program_and_ends_the_app() {
     let lines: Vec<&str> = script.lines().collect();
     assert_eq!(
         lines[1],
-        "bundle develop .cache/dukovo/org.example.notes <&3 \
+        "bundle develop .cache/dukovo/org.example.notes \
          >.cache/dukovo/org.example.notes-test/develop.log 2>&1 &"
     );
     assert!(script.contains("DUKOVO_TEST_APP=org.example.notes.dev"), "{script}");
     assert!(
         lines[5].ends_with(
             "'notes-1f' --test-threads 1 -Zunstable-options --report-time --ignored --exact \
-             'counts_there::on_a_dukovo' 'shows_there::on_a_dukovo' '--nocapture' || code=1"
+             'counts_there::on_a_dukovo' 'shows_there::on_a_dukovo' '--nocapture' \
+             & tests=$!; wait $tests || code=1"
         ),
         "{script}"
     );
@@ -135,24 +136,23 @@ fn the_script_runs_the_app_then_each_program_and_ends_the_app() {
     assert_eq!(lines.last(), Some(&"exit $code"));
 }
 
-/// The script is one a shell runs: `bundle` and the programs are stood in
-/// for by scripts of their own.
+/// A shell that runs the script in `folder`, with `bundle` and the program
+/// of the tests, `test`, stood in for by scripts of their own.
 #[cfg(unix)]
-#[test]
-fn a_shell_runs_the_script_and_ends_the_app_with_the_tests() {
+fn shell(folder: &Scratch, test: &str) -> std::process::Command {
     use crate::machine::testing::script as write_script;
 
-    let folder = Scratch::new("test-script");
     let tests = folder.0.join(".cache/dukovo/org.example.counter-test");
     std::fs::create_dir_all(&tests).unwrap();
     std::fs::create_dir_all(folder.0.join("path")).unwrap();
     write_script(
         &folder.0.join("path/bundle"),
-        "echo started >>log\ntrap 'echo stopped >>log; exit 0' TERM\nsleep 30 & wait\n",
+        "trap 'echo stopped >>log; exit 0' TERM\necho started >>log\n\
+         while :; do sleep 0.05; done\n",
     );
     write_script(
         &tests.join("counter-1f"),
-        "while [ ! -s log ]; do sleep 0.01; done\necho \"$DUKOVO_TEST_APP $*\"\n",
+        &format!("while [ ! -s log ]; do sleep 0.01; done\n{test}"),
     );
     let text = script("org.example.counter", &["counter-1f".into()], &["a".into()], &[]);
     let path = format!(
@@ -160,16 +160,44 @@ fn a_shell_runs_the_script_and_ends_the_app_with_the_tests() {
         folder.0.join("path").display(),
         std::env::var("PATH").unwrap_or_default()
     );
-    let ran = std::process::Command::new("sh")
-        .args(["-c", &text])
-        .current_dir(&folder.0)
-        .env("PATH", path)
-        .output()
-        .unwrap();
+    let mut shell = std::process::Command::new("sh");
+    shell.args(["-c", &text]).current_dir(&folder.0).env("PATH", path);
+    shell
+}
+
+#[cfg(unix)]
+#[test]
+fn a_shell_runs_the_script_and_ends_the_app_with_the_tests() {
+    let folder = Scratch::new("test-script");
+    let ran = shell(&folder, "echo \"$DUKOVO_TEST_APP $*\"\n").output().unwrap();
     assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
     let out = String::from_utf8_lossy(&ran.stdout);
     assert!(out.starts_with("org.example.counter.dev --test-threads 1 "), "{out}");
     assert_eq!(folder.text("log"), "started\nstopped\n");
+    let ran = shell(&folder, "exit 101\n").output().unwrap();
+    assert_eq!(ran.status.code(), Some(1), "a test program that failed");
+}
+
+#[cfg(unix)]
+#[test]
+fn ctrl_c_ends_the_tests_and_the_app_on_the_machine() {
+    use std::io::{BufRead as _, BufReader};
+
+    let folder = Scratch::new("test-stopped");
+    let test = "trap 'echo ended >>log; exit 9' TERM\necho on\nwhile :; do sleep 0.05; done\n";
+    let mut shell = shell(&folder, test).stdout(Stdio::piped()).spawn().unwrap();
+    let mut line = String::new();
+    BufReader::new(shell.stdout.take().unwrap()).read_line(&mut line).unwrap();
+    assert_eq!(line, "on\n");
+    // As the shell around it does once Ctrl+C was pressed.
+    let mut kill = std::process::Command::new("sh");
+    let told = kill.args(["-c", "kill \"$0\"", &shell.id().to_string()]).status().unwrap();
+    assert!(told.success());
+    assert_eq!(shell.wait().unwrap().code(), Some(143));
+    let log = folder.text("log");
+    let mut log: Vec<&str> = log.lines().collect();
+    log.sort_unstable();
+    assert_eq!(log, ["ended", "started", "stopped"]);
 }
 
 #[test]
@@ -188,6 +216,17 @@ fn the_summary_says_what_ran_how_long_and_the_slowest() {
 fn given(line: &str) -> Given {
     let line: Vec<String> = line.split_whitespace().map(String::from).collect();
     cli::read(COMMANDS, &line).unwrap().1
+}
+
+#[test]
+fn files_have_nothing_to_test_and_no_sdk_is_fetched_to_say_so() {
+    let folder = Scratch::new("test-files");
+    folder.write(
+        "bundle.toml",
+        "id = \"org.example.fonts\"\nname = \"Fonts\"\nkind = \"files\"\nsdk = \"1.1\"\n",
+    );
+    let why = test(&env(&folder), &given("test")).unwrap_err();
+    assert_eq!(why.message, "a bundle of files has nothing to test");
 }
 
 #[test]

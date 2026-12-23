@@ -5,18 +5,21 @@
 //! in turn, with events between them.
 //!
 //! QEMU serves one client at a time, so a connection is made for what is
-//! asked and dropped again. It listens on a Unix socket in the machine's
-//! folder, on Windows on a port of 127.0.0.1.
+//! asked and dropped again. Who speaks to it can run programs as whoever
+//! started it, and it asks for no password. So it listens on a Unix socket
+//! in the machine's folder, which is its owner's alone, on Windows too: a
+//! port of 127.0.0.1 would serve every account of the computer.
 
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+use std::io::{self, BufRead, BufReader, Read, Write};
 #[cfg(unix)]
-use std::path::PathBuf;
+use std::os::unix::net::UnixStream as Socket;
+use std::path::Path;
 use std::time::Duration;
 
 use app_build::{Context, Error, Result};
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+#[cfg(windows)]
+use socket2::Socket;
 
 /// How long QEMU may take to answer: saving or loading the memory of a
 /// large machine takes a while.
@@ -26,25 +29,29 @@ const LINE_MAX: u64 = 1024 * 1024;
 /// The most events passed over while an answer is waited for.
 const EVENTS_MAX: usize = 1000;
 
-/// Where QMP listens.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Address {
-    /// A Unix socket.
-    #[cfg(unix)]
-    Unix(PathBuf),
-    /// A port of 127.0.0.1.
-    Tcp(u16),
+/// A connection to QEMU's control.
+#[derive(Debug)]
+pub struct Qmp {
+    socket: BufReader<Socket>,
 }
 
-/// A connection to QEMU's control.
-pub struct Qmp {
-    reader: BufReader<Box<dyn Read>>,
-    writer: Box<dyn Write>,
+/// Connects to the Unix socket at `path`.
+#[cfg(unix)]
+fn open(path: &Path) -> io::Result<Socket> {
+    Socket::connect(path)
+}
+
+/// Connects to the Unix socket at `path`, which the standard library cannot
+/// on Windows.
+#[cfg(windows)]
+fn open(path: &Path) -> io::Result<Socket> {
+    let socket = Socket::new(socket2::Domain::UNIX, socket2::Type::STREAM, None)?;
+    socket.connect(&socket2::SockAddr::unix(path)?)?;
+    Ok(socket)
 }
 
 impl Qmp {
-    /// Connects to the QEMU that listens at `address` and greets it.
+    /// Connects to the QEMU that listens at the socket `path` and greets it.
     ///
     /// # Errors
     ///
@@ -52,26 +59,12 @@ impl Qmp {
     // A socket's timeouts fail on Dukovo, where no test machine runs
     // (`check_host`), so nothing connects here.
     #[cfg_attr(unix, allow(clippy::disallowed_methods))]
-    pub fn connect(address: &Address) -> Result<Qmp> {
+    pub fn connect(path: &Path) -> Result<Qmp> {
         let connecting = || "connecting to the test machine's control".to_string();
-        let (reader, writer): (Box<dyn Read>, Box<dyn Write>) = match address {
-            #[cfg(unix)]
-            Address::Unix(path) => {
-                let socket = std::os::unix::net::UnixStream::connect(path).context(connecting)?;
-                socket.set_read_timeout(Some(ANSWER_TIME)).context(connecting)?;
-                socket.set_write_timeout(Some(ANSWER_TIME)).context(connecting)?;
-                (Box::new(socket.try_clone().context(connecting)?), Box::new(socket))
-            }
-            Address::Tcp(port) => {
-                let at = SocketAddr::from((Ipv4Addr::LOCALHOST, *port));
-                let socket =
-                    TcpStream::connect_timeout(&at, Duration::from_secs(5)).context(connecting)?;
-                socket.set_read_timeout(Some(ANSWER_TIME)).context(connecting)?;
-                socket.set_write_timeout(Some(ANSWER_TIME)).context(connecting)?;
-                (Box::new(socket.try_clone().context(connecting)?), Box::new(socket))
-            }
-        };
-        let mut qmp = Qmp { reader: BufReader::new(reader), writer };
+        let socket = open(path).context(connecting)?;
+        socket.set_read_timeout(Some(ANSWER_TIME)).context(connecting)?;
+        socket.set_write_timeout(Some(ANSWER_TIME)).context(connecting)?;
+        let mut qmp = Qmp { socket: BufReader::new(socket) };
         if qmp.read()?.get("QMP").is_none() {
             return Err(Error::new("what listens there is no test machine"));
         }
@@ -82,7 +75,7 @@ impl Qmp {
     fn read(&mut self) -> Result<Value> {
         let reading = || "reading what the test machine's control says".to_string();
         let mut line = Vec::new();
-        Read::by_ref(&mut self.reader)
+        Read::by_ref(&mut self.socket)
             .take(LINE_MAX)
             .read_until(b'\n', &mut line)
             .context(reading)?;
@@ -102,8 +95,9 @@ impl Qmp {
         if arguments.as_object().is_some_and(|fields| !fields.is_empty()) {
             request["arguments"] = arguments.clone();
         }
-        writeln!(self.writer, "{request}")
-            .and_then(|()| self.writer.flush())
+        let socket = self.socket.get_mut();
+        writeln!(socket, "{request}")
+            .and_then(|()| socket.flush())
             .context(|| format!("asking the test machine to {command}"))?;
         for _ in 0..EVENTS_MAX {
             let mut answer = self.read()?;

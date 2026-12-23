@@ -157,13 +157,16 @@ app's name, version and SDK.
 	run your apps from their folders.
 
 *machine start* [*--headless*] [*--memory* _mb_] [*--cpus* _n_] [*--name* _name_]
-	Starts a test machine. *--headless* shows no window.
+	Starts a test machine. *--headless* shows no window, and such a machine
+	ends 10 minutes after its last use.
 
 *machine stop*
-	Stops a test machine.
+	Stops a test machine. Each start takes it up as it was made, so what
+	was written on it is lost, as it is when its window is closed.
 
 *machine reset*
-	Puts a test machine back as it was made.
+	Stops a test machine and throws away its disk and its snapshot. The
+	next start makes both again, which takes as long as the first.
 
 *machine screen* [*--png* _file_]
 	Takes a picture of a test machine's screen.

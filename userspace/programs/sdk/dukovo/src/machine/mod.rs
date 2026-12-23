@@ -45,6 +45,8 @@ const ROOM_LEAST: u64 = 16 * 1024 * 1024;
 /// The longest name of a machine: the folder of a test machine holds it,
 /// and a socket below it.
 const NAME_MAX: usize = 24;
+/// The longest number of an SDK.
+const SDK_MAX: usize = 16;
 
 /// Which machine is meant, and how a test machine starts.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -169,10 +171,15 @@ pub fn has_test_machine(home: &Home, sdk: &str, name: &str) -> bool {
 /// If another `dukovo` uses it, or it cannot be stopped.
 pub fn end_for_a_clean_start(home: &Home, wanted: &Wanted) -> Result<()> {
     let files = files_of(home, &wanted.sdk, wanted.name.as_deref());
-    if files.in_use()? {
+    if !files.folder.is_dir() {
+        return Ok(());
+    }
+    // Held until it has ended, so that no other `dukovo` takes it up on the
+    // way.
+    let Some(_alone) = files.alone()? else {
         return Err(Error::new("the test machine is in use, and tests start it anew")
             .hint("End the other `dukovo run` or `dukovo test` with Ctrl+C first."));
-    }
+    };
     snapshot::stop(&files).map(drop)
 }
 
@@ -292,11 +299,7 @@ fn numbers(version: &str) -> (u32, u32) {
 
 /// That `name` may name a machine: a folder and a key of a file.
 fn check_name(name: &str) -> Result<()> {
-    let fine = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.');
-    if name.len() <= NAME_MAX
-        && name.starts_with(|c: char| c.is_ascii_alphanumeric())
-        && name.chars().all(fine)
-    {
+    if is_plain(name, NAME_MAX) {
         return Ok(());
     }
     Err(Error::new(format!("`{name}` is no name for a machine")).hint(format!(
@@ -305,9 +308,24 @@ fn check_name(name: &str) -> Result<()> {
     )))
 }
 
+/// Whether `name` may be the folder of a test machine, as
+/// [`snapshot::folder_name`] makes it: the SDK's number, and maybe a name.
+fn is_folder_name(name: &str) -> bool {
+    is_plain(name, SDK_MAX + 1 + NAME_MAX)
+}
+
+/// Whether `name` is of at most `most` characters that are safe in a path, a
+/// line and a command.
+fn is_plain(name: &str, most: usize) -> bool {
+    let fine = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.');
+    name.len() <= most
+        && name.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && name.chars().all(fine)
+}
+
 /// That `sdk` is an SDK's number, which names a folder.
 fn check_sdk(sdk: &str) -> Result<()> {
-    if sdk.len() <= 16 && sdk.parse::<sdk_index::Number>().is_ok() {
+    if sdk.len() <= SDK_MAX && sdk.parse::<sdk_index::Number>().is_ok() {
         return Ok(());
     }
     Err(Error::new(format!("`{sdk}` is no SDK's number, which is as `1.1`")))
@@ -394,6 +412,7 @@ fn reach_test_machine(env: &Env, wanted: &Wanted) -> Result<Reached> {
 }
 
 fn start_test_machine(files: &Files, tools: &Tools, asked: &Start, say: Say) -> Result<Reached> {
+    snapshot::end_without_window(files, tools, asked)?;
     let in_use = files.hold()?;
     let client = snapshot::start(files, tools, asked, say)?;
     Ok(Reached { client, name: asked.called(), test: Some((files.clone(), in_use)) })
@@ -604,5 +623,8 @@ mod tests {
         }
         check_sdk("1.10").unwrap();
         check_sdk("1.2-beta.1").unwrap();
+        let longest = snapshot::folder_name("1.2-beta.1", Some(&"n".repeat(NAME_MAX)));
+        assert!(is_folder_name(&longest), "a machine of the longest name is kept and listed");
+        assert!(!is_folder_name("../1.1") && !is_folder_name(""));
     }
 }

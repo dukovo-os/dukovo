@@ -10,6 +10,14 @@
 //! in seconds. The snapshot is made again when what it was made with is no
 //! longer so ([`Made`]). The SDK's image is never written to.
 //!
+//! QEMU keeps no snapshot with every hypervisor: with Windows' it refuses
+//! to. The machine then runs without one, and each start is a boot.
+//!
+//! `running.json` is written as soon as QEMU runs and says when the machine
+//! is ready. One whose `dukovo` was ended before that, as by Ctrl+C at its
+//! first boot, is half made: the next start makes it anew, and until then
+//! its keeper (`machine keep`) ends it.
+//!
 //! | In the folder | What it is |
 //! |---|---|
 //! | `running.json` | The QEMU that runs: [`Running`] |
@@ -19,6 +27,7 @@
 //! | `id_ed25519`, `host_key.pub` | The key that signs in, the key the machine shows |
 //! | `qemu.log`, `console.log` | What QEMU said, what the guest wrote to its serial port |
 //! | `lock`, `inuse`, `used` | Who changes it, who uses it, when it was last used |
+//! | `q` | The socket of QEMU's control |
 //!
 //! When a machine does not come up, `qemu.log` and `console.log` say why.
 
@@ -38,11 +47,11 @@ use serde_json::{Value, json};
 
 use crate::hash::hex;
 use crate::machine::qemu::{self, Accel, Firmware, Spec};
-use crate::machine::qmp::{Address, Qmp};
+use crate::machine::qmp::Qmp;
 use crate::machine::random;
 use crate::machine::ssh::{Ask, Client, HostKey, Login, Target, Unreached};
 use crate::outside;
-use crate::say::{Say, Tone, size_in_words};
+use crate::say::{Say, Tone, printable, size_in_words};
 use crate::times::{self, now};
 
 /// Its memory and processors, unless `--memory` and `--cpus` say others.
@@ -64,15 +73,26 @@ const CONTROL_TIME: Duration = Duration::from_secs(60);
 /// How long a machine that was started from its snapshot, or runs, may take
 /// until SSH answers.
 const BACK_TIME: Duration = Duration::from_secs(60);
+/// How long `machine-ready` rests before it is asked again.
+const READY_PAUSE: Duration = Duration::from_secs(1);
+/// How long QEMU may take to find that the disk it stopped for is full
+/// still.
+const ROOM_TIME: Duration = Duration::from_millis(500);
 /// How often another port is tried when one is taken.
 const PORTS_TRIED: usize = 5;
-/// The longest path of a Unix socket, short of the 104 bytes of macOS.
-#[cfg(unix)]
+/// The longest path of a Unix socket, short of the 104 bytes of macOS and
+/// the 108 of Linux and Windows.
 const SOCKET_PATH_MAX: usize = 100;
-/// How often the lock is tried before a machine is said to be busy.
+/// How often a lock is tried before a machine is said to be busy or in use:
+/// a keeper that looks holds both for a moment, as does a program another
+/// thread is just starting.
 const LOCK_LOOKS: usize = 10;
+/// The time between two of them.
+const LOCK_PAUSE: Duration = Duration::from_millis(20);
 /// How much of `qemu.log` an error repeats.
 const LOG_SAID: usize = 2000;
+/// How much of QEMU's reason for keeping no snapshot is repeated.
+const SAID: usize = 300;
 
 /// The folder of one test machine.
 #[derive(Clone, Debug)]
@@ -165,18 +185,28 @@ impl Files {
         Ok(InUse { files: self.clone(), _file: file })
     }
 
-    /// Whether a `dukovo` holds it, as [`Self::hold`] has it.
+    /// Holds off every other `dukovo` from using it until dropped. None if
+    /// one uses it, as [`Self::hold`] has it.
     ///
     /// # Errors
     ///
     /// If the folder cannot be read.
-    pub fn in_use(&self) -> Result<bool> {
-        if !self.folder.is_dir() {
-            return Ok(false);
+    pub fn alone(&self) -> Result<Option<File>> {
+        for _ in 0..LOCK_LOOKS {
+            if let Some(file) = self.try_lock("inuse")? {
+                return Ok(Some(file));
+            }
+            std::thread::sleep(LOCK_PAUSE);
         }
-        match self.lock_file("inuse")?.try_lock() {
-            Ok(()) => Ok(false),
-            Err(TryLockError::WouldBlock) => Ok(true),
+        Ok(None)
+    }
+
+    /// The lock of the file `name`, held until dropped, if nobody has it.
+    fn try_lock(&self, name: &str) -> Result<Option<File>> {
+        let file = self.lock_file(name)?;
+        match file.try_lock() {
+            Ok(()) => Ok(Some(file)),
+            Err(TryLockError::WouldBlock) => Ok(None),
             Err(TryLockError::Error(why)) => {
                 Err(why).context(|| format!("locking {}", self.folder.display()))
             }
@@ -213,14 +243,18 @@ impl Drop for InUse {
 pub struct Running {
     /// Its process.
     pub pid: u32,
-    /// The port of 127.0.0.1 its SSH is at.
+    /// The port of 127.0.0.1 its SSH is at, 0 until one is forwarded.
     pub port: u16,
-    /// Where its control listens.
-    pub control: Address,
+    /// The socket its control listens on.
+    pub control: PathBuf,
     /// What names this run of it.
     pub uuid: String,
     /// When it started, in seconds since 1970.
     pub started: u64,
+    /// Whether its start came to its end, so that apps can run on it.
+    pub ready: bool,
+    /// The developer key whose apps it runs.
+    pub developer_key: String,
     /// Whether it has no window.
     pub headless: bool,
     /// Its memory in MiB.
@@ -265,7 +299,8 @@ pub struct Tools {
     pub processor: String,
     /// Whether a window can be shown.
     pub display: bool,
-    /// The program that ends a machine without a window that is not used.
+    /// The program that ends a machine that is half made, or has no window
+    /// and is not used.
     pub keeper: Option<PathBuf>,
     /// How long the first boot may take.
     pub boot_time: Duration,
@@ -345,13 +380,15 @@ pub fn start(files: &Files, tools: &Tools, asked: &Start, say: Say) -> Result<Cl
     files.make()?;
     let _lock = files.lock()?;
     if let Some((running, mut control)) = alive(files) {
-        if resume(files, &mut control)? {
+        if running.ready && resume(files, &mut control)? {
             fits(&running, asked)?;
             drop(control);
-            let client = sign_in(files, running.port, BACK_TIME, None)?;
-            awake(&client)?;
-            files.used();
-            return Ok(client);
+            if running.headless && !asked.headless && tools.display {
+                let text =
+                    format!("{} has no window while another `dukovo` uses it", asked.called());
+                say.news(Tone::Notice, "note", &text, &[]);
+            }
+            return taken(files, running, asked);
         }
         quit(files, &running, control)?;
     }
@@ -363,7 +400,7 @@ pub fn start(files: &Files, tools: &Tools, asked: &Start, say: Say) -> Result<Cl
     let made = made_with(tools, asked)?;
     let client = match files.made() {
         Some(kept) if kept == made && files.disk().is_file() => {
-            match boot(files, tools, asked, &made, true) {
+            match boot(files, tools, asked, &made, say) {
                 Ok(client) => client,
                 Err(why) => {
                     say.news(
@@ -372,18 +409,17 @@ pub fn start(files: &Files, tools: &Tools, asked: &Start, say: Say) -> Result<Cl
                         &format!("the snapshot, which is no longer taken up: {why}"),
                         &[],
                     );
-                    boot(files, tools, asked, &made, false)?
+                    fresh_disk(files, tools, asked)?;
+                    boot(files, tools, asked, &made, say)?
                 }
             }
         }
         _ => {
-            say.news(
-                Tone::Notice,
-                "booting",
-                &format!("{} for the first time, which takes a while", asked.called()),
-                &[],
-            );
-            boot(files, tools, asked, &made, false)?
+            let first = if files.disk().is_file() { "" } else { " for the first time" };
+            let text = format!("{}{first}, which takes a while", asked.called());
+            say.news(Tone::Notice, "booting", &text, &[]);
+            fresh_disk(files, tools, asked)?;
+            boot(files, tools, asked, &made, say)?
         }
     };
     let took = began.elapsed().as_secs_f32();
@@ -394,15 +430,44 @@ pub fn start(files: &Files, tools: &Tools, asked: &Start, say: Say) -> Result<Cl
         &[("sdk", json!(asked.sdk)), ("name", json!(asked.name)), ("seconds", json!(took))],
     );
     files.used();
-    if asked.headless
-        && let Some(keeper) = &tools.keeper
-    {
-        watch(keeper, &folder_name(&asked.sdk, asked.name.as_deref()))?;
-    }
     Ok(client)
 }
 
-/// Starts the process that ends the machine of `folder` when it is idle.
+/// The machine that is `running`, signed in to, with its clock set and this
+/// computer's developer key.
+fn taken(files: &Files, mut running: Running, asked: &Start) -> Result<Client> {
+    let client = sign_in(files, running.port, BACK_TIME, None)?;
+    awake(&client)?;
+    if running.developer_key != asked.developer_key {
+        add_key(&client, &asked.developer_key)?;
+        running.developer_key.clone_from(&asked.developer_key);
+        running.note(files)?;
+    }
+    files.used();
+    Ok(client)
+}
+
+/// Ends the machine if it runs without a window and nobody uses it, as one
+/// that `dukovo test` left on, so that the start that is `asked` shows it in
+/// one.
+///
+/// # Errors
+///
+/// If it does not end.
+pub fn end_without_window(files: &Files, tools: &Tools, asked: &Start) -> Result<()> {
+    if asked.headless || !tools.display || !files.folder.is_dir() {
+        return Ok(());
+    }
+    let Some(_alone) = files.alone()? else { return Ok(()) };
+    let _lock = files.lock()?;
+    match alive(files) {
+        Some((running, control)) if running.headless => quit(files, &running, control),
+        _ => Ok(()),
+    }
+}
+
+/// Starts the process that ends the machine of `folder` when it is half made
+/// or idle.
 fn watch(keeper: &Path, folder: &str) -> Result<()> {
     let mut command = Command::new(keeper);
     command
@@ -450,6 +515,13 @@ fn made_with(tools: &Tools, asked: &Start) -> Result<Made> {
     })
 }
 
+impl Running {
+    /// Writes it to the machine's folder.
+    fn note(&self, files: &Files) -> Result<()> {
+        write_json(&files.at("running.json"), self)
+    }
+}
+
 /// The QEMU that runs this machine and answers, with a connection to it. A
 /// note of one that is gone, or whose address now serves another, is no
 /// machine.
@@ -475,7 +547,12 @@ fn resume(files: &Files, control: &mut Qmp) -> Result<bool> {
             control.execute("system_wakeup", &json!({}))?;
             Ok(true)
         }
-        Some("io-error") => Err(full_disk(files)),
+        // Room may have been made since: QEMU writes again what it could not.
+        Some("io-error") => {
+            control.execute("cont", &json!({}))?;
+            std::thread::sleep(ROOM_TIME);
+            if is_full(control)? { Err(full_disk(files)) } else { Ok(true) }
+        }
         _ => Ok(false),
     }
 }
@@ -488,22 +565,24 @@ fn full_disk(files: &Files) -> Error {
     ))
 }
 
+/// Whether QEMU stopped the machine because it cannot write its disk.
+fn is_full(control: &mut Qmp) -> Result<bool> {
+    let status = control.execute("query-status", &json!({}))?;
+    Ok(status.get("status").and_then(Value::as_str) == Some("io-error"))
+}
+
 /// Why the machine does not answer, if that is this computer's full disk.
 #[must_use]
 pub fn stopped_for_room(files: &Files) -> Option<Error> {
     let (_, mut control) = alive(files)?;
-    let status = control.execute("query-status", &json!({})).ok()?;
-    (status.get("status").and_then(Value::as_str) == Some("io-error")).then(|| full_disk(files))
+    is_full(&mut control).ok()?.then(|| full_disk(files))
 }
 
-/// Starts QEMU and signs in: from the snapshot if `restore`, else by a boot
-/// that ends in a new one.
-fn boot(files: &Files, tools: &Tools, asked: &Start, made: &Made, restore: bool) -> Result<Client> {
-    if !restore {
-        fresh_disk(files, tools, asked)?;
-    }
+/// Starts QEMU and signs in: from the snapshot, or on a fresh disk by a boot
+/// that ends in one.
+fn boot(files: &Files, tools: &Tools, asked: &Start, made: &Made, say: Say) -> Result<Client> {
     let uuid = uuid()?;
-    let control = control_address(files, tools)?;
+    let control = control_path(files)?;
     let title = asked.title();
     let args = qemu::args(&Spec {
         title: &title,
@@ -519,29 +598,22 @@ fn boot(files: &Files, tools: &Tools, asked: &Start, made: &Made, restore: bool)
         setup: &files.at("setup.img"),
         console: &files.at("console.log"),
         qmp: &control,
-        restore,
+        restore: files.made().is_some(),
     });
     let mut child = qemu::spawn(&tools.qemu, &args, &files.at("qemu.log"))?;
-    let started = forwarded(files, &mut child, &control).and_then(|port| {
-        let running = Running {
-            pid: child.id(),
-            port,
-            control: control.clone(),
-            uuid,
-            started: now(),
-            headless: asked.headless,
-            memory: made.memory,
-            cpus: made.cpus,
-        };
-        write_json(&files.at("running.json"), &running)?;
-        if restore {
-            let client = sign_in(files, port, BACK_TIME, Some(&mut child))?;
-            awake(&client)?;
-            Ok(client)
-        } else {
-            keep_snapshot(files, tools, asked, made, &control, port, &mut child)
-        }
-    });
+    let running = Running {
+        pid: child.id(),
+        port: 0,
+        control,
+        uuid,
+        started: now(),
+        ready: false,
+        developer_key: asked.developer_key.clone(),
+        headless: asked.headless,
+        memory: made.memory,
+        cpus: made.cpus,
+    };
+    let started = bring_up(files, tools, asked, made, running, &mut child, say);
     if started.is_err() {
         // It may have ended already.
         let _ = child.kill();
@@ -551,32 +623,77 @@ fn boot(files: &Files, tools: &Tools, asked: &Start, made: &Made, restore: bool)
     started
 }
 
-/// Waits for the booting machine, gives it the developer key and keeps the
-/// snapshot.
-fn keep_snapshot(
+/// Signs in to the QEMU that `child` just started, and makes it a machine
+/// that apps run on.
+fn bring_up(
     files: &Files,
     tools: &Tools,
     asked: &Start,
     made: &Made,
-    control: &Address,
-    port: u16,
+    mut running: Running,
     child: &mut Child,
+    say: Say,
 ) -> Result<Client> {
-    let client = sign_in(files, port, tools.boot_time, Some(child))?;
-    let ready = client.capture(&words(&["machine-ready"]), &[], tools.boot_time)?;
-    expect_success("machine-ready", &ready)?;
-    let key = format!("{}\n", asked.developer_key.trim_end());
-    let add = words(&["bundle", "develop", "--add-key"]);
-    let added = client.capture(&add, key.as_bytes(), BACK_TIME)?;
-    expect_success("bundle develop --add-key", &added)?;
-    // The snapshot holds no session.
-    drop(client);
-    let said = Qmp::connect(control)?.monitor(&format!("savevm {}", qemu::SNAPSHOT))?;
-    if !said.is_empty() {
-        return Err(Error::new(format!("the snapshot cannot be kept: {said}")));
+    // Both come first: should this program be ended on the way, the note is
+    // what the machine is found by, and the keeper what ends it.
+    running.note(files)?;
+    if let Some(keeper) = &tools.keeper {
+        watch(keeper, &folder_name(&asked.sdk, asked.name.as_deref()))?;
     }
-    write_json(&files.at("machine.json"), made)?;
-    sign_in(files, port, BACK_TIME, Some(child))
+    running.port = forwarded(files, child, &running.control)?;
+    running.note(files)?;
+    let client = if files.made().is_some() {
+        let client = sign_in(files, running.port, BACK_TIME, Some(child))?;
+        awake(&client)?;
+        client
+    } else {
+        let client = sign_in(files, running.port, tools.boot_time, Some(child))?;
+        wait_for_desktop(&client, tools.boot_time)?;
+        add_key(&client, &asked.developer_key)?;
+        // The snapshot holds no session.
+        drop(client);
+        keep_snapshot(files, made, &running.control, say)?;
+        sign_in(files, running.port, BACK_TIME, Some(child))?
+    };
+    running.ready = true;
+    running.note(files)?;
+    Ok(client)
+}
+
+/// Waits until the machine has all that a developer uses. `machine-ready`
+/// gives up after two minutes, which a computer that emulates the machine
+/// may need more than, so it is asked until `limit` has passed.
+fn wait_for_desktop(client: &Client, limit: Duration) -> Result<()> {
+    let began = Instant::now();
+    loop {
+        let said = client.capture(&words(&["machine-ready"]), &[], limit)?;
+        // It ends with 1 when something was not there yet.
+        if said.code != 1 || began.elapsed() >= limit {
+            return expect_success("machine-ready", &said);
+        }
+        std::thread::sleep(READY_PAUSE);
+    }
+}
+
+/// Has the machine run the apps signed with the developer key `key`.
+fn add_key(client: &Client, key: &str) -> Result<()> {
+    let input = format!("{}\n", key.trim_end());
+    let add = words(&["bundle", "develop", "--add-key"]);
+    let added = client.capture(&add, input.as_bytes(), BACK_TIME)?;
+    expect_success("bundle develop --add-key", &added)
+}
+
+/// Keeps the snapshot, and what it was made with. Where QEMU can keep none,
+/// the machine runs on without.
+fn keep_snapshot(files: &Files, made: &Made, control: &Path, say: Say) -> Result<()> {
+    let said = Qmp::connect(control)?.monitor(&format!("savevm {}", qemu::SNAPSHOT))?;
+    if said.is_empty() {
+        return write_json(&files.at("machine.json"), made);
+    }
+    let why = printable(&said, SAID);
+    let text = format!("QEMU keeps no snapshot of the machine, so each start boots it: {why}");
+    say.news(Tone::Notice, "note", &text, &[]);
+    Ok(())
 }
 
 fn expect_success(command: &str, output: &crate::machine::ssh::Output) -> Result<()> {
@@ -665,22 +782,16 @@ fn key_of(files: &Files) -> Result<PrivateKey> {
     Ok(key)
 }
 
-/// Where QEMU's control is to listen.
-// Windows has no socket in the folder.
-#[cfg_attr(not(unix), allow(unused_variables))]
-fn control_address(files: &Files, tools: &Tools) -> Result<Address> {
-    #[cfg(unix)]
-    if tools.system != "windows" {
-        let path = files.at("q");
-        if path.as_os_str().len() > SOCKET_PATH_MAX {
-            return Err(Error::new(format!("{} is too long a path for a socket", path.display()))
-                .hint("Set DUKOVO_HOME to a folder with a shorter path."));
-        }
-        // A socket a killed QEMU left is in the way of the new one.
-        let _ = fs::remove_file(&path);
-        return Ok(Address::Unix(path));
+/// The socket QEMU's control is to listen on.
+fn control_path(files: &Files) -> Result<PathBuf> {
+    let path = files.at("q");
+    if path.as_os_str().len() > SOCKET_PATH_MAX {
+        return Err(Error::new(format!("{} is too long a path for a socket", path.display()))
+            .hint("Set DUKOVO_HOME to a folder with a shorter path."));
     }
-    Ok(Address::Tcp(free_port()?))
+    // A socket a killed QEMU left is in the way of the new one.
+    let _ = fs::remove_file(&path);
+    Ok(path)
 }
 
 /// A port of 127.0.0.1 that nothing listens on.
@@ -692,13 +803,13 @@ fn free_port() -> Result<u16> {
 
 /// Waits for QEMU's control and forwards a port to the machine's SSH, which
 /// it gives. A port that is taken is changed.
-fn forwarded(files: &Files, child: &mut Child, address: &Address) -> Result<u16> {
+fn forwarded(files: &Files, child: &mut Child, control: &Path) -> Result<u16> {
     let began = Instant::now();
     let mut control = loop {
         if let Some(status) = child.try_wait().context(|| "waiting for QEMU".to_string())? {
             return Err(ended(files, &status.to_string()));
         }
-        match Qmp::connect(address) {
+        match Qmp::connect(control) {
             Ok(control) => break control,
             Err(why) if began.elapsed() > CONTROL_TIME => return Err(why),
             Err(_) => std::thread::sleep(Duration::from_millis(50)),
@@ -748,7 +859,11 @@ fn sign_in(
                     "the test machine does not answer after {} s: {error}",
                     limit.as_secs()
                 ))
-                .hint(format!("{} says what it did.", files.at("console.log").display())));
+                .hint(format!(
+                    "{} says what it did. `dukovo machine stop` ends it, and the next start takes \
+                     it up as it was made.",
+                    files.at("console.log").display()
+                )));
             }
             Err(_) => {}
         }
@@ -785,7 +900,8 @@ fn stop_locked(files: &Files) -> Result<bool> {
 
 /// Ends the QEMU of `running` and waits until its control is gone.
 fn quit(files: &Files, running: &Running, mut control: Qmp) -> Result<()> {
-    control.execute("quit", &json!({}))?;
+    // QEMU may be gone before it answers. Whether it ended is seen below.
+    let _ = control.execute("quit", &json!({}));
     drop(control);
     let began = Instant::now();
     while Qmp::connect(&running.control).is_ok() {
@@ -851,8 +967,10 @@ pub fn remove(files: &Files) -> Result<u64> {
     Ok(freed)
 }
 
-/// Watches the machine, looking every `every`, and ends it once nothing has
-/// used it for `idle`. Returns when that machine runs no more.
+/// Watches the machine, looking every `every`, and ends it if whoever
+/// started it is gone before it was ready, or once nothing has used it for
+/// `idle`. Returns when that machine runs no more, or has a window, which a
+/// person closes.
 ///
 /// # Errors
 ///
@@ -861,20 +979,16 @@ pub fn keep(files: &Files, idle: Duration, every: Duration) -> Result<()> {
     let Some(watched) = files.running() else { return Ok(()) };
     loop {
         std::thread::sleep(every);
-        if files.running().is_none_or(|running| running.uuid != watched.uuid) {
+        // Both are only tried: whoever starts it holds them in turn.
+        let in_use = files.try_lock("inuse")?;
+        let lock = files.try_lock("lock")?;
+        let running = files.running().filter(|running| running.uuid == watched.uuid);
+        let Some(running) = running else { return Ok(()) };
+        if running.ready && !running.headless {
             return Ok(());
         }
-        let in_use = files.lock_file("inuse")?;
-        let lock = files.lock_file("lock")?;
-        // Both are only tried: whoever starts it holds them in turn.
-        let free = |file: &File| match file.try_lock() {
-            Ok(()) => Ok(true),
-            Err(TryLockError::WouldBlock) => Ok(false),
-            Err(TryLockError::Error(why)) => {
-                Err(why).context(|| format!("locking {}", files.folder.display()))
-            }
-        };
-        if free(&in_use)? && free(&lock)? && files.idle_for() >= idle {
+        let left = in_use.is_some() && lock.is_some();
+        if left && (!running.ready || files.idle_for() >= idle) {
             stop_locked(files)?;
             return Ok(());
         }
@@ -918,13 +1032,11 @@ pub enum State {
 #[must_use]
 pub fn state(files: &Files) -> State {
     let Ok(lock) = files.lock_file("lock") else { return State::Stopped };
-    // A keeper that looks holds the lock for a moment, as does a program
-    // another thread is just starting.
     for _ in 0..LOCK_LOOKS {
         match lock.try_lock() {
             Ok(()) if alive(files).is_some() => return State::Running,
             Ok(()) | Err(TryLockError::Error(_)) => return State::Stopped,
-            Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(20)),
+            Err(TryLockError::WouldBlock) => std::thread::sleep(LOCK_PAUSE),
         }
     }
     State::Busy
@@ -952,7 +1064,7 @@ fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
 mod tests {
     use super::*;
     use crate::machine::testing::{FakeQemu, Folder};
-    use crate::say::Form;
+    use crate::say::{Form, hold};
 
     const KEY: &str = "untrusted comment: laptop\nRWKEY\n";
 
@@ -1042,7 +1154,7 @@ mod tests {
         assert!(s.fake.lines("qmp.log").contains(&"human-monitor-command savevm ready".into()));
         assert!(s.files.made().is_some());
         let running = s.files.running().unwrap();
-        assert!(running.headless);
+        assert!(running.headless && running.ready);
         let setup = fs::read(s.files.folder.join("setup.img")).unwrap();
         assert!(setup.starts_with(b"ssh-ed25519 ") && setup.len() == SETUP_SIZE);
         // The keeper is its own process and writes in its own time.
@@ -1127,19 +1239,111 @@ mod tests {
         s.start(&s.asked()).unwrap();
         fs::write(s.files.disk(), vec![0; 5000]).unwrap();
         s.fake.put("status", "io-error");
+        s.fake.put("still-full", "");
         let error = s.start(&s.asked()).err().unwrap();
         assert!(error.message.contains("disk is full"), "{error}");
         assert!(error.hint.unwrap().contains("gives back 5 kB"));
         assert!(stopped_for_room(&s.files).is_some());
+        fs::remove_file(s.folder.path().join("still-full")).unwrap();
+        s.start(&s.asked()).expect("it goes on once there is room");
+    }
+
+    #[test]
+    fn a_qemu_that_keeps_no_snapshot_runs_the_machine_and_boots_it_each_time() {
+        let s = setting("none");
+        s.fake.put("no-snapshot", "");
+        let (client, said) =
+            hold(|| start(&s.files, &s.tools, &s.asked(), Say::uncolored(Form::Lines)).map(drop));
+        client.unwrap();
+        let said = said.join("\n");
+        assert!(said.contains("each start boots it: Error: State blocked"), "{said}");
+        assert!(s.files.made().is_none() && s.files.running().unwrap().ready);
+        s.start(&s.asked()).unwrap();
+        assert_eq!(s.fake.lines("starts").len(), 1, "it is taken as it runs");
+        stop(&s.files).unwrap();
+        s.start(&s.asked()).unwrap();
+        assert!(!s.fake.args(1).contains(&"-loadvm".into()));
+    }
+
+    #[test]
+    fn a_machine_that_is_half_made_is_made_anew() {
+        let s = setting("half");
+        s.start(&s.asked()).unwrap();
+        // As Ctrl+C before the snapshot leaves it.
+        let half = Running { ready: false, port: 0, ..s.files.running().unwrap() };
+        half.note(&s.files).unwrap();
+        fs::remove_file(s.files.at("machine.json")).unwrap();
+        s.start(&s.asked()).unwrap();
+        assert_eq!(s.fake.lines("starts").len(), 2);
+        assert!(!s.fake.args(1).contains(&"-loadvm".into()));
+        let made = s.files.running().unwrap();
+        assert!(made.ready && made.uuid != half.uuid);
+    }
+
+    #[test]
+    fn a_machine_whose_starter_is_gone_is_ended_window_or_not() {
+        let s = setting("gone");
+        s.start(&s.asked()).unwrap();
+        let ready = Running { headless: false, ..s.files.running().unwrap() };
+        ready.note(&s.files).unwrap();
+        keep(&s.files, Duration::ZERO, Duration::from_millis(1)).unwrap();
+        assert_eq!(state(&s.files), State::Running, "a person closes a window");
+        Running { ready: false, ..ready }.note(&s.files).unwrap();
+        // Whoever starts it holds the lock.
+        let starting = s.files.lock().unwrap();
+        let files = s.files.clone();
+        let keeper = std::thread::spawn(move || {
+            keep(&files, IDLE, Duration::from_millis(20)).unwrap();
+        });
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!keeper.is_finished() && s.files.running().is_some());
+        drop(starting);
+        keeper.join().unwrap();
+        assert_eq!(state(&s.files), State::Stopped);
+    }
+
+    #[test]
+    fn a_machine_that_runs_takes_a_developer_key_made_since() {
+        let s = setting("key");
+        s.start(&s.asked()).unwrap();
+        let other = Start { developer_key: "RWOTHER\n".into(), ..s.asked() };
+        s.start(&other).unwrap();
+        s.start(&other).unwrap();
+        assert_eq!(s.fake.lines("starts").len(), 1);
+        let guest = s.guest();
+        assert_eq!(guest[2..4], ["machine-awake", "bundle develop --add-key <RWOTHER\\n"]);
+        assert_eq!(guest[4..], ["machine-awake"], "it is given once");
+    }
+
+    #[test]
+    fn a_machine_without_a_window_is_ended_for_a_start_that_shows_one() {
+        let mut s = setting("window");
+        s.start(&s.asked()).unwrap();
+        let window = Start { headless: false, ..s.asked() };
+        end_without_window(&s.files, &s.tools, &window).unwrap();
+        assert_eq!(state(&s.files), State::Running, "there is no display to show it on");
+        s.tools.display = true;
+        end_without_window(&s.files, &s.tools, &s.asked()).unwrap();
+        let in_use = s.files.hold().unwrap();
+        end_without_window(&s.files, &s.tools, &window).unwrap();
+        assert_eq!(state(&s.files), State::Running, "somebody uses it");
+        drop(in_use);
+        end_without_window(&s.files, &s.tools, &window).unwrap();
+        assert_eq!(state(&s.files), State::Stopped);
+        s.start(&window).unwrap();
+        end_without_window(&s.files, &s.tools, &window).unwrap();
+        assert_eq!(state(&s.files), State::Running, "it has its window");
     }
 
     #[test]
     fn a_guest_that_does_not_get_ready_leaves_no_qemu_behind() {
-        let s = setting("ready");
+        let mut s = setting("ready");
+        s.tools.boot_time = Duration::from_secs(3);
         s.fake.put("no-ready", "");
         let error = s.start(&s.asked()).err().unwrap();
         assert!(error.message.contains("machine-ready"), "{error}");
         assert!(error.message.contains("no desktop"), "{error}");
+        assert!(s.guest().len() > 1, "it is asked again until the time is over");
         assert!(s.files.running().is_none() && s.files.made().is_none());
     }
 

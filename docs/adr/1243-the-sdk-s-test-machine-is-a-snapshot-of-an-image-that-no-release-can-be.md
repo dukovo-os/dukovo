@@ -29,7 +29,11 @@ or by an update, and nothing of it may find its way into one.
 - **It boots once.** `machine-ready` waits until the desktop has drawn its
   first picture and sshd, bundled and authd answer. `dukovo` then has QEMU
   keep a snapshot of the whole machine, memory and disk, and each later
-  start takes that up, in at most 5 seconds with KVM.
+  start takes that up, in at most 5 seconds with KVM. QEMU can keep none
+  with Windows' hypervisor, so there each start is a boot.
+- **QEMU's control is a socket in the machine's folder, never a port.** Who
+  speaks to it can run programs as the developer, and it asks for no
+  password. Windows has such sockets too.
 - **`machine-awake SECONDS SEED` brings a machine taken up into the
   present.** It sets the clock and gives the kernel 32 random bytes. The
   kernel has seeded itself by then where the hypervisor has a VM Generation
