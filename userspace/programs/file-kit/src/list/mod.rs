@@ -38,14 +38,21 @@
 //! Rows that are not as the disk has them come from [`reader`]; rows in a
 //! wrong place from [`order`](crate::order).
 
+mod by_docd;
 mod changes;
+mod counting;
 mod fitting;
 mod item;
+mod line;
+mod looking;
 mod news;
 mod reader;
+#[cfg(test)]
+mod reader_tests;
 mod rows;
+mod watching;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -53,15 +60,17 @@ use dukui::{Commands, Component, Cx, DateTime, Keys, Sorted, Subscription, Visib
 use file_work::said::Why;
 
 use crate::Language;
+use crate::drives::Room;
 use crate::names::Name;
 use crate::order::{Group, Order, Rank, Ranking};
-use crate::work::Docd;
+use crate::work::{Docd, Failure};
 
+pub use counting::inside;
 use fitting::Pattern;
-pub use item::{Facts, InTrash, Inside, Item, Leads, May, There, What};
+pub use item::{Access, Facts, InTrash, Inside, Item, Leads, May, There, What};
+use line::Line;
 pub use news::News;
 use news::Told;
-use reader::Line;
 use rows::Rows;
 
 /// The most changed rows that are put in their places at once. More are
@@ -96,6 +105,9 @@ pub enum Phase {
     NotAFolder,
     /// It could not be read, for this reason.
     Trouble(Why),
+    /// docd, which was to say what is in it, did not, for this reason
+    /// ([`words::refused`](crate::work::words::refused)).
+    Refused(Failure),
 }
 
 /// How many rows there are, and what they hold.
@@ -168,10 +180,14 @@ pub struct Folder {
     /// How many of the shown rows have a size that is not known yet.
     uncounted: usize,
     facts: Option<(usize, usize)>,
+    may: May,
+    room: Option<Room>,
     /// The rows that are being deleted for good, each with its job.
     deleting: HashMap<Name, Option<u64>>,
-    /// Rows the window took out before the disk said that they are gone.
-    left: HashSet<Name>,
+    /// Rows the window took out before the thread said that they are gone,
+    /// each with the turn it was in: whatever was seen before says nothing
+    /// about them.
+    left: HashMap<Name, u64>,
     expected: Vec<Name>,
 }
 
@@ -210,8 +226,10 @@ impl Folder {
             hidden_count: 0,
             uncounted: 0,
             facts: None,
+            may: May { open: true, change: true },
+            room: None,
             deleting: HashMap::new(),
-            left: HashSet::new(),
+            left: HashMap::new(),
             expected: Vec::new(),
         }
     }
@@ -231,7 +249,7 @@ impl Folder {
     pub fn news<C: Commands>(&self, make: impl Fn(News) -> C + 'static) -> Subscription<C> {
         let (line, source) = (Arc::clone(&self.line), self.source.clone());
         dukui::subscription::stream(("file-kit.folder", self.number), move || {
-            reader::start(&line, source.clone())
+            line::start(&line, source.clone())
         })
         .map(make)
     }
@@ -239,11 +257,13 @@ impl Folder {
     /// Takes in what was found.
     pub fn hear<T: Component>(&mut self, news: News, cx: &mut Cx<T>) -> Heard {
         let mut heard = Heard::default();
-        match &*news.0 {
-            Told::Rows(changes) => self.change(changes, &mut heard, cx),
-            Told::Whole(items) => self.replace(items, &mut heard, cx),
+        let News(told) = news;
+        match &*told {
+            Told::Rows { turn, changes } => self.change(*turn, changes, &mut heard, cx),
+            Told::Only(names) => self.leave_only(names, &mut heard, cx),
             Told::Inside(inside) => self.fill_in(inside, cx),
             Told::Phase(phase) => self.phase = phase.clone(),
+            Told::About(may, room) => (self.may, self.room) = (*may, *room),
             Told::Facts(there, of) => self.facts = (there < of).then_some((*there, *of)),
         }
         heard
@@ -253,6 +273,19 @@ impl Folder {
     #[must_use]
     pub fn phase(&self) -> &Phase {
         &self.phase
+    }
+
+    /// What the person may do in the folder itself: look into it, and make,
+    /// rename and take away what is in it. Everything until it is known.
+    #[must_use]
+    pub fn may(&self) -> May {
+        self.may
+    }
+
+    /// The room on the drive the folder is on, once that is known.
+    #[must_use]
+    pub fn room(&self) -> Option<Room> {
+        self.room
     }
 
     /// How far the facts are that the order waits for, from 0 to 1: a thin
@@ -358,7 +391,7 @@ impl Folder {
 
     /// Reads the folder again, also after [`stop`](Folder::stop).
     pub fn read_again(&mut self) {
-        if matches!(self.phase, Phase::Stopped | Phase::Trouble(_) | Phase::Closed { .. }) {
+        if !matches!(self.phase, Phase::Ready | Phase::Waiting) {
             self.phase = Phase::Reading;
         }
         self.line.read_again();

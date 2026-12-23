@@ -25,7 +25,7 @@ mod widget;
 
 pub use make::{
     Collector, ContextMenu, Entry, IntoEntries, Menu, MenuBar, MenuCommand, Specs, StandardMenu,
-    check_item, item, radio_items, separator, submenu, submenu_of,
+    check_item, icon_row, item, radio_item, radio_items, separator, submenu, submenu_of,
 };
 pub use opener::{IntoMenuSource, PopupButton, menu_button, split_button};
 // The standard menus are written with their module, `menu::file![]`:
@@ -35,7 +35,9 @@ pub use crate::{
     __menu_view as view, __menu_window as window,
 };
 
-pub(crate) use opener::{MenuArg, context_menu_of, flat_menu_button, fold_menu_button};
+pub(crate) use opener::{
+    MenuArg, bar_menu_button, context_menu_of, flat_menu_button, fold_menu_button,
+};
 pub(crate) use spec::{Ask, Check, Group, MenuSource, Need, Spec};
 pub(crate) use widget::MENU;
 
@@ -44,3 +46,6 @@ mod tests;
 
 #[cfg(test)]
 mod golden;
+
+#[cfg(all(test, feature = "testing"))]
+mod icon_row_tests;

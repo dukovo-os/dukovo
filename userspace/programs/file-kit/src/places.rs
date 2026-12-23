@@ -15,7 +15,7 @@ use file_work::is_in;
 use crate::names;
 
 /// Where drives are attached.
-const VOLUMES: &str = "/volumes";
+pub(crate) const VOLUMES: &str = "/volumes";
 /// Where the homes are.
 const USERS: &str = "/users";
 
@@ -282,7 +282,7 @@ impl Places {
 }
 
 /// The folder of the drive that `path` is on, if that was plugged in.
-fn drive_of(path: &str) -> Option<&str> {
+pub(crate) fn drive_of(path: &str) -> Option<&str> {
     let rest = path.strip_prefix(VOLUMES)?.strip_prefix('/')?;
     let name = rest.split('/').next().filter(|name| !name.is_empty())?;
     Some(&path[..VOLUMES.len() + 1 + name.len()])

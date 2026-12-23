@@ -386,6 +386,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "atlas"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "dukui",
+ "file-kit",
+ "file-work",
+ "settings-file",
+ "sysapi",
+]
+
+[[package]]
 name = "atomic-waker"
 version = "1.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2236,7 +2247,9 @@ dependencies = [
 name = "file-kit"
 version = "1.0.0-alpha.1"
 dependencies = [
+ "acl",
  "dukui",
+ "file-job",
  "file-work",
  "futures-core",
  "icu_casemap",

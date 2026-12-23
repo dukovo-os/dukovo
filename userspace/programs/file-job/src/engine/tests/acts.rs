@@ -3,6 +3,7 @@
 
 //! Each act once, where nothing goes wrong.
 
+use file_work::plan::{May, Moment, Rights, Whom};
 use file_work::trash::Info;
 
 use super::*;
@@ -126,4 +127,298 @@ fn files_go_from_the_trash_with_what_said_where_they_were() {
     assert_eq!((elsewhere.ended.done, inside("files") > 0), (0, true));
     run(&model, &plan(Act::Empty), &[], Choice::LeaveOut);
     assert_eq!((inside("files"), inside("info")), (0, 1));
+}
+
+#[test]
+fn files_change_names_with_each_other() {
+    let mut computer = computer(1);
+    for (name, text) in [("a", "one"), ("b", "two"), ("c", "three")] {
+        computer.put(&format!("{HOME}/{name}"), file(text));
+    }
+    let model = Model::new(computer);
+    let before = model.now().tree();
+    let at = |name: &str| format!("{HOME}/{name}");
+    let items = [("a", "b"), ("b", "a"), ("c", "d")].map(|(of, to)| Item::going(at(of), at(to)));
+    let came = run(&model, &plan(Act::Rename), &items, Choice::LeaveOut);
+    let now = ["/users/dana/a = two", "/users/dana/b = one", "/users/dana/d = three"];
+    assert_eq!((list(&model, HOME), came.asked()), (now.map(String::from).to_vec(), 0));
+    undo(&model, came.steps);
+    assert_eq!(model.now().tree(), before);
+}
+
+#[test]
+fn a_link_leads_to_the_very_path_and_fat_has_none() {
+    let mut computer = computer(1);
+    computer.put("/users/dana/a", file("one"));
+    let model = Model::new(computer);
+    let items =
+        ["/users/dana/link", "/volumes/STICK/link"].map(|to| Item::going(format!("{HOME}/a"), to));
+    let came = run(&model, &plan(Act::Link), &items, Choice::LeaveOut);
+    assert_eq!(list(&model, HOME), ["/users/dana/a = one", "/users/dana/link -> /users/dana/a"]);
+    let row = Left { path: items[1].path.clone(), to: items[1].to.clone(), why: Why::NoLinks };
+    assert_eq!(came.left, [row]);
+    undo(&model, came.steps);
+    assert_eq!(list(&model, HOME), ["/users/dana/a = one"]);
+}
+
+/// A folder or file made from the menu goes again with an undo only while
+/// nothing is in it.
+#[test]
+fn what_is_new_gets_the_next_free_name_and_goes_while_it_is_empty() {
+    let mut computer = computer(1);
+    computer.put("/system/templates/text.md", file("# Title"));
+    let model = Model::new(computer);
+    let new =
+        |path: &str, to: &str| Item { free: true, ..Item::going(path, format!("{HOME}/{to}")) };
+    let make = |act: Act, items: &[Item]| run(&model, &plan(act), items, Choice::LeaveOut);
+    let folders = make(Act::MakeFolder, &[new("", "New folder"), new("", "New folder")]);
+    let files = [new("", "empty.txt"), new("/system/templates/text.md", "text.md")];
+    let files = make(Act::MakeFile, &files);
+    let all = [
+        "/users/dana/New folder/",
+        "/users/dana/New folder (2)/",
+        "/users/dana/empty.txt = ",
+        "/users/dana/text.md = # Title",
+    ];
+    assert_eq!(list(&model, HOME), all);
+    model.now().put("/users/dana/New folder/mine", file("mine"));
+    model.now().write_new("/users/dana/empty.txt", b"written".to_vec());
+    let left = |came: Came| {
+        let left = came.left.into_iter();
+        left.map(|left| (left.path, left.why)).collect::<Vec<_>>()
+    };
+    assert_eq!(left(undo(&model, folders.steps)), [(format!("{HOME}/New folder"), Why::Changed)]);
+    assert_eq!(left(undo(&model, files.steps)), [(format!("{HOME}/empty.txt"), Why::Changed)]);
+    let stay = [
+        "/users/dana/New folder/",
+        "/users/dana/New folder/mine = mine",
+        "/users/dana/empty.txt = written",
+    ];
+    assert_eq!(list(&model, HOME), stay);
+}
+
+#[test]
+fn what_is_put_back_goes_where_it_was_also_into_a_folder_that_is_gone() {
+    let mut computer = computer(1);
+    for path in ["old/deep/a", "b", "c", "d"] {
+        computer.put(&format!("{HOME}/{path}"), file(path));
+    }
+    computer.put("/volumes/DISK/e", file("e"));
+    let model = Model::new(computer);
+    let paths = [
+        "/users/dana/old/deep/a",
+        "/users/dana/b",
+        "/users/dana/c",
+        "/users/dana/d",
+        "/volumes/DISK/e",
+    ];
+    let came = run(&model, &plan(Act::Trash), &paths.map(Item::new), Choice::LeaveOut);
+    let thrown: Vec<String> = came
+        .steps
+        .iter()
+        .filter_map(|step| match step {
+            Step::Trashed { at, .. } => Some(at.clone()),
+            _ => None,
+        })
+        .collect();
+    let [a, b, c, d, e] = &thrown[..] else { panic!("five in the Trash: {thrown:?}") };
+    {
+        let mut computer = model.now();
+        computer.take("/users/dana/old/deep");
+        computer.take("/users/dana/old");
+        // One came in its place, and of another nothing says where it was.
+        computer.put("/users/dana/b", file("another b"));
+        computer.take(&format!("{}.trashinfo", d.replace("/files/", "/info/")));
+    }
+    let items =
+        [Item::new(a), Item::new(b), Item::going(c, "/shared/c"), Item::new(d), Item::new(e)];
+    let came = run(&model, &plan(Act::PutBack), &items, Choice::KeepBoth);
+    let back = [
+        "/users/dana/b = another b",
+        "/users/dana/b (2) = b",
+        "/users/dana/old/",
+        "/users/dana/old/deep/",
+        "/users/dana/old/deep/a = old/deep/a",
+    ];
+    let home: Vec<_> =
+        list(&model, HOME).into_iter().filter(|line| !line.contains("/.local")).collect();
+    assert_eq!(home, back);
+    assert_eq!(list(&model, SHARED), ["/shared/c = c"]);
+    assert!(model.now().look("/volumes/DISK/e").is_some());
+    assert_eq!(came.left, [Left { path: d.clone(), to: None, why: Why::Missing }]);
+    // Nothing is left that says where what is back was; an undo throws it
+    // away again, and takes the folders away that were made for it.
+    let infos = |model: &Model| {
+        let all = model.now().everything().into_keys();
+        all.filter(|path| path.ends_with(".trashinfo")).count()
+    };
+    assert_eq!(infos(&model), 0);
+    let again = undo(&model, came.steps);
+    assert_eq!((again.left, infos(&model)), (Vec::new(), 4));
+    let home: Vec<_> =
+        list(&model, HOME).into_iter().filter(|line| !line.contains("/.local")).collect();
+    assert_eq!(home, ["/users/dana/b = another b"]);
+}
+
+#[test]
+fn rights_change_inside_too_and_come_back() {
+    let mut computer = computer(1);
+    deep(&mut computer, "/users/dana/ours");
+    computer.put("/volumes/STICK/x", file("x"));
+    let model = Model::new(computer);
+    let rights = |model: &Model| {
+        let paths = ["", "/3", "/far", "/far/b.jpg"].map(|path| format!("/users/dana/ours{path}"));
+        paths.map(|path| {
+            let now = model.now();
+            (now.facts_of(&path).unwrap().mode, now.lists_of(&path).unwrap())
+        })
+    };
+    let before = rights(&model);
+    let act = Act::Rights(Rights {
+        may: vec![(Whom::Person(1001), May::Change), (Whom::Others, May::Nothing)],
+        inside: true,
+        ..Rights::default()
+    });
+    let items =
+        ["/users/dana/ours", "/users/dana/ours/far/link", "/volumes/STICK/x"].map(Item::new);
+    let came = run(&model, &plan(act), &items, Choice::LeaveOut);
+    let now = rights(&model);
+    assert_eq!(now.each_ref().map(|(mode, _)| *mode), [0o670, 0o660, 0o670, 0o660]);
+    assert!(now.iter().all(|(_, lists)| lists.access.is_some()));
+    assert!(now[2].1.inherited.is_some() && now[3].1.inherited.is_none());
+    let left: Vec<_> = came.left.iter().map(|left| left.path.as_str()).collect();
+    assert_eq!(left, ["/users/dana/ours/far/link", "/volumes/STICK/x"]);
+    let back = undo(&model, came.steps);
+    assert_eq!((back.left, rights(&model)), (Vec::new(), before));
+}
+
+/// Asks for more folders, and then for the end.
+struct Looker(Vec<Report>, Vec<Word>);
+
+impl Talk for Looker {
+    fn say(&mut self, report: Report) {
+        self.0.push(report);
+    }
+
+    fn heard(&mut self) -> Option<Word> {
+        None
+    }
+
+    fn hear(&mut self, _: Option<Duration>) -> Option<Word> {
+        Some(if self.1.is_empty() { Word::Stop } else { self.1.remove(0) })
+    }
+
+    fn elapsed(&self) -> Duration {
+        Duration::ZERO
+    }
+}
+
+#[test]
+fn an_administrators_yes_shows_one_folder_and_those_in_it() {
+    let mut computer = computer(1);
+    computer.put("/users/erin/notes/a", file("secret"));
+    computer.put("/users/erin/notes/more/b", file("b"));
+    computer.put("/users/erin/notes/away", What::Link("/users/erin/other".into()));
+    computer.put("/users/erin/other/c", file("c"));
+    let model = Model::new(computer);
+    let look = [
+        "/users/erin/notes/more",
+        "/users/erin/other",
+        "/users/erin/notes/away",
+        "/users/erin/notes/../other",
+    ];
+    let mut looker = Looker(Vec::new(), look.map(|path| Word::Look(path.into())).to_vec());
+    let plan = Plan { as_of: Some(Moment(i64::MAX, 0)), ..plan(Act::Look) };
+    Job::new(&model, &mut looker, &plan).run(&[Item::new("/users/erin/notes")], Vec::new());
+    let said: Vec<String> = looker
+        .0
+        .iter()
+        .filter_map(|report| match report {
+            Report::Folder { path, rows } => {
+                let rows: Vec<_> =
+                    rows.rows.iter().map(|row| format!("{} {}", row.name, row.size)).collect();
+                Some(format!("{path}: {}", rows.join(", ")))
+            }
+            Report::NoFolder { path, why } => Some(format!("{path}: {why:?}")),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        said[..3],
+        [
+            "/users/erin/notes: a 6, away 17, more 1",
+            "/users/erin/notes/more: b 1",
+            "/users/erin/other: Denied",
+        ]
+    );
+    // Neither a link nor two dots lead out of it.
+    assert!(said[3..].iter().all(|said| !said.contains("c 1")), "{said:?}");
+    assert_eq!(said.len(), 5);
+}
+
+#[test]
+fn a_full_drive_holds_the_job_until_there_is_room() {
+    let mut computer = computer(1);
+    computer.put("/users/dana/in/a", file("one that takes some room"));
+    computer.put("/users/dana/in/b", file("another"));
+    let items = [Item::going("/users/dana/in", "/volumes/STICK/in")];
+    let model = Model::new(computer.clone());
+    let whole = run(&model, &plan(Act::Copy), &items, Choice::LeaveOut);
+    let calls = model.now().calls;
+    let copied = list(&model, STICK);
+    let mut held = 0;
+    for at in 1..=calls {
+        computer.trouble = Some((at, Trouble::Fails(libc::ENOSPC)));
+        let model = Model::new(computer.clone());
+        let came = run(&model, &plan(Act::Copy), &items, Choice::LeaveOut);
+        assert_eq!((list(&model, STICK), came.left.len()), (copied.clone(), 0), "at {at}");
+        assert_eq!(came.ended.done, whole.ended.done, "at {at}");
+        held += usize::from(came.held() == [Why::Full]);
+    }
+    assert!(held > 5, "{held} of {calls}");
+}
+
+#[test]
+fn only_an_older_file_is_replaced_if_that_is_the_choice() {
+    let mut computer = computer(1);
+    for (name, ours, theirs) in [("old", 200, 100), ("new", 200, 300), ("same", 200, 200)] {
+        let (from, to) = (format!("{HOME}/{name}"), format!("{SHARED}/{name}"));
+        computer.put(&from, file("ours"));
+        computer.put(&to, file("theirs"));
+        computer.set_modified(&from, Moment(ours, 0));
+        computer.set_modified(&to, Moment(theirs, 0));
+    }
+    let model = Model::new(computer);
+    let item = |name| Item::going(format!("{HOME}/{name}"), format!("{SHARED}/{name}"));
+    let items = ["old", "new", "same"].map(item);
+    let came = run(&model, &plan(Act::Copy), &items, Choice::ReplaceOlder);
+    let now = ["/shared/new = theirs", "/shared/old = ours", "/shared/same = theirs"];
+    assert_eq!((list(&model, SHARED), came.asked()), (now.map(String::from).to_vec(), 1));
+}
+
+/// Both names of a file go, though taking the first away gives the file a
+/// new time; what is neither file, folder nor link stays.
+#[test]
+fn a_file_with_two_names_moves_and_a_special_one_stays() {
+    let mut computer = computer(1);
+    computer.put("/users/dana/in/a", file("one"));
+    computer.add("/users/dana/in/a", "/users/dana/in/b");
+    let before = computer.tree();
+    let items = [Item::going("/users/dana/in", "/volumes/DISK/in")];
+    let model = Model::new(computer.clone());
+    let came = run(&model, &plan(Act::Move), &items, Choice::LeaveOut);
+    let moved = ["/volumes/DISK/in/", "/volumes/DISK/in/a = one", "/volumes/DISK/in/b = one"];
+    assert_eq!(
+        (list(&model, HOME), list(&model, DISK)),
+        (Vec::new(), moved.map(String::from).to_vec())
+    );
+    undo(&model, came.steps);
+    assert_eq!(model.now().tree(), before);
+
+    computer.put("/users/dana/in/socket", What::Special);
+    let model = Model::new(computer);
+    let came = run(&model, &plan(Act::Move), &items, Choice::LeaveOut);
+    assert_eq!(list(&model, HOME), ["/users/dana/in/", "/users/dana/in/socket ?"]);
+    let left: Vec<_> = came.left.iter().map(|left| (left.path.as_str(), &left.why)).collect();
+    assert_eq!(left, [("/users/dana/in/socket", &Why::Special)]);
 }

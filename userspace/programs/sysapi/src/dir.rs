@@ -699,7 +699,13 @@ impl Names {
         Ok(self.read_typed()?.map(|(name, _)| name))
     }
 
-    fn read_typed(&mut self) -> io::Result<Option<(OsString, Option<libc::mode_t>)>> {
+    /// The next name with its type, as [`Dir::typed_entries`] gives them, for
+    /// a caller that shows a large folder while it is read.
+    ///
+    /// # Errors
+    ///
+    /// What [`Names::read`] fails with.
+    pub fn read_typed(&mut self) -> io::Result<Option<(OsString, Option<libc::mode_t>)>> {
         loop {
             // SAFETY: __errno_location gives this thread's errno, which alone
             // tells an error from the end: readdir leaves it as it is there.

@@ -12,20 +12,20 @@ use std::io;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use file_work::ask::{Answer, Ask, Back, Items, Refusal, Row, Say, Trashed, Work};
+use file_work::ask::{Answer, Ask, Back, Items, Row, Say, Trashed, Work};
 use file_work::lines;
 use file_work::said::{Clash, Entry, Group, Left, Why};
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 use tokio::sync::oneshot;
 
 use super::thread::Thread;
-use super::{JobsNews, Step, Told};
+use super::{Failure, JobsNews, Step, Told};
 use crate::bell::Bell;
 
 /// What is given to who asked.
 pub(super) enum Sink {
     Steps(UnboundedSender<Step>),
-    Said(oneshot::Sender<Result<(), Refusal>>),
+    Said(oneshot::Sender<Result<(), Failure>>),
     Clashes(Gathered<Clash>),
     Left(Gathered<Left>),
     Trash(Gathered<Trashed>),
@@ -35,12 +35,12 @@ pub(super) enum Sink {
 }
 
 /// Rows that come in groups, and where they go once all are there.
-pub(super) type Gathered<T> = (Vec<T>, oneshot::Sender<Result<Vec<T>, Refusal>>);
+pub(super) type Gathered<T> = (Vec<T>, oneshot::Sender<Result<Vec<T>, Failure>>);
 
 /// Why a folder was not looked into as an administrator.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum NoLook {
-    Refused(Refusal),
+    Refused(Failure),
     Why(Why),
 }
 
@@ -88,28 +88,28 @@ impl Client {
         Told { answers, dropped: None }
     }
 
-    pub(super) async fn said(&self, say: Say) -> Result<(), Refusal> {
+    pub(super) async fn said(&self, say: Say) -> Result<(), Failure> {
         let (sender, answer) = oneshot::channel();
         self.request(Ask::Say(say), Sink::Said(sender));
-        answer.await.unwrap_or(Err(Refusal::NoService))
+        answer.await.unwrap_or(Err(Failure::NoService))
     }
 
-    pub(super) async fn clashes(&self, job: u64) -> Result<Vec<Clash>, Refusal> {
+    pub(super) async fn clashes(&self, job: u64) -> Result<Vec<Clash>, Failure> {
         let (sender, answer) = oneshot::channel();
         self.request(Ask::Clashes { job }, Sink::Clashes((Vec::new(), sender)));
-        answer.await.unwrap_or(Err(Refusal::NoService))
+        answer.await.unwrap_or(Err(Failure::NoService))
     }
 
-    pub(super) async fn left(&self, job: u64) -> Result<Vec<Left>, Refusal> {
+    pub(super) async fn left(&self, job: u64) -> Result<Vec<Left>, Failure> {
         let (sender, answer) = oneshot::channel();
         self.request(Ask::Left { job }, Sink::Left((Vec::new(), sender)));
-        answer.await.unwrap_or(Err(Refusal::NoService))
+        answer.await.unwrap_or(Err(Failure::NoService))
     }
 
-    pub(super) async fn trash(&self) -> Result<Vec<Trashed>, Refusal> {
+    pub(super) async fn trash(&self) -> Result<Vec<Trashed>, Failure> {
         let (sender, answer) = oneshot::channel();
         self.request(Ask::Trash, Sink::Trash((Vec::new(), sender)));
-        answer.await.unwrap_or(Err(Refusal::NoService))
+        answer.await.unwrap_or(Err(Failure::NoService))
     }
 
     /// What is in `folder`, once an administrator agreed. Letting go of it
@@ -118,7 +118,7 @@ impl Client {
         let (sender, answer) = oneshot::channel();
         let id = self.request(Ask::Look { folder }, Sink::Look(Vec::new(), sender));
         let _dropped = self.dropped(id);
-        answer.await.unwrap_or(Err(NoLook::Refused(Refusal::NoService)))
+        answer.await.unwrap_or(Err(NoLook::Refused(Failure::NoService)))
     }
 
     pub(super) fn jobs(&self) -> Told<JobsNews> {
@@ -147,7 +147,7 @@ impl Client {
                 // Out of threads or descriptors: the next request tries again.
                 Err(_) => {
                     for (_, request) in queue.new.drain(..) {
-                        request.sink.refuse(Refusal::NoService);
+                        request.sink.refuse(Failure::NoService);
                     }
                 }
             }
@@ -242,15 +242,15 @@ impl Sink {
     }
 
     /// Tells who asked that it is not done, and why.
-    pub(super) fn refuse(self, refusal: Refusal) {
+    pub(super) fn refuse(self, failure: Failure) {
         // One who no longer listens has nothing to be told.
         match self {
-            Sink::Steps(to) => drop(to.send(Step::Refused(refusal))),
-            Sink::Said(to) => drop(to.send(Err(refusal))),
-            Sink::Clashes((_, to)) => drop(to.send(Err(refusal))),
-            Sink::Left((_, to)) => drop(to.send(Err(refusal))),
-            Sink::Trash((_, to)) => drop(to.send(Err(refusal))),
-            Sink::Look(_, to) => drop(to.send(Err(NoLook::Refused(refusal)))),
+            Sink::Steps(to) => drop(to.send(Step::Refused(failure))),
+            Sink::Said(to) => drop(to.send(Err(failure))),
+            Sink::Clashes((_, to)) => drop(to.send(Err(failure))),
+            Sink::Left((_, to)) => drop(to.send(Err(failure))),
+            Sink::Trash((_, to)) => drop(to.send(Err(failure))),
+            Sink::Look(_, to) => drop(to.send(Err(NoLook::Refused(failure)))),
             Sink::Jobs(..) | Sink::Back(_) => {}
         }
     }
@@ -259,14 +259,14 @@ impl Sink {
     pub(super) fn lose(self) {
         match self {
             Sink::Steps(to) => drop(to.send(Step::Lost)),
-            sink => sink.refuse(Refusal::NoService),
+            sink => sink.refuse(Failure::NoService),
         }
     }
 
     /// Takes an answer. Gives itself back while more may come.
     pub(super) fn take(self, answer: Answer) -> Option<Sink> {
         match (self, answer) {
-            (sink, Answer::Refused(refusal)) => sink.refuse(refusal),
+            (sink, Answer::Refused(refusal)) => sink.refuse(Failure::Refused(refusal)),
             (Sink::Steps(to), Answer::Job(job)) => {
                 let _ = to.send(Step::Job(job));
                 return Some(Sink::Steps(to));

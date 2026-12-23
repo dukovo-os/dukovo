@@ -92,7 +92,6 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
     fn inside(&self, at: &At<F>, name: &str) -> Option<At<F>> {
         let folder = self.files.enter(&at.folder, name).ok()?;
         let facts = self.files.facts_of(Held::Folder(&folder)).ok()?;
-        let (path, id) = (at.path_of(name), facts.id());
-        Some(Arc::new(Place { folder, path, id, owner: facts.owner, fresh: false }))
+        Some(Arc::new(Place::new(folder, at.path_of(name), &facts)))
     }
 }

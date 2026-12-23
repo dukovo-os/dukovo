@@ -54,9 +54,9 @@ use crate::ledger::{Choice, Ledger, MOST, Shape};
 use crate::present::{Canvas, Commit, Held, LARGEST, PIXEL, Presenter};
 use crate::shell::{PanelPlace, ShellRequest};
 use crate::{
-    Area, Claim, Clipboard, CursorShape, DropEffect, Event, Frame, Hints, Interest, Limits,
-    Placement, Platform, PlatformError, Rect, Role, Shortcut, Size, Spots, TextInputEvent,
-    TextInputState, Why, WindowId, WindowOptions, WindowState,
+    Area, BarRoom, Claim, Clipboard, CursorShape, DropEffect, Event, Frame, FrameAct, FrameState,
+    Hints, Interest, Limits, OverFrame, Placement, Platform, PlatformError, Rect, Role, Shortcut,
+    Size, Spots, TextInputEvent, TextInputState, Why, WindowId, WindowOptions, WindowState,
 };
 
 mod drag;
@@ -102,6 +102,13 @@ struct Screenless {
     limits: Limits,
     above: bool,
     hints: Hints,
+    /// Whether the app asks for a part of the title bar, whether it has
+    /// it, how many rows the bar then has of the window's, and what the app
+    /// draws over the frame.
+    asks_bar: bool,
+    shares_bar: bool,
+    bar_rows: u32,
+    over: OverFrame,
 }
 
 /// A window's frames as the screen has them.
@@ -260,6 +267,11 @@ pub struct Headless {
     /// with `xdg_wm_base` version 3 or later does.
     moves_popups: bool,
 
+    /// The room of the title bars it shares with the apps, if it does.
+    title_bars: Option<BarRoom>,
+    /// What the apps asked for the frames of their windows.
+    frame_acts: Vec<(WindowId, FrameAct)>,
+
     /// The app's drag, while one runs.
     drag: Option<drag::Drag>,
     /// The window with the keyboard, which the app last brought forward.
@@ -322,6 +334,8 @@ impl Headless {
             kept_keys: Vec::new(),
             screen_area: popups::SCREEN,
             moves_popups: true,
+            title_bars: None,
+            frame_acts: Vec::new(),
             drag: None,
             active: None,
             claims: BTreeMap::new(),
@@ -610,6 +624,59 @@ impl Headless {
         self.windows.get(&window).map(|screenless| screenless.hints)
     }
 
+    /// Has the screen share title bars with the room of `bars`, and draw
+    /// its frames under what the apps name, or do neither, as at first.
+    pub fn set_title_bars(&mut self, bars: Option<BarRoom>) {
+        self.title_bars = bars;
+        let windows: Vec<WindowId> = self.windows.keys().copied().collect();
+        for window in windows {
+            self.settle_bar(window);
+        }
+    }
+
+    /// What the window draws over its frame.
+    pub fn over_frame(&self, window: WindowId) -> OverFrame {
+        self.windows.get(&window).map_or_default(|screenless| screenless.over)
+    }
+
+    /// Makes `window` `size`, not counting the rows of a title bar it
+    /// shares, unless it is that already.
+    pub fn set_size(&mut self, window: WindowId, mut size: Size) {
+        let Some(screenless) = self.windows.get(&window) else { return };
+        if screenless.shares_bar {
+            size.height += screenless.bar_rows;
+        }
+        if screenless.size != size {
+            self.configure(window, size);
+        }
+    }
+
+    /// What the apps asked for the frames of their windows, in turn.
+    pub fn frame_acts(&self) -> &[(WindowId, FrameAct)] {
+        &self.frame_acts
+    }
+
+    /// Shares the title bar of `window` if its app asks and the screen
+    /// shares them: the bar's rows are then the window's own top rows, and
+    /// its size is as much higher.
+    fn settle_bar(&mut self, window: WindowId) {
+        let rows = self.title_bars.map_or(0, |bar| bar.height);
+        let shares = self.title_bars.is_some();
+        let Some(screenless) = self.windows.get_mut(&window) else { return };
+        if screenless.role != Role::Toplevel {
+            return;
+        }
+        let shares = shares && screenless.asks_bar;
+        let mut size = screenless.size;
+        match (screenless.shares_bar, shares) {
+            (false, true) => size.height += rows,
+            (true, false) => size.height = size.height.saturating_sub(screenless.bar_rows),
+            _ => {}
+        }
+        (screenless.shares_bar, screenless.bar_rows) = (shares, rows);
+        self.configure(window, size);
+    }
+
     /// Whether the window fills the screen.
     pub fn is_full_screen(&self, window: WindowId) -> bool {
         self.windows.get(&window).is_some_and(|screenless| screenless.before_full.is_some())
@@ -632,6 +699,11 @@ impl Headless {
             active: true,
             above: screenless.above,
             fullscreen: screenless.before_full.is_some(),
+            frame: FrameState {
+                bar: self.title_bars,
+                shared: screenless.shares_bar,
+                goes_on: self.title_bars.is_some(),
+            },
             ..WindowState::default()
         };
         let (size, scale) = (Some(size), self.scale);
@@ -672,6 +744,7 @@ impl Platform for Headless {
             kept_keys: mem::take(&mut self.kept_keys),
             screen_area: self.screen_area,
             moves_popups: self.moves_popups,
+            title_bars: self.title_bars,
             events: VecDeque::from([Event::Connected]),
             ..Headless::with_scale(self.scale)
         };
@@ -739,6 +812,10 @@ impl Platform for Headless {
             limits: options.limits,
             above: options.above,
             hints: options.hints,
+            asks_bar: false,
+            shares_bar: false,
+            bar_rows: 0,
+            over: OverFrame::default(),
         };
         self.windows.insert(window, screenless);
         locked(&self.screen).windows.insert(window, Glass::default());
@@ -817,6 +894,23 @@ impl Platform for Headless {
 
     fn set_hints(&mut self, window: WindowId, hints: Hints) -> Result<(), PlatformError> {
         self.toplevel_mut(window)?.hints = hints;
+        Ok(())
+    }
+
+    fn share_title_bar(&mut self, window: WindowId, share: bool) -> Result<(), PlatformError> {
+        self.toplevel_mut(window)?.asks_bar = share;
+        self.settle_bar(window);
+        Ok(())
+    }
+
+    fn set_over_frame(&mut self, window: WindowId, over: OverFrame) -> Result<(), PlatformError> {
+        self.toplevel_mut(window)?.over = over;
+        Ok(())
+    }
+
+    fn act_on_frame(&mut self, window: WindowId, act: FrameAct) -> Result<(), PlatformError> {
+        self.toplevel_mut(window)?;
+        self.frame_acts.push((window, act));
         Ok(())
     }
 

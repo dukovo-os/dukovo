@@ -123,6 +123,10 @@ pub(crate) struct WindowTree {
     /// Whether what lies behind the window shows where its view draws
     /// nothing, as in a panel of the desktop's.
     clear: bool,
+    /// How far down the window lies over its own frame, in logical pixels:
+    /// its ground starts below, and what the view leaves clear above shows
+    /// the frame.
+    over_frame: f64,
     /// The layers the last paint's lists drew into.
     scroll_layers: Vec<crate::render::ScrollLayer>,
     /// The layers the last paint lifted moving elements into.
@@ -257,6 +261,7 @@ impl WindowTree {
             time: Duration::ZERO,
             layered: false,
             clear: false,
+            over_frame: 0.0,
             scroll_layers: Vec::new(),
             element_layers: Vec::new(),
             surfaces_from: None,
@@ -329,6 +334,36 @@ impl WindowTree {
     /// Has the window draw no ground of its own, before its first paint.
     pub(crate) fn clear_ground(&mut self) {
         self.clear = true;
+    }
+
+    /// Has the window lie over its frame for its first `rows` logical
+    /// pixels.
+    pub(crate) fn set_over_frame(&mut self, rows: f64) {
+        if rows != self.over_frame {
+            self.over_frame = rows;
+            self.draw_anew();
+        }
+    }
+
+    /// How far below `top` the element of the view goes that extends the
+    /// frame's glass (`.extend_glass()`): one as wide as the window that
+    /// starts there, in logical pixels.
+    pub(crate) fn glass_below(&self, top: f64) -> f64 {
+        /// How far two edges that meet may be apart.
+        const MEET: f64 = 0.5;
+        fn bottom(node: &Retained, top: f64, width: f64) -> Option<f64> {
+            let place = node.place;
+            if !node.laid.placed || place.top() > top + MEET || place.width() < width - MEET {
+                return None;
+            }
+            if node.modifiers.glass {
+                return Some(place.bottom());
+            }
+            node.children.iter().find_map(|child| bottom(child, top, width))
+        }
+        let view = self.root.as_ref().and_then(|root| root.children.first());
+        view.and_then(|view| bottom(view, top, self.size.width))
+            .map_or(0.0, |bottom| (bottom - top).max(0.0))
     }
 
     /// Has the window's lists draw their rows into layers of their own,
@@ -533,7 +568,10 @@ impl WindowTree {
         let window = Rect::new(Point::new(0.0, 0.0), self.size);
         let mut painter = Painter::new(&mut scene, window);
         if !self.clear {
-            painter.fill(&window, paint::color(self.env.tokens().color(Token::Background)));
+            let over = self.over_frame.min(window.height());
+            let ground =
+                Rect::new(Point::new(0.0, over), Size::new(window.width(), window.height() - over));
+            painter.fill(&ground, paint::color(self.env.tokens().color(Token::Background)));
         }
         let ring = match (&self.root, self.focus()) {
             (Some(root), Some(path)) if self.ring_shown() => {
@@ -551,6 +589,7 @@ impl WindowTree {
                 layers,
                 elements: Some(&lifting),
                 motion: &self.motion,
+                over_frame: self.over_frame,
             };
             paint::paint_node(&walk, root, &mut painter, Inherited::root(&self.env));
         }

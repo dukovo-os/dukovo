@@ -13,8 +13,12 @@ use file_work::names::Names;
 use file_work::plan::{Moment, Seen};
 use file_work::said::NotKept;
 
+pub use others::{ELSEWHERE, Others};
+
 use crate::files::{Dress, Drive, Facts, Files, Held, Kind, Lists, NewRights, reach};
 use crate::why::error;
+
+mod others;
 
 /// xorshift64*: the same numbers for the same seed.
 #[derive(Clone, Debug)]
@@ -113,6 +117,8 @@ pub enum Trouble {
     /// The power goes: [`Model::cut`] has what is left then, and the job
     /// goes on in its own time.
     Cut,
+    /// Somebody else changes a file or folder, by chance from this number.
+    Others(u64),
 }
 
 #[derive(Clone, Debug)]
@@ -121,6 +127,7 @@ pub struct Computer {
     /// How many calls were made.
     pub calls: u64,
     pub trouble: Option<(u64, Trouble)>,
+    pub others: Others,
     /// Whether that came.
     pub came: bool,
     pub rng: Rng,
@@ -149,6 +156,7 @@ impl Computer {
             disks: Vec::new(),
             calls: 0,
             trouble: None,
+            others: Others::default(),
             came: false,
             rng,
             now: 1000,
@@ -192,6 +200,15 @@ impl Computer {
             return Err(error(libc::EACCES));
         }
         Ok(())
+    }
+
+    /// Whether the person may put something in a folder: nothing can be put
+    /// in one that was taken away while it is held open.
+    fn may_add(&self, folder: Handle) -> io::Result<()> {
+        if self.get(folder)?.links == 0 {
+            return Err(error(libc::ENOENT));
+        }
+        self.may(folder)
     }
 
     fn node(&mut self, what: What) -> Node {
@@ -408,6 +425,13 @@ impl Computer {
         self.save(at.dev).expect("the drive is there");
     }
 
+    /// Gives what is at `path` to another person and group, with `mode`.
+    pub fn give(&mut self, path: &str, owner: (u32, u32), mode: u32) {
+        let at = self.look(path).expect("it is there");
+        self.change(at, |node| (node.owner, node.mode) = (owner, mode)).expect("it is there");
+        self.save(at.dev).expect("the drive is there");
+    }
+
     /// Gives the file at `path` a second name.
     pub fn add(&mut self, path: &str, second: &str) {
         let at = self.look(path).expect("it is there");
@@ -531,10 +555,6 @@ impl Model {
         self.computer.lock().expect("no test panics with it")
     }
 
-    pub fn into_computer(self) -> Computer {
-        self.computer.into_inner().expect("no test panics with it")
-    }
-
     /// Counts a call, and has the trouble come that comes with it.
     fn call(&self) -> io::Result<MutexGuard<'_, Computer>> {
         let mut computer = self.now();
@@ -552,6 +572,7 @@ impl Model {
                 computer.lose_power(source);
                 computer.disks[disk].present = false;
             }
+            Trouble::Others(seed) => computer.changed_by_others(seed),
             Trouble::Cut => {
                 let mut cut = computer.clone();
                 let sources: BTreeSet<_> = cut.disks.iter().map(|disk| disk.source).collect();
@@ -662,7 +683,7 @@ impl Files for Model {
     fn make_folder(&self, folder: &Handle, name: &str, mode: u32) -> io::Result<()> {
         let what = What::Folder(BTreeMap::new());
         self.changing(folder.dev, |computer| {
-            computer.may(*folder)?;
+            computer.may_add(*folder)?;
             computer.make(*folder, name, what, mode).map(|_| ())
         })
     }
@@ -670,7 +691,7 @@ impl Files for Model {
     fn make_link(&self, folder: &Handle, name: &str, target: &str) -> io::Result<()> {
         let what = What::Link(target.to_owned());
         self.changing(folder.dev, |computer| {
-            computer.may(*folder)?;
+            computer.may_add(*folder)?;
             computer.make(*folder, name, what, 0o777).map(|_| ())
         })
     }
@@ -690,7 +711,7 @@ impl Files for Model {
             if at.dev != to.dev {
                 return Err(error(libc::EXDEV));
             }
-            computer.may(*to)?;
+            computer.may_add(*to)?;
             if computer.disk(at.dev)?.kind.fat {
                 return Err(error(libc::EPERM));
             }
@@ -714,7 +735,7 @@ impl Files for Model {
                 return Err(error(libc::EXDEV));
             }
             computer.may(*folder)?;
-            computer.may(*to)?;
+            computer.may_add(*to)?;
             if folder != to {
                 // A folder's own `..` changes.
                 computer.may(at)?;
@@ -739,6 +760,7 @@ impl Files for Model {
     }
 
     fn remove(&self, folder: &Handle, name: &str) -> io::Result<()> {
+        self.now().others_wait();
         self.changing(folder.dev, |computer| {
             let at = computer.find(*folder, name)?.ok_or_else(|| error(libc::ENOENT))?;
             computer.may(*folder)?;
@@ -764,6 +786,7 @@ impl Files for Model {
             if !computer.folder(at)?.is_empty() {
                 return Err(error(libc::ENOTEMPTY));
             }
+            computer.change(at, |node| node.links = 0)?;
             let known = Computer::known(computer.disk(at.dev)?, computer.folder(*folder)?, name);
             let known = known.expect("it was found");
             computer.change_names(*folder, |names| {
@@ -785,7 +808,7 @@ impl Files for Model {
     fn create(&self, folder: &Handle, name: &str, mode: u32) -> io::Result<Handle> {
         let what = What::File(Vec::new());
         self.changing(folder.dev, |computer| {
-            computer.may(*folder)?;
+            computer.may_add(*folder)?;
             computer.make(*folder, name, what, mode)
         })
     }

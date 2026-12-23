@@ -35,7 +35,8 @@ use crate::access_keys::{self, AccessKey};
 use crate::command::{AnyCommand, Commands, Uses, label_message};
 use crate::controls::form::label_of;
 use crate::controls::look::{
-    Face, LookState, Shown, Touch, button_face, control_height, from_start, same_act, underline,
+    Face, LookState, Shown, Touch, at_start, button_face, control_height, from_start, paint_icon,
+    same_act, underline,
 };
 use crate::element::{Act, Element, ElementKind, IntoElement, Kind, MadeAt};
 use crate::i18n::Translations;
@@ -51,6 +52,11 @@ use crate::{Component, Text};
 const PADDING: f64 = 10.0;
 /// The width of the arrow of a menu button.
 const ARROW: f64 = 18.0;
+/// The same room in a command bar, the room between an icon and the label
+/// there, and that for the arrow after them.
+const BAR_PADDING: f64 = 8.0;
+const ICON_GAP: f64 = 5.0;
+const BAR_ARROW: f64 = 13.0;
 /// The side of each of the three dots a fold's button shows, the room
 /// between them, and the room between the button's edge and its dots.
 const DOT: f64 = 3.0;
@@ -534,6 +540,15 @@ impl MenuArg {
         MenuArg(MenuInner::Method(source))
     }
 
+    /// The menu that `spec` opens from another menu, as one of its own.
+    pub(crate) fn of_submenu(spec: &Spec) -> Option<MenuArg> {
+        Some(MenuArg(match spec {
+            Spec::Submenu { items, .. } => MenuInner::Items(Rc::clone(items)),
+            Spec::Lazy { source, .. } => MenuInner::Method(Rc::clone(source)),
+            _ => return None,
+        }))
+    }
+
     fn entries(&self) -> Entries {
         match &self.0 {
             MenuInner::Items(items) => Entries::Items(Rc::clone(items)),
@@ -594,13 +609,27 @@ impl Clone for MenuArg {
     }
 }
 
+/// What a button that opens a menu shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Shape {
+    /// Its label and an arrow on a button's face.
+    Button,
+    /// The same with a face only under the pointer and while its menu is
+    /// open.
+    Flat,
+    /// The same in a command bar, no wider than it has to be, with this icon
+    /// before the label or, when `bare`, in its place.
+    InBar { icon: Option<&'static str>, bare: bool },
+    /// Three dots alone, flat.
+    Dots,
+}
+
 /// A button that opens a menu (section 12).
 pub struct PopupButton<C> {
     label: Text,
     menu: MenuArg,
     split: Option<Act>,
-    flat: bool,
-    dots: bool,
+    shape: Shape,
     /// Where the app's code made it.
     made: MadeAt,
     _commands: PhantomData<fn() -> C>,
@@ -615,11 +644,22 @@ pub(crate) fn flat_menu_button<C>(label: impl Into<Text>, menu: MenuArg) -> Popu
         label: label.into(),
         menu,
         split: None,
-        flat: true,
-        dots: false,
+        shape: Shape::Flat,
         made: MadeAt::here(),
         _commands: PhantomData,
     }
+}
+
+/// A flat button as an entry of a command bar, with `icon` before its label
+/// or, when `bare` and there is one, in its place.
+#[track_caller]
+pub(crate) fn bar_menu_button<C>(
+    label: Text,
+    icon: Option<&'static str>,
+    bare: bool,
+    menu: MenuArg,
+) -> PopupButton<C> {
+    PopupButton { shape: Shape::InBar { icon, bare }, ..flat_menu_button(label, menu) }
 }
 
 /// A flat button that shows three dots, and no arrow, and reads as
@@ -627,7 +667,7 @@ pub(crate) fn flat_menu_button<C>(label: impl Into<Text>, menu: MenuArg) -> Popu
 /// reads as "Earlier places". The dots are drawn, not set in the font,
 /// which may have no ellipsis.
 pub(crate) fn fold_menu_button<C>(label: impl Into<Text>, menu: MenuArg) -> PopupButton<C> {
-    PopupButton { dots: true, ..flat_menu_button(label, menu) }
+    PopupButton { shape: Shape::Dots, ..flat_menu_button(label, menu) }
 }
 
 /// A button labeled `label` that opens `menu`, a [`Menu`] or a method of
@@ -641,8 +681,7 @@ pub fn menu_button<C, M>(
         label: label.into(),
         menu: menu.into_source(),
         split: None,
-        flat: false,
-        dots: false,
+        shape: Shape::Button,
         made: MadeAt::here(),
         _commands: PhantomData,
     }
@@ -661,8 +700,7 @@ where
         label,
         menu: menu.into_source(),
         split: Some(Act::new(Rc::new(command), C::route())),
-        flat: false,
-        dots: false,
+        shape: Shape::Button,
         made: MadeAt::here(),
         _commands: PhantomData,
     }
@@ -672,13 +710,8 @@ impl<C> IntoElement<C> for PopupButton<C> {
     fn into_element(self) -> Element<C> {
         let mut acts = self.menu.offers();
         acts.extend(self.split.clone());
-        let kind = ButtonKind {
-            label: self.label,
-            menu: self.menu,
-            split: self.split,
-            flat: self.flat,
-            dots: self.dots,
-        };
+        let kind =
+            ButtonKind { label: self.label, menu: self.menu, split: self.split, shape: self.shape };
         with_offers(kind, acts).made(self.made)
     }
 }
@@ -688,15 +721,16 @@ struct ButtonKind {
     label: Text,
     menu: MenuArg,
     split: Option<Act>,
-    /// Drawn with no face until the pointer or the open menu gives it one.
-    flat: bool,
-    /// Shows three dots in place of its label, with no arrow.
-    dots: bool,
+    shape: Shape,
 }
 
 impl ElementKind for ButtonKind {
     fn name(&self) -> &'static str {
         if self.split.is_some() { "split_button" } else { "menu_button" }
+    }
+
+    fn tooltip(&self) -> Option<Text> {
+        matches!(self.shape, Shape::InBar { bare: true, .. }).then(|| self.label.clone())
     }
 
     fn command(&self) -> Option<&Act> {
@@ -714,6 +748,8 @@ impl ElementKind for ButtonKind {
             touch: Touch::default(),
             arrow: Touch::default(),
             text: None,
+            icon: None,
+            icon_side: 0.0,
             label: String::new(),
             shown,
             translations: Rc::clone(&cx.env.translations),
@@ -730,6 +766,9 @@ struct ButtonWidget {
     /// The arrow of a split button.
     arrow: Touch,
     text: Option<Arc<Laid>>,
+    /// The icon in a command bar, if the set has it, and how large it is.
+    icon: Option<&'static str>,
+    icon_side: f64,
     label: String,
     shown: Shown,
     translations: Rc<Translations>,
@@ -759,11 +798,12 @@ impl AnyWidget for ButtonWidget {
     fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
         let element: &dyn Any = element;
         let Some(kind) = element.downcast_ref::<ButtonKind>() else { return };
-        let changed = match (&kind.split, &self.kind.split) {
-            (Some(new), Some(old)) => !same_act(new, old),
-            (None, None) => false,
-            _ => true,
-        };
+        let changed = kind.shape != self.kind.shape
+            || match (&kind.split, &self.kind.split) {
+                (Some(new), Some(old)) => !same_act(new, old),
+                (None, None) => false,
+                _ => true,
+            };
         self.kind = kind.clone();
         self.translations = Rc::clone(&cx.env.translations);
         self.label = cx.env.text(&kind.label);
@@ -785,13 +825,25 @@ impl AnyWidget for ButtonWidget {
         if self.label.is_empty() {
             self.label = cx.env().text(&self.kind.label);
         }
-        if self.kind.dots {
+        if self.kind.shape == Shape::Dots {
             let width = 3.0 * DOT + 2.0 * DOT_GAP + 2.0 * DOTS_PADDING;
             self.size = room.fit(Size::new(width, height));
             return self.size;
         }
         let laid = cx.line(&self.label, &TextStyle::body(), None);
-        let width = (laid.size().width + 2.0 * PADDING + ARROW).max(least);
+        let words = laid.size().width;
+        let width = match self.kind.shape {
+            Shape::InBar { icon, bare } => {
+                self.icon = icon.filter(|name| cx.env().icons.get(name).is_some());
+                self.icon_side = cx.icon_size();
+                match self.icon {
+                    Some(_) if bare => 2.0 * BAR_PADDING + self.icon_side + BAR_ARROW,
+                    Some(_) => 2.0 * BAR_PADDING + self.icon_side + ICON_GAP + words + BAR_ARROW,
+                    None => 2.0 * BAR_PADDING + words + BAR_ARROW,
+                }
+            }
+            _ => (words + 2.0 * PADDING + ARROW).max(least),
+        };
         self.text = Some(laid);
         self.size = room.fit(Size::new(width, height));
         self.size
@@ -815,7 +867,7 @@ impl AnyWidget for ButtonWidget {
                 Rect::new(Point::new(arrow_left, bounds.top()), Size::new(edge, bounds.height()));
             button_face(cx, painter, main, face(self.touch), false);
             button_face(cx, painter, arrow, face(self.arrow), false);
-        } else if self.kind.flat {
+        } else if self.kind.shape != Shape::Button {
             let state =
                 LookState { hovered: self.touch.hovered, selected: open, ..LookState::default() };
             cx.item(painter, state, bounds);
@@ -825,7 +877,7 @@ impl AnyWidget for ButtonWidget {
         } else {
             button_face(cx, painter, bounds, face(self.touch), false);
         }
-        if self.kind.dots {
+        if self.kind.shape == Shape::Dots {
             let middle = bounds.center();
             for at in [-1.0, 0.0, 1.0] {
                 let x = middle.x + at * (DOT + DOT_GAP) - DOT / 2.0;
@@ -834,12 +886,24 @@ impl AnyWidget for ButtonWidget {
             }
             return;
         }
-        if let Some(laid) = &self.text {
-            let x = from_start(bounds, direction, PADDING, laid.size().width);
+        let in_bar = matches!(self.kind.shape, Shape::InBar { .. });
+        // Where the label starts, and how far the arrow's middle is from the
+        // end.
+        let (mut start, arrow_from_end) =
+            if in_bar { (BAR_PADDING, BAR_PADDING + 3.5) } else { (PADDING, edge / 2.0) };
+        if let Some(icon) = self.icon {
+            paint_icon(cx, painter, icon, at_start(bounds, direction, start, self.icon_side));
+            start += self.icon_side + ICON_GAP;
+        }
+        let bare =
+            self.icon.is_some() && matches!(self.kind.shape, Shape::InBar { bare: true, .. });
+        if let Some(laid) = self.text.as_ref().filter(|_| !bare) {
+            let x = from_start(bounds, direction, start, laid.size().width);
             let top = bounds.top() + ((bounds.height() - laid.size().height) / 2.0).round();
             laid.paint(painter, Point::new(x, top), ink, Antialias::Gray);
         }
-        let middle = Point::new(arrow_left + edge / 2.0, bounds.center().y);
+        let middle = from_start(bounds, direction, bounds.width() - arrow_from_end, 0.0);
+        let middle = Point::new(middle, bounds.center().y);
         let mut chevron = Path::new();
         chevron.move_to(Point::new(middle.x - 3.5, middle.y - 1.5));
         chevron.line_to(Point::new(middle.x, middle.y + 2.0));

@@ -179,6 +179,13 @@ impl From<SystemTime> for DateTime {
     }
 }
 
+/// The instant as a file's time.
+impl From<DateTime> for SystemTime {
+    fn from(instant: DateTime) -> SystemTime {
+        instant.to_system()
+    }
+}
+
 impl FromStr for DateTime {
     type Err = DateTimeError;
 
