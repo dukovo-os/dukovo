@@ -376,3 +376,6 @@ fn drive_of(mounts: &[Mount], path: &str, block: &dyn Fn(&str, &str) -> Option<S
         file_max: (kind == "fat").then_some(FAT_FILE_MAX),
     }
 }
+
+#[cfg(test)]
+mod tests;

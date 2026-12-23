@@ -64,6 +64,8 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         let Some(names) = names else { return Ok(false) };
         let mut empty = true;
         for (name, kind) in names {
+            // Before it is looked at: a pause may last for days.
+            self.listen()?;
             let path = inner.path_of(&name);
             // A person's own go by their names alone, with one call each.
             if !self.as_root() && kind.is_some_and(|kind| kind != Kind::Folder) {
@@ -84,7 +86,6 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
 
     /// Deletes a file, a link or an empty folder. Whether it is gone.
     fn delete_one(&mut self, at: &At<F>, name: &str, path: &str, folder: bool) -> Done<bool> {
-        self.listen()?;
         self.pace.at(path);
         self.will_change(at);
         let gone = self.tried(path, None, |files| {

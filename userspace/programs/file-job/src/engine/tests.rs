@@ -12,11 +12,12 @@ use file_work::plan::{Act, Item, Person, Plan, Step, Word};
 use file_work::said::{Answer, Choice, Ended, How, Left, Report, Why};
 
 use super::Job;
-use crate::model::{Computer, DiskKind, Model, Rng, Trouble, What};
+use crate::model::{Computer, DiskKind, ELSEWHERE, Model, Rng, Trouble, What};
 use crate::talk::Talk;
 
 mod acts;
 mod chance;
+mod root;
 
 const HOME: &str = "/users/dana";
 const STICK: &str = "/volumes/STICK";
