@@ -7,8 +7,12 @@
 //! the bottom line of the screen, over the shown console's last line, for
 //! as long as it asks (8 seconds unless it says otherwise), or a critical
 //! one, or one of 0 seconds, until a key is pressed. A newer notification
-//! takes the line at once; `notifications` lists them all. While notifyd
-//! is not running, consoled tries again every 5 seconds.
+//! takes the line at once; `notifications` lists them. While notifyd is
+//! not running, consoled tries again every 5 seconds.
+//!
+//! consoled runs as root, so notifyd sends it every account's. A console
+//! shows whoever is signed in on it their own and the system's, and one
+//! that asks for a name the system's alone (ADR 1210).
 
 use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, BorrowedFd};
@@ -29,6 +33,9 @@ const RETRY: Duration = Duration::from_secs(5);
 /// notifyd's request for new notifications as they come, none of the old.
 const FOLLOW: &[u8] = b"{\"ask\":\"list\",\"count\":0,\"follow\":true}\n";
 
+/// Root's account: its notifications are the system's, and it sees all.
+const ROOT: u32 = 0;
+
 /// The most bytes of a line from notifyd; a longer one is dropped.
 const LINE_MAX: usize = 64 * 1024;
 
@@ -42,6 +49,10 @@ pub fn connect_now(path: &str) -> io::Result<UnixStream> {
 /// What consoled reads of a notification (notifyd(8)).
 #[derive(Debug, Deserialize)]
 struct Notification {
+    #[serde(default)]
+    user: Option<u32>,
+    #[serde(default)]
+    to: Vec<u32>,
     name: String,
     #[serde(default)]
     app: Option<String>,
@@ -56,6 +67,30 @@ struct Notification {
     terminal: Option<String>,
 }
 
+/// Whom a notification is for, by notifyd's rule.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Readers {
+    /// The account that sent it, if the kernel named one.
+    sender: Option<u32>,
+    /// The accounts root addressed it to, if it did.
+    to: Vec<u32>,
+}
+
+impl Readers {
+    /// Whether whoever is signed in as `person` is one, or a console
+    /// nobody is signed in on may show it.
+    fn include(&self, person: Option<u32>) -> bool {
+        match person {
+            Some(ROOT) => true,
+            Some(person) if !self.to.is_empty() => self.to.contains(&person),
+            person => {
+                self.to.is_empty()
+                    && (self.sender == Some(ROOT) || (person.is_some() && self.sender == person))
+            }
+        }
+    }
+}
+
 /// A notification on the bottom line.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Shown {
@@ -67,6 +102,7 @@ pub struct Shown {
     /// The terminal it is about, as `pts/3`: it is not shown while that
     /// terminal's console is (ADR 0263), as the person sees it already.
     pub terminal: Option<String>,
+    readers: Readers,
 }
 
 /// How a notification looks.
@@ -78,7 +114,7 @@ pub enum Urgency {
 }
 
 impl Shown {
-    fn of(notification: &Notification, now: Instant) -> Shown {
+    fn of(notification: Notification, now: Instant) -> Shown {
         let from = match &notification.app {
             Some(app) if *app != notification.name => format!("{} ({app})", notification.name),
             _ => notification.name.clone(),
@@ -97,7 +133,8 @@ impl Shown {
         };
         let until = (urgency != Urgency::Critical && notification.seconds > 0)
             .then(|| now + Duration::from_secs(u64::from(notification.seconds)));
-        Shown { text, urgency, until, terminal: notification.terminal.clone() }
+        let readers = Readers { sender: notification.user, to: notification.to };
+        Shown { text, urgency, until, terminal: notification.terminal, readers }
     }
 
     /// The bottom line's `cols` cells: the text after a space, in white on
@@ -146,8 +183,9 @@ pub struct Notices {
     retry_at: Option<Instant>,
     /// Whether consoled said notifyd went away, so it says so once.
     said_gone: bool,
-    /// The notification on the bottom line.
-    pub shown: Option<Shown>,
+    /// The newest notification for each set of readers, the newest last,
+    /// so that one account's takes nothing of another's off the line.
+    shown: Vec<Shown>,
 }
 
 impl Notices {
@@ -158,7 +196,7 @@ impl Notices {
             pending: Vec::new(),
             retry_at: Some(now),
             said_gone: false,
-            shown: None,
+            shown: Vec::new(),
         }
     }
 
@@ -170,11 +208,21 @@ impl Notices {
     /// When something is to be done next: trying notifyd again, or taking
     /// a notification off the line.
     pub fn deadline(&self) -> Option<Instant> {
-        let until = self.shown.as_ref().and_then(|shown| shown.until);
-        match (self.retry_at, until) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        }
+        self.shown.iter().filter_map(|shown| shown.until).chain(self.retry_at).min()
+    }
+
+    /// Whether a console may have one to show.
+    pub fn any(&self) -> bool {
+        !self.shown.is_empty()
+    }
+
+    /// The one on the bottom line of the console on `terminal`, where
+    /// `person` is signed in.
+    pub fn shown_to(&self, person: Option<u32>, terminal: Option<&str>) -> Option<&Shown> {
+        self.shown.iter().rev().find(|shown| {
+            shown.readers.include(person)
+                && (shown.terminal.is_none() || shown.terminal.as_deref() != terminal)
+        })
     }
 
     /// Does what is due at `now`: tries notifyd again, or takes a
@@ -183,9 +231,7 @@ impl Notices {
         if self.retry_at.is_some_and(|at| at <= now) {
             self.connect(now);
         }
-        if self.shown.as_ref().and_then(|shown| shown.until).is_some_and(|until| until <= now) {
-            self.shown = None;
-        }
+        self.shown.retain(|shown| shown.until.is_none_or(|until| until > now));
     }
 
     fn connect(&mut self, now: Instant) {
@@ -229,14 +275,16 @@ impl Notices {
         }
     }
 
-    /// Takes in `bytes` from notifyd, and shows the last whole
-    /// notification in them.
+    /// Takes in `bytes` from notifyd, and shows the notifications whole
+    /// in them.
     fn take(&mut self, bytes: &[u8], now: Instant) {
         self.pending.extend_from_slice(bytes);
         while let Some(end) = self.pending.iter().position(|&b| b == b'\n') {
             let line: Vec<u8> = self.pending.drain(..=end).collect();
             if let Ok(notification) = serde_json::from_slice::<Notification>(&line) {
-                self.shown = Some(Shown::of(&notification, now));
+                let new = Shown::of(notification, now);
+                self.shown.retain(|shown| shown.readers != new.readers);
+                self.shown.push(new);
             }
         }
         if self.pending.len() > LINE_MAX {
@@ -244,12 +292,16 @@ impl Notices {
         }
     }
 
-    /// A key was pressed: it takes a notification that waits for one off
-    /// the line.
-    pub fn key(&mut self) {
-        if self.shown.as_ref().is_some_and(|shown| shown.until.is_none()) {
-            self.shown = None;
-        }
+    /// A key was pressed on the console on `terminal`, where `person` is
+    /// signed in: it takes a notification that waits for one off the
+    /// line, and one about that console, which the person has seen there.
+    pub fn key(&mut self, person: Option<u32>, terminal: Option<&str>) {
+        let on_line = self.shown_to(person, terminal).map(std::ptr::from_ref);
+        self.shown.retain(|shown| {
+            let seen = on_line == Some(std::ptr::from_ref(shown))
+                || (shown.terminal.is_some() && shown.terminal.as_deref() == terminal);
+            !(seen && shown.until.is_none() && shown.readers.include(person))
+        });
     }
 }
 
@@ -265,34 +317,113 @@ mod tests {
     fn shows_the_newest() {
         let now = Instant::now();
         let mut notices = Notices::new(now);
-        let first = br#"{"id":1,"time":"t","process":57,"name":"notify-send","app":"backup","urgency":"normal","title":"Backup done","body":"3 disks\ncopied","seconds":8}"#;
+        let on_line = |notices: &Notices| {
+            notices.shown_to(Some(1000), None).map(|shown| (shown.text.clone(), shown.until))
+        };
+        let first = br#"{"id":1,"user":1000,"time":"t","process":57,"name":"notify-send","app":"backup","urgency":"normal","title":"Backup done","body":"3 disks\ncopied","seconds":8}"#;
         notices.take(first, now);
-        assert!(notices.shown.is_none(), "not a whole line yet");
+        assert_eq!(on_line(&notices), None, "not a whole line yet");
         notices.take(b"\n", now);
-        let shown = notices.shown.as_ref().unwrap();
-        assert_eq!(shown.text, "notify-send (backup): Backup done - 3 disks copied");
-        assert_eq!(shown.until, Some(now + Duration::from_secs(8)));
+        let (text, until) = on_line(&notices).unwrap();
+        assert_eq!(text, "notify-send (backup): Backup done - 3 disks copied");
+        assert_eq!(until, Some(now + Duration::from_secs(8)));
         // A key does not take a timed one off; its time does.
         notices.retry_at = None;
-        notices.key();
+        notices.key(Some(1000), None);
         notices.tick(now + Duration::from_secs(7));
-        assert!(notices.shown.is_some());
+        assert!(on_line(&notices).is_some());
         notices.tick(now + Duration::from_secs(8));
-        assert!(notices.shown.is_none());
+        assert_eq!(on_line(&notices), None);
         // A critical one stays until a key is pressed; a bad line is skipped.
-        let critical = b"not json\n{\"name\":\"powerd\",\"urgency\":\"critical\",\"title\":\"Battery low\",\"seconds\":0}\n";
+        let critical = b"not json\n{\"user\":0,\"name\":\"powerd\",\"urgency\":\"critical\",\"title\":\"Battery low\",\"seconds\":0}\n";
         notices.take(critical, now);
-        assert_eq!(notices.shown.as_ref().unwrap().until, None);
+        assert_eq!(on_line(&notices).unwrap().1, None);
         notices.tick(now + Duration::from_secs(3600));
-        assert!(notices.shown.is_some());
-        notices.key();
-        assert!(notices.shown.is_none());
+        assert!(on_line(&notices).is_some());
+        notices.key(Some(1000), None);
+        assert_eq!(on_line(&notices), None);
+    }
+
+    /// Has `notices` take one titled `title`, with the fields `more`.
+    fn send(notices: &mut Notices, title: &str, more: &str, now: Instant) {
+        let line = format!("{{\"name\":\"x\",\"title\":\"{title}\",{more}}}\n");
+        notices.take(line.as_bytes(), now);
+    }
+
+    #[test]
+    fn a_console_shows_its_persons_and_the_systems() {
+        let now = Instant::now();
+        let mut notices = Notices::new(now);
+        send(&mut notices, "alice's", r#""user":1000,"seconds":8"#, now);
+        let text = |notices: &Notices, person| {
+            notices.shown_to(person, None).map(|shown| shown.text.clone())
+        };
+        assert_eq!(text(&notices, Some(1000)).as_deref(), Some("x: alice's"));
+        assert_eq!(text(&notices, Some(0)).as_deref(), Some("x: alice's"));
+        // Bob's console, and one that asks for a name.
+        assert_eq!(text(&notices, Some(1001)), None);
+        assert_eq!(text(&notices, None), None);
+
+        send(&mut notices, "everyone's", r#""user":0,"seconds":8"#, now);
+        for person in [Some(1000), Some(1001), Some(0), None] {
+            assert_eq!(text(&notices, person).as_deref(), Some("x: everyone's"), "{person:?}");
+        }
+        // One root addresses to alice goes to no other console, and one
+        // the kernel named no account for to root's alone.
+        let mut notices = Notices::new(now);
+        send(&mut notices, "to alice", r#""user":0,"to":[1000],"seconds":8"#, now);
+        assert_eq!(text(&notices, Some(1000)).as_deref(), Some("x: to alice"));
+        assert_eq!((text(&notices, Some(1001)), text(&notices, None)), (None, None));
+        let mut notices = Notices::new(now);
+        send(&mut notices, "nobody's", r#""seconds":8"#, now);
+        assert_eq!((text(&notices, Some(1000)), text(&notices, None)), (None, None));
+        assert!(text(&notices, Some(0)).is_some());
+    }
+
+    #[test]
+    fn one_accounts_notification_takes_no_other_accounts_off_the_line() {
+        let now = Instant::now();
+        let mut notices = Notices::new(now);
+        send(&mut notices, "low", r#""user":0,"urgency":"critical""#, now);
+        send(&mut notices, "hers", r#""user":1000,"urgency":"critical""#, now);
+        let text = |notices: &Notices, person| {
+            notices.shown_to(person, None).map(|shown| shown.text.clone())
+        };
+        assert_eq!(text(&notices, Some(1001)).as_deref(), Some("x: low"));
+        // Alice's key takes off what is on her line alone, then the one
+        // that was under it.
+        notices.key(Some(1000), None);
+        assert_eq!(text(&notices, Some(1000)).as_deref(), Some("x: low"));
+        notices.key(Some(1000), None);
+        assert_eq!(text(&notices, Some(1001)), None);
+        // A newer one of the same account's takes the older one's place.
+        send(&mut notices, "one", r#""user":1000,"urgency":"critical""#, now);
+        send(&mut notices, "two", r#""user":1000,"seconds":8"#, now);
+        notices.tick(now + Duration::from_secs(8));
+        assert_eq!(text(&notices, Some(1000)), None);
+    }
+
+    #[test]
+    fn one_about_a_console_shows_on_the_others() {
+        let now = Instant::now();
+        let mut notices = Notices::new(now);
+        send(&mut notices, "ready", r#""user":1000,"terminal":"pts/3","seconds":0"#, now);
+        assert!(notices.shown_to(Some(1000), Some("pts/3")).is_none());
+        assert!(notices.shown_to(Some(1000), Some("pts/4")).is_some());
+        // A key there says the person saw it.
+        notices.key(Some(1000), Some("pts/3"));
+        assert!(notices.shown_to(Some(1000), Some("pts/4")).is_none());
     }
 
     #[test]
     fn fits_the_line() {
-        let shown =
-            Shown { text: "a: b".into(), urgency: Urgency::Normal, until: None, terminal: None };
+        let shown = Shown {
+            text: "a: b".into(),
+            urgency: Urgency::Normal,
+            until: None,
+            terminal: None,
+            readers: Readers::default(),
+        };
         let cells = shown.cells(10);
         assert_eq!(text(&cells), " a: b     ");
         assert_eq!((cells[0].fg, cells[0].bg), (15, 4));
@@ -301,14 +432,20 @@ mod tests {
             urgency: Urgency::Critical,
             until: None,
             terminal: None,
+            readers: Readers::default(),
         };
         let cells = shown.cells(10);
         assert_eq!(text(&cells), " x: 012...");
         assert_eq!(cells.len(), 10);
         assert_eq!((cells[1].bg, cells[1].flags), (1, BOLD));
         // Exactly full: no dots.
-        let shown =
-            Shown { text: "x: 012345".into(), urgency: Urgency::Low, until: None, terminal: None };
+        let shown = Shown {
+            text: "x: 012345".into(),
+            urgency: Urgency::Low,
+            until: None,
+            terminal: None,
+            readers: Readers::default(),
+        };
         assert_eq!(text(&shown.cells(10)), " x: 012345");
         // Wide characters take two cells; control characters show as `?`.
         let shown = Shown {
@@ -316,6 +453,7 @@ mod tests {
             urgency: Urgency::Normal,
             until: None,
             terminal: None,
+            readers: Readers::default(),
         };
         let cells = shown.cells(12);
         assert_eq!(text(&cells), " 日本?[2J   ");
@@ -326,6 +464,7 @@ mod tests {
             urgency: Urgency::Normal,
             until: None,
             terminal: None,
+            readers: Readers::default(),
         };
         let cells = shown.cells(8);
         assert_eq!((cells.len(), text(&cells).as_str()), (8, " ab日..."));

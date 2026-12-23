@@ -76,7 +76,9 @@ that is not listed is a bug.
 	list* shows a user only their own.
 
 *Notifications*
-	In *notifyd*(8)'s memory only, the last 64, until it stops.
+	In *notifyd*(8)'s memory only, the last 64, until it stops. Your
+	own programs outside a sandbox and root's read yours, and no
+	other account's.
 
 *Metrics*
 	In _/system/state/metrics_, by *metricsd*(8): a row of the

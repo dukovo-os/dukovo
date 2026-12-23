@@ -99,7 +99,6 @@ pub const ALWAYS: &[(&str, bool)] = &[
     ("/system/libraries", false),
     ("/system/resources", false),
     ("/system/settings", false),
-    ("/system/live/notify", false),
     ("/system/live/network", false),
     ("/processes", false),
     ("/kernel", false),
@@ -1461,6 +1460,7 @@ pub(crate) mod sandbox {
     use super::{ALWAYS, DISCOVERY, Given, NETWORK, Plan, SHARED, VOLUMES, stopped_line, tree};
     use crate::bundles::protocol::Answer;
     use crate::bundles::{desktop, keyring};
+    use crate::notifyd;
     use crate::signin::{self, Spares};
     use crate::sys::{self, SYS};
 
@@ -1731,13 +1731,16 @@ pub(crate) mod sandbox {
         let attached = directory::attach(&SYS, s.view, b"tmp", s.scratch, false);
         let _ = capability::delete(&SYS, s.scratch);
         attached.map_err(failed("attaching /tmp".into()))?;
-        // Its keyring, which the runner serves, where authd is, and its
-        // way to the desktop, which the window server listens at: each
-        // a folder of the runner's with a socket, to reach, not to
-        // change.
+        // Its keyring, which the runner serves, where authd is; its way
+        // to the desktop, which the window server listens at; and its way
+        // to notifyd, which takes its notifications and gives it none:
+        // each a folder with a socket, to reach, not to change.
         let keyring = plan.keyring.map(|served| (served.folder(), keyring::AT));
         let desktop = plan.shown.map(|shown| (shown.folder(), desktop::AT));
-        for (folder, at) in keyring.into_iter().chain(desktop) {
+        let notices = std::fs::symlink_metadata(notifyd::APPS_FOLDER)
+            .is_ok()
+            .then_some((notifyd::APPS_FOLDER, notifyd::APPS_AT));
+        for (folder, at) in keyring.into_iter().chain(desktop).chain(notices) {
             let from = folder.trim_start_matches('/');
             directory::open(&SYS, s.base, from.as_bytes(), flags, READ_ONLY, s.scratch, 0)
                 .map_err(failed(format!("opening {folder}")))?;

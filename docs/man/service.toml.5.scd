@@ -988,7 +988,8 @@ at its own path, and what every service has without asking:
 - _/devices/shm_, the memory filesystem of shared memory, named
   semaphores and System V IPC, which every service shares, as Linux's
   _/dev/shm_ (ADRs 0490, 0522);
-- _/system/live/notify_, read-only, as notifications are always allowed
+- _/system/live/notify_, read-only, as notifications are always allowed;
+  the service reads those of the account it runs as, and root's reads all
   (*notifyd*(8));
 - _/system/live/alerts_, read-only, so that the system's services raise
   alerts (*alertd*(8)), which alertd takes from root's processes alone;

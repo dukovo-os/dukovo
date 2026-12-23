@@ -180,7 +180,12 @@ blue, or in red for a critical one and grey for a low one (ADR 0212). It
 stays for its time, 8 seconds unless it asked for another; a critical
 one, or one of 0 seconds, stays until a key is pressed, and the key
 still goes to the console. A newer notification takes the line at once,
-and *notifications*(1) lists them all. consoled logs *showing
+and *notifications*(1) lists them.
+
+A console shows whoever is signed in on it their own notifications and
+the system's, those that root's programs send (ADR 1210), and root every
+account's. While a console asks for a name it shows the system's alone.
+Another account's never takes one off the line. consoled logs *showing
 notifications from notifyd* when it finds notifyd, and tries again every
 5 seconds while it is not running.
 

@@ -1100,6 +1100,8 @@ nginx userspace/programs/systools/src/certd.rs userspace/spark/src/certificates.
 nginx userspace/programs/systools/src/authd.rs userspace/posix/connectloop.c
 ntfs kernel/fs/block/ kernel/fs/ntfs/ userspace/programs/systools/src/ntfs.rs
 ntfs userspace/programs/systools/src/nvme.rs userspace/storage/
+notifications userspace/programs/systools/src/notifyd.rs userspace/defaults/spark/services/notifyd.toml
+notifications userspace/programs/systools/src/bundles/run.rs userspace/programs/consoled/
 ntfs-power-cut kernel/fs/block/ kernel/fs/ntfs/ userspace/programs/systools/src/ntfs.rs
 ntfs-power-cut userspace/storage/
 ntfs-resize image/grub/installed.cfg.in kernel/fs/ntfs/ tools/xtask/src/grub.rs

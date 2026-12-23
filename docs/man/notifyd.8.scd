@@ -15,9 +15,8 @@ notifyd - pass notifications to the screen
 
 notifyd takes notifications from programs and passes them to the
 programs that show them: *consoled*(8) shows each on the bottom line of
-the screen (ADR 0212), and a desktop shows its own person's and the
-system's as banners (*desktop*(1), ADR 0845). Spark runs it as the
-*notifyd* service, before consoled.
+the screen (ADR 0212), and a desktop as a banner (*desktop*(1), ADR
+0845). Spark runs it as the *notifyd* service, before consoled.
 
 A program sends a notification with *notify-send*(1), or by writing a
 request, a line of JSON, to notifyd's socket,
@@ -47,8 +46,8 @@ A request from root may also name, in *to*, the accounts by number that
 alone are shown the notification, besides root: *{"to":[1002,1000]}*.
 notifyd sends it to no one else, neither at once nor in a list, puts the
 reader's own number on it as its account, so that a desktop shows it, and
-does not tell a reader who else has it. *authd*(8) addresses so what tells
-that an account is managed (ADR 1110).
+tells no reader but root who else has it. *authd*(8) addresses so what
+tells that an account is managed (ADR 1110).
 
 A process may send 10 notifications in any 10 seconds; notifyd refuses
 more, and logs once that it does.
@@ -80,15 +79,31 @@ desktop does. A critical one is never timed.
 A connection has 5 seconds to send its request, and a follower 5
 seconds to read what it is sent, or notifyd closes it.
 
-Every program of every account can send and list notifications, and
-every follower is sent them all. Whose a notification is, is for the
-program that shows it to act on: the consoles show them all, and a
-desktop shows those of its person and of the system.
+# WHO READS THEM
+
+A notification may hold private text, so notifyd sends a program only
+what is for the account it acts for (ADR 1210), in a list and as it
+comes:
+
+- root's programs have every one, with *to* on those addressed to
+  accounts;
+- another account's have those its own programs sent, those root sent,
+  which are the system's, and those root addressed to it;
+- a program whose account the kernel does not name has none, and what
+  such a program sends goes to root alone.
+
+A program in a bundle's sandbox (*bundle*(1)) sends notifications and
+reads none. What it finds at _/system/live/notify_ is the folder
+_/system/live/notify/apps_, whose socket takes *send* and refuses *list*.
 
 # FILES
 
 _/system/live/notify/socket_
 	The socket notifyd answers on.
+
+_/system/live/notify/apps/socket_
+	The one that the programs in a bundle's sandbox have in its place,
+	to send alone.
 
 _/system/settings/spark/services/notifyd.toml_
 	The service.
