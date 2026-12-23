@@ -596,3 +596,9 @@ fn faces_that_draw_only_the_programs_words_hold_only_their_characters() {
     assert_eq!(only(30, Weight::Bold), None);
     assert_eq!(wanted().len(), 22);
 }
+
+#[test]
+fn each_mode_of_the_screen_is_a_line_of_the_log() {
+    assert_eq!(mode_line((3, 3840, 2160), false), "boot-manager: screen mode 3: 3840x2160");
+    assert_eq!(mode_line((0, 800, 600), true), "boot-manager: screen mode 0: 800x600, shown");
+}
