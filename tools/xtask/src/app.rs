@@ -10,7 +10,7 @@
 //! It is built as the tree builds its programs on Rust's standard library
 //! ([`userspace::std_cargo_at`]), against the same toolchain, with its own
 //! `Cargo.lock`, which is brought to the versions the tree patches and
-//! given only the patched crates it reaches ([`patches`]), and its own
+//! given only the patched crates it reaches ([`app_build::patches`]), and its own
 //! target folder, `target/apps/<package>`. The
 //! bundle's folder holds the program in `bin/`, the manifest `ob` writes
 //! from `bundle.toml`, the icon in `resources/`, the app's `i18n/`
@@ -29,10 +29,9 @@
 //! the machine does not show the app, look at `/devices/kmsg` for the
 //! bundle's lines.
 
-mod patches;
-
 use std::path::{Path, PathBuf};
 
+use app_build::patches::{self, Patch};
 use dkv::actions::Declared;
 use manifest::bundle::actions::SKILLS;
 
@@ -245,8 +244,10 @@ fn build(ctx: &Ctx, app: &App) -> Result<PathBuf> {
     step(&format!("Building {} for Dukovo", app.id));
     seed_lock(ctx, app)?;
     let manifest = app.folder.join("Cargo.toml");
-    let patches = patches::all(ctx, &ports.toolchain)?;
-    let used = patches::settle(ctx, app, &patches, |subcommand| {
+    let own_lock = app.folder.join("Cargo.lock");
+    let patches = patched(ctx, &ports.toolchain)?;
+    step("Resolving the app's crates");
+    let used = patches::settle(&own_lock, &app.package, &patches, &step, |subcommand| {
         let mut cmd = process::cargo(ctx);
         cmd.args([subcommand, "--manifest-path"]).arg(&manifest);
         cmd
@@ -254,17 +255,41 @@ fn build(ctx: &Ctx, app: &App) -> Result<PathBuf> {
     // The build has a lock of its own, in which Cargo puts the patched
     // crates in place of crates.io's.
     let lock = target.join("Cargo.lock");
-    process::copy(&app.folder.join("Cargo.lock"), &lock)?;
+    process::copy(&own_lock, &lock)?;
     let cargo = target.join("cargo");
-    ports.toolchain.write_cargo_of(ctx, &patches::port_crates(&used), &cargo)?;
+    ports.toolchain.write_cargo_of(ctx, &port_crates(&used), &cargo)?;
     let mut cmd = userspace::std_cargo_with(ctx, &cargo, "build", &manifest)?;
     cmd.env("CARGO_TARGET_DIR", &target)
         .arg("--release")
         .arg("--config")
         .arg(format!("resolver.lockfile-path={:?}", lock.display().to_string()))
-        .args(patches::tree_configs(&used));
+        .args(patches::configs(&used));
     process::run(ctx, &mut cmd)?;
     Ok(target.join(userspace::STD_TARGET_NAME).join("release").join(&app.package))
+}
+
+/// Every crate the tree builds its programs with a change of its own: from
+/// the tree ([`crate::patched::PROGRAMS`]), and from the ports, whose
+/// folders Cargo for Radix gives Cargo itself.
+fn patched(ctx: &Ctx, toolchain: &ports::Toolchain) -> Result<Vec<Patch>> {
+    let set = &crate::patched::PROGRAMS;
+    let tree = crate::patched::crates(ctx, set)?.into_iter().map(|krate| Patch {
+        dir: Some(crate::patched::dir(ctx, set, &krate)),
+        name: krate.name,
+        version: krate.version,
+    });
+    let ports = userspace::port_patches(toolchain).into_iter().map(|(name, version)| Patch {
+        name,
+        version,
+        dir: None,
+    });
+    Ok(tree.chain(ports).collect())
+}
+
+/// Those of `patches` that are the ports', as `<name>-<version>`.
+fn port_crates(patches: &[Patch]) -> Vec<String> {
+    let ports = patches.iter().filter(|patch| patch.dir.is_none());
+    ports.map(|patch| format!("{}-{}", patch.name, patch.version)).collect()
 }
 
 /// Gives an app that has no `Cargo.lock` that of the programs' host builds,

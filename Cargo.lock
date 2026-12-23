@@ -40,6 +40,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "app-build"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "dkv",
+ "manifest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "toml",
+]
+
+[[package]]
 name = "argon2"
 version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -346,13 +358,6 @@ dependencies = [
 
 [[package]]
 name = "dukui-tokens"
-version = "1.0.0-alpha.1"
-dependencies = [
- "toml",
-]
-
-[[package]]
-name = "dukui-tool"
 version = "1.0.0-alpha.1"
 dependencies = [
  "toml",
@@ -1595,13 +1600,13 @@ name = "xtask"
 version = "1.0.0-alpha.1"
 dependencies = [
  "accounts",
+ "app-build",
  "audio",
  "authenticode",
  "boot-manager",
  "disk",
  "display-pattern",
  "dkv",
- "dukui-tool",
  "font-index",
  "manifest",
  "pulldown-cmark",

@@ -1246,6 +1246,12 @@ impl fmt::Display for Error {
     }
 }
 
+impl From<app_build::Error> for Error {
+    fn from(error: app_build::Error) -> Self {
+        Self { message: error.message, hint: error.hint }
+    }
+}
+
 /// Result type used throughout the build tool.
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 

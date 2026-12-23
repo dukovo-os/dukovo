@@ -84,9 +84,9 @@ startup-image = { path = "../../boot/startup-image" }
 system-release = { path = "../../userspace/programs/system-release" }
 # The interface compiler, for the man(2) pages and C headers of abi/*.ridl.
 ridlc = { path = "../ridlc" }
-# What a `Cargo.lock` reaches, read as `dukui new` reads it, so that `ob app`
-# names the same patched crates for an app.
-dukui-tool = { path = "../../userspace/programs/dukui/dukui-tool" }
+# How an app becomes a bundle, as `dukovo` makes it on a developer's
+# computer: `ob app` and the wrapper `ob` runs rustc through.
+app-build = { path = "../../userspace/programs/sdk/app-build" }
 # Markdown for the support center's pages, from the handbook, the design
 # notes and the decision records (ADR 0419).
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }

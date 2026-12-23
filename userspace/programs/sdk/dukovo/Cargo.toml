@@ -1,0 +1,17 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+[package]
+name = "dukovo"
+description = "Dukovo's SDK in one command: writes, runs, tests, checks and packs an app for Dukovo on Linux, macOS, Windows and Dukovo"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+app-build = { path = "../app-build" }
+
+[lints]
+workspace = true

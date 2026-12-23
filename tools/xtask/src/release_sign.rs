@@ -300,7 +300,7 @@ pub(crate) fn ci_builds(ctx: &Ctx, commit: &str, run: u64) -> Result<[PathBuf; 2
         std::fs::remove_dir_all(&dir).context(|| format!("removing {}", dir.display()))?;
     }
     step(&format!("Downloading CI's two builds, from run {run}"));
-    let download = |name: &str| {
+    let download = |name: &str| -> Result<PathBuf> {
         let folder = dir.join(name);
         let mut cmd = Command::new("gh");
         cmd.current_dir(&ctx.root).args([

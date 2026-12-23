@@ -17,7 +17,7 @@
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
-use dukui_tool::lock;
+use app_build::lock;
 
 use crate::{language, run};
 

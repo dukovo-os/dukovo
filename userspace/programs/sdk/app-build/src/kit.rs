@@ -1,0 +1,140 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The SDK's `rust` package as it is on the disk: what a Rust app is built
+//! with besides Rust itself (ADR 1241).
+//!
+//! | In the package | What it is |
+//! |---|---|
+//! | `kit.toml` | [`About`]: the SDK, the Rust it belongs to, its crates |
+//! | `target.json` | The target as rustc reads it, which names Rust's own linker |
+//! | `lib/` | Rust's standard library, the C library and its start files |
+//! | `include/` | The C library's headers, for C code inside a Rust app |
+//! | `crates/` | The crates Dukovo needs changed |
+//! | `dukui/` | DukUI and the crates it is made of |
+//! | `Cargo.lock` | The version of each crate the SDK was tried with |
+//!
+//! `ob sdk` writes it, from what the tree has built.
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::read;
+use crate::patches::Patch;
+use crate::{Error, Result};
+
+/// The file that says what a package holds.
+pub const ABOUT: &str = "kit.toml";
+/// The target's description.
+pub const TARGET_FILE: &str = "target.json";
+/// The folder of libraries and start files.
+pub const LIBRARIES: &str = "lib";
+/// The folder of the C library's headers.
+pub const HEADERS: &str = "include";
+/// The lock a new app begins with.
+pub const LOCK: &str = "Cargo.lock";
+
+/// What a package says of itself.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct About {
+    /// The SDK's number, `1.1`: that of the Dukovo it belongs to.
+    pub sdk: String,
+    /// The toolchain of Rust's that the standard library was built with,
+    /// and that alone can use it, `nightly-2026-10-15`.
+    pub rust: String,
+    /// The crates every build of an app is given: DukUI, and those DukUI
+    /// needs changed, on a developer's computer as on Dukovo.
+    pub given: Vec<Crate>,
+    /// The crates Dukovo needs changed, which only a build for it is given.
+    pub changed: Vec<Crate>,
+}
+
+/// A crate in a package.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Crate {
+    /// Its name.
+    pub name: String,
+    /// Its version.
+    pub version: String,
+    /// Its folder below the package's, with `/` between its parts.
+    pub folder: String,
+}
+
+/// A `rust` package on the disk.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Kit {
+    /// Its folder.
+    pub folder: PathBuf,
+    /// What it says of itself.
+    pub about: About,
+}
+
+impl Kit {
+    /// Opens the package in `folder`.
+    ///
+    /// # Errors
+    ///
+    /// If it is not there, or its `kit.toml` cannot be read.
+    pub fn open(folder: &Path) -> Result<Kit> {
+        let path = folder.join(ABOUT);
+        let about = toml::from_str(&read(&path)?)
+            .map_err(|why| Error::new(format!("{}: {why}", path.display())))?;
+        Ok(Kit { folder: folder.to_path_buf(), about })
+    }
+
+    /// The crates every build of an app is given.
+    #[must_use]
+    pub fn given(&self) -> Vec<Patch> {
+        self.patches(&self.about.given)
+    }
+
+    /// The crates a build for Dukovo is given besides.
+    #[must_use]
+    pub fn changed(&self) -> Vec<Patch> {
+        self.patches(&self.about.changed)
+    }
+
+    fn patches(&self, crates: &[Crate]) -> Vec<Patch> {
+        let patch = |krate: &Crate| Patch {
+            name: krate.name.clone(),
+            version: krate.version.clone(),
+            // Part by part, so that Windows' separator is between them.
+            dir: Some(krate.folder.split('/').fold(self.folder.clone(), |dir, part| dir.join(part))),
+        };
+        crates.iter().map(patch).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_package_is_opened_by_what_it_says_of_itself() {
+        let folder = std::env::temp_dir().join(format!("app-build-kit-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let krate = |name: &str, folder: &str| Crate {
+            name: name.into(),
+            version: "1.0.0".into(),
+            folder: folder.into(),
+        };
+        let about = About {
+            sdk: "1.1".into(),
+            rust: "nightly-2026-10-15".into(),
+            given: vec![krate("dukui", "dukui/dukui")],
+            changed: vec![krate("mio", "crates/mio-1.0.0")],
+        };
+        std::fs::write(folder.join(ABOUT), toml::to_string(&about).unwrap()).unwrap();
+        let kit = Kit::open(&folder).unwrap();
+        std::fs::write(folder.join(ABOUT), "sdk = 1").unwrap();
+        let why = Kit::open(&folder).unwrap_err();
+        let _ = std::fs::remove_dir_all(&folder);
+        assert_eq!(kit.about, about);
+        assert_eq!(kit.given()[0].dir.as_deref(), Some(&*folder.join("dukui").join("dukui")));
+        assert_eq!(kit.changed()[0].name, "mio");
+        assert!(why.message.contains(ABOUT), "{why}");
+    }
+}

@@ -1,77 +1,56 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The crates an app takes patched: from the tree
-//! ([`crate::patched::PROGRAMS`]) and from the ports' toolchain.
+//! The crates an app takes changed: those Dukovo needs changed, and those
+//! DukUI does.
 //!
 //! An app is a workspace of its own, so its build names them itself. It
-//! names only those its `Cargo.lock` reaches, read as `dukui new` reads it
-//! ([`dukui_tool::lock`]), since Cargo warns of every patch it does not
-//! use. A lock made outside `ob` may hold another version of one than the
-//! tree has a patch for, which Cargo would take unpatched: [`settle`] moves
-//! it to the patch's.
+//! names only those its `Cargo.lock` reaches ([`crate::lock`]), since Cargo
+//! warns of every patch it does not use. A lock made without them may hold
+//! another version of one than there is a change for, which Cargo would
+//! take unchanged: [`settle`] moves it to the changed one's.
 //!
-//! The app's own lock names the ports' crates as crates.io has them, since
-//! the app's tests are built from it with `cargo` alone. Did it name the
-//! patched ones, which are in no registry, `cargo test` would lock the
-//! newest of each in their place.
+//! The app's own lock names the crates Dukovo needs changed as crates.io
+//! has them, since the app's tests are built from it with `cargo` alone.
+//! Did it name the changed ones, which are in no registry, `cargo test`
+//! would lock the newest of each in their place.
 
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use dukui_tool::lock::{self, Package};
+use crate::error::{output, read};
+use crate::lock::{self, Package};
+use crate::{Error, Result};
 
-use super::App;
-use crate::process::{self, step};
-use crate::{Context, Ctx, Error, Result, ports, userspace};
-
-/// A patched crate.
+/// A changed crate.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Patch {
-    name: String,
-    version: String,
-    /// The folder of one from the tree; none for one of the ports', which
-    /// Cargo for Radix gives Cargo itself.
-    dir: Option<PathBuf>,
+pub struct Patch {
+    /// Its name.
+    pub name: String,
+    /// Its version.
+    pub version: String,
+    /// Its folder. None for one that the Cargo of the tree's toolchain
+    /// gives Cargo itself.
+    pub dir: Option<PathBuf>,
 }
 
-/// Every patched crate there is.
-pub(super) fn all(ctx: &Ctx, toolchain: &ports::Toolchain) -> Result<Vec<Patch>> {
-    let set = &crate::patched::PROGRAMS;
-    let tree = crate::patched::crates(ctx, set)?.into_iter().map(|krate| Patch {
-        dir: Some(crate::patched::dir(ctx, set, &krate)),
-        name: krate.name,
-        version: krate.version,
-    });
-    let ports = userspace::port_patches(toolchain).into_iter().map(|(name, version)| Patch {
-        name,
-        version,
-        dir: None,
-    });
-    Ok(tree.chain(ports).collect())
-}
-
-/// The arguments that give Cargo those of `patches` that are the tree's.
-pub(super) fn tree_configs(patches: &[Patch]) -> Vec<String> {
+/// The arguments that give Cargo those of `patches` that have a folder.
+/// Each stands in a table of its own name and version, since there may be
+/// two versions of one crate.
+#[must_use]
+pub fn configs(patches: &[Patch]) -> Vec<String> {
     let mut arguments = Vec::new();
-    for patch in patches {
-        if let Some(dir) = &patch.dir {
+    for Patch { name, version, dir } in patches {
+        if let Some(dir) = dir {
+            let table = format!("patch.crates-io.{name}-{}", version.replace(['.', '+'], "_"));
             arguments.push("--config".to_string());
-            arguments.push(format!(
-                "patch.crates-io.{}.path={:?}",
-                patch.name,
-                dir.display().to_string()
-            ));
+            arguments.push(format!("{table}.package={name:?}"));
+            arguments.push("--config".to_string());
+            arguments.push(format!("{table}.path={:?}", dir.display().to_string()));
         }
     }
     arguments
-}
-
-/// Those of `patches` that are the ports', as `<name>-<version>`.
-pub(super) fn port_crates(patches: &[Patch]) -> Vec<String> {
-    let ports = patches.iter().filter(|patch| patch.dir.is_none());
-    ports.map(|patch| format!("{}-{}", patch.name, patch.version)).collect()
 }
 
 /// The part of a version that semver-compatible versions share: the major
@@ -94,31 +73,41 @@ fn is_for(patch: &Patch, package: &Package) -> bool {
     patch.name == package.name && line(&patch.version) == line(&package.version)
 }
 
-/// Resolves the app's own `Cargo.lock`, moves each crate of it that is at
-/// another version than its patch to the patch's, and gives the patches the
-/// app reaches. `cargo` gives Cargo on the app's manifest for a subcommand,
-/// with no patch but those the app names itself.
+/// Those of `patches` that `package` reaches in `lock`, the text of a
+/// `Cargo.lock`.
+///
+/// # Errors
+///
+/// If the text is no lock, or does not name the package.
+pub fn reached(patches: &[Patch], lock: &str, package: &str) -> Result<Vec<Patch>> {
+    let found = lock::reached(lock, package).map_err(Error::new)?;
+    let used = patches.iter().filter(|patch| found.iter().any(|p| is_for(patch, p)));
+    Ok(used.cloned().collect())
+}
+
+/// Resolves the lock `file` of the app whose package is `package`, moves
+/// each crate of it that is at another version than its patch to the
+/// patch's, and gives the patches the app reaches. `cargo` gives Cargo on
+/// the app's manifest for a subcommand, with no patch but those the app
+/// is always given, and `say` is told each move.
 ///
 /// # Errors
 ///
 /// If Cargo cannot resolve the app or move a crate, or its lock cannot be
 /// read.
-pub(super) fn settle(
-    ctx: &Ctx,
-    app: &App,
+pub fn settle(
+    file: &Path,
+    package: &str,
     patches: &[Patch],
+    say: &dyn Fn(&str),
     cargo: impl Fn(&str) -> Command,
 ) -> Result<Vec<Patch>> {
-    let path = app.folder.join("Cargo.lock");
     let reached = || -> Result<BTreeSet<Package>> {
-        let text =
-            std::fs::read_to_string(&path).context(|| format!("reading {}", path.display()))?;
-        lock::reached(&text, &app.package)
-            .map_err(|why| Error::new(format!("{}: {why}", path.display())))
+        lock::reached(&read(file)?, package)
+            .map_err(|why| Error::new(format!("{}: {why}", file.display())))
     };
-    step("Resolving the app's crates");
     // What it prints is every dependency's description.
-    process::output(ctx, cargo("metadata").args(["--format-version", "1"]))?;
+    output(cargo("metadata").args(["--format-version", "1"]))?;
     // Cargo moves one crate at a time, and refuses while another needs the
     // version it leaves or lacks the one it takes, so a crate it refuses is
     // tried again once others have moved. A round for each patch is more
@@ -135,20 +124,20 @@ pub(super) fn settle(
         for (package, patch) in &drifted {
             let mut update = cargo("update");
             update.arg("-p").arg(format!("{}@{}", package.name, package.version));
-            if let Err(why) = process::output(ctx, update.args(["--precise", &patch.version])) {
+            if let Err(why) = output(update.args(["--precise", &patch.version])) {
                 refused = Some(why.hint(format!(
-                    "Dukovo patches {0} {1}, and a crate the app needs does not take that \
+                    "Dukovo changes {0} {1}, and a crate the app needs does not take that \
                      version: give the app a version of that crate that takes {0} {1}",
                     patch.name, patch.version
                 )));
                 continue;
             }
             moved = true;
-            step(&format!(
-                "Took {} {} in {} in place of {}: the version Dukovo patches",
+            say(&format!(
+                "Took {} {} in {} in place of {}: the version Dukovo changes",
                 package.name,
                 patch.version,
-                ctx.display(&path),
+                file.display(),
                 package.version
             ));
         }
@@ -157,7 +146,7 @@ pub(super) fn settle(
         }
     }
     Err(refused.unwrap_or_else(|| {
-        Error::new(format!("{}: Cargo keeps other versions than Dukovo patches", path.display()))
+        Error::new(format!("{}: Cargo keeps other versions than Dukovo changes", file.display()))
     }))
 }
 
@@ -193,10 +182,25 @@ mod tests {
     }
 
     #[test]
-    fn each_kind_of_patch_is_named_where_it_is_given() {
-        let patches = [patch("vello_cpu", "0.5.0", Some("/t/v")), patch("libc", "0.2.191", None)];
-        assert_eq!(tree_configs(&patches), ["--config", "patch.crates-io.vello_cpu.path=\"/t/v\""]);
-        assert_eq!(port_crates(&patches), ["libc-0.2.191"]);
+    fn each_patch_with_a_folder_is_given_in_a_table_of_its_own() {
+        let patches = [
+            patch("random", "0.3.4", Some("/t/r3")),
+            patch("random", "0.4.3", Some("/t/r4")),
+            patch("libc", "0.2.191", None),
+        ];
+        assert_eq!(
+            configs(&patches),
+            [
+                "--config",
+                "patch.crates-io.random-0_3_4.package=\"random\"",
+                "--config",
+                "patch.crates-io.random-0_3_4.path=\"/t/r3\"",
+                "--config",
+                "patch.crates-io.random-0_4_3.package=\"random\"",
+                "--config",
+                "patch.crates-io.random-0_4_3.path=\"/t/r4\"",
+            ]
+        );
     }
 
     /// A lock of an app whose `libc` and `rustix`, which needs that `libc`,
@@ -225,33 +229,17 @@ version = "0.4.3"
 source = "registry+https://example.org/index"
 "#;
 
-    /// A folder with an app, [`LOCK`] as its lock, and a stand-in for Cargo.
-    struct Scratch {
-        ctx: Ctx,
-        app: App,
-    }
+    /// A folder with [`LOCK`] as its lock, and a stand-in for Cargo.
+    struct Scratch(PathBuf);
 
     impl Scratch {
         fn new(name: &str) -> Self {
-            let name = format!("ob-patches-{name}-{}", std::process::id());
+            let name = format!("app-build-patches-{name}-{}", std::process::id());
             let dir = std::env::temp_dir().join(name);
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
-            for (file, text) in [
-                ("Cargo.toml", "[package]\nname = \"counter\"\nversion = \"0.2.0\"\n"),
-                ("bundle.toml", "id = \"a.b\"\nname = \"B\"\nicon = \"c\"\n"),
-                ("Cargo.lock", LOCK),
-            ] {
-                std::fs::write(dir.join(file), text).unwrap();
-            }
-            let ctx = Ctx {
-                root: dir.clone(),
-                out: dir.join("out"),
-                target: dir.join("target"),
-                config: crate::config::Config::default(),
-                verbose: false,
-            };
-            Self { app: App::read(&dir).unwrap(), ctx }
+            std::fs::write(dir.join("Cargo.lock"), LOCK).unwrap();
+            Self(dir)
         }
 
         /// What settling with a Cargo gives that records what it is asked.
@@ -270,16 +258,16 @@ source = "registry+https://example.org/index"
                  if {refuses}; then echo 'libc is needed' >&2; exit 101; fi\n\
                  sed -i \"s/\\\"${{3#*@}}\\\"/\\\"$5\\\"/\" Cargo.lock"
             );
-            settle(&self.ctx, &self.app, &patches, |subcommand| {
+            settle(&self.0.join("Cargo.lock"), "counter", &patches, &|_| (), |subcommand| {
                 let mut cmd = Command::new("sh");
-                cmd.current_dir(&self.ctx.root).args(["-c", &script, "sh", subcommand]);
+                cmd.current_dir(&self.0).args(["-c", &script, "sh", subcommand]);
                 cmd
             })
         }
 
         /// What Cargo was asked since the last time.
         fn asked(&self) -> String {
-            let path = self.ctx.root.join("asked");
+            let path = self.0.join("asked");
             let asked = std::fs::read_to_string(&path).unwrap();
             std::fs::remove_file(&path).unwrap();
             asked
@@ -288,7 +276,7 @@ source = "registry+https://example.org/index"
 
     impl Drop for Scratch {
         fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.ctx.root);
+            let _ = std::fs::remove_dir_all(&self.0);
         }
     }
 
@@ -296,8 +284,8 @@ source = "registry+https://example.org/index"
     fn crates_that_drifted_are_moved_once_none_needs_the_version_they_leave() {
         let scratch = Scratch::new("moved");
         let used = scratch.settle("[ ${3%@*} = libc ] && grep -q '\"1.1.7\"' Cargo.lock").unwrap();
-        assert_eq!(port_crates(&used), ["libc-0.2.191", "random-0.4.3", "rustix-1.1.5"]);
-        assert_eq!(tree_configs(&used), [] as [&str; 0]);
+        let names: Vec<String> = used.iter().map(|p| format!("{}-{}", p.name, p.version)).collect();
+        assert_eq!(names, ["libc-0.2.191", "random-0.4.3", "rustix-1.1.5"]);
         assert_eq!(
             scratch.asked(),
             "metadata --format-version 1\n\
@@ -315,7 +303,7 @@ source = "registry+https://example.org/index"
         let scratch = Scratch::new("refused");
         let why = scratch.settle("[ ${3%@*} = libc ]").unwrap_err();
         assert!(why.to_string().contains("libc is needed"), "{why}");
-        assert!(why.hint.unwrap().starts_with("Dukovo patches libc 0.2.191,"));
+        assert!(why.hint.unwrap().starts_with("Dukovo changes libc 0.2.191,"));
         let updates = scratch.asked().matches("update").count();
         assert_eq!(updates, 3, "it ends once a round has moved nothing");
     }
