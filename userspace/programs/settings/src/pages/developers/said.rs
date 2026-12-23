@@ -292,7 +292,7 @@ mod tests {
              "developed": {"folder": "/users/dana/notes", "there": true}},
             {"id": "org.example.loan.dev", "name": "?",
              "developed": {"folder": "/srv/loan", "there": false}}]});
-        let mut apps = apps_of(&said, Path::new("/users/dana"));
+        let apps = apps_of(&said, Path::new("/users/dana"));
         let show = |app: &Developed| (app.name.clone(), app.folder.clone(), app.there);
         assert_eq!(show(&apps[0]), ("Notes".into(), "~/notes".into(), true));
         assert_eq!(show(&apps[1]), ("org.example.loan.dev".into(), "/srv/loan".into(), false));
