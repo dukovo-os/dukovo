@@ -1,4 +1,4 @@
-The notices of the source files of tcpdump 4.99.6 that Dukovo's build
+The notices of the source files of tcpdump 4.99.7 that Dukovo's build
 compiles, as the files have them, each after the names of the files
 it is in. The licenses the SPDX License List names that the manifest
 gives beside this text are of some of these notices; this text keeps

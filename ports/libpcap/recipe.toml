@@ -12,9 +12,9 @@
 # BSD-3-Clause or GPL-2.0-only. LicenseRef-libpcap-notices keeps the
 # notice of every file the build compiles, as the files have it: some
 # are not on the SPDX License List (the Computer Systems Engineering
-# Group's, Juniper's, Carnegie Mellon's). pcap-radix.c and the patches
-# are Dukovo's. The release archive is libpcap's, from Ubuntu's pool,
-# which keeps it unchanged.
+# Group's, Carnegie Mellon's). pcap-radix.c and the patch are Dukovo's.
+# The release archive is libpcap's, from Ubuntu's pool, which keeps it
+# unchanged.
 name = "libpcap"
 version = "1.11.1"
 summary = "libpcap, the packet capture library"
