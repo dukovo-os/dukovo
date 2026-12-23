@@ -511,8 +511,8 @@ fn what_is_written_to_the_random_device_is_mixed_in_up_to_a_limit() {
     let written: Vec<u8> = (0..5000u32).map(|n| n as u8 ^ (n >> 8) as u8).collect();
     assert_eq!(random.write(0, &Slice(&written[..300])), Ok(300));
     assert_eq!(MIXED.take(), written[..300]);
-    assert_eq!(random.write(0, &Slice(&written)), Ok(4096), "the rest is written again");
-    assert_eq!(MIXED.take(), written[..4096]);
+    assert_eq!(random.write(0, &Slice(&written)), Ok(512), "the rest is written again");
+    assert_eq!(MIXED.take(), written[..512]);
     assert_eq!(random.write(0, &Slice(b"")), Ok(0));
     assert!(MIXED.take().is_empty());
 }

@@ -18,7 +18,7 @@
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
-use app_build::bundle::{Bundle, Kind};
+use app_build::bundle::Kind;
 use app_build::cargo::Profile;
 use app_build::project::Project;
 use app_build::stage::{self, Stage};
@@ -198,7 +198,7 @@ pub fn stage_app(env: &Env, profile: Profile, purpose: For) -> Result<Staged> {
                 &[("name", json!(ready.package.name)), ("version", json!(version))],
             );
             let mut cargo = ready.cargo().host("metadata");
-            Some(stage::licenses(&metadata(&mut cargo)?, &ready.package.name)?)
+            Some(stage::licenses(&metadata(&mut cargo)?, &ready.package.name, &ready.kit.folder)?)
         }
         None => None,
     };

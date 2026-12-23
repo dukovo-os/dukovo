@@ -18,8 +18,8 @@ use std::process::{Child, Command, Stdio};
 
 use app_build::{Context, Error, Result};
 
-/// The oldest QEMU that serves a test machine.
-pub const OLDEST: u32 = 9;
+/// The oldest QEMU that serves a test machine: the one of Ubuntu 24.04.
+pub const OLDEST: u32 = 8;
 /// QEMU's program.
 const SYSTEM: &str = "qemu-system-x86_64";
 /// The program that makes and converts disks.

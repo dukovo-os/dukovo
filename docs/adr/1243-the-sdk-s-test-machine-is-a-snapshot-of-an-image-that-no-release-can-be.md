@@ -26,6 +26,12 @@ or by an update, and nothing of it may find its way into one.
   --machine` makes it, an installed system of the same tree, and it is
   fetched as the SDK's package `machine`. QEMU is the computer's own. The
   machine is reached over SSH, at a port of 127.0.0.1, and by nothing else.
+- **It reaches the developer's computer at 10.0.2.2.** So does Android's
+  emulator, and an app under development talks to a server under
+  development that way. That server may listen at 127.0.0.1 alone, and so
+  may other programs of the developer's: what runs in the machine is the
+  developer's own code, and reaches what that code would reach outside it.
+  A stranger's app is tried on a computer, or a machine, of its own.
 - **It boots once.** `machine-ready` waits until the desktop has drawn its
   first picture and sshd, bundled and authd answer. `dukovo` then has QEMU
   keep a snapshot of the whole machine, memory and disk, and each later

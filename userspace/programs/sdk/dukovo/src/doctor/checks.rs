@@ -401,7 +401,7 @@ pub fn qemu(computer: &dyn Computer) -> Row {
     let manager = Manager::of(computer);
     let install = || {
         manager.map_or_else(
-            || Fix::by_hand("install QEMU 9 or later with your system's package manager"),
+            || Fix::by_hand("install QEMU 8 or later with your system's package manager"),
             |manager| manager.install(manager.qemu()),
         )
     };

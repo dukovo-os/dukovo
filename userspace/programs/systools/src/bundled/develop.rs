@@ -36,6 +36,7 @@ use std::path::Path;
 
 use dkv::develop::{check_id, id_of, is_developed};
 use manifest::bundle::Manifest;
+use system_release::list::TEST_MACHINE;
 
 use super::{
     About, Connection, Shared, Wanted, account, add_history, asks_more, check_services,
@@ -57,8 +58,6 @@ use crate::{notifyd, proc, signin, sys};
 
 /// bundled's settings, which an administrator writes.
 pub(super) const SETTINGS: &str = "/system/settings/bundled.toml";
-/// What the image of a test machine holds, and no other system has.
-const TEST_MACHINE: &str = "/system/resources/test-machine";
 
 /// How far up from a program its ancestors are looked at: far more than a
 /// person's programs are nested.
@@ -208,7 +207,7 @@ impl App {
     ) -> Result<App, String> {
         allowed(fs::read_to_string(SETTINGS))?;
         if release_id {
-            on_a_test_machine(Path::new(TEST_MACHINE))?;
+            on_a_test_machine(&Path::new("/system").join(TEST_MACHINE))?;
         }
         let folder = open(path, sent)?;
         let mut signed = folder::read_signed(&folder, uid)?;

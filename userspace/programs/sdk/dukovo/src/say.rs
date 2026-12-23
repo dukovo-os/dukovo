@@ -182,6 +182,17 @@ impl Say {
         }
     }
 
+    /// Lines for a person that say what is wrong: among the news, or, where
+    /// only errors are written, on standard error.
+    pub fn trouble(self, text: &str) {
+        match self.form {
+            Form::Lines => Say::write(text),
+            // Nobody reads it when standard error is closed.
+            Form::Quiet => drop(writeln!(std::io::stderr().lock(), "{text}")),
+            Form::Json => {}
+        }
+    }
+
     /// Why the command failed, and what to do about it. Much of it may be a
     /// file's or another program's words, so it is shown without what would
     /// steer the terminal.

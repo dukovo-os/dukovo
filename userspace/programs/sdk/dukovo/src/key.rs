@@ -17,7 +17,7 @@
 //! was is moved to a name of its own first.
 
 use std::ffi::OsString;
-use std::io::{IsTerminal, Write};
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -25,6 +25,7 @@ use app_build::{Context, Error, Result};
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crossterm::terminal;
 use dkv::minisign::{PublicKey, SecretKey};
+use dkv::secret_file;
 use serde_json::json;
 use zeroize::Zeroizing;
 
@@ -196,7 +197,7 @@ fn make_in(folder: &Path) -> Result<Key> {
     make_folder(folder)?;
     let path = folder.join(SECRET);
     let text = secret.file(COMMENT, &random::<32>()?);
-    match write_secret(&path, &text) {
+    match secret_file::write(&path, &text) {
         Ok(()) => write_public(folder, &secret.public())?,
         Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
         Err(err) => return Err(Error::new(format!("writing {}: {err}", path.display()))),
@@ -216,45 +217,6 @@ fn make_folder(folder: &Path) -> Result<()> {
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
     builder.create(folder).context(|| format!("making {}", folder.display()))
-}
-
-/// Makes the file `path`, which must not be there, and which on Unix only
-/// its owner may read. It is there with all of `text` or not at all, so that
-/// neither a full disk nor another `dukovo` that reads it finds half a key.
-fn write_secret(path: &Path, text: &str) -> std::io::Result<()> {
-    let beside = outside::beside(path);
-    match std::fs::remove_file(&beside) {
-        // Left by a process of the same number that was stopped.
-        Ok(()) => {}
-        Err(why) if why.kind() == std::io::ErrorKind::NotFound => {}
-        Err(why) => return Err(why),
-    }
-    let made = write_new(&beside, text).and_then(|()| {
-        // A link takes the place of no file, which moving one would.
-        match std::fs::hard_link(&beside, path) {
-            // A USB stick's file system has no links.
-            Err(why) if why.kind() != std::io::ErrorKind::AlreadyExists => write_new(path, text),
-            done => done,
-        }
-    });
-    // What cannot be removed only its owner may read, as the key.
-    let _ = std::fs::remove_file(&beside);
-    made
-}
-
-/// Writes `text` to the file `path`, which must not be there, and takes it
-/// away again if it cannot be written whole.
-fn write_new(path: &Path, text: &str) -> std::io::Result<()> {
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut file = options.open(path)?;
-    let written = file.write_all(text.as_bytes()).and_then(|()| file.sync_all());
-    if written.is_err() {
-        let _ = std::fs::remove_file(path);
-    }
-    written
 }
 
 /// The news' fields about `key`: nothing of its secret half.
@@ -325,7 +287,7 @@ fn copy(env: &Env, given: &Given) -> Result<()> {
 /// Writes `locked`, the locked copy of `key`, to `file`, and notes that there
 /// is a copy of it.
 fn copy_to(key: &Key, file: &Path, locked: &str) -> Result<()> {
-    write_secret(file, locked).context(|| format!("writing {}", file.display()))?;
+    secret_file::write(file, locked).context(|| format!("writing {}", file.display()))?;
     let folder = key.path.parent().unwrap_or(Path::new("."));
     let note = folder.join(COPIED);
     std::fs::write(&note, format!("{}\n", key.public.encoded()))
@@ -381,7 +343,7 @@ fn use_in(folder: &Path, secret: &SecretKey, replace: bool) -> Result<Option<Pat
     let path = folder.join(SECRET);
     let fresh = folder.join(format!("{SECRET}.{}.next", std::process::id()));
     let _ = std::fs::remove_file(&fresh);
-    write_secret(&fresh, &secret.file(COMMENT, &random::<32>()?))
+    secret_file::write(&fresh, &secret.file(COMMENT, &random::<32>()?))
         .and_then(|()| std::fs::rename(&fresh, &path))
         .map_err(|why| {
             let _ = std::fs::remove_file(&fresh);
@@ -396,7 +358,7 @@ fn use_in(folder: &Path, secret: &SecretKey, replace: bool) -> Result<Option<Pat
 fn keep(folder: &Path, old: &Key) -> Result<PathBuf> {
     let beside = folder.join(format!("developer-{}.key", old.public.id));
     let text = text_of(&old.path)?.unwrap_or_default();
-    match write_secret(&beside, &text) {
+    match secret_file::write(&beside, &text) {
         Ok(()) => {}
         Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
             let found = text_of(&beside)?.and_then(|text| SecretKey::read(&text).ok());
@@ -573,20 +535,6 @@ mod tests {
         names.sort();
         let kept = format!("developer-{}.key", old.public.id);
         assert_eq!(names, [&kept, SECRET, PUBLIC], "nothing else is left of the writing");
-    }
-
-    #[test]
-    fn a_key_file_is_written_whole_and_takes_the_place_of_none() {
-        let folder = scratch("whole");
-        make_folder(&folder.0).unwrap();
-        let path = folder.0.join("a.key");
-        // What a stopped process left is no obstacle.
-        std::fs::write(outside::beside(&path), "half").unwrap();
-        write_secret(&path, "one").unwrap();
-        let again = write_secret(&path, "two").unwrap_err();
-        assert_eq!(again.kind(), std::io::ErrorKind::AlreadyExists);
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "one");
-        assert!(!outside::beside(&path).exists());
     }
 
     #[test]

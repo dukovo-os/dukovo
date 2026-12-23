@@ -180,8 +180,9 @@ The rest of the manifest has no key here:
   _app-name_, _app-summary_ and _app-description_, and for each
   permission _permission-_ with its name, its dots as hyphens, such as
   _permission-network-outbound_.
-- The licenses of the crates the program is made of go into the bundle
-  as _licenses/third-party.txt_.
+- The licenses of the crates the program is made of, and of the standard
+  library and the C library in it, go into the bundle as
+  _licenses/third-party.txt_.
 
 # EXAMPLE
 

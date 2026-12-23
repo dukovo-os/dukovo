@@ -227,14 +227,14 @@ fn each_distribution_has_its_own_package_names() {
 #[test]
 fn an_old_qemu_and_one_without_firmware_are_not_good() {
     let old =
-        ubuntu().program("qemu-system-x86_64 --version", "QEMU emulator version 8.2.2 (Debian)\n");
+        ubuntu().program("qemu-system-x86_64 --version", "QEMU emulator version 7.2.17 (Debian)\n");
     let row = checks::qemu(&old);
     assert_eq!(row.state, State::Old);
-    assert_eq!(row.text, "QEMU 8.2.2, and 9 or later is needed");
+    assert_eq!(row.text, "QEMU 7.2.17, and 8 or later is needed");
     assert_eq!(shown(&row), "sudo apt install --only-upgrade qemu-system-x86");
-    let bare = ubuntu().program("qemu-system-x86_64 --version", "QEMU emulator version 9.0.0\n");
+    let bare = ubuntu().program("qemu-system-x86_64 --version", "QEMU emulator version 8.2.2\n");
     let row = checks::qemu(&bare);
-    assert_eq!(row.text, "QEMU 9.0.0, without its UEFI firmware");
+    assert_eq!(row.text, "QEMU 8.2.2, without its UEFI firmware");
     assert_eq!(row.state, State::Missing);
 }
 

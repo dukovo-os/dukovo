@@ -490,10 +490,12 @@ pub struct Random {
     pub mix: fn(&[u8]),
 }
 
-/// The most bytes one write to [`Random`] mixes in; the rest is for the
-/// program to write again, as at any short write. Sixteen times the
-/// longest seed a program keeps, so that one call cannot hold a CPU.
-const MIXED_MAX: usize = 4096;
+/// The most bytes one write to [`Random`] mixes in, which is the longest
+/// seed programs keep from one boot to the next; the rest is for the program
+/// to write again, as at any short write. A write so gives the generator one
+/// new key, however much there is of it, and holds a CPU no longer than that
+/// takes.
+const MIXED_MAX: usize = 512;
 
 impl Node for Random {
     fn stat(&self) -> Stat {
@@ -520,17 +522,13 @@ impl Node for Random {
     /// numbers easier to guess, and count for nothing.
     fn write(&self, _offset: u64, data: &dyn In) -> Result<usize> {
         let n = data.len().min(MIXED_MAX);
-        let mut chunk = [0u8; 256];
-        for at in (0..n).step_by(chunk.len()) {
-            let len = (n - at).min(chunk.len());
-            let got = data.get(at, &mut chunk[..len]);
-            if got.is_ok() {
-                (self.mix)(&chunk[..len]);
-            }
-            chunk.fill(0);
-            got?;
+        let mut seed = [0u8; MIXED_MAX];
+        let got = data.get(0, &mut seed[..n]);
+        if got.is_ok() && n > 0 {
+            (self.mix)(&seed[..n]);
         }
-        Ok(n)
+        seed.fill(0);
+        got.map(|()| n)
     }
 
     fn as_any(&self) -> &dyn Any {

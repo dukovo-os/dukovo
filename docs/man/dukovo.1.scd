@@ -74,8 +74,9 @@ app's name, version and SDK.
 	32 of them, as the desktop does. The words after *--* go to the program.
 	*--release-id* runs it under its own ID, *--headless* shows no window,
 	and *--name*, *--memory* and *--cpus* say which test machine and how
-	large: those work on the test machine only. A command that is given
-	words ends *run* with its own exit status.
+	large: those work on the test machine only. From inside the machine,
+	this computer is 10.0.2.2. A command ends *run* with its own exit
+	status.
 
 	With _file_.dkv it runs a package somebody made: it says who signed it,
 	asks, signs it with your key and runs it in the same way. A bundle of
@@ -209,7 +210,7 @@ app's name, version and SDK.
 	Brings a newer *dukovo* where this one is a file that was downloaded.
 
 *doctor* [*--fix*]
-	Lists what this computer needs: Rust, the SDK, QEMU 9 or later with
+	Lists what this computer needs: Rust, the SDK, QEMU 8 or later with
 	its UEFI firmware, the processor's virtualization, room on the disk, a
 	C compiler for C code inside an app (Clang 20 or later), the developer
 	key and the app at hand. Of the SDK it says whether it is the newest,
@@ -244,7 +245,7 @@ Every command takes these, before or after its words. *--* ends them.
 	what happened as *kind*.
 
 *--quiet*
-	Write errors only.
+	Write errors only, those that *check* finds with them.
 
 *-h*, *--help*
 	Say what the command does and takes. *dukovo help* _command_ is the

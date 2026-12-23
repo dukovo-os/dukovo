@@ -7,6 +7,7 @@
 use std::io::ErrorKind;
 use std::process::{Command, Stdio};
 
+use app_build::toolchain::NO_INSTALL;
 use app_build::{Context, Result};
 
 /// The system a computer runs.
@@ -112,7 +113,15 @@ impl Computer for ThisComputer {
     }
 
     fn run(&self, program: &str, arguments: &[&str]) -> Option<String> {
-        let said = Command::new(program).args(arguments).stdin(Stdio::null()).output().ok()?;
+        // Looking installs no toolchain, as rustup would to answer for the
+        // one that a folder's `rust-toolchain.toml` names.
+        let (variable, no) = NO_INSTALL;
+        let said = Command::new(program)
+            .args(arguments)
+            .env(variable, no)
+            .stdin(Stdio::null())
+            .output()
+            .ok()?;
         said.status.success().then(|| String::from_utf8_lossy(&said.stdout).into_owned())
     }
 

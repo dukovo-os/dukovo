@@ -401,17 +401,16 @@ fn develop(
     // A command says by its code what it found, which is no bad end.
     if why.is_some() || (code != 0 && !(command && ended.is_some())) {
         say_bad_end(env, machine.name(), app, &outcome, code)?;
-        return Ok(Some(exit_code(command && !options.words.is_empty(), code)));
+        return Ok(Some(exit_code(command, code)));
     }
-    let own = command && !options.words.is_empty() && code != 0;
-    Ok(own.then(|| exit_code(true, code)))
+    Ok((code != 0).then(|| exit_code(command, code)))
 }
 
-/// The exit code of `run` after the app ended with `code`: 1, or the code of
-/// a command that was given words, which a script reads.
-fn exit_code(own: bool, code: i32) -> u8 {
+/// The exit code of `run` after the app ended badly or with `code`: that of
+/// a `command`, which a script reads, and 1 for an app with a window.
+fn exit_code(command: bool, code: i32) -> u8 {
     match u8::try_from(code) {
-        Ok(code) if own && code != 0 => code,
+        Ok(code) if command && code != 0 => code,
         _ => 1,
     }
 }

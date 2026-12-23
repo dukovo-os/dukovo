@@ -218,13 +218,16 @@ pub fn asks_more(before: &str, now: &str) -> Result<Vec<String>> {
 /// metadata` said of the app: each crate that goes into its program, with
 /// its license and the text of each license file its folder holds. The
 /// packages of the developer's workspace are the app's own and are left out,
-/// as are the crates only its tests and its build use.
+/// as are the crates only its tests and its build use. `sdk` is the folder
+/// of the SDK's package for Rust: its standard library, the C library and
+/// what else is linked into each program follow, from the license files that
+/// come with it.
 ///
 /// # Errors
 ///
 /// If `metadata` is not as `cargo metadata` writes it, or a license file
 /// cannot be read.
-pub fn licenses(metadata: &Value, package: &str) -> Result<String> {
+pub fn licenses(metadata: &Value, package: &str, sdk: &Path) -> Result<String> {
     let wrong = || Error::new("`cargo metadata` wrote what this program cannot read");
     let packages: BTreeMap<&str, &Value> = metadata["packages"]
         .as_array()
@@ -271,13 +274,71 @@ pub fn licenses(metadata: &Value, package: &str) -> Result<String> {
         .collect();
     crates.sort_by_key(|krate| (krate["name"].as_str(), krate["version"].as_str()));
     let mut text = "The crates this app is made of, with their licenses.\n".to_string();
+    let mut told = BTreeSet::new();
     for krate in crates {
         crate_license(&mut text, krate)?;
+        let word = |key: &str| krate[key].as_str().unwrap_or_default();
+        told.insert(format!("{}-{}", word("name"), word("version")));
         if text.len() > LICENSES_MAX {
             return Err(Error::new("the licenses of the app's crates take more than 8 MiB"));
         }
     }
+    linked_licenses(&mut text, &sdk.join("licenses"), &told)?;
     Ok(text)
+}
+
+/// Adds to `text` what the SDK's `licenses` folder holds of the code that is
+/// linked into each program: a folder for each part of it, called as the
+/// part, but for the crates `told` of already.
+fn linked_licenses(text: &mut String, licenses: &Path, told: &BTreeSet<String>) -> Result<()> {
+    text.push_str(
+        "\n\nWhat is linked into every app for Dukovo, with its licenses.\n\n\n\
+         Rust's standard library: MIT OR Apache-2.0, copyright The Rust Project contributors\n",
+    );
+    let mut parts: Vec<PathBuf> = Vec::new();
+    let entries =
+        std::fs::read_dir(licenses).context(|| format!("reading {}", licenses.display()))?;
+    for entry in entries {
+        parts.push(entry.context(|| format!("reading {}", licenses.display()))?.path());
+    }
+    parts.sort();
+    for part in parts {
+        let name = name_of(&part);
+        if name == "rust" {
+            // Its page of the standard library's authors is a megabyte of
+            // HTML, and each license is there as text.
+            for file in ["Apache-2.0.txt", "MIT.txt"] {
+                license_text(text, &part.join("licenses").join(file))?;
+            }
+            continue;
+        }
+        if told.contains(&name) || !part.is_dir() {
+            continue;
+        }
+        let _ = write!(text, "\n\n{name}\n");
+        let mut files: Vec<PathBuf> = Vec::new();
+        let entries = std::fs::read_dir(&part).context(|| format!("reading {}", part.display()))?;
+        for entry in entries {
+            files.push(entry.context(|| format!("reading {}", part.display()))?.path());
+        }
+        files.sort();
+        for file in files.iter().filter(|file| file.is_file()) {
+            license_text(text, file)?;
+        }
+    }
+    Ok(())
+}
+
+/// Adds the license file `path` to `text`, under its name.
+fn license_text(text: &mut String, path: &Path) -> Result<()> {
+    let length = std::fs::metadata(path).context(|| format!("reading {}", path.display()))?.len();
+    if length > LICENSE_MAX {
+        return Err(Error::new(format!("{} is too big for a license", path.display())));
+    }
+    let body = std::fs::read(path).context(|| format!("reading {}", path.display()))?;
+    let body = String::from_utf8_lossy(&body).replace("\r\n", "\n");
+    let _ = write!(text, "\n--- {}\n\n{}\n", name_of(path), body.trim_end());
+    Ok(())
 }
 
 /// Adds to `text` the license of one crate of `cargo metadata`. A file that
@@ -309,14 +370,7 @@ fn crate_license(text: &mut String, krate: &Value) -> Result<()> {
             let _ = write!(text, "\n--- {}: outside its folder\n", name_of(&path));
             continue;
         }
-        let length =
-            std::fs::metadata(&path).context(|| format!("reading {}", path.display()))?.len();
-        if length > LICENSE_MAX {
-            return Err(Error::new(format!("{} is too big for a license", path.display())));
-        }
-        let body = std::fs::read(&path).context(|| format!("reading {}", path.display()))?;
-        let body = String::from_utf8_lossy(&body).replace("\r\n", "\n");
-        let _ = write!(text, "\n--- {}\n\n{}\n", name_of(&path), body.trim_end());
+        license_text(text, &path)?;
     }
     Ok(())
 }
@@ -685,11 +739,27 @@ mod tests {
                 { "id": "a", "deps": [dep("d", Value::Null)] },
             ] },
         });
-        let text = licenses(&metadata, "app").unwrap();
+        let sdk = folder.0.join("sdk");
+        for (part, says) in [
+            ("mlibc/LICENSE", "Of the C library."),
+            ("alpha-1.0.0/LICENSE", "Said above."),
+            ("rust/licenses/MIT.txt", "Of the standard library."),
+            ("rust/licenses/Apache-2.0.txt", "Or this."),
+            ("LICENSE-MIT", "The SDK's own."),
+        ] {
+            write(&sdk.join("licenses").join(part), says).unwrap();
+        }
+        let text = licenses(&metadata, "app", &sdk).unwrap();
+        for has in
+            ["\nmlibc\n\n--- LICENSE\n\nOf the C library.", "Of the standard library.", "Or this."]
+        {
+            assert!(text.contains(has), "{has}: {text}");
+        }
+        assert!(!text.contains("Said above.") && !text.contains("The SDK's own."), "{text}");
         assert!(text.contains("alpha 1.0.0: MIT") && text.contains("deep 1.0.0"), "{text}");
         assert!(text.contains("Permission is granted."), "{text}");
         assert!(!text.contains("tool") && !text.contains("\napp "), "{text}");
-        assert!(licenses(&json!({}), "app").is_err());
+        assert!(licenses(&json!({}), "app", &sdk).is_err());
     }
 
     #[test]

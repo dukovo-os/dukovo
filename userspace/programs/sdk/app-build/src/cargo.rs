@@ -543,6 +543,7 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("app-build-host-{}", std::process::id()));
         std::fs::create_dir_all(folder.join("kit")).unwrap();
         std::fs::write(folder.join("kit").join(kit::LOCK), "version = 4\n").unwrap();
+        std::fs::write(folder.join("Cargo.toml"), "[package]\nname = \"notes\"\n").unwrap();
         let about = kit::About {
             sdk: "0.0-of-a-test".into(),
             rust: "nightly".into(),

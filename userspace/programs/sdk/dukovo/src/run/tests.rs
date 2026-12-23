@@ -223,7 +223,7 @@ fn a_service_that_fails_is_a_bad_end_and_a_command_that_finds_nothing_is_not() {
     let news = [started(), News::Out { text: "8080 is taken\n".into() }, ended(3, None)];
     for (kind, code, reports, first) in [
         (Kind::Service, Some(1), 1, "running  org.example.counter on alex@desk. Ctrl+C stops it"),
-        (Kind::Command, None, 0, "8080 is taken"),
+        (Kind::Command, Some(3), 0, "8080 is taken"),
     ] {
         let bench = Bench::new("run-kinds");
         let ran = bench.run(kind, &Options::default(), &plain_command(), script(&news, 3));
@@ -431,7 +431,7 @@ fn files_have_nothing_to_run_and_a_word_that_is_no_package_is_named() {
 }
 
 #[test]
-fn only_a_command_given_words_keeps_its_exit_code() {
+fn only_a_command_keeps_its_exit_code() {
     assert_eq!(exit_code(true, 3), 3);
     assert_eq!(exit_code(true, 0), 1);
     assert_eq!(exit_code(true, 300), 1);

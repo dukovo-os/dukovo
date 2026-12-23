@@ -21,7 +21,7 @@ the SDK's packages from the source tree
 ([Making the SDK](building.md#making-the-sdk)). Inside Windows' own
 Linux, use the Linux one. It uses the Rust that rustup installs, so
 install rustup first. `dukovo doctor` lists what else a computer needs,
-such as QEMU 9 or later to run apps and Clang 20 or later for C code
+such as QEMU 8 or later to run apps and Clang 20 or later for C code
 inside an app, with what to type on your system.
 
 Dukovo has no Rust compiler of its own yet. On a Dukovo, install rustup

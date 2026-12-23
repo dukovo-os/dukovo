@@ -690,7 +690,11 @@ pub fn errors(findings: &[Finding]) -> usize {
 pub fn print(env: &Env, findings: &[Finding]) {
     for finding in findings {
         env.say.object(&finding.object());
-        env.say.lines(&shown(env, finding));
+        let shown = shown(env, finding);
+        match finding.level {
+            Level::Error => env.say.trouble(&shown),
+            Level::Advice => env.say.lines(&shown),
+        }
     }
 }
 
