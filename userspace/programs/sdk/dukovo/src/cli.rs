@@ -9,8 +9,9 @@
 //! than another.
 //!
 //! An option is `--name`, `--name VALUE` or `--name=VALUE`, before or
-//! after a command's words; `--` ends the options, and what follows it is
-//! for the program that `run` starts.
+//! after a command's words; a value that begins with `--` takes the last
+//! form. `--` ends the options, and what follows it is for the program that
+//! `run` starts.
 
 use std::collections::BTreeMap;
 
@@ -55,7 +56,8 @@ pub struct Command {
     pub name: &'static str,
     /// Where the list has it. None for one it leaves out.
     pub group: Option<Group>,
-    /// Its operands as `--help` writes them, `NAME`.
+    /// Its operands as `--help` writes them: `NAME`, `[NAME]` for one that
+    /// may be left out, `NUMBER|--all` where an option may stand for it.
     pub operands: &'static str,
     /// What it does, in the few words of the list.
     pub brief: &'static str,
@@ -80,6 +82,9 @@ pub const EVERYWHERE: &[Flag] = &[
     flag("quiet", None, "write errors only"),
     flag("help", None, "say what the command does and takes"),
 ];
+
+/// The option `dukovo` alone takes besides those.
+pub const VERSION: Flag = flag("version", None, "say which dukovo this is");
 
 /// An option.
 pub const fn flag(name: &'static str, value: Option<&'static str>, help: &'static str) -> Flag {
@@ -159,6 +164,7 @@ pub fn read(
                 (Some(_), Some(value)) => value.to_string(),
                 (Some(what), None) => words
                     .next()
+                    .filter(|value| !value.starts_with("--"))
                     .cloned()
                     .ok_or_else(|| wrong(format!("--{name} needs a value: --{name} {what}")))?,
             };
@@ -205,30 +211,50 @@ fn no_operand(path: &[&'static Command], command: &Command, word: &str) -> Wrong
     Wrong(error)
 }
 
+/// Whether as many words as the command `path` takes were given. A command
+/// says in words of its own what is missing or one too many; that its line
+/// was wrong, and not its work, is seen here.
+#[must_use]
+pub fn takes_as_many(path: &[&'static Command], given: &Given) -> bool {
+    let Some(command) = path.last() else { return true };
+    // `NUMBER|--all` takes no word where `--all` is given, and `[NAME]` may
+    // be left out.
+    let stands_for = |word: &str| {
+        word.split('|').filter_map(|other| other.strip_prefix("--")).any(|name| given.has(name))
+    };
+    let words = || command.operands.split_whitespace().filter(|word| !stands_for(word));
+    let least = words().filter(|word| !word.starts_with('[')).count();
+    (least..=words().count()).contains(&given.operands.len())
+}
+
 /// The command `path` as it is typed.
-fn typed(path: &[&'static Command]) -> String {
+pub fn typed(path: &[&'static Command]) -> String {
     path.iter().fold("dukovo".to_string(), |line, command| format!("{line} {}", command.name))
 }
 
-/// The option `word` is: `-p` is short for `--package`, `-y` for `--yes`
-/// and `-h` for `--help`.
+/// The option `word` is: `-p` is short for `--package`, `-y` for `--yes`,
+/// `-h` for `--help` and `-V` for `--version`. One hyphen before anything
+/// else is kept, so that no option is found for it.
 fn option_name(word: &str) -> Option<&str> {
     match word {
         "-p" => Some("package"),
         "-y" => Some("yes"),
         "-h" => Some("help"),
+        "-V" => Some("version"),
         "-" => None,
-        _ if word.starts_with('-') => Some(word.trim_start_matches('-')),
+        _ if word.starts_with('-') => Some(word.strip_prefix("--").unwrap_or(word)),
         _ => None,
     }
 }
 
+/// The options that may stand after the command `path`.
+fn flags(path: &[&'static Command]) -> impl Iterator<Item = &'static Flag> {
+    let version = path.is_empty().then_some(&VERSION);
+    path.iter().rev().flat_map(|command| command.flags).chain(EVERYWHERE).chain(version)
+}
+
 fn find_flag(path: &[&'static Command], name: &str) -> Option<&'static Flag> {
-    path.iter()
-        .rev()
-        .flat_map(|command| command.flags)
-        .chain(EVERYWHERE)
-        .find(|flag| flag.name == name)
+    flags(path).find(|flag| flag.name == name)
 }
 
 fn wrong(message: String) -> Wrong {
@@ -237,9 +263,14 @@ fn wrong(message: String) -> Wrong {
 
 fn unknown_option(path: &[&'static Command], word: &str) -> Wrong {
     let command = typed(path);
+    let name = word.trim_start_matches('-').split('=').next().unwrap_or_default();
+    let known = || flags(path).map(|flag| flag.name);
+    // A whole name after one hyphen lacks the other.
+    let near = known().find(|known| *known == name).or_else(|| nearest(name, known()));
+    let near = near.map_or_default(|near| format!("Is it --{near}? "));
     Wrong(
         Error::new(format!("`{command}` has no option {word}"))
-            .hint(format!("`{command} --help` lists what it takes.")),
+            .hint(format!("{near}`{command} --help` lists what it takes.")),
     )
 }
 
@@ -297,10 +328,10 @@ mod tests {
             words: &[Command {
                 name: "add",
                 group: None,
-                operands: "ADDRESS",
+                operands: "ADDRESS|--all",
                 brief: "one more",
                 help: "",
-                flags: &[],
+                flags: &[flag("all", None, "every one")],
                 words: &[],
                 run: None,
             }],
@@ -339,6 +370,9 @@ mod tests {
             ("rnu", "there is no command `rnu`", "dukovo run"),
             ("bake", "there is no command `bake`", "lists them all"),
             ("run --onn desk", "`dukovo run` has no option --onn", "dukovo run --help"),
+            ("run --frehs", "`dukovo run` has no option --frehs", "Is it --fresh? "),
+            ("run -fresh", "`dukovo run` has no option -fresh", "Is it --fresh? "),
+            ("run --version", "`dukovo run` has no option --version", "dukovo run --help"),
         ] {
             let Wrong(error) = read(TABLE, &line(text)).err().unwrap();
             assert_eq!(error.message, message);
@@ -346,7 +380,34 @@ mod tests {
         }
         let why = |text: &str| read(TABLE, &line(text)).err().unwrap().0.message;
         assert_eq!(why("run --on"), "--on needs a value: --on MACHINE");
+        assert_eq!(why("run --on --fresh"), "--on needs a value: --on MACHINE");
         assert_eq!(why("run --fresh=1"), "--fresh takes no value");
+        assert_eq!(read(TABLE, &line("run --on=--fresh")).unwrap().1.value("on"), Some("--fresh"));
+    }
+
+    #[test]
+    fn dukovo_alone_says_its_version() {
+        for text in ["--version", "-V"] {
+            let (path, given) = read(TABLE, &line(text)).unwrap();
+            assert!(path.is_empty() && given.has("version"), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_line_with_a_word_missing_or_too_many_is_told_from_work_that_failed() {
+        for (text, right) in [
+            ("run", true),
+            ("run a.dkv", true),
+            ("run a.dkv b.dkv", false),
+            ("machine add", false),
+            ("machine add ADDRESS", true),
+            ("machine add --all", true),
+            ("machine add --all ADDRESS", false),
+            ("machine add ADDRESS more", false),
+        ] {
+            let (path, given) = read(TABLE, &line(text)).unwrap();
+            assert_eq!(takes_as_many(&path, &given), right, "{text}");
+        }
     }
 
     #[test]

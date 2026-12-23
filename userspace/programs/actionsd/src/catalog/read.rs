@@ -12,7 +12,7 @@
 
 use std::io;
 
-use dkv::develop::{id_of, is_developed};
+use dkv::develop::{DEVELOPING, id_of, is_developed};
 use dkv::signed::{self, LIST_MAX, MANIFEST_MAX, SIGNATURE_MAX};
 use dkv::sums::{self, Entry};
 use manifest::bundle::Manifest;
@@ -84,8 +84,11 @@ impl<'a> Reader<'a> {
         let (manifest, listed) = self.manifest(source)?;
         let id = source.id.split_once('@').map_or(source.id.as_str(), |(id, _)| id);
         // One that runs from its developer's folder has the ID of its
-        // release in the manifest there (ADR 1244).
-        let named = if is_developed(id) { id_of(&manifest.id.0) } else { manifest.id.0.clone() };
+        // release in the manifest there, and a word behind its name
+        // everywhere (ADR 1244).
+        let developed = is_developed(id);
+        let named = if developed { id_of(&manifest.id.0) } else { manifest.id.0.clone() };
+        let marked = |name: String| if developed { name + DEVELOPING } else { name };
         if named != id || manifest.version.0 != source.version {
             return Err("its manifest is of another app or version than the one installed".into());
         }
@@ -100,13 +103,14 @@ impl<'a> Reader<'a> {
             clients: clients.flat_map(|one| one.path.iter()).map(|(_, at)| at.0.clone()).collect(),
         };
         let Some(actions) = manifest.actions.clone().filter(offers) else {
-            installed.name = label::plain_name(&manifest, &self.languages);
+            installed.name = marked(label::plain_name(&manifest, &self.languages));
             return Ok((installed, None));
         };
         let short = manifest.short_name().ok_or("it has no short name")?.to_owned();
         let files = self.translations(source, &listed, problems);
         let messages = Messages::new(&self.languages, &files);
         let (name, texts) = label::texts(&manifest, &short, &self.languages, &files, &messages);
+        let name = marked(name);
         let app = App {
             key: AppKey { id: source.id.clone(), key: source.key.clone() },
             name: name.clone(),

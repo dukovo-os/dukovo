@@ -503,10 +503,7 @@ fn new(
     }
     let (own, made) = key::own()?;
     if made {
-        println!(
-            "made your developer key, which signs your own builds: {}",
-            own.path.display()
-        );
+        println!("made your developer key, which signs your own builds: {}", own.path.display());
     }
     let _ = tell_bundled(&own.public);
     Ok(0)

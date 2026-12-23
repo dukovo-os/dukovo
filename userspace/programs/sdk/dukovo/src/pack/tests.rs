@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 use super::*;
+use crate::home::Home;
+use crate::say::{Form, Say};
 
 struct Scratch(PathBuf);
 
@@ -51,6 +53,65 @@ fn the_same_files_pack_to_the_same_bytes_whatever_their_modes_and_order() {
     assert_eq!(std::fs::read(&one).unwrap(), std::fs::read(&two).unwrap());
     let checked = dkv::signed::check_folder(&first).unwrap();
     assert_eq!(checked.key, secret.public());
+}
+
+#[test]
+fn files_without_an_sdk_are_told_to_name_it() {
+    let scratch = scratch("no-sdk");
+    std::fs::write(
+        scratch.0.join("bundle.toml"),
+        "id = \"org.example.fonts\"\nname = \"Fonts\"\nkind = \"files\"\nversion = \"1.0.0\"\n",
+    )
+    .unwrap();
+    let env = Env {
+        say: Say::uncolored(Form::Quiet),
+        home: Home::in_folder(&scratch.0.join("home")),
+        here: scratch.0.clone(),
+        package: None,
+    };
+    let error = stage_app(&env, Profile::Release, For::Pack).unwrap_err();
+    assert_eq!(error.message, "1 to fix before the app can be packed");
+    let finding = &check::of_project(&scratch.0).unwrap().findings[0];
+    assert!(finding.fix.as_ref().unwrap().contains("sdk = "), "{finding:?}");
+}
+
+#[test]
+fn a_file_that_an_install_would_refuse_leaves_the_one_there_was() {
+    let secret = SecretKey::generate(&[9; 40]).unwrap();
+    let scratch = scratch("refused");
+    let folder = scratch.0.join("a");
+    bundle(&folder);
+    let out = scratch.0.join("out/one.dkv");
+    sign_and_pack(&folder, &secret, EPOCH, &out).unwrap();
+    let good = std::fs::read(&out).unwrap();
+    // It unpacks to far more than its size: a reader takes it for a bomb.
+    std::fs::write(folder.join("share/zeros"), vec![0; 32 << 20]).unwrap();
+    let said = sign_and_pack(&folder, &secret, EPOCH, &out).unwrap_err();
+    assert!(said.message.contains("an install would refuse"), "{said}");
+    assert_eq!(std::fs::read(&out).unwrap(), good);
+    let left = std::fs::read_dir(out.parent().unwrap()).unwrap().count();
+    assert_eq!(left, 1, "nothing is left of what was refused");
+}
+
+#[test]
+fn a_record_of_the_last_version_that_does_not_read_is_said_to_be_none() {
+    let scratch = scratch("record");
+    let env = Env {
+        say: Say::uncolored(Form::Quiet),
+        home: Home::in_folder(&scratch.0.join("home")),
+        here: scratch.0.clone(),
+        package: None,
+    };
+    let manifest = manifest::bundle::template("org.example.counter", "Counter", "Example", "MIT");
+    let last = || check::last_packed(&env, &scratch.0, "org.example.counter");
+    assert_eq!(last(), None);
+    let path = check::packed(&scratch.0, "org.example.counter");
+    keep(&path, &manifest).unwrap();
+    assert_eq!(last().as_deref(), Some(manifest.as_str()));
+    std::fs::write(&path, &manifest[..manifest.len() / 2]).unwrap();
+    assert_eq!(last(), None);
+    keep(&path, &manifest).unwrap();
+    assert_eq!(last().as_deref(), Some(manifest.as_str()), "the next one packed writes it anew");
 }
 
 #[test]

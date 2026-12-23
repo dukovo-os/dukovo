@@ -5,7 +5,9 @@
 //! of the test's own.
 
 use std::fs;
+use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -15,6 +17,7 @@ use dukui::access::{Action, Role};
 use dukui::clipboard::ClipboardData;
 use dukui::prelude::{Scheme, Vector};
 use dukui::testing::{Direction, Ending, TestApp, Variants};
+use launchers::Launcher;
 use launchers::own::Own;
 use launchers::run::Command;
 use serde_json::{Value, json};
@@ -868,6 +871,48 @@ fn the_clock_is_taken_off_the_network_and_the_hours_are_the_person_s_own() {
     assert_eq!(stage.folder.has(Key::Windows("region.hours")), Some(json!("24")));
 }
 
+/// Answers in the place of bundled in `folder` with the apps of these IDs,
+/// all named Notes, for as long as the tests run.
+fn installs(folder: &Folder, ids: &[&str]) {
+    let one = |id: &&str| Launcher {
+        id: (*id).into(),
+        name: "Notes".into(),
+        listed: true,
+        ..Launcher::default()
+    };
+    let list = launchers::write(&ids.iter().map(one).collect::<Vec<_>>());
+    let listener = UnixListener::bind(folder.files().bundled).unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let stream = stream.unwrap();
+            let mut asked = String::new();
+            BufReader::new(&stream).read_line(&mut asked).unwrap();
+            (&stream).write_all(&list).unwrap();
+        }
+    });
+}
+
+#[test]
+fn an_app_in_the_making_is_told_apart_and_does_not_start_at_a_sign_in() {
+    let ids = ["org.example.notes/main", "org.example.notes.dev/main"];
+    let startup = format!(r#"{{"session": {{"startup": ["{}"]}}}}"#, ids[1]);
+    let folder = Folder::with(&startup, "");
+    installs(&folder, &ids);
+    let mut app = TestApp::new(app(folder.files(), true));
+    app.resize(1040, 690);
+    app.settle();
+    let mut stage = Stage { app, folder };
+    stage.go("Startup apps");
+    // One that the person's file has is there with its whole name.
+    stage.app.expect(Role::Switch, "Notes (developing)");
+    stage.app.click(Role::Button, "Remove Notes (developing)");
+    stage.app.settle();
+    stage.app.click(Role::Button, "Add an app...");
+    stage.app.settle();
+    stage.app.expect(Role::Button, "Notes");
+    stage.app.expect_none(Role::Button, "Notes (developing)");
+}
+
 const DEVELOP_KEYS: &str = r#"{"format": 1, "allowed": true, "keys": [
     {"key": "RWS4kT9e2FqaLm08", "from": null, "added": null},
     {"key": "RWS49Bd3xK7uQm11", "from": "laptop", "added": "2026-12-20T12:00:00Z"}]}"#;
@@ -888,8 +933,8 @@ fn developing(key: &str, keys: &str, list: &str, does: &str) -> Stage {
     let machine = folder.files().computer;
     let asked = folder.path().join("machine/asked");
     let list = list.replace("HOME", &folder.path().display().to_string());
-    let info = r#"{"format": 1, "data_size": {"bytes": 212000}, "grants": [
-        {"permission": "network.outbound", "said": "allow", "given": []}]}"#;
+    let info = r#"{"format": 1, "data_size": {"bytes": 212000}, "grants": [],
+        "permissions": [{"name": "network.outbound"}]}"#;
     let says = |text: &str| format!("cat <<'END'\n{text}\nEND");
     let asked = asked.display();
     program(
@@ -1015,6 +1060,43 @@ fn a_key_that_is_not_taken_says_why_where_its_password_is_typed() {
     stage.app.click(Role::Button, "Cancel");
     stage.app.settle();
     assert!(stage.app.find(Role::Button, "Use another...").is_enabled());
+}
+
+#[test]
+fn a_key_that_does_not_read_hides_no_app_and_no_computer() {
+    let mut stage = developing("half a key", DEVELOP_KEYS, DEVELOPED, "exit 0");
+    stage.app.expect(Role::Label, "The computer's answer could not be read.");
+    stage.app.expect_none(Role::Button, "Make a key");
+    stage.app.expect(Role::Button, "Remove... Notes");
+    stage.app.expect(Role::Button, "Remove... laptop");
+    assert!(stage.app.find(Role::ComboBox, "Developing apps here").is_enabled());
+}
+
+#[test]
+fn a_file_that_is_there_is_refused_before_a_password_is_typed_for_a_copy() {
+    let mut stage = a_developer("exit 0");
+    stage.app.click(Role::Button, "Save a copy...");
+    let file = stage.folder.path().join("copy.key");
+    fs::write(&file, "a photo").unwrap();
+    stage.app.answer_file_chooser([file]);
+    stage.app.settle();
+    stage.app.expect_none(Role::PasswordField, "Password");
+    assert_eq!(asked(&stage), "");
+}
+
+#[test]
+fn a_first_key_from_a_file_takes_no_other_keys_place() {
+    let none = r#"{"format": 1, "key": null, "path": null, "since": null, "copied": null}"#;
+    let mut stage = developing(none, DEVELOP_KEYS, DEVELOPED, "exit 0");
+    stage.app.click(Role::Button, "Use another...");
+    let file = stage.folder.path().join("mine.key");
+    fs::write(&file, "a key").unwrap();
+    stage.app.answer_file_chooser([file.clone()]);
+    stage.app.settle();
+    stage.app.click(Role::Button, "Use this key");
+    stage.app.settle();
+    // One that came meanwhile is not replaced unseen.
+    assert_eq!(asked(&stage), format!("key use {}|\n", file.display()));
 }
 
 /// The page Shortcuts on the settings `windows`, with a terminal and the

@@ -17,11 +17,12 @@ use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 
 use app_build::{Error, Result};
-use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crossterm::terminal;
 use dkv::developer::{self, Key, NotTaken};
 use dkv::minisign::SecretKey;
 use serde_json::json;
+use zeroize::Zeroizing;
 
 use crate::Env;
 use crate::cli::{Command, Given, flag};
@@ -89,7 +90,7 @@ pub fn get(env: &Env) -> Result<Key> {
     if let Some(key) = Key::read(&folder).map_err(Error::new)? {
         return Ok(key);
     }
-    let key = Key::make(&folder, &random()?, &random()?).map_err(Error::new)?;
+    let key = Key::make(&folder, &*random()?, &*random()?).map_err(Error::new)?;
     env.say.news(
         Tone::Good,
         "made",
@@ -123,9 +124,9 @@ fn folder_of(system: &str, config: &Path, variable: &dyn Fn(&str) -> Option<OsSt
 }
 
 /// `count` bytes nobody can guess.
-fn random<const COUNT: usize>() -> Result<[u8; COUNT]> {
-    let mut bytes = [0; COUNT];
-    getrandom::fill(&mut bytes)
+fn random<const COUNT: usize>() -> Result<Zeroizing<[u8; COUNT]>> {
+    let mut bytes = Zeroizing::new([0; COUNT]);
+    getrandom::fill(&mut *bytes)
         .map_err(|why| Error::new(format!("the system gives no random bytes: {why}")))?;
     Ok(bytes)
 }
@@ -178,10 +179,10 @@ fn copy(env: &Env, given: &Given) -> Result<()> {
     if password.is_empty() {
         return Err(Error::new("a copy needs a password"));
     }
-    if ask_password("The same again:")? != password {
+    if *ask_password("The same again:")? != *password {
         return Err(Error::new("the two passwords differ"));
     }
-    key.copy(&file, password.as_bytes(), &random()?).map_err(Error::new)?;
+    key.copy(&file, password.as_bytes(), &*random()?).map_err(Error::new)?;
     env.say.news(
         Tone::Good,
         "copied",
@@ -216,7 +217,7 @@ fn take(env: &Env, given: &Given) -> Result<()> {
 /// Makes `secret` the key in `folder`, and gives where the one it replaced
 /// is kept. Another key is replaced only when `replace` says so.
 fn use_in(folder: &Path, secret: &SecretKey, replace: bool) -> Result<Option<PathBuf>> {
-    developer::take(folder, secret, &random()?, replace).map_err(|why| {
+    developer::take(folder, secret, &*random()?, replace).map_err(|why| {
         let said = Error::new(why.to_string());
         match why {
             NotTaken::Another(_) => said.hint(
@@ -229,7 +230,7 @@ fn use_in(folder: &Path, secret: &SecretKey, replace: bool) -> Result<Option<Pat
 }
 
 /// A password typed at the terminal, which is not shown.
-fn ask_password(question: &str) -> Result<String> {
+fn ask_password(question: &str) -> Result<Zeroizing<String>> {
     if !std::io::stdin().is_terminal() {
         return Err(Error::new("a password can only be typed at a terminal")
             .hint("Run the command in a terminal."));
@@ -246,27 +247,49 @@ fn ask_password(question: &str) -> Result<String> {
 }
 
 /// The keys typed up to Return, with the terminal giving them one by one.
-fn typed_password() -> Result<String> {
-    let mut password = String::new();
+fn typed_password() -> Result<Zeroizing<String>> {
+    // Room for the longest, so that no part stays where it grew from.
+    let mut password = Zeroizing::new(String::with_capacity(PASSWORD_MAX + char::MAX_LEN_UTF8));
     loop {
         let event = event::read().map_err(|why| Error::new(format!("reading keys: {why}")))?;
         let Event::Key(key) = event else { continue };
-        if key.kind != KeyEventKind::Press {
-            continue;
-        }
-        match key.code {
-            KeyCode::Enter => return Ok(password),
-            KeyCode::Esc => return Err(Error::new("canceled")),
-            KeyCode::Char('c' | 'd') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                return Err(Error::new("canceled"));
-            }
-            KeyCode::Backspace => {
-                password.pop();
-            }
-            KeyCode::Char(c) if password.len() < PASSWORD_MAX => password.push(c),
-            _ => {}
+        match press(&mut password, key) {
+            Typing::On => {}
+            Typing::Done => return Ok(password),
+            Typing::Canceled => return Err(Error::new("canceled")),
         }
     }
+}
+
+/// How the typing of a password goes on after a key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Typing {
+    On,
+    Done,
+    Canceled,
+}
+
+/// Takes `key` into `password`. It is not shown, so a key that types nothing
+/// adds nothing: Ctrl+A is not an "a".
+fn press(password: &mut String, key: KeyEvent) -> Typing {
+    if key.kind != KeyEventKind::Press {
+        return Typing::On;
+    }
+    // AltGr, which types letters, is Ctrl with Alt on Windows.
+    let command =
+        key.modifiers.contains(KeyModifiers::CONTROL) && !key.modifiers.contains(KeyModifiers::ALT);
+    match key.code {
+        KeyCode::Enter => return Typing::Done,
+        KeyCode::Esc => return Typing::Canceled,
+        KeyCode::Char('c' | 'd') if command => return Typing::Canceled,
+        // Some terminals send this for Backspace.
+        KeyCode::Char('h') if command => drop(password.pop()),
+        KeyCode::Char(_) if command => {}
+        KeyCode::Backspace => drop(password.pop()),
+        KeyCode::Char(c) if password.len() < PASSWORD_MAX => password.push(c),
+        _ => {}
+    }
+    Typing::On
 }
 
 #[cfg(test)]
@@ -284,6 +307,28 @@ mod tests {
         assert!(said.hint.is_some_and(|hint| hint.contains("--replace")));
         assert!(use_in(&folder, &second, true).unwrap().is_some());
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_password_has_the_letters_typed_and_none_of_a_command() {
+        let mut password = String::new();
+        let mut typed = |code, modifiers| press(&mut password, KeyEvent::new(code, modifiers));
+        let none = KeyModifiers::NONE;
+        assert_eq!(typed(KeyCode::Char('ä'), none), Typing::On);
+        assert_eq!(typed(KeyCode::Char('B'), KeyModifiers::SHIFT), Typing::On);
+        assert_eq!(typed(KeyCode::Char('a'), KeyModifiers::CONTROL), Typing::On);
+        let alt_gr = KeyModifiers::CONTROL | KeyModifiers::ALT;
+        assert_eq!(typed(KeyCode::Char('@'), alt_gr), Typing::On);
+        assert_eq!(typed(KeyCode::Char('x'), none), Typing::On);
+        assert_eq!(typed(KeyCode::Backspace, none), Typing::On);
+        assert_eq!(typed(KeyCode::Enter, none), Typing::Done);
+        assert_eq!(typed(KeyCode::Esc, none), Typing::Canceled);
+        assert_eq!(typed(KeyCode::Char('c'), KeyModifiers::CONTROL), Typing::Canceled);
+        assert_eq!(password, "äB@");
+        for _ in 0..2 * PASSWORD_MAX {
+            press(&mut password, KeyEvent::new(KeyCode::Char('a'), none));
+        }
+        assert_eq!(password.len(), PASSWORD_MAX);
     }
 
     #[test]

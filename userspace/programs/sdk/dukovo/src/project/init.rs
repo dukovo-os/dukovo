@@ -143,15 +143,24 @@ fn plan(here: &Path, given: &Given, chosen: &str) -> Result<Plan> {
 
 fn package_name(path: &Path, cargo: &DocumentMut) -> Result<String> {
     let name = cargo.get("package").and_then(|package| package.get("name")?.as_str());
+    // What Cargo takes for a name, which goes into `bundle.toml` as it is.
+    let fits = |c: char| c.is_alphanumeric() || matches!(c, '-' | '_');
+    if let Some(bad) = name.and_then(|name| name.chars().find(|c| !fits(*c))) {
+        return Err(Error::new(format!(
+            "{}: a package's name has no `{}`",
+            path.display(),
+            bad.escape_debug()
+        ))
+        .hint("It is letters, digits, `-` and `_`."));
+    }
     name.map(ToString::to_string).ok_or_else(|| {
-        let error = Error::new(format!("{} names no package", path.display()));
-        if cargo.contains_key("workspace") {
-            error.hint(
-                "It is a workspace. Run `dukovo init` in the folder of the app's own package.",
-            )
-        } else {
-            error
-        }
+        Error::new(format!("{} names no package", path.display())).hint(
+            if cargo.contains_key("workspace") {
+                "It is a workspace. Run `dukovo init` in the folder of the app's own package."
+            } else {
+                "A package has a `[package]` table with its `name`. `dukovo new NAME` writes one."
+            },
+        )
     })
 }
 
@@ -576,6 +585,12 @@ mod tests {
         for (name, files, text, message) in [
             ("none", &[][..], "init", "no Cargo project here"),
             ("space", &[("Cargo.toml", workspace)][..], "init", "names no package"),
+            (
+                "quote",
+                &[("Cargo.toml", "[package]\nname = 'a\"b'\n"), ("src/main.rs", MAIN)][..],
+                "init",
+                "a package's name has no",
+            ),
             ("lib", &[("Cargo.toml", library), ("src/lib.rs", "")][..], "init", "has no program"),
             (
                 "bad",

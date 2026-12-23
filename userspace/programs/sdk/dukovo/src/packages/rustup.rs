@@ -12,6 +12,7 @@
 use std::path::Path;
 use std::process::{Command, Stdio};
 
+use app_build::toolchain::NO_INSTALL;
 use app_build::{Error, Result};
 
 /// The components taken with the minimal profile.
@@ -117,9 +118,11 @@ pub(crate) fn uninstall(rustup: &Path, name: &str) -> Result<()> {
     run(rustup, &["toolchain", "uninstall", name]).map(drop)
 }
 
-/// What rustup says to `args`.
+/// What rustup says to `args`, fetching nothing.
 fn run(rustup: &Path, args: &[&str]) -> Result<String> {
-    let output = Command::new(rustup).args(args).output().map_err(|why| not_run(&why))?;
+    let (variable, no) = NO_INSTALL;
+    let output =
+        Command::new(rustup).args(args).env(variable, no).output().map_err(|why| not_run(&why))?;
     if !output.status.success() {
         let said = String::from_utf8_lossy(&output.stderr);
         return Err(Error::new(format!("rustup failed:\n{}", said.trim_end())));

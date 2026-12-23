@@ -243,14 +243,15 @@ impl<'a> Log<'a> {
     fn on_refused(&mut self, refusal: &Refusal) {
         let Refusal { permission, words, place, .. } = refusal;
         let place = place.as_ref();
-        let place = place.map_or_else(String::new, |at| format!(", {}:{}", at.file, at.line));
+        let at = place.map_or_else(String::new, |at| format!(", {}:{}", at.file, at.line));
         let clock = times::clock(times::now());
-        let text = format!("refused: {permission}, {words}{place}");
+        let text = format!("refused: {permission}, {words}{at}");
         self.keep(format!("{clock}  {text}"));
         let time = self.say.tone(Tone::Faint, &clock);
         self.say.lines(&format!("{time}  {}", self.say.tone(Tone::Notice, &text)));
         self.say.object(&json!({
             "kind": "refused-now", "time": clock, "permission": permission, "words": words,
+            "file": place.map(|at| &at.file), "line": place.map(|at| at.line),
         }));
     }
 
@@ -273,6 +274,7 @@ mod tests {
     use dkv::develop::Refused;
 
     use super::*;
+    use crate::advice::Place;
     use crate::say::{Form, hold};
 
     const APP: Shown<'static> =
@@ -343,6 +345,23 @@ mod tests {
             after_time(&said[0]),
             "refused: network.outbound, connect to sync.example.org, port 443"
         );
+    }
+
+    #[test]
+    fn a_refusal_has_its_line_for_a_person_and_for_a_program() {
+        let place = Some(Place { file: "src/main.rs".into(), line: 33 });
+        let (permission, words) = ("network.outbound".into(), "open a network connection".into());
+        let refusal = Refusal { permission, words, count: 1, place };
+        let said = |form| {
+            let say = Say::uncolored(form);
+            hold(|| Log::new(say, APP, Advice::default()).on_refused(&refusal)).1.concat()
+        };
+        assert_eq!(
+            after_time(&said(Form::Lines)),
+            "refused: network.outbound, open a network connection, src/main.rs:33"
+        );
+        let object: serde_json::Value = serde_json::from_str(&said(Form::Json)).unwrap();
+        assert_eq!((&object["file"], &object["line"]), (&json!("src/main.rs"), &json!(33)));
     }
 
     #[test]

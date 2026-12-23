@@ -434,6 +434,8 @@ pub(crate) struct Run {
     news: bool,
     /// The process that was the app last, once it was waited for; 0 before.
     last: AtomicU64,
+    /// Whether bundled had it end.
+    by_bundled: AtomicBool,
 }
 
 fn locked(stage: &Mutex<Stage>) -> MutexGuard<'_, Stage> {
@@ -526,6 +528,19 @@ impl Run {
         if let Stage::Runs(app) = before {
             self.last.store(app, Ordering::Relaxed);
         }
+    }
+
+    /// The app ended because bundled had it end, and the runner said why.
+    pub(crate) fn ended_by_bundled(&self) {
+        self.by_bundled.store(true, Ordering::Relaxed);
+    }
+
+    /// The news that the app ended with the status `code`, after it was
+    /// refused and used the permissions `seen`. That bundled had it end is
+    /// nothing wrong with the app, so its signal is no reason.
+    fn end_news(&self, code: i32, seen: (Vec<u32>, Vec<String>)) -> News {
+        let said = end::of(code, self.last.load(Ordering::Relaxed), seen);
+        end::last(code, said, "", self.by_bundled.load(Ordering::Relaxed))
     }
 
     /// Says `news` of the app to who asked, if they want it. It is for an app
@@ -745,6 +760,7 @@ pub(super) fn main(args: &mut Args) -> Result<i32, Fail> {
         stage: Arc::new(Mutex::new(Stage::Before)),
         news: false,
         last: AtomicU64::new(0),
+        by_bundled: AtomicBool::new(false),
     };
     let result = started(&id, &mut run, chosen.choice()?, (!lends).then_some(shows));
     if run.link.is_none() {
@@ -826,8 +842,7 @@ fn run_app(id: &str, order: Order, run: &mut Run, mut shows: Shows) -> Result<i3
             Ended::ToStartAgain => return Ok(START_AGAIN),
             Ended::With(code) => {
                 if let Some(developed) = developed.filter(|_| run.news) {
-                    let last = run.last.load(Ordering::Relaxed);
-                    run.say_news(end::of(code, last, developed.ended()));
+                    run.say_news(run.end_news(code, developed.ended()));
                 }
                 return Ok(code);
             }
@@ -930,6 +945,7 @@ mod tests {
             stage,
             news: false,
             last: AtomicU64::new(0),
+            by_bundled: AtomicBool::new(false),
         }
     }
 
@@ -958,6 +974,20 @@ mod tests {
         }
         let long = format!("news {}\n{{}}", LINE_MOST + 1);
         assert!(Said::read(&mut long.as_bytes()).is_none());
+    }
+
+    #[test]
+    fn an_end_that_bundled_asked_for_is_nothing_wrong_with_the_app() {
+        let (proof, _bundled) = UnixStream::pair().unwrap();
+        let (link, _asker) = UnixStream::pair().unwrap();
+        let run = run_of(proof, link, Arc::new(Mutex::new(Stage::Runs(640))));
+        let why = |run: &Run| match run.end_news(143, (Vec::new(), Vec::new())) {
+            News::Ended { code: 143, why, .. } => why,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(why(&run).as_deref(), Some("ended by SIGTERM"));
+        run.ended_by_bundled();
+        assert_eq!(why(&run), None);
     }
 
     #[test]

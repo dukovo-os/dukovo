@@ -58,6 +58,7 @@ use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use manifest::bundle::{
     AddOns, Arch, BUNDLE_LINES, Manifest, Need, Request as Asked, RunsWith, Runtime, Wish,
@@ -81,6 +82,7 @@ use super::sums::{self, Entry, LIST, SIGNATURE};
 use super::{MANIFEST, answer, ask};
 use crate::args::Args;
 use crate::bundled;
+use crate::proc::Process;
 use crate::util::{self, Fail, fail, usage};
 
 /// A command of a bundle installed for everyone, for a program of the
@@ -265,6 +267,7 @@ pub fn run(
     super::protocol::check_bundle_word(word).map_err(usage)?;
     match locate(&Find::Id(word.into()))? {
         Target::Bundle(found, said) => {
+            let news = news.filter(|_| found.developed.is_some());
             let named = word == found.id || word == found.folder || word == found.name;
             let choice = match choice {
                 Choice::First if !named => Choice::Command(word.into()),
@@ -633,6 +636,23 @@ fn watch(found: &Found) -> Result<Option<BufReader<UnixStream>>, String> {
     }
 }
 
+/// Has `say` say why a program is stopped, and waits for it no longer than
+/// `most`: a terminal that is held, or a pipe that nobody empties, keeps no
+/// program running. What takes longer is left to its thread, which ends with
+/// this program.
+#[cfg_attr(not(target_os = "radix"), allow(dead_code))]
+fn say_within(most: Duration, say: impl FnOnce() + Send + 'static) {
+    let (says, said) = std::sync::mpsc::channel::<()>();
+    let started = std::thread::Builder::new().name("says".into()).spawn(move || {
+        say();
+        drop(says);
+    });
+    if started.is_ok() {
+        // The other end closes once it is said, which is an error too.
+        let _ = said.recv_timeout(most);
+    }
+}
+
 /// What a run of `id` that was given `names` says when `answer` stops it:
 /// a permission it holds taken away, or its version withdrawn (ADR
 /// 0593). `None` for an answer that does not stop it.
@@ -936,6 +956,19 @@ fn your_access(found: &Found, said: &[Grant]) -> Result<(), String> {
     }
 }
 
+/// Adds a service's environment, `more`, to `env`, as Spark gives it to an
+/// installed one: it names anything anew but the account and its folder.
+fn add_environment(env: &mut Vec<String>, more: &[String]) {
+    let name = |entry: &str| entry.split('=').next().unwrap_or_default().to_string();
+    for entry in more {
+        let named = name(entry);
+        if !["HOME", "USER", "LOGNAME"].contains(&named.as_str()) {
+            env.retain(|other| name(other) != named);
+            env.push(entry.clone());
+        }
+    }
+}
+
 /// The environment a sandboxed program starts with: a clean one (ADR
 /// 0225), its data folder as its home, and the caller's terminal type,
 /// language and time zone.
@@ -1046,8 +1079,19 @@ pub fn system_program(id: &str, name: &str) -> Result<SystemProgram, String> {
 /// The processes of the program `number` and those it started, as
 /// /processes shows them now.
 pub(super) fn tree(number: u64) -> Vec<u64> {
-    let all = crate::proc::processes().unwrap_or_default();
-    let mut found = vec![number];
+    with_started(vec![number], &crate::proc::processes().unwrap_or_default())
+}
+
+/// Those of `processes` that still run, as `all` shows the processes, and
+/// what they started.
+#[cfg_attr(not(target_os = "radix"), allow(dead_code))]
+fn left_of(processes: &[u64], all: &[Process]) -> Vec<u64> {
+    let run = all.iter().filter(|p| p.state != "exited" && processes.contains(&p.number));
+    with_started(run.map(|p| p.number).collect(), all)
+}
+
+/// The processes `found` and those they started, as `all` shows them.
+fn with_started(mut found: Vec<u64>, all: &[Process]) -> Vec<u64> {
     let mut next = 0;
     while let Some(&parent) = found.get(next) {
         let children = all.iter().filter(|p| p.parent == parent && p.state != "exited");
@@ -1431,7 +1475,7 @@ fn start_chosen(
         .inspect_err(|why| eprintln!("bundle: {}: no keyring: {why}", found.id))
         .ok();
     let mut env = environment(&user, &folders.own.path, &by.caller);
-    env.extend(chosen.environment.iter().cloned());
+    add_environment(&mut env, &chosen.environment);
     let shown = by.shown(found, &given, &tmp, uid);
     if shown.is_some() {
         env.push(desktop::Shown::environment());
@@ -1508,6 +1552,9 @@ impl Linux<'_> {
             given(manifest, self.program, self.said, |name| ask_person(found, name))
                 .map_err(fail)?
         };
+        if let Some(developed) = by.developed {
+            developed.not_followed(&given);
+        }
         let uid = sysapi::process::uid();
         let user = bundled::account(uid).map_err(fail)?;
         let home = user.home.trim_end_matches('/');
@@ -1638,16 +1685,16 @@ pub(crate) mod sandbox {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
     use std::thread::JoinHandle;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use radix_abi::capability::{self, ObjectKind, Rights};
     use radix_abi::directory::{self, OpenFlags};
     use radix_abi::{Status, jit, network, process, startup};
 
-    use super::{ALWAYS, DISCOVERY, Given, NETWORK, Plan, stopped_line, tree};
-    use crate::bundles::advice::{self, Following};
+    use super::{ALWAYS, DISCOVERY, Given, NETWORK, Plan, left_of, say_within, stopped_line, tree};
+    use crate::bundles::advice::{self, Following, Listening};
     use crate::bundles::protocol::Answer;
-    use crate::bundles::{desktop, keyring};
+    use crate::bundles::{desktop, keyring, started};
     use crate::notifyd;
     use crate::signin::{self, Spares};
     use crate::sys::{self, SYS};
@@ -1655,6 +1702,10 @@ pub(crate) mod sandbox {
     /// How long a program whose permission was taken away has to end
     /// after SIGTERM, before SIGKILL.
     const STOP_TIME: Duration = Duration::from_secs(2);
+    /// How often it is looked at whether it has.
+    const LOOK: Duration = Duration::from_millis(50);
+    /// How long the words of why it is stopped are waited for.
+    const SAYS_WITHIN: Duration = Duration::from_millis(500);
 
     /// To read and change, and to copy and pass on, as `fork` and `exec`
     /// need; never the bypass right, and never control.
@@ -1715,10 +1766,11 @@ pub(crate) mod sandbox {
         if let Some(run) = plan.run {
             run.ended();
         }
-        followed.ended();
+        followed.ended(plan.run);
         // All that was refused is said before the app's end is.
-        if let Some(advice) = advice {
-            advice.ended();
+        let heard = advice.is_some_and(Listening::ended);
+        if let Some(developed) = plan.developed.filter(|_| !heard) {
+            developed.not_followed(plan.given);
         }
         Ok(code)
     }
@@ -1752,13 +1804,17 @@ pub(crate) mod sandbox {
 
         /// The program was waited for: its number is no longer its. If it
         /// was being stopped, waits until what it started is too, which
-        /// may take the rest of `STOP_TIME`.
-        pub(crate) fn ended(self) {
+        /// may take the rest of `STOP_TIME`, and tells `run` that bundled
+        /// had it end.
+        pub(crate) fn ended(self, run: Option<&started::Run>) {
             *self.ended.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = true;
             if self.stopping.load(Ordering::SeqCst)
                 && let Some(thread) = self.thread
             {
                 let _ = thread.join();
+                if let Some(run) = run {
+                    run.ended_by_bundled();
+                }
             }
         }
     }
@@ -1798,16 +1854,23 @@ pub(crate) mod sandbox {
                 stopping.store(true, Ordering::SeqCst);
                 // In one write, as other programs write to the same
                 // terminal.
-                let _ = std::io::stderr().write_all(line.as_bytes());
+                say_within(SAYS_WITHIN, move || {
+                    let _ = std::io::stderr().write_all(line.as_bytes());
+                });
                 // Each one found before any is signalled: one whose parent
                 // ends is no longer found as its child.
-                let mut found = tree(number);
-                signal(&found, libc::SIGTERM);
-                std::thread::sleep(STOP_TIME);
-                found.extend(
-                    tree(number).into_iter().filter(|n| !found.contains(n)).collect::<Vec<_>>(),
-                );
-                signal(&found, libc::SIGKILL);
+                let mut left = tree(number);
+                signal(&left, libc::SIGTERM);
+                let until = Instant::now() + STOP_TIME;
+                while !left.is_empty() && Instant::now() < until {
+                    std::thread::sleep(LOOK);
+                    // While nobody says which processes there are, they
+                    // are taken to run.
+                    if let Ok(all) = crate::proc::processes() {
+                        left = left_of(&left, &all);
+                    }
+                }
+                signal(&left, libc::SIGKILL);
                 return;
             }
         });
@@ -2134,6 +2197,10 @@ pub(crate) mod sandbox {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Instant;
+
     use super::*;
     use crate::bundles::grants::Said;
 
@@ -2174,6 +2241,54 @@ mod tests {
         assert_eq!(first_window(&caller, false).as_deref(), Some("XDG_ACTIVATION_TOKEN=a1"));
         assert_eq!(first_window(&caller, true).as_deref(), Some("DUKUI_STARTED_FOR=client"));
         assert_eq!(first_window(&[], false), None);
+    }
+
+    #[test]
+    fn what_nobody_reads_does_not_hold_up_what_stops_a_program() {
+        let (reads, blocks) = std::sync::mpsc::channel::<()>();
+        let asked = Instant::now();
+        say_within(Duration::from_millis(20), move || {
+            // It ends as the other end goes, which is an error.
+            let _ = blocks.recv();
+        });
+        assert!(asked.elapsed() < Duration::from_secs(20));
+        drop(reads);
+        let said = Arc::new(AtomicBool::new(false));
+        let says = Arc::clone(&said);
+        say_within(Duration::from_secs(60), move || says.store(true, Ordering::SeqCst));
+        assert!(said.load(Ordering::SeqCst), "it is waited for while it may be read");
+        assert!(asked.elapsed() < Duration::from_secs(20), "and no longer");
+    }
+
+    #[test]
+    fn a_program_is_stopped_once_neither_it_nor_what_it_started_runs() {
+        let process = |number, parent, state: &str| Process {
+            number,
+            parent,
+            state: state.into(),
+            ..Process::default()
+        };
+        let mut all = vec![
+            process(10, 1, "running"),
+            process(11, 10, "running"),
+            process(12, 11, "created"),
+            process(20, 1, "running"),
+        ];
+        assert_eq!(left_of(&[10, 11], &all), [10, 11, 12], "one started since is found");
+        all[0].state = "exited".into();
+        all[1].parent = 1;
+        assert_eq!(left_of(&[10, 11, 12], &all), [11, 12], "one whose parent ended is too");
+        all.retain(|p| p.number == 20);
+        assert_eq!(left_of(&[11, 12], &all), [0u64; 0]);
+    }
+
+    #[test]
+    fn a_services_environment_is_as_it_says_but_for_whose_it_is() {
+        let mut env =
+            ["HOME=/data", "USER=alex", "PATH=/system/commands"].map(String::from).to_vec();
+        let more = ["PATH=/a=b", "HOME=/users/alex", "MODE=fast"].map(String::from);
+        add_environment(&mut env, &more);
+        assert_eq!(env, ["HOME=/data", "USER=alex", "PATH=/a=b", "MODE=fast"]);
     }
 
     #[test]

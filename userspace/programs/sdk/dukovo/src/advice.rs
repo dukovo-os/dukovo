@@ -34,7 +34,7 @@ const REFUSALS_MOST: usize = 64;
 const USED_MOST: usize = 128;
 
 /// A line of a refusal or a path, as a terminal shows it.
-const WORDS_MOST: usize = 200;
+pub const WORDS_MOST: usize = 200;
 
 /// Room for [`REFUSALS_MOST`] refusals and [`RUNS_KEPT`] runs many times
 /// over.

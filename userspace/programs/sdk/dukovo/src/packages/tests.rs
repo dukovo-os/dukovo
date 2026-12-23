@@ -10,12 +10,14 @@ use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use app_build::kit::Kit;
+use app_build::toolchain;
 use sdk_index::make::{self, Keys, Target};
 use sdk_index::{Channel, Entry, Number, Package, Program, Rust};
 
 use super::commands::{install_on, list_on, remove_all, remove_one, use_on};
 use super::outside::Outside;
-use super::{Part, bring, config, download, store, update};
+use super::{Part, bring, config, download, make_toolchain, store, update};
 use crate::Env;
 use crate::home::Home;
 use crate::say::{Form, Say};
@@ -54,8 +56,16 @@ fn dev(sdk: &str) -> Made<'_> {
 
 const KIT: &[u8] = b"sdk = \"1.0\"\nrust = \"nightly-2026-10-15\"\ngiven = []\nchanged = []\n";
 
+/// The files of a `rust` package that a toolchain is made of.
+const RUST: [(&str, &[u8]); 4] = [
+    ("kit.toml", KIT),
+    ("target.json", b"{}"),
+    ("lib/libstd.rlib", b"std"),
+    ("include/stdio.h", b"stdio"),
+];
+
 fn rust_package(sdk: &str) -> Made<'_> {
-    Made { sdk, part: "rust", files: &[("kit.toml", KIT)], dukovo: "1.0.0-alpha.1" }
+    Made { sdk, part: "rust", files: &RUST, dukovo: "1.0.0-alpha.1" }
 }
 
 impl Scene {
@@ -150,10 +160,14 @@ impl Scene {
             r#"#!/bin/sh
 cd '{}'
 echo "$*" >> asked
+[ "$2" = install ] || [ "$RUSTUP_AUTO_INSTALL" = 0 ] || echo "may fetch unasked" >> asked
 case "$1 $2" in
 "toolchain list") cat toolchains ;;
 "component list") printf 'cargo-x\nrust-src\nclippy-x\nrustfmt-x\n' ;;
 "toolchain install") echo "$3-x" >> toolchains ;;
+"toolchain link") mkdir told && echo "$4" > told/folder && echo "$3" >> toolchains ;;
+"run {NIGHTLY}") echo "$PWD/../nightly" ;;
+run*) cat told/folder ;;
 esac
 "#,
             folder.display()
@@ -219,15 +233,48 @@ fn the_nightly_comes_with_the_libraries_through_rustup() {
          --no-self-update"
     );
     assert!(asked.lines().any(|line| line == install), "{asked}");
+    assert!(!asked.contains("unasked"), "{asked}");
     assert!(scene.dir.join("home/nightlies").join(NIGHTLY).is_file());
     // A second start asks rustup and installs nothing.
     bring(&env, &outside, one(), &[Part::Rust]).unwrap();
     let after = std::fs::read_to_string(scene.dir.join("rustup/asked")).unwrap();
     assert_eq!(after.matches("toolchain install").count(), 1);
     // Once the SDK's toolchain is made of it, rustup is not asked at all.
-    let made = scene.dir.join("home/toolchains/dukovo-1.0/dukovo.toml");
-    put(&made, format!("rust = \"{NIGHTLY}\"").as_bytes());
+    let kit = Kit::open(&scene.sdk("1.0/rust")).unwrap();
+    put(&scene.dir.join("nightly/bin/rustc"), b"rustc");
+    put(&outside.program, b"dukovo");
+    let made = scene.dir.join("home/toolchains/dukovo-1.0");
+    std::fs::create_dir_all(made.parent().unwrap()).unwrap();
+    toolchain::make(&kit, &scene.dir.join("nightly"), &outside.program, &made).unwrap();
     bring(&env, &scene.outside(), one(), &[Part::Rust]).unwrap();
+    // Of another package it has to be made again, which takes the nightly.
+    put(&scene.sdk("1.0/rust/.whole"), "b".repeat(64).as_bytes());
+    let why = bring(&env, &scene.outside(), one(), &[Part::Rust]).unwrap_err();
+    assert!(why.message.contains("rustup is not installed"), "{why}");
+}
+
+#[cfg(unix)]
+#[test]
+fn several_at_once_make_one_toolchain_and_tell_rustup_once() {
+    let scene = Scene::new("several");
+    for (name, data) in RUST {
+        put(&scene.sdk("1.0/rust").join(name), data);
+    }
+    put(&scene.dir.join("nightly/bin/rustc"), b"rustc");
+    put(&scene.dir.join("bin/dukovo"), b"dukovo");
+    let rustup = scene.rustup(&format!("{NIGHTLY}-x\n"));
+    let kit = Kit::open(&scene.sdk("1.0/rust")).unwrap();
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                let program = scene.dir.join("bin/dukovo");
+                let made = make_toolchain(&scene.env(true), &rustup, &kit, &program).unwrap();
+                assert!(made.join("bin/rustc").is_file());
+            });
+        }
+    });
+    let asked = std::fs::read_to_string(scene.dir.join("rustup/asked")).unwrap();
+    assert_eq!(asked.matches("toolchain link").count(), 1, "{asked}");
 }
 
 #[test]

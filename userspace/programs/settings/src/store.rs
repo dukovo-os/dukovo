@@ -31,8 +31,8 @@ use std::time::Duration;
 
 use dukui::prelude::*;
 use dukui::{Attributes, ModelCommands, Sender};
-use launchers::Launcher;
 use launchers::own::{self, Own};
+use launchers::{DEVELOPING, Launcher};
 use serde_json::{Value, json};
 use settings_file::desktop::{AreaIcon, Desktop, Whose};
 use settings_file::windows::Windows;
@@ -80,6 +80,15 @@ pub struct App {
     pub tasks: Vec<launchers::Task>,
     /// Whether it is one of the person's own.
     pub own: bool,
+}
+
+impl App {
+    /// Whether it runs from its developer's folder, as an app in the making
+    /// does.
+    #[must_use]
+    pub fn is_developed(&self) -> bool {
+        !self.own && launchers::is_developed(&self.id)
+    }
 }
 
 /// The most apps listed: more than any person installs.
@@ -527,7 +536,8 @@ impl Store {
     }
 
     /// Every app there is: the system's, the person's own and the installed
-    /// ones, by name.
+    /// ones, by name. One that runs from its developer's folder says so
+    /// behind its name, as it does everywhere.
     #[must_use]
     pub fn apps(&self) -> Vec<App> {
         let app = |launcher: &Launcher, own| App {
@@ -539,7 +549,13 @@ impl Store {
         let (system, _) = launchers::system(&self.files.launchers.1);
         let system = system.iter().filter(|s| s.launcher.listed).map(|s| app(&s.launcher, false));
         let own = self.own.iter().map(|own| app(&own.launcher(), true));
-        let bundles = self.bundles.iter().filter(|l| l.listed).map(|l| app(l, false));
+        let bundles = self.bundles.iter().filter(|l| l.listed).map(|l| {
+            let mut app = app(l, false);
+            if app.is_developed() {
+                app.name += DEVELOPING;
+            }
+            app
+        });
         let mut apps: Vec<App> = system.chain(own).chain(bundles).take(APPS_MOST).collect();
         apps.sort_by_cached_key(|app| app.name.to_lowercase());
         apps

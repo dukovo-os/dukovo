@@ -20,6 +20,7 @@ mod log;
 mod package;
 mod report;
 
+use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
 
 use app_build::bundle::{Bundle, Kind};
@@ -119,7 +120,16 @@ impl Where {
                      a computer.",
                 ));
             }
-            None => Where::TestMachine(wanted(given.value("name"))?),
+            None => {
+                let name = given.value("name");
+                if let Some(name) = name
+                    && machine::is_computer(&env.home, name)?
+                {
+                    return Err(Error::new(format!("{name} is a computer, not a test machine"))
+                        .hint(format!("`dukovo run --on {name}` runs the app there.")));
+                }
+                Where::TestMachine(wanted(name)?)
+            }
         };
         if !matches!(place, Where::TestMachine(_))
             && let Some(flag) = TEST_MACHINE_ONLY.iter().find(|flag| given.has(flag))
@@ -251,6 +261,7 @@ fn project(env: &Env, given: &Given) -> Result<Option<u8>> {
     // started.
     pack::stop_on_errors(env, &check::of_project(&folder)?.findings, For::Run)?;
     let options = Options::of(env, given)?;
+    let making = making(env, &bundle.id)?;
     // Both are needed before the two threads start, which then ask nothing
     // and make nothing twice.
     let key = key::get(env)?;
@@ -259,7 +270,28 @@ fn project(env: &Env, given: &Given) -> Result<Option<u8>> {
     pack::sign(&staged.folder, key.secret(), times::now())?;
     let asked = permissions::asked(&permissions::read_bundle(&folder)?);
     let app = app_of(&staged, &bundle, asked)?;
-    develop(env, machine.as_ref(), &app, &options)
+    develop(env, machine.as_ref(), &app, &options, making)
+}
+
+/// Holds off every other run of the app `id` on this computer until what it
+/// gives is dropped: each makes, signs and sends the same folder, and two at
+/// once would send a part of either.
+fn making(env: &Env, id: &str) -> Result<File> {
+    let folder = env.home.data().join("run");
+    std::fs::create_dir_all(&folder).context(|| format!("making {}", folder.display()))?;
+    let path = folder.join(format!("{id}.lock"));
+    let locking = || format!("locking {}", path.display());
+    let file = File::create(&path).context(locking)?;
+    match file.try_lock() {
+        Ok(()) => {}
+        Err(TryLockError::WouldBlock) => {
+            let text = "for another `dukovo run` of this app to send it";
+            env.say.news(Tone::Faint, "waiting", text, &[]);
+            file.lock().context(locking)?;
+        }
+        Err(TryLockError::Error(why)) => return Err(why).context(locking),
+    }
+    Ok(file)
 }
 
 /// The app `staged` is, with what it asks for.
@@ -306,13 +338,14 @@ fn build_and_open(env: &Env, place: &Where, sdk: &str) -> Result<(Box<dyn Machin
     })
 }
 
-/// Sends the app to `machine`, runs it there until it ends, and says what
-/// the run showed.
+/// Sends the app to `machine`, which ends its [`making`], runs it there until
+/// it ends, and says what the run showed.
 fn develop(
     env: &Env,
     machine: &dyn Machine,
     app: &App<'_>,
     options: &Options<'_>,
+    making: File,
 ) -> Result<Option<u8>> {
     let there = format!("{THERE}/{}", app.id);
     machine.send(app.folder, &there)?;
@@ -323,6 +356,7 @@ fn develop(
     for file in send_files(machine, app, &there, &options.open)? {
         words.extend(["--open".into(), file]);
     }
+    drop(making);
     if options.release_id {
         words.push("--release-id".into());
     }
@@ -367,17 +401,16 @@ fn develop(
     // A command says by its code what it found, which is no bad end.
     if why.is_some() || (code != 0 && !(command && ended.is_some())) {
         say_bad_end(env, machine.name(), app, &outcome, code)?;
-        return Ok(Some(exit_code(command && !options.words.is_empty(), code)));
+        return Ok(Some(exit_code(command, code)));
     }
-    let own = command && !options.words.is_empty() && code != 0;
-    Ok(own.then(|| exit_code(true, code)))
+    Ok((code != 0).then(|| exit_code(command, code)))
 }
 
-/// The exit code of `run` after the app ended with `code`: 1, or the code of
-/// a command that was given words, which a script reads.
-fn exit_code(own: bool, code: i32) -> u8 {
+/// The exit code of `run` after the app ended badly or with `code`: that of
+/// a `command`, which a script reads, and 1 for an app with a window.
+fn exit_code(command: bool, code: i32) -> u8 {
     match u8::try_from(code) {
-        Ok(code) if own && code != 0 => code,
+        Ok(code) if command && code != 0 => code,
         _ => 1,
     }
 }

@@ -48,6 +48,11 @@ const ASKS_THE_WAY: u16 = 65535;
 /// The C library's functions that look a name up.
 const LOOKUPS: [&str; 2] = ["getaddrinfo", "gethostbyname"];
 
+/// What the names of the functions hold by which a Rust program makes a
+/// socket to listen at: those of the standard library's type, and of the
+/// types that Mio and Tokio call after it.
+const LISTENER: &str = "TcpListener";
+
 /// What a call says.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Said {
@@ -135,14 +140,7 @@ impl Judge {
         // first try stands for them all.
         let first = |slot: u64| slot == u64::from(SLOT_NETWORK);
         match method {
-            network::SOCKET if first(call.args[0]) => {
-                let what = if through.iter().any(|name| LOOKUPS.contains(&name.as_str())) {
-                    "look up a name on the network"
-                } else {
-                    "open a network connection"
-                };
-                self.network(Rights::SEND, Needs::It, what.into())
-            }
+            network::SOCKET if first(call.args[0]) => self.socket_made(through),
             file::CONNECT_ADDRESS | file::SEND_TO if first(call.args[2]) => {
                 let (ip, port) =
                     address(&call.data_in).filter(|&(_, port)| port != ASKS_THE_WAY)?;
@@ -187,6 +185,27 @@ impl Judge {
             }
             _ => None,
         }
+    }
+
+    /// A refusal of a socket of the network's, which was made by the
+    /// functions `through`: any permission of the network's would have given
+    /// it, and nothing tells yet what it is for but how it was made.
+    fn socket_made(&self, through: &[String]) -> Option<(&'static str, String, bool)> {
+        let (right, what) = if through.iter().any(|name| LOOKUPS.contains(&name.as_str())) {
+            (Rights::SEND, "look up a name on the network")
+        } else if through.iter().any(|name| name.contains(LISTENER)) {
+            (Rights::RECEIVE, "listen for connections")
+        } else {
+            (Rights::SEND, "open a network connection")
+        };
+        // One that a person said no to explains the refusal, whatever the
+        // socket was for.
+        let without = |right: &Rights| {
+            let permission = self.opening(&Opens::Network(*right));
+            permission.is_some_and(|name| self.given.without.iter().any(|without| without == name))
+        };
+        let explains = [right, Rights::SEND, Rights::LOCAL, Rights::RECEIVE];
+        self.network(explains.into_iter().find(without).unwrap_or(right), Needs::It, what.into())
     }
 
     /// A refusal for want of `right` on the network.

@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
-use app_build::bundle::Kind;
+use app_build::bundle::{Bundle, Kind};
 use app_build::cargo::Profile;
 use app_build::{Context, Error, Result};
 use serde_json::json;
@@ -70,10 +70,11 @@ fn test(env: &Env, given: &Given) -> Result<()> {
         [name] => Some(name.as_str()),
         [_, more, ..] => return Err(Error::new(format!("`{more}` is one word too many"))),
     };
-    let ready = work::ready(env)?;
-    if ready.bundle.kind == Kind::Files {
-        return Err(Error::new("a bundle of files has nothing to test"));
+    if Bundle::read(&work::app_folder(env)?)?.kind == Kind::Files {
+        return Err(Error::new("a bundle of files has nothing to test")
+            .hint("`dukovo check` says what is wrong with it."));
     }
+    let ready = work::ready(env)?;
     // A name of a machine that there is not is said before the tests run.
     let wanted = wanted(env, given, &ready.bundle.sdk, std::env::consts::OS)?;
 
@@ -242,17 +243,17 @@ fn gather(programs: &[PathBuf], folder: &Path) -> Result<Vec<String>> {
 }
 
 /// The shell script that runs the app of `id` from its folder, then the
-/// tests `names` of each of `programs`, and ends the app.
+/// tests `names` of each of `programs`, and ends the app. TERM, which Ctrl+C
+/// sends it, ends the tests and the app: a shell heeds it while it waits,
+/// so a test program runs beside it as the app does.
 fn script(id: &str, programs: &[String], names: &[String], words: &[String]) -> String {
     let quote = |word: &str| format!("'{}'", word.replace('\'', r"'\''"));
     let tests = format!("{THERE}/{id}-test");
     let named: Vec<String> = names.iter().chain(words).map(|name| quote(name)).collect();
     let named = named.join(" ");
-    // A program in the background reads the null device, and `bundle
-    // develop` stops the app when its input ends: it is given this one's.
     let mut text = format!(
-        "exec 3<&0\n\
-         bundle develop {THERE}/{id} <&3 >{tests}/develop.log 2>&1 &\n\
+        "trap 'kill $app $tests 2>/dev/null; wait; exit 143' TERM\n\
+         bundle develop {THERE}/{id} >{tests}/develop.log 2>&1 &\n\
          app=$!\n\
          code=0\n\
          export DUKOVO_TEST_APP={id}{} WAYLAND_DISPLAY=\"${{WAYLAND_DISPLAY:-wayland-0}}\"\n",
@@ -261,7 +262,7 @@ fn script(id: &str, programs: &[String], names: &[String], words: &[String]) -> 
     for program in programs {
         text.push_str(&format!(
             "{tests}/{} --test-threads 1 -Zunstable-options --report-time --ignored --exact \
-             {named} || code=1\n",
+             {named} & tests=$!; wait $tests || code=1\n",
             quote(program)
         ));
     }
@@ -286,15 +287,17 @@ fn run_there(
 ) -> Result<()> {
     results.forget(names);
     let mut there = Results::default();
-    let mut lines = Lines::new(LINE_MOST);
+    let (mut lines, mut errors) = (Lines::new(LINE_MOST), Lines::new(LINE_MOST));
+    let mut error = |line: &str| {
+        // Nobody reads it when standard error is closed.
+        let _ = writeln!(std::io::stderr().lock(), "{}", printable(line, LINE_MOST));
+    };
     let words = ["sh".to_string(), "-c".to_string(), script(id, programs, names, words)];
     let code = machine.run(&words, &mut |stream, bytes| match stream {
         Stream::Out => lines.push(bytes, |line| hear(env, &mut there, line, "machine")),
-        // Nobody reads it when standard error is closed.
-        Stream::Err => {
-            let _ = std::io::stderr().lock().write_all(bytes);
-        }
+        Stream::Err => errors.push(bytes, &mut error),
     })?;
+    errors.finish(&mut error);
     lines.finish(|line| hear(env, &mut there, line, "machine"));
     if machine.interrupted() {
         return Err(Error::new("the tests were stopped"));

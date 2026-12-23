@@ -5,19 +5,16 @@
 //! how much room things take and leave, and the lock that keeps two
 //! `dukovo` from fetching at once.
 //!
-//! A package's folder is made beside its place and renamed into it, and the
-//! file [`WHOLE`] is written into it last: a folder without that file is one
-//! a fetch did not finish, or one that was put there by hand, and counts as
-//! missing.
+//! A package's folder is made beside its place and renamed into it. The file
+//! [`WHOLE`] is written into it last and goes first when it is taken away: a
+//! folder without that file is one that a fetch or a removal did not finish,
+//! or one that was put there by hand, and counts as missing.
 
 use std::fs::{self, File, TryLockError};
 use std::path::{Path, PathBuf};
 
+use app_build::kit::WHOLE;
 use app_build::{Context, Error, Result};
-
-/// The file that says a package is whole, with the hash of what it was
-/// unpacked from.
-pub(crate) const WHOLE: &str = ".whole";
 
 /// The hash of the package in `folder`, if it is there and whole.
 pub(crate) fn whole(folder: &Path) -> Option<String> {
@@ -33,6 +30,18 @@ pub(crate) fn remove(path: &Path) -> Result<()> {
             Err(Error::new(format!("removing {}: {why}", path.display())))
         }
         _ => Ok(()),
+    }
+}
+
+/// Takes away the package in `folder`, if there is one. It loses its mark
+/// before its files, so that one that is stopped half-way counts as missing.
+pub(crate) fn remove_package(folder: &Path) -> Result<()> {
+    let mark = folder.join(WHOLE);
+    match fs::remove_file(&mark) {
+        Err(why) if why.kind() != std::io::ErrorKind::NotFound => {
+            Err(Error::new(format!("removing {}: {why}", mark.display())))
+        }
+        _ => remove(folder),
     }
 }
 
@@ -128,6 +137,35 @@ mod tests {
     #[test]
     fn the_room_of_a_folder_that_is_not_there_yet_is_its_disks() {
         assert!(room(&std::env::temp_dir().join("not/there/yet")).is_some_and(|room| room > 0));
+    }
+
+    #[test]
+    fn a_package_that_cannot_be_removed_whole_counts_as_missing() {
+        let dir = std::env::temp_dir().join(format!("dukovo-half-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let held = dir.join("held");
+        fs::create_dir_all(&held).unwrap();
+        fs::write(held.join("file"), "").unwrap();
+        fs::write(dir.join(WHOLE), "a".repeat(64)).unwrap();
+        assert!(whole(&dir).is_some());
+        let may_write = |yes: bool| {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                let mode = if yes { 0o755 } else { 0o555 };
+                fs::set_permissions(&held, fs::Permissions::from_mode(mode)).unwrap();
+            }
+            let _ = yes;
+        };
+        may_write(false);
+        // The computer's administrator removes it all the same.
+        let removed = remove_package(&dir);
+        assert_eq!(removed.is_ok(), !dir.exists());
+        assert_eq!(whole(&dir), None);
+        if dir.exists() {
+            may_write(true);
+            remove_package(&dir).unwrap();
+        }
     }
 
     #[test]

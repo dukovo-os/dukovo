@@ -19,7 +19,7 @@
 //! | `downloads/` | What was fetched of a file that is not unpacked yet |
 //! | `index/` | What was trusted of an index, for each first root |
 //! | `nightlies/` | The nightlies `dukovo` had rustup install |
-//! | `lock` | Held by the `dukovo` that fetches or removes |
+//! | `lock` | Held by the `dukovo` that fetches, removes or makes a toolchain |
 
 mod commands;
 mod config;
@@ -36,7 +36,7 @@ mod tests;
 
 use std::path::{Path, PathBuf};
 
-use app_build::kit::Kit;
+use app_build::kit::{self, Kit};
 use app_build::{Context, Error, Result, toolchain};
 use sdk_index::{Number, Package};
 use serde_json::{Value, json};
@@ -48,6 +48,7 @@ use crate::Env;
 use crate::say::{Tone, size_in_words};
 
 pub use self::commands::SDK;
+pub use self::outside::program;
 
 /// A part of an SDK that is fetched by itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -98,6 +99,37 @@ pub fn need(env: &Env, sdk: &str, parts: &[Part]) -> Result<PathBuf> {
     bring(env, &Outside::here(), number, parts)
 }
 
+/// Makes the toolchain of `kit` with `program` as its compiler of C, and has
+/// `rustup` know it, unless both are so. Gives its folder. Of several
+/// `dukovo` at once one does it, and the others wait.
+///
+/// # Errors
+///
+/// If the nightly of `kit` is not installed, or the toolchain cannot be made
+/// or told.
+pub fn make_toolchain(env: &Env, rustup: &Path, kit: &Kit, program: &Path) -> Result<PathBuf> {
+    let name = toolchain::name(&kit.about.sdk);
+    let made = env.home.toolchains().join(&name);
+    let is_made = || toolchain::is_made(kit, program, &made);
+    let is_told = || toolchain::is_told(rustup, &name, &made);
+    if is_made() && is_told() {
+        return Ok(made);
+    }
+    let _lock = store::lock(env.home.data(), || {
+        env.say.news(Tone::Notice, "waiting", "another dukovo is at work", &[]);
+    })?;
+    // The one that was waited for may have done it.
+    if !is_made() {
+        let rust = toolchain::folder_of(rustup, &kit.about.rust)?
+            .ok_or_else(|| Error::new(format!("Rust {} is not installed", kit.about.rust)))?;
+        toolchain::make(kit, &rust, program, &made)?;
+    }
+    if !is_told() {
+        toolchain::tell_rustup(rustup, &name, &made)?;
+    }
+    Ok(made)
+}
+
 /// The number of the SDK a new project takes: the one the person chose
 /// with `dukovo sdk use`, or this `dukovo`'s own release's.
 ///
@@ -106,6 +138,13 @@ pub fn need(env: &Env, sdk: &str, parts: &[Part]) -> Result<PathBuf> {
 /// If the file of the choices cannot be read.
 pub fn chosen(env: &Env) -> Result<String> {
     Ok(config::read(env)?.sdk.map_or_else(own_number, |number| number.to_string()))
+}
+
+/// The numbers of the SDKs the index offers, oldest first, or nothing when
+/// it cannot be read, as without a network.
+#[must_use]
+pub fn offered(env: &Env) -> Option<Vec<Number>> {
+    index::open(env, &Outside::here()).ok().map(|index| index.sdks())
 }
 
 /// The number of the SDK of this `dukovo`'s release: its first two.
@@ -155,15 +194,12 @@ fn installed_nightly(
     sdk: Number,
     folder: &Path,
 ) -> Result<Option<Nightly>> {
-    let channel = Kit::open(&folder.join(Part::Rust.name()))?.about.rust;
+    let kit = Kit::open(&folder.join(Part::Rust.name()))?;
     let made = env.home.toolchains().join(toolchain::name(&sdk.to_string()));
-    let of_toolchain = std::fs::read_to_string(made.join("dukovo.toml")).ok();
-    let made_of = of_toolchain.and_then(|text| text.parse::<toml_edit::DocumentMut>().ok());
-    if made_of.is_some_and(|made| made.get("rust").and_then(|rust| rust.as_str()) == Some(&channel))
-    {
+    if toolchain::is_made(&kit, &outside.program, &made) {
         return Ok(None);
     }
-    nightly(outside, channel, rustup::DOWNLOAD)
+    nightly(outside, kit.about.rust, rustup::DOWNLOAD)
 }
 
 fn nightly(outside: &Outside, channel: String, download: u64) -> Result<Option<Nightly>> {
@@ -287,9 +323,10 @@ fn check_room(env: &Env, outside: &Outside, lacking: &Lacking<'_>) -> Result<()>
         .iter()
         .map(|(_, offer)| {
             let partial = downloads.join(format!("{}.partial", offer.sha256));
-            offer.length.saturating_sub(store::size(&partial)) + offer.about.unpacked
+            let fetched = offer.length.saturating_sub(store::size(&partial));
+            fetched.saturating_add(offer.about.unpacked)
         })
-        .sum();
+        .fold(0, u64::saturating_add);
     let theirs = if lacking.nightly.is_some() { rustup::ROOM } else { 0 };
     let rustup_home = &outside.rustup_home;
     let check = |folder: &Path, takes: u64| match (outside.room)(folder) {
@@ -303,7 +340,7 @@ fn check_room(env: &Env, outside: &Outside, lacking: &Lacking<'_>) -> Result<()>
         _ => Ok(()),
     };
     if same_disk(data, rustup_home) {
-        check(data, ours + theirs)
+        check(data, ours.saturating_add(theirs))
     } else {
         check(data, ours)?;
         check(rustup_home, theirs)
@@ -412,10 +449,10 @@ fn package(env: &Env, folder: &Path, part: Part, offer: &Offer<Package>) -> Resu
         let _ = store::remove(&partial);
         let _ = std::fs::remove_file(&archive);
     })?;
-    let whole = partial.join(store::WHOLE);
+    let whole = partial.join(kit::WHOLE);
     std::fs::write(&whole, &offer.sha256).context(|| format!("writing {}", whole.display()))?;
     let place = folder.join(part.name());
-    store::remove(&place)?;
+    store::remove_package(&place)?;
     std::fs::rename(&partial, &place)
         .context(|| format!("moving {} into place", place.display()))?;
     std::fs::remove_file(&archive).context(|| format!("removing {}", archive.display()))?;

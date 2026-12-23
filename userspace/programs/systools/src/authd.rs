@@ -3139,6 +3139,9 @@ impl Authd {
         self.remove_keyring(&user);
         // The number may come back to another person: the picture does not.
         pictures::forget(user.uid);
+        // What it said of apps' permissions, the apps it ran from folders and
+        // the keys it added for them (ADR 1252).
+        guest::forget_grants(user.uid);
         console::removed(name);
         self.console.account_gone(name);
         // Its own /tmp goes with it (ADR 0255), and its apps', and what it

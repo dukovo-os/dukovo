@@ -42,7 +42,8 @@ back.
   name the command that removes the key, whole. The audit log has the key,
   the name and the person.
 - **Removing a key ends what it runs.** The running apps of folders it
-  signed are ended, and none starts again.
+  signed are ended, and none starts again. A command that runs with the
+  person's access goes on until it ends, as bundled follows none.
 - **Both are bounded.** A person adds at most 16 keys. A name is one line of
   at most 64 characters with no control character and none that turns the
   text around it, as it is shown in the notification.

@@ -63,6 +63,23 @@ pub fn reached(lock: &str, root: &str) -> Result<BTreeSet<Package>, String> {
     Ok(found)
 }
 
+/// `lock`, the text of a `Cargo.lock`, without the packages `names` names.
+/// Cargo resolves again what a lock does not hold.
+///
+/// # Errors
+///
+/// If the text is no lock.
+pub fn without(lock: &str, names: &BTreeSet<String>) -> Result<String, String> {
+    let mut table: toml::Table = lock.parse().map_err(|why| format!("it is no lock: {why}"))?;
+    if let Some(packages) = table.get_mut("package").and_then(toml::Value::as_array_mut) {
+        packages.retain(|package| {
+            let name = package.get("name").and_then(toml::Value::as_str);
+            !name.is_some_and(|name| names.contains(name))
+        });
+    }
+    Ok(table.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -122,6 +139,16 @@ dependencies = ["paint"]
             ]
         );
         assert_eq!(said("paint"), [owned("paint", "0.5.0", false)]);
+    }
+
+    #[test]
+    fn a_lock_without_a_crate_holds_the_others_as_they_were() {
+        let names = BTreeSet::from(["random".to_string()]);
+        let less = without(LOCK, &names).unwrap();
+        assert!(!less.contains("name = \"random\""), "{less}");
+        assert!(less.contains("version = 4"), "{less}");
+        assert_eq!(reached(&less, "server").unwrap(), reached(LOCK, "server").unwrap());
+        assert!(without("[[package", &names).is_err());
     }
 
     #[test]

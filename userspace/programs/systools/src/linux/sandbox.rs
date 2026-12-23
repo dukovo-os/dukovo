@@ -292,7 +292,7 @@ mod radix {
             run.ended();
         }
         if let Some(followed) = followed {
-            followed.ended();
+            followed.ended(plan.run);
         }
         linuxd.stop();
         if code.as_ref().is_ok_and(|&code| code != 0)

@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use dkv::develop::{News, Refused};
 
-use crate::advice::{Advice, RUNS_KEPT, Refusal, Run};
+use crate::advice::{Advice, RUNS_KEPT, Refusal, Run, WORDS_MOST};
 use crate::run::frames;
 use crate::say::printable;
 
@@ -23,10 +23,6 @@ const REFUSALS_MOST: usize = 64;
 
 /// The most permissions a run is told it used: there are fewer.
 const USED_MOST: usize = 128;
-
-/// A line of a refusal, or the name of a permission, as a terminal shows
-/// it.
-const WORDS_MOST: usize = 200;
 
 /// What one run has shown so far.
 #[derive(Debug)]

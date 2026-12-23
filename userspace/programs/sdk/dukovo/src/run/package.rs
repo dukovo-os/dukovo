@@ -14,14 +14,16 @@ use std::path::{Path, PathBuf};
 
 use app_build::bundle::Kind;
 use app_build::{Context, Error, Result};
+use dkv::developer::Key;
 use dkv::signed::{self, Checked};
+use manifest::bundle::Manifest;
 use serde_json::json;
 
 use crate::Env;
 use crate::cli::Given;
-use crate::key::{self, Key};
+use crate::key;
 use crate::packages;
-use crate::run::{App, Options, Where, develop};
+use crate::run::{App, Options, Where, develop, making};
 use crate::say::{Tone, printable};
 use crate::times;
 
@@ -34,7 +36,11 @@ pub fn run(env: &Env, given: &Given, file: &Path) -> Result<Option<u8>> {
     let place = Where::of(env, given, &sdk, std::env::consts::OS)?;
     let options = Options::of(env, given)?;
     let key = key::get(env)?;
-    let package = Package::unpack(env, &key, file)?;
+    let (making, package) = Package::unpack(env, &key, file)?;
+    if package.kind == Kind::Files {
+        return Err(Error::new(format!("{} holds files alone: it has nothing to run", package.id))
+            .hint("`bundle install` on a Dukovo installs it."));
+    }
     let shown = format!("{} {}", package.name, package.version);
     let signer = signer_words(package.signer.as_deref(), &key.public.encoded());
     env.say.news(
@@ -53,6 +59,7 @@ pub fn run(env: &Env, given: &Given, file: &Path) -> Result<Option<u8>> {
         &times::rfc3339(times::now()),
     )
     .map_err(|why| Error::new(format!("signing: {why}")))?;
+    // Nothing is built, so the machine is all it takes.
     packages::need(env, &sdk, &place.parts(Kind::Files))?;
     let machine = place.open(env, &sdk)?;
     let app = App {
@@ -61,12 +68,12 @@ pub fn run(env: &Env, given: &Given, file: &Path) -> Result<Option<u8>> {
         name: package.name,
         version: package.version,
         sdk,
-        kind: Kind::App,
+        kind: package.kind,
         program: None,
         target: package.target,
         asked: None,
     };
-    develop(env, machine.as_ref(), &app, &options)
+    develop(env, machine.as_ref(), &app, &options, making)
 }
 
 /// What is said of who signed a package, to the person whose key is `own`.
@@ -75,6 +82,19 @@ fn signer_words(signer: Option<&str>, own: &str) -> String {
         None => "signed by nobody".to_string(),
         Some(signer) if signer == own => "signed with your key".to_string(),
         Some(signer) => format!("signed by key {signer}"),
+    }
+}
+
+/// The kind of app that `manifest` is of, as a `bundle.toml` would name it.
+fn kind_of(manifest: &Manifest) -> Kind {
+    if manifest.programs.is_empty() {
+        Kind::Files
+    } else if manifest.permissions.get("display").is_some() {
+        Kind::App
+    } else if manifest.commands.is_empty() {
+        Kind::Service
+    } else {
+        Kind::Command
     }
 }
 
@@ -88,6 +108,7 @@ struct Package {
     id: String,
     name: String,
     version: String,
+    kind: Kind,
     /// The key that signed it, if one did.
     signer: Option<String>,
 }
@@ -95,8 +116,9 @@ struct Package {
 impl Package {
     /// Checks the package `file` and unpacks it below `dukovo`'s data. One
     /// that nobody signed is signed with `key` first, so that it goes
-    /// through the same checks.
-    fn unpack(env: &Env, key: &Key, file: &Path) -> Result<Package> {
+    /// through the same checks. No other run of the same app unpacks it
+    /// while the file it gives is kept ([`making`]).
+    fn unpack(env: &Env, key: &Key, file: &Path) -> Result<(File, Package)> {
         let runs = env.home.data().join("run");
         fs::create_dir_all(&runs).context(|| format!("making {}", runs.display()))?;
         let source = File::open(file).context(|| format!("reading {}", file.display()))?;
@@ -113,24 +135,26 @@ impl Package {
         let unpacked = match &signed_file {
             Some(signed) => File::open(signed)
                 .context(|| format!("reading {}", signed.display()))
-                .and_then(|source| unpack_into(&source, &runs, &refused)),
-            None => unpack_into(&source, &runs, &refused),
+                .and_then(|source| unpack_into(env, &source, &runs, &refused)),
+            None => unpack_into(env, &source, &runs, &refused),
         };
         if let Some(signed) = signed_file {
             // Left over, it is written again by the next run.
             let _ = fs::remove_file(signed);
         }
-        let (home, checked) = unpacked?;
+        let (making, home, checked) = unpacked?;
         let manifest = checked.manifest;
         let shown = |text: &str| printable(text, SHOWN_MOST);
-        Ok(Package {
+        let package = Package {
             folder: home.join("package"),
             target: home.join("target"),
             id: manifest.id.0.clone(),
             name: shown(&manifest.name.0),
             version: shown(&manifest.version.0),
+            kind: kind_of(&manifest),
             signer,
-        })
+        };
+        Ok((making, package))
     }
 }
 
@@ -144,15 +168,18 @@ fn sign_archive(key: &Key, source: &File, out: &Path) -> Result<(), String> {
 }
 
 /// Checks and unpacks `source` into `runs/ID/package`, emptied first, and
-/// gives `runs/ID` and what the check found.
+/// gives what holds off other runs of it, `runs/ID` and what the check
+/// found.
 fn unpack_into(
+    env: &Env,
     source: &File,
     runs: &Path,
     refused: &dyn Fn(String) -> Error,
-) -> Result<(PathBuf, Checked)> {
+) -> Result<(File, PathBuf, Checked)> {
     let checked = signed::check_archive(source).map_err(refused)?;
     // The manifest's check lets an ID have letters, digits, `-` and `.`
     // alone, so it names a folder.
+    let making = making(env, &checked.manifest.id.0)?;
     let home = runs.join(&checked.manifest.id.0);
     let folder = home.join("package");
     if folder.exists() {
@@ -164,7 +191,7 @@ fn unpack_into(
     #[cfg(target_os = "radix")]
     let mut target = OwnFolder(&folder);
     let checked = signed::unpack(source, Some(&mut target)).map_err(refused)?;
-    Ok((home, checked))
+    Ok((making, home, checked))
 }
 
 /// A folder to unpack into on Dukovo, where `dkv` has none that works by

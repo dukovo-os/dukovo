@@ -13,7 +13,8 @@
 // once, with its permission, its words, how often it came and a place in the
 // program, which is to be in the function that did it; and nothing else is.
 // `advicetest installed` checks that nobody follows it, as nobody follows an
-// installed app.
+// installed app. `advicetest rules`, outside every sandbox, checks whose
+// stack the kernel shows, and to whom.
 //
 // Each thing is done by a function of its own, in a section of its own: the
 // linker names both ends of such a section, so that a place in the program
@@ -29,7 +30,7 @@
 #include <sys/stat.h>
 #include <sys/un.h>
 
-#include "check.h"
+#include "names.h"
 
 #define DOES(thing) \
 	extern const char __start_in_##thing[], __stop_in_##thing[]; \
@@ -152,6 +153,41 @@ static void installed(void) {
 	CHECK(!traced());
 	opens_a_connection();
 	reads_a_picture();
+}
+
+// Where a program was refused a thing is told with a piece of its stack. So
+// it is told to the maker of a process that has not run, and of refusals
+// alone; of a program that runs, nobody is told.
+static void rules(void) {
+	const uint32_t me = RADIX_STARTUP_SLOT_PROCESS;
+	const uint32_t refused = RADIX_TRACE_FLAGS_REFUSED;
+	const uint32_t callers = refused | RADIX_TRACE_FLAGS_CALLER;
+	uint32_t s[3];
+	spare(s, 3);
+	uint32_t made = s[0], trace = s[1], other = s[2];
+	CHECK(radix_process_create(me, RADIX_OBJECT_KIND_PROCESS, 128, made) == 0);
+	CHECK_STATUS(radix_process_trace_new(me, made, RADIX_TRACE_FLAGS_CALLER, trace), EINVAL);
+	CHECK_STATUS(radix_process_trace_new(me, made, RADIX_TRACE_FLAGS_REACHED, trace), EINVAL);
+	CHECK(rights_of(trace) == 0);
+	CHECK(radix_process_trace_new(me, made, callers, trace) == 0);
+	CHECK(rights_of(trace) != 0);
+	CHECK_STATUS(radix_process_trace_new(me, made, callers, other), EBUSY);
+	radix_capability_delete(trace);
+	radix_capability_delete(made);
+
+	CHECK_STATUS(radix_process_trace_new(me, me, callers, trace), EBUSY);
+	pid_t child = fork();
+	if(child == 0) {
+		pause();
+		_exit(0);
+	}
+	CHECK(child > 0);
+	CHECK_STATUS(radix_process_trace(me, (uint64_t)child, callers, trace), EINVAL);
+	CHECK(rights_of(trace) == 0);
+	CHECK(radix_process_trace(me, (uint64_t)child, refused, trace) == 0);
+	radix_capability_delete(trace);
+	CHECK(kill(child, SIGKILL) == 0);
+	CHECK(waitpid(child, NULL, 0) == child);
 }
 
 // What the news is to say of a thing.
@@ -287,6 +323,8 @@ int main(int argc, char **argv) {
 		RUN(online);
 	else if(argc == 2 && strcmp(what, "installed") == 0)
 		RUN(installed);
+	else if(argc == 2 && strcmp(what, "rules") == 0)
+		RUN(rules);
 	else if(argc == 4 && strcmp(what, "news") == 0 && strcmp(argv[3], "alone") == 0)
 		check_news(argv[2], ALONE, COUNT(ALONE), "[]");
 	else if(argc == 4 && strcmp(what, "news") == 0 && strcmp(argv[3], "online") == 0)

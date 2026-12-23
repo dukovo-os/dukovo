@@ -218,6 +218,35 @@ fn a_connection_is_said_by_the_name_looked_up_before_it() {
 }
 
 #[test]
+fn a_socket_is_said_by_what_made_it() {
+    let judge = judge(Path::new("/nowhere"));
+    let made = |judge: &Judge, by: &str| judge.socket_made(&["main".into(), by.into()]).unwrap();
+    let connection = ("network.outbound", "open a network connection".to_string(), false);
+    assert_eq!(made(&judge, "std::net::tcp::TcpStream::connect"), connection);
+    let lookup = ("network.outbound", "look up a name on the network".to_string(), false);
+    assert_eq!(made(&judge, "getaddrinfo"), lookup);
+    let listener = ("network.listen", "listen for connections".to_string(), false);
+    for by in [
+        "std::net::tcp::TcpListener::bind",
+        "<std::net::tcp::TcpListener>::bind::<&str>",
+        "mio::net::tcp::listener::TcpListener::bind",
+    ] {
+        assert_eq!(made(&judge, by), listener, "{by}");
+    }
+}
+
+#[test]
+fn a_socket_refused_by_a_person_is_said_as_that_whichever_permission_it_was() {
+    let mut judge = judge(Path::new("/nowhere"));
+    judge.asks = vec![("network.local".into(), asks(Need::Optional))];
+    judge.given.without = vec!["network.local".into()];
+    let socket = Call::new(network::SOCKET, SLOT_NETWORK, &[80, 4, 1, 0], &[]);
+    let (permission, _, asked) =
+        refused(&mut judge, &socket.status(Kernel::EmptySlot.status(0))).unwrap();
+    assert_eq!((permission.as_str(), asked), ("network.local", true));
+}
+
+#[test]
 fn a_name_that_cannot_be_looked_up_is_said() {
     let mut judge = judge(Path::new("/nowhere"));
     let data = [at([127, 0, 0, 53], 53), question("sync.example.org")].concat();

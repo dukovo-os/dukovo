@@ -68,8 +68,10 @@ const COMMANDS: [&str; 2] = ["machine-ready", "machine-awake"];
 const SERVICE: &str = "userspace/programs/sdk/test-machine/service.toml";
 const SERVICE_AT: &str = "resources/default-settings/spark/services/test-machine.toml";
 
-/// The wallpaper's place. The settings name it by its whole path.
-const WALLPAPER: &str = "resources/wallpapers/test-machine.png";
+/// The wallpaper's name in desktop.json(5), and its place among the
+/// desktop's own pictures, where desktopd(8) finds it by the name.
+const WALLPAPER: &str = "test-machine";
+const WALLPAPER_AT: &str = "resources/wallpapers/test-machine.svg";
 
 /// Every file of the system that this image alone has, by its path below
 /// `/system`. The window server with test input is not among them, as every
@@ -77,7 +79,7 @@ const WALLPAPER: &str = "resources/wallpapers/test-machine.png";
 pub const OURS: [&str; 7] = [
     MARKER,
     SERVICE_AT,
-    WALLPAPER,
+    WALLPAPER_AT,
     "commands/test-machine",
     "commands/machine-ready",
     "commands/machine-awake",
@@ -160,10 +162,12 @@ fn settings() -> Vec<(String, String)> {
             "windowd.json".into(),
             "{\n  \"session\": { \"lock_after\": 0, \"lock_on_lid\": false }\n}\n".into(),
         ),
+        // Stretched, as any other fit cuts the line at the top off, or moves
+        // it, once the window has another shape than the drawing.
         (
             "desktop.json".into(),
             format!(
-                "{{\n  \"wallpaper\": {{ \"picture\": \"/system/{WALLPAPER}\", \"fit\": \"fill\" }}\n}}\n"
+                "{{\n  \"wallpaper\": {{ \"picture\": \"{WALLPAPER}\", \"fit\": \"stretch\" }}\n}}\n"
             ),
         ),
         (
@@ -265,7 +269,7 @@ pub fn stage(ctx: &Ctx, staging: &Path, system: &Path) -> Result<Owned> {
     put(MARKER, format!("The test machine of Dukovo's SDK {}, {version}.\n", number()).as_bytes())?;
     let service = ctx.root.join(SERVICE);
     put(SERVICE_AT, &std::fs::read(&service).context(|| format!("reading {SERVICE}"))?)?;
-    put(WALLPAPER, &picture::draw(ctx, &picture::line(&number()))?)?;
+    put(WALLPAPER_AT, wallpaper(ctx)?.as_bytes())?;
     let settings_dir = staging.join("@settings");
     for (path, text) in settings() {
         write(ctx, &settings_dir.join(path), text.as_bytes(), 0o644)?;
@@ -276,6 +280,16 @@ pub fn stage(ctx: &Ctx, staging: &Path, system: &Path) -> Result<Owned> {
     image::copy_tree(&system.join(texts), &folder(ctx).join("licenses"))?;
     name(ctx, system, &version)?;
     Ok(owned)
+}
+
+/// The machine's wallpaper, an SVG drawing with the line of this SDK's
+/// machine along its top.
+///
+/// # Errors
+///
+/// If the drawing or its font cannot be read.
+pub fn wallpaper(ctx: &Ctx) -> Result<String> {
+    picture::draw(ctx, &picture::line(&number()))
 }
 
 /// Takes [`LEFT_OUT`] out of `system`.
@@ -363,6 +377,7 @@ mod tests {
     use std::os::unix::fs::PermissionsExt as _;
 
     use manifest::service::{self, Override, Service};
+    use settings_file::desktop::{Desktop, Fit, Picture, Whose};
 
     use super::*;
 
@@ -423,6 +438,18 @@ mod tests {
     }
 
     #[test]
+    fn the_desktop_shows_the_machines_own_picture_whole() {
+        let (_, text) = settings().into_iter().find(|(path, _)| path == "desktop.json").unwrap();
+        let mut desktop = Desktop::default();
+        assert_eq!(desktop.lay("desktop.json", &text, Whose::System), Vec::<String>::new());
+        assert_eq!(desktop.wallpaper.picture, Picture::Named(WALLPAPER.into()));
+        assert_eq!(desktop.wallpaper.fit, Fit::Stretch, "the line stays at the top");
+        // desktopd looks for a named picture there.
+        let folder = userspace::WALLPAPERS_DIR.strip_prefix("system/").unwrap();
+        assert_eq!(WALLPAPER_AT, format!("{folder}/{WALLPAPER}.svg"));
+    }
+
+    #[test]
     fn a_release_has_nothing_of_the_machine() {
         let ctx = Ctx::load(false).unwrap();
         let archive = userspace::STD_ARCHIVE.iter().chain(userspace::STD_LINKS);
@@ -432,6 +459,8 @@ mod tests {
         }
         let defaults = ctx.root.join(userspace::DEFAULTS);
         assert!(!defaults.join("spark/services/test-machine.toml").exists());
+        let pictures = ctx.root.join(userspace::WALLPAPERS);
+        assert!(!pictures.join(format!("{WALLPAPER}.svg")).exists());
         let people = std::fs::read_to_string(defaults.join("passwd")).unwrap();
         assert!(accounts::users(&people).entries().all(|user| user.name != DEVELOPER));
         assert!(!slots::version::is_test_machine(VERSION));

@@ -79,7 +79,7 @@ const DUKOVO: &str = "dukovo";
 /// nothing, which is then let go rather than hold up an install.
 const ACCOUNT_WAIT: Duration = Duration::from_secs(2);
 /// How long the run of an app from its folder has to end before its next
-/// build starts.
+/// build starts, or before its data goes with it.
 const ENDS_WITHIN: Duration = Duration::from_secs(5);
 
 /// A connection that speaks for an account.
@@ -701,15 +701,20 @@ pub(super) fn end_signed_by(shared: &Shared, uid: u32, key: &PublicKey, why: &st
     end_from_folders(shared, uid, |_, app| app.key == *key, why).len()
 }
 
-/// Ends what runs of `uid`'s app `id` from its folder, and waits until it
-/// has ended: its next build starts, and an app that has one window hands
-/// what opens it to the one that runs.
+/// Ends what runs of `uid`'s app `id` from its folder, and says `why`, and
+/// waits until it has ended. The caller holds no lock. A command that runs
+/// with the person's access goes on, as bundled follows none.
 ///
 /// # Errors
 ///
 /// When it does not end in time.
-pub(super) fn end_before_the_next(shared: &Shared, uid: u32, id: &str) -> Result<(), String> {
-    let told = end_from_folders(shared, uid, |of, _| of == id, "its next build starts");
+pub(super) fn end_from_folder(
+    shared: &Shared,
+    uid: u32,
+    id: &str,
+    why: &str,
+) -> Result<(), String> {
+    let told = end_from_folders(shared, uid, |of, _| of == id, why);
     let until = Instant::now() + ENDS_WITHIN;
     if told.iter().all(|runner| has_gone(runner, until)) {
         return Ok(());
@@ -717,7 +722,8 @@ pub(super) fn end_before_the_next(shared: &Shared, uid: u32, id: &str) -> Result
     Err(format!("{id} still runs, and does not end: end it, and run this again"))
 }
 
-/// Whether the runner at the other end of `stream` has gone by `until`.
+/// Waits for the runner at the other end of `stream` to go, up to `until`:
+/// whether it did.
 fn has_gone(mut stream: &UnixStream, until: Instant) -> bool {
     let mut said = [0u8; STARTED_MAX];
     while readable(stream, until).is_ok() {
@@ -776,7 +782,7 @@ fn reach(shared: &Shared, uid: u32, id: &str) -> Result<UnixStream, String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::net::Shutdown;
     use std::os::fd::OwnedFd;
     use std::os::unix::fs::MetadataExt;
@@ -794,7 +800,7 @@ mod tests {
 
     /// A run of `id` by `uid` as authd starts one, which has its data, and
     /// its runner's end.
-    fn run(shared: &Shared, uid: u32, id: &str, how: Started) -> UnixStream {
+    pub(in crate::bundled) fn run(shared: &Shared, uid: u32, id: &str, how: Started) -> UnixStream {
         let (ours, runner) = UnixStream::pair().unwrap();
         ours.set_nonblocking(true).unwrap();
         let key = SecretKey::generate(&[7; 40]).unwrap().public();
@@ -848,12 +854,17 @@ mod tests {
     fn the_next_build_of_an_app_waits_until_the_one_before_has_ended() {
         const NOTES: &str = "org.example.notes.dev";
         let shared = shared();
-        assert_eq!(end_before_the_next(&shared, 1000, NOTES), Ok(()), "none runs");
+        assert_eq!(
+            end_from_folder(&shared, 1000, NOTES, "its next build starts"),
+            Ok(()),
+            "none runs"
+        );
         let mut runs = run(&shared, 1000, NOTES, Started::Launched);
         let _others = [(1000, "org.example.list.dev"), (1001, NOTES), (1000, "org.example.notes")]
             .map(|(uid, id)| run(&shared, uid, id, Started::Launched));
         std::thread::scope(|scope| {
-            let waits = scope.spawn(|| end_before_the_next(&shared, 1000, NOTES));
+            let waits =
+                scope.spawn(|| end_from_folder(&shared, 1000, NOTES, "its next build starts"));
             let mut said = String::new();
             BufReader::new(&runs).read_line(&mut said).unwrap();
             assert_eq!(said.as_bytes(), Answer::Withdrawn("its next build starts".into()).bytes());

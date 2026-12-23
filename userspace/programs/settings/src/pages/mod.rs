@@ -18,9 +18,7 @@ use serde_json::Value;
 use crate::key::Key;
 use crate::rows::Row;
 
-pub(crate) 
-
-mod accessibility;
+pub(crate) mod accessibility;
 mod added;
 mod clipboard;
 mod colors;

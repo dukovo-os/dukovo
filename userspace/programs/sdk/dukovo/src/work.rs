@@ -18,9 +18,11 @@ use app_build::cargo::{Cargo, Package, Profile};
 use app_build::kit::Kit;
 use app_build::{Context, Error, Result, toolchain};
 use serde_json::Value;
+use toml_edit::DocumentMut;
 
 use crate::Env;
-use crate::cli::{Command as Typed, Given, flag};
+use crate::cli::{Command as Typed, Given, flag, nearest};
+use crate::outside;
 use crate::packages::{self, Part};
 
 /// `dukovo build`.
@@ -56,21 +58,11 @@ pub struct Toolchain {
 ///
 /// If something is missing and cannot be fetched or made.
 pub fn toolchain(env: &Env, sdk: &str) -> Result<Toolchain> {
-    let me = std::env::current_exe().context(|| "finding this program".to_string())?;
+    let me = packages::program().context(|| "finding this program".to_string())?;
     let folder = packages::need(env, sdk, &[Part::Rust])?;
     let kit = Kit::open(&folder.join(Part::Rust.name()))?;
-    let name = toolchain::name(sdk);
-    let made = env.home.toolchains().join(&name);
-    let rustup = Path::new("rustup");
-    if !toolchain::is_made(&kit, &me, &made) {
-        let rust = toolchain::folder_of(rustup, &kit.about.rust)?
-            .ok_or_else(|| Error::new(format!("Rust {} is not installed", kit.about.rust)))?;
-        toolchain::make(&kit, &rust, &me, &made)?;
-    }
-    if toolchain::folder_of(rustup, &name)?.is_none() {
-        toolchain::tell_rustup(rustup, &name, &made)?;
-    }
-    Ok(Toolchain { kit, folder: made, name, me })
+    let made = packages::make_toolchain(env, Path::new("rustup"), &kit, &me)?;
+    Ok(Toolchain { kit, folder: made, name: toolchain::name(sdk), me })
 }
 
 /// The app at hand, ready to be built.
@@ -118,11 +110,83 @@ fn build(env: &Env, given: &Given) -> Result<()> {
 ///
 /// If there is none, or several and none is named.
 pub fn app_folder(env: &Env) -> Result<PathBuf> {
-    if let Some(folder) = env.here.ancestors().find(|folder| folder.join(bundle::FILE).is_file()) {
+    let above = env.here.ancestors().find(|folder| folder.join(bundle::FILE).is_file());
+    if env.package.is_none()
+        && let Some(folder) = above
+    {
         return Ok(folder.to_path_buf());
     }
-    Err(Error::new(format!("there is no app here: no {} in this folder or above it", bundle::FILE))
-        .hint("`dukovo new NAME` writes one, and `dukovo init` makes one of a project you have."))
+    let workspace = outside::workspace_of(&env.here);
+    let root = workspace.as_deref().or(above);
+    let mut apps = root.map_or_default(apps_below);
+    let names = apps.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(", ");
+    if let Some(name) = &env.package {
+        if let Some(at) = apps.iter().position(|(known, _)| known == name) {
+            return Ok(apps.swap_remove(at).1);
+        }
+        let error = Error::new(format!("there is no app `{name}` here"));
+        if !apps.is_empty() {
+            let near = nearest(name, apps.iter().map(|(known, _)| known.as_str()));
+            let near = near.map_or_default(|near| format!("Is it `{near}`? "));
+            return Err(error.hint(format!("{near}The apps of this workspace: {names}.")));
+        }
+        return Err(error.hint(format!(
+            "An app is a package with a {} beside its Cargo.toml, in this workspace.",
+            bundle::FILE
+        )));
+    }
+    match apps.len() {
+        1 => Ok(apps.swap_remove(0).1),
+        0 => Err(Error::new(format!(
+            "there is no app here: no {} in this folder or above it",
+            bundle::FILE
+        ))
+        .hint("`dukovo new NAME` writes one, and `dukovo init` makes one of a project you have.")),
+        _ => Err(Error::new(format!("this workspace has several apps: {names}")).hint(format!(
+            "Say which, such as `--package {}`, or type it in its folder.",
+            apps[0].0
+        ))),
+    }
+}
+
+/// A workspace has fewer folders than this, those of its builds aside, so a
+/// walk of it ends here.
+const FOLDERS_LOOKED_AT_MOST: usize = 10_000;
+
+/// The apps in `root` and below it, each with its package's name and its
+/// folder, by name. No link is followed, and neither what a build leaves
+/// nor a hidden folder is looked into.
+fn apps_below(root: &Path) -> Vec<(String, PathBuf)> {
+    let mut apps = Vec::new();
+    let mut next = vec![root.to_path_buf()];
+    let mut looked = 0;
+    while let Some(folder) = next.pop() {
+        looked += 1;
+        if looked > FOLDERS_LOOKED_AT_MOST {
+            break;
+        }
+        for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+            let name = entry.file_name();
+            let skipped = name == "target" || name.to_string_lossy().starts_with('.');
+            if !skipped && entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                next.push(entry.path());
+            }
+        }
+        if folder.join(bundle::FILE).is_file()
+            && let Some(name) = package_name(&folder)
+        {
+            apps.push((name, folder));
+        }
+    }
+    apps.sort();
+    apps
+}
+
+/// The name of the package whose `Cargo.toml` is in `folder`.
+fn package_name(folder: &Path) -> Option<String> {
+    let text = outside::read(&folder.join("Cargo.toml"), outside::CARGO_TOML_MOST).ok()?;
+    let cargo: DocumentMut = text.parse().ok()?;
+    cargo.get("package")?.get("name")?.as_str().map(str::to_string)
 }
 
 /// The app at hand, with its SDK and toolchain on this computer.
@@ -186,4 +250,75 @@ fn package_of(metadata: &Value, manifest: &Path) -> Option<Package> {
         workspace: path(metadata.get("workspace_root")?)?,
         target: path(metadata.get("target_directory")?)?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::home::Home;
+    use crate::outside::Scratch;
+    use crate::say::{Form, Say};
+
+    /// A workspace with the apps `notes` and `list` and a library, and what
+    /// a walk must not take for an app.
+    fn workspace(name: &str) -> Scratch {
+        let all = Scratch::new(name);
+        all.write("Cargo.toml", "[workspace]\nmembers = [\"apps/*\", \"store\"]\n");
+        for app in ["notes", "list"] {
+            all.write(&format!("apps/{app}/Cargo.toml"), &format!("[package]\nname = \"{app}\"\n"));
+            all.write(&format!("apps/{app}/bundle.toml"), "");
+        }
+        all.write("store/Cargo.toml", "[package]\nname = \"store\"\n");
+        all.write("target/package/old/Cargo.toml", "[package]\nname = \"old\"\n");
+        all.write("target/package/old/bundle.toml", "");
+        all.write(".git/x/Cargo.toml", "[package]\nname = \"x\"\n");
+        all.write(".git/x/bundle.toml", "");
+        all
+    }
+
+    fn at(all: &Scratch, here: &str, package: Option<&str>) -> Result<String> {
+        let env = Env {
+            say: Say::uncolored(Form::Quiet),
+            home: Home::in_folder(&all.0),
+            here: here.split('/').fold(all.0.clone(), |path, part| path.join(part)),
+            package: package.map(str::to_string),
+        };
+        let folder = app_folder(&env)?;
+        Ok(folder.strip_prefix(&all.0).unwrap().to_string_lossy().replace('\\', "/"))
+    }
+
+    #[test]
+    fn package_names_the_app_wherever_in_the_workspace_it_is_typed() {
+        let all = workspace("work-package");
+        for here in ["store", "apps", "apps/list", "apps/notes"] {
+            assert_eq!(at(&all, here, Some("notes")).unwrap(), "apps/notes", "typed in {here}");
+        }
+        assert_eq!(at(&all, "apps/list", None).unwrap(), "apps/list");
+        let why = at(&all, "store", Some("note")).unwrap_err();
+        assert_eq!(why.message, "there is no app `note` here");
+        assert_eq!(why.hint.unwrap(), "Is it `notes`? The apps of this workspace: list, notes.");
+        assert!(at(&all, "store", Some("old")).is_err(), "what a build left is no app");
+    }
+
+    #[test]
+    fn an_app_that_is_alone_in_its_workspace_needs_no_name_and_of_several_one_is_asked_for() {
+        let all = workspace("work-several");
+        let why = at(&all, "store", None).unwrap_err();
+        assert_eq!(why.message, "this workspace has several apps: list, notes");
+        assert!(why.hint.unwrap().starts_with("Say which, such as `--package list`"));
+        std::fs::remove_file(all.0.join("apps/list/bundle.toml")).unwrap();
+        assert_eq!(at(&all, "store", None).unwrap(), "apps/notes");
+    }
+
+    #[test]
+    fn a_folder_without_an_app_says_how_one_begins() {
+        let all = Scratch::new("work-none");
+        all.write("below/bundle.toml", "");
+        all.write("below/Cargo.toml", "[package]\nname = \"below\"\n");
+        let why = at(&all, "", None).unwrap_err();
+        assert!(why.message.starts_with("there is no app here"), "{why}");
+        assert!(why.hint.unwrap().contains("dukovo new NAME"));
+        assert!(at(&all, "", Some("below")).is_err(), "only a workspace is looked through");
+        assert_eq!(at(&all, "below", Some("below")).unwrap(), "below");
+    }
 }

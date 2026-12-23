@@ -53,7 +53,7 @@ pub const FORMAT: &str = "dukovo rustc identity 4";
 
 /// The name a build script's output folder is written under, followed
 /// by the package's name.
-const OUT_DIR_NAME: &str = "/dukovo-out";
+pub const OUT_DIR_NAME: &str = "/dukovo-out";
 
 /// The directories a build reads that are not the same on another machine,
 /// each with the name it is written down under, the longest path first, so
@@ -68,6 +68,12 @@ impl Maps {
             named.into_iter().filter(|(from, _)| !from.is_empty()).collect();
         maps.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.0.cmp(&b.0)));
         Maps(maps)
+    }
+
+    /// These maps and those `named` lists.
+    #[must_use]
+    pub fn and(self, named: impl IntoIterator<Item = (String, String)>) -> Maps {
+        Maps::new(self.0.into_iter().chain(named))
     }
 
     /// The maps as text for a variable of the environment, a
@@ -88,17 +94,19 @@ impl Maps {
         Maps::new(lines.map(|(from, to)| (from.to_string(), to.to_string())))
     }
 
-    /// The flags that have rustc write the names, one for each directory:
-    /// the last that matches a path counts, so the longest comes last.
+    /// The flags that have a compiler write the names, one for each
+    /// directory, by its option `option`, such as rustc's
+    /// `--remap-path-prefix`: the last that matches a path counts, so the
+    /// longest comes last.
     #[must_use]
-    pub fn flags(&self) -> Vec<String> {
-        let flag = |(from, to): &(String, String)| format!("--remap-path-prefix={from}={to}");
+    pub fn flags(&self, option: &str) -> Vec<String> {
+        let flag = |(from, to): &(String, String)| format!("{option}={from}={to}");
         self.0.iter().rev().map(flag).collect()
     }
 
     /// `text` with every directory written as its name, in one pass, so
     /// that a name is never read again as a path.
-    fn normalize(&self, text: &str) -> String {
+    pub(crate) fn normalize(&self, text: &str) -> String {
         let mut out = String::with_capacity(text.len());
         let mut rest = text;
         'text: while let Some(c) = rest.chars().next() {

@@ -17,7 +17,7 @@ use manifest::bundle::permissions;
 use serde_json::json;
 
 use crate::Env;
-use crate::cli::{Command, EVERYWHERE, Flag, Given, nearest};
+use crate::cli::{Command, EVERYWHERE, Flag, Given, VERSION, nearest};
 use crate::commands::COMMANDS;
 
 /// `dukovo completions`.
@@ -37,7 +37,8 @@ pub const COMPLETIONS: Command = Command {
 const SHELLS: [&str; 5] = ["bash", "zsh", "fish", "powershell", "nukesh"];
 
 /// The short forms the reader of the command line takes.
-const SHORT: [(&str, &str); 3] = [("package", "-p"), ("yes", "-y"), ("help", "-h")];
+const SHORT: [(&str, &str); 4] =
+    [("package", "-p"), ("yes", "-y"), ("help", "-h"), ("version", "-V")];
 
 /// A command or a word that follows one, with all that may stand there.
 struct Node {
@@ -100,7 +101,7 @@ fn nodes(commands: &'static [Command]) -> Vec<Node> {
     let mut nodes = vec![Node {
         path: Vec::new(),
         words: offered(commands).map(|command| (command.name, command.brief)).collect(),
-        flags: EVERYWHERE.iter().collect(),
+        flags: EVERYWHERE.iter().chain([&VERSION]).collect(),
     }];
     for command in offered(commands) {
         add(&mut nodes, &[command.name], &[], command);
@@ -329,7 +330,12 @@ fn power_string(text: &str) -> String {
 }
 
 fn powershell(nodes: &[Node]) -> String {
-    let list = |items: Vec<String>| format!("@({})", items.join(", "));
+    // A list of one pair is written with a comma of its own, without which
+    // PowerShell takes the pair for the list.
+    let list = |pairs: Vec<String>| match pairs.as_slice() {
+        [pair] => format!("@(,{pair})"),
+        pairs => format!("@({})", pairs.join(", ")),
+    };
     // A result needs words to show about it, so a word without any is
     // shown about itself.
     let pair = |word: &str, help: &str| {
@@ -339,15 +345,10 @@ fn powershell(nodes: &[Node]) -> String {
     let (mut words, mut options) = (String::new(), String::new());
     for node in nodes {
         let key = power_string(&node.key());
-        // `,@()` keeps a list of one pair a list of pairs.
-        let offered: Vec<String> =
-            plain_words(node).iter().map(|(word, help)| format!(",{}", pair(word, help))).collect();
+        let offered = plain_words(node).iter().map(|(word, help)| pair(word, help)).collect();
         let _ = writeln!(words, "        {key} = {}", list(offered));
-        let flags: Vec<String> = node
-            .flags
-            .iter()
-            .map(|flag| format!(",{}", pair(&format!("--{}", flag.name), flag.help)))
-            .collect();
+        let flags =
+            node.flags.iter().map(|flag| pair(&format!("--{}", flag.name), flag.help)).collect();
         let _ = writeln!(options, "        {key} = {}", list(flags));
     }
     let valued = valued(nodes).iter().map(|name| power_string(name)).collect::<Vec<_>>().join(", ");
@@ -374,8 +375,8 @@ Register-ArgumentCompleter -Native -CommandName dukovo -ScriptBlock {{
     }}
     # After an option that takes a value, PowerShell offers files.
     if ($skip) {{ return }}
-    $offered = if ($wordToComplete -like '-*') {{ $options[$at] }} else {{ $words[$at] }}
-    $offered | Where-Object {{ $_[0] -like \"$wordToComplete*\" }} | ForEach-Object {{
+    $table = if ($wordToComplete -like '-*') {{ $options }} else {{ $words }}
+    $table[$at] | Where-Object {{ $_[0] -like \"$wordToComplete*\" }} | ForEach-Object {{
         [System.Management.Automation.CompletionResult]::new($_[0], $_[0], 'ParameterValue', $_[1])
     }}
 }}
@@ -506,7 +507,8 @@ mod tests {
 
     fn all_names(commands: &'static [Command]) -> (Vec<&'static str>, Vec<&'static str>) {
         let mut words = Vec::new();
-        let mut flags: Vec<&str> = EVERYWHERE.iter().map(|flag| flag.name).collect();
+        let mut flags: Vec<&str> =
+            EVERYWHERE.iter().chain([&VERSION]).map(|flag| flag.name).collect();
         let mut next: Vec<&Command> = commands.iter().collect();
         while let Some(command) = next.pop() {
             if command.brief.is_empty() {
@@ -584,10 +586,65 @@ mod tests {
         let offers = |words: &[&str]| bash_offers(&folder, words).unwrap();
         assert_eq!(offers(&["dukovo", ""]), "machine completions");
         assert_eq!(offers(&["dukovo", "--package", "machine", "mach"]), "machine");
+        assert_eq!(offers(&["dukovo", "--v"]), "--version");
+        assert_eq!(offers(&["dukovo", "machine", "--v"]), "");
         assert_eq!(offers(&["dukovo", "machine", ""]), "start");
         assert_eq!(offers(&["dukovo", "machine", "start", "--m"]), "--memory");
         assert_eq!(offers(&["dukovo", "machine", "start", "--memory", ""]), "");
         assert_eq!(offers(&["dukovo", "completions", "n"]), "nukesh");
+    }
+
+    /// What PowerShell offers after `line`, each with its words, or `None`
+    /// where it is not installed.
+    fn powershell_offers(folder: &Scratch, line: &str) -> Option<String> {
+        folder.write("made.ps1", &script("powershell", TABLE).unwrap());
+        folder.write(
+            "try.ps1",
+            "param($made, $line)\n. $made\n\
+             $found = TabExpansion2 -inputScript $line -cursorColumn $line.Length\n\
+             ($found.CompletionMatches | Where-Object ResultType -eq 'ParameterValue' |\n\
+             ForEach-Object { $_.CompletionText + '=' + $_.ToolTip }) -join '; '\n",
+        );
+        // Windows' own is known by the first name, and the one for every
+        // system by the second.
+        let run = std::process::Command::new(if cfg!(windows) { "powershell" } else { "pwsh" })
+            .args(["-NoProfile", "-NonInteractive", "-File"])
+            .arg(folder.0.join("try.ps1"))
+            .arg(folder.0.join("made.ps1"))
+            .arg(line)
+            .output()
+            .ok()?;
+        assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+        Some(String::from_utf8_lossy(&run.stdout).trim().to_string())
+    }
+
+    #[test]
+    fn powershell_offers_what_may_stand_where_the_cursor_is() {
+        let folder = Scratch::new("completions-powershell");
+        if powershell_offers(&folder, "dukovo ").is_none() {
+            return;
+        }
+        let offers = |line: &str| powershell_offers(&folder, line).unwrap();
+        assert_eq!(
+            offers("dukovo "),
+            "machine=a test's machines: all of them; completions=complete dukovo's words in a shell"
+        );
+        assert_eq!(offers("dukovo machine "), "start=start one");
+        assert_eq!(offers("dukovo machine start --m"), "--memory=its memory");
+        assert_eq!(offers("dukovo completions n"), "nukesh=nukesh");
+        assert_eq!(
+            offers("dukovo --package machine mach"),
+            "machine=a test's machines: all of them"
+        );
+    }
+
+    #[test]
+    fn a_powershell_list_is_one_of_pairs_whatever_its_length() {
+        let script = script("powershell", TABLE).unwrap();
+        // Two pairs, one pair with a comma of its own, and none.
+        assert!(script.contains(" = @(@('machine', 'a test''s machines: all of them'), @('comp"));
+        assert!(script.contains("' machine' = @(,@('start', 'start one'))\n"));
+        assert!(script.contains("' machine start' = @()\n"));
     }
 
     #[test]

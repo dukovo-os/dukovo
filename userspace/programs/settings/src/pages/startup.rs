@@ -171,7 +171,8 @@ impl List {
         let asked = self.asked.to_lowercase();
         let found = apps
             .iter()
-            .filter(|app| !marked.contains(&app.id))
+            // One in the making is started from its folder's terminal.
+            .filter(|app| !marked.contains(&app.id) && !app.is_developed())
             .filter(|app| app.name.to_lowercase().contains(&asked));
         let found = found.map(|app| {
             let add = button(ListCommand::Add(app.id.clone()))

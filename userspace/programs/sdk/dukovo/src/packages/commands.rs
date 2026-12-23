@@ -55,7 +55,7 @@ pub const SDK: Command = Command {
         ),
         word(
             "remove",
-            "NUMBER",
+            "NUMBER|--all",
             "take one away, or with --all every one",
             "Projects and your key stay.",
             &[flag("all", None, "every SDK, toolchain and test machine dukovo made")],
@@ -256,7 +256,7 @@ fn set_in_bundle(path: &std::path::Path, sdk: Number) -> Result<()> {
         *new.decor_mut() = old.decor().clone();
     }
     document["sdk"] = new;
-    std::fs::write(path, document.to_string()).context(|| format!("writing {}", path.display()))
+    outside::replace(path, document.to_string().as_bytes())
 }
 
 fn remove(env: &Env, given: &Given) -> Result<()> {
@@ -329,6 +329,9 @@ fn take_away(env: &Env, outside: &Outside, sdk: Number) -> Result<u64> {
     }
     let folder = env.home.sdk(&sdk.to_string());
     bytes += store::size(&folder);
+    for part in Part::ALL {
+        store::remove_package(&folder.join(part.name()))?;
+    }
     store::remove(&folder)?;
     Ok(bytes)
 }

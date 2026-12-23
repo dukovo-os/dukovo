@@ -19,7 +19,8 @@ use app_build::cargo::APP;
 use gimli::{AttributeValue, Dwarf, EndianSlice, LineProgramHeader, LittleEndian, SectionId, Unit};
 use object::read::{Object, ObjectSection, ReadCache};
 
-use crate::advice::Place;
+use crate::advice::{Place, WORDS_MOST};
+use crate::say::printable;
 
 type Bytes<'a> = EndianSlice<'a, LittleEndian>;
 
@@ -202,10 +203,11 @@ fn is_whole(path: &str) -> bool {
 
 /// The part of `path`, as a build wrote it, below the app's folder, with
 /// `/` between its parts: a build on Windows writes some of them with `\`.
-/// None for a file that is not the app's own.
+/// None for a file that is not the app's own. A project from elsewhere may
+/// name a file as it likes, so it is as a terminal may show it.
 fn of_the_app(path: &str) -> Option<String> {
     let path = path.replace('\\', "/");
-    Some(path.strip_prefix(APP)?.strip_prefix('/')?.to_string())
+    Some(printable(path.strip_prefix(APP)?.strip_prefix('/')?, WORDS_MOST))
 }
 
 #[cfg(all(test, target_os = "linux"))]
@@ -332,6 +334,7 @@ pub fn start(count: usize) {
             assert_eq!(of_the_app(path), None, "{path}");
         }
         assert!(is_whole("/app") && is_whole("C:\\work") && !is_whole("src"));
+        assert_eq!(of_the_app("/app/src/\u{1b}[2J.rs").as_deref(), Some("src/ [2J.rs"));
     }
 
     #[test]

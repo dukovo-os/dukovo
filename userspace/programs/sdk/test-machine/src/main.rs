@@ -24,6 +24,7 @@
 
 mod awake;
 mod exchange;
+mod patience;
 mod ready;
 mod service;
 mod setup;

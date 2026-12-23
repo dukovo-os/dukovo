@@ -69,6 +69,10 @@ const NOTHING: &[&str] = &[
     "tools/xtask/src/corpus.rs",
     "tools/xtask/src/riscv.rs",
     "tools/xtask/src/scaling.rs",
+    // The index of the SDK's packages and the samples: CI's SDK jobs sign
+    // the one, and build and test the others.
+    "tools/xtask/src/sdk/index.rs",
+    "userspace/programs/sdk/samples/",
     "tools/xtask/src/shellbench.rs",
     "tools/xtask/src/signoff.rs",
     "tools/xtask/src/tla.rs",
@@ -491,6 +495,18 @@ mod tests {
         assert!(!choice.sample);
         assert_eq!(parts(&choice.cases), 0);
         assert_eq!(plan(&choice.cases), "parts=0\nshards=[0]\n");
+    }
+
+    #[test]
+    fn what_only_the_sdk_jobs_try_runs_no_boot_test_and_dukovo_runs_its_own() {
+        let choice = choose_for(&[
+            "tools/xtask/src/sdk/index.rs",
+            "userspace/programs/sdk/samples/notes/src/main.rs",
+        ]);
+        assert!(choice.cases.is_empty() && !choice.sample);
+        let choice = choose_for(&["userspace/programs/sdk/dukovo/src/machine/qemu.rs"]);
+        assert!(names(&choice).contains(&"sdk-machine"));
+        assert!(!choice.sample);
     }
 
     #[test]

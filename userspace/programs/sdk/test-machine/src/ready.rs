@@ -11,10 +11,10 @@ use std::os::unix::net::UnixStream;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use crate::DEVELOPER;
+use crate::{DEVELOPER, patience};
 
-/// How long everything has to come up. A computer without hardware
-/// virtualization takes most of it.
+/// How long everything has to come up, or longer where the start so far
+/// took long ([`patience`]).
 const LIMIT: Duration = Duration::from_secs(120);
 
 /// The time between two looks.
@@ -37,9 +37,9 @@ const SERVICES: [(&str, &str); 2] =
 ///
 /// # Errors
 ///
-/// What was missing last, if it is not all there after [`LIMIT`].
+/// What was missing last, if it is not all there in time.
 pub fn wait_for_all() -> Result<(), String> {
-    wait(LIMIT, || {
+    wait(patience::at_least(LIMIT), || {
         for (name, socket) in SERVICES {
             UnixStream::connect(socket).map_err(|err| format!("{name} does not answer: {err}"))?;
         }

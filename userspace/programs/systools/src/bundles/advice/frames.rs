@@ -10,6 +10,11 @@
 //! stack. The stack is the app's own memory and can hold anything, so it
 //! is read as a crashed program's is, with every address looked up and
 //! every step checked to go up the stack.
+//!
+//! Of the files the app has mapped to run, the program is read, which the
+//! runner holds open, and the system's own ([`SYSTEM`]). A path in any other
+//! folder is the app's word: in its view another file may be there than in
+//! the runner's, or one that the app wrote to be read here.
 
 use std::fs::File;
 
@@ -17,6 +22,10 @@ use dkv::develop::FRAMES_MOST;
 
 use crate::reportd::record::Record;
 use crate::reportd::unwind::{self, Files};
+
+/// The folder of the system's files, which an app's view has as they are and
+/// cannot change: the C library is in it.
+const SYSTEM: &str = "/system/";
 
 /// The program an app runs.
 pub(super) struct Program {
@@ -69,6 +78,7 @@ impl Program {
             if mapping.path.as_ref().is_none_or(|path| path.ends_with(&self.tail)) {
                 mapping.path = Some(self.path.clone());
             }
+            mapping.path.take_if(|path| *path != self.path && !path.starts_with(SYSTEM));
         }
         let mut found = Caller::default();
         for frame in unwind::trace(&record, &mut self.files) {
@@ -168,6 +178,17 @@ mod tests {
             assert!(found.frames.len() <= FRAMES_MOST);
             assert!(found.through[1].ends_with("caller_of_it"), "{:?}", found.through);
         }
+    }
+
+    #[test]
+    fn a_file_the_app_names_is_not_opened() {
+        // This program's functions have names where it lies, and that is no
+        // folder of the system's.
+        let record = caller_of_it();
+        let mut program = Program::new("/a/program", "/a", File::open("/dev/null").unwrap());
+        assert_eq!(program.caller(&encode_caller(&record)), Caller::default());
+        let mut files = Files::default();
+        assert!(unwind::trace(&record, &mut files).iter().any(|frame| frame.function.is_some()));
     }
 
     #[test]

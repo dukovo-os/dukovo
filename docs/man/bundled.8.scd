@@ -201,8 +201,14 @@ installs has such an ID.
 At each start bundled makes these checks again, and the app's runner makes
 them once more against the key and the hash of the list that bundled
 found. The folder is not sealed: a program with the person's access can
-change a file of it after that. What runs has the rights of the _.dev_ app
-all the same.
+change a file of it after that, and so can an app that was given that
+folder. What runs in the sandbox has the rights of the _.dev_ app all the
+same; a command that runs with the person's access has theirs.
+
+Asked to run another build of an app, or to remove one, bundled first has
+what runs of it from the folder end, and waits five seconds at most. A
+build that it refuses ends nothing. It follows no command that runs with the
+person's access, which goes on.
 
 Such an app is listed, found by its ID and removed as the person's bundles
 are, and its folder stays when it is removed. No command is linked for it,
@@ -376,7 +382,8 @@ end
 A launcher of an app that runs from its developer's folder has a line
 *folder* too, with the folder's path and the SHA-256 of the signed list of
 its files, which another build changes. The path is empty when it is longer
-than 1024 bytes. Its name ends in *(developing)*.
+than 1024 bytes. The name is the app's own: who shows it puts *(developing)*
+behind it.
 
 The fields are tab-separated. A list holds at most 512 launchers. A
 stopped version shows none. An account asks for its own, and root for
@@ -408,8 +415,10 @@ Asked *ask* about a permission the asker has not answered for good,
 bundled checks that the bundle is the one installed, reads the
 permission from its sealed manifest itself, and words the question in
 the system's own words. Of an app that runs from its developer's folder the
-question also says which folder, by whose key it is signed, and that the
-answer holds until the app is removed, where all of that fits on a prompt.
+question also says which folder, by whose key it is signed, and how long
+the answer holds, where all of that fits on a prompt: until the app is
+removed, or, for the camera, the microphone, the location, the screen and
+the control of other apps' input, for this run.
 bundled finds the terminal of the process that asks,
 its session's, from _/processes_, and asks *authd*(8) to have
 *consoled*(8) ask it on that console's bottom line, where no program
@@ -425,9 +434,10 @@ counted apart from those any program opens, so that none of these pushes out
 one of an app.
 
 Asked *forget-person* _UID_ by root, bundled forgets every grant of that
-account, in its memory and its file: *authd*(8) asks it as it erases the
-guest's last session (ADR 1126), so that the next guest, who has another
-number, is asked again.
+account, in its memory and its file, the apps it ran from folders and the
+keys it added for them: *authd*(8) asks it as it removes an account (ADR
+1252), and as it erases the guest's last session (ADR 1126), so that the
+next guest, who has another number, is asked again.
 
 # CATALOGS
 

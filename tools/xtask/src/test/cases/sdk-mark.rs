@@ -29,7 +29,7 @@ use super::super::*;
 use super::desktop_games::{DISKS, MACHINE, VOLUME, rubble_menu, said, shown};
 use super::desktop_start::{PANEL_SHOWS, alice_has_a_desktop, prepare_untouched, start};
 use super::desktop_terminal::window_shows;
-use super::desktop_windows::{REST, point};
+use super::desktop_windows::point;
 use super::session_prompts::shell_is_hers;
 use super::session_sign_in::powers_off;
 
@@ -61,8 +61,13 @@ const TITLE: &str = "Rubble Rebound";
 const NAME: &str = "Rubble Rebound (developing)";
 
 /// The most presses of a key that moves the keyboard on to something in a
-/// window, a menu or the taskbar: more than any of them has places for it.
-const PRESSES_MOST: usize = 40;
+/// window, a menu or the taskbar: more than any of them has places for it,
+/// and time enough for a page that is still asking bundle(1).
+const PRESSES_MOST: usize = 60;
+
+/// Where the pointer rests: at the screen's top right, over no window and
+/// nothing that has a tip for the reader to say.
+const REST: (i32, i32) = (1018, 4);
 
 fn set_up(vm: &mut Vm, case: &Case) -> Result<(), String> {
     prepare_untouched(vm, case)?;
@@ -101,9 +106,11 @@ fn developed(vm: &mut Vm, _case: &Case) -> Result<(), String> {
 }
 
 /// Presses `key`, which moves the keyboard on by one, until the reader says
-/// something with `words` in it.
+/// something with `words` in it. What it said before a press is no answer
+/// to that press.
 fn go_to(vm: &mut Vm, key: &str, words: &str) -> Result<(), String> {
     for _ in 0..PRESSES_MOST {
+        vm.skip_output();
         vm.press(&[key])?;
         if said(vm, "")?.contains(words) {
             return Ok(());

@@ -21,9 +21,7 @@ use app_build::{Context, Error, Result};
 use russh::client::{self, AuthResult, Handle};
 use russh::keys::agent::AgentIdentity;
 use russh::keys::agent::client::AgentClient;
-use russh::keys::known_hosts::{
-    check_known_hosts_path, known_host_keys_path, learn_known_hosts_path,
-};
+use russh::keys::known_hosts::{known_host_keys_path, learn_known_hosts_path};
 use russh::keys::ssh_key::{Algorithm, HashAlg, PublicKey};
 use russh::keys::{Error as KeyError, PrivateKey, PrivateKeyWithHashAlg, load_secret_key};
 use russh::{ChannelMsg, ChannelStream, Sig};
@@ -36,8 +34,23 @@ use crate::machine::{Stream, quoted};
 /// How long a server may take to answer a connection.
 pub const ANSWER_TIME: Duration = Duration::from_secs(15);
 /// How long a command that is told to end may take before its channel is
-/// closed.
-const STOP_TIME: Duration = Duration::from_secs(5);
+/// closed: `bundle develop` gives an app six seconds, and says after them
+/// how it ended and what it was refused.
+const STOP_TIME: Duration = Duration::from_secs(10);
+/// What the shell of a machine runs a command by that Ctrl+C here is to end.
+/// Dukovo's sshd(8) hands on no signal, and few programs end with their
+/// input. So the command gets the null device to read, and TERM once the
+/// channel's input ends, as it also does when the connection is lost.
+const UNTIL_INPUT_ENDS: &str = "\
+exec 3<&0
+\"$@\" </dev/null 3<&- &
+command=$!
+{ read -r _ <&3; kill $command; } >/dev/null 2>&1 &
+watch=$!
+wait $command
+code=$?
+kill $watch 2>/dev/null
+exit $code";
 /// The most a command that `dukovo` runs for itself may write.
 const OUTPUT_MAX: usize = 64 * 1024;
 /// The most keys of an agent that are offered: servers give up after six
@@ -226,6 +239,9 @@ pub type Files = Sftp<ChannelStream<client::Msg>>;
 
 /// A connection to a machine, signed in.
 pub struct Client {
+    /// Its thread answers the server's questions whether the connection
+    /// still stands, also while nothing is asked of it, as during a long
+    /// build.
     runtime: Runtime,
     handle: Handle<Offered>,
     /// What the machine is called in errors.
@@ -248,7 +264,8 @@ impl Client {
         ask: &dyn Ask,
         answer_time: Duration,
     ) -> Result<Client, Unreached> {
-        let runtime = tokio::runtime::Builder::new_current_thread()
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
             .enable_all()
             .build()
             .context(|| "starting the SSH connection".to_string())?;
@@ -276,7 +293,12 @@ impl Client {
         let key = key.ok_or_else(|| Error::new("the server showed no key"))?;
         check_host_key(target, host_key, &key, ask)?;
         runtime.block_on(sign_in(&mut handle, target, login, ask))?;
-        Ok(Client { runtime, handle, name: target.address(), stopped: AtomicBool::new(false) })
+        // The port a test machine is behind says nothing to a person.
+        let name = match host_key {
+            HostKey::Known(_) => target.address(),
+            HostKey::Kept(_) => "the test machine".to_string(),
+        };
+        Ok(Client { runtime, handle, name, stopped: AtomicBool::new(false) })
     }
 
     /// Runs `future` on the connection's runtime.
@@ -364,8 +386,8 @@ impl Client {
 
     /// Runs `words` there and gives its exit code, with `hear` given what it
     /// writes. Each `()` that `stop` receives asks for its end: the first
-    /// sends it TERM and ends its input, the second, or [`STOP_TIME`], closes
-    /// the channel.
+    /// ends the channel's input, which sends the command TERM there, the
+    /// second, or [`STOP_TIME`], closes the channel.
     ///
     /// # Errors
     ///
@@ -379,7 +401,7 @@ impl Client {
         self.stopped.store(false, Ordering::Relaxed);
         self.block_on(async {
             let mut channel = self.channel().await?;
-            channel.exec(true, quoted(words)).await.context(|| self.lost())?;
+            channel.exec(true, until_input_ends(words)).await.context(|| self.lost())?;
             let mut code = None;
             let mut told = None;
             loop {
@@ -411,7 +433,6 @@ impl Client {
                         self.stopped.store(true, Ordering::Relaxed);
                         told = Some(tokio::time::Instant::now());
                         // A channel that is gone ends the loop by itself.
-                        let _ = channel.signal(Sig::TERM).await;
                         let _ = channel.eof().await;
                     }
                     () = tokio::time::sleep_until(by), if told.is_some() => break,
@@ -444,6 +465,12 @@ impl Client {
         let mut stop = ctrl_c();
         self.run_until(words, hear, &mut stop)
     }
+}
+
+/// The line that runs `words` until its input ends ([`UNTIL_INPUT_ENDS`]).
+pub(super) fn until_input_ends(words: &[String]) -> String {
+    let shell = ["sh", "-c", UNTIL_INPUT_ENDS, "sh"].map(String::from);
+    quoted(&[&shell, words].concat())
 }
 
 /// The receiver of the command that runs now, for Ctrl+C.
@@ -549,36 +576,61 @@ fn check_host_key(
         HostKey::Kept(file) => return check_kept(file, key),
         HostKey::Known(file) => file,
     };
-    let reading = || format!("reading {}", file.display());
-    let changed = |line: usize| {
-        Error::new(format!("the key of {} has changed: it is now {fingerprint}", target.host)).hint(
-            format!(
-                "Somebody may be between you and it. If it was set up anew, remove line {line} of {}.",
-                file.display()
-            ),
-        )
-    };
-    match check_known_hosts_path(&target.host, target.port, key, file) {
-        Ok(true) => Ok(()),
-        Err(KeyError::KeyChanged { line }) => Err(changed(line)),
-        Err(why) => Err(why).context(reading),
-        Ok(false) => {
-            // A key of another kind is recorded: the host did not show it,
-            // though it was asked for first.
-            let known = known_host_keys_path(&target.host, target.port, file).context(reading)?;
-            if let Some((line, _)) = known.first() {
-                return Err(changed(*line));
-            }
-            if !ask.trust(&target.host, key.algorithm().as_str(), &fingerprint) {
-                return Err(Error::new(format!("{} is not trusted", target.host)).hint(format!(
-                    "Its key is {fingerprint}. `ssh {}` asks about it once.",
-                    target.address()
-                )));
-            }
-            learn_known_hosts_path(&target.host, target.port, key, file)
-                .context(|| format!("writing {}", file.display()))
-        }
+    let known = known_host_keys_path(&target.host, target.port, file)
+        .context(|| format!("reading {}", file.display()))?;
+    if is_revoked(file, key) {
+        return Err(Error::new(format!("the key of {} is revoked", target.host))
+            .hint(format!("A line of {} that begins with @revoked says so.", file.display())));
     }
+    // Any of its lines will do, as for `ssh`.
+    if known.iter().any(|(_, kept)| kept.key_data() == key.key_data()) {
+        return Ok(());
+    }
+    if !known.is_empty() {
+        let who = match target.port {
+            22 => target.host.clone(),
+            port => format!("\"[{}]:{port}\"", target.host),
+        };
+        return Err(Error::new(format!(
+            "the key of {} has changed: it is now {fingerprint}",
+            target.host
+        ))
+        .hint(format!(
+            "Somebody may be between you and it. If it was set up anew, `ssh-keygen -R {who}` \
+             forgets its old key."
+        )));
+    }
+    if !ask.trust(&target.host, key.algorithm().as_str(), &fingerprint) {
+        return Err(Error::new(format!("{} is not trusted", target.host)).hint(format!(
+            "Its key is {fingerprint}. `ssh {}` asks about it once.",
+            target.address()
+        )));
+    }
+    let writing = || format!("writing {}", file.display());
+    make_private(file.parent().unwrap_or(Path::new("."))).context(writing)?;
+    learn_known_hosts_path(&target.host, target.port, key, file).context(writing)
+}
+
+/// Whether a line `@revoked HOSTS ALGORITHM KEY` of `file` has `key`, of
+/// whatever host: russh passes over such lines.
+fn is_revoked(file: &Path, key: &PublicKey) -> bool {
+    let Ok(shown) = key.to_openssh() else { return false };
+    // A file that does not read has no lines, as for the keys it may hold.
+    let text = std::fs::read_to_string(file).unwrap_or_default();
+    text.lines().any(|line| {
+        let mut words = line.split_whitespace();
+        words.next() == Some("@revoked") && words.nth(2) == shown.split(' ').nth(1)
+    })
+}
+
+/// Makes `folder` if it is not there, for its owner alone, as `ssh` makes
+/// `~/.ssh`.
+fn make_private(folder: &Path) -> std::io::Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(folder)
 }
 
 /// Checks `key` against the one kept in `file`, or keeps it there.
@@ -783,13 +835,29 @@ mod tests {
         let asked = person.asked.borrow();
         assert_eq!(asked.len(), 1);
         assert!(asked[0].contains("ssh-ed25519 SHA256:"), "{asked:?}");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(folder.path().join("ssh")).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o700, "nobody else reads which hosts are known");
+        }
 
         let line = format!("[127.0.0.1]:{} ", server.port);
         let other = key(7).public_key().to_openssh().unwrap();
-        std::fs::write(folder.path().join("ssh/known_hosts"), format!("{line}{other}\n")).unwrap();
+        let hosts = folder.path().join("ssh/known_hosts");
+        std::fs::write(&hosts, format!("{line}{other}\n")).unwrap();
         let changed = connect(&server, &login, &known, &person).err().unwrap();
         assert!(changed.message.contains("has changed"), "{changed}");
-        assert!(changed.hint.unwrap().contains("remove line 1"));
+        let forget = format!("`ssh-keygen -R \"[127.0.0.1]:{}\"`", server.port);
+        assert!(changed.hint.unwrap().contains(&forget));
+
+        let own = key(HOST_SEED).public_key().to_openssh().unwrap();
+        std::fs::write(&hosts, format!("{line}{other}\n{line}{own}\n")).unwrap();
+        connect(&server, &login, &known, &person).expect("one of its two lines is right");
+        std::fs::write(&hosts, format!("{line}{own}\n@revoked * {own}\n")).unwrap();
+        let revoked = connect(&server, &login, &known, &person).err().unwrap();
+        assert!(revoked.message.ends_with("is revoked"), "{revoked}");
+        assert_eq!(person.asked.borrow().len(), 1);
     }
 
     #[test]
@@ -933,7 +1001,53 @@ mod tests {
     }
 
     #[test]
-    fn ctrl_c_sends_term_and_a_server_that_ignores_it_is_closed_on() {
+    fn a_connection_that_is_not_used_for_a_while_still_stands() {
+        let folder = Folder::new("quiet");
+        let every = Duration::from_millis(500);
+        let server = Server::that_asks(folder.path().join("guest"), every);
+        let client = client_of(&server, &folder);
+        // As a build does, this thread does nothing for the connection.
+        std::thread::sleep(every * 7);
+        client.capture(&["true".into()], &[], Duration::from_secs(10)).unwrap();
+    }
+
+    /// The line a machine is given does what it says in a shell: here with
+    /// this computer's, there with Dukovo's.
+    #[cfg(unix)]
+    #[test]
+    fn a_command_ends_with_its_input_and_gives_its_code() {
+        use std::io::{BufRead as _, BufReader};
+        use std::process::{Command, Stdio};
+
+        let run = |words: &[&str]| {
+            let words: Vec<String> = words.iter().map(ToString::to_string).collect();
+            let mut shell = Command::new("sh");
+            shell.args(["-c", &until_input_ends(&words)]);
+            shell.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap()
+        };
+        let shown = |line: &str| line.trim_end().to_string();
+        let mut own = run(&["sh", "-c", "cat; echo \"$1\"; exit 7", "sh", "a  b"]);
+        // Waiting for a child ends its input, which this one's stays open by.
+        let input = own.stdin.take();
+        let mut line = String::new();
+        BufReader::new(own.stdout.take().unwrap()).read_line(&mut line).unwrap();
+        assert_eq!((shown(&line).as_str(), own.wait().unwrap().code()), ("a  b", Some(7)));
+        drop(input);
+
+        let script = "trap 'echo ended; exit 5' TERM; echo on; while :; do sleep 0.05; done";
+        let mut told = run(&["sh", "-c", script]);
+        let mut out = BufReader::new(told.stdout.take().unwrap());
+        let mut line = String::new();
+        out.read_line(&mut line).unwrap();
+        assert_eq!(shown(&line), "on");
+        drop(told.stdin.take());
+        line.clear();
+        out.read_line(&mut line).unwrap();
+        assert_eq!((shown(&line).as_str(), told.wait().unwrap().code()), ("ended", Some(5)));
+    }
+
+    #[test]
+    fn ctrl_c_ends_the_input_and_a_command_that_goes_on_is_left() {
         let folder = Folder::new("stop");
         let server = Server::start(folder.path().join("guest"));
         server.script("app", Script { out: b"on".to_vec(), err: Vec::new(), code: None });
@@ -950,7 +1064,7 @@ mod tests {
             };
             assert_eq!(client.run_until(&words, &mut hear, &mut stop).unwrap(), 143);
         }
-        assert_eq!(server.commands(), ["app", "signal TERM", "app", "signal TERM"]);
+        assert_eq!(server.commands(), ["app", "app input ended", "app", "app input ended"]);
     }
 
     #[test]

@@ -141,7 +141,9 @@ closes the connection, but for a session (below):
 	its own group and its name in other groups out of the account files.
 	Answers *ok* and its home, which authd leaves as it is: *user*(8)
 	keeps, archives or deletes it. Only root may. A service's account
-	(*service*, below) is removed the same way.
+	(*service*, below) is removed the same way. *bundled*(8) forgets what
+	the account allowed its apps, the apps it ran from folders and the
+	keys it added for them.
 
 *service* _name_ _bundle_ _home_
 	Makes the account of a bundle's service (ADR 0385), as *bundled*(8)

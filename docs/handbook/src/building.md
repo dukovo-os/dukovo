@@ -310,19 +310,37 @@ CI uses it.
 ## Making the SDK
 
 ```sh
+./ob sdk
+./ob sdk --machine
 ./ob sdk --local out/sdk-mirror
 ```
 
-This makes the packages of the SDK ([The SDK](sdk.md)) from what the tree
-builds, building the ports first where they are not built: the standard
-library and the C library, the crates that are changed for Dukovo and
-DukUI go into `out/sdk/<number>/`. It then lists them in an index in
+The first makes the packages of the SDK ([The SDK](sdk.md)) from what the
+tree builds, building the ports first where they are not built: the
+standard library and the C library, the crates that are changed for Dukovo
+and DukUI go into `out/sdk/<number>/`, with the icons, fonts and manual
+pages beside them. The second makes the disk of the test machine that
+`dukovo run` starts, an installed system of the tree, and needs
+`qemu-img`. The third lists what the other two made in an index in
 `out/sdk-mirror/`, signed with keys made for that folder, and prints the
 two variables, `DUKOVO_SDK_MIRROR` and `DUKOVO_SDK_ROOT`, with which
-`dukovo` takes the packages from there. Use it to try a change to the SDK
-with `dukovo`, which needs no copy of the tree. `./ob sdk` alone makes the
-packages without an index, and `--index` signs the index of a release
-(ob(1)).
+`dukovo` takes the packages from there. After a change to the tree, run
+the one the change is in again, and then the third. `--index` signs the
+index of a release (ob(1)).
+
+`dukovo` itself is a program of the tree, built for your own computer. In
+the checkout, after `./ob sdk`:
+
+```sh
+cargo build --release -p dukovo \
+  --manifest-path userspace/programs/Cargo.toml \
+  --config "resolver.lockfile-path='$PWD/userspace/programs/host/Cargo.lock'" \
+  --target-dir target/programs-host
+```
+
+It is then `target/programs-host/release/dukovo`, one file to put in a
+folder of your `PATH`. With it and the two variables you write and run an
+app in any folder, with no more of the tree.
 
 ## Configuration
 

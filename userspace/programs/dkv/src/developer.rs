@@ -10,17 +10,22 @@
 //! Who has the key can publish updates of the developer's apps, and who
 //! loses it cannot. So it is made once and never replaced by itself, only
 //! its owner may read it, and the one way out of its folder is a copy that
-//! a password locks.
+//! a password locks. A file of a key is whole under its name or not there
+//! ([`secret_file`]), and none is ever written over: the key that another
+//! takes the place of is kept in a file of its own first.
 //!
 //! What fails names the file, in words for the person.
 
 use std::fmt;
-use std::fs::{self, OpenOptions};
-use std::io::{self, Read, Write};
+use std::fs;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use zeroize::Zeroizing;
+
 use crate::minisign::{PublicKey, SecretKey};
+use crate::secret_file;
 
 /// The key's file in its folder.
 pub const SECRET: &str = "developer.key";
@@ -72,17 +77,18 @@ fn at<T>(result: io::Result<T>, what: &str, path: &Path) -> Result<T, String> {
     result.map_err(|why| format!("{what} {}: {why}", path.display()))
 }
 
-/// The text of the file at `path`, if there is one.
+/// The text of the key's file at `path`, if there is one.
 ///
 /// # Errors
 ///
 /// When it does not read, or is longer than a key's file.
-pub fn text_of(path: &Path) -> Result<Option<String>, String> {
+pub fn text_of(path: &Path) -> Result<Option<Zeroizing<String>>, String> {
     let file = match fs::File::open(path) {
         Err(why) if why.kind() == io::ErrorKind::NotFound => return Ok(None),
         file => at(file, "reading", path)?,
     };
-    let mut text = String::new();
+    // Room for the longest, so that no part stays where it grew from.
+    let mut text = Zeroizing::new(String::with_capacity(FILE_MAX as usize + 1));
     at(file.take(FILE_MAX + 1).read_to_string(&mut text), "reading", path)?;
     if text.len() as u64 > FILE_MAX {
         return Err(format!("{}: it is too long for a key", path.display()));
@@ -118,7 +124,7 @@ impl Key {
         let secret = SecretKey::generate(random)?;
         make_folder(folder)?;
         let path = folder.join(SECRET);
-        match write_new(&path, &secret.file(COMMENT, salt)) {
+        match secret_file::write(&path, &secret.file(COMMENT, salt)) {
             Ok(()) => write_public(folder, &secret.public())?,
             Err(why) if why.kind() == io::ErrorKind::AlreadyExists => {}
             failed => at(failed, "writing", &path)?,
@@ -157,7 +163,7 @@ impl Key {
 
     /// Writes `locked`, which is a copy of it, to `file`, and notes that.
     fn copy_text(&self, file: &Path, locked: &str) -> Result<(), String> {
-        at(write_new(file, locked), "writing", file)?;
+        at(secret_file::write(file, locked), "writing", file)?;
         let note = self.path.with_file_name(COPIED);
         at(fs::write(&note, format!("{}\n", self.public.encoded())), "writing", &note)
     }
@@ -179,6 +185,9 @@ pub fn take(
     let old = Key::read(folder).map_err(NotTaken::Failed)?;
     if let Some(old) = &old {
         if old.public == secret.public() {
+            // Its public half may be missing, from a time that could not
+            // write it.
+            write_public(folder, &old.public).map_err(NotTaken::Failed)?;
             return Ok(None);
         }
         if !replace {
@@ -196,29 +205,43 @@ fn put(
     salt: &[u8; 32],
     old: Option<&Key>,
 ) -> Result<Option<PathBuf>, String> {
-    let mut kept = None;
-    if let Some(old) = old {
-        let beside = folder.join(format!("developer-{}.key", old.public.id));
-        match write_new(&beside, &text_of(&old.path)?.unwrap_or_default()) {
-            // It was kept before.
-            Err(why) if why.kind() == io::ErrorKind::AlreadyExists => {}
-            written => at(written, "writing", &beside)?,
-        }
-        kept = Some(beside);
-    }
+    let kept = old.map(|old| keep(folder, old)).transpose()?;
     make_folder(folder)?;
     // Written beside the old one and moved over it, so that there is a
     // whole key at every moment.
-    let fresh = folder.join(format!("{SECRET}.new"));
-    match fs::remove_file(&fresh) {
-        Err(why) if why.kind() == io::ErrorKind::NotFound => {}
-        removed => at(removed, "removing", &fresh)?,
-    }
-    at(write_new(&fresh, &secret.file(COMMENT, salt)), "writing", &fresh)?;
     let path = folder.join(SECRET);
-    at(fs::rename(&fresh, &path), "writing", &path)?;
+    let fresh = folder.join(format!("{SECRET}.{}.next", std::process::id()));
+    let _ = fs::remove_file(&fresh);
+    let moved = secret_file::write(&fresh, &secret.file(COMMENT, salt))
+        .and_then(|()| fs::rename(&fresh, &path));
+    if moved.is_err() {
+        // The first failure is what is told, whether or not this works.
+        let _ = fs::remove_file(&fresh);
+    }
+    at(moved, "writing", &path)?;
     write_public(folder, &secret.public())?;
     Ok(kept)
+}
+
+/// Keeps `old`, the key in `folder`, in a file of its own there, which it
+/// gives. One that is there already is that file only if this key is in it.
+fn keep(folder: &Path, old: &Key) -> Result<PathBuf, String> {
+    let beside = folder.join(format!("developer-{}.key", old.public.id));
+    let text = text_of(&old.path)?.unwrap_or_default();
+    match secret_file::write(&beside, &text) {
+        Err(why) if why.kind() == io::ErrorKind::AlreadyExists => {
+            let found = text_of(&beside)?.and_then(|text| SecretKey::read(&text).ok());
+            if found.is_none_or(|found| found.public() != old.public) {
+                return Err(format!(
+                    "{} is there and does not hold the key you have, which would be lost: move \
+                     that file elsewhere, and run this again",
+                    beside.display()
+                ));
+            }
+        }
+        written => at(written, "writing", &beside)?,
+    }
+    Ok(beside)
 }
 
 fn write_public(folder: &Path, public: &PublicKey) -> Result<(), String> {
@@ -233,18 +256,6 @@ fn make_folder(folder: &Path) -> Result<(), String> {
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
     at(builder.create(folder), "making", folder)
-}
-
-/// Makes the file `path`, which must not be there, and which on Unix only
-/// its owner may read.
-fn write_new(path: &Path, text: &str) -> io::Result<()> {
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut file = options.open(path)?;
-    file.write_all(text.as_bytes())?;
-    file.sync_all()
 }
 
 #[cfg(test)]
@@ -325,7 +336,8 @@ mod tests {
     #[test]
     fn another_key_takes_the_place_of_one_only_when_asked_and_that_is_kept() {
         let folder = scratch("take");
-        let [first, second] = [[1; 40], [2; 40]].map(|random| SecretKey::generate(&random).unwrap());
+        let [first, second] =
+            [[1; 40], [2; 40]].map(|random| SecretKey::generate(&random).unwrap());
         assert_eq!(take(&folder.0, &first, &SALT, false), Ok(None));
         assert_eq!(take(&folder.0, &first, &SALT, false), Ok(None), "the same key is no other");
         let refused = take(&folder.0, &second, &SALT, false).unwrap_err();
@@ -336,5 +348,42 @@ mod tests {
         assert_eq!(Key::read(&folder.0).unwrap().unwrap().public, second.public());
         let kept = SecretKey::read(&fs::read_to_string(kept).unwrap()).unwrap();
         assert_eq!(kept.public(), first.public());
+    }
+
+    #[test]
+    fn a_key_is_never_lost_to_the_one_that_takes_its_place() {
+        let folder = scratch("lost");
+        let old = made(&folder.0);
+        let other = SecretKey::generate(&[7; 40]).unwrap();
+        let beside = folder.0.join(format!("developer-{}.key", old.public.id));
+        // Half a key, as a full disk leaves one, and another whole one.
+        let whole = other.file(COMMENT, &SALT);
+        for text in ["", &whole[..200], &whole] {
+            fs::write(&beside, text).unwrap();
+            let said = take(&folder.0, &other, &SALT, true).unwrap_err().to_string();
+            assert!(said.contains(&beside.display().to_string()), "{said}");
+            assert_eq!(Key::read(&folder.0).unwrap().unwrap().public, old.public);
+        }
+        // The key itself, kept before, is as good as kept now.
+        fs::copy(folder.0.join(SECRET), &beside).unwrap();
+        assert_eq!(take(&folder.0, &other, &SALT, true), Ok(Some(beside)));
+        assert_eq!(Key::read(&folder.0).unwrap().unwrap().public, other.public());
+        let mut names: Vec<_> = fs::read_dir(&folder.0)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        let kept = format!("developer-{}.key", old.public.id);
+        assert_eq!(names, [&kept, SECRET, PUBLIC], "nothing else is left of the writing");
+    }
+
+    #[test]
+    fn taking_the_same_key_again_puts_its_public_half_right() {
+        let folder = scratch("public");
+        let key = made(&folder.0);
+        fs::write(folder.0.join(PUBLIC), "another").unwrap();
+        assert_eq!(take(&folder.0, key.secret(), &SALT, false), Ok(None));
+        let public = fs::read_to_string(folder.0.join(PUBLIC)).unwrap();
+        assert_eq!(PublicKey::read(&public).unwrap(), key.public);
     }
 }

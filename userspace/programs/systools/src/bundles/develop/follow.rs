@@ -56,13 +56,14 @@ const PIPES: [Pipe; 3] = [Pipe::News, Pipe::Out, Pipe::Err];
 /// Runs the command that `start` makes, which writes its news to the
 /// descriptor `start` is given, and writes all that comes of it to `to`,
 /// until it ended: its exit status. Whatever comes from `sent` has it stopped
-/// first.
+/// first. `asks` has the permissions the app asks for.
 ///
 /// # Errors
 ///
 /// When it cannot be started, or followed.
 pub(super) fn follow(
     start: impl FnOnce(RawFd) -> Command,
+    asks: Vec<String>,
     sent: impl AsFd,
     to: &File,
 ) -> io::Result<i32> {
@@ -76,6 +77,7 @@ pub(super) fn follow(
     let err = run.stderr.take().map(OwnedFd::from);
     let mut following = Following {
         run,
+        asks,
         to,
         is_read: true,
         pipes: [Some(news), out, err],
@@ -98,6 +100,8 @@ pub(super) fn follow(
 /// A run that is followed.
 struct Following<'a> {
     run: Child,
+    /// The permissions the app asks for.
+    asks: Vec<String>,
     to: &'a File,
     /// Whether somebody reads `to` still, as far as is known.
     is_read: bool,
@@ -260,7 +264,10 @@ impl Following<'_> {
     /// Says how it ended with `status`: its exit status as a shell has it.
     fn last_news(&mut self, status: ExitStatus) -> i32 {
         let code = status.code().unwrap_or_else(|| 128 + status.signal().unwrap_or(0));
-        let of_itself = || end::of(code, self.run.id().into(), Default::default());
+        // Nobody saw which of its permissions it used, so all of them count
+        // as used.
+        let unseen = (Vec::new(), std::mem::take(&mut self.asks));
+        let of_itself = || end::of(code, self.run.id().into(), unseen);
         let said = self.end.take().unwrap_or_else(of_itself);
         let news = end::last(code, said, &self.error, self.stopped);
         self.say(&news);
@@ -340,7 +347,8 @@ mod tests {
         let (sent, asks) = sysapi::fd::pipe().unwrap();
         let reader = std::thread::spawn(move || during(asks, File::from(reads)));
         let to = File::from(writes);
-        let code = follow(start, &sent, &to).unwrap();
+        let asks = vec!["runs-with-your-access".into()];
+        let code = follow(start, asks, &sent, &to).unwrap();
         drop(to);
         (reader.join().unwrap(), code)
     }
@@ -397,6 +405,9 @@ mod tests {
         let (news, code) = news_of(script, all);
         assert_eq!(code, 101);
         assert_eq!(end_of(&news), (101, Some("panicked at src/main.rs:4:9: no disk")));
+        // It has no runner, which would say what it used.
+        let News::Ended { refused, used, .. } = news.last().unwrap() else { unreachable!() };
+        assert_eq!((refused.len(), used.as_slice()), (0, &["runs-with-your-access".into()][..]));
     }
 
     #[test]

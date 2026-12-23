@@ -1760,6 +1760,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "toml 0.9.12+spec-1.1.0",
+ "zeroize",
 ]
 
 [[package]]
@@ -1805,12 +1806,14 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "socket2",
  "tar",
  "tokio",
  "toml 0.9.12+spec-1.1.0",
  "toml_edit",
  "tuf",
  "unic-langid",
+ "zeroize",
 ]
 
 [[package]]

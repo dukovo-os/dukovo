@@ -20,6 +20,7 @@ use dukui::dialog::{Dialog, dialog, task_dialog};
 use dukui::format::{self, DateStyle};
 use dukui::icon::decorative;
 use dukui::prelude::*;
+use launchers::DEVELOPING;
 
 use super::power::{heading, labeled};
 use super::{Group, Page};
@@ -27,7 +28,7 @@ use crate::computer::{self, Outcome};
 use crate::look::Ground;
 use crate::rows::{Row, own};
 use crate::store::Store;
-use said::{Developed, Key, Machine, SDK, Said, Sources, hear, short};
+use said::{Developed, Key, Machine, Machines, SDK, Said, Sources, hear, short};
 
 /// How wide the lists are at the most.
 const LIST: f64 = 820.0;
@@ -67,13 +68,17 @@ fn rows() -> Vec<Row> {
     vec![own("developers", [], Developers::new).words(t!("dev-allowed-here")).words(t!("dev-key"))]
 }
 
-/// What the computer said, or why it did not, which is itself alone.
+/// What the computer said, which is itself alone, and after how many changes
+/// it was asked.
 #[derive(Clone, Debug)]
-struct Heard(Arc<Result<Said, Text>>);
+struct Heard {
+    said: Arc<Said>,
+    changes: u64,
+}
 
 impl PartialEq for Heard {
     fn eq(&self, other: &Heard) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
+        Arc::ptr_eq(&self.said, &other.said)
     }
 }
 
@@ -190,8 +195,12 @@ impl SetsValue<bool> for DevelopersCommand {
 enum Asks {
     /// The password of a copy that goes to this file.
     Copy(String),
-    /// Whether the key in this file is the person's, and its password.
-    Use(String),
+    /// Whether the key in this file is the person's, and its password. It
+    /// takes the place of the one they have if that showed.
+    Use {
+        file: String,
+        replaces: bool,
+    },
     Machine(Machine),
     App(Developed),
 }
@@ -201,7 +210,10 @@ struct Developers {
     /// elevate(8).
     elevate: std::path::PathBuf,
     /// What the computer said last.
-    heard: Option<Heard>,
+    heard: Option<Arc<Said>>,
+    /// How many changes were asked for, of which an answer from before the
+    /// last one knows less.
+    changes: u64,
     asks: Option<Asks>,
     password: Secret,
     again: Secret,
@@ -240,6 +252,16 @@ fn list(rows: Vec<Element<DevelopersCommand>>) -> Element<DevelopersCommand> {
         row.key(at)
     });
     Ground::Edge.under(dukui::col(rows).spacing(0.0).width(Length::Fill)).max_width(LIST)
+}
+
+/// `rows` as a list, or `none` where there are none.
+fn list_or(rows: Vec<Element<DevelopersCommand>>, none: Text) -> Element<DevelopersCommand> {
+    if rows.is_empty() { says(none) } else { list(rows) }
+}
+
+/// What stands in the place of something that is not there.
+fn says(why: Text) -> Element<DevelopersCommand> {
+    text(why).caption().max_width(LIST)
 }
 
 fn picture<C>(name: &'static str, size: f64) -> Element<C> {
@@ -328,6 +350,7 @@ impl Developers {
             sources: Sources::of(store.computer(), store.bundled(), store.home()),
             elevate: store.computer().elevate.clone(),
             heard: None,
+            changes: 0,
             asks: None,
             password: Secret::default(),
             again: Secret::default(),
@@ -337,16 +360,21 @@ impl Developers {
     }
 
     fn listen(&self, cx: &mut Cx<Developers>) {
-        let sources = self.sources.clone();
+        let (sources, changes) = (self.sources.clone(), self.changes);
         cx.spawn_blocking(
-            move || Heard(Arc::new(hear(&sources))),
+            move || Heard { said: Arc::new(hear(&sources)), changes },
             DevelopersCommand::Heard,
         );
     }
 
-    /// What the computer said, if it did.
-    fn said(&self) -> Option<&Said> {
-        self.heard.as_ref()?.0.as_ref().as_ref().ok()
+    /// The person's key, if they have one.
+    fn own(&self) -> Option<&Key> {
+        self.heard.as_ref()?.key.as_ref().ok()?.as_ref()
+    }
+
+    /// Whether apps run from folders on this computer, if it said so.
+    fn allowed(&self) -> Option<bool> {
+        Some(self.heard.as_ref()?.machines.as_ref().ok()?.allowed)
     }
 
     /// Asks for what is asked, from the start.
@@ -376,8 +404,10 @@ impl Developers {
                 let done = t!("dev-copy-saved", file = Text::data(&file));
                 self.have(&["key", "copy", &file], true, done, cx);
             }
-            Some(Asks::Use(file)) => {
-                self.have(&["key", "use", &file, "--replace"], true, t!("dev-key-used"), cx);
+            Some(Asks::Use { file, replaces }) => {
+                let words = ["key", "use", &file, "--replace"];
+                let words = if replaces { &words[..] } else { &words[..3] };
+                self.have(words, true, t!("dev-key-used"), cx);
             }
             Some(Asks::Machine(machine)) => {
                 let done = t!("dev-removed", name = Text::data(&machine.name));
@@ -391,29 +421,37 @@ impl Developers {
         }
     }
 
-    fn key(said: &Said) -> Element<DevelopersCommand> {
-        let what = match &said.key {
-            Some(key) => key_rows(key),
-            None => row![
-                button(DevelopersCommand::MakeKey),
-                button(DevelopersCommand::UseAnother),
-            ]
-            .spacing(7.0),
+    fn key(key: &Result<Option<Key>, Text>) -> Element<DevelopersCommand> {
+        let (note, what) = match key {
+            Ok(Some(key)) => (Some(t!("dev-key-note")), key_rows(key)),
+            Ok(None) => {
+                let first = button(DevelopersCommand::MakeKey);
+                let presses = row![first, button(DevelopersCommand::UseAnother)];
+                (Some(t!("dev-key-none")), presses.spacing(7.0))
+            }
+            Err(why) => (None, says(why.clone())),
         };
-        let note = if said.key.is_some() { t!("dev-key-note") } else { t!("dev-key-none") };
-        section(t!("dev-key"), Some(note), what)
+        section(t!("dev-key"), note, what)
     }
 
     fn computer(said: &Said) -> Element<DevelopersCommand> {
-        let allowed = dukui::choice(said.allowed, DevelopersCommand::Allow)
-            .of([true, false])
-            .label(|&allowed| if allowed { t!("dev-allowed") } else { t!("dev-not-allowed") })
-            .combo()
-            .width(Length::Fixed(BOX));
-        let allowed = row![allowed, picture("shield", 18.0)].spacing(9.0).align(Align::Center);
-        let sdk = match &said.sdk {
-            Some(version) => text(t!("dev-sdk-here", version = Text::data(version))).into_element(),
-            None => dukui::wrap([
+        let allowed = match &said.machines {
+            Ok(Machines { allowed, .. }) => {
+                let allowed = dukui::choice(*allowed, DevelopersCommand::Allow)
+                    .of([true, false])
+                    .label(|&yes| if yes { t!("dev-allowed") } else { t!("dev-not-allowed") })
+                    .combo()
+                    .width(Length::Fixed(BOX));
+                row![allowed, picture("shield", 18.0)].spacing(9.0).align(Align::Center)
+            }
+            Err(why) => says(why.clone()),
+        };
+        let sdk = match said.apps.as_ref().map(|apps| &apps.sdk) {
+            Err(why) => says(why.clone()),
+            Ok(Some(version)) => {
+                text(t!("dev-sdk-here", version = Text::data(version))).into_element()
+            }
+            Ok(None) => dukui::wrap([
                 text(t!("dev-sdk-none")).into_element().key("none"),
                 text(Text::data(&get_sdk())).style(TextStyle::mono()).into_element().key("gets"),
                 button(DevelopersCommand::CopySdk)
@@ -432,17 +470,20 @@ impl Developers {
     }
 
     fn page(&self, said: &Said) -> Element<DevelopersCommand> {
-        let or = |rows: Vec<_>, none: Text| {
-            let is_empty = rows.is_empty();
-            if is_empty { text(none).caption().max_width(LIST) } else { list(rows) }
-        };
-        let machines = said.machines.iter().map(machine_line).collect();
-        let apps = said.apps.iter().map(app_line).collect();
+        let machines = said.machines.as_ref().map(|machines| {
+            let lines = machines.others.iter().map(machine_line);
+            list_or(lines.collect(), t!("dev-machines-none"))
+        });
+        let apps = said.apps.as_ref().map(|apps| {
+            let lines = apps.developed.iter().map(app_line);
+            list_or(lines.collect(), t!("dev-apps-none"))
+        });
+        let or_why = |what: Result<_, &Text>| what.unwrap_or_else(|why| says(why.clone()));
         let why = self.why.clone().filter(|_| self.asks.is_none());
         col![
-            Self::key(said),
-            section(t!("dev-machines"), None, or(machines, t!("dev-machines-none"))),
-            section(t!("dev-apps"), None, or(apps, t!("dev-apps-none"))),
+            Self::key(&said.key),
+            section(t!("dev-machines"), None, or_why(machines)),
+            section(t!("dev-apps"), None, or_why(apps)),
             Self::computer(said),
             why.map(|why| text(t!("not-changed", why = why))),
         ]
@@ -496,9 +537,8 @@ impl Developers {
                 let (title, note) = (t!("dev-copy-title"), t!("dev-copy-note"));
                 self.with_password(title, note, true, DevelopersCommand::SaveIt)
             }
-            Asks::Use(_) => {
-                let has_one = self.said().is_some_and(|said| said.key.is_some());
-                let note = if has_one { t!("dev-use-note") } else { t!("dev-use-note-first") };
+            Asks::Use { replaces, .. } => {
+                let note = if *replaces { t!("dev-use-note") } else { t!("dev-use-note-first") };
                 self.with_password(t!("dev-use-title"), note, false, DevelopersCommand::UseIt)
             }
             Asks::Machine(machine) => question(
@@ -515,8 +555,10 @@ impl Developers {
                 } else {
                     t!("dev-folder-gone-full", folder = Text::data(&app.folder))
                 };
+                // The installed app of this name stays.
+                let name = format!("{}{DEVELOPING}", app.name);
                 question(
-                    t!("dev-remove-question", name = Text::data(&app.name)),
+                    t!("dev-remove-question", name = Text::data(&name)),
                     t!("dev-lines", first = goes, then = stays),
                 )
             }
@@ -532,11 +574,7 @@ impl Component for Developers {
     }
 
     fn view(&self) -> Element<DevelopersCommand> {
-        let page = match self.heard.as_ref().map(|heard| heard.0.as_ref()) {
-            None => Element::empty(),
-            Some(Err(why)) => text(why.clone()).caption().into_element(),
-            Some(Ok(said)) => self.page(said),
-        };
+        let page = self.heard.as_ref().map_or_else(Element::empty, |said| self.page(said));
         page.dialog(self.asks.as_ref().map(|asks| self.asked(asks)))
     }
 
@@ -560,9 +598,13 @@ impl Component for Developers {
 
     fn run(&mut self, command: DevelopersCommand, cx: &mut Cx<Developers>) {
         match command {
-            DevelopersCommand::Heard(heard) => self.heard = Some(heard),
+            DevelopersCommand::Heard(heard) => {
+                if heard.changes == self.changes {
+                    self.heard = Some(heard.said);
+                }
+            }
             DevelopersCommand::CopyKey => {
-                if let Some(key) = self.said().and_then(|said| said.key.as_ref()) {
+                if let Some(key) = self.own() {
                     cx.copy(ClipboardData::text(&*key.public));
                     cx.show_note(t!("dev-key-copied"));
                 }
@@ -588,37 +630,45 @@ impl Component for Developers {
                     return;
                 };
                 let path = format!("/{path}");
-                self.ask(match command {
-                    DevelopersCommand::CopyChosen(_) => Asks::Copy(path),
-                    _ => Asks::Use(path),
+                let copies = matches!(command, DevelopersCommand::CopyChosen(_));
+                // Before a password is typed for nothing.
+                if copies && std::fs::symlink_metadata(&path).is_ok() {
+                    cx.show_note(t!("dev-copy-there", file = Text::data(&path)));
+                    return;
+                }
+                let replaces = self.own().is_some();
+                self.ask(if copies {
+                    Asks::Copy(path)
+                } else {
+                    Asks::Use { file: path, replaces }
                 });
             }
             DevelopersCommand::Password(password) => self.password = password,
             DevelopersCommand::Again(again) => self.again = again,
-            DevelopersCommand::SaveIt
-            | DevelopersCommand::UseIt
-            | DevelopersCommand::RemoveIt => self.go(cx),
+            DevelopersCommand::SaveIt | DevelopersCommand::UseIt | DevelopersCommand::RemoveIt => {
+                self.go(cx)
+            }
             DevelopersCommand::Close => {
                 self.asks = None;
                 (self.password, self.again) = (Secret::default(), Secret::default());
                 self.why = None;
             }
             DevelopersCommand::RemoveMachine(key) => {
-                let machines = self.said().map(|said| &said.machines);
-                let machine = machines.and_then(|all| all.iter().find(|its| its.key == key));
-                if let Some(machine) = machine.cloned() {
+                let machines = self.heard.as_ref().and_then(|said| said.machines.as_ref().ok());
+                let mut others = machines.into_iter().flat_map(|machines| &machines.others);
+                if let Some(machine) = others.find(|its| its.key == key).cloned() {
                     self.ask(Asks::Machine(machine));
                 }
             }
             DevelopersCommand::RemoveApp(id) => {
-                let apps = self.said().map(|said| &said.apps);
-                let app = apps.and_then(|all| all.iter().find(|its| its.id == id));
-                if let Some(app) = app.cloned() {
+                let apps = self.heard.as_ref().and_then(|said| said.apps.as_ref().ok());
+                let mut apps = apps.into_iter().flat_map(|apps| &apps.developed);
+                if let Some(app) = apps.find(|its| its.id == id).cloned() {
                     self.ask(Asks::App(app));
                 }
             }
             DevelopersCommand::Allow(on) => {
-                if self.said().is_none_or(|said| said.allowed == on) {
+                if self.allowed().is_none_or(|allowed| allowed == on) {
                     return;
                 }
                 let done = if on { t!("dev-now-allowed") } else { t!("dev-now-not-allowed") };
@@ -644,6 +694,7 @@ impl Component for Developers {
                     Outcome::Failed(why) => self.why = Some(why),
                 }
                 // What the computer says now is what shows.
+                self.changes += 1;
                 self.listen(cx);
             }
         }

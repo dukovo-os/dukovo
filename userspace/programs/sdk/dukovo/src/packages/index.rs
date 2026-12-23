@@ -16,6 +16,7 @@ use sha2::{Digest, Sha256};
 use tuf::{Updater, Url};
 
 use super::outside::Outside;
+use super::store;
 use crate::Env;
 use crate::hash::hex;
 use crate::say::Tone;
@@ -113,6 +114,9 @@ pub(crate) fn open(env: &Env, outside: &Outside) -> Result<Index> {
             error
         }
     };
+    // Another `dukovo` may read an index now, which `sdk list` does without
+    // the lock on the whole data folder.
+    let _lock = store::lock(&kept, || {})?;
     if !kept.join("root.json").is_file() {
         tuf::init(&kept, &root).map_err(failed)?;
     }

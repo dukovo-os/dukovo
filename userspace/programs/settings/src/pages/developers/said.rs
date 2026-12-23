@@ -87,16 +87,27 @@ pub(super) struct Developed {
     pub icon: Option<Image>,
 }
 
-/// What the computer said.
+/// The other computers, and whether apps run from folders on this one.
+#[derive(Clone, Debug)]
+pub(super) struct Machines {
+    pub others: Vec<Machine>,
+    pub allowed: bool,
+}
+
+/// The apps in the making, and the version of the SDK that is installed.
+#[derive(Clone, Debug)]
+pub(super) struct Apps {
+    pub developed: Vec<Developed>,
+    pub sdk: Option<String>,
+}
+
+/// What the computer said, each part by itself: a key that does not read
+/// hides no app.
 #[derive(Clone, Debug)]
 pub(super) struct Said {
-    pub key: Option<Key>,
-    pub machines: Vec<Machine>,
-    pub apps: Vec<Developed>,
-    /// Whether apps run from folders on this computer.
-    pub allowed: bool,
-    /// The version of the SDK that is installed.
-    pub sdk: Option<String>,
+    pub key: Result<Option<Key>, Text>,
+    pub machines: Result<Machines, Text>,
+    pub apps: Result<Apps, Text>,
 }
 
 /// The words of `value`, cut and without control characters.
@@ -147,11 +158,14 @@ fn apps_of(said: &Value, home: &Path) -> Vec<Developed> {
     list(&said["bundles"]).filter_map(app).take(SHOWN_MOST).collect()
 }
 
-/// Takes in what `bundle info --json` says of `app`.
+/// Takes in what `bundle info --json` says of `app`. The network is given
+/// to an app that asks for it, with no word of the person's, until they take
+/// it away.
 fn learns(app: &mut Developed, said: &Value) {
     app.data = said["data_size"]["bytes"].as_u64();
-    app.network = list(&said["grants"])
-        .any(|grant| grant["permission"] == NETWORK && grant["said"] == "allow");
+    let asks = list(&said["permissions"]).any(|asked| asked["name"] == NETWORK);
+    let mut answers = list(&said["grants"]).filter(|grant| grant["permission"] == NETWORK);
+    app.network = asks && answers.all(|grant| grant["said"] == "allow");
 }
 
 /// The icons of the apps in the making, by the ID of their bundle.
@@ -168,30 +182,38 @@ fn icons(sources: &Sources) -> HashMap<String, Image> {
 
 /// Asks the computer. It waits for each program, so it is not for the
 /// thread that draws.
-pub(super) fn hear(sources: &Sources) -> Result<Said, Text> {
-    let ask = |words: &[&str]| {
-        let text = computer::ask(&sources.bundle, words)?;
-        serde_json::from_str::<Value>(&text).map_err(|_| t!("computer-unread"))
-    };
-    let (key, keys) = (ask(&["key", "--json"])?, ask(&["develop", "--keys", "--json"])?);
-    let list_said = ask(&["list", "--json"])?;
-    let mut apps = apps_of(&list_said, &sources.home);
-    let mut icons = if apps.is_empty() { HashMap::new() } else { icons(sources) };
-    for app in &mut apps {
+pub(super) fn hear(sources: &Sources) -> Said {
+    let machines = ask(sources, &["develop", "--keys", "--json"]).map(|said| Machines {
+        others: machines_of(&said),
+        allowed: said["allowed"].as_bool().unwrap_or(false),
+    });
+    Said {
+        key: ask(sources, &["key", "--json"]).map(|said| key_of(&said)),
+        machines,
+        apps: ask(sources, &["list", "--json"]).map(|said| apps(sources, &said)),
+    }
+}
+
+/// The document that bundle(1) answers `words` with.
+fn ask(sources: &Sources, words: &[&str]) -> Result<Value, Text> {
+    let text = computer::ask(&sources.bundle, words)?;
+    serde_json::from_str(&text).map_err(|_| t!("computer-unread"))
+}
+
+/// The apps of the list `said`, each with its icon and what else bundle(1)
+/// says of it.
+fn apps(sources: &Sources, said: &Value) -> Apps {
+    let mut developed = apps_of(said, &sources.home);
+    let mut icons = if developed.is_empty() { HashMap::new() } else { icons(sources) };
+    for app in &mut developed {
         app.icon = icons.remove(&app.id);
         // An app of which no more is known shows with what the list says.
-        if let Ok(said) = ask(&["info", &app.id, "--json"]) {
+        if let Ok(said) = ask(sources, &["info", &app.id, "--json"]) {
             learns(app, &said);
         }
     }
-    let sdk = list(&list_said["bundles"]).find(|row| row["id"] == SDK);
-    Ok(Said {
-        key: key_of(&key),
-        machines: machines_of(&keys),
-        apps,
-        allowed: keys["allowed"].as_bool().unwrap_or(false),
-        sdk: sdk.map(|row| words(&row["version"])),
-    })
+    let sdk = list(&said["bundles"]).find(|row| row["id"] == SDK);
+    Apps { developed, sdk: sdk.map(|row| words(&row["version"])) }
 }
 
 /// The short form of a public key: its first `groups` groups of four
@@ -275,12 +297,23 @@ mod tests {
         assert_eq!(show(&apps[0]), ("Notes".into(), "~/notes".into(), true));
         assert_eq!(show(&apps[1]), ("org.example.loan.dev".into(), "/srv/loan".into(), false));
         assert_eq!(apps.len(), 2);
-        let info = json!({"data_size": {"bytes": 212_000}, "grants": [
-            {"permission": "network.listen", "said": "allow"},
-            {"permission": NETWORK, "said": "never"}]});
-        learns(&mut apps[0], &info);
-        assert_eq!((apps[0].data, apps[0].network), (Some(212_000), false));
-        learns(&mut apps[0], &json!({"grants": [{"permission": NETWORK, "said": "allow"}]}));
-        assert_eq!((apps[0].data, apps[0].network), (None, true));
+    }
+
+    #[test]
+    fn an_app_may_use_the_network_when_it_asks_until_that_is_taken_away() {
+        let list = json!({"bundles": [
+            {"id": "org.example.notes.dev", "developed": {"folder": "/n"}}]});
+        let mut app = apps_of(&list, Path::new("/users/dana")).remove(0);
+        let mut may = |asks: Value, grants: Value| {
+            let bytes = json!({"bytes": 212_000});
+            learns(&mut app, &json!({"data_size": bytes, "permissions": asks, "grants": grants}));
+            assert_eq!(app.data, Some(212_000));
+            app.network
+        };
+        let (asks, other) = (json!([{"name": NETWORK}]), json!([{"name": "network.listen"}]));
+        assert!(may(asks.clone(), json!([])), "it is given with no word of the person's");
+        assert!(may(asks.clone(), json!([{"permission": NETWORK, "said": "allow"}])));
+        assert!(!may(asks, json!([{"permission": NETWORK, "said": "never"}])));
+        assert!(!may(other, json!([{"permission": "network.listen", "said": "allow"}])));
     }
 }

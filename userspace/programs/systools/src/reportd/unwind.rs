@@ -32,6 +32,13 @@ pub const FRAMES_MAX: usize = 64;
 /// The largest file read for its unwinding and names: larger files are
 /// named by offset only.
 const FILE_MAX: u64 = 1024 * 1024 * 1024;
+/// The most bytes read of a section with call frame information: many times
+/// that of the largest programs.
+const SECTION_MAX: u64 = 256 << 20;
+/// The most bytes kept of the names of a file's functions, with their
+/// places. A browser with all its symbols has half of it. A file can have a
+/// symbol for every 24 of its bytes, all with one long name.
+const NAMES_MAX: usize = 256 << 20;
 /// How many files are kept read between crashes: each holds its call
 /// frame information and its functions' names, megabytes for a large
 /// program.
@@ -84,6 +91,30 @@ impl Frame {
     }
 }
 
+/// A function: its start, its size, and its name as the file has it. The name
+/// is made readable when it is asked for: a few bytes of a symbol can stand
+/// for a megabyte of a readable one.
+type Function = (u64, u64, String);
+
+/// The functions `symbols` name, by address, each once, up to the one whose
+/// name would make them more than `most` bytes.
+fn functions_of<'a>(
+    symbols: impl Iterator<Item = (u64, u64, &'a str)>,
+    most: usize,
+) -> Vec<Function> {
+    let mut kept = 0;
+    let mut functions: Vec<Function> = symbols
+        .take_while(|(_, _, name)| {
+            kept += name.len() + size_of::<Function>();
+            kept <= most
+        })
+        .map(|(start, size, name)| (start, size, name.to_string()))
+        .collect();
+    functions.sort_by_key(|f| (f.0, std::cmp::Reverse(f.1)));
+    functions.dedup_by_key(|f| f.0);
+    functions
+}
+
 /// An ELF file, read for unwinding and naming.
 struct Elf {
     /// Its loadable segments: virtual address, file offset and size in
@@ -94,8 +125,7 @@ struct Elf {
     eh_frame_hdr: Option<(Vec<u8>, u64)>,
     /// `.text`'s address, which call frame information may be relative to.
     text: u64,
-    /// Its functions, by address: start, size, name.
-    functions: Vec<(u64, u64, String)>,
+    functions: Vec<Function>,
     build_id: Option<String>,
 }
 
@@ -120,35 +150,32 @@ impl Elf {
             })
             .collect();
         let section = |name: &str| {
-            let section = elf.section_by_name(name)?;
+            let section = elf.section_by_name(name).filter(|s| s.size() <= SECTION_MAX)?;
             Some((section.data().ok()?.to_vec(), section.address()))
         };
         let text = elf.section_by_name(".text").map_or(0, |s| s.address());
-        let mut functions: Vec<(u64, u64, String)> = elf
+        let symbols = elf
             .symbols()
             .chain(elf.dynamic_symbols())
             .filter(|s| s.kind() == SymbolKind::Text && s.address() != 0)
-            .filter_map(|s| Some((s.address(), s.size(), readable(s.name().ok()?))))
-            .collect();
-        functions.sort_by_key(|f| (f.0, std::cmp::Reverse(f.1)));
-        functions.dedup_by_key(|f| f.0);
+            .filter_map(|s| Some((s.address(), s.size(), s.name().ok()?)));
         let build_id = elf.build_id().ok().flatten().map(super::server::hex);
         Ok(Elf {
             segments,
             eh_frame: section(".eh_frame"),
             eh_frame_hdr: section(".eh_frame_hdr"),
             text,
-            functions,
+            functions: functions_of(symbols, NAMES_MAX),
             build_id,
         })
     }
 
     /// The virtual address the file's `offset` is loaded at.
     fn address_of(&self, offset: u64) -> Option<u64> {
-        self.segments
-            .iter()
-            .find(|&&(_, at, size)| at <= offset && offset < at + size)
-            .map(|&(address, at, _)| address + (offset - at))
+        self.segments.iter().find_map(|&(address, at, size)| {
+            let within = offset.checked_sub(at).filter(|&within| within < size)?;
+            address.checked_add(within)
+        })
     }
 
     /// The function `address` is in, and how far into it.
@@ -159,9 +186,9 @@ impl Elf {
         let end = if *size == 0 {
             self.functions.get(at + 1).map_or(u64::MAX, |f| f.0)
         } else {
-            start + size
+            start.saturating_add(*size)
         };
-        (address < end).then(|| (name.clone(), address - start))
+        (address < end).then(|| (readable(name), address - start))
     }
 
     /// The stack pointer and frame pointer of the caller, and the return
@@ -262,14 +289,17 @@ impl Files {
         self.get(path)?.address_of(offset)
     }
 
-    /// The addresses of those of `frames` that are in the program at
-    /// `path`, in its file's own terms.
+    /// The addresses of those of `frames`, a crash's, that are in the
+    /// program at `path`, in its file's own terms, each as a return address
+    /// is: past the instruction it is about. So the first frame's, which is
+    /// at the instruction that crashed, has the next byte.
     pub fn addresses(&mut self, frames: &[Frame], path: Option<&str>) -> Vec<u64> {
-        let places = frames.iter().filter_map(|frame| frame.file.as_ref());
-        places
-            .filter(|place| Some(place.path.as_str()) == path)
-            .filter_map(|place| self.address_of(&place.path, place.offset))
-            .collect()
+        let addresses = frames.iter().enumerate().filter_map(|(n, frame)| {
+            let place = frame.file.as_ref().filter(|place| Some(place.path.as_str()) == path)?;
+            let address = self.address_of(&place.path, place.offset)?;
+            address.checked_add(u64::from(n == 0))
+        });
+        addresses.collect()
     }
 
     /// Why files were not read, since the last time this was asked: each
@@ -463,6 +493,85 @@ mod tests {
         assert_eq!(frames[0].address, 0);
         assert_eq!(frames[0].file, None);
         assert_eq!(frames[1].address, 0x10_4000);
+    }
+
+    #[test]
+    fn a_file_names_no_more_functions_than_fit_and_makes_a_name_readable_when_asked() {
+        let symbols = [(16, 8, "_ZN4sync5start17h0123456789abcdefE"), (8, 0, "main"), (16, 0, "x")];
+        let functions = functions_of(symbols.into_iter(), NAMES_MAX);
+        assert_eq!(functions.iter().map(|f| f.0).collect::<Vec<_>>(), [8, 16]);
+        assert_eq!(functions_of(symbols.into_iter(), 100).len(), 1);
+        let elf = elf(vec![], functions);
+        assert_eq!(elf.function(20), Some(("sync::start".into(), 4)));
+        assert_eq!((elf.function(24), elf.function(7)), (None, None));
+    }
+
+    #[test]
+    fn a_segment_that_ends_past_every_address_gives_none() {
+        let elf = elf(vec![(u64::MAX - 1, 0, 16), (0x4000, 0x1000, u64::MAX)], Vec::new());
+        assert_eq!(elf.address_of(1), Some(u64::MAX));
+        assert_eq!(elf.address_of(2), None);
+        assert_eq!(elf.address_of(0x1010), Some(0x4010));
+    }
+
+    #[test]
+    fn a_section_that_no_program_has_the_size_of_is_not_read() {
+        let path = std::env::temp_dir().join(format!("unwind-size-{}", std::process::id()));
+        for (size, read) in [(16, true), (SECTION_MAX + 1, false)] {
+            let mut how = File::options();
+            let file = how.read(true).write(true).create(true).truncate(true).open(&path).unwrap();
+            file.write_all_at(&with_eh_frame(size), 0).unwrap();
+            file.set_len(0x1000 + size).unwrap();
+            assert_eq!(Elf::read(file).unwrap().eh_frame.is_some(), read, "{size}");
+        }
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    /// A file with `segments` and `functions` and nothing else.
+    fn elf(segments: Vec<(u64, u64, u64)>, functions: Vec<Function>) -> Elf {
+        Elf { segments, eh_frame: None, eh_frame_hdr: None, text: 0, functions, build_id: None }
+    }
+
+    /// The start of an ELF file with an `.eh_frame` of `size` bytes at
+    /// 0x1000.
+    fn with_eh_frame(size: u64) -> Vec<u8> {
+        let mut bytes = vec![0u8; 0x1000];
+        let mut put = |at: usize, value: &[u8]| bytes[at..at + value.len()].copy_from_slice(value);
+        // Of 64 bits, for x86-64, with three section headers at 0x100, of
+        // which the second has their names.
+        put(0, b"\x7fELF\x02\x01\x01");
+        put(16, &[2, 0, 62, 0, 1]);
+        put(40, &0x100u64.to_le_bytes());
+        put(52, &[64, 0, 56, 0, 0, 0, 64, 0, 3, 0, 1, 0]);
+        put(0x80, b"\0.names\0.eh_frame\0");
+        for (n, name, kind, at, size) in [(1, 1u32, 3u32, 0x80u64, 18u64), (2, 8, 1, 0x1000, size)]
+        {
+            let header = 0x100 + n * 64;
+            put(header, &name.to_le_bytes());
+            put(header + 4, &kind.to_le_bytes());
+            put(header + 24, &at.to_le_bytes());
+            put(header + 32, &size.to_le_bytes());
+        }
+        bytes
+    }
+
+    #[test]
+    fn the_places_of_a_crash_are_past_the_instructions_they_are_about() {
+        let exe = std::env::current_exe().unwrap().to_str().unwrap().to_string();
+        let mut files = Files::default();
+        let of = |path: &str, offset: u64| Frame {
+            address: offset,
+            file: Some(Place { path: path.into(), offset, build_id: None }),
+            function: None,
+        };
+        let at = |files: &mut Files, offset: u64| files.address_of(&exe, offset).unwrap();
+        let (first, second) = (at(&mut files, 0x40), at(&mut files, 0x80));
+        // The first is the instruction that crashed, any other one after a
+        // call.
+        let frames = [of(&exe, 0x40), of("/nowhere", 0x60), of(&exe, 0x80)];
+        assert_eq!(files.addresses(&frames, Some(&exe)), [first + 1, second]);
+        assert_eq!(files.addresses(&frames[1..], Some(&exe)), [second]);
+        assert_eq!(files.addresses(&frames, None), Vec::<u64>::new());
     }
 
     #[test]

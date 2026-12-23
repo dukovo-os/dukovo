@@ -14,9 +14,11 @@ use core::ffi::CStr;
 
 use crate::power::Fields;
 
-/// The device's `_CID`, by which every host's is found: each has a `_HID`
-/// of its own.
-pub const ID: &CStr = c"VM_Gen_Counter";
+/// The device's `_CID`s, by one of which every host's is found: each has a
+/// `_HID` of its own. The first is Microsoft's; the second is the same in
+/// capitals, as Linux compares it; and Hyper-V has the third beside the
+/// first, which is longer than ACPI lets a `_CID` be.
+pub const IDS: [&CStr; 3] = [c"VM_Gen_Counter", c"VM_GEN_COUNTER", c"VMGENCTR"];
 
 /// The address that `ADDR` gave as two integers of 32 bits, the low half
 /// first. `None` for anything else, and for address 0, which a host gives

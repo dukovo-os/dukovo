@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use app_build::bundle::Bundle;
 use app_build::{Context, Error, Result};
+use sdk_index::Number;
 use serde_json::json;
 
 use crate::Env;
@@ -20,7 +21,7 @@ use crate::machine::snapshot::{self, Files, State};
 use crate::machine::ssh::Target;
 use crate::machine::{
     Machine, Reached, Wanted, check_name, check_release, check_sdk, connect, developer_key,
-    files_of, quoted, reach, release_of, terminal,
+    files_of, is_folder_name, quoted, reach, release_of, terminal,
 };
 use crate::say::{Say, Tone, size_in_words};
 use crate::work;
@@ -70,8 +71,8 @@ pub const MACHINE: Command = Command {
             ],
             start,
         ),
-        word("stop", "", "end it", &[NAME, SDK], stop),
-        word("reset", "", "throw away what it holds", &[NAME, SDK], reset),
+        word("stop", "", "end it; it starts again as it was made", &[NAME, SDK], stop),
+        word("reset", "", "throw away what it holds and its snapshot", &[NAME, SDK], reset),
         word(
             "screen",
             "",
@@ -90,9 +91,28 @@ pub const MACHINE: Command = Command {
 /// `machine keep NAME`: the process that ends a machine nobody uses.
 fn keep(env: &Env, given: &Given) -> Result<()> {
     let folder = given.only_operand("the machine's name")?;
-    check_name(folder)?;
+    if !is_folder_name(folder) {
+        return Err(no_machine(folder));
+    }
     let files = Files { folder: env.home.machines().join(folder) };
     snapshot::keep(&files, snapshot::IDLE, KEEPER_LOOKS)
+}
+
+fn no_machine(name: &str) -> Error {
+    Error::new(format!("there is no machine {name}"))
+        .hint("`dukovo machine list` shows those there are.")
+}
+
+/// The number of the SDK that the folder `name` is of: an SDK's, or a test
+/// machine's, whose own name may follow the number.
+fn number_in(name: &str) -> Option<Number> {
+    let mut number = name;
+    loop {
+        if let Ok(number) = number.parse() {
+            return Some(number);
+        }
+        number = number.rsplit_once('-')?.0;
+    }
 }
 
 /// The SDK a machine command means: `--sdk`'s, the app's here, or the newest
@@ -107,11 +127,8 @@ fn sdk_at_hand(env: &Env, given: &Given) -> Result<String> {
     }
     let newest = |folder: PathBuf| {
         let names = std::fs::read_dir(folder).ok()?.flatten();
-        names
-            .filter_map(|entry| entry.file_name().into_string().ok())
-            .map(|name| name.split('-').next().unwrap_or_default().to_string())
-            .filter(|name| check_sdk(name).is_ok())
-            .max_by_key(|name| super::numbers(name))
+        let numbers = names.filter_map(|entry| number_in(entry.file_name().to_str()?));
+        numbers.max().map(|number| number.to_string())
     };
     newest(env.home.sdks()).or_else(|| newest(env.home.machines())).ok_or_else(|| {
         Error::new("there is no SDK on this computer yet").hint("`--sdk 1.1` says which.")
@@ -156,10 +173,11 @@ fn called(wanted: &Wanted) -> String {
 
 fn start(env: &Env, given: &Given) -> Result<()> {
     let wanted = wanted(env, given)?;
-    let ran = snapshot::state(&test_files(env, &wanted)?) == State::Running;
+    let files = test_files(env, &wanted)?;
+    let ran = files.running().map(|running| running.uuid);
     let machine = reach(env, &wanted)?;
     // A start that started nothing has said nothing yet.
-    if ran {
+    if ran.is_some() && ran == files.running().map(|running| running.uuid) {
         env.say.news(Tone::Good, "running", &called(&wanted), &[("sdk", json!(wanted.sdk))]);
     }
     env.say.lines(&format!("`dukovo machine shell` opens a terminal on {}.", machine.name()));
@@ -204,7 +222,10 @@ fn screen(env: &Env, given: &Given) -> Result<()> {
 }
 
 fn shell(env: &Env, given: &Given) -> Result<()> {
-    let wanted = wanted(env, given)?;
+    let mut wanted = wanted(env, given)?;
+    // A machine that runs is taken as it is, with a window or without one.
+    let running = files_of(&env.home, &wanted.sdk, wanted.name.as_deref()).running();
+    wanted.headless = running.is_some_and(|running| running.headless);
     let machine: Reached = reach(env, &wanted)?;
     let code = terminal::shell(&machine.client)?;
     if code == 0 {
@@ -300,7 +321,9 @@ fn default_name(host: &str) -> String {
 
 fn remove(env: &Env, given: &Given) -> Result<()> {
     let name = given.only_operand("NAME")?;
-    check_name(name)?;
+    if !is_folder_name(name) {
+        return Err(no_machine(name));
+    }
     let mut computers = Computers::read(env.home.config())?;
     if computers.machines.remove(name).is_some() {
         computers.write(env.home.config())?;
@@ -319,8 +342,7 @@ fn remove(env: &Env, given: &Given) -> Result<()> {
         files_of(&env.home, &sdk_at_hand(env, given)?, Some(name))
     };
     if !files.folder.is_dir() {
-        return Err(Error::new(format!("there is no machine {name}"))
-            .hint("`dukovo machine list` shows those there are."));
+        return Err(no_machine(name));
     }
     let freed = snapshot::remove(&files)?;
     env.say.news(
@@ -344,7 +366,7 @@ fn test_machines(env: &Env) -> Result<Vec<String>> {
         .flatten()
         .filter(|entry| entry.path().is_dir())
         .filter_map(|entry| entry.file_name().into_string().ok())
-        .filter(|name| check_name(name).is_ok())
+        .filter(|name| is_folder_name(name))
         .take(LISTED_MAX)
         .collect();
     names.sort();
@@ -393,6 +415,8 @@ mod tests {
     use crate::machine::testing::{Folder, Server, client_of};
     use crate::say::Form;
 
+    static TABLE: [Command; 1] = [MACHINE];
+
     #[test]
     fn a_computer_that_is_added_gets_the_key_and_its_name_is_kept() {
         let folder = Folder::new("add");
@@ -429,8 +453,41 @@ mod tests {
     }
 
     #[test]
+    fn the_newest_sdk_is_found_by_its_whole_number() {
+        let number = |name| number_in(name).map(|number| number.to_string());
+        assert_eq!(number("1.2-beta.1").as_deref(), Some("1.2-beta.1"));
+        assert_eq!(number("1.1-two").as_deref(), Some("1.1"));
+        assert_eq!(number("1.2-beta.1-two-a").as_deref(), Some("1.2-beta.1"));
+        assert_eq!(number("lost"), None);
+        assert!(number_in("1.2") > number_in("1.2-beta.3"));
+        assert!(number_in("1.10") > number_in("1.9"));
+    }
+
+    #[test]
+    fn a_name_that_is_no_machines_is_shown_the_list() {
+        let folder = Folder::new("names");
+        let env = Env {
+            say: Say::new(Form::Quiet, true),
+            home: crate::home::Home::in_folder(folder.path()),
+            here: folder.path().to_path_buf(),
+            package: None,
+        };
+        let long = snapshot::folder_name("1.2-beta.1", Some(&"n".repeat(24)));
+        std::fs::create_dir_all(env.home.machines().join(&long)).unwrap();
+        assert_eq!(test_machines(&env).unwrap(), std::slice::from_ref(&long));
+        let given = |name: &str| {
+            crate::cli::read(&TABLE, &["machine", "remove", name].map(String::from)).unwrap().1
+        };
+        keep(&env, &given(&long)).unwrap();
+        remove(&env, &given(&long)).unwrap();
+        assert!(test_machines(&env).unwrap().is_empty());
+        for name in ["../1.1", "a b"] {
+            assert!(remove(&env, &given(name)).unwrap_err().hint.unwrap().contains("list"));
+        }
+    }
+
+    #[test]
     fn the_commands_of_machine_read_as_typed() {
-        static TABLE: [Command; 1] = [MACHINE];
         let line = |text: &str| -> Vec<String> {
             text.split_whitespace().map(ToString::to_string).collect()
         };

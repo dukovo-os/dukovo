@@ -274,6 +274,7 @@ dev-key-made = Your developer key was made
 
 dev-copy-title = Save a copy of your key
 dev-copy-note = A password locks the copy, and nobody can open it without that. Keep the copy away from this computer.
+dev-copy-there = { $file } is there already, and a copy of a key takes no file's place. Save it under another name.
 dev-password = Password
 dev-password-if-any = Password, if the file has one
 dev-again = The same again

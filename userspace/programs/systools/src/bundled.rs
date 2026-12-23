@@ -369,8 +369,9 @@ fn save_grants(grants: &Grants, uid: u32) -> Result<(), String> {
 
 /// Forgets every grant held for the account `uid`, in memory and in its
 /// file, with the apps it runs from folders and the keys it added for them:
-/// root's to ask, as authd does as it erases the guest (ADR 1126), whose
-/// next session has another number and is asked again.
+/// root's to ask, as authd does as it removes an account (ADR 1252) and as
+/// it erases the guest (ADR 1126), whose next session has another number and
+/// is asked again.
 fn forget_person(shared: &Shared, asker: u32, uid: u32) -> Result<String, String> {
     if asker != 0 {
         return Err("only authd, which runs as root, has bundled forget an account's grants".into());

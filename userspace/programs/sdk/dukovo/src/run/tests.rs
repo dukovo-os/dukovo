@@ -69,7 +69,14 @@ impl Bench {
         self.server.script(command, script);
         let bundle = self.folder.path().join("bundle");
         let machine = machine::stand_in(client_of(&self.server, &self.folder), "alex@desk");
-        hold(|| develop(&self.env, machine.as_ref(), &self.app(&bundle, kind), options))
+        hold(|| {
+            let app = self.app(&bundle, kind);
+            develop(&self.env, machine.as_ref(), &app, options, self.making())
+        })
+    }
+
+    fn making(&self) -> File {
+        making(&self.env, "org.example.counter").unwrap()
     }
 
     fn kept(&self, name: &str) -> PathBuf {
@@ -212,6 +219,36 @@ fn a_command_with_words_gives_its_own_code_and_no_report() {
 }
 
 #[test]
+fn a_service_that_fails_is_a_bad_end_and_a_command_that_finds_nothing_is_not() {
+    let news = [started(), News::Out { text: "8080 is taken\n".into() }, ended(3, None)];
+    for (kind, code, reports, first) in [
+        (Kind::Service, Some(1), 1, "running  org.example.counter on alex@desk. Ctrl+C stops it"),
+        (Kind::Command, Some(3), 0, "8080 is taken"),
+    ] {
+        let bench = Bench::new("run-kinds");
+        let ran = bench.run(kind, &Options::default(), &plain_command(), script(&news, 3));
+        assert_eq!(ran.0.unwrap(), code, "{kind:?}");
+        assert_eq!(bench.reports().len(), reports, "{kind:?}");
+        assert_eq!(without_times(&ran.1)[0], first);
+    }
+}
+
+#[test]
+fn one_run_of_an_app_makes_and_sends_it_at_a_time() {
+    let bench = Bench::new("run-lock");
+    let first = bench.making();
+    std::thread::scope(|scope| {
+        let second = scope.spawn(|| hold(|| drop(bench.making())).1);
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(!second.is_finished(), "it waits for the first");
+        making(&bench.env, "org.example.other").expect("another app does not wait");
+        drop(first);
+        let said = second.join().unwrap().join("\n");
+        assert!(said.contains("another `dukovo run` of this app"), "{said}");
+    });
+}
+
+#[test]
 fn what_the_line_asks_reaches_bundle_develop_in_its_order() {
     let bench = Bench::new("run-options");
     let notes = bench.folder.path().join("a note.txt");
@@ -298,7 +335,8 @@ fn ctrl_c_is_no_bad_end() {
     };
     let bundle = bench.folder.path().join("bundle");
     let app = bench.app(&bundle, Kind::App);
-    let (code, _) = hold(|| develop(&bench.env, &machine, &app, &Options::default()));
+    let (code, _) =
+        hold(|| develop(&bench.env, &machine, &app, &Options::default(), bench.making()));
     assert_eq!(code.unwrap(), None);
     assert!(bench.reports().is_empty());
 }
@@ -317,7 +355,8 @@ fn a_run_whose_place_a_later_one_took_says_so_and_exits_with_0() {
     };
     let bundle = bench.folder.path().join("bundle");
     let app = bench.app(&bundle, Kind::App);
-    let (code, said) = hold(|| develop(&bench.env, &machine, &app, &Options::default()));
+    let (code, said) =
+        hold(|| develop(&bench.env, &machine, &app, &Options::default(), bench.making()));
     assert_eq!(code.unwrap(), None);
     let said = said.join("\n");
     assert!(said.contains("another `dukovo run` of this app started it again"), "{said}");
@@ -365,6 +404,14 @@ fn what_only_a_test_machine_does_is_refused_elsewhere() {
     assert!(why("run --here --on desk").starts_with("--here and --on"));
     assert_eq!(why("run --on desk"), "there is no machine `desk`");
     assert!(why("run --memory 1").starts_with("--memory is a number"));
+    std::fs::create_dir_all(env.home.config()).unwrap();
+    std::fs::write(
+        env.home.config().join("machines.toml"),
+        "[machines.desk]\naddress = \"alex@desk\"\n",
+    )
+    .unwrap();
+    assert_eq!(why("run --name desk --release-id"), "desk is a computer, not a test machine");
+    assert!(why("run --on desk --release-id").ends_with("works on the test machine only"));
 }
 
 #[test]
@@ -384,7 +431,7 @@ fn files_have_nothing_to_run_and_a_word_that_is_no_package_is_named() {
 }
 
 #[test]
-fn only_a_command_given_words_keeps_its_exit_code() {
+fn only_a_command_keeps_its_exit_code() {
     assert_eq!(exit_code(true, 3), 3);
     assert_eq!(exit_code(true, 0), 1);
     assert_eq!(exit_code(true, 300), 1);

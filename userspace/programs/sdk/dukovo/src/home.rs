@@ -9,7 +9,8 @@
 //! | The developer's key and choices | `~/.config/dukovo` | the same | `%APPDATA%\dukovo` |
 //!
 //! `XDG_DATA_HOME` and `XDG_CONFIG_HOME` move the two on Linux and Dukovo,
-//! and `DUKOVO_HOME` puts everything in one folder on every system.
+//! unless they hold no whole path, which their specification has ignored.
+//! `DUKOVO_HOME` puts everything in one folder on every system.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -51,6 +52,9 @@ impl Home {
     ) -> Option<Home> {
         let folder = |name: &str| variable(name).map(PathBuf::from);
         if let Some(all) = folder("DUKOVO_HOME") {
+            // rustup and Cargo are told of folders below it, and look for
+            // them from elsewhere.
+            let all = std::path::absolute(&all).ok()?;
             return Some(Home { config: all.join("config"), data: all });
         }
         let (data, config) = match system {
@@ -61,7 +65,8 @@ impl Home {
             }
             _ => {
                 let at = |name: &str, usual: &str| {
-                    folder(name).or_else(|| Some(home.as_ref()?.join(usual)))
+                    let set = folder(name).filter(|folder| folder.is_absolute());
+                    set.or_else(|| Some(home.as_ref()?.join(usual)))
                 };
                 (at("XDG_DATA_HOME", ".local/share")?, at("XDG_CONFIG_HOME", ".config")?)
             }
@@ -136,5 +141,13 @@ mod tests {
         assert_eq!(windows.config(), Path::new("/r/dukovo"));
         let one = of("windows", &[("DUKOVO_HOME", "/one")]).unwrap();
         assert_eq!((one.sdks(), one.config()), ("/one/sdk".into(), Path::new("/one/config")));
+    }
+
+    #[test]
+    fn no_place_depends_on_the_folder_a_command_is_typed_in() {
+        let set = of("linux", &[("DUKOVO_HOME", "kits")]).unwrap();
+        assert_eq!(set.data(), std::env::current_dir().unwrap().join("kits"));
+        let ignored = of("linux", &[("XDG_DATA_HOME", "share")]).unwrap();
+        assert_eq!(ignored.data(), Path::new("/home/alex/.local/share/dukovo"));
     }
 }

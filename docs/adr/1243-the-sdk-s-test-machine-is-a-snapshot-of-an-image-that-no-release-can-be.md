@@ -26,10 +26,20 @@ or by an update, and nothing of it may find its way into one.
   --machine` makes it, an installed system of the same tree, and it is
   fetched as the SDK's package `machine`. QEMU is the computer's own. The
   machine is reached over SSH, at a port of 127.0.0.1, and by nothing else.
+- **It reaches the developer's computer at 10.0.2.2.** So does Android's
+  emulator, and an app under development talks to a server under
+  development that way. That server may listen at 127.0.0.1 alone, and so
+  may other programs of the developer's: what runs in the machine is the
+  developer's own code, and reaches what that code would reach outside it.
+  A stranger's app is tried on a computer, or a machine, of its own.
 - **It boots once.** `machine-ready` waits until the desktop has drawn its
   first picture and sshd, bundled and authd answer. `dukovo` then has QEMU
   keep a snapshot of the whole machine, memory and disk, and each later
-  start takes that up, in at most 5 seconds with KVM.
+  start takes that up, in at most 5 seconds with KVM. QEMU can keep none
+  with Windows' hypervisor, so there each start is a boot.
+- **QEMU's control is a socket in the machine's folder, never a port.** Who
+  speaks to it can run programs as the developer, and it asks for no
+  password. Windows has such sockets too.
 - **`machine-awake SECONDS SEED` brings a machine taken up into the
   present.** It sets the clock and gives the kernel 32 random bytes. The
   kernel has seeded itself by then where the hypervisor has a VM Generation
@@ -59,7 +69,7 @@ or by an update, and nothing of it may find its way into one.
 | The driver | `commands/dukui-driver` | Uses that input |
 | The machine's own program and its two commands | `commands/test-machine`, `machine-ready`, `machine-awake` | See above |
 | Its service | `resources/default-settings/spark/services/test-machine.toml` | Puts the key in place, signs `developer` in, sets the clock as root |
-| The wallpaper, with the line "Test machine, SDK 1.0. Do not keep anything here." | `resources/wallpapers/test-machine.png` | Nobody takes the window for a computer of their own |
+| The wallpaper, with the line "Test machine, SDK 1.0. Do not keep anything here." | `resources/wallpapers/test-machine.svg` | Nobody takes the window for a computer of their own |
 | The person `developer`, an administrator whose password is empty and who elevates without typing it | the accounts, and a home | Nobody has to be asked anything |
 
 Paths are below `/system`. The key that lets `dukovo` in comes on a virtio
@@ -77,7 +87,8 @@ are; no file of a release is changed.
   sshd is.
 - The screen never turns off, the machine never sleeps, and the session
   never locks by itself: nobody touches it while tests run.
-- The wallpaper is named in `desktop.json`.
+- The wallpaper is named in `desktop.json`, and stretched to the screen, so
+  that its line stays at the top of a window of any shape.
 - Problem reports have no server to go to, so that crashes stay on it.
 - Ten services are off, as the next part says.
 

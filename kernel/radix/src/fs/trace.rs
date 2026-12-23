@@ -184,8 +184,6 @@ pub fn start_new(
     flags: TraceFlags,
     to: u32,
 ) -> Result<(), Status> {
-    // One that starts meanwhile is followed from then on: only its maker,
-    // which is the caller, starts it.
     if !target.not_started() {
         return Err(Kernel::Busy.status(0));
     }
@@ -219,14 +217,21 @@ fn begin_trace(
     let trace = Trace { pipe, flags, lost: AtomicBool::new(false), reached, callers };
     let trace =
         alloc::sync::Arc::try_new_in(trace, heap()).map_err(|_| Kernel::NoMemory.status(0))?;
-    let slot = SlotRef::new(user.process.cspace(), to);
-    let rights = Rights::READ.union(Rights::COPY).union(Rights::TRANSFER);
-    crate::user::files::install_file(user, slot, ObjectKind::File, rights, reader, false)?;
     // Another tracer may have come first meanwhile.
     if !follow(target, &trace) {
-        let _ = crate::caps::delete(slot);
         return Err(Kernel::Busy.status(0));
     }
+    // Another thread of its maker's may have started it meanwhile, and
+    // others given it what its stack would show. Nobody can read the trace
+    // yet.
+    if flags.contains(TraceFlags::CALLER) && !target.not_started() {
+        leave(target, &trace);
+        return Err(Kernel::Busy.status(0));
+    }
+    let slot = SlotRef::new(user.process.cspace(), to);
+    let rights = Rights::READ.union(Rights::COPY).union(Rights::TRANSFER);
+    crate::user::files::install_file(user, slot, ObjectKind::File, rights, reader, false)
+        .inspect_err(|_| leave(target, &trace))?;
     let thread = target.number();
     event(target, &trace, thread, TraceEvent::Attach, 0, 0, &[], false);
     Ok(())

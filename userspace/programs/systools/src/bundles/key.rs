@@ -87,16 +87,17 @@ pub(super) fn show() -> Result<i32, Fail> {
     if !key.copied {
         println!("there is no copy of it: `bundle key copy FILE` writes one");
     }
-    tell(&key.public);
+    if let Err(why) = tell(&key.public) {
+        eprintln!("bundle: {why}");
+    }
     Ok(0)
 }
 
-/// Tells bundled the public key, and the person what came of it.
-fn tell(public: &PublicKey) {
-    match tell_bundled(public) {
-        Ok(()) => println!("this computer installs what it signs for you with no warning"),
-        Err(why) => eprintln!("bundle: {why}"),
-    }
+/// Tells bundled the public key, and the person that it knows it.
+fn tell(public: &PublicKey) -> Result<(), String> {
+    tell_bundled(public)?;
+    println!("this computer installs what it signs for you with no warning");
+    Ok(())
 }
 
 /// What `bundle key --json` says. Of a person who has no key every member
@@ -154,7 +155,8 @@ pub(super) fn copy(file: &str) -> Result<i32, Fail> {
     } else if password.is_empty() {
         Err("a copy needs a password; nothing was written".to_string())
     } else {
-        random().and_then(|salt| key.copy(Path::new(file), &password, &salt).map_err(fail))
+        random()
+            .and_then(|salt| key.copy(Path::new(file), &password, &salt).map_err(fail))
             .map_err(|why| why.message)
     };
     wipe(&mut password);
@@ -192,7 +194,12 @@ pub(super) fn take(file: &str, replace: bool) -> Result<i32, Fail> {
         println!("the key you had is kept in {}", kept.display());
     }
     println!("{}", secret.public().encoded());
-    tell(&secret.public());
+    tell(&secret.public()).map_err(|why| {
+        fail(format!(
+            "the key is yours now, but this computer does not know it yet, which `bundle key` \
+             tells it: {why}"
+        ))
+    })?;
     Ok(0)
 }
 

@@ -16,7 +16,9 @@ use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::net::UnixStream;
+use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, PoisonError};
+use std::time::Duration;
 
 use launchers::{Developed, Launcher, Task};
 use manifest::bundle::Manifest;
@@ -28,9 +30,9 @@ use super::{
     open_place, stopped_refusal,
 };
 use crate::bundles::folder::{Dir, fd_stat};
-use crate::bundles::names;
 use crate::bundles::protocol::Answer;
 use crate::bundles::registry::{Installed, Place};
+use crate::bundles::{developed, names};
 
 /// The most connections that follow one account's launchers: its window
 /// server and desktop for each of a few sessions.
@@ -39,6 +41,10 @@ const FOLLOWERS_OF_ONE_MAX: usize = 8;
 /// The most that follow at all, each with a thread of its own: eight
 /// people at the most each may have.
 const FOLLOWERS_MAX: usize = 64;
+
+/// How long the first list waits for the folders of the apps in the making,
+/// which a computer elsewhere may hold that does not answer.
+const FOLDERS_WITHIN: Duration = Duration::from_secs(3);
 
 /// A connection that follows the launchers of an account.
 pub(super) struct Follower {
@@ -106,12 +112,41 @@ fn followers(shared: &Shared) -> std::sync::MutexGuard<'_, Vec<Arc<Follower>>> {
 
 impl Following {
     /// Sends the list, and again each time it changes, until the reader
-    /// closes its side, says anything more, or takes a list too slowly.
-    pub(super) fn run(self, shared: &Shared) {
+    /// closes its side, says anything more, or takes a list too slowly. The
+    /// installed apps show without those in the making if the folders of
+    /// these are not read in time.
+    pub(super) fn run(self, shared: &Arc<Shared>) {
         let uid = self.follower.uid;
+        let reading = Arc::clone(shared);
+        let read = move || drop(develop::with_manifests(&reading, uid));
+        if !done_within(FOLDERS_WITHIN, read) {
+            let list = launchers::write(&with_developed(shared, uid, &[]));
+            // The next list finds a reader that is gone.
+            let _ = send(&self.stream, &list, &[]);
+        }
         send_changes(&self.stream, &self.woken, || launchers::write(&collect(shared, uid)));
         followers(shared).retain(|other| !Arc::ptr_eq(other, &self.follower));
     }
+}
+
+#[cfg(test)]
+impl Following {
+    /// Whether something changed since this was asked last.
+    pub(super) fn is_woken(&self) -> bool {
+        let mut taken = [0u8; 64];
+        matches!((&self.woken).read(&mut taken), Ok(read) if read > 0)
+    }
+}
+
+/// Whether `work` is done in `most`. If not, it goes on by itself.
+fn done_within(most: Duration, work: impl FnOnce() + Send + 'static) -> bool {
+    let (works, done) = std::sync::mpsc::channel::<()>();
+    let started = std::thread::Builder::new().name("folders".into()).spawn(move || {
+        work();
+        drop(works);
+    });
+    // The other end closes once it is done, which is an error of its own.
+    started.is_err() || done.recv_timeout(most) != Err(RecvTimeoutError::Timeout)
 }
 
 /// Writes what `list` gives on `stream`, and again after each wake that
@@ -176,7 +211,15 @@ pub(super) fn list(
 /// The launchers the account `uid` has: those of the apps they run from
 /// folders, of their bundles and of everyone's, in the order of their IDs.
 fn collect(shared: &Shared, uid: u32) -> Vec<Launcher> {
-    let developed = develop::with_manifests(shared, uid);
+    with_developed(shared, uid, &develop::with_manifests(shared, uid))
+}
+
+/// As [`collect`], with `developed` for the apps they run from folders.
+fn with_developed(
+    shared: &Shared,
+    uid: u32,
+    developed: &[(developed::Developed, Manifest)],
+) -> Vec<Launcher> {
     // Their own of an ID before everyone's, as `run` chooses. On a test
     // machine, one that runs from a folder may have the ID of its release.
     let installed: Vec<(Installed, bool)> = {
@@ -202,7 +245,7 @@ fn collect(shared: &Shared, uid: u32) -> Vec<Launcher> {
             newer_listed(&mut indexes, bound.as_deref(), i).is_some()
         },
     );
-    for (one, manifest) in &developed {
+    for (one, manifest) in developed {
         let from = Developed { folder: one.path.clone(), build: one.app.list.clone() };
         let theirs = declared(&one.app, manifest, false);
         all.extend(theirs.map(|l| Launcher { developed: Some(from.clone()), ..l }));
@@ -435,6 +478,18 @@ mod tests {
             keep(&mut followers, uid).unwrap();
         }
         assert!(keep(&mut followers, 5000).is_err());
+    }
+
+    #[test]
+    fn folders_that_do_not_answer_hold_up_no_list() {
+        let (answers, waits) = std::sync::mpsc::channel::<()>();
+        let slow = move || {
+            // It ends as the other end goes, which is an error.
+            let _ = waits.recv();
+        };
+        assert!(!done_within(Duration::from_millis(20), slow));
+        drop(answers);
+        assert!(done_within(Duration::from_secs(60), || {}));
     }
 
     #[test]
