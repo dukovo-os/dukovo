@@ -21,8 +21,10 @@ use std::path::{Path, PathBuf};
 
 use dukui::{Text, t};
 use serde_json::{Value, json};
-use settings_file::desktop::{Desktop, PINS_MOST, Whose, names_a_launcher};
+use settings_file::desktop::{Desktop, ICONS_MOST, Item, PINS_MOST, Whose, names_a_launcher};
 use settings_file::{Change, Watched, change, read, with};
+
+use crate::desktop_icons::edit::Change as IconChange;
 
 /// Which list of pins.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,6 +80,19 @@ impl Part {
 /// their home folder. It watches the file.
 const WINDOWS: &str = ".config/windowd.json";
 
+/// The seconds that the person, or else the system, has windowd(1) show a
+/// banner for, as `files` say, the system's first.
+#[must_use]
+pub fn banner_seconds(files: &[PathBuf]) -> Option<u32> {
+    let set = |file: &PathBuf| {
+        let text = read(file).ok().flatten()?;
+        let value: Value = serde_json::from_str(&text).ok()?;
+        let seconds = value.get("notifications")?.get("timeout_seconds")?.as_u64()?;
+        u32::try_from(seconds).ok().filter(|seconds| (1..=60).contains(seconds))
+    };
+    files.iter().rev().find_map(set)
+}
+
 /// Has the window server at the home folder `home` draw in the `dark`
 /// scheme, or in the light one. It waits for a moment if another program
 /// is writing the file.
@@ -96,7 +111,7 @@ pub struct Write {
     system: PathBuf,
     person: PathBuf,
     within: &'static str,
-    key: &'static str,
+    key: String,
     value: Box<dyn Fn(&Desktop) -> Value + Send>,
 }
 
@@ -126,7 +141,7 @@ impl Write {
             if let Some(text) = before {
                 let _ = under.lay("the person's", text, Whose::Person);
             }
-            with(before, &[self.within], self.key, &(self.value)(&under)).map(Some)
+            with(before, &[self.within], &self.key, &(self.value)(&under)).map(Some)
         })
     }
 }
@@ -241,18 +256,37 @@ impl Preferences {
     fn set(
         &mut self,
         within: &'static str,
-        key: &'static str,
+        key: &str,
         value: impl Fn(&Desktop) -> Value + Send + 'static,
     ) -> Result<(), Text> {
         let name = format!("{within}.{key}");
-        if self.desktop.is_fixed(&name) {
+        if self.desktop.is_fixed(&name) || self.desktop.is_fixed(within) {
             return Err(t!("setting-fixed", name = name, file = self.system.display().to_string()));
         }
-        let shown = json!({ within: { key: value(&self.desktop) } }).to_string();
+        let key = key.to_owned();
+        let shown = json!({ within: { (key.as_str()): value(&self.desktop) } }).to_string();
         let _ = self.desktop.lay("what was changed", &shown, Whose::Person);
         let (system, person) = (self.system.clone(), self.person.clone());
         self.waiting.push_back(Write { system, person, within, key, value: Box::new(value) });
         Ok(())
+    }
+
+    /// Has the desktops of the screen called `screen` be called `names`, in
+    /// the order of its row. A list that the system fixes stays as it is, in
+    /// silence: the person did not ask for the writing of it.
+    ///
+    /// # Errors
+    ///
+    /// Why it cannot be, in words for the person.
+    pub fn keep_desktops(&mut self, screen: &str, names: &[String]) -> Result<(), Text> {
+        if self.desktop.is_fixed("desktops") {
+            return Ok(());
+        }
+        let row: Vec<Value> = names
+            .iter()
+            .map(|name| if name.is_empty() { json!({}) } else { json!({ "name": name }) })
+            .collect();
+        self.set("desktops", screen, move |_| Value::from(row.clone()))
     }
 
     /// Has the list of pins `pins` be as `edit` leaves it.
@@ -329,6 +363,45 @@ impl Preferences {
         self.set("super_menu", part.key(), move |_| Value::from(shown))
     }
 
+    /// Sets the key `icons`.`key`, which is not the list of the icons.
+    ///
+    /// # Errors
+    ///
+    /// Why it cannot be, in words for the person.
+    pub fn set_icons(&mut self, key: &'static str, value: Value) -> Result<(), Text> {
+        self.set("icons", key, move |_| value.clone())
+    }
+
+    /// Has the icons be as `change` leaves them. A change of nothing is not
+    /// written.
+    ///
+    /// # Errors
+    ///
+    /// Why it cannot be, in words for the person.
+    pub fn change_icons(&mut self, change: IconChange) -> Result<(), Text> {
+        let there = &self.desktop.icons.items;
+        let mut after = there.clone();
+        change.apply(&mut after);
+        if let IconChange::Add { launcher, .. } = &change
+            && !there.iter().any(|item| item.launcher == *launcher)
+        {
+            if !names_a_launcher(launcher) {
+                return Err(t!("no-pin"));
+            }
+            if there.len() >= ICONS_MOST {
+                return Err(t!("icons-full", most = ICONS_MOST));
+            }
+        }
+        if after == *there {
+            return Ok(());
+        }
+        self.set("icons", "items", move |desktop| {
+            let mut items = desktop.icons.items.clone();
+            change.apply(&mut items);
+            items.iter().map(Item::value).collect()
+        })
+    }
+
     /// The person's file.
     #[must_use]
     pub fn file(&self) -> &Path {
@@ -376,6 +449,21 @@ mod tests {
     }
 
     #[test]
+    fn a_screen_s_desktops_are_written_by_their_places_and_not_over_a_fixed_key() {
+        let (mut set, _) = files("desktops", "{}", r#"{"desktops": {"DP-2": [{"name": "Play"}]}}"#);
+        set.keep_desktops("DP-1", &["Work".into(), String::new(), "Music".into()]).unwrap();
+        write(&mut set);
+        let text = fs::read_to_string(set.file()).unwrap();
+        let file: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let row = serde_json::json!([{"name": "Work"}, {}, {"name": "Music"}]);
+        assert_eq!(file["desktops"]["DP-1"], row);
+        assert_eq!(set.desktop().desktops["DP-2"], ["Play"]);
+        let (mut set, _) = files("fixed-desktops", r#"{"fixed": ["desktops"]}"#, "");
+        set.keep_desktops("DP-1", &["Work".into()]).unwrap();
+        assert!(set.next_write().is_none());
+    }
+
+    #[test]
     fn a_pin_changes_one_key_of_the_persons_file_and_nothing_else() {
         let (mut set, wrong) =
             files("pin", "{}", "{\"wallpaper\": {\"fit\": \"tile\"}, \"later\": 1}\n");
@@ -414,6 +502,26 @@ mod tests {
         let (mut set, _) = files("none", "{}", "");
         set.unpin(Pins::Taskbar, &["a/x".into()]).unwrap();
         assert!(set.next_write().is_none());
+    }
+
+    #[test]
+    fn each_change_of_the_icons_writes_one_key_and_a_fixed_one_none() {
+        let (mut set, _) = files("icons", "{}", "{\"later\": 1}\n");
+        set.change_icons(IconChange::Remove(vec!["terminal".into()])).unwrap();
+        set.set_icons("size", Value::from(64)).unwrap();
+        write(&mut set);
+        set.change_icons(IconChange::Remove(vec!["terminal".into()])).unwrap();
+        assert!(set.next_write().is_none(), "nothing changes");
+        let file: Value = serde_json::from_str(&fs::read_to_string(set.file()).unwrap()).unwrap();
+        assert_eq!(
+            file,
+            json!({"later": 1, "icons": {"items": [{"launcher": "settings"}], "size": 64}})
+        );
+        let (mut set, _) = files("fixed-icons", r#"{"fixed": ["icons.items"]}"#, "");
+        assert!(set.change_icons(IconChange::Remove(vec!["terminal".into()])).is_err());
+        assert!(set.next_write().is_none());
+        set.set_icons("show", Value::from(false)).unwrap();
+        write(&mut set);
     }
 
     #[test]

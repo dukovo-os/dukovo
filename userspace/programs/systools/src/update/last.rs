@@ -85,7 +85,7 @@ pub(crate) fn is_root() -> bool {
 
 /// Writes `text` to `file`: to a file beside it, which is renamed over it,
 /// so that a reader finds the old record or the new one.
-fn keep_in(file: &Path, text: &str) -> io::Result<()> {
+pub(super) fn keep_in(file: &Path, text: &str) -> io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let mut partial = file.as_os_str().to_owned();
     partial.push(".partial");

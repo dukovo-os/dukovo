@@ -1,8 +1,9 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! unlock(8) and label(1) without an administrator: what the person at the
-//! screen has done with a drive of theirs from a terminal there. authd(8)
+//! unlock(8), label(1) and eject(1) without an administrator: what the
+//! person at the screen has done with a drive of theirs from a terminal
+//! there. authd(8)
 //! does it, as for Atlas, and asks on the trusted prompt for what it needs.
 
 use accounts::request::{Answer, Request};
@@ -106,7 +107,7 @@ mod tests {
 
     #[test]
     fn whoever_uses_a_drive_is_named() {
-        let user = |name: &str, process| User { name: name.into(), process, window: false };
+        let user = |name: &str, process| User { name: name.into(), process };
         let refused = Refused::InUse(vec![user("Terminal", 412), user("cp", 500)]);
         assert_eq!(words(&refused), "in use by Terminal (process 412), cp (process 500)");
     }

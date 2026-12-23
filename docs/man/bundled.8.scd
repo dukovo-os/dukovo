@@ -285,7 +285,9 @@ stays so.
 
 The service that answers AI clients on a person's desktop speaks to bundled
 on a connection that *authd*(8) opens for the account, on which it asks
-which app a process is (*run-of*), for a connection to an app that runs
+which app a process is (*run-of*, which *notifyd*(8) asks too, and whose
+answer ends in the word *critical* for an app that may send critical
+notifications), for a connection to an app that runs
 (*reach*), and what a run that reaches an app's data asks (*asked* and
 *allow*, APPS' DATA). Asked *apps*, bundled answers with a line for each bundle the
 account can run, the person's own of an ID before everyone's, then the

@@ -17,6 +17,11 @@
 //! held ([`Shell::hold_keys`]) and given to the panel, in their order and
 //! with the modifiers that were down, once it has the keyboard, or to
 //! whoever has it when [`HOLD_NS`] have passed.
+//!
+//! The panel of a switch between the windows that is held
+//! ([`crate::drives::switching`]) is waited for as long as the switch says,
+//! and no window has a key that was typed for it: a letter that chooses
+//! among the windows is no letter of the text in one.
 
 use std::borrow::Cow;
 
@@ -26,6 +31,7 @@ use smithay::utils::SERIAL_COUNTER;
 use smithay::wayland::seat::WaylandFocus;
 use window_protocols::shell::surface;
 
+use super::super::HANGS_NS;
 use super::super::send;
 use super::super::serials::Use;
 use crate::shell::Shell;
@@ -43,7 +49,8 @@ const HOLD_NS: u64 = 250_000_000;
 const COMES_WITHIN_NS: u64 = 2_000_000_000;
 
 /// How many presses and releases are held at the most: far more than a
-/// person makes in [`HOLD_NS`], and few enough to give at once.
+/// person makes in [`HOLD_NS`], or in the second that a switch between the
+/// windows waits for its panel, and few enough to give at once.
 const HELD_MOST: usize = 64;
 
 /// A key that went down or up and that is no key of windowd's.
@@ -68,7 +75,9 @@ pub struct Key {
 /// The keys that are held for a panel.
 #[derive(Debug)]
 struct Hold {
-    until_ns: u64,
+    /// Until when, or for as long as a switch between the windows waits for
+    /// its panel.
+    until_ns: Option<u64>,
     keys: Vec<Key>,
     /// Whether they can go: a panel has the keyboard, or there are as
     /// many as are held.
@@ -82,19 +91,23 @@ pub struct Keys {
     has: Option<WlSurface>,
     /// The panel that is to have it once it shows, and until when it may.
     asked: Option<(WlSurface, u64)>,
+    /// The panel of the switch between the windows, from when it has the
+    /// keyboard for it.
+    switcher: Option<WlSurface>,
     hold: Option<Hold>,
 }
 
 impl Keys {
     /// Whether the keys that are held are to go at `now_ns`.
     fn are_due(&self, now_ns: u64) -> bool {
-        self.hold.as_ref().is_some_and(|hold| hold.over || hold.until_ns <= now_ns)
+        let is_time = |hold: &Hold| hold.until_ns.is_some_and(|until| until <= now_ns);
+        self.hold.as_ref().is_some_and(|hold| hold.over || is_time(hold))
     }
 
     /// When keys that are held go, if any are.
     pub fn due(&self) -> Option<u64> {
         let hold = self.hold.as_ref().filter(|hold| !hold.keys.is_empty())?;
-        Some(if hold.over { 0 } else { hold.until_ns })
+        if hold.over { Some(0) } else { hold.until_ns }
     }
 }
 
@@ -139,10 +152,51 @@ impl Shell {
     /// person types from now on is held for it, for [`HOLD_NS`] at the
     /// most. Keys that are held already go when they were to.
     pub fn hold_keys(&mut self, now_ns: u64) {
+        self.hold_keys_until(now_ns, now_ns.saturating_add(HOLD_NS));
+    }
+
+    /// As [`Shell::hold_keys`], for as long as desktopd may take to show the
+    /// window that a switch chose: what is typed is that window's.
+    pub fn hold_keys_for_window(&mut self, now_ns: u64) {
+        self.hold_keys_until(now_ns, now_ns.saturating_add(HANGS_NS + HOLD_NS));
+    }
+
+    fn hold_keys_until(&mut self, now_ns: u64, until_ns: u64) {
         let keys = &mut self.desktopd.surfaces.keys;
         if keys.hold.is_none() || (keys.are_due(now_ns) && keys.due().is_none()) {
-            let until_ns = now_ns.saturating_add(HOLD_NS);
+            let until_ns = Some(until_ns);
             keys.hold = Some(Hold { until_ns, keys: Vec::new(), over: false });
+        }
+    }
+
+    /// desktopd was asked for the panel of a switch between the windows: the
+    /// keys are held for that alone, until it has the keyboard or the switch
+    /// is over. Those that were held for another go first.
+    pub fn hold_keys_for_switch(&mut self) {
+        let keys = &mut self.desktopd.surfaces.keys;
+        keys.hold = Some(Hold { until_ns: None, keys: Vec::new(), over: false });
+        keys.switcher = None;
+    }
+
+    /// Whether the panel of the switch has the keyboard.
+    pub fn switcher_has_keys(&self) -> bool {
+        let keys = &self.desktopd.surfaces.keys;
+        keys.switcher.is_some() && keys.has == keys.switcher
+    }
+
+    /// Whether the panel of the switch had the keyboard, and has it no more.
+    pub fn switcher_lost_keys(&self) -> bool {
+        self.desktopd.surfaces.keys.switcher.is_some() && !self.switcher_has_keys()
+    }
+
+    /// The switch is over: its panel has the keyboard no more, and does not
+    /// have it if it comes yet.
+    pub fn switcher_is_done(&mut self) {
+        let has_keys = self.switcher_has_keys();
+        let keys = &mut self.desktopd.surfaces.keys;
+        keys.asked = None;
+        if let Some(panel) = keys.switcher.take().filter(|_| has_keys) {
+            self.keys_from(&panel);
         }
     }
 
@@ -168,8 +222,12 @@ impl Shell {
     pub fn hold(&mut self, key: Key) -> Option<Key> {
         let keys = &mut self.desktopd.surfaces.keys;
         let Some(hold) = keys.hold.as_mut().filter(|hold| !hold.over) else { return Some(key) };
-        hold.keys.push(key);
-        hold.over = hold.keys.len() >= HELD_MOST;
+        let is_full = hold.keys.len() >= HELD_MOST;
+        if !is_full {
+            hold.keys.push(key);
+        }
+        // Those for a switch go to its panel alone, however many come.
+        hold.over = hold.until_ns.is_some() && hold.keys.len() >= HELD_MOST;
         None
     }
 
@@ -221,6 +279,9 @@ impl Shell {
             && monotonic_ns() < until_ns
         {
             self.keys_to(surface);
+            if self.drives.switch.is_for_panel() {
+                self.desktopd.surfaces.keys.switcher = Some(surface.clone());
+            }
         }
     }
 

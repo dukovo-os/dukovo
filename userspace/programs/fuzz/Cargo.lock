@@ -322,6 +322,7 @@ dependencies = [
  "jiff",
  "keymap",
  "manifest",
+ "notifications",
  "reading",
  "ropey",
  "serde",
@@ -1337,6 +1338,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "notifications"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "libc",
+ "manifest",
+ "serde",
+ "serde_json",
+ "sysapi",
+]
+
+[[package]]
 name = "num-traits"
 version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2171,6 +2183,7 @@ dependencies = [
  "manifest",
  "mcp",
  "moxcms",
+ "notifications",
  "png",
  "radix-bpf",
  "radix-linux",

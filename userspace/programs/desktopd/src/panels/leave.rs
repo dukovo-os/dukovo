@@ -46,6 +46,9 @@ impl Commands for LeaveCommand {
 struct Leave {
     desk: Shared<Desk>,
     ask: Ask,
+    /// Whether the restart is for the updates that wait, which are
+    /// installed before it.
+    updates: bool,
 }
 
 /// Whether `ask` ends everyone's work, so that the person is asked first.
@@ -55,8 +58,23 @@ pub(super) fn asks_first(ask: Ask) -> bool {
 
 /// Opens the dialog for `ask` on `screen`.
 pub(super) fn open<T: Component>(ask: Ask, screen: ScreenId, desk: &Shared<Desk>, cx: &mut Cx<T>) {
+    show(ask, false, screen, desk, cx);
+}
+
+/// Opens the dialog that restarts into the updates that wait on `screen`.
+pub(super) fn open_to_update<T: Component>(screen: ScreenId, desk: &Shared<Desk>, cx: &mut Cx<T>) {
+    show(Ask::Restart, true, screen, desk, cx);
+}
+
+fn show<T: Component>(
+    ask: Ask,
+    updates: bool,
+    screen: ScreenId,
+    desk: &Shared<Desk>,
+    cx: &mut Cx<T>,
+) {
     let panel = dialog::panel(&desk.get(), screen, "leave", true);
-    let leave = Leave { desk: desk.clone(), ask };
+    let leave = Leave { desk: desk.clone(), ask, updates };
     cx.open_window(Window::new(leave).panel(panel).unique(ask.word()));
 }
 
@@ -65,6 +83,7 @@ impl Component for Leave {
 
     fn view(&self) -> Element<LeaveCommand> {
         let (icon, heading) = match self.ask {
+            Ask::Restart if self.updates => ("view-refresh", t!("update-restart-asks")),
             Ask::Restart => ("view-refresh", t!("restart-asks")),
             _ => ("computer", t!("shut-down-asks")),
         };
@@ -86,7 +105,14 @@ impl Component for Leave {
 
     fn run(&mut self, command: LeaveCommand, cx: &mut Cx<Leave>) {
         if let LeaveCommand::Go(ask) = command {
-            cx.send(&self.desk, DeskCommand::Do(Action::Session(ask)));
+            cx.send(
+                &self.desk,
+                if self.updates {
+                    DeskCommand::update("restart")
+                } else {
+                    DeskCommand::Do(Action::Session(ask))
+                },
+            );
         }
         cx.close_window();
     }

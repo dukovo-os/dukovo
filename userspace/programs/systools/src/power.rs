@@ -86,7 +86,7 @@ fn exchange(mut stream: UnixStream, request: &str) -> Result<String, Fail> {
 }
 
 /// Sends `request`, and fails with what Spark said if it refused.
-fn ask(request: &str) -> Result<String, Fail> {
+pub(crate) fn ask(request: &str) -> Result<String, Fail> {
     let answer = self::request(request)?;
     match answer.strip_prefix("error: ") {
         Some(why) => Err(fail(why.trim_end().to_string())),

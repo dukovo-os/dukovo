@@ -5,8 +5,11 @@
 //! shows, whom it names, and where a press goes.
 
 use std::cell::RefCell;
-use std::os::unix::net::UnixListener;
-use std::time::Duration;
+use std::io::{BufRead as _, BufReader, Write as _};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::time::{Duration, Instant};
+
+use notifications::Request;
 
 use super::TestApp;
 use crate::access::Role;
@@ -14,7 +17,8 @@ use crate::element::Element;
 use crate::notification::{Outbox, line_taken};
 use crate::{
     App, Attributes, Commands, Component, Cx, Declare, LockScreen, Model, ModelCommands, ModelCx,
-    Notification, NotifyAt, Origin, Recurrence, Shared, Text, Urgency, Window, button, col,
+    Notification, NotificationEvent, NotificationKey, NotifyAt, Origin, Recurrence, Shared, Text,
+    Urgency, Window, button, col,
 };
 
 thread_local! {
@@ -384,5 +388,117 @@ fn what_goes_to_notifyd_begins_with_who_asked() {
         assert!(asked.starts_with("At ") && asked.contains("Terminal"), "{asked}");
         assert!(said.starts_with(&words[..3]), "{said}");
     }
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+thread_local! {
+    /// What `App::on_notification` was told.
+    static TOLD: RefCell<Vec<NotificationEvent>> = const { RefCell::new(Vec::new()) };
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum HeardCommand {
+    Told(NotificationEvent),
+    Post,
+}
+
+impl Commands for HeardCommand {
+    fn id(&self) -> &'static str {
+        match self {
+            HeardCommand::Told(_) => "heard.told",
+            HeardCommand::Post => "heard.post",
+        }
+    }
+
+    fn attributes(&self) -> Attributes {
+        Attributes::new()
+    }
+
+    fn message(&self) -> Option<Text> {
+        Some(Text::data("Post"))
+    }
+}
+
+struct Hearer;
+
+impl Component for Hearer {
+    type Command = HeardCommand;
+
+    fn view(&self) -> Element<HeardCommand> {
+        col![button(HeardCommand::Post)]
+    }
+
+    fn run(&mut self, command: HeardCommand, cx: &mut Cx<Hearer>) {
+        match command {
+            HeardCommand::Told(event) => TOLD.with_borrow_mut(|told| told.push(event)),
+            HeardCommand::Post => {
+                cx.notify(Notification::new(Text::data("Plain")).id(("note", 1_u32)));
+                cx.notify(Notification::new(Text::data("Long")).id("k".repeat(200)));
+            }
+        }
+    }
+}
+
+fn hearer() -> TestApp {
+    TOLD.with_borrow_mut(Vec::clear);
+    TestApp::new(App::new("org.dukovo.test").window(|| Hearer).on_notification(HeardCommand::Told))
+}
+
+fn told() -> Vec<NotificationEvent> {
+    TOLD.with_borrow_mut(std::mem::take)
+}
+
+#[test]
+fn what_no_command_takes_is_told_to_the_app() {
+    let mut app = hearer();
+    app.click(Role::Button, "Post");
+    app.settle();
+    let heard = told();
+    let [NotificationEvent::Refused { id: Some(_), .. }] = &heard[..] else {
+        panic!("the key of 200 characters is refused, as notifyd refuses it: {heard:?}")
+    };
+    let id = NotificationKey::from(("note", 1_u32));
+    app.press_notification(("note", 1_u32), None);
+    assert_eq!(told(), [NotificationEvent::Pressed { id: Some(id.clone()), action: None }]);
+    app.close_notification(("note", 1_u32));
+    assert_eq!(told(), [NotificationEvent::Closed { id }]);
+}
+
+/// A connection the app opened to the notifyd of a test, and its request.
+fn taken(listener: &UnixListener) -> (UnixStream, Request) {
+    let (stream, _) = listener.accept().expect("a connection");
+    let mut line = String::new();
+    BufReader::new(stream.try_clone().unwrap()).read_line(&mut line).expect("a request");
+    (stream, serde_json::from_str(&line).expect("a request notifyd reads"))
+}
+
+#[test]
+fn an_answer_that_waits_for_a_starting_app_reaches_it() {
+    let folder = std::env::temp_dir().join(format!("dukui-answered-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let socket = folder.join("socket");
+    let _ = std::fs::remove_file(&socket);
+    let listener = UnixListener::bind(&socket).unwrap();
+    let mut app = hearer();
+    app.settle();
+    // The app holds no notification: a press started it.
+    app.engine_mut().host.send_notifications(Outbox::to(socket));
+    let (mut answers, request) = taken(&listener);
+    assert_eq!(request, Request::Answers);
+    answers
+        .write_all(
+            "{\"answer\":{\"id\":4,\"key\":\"note\u{241f}1\",\"reply\":\"yes\"}}\n".as_bytes(),
+        )
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut heard = Vec::new();
+    while heard.is_empty() {
+        assert!(Instant::now() < deadline, "the app never heard the answer");
+        std::thread::sleep(Duration::from_millis(5));
+        app.settle();
+        heard = told();
+    }
+    let id = Some(("note", 1_u32).into());
+    assert_eq!(heard, [NotificationEvent::Replied { id, text: "yes".into() }]);
     std::fs::remove_dir_all(folder).unwrap();
 }

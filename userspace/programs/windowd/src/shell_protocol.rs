@@ -13,13 +13,17 @@
 //! keep free of windows and which has the keyboard. [`wallpaper`] has the
 //! pictures behind the windows. [`windows`] tells of the programs'
 //! windows and does what is asked of one, [`keys`] passes on the keys that
-//! are the desktop's own, and [`launch`] has apps started. What a person
-//! has to have asked for is held to that by [`serials`]. Whose a window is
+//! are the desktop's own, [`area`] leaves it the notifications and the mark
+//! of the AI clients, and [`launch`] has apps started. What a person has to
+//! have asked for is held to that by [`serials`]. Whose a window is
 //! comes from [`belongs`], and [`cleared`] is the desk that is cleared.
+//! [`scenes`] has the windows of a screen elsewhere for a view of the
+//! desktop's.
 //!
 //! **When desktopd is gone or hangs,** windowd goes on: it keeps the
-//! pictures, forgets the panels, and does itself what it can for the
-//! keys. desktopd is asked now and then whether it runs ([`Alive`]).
+//! pictures, forgets the panels, shows the notifications and the mark
+//! again, and does itself what it can for the keys. desktopd is asked now
+//! and then whether it runs ([`Alive`]).
 
 use std::borrow::Cow;
 use std::ffi::CString;
@@ -32,19 +36,23 @@ use smithay::reexports::wayland_server::backend::{
     ClientData, ClientId, GlobalHandler, GlobalId, Handle, ObjectData, ObjectId,
 };
 use smithay::reexports::wayland_server::protocol::wl_output::WlOutput;
+use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::{DisplayHandle, Resource};
 use sysapi::time::monotonic_ns;
-use window_protocols::shell::{MANAGER, SAID_MOST, manager, session};
+use window_protocols::shell::{MANAGER, SAID_MOST, Shot, manager, session};
 
 use self::serials::Use;
 use crate::clients::{Peer, Serves};
+use crate::screen_picture;
 use crate::shell::Shell;
 use crate::starts::MINUTE_NS;
 
+pub mod area;
 pub mod belongs;
-mod cleared;
+pub mod cleared;
 pub mod keys;
 pub mod launch;
+pub mod scenes;
 mod serials;
 pub mod started;
 pub mod surfaces;
@@ -105,6 +113,9 @@ struct Alive {
     /// When the ping that waits for its answer was sent. A desktopd that has
     /// not bound its manager owes that as if it had been asked.
     asked_ns: Option<u64>,
+    /// When the last ping it answered was sent: it has read what it was sent
+    /// before.
+    ran_ns: u64,
 }
 
 /// What windowd does for desktopd.
@@ -134,12 +145,14 @@ pub struct Desktopd {
     pub windows: windows::Told,
     /// Its object for the keys, while it takes them.
     pub keys: keys::Taken,
+    /// Its object for the notification area, while it shows that.
+    area: area::Area,
     /// The apps it asked to have started.
     pub launches: launch::Launches,
     /// What windows are told apart by.
     pub owners: belongs::Owners,
-    /// What clearing the desk minimized, until it is put back.
-    cleared: Option<cleared::Cleared>,
+    /// Its views, which have windows elsewhere than in their places.
+    scenes: scenes::Made,
 }
 
 /// Sends the event `opcode` of `object` with `args`. An object whose
@@ -170,9 +183,10 @@ impl Desktopd {
             wallpapers: wallpaper::Wallpapers::default(),
             windows: windows::Told::default(),
             keys: keys::Taken::default(),
+            area: area::Area::default(),
             launches: launch::Launches::default(),
             owners: belongs::Owners::default(),
-            cleared: None,
+            scenes: scenes::Made::default(),
         }
     }
 
@@ -242,6 +256,11 @@ impl Desktopd {
         self.alive.asked_ns
     }
 
+    /// Until when desktopd is known to have read what it was sent.
+    pub fn ran_ns(&self) -> u64 {
+        self.alive.ran_ns
+    }
+
     /// Whether desktopd is there at `now_ns` and does not hang: it has not
     /// owed an answer for [`HANGS_NS`].
     pub fn runs(&self, now_ns: u64) -> bool {
@@ -254,7 +273,8 @@ impl Desktopd {
         if self.owes_since().is_none() || serial != self.alive.last {
             return;
         }
-        self.alive.asked_ns = None;
+        self.alive.ran_ns = self.alive.asked_ns.take().unwrap_or_default();
+        self.area.answered();
         // A key that was sent after that ping is not answered for yet.
         if let Some(at_ns) = self.keys.answered() {
             self.ask_alive(at_ns);
@@ -289,6 +309,8 @@ impl Desktopd {
         self.program = None;
         self.alive.asked_ns = None;
         self.keys.lost();
+        self.area.lost();
+        self.scenes.lost();
         self.launches.let_go();
     }
 }
@@ -303,6 +325,23 @@ impl Shell {
         program
             .as_ref()
             .is_some_and(|program| spent.take(inputs, program, serial, what, monotonic_ns()))
+    }
+
+    /// The person turned the wheel, or scrolled, over `surface`: noted where
+    /// that is the desktop's, which alone has a use for it.
+    pub fn scrolled_over(&mut self, surface: Option<&WlSurface>) {
+        let its = surface.filter(|surface| self.desktopd.is_its(&surface.id()));
+        if let Some(program) = self.desktopd.program.as_ref().filter(|_| its.is_some()) {
+            self.clipboard.inputs.scrolled(program, monotonic_ns());
+        }
+    }
+
+    /// Whether they did so in the last second, for a step that has led to nothing yet. It is spent
+    /// with the answer.
+    pub fn person_scrolled(&mut self) -> bool {
+        let inputs = &mut self.clipboard.inputs;
+        let program = self.desktopd.program.as_ref();
+        program.is_some_and(|program| inputs.take_scroll(program, monotonic_ns()))
     }
 }
 
@@ -375,6 +414,18 @@ impl ObjectData<Shell> for Offer {
             (manager::GET_KEYS, Some(Argument::NewId(object))) => {
                 keys::get(shell, object).map(Some)
             }
+            (manager::GET_AREA, Some(Argument::NewId(object))) => {
+                area::get(shell, object).map(Some)
+            }
+            (manager::GET_SCENE, Some(Argument::NewId(object))) => {
+                let (Some(Argument::Object(output)), Some(Argument::Uint(kind))) =
+                    (args.next(), args.next())
+                else {
+                    return None;
+                };
+                let screen = screen_of(handle, &output);
+                scenes::get(shell, object, screen, kind).map(Some)
+            }
             (manager::SET_WALLPAPER, Some(Argument::Object(output))) => {
                 let (desktop, file) = (args.next(), args.next());
                 let numbers: Vec<u32> = args
@@ -397,13 +448,15 @@ impl ObjectData<Shell> for Offer {
                 let (
                     Some(Argument::Str(Some(launcher))),
                     Some(Argument::Str(Some(task))),
+                    Some(Argument::Str(Some(folder))),
                     Some(Argument::Uint(how)),
                     Some(Argument::Uint(serial)),
-                ) = (args.next(), args.next(), args.next(), args.next())
+                ) = (args.next(), args.next(), args.next(), args.next(), args.next())
                 else {
                     return None;
                 };
-                let asked = launch::Asked { token, launcher: &launcher, task: &task, how, serial };
+                let (launcher, task, folder) = (&*launcher, &*task, &*folder);
+                let asked = launch::Asked { token, launcher, task, folder, how, serial };
                 launch::ask(shell, asked).map(|()| None)
             }
             (manager::PONG, Some(Argument::Uint(serial))) => {
@@ -412,9 +465,24 @@ impl ObjectData<Shell> for Offer {
                 }
                 Ok(None)
             }
+            (manager::TAKE_PICTURE, Some(Argument::Uint(of))) => {
+                let Some(Argument::Uint(serial)) = args.next() else { return None };
+                // Passed over without a press of the person's.
+                if let Some(of) = Shot::of(of)
+                    && shell.person_asked(serial, Use::Request)
+                {
+                    shell.picture_asked = Some(screen_picture::Asked::Shot(of));
+                }
+                Ok(None)
+            }
             (manager::SAY, Some(Argument::Str(Some(words)))) => {
+                let Some(Argument::Uint(now)) = args.next() else { return None };
                 text_of(&words, SAID_MOST).map(|words| {
-                    shell.reader.did(words);
+                    if now == 0 {
+                        shell.reader.did(words);
+                    } else {
+                        shell.reader.say_now(words);
+                    }
                     None
                 })
             }

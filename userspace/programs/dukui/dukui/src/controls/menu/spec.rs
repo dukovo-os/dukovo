@@ -43,6 +43,15 @@ pub(crate) enum Check {
     Tile,
 }
 
+/// What a submenu shows before its label.
+#[derive(Clone, Debug)]
+pub(crate) enum Mark {
+    /// The system's icon of this name.
+    Icon(&'static str),
+    /// This picture.
+    Picture(Image),
+}
+
 /// The standard menus (`menu::file!` and the rest).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Group {
@@ -73,7 +82,15 @@ impl Group {
 pub(crate) enum Spec {
     /// An item that sends a command. `state` is what the window answered
     /// for it when the menu was built; none reads the window's answers.
-    Command { act: Act, label: Option<Text>, check: Check, state: Option<CommandState> },
+    /// `keys` are those that do the same where the menu is, for a command
+    /// that has none of its own.
+    Command {
+        act: Act,
+        label: Option<Text>,
+        check: Check,
+        keys: Option<&'static str>,
+        state: Option<CommandState>,
+    },
     /// A standard command, which goes to the nearest offer. `state` and
     /// `label` are what the window answered; none while it is not asked.
     Standard { standard: Standard, state: Option<CommandState>, label: Option<String> },
@@ -82,10 +99,12 @@ pub(crate) enum Spec {
     Group { group: Group, extra: Vec<Spec> },
     /// A line between groups of items.
     Separator,
-    /// A submenu built with its menu, with the icon before its label.
-    Submenu { label: Text, icon: Option<&'static str>, items: Rc<Vec<Spec>> },
-    /// A submenu built when it opens, likewise.
-    Lazy { label: Text, icon: Option<&'static str>, source: Rc<dyn MenuSource> },
+    /// What the items below it are about.
+    Heading(Text),
+    /// A submenu built with its menu.
+    Submenu { label: Text, mark: Option<Mark>, items: Rc<Vec<Spec>> },
+    /// A submenu built when it opens.
+    Lazy { label: Text, mark: Option<Mark>, source: Rc<dyn MenuSource> },
     /// Show Details, which a context menu holds for an element with a
     /// hover card (section 20.2): the window answers with the path of the
     /// element, or drops the item when it has no card.
@@ -102,7 +121,7 @@ impl Spec {
             Spec::Details { path } => path.is_none(),
             Spec::Group { .. } => true,
             Spec::Submenu { items, .. } => items.iter().any(Spec::unresolved),
-            Spec::Separator | Spec::Lazy { .. } => false,
+            Spec::Separator | Spec::Heading(_) | Spec::Lazy { .. } => false,
         }
     }
 
@@ -118,7 +137,11 @@ impl Spec {
             Spec::Command { act, .. } => into.push(act.clone()),
             Spec::Submenu { items, .. } => items.iter().for_each(|spec| spec.acts(into)),
             Spec::Group { extra, .. } => extra.iter().for_each(|spec| spec.acts(into)),
-            Spec::Standard { .. } | Spec::Details { .. } | Spec::Separator | Spec::Lazy { .. } => {}
+            Spec::Standard { .. }
+            | Spec::Details { .. }
+            | Spec::Separator
+            | Spec::Heading(_)
+            | Spec::Lazy { .. } => {}
         }
     }
 
@@ -132,7 +155,9 @@ impl Spec {
             Spec::Standard { standard, label, .. } => label.clone().unwrap_or_else(|| {
                 t.format(&label_message(standard as &dyn crate::command::AnyCommand))
             }),
-            Spec::Submenu { label, .. } | Spec::Lazy { label, .. } => t.format(label),
+            Spec::Submenu { label, .. } | Spec::Lazy { label, .. } | Spec::Heading(label) => {
+                t.format(label)
+            }
             Spec::Details { .. } => t.format(&Text::message("dukui-menu-show-details")),
             Spec::Group { .. } | Spec::Separator => String::new(),
         }

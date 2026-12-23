@@ -56,7 +56,7 @@ impl MenuSource for ColumnMenu {
         if !rare.is_empty() {
             items.push(Spec::Submenu {
                 label: Text::message("dukui-table-more-columns"),
-                icon: None,
+                mark: None,
                 items: Rc::new(rare.into_iter().filter_map(|meta| self.tick(meta)).collect()),
             });
         }
@@ -83,6 +83,7 @@ impl ColumnMenu {
             act: self.shared.act_for(layout.with_hidden(&meta.id, shows))?,
             label: Some(meta.title.clone()),
             check: Check::Mark(shows),
+            keys: None,
             state,
         })
     }
@@ -95,6 +96,7 @@ impl ColumnMenu {
             act: self.shared.act_for(next)?,
             label: Some(Text::message(label)),
             check: Check::None,
+            keys: None,
             state,
         })
     }

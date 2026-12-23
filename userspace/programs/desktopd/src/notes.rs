@@ -1,0 +1,857 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The person's notifications, as notifyd(8) tells them over the connection
+//! the window server hands over: what is kept, the settings, who listens,
+//! and which banners show and for how much longer.
+//!
+//! A thread reads the connection and another writes to it, so that the
+//! thread that draws never waits. When there is no connection, or it ends,
+//! it is asked for again after a second, then after twice as long, up to a
+//! minute.
+
+use std::collections::HashMap;
+use std::io;
+use std::os::fd::OwnedFd;
+use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
+use std::sync::mpsc;
+use std::thread;
+
+use dukui::image::Image;
+use dukui::prelude::*;
+use dukui::shell::{self, ShellEvent, ShellRequest, ShellWindow, state};
+use dukui::{Attributes, ModelCommands, Sender};
+use notifications::{
+    Action, Change, Client, Does, Group, Heard, KEPT, Notification, Request, Settings, Show,
+    Switch, Told, Urgency,
+};
+use uninstall::bundle_of;
+
+use crate::apps::Apps;
+use crate::log;
+use crate::menus::Icon;
+use crate::pictures::Portrait;
+use crate::preferences::banner_seconds;
+use crate::text::english;
+
+/// How many banners show at once, as the design has it.
+pub const BANNERS_MOST: usize = 3;
+
+/// How many pictures are held, which is more than a screen shows.
+pub const PICTURES_MOST: usize = 32;
+
+/// How many apps that listen are remembered, as many as notifications are.
+const LISTENING_MOST: usize = KEPT;
+
+/// The most pixels across a notification's picture is kept at.
+const PICTURE_SIDE: u16 = 256;
+
+/// How long a banner shows whose sender and person did not say.
+const SHOWN: Duration = Duration::from_secs(6);
+
+/// How many of the person's requests wait for a connection: more than
+/// anyone makes by hand in the minute that the next may take.
+const WAITING_MOST: usize = 64;
+
+/// The longest wait between two asks for the connection.
+const RETRY_MOST: Duration = Duration::from_secs(60);
+
+/// How often the banners' time is counted down.
+const TICK: Duration = Duration::from_millis(250);
+
+/// What reaches the model.
+#[derive(Clone, Debug, PartialEq)]
+pub enum NotesCommand {
+    /// Ask for the connection.
+    Begin,
+    /// The window server told something.
+    Told(ShellEvent),
+    /// The connection with this number told something.
+    Heard(u64, Heard),
+    /// The seconds the person has a banner show for, if they said so.
+    Seconds(Option<u32>),
+    /// The connection with this number ended.
+    Ended(u64),
+    /// Ask notifyd.
+    Ask(Request),
+    /// Time passed.
+    Tick,
+    /// The pointer or the keyboard is in the banner of this notification, or
+    /// no longer.
+    Held(u64, bool),
+    /// The person put the banner of this notification away.
+    Away(u64),
+    /// The center opened.
+    CenterOpened(WindowId),
+    /// It closed.
+    CenterClosed(WindowId),
+    /// These show in the center and have a picture.
+    Want(Vec<u64>),
+    /// A picture was decoded, or was not, and why.
+    Picture(u64, Result<Portrait, String>),
+}
+
+impl Commands for NotesCommand {
+    fn id(&self) -> &'static str {
+        match self {
+            NotesCommand::Begin => "notes.begin",
+            NotesCommand::Told(_) => "notes.told",
+            NotesCommand::Heard(..) => "notes.heard",
+            NotesCommand::Seconds(_) => "notes.seconds",
+            NotesCommand::Ended(_) => "notes.ended",
+            NotesCommand::Ask(_) => "notes.ask",
+            NotesCommand::Tick => "notes.tick",
+            NotesCommand::Held(..) => "notes.held",
+            NotesCommand::Away(_) => "notes.away",
+            NotesCommand::CenterOpened(_) => "notes.center-opened",
+            NotesCommand::CenterClosed(_) => "notes.center-closed",
+            NotesCommand::Want(_) => "notes.want",
+            NotesCommand::Picture(..) => "notes.picture",
+        }
+    }
+
+    fn attributes(&self) -> Attributes {
+        Attributes::new()
+    }
+}
+
+impl ModelCommands for NotesCommand {
+    type Model = Notes;
+}
+
+/// A banner that shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Banner {
+    /// The notification's number; 0 for the desktop's own word that do not
+    /// disturb is over.
+    pub id: u64,
+    /// How much longer it shows; none until it is answered.
+    pub left: Option<Duration>,
+}
+
+/// What a press on a notification, or on a button of one, asks for.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Plan {
+    /// What notifyd is told, if anything.
+    pub request: Option<Request>,
+    /// What the desktop does by itself.
+    pub does: Option<Does>,
+    /// The launcher to start.
+    pub start: Option<String>,
+    /// The window to bring forward.
+    pub raise: Option<u64>,
+}
+
+/// The notifications and what shows of them.
+#[derive(Debug, Default)]
+pub struct Notes {
+    /// The kept ones, the newest first.
+    kept: Vec<Notification>,
+    /// Those told before [`Told::Ready`], which then take the place of
+    /// `kept` at once.
+    loading: Option<Vec<Notification>>,
+    settings: Settings,
+    listening: Vec<String>,
+    /// The banners, the newest first.
+    banners: Vec<Banner>,
+    /// How many came while do not disturb was on, until a banner says so.
+    missed: u32,
+    /// The requests go to the thread that writes.
+    link: Option<mpsc::Sender<Request>>,
+    /// What the person asked while there was no connection.
+    waiting: Vec<Request>,
+    /// Which connection this is, so that an old one is not heard.
+    number: u64,
+    /// How long until the next ask, once one failed.
+    retry: Duration,
+    retry_at: Option<DateTime>,
+    /// The window server's settings files, for the time a banner shows.
+    windows: Vec<PathBuf>,
+    /// The seconds they say.
+    seconds: Option<u32>,
+    /// Whether the person may update the computer.
+    updates: bool,
+    /// The pictures decoded, and those asked for, which are none yet.
+    pictures: HashMap<u64, Option<Portrait>>,
+    /// The order in which the pictures were asked for.
+    asked: Vec<u64>,
+    /// The center, while it is open.
+    center: Option<WindowId>,
+    /// When it closed last.
+    closed: Option<DateTime>,
+    /// The banners that the pointer or the keyboard is in.
+    held: Vec<u64>,
+    ticked: Option<DateTime>,
+    front: bool,
+    full_screen: bool,
+    /// What notifyd was told last of a window that fills a screen, on this
+    /// connection.
+    told_full: Option<bool>,
+}
+
+impl Notes {
+    /// No notification yet, for a person whose window server's settings are
+    /// in `windows`, the system's before theirs, and who may update the
+    /// computer if `updates`.
+    #[must_use]
+    pub fn new(windows: Vec<PathBuf>, updates: bool) -> Notes {
+        Notes { windows, updates, ..Notes::default() }
+    }
+
+    /// The kept notifications, the newest first.
+    #[must_use]
+    pub fn kept(&self) -> &[Notification] {
+        &self.kept
+    }
+
+    /// The one with the number `id`.
+    #[must_use]
+    pub fn get(&self, id: u64) -> Option<&Notification> {
+        self.kept.iter().find(|note| note.id == id)
+    }
+
+    /// The settings.
+    #[must_use]
+    pub fn settings(&self) -> &Settings {
+        &self.settings
+    }
+
+    /// The banners, the newest first: none while the center is open.
+    #[must_use]
+    pub fn banners(&self) -> &[Banner] {
+        if self.center().is_some() { &[] } else { &self.banners }
+    }
+
+    /// How many came while do not disturb was on, for the banner that says
+    /// so.
+    #[must_use]
+    pub fn missed(&self) -> u32 {
+        self.missed
+    }
+
+    /// Whether do not disturb is on.
+    #[must_use]
+    pub fn quiet(&self) -> bool {
+        self.settings.do_not_disturb.now.is_some()
+    }
+
+    /// How many the person has not seen.
+    #[must_use]
+    pub fn unseen(&self) -> usize {
+        self.kept.iter().filter(|note| !note.seen).count()
+    }
+
+    /// The center, while it is open. One whose screen went says nothing of
+    /// its end.
+    #[must_use]
+    pub fn center(&self) -> Option<WindowId> {
+        self.center.filter(|window| system::window_is_open(*window))
+    }
+
+    /// Whether the center closed just before `now`, by the press that now
+    /// asks to open it.
+    #[must_use]
+    pub fn just_closed(&self, now: DateTime) -> bool {
+        self.closed.is_some_and(|at| now.since(at) < Duration::from_millis(100))
+    }
+
+    /// The picture of the notification `id`, once it is decoded.
+    #[must_use]
+    pub fn picture(&self, id: u64) -> Option<&Image> {
+        self.pictures.get(&id)?.as_ref().map(|portrait| &portrait.0)
+    }
+
+    /// The launcher of the app that sent `note`: a bundle's, or the
+    /// system's own of the program that the person runs.
+    #[must_use]
+    pub fn launcher<'a>(note: &Notification, apps: &'a Apps) -> Option<&'a str> {
+        let mut all = apps.all();
+        let app = match note.group() {
+            Group::App(bundle) => all.find(|app| bundle_of(&app.launcher.id) == Some(&*bundle)),
+            Group::Program(name) => apps.get(&name).filter(|app| app.systems),
+            Group::System => None,
+        };
+        app.map(|app| app.launcher.id.as_str())
+    }
+
+    /// The name that `note` shows it is from. The system's programs say what
+    /// they go by, such as "USB"; what any other says of itself stands after
+    /// its own name.
+    #[must_use]
+    pub fn sender(note: &Notification, apps: &Apps) -> String {
+        if let Some(app) = Notes::launcher(note, apps).and_then(|id| apps.get(id)) {
+            return app.launcher.name.clone();
+        }
+        match &note.app {
+            Some(app) if note.group() == Group::System => app.clone(),
+            _ => note.from(),
+        }
+    }
+
+    /// The icon beside that name; none for a program that is no app.
+    #[must_use]
+    pub fn icon(note: &Notification, apps: &Apps) -> Option<Icon> {
+        if let Some(app) = Notes::launcher(note, apps) {
+            return Some(Icon::App(app.to_owned()));
+        }
+        if note.group() != Group::System {
+            return None;
+        }
+        let key = note.key.as_deref().unwrap_or_default();
+        Some(Icon::Set(match note.app.as_deref().unwrap_or(&note.name) {
+            // A stick that is still in use, which is ejected again.
+            "USB" if key.starts_with("eject/") && !note.actions.is_empty() => "dialog-warning",
+            "USB" | "volumed" => "drive-removable-media-usb",
+            "Updates" | "updated" => "system-software-update",
+            "Family" => "system-users",
+            "Battery" => "battery",
+            _ if note.urgency == Urgency::Critical => "dialog-warning",
+            _ => "dialog-information",
+        }))
+    }
+
+    /// What tells the senders apart that show under a name of their own:
+    /// each app, and of the system's programs each by itself, though the
+    /// person chooses about all of these at once.
+    #[must_use]
+    pub fn sender_key(note: &Notification) -> String {
+        let group = note.group();
+        match (&group, &note.app) {
+            (Group::System, app) => format!("{group}/{}", app.as_ref().unwrap_or(&note.name)),
+            _ => group.to_string(),
+        }
+    }
+
+    /// All that are kept of the sender of `note`.
+    #[must_use]
+    pub fn of_sender(&self, note: &Notification) -> Vec<u64> {
+        let key = Notes::sender_key(note);
+        let its = self.kept.iter().filter(|other| Notes::sender_key(other) == key);
+        its.map(|other| other.id).collect()
+    }
+
+    /// How the notifications of the sender of `note` show.
+    #[must_use]
+    pub fn shows(&self, note: &Notification) -> Show {
+        self.settings.apps.get(&note.group()).and_then(|app| app.show).unwrap_or(Show::Banner)
+    }
+
+    /// The newest window of the sender of `note`.
+    fn window(note: &Notification, windows: &[ShellWindow]) -> Option<u64> {
+        let its = |window: &&ShellWindow| match &note.bundle {
+            Some(bundle) => window.launcher.as_deref().and_then(bundle_of) == Some(bundle),
+            None => window.program == note.name,
+        };
+        windows.iter().filter(its).max_by_key(|window| window.used).map(|window| window.id)
+    }
+
+    /// Whether what the notification `id` tells of takes a restart: it can
+    /// be put off to the night.
+    #[must_use]
+    pub fn restarts(&self, id: u64) -> bool {
+        let tonight = |action: &Action| action.does == Some(Does::UpdateTonight);
+        self.get(id).is_some_and(|note| note.actions.iter().any(tonight))
+    }
+
+    /// `note` as this person is shown it: without the buttons that update
+    /// the computer, unless they are an administrator.
+    fn shown_to(&self, mut note: Notification) -> Notification {
+        if !self.updates {
+            let updates = |action: &mut Action| {
+                matches!(action.does, Some(Does::UpdateNow | Does::UpdateTonight))
+            };
+            let taken: Vec<Action> = note.actions.extract_if(.., updates).collect();
+            // A press on it asks for no more than its buttons do.
+            note.open = note.open.filter(|open| taken.iter().all(|action| action.id != *open));
+        }
+        note
+    }
+
+    /// What a press on the notification `id` asks for: on the button
+    /// `action`, or on the notification itself.
+    #[must_use]
+    pub fn plan(
+        &self,
+        id: u64,
+        action: Option<&str>,
+        apps: &Apps,
+        windows: &[ShellWindow],
+    ) -> Option<Plan> {
+        let note = self.get(id)?;
+        let action = action.or(note.open.as_deref());
+        let mut plan = Plan { request: None, does: None, start: None, raise: None };
+        let Some(action) = action else {
+            plan.raise = Notes::window(note, windows);
+            if plan.raise.is_none() {
+                plan.start = Notes::launcher(note, apps).map(str::to_owned);
+            }
+            plan.request = Some(Request::Clear { ids: vec![id] });
+            return Some(plan);
+        };
+        let found = note.actions.iter().find(|of| of.id == action);
+        plan.does = found.and_then(|of| of.does.clone());
+        plan.request = Some(Request::Press { id, action: Some(action.to_owned()) });
+        // An app that does not listen is started by the person's own press:
+        // notifyd keeps the answer until it does.
+        let listens =
+            note.bundle.as_ref().is_none_or(|bundle| self.listening.iter().any(|l| l == bundle));
+        if plan.does.is_none() && !listens {
+            plan.start = Notes::launcher(note, apps).map(str::to_owned);
+        }
+        Some(plan)
+    }
+
+    /// Takes in what a connection told, at `now`, where a banner shows for
+    /// `shown` unless its sender said how long. Returns what the screen
+    /// reader is to say, and the pictures to ask for.
+    pub fn hear(&mut self, heard: Heard, shown: Duration) -> (Vec<ShellRequest>, Vec<u64>) {
+        let (mut says, mut wants) = (Vec::new(), Vec::new());
+        match heard.told {
+            Told::Settings(settings) => self.settings = *settings,
+            Told::Listening(mut apps) => {
+                apps.truncate(LISTENING_MOST);
+                self.listening = apps;
+            }
+            Told::Notification(note) => {
+                let note = self.shown_to(*note);
+                match &mut self.loading {
+                    Some(loading) => keep(loading, note),
+                    None => self.came(note, shown, &mut says, &mut wants),
+                }
+            }
+            Told::Ready => {
+                if let Some(loading) = self.loading.take() {
+                    self.kept = loading;
+                    let kept = &self.kept;
+                    self.banners.retain(|b| b.id == 0 || kept.iter().any(|n| n.id == b.id));
+                }
+            }
+            Told::Gone(ids) => self.gone(&ids),
+            Told::QuietOver(count) if count > 0 => {
+                self.missed = count;
+                self.show(0, Some(shown));
+                says.push(ShellRequest::Say(english(&t!("quiet-over", count = count))));
+            }
+            Told::Picture { id, .. } if heard.picture.is_empty() => {
+                self.pictures.remove(&id);
+            }
+            _ => {}
+        }
+        (says, wants)
+    }
+
+    fn came(
+        &mut self,
+        note: Notification,
+        shown: Duration,
+        says: &mut Vec<ShellRequest>,
+        wants: &mut Vec<u64>,
+    ) {
+        let (id, banner) = (note.id, note.banner);
+        let urgent = note.urgency == Urgency::Critical;
+        let seconds = if note.timed { patient(u64::from(note.seconds)) } else { shown };
+        let endless = urgent || note.seconds == 0;
+        let words = (!note.body.is_empty()).then(|| format!("{}. {}", note.title, note.body));
+        let words = words.unwrap_or_else(|| note.title.clone());
+        let pictured = note.picture.is_some();
+        // Its picture may be another one.
+        self.pictures.remove(&id);
+        keep(&mut self.kept, note);
+        let in_center = self.center().is_some();
+        let shows = banner && !in_center && (!self.full_screen || urgent);
+        if shows {
+            let new = !self.banners.iter().any(|b| b.id == id);
+            self.show(id, (!endless).then_some(seconds));
+            if new {
+                let say = if urgent { ShellRequest::SayNow } else { ShellRequest::Say };
+                says.push(say(words));
+            }
+        }
+        if pictured && (shows || in_center) {
+            wants.push(id);
+        }
+    }
+
+    /// Puts the banner of `id` in front. Of too many the oldest goes, but
+    /// one that the person is in, or that waits for an answer, only where
+    /// there is no other.
+    fn show(&mut self, id: u64, left: Option<Duration>) {
+        self.banners.retain(|banner| banner.id != id);
+        self.banners.insert(0, Banner { id, left });
+        while self.banners.len() > BANNERS_MOST {
+            let free = |b: &Banner| b.left.is_some() && !self.held.contains(&b.id);
+            let oldest = self.banners.iter().rposition(free).filter(|&at| at > 0);
+            self.banners.remove(oldest.unwrap_or(self.banners.len() - 1));
+        }
+    }
+
+    fn gone(&mut self, ids: &[u64]) {
+        self.kept.retain(|note| !ids.contains(&note.id));
+        self.banners.retain(|banner| !ids.contains(&banner.id));
+        self.pictures.retain(|id, _| !ids.contains(id));
+        if let Some(loading) = &mut self.loading {
+            loading.retain(|note| !ids.contains(&note.id));
+        }
+    }
+
+    /// What shows of `request` before notifyd answers.
+    pub fn asked(&mut self, request: &Request) {
+        match request {
+            Request::Press { id, .. } | Request::Reply { id, .. } => self.gone(&[*id]),
+            Request::Clear { ids } => self.gone(ids),
+            Request::ClearAll => {
+                let ids = self.done();
+                self.gone(&ids);
+            }
+            Request::Seen => self.kept.iter_mut().for_each(|note| note.seen = true),
+            Request::Set { change: Change::Show { app, show } } => {
+                let asked = self.kept.iter_mut().filter(|note| note.group() == *app);
+                asked.for_each(|note| note.asks = false);
+                self.settings.apps.entry(app.clone()).or_default().show = Some(*show);
+                if *show != Show::Banner {
+                    let kept = &self.kept;
+                    self.banners.retain(|b| {
+                        kept.iter().all(|note| note.id != b.id || note.group() != *app)
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Counts `passed` off the banners' time, unless they are held.
+    pub fn pass(&mut self, passed: Duration) {
+        if !self.held.is_empty() {
+            return;
+        }
+        self.banners.retain_mut(|banner| match &mut banner.left {
+            None => true,
+            Some(left) => {
+                *left = left.saturating_sub(passed);
+                !left.is_zero()
+            }
+        });
+    }
+
+    /// Whether a banner's time runs.
+    fn counts(&self) -> bool {
+        self.held.is_empty()
+            && self.center().is_none()
+            && self.banners.iter().any(|b| b.left.is_some())
+    }
+
+    /// The pictures of `ids` that are not there nor asked for, of which no
+    /// more than [`PICTURES_MOST`] are held.
+    pub fn wanted(&mut self, ids: &[u64]) -> Vec<u64> {
+        let mut wanted = Vec::new();
+        for &id in ids.iter().take(PICTURES_MOST) {
+            let pictured = self.get(id).is_some_and(|note| note.picture.is_some());
+            if !pictured || self.pictures.contains_key(&id) {
+                continue;
+            }
+            self.asked.retain(|asked| self.pictures.contains_key(asked));
+            while self.asked.len() >= PICTURES_MOST {
+                self.pictures.remove(&self.asked.remove(0));
+            }
+            self.asked.push(id);
+            self.pictures.insert(id, None);
+            wanted.push(id);
+        }
+        wanted
+    }
+
+    /// Uses `connection`, and has `heard` told what comes of it.
+    fn link(&mut self, connection: OwnedFd, sender: Sender<NotesCommand>) -> io::Result<()> {
+        let mut client = Client::new(UnixStream::from(connection))?;
+        let writer = client.another()?;
+        let (requests, asked) = mpsc::channel::<Request>();
+        self.number += 1;
+        let number = self.number;
+        thread::Builder::new().name("notes-write".into()).spawn(move || {
+            for request in asked {
+                if let Err(why) = writer.ask(&request, &[]) {
+                    log::say(&format!("notifyd was not asked: {why}"));
+                    return;
+                }
+            }
+        })?;
+        let windows = self.windows.clone();
+        thread::Builder::new().name("notes-read".into()).spawn(move || {
+            loop {
+                match client.read(None) {
+                    Ok(Some(heard)) => {
+                        // Read here, as a disk may keep the reader waiting.
+                        if matches!(&heard.told, Told::QuietOver(_))
+                            || matches!(&heard.told, Told::Notification(note) if note.banner)
+                        {
+                            sender.send(NotesCommand::Seconds(banner_seconds(&windows)));
+                        }
+                        if !sender.send(NotesCommand::Heard(number, heard)) {
+                            return;
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(why) => {
+                        log::say(&format!("the connection to notifyd ended: {why}"));
+                        sender.send(NotesCommand::Ended(number));
+                        return;
+                    }
+                }
+            }
+        })?;
+        self.link = Some(requests);
+        self.loading = Some(Vec::new());
+        self.told_full = None;
+        for request in std::mem::take(&mut self.waiting) {
+            self.ask(request);
+        }
+        Ok(())
+    }
+
+    fn ask(&self, request: Request) {
+        if let Some(link) = &self.link {
+            // A connection that ended is asked for again by its reader.
+            let _ = link.send(request);
+        }
+    }
+
+    /// Asks what the person did, which waits for the next connection while
+    /// there is none: a reply that was written is not lost.
+    fn ask_or_wait(&mut self, request: Request) {
+        // What comes by then is not among what the person cleared.
+        let request = match request {
+            Request::ClearAll if self.link.is_none() => Request::Clear { ids: self.done() },
+            request => request,
+        };
+        self.asked(&request);
+        if self.link.is_some() {
+            self.ask(request);
+        } else if self.waiting.len() < WAITING_MOST {
+            self.waiting.push(request);
+        }
+    }
+
+    /// Those that "Clear all" clears: what is still under way stays.
+    fn done(&self) -> Vec<u64> {
+        self.kept.iter().filter(|note| note.progress.is_none()).map(|note| note.id).collect()
+    }
+
+    /// Lets the connection go, and asks for another after a while.
+    fn lost(&mut self, cx: &mut ModelCx<Notes>) {
+        self.link = None;
+        self.loading = None;
+        self.number += 1;
+        self.retry = (self.retry * 2).clamp(Duration::from_secs(1), RETRY_MOST);
+        self.retry_at = Some(cx.now().plus(self.retry));
+    }
+
+    fn told(&mut self, event: ShellEvent, cx: &mut ModelCx<Notes>) {
+        match event {
+            ShellEvent::Notifications(Some(handed)) => {
+                if let Some(connection) = handed.take()
+                    && let Err(why) = self.link(connection, cx.sender())
+                {
+                    log::say(&format!("the notifications are not followed: {why}"));
+                    self.lost(cx);
+                }
+            }
+            ShellEvent::Notifications(None) => self.lost(cx),
+            ShellEvent::Session(session) => {
+                self.front = session.front;
+                self.tell_full_screen();
+            }
+            ShellEvent::Windows(list) => {
+                let full = list.windows.iter().any(|window| {
+                    let shown = list
+                        .desktops
+                        .iter()
+                        .any(|d| Some(d.screen) == window.screen && d.shown == window.desktop);
+                    window.is(state::FULLSCREEN)
+                        && !window.is(state::MINIMIZED)
+                        && (shown || list.desktops.is_empty())
+                });
+                if full != self.full_screen {
+                    self.full_screen = full;
+                    if full {
+                        let critical = |b: &Banner| {
+                            self.get(b.id).is_some_and(|n| n.urgency == Urgency::Critical)
+                        };
+                        let kept: Vec<Banner> =
+                            self.banners.iter().copied().filter(critical).collect();
+                        self.banners = kept;
+                    }
+                    self.tell_full_screen();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Tells notifyd whether a window fills a screen, if it was told
+    /// otherwise and the person is at this session.
+    fn tell_full_screen(&mut self) {
+        let ready = self.link.is_some() && self.loading.is_none();
+        if self.front && ready && self.told_full != Some(self.full_screen) {
+            self.told_full = Some(self.full_screen);
+            self.ask(Request::FullScreen { on: self.full_screen });
+        }
+    }
+
+    /// The person has all before them.
+    fn see(&mut self) {
+        self.asked(&Request::Seen);
+        self.ask(Request::Seen);
+    }
+
+    fn fetch(&mut self, ids: &[u64]) {
+        for id in self.wanted(ids) {
+            self.ask(Request::Picture { id });
+        }
+    }
+}
+
+/// Puts `note` in front of `list`, in place of the one with its number.
+fn keep(list: &mut Vec<Notification>, note: Notification) {
+    list.retain(|old| old.id != note.id);
+    list.insert(0, note);
+    list.truncate(KEPT);
+}
+
+/// How long a banner shows whose sender did not say, for a person who set
+/// `setting` seconds, grown with their text size and their wish for more
+/// time.
+#[must_use]
+pub fn shown_for(setting: Option<u32>) -> Duration {
+    patient(setting.map_or(SHOWN.as_secs(), u64::from))
+}
+
+/// `seconds`, grown with the person's text size and their wish for more
+/// time.
+fn patient(seconds: u64) -> Duration {
+    let accessibility = system::accessibility();
+    let base = accessibility.timeout(Duration::from_secs(seconds));
+    base.mul_f64(accessibility.text_size().max(1.0))
+}
+
+/// Whether do not disturb is on.
+#[must_use]
+pub fn do_not_disturb<T: Component>(_cx: &mut Cx<T>) -> bool {
+    Shared::<Notes>::of_app().get().quiet()
+}
+
+/// Turns do not disturb on or off.
+pub fn set_do_not_disturb<T: Component>(cx: &mut Cx<T>, switch: Switch) {
+    let change = Change::DoNotDisturb(switch);
+    cx.send(&Shared::<Notes>::of_app(), NotesCommand::Ask(Request::Set { change }));
+}
+
+/// The choice about `app` as a request.
+#[must_use]
+pub fn choose(app: Group, show: Show) -> Request {
+    Request::Set { change: Change::Show { app, show } }
+}
+
+impl Model for Notes {
+    type Command = NotesCommand;
+
+    fn start(&self, cx: &mut ModelCx<Notes>) {
+        cx.run_next(NotesCommand::Begin);
+    }
+
+    fn run(&mut self, command: NotesCommand, cx: &mut ModelCx<Notes>) {
+        match command {
+            NotesCommand::Begin => {
+                self.retry_at = None;
+                if self.link.is_none() {
+                    cx.ask_shell(ShellRequest::Notifications);
+                }
+            }
+            NotesCommand::Told(event) => self.told(event, cx),
+            NotesCommand::Heard(number, heard) if number == self.number => {
+                self.retry = Duration::ZERO;
+                if let Told::Picture { id, .. } = heard.told
+                    && !heard.picture.is_empty()
+                    && self.pictures.contains_key(&id)
+                {
+                    let bytes = heard.picture;
+                    cx.spawn_blocking(
+                        move || {
+                            Image::decode_within(&bytes, PICTURE_SIDE, PICTURE_SIDE)
+                                .map(Portrait)
+                                .map_err(|why| why.to_string())
+                        },
+                        move |picture| NotesCommand::Picture(id, picture),
+                    );
+                    return;
+                }
+                let came = matches!(heard.told, Told::Notification(_));
+                let (says, wants) = self.hear(heard, shown_for(self.seconds));
+                // What comes into the open center is seen there.
+                if came && self.loading.is_none() && self.center().is_some() {
+                    self.see();
+                }
+                says.into_iter().for_each(|says| cx.ask_shell(says));
+                self.fetch(&wants);
+                self.tell_full_screen();
+            }
+            NotesCommand::Heard(..) => {}
+            NotesCommand::Seconds(seconds) => self.seconds = seconds,
+            NotesCommand::Ended(number) => {
+                if number == self.number {
+                    self.lost(cx);
+                }
+            }
+            NotesCommand::Ask(request) => self.ask_or_wait(request),
+            NotesCommand::Tick => {
+                let now = cx.now();
+                let passed = self.ticked.map_or(TICK, |then| now.since(then)).min(TICK);
+                self.ticked = Some(now);
+                self.pass(passed);
+            }
+            NotesCommand::Held(id, held) => {
+                self.held.retain(|other| *other != id);
+                if held {
+                    self.held.push(id);
+                }
+            }
+            NotesCommand::Away(id) => self.banners.retain(|banner| banner.id != id),
+            NotesCommand::CenterOpened(window) => {
+                self.center = Some(window);
+                self.banners.clear();
+                self.see();
+            }
+            NotesCommand::CenterClosed(window) => {
+                if self.center == Some(window) {
+                    self.center = None;
+                    self.closed = Some(cx.now());
+                }
+            }
+            NotesCommand::Want(ids) => self.fetch(&ids),
+            NotesCommand::Picture(id, picture) => match picture {
+                Ok(picture) => {
+                    if let Some(held) = self.pictures.get_mut(&id) {
+                        *held = Some(picture);
+                    }
+                }
+                Err(why) => log::say(&format!("a notification's picture: {why}")),
+            },
+        }
+        // A banner that went never says that the person left it.
+        self.held.retain(|id| self.banners.iter().any(|banner| banner.id == *id));
+        if !self.counts() {
+            self.ticked = None;
+        }
+    }
+
+    fn subscriptions(&self) -> Subscriptions<NotesCommand> {
+        subscriptions![
+            shell::events(NotesCommand::Told),
+            self.counts().then(|| every(TICK, |_| NotesCommand::Tick)),
+            self.retry_at.map(|due| at(due, |_| NotesCommand::Begin).in_background()),
+        ]
+    }
+}
+
+#[cfg(test)]
+mod tests;

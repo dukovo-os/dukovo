@@ -28,6 +28,11 @@ use crate::theme::{self, Theme};
 pub enum Icon {
     /// A sun: the screen's brightness.
     Brightness,
+    /// A speaker, crossed out while the sound is muted.
+    Speaker {
+        /// Whether the sound is muted.
+        muted: bool,
+    },
     /// A battery, with a bolt while the charger is plugged in.
     Battery {
         /// Whether the charger is plugged in.
@@ -78,6 +83,28 @@ const SUN_RAYS: [Stroke; 8] = [
 
 /// The width of the rays' strokes.
 const SUN_STROKE: f32 = 2.2;
+
+/// The speaker's magnet, a box in the icon's box, and its cone, two
+/// triangles that open from it.
+const SPEAKER_MAGNET: (f32, f32, f32, f32) = (3.0, 10.0, 6.0, 8.0);
+const SPEAKER_CONE: [[(f32, f32); 3]; 2] =
+    [[(9.0, 10.0), (15.0, 4.0), (15.0, 24.0)], [(9.0, 10.0), (15.0, 24.0), (9.0, 18.0)]];
+
+/// The two waves before the speaker, each of three strokes.
+const SPEAKER_WAVES: [Stroke; 6] = [
+    ((18.0, 10.5), (19.5, 14.0)),
+    ((19.5, 14.0), (18.0, 17.5)),
+    ((20.5, 10.5), (21.5, 7.0)),
+    ((21.5, 7.0), (24.5, 14.0)),
+    ((24.5, 14.0), (21.5, 21.0)),
+    ((21.5, 21.0), (20.5, 17.5)),
+];
+
+/// The stroke across the speaker that is muted.
+const SPEAKER_OFF: Stroke = ((5.0, 24.0), (25.0, 4.0));
+
+/// The widths of the waves' strokes and of the one across.
+const SPEAKER_STROKES: (f32, f32) = (1.8, 2.6);
 
 /// The width and the height of the battery icon's box, in points.
 pub const BATTERY_BOX: (i32, i32) = (34, 16);
@@ -205,6 +232,8 @@ pub fn spoken(level: &Level) -> String {
     let name = match level.icon {
         Icon::Touchpad { on } => return format!("Touchpad {}", if on { "on" } else { "off" }),
         Icon::Brightness => "Brightness",
+        Icon::Speaker { muted: true } => return "Muted".to_owned(),
+        Icon::Speaker { muted: false } => "Volume",
         Icon::Battery { charging: true } => "Charging",
         Icon::Battery { charging: false } => "On battery",
     };
@@ -305,6 +334,7 @@ fn draw_icon(canvas: &mut Canvas<'_>, sizes: &theme::Level, icon: Icon, at: Rect
     let scale = at.w as f32 / ICON_BOX;
     match icon {
         Icon::Brightness => draw_sun(canvas, sizes, at, scale),
+        Icon::Speaker { muted } => draw_speaker(canvas, sizes, at, scale, muted),
         Icon::Battery { charging } => {
             let (width, height) =
                 (scaled(BATTERY_BOX.0 as f32, scale), scaled(BATTERY_BOX.1 as f32, scale));
@@ -330,6 +360,29 @@ fn draw_sun(canvas: &mut Canvas<'_>, sizes: &theme::Level, at: Rect, scale: f32)
     let rays: Vec<Line> =
         SUN_RAYS.iter().map(|&(from, to)| Line { from: point(from), to: point(to) }).collect();
     canvas.stroke(&rays, SUN_STROKE * scale, sizes.sun);
+}
+
+/// The speaker: its magnet and cone and, before them, its waves, or a
+/// stroke across all of it while the sound is muted.
+fn draw_speaker(canvas: &mut Canvas<'_>, sizes: &theme::Level, at: Rect, scale: f32, muted: bool) {
+    let (x, y, w, h) = SPEAKER_MAGNET;
+    let magnet = Rect::new(
+        at.x + scaled(x, scale),
+        at.y + scaled(y, scale),
+        scaled(w, scale),
+        scaled(h, scale),
+    );
+    canvas.round(magnet, all_round(0), |_| sizes.icon_line);
+    let point = |(x, y): (f32, f32)| (at.x as f32 + x * scale, at.y as f32 + y * scale);
+    for triangle in SPEAKER_CONE {
+        canvas.shape(&triangle.map(point), sizes.icon_line);
+    }
+    let line = |(from, to): Stroke| Line { from: point(from), to: point(to) };
+    if muted {
+        canvas.stroke(&[line(SPEAKER_OFF)], SPEAKER_STROKES.1 * scale, sizes.off);
+    } else {
+        canvas.stroke(&SPEAKER_WAVES.map(line), SPEAKER_STROKES.0 * scale, sizes.icon_line);
+    }
 }
 
 /// The touchpad: the pad's outline, the line that sets the buttons off
@@ -505,6 +558,22 @@ mod tests {
         let crossed =
             (20..48).any(|x| (17..45).any(|y| pixel(&pixels, rect, x, y) == rgb(0xe2_6848)));
         assert!(!crossed);
+    }
+
+    #[test]
+    fn a_muted_speaker_is_crossed_out_and_has_no_waves() {
+        let theme = Theme::basic();
+        let crossed = |muted| {
+            let level = Level { icon: Icon::Speaker { muted }, shows: Shows::Percent(0) };
+            let (pixels, rect) = drawn(&theme, &level);
+            (20..48).any(|x| (17..45).any(|y| pixel(&pixels, rect, x, y) == rgb(0xe2_6848)))
+        };
+        assert!(crossed(true) && !crossed(false));
+        let say = |muted, percent| {
+            let icon = Icon::Speaker { muted };
+            spoken(&Level { icon, shows: Shows::Percent(percent) })
+        };
+        assert_eq!((say(false, 40), say(true, 0)), ("Volume 40 percent".into(), "Muted".into()));
     }
 
     #[test]

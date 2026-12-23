@@ -179,6 +179,18 @@ and lazygit of the catalog copy this way (ADR 0892): what is copied in
 them is pasted anywhere in the desktop, and what was copied elsewhere
 is pasted into them with *Ctrl+V*, as typed.
 
+# THE TASKBAR
+
+A program says how far it is with *ESC ] 9 ; 4 ;* _state_ *;* _percent_
+*ST*, or ended by *BEL*, and the window's button on the taskbar shows it
+(*desktopd*(8)). _state_ is 0 for none, 1 for going on, 2 for failed, 3
+for busy, with how far not known, and 4 for paused. _percent_ is from 0
+to 100; a failure or a pause without one is of what was done. The button
+shows what the tab in front says, or else what another tab says.
+
+A bell in any tab, while the window has not the keyboard, has the button
+ask for the person until the window has it.
+
 # SCREEN READER
 
 terminal says what its windows hold to the desktop's screen reader

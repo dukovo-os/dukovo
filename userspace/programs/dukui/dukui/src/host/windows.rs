@@ -35,6 +35,7 @@ use super::power::ChargeWatch;
 use super::saving::{Returning, Saving};
 use super::service::Service;
 use super::session::Session;
+use super::taskbar;
 use super::{AppHost, Common, WindowHost, lock};
 use crate::context;
 use crate::ids::InstanceId;
@@ -167,6 +168,7 @@ impl<P: Platform> AppHost<P> {
         Ok(AppHost {
             app,
             windows: Vec::new(),
+            told_taskbar: taskbar::Told::default(),
             options,
             own: None,
             desktop: None,
@@ -403,6 +405,7 @@ impl<P: Platform> AppHost<P> {
         }
         self.answer_launches();
         self.hear_service();
+        self.hear_notifications();
         if self.charge.turn(woke) {
             self.tell_charge();
         }
@@ -422,6 +425,7 @@ impl<P: Platform> AppHost<P> {
         self.app.runtime.turn_stored(now);
         self.show_notices();
         self.follow_frames();
+        self.tell_taskbar();
         for window in &mut self.windows {
             window.enter();
             window.end_turn(&mut self.app, now);
@@ -933,15 +937,18 @@ impl WindowHost {
     /// full screen. Of two panes that each say
     /// it, the one with the focus is heard, so it is told again when the
     /// focus moves too. The `first` time follows how the window opened.
-    /// Its taskbar progress is kept for the taskbar of Phase 25.
     pub(super) fn apply_mods<P: Platform>(&mut self, app: &mut Common<P>, first: bool) {
         let Some(view) = &self.view else { return };
         let mods = window_mods(view, self.tree.focus());
         let retitle = mods.title != self.mods.title;
+        let progressed = mods.progress != self.mods.progress;
         let hints = Hints { edited: mods.edited, ..self.hints };
         let full = mods.full_screen.as_ref().map(|(full, _)| *full);
         self.mods = mods;
         self.tell_title_and_hints(app, retitle, hints);
+        if progressed {
+            taskbar::said(app.platform.set_progress(self.id, self.mods.progress));
+        }
         self.tell_place(app);
         let Some(full) = full else { return };
         if first {

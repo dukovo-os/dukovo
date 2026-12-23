@@ -6,7 +6,7 @@
 //! desktopd shows a whole desktop.
 
 use display_pattern::pattern;
-use input::abi::{KEY_D, KEY_LEFT, KEY_RIGHT};
+use input::abi::{KEY_D, KEY_F4, KEY_LEFT, KEY_RIGHT};
 use window_protocols::shell::EVERY_DESKTOP;
 use window_test::Client;
 use window_test::panels::{Ink, Layer, Paper, PictureFile};
@@ -131,6 +131,27 @@ fn a_desktop_shows_its_own_picture_and_the_others_the_one_of_every_desktop() {
     papers(&desk, &mut world, 4);
     chord(&mut world, &SUPER_CTRL, KEY_RIGHT);
     shows_paper(&mut world, 4);
+}
+
+#[test]
+fn a_desktop_s_own_picture_goes_with_it_in_the_row() {
+    let mut world = World::one_screen();
+    let desk = Desk::on(&mut world);
+    papers(&desk, &mut world, 1);
+    chord(&mut world, &SUPER_CTRL, KEY_D);
+    desk.does(&mut world, |client| client.paper(0, 1, Paper::of(SCREEN, 2)));
+    shows_paper(&mut world, 2);
+    // Another between the first and that one.
+    chord(&mut world, &SUPER_CTRL, KEY_LEFT);
+    chord(&mut world, &SUPER_CTRL, KEY_D);
+    shows_paper(&mut world, 1);
+    chord(&mut world, &SUPER_CTRL, KEY_RIGHT);
+    shows_paper(&mut world, 2);
+    // It closes, and its picture goes with it.
+    chord(&mut world, &SUPER_CTRL, KEY_F4);
+    shows_paper(&mut world, 1);
+    chord(&mut world, &SUPER_CTRL, KEY_D);
+    shows_paper(&mut world, 1);
 }
 
 #[test]

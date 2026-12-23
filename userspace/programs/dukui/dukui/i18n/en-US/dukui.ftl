@@ -444,6 +444,9 @@ dukui-quit-stop = Stop
 # web address.
 dukui-notification-client = At { $client }'s client's request
 dukui-notification-page = At { $site }'s request
+# The words in a notification's empty reply field, unless the app names its
+# own.
+dukui-notification-reply = Reply
 
 ## Signing in
 

@@ -25,15 +25,28 @@ use smithay::wayland::compositor::with_states;
 use smithay::wayland::seat::WaylandFocus;
 use smithay::wayland::shell::xdg::XdgToplevelSurfaceData;
 use window_frame::theme::Scheme;
-use window_frame::{Canvas, Colour, Rect, Shape, Zoom};
+use window_frame::{Canvas, Colour, Layout, Rect, Shape, Zoom};
 
-use super::{Framed, Windows};
+use super::{Framed, Windows, stuck};
 use crate::picture::Picture;
 
 /// How many points apart the stripes of the hatch that veils a window's
 /// content in high contrast are, and how wide each black stripe is.
 const HATCH_EVERY: i32 = 8;
 const HATCH_STRIPE: i32 = 2;
+
+/// What lies over a window's content.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Veil {
+    /// Nothing.
+    None,
+    /// A modal dialog of the window shows.
+    Dim,
+    /// One shows, in high contrast.
+    Hatch,
+    /// The window's program does not answer.
+    Stuck,
+}
 
 /// Whether the program of `window` asked for it to be a modal dialog. It
 /// is one only while it has a parent.
@@ -51,29 +64,45 @@ impl Framed {
         self.layout.shape == Shape::Attached
     }
 
-    /// The veil over the window's content while a modal dialog of the
-    /// window shows: what the renderer knows it by, with the hatch that
-    /// it is in high contrast, or with none for a dim.
+    /// The veil over the window's content: what the renderer knows it by,
+    /// with its picture, or with none for a modal dialog's dim.
     pub fn veil(&self) -> Option<(&Id, Option<&Picture>)> {
-        self.veiled.then_some((&self.veil, self.hatch.as_ref()))
+        (self.veiled != Veil::None).then_some((&self.veil, self.veil_picture.as_ref()))
     }
 
-    /// Veils the window's content, or takes the veil away, for `on`: a
-    /// hatch for `hatched`, drawn for the frame's zoom and layout, and a
-    /// dim otherwise. Returns whether that changed what shows.
-    pub(super) fn veil_with(&mut self, on: bool, hatched: bool) -> bool {
-        let changed = self.veiled != on;
-        self.veiled = on;
-        if !(on && hatched) {
-            return self.hatch.take().is_some() || changed;
+    /// Has `veil` lie over the window's content, drawn for the frame's zoom
+    /// and layout if it is a picture. Returns whether that changed what
+    /// shows.
+    pub(super) fn veil_with(&mut self, veil: Veil) -> bool {
+        let changed = core::mem::replace(&mut self.veiled, veil) != veil;
+        let (zoom, layout) = (self.zoom, self.drawn);
+        let rect = match veil {
+            Veil::None | Veil::Dim => {
+                self.veil_picture = None;
+                return changed;
+            }
+            Veil::Hatch => layout.content,
+            Veil::Stuck => around(&layout),
+        };
+        if !changed && self.veil_picture.as_ref().is_some_and(|shown| shown.is_of(zoom, rect)) {
+            return false;
         }
-        let (zoom, rect) = (self.zoom, self.drawn.content);
-        if self.hatch.as_ref().is_some_and(|hatch| hatch.is_of(zoom, rect)) {
-            return changed;
-        }
-        self.hatch.get_or_insert_default().draw(zoom, rect, |canvas| hatch(canvas, rect, zoom));
+        self.veil_picture.get_or_insert_default().draw(zoom, rect, |canvas| match veil {
+            Veil::Hatch => hatch(canvas, rect, zoom),
+            _ => stuck::dim(canvas, &layout),
+        });
         true
     }
+}
+
+/// The rectangle around what a window's program draws of it.
+fn around(layout: &Layout) -> Rect {
+    let content = layout.content;
+    let Some(region) = layout.region else { return content };
+    let (x, y) = (content.x.min(region.x), content.y.min(region.y));
+    let (right, bottom) =
+        (content.right().max(region.right()), content.bottom().max(region.bottom()));
+    Rect::new(x, y, right - x, bottom - y)
 }
 
 /// Draws over `rect` the hatch that veils a window's content in high
@@ -171,7 +200,7 @@ impl Windows {
 
     /// The first of the windows that `window` is a dialog of, and is a
     /// dialog of, and so on.
-    fn root(&self, window: &Window) -> Window {
+    pub(super) fn root(&self, window: &Window) -> Window {
         let mut root = window.clone();
         while let Some(parent) = self.parent(&root) {
             root = parent.clone();
@@ -310,14 +339,20 @@ impl Windows {
 
     /// Settles the veil over each window's content: one shows while a
     /// modal dialog attached to the window shows, a hatch in high
-    /// contrast. Returns whether any changed.
+    /// contrast, and another while its program does not answer. Returns
+    /// whether any changed.
     pub(super) fn settle_veils(&mut self) -> bool {
         let hatched = self.dress.scheme == Scheme::HighContrast;
         let blocked: Vec<bool> =
             self.framed.iter().map(|framed| self.blocked(&framed.window)).collect();
         let mut changed = false;
         for (framed, blocked) in self.framed.iter_mut().zip(blocked) {
-            changed |= framed.veil_with(blocked, hatched);
+            changed |= framed.veil_with(match (blocked, hatched) {
+                (true, true) => Veil::Hatch,
+                (true, false) => Veil::Dim,
+                (false, _) if framed.stuck => Veil::Stuck,
+                (false, _) => Veil::None,
+            });
         }
         changed
     }

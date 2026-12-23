@@ -37,7 +37,7 @@ use crate::access::Described;
 use crate::clients::{self, Peer, Serves};
 use crate::shell::{Shell, app_of};
 use crate::shell_protocol::surfaces::Surfaces;
-use crate::windows::zones::{Fills, Level, Side, Zone};
+use crate::windows::zones::{Fills, Level, Place, Side, Zone};
 use crate::windows::{Framed, Windows};
 use display::loan::reader::{Rows, Screen, Shape, Speech, TEXT_MAX};
 use reading::tree::{Say, Update};
@@ -150,6 +150,9 @@ pub fn zone_name(zone: Zone) -> &'static str {
         Zone::Quarter(Side::Right, Level::Upper) => "top right quarter",
         Zone::Quarter(Side::Left, Level::Lower) => "bottom left quarter",
         Zone::Quarter(Side::Right, Level::Lower) => "bottom right quarter",
+        Zone::Third(Place::Left) => "left third",
+        Zone::Third(Place::Middle) => "middle third",
+        Zone::Third(Place::Right) => "right third",
     }
 }
 
@@ -324,6 +327,14 @@ impl Reader {
     pub fn did(&mut self, words: &str) {
         if self.listens() {
             self.did.push(words.to_owned());
+        }
+    }
+
+    /// `words` are said at once, in place of what waits to be, if a reader
+    /// listens.
+    pub fn say_now(&mut self, words: &str) {
+        if self.listens() {
+            self.say(Speech::Now(words.to_owned()));
         }
     }
 
@@ -520,7 +531,7 @@ impl Reader {
         // that the numbers follow the order the windows came in.
         for framed in all.iter().rev() {
             let Some(toplevel) = framed.window.toplevel() else { continue };
-            let (title, program) = (framed.title().to_owned(), app_of(toplevel));
+            let (title, program) = (framed.title_shown().into_owned(), app_of(toplevel));
             let shape = shape_of(windows, framed);
             let kind = match clients::kind_of(toplevel.wl_surface()) {
                 Some(clients::Kind::App(_)) => Kind::App,

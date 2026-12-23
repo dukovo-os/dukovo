@@ -34,10 +34,22 @@ pub enum Own {
     Rim,
     /// Lock, whose drawing is for a dark frame: the system's own has a dark bow.
     Lock,
+    /// The bell of the notifications.
+    Bell,
+    /// The moon that the bell is while do not disturb is on.
+    Moon,
+    /// The moon of the tile that turns do not disturb on.
+    Quiet,
+    /// The night light's sun.
+    Night,
+    /// The dark theme's disc, half light and half dark.
+    Dark,
+    /// Two windows, for what lays them side by side.
+    Layouts,
 }
 
 impl Own {
-    const ALL: [Own; 10] = [
+    const ALL: [Own; 16] = [
         Own::Orb,
         Own::OrbLit,
         Own::OrbSmall,
@@ -48,6 +60,12 @@ impl Own {
         Own::Person,
         Own::Rim,
         Own::Lock,
+        Own::Bell,
+        Own::Moon,
+        Own::Quiet,
+        Own::Night,
+        Own::Dark,
+        Own::Layouts,
     ];
 
     fn drawing(self) -> &'static [u8] {
@@ -61,6 +79,12 @@ impl Own {
             Own::Person => include_bytes!("../icons/person.svg"),
             Own::Rim => include_bytes!("../icons/rim.svg"),
             Own::Lock => include_bytes!("../icons/lock.svg"),
+            Own::Bell => include_bytes!("../icons/bell.svg"),
+            Own::Moon => include_bytes!("../icons/moon.svg"),
+            Own::Quiet => include_bytes!("../icons/quiet.svg"),
+            Own::Night => include_bytes!("../icons/night.svg"),
+            Own::Dark => include_bytes!("../icons/dark.svg"),
+            Own::Layouts => include_bytes!("../icons/layouts.svg"),
         }
     }
 
@@ -70,7 +94,7 @@ impl Own {
         match self {
             Own::Orb | Own::OrbLit => 34.0,
             Own::Person | Own::Rim => 32.0,
-            Own::OrbSmall => 20.0,
+            Own::OrbSmall | Own::Quiet | Own::Night | Own::Dark => 20.0,
             _ => 16.0,
         }
     }

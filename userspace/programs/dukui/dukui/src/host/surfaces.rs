@@ -291,6 +291,8 @@ pub(super) struct Surfaces {
     /// events were last handled: unless another of them has it once they
     /// are, it left the app.
     keyboard_leaving: bool,
+    /// It left the app, and has not come back.
+    keyboard_away: bool,
     /// The surfaces dismissed whose widgets still answer them, by the
     /// widget's serial and the version: they stay closed until the widget
     /// answers another.
@@ -326,6 +328,12 @@ impl Surfaces {
     /// Whether the window or a surface of its has the keyboard.
     pub(super) fn has_keyboard(&self) -> bool {
         self.keyboard.is_some()
+    }
+
+    /// Whether the keyboard left the window and its surfaces, and did not
+    /// come back.
+    pub(super) fn keyboard_away(&self) -> bool {
+        self.keyboard_away
     }
 
     /// The layer at place `index`, if it is open.
@@ -931,6 +939,8 @@ impl WindowHost {
     pub(super) fn keyboard_settled<P: Platform>(&mut self, app: &mut Common<P>) {
         if std::mem::take(&mut self.surfaces.keyboard_leaving) && self.surfaces.keyboard.is_none() {
             self.keyboard_left(app);
+            self.surfaces.keyboard_away = true;
+            self.tell_focus_within(app);
         }
     }
 
@@ -957,6 +967,8 @@ impl WindowHost {
                 // widget for it: only once none has it did it leave.
                 if focused {
                     self.surfaces.keyboard = Some(window);
+                    self.surfaces.keyboard_away = false;
+                    self.tell_focus_within(app);
                 } else if self.surfaces.keyboard.is_none_or(|had| had == window) {
                     self.surfaces.keyboard = None;
                     self.surfaces.keyboard_leaving = true;
@@ -1772,7 +1784,10 @@ impl AnyWidget for LayerWidget {
     }
 
     fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
-        let window = room.fit(room.max);
+        // A panel that is as high as its view is measured without a height,
+        // to which what opens over it adds nothing.
+        let height = if room.max.height.is_finite() { room.max.height } else { 0.0 };
+        let window = room.fit(Size::new(room.max.width, height));
         if cx.len() == 0 {
             return window;
         }

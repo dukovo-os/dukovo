@@ -32,6 +32,8 @@ pub enum Side {
     Tile,
     /// Beside an app's details.
     Large,
+    /// On the desktop, at this many points.
+    Desktop(u16),
 }
 
 impl Side {
@@ -42,6 +44,7 @@ impl Side {
             Side::Bar => 26.0,
             Side::Tile => 34.0,
             Side::Large => 72.0,
+            Side::Desktop(points) => points as f64,
         }
     }
 }
@@ -207,8 +210,8 @@ impl Icons {
             if held.is_none() || other {
                 // What was drawn at another scale shows until it is anew.
                 let mut sides = vec![Side::Bar, Side::Tile];
-                let large = held.as_ref().is_some_and(|h| h.drawn.contains_key(&Side::Large));
-                sides.extend(large.then_some(Side::Large));
+                let others = held.iter().flat_map(|held| held.drawn.keys().copied());
+                sides.extend(others.filter(|side| !matches!(side, Side::Bar | Side::Tile)));
                 wanted.push((id.clone(), file.clone(), sides));
             }
             let held = held.unwrap_or_else(|| Held { file, drawn: HashMap::new() });
@@ -229,6 +232,17 @@ impl Icons {
         (!work.wanted.is_empty()).then_some(work)
     }
 
+    /// What is to be drawn for the apps `ids` to stand on the desktop at
+    /// `side`, if it was not yet.
+    #[must_use]
+    pub fn stand(&self, ids: &[String], side: Side, bundled: &Path) -> Option<Work> {
+        let wanted = ids.iter().filter_map(|id| {
+            let held = self.held.get(id).filter(|held| !held.drawn.contains_key(&side))?;
+            Some((id.clone(), held.file.clone(), vec![side]))
+        });
+        self.work(wanted.collect(), bundled)
+    }
+
     /// Takes in what was drawn. What was drawn for a scale that is no more
     /// is dropped: the icons are being drawn again.
     pub fn made(&mut self, made: &Made) {
@@ -237,6 +251,10 @@ impl Icons {
         }
         for (id, side, icon) in &*made.icons {
             if let Some(held) = self.held.get_mut(id) {
+                // The desktop has one size at a time.
+                if matches!(side, Side::Desktop(_)) {
+                    held.drawn.retain(|other, _| !matches!(other, Side::Desktop(_)));
+                }
                 held.drawn.insert(*side, icon.clone());
             }
         }
@@ -247,7 +265,7 @@ impl Icons {
     #[must_use]
     pub fn get(&self, id: &str, side: Side) -> Option<&Icon> {
         let drawn = &self.held.get(id)?.drawn;
-        [side, Side::Tile, Side::Bar].iter().find_map(|side| drawn.get(side))
+        [side, Side::Large, Side::Tile, Side::Bar].iter().find_map(|side| drawn.get(side))
     }
 
     /// The color the button of the app `id` glows in.

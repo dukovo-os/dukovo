@@ -88,6 +88,9 @@ comes from its sealed bundle, and the system's from the file here.
   bundle runs the same program with. An app that is started again after an
   update starts without the task.
 - *terminal* opens a terminal window, which closes as the program ends.
+- The system's own may be started in a folder, as a stick's *Open* starts
+  the terminal in it. It is entered with the person's own rights; where
+  they may not enter it, the program starts in their home folder.
 - The system's own may also be started as the administrator, through
   *elevate*(8), once the secure screen has a password.
 
@@ -101,8 +104,12 @@ what reads the folder names it and says why. At most 64 files of at most
 
 The image has *terminal*(1) as _terminal_, the manual as _help_, and,
 unlisted, the system's log as _logs_, the network cards as _network_ and
-the disks as _disks_. Only _help_ has a task, _desktop_, which opens
-*desktop*(1) for its keys.
+the disks as _disks_ and what waits to be updated as _updates_. _help_ has
+the task _desktop_, which opens *desktop*(1) for its keys, _terminal_ has
+_window_ and _administrator_, and _updates_ has _restart_, _tonight_ and
+_apps_, which the buttons of the notification of *updated*(8) start as the
+administrator. The desktop starts a system program's task _administrator_ as
+the administrator, for a person who is one.
 
 ```
 id = "logs"

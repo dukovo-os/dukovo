@@ -256,6 +256,7 @@ mod tests {
             read_only: false,
             label: None,
             owner: None,
+            unwritten: false,
         }
     }
 

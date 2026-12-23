@@ -35,6 +35,7 @@ const GAP: i32 = 10;
 /// A notification of the person's `backup`, titled `title`.
 pub(super) fn notice(title: &str) -> Notice {
     Notice {
+        id: None,
         from: "backup".into(),
         title: title.into(),
         body: BODY.into(),
@@ -143,6 +144,7 @@ fn a_low_battery_is_warned_of_and_a_very_low_one_stays() {
     world.desktop.battery_low(now, 10, Some(25 * 60));
     world.settle();
     let low = Notice {
+        id: None,
         from: "System".into(),
         title: "Battery low: 10%".into(),
         body: "About 25 minutes left. Plug in soon.".into(),
@@ -172,6 +174,7 @@ fn an_almost_empty_battery_is_told_of_until_the_charger_is_plugged_in() {
     world.desktop.battery_critical(now, 3, Rest::ShutDown, 60);
     world.settle();
     let notice = Notice {
+        id: None,
         from: "System".into(),
         title: "Battery almost empty: 3%".into(),
         body: "This computer shuts down in 60 seconds. Plug it in to go on working.".into(),
@@ -308,7 +311,7 @@ fn a_critical_one_that_waits_is_the_first_to_show() {
 }
 
 #[test]
-fn the_person_says_the_corner_and_the_time_and_do_not_disturb_shows_critical_ones_alone() {
+fn the_person_says_the_corner_and_the_time() {
     let mut world = World::one_screen();
     set(&mut world, r#"{"notifications": {"position": "bottom-left", "timeout_seconds": 10}}"#);
     let plain = notice("Backup finished");
@@ -337,24 +340,6 @@ fn the_person_says_the_corner_and_the_time_and_do_not_disturb_shows_critical_one
         world.settle();
         assert!(bare(&mut world, at), "{corner}");
     }
-    // One that shows goes when the person asks not to be disturbed, a
-    // critical one stays, and of those that come only critical ones
-    // show.
-    let critical = Notice { critical: true, ..notice("The drive is full") };
-    notify(&mut world, critical.clone());
-    notify(&mut world, plain.clone());
-    shows_notice(&mut world, &plain, TOP_RIGHT);
-    set(&mut world, r#"{"notifications": {"do_not_disturb": true}}"#);
-    shows_notice(&mut world, &critical, TOP_RIGHT);
-    notify(&mut world, plain.clone());
-    let under = (TOP_RIGHT.0, TOP_RIGHT.1 + high + GAP);
-    assert!(bare(&mut world, under));
-    notify(&mut world, Notice { title: "Second".into(), ..critical.clone() });
-    shows_notice(&mut world, &critical, under);
-    // Asked to be disturbed again, plain ones show again.
-    set(&mut world, "{}");
-    notify(&mut world, plain.clone());
-    shows_notice(&mut world, &plain, TOP_RIGHT);
 }
 
 #[test]

@@ -330,8 +330,8 @@ impl Sessions {
             How::Person => Launches::Behind,
         };
         let serial = self.next_number();
-        let (launcher, task) = (start.launcher.clone(), start.task.clone());
-        self.says.push(Says::Launch { serial, launcher, task, how });
+        let Start { launcher, task, folder, .. } = start.clone();
+        self.says.push(Says::Launch { serial, launcher, task, folder, how });
         serial
     }
 
