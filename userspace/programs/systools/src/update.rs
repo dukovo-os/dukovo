@@ -591,6 +591,8 @@ fn apply(yes: bool, only: Option<&str>, then: Then) -> Result<i32, Fail> {
         println!("update: the apps were not updated: {}", why.message);
     }
     match then {
+        // The apps it told of may be done.
+        Then::Nothing if last::is_root() => wake_updated(),
         Then::Nothing => {}
         _ if !staged_before() => println!("update: nothing needs a restart"),
         // Every app is asked to save first, as for any restart.
@@ -864,7 +866,7 @@ pub fn updated(args: &mut Args) -> Result<i32, Fail> {
     let wake = Wake::on_each(&[&RELOAD]).map_err(|err| util::failed(&"a pipe", err))?;
     let _ = signal::catch(libc::SIGHUP, &RELOAD, 0);
     if let Ok(running) = place::root().and_then(|root| stage::running_version(&root)) {
-        notice::started(&format!("Dukovo {running}"));
+        notice::started(&format!("Dukovo {running}"), tonight::is_wanted());
     }
     if !once {
         pause(&wake, FIRST);
@@ -910,18 +912,21 @@ pub fn updated(args: &mut Args) -> Result<i32, Fail> {
 }
 
 /// Restarts into the staged update, unless a pause or a withdrawal since
-/// the stage stops that.
+/// the stage stops that, or it was unstaged. It is tonight's restart too,
+/// if one was asked for, so that the machine does not restart twice.
 fn restart_into_staged(settings: &Settings) {
+    tonight::forget();
     match staged_since(settings) {
         Some(Since::Withdrawn { version, reason }) => unstage_withdrawn(&version, &reason),
         Some(Since::Held { version, why }) => tell(&format!(
             "the waves of Dukovo {version} are held: {why}; the restart into it waits"
         )),
-        None => {
-            if let Err(why) = power::request("reboot") {
-                println!("updated: cannot ask Spark to restart: {}", why.message);
-            }
-        }
+        None if !staged_before() => println!("updated: nothing is staged: no restart"),
+        None => match power::request("reboot") {
+            // Nothing is checked or asked while the machine goes down.
+            Ok(_) => std::thread::sleep(FIRST),
+            Err(why) => println!("updated: cannot ask Spark to restart: {}", why.message),
+        },
     }
 }
 
@@ -938,12 +943,9 @@ fn pause(wake: &Wake, time: Duration) -> bool {
         let settings = Settings::load().unwrap_or_default();
         let wait = match tonight::next(settings.restart.as_deref()) {
             Some(tonight::Due::Now) => {
-                tonight::forget();
+                println!("updated: restarting into the update, as asked for tonight");
                 notice::withdraw();
-                if staged_before() {
-                    println!("updated: restarting into the update, as asked for tonight");
-                    restart_into_staged(&settings);
-                }
+                restart_into_staged(&settings);
                 left
             }
             Some(tonight::Due::In(wait)) => wait.min(left),
@@ -1031,6 +1033,13 @@ fn staged_before() -> bool {
     place::root()
         .and_then(|root| place::state(&root))
         .is_ok_and(|(_, state)| state.trying.is_some())
+}
+
+/// The release of the update staged before, if one waits to be tried.
+fn staged_release() -> Option<String> {
+    let root = place::root().ok()?;
+    let (_, state) = place::state(&root).ok()?;
+    Some(root.about(state.trying?)?.version)
 }
 
 /// Unstages the withdrawn release `version`, and says so.
@@ -1149,7 +1158,13 @@ fn round(settings: &Settings) -> bool {
         advisories::gather(later.later.iter().any(|entry| reminder::is_app(&entry.item)))
     };
     let put_off = PutOff { later: &later, advice: &advice, now_ms: util::now_ns() / 1_000_000 };
-    let mut waiting = Waiting { metered: waits(settings, metered), ..Waiting::default() };
+    // What is not looked at below waits as it did.
+    let mut waiting = Waiting {
+        metered: waits(settings, metered),
+        system_unseen: true,
+        apps_unseen: true,
+        ..Waiting::default()
+    };
     if !staged {
         staged = system_round(settings, metered, &put_off, &mut waiting);
     }
@@ -1157,7 +1172,7 @@ fn round(settings: &Settings) -> bool {
     apps_round(settings, metered, &put_off, &mut waiting);
     // While the notification says that tonight is chosen, it stays.
     if !tonight::is_wanted() {
-        notice::tell(&waiting);
+        notice::tell(waiting);
     }
     keep_last();
     staged
@@ -1308,11 +1323,15 @@ fn system_round(
         return match stage_offered(Part::Either) {
             Ok(Some(Staged { what, .. })) => {
                 println!("updated: {what} is staged: it starts at the next restart");
-                waiting.system = Some(what);
+                let set = what.strip_prefix("firmware ").map(|set| format!("Firmware {set}"));
+                waiting.system = Some(set.unwrap_or(what));
                 waiting.staged = true;
                 true
             }
-            Ok(None) => false,
+            Ok(None) => {
+                waiting.system_unseen = false;
+                false
+            }
             Err(why) => {
                 tell(&format!("the update could not be staged: {}", why.message));
                 tell_alertd(&not_staged_alert(&why.message));
@@ -1325,17 +1344,23 @@ fn system_round(
         let mut client = online::Client::connect(settings.clone())?;
         online::plan(&mut client, &running, None)
     });
+    waiting.system_unseen = plan.is_err();
     let system = match plan {
         Ok(Plan::Update { offered, .. }) => Some(offered),
         _ => None,
     };
-    let firmware = || firmware_offer().ok().and_then(|offer| offer.take);
+    let firmware = || {
+        let offer = firmware_offer();
+        waiting.system_unseen |= offer.is_err();
+        offer.ok()?.take
+    };
     match to_tell(system, firmware, put_off) {
         Some(Told::System(offered)) => {
             if choice == Choice::Download {
                 let _ = sysupdate::check(None, true);
             }
             println!("updated: {}", system_notice(&offered, choice));
+            waiting.staged = staged_release().as_ref() == Some(&offered);
             waiting.system = Some(format!("Dukovo {offered}"));
         }
         Some(Told::Firmware(set)) => {
@@ -1398,6 +1423,10 @@ fn apps_round(settings: &Settings, metered: bool, put_off: &PutOff<'_>, waiting:
     let text = String::from_utf8_lossy(&output.stdout);
     let summary = text.lines().last().unwrap_or_default().to_string();
     println!("updated: apps: {summary}");
+    // Its last line names each catalog that could not be read. While the
+    // update server is reached, one that is not is that catalog's trouble.
+    let unread = !output.status.success() || waiting.system_unseen && summary.contains("; ");
+    waiting.apps_unseen = unread;
     if !takes && let Some((summary, apps)) = apps_to_tell(&text, put_off) {
         println!("updated: {}", apps_notice(&summary, waiting.metered));
         waiting.apps = apps;

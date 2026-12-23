@@ -43,31 +43,30 @@ pub(super) enum Due {
 /// app updates then any more. The wait is an hour at most, so that a
 /// changed restart time is seen.
 fn due(asked: u64, window: Window, now: u64, sod: &dyn Fn(u64) -> u32) -> Due {
-    let at = sod(asked);
-    let late = window.contains(at) && !window.may_start(at);
-    let first = asked + window.ends_in(at) + if late { DAY } else { 0 };
-    let left = if now < first {
-        first - now
-    } else {
-        let next = window.ends_in(sod(now));
-        if DAY - next < LAST {
-            return Due::Now;
-        }
-        next
-    };
-    Due::In(Duration::from_secs(left).min(NAP_MOST))
+    let next = window.ends_in(sod(now));
+    let since_end = DAY - next;
+    // Asked later than now is asked before the clock was set back.
+    let in_time = asked > now || asked + LAST < now.saturating_sub(since_end);
+    if since_end < LAST && in_time {
+        return Due::Now;
+    }
+    Due::In(Duration::from_secs(next).min(NAP_MOST))
 }
 
 fn now() -> u64 {
     util::now_ns() / 1_000_000_000
 }
 
-/// Keeps that a restart is wanted tonight.
+/// Keeps that a restart is wanted tonight. Asked again, it is the night of
+/// the first time, which the person was told.
 ///
 /// # Errors
 ///
 /// If the file cannot be written.
 pub(super) fn want() -> Result<(), Fail> {
+    if is_wanted() {
+        return Ok(());
+    }
     let file = Path::new(FILE);
     file.parent()
         .map_or(Ok(()), std::fs::create_dir_all)
@@ -91,9 +90,7 @@ pub(super) fn is_wanted() -> bool {
 /// of the settings.
 pub(super) fn next(restart: Option<&str>) -> Option<Due> {
     let sod = crate::bundles::tonight::local_second_of_day;
-    // A clock set back since it was asked does not put it off.
-    let asked = wanted()?.min(now());
-    Some(due(asked, Window::of(restart), now(), &sod))
+    Some(due(wanted()?, Window::of(restart), now(), &sod))
 }
 
 /// Forgets it: it is done, or is off.
@@ -151,6 +148,19 @@ mod tests {
         // One asked just after the end too.
         let asked = at(9, 3, 1);
         assert_eq!(due(asked, window, asked, &utc), mins(60));
+    }
+
+    #[test]
+    fn a_clock_that_is_set_puts_no_restart_off() {
+        let window = Window::of(None);
+        // Set back by a day after it was asked.
+        let asked = at(9, 20, 0);
+        assert_eq!(due(asked, window, at(9, 2, 30), &utc), mins(30));
+        assert_eq!(due(asked, window, at(9, 3, 0), &utc), Due::Now);
+        // Summer time began in the night: 02:00 was 03:00.
+        let summer = |seconds| utc(if seconds < at(10, 2, 0) { seconds } else { seconds + 3600 });
+        assert_eq!(due(asked, window, at(10, 1, 59), &summer), mins(60));
+        assert_eq!(due(asked, window, at(10, 2, 0), &summer), Due::Now);
     }
 
     #[test]

@@ -28,6 +28,10 @@ pub(super) const APP: &str = "Updates";
 /// The set last told of, one item a line, 0644, replaced whole.
 pub(super) const FILE: &str = "/system/state/sysupdate/updates-told";
 
+/// What the line of [`FILE`] begins with while the notification says that
+/// the computer updates tonight, before the time.
+const TONIGHT: &str = "tonight ";
+
 /// The most that is read of [`FILE`]: more than the lines of every app a
 /// machine may have.
 const FILE_MOST: u64 = 256 * 1024;
@@ -43,6 +47,11 @@ pub(super) struct Waiting {
     pub apps: Vec<String>,
     /// Whether the downloads wait for a connection that is not metered.
     pub metered: bool,
+    /// Whether the check could not look for the system's update, as it
+    /// cannot offline: then nobody knows that the one told of is gone.
+    pub system_unseen: bool,
+    /// The same of the apps'.
+    pub apps_unseen: bool,
 }
 
 impl Waiting {
@@ -55,6 +64,25 @@ impl Waiting {
         // Each ends its line.
         items.push("");
         items.join("\n")
+    }
+
+    /// With what the set `told` last has of a part that the check could not
+    /// look at: offline, what waited still does, and is not told of again
+    /// once the server is back.
+    fn or_as_told(mut self, told: &str) -> Waiting {
+        let id = |item: &str| item.split(' ').next().map(str::to_owned);
+        for item in told.lines().filter(|item| !item.starts_with(TONIGHT)) {
+            // An app's ID has a dot, and no name of the system's does.
+            let is_app = id(item).is_some_and(|id| id.contains('.'));
+            if is_app && self.apps_unseen {
+                if !self.apps.iter().any(|app| id(app) == id(item)) {
+                    self.apps.push(item.to_owned());
+                }
+            } else if !is_app && self.system_unseen && self.system.is_none() {
+                self.system = Some(item.to_owned());
+            }
+        }
+        self
     }
 }
 
@@ -81,15 +109,17 @@ fn ready(waiting: &Waiting) -> Option<Send> {
             format!("{system} and {}. ", apps_words(apps)),
         ),
     };
-    let how = match (&waiting.system, waiting.metered) {
-        (_, true) => {
+    let how = match &waiting.system {
+        // Any restart installs what is staged, and nothing else.
+        Some(_) if waiting.staged && apps == 0 => "It installs when you restart.".to_owned(),
+        Some(system) if waiting.staged => format!("{system} installs when you restart."),
+        _ if waiting.metered => {
             "This connection is metered, so nothing is downloaded until there is another one, or \
              you ask."
+                .to_owned()
         }
-        (Some(_), false) if waiting.staged => "It starts at the next restart.",
-        (Some(_), false) if apps == 0 => "It installs when you restart.",
-        (Some(_), false) => "They install when you restart.",
-        (None, false) => "No restart is needed.",
+        Some(_) => "A restart is needed.".to_owned(),
+        None => "No restart is needed.".to_owned(),
     };
     let actions = if waiting.system.is_some() {
         vec![
@@ -147,8 +177,10 @@ fn keep(set: &str) {
 }
 
 /// Tells of `waiting`, unless it is what was told of last.
-pub(super) fn tell(waiting: &Waiting) {
-    let sent = match step(waiting, &told()) {
+pub(super) fn tell(waiting: Waiting) {
+    let told = told();
+    let waiting = waiting.or_as_told(&told);
+    let sent = match step(&waiting, &told) {
         Step::Nothing => return,
         Step::Withdraw => notifyd::withdraw(KEY),
         Step::Send(send) => notifyd::send_notice(*send),
@@ -161,10 +193,15 @@ pub(super) fn tell(waiting: &Waiting) {
 }
 
 /// Says that the computer updates tonight and restarts at `end`, in the
-/// place of what waits.
+/// place of what waits, unless it says so already.
 pub(super) fn tell_tonight(end: &str) {
-    if let Err(why) = notifyd::send_notice(tonight(end)) {
-        println!("updated: cannot tell of tonight: {}", why.message);
+    let set = format!("{TONIGHT}{end}\n");
+    if told() == set {
+        return;
+    }
+    match notifyd::send_notice(tonight(end)) {
+        Ok(()) => keep(&set),
+        Err(why) => println!("updated: cannot tell of tonight: {}", why.message),
     }
 }
 
@@ -182,12 +219,19 @@ pub(super) fn withdraw() {
     }
 }
 
-/// Withdraws the notification when it tells of `running`, the release
-/// that started: the restart it asked for was made.
-pub(super) fn started(running: &str) {
-    if told().lines().any(|item| item == running) {
+/// Withdraws the notification at the start of updated when what it says
+/// is over ([`is_over`]).
+pub(super) fn started(running: &str, tonight_wanted: bool) {
+    if is_over(&told(), running, tonight_wanted) {
         withdraw();
     }
+}
+
+/// Whether what `told` told of is over: the release `running` started, or
+/// the restart it promised for tonight is wanted no more, as after one that
+/// someone made before.
+fn is_over(told: &str, running: &str, tonight_wanted: bool) -> bool {
+    told.lines().any(|item| item == running || item.starts_with(TONIGHT) && !tonight_wanted)
 }
 
 #[cfg(test)]
@@ -210,13 +254,13 @@ mod tests {
     fn an_update_that_restarts_offers_now_and_tonight() {
         let send = ready(&waiting(Some("Dukovo 1.6.1"), &[])).unwrap();
         assert_eq!(send.title, "Dukovo 1.6.1 is ready");
-        assert_eq!(send.body, "It installs when you restart.");
+        assert_eq!(send.body, "A restart is needed.");
         assert_eq!((send.app.as_deref(), send.key.as_deref()), (Some("Updates"), Some("updates")));
         let both = [("Restart now", Some(Does::UpdateNow)), ("Tonight", Some(Does::UpdateTonight))];
         assert_eq!(does(&send), both);
         let send = ready(&waiting(Some("Dukovo 1.6.1"), &["a.b 1", "a.c 2"])).unwrap();
         assert_eq!(send.title, "3 updates are ready");
-        assert_eq!(send.body, "Dukovo 1.6.1 and 2 apps. They install when you restart.");
+        assert_eq!(send.body, "Dukovo 1.6.1 and 2 apps. A restart is needed.");
         assert_eq!(does(&send), both);
     }
 
@@ -231,11 +275,39 @@ mod tests {
     }
 
     #[test]
-    fn a_metered_connection_and_a_staged_release_are_said() {
+    fn a_restart_is_said_to_install_only_what_is_staged() {
         let metered = Waiting { metered: true, ..waiting(Some("Dukovo 1.6.1"), &[]) };
         assert!(ready(&metered).unwrap().body.starts_with("This connection is metered"));
-        let staged = Waiting { staged: true, ..waiting(Some("Dukovo 1.6.1"), &[]) };
-        assert_eq!(ready(&staged).unwrap().body, "It starts at the next restart.");
+        // What is staged is downloaded.
+        let staged = Waiting { staged: true, ..metered };
+        assert_eq!(ready(&staged).unwrap().body, "It installs when you restart.");
+        let with_app = Waiting { apps: vec!["a.b 1".into()], ..staged };
+        let body = ready(&with_app).unwrap().body;
+        assert_eq!(body, "Dukovo 1.6.1 and 1 app. Dukovo 1.6.1 installs when you restart.");
+    }
+
+    #[test]
+    fn a_check_made_offline_changes_nothing_that_was_told() {
+        let told = waiting(Some("Dukovo 1.6.1"), &["a.b 1", "a.c 2"]).set();
+        let offline = Waiting { system_unseen: true, apps_unseen: true, ..Waiting::default() };
+        assert_eq!(step(&offline.clone().or_as_told(&told), &told), Step::Nothing);
+        // An app that a catalog of this network offers is told of beside it.
+        let newer = Waiting { apps: vec!["a.c 3".into()], ..offline.clone() }.or_as_told(&told);
+        assert_eq!(newer.system.as_deref(), Some("Dukovo 1.6.1"));
+        assert_eq!(newer.apps, ["a.c 3", "a.b 1"]);
+        // What was looked at and is not there is gone.
+        let seen = Waiting { apps_unseen: false, ..offline.clone() }.or_as_told(&told);
+        assert!(seen.apps.is_empty() && seen.system.is_some());
+        assert_eq!(offline.or_as_told("tonight 03:00\n").set(), "");
+    }
+
+    #[test]
+    fn a_restart_before_tonight_takes_the_promise_of_tonight_away() {
+        assert!(is_over("tonight 03:00\n", "Dukovo 1.6.0", false));
+        // updated alone started again: the restart still comes.
+        assert!(!is_over("tonight 03:00\n", "Dukovo 1.6.0", true));
+        assert!(is_over("Dukovo 1.6.1\na.b 1\n", "Dukovo 1.6.1", false));
+        assert!(!is_over("Dukovo 1.6.1\n", "Dukovo 1.6.0", false));
     }
 
     #[test]

@@ -90,11 +90,14 @@ under *updated*, and what it tells goes to *notifyd*(8).
 
 What waits is one notification from the app "Updates". Another set of
 updates replaces it, the same set is never told of twice, and it goes
-once nothing waits. Its buttons are *Restart now* and *Tonight*, or
+once nothing waits. A check that could not reach a server leaves what was
+told of its updates as it is. It says that an update installs when you
+restart only once that update is staged; before that, that a restart is
+needed. Its buttons are *Restart now* and *Tonight*, or
 *Update now* where only apps wait, which needs no restart. A person who is
 not an administrator sees no buttons; one who is confirms with their
 password. Once tonight is chosen, it says "Dukovo updates tonight" and
-when the computer restarts, until it did.
+when the computer restarts, until it did or someone restarted it before.
 
 # PRIVACY
 
