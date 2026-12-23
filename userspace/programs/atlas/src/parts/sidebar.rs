@@ -1,0 +1,226 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The sidebar: the favorites, the home with its folders, the drives and
+//! the Trash.
+
+use dukui::drag::DropOffer;
+use dukui::prelude::*;
+use dukui::style::Token;
+use dukui::{TextStyle, Weight};
+use dukui::{icon, menu};
+use file_kit::drives::Drive;
+use file_kit::menus::{Around, Does, Menu};
+use file_kit::places::{self, Where};
+
+use super::name_at;
+use crate::commands::{About, AtlasCommand};
+use crate::look::{Face, Inset, Sign, press, sign, sized};
+use crate::menu::context;
+use crate::sidebar::{OnSidebar, Row, favorite_words, group, is_new, of_home, place_of, row_of};
+use crate::window::Atlas;
+use crate::words;
+
+/// How wide it is at first, in points, and at the least.
+const WIDTH: f64 = 176.0;
+const LEAST: f64 = 120.0;
+const ICON: f64 = 16.0;
+/// The bar with the room on a drive.
+const BAR: f64 = 4.0;
+
+/// The sidebar of `atlas`.
+pub fn sidebar(atlas: &Atlas) -> Pane<AtlasCommand> {
+    let common = atlas.common.get();
+    let mut selection = Selection::default();
+    if let Some(row) = row_of(atlas.used().place(), &common) {
+        selection.select(row);
+    }
+    let press = |change: SelectionChange<Row>| match change.keys().first() {
+        Some(row) => AtlasCommand::Sidebar(OnSidebar::Press(row.clone())),
+        None => AtlasCommand::Nothing,
+    };
+    let said = AtlasCommand::Sidebar;
+    let tree = tree(Atlas::side_rows, Atlas::side_beneath, Atlas::side_row)
+        .selection(&selection, press)
+        .single()
+        .expanded(&unfolded(atlas), move |rows| said(OnSidebar::Unfold(rows)))
+        .on_middle_press(move |row| Some(said(OnSidebar::Middle(row))))
+        .row_name(|atlas: &Atlas, row| atlas.side_name(row).0)
+        .reorder(move |moved| said(OnSidebar::Moved(moved)))
+        .drop(&[DataKind::Files], move |data| said(OnSidebar::Dropped(data)))
+        .accepts(|atlas: &Atlas, offer: &DropOffer| atlas.sidebar_takes(offer))
+        .drop_words(|atlas: &Atlas, offer: &DropOffer| atlas.sidebar_drop_words(offer))
+        .spring_loaded(|atlas: &Atlas, row: &Row| {
+            place_of(row, &atlas.common.get())
+                .map(|_| AtlasCommand::Sidebar(OnSidebar::Press(row.clone())))
+        });
+    let tree = tree.into_element().accessible_name(t!("atlas-sidebar"));
+    pane(Inset::of(8.0, 4.0).around(tree).width(Length::Fixed(WIDTH)))
+        .min_width(LEAST)
+        .title(t!("atlas-sidebar"))
+}
+
+/// The rows whose rows show.
+fn unfolded(atlas: &Atlas) -> Keys<Row> {
+    let kept = atlas.kept.get();
+    let groups = [Row::Favorites, Row::Home, Row::Computer].into_iter();
+    let groups = groups.filter(|row| {
+        group(row).is_some_and(|name| !kept.folded.iter().any(|folded| folded == name))
+    });
+    let branches = atlas.sidebar.open_branches().map(|path| Row::Folder(path.into()));
+    groups.chain(branches).collect()
+}
+
+impl Atlas {
+    fn side_rows(&self) -> Keys<Row> {
+        [Row::Favorites, Row::Home, Row::Computer, Row::Trash].into_iter().collect()
+    }
+
+    fn side_beneath(&self, row: &Row) -> TreeChildren<Row> {
+        let common = self.common.get();
+        let folders = |paths: Vec<String>| {
+            TreeChildren::Keys(paths.into_iter().map(|path| Row::Folder(path.into())).collect())
+        };
+        match row {
+            Row::Favorites => {
+                let favorites = common.files().sidebar.favorites.iter();
+                let rows = favorites.map(|one| Row::Favorite(one.path.as_str().into()));
+                TreeChildren::Keys(rows.collect())
+            }
+            Row::Home => match self.sidebar.folders(common.places().home()) {
+                Some(found) => folders(of_home(found, &common, &self.kept.get())),
+                None => TreeChildren::Keys(Keys::default()),
+            },
+            Row::Computer => {
+                let drives = common.drives().all().iter();
+                let rows = drives.map(|drive| Row::Drive(drive.said.device.as_str().into()));
+                TreeChildren::Keys(rows.collect())
+            }
+            Row::Folder(path) if self.sidebar.is_open(path) => {
+                self.sidebar.folders(path).map_or(TreeChildren::Loading, folders)
+            }
+            Row::Folder(_) => TreeChildren::Loading,
+            Row::Trash | Row::Favorite(_) | Row::Drive(_) => TreeChildren::None,
+        }
+    }
+
+    /// The words of `row`, and its icon.
+    fn side_name(&self, row: &Row) -> (Text, &'static str) {
+        let common = self.common.get();
+        match row {
+            Row::Favorites => (t!("atlas-favorites"), "emblem-favorite"),
+            Row::Home => {
+                name_at(&Where::Folder(common.places().home().to_owned()), common.places())
+            }
+            Row::Computer => (t!("atlas-this-computer"), "computer"),
+            Row::Trash => (places::trash(), "user-trash"),
+            Row::Favorite(path) => (favorite_words(path, &common), common.places().icon(path)),
+            Row::Folder(path) => (common.places().words(path), common.places().icon(path)),
+            Row::Drive(device) => match common.drive(device) {
+                Some(drive) => (drive.words(), drive.icon()),
+                None => (Text::data(device), "drive-harddisk"),
+            },
+        }
+    }
+
+    fn side_row(&self, row: &Row) -> Element<AtlasCommand> {
+        let (name, icon) = self.side_name(row);
+        let is_heading = group(row).is_some() || *row == Row::Trash;
+        let words = text(name).single_line();
+        let words = if is_heading {
+            words.style(TextStyle::body().weight(Weight::Semibold))
+        } else {
+            words
+        };
+        let words = words.width(Length::Fill).shrink_priority(1);
+        let line = row![sized(icon::decorative(icon), ICON), words, self.side_end(row)]
+            .spacing(6.0)
+            .align(Align::Center);
+        let common = self.common.get();
+        let room = match row {
+            Row::Drive(device) => common.drive(device).and_then(space_bar),
+            _ => None,
+        };
+        let whole = match room {
+            Some(bar) => {
+                col![line, Inset { start: 22.0, end: 4.0, bottom: 3.0, top: 0.0 }.around(bar)]
+                    .spacing(1.0)
+            }
+            None => line,
+        };
+        // A group stands a little apart from the one above it.
+        let above = if is_heading && *row != Row::Favorites { 6.0 } else { 2.0 };
+        Inset { top: above, bottom: 2.0, ..Inset::default() }
+            .around(whole)
+            .context_menu(self.side_menu(row))
+    }
+
+    /// What stands at the end of `row`.
+    fn side_end(&self, row: &Row) -> Option<Element<AtlasCommand>> {
+        let common = self.common.get();
+        match row {
+            Row::Favorites => {
+                let add = AtlasCommand::choice(
+                    t!("atlas-add-favorite"),
+                    "list-add",
+                    AtlasCommand::Sidebar(OnSidebar::Add),
+                );
+                let words = add.message().unwrap_or_else(words::none);
+                let plus = Inset::of(3.5, 3.5).around(sign(Sign::Plus, 9.0, Token::Muted));
+                Some(press(Face::Framed, words.clone(), add).holds(plus).tooltip(words))
+            }
+            Row::Folder(path) if is_new(path, &common, &self.kept.get()) => {
+                Some(Element::empty().badge_label(t!("atlas-new")))
+            }
+            Row::Drive(device) => {
+                let drive = common.drive(device).filter(|drive| drive.can_be_ejected())?;
+                let about = About::Drive(device.to_string());
+                let around =
+                    Around { drive: Some(drive), ..self.around(&common, self.used(), &[], &[]) };
+                let eject = AtlasCommand::line(&around.line(Does::Eject), &about);
+                let words = eject.message().unwrap_or_else(words::none);
+                let picture =
+                    Inset::of(2.0, 2.0).around(sized(icon::decorative("media-eject"), 12.0));
+                Some(press(Face::Sign, words.clone(), eject).holds(picture).tooltip(words))
+            }
+            Row::Trash => {
+                let count = self.sidebar.in_trash();
+                (count > 0).then(|| text(dukui::format::number(count)).caption().into_element())
+            }
+            _ => None,
+        }
+    }
+
+    fn side_menu(&self, row: &Row) -> ContextMenu<AtlasCommand> {
+        let common = self.common.get();
+        let Some(place) = place_of(row, &common) else {
+            return match row {
+                Row::Drive(device) => self.drive_menu(device),
+                _ => menu::Menu::untitled(|_| {}),
+            };
+        };
+        let around = Around { at: &place, ..self.around(&common, self.used(), &[], &[]) };
+        let menu: Menu = match row {
+            Row::Drive(device) => return self.drive_menu(device),
+            Row::Trash => Around { rows: self.sidebar.in_trash(), ..around }.sidebar_trash(),
+            Row::Favorite(_) => around.favorite(),
+            _ => around.sidebar_folder(),
+        };
+        context(&menu, &About::Place(place))
+    }
+
+    fn drive_menu(&self, device: &str) -> ContextMenu<AtlasCommand> {
+        let common = self.common.get();
+        let around = self.around(&common, self.used(), &[], &[]);
+        let around = Around { drive: common.drive(device), ..around };
+        context(&around.drive(), &About::Drive(device.to_owned()))
+    }
+}
+
+/// How full `drive` is, amber when it is nearly full.
+fn space_bar(drive: &Drive) -> Option<Element<AtlasCommand>> {
+    let room = drive.room?;
+    let bar = meter(f64::from(room.used()), 0.0..=1.0);
+    let bar = if drive.is_nearly_full() { bar.high(0.0) } else { bar };
+    Some(bar.height(Length::Fixed(BAR)))
+}

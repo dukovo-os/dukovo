@@ -6,13 +6,20 @@
 //! on ([`ground`]). Everything else is drawn by DukUI.
 
 mod ground;
+mod inset;
 mod press;
+mod sign;
+mod steps;
 
-use dukui::layout::{Point, Rect};
+use dukui::layout::{Length, Point, Rect};
+use dukui::prelude::{Commands, Element, IntoElement};
 use dukui::style::{Color, Gradient};
 
 pub use ground::{Ground, ground};
+pub use inset::Inset;
 pub use press::{Face, Press, press};
+pub use sign::{Sign, sign};
+pub use steps::{Folded, steps};
 
 /// White that lets all but `share` of what is under it through.
 fn white(share: f32) -> Color {
@@ -28,4 +35,10 @@ fn black(share: f32) -> Color {
 fn down(rect: &Rect, top: Color, bottom: Color) -> Gradient {
     let stops = [(0.0, top), (1.0, bottom)];
     Gradient::linear(Point::new(0.0, rect.top()), Point::new(0.0, rect.bottom()), stops)
+}
+
+/// `element`, `points` wide and high.
+#[must_use]
+pub fn sized<V: Commands>(element: impl IntoElement<V>, points: f64) -> Element<V> {
+    element.width(Length::Fixed(points)).height(Length::Fixed(points))
 }

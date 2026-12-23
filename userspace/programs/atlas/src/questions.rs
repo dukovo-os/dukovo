@@ -1,0 +1,353 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! What a window asks before it goes on, and what it says when it cannot:
+//! each a small window in front with one line in large letters, one below
+//! it, and a button for each answer. Enter gives the first answer, which is
+//! the one that loses nothing, and Escape takes none.
+
+use dukui::prelude::*;
+use file_kit::drives::Drive;
+use file_kit::kinds::Kind;
+use file_kit::list::Item;
+use file_kit::names::{self, Name};
+use file_kit::work::words;
+use file_work::ask::Row;
+use file_work::drives::{Ask, Refused, User};
+
+use crate::acts::TrashOn;
+use crate::commands::{About, AtlasCommand};
+use crate::common::Common;
+use crate::window::Atlas;
+
+/// What is asked or said.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Question {
+    /// Whether what is chosen is to go to the Trash, or for good.
+    Chosen {
+        /// Which.
+        reply: Reply,
+        /// How many are chosen.
+        count: u64,
+        /// The first one's name.
+        first: Name,
+    },
+    /// Whether all in the Trash goes for good, or all there from the drive
+    /// attached here.
+    Empty {
+        /// The drive's path.
+        drive: Option<String>,
+        /// How many things that are, if it is known.
+        count: Option<usize>,
+    },
+    /// Whether so many files and folders are to open.
+    OpenMany {
+        /// How many.
+        count: usize,
+    },
+    /// What a program is that was to be opened, and what can be done with
+    /// it.
+    Program {
+        /// Its path.
+        path: String,
+        /// Its name.
+        name: Name,
+        /// Its kind.
+        kind: Kind,
+        /// Whether it is a script, which can be read.
+        reads: bool,
+    },
+    /// A link leads to something that is not there.
+    Broken {
+        /// The link's path.
+        path: String,
+        /// Its name.
+        name: Name,
+        /// Where it leads.
+        to: String,
+    },
+    /// Nothing here opens the file.
+    NothingOpens {
+        /// Its name.
+        name: Name,
+        /// Its kind.
+        kind: Kind,
+    },
+    /// The folder of a favorite is not there any more.
+    FavoriteGone {
+        /// Its path.
+        path: String,
+        /// Its words.
+        words: Text,
+    },
+    /// These programs have something open on a drive that is to be ejected.
+    DriveInUse {
+        /// The drive's name.
+        drive: String,
+        /// The programs.
+        users: Vec<User>,
+    },
+    /// Work goes on, on a drive that is to be ejected.
+    DriveWorks {
+        /// The drive's name.
+        drive: String,
+        /// The work.
+        row: Box<Row>,
+    },
+    /// The Trash of a drive that is to be ejected holds something.
+    DriveTrash(TrashOn),
+    /// A folder that programs look for is to get another name.
+    RenamePlace {
+        /// What that means.
+        warning: Text,
+        /// The row.
+        key: Name,
+    },
+}
+
+/// An answer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Reply {
+    /// Leaves everything as it is.
+    No,
+    /// To the Trash.
+    Trash,
+    /// For good.
+    Delete,
+    /// Empties the Trash.
+    Empty,
+    /// Opens them all.
+    OpenAll,
+    /// Opens the script in the editor.
+    Read,
+    /// Runs the program in a terminal.
+    Run,
+    /// Has the link lead elsewhere.
+    PointElsewhere,
+    /// Takes the favorite out.
+    RemoveFavorite,
+    /// Gives the folder another name all the same.
+    Rename,
+    /// Shows what is known of the file.
+    Properties,
+    /// Brings the program with this number and name to the front.
+    ShowProgram(u32, String),
+    /// Ejects the drive, now that nothing else has it.
+    Eject,
+    /// Ejects it once the work on it is done.
+    EjectWhenDone,
+    /// Stops that work, and ejects it then.
+    StopAndEject,
+    /// Empties its Trash, and ejects it then.
+    EmptyAndEject,
+}
+
+impl Reply {
+    /// What its button says.
+    fn words(&self, question: &Question) -> Text {
+        match self {
+            Reply::No => match question {
+                Question::Chosen { reply: Reply::Delete, count, .. } => {
+                    t!("atlas-reply-keep", count = *count)
+                }
+                Question::Empty { .. } => t!("atlas-reply-keep", count = 2),
+                Question::Program { .. }
+                | Question::NothingOpens { .. }
+                | Question::Broken { .. } => t!("atlas-reply-close"),
+                _ => t!("atlas-reply-cancel"),
+            },
+            Reply::Trash => t!("atlas-reply-trash"),
+            Reply::Delete => t!("atlas-reply-delete"),
+            Reply::Empty => t!("atlas-reply-empty"),
+            Reply::OpenAll => t!("atlas-reply-open-all"),
+            Reply::Read => t!("atlas-reply-read"),
+            Reply::Run => t!("atlas-reply-run"),
+            Reply::PointElsewhere => t!("atlas-reply-point-elsewhere"),
+            Reply::RemoveFavorite => t!("atlas-reply-remove-favorite"),
+            Reply::Rename => t!("atlas-reply-rename"),
+            Reply::Properties => t!("atlas-reply-properties"),
+            Reply::ShowProgram(_, name) => t!("atlas-reply-show", program = name.clone()),
+            Reply::Eject => match question {
+                Question::DriveInUse { .. } => t!("atlas-reply-try-again"),
+                _ => t!("atlas-reply-eject"),
+            },
+            Reply::EjectWhenDone => t!("atlas-reply-eject-when-done"),
+            Reply::StopAndEject => t!("atlas-reply-stop-and-eject"),
+            Reply::EmptyAndEject => t!("atlas-reply-empty-and-eject"),
+        }
+    }
+
+    /// Whether something is lost with it.
+    #[must_use]
+    pub fn is_for_good(&self) -> bool {
+        matches!(self, Reply::Delete | Reply::Empty)
+    }
+}
+
+/// What a question says.
+struct Said {
+    /// Its picture.
+    icon: &'static str,
+    /// The line in large letters.
+    large: Text,
+    /// The one below it.
+    below: Option<Text>,
+    /// The answers but No, in the order of their buttons.
+    replies: Vec<Reply>,
+}
+
+impl Question {
+    /// About the program `item`, which is at `path`.
+    #[must_use]
+    pub fn program(item: &Item, path: String) -> Question {
+        let reads = item.kind.class() == file_kit::kinds::Class::Text;
+        Question::Program { path, name: item.name.clone(), kind: item.kind, reads }
+    }
+
+    /// About the link `item`, which is at `path` and leads nowhere.
+    #[must_use]
+    pub fn broken(item: &Item, path: String) -> Question {
+        let leads = item.facts.as_ref().and_then(|facts| facts.leads.as_ref());
+        let to = leads.map(|leads| leads.to.clone()).unwrap_or_default();
+        Question::Broken { path, name: item.name.clone(), to }
+    }
+
+    fn said(&self, common: &Common) -> Said {
+        let shown = |name: &str| names::shown(name).into_owned();
+        let say = |icon, large, below, replies| Said { icon, large, below, replies };
+        match self {
+            Question::Chosen { reply: Reply::Trash, count, first } => {
+                let large = t!("atlas-ask-trash", count = *count, name = shown(first));
+                say("user-trash", large, None, vec![Reply::Trash])
+            }
+            Question::Chosen { count, first, .. } => {
+                let large = words::delete_question(*count, first);
+                say("edit-delete", large, Some(t!("atlas-ask-no-undo")), vec![Reply::Delete])
+            }
+            Question::Empty { drive, count } => {
+                let large = match drive {
+                    Some(drive) => {
+                        t!("atlas-ask-empty-drive", drive = common.places().words(drive))
+                    }
+                    None => t!("atlas-ask-empty"),
+                };
+                let below = count.map(|count| t!("atlas-ask-empty-count", count = count));
+                let below = below.unwrap_or_else(|| t!("atlas-ask-no-undo"));
+                say("user-trash", large, Some(below), vec![Reply::Empty])
+            }
+            Question::OpenMany { count } => {
+                let large = t!("atlas-ask-open-many", count = *count);
+                say("folder-open", large, None, vec![Reply::OpenAll])
+            }
+            Question::Program { name, kind, reads, .. } => {
+                let large = t!("atlas-ask-program", name = shown(name), kind = kind.words());
+                let read = reads.then_some(Reply::Read);
+                say(kind.icon(), large, None, read.into_iter().chain([Reply::Run]).collect())
+            }
+            Question::Broken { name, to, .. } => {
+                let large = t!("atlas-link-broken", name = shown(name));
+                let below = t!("atlas-link-broken-to", to = shown(to));
+                let replies = vec![Reply::PointElsewhere, Reply::Trash];
+                say("emblem-symbolic-link", large, Some(below), replies)
+            }
+            Question::NothingOpens { name, kind } => {
+                let large = t!("atlas-nothing-opens", name = shown(name));
+                let below = t!("atlas-nothing-opens-kind", kind = kind.words());
+                say(kind.icon(), large, Some(below), vec![Reply::Properties])
+            }
+            Question::FavoriteGone { words, .. } => {
+                let large = t!("atlas-favorite-gone", name = words.clone());
+                let below = Some(t!("atlas-favorite-gone-ask"));
+                say("folder", large, below, vec![Reply::RemoveFavorite])
+            }
+            Question::RenamePlace { warning, .. } => {
+                let large = t!("atlas-ask-rename-place");
+                say("folder", large, Some(warning.clone()), vec![Reply::Rename])
+            }
+            Question::DriveInUse { drive, users } => {
+                let refused = Refused::InUse(users.clone());
+                let large = file_kit::drives::refused(&refused, Text::data(drive));
+                let shows = users.iter().find(|user| user.window);
+                let shows = shows.map(|user| Reply::ShowProgram(user.process, shown(&user.name)));
+                let replies = shows.into_iter().chain([Reply::Eject]).collect();
+                say(drive_icon(drive, common), large, Some(t!("atlas-drive-in-use-ask")), replies)
+            }
+            Question::DriveWorks { drive, row } => {
+                let large = t!("atlas-drive-works", what = words::doing(row, common.places()));
+                let below = t!("atlas-drive-works-ask", left = words::state(row, common.places()));
+                let replies = vec![Reply::EjectWhenDone, Reply::StopAndEject];
+                say(drive_icon(drive, common), large, Some(below), replies)
+            }
+            Question::DriveTrash(TrashOn { drive, bytes }) => {
+                let size = names::size(*bytes, common.units());
+                let large = t!("atlas-drive-trash", drive = drive.clone(), size = size);
+                let below = Some(t!("atlas-drive-trash-ask"));
+                say("user-trash", large, below, vec![Reply::Eject, Reply::EmptyAndEject])
+            }
+        }
+    }
+
+    /// The window that asks it.
+    #[must_use]
+    pub fn dialog(&self, common: &Common) -> Dialog<AtlasCommand> {
+        let Said { icon, large, below, replies } = self.said(common);
+        let command = |reply: Reply| {
+            let words = reply.words(self);
+            AtlasCommand::Reply(reply, words)
+        };
+        let dialog = task_dialog(large).icon(icon);
+        let dialog = match below {
+            Some(below) => dialog.content(below),
+            None => dialog,
+        };
+        let dialog = replies.into_iter().fold(dialog, |all, reply| all.button(command(reply)));
+        dialog.on_cancel(command(Reply::No)).cancel_words(Reply::No.words(self))
+    }
+}
+
+/// The icon of the drive called `name`.
+fn drive_icon(name: &str, common: &Common) -> &'static str {
+    common.drives().get(name).map_or("drive-removable-media-usb", Drive::icon)
+}
+
+impl Atlas {
+    /// The question was answered.
+    pub(crate) fn replied(&mut self, reply: &Reply, cx: &mut Cx<Atlas>) {
+        let Some(question) = self.question.take() else { return };
+        match (reply, question) {
+            (Reply::No, _) => {}
+            (Reply::Trash, _) => self.trash_now(cx),
+            (Reply::Delete, _) => self.delete_now(cx),
+            (Reply::Empty, Question::Empty { drive, .. }) => self.empty_now(drive, cx),
+            (Reply::OpenAll, _) => self.open_chosen(cx),
+            (Reply::Read, Question::Program { path, .. }) => self.read_in_terminal(&path),
+            (Reply::Run, Question::Program { path, .. }) => self.run_in_terminal(&path),
+            (Reply::PointElsewhere, _) => self.ask_where_link_leads(cx),
+            (Reply::RemoveFavorite, Question::FavoriteGone { path, .. }) => {
+                self.remove_favorite(path, cx);
+            }
+            (Reply::Rename, Question::RenamePlace { key, .. }) => {
+                cx.edit_row(self.used().list(), key);
+            }
+            (Reply::Properties, _) => self.properties(&About::Chosen, cx),
+            (Reply::ShowProgram(process, _), Question::DriveInUse { drive: name, .. }) => {
+                self.ask_drive(Ask::Show { name, process: *process }, cx);
+            }
+            (Reply::Eject, Question::DriveInUse { drive, .. })
+            | (Reply::Eject, Question::DriveTrash(TrashOn { drive, .. })) => {
+                self.eject_now(drive, cx);
+            }
+            (Reply::EjectWhenDone, Question::DriveWorks { drive, .. }) => {
+                self.eject_after_work(drive, false, cx);
+            }
+            (Reply::StopAndEject, Question::DriveWorks { drive, .. }) => {
+                self.eject_after_work(drive, true, cx);
+            }
+            (Reply::EmptyAndEject, Question::DriveTrash(TrashOn { drive, .. })) => {
+                self.empty_and_eject(drive, cx);
+            }
+            // An answer to another question than the one that is open.
+            (_, question) => self.question = Some(question),
+        }
+    }
+}

@@ -67,6 +67,11 @@ impl<T> Tabs<T> {
         self.all.iter()
     }
 
+    /// Each tab, from the first.
+    pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut Tab<T>> {
+        self.all.iter_mut()
+    }
+
     /// How many there are, never none.
     #[must_use]
     pub fn count(&self) -> usize {
@@ -99,6 +104,14 @@ impl<T> Tabs<T> {
     #[must_use]
     pub fn place(&self, id: TabId) -> Option<usize> {
         self.all.iter().position(|tab| tab.id == id)
+    }
+
+    /// The tab `by` places after the tab `id`, or before it, and the first
+    /// or the last one where the row ends.
+    #[must_use]
+    pub fn beside(&self, id: TabId, by: isize) -> TabId {
+        let at = self.place(id).unwrap_or(self.shown);
+        self.all[at.saturating_add_signed(by).min(self.all.len() - 1)].id
     }
 
     fn pinned(&self) -> usize {

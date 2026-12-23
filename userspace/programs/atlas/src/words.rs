@@ -1,0 +1,119 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! What is written of a file in a column, beside its icon and in the
+//! details at the bottom.
+
+use dukui::prelude::*;
+use file_kit::list::{Facts, Item, There, What};
+use file_kit::names;
+use file_kit::order::Column;
+use file_work::names::stem_and_ending;
+use file_work::plan::Moment;
+use file_work::split;
+
+use crate::common::Common;
+
+/// No words, where a file has nothing to say.
+#[must_use]
+pub fn none() -> Text {
+    Text::verbatim("")
+}
+
+/// The header of `column`.
+#[must_use]
+pub fn label(column: Column) -> Text {
+    column.words()
+}
+
+/// What `column` says of `item`: none while it is not known, and where there
+/// is nothing to say.
+#[must_use]
+pub fn cell(item: &Item, column: Column, common: &Common, now: DateTime) -> Option<Text> {
+    let facts = item.facts.as_ref();
+    let day = |moment: Moment| names::when(names::instant(moment), now);
+    let trashed = item.trashed.as_deref();
+    match column {
+        Column::Name => Some(Text::data(&names::shown(&item.name))),
+        Column::Changed => facts.map(|facts| day(facts.modified)),
+        Column::Made => facts?.made.map(day),
+        Column::Kind => Some(kind(item, common)),
+        Column::Size => size(item, common),
+        Column::Owner => facts.map(|facts| Text::data(&*facts.owner_name)),
+        Column::Rights => facts.map(|facts| Text::data(&rights(facts))),
+        Column::Ending => ending(item),
+        Column::Deleted => trashed?.deleted.map(day),
+        Column::From => trashed?.from.as_deref().map(|from| before(from, common)),
+        Column::Goes => trashed?.goes.map(|goes| {
+            let at = names::instant(goes);
+            names::day(at.date(), now.date())
+        }),
+    }
+}
+
+/// The kind of `item`, and of a link where it leads.
+#[must_use]
+pub fn kind(item: &Item, common: &Common) -> Text {
+    let leads = item.facts.as_ref().and_then(|facts| facts.leads.as_ref());
+    match leads {
+        Some(leads) if leads.there == There::Nothing => {
+            t!("atlas-kind-link-gone", to = names::shown(&leads.to).into_owned())
+        }
+        Some(leads) => {
+            let to = if leads.to.starts_with('/') {
+                common.places().words(&leads.to)
+            } else {
+                Text::data(&names::shown(&leads.to))
+            };
+            t!("atlas-kind-link", to = to)
+        }
+        None => item.kind.words(),
+    }
+}
+
+/// The size of `item`; of a folder what was counted so far.
+fn size(item: &Item, common: &Common) -> Option<Text> {
+    let bytes = item.size()?;
+    let said = names::size(bytes, common.units());
+    let is_whole = item.inside.is_none_or(|inside| inside.whole);
+    Some(if is_whole { said } else { t!("atlas-size-so-far", size = said) })
+}
+
+fn ending(item: &Item) -> Option<Text> {
+    let (_, ending) = stem_and_ending(&item.name);
+    let ending = ending.trim_start_matches('.');
+    (item.what == What::File && !ending.is_empty()).then(|| Text::data(&names::shown(ending)))
+}
+
+/// The folder that something in the Trash was in.
+fn before(from: &str, common: &Common) -> Text {
+    split(from).map(|(above, _)| common.places().words(above)).unwrap_or_else(none)
+}
+
+/// `rwxr-xr-x`, as `ls -l` writes the rights.
+#[must_use]
+pub fn rights(facts: &Facts) -> String {
+    let mode = facts.mode;
+    let bit = |at: u32, letter: char| if mode >> at & 1 == 1 { letter } else { '-' };
+    // The third letter of each three also says set-user-ID, set-group-ID and
+    // the sticky bit.
+    let run = |at: u32, special: u32, letter: char| match (mode >> at & 1, mode >> special & 1) {
+        (1, 1) => letter,
+        (0, 1) => letter.to_ascii_uppercase(),
+        (1, _) => 'x',
+        _ => '-',
+    };
+    [
+        bit(8, 'r'),
+        bit(7, 'w'),
+        run(6, 11, 's'),
+        bit(5, 'r'),
+        bit(4, 'w'),
+        run(3, 10, 's'),
+        bit(2, 'r'),
+        bit(1, 'w'),
+        run(0, 9, 't'),
+    ]
+    .into_iter()
+    .collect()
+}
