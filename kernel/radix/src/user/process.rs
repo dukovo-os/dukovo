@@ -2134,12 +2134,6 @@ pub fn method(
         process::START_BESIDE if ProcessRef::ptr_eq(target, &user.process) => {
             super::logins::start_beside(user, label, args)
         }
-        process::TRACE_NEW if ProcessRef::ptr_eq(target, &user.process) => {
-            let a = process::TraceNewArgs::decode(args)?;
-            let made = super::logins::process_in(user, a.process)?;
-            crate::fs::trace::start_new(user, &made, a.flags, a.to)?;
-            answer(label, 0, [0; 8])
-        }
         process::SAVE => super::checkpoint::save(target, label, args),
         process::SAVE_THREAD => super::checkpoint::save_thread(target, label, args),
         process::RESTORE => super::checkpoint::restore(user, target, label, args),

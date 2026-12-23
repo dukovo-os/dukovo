@@ -440,9 +440,9 @@ fn forget_notices() {
     }
 }
 
-/// Has bundled forget what it keeps for the account `uid`, which goes, from
-/// a thread of its own, so that authd waits for no service.
-pub(super) fn forget_grants(uid: u32) {
+/// Has bundled forget its grants for `uid`, from a thread of its own, so
+/// that authd waits for no service.
+fn forget_grants(uid: u32) {
     let sent = std::thread::Builder::new().name("forget-grants".into()).spawn(move || {
         if let Err(why) = ask_bundled_to_forget(uid) {
             eprintln!("authd: bundled did not forget the grants of user {uid}: {why}");

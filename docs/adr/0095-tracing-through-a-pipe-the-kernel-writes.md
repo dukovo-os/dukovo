@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 0095. A trace is a pipe the kernel writes a record to for each call
 
-- Status: Accepted; a trace can tell of refused calls alone, with where in the program each was made, since [1245](1245-an-app-under-development-says-what-it-was-refused-and-where-in-its-code.md)
+- Status: Accepted
 - Date: 2026-10-23
 
 ## Context

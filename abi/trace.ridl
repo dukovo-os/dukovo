@@ -43,42 +43,6 @@
 //! kernel knows how much a call wrote only from a result named `used`,
 //! `len`, `length` or `count` (the first of these the method has): a
 //! method without one has no output data.
-//!
-//! A trace with the `refused` flag tells only of what a program was not
-//! allowed, which is how an app's developer hears which permission it
-//! lacks (ADR 1245). Of system calls it records those that failed with
-//! one of the errors a missing right or a missing name gives: the
-//! kernel's empty_slot, missing_rights, not_permitted and out_of_range,
-//! and a file's not_found, denied and read_only (radix-errors(2)); and
-//! invalid_argument from a call that asked for memory both writable and
-//! executable, which takes memory.jit (radix-jit(2)). The events that are
-//! not calls come as in any trace. Nothing is copied and
-//! no memory is taken for a call that is not recorded, and a call's input
-//! data is what its arguments held as it returned; there is no output
-//! data. With `reached` as well, the trace also has the first call that
-//! went through for each different place of radix-file(2)'s
-//! `connect_address`, `bind_address`, `send_to` and `listen` and of
-//! radix-directory(2)'s `connect_socket`, TRACE_REACHED_MAX in all; one
-//! that is in progress counts as gone through. Each datagram to port 53
-//! is recorded whether or not one went there before, as its data is the
-//! name a program looks up.
-//!
-//! With the `caller` flag, a record of a refused call has a third part:
-//! where in the program the call was made, for a tracer that unwinds the
-//! stack outside the program. After the output data, at the next multiple
-//! of 8 bytes, comes a TraceCaller, then a Mapping (radix-crashes(4)) for
-//! each part of a file the process has mapped to run, at most
-//! MAPPINGS_MAX, then the thread's stack from its stack pointer up, at
-//! most TRACE_STACK_MAX bytes. Only the first refusal of each kind has
-//! it: each different method, error, instruction address, stack pointer
-//! and first byte argument is one kind, and a trace tells of
-//! TRACE_CALLERS_MAX of them. The stack pointer is among them as a program
-//! makes all calls of a method from one place, in its C library.
-//! This part is memory of the program's, so only radix-process(2)'s
-//! `trace_new` takes the flag, for a process its caller made and has not
-//! started; the children it forks have no such part in their records,
-//! and neither has the process itself once it acts for another user than
-//! its maker did.
 
 module trace;
 
@@ -88,24 +52,10 @@ const TRACE_DATA_MAX: u64 = 256;
 /// arguments' worth, as no method has more than two input ones and only
 /// the first output one's data is kept.
 const TRACE_RECORD_DATA_MAX: u64 = 1024;
-/// The size of the largest record, with its data and without the part the
-/// `caller` flag adds.
+/// The size of the largest record, with its data.
 const TRACE_RECORD_MAX: u64 = 1264;
 /// The most bytes of records that wait for the tracer to read them.
 const TRACE_BUFFER: u64 = 65536;
-/// The most bytes of a program's stack a record's `caller` part carries:
-/// enough for the frames between a system call and the program's own code,
-/// which made it through the C library and the language's.
-const TRACE_STACK_MAX: u64 = 16384;
-/// The size of the largest `caller` part: a TraceCaller, MAPPINGS_MAX
-/// Mapping structures (radix-crashes(4)) and the stack.
-const TRACE_CALLER_MAX: u64 = 25120;
-/// The most records of a trace that carry a `caller` part, so that what a
-/// program is slowed by has an end.
-const TRACE_CALLERS_MAX: u64 = 1024;
-/// The most calls that went through a trace with `reached` records: each
-/// is another place the program reached.
-const TRACE_REACHED_MAX: u64 = 1024;
 
 /// What `trace` follows.
 flags TraceFlags: u32 {
@@ -114,14 +64,6 @@ flags TraceFlags: u32 {
     children = 0;
     /// Copy the data of byte arguments into the records.
     data = 1;
-    /// Of system calls, record only those the program was refused.
-    refused = 2;
-    /// With `refused`, also record the first call that went through for
-    /// each place a program connects to, sends to or listens at.
-    reached = 3;
-    /// With `refused`, add to a record where in the program the call was
-    /// made: its registers and its stack. Only `trace_new` takes it.
-    caller = 4;
 }
 
 /// What a record tells of.
@@ -173,8 +115,7 @@ flags TraceRecordFlags: u32 {
 }
 
 /// A record of a trace file. `data_in` bytes of input data follow it,
-/// then `data_out` bytes of output data, then zeros up to a multiple of 8
-/// bytes, then `caller` bytes that say where the call was made.
+/// then `data_out` bytes of output data, then zeros up to `size`.
 struct TraceRecord {
     /// Its size in bytes, with the data after it: a multiple of 8.
     size: u32;
@@ -203,10 +144,8 @@ struct TraceRecord {
     data_in: u32;
     /// The bytes of output data after the input data.
     data_out: u32;
-    /// The bytes at the end of the record that say where a refused call
-    /// was made: a TraceCaller and what follows it. 0 in a trace without
-    /// the `caller` flag, and for a kind of refusal it told of before.
-    caller: u32;
+    /// 0, for later use.
+    reserved: u32;
     /// The call's status: 0 for success, else an error of
     /// radix-errors(2). A call a signal interrupted fails with
     /// interrupted, and unless the signal's handler does not restart
@@ -220,22 +159,4 @@ struct TraceRecord {
     args: [u64; 10];
     /// Its result registers as it returned: zeros after an error.
     results: [u64; 10];
-}
-
-/// Where in a program a refused call was made. `mappings` Mapping
-/// structures (radix-crashes(4)) follow it, then `stack_len` bytes of the
-/// thread's stack from `sp` up. The program can write anything on its
-/// stack, so a tracer reads it as it would a stranger's file.
-struct TraceCaller {
-    /// The address of the instruction after the system call.
-    pc: u64;
-    /// The thread's stack pointer: where its next push goes.
-    sp: u64;
-    /// The register a program built with frame pointers keeps the
-    /// caller's frame in.
-    fp: u64;
-    /// How many Mapping structures follow.
-    mappings: u32;
-    /// How many bytes of stack follow them.
-    stack_len: u32;
 }

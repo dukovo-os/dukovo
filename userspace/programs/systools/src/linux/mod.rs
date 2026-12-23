@@ -277,7 +277,6 @@ fn launch(run: Launch<'_>) -> Result<i32, Fail> {
         program: run.program.real.clone(),
         started_in: run.started_in.clone(),
         bundle: run.bundle.map(|sealed| sealed.path.clone()),
-        bundle_apart: run.bundle.is_some_and(|sealed| sealed.developer.is_some()),
         home: home.clone(),
         data: run.data.clone(),
         handed: (run.handed.iter().enumerate())
@@ -477,7 +476,6 @@ struct Facts {
     program: String,
     started_in: Option<String>,
     bundle: Option<String>,
-    bundle_apart: bool,
     home: String,
     data: String,
     handed: Vec<(String, bool)>,
@@ -503,7 +501,6 @@ impl Facts {
             program: &self.program,
             started_in: self.started_in.as_deref(),
             bundle: self.bundle.as_deref(),
-            bundle_apart: self.bundle_apart,
             home: &self.home,
             data: &self.data,
             handed: &self.handed,

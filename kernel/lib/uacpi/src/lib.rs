@@ -29,9 +29,8 @@
 //! The kernel finds devices with [`find_devices`] (several IDs in one walk
 //! with [`find_devices_of`]), and thermal zones with
 //! [`find_thermal_zones`], and evaluates their objects through [`Node`];
-//! [`power`] reads a battery's packages as Linux does, [`thermal`] a
-//! thermal zone's trip points and the passive cooling they call for, and
-//! [`generation`] where a virtual machine's host keeps its number.
+//! [`power`] reads a battery's packages as Linux does, and [`thermal`] a
+//! thermal zone's trip points and the passive cooling they call for.
 //! This crate is part of the kernel's trusted computing base, as the C it
 //! links is (docs/coding-standard.md): `unsafe` is allowed only in `ffi`,
 //! where the C is called and calls back. The crate's tests run uACPI on
@@ -47,7 +46,6 @@ extern crate alloc;
 
 mod ec;
 mod ffi;
-pub mod generation;
 pub mod power;
 pub mod supply;
 mod sync;
