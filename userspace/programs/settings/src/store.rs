@@ -126,8 +126,8 @@ pub enum StoreCommand {
     RemoveOwn(String),
     /// Has the page of the person's own launchers open this one's row.
     ShowOwn(Option<String>),
-    /// bundled listed the apps that are installed.
-    Listed(Vec<Launcher>),
+    /// bundled listed the apps that are installed, or did not answer.
+    Listed(Option<Vec<Launcher>>),
     /// There is no going back to before the last reset.
     Settle,
     /// The person read why something was not written.
@@ -321,6 +321,8 @@ pub struct Store {
     watched: Watched,
     own: Vec<Own>,
     bundles: Vec<Launcher>,
+    /// Whether bundled answered, once it was asked.
+    answered: Option<bool>,
     times: Vec<(String, u64)>,
     /// The launcher whose row is to open, until the page took it.
     show: Option<String>,
@@ -367,6 +369,7 @@ impl Store {
             watched,
             own: Vec::new(),
             bundles: Vec::new(),
+            answered: None,
             times: Vec::new(),
             show: None,
             looked: None,
@@ -520,6 +523,23 @@ impl Store {
         self.times.iter().find(|(its, _)| its == id).map(|(_, took)| *took)
     }
 
+    /// Whether the installed apps are known: none until bundled was asked
+    /// and answered or did not.
+    #[must_use]
+    pub fn knows_installed(&self) -> Option<bool> {
+        self.answered
+    }
+
+    /// Whether the app `id` is on this computer, also one that no list
+    /// shows. An installed app is not found while those are not known.
+    #[must_use]
+    pub fn has_app(&self, id: &str) -> bool {
+        let (system, _) = launchers::system(&self.files.launchers.1);
+        system.iter().any(|system| system.launcher.id == id)
+            || self.own.iter().any(|own| own.id() == id)
+            || self.bundles.iter().any(|bundle| bundle.id == id)
+    }
+
     /// Every app there is: the system's, the person's own and the installed
     /// ones, by name.
     #[must_use]
@@ -566,7 +586,7 @@ impl Store {
     /// Asks bundled for the installed apps, once.
     fn list_bundles(&self, cx: &mut ModelCx<Store>) {
         let (socket, home) = (self.files.bundled.clone(), self.files.home.clone());
-        cx.spawn_blocking(move || listed(&socket, &home).unwrap_or_default(), StoreCommand::Listed);
+        cx.spawn_blocking(move || listed(&socket, &home).ok(), StoreCommand::Listed);
     }
 
     fn fails(&mut self, why: &str) {
@@ -789,7 +809,8 @@ fn listed(socket: &std::path::Path, home: &std::path::Path) -> io::Result<Vec<La
     stream.set_nonblocking(false)?;
     let mut asked = Deadline::new(&stream, Duration::from_secs(5))?;
     asked.write_all(launchers::request(uid, false).as_bytes())?;
-    Ok(launchers::read(&mut BufReader::new(asked))?.unwrap_or_default())
+    let list = launchers::read(&mut BufReader::new(asked))?;
+    list.ok_or_else(|| io::Error::from(io::ErrorKind::UnexpectedEof))
 }
 
 /// Has the store look each time that something of the files is to be looked
@@ -870,13 +891,14 @@ impl Model for Store {
                 self.change_own(done);
             }
             StoreCommand::ShowOwn(file) => self.show = file,
-            StoreCommand::Listed(bundles) => self.bundles = bundles,
+            StoreCommand::Listed(bundles) => {
+                self.answered = Some(bundles.is_some());
+                self.bundles = bundles.unwrap_or_default();
+            }
             StoreCommand::Settle => self.before = None,
             StoreCommand::Dismiss => self.trouble = None,
             StoreCommand::Begin => {
-                if self.follows {
-                    self.list_bundles(cx);
-                }
+                self.list_bundles(cx);
                 if self.follows
                     && let Err(why) = self.follow(cx.sender())
                 {

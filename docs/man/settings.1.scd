@@ -11,7 +11,7 @@ settings - set how the desktop looks and works
 
 *settings* [_page_]
 
-*settings* *added-by-you* _program_
+*settings* *added-by-you* _program_ | *new*
 
 *settings* *--list* | *--search-list*
 
@@ -68,7 +68,8 @@ there until you leave the page or change something else.
 The box at the top right finds a row by its label and by other words for
 it. *Down* goes to what was found and *Enter* opens it: the page scrolls
 to the row, which is lit for a moment, and the keyboard goes to the row's
-first control. A screen reader says the title of a page that Back, Forward
+first control. Accents make no difference, and a search that finds
+nothing says so. A screen reader says the title of a page that Back, Forward
 or a second start of settings goes to, and of a page that a search finds
 with no row.
 
@@ -121,7 +122,11 @@ with no row.
 *wallpaper*
 	The picture behind the windows: one of the Dukovo pictures, one of
 	your own or a color, how it fits, with several screens one picture
-	across them or one for each, and a slide show.
+	across them or one for each, and a slide show. Choosing a picture or
+	a color that is not one of the slide show's turns the slide show off,
+	and the page says so. It also says when the slide show's folder has no
+	picture or cannot be read. "Follow the light and the dark theme" is
+	dimmed while nothing that shows has a light side.
 
 *colors*
 	Dark, light or high contrast, the window color and its strength,
@@ -158,7 +163,8 @@ with no row.
 *startup-apps*
 	What starts when you sign in: each app with a switch, how long it
 	took to show its first window last, and a button that removes it.
-	"Add an app..." lists the apps, with a search. An app cannot add
+	An app that is not on the computer any more says so and has no
+	switch. "Add an app..." lists the apps, with a search. An app cannot add
 	itself. "Open my apps again" starts, at a sign-in, what had windows
 	when you signed out (*desktop*(1)).
 
@@ -169,8 +175,10 @@ with no row.
 	taskbar, "Try it" and "Remove", which can be undone for ten
 	seconds. The command is split into words as *nukesh*(1) splits them,
 	and nothing is run through a shell. A change is written once the
-	program has a name and a command that is there. With the ID of a
-	program, the name of its file without _.json_, its row is open.
+	program has a name and a command that is there, and what keeps it from
+	being written stands under its field. With the ID of a program, the
+	name of its file without _.json_, its row is open. With *new*, an empty
+	row is open and the keyboard is in its first field.
 
 *date-and-time*
 	The time zone, and whether the clock is set over the network, which

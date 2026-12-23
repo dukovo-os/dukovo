@@ -6,7 +6,8 @@
 //! what is typed in it is written once it is a launcher, a name and a
 //! command that is there, and has rested for a moment or the field was
 //! left: a command half typed is often a program too. Until then the row
-//! says which is missing.
+//! says which is missing. `settings added-by-you new` opens the page with
+//! an empty row.
 //!
 //! When a program added here does not start, "Try it" says why.
 
@@ -17,11 +18,12 @@ use std::process::{Command as Process, Stdio};
 
 use dukui::Attributes;
 use dukui::icon::decorative;
+use dukui::image;
 use dukui::layout::{Path as Line, Point};
 use dukui::prelude::*;
 use dukui::render::StrokeStyle;
 use dukui::style::Token;
-use launchers::own::Own;
+use launchers::own::{NAME_MAX, Own};
 use launchers::run::Command;
 use serde_json::{Value, json};
 use settings_file::desktop::PINS_MOST;
@@ -50,6 +52,19 @@ const INDENT: f64 = 28.0;
 
 /// The most characters taken of a field.
 const TYPED_MOST: usize = 4096;
+
+/// The word that asks for an empty row where the file of a launcher would
+/// be named, and so no file of one made here.
+const NEW: &str = "new";
+
+/// What the row that was opened empty is told apart by while it is open,
+/// whatever its file is called once it has one: a new key would make its
+/// fields anew, and the keyboard would leave the one that is typed in. No
+/// file's name has a slash.
+const NEW_ROW: &str = "/new";
+
+/// The field of the name in the open row, where the keyboard goes.
+const NAME_FIELD: &str = "own-name";
 
 /// The terminal's program, for "Try it".
 const TERMINAL: &str = "/system/commands/terminal";
@@ -112,6 +127,17 @@ struct Draft {
     folder: String,
     icon: String,
     terminal: bool,
+    /// Whether the row was opened empty.
+    fresh: bool,
+}
+
+/// A field of the form under which a mistake stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Field {
+    Name,
+    Command,
+    Folder,
+    Icon,
 }
 
 impl Draft {
@@ -123,29 +149,31 @@ impl Draft {
             folder: own.command.folder.clone(),
             icon: own.icon.clone(),
             terminal: own.terminal,
+            fresh: false,
         }
     }
 
-    /// The command that the line is, or what is wrong with it.
-    fn command(&self, home: &Path) -> Result<Command, Text> {
+    /// The command that the line is, or what is wrong with it and where.
+    fn command(&self, home: &Path) -> Result<Command, (Field, Text)> {
+        let wrong = |why| (Field::Command, why);
         let words = match nukesh::words(&self.line) {
             Ok(words) => words,
             Err(nukesh::NotWords::Open(quote)) => {
-                return Err(t!("own-open-quote", quote = quote.to_string()));
+                return Err(wrong(t!("own-open-quote", quote = quote.to_string())));
             }
-            Err(nukesh::NotWords::Shell) => return Err(t!("own-shell")),
+            Err(nukesh::NotWords::Shell) => return Err(wrong(t!("own-shell"))),
         };
-        let Some(program) = words.first() else { return Err(t!("own-no-command")) };
+        let Some(program) = words.first() else { return Err(wrong(t!("own-no-command"))) };
         let folder =
             if self.folder.is_empty() { home.to_owned() } else { PathBuf::from(&self.folder) };
         if !folder.is_absolute() || !folder.is_dir() {
-            return Err(t!("own-no-folder"));
+            return Err((Field::Folder, t!("own-no-folder")));
         }
         if !is_there(program, &folder) {
-            return Err(t!("own-not-there", program = Text::data(program)));
+            return Err(wrong(t!("own-not-there", program = Text::data(program))));
         }
         let command = Command { folder: self.folder.clone(), words };
-        command.check().map_err(Text::data)?;
+        command.check().map_err(|why| wrong(Text::data(why)))?;
         Ok(command)
     }
 }
@@ -154,10 +182,8 @@ impl Draft {
 #[derive(Clone, Debug)]
 struct Gone {
     own: Own,
-    /// Whether it was pinned to the taskbar and in the Super menu, and
-    /// started at a sign-in.
-    pinned: [bool; 2],
-    starts: bool,
+    /// Where it stood in each of [`LISTS`], if it was there.
+    places: [Option<usize>; 3],
     until: DateTime,
 }
 
@@ -174,6 +200,18 @@ pub(super) fn in_list(key: Key, id: String, there: bool, most: usize) -> StoreCo
             list.retain(|its| *its != id);
         } else if !list.contains(&id) && list.len() < most {
             list.push(id.clone());
+        }
+        json!(list)
+    });
+    StoreCommand::Edit(key, edit)
+}
+
+/// The edit that has `id` in the list of `key` again where it stood.
+fn back_in_list(key: Key, id: String, at: usize, most: usize) -> StoreCommand {
+    let edit = Edit::new(move |value: Value| {
+        let mut list: Vec<String> = serde_json::from_value(value).unwrap_or_default();
+        if !list.contains(&id) && list.len() < most {
+            list.insert(at.min(list.len()), id.clone());
         }
         json!(list)
     });
@@ -297,15 +335,20 @@ fn icon_name(icon: &str) -> Text {
         "backup" => t!("icon-backup"),
         "folder-pictures" => t!("icon-pictures"),
         "drive-harddisk" => t!("icon-disk"),
-        _ => t!("icon-server"),
+        "network-server" => t!("icon-server"),
+        _ => t!("your-picture"),
     }
 }
 
 /// The picture of a launcher with the icon `icon`: of the set, or the
-/// terminal's for a picture's path.
+/// person's own at a path.
 fn picture<C>(icon: &str) -> Element<C> {
-    let name = if icon.is_empty() || icon.starts_with('/') { ICONS[0] } else { icon };
-    decorative(name).width(Length::Fixed(22.0)).height(Length::Fixed(22.0))
+    let (side, name) = (Length::Fixed(22.0), if icon.is_empty() { ICONS[0] } else { icon });
+    if name.starts_with('/') {
+        let drawn = image::decorative(ImageSource::file(&FileRef::at(name)));
+        return drawn.fit(dukui::Fit::Contain).width(side).height(side);
+    }
+    decorative(name).width(side).height(side)
 }
 
 /// The arrow of a row, which points down while it is open.
@@ -340,6 +383,11 @@ fn field(label: Option<Text>, of: Element<ListCommand>) -> Element<ListCommand> 
         .width(Length::Fill)
 }
 
+/// The most entries that the list of `key` keeps.
+fn most_in(key: Key) -> usize {
+    if key == LISTS[2] { STARTUP_MOST } else { PINS_MOST }
+}
+
 struct List {
     store: Shared<Store>,
     open: Option<Draft>,
@@ -359,12 +407,50 @@ impl List {
         self.store.get().own().iter().find(|own| own.file == file).cloned()
     }
 
-    /// Why the open row is not a launcher yet, or is not written as typed.
-    fn missing(&self, draft: &Draft) -> Option<Text> {
+    /// What keeps the open row from being written as it is typed, each
+    /// mistake with the field it is under.
+    fn mistakes(&self, draft: &Draft) -> Vec<(Field, Text)> {
+        let mut mistakes = Vec::new();
         if draft.name.trim().is_empty() {
-            return Some(t!("own-no-name"));
+            mistakes.push((Field::Name, t!("own-no-name")));
         }
-        draft.command(self.store.get().home()).err()
+        match draft.command(self.store.get().home()) {
+            Err(wrong) => mistakes.push(wrong),
+            // What the launcher's own check says of the rest: the name and
+            // the command are seen to above, so it is of the icon.
+            Ok(command) if mistakes.is_empty() => {
+                if let Err(why) = self.launcher(draft, command).check() {
+                    mistakes.push((Field::Icon, Text::data(&why)));
+                }
+            }
+            Ok(_) => {}
+        }
+        mistakes
+    }
+
+    /// The open row as a launcher that runs `command`.
+    fn launcher(&self, draft: &Draft, command: Command) -> Own {
+        let store = self.store.get();
+        let saved = draft
+            .file
+            .as_ref()
+            .and_then(|file| store.own().iter().find(|own| own.file == *file).cloned());
+        let file = saved.as_ref().map(|own| own.file.clone()).or_else(|| draft.file.clone());
+        let file = file.unwrap_or_else(|| {
+            // The file is named by what the person called it.
+            let called = Command { folder: String::new(), words: vec![draft.name.clone()] };
+            let mut taken = store.own().to_vec();
+            taken.push(Own { file: NEW.to_owned(), ..Own::default() });
+            Own::of(called, false, &taken).file
+        });
+        Own {
+            file,
+            name: draft.name.clone(),
+            command,
+            icon: draft.icon.clone(),
+            terminal: draft.terminal,
+            ..saved.unwrap_or_default()
+        }
     }
 
     /// The launcher that the open row is, if it is one.
@@ -372,28 +458,8 @@ impl List {
         if draft.name.trim().is_empty() {
             return None;
         }
-        let store = self.store.get();
-        let command = draft.command(store.home()).ok()?;
-        let saved = draft
-            .file
-            .as_ref()
-            .and_then(|file| store.own().iter().find(|own| own.file == *file).cloned());
-        let file = saved.as_ref().map_or_else(
-            || {
-                // The file is named by what the person called it.
-                let called = Command { folder: String::new(), words: vec![draft.name.clone()] };
-                Own::of(called, false, store.own()).file
-            },
-            |own| own.file.clone(),
-        );
-        let own = Own {
-            file,
-            name: draft.name.clone(),
-            command,
-            icon: draft.icon.clone(),
-            terminal: draft.terminal,
-            ..saved.unwrap_or_default()
-        };
+        let command = draft.command(self.store.get().home()).ok()?;
+        let own = self.launcher(draft, command);
         own.check().is_ok().then_some(own)
     }
 
@@ -435,36 +501,71 @@ impl List {
     }
 
     fn list(&self, key: Key, id: String, there: bool, cx: &mut Cx<List>) {
-        let most = if key == LISTS[2] { STARTUP_MOST } else { PINS_MOST };
-        cx.send(&self.store, in_list(key, id, there, most));
+        cx.send(&self.store, in_list(key, id, there, most_in(key)));
+    }
+
+    /// Where `id` stands in the list of `key`.
+    fn place_in(&self, key: Key, id: &str) -> Option<usize> {
+        self.store.get().value(key).as_array()?.iter().position(|its| its == id)
+    }
+
+    /// Opens an empty row, or goes to the one that is open and not saved,
+    /// with the keyboard in its first field.
+    fn add(&mut self, cx: &mut Cx<List>) {
+        self.keep(cx);
+        self.tried = None;
+        if !self.open.as_ref().is_some_and(|open| open.fresh && open.file.is_none()) {
+            self.open = Some(Draft { fresh: true, ..Draft::default() });
+        }
+        cx.focus(NAME_FIELD);
+        cx.scroll_into_sight(NAME_FIELD);
     }
 
     /// Takes the open program out, with its pins and its startup mark.
     fn remove(&mut self, cx: &mut Cx<List>) {
         let file = self.open.take().and_then(|draft| draft.file);
         let Some(own) = file.and_then(|file| self.saved(&file)) else { return };
-        let [taskbar, menu, starts] = LISTS.map(|key| self.listed(key, &own.id()));
-        for key in LISTS {
-            if self.listed(key, &own.id()) {
+        let places = LISTS.map(|key| self.place_in(key, &own.id()));
+        for (key, place) in LISTS.into_iter().zip(places) {
+            if place.is_some() {
                 self.list(key, own.id(), false, cx);
             }
         }
         cx.send(&self.store, StoreCommand::RemoveOwn(own.file.clone()));
         let until = cx.now().plus(system::accessibility().timeout(UNDO));
         cx.announce(t!("own-removed", name = Text::data(&own.name)));
-        self.gone = Some(Gone { own, pinned: [taskbar, menu], starts, until });
+        self.gone = Some(Gone { own, places, until });
     }
 
     fn undo(&mut self, cx: &mut Cx<List>) {
         let Some(gone) = self.gone.take() else { return };
         let id = gone.own.id();
         cx.send(&self.store, StoreCommand::WriteOwn(Box::new(gone.own)));
-        let were = [gone.pinned[0], gone.pinned[1], gone.starts];
-        for (key, was) in LISTS.into_iter().zip(were) {
-            if was {
-                self.list(key, id.clone(), true, cx);
+        for (key, place) in LISTS.into_iter().zip(gone.places) {
+            if let Some(at) = place {
+                cx.send(&self.store, back_in_list(key, id.clone(), at, most_in(key)));
             }
         }
+    }
+
+    /// Opens the row that the store has to show, if it has one.
+    fn look(&mut self, cx: &mut Cx<List>) {
+        let Some(show) = self.store.get().show().map(str::to_owned) else { return };
+        if show == NEW {
+            self.add(cx);
+        } else {
+            let Some(own) = self.saved(&show) else { return };
+            // A new launcher whose file's name was taken got another: the
+            // row stays as it is typed.
+            let renamed = self.open.as_ref().is_some_and(|open| {
+                open.fresh && open.file.as_ref().is_some_and(|file| self.saved(file).is_none())
+            });
+            match &mut self.open {
+                Some(open) if renamed => open.file = Some(own.file),
+                _ => self.open = Some(Draft::of(&own)),
+            }
+        }
+        cx.send(&self.store, StoreCommand::ShowOwn(None));
     }
 
     /// Starts the open row's command as the desktop would.
@@ -515,16 +616,22 @@ impl List {
         let turn = ListCommand::Turn(file.unwrap_or_default().to_owned());
         let pressed = button(turn).content(inside);
         let pressed = if open { pressed.primary() } else { pressed };
-        pressed.accessible_name(name).width(Length::Fill)
+        pressed.expanded(open).accessible_name(name).width(Length::Fill)
     }
 
     fn form(&self, draft: &Draft) -> Element<ListCommand> {
-        let error = self.missing(draft);
+        let mistakes = self.mistakes(draft);
+        let wrong = |at: Field| {
+            let its = mistakes.iter().find(|(field_of, _)| *field_of == at);
+            its.map(|(_, why)| field(None, text(why.clone()).caption().into_element()))
+        };
         // A program with no picture of the set's shows the first.
         let chosen = if draft.icon.is_empty() { ICONS[0] } else { &draft.icon }.to_owned();
         let set = chosen.clone();
+        // A picture of the person's own is one more to choose.
+        let own = Some(&draft.icon).filter(|icon| icon.starts_with('/'));
         let icons = dukui::choice(chosen, ListCommand::Icon)
-            .of(ICONS.map(str::to_owned))
+            .of(ICONS.map(str::to_owned).into_iter().chain(own.cloned()))
             .label(|icon: &String| icon_name(icon))
             .drawn(|icon| {
                 let inside = col![picture(icon)]
@@ -542,8 +649,10 @@ impl List {
         ]
         .spacing(18.0);
         let name = text_field(&draft.name, ListCommand::Name)
+            .max_length(NAME_MAX)
             .on_focus_change(ListCommand::Focus)
-            .on_submit(ListCommand::Typed);
+            .on_submit(ListCommand::Typed)
+            .id(NAME_FIELD);
         let command = text_field(&draft.line, ListCommand::Line)
             .on_focus_change(ListCommand::Focus)
             .on_submit(ListCommand::Typed);
@@ -562,10 +671,13 @@ impl List {
             .map(|why| text(t!("own-not-started", why = Text::data(why))).caption().into_element());
         let form = col![
             field(Some(t!("own-name")), name.into_element()),
+            wrong(Field::Name),
             field(Some(t!("own-command")), command.into_element()),
-            error.map(|why| field(None, text(why).caption().into_element())),
+            wrong(Field::Command),
             field(Some(t!("own-folder")), folder.into_element()),
+            wrong(Field::Folder),
             field(Some(t!("own-icon")), icons),
+            wrong(Field::Icon),
             field(None, ticks.into_element()),
             field(
                 Some(t!("own-also-on")),
@@ -591,26 +703,31 @@ impl Component for List {
 
     fn view(&self) -> Element<ListCommand> {
         let own: Vec<Own> = self.store.get().own().to_vec();
-        let open =
-            |file: Option<&str>| self.open.as_ref().filter(|draft| draft.file.as_deref() == file);
+        let fresh = self.open.as_ref().filter(|draft| draft.fresh);
         let mut rows = Vec::new();
         for its in &own {
+            // The row that was opened empty stays last while it is open.
+            if fresh.is_some_and(|draft| draft.file.as_ref() == Some(&its.file)) {
+                continue;
+            }
             let file = Some(its.file.as_str());
-            let draft = open(file).cloned().unwrap_or_else(|| Draft::of(its));
-            let form = open(file).map(|draft| self.form(draft));
+            let open = self.open.as_ref().filter(|draft| draft.file.as_deref() == file);
+            let draft = open.cloned().unwrap_or_else(|| Draft::of(its));
+            let form = open.map(|draft| self.form(draft));
             let header = self.header(file, &draft);
             rows.push(col![header, form].spacing(0.0).width(Length::Fill).key(its.file.clone()));
         }
-        // A row that has no file yet stands last.
-        if let Some(draft) = open(None) {
-            let new =
-                col![self.header(None, draft), self.form(draft)].spacing(0.0).width(Length::Fill);
-            rows.push(new.key(String::new()));
+        if let Some(draft) = fresh {
+            let header = self.header(draft.file.as_deref(), draft);
+            let new = col![header, self.form(draft)].spacing(0.0).width(Length::Fill);
+            rows.push(new.key(NEW_ROW.to_owned()));
         }
-        let rows = (!rows.is_empty()).then(|| {
+        let rows = if rows.is_empty() {
+            text(t!("own-none")).into_element()
+        } else {
             let rows = dukui::col(rows).spacing(1.0).width(Length::Fill);
             Ground::Edge.under(rows).width(Length::Fill).max_width(LIST)
-        });
+        };
         let gone = self.gone.as_ref().map(|gone| {
             row![
                 text(t!("own-removed", name = Text::data(&gone.own.name))),
@@ -637,8 +754,8 @@ impl Component for List {
             ListCommand::Starts(_) => list(LISTS[2]),
             ListCommand::Taskbar(_) => list(LISTS[0]),
             ListCommand::Remove if !saved => unsaved(),
-            ListCommand::Try => match draft.and_then(|draft| self.missing(draft)) {
-                Some(why) => CommandState::unavailable(why),
+            ListCommand::Try => match draft.and_then(|draft| self.mistakes(draft).pop()) {
+                Some((_, why)) => CommandState::unavailable(why),
                 None => CommandState::available(),
             },
             ListCommand::Add if self.store.get().own().len() >= launchers::own::FILES_MAX => {
@@ -670,11 +787,7 @@ impl Component for List {
                 let draft = file.and_then(|file| self.saved(&file)).map(|own| Draft::of(&own));
                 self.open = draft.filter(|_| !is_open);
             }
-            ListCommand::Add => {
-                self.keep(cx);
-                self.tried = None;
-                self.open = Some(Draft::default());
-            }
+            ListCommand::Add => self.add(cx),
             ListCommand::Name(name) => self.typed(|draft| draft.name = name, cx),
             ListCommand::Line(line) => self.typed(|draft| draft.line = line, cx),
             ListCommand::Folder(folder) => self.typed(|draft| draft.folder = folder, cx),
@@ -695,7 +808,8 @@ impl Component for List {
             },
             ListCommand::Icon(icon) => self.change(|draft| draft.icon = icon, cx),
             ListCommand::More => {
-                let request = FileRequest::open().title(t!("own-picture-title"));
+                let request =
+                    FileRequest::open().title(t!("own-picture-title")).kinds([FileKind::Image]);
                 cx.choose_file(request, ListCommand::Picture);
             }
             ListCommand::Picture(Some(file)) => match FileRef::at("/").path_of(&file) {
@@ -704,7 +818,7 @@ impl Component for List {
                     self.change(|draft| draft.icon = icon, cx);
                 }
                 None => {
-                    cx.show_note(t!("folder-unnamed"));
+                    cx.show_note(t!("picture-unnamed"));
                 }
             },
             ListCommand::Chosen(None) | ListCommand::Picture(None) => {}
@@ -725,13 +839,7 @@ impl Component for List {
                     self.gone = None;
                 }
             }
-            ListCommand::Look => {
-                let show = self.store.get().show().map(str::to_owned);
-                if let Some(own) = show.and_then(|file| self.saved(&file)) {
-                    self.open = Some(Draft::of(&own));
-                    cx.send(&self.store, StoreCommand::ShowOwn(None));
-                }
-            }
+            ListCommand::Look => self.look(cx),
         }
     }
 }

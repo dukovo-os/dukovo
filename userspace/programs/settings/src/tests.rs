@@ -5,6 +5,7 @@
 //! of the test's own.
 
 use std::fs;
+use std::io::{Read as _, Write as _};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process;
@@ -708,7 +709,8 @@ fn removing_a_program_takes_its_pins_and_startup_mark_and_undo_gives_them_back()
     stage.app.click(Role::Button, "Undo");
     stage.app.settle();
     assert_eq!(stage.own().len(), 3);
-    assert_eq!(stage.folder.has(pinned), Some(json!(["help", "own/free-space"])));
+    // Where it stood: the numbers of Super+1 to 9 do not move.
+    assert_eq!(stage.folder.has(pinned), Some(json!(["own/free-space", "help"])));
     assert_eq!(stage.folder.has(startup), Some(json!(["own/free-space"])));
     // After ten seconds there is nothing to undo.
     stage.app.click(Role::Button, "Free space");
@@ -727,6 +729,296 @@ fn settings_opens_the_row_of_the_program_it_is_started_with() {
     stage.app.settle();
     assert!(stage.is_on("Added by you"));
     assert_eq!(stage.app.find(Role::TextField, "Name").value(), "Free space");
+}
+
+/// The keyboard stays in the field that is typed in while the row is first
+/// written, and the row stays last and open.
+#[test]
+fn a_new_row_keeps_the_keyboard_through_its_first_save() {
+    let mut stage = Stage::with_programs("");
+    stage.go("Added by you");
+    stage.app.click(Role::Button, "Add a program...");
+    stage.app.settle();
+    assert_eq!(stage.focused(), "Name");
+    stage.app.type_text("Files on the web");
+    stage.app.click(Role::TextField, "Command");
+    stage.app.type_text("ls");
+    stage.app.advance(Duration::from_secs(1));
+    stage.app.settle();
+    assert_eq!(stage.own().len(), 4, "written once it rested");
+    stage.app.type_text(" -la");
+    stage.app.advance(Duration::from_secs(1));
+    stage.app.settle();
+    let own = stage.own();
+    let made = own.iter().find(|own| own.name == "Files on the web").unwrap();
+    assert_eq!(made.command.words, ["ls", "-la"]);
+    assert!(stage.app.find(Role::Button, "Files on the web").is_expanded());
+    assert!(!stage.app.find(Role::Button, "Free space").is_expanded());
+    let order = stage.app.scan_order();
+    let at = |words: &str| order.iter().position(|its| format!("{its:?}").contains(words));
+    assert!(at("Notes server") < at("Files on the web"), "{order:#?}");
+}
+
+/// `settings added-by-you new`, to a window that is open already.
+#[test]
+fn settings_opens_an_empty_row_when_it_is_started_with_new() {
+    let mut stage = Stage::with_programs("");
+    let folder = stage.app.test_folder();
+    let (page, new) = (folder.file("added-by-you", ""), folder.file("new", ""));
+    stage.app.open_files([&page, &new]);
+    stage.app.settle();
+    assert!(stage.is_on("Added by you"));
+    assert_eq!(stage.focused(), "Name");
+    assert_eq!(stage.app.find(Role::TextField, "Name").value(), "");
+    // Asked again, the row that is typed in stays.
+    stage.app.type_text("New");
+    stage.app.open_files([&page, &new]);
+    stage.app.settle();
+    assert_eq!(stage.app.find(Role::TextField, "Name").value(), "New");
+    // No launcher made here takes the word for its file.
+    stage.typed("Command", "sh");
+    assert!(stage.own().iter().any(|own| own.file == "new-2"), "{:?}", stage.own());
+}
+
+#[test]
+fn each_mistake_of_a_program_stands_under_its_field_and_a_name_stops_at_its_most() {
+    let mut stage = Stage::new();
+    stage.go("Added by you");
+    stage.app.expect(Role::Label, "Programs you add yourself show here.");
+    stage.app.click(Role::Button, "Add a program...");
+    stage.app.expect_none(Role::Label, "Programs you add yourself show here.");
+    stage.typed("Command", "sh");
+    stage.typed("Folder", "/no/such/folder");
+    let below = |stage: &mut Stage, role, name: &str| {
+        let found = stage.app.find(role, name);
+        found.place().unwrap()[1]
+    };
+    let name = below(&mut stage, Role::Label, "It needs a name.");
+    assert!(name < below(&mut stage, Role::TextField, "Command"));
+    let folder = below(&mut stage, Role::Label, "There is no such folder.");
+    assert!(folder > below(&mut stage, Role::TextField, "Folder"));
+    stage.typed("Folder", "/");
+    stage.typed("Name", &"n".repeat(launchers::own::NAME_MAX + 5));
+    let own = stage.own();
+    assert_eq!(own[0].name.chars().count(), launchers::own::NAME_MAX);
+}
+
+#[test]
+fn a_picture_of_one_s_own_is_the_sixth_icon_and_is_chosen() {
+    let mut stage = Stage::with_programs("");
+    let picture = stage.folder.path().join("me.svg");
+    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><rect width="4" height="4" fill="#f00"/></svg>"##;
+    fs::write(&picture, svg).unwrap();
+    stage.go("Added by you");
+    stage.app.click(Role::Button, "Free space");
+    stage.app.click(Role::Button, "More...");
+    stage.app.answer_file_chooser([picture.clone()]);
+    stage.app.settle();
+    assert!(stage.app.find(Role::RadioButton, "Your picture").is_checked());
+    let free = stage.own().into_iter().find(|own| own.file == "free-space").unwrap();
+    assert_eq!(free.icon, picture.display().to_string());
+    stage.app.check_accessibility();
+    stage.app.click(Role::RadioButton, "Disk");
+    stage.app.settle();
+    stage.app.expect_none(Role::RadioButton, "Your picture");
+}
+
+/// bundled, which lists no app, for a window on the files of `folder`.
+fn bundled_without_apps(folder: &Folder) {
+    let socket = std::os::unix::net::UnixListener::bind(folder.files().bundled).unwrap();
+    std::thread::spawn(move || {
+        for stream in socket.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let mut asked = [0; 256];
+            if stream.read(&mut asked).is_ok() {
+                let _ = stream.write_all(b"end\n");
+            }
+        }
+    });
+}
+
+#[test]
+fn a_startup_app_that_is_gone_says_so_and_can_be_removed() {
+    let settings = r#"{"session": {"startup": ["org.example.gone/main", "own/free-space"]}}"#;
+    let folder = Folder::with(settings, "");
+    own_programs(&folder);
+    bundled_without_apps(&folder);
+    let mut stage = Stage::opened(folder);
+    stage.go("Startup apps");
+    stage.app.expect(Role::Label, "Not on this computer any more");
+    stage.app.expect_none(Role::Switch, "org.example.gone/main");
+    stage.app.expect(Role::Switch, "Free space");
+    stage.app.click(Role::Button, "Remove org.example.gone/main");
+    stage.app.settle();
+    let left = json!(["own/free-space"]);
+    assert_eq!(stage.folder.has(Key::Desktop("session.startup")), Some(left));
+}
+
+/// While bundled did not answer, an app that is not found may be installed.
+#[test]
+fn no_app_is_taken_to_be_gone_while_the_installed_ones_are_not_known() {
+    let mut stage = Stage::with(r#"{"session": {"startup": ["org.example.gone/main"]}}"#, "");
+    stage.go("Startup apps");
+    stage.app.expect_none(Role::Label, "Not on this computer any more");
+    stage.app.expect(Role::Switch, "org.example.gone/main");
+    stage.app.click(Role::Button, "Add an app...");
+    stage.app.expect(Role::Label, "The installed apps are not known.");
+}
+
+#[test]
+fn a_search_for_an_app_needs_no_accents_and_says_when_it_finds_none() {
+    let folder = Folder::with("", "");
+    own_programs(&folder);
+    let own = Own {
+        file: "resume".into(),
+        name: "R\u{e9}sum\u{e9} maker".into(),
+        command: Command { folder: String::new(), words: vec!["sh".into()] },
+        ..Own::default()
+    };
+    launchers::own::write(&folder.files().launchers.0, &own).unwrap();
+    let mut stage = Stage::opened(folder);
+    stage.go("Startup apps");
+    stage.app.click(Role::Button, "Add an app...");
+    stage.app.click(Role::SearchField, "Search apps");
+    stage.app.type_text("resume");
+    stage.app.settle();
+    stage.app.expect(Role::Button, "R\u{e9}sum\u{e9} maker");
+    stage.app.expect_none(Role::Label, "No app is called that.");
+    stage.app.type_text("xyz");
+    stage.app.settle();
+    stage.app.expect(Role::Label, "No app is called that.");
+    assert_eq!(stage.said().iter().filter(|said| *said == "No app is called that.").count(), 1);
+}
+
+#[test]
+fn a_search_of_the_settings_that_finds_nothing_says_so() {
+    let mut stage = Stage::new();
+    stage.app.press("Ctrl+F");
+    stage.app.type_text("w\u{e0}llpaper");
+    stage.app.settle();
+    assert!(stage.app.find_containing(Role::ListItem, "Wallpaper").text().contains("Wallpaper"));
+    stage.app.press("Ctrl+A");
+    stage.app.type_text("zzzz");
+    stage.app.settle();
+    stage.app.expect(Role::ListItem, "Nothing is called that.");
+    assert!(stage.said().contains(&"Nothing is called that.".to_owned()));
+    stage.app.press("Enter");
+    stage.app.settle();
+    assert!(stage.is_on("Taskbar"));
+    assert_eq!(stage.app.find(Role::SearchField, "Search settings").value(), "zzzz");
+}
+
+#[test]
+fn a_choice_that_the_slide_show_has_not_ends_it_and_says_so() {
+    let mut stage = Stage::on_machine("Wallpaper", r#"{"wallpaper": {"slide_minutes": 30}}"#);
+    stage.app.resize(1040, 900);
+    let minutes = Key::Desktop("wallpaper.slide_minutes");
+    let picture = Key::Desktop("wallpaper.picture");
+    let ended = "The slide show is turned off, as this is not one of its pictures.";
+    stage.app.click(Role::RadioButton, "Aurora");
+    stage.app.settle();
+    assert_eq!(stage.folder.has(minutes), Some(json!(30)), "it is one of them");
+    stage.app.expect_none(Role::Label, ended);
+    stage.app.click(Role::Button, "Choose a color...");
+    stage.app.click(Role::RadioButton, "Fern");
+    stage.app.settle();
+    assert_eq!(stage.folder.has(picture), Some(json!("#2f5d36")));
+    assert_eq!(stage.folder.has(minutes), Some(json!(0)));
+    stage.app.expect(Role::Label, ended);
+    assert!(stage.said().contains(&ended.to_owned()));
+    // The words go once there is a slide show again.
+    stage.app.click(Role::ComboBox, "Change the picture");
+    stage.app.click(Role::ListItem, "Every 30 minutes");
+    stage.app.settle();
+    stage.app.expect_none(Role::Label, ended);
+}
+
+#[test]
+fn a_slide_show_of_a_folder_keeps_on_for_its_own_pictures_and_takes_another_folder() {
+    let mut stage = Stage::on_machine("Wallpaper", "");
+    stage.app.resize(1040, 900);
+    let folder = stage.folder.path().join("photos");
+    let other = stage.folder.path().join("more");
+    fs::create_dir(&folder).unwrap();
+    fs::create_dir(&other).unwrap();
+    let (minutes, from) =
+        (Key::Desktop("wallpaper.slide_minutes"), Key::Desktop("wallpaper.slide_folder"));
+    stage.app.click(Role::ComboBox, "Change the picture");
+    stage.app.click(Role::ListItem, "Every 30 minutes");
+    stage.app.settle();
+    stage.app.click(Role::ComboBox, "Pictures from");
+    stage.app.expect_none(Role::ListItem, "Another folder...");
+    stage.app.click(Role::ListItem, "A folder...");
+    stage.app.answer_file_chooser([folder.clone()]);
+    stage.app.settle();
+    stage.app.expect(Role::Label, "No picture is in this folder.");
+    assert!(stage.said().contains(&"No picture is in this folder.".to_owned()));
+    fs::write(folder.join("sea.jpg"), "x").unwrap();
+    stage.app.click(Role::Button, "Choose a picture...");
+    stage.app.answer_file_chooser([folder.join("sea.jpg")]);
+    stage.app.settle();
+    assert_eq!(stage.folder.has(minutes), Some(json!(30)), "it is one of them");
+    stage.app.click(Role::ComboBox, "Pictures from");
+    stage.app.click(Role::ListItem, "Another folder...");
+    stage.app.answer_file_chooser([other.clone()]);
+    stage.app.settle();
+    assert_eq!(stage.folder.has(from), Some(json!(other)));
+    // A folder that was pulled out.
+    fs::remove_dir(&other).unwrap();
+    stage.go("Colors and theme");
+    stage.go("Wallpaper");
+    stage.app.click(Role::ComboBox, "Change the picture");
+    stage.app.click(Role::ListItem, "Every 5 minutes");
+    stage.app.settle();
+    stage.app.expect(Role::Label, "This folder cannot be read.");
+    stage.app.click(Role::RadioButton, "Ember");
+    stage.app.settle();
+    assert_eq!(stage.folder.has(minutes), Some(json!(0)));
+}
+
+#[test]
+fn a_screen_s_own_picture_is_a_file_or_a_color_too() {
+    let mut stage = Stage::on_machine("Wallpaper", "");
+    stage.app.resize(1040, 900);
+    let screens = Key::Desktop("wallpaper.screens");
+    let its = |value: &str| Some(json!({"virtio0/1": {"picture": value}}));
+    stage.app.click(Role::ComboBox, "Screen 2");
+    stage.app.click(Role::ListItem, "A picture...");
+    stage.app.answer_file_chooser(["/users/dana/sea.jpg"]);
+    stage.app.settle();
+    assert_eq!(stage.folder.has(screens), its("/users/dana/sea.jpg"));
+    assert_eq!(stage.app.find(Role::ComboBox, "Screen 2").value(), "sea.jpg");
+    stage.app.click(Role::ComboBox, "Screen 2");
+    stage.app.click(Role::ListItem, "A color...");
+    stage.app.click(Role::RadioButton, "Orchid");
+    stage.app.settle();
+    assert_eq!(stage.folder.has(screens), its("#5a3a78"));
+    assert_eq!(stage.app.find(Role::ComboBox, "Screen 2").value(), "Orchid");
+    stage.app.click(Role::TextField, "Color as #rrggbb");
+    stage.app.type_text("#102030");
+    stage.app.press("Enter");
+    stage.app.settle();
+    assert_eq!(stage.folder.has(screens), its("#102030"));
+    stage.app.check_accessibility();
+    // The wallpaper of all screens stays.
+    assert_eq!(stage.folder.has(Key::Desktop("wallpaper.picture")), None);
+}
+
+#[test]
+fn following_the_theme_is_dimmed_where_the_wallpaper_has_one_side() {
+    let follow = "Follow the light and the dark theme";
+    let mut stage = Stage::on_machine("Wallpaper", "");
+    assert!(stage.app.find(Role::CheckBox, follow).is_enabled(), "Twilight has Daybreak");
+    stage.app.click(Role::RadioButton, "Aurora");
+    stage.app.settle();
+    let row = stage.app.find(Role::CheckBox, follow);
+    assert!(!row.is_enabled());
+    assert_eq!(row.reason(), "This wallpaper looks the same in the light and the dark theme");
+    // One screen with a picture that has two sides makes it count again.
+    stage.app.click(Role::ComboBox, "Screen 2");
+    stage.app.click(Role::ListItem, "Twilight");
+    stage.app.settle();
+    assert!(stage.app.find(Role::CheckBox, follow).is_enabled());
 }
 
 const STARTUP: &str = r#"{"session": {"startup": ["own/notes-server", "own/free-space"],

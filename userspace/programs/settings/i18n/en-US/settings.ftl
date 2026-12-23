@@ -13,6 +13,7 @@ back = Back
 forward = Forward
 no-page = There is no page that way
 search = Search settings
+search-none = Nothing is called that.
 found-row = { $row } ({ $page })
 pages = Pages
 go-to-page = Go to page
@@ -158,6 +159,15 @@ slide-from = Pictures from
 slide-system = The Dukovo pictures
 slide-folder = A folder...
 slide-folder-title = Choose a folder of pictures
+slide-another = Another folder...
+slide-unnamed = This folder cannot be used, as its name is not text.
+slide-empty = No picture is in this folder.
+slide-unread = This folder cannot be read.
+slide-ended = The slide show is turned off, as this is not one of its pictures.
+screen-picture = A picture...
+screen-color = A color...
+screen-color-of = Color of { $screen }
+match-theme-none = This wallpaper looks the same in the light and the dark theme
 
 ## Colors
 
@@ -330,6 +340,10 @@ startup-remove = Remove
 # What the screen reader calls the button of one app.
 startup-remove-app = Remove { $name }
 startup-took = Took { $seconds } s
+startup-gone = Not on this computer any more
+startup-none-called = No app is called that.
+startup-all-added = Every app is in the list already.
+startup-unknown = The installed apps are not known.
 startup-full = No more than { $most } apps start when you sign in.
 open-again = Open my apps again
 sign-in = At sign-in
@@ -341,6 +355,7 @@ folder-unnamed = This folder cannot be added, as its name is not text.
 own-programs-words = own programs scripts commands launchers custom
 own-programs-note = Your own programs and scripts. They stand in the Super menu with the other apps, and only you see them.
 own-add = Add a program...
+own-none = Programs you add yourself show here.
 own-new = New program
 own-name = Name
 own-command = Command

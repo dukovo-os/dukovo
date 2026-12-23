@@ -330,7 +330,14 @@ impl Frame {
         let suggest = |Found { page, row, title, icon }| {
             Suggestion::new(title).icon(icon).command(WindowCommand::Find(page, row))
         };
-        found(asked).into_iter().map(suggest).collect()
+        let found = found(asked);
+        if found.is_empty() && !asked.trim().is_empty() {
+            // A list that does not open would say nothing. Its one line
+            // leaves the words as they are.
+            let none = Suggestion::new(t!("search-none").in_english());
+            return vec![none.command(WindowCommand::Asked(asked.to_owned()))];
+        }
+        found.into_iter().map(suggest).collect()
     }
 
     /// What is on the window's glass.
@@ -514,10 +521,18 @@ impl Component for Frame {
                 }
             }
             WindowCommand::Search => cx.focus(SEARCH_BOX),
-            WindowCommand::Asked(asked) => self.asked = asked,
+            WindowCommand::Asked(asked) => {
+                let none = |asked: &str| !asked.trim().is_empty() && found(asked).is_empty();
+                if none(&asked) && !none(&self.asked) {
+                    cx.announce(t!("search-none"));
+                }
+                self.asked = asked;
+            }
             WindowCommand::First => {
                 if let Some(first) = found(&self.asked).into_iter().next() {
                     self.find(first.page, first.row, cx);
+                } else if !self.asked.trim().is_empty() {
+                    cx.announce(t!("search-none"));
                 }
             }
             WindowCommand::Tree(shows) => self.tree = shows,
