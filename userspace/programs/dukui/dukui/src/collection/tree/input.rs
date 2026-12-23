@@ -96,7 +96,8 @@ impl ListWidget {
         let from_start = match cx.direction() {
             Direction::LeftToRight => across,
             Direction::RightToLeft => cx.size().width - across,
-        };
+        } - self.inset
+            - self.check_room();
         let Some(expanded) = tree.place(snapshot, index).and_then(|place| place.expanded) else {
             return Handled::No;
         };

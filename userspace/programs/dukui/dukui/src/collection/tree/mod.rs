@@ -41,3 +41,4 @@ mod tests;
 pub(crate) use branches::Branches;
 pub use builder::{Tree, tree};
 pub use children::{ChildrenMethod, IntoTreeChildren, TreeAnswer, TreeChildren};
+pub(super) use row::{narrowed, paint_arrow};

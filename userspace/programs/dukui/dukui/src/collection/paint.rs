@@ -28,6 +28,10 @@ use crate::widget::PaintCx;
 use super::entries::Entry;
 use super::widget::ListWidget;
 
+/// What the number of the ring's layer differs by from that of the list's
+/// node, which the frame's layer has.
+const RING_LAYER: u64 = 1 << 62;
+
 impl ListWidget {
     /// Draws everything into the window's scene.
     pub(super) fn paint_flat(&self, cx: &PaintCx<'_>, painter: &mut Painter<'_>) {
@@ -44,6 +48,8 @@ impl ListWidget {
         self.paint_ticks(cx, painter);
         self.paint_highlight(cx, painter);
         self.paint_parts(cx, painter);
+        self.paint_own_ring(cx, painter);
+        self.paint_frame(cx, painter);
     }
 
     /// Draws the rows into the list's scroll layer, each header and the
@@ -84,6 +90,8 @@ impl ListWidget {
             marks: self.tick_layers(cx),
             index: self.index_layer(cx),
         });
+        self.paint_own_ring(cx, painter);
+        self.paint_frame(cx, painter);
     }
 
     /// Draws the selection's ground, the rows, and the keyboard's row's
@@ -111,6 +119,9 @@ impl ListWidget {
         };
         for child in (0..self.row_children(cx)).filter(|child| !apart(*child)) {
             cx.paint_child_of_item(child, selected(child), painter);
+            if let Some(place) = cx.child_place(child) {
+                self.paint_checks(cx, painter, child, place);
+            }
         }
         if let Some(entry) = self.keyboard_entry()
             && let Some(child) = self.child_of(entry)
@@ -118,6 +129,21 @@ impl ListWidget {
         {
             self.paint_ring(cx, painter, child);
         }
+    }
+
+    /// Draws the ring of a collection that has the keyboard while none of
+    /// its rows does, inside its edges, where rows and the edges of a
+    /// window are close to it. Else the window draws it around the list.
+    fn paint_own_ring(&self, cx: &PaintCx<'_>, painter: &mut Painter<'_>) {
+        if !self.source.selecting().frame || !cx.ringed() || self.keyboard_entry().is_some() {
+            return;
+        }
+        let bounds = cx.bounds();
+        let color = cx.color_named("focus");
+        let area = (cx.serial() ^ RING_LAYER, bounds);
+        cx.paint_over(painter, area, |painter| {
+            painter.stroke(&bounds.inset(1.0), color, &StrokeStyle::new(2.0));
+        });
     }
 
     /// Draws the keyboard's ring around `child`, while the list shows it.

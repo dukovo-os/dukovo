@@ -30,6 +30,14 @@ where
         self
     }
 
+    /// The command a press of the middle button on an item sends, as a
+    /// list's `.on_middle_press`.
+    #[must_use]
+    pub fn on_middle_press(mut self, make: impl Fn(K) -> Option<T::Command> + 'static) -> Self {
+        self.source.inner.on_middle = Some(Rc::new(make));
+        self
+    }
+
     /// Sets items apart from the rest, fainter or busy, as a list's
     /// `.row_state`: `state` is given each item's key.
     #[must_use]

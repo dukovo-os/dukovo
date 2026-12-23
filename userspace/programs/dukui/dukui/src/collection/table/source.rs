@@ -14,10 +14,12 @@ use crate::element::{Act, Node};
 use crate::key::ElementKey;
 use crate::text::Text;
 
+use super::super::choice::Choice;
 use super::super::drag::Spot;
 use super::super::entries::Entry;
 use super::super::marks::Aids;
 use super::super::moves::Step;
+use super::super::selecting::Selecting;
 use super::super::source::{Folds, Gesture, ListSource, Selects, Snapshot};
 
 /// A list's source whose rows are the rows of a table.
@@ -90,6 +92,22 @@ impl ListSource for Rows {
         self.list.select(snapshot, gesture)
     }
 
+    fn selecting(&self) -> Selecting {
+        self.list.selecting()
+    }
+
+    fn selection(&self) -> Option<Rc<dyn Any>> {
+        self.list.selection()
+    }
+
+    fn choose(&self, snapshot: &Snapshot, choice: &Choice<'_>) -> Option<Act> {
+        self.list.choose(snapshot, choice)
+    }
+
+    fn middle(&self, snapshot: &Snapshot, item: usize) -> Option<Act> {
+        self.list.middle(snapshot, item)
+    }
+
     fn pruned(&self, snapshot: &Snapshot) -> Option<Act> {
         self.list.pruned(snapshot)
     }
@@ -105,6 +123,18 @@ impl ListSource for Rows {
         entries: &[Entry],
     ) -> Vec<(usize, Act)> {
         self.list.activations(owner, snapshot, entries)
+    }
+
+    fn renames(&self) -> bool {
+        self.list.renames()
+    }
+
+    fn rename_text(&self, owner: &dyn Any, key: &ElementKey) -> Option<Text> {
+        self.list.rename_text(owner, key)
+    }
+
+    fn rename(&self, key: &ElementKey, text: String) -> Option<Act> {
+        self.list.rename(key, text)
     }
 
     fn keys_of(&self, snapshot: &Snapshot, indices: &[usize]) -> Option<Rc<dyn Any>> {

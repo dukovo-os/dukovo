@@ -75,17 +75,15 @@ impl AnyWidget for RowWidget {
         let across = self.shape.across(width, tokens);
         let sizes: Vec<Size> =
             (0..cx.len()).map(|cell| cx.measure(cell, Constraints::width(across.width))).collect();
-        for (cell, size) in sizes.iter().enumerate() {
-            cx.place(cell, Point::new(across.start(cell), 0.0), *size);
-        }
         let tallest = sizes.iter().map(|size| size.height).fold(0.0, f64::max);
+        for cell in 0..sizes.len() {
+            // As tall as the tallest, so the looks of the cells line up.
+            let size = Size::new(across.width, tallest);
+            cx.place(cell, Point::new(across.start(cell), 0.0), size);
+        }
         // The room between two rows is the upper one's, so a row's height
         // says where the next starts.
         room.fit(Size::new(width, tallest + self.shape.gap.px(tokens)))
-    }
-
-    fn blank(&self) -> bool {
-        true
     }
 
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {

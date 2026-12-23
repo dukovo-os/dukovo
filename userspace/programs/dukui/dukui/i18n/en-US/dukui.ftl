@@ -504,6 +504,8 @@ dukui-pages-first = This is the first page.
 dukui-pages-last = There is no page to go forward to.
 dukui-split-resize = Resize panes
 dukui-split-pane = Pane { $number }
+dukui-column-resize = Resize the { $column } column
+dukui-column-resize-numbered = Resize column { $number }
 
 # Meters (section 12): what the screen reader says after a meter's value
 # outside the middle of its range, and what its color means.

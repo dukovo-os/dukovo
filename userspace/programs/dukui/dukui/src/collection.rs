@@ -13,9 +13,13 @@
 //! [`Selection`], which each click and key changes by a [`SelectionChange`].
 
 mod arranging;
+mod browser;
+mod checks;
+mod choice;
 mod drag;
 mod entries;
 mod find;
+mod frame;
 mod grid;
 mod heights;
 mod index;
@@ -26,6 +30,7 @@ mod marks;
 mod moves;
 mod options;
 mod paint;
+mod press;
 mod rename;
 mod reveal;
 mod row;
@@ -42,6 +47,8 @@ mod widget;
 #[cfg(all(test, feature = "testing"))]
 mod badge_tests;
 #[cfg(all(test, feature = "testing"))]
+mod choosing_tests;
+#[cfg(all(test, feature = "testing"))]
 mod drag_tests;
 #[cfg(all(test, feature = "testing"))]
 mod rename_tests;
@@ -52,6 +59,7 @@ mod sorted_tests;
 #[cfg(all(test, feature = "testing"))]
 mod tests;
 
+pub use browser::{BrowserColumn, ColumnBrowser, browser_column, column_browser};
 pub(crate) use entries::Entry;
 pub(crate) use find::Found;
 pub use grid::{GridColumns, GridFlow, GridList, grid_list};

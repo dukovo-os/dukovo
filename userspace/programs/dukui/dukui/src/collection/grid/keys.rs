@@ -35,7 +35,9 @@ impl ListWidget {
             return Some((entry, 0));
         };
         let cell = self.across.at(from_start)?;
-        (cell < grid.held(snapshot, row)).then_some((entry, cell))
+        let there =
+            cell < grid.held(snapshot, row) && !self.in_gap_under(row, point.y + self.offset);
+        there.then_some((entry, cell))
     }
 
     /// Where the cell `cell` of a grid's row is, which is at `row` in the
@@ -49,7 +51,20 @@ impl ListWidget {
             Direction::LeftToRight => row.left() + start,
             Direction::RightToLeft => row.right() - start - self.across.width,
         };
-        Rect::new(Point::new(left, row.top()), Size::new(self.across.width, row.height()))
+        let height = (row.height() - self.across.gap).max(0.0);
+        Rect::new(Point::new(left, row.top()), Size::new(self.across.width, height))
+    }
+
+    /// Where the item of the row `row` in its cell `cell` is in the widget.
+    pub(in super::super) fn item_place(&self, row: usize, cell: usize) -> Option<Rect> {
+        let at = self.entries.index_of(Entry::Item(row))?;
+        let left = match self.direction {
+            Direction::LeftToRight => self.inset,
+            Direction::RightToLeft => self.viewport.width - self.inset - self.rows_width(),
+        };
+        let corner = Point::new(left, self.entries.top(at) - self.offset);
+        let place = Rect::new(corner, Size::new(self.rows_width(), self.entries.height(at)));
+        Some(self.cell_place(place, cell))
     }
 
     /// The cell of its row that the keyboard is on, in a grid; none in a
