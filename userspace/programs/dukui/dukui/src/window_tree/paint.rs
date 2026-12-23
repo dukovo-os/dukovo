@@ -35,7 +35,7 @@ use super::motion::{self, MotionBook};
 use super::pass::overflow;
 use crate::controls::look::data_color;
 use crate::reconcile::Retained;
-use crate::render::{ElementLayer, Painter, ScrollLayer};
+use crate::render::{ElementLayer, Lift, Painter, ScrollLayer};
 use crate::style::Outline;
 use crate::widget::PaintCx;
 
@@ -59,6 +59,9 @@ pub(crate) struct PaintWalk<'e> {
     /// the window's draw so and nothing above moves, fades, turns or cuts
     /// them.
     pub(crate) elements: Option<&'e Lifting>,
+    /// Where a list puts what it draws over its rows, which are in a layer
+    /// over the window's scene ([`PaintCx::paint_over`]).
+    pub(crate) over: Option<&'e RefCell<Vec<ElementLayer>>>,
     /// What moving elements show at the time the window is drawn for,
     /// and the elements leaving.
     pub(crate) motion: &'e MotionBook,
@@ -188,7 +191,7 @@ fn lift(walk: &PaintWalk<'_>, node: &Retained, around: Inherited<'_>) -> bool {
         None => {
             let mut scene = Scene::new(scale);
             let mut layer = Painter::new(&mut scene, Rect::new(Point::default(), area));
-            let inside = PaintWalk { layers: None, elements: None, ..*walk };
+            let inside = PaintWalk { layers: None, elements: None, over: None, ..*walk };
             let to_corner =
                 dukui_render::geometry::Transform::translate(Vector::new(-origin.x, -origin.y));
             layer.transform(to_corner, |layer| framed(&inside, node, layer, around));
@@ -218,6 +221,39 @@ fn lift(walk: &PaintWalk<'_>, node: &Retained, around: Inherited<'_>) -> bool {
     let from = elements.later.borrow().len();
     elements.layers.borrow_mut().push((layer, now.union(&rest), from));
     true
+}
+
+/// Set in the serial of a layer that no moving element was lifted into, as
+/// the window's own overlay's and those over a list's rows.
+pub(crate) const OVER: u64 = 1 << 63;
+
+/// A layer that stays where it is, over the first `after` scroll layers:
+/// what `draw` draws within `area` of the window.
+pub(crate) fn still_layer(
+    scale: f64,
+    serial: u64,
+    after: usize,
+    area: Rect,
+    draw: impl FnOnce(&mut Painter<'_>),
+) -> ElementLayer {
+    // The corner on a whole device pixel, as a lifted element's is.
+    let corner = ((area.left() * scale).floor(), (area.top() * scale).floor());
+    let origin = Point::new(corner.0 / scale, corner.1 / scale);
+    let size = Size::new(area.right() - origin.x, area.bottom() - origin.y);
+    let mut scene = Scene::new(scale);
+    let mut layer = Painter::new(&mut scene, Rect::new(Point::default(), size));
+    let to_corner = dukui_render::geometry::Transform::translate(Vector::new(-origin.x, -origin.y));
+    layer.transform(to_corner, draw);
+    let still = |rest| Lift { rest, moving: None };
+    ElementLayer {
+        serial: serial | OVER,
+        after,
+        scene: Arc::new(scene),
+        corner,
+        size: (side(size.width * scale), side(size.height * scale)),
+        anchor: (0.0, 0.0),
+        lifts: [still(0.0), still(0.0), still(1.0), still(1.0), still(0.0)],
+    }
 }
 
 /// How far beyond its place `node` draws, in logical pixels: its focus

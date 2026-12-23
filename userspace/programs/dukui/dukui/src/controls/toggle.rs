@@ -47,7 +47,7 @@ enum Look {
 }
 
 /// The side of a check box, in logical pixels.
-pub(super) const BOX: f64 = 13.0;
+pub(crate) const BOX: f64 = 13.0;
 
 /// The switch's track, and the room between the track's end and the thumb.
 const TRACK: Size = Size::new(31.0, 17.0);
@@ -391,6 +391,18 @@ impl ToggleWidget {
 /// The check box of a toggle.
 fn paint_check(toggle: &ToggleWidget, cx: &PaintCx<'_>, painter: &mut Painter<'_>, place: Rect) {
     paint_box(cx, painter, place, toggle.kind.value, toggle.touch, toggle.shown.available);
+}
+
+/// Draws a check box in `place` for an item of a collection, checked when it
+/// is `chosen`, and lit while the pointer is over the item.
+pub(crate) fn paint_check_box(
+    cx: &PaintCx<'_>,
+    painter: &mut Painter<'_>,
+    place: Rect,
+    (chosen, hovered): (bool, bool),
+) {
+    let touch = Touch { hovered, ..Touch::default() };
+    paint_box(cx, painter, place, chosen, touch, true);
 }
 
 /// The check box: a sunken square, filled with the slider's blue and

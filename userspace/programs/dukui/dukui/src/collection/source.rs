@@ -25,6 +25,7 @@ use crate::element::{Act, Element, Node};
 use crate::key::ElementKey;
 use crate::{Keys, Text};
 
+use super::choice::{Choice, joined};
 use super::drag::{Dragger, Spot};
 use super::entries::Entry;
 use super::grid::Grid;
@@ -81,6 +82,10 @@ pub(crate) enum Gesture {
     Extend(usize),
     /// Every item, as Ctrl+A does.
     All,
+    /// Every item that is not selected, in place of those that are.
+    Others,
+    /// No item, as a press where there is none asks.
+    Nothing,
     /// The selected items after `folder` and before `end`, which a tree's
     /// collapse hides, give way to the folder.
     Collapse { folder: usize, end: usize },
@@ -187,6 +192,28 @@ pub(crate) trait ListSource {
     /// The command that changes the selection as `gesture` asks, if any
     /// would change it.
     fn select(&self, snapshot: &Snapshot, gesture: Gesture) -> Option<Act>;
+
+    /// How the pointer chooses items (`.selecting`).
+    fn selecting(&self) -> Selecting {
+        Selecting::new()
+    }
+
+    /// The app's selection, a `Selection<K>` with its type hidden, which a
+    /// [`Choice`] made later may meet.
+    fn selection(&self) -> Option<Rc<dyn Any>> {
+        None
+    }
+
+    /// The command that selects the items `choice` names, or none when that
+    /// changes nothing.
+    fn choose(&self, _snapshot: &Snapshot, _choice: &Choice<'_>) -> Option<Act> {
+        None
+    }
+
+    /// The command `.on_middle_press` makes for the item `index`.
+    fn middle(&self, _snapshot: &Snapshot, _index: usize) -> Option<Act> {
+        None
+    }
 
     /// The command that keeps the selection to the items: it unselects
     /// the keys the items no longer hold, if any selected key left
@@ -591,6 +618,7 @@ pub(crate) struct Source<T, C, I, K, S> {
     pub(crate) selecting: Selecting,
     pub(crate) single: bool,
     pub(crate) on_activate: Option<Activation<T, K, C>>,
+    pub(crate) on_middle: Option<Make<K, Option<C>>>,
     pub(crate) sections: Option<SectionsSource<T, C, S>>,
     pub(crate) reorder: Option<Reordering<K, S, C>>,
     pub(crate) on_visible: Option<Make<Visible<K>, C>>,
@@ -669,6 +697,15 @@ where
         })
     }
 
+    /// The indices of the items `selection` holds, in order.
+    fn indices_of(&self, held: &Held<I, K, S>, selection: &Selection<K>) -> Vec<usize> {
+        let positions = self.positions(held);
+        let mut indices: Vec<usize> =
+            selection.keys().iter().filter_map(|key| positions.get(key).copied()).collect();
+        indices.sort_unstable();
+        indices
+    }
+
     fn act(command: C) -> Act {
         Act::new(Rc::new(command), Route::Own)
     }
@@ -693,7 +730,8 @@ where
                     Some((Keys::new(), None))
                 }
                 Gesture::Toggle(index) => one(index),
-                Gesture::All => None,
+                Gesture::All | Gesture::Others => None,
+                Gesture::Nothing => Some((Keys::new(), None)),
                 Gesture::Collapse { folder, .. } => one(folder),
             };
         }
@@ -701,9 +739,7 @@ where
             Gesture::Only(index) => one(index),
             Gesture::Toggle(index) => {
                 let toggled = key(index)?;
-                let positions = self.positions(held);
-                let mut indices: Vec<usize> =
-                    selection.keys().iter().filter_map(|key| positions.get(key).copied()).collect();
+                let mut indices = self.indices_of(held, selection);
                 match indices.iter().position(|at| *at == index) {
                     Some(found) => {
                         indices.remove(found);
@@ -721,6 +757,14 @@ where
                 Some((self.keys_at(held, range), key(from)))
             }
             Gesture::All => Some((self.all_keys(held), selection.anchor().cloned())),
+            Gesture::Others => {
+                let others = self.all_keys(held);
+                Some((
+                    others.iter().filter(|key| !selection.contains(key)).cloned().collect(),
+                    None,
+                ))
+            }
+            Gesture::Nothing => Some((Keys::new(), None)),
             Gesture::Collapse { folder, end } => {
                 let positions = self.positions(held);
                 let hidden = |at: usize| at > folder && at < end;
@@ -914,12 +958,7 @@ where
 
     fn selected_indices(&self, snapshot: &Snapshot) -> Vec<usize> {
         let Some((selection, _)) = &self.selection else { return Vec::new() };
-        let Some(held) = Self::held(snapshot) else { return Vec::new() };
-        let positions = self.positions(held);
-        let mut indices: Vec<usize> =
-            selection.keys().iter().filter_map(|key| positions.get(key).copied()).collect();
-        indices.sort_unstable();
-        indices
+        Self::held(snapshot).map_or_else(Vec::new, |held| self.indices_of(held, selection))
     }
 
     fn anchor(&self, snapshot: &Snapshot) -> Option<usize> {
@@ -942,6 +981,44 @@ where
         }
         let change = Selection::change(keys, anchor, self.all_keys(held));
         Some(Self::act(make(change)))
+    }
+
+    fn selecting(&self) -> Selecting {
+        self.selecting
+    }
+
+    fn selection(&self) -> Option<Rc<dyn Any>> {
+        self.selection.as_ref().map(|(selection, _)| Rc::new(selection.clone()) as Rc<dyn Any>)
+    }
+
+    fn choose(&self, snapshot: &Snapshot, choice: &Choice<'_>) -> Option<Act> {
+        let (selection, make) = self.selection.as_ref()?;
+        let held = Self::held(snapshot)?;
+        let beside = choice
+            .beside
+            .and_then(|(before, join)| Some((before.downcast_ref::<Selection<K>>()?, join)));
+        let keys = match beside {
+            None => self.keys_at(held, choice.items.iter().flat_map(Range::clone)),
+            Some((before, join)) => {
+                let before = self.indices_of(held, before);
+                self.keys_at(held, joined(&before, choice.items, join).into_iter())
+            }
+        };
+        let key = |index: usize| held.items.get(index).map(|item| (self.key_of)(item));
+        let anchor = choice
+            .anchor
+            .and_then(key)
+            .or_else(|| beside.and_then(|(before, _)| before.anchor().cloned()));
+        if keys == selection.keys() && anchor.as_ref() == selection.anchor() {
+            return None;
+        }
+        Some(Self::act(make(Selection::change(keys, anchor, self.all_keys(held)))))
+    }
+
+    fn middle(&self, snapshot: &Snapshot, index: usize) -> Option<Act> {
+        let make = self.on_middle.as_ref()?;
+        let item = Self::held(snapshot)?.items.get(index)?;
+        make((self.key_of)(item)).map(Self::act)
     }
 
     fn pruned(&self, snapshot: &Snapshot) -> Option<Act> {

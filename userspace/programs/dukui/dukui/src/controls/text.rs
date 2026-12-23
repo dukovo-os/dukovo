@@ -371,3 +371,12 @@ pub(super) fn laid(widget: &dyn AnyWidget) -> Option<Arc<Laid>> {
     let widget: &dyn Any = widget;
     widget.downcast_ref::<WordsWidget>().and_then(|words| words.laid.clone())
 }
+
+/// Where the words of `widget` are from its corner, when it is a text: a
+/// text may be given more room than its words need.
+pub(crate) fn extent(widget: &dyn AnyWidget) -> Option<Rect> {
+    let widget: &dyn Any = widget;
+    let words = widget.downcast_ref::<WordsWidget>()?;
+    let lines = words.laid.as_ref()?.range_rects(0..words.string.len());
+    lines.into_iter().reduce(|one, other| one.union(&other))
+}

@@ -14,9 +14,12 @@
 
 mod arranging;
 mod browser;
+mod checks;
+mod choice;
 mod drag;
 mod entries;
 mod find;
+mod frame;
 mod grid;
 mod heights;
 mod index;
@@ -27,6 +30,7 @@ mod marks;
 mod moves;
 mod options;
 mod paint;
+mod press;
 mod rename;
 mod reveal;
 mod row;
@@ -42,6 +46,8 @@ mod widget;
 
 #[cfg(all(test, feature = "testing"))]
 mod badge_tests;
+#[cfg(all(test, feature = "testing"))]
+mod choosing_tests;
 #[cfg(all(test, feature = "testing"))]
 mod drag_tests;
 #[cfg(all(test, feature = "testing"))]

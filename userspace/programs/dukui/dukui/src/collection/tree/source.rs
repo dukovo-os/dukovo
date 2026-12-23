@@ -26,10 +26,12 @@ use crate::element::{Act, Node as Described};
 use crate::key::ElementKey;
 use crate::{Keys, Text};
 
+use super::super::choice::Choice;
 use super::super::drag::Spot;
 use super::super::entries::Entry;
 use super::super::marks::Aids;
 use super::super::moves::{Move, Place, Step};
+use super::super::selecting::Selecting;
 use super::super::source::{Folds, Gesture, Items, ListSource, Selects, Snapshot, Source};
 use super::branches::Branches;
 use super::children::TreeAnswer;
@@ -332,6 +334,22 @@ where
         self.inner.select(&Self::held(snapshot)?.inner, gesture)
     }
 
+    fn selecting(&self) -> Selecting {
+        self.inner.selecting()
+    }
+
+    fn selection(&self) -> Option<Rc<dyn Any>> {
+        self.inner.selection()
+    }
+
+    fn choose(&self, snapshot: &Snapshot, choice: &Choice<'_>) -> Option<Act> {
+        self.inner.choose(&Self::held(snapshot)?.inner, choice)
+    }
+
+    fn middle(&self, snapshot: &Snapshot, item: usize) -> Option<Act> {
+        self.inner.middle(&Self::held(snapshot)?.inner, item)
+    }
+
     fn pruned(&self, snapshot: &Snapshot) -> Option<Act> {
         self.inner.pruned(&Self::held(snapshot)?.inner)
     }
@@ -348,6 +366,18 @@ where
     ) -> Vec<(usize, Act)> {
         Self::held(snapshot)
             .map_or_else(Vec::new, |held| self.inner.activations(owner, &held.inner, entries))
+    }
+
+    fn renames(&self) -> bool {
+        self.inner.renames()
+    }
+
+    fn rename_text(&self, owner: &dyn Any, key: &ElementKey) -> Option<Text> {
+        self.inner.rename_text(owner, key)
+    }
+
+    fn rename(&self, key: &ElementKey, text: String) -> Option<Act> {
+        self.inner.rename(key, text)
     }
 
     fn keys_of(&self, snapshot: &Snapshot, indices: &[usize]) -> Option<Rc<dyn Any>> {

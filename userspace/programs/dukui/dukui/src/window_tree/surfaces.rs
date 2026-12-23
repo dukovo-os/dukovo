@@ -190,6 +190,7 @@ impl WindowTree {
             ring,
             layers: None,
             elements: None,
+            over: None,
             motion: &self.motion,
         };
         let to_corner = Transform::translate(Vector::new(-place.origin.x, -place.origin.y));

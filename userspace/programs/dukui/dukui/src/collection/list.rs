@@ -71,6 +71,7 @@ where
         selecting: Selecting::new(),
         single: false,
         on_activate: None,
+        on_middle: None,
         sections: None,
         reorder: None,
         on_visible: None,
@@ -168,6 +169,7 @@ where
             selecting,
             single: self.source.single,
             on_activate: None,
+            on_middle: None,
             sections,
             reorder: None,
             on_visible: None,
@@ -383,6 +385,7 @@ where
             selecting: self.source.selecting,
             single: self.source.single,
             on_activate: self.source.on_activate,
+            on_middle: self.source.on_middle,
             sections: Some(SectionsSource {
                 sections: Rc::new(sections),
                 header: Rc::new(move |component, section| {
@@ -575,10 +578,16 @@ impl Parts {
     /// The element of a list of these parts, for the window host to fill.
     pub(super) fn element<C>(self) -> Element<C> {
         let Parts { source, scrolling, look, drag, made } = self;
+        // A collection of things to arrange draws its ring inside its edges
+        // (`paint_own_ring`).
+        let own_ring = source.selecting().draws_frames();
         let kind = ListKind { source, scrolling, look, filled: None };
         let element = Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false)
             .made(made)
-            .modified(|modifiers| modifiers.clip = Some(Outline::Rect));
+            .modified(|modifiers| {
+                modifiers.clip = Some(Outline::Rect);
+                modifiers.own_ring = own_ring;
+            });
         drag.apply(element)
     }
 }

@@ -149,6 +149,7 @@ impl WindowTree {
                     ring: None,
                     layers: None,
                     elements: None,
+                    over: None,
                     motion: &tree.motion,
                 };
                 paint::paint_node(&walk, root, painter, Inherited::root(&tree.env));

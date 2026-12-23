@@ -264,11 +264,11 @@ pub(crate) trait AnyWidget: Any {
         Vec::new()
     }
 
-    /// Whether it only holds and places its children, so that a press on
-    /// it is beside what they show rather than on it: where a frame may be
-    /// drawn around a list's rows.
-    fn blank(&self) -> bool {
-        false
+    /// The path, from its children down, of a widget inside it whose place
+    /// it needs to handle `event`, which [`EventCx::sought`] then gives: a
+    /// list's row's name, past which a press may draw a frame.
+    fn seeks(&self, _event: &Event) -> Option<Vec<usize>> {
+        None
     }
 
     /// For a widget whose children the reader reads in groups, as a list's

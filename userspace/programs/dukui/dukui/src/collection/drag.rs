@@ -250,6 +250,9 @@ impl ListWidget {
     /// under the pointer: the row's, or in a grid the cell's within its
     /// row.
     pub(super) fn dragged_part(&self, point: Point) -> Option<Vec<usize>> {
+        if self.framing() {
+            return None;
+        }
         self.part_of(self.item_under(point)?)
     }
 
