@@ -68,9 +68,18 @@ pub fn page(view: &View) -> String {
             }
         }
         Page::Note(note) => said.push(note.words.clone()),
+        Page::Unfinished(page) => {
+            said.push(page.heading.clone());
+            said.extend(page.percent.map(|percent| format!("{percent} percent done")));
+            said.push(page.words.clone());
+        }
         Page::Prompt(prompt) => {
             said.push(prompt.heading.clone());
             said.extend(prompt.command.iter().map(|command| command.shown.clone()));
+            if let Some(files) = &prompt.files {
+                said.extend(files.names.iter().chain(&files.places).cloned());
+                said.extend(files.warnings.iter().map(|words| format!("Warning: {words}")));
+            }
             said.extend(prompt.asked_by.iter().cloned());
             said.push(if prompt.warning {
                 format!("Warning: {}", prompt.words)
@@ -158,7 +167,7 @@ fn field_view(view: &View, field: Field) -> Option<&FieldView> {
         Page::ChangePassword(change) => change.fields.iter().find(found),
         Page::PowerCheck(check) => check.administrator.iter().flatten().find(found),
         Page::Prompt(prompt) => prompt.password.iter().find(found),
-        Page::People(_) | Page::Secure(_) | Page::Note(_) => None,
+        Page::People(_) | Page::Secure(_) | Page::Note(_) | Page::Unfinished(_) => None,
     }
 }
 
@@ -194,7 +203,7 @@ fn lines(page: &Page) -> &[Line] {
         Page::ChangePassword(change) => &change.lines,
         Page::PowerCheck(check) => &check.lines,
         Page::Prompt(prompt) => &prompt.lines,
-        Page::People(_) | Page::Secure(_) | Page::Note(_) => &[],
+        Page::People(_) | Page::Secure(_) | Page::Note(_) | Page::Unfinished(_) => &[],
     }
 }
 
@@ -211,8 +220,8 @@ mod tests {
     use super::*;
     use crate::secret::Secret;
     use crate::view::{
-        Aid, ChangePassword, Command, Corners, NewPassword, Note, Panel, People, Person,
-        PowerCheck, PowerItem, Prompt, Secure, TileView,
+        Aid, ChangePassword, Command, Corners, Files, Leaving, NewPassword, Note, Panel, People,
+        Person, PowerCheck, PowerItem, Prompt, Secure, TileView, Unfinished,
     };
 
     fn person() -> Person {
@@ -252,6 +261,7 @@ mod tests {
         Prompt {
             heading: "Terminal wants to run a command as administrator".into(),
             command: Some(Command { shown: "service restart sshd \u{2026}".into(), cut: true }),
+            files: None,
             asked_by: Some("Asked by elevate, started in Terminal by ana".into()),
             words: "Type ana's password to allow it.".into(),
             warning: false,
@@ -418,6 +428,52 @@ mod tests {
                 "Allow, button",
                 "Cancel, button",
                 PROMPT_FOOT,
+            ]
+        );
+    }
+
+    #[test]
+    fn a_prompt_about_files_reads_each_of_them_and_every_warning() {
+        let mut asked = prompt(0);
+        (asked.command, asked.asked_by) = (None, None);
+        asked.heading = "Copy 2 files into the system's settings?".into();
+        asked.files = Some(Files {
+            names: vec!["fonts.conf, 3 KB".into(), "local.conf, 1 KB".into()],
+            places: vec!["from Downloads to /system/settings/fonts".into()],
+            warnings: vec!["This changes how Dukovo works for everyone here.".into()],
+        });
+        let said = page(&view(Page::Prompt(asked)));
+        let lines: Vec<&str> = said.lines().take(6).collect();
+        assert_eq!(
+            lines,
+            [
+                "Copy 2 files into the system's settings?",
+                "fonts.conf, 3 KB",
+                "local.conf, 1 KB",
+                "from Downloads to /system/settings/fonts",
+                "Warning: This changes how Dukovo works for everyone here.",
+                "Type ana's password to allow it.",
+            ]
+        );
+    }
+
+    #[test]
+    fn running_work_is_read_with_how_much_is_done_and_each_answer() {
+        let said = page(&view(Page::Unfinished(Unfinished {
+            heading: "Copying 214 files is not finished".into(),
+            words: "Dukovo can restart when it is done.".into(),
+            percent: Some(64),
+            leaving: Leaving::Restart,
+        })));
+        assert_eq!(
+            said.lines().collect::<Vec<_>>(),
+            [
+                "Copying 214 files is not finished",
+                "64 percent done",
+                "Dukovo can restart when it is done.",
+                "Stop it and restart, button",
+                "Stay, button",
+                "Restart when done, button",
             ]
         );
     }

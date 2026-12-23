@@ -3557,7 +3557,7 @@ pub const FILE_WORK_MAX: usize = 160;
 pub const FILE_WORK_FILES: usize = 4;
 
 /// The most lines [`FileWork::places`] and [`FileWork::warnings`] have.
-pub const FILE_WORK_LINES: usize = 3;
+pub const FILE_WORK_LINES: usize = 4;
 
 /// What an administrator is asked to allow a job to do with files (ADR
 /// 1222), in authd's own words. Only names and places in it are anyone
@@ -3577,7 +3577,8 @@ pub struct FileWork {
 impl FileWork {
     /// Its text in a prompt's line: each of its texts after a mark, with a
     /// tab between two, which none of them can hold.
-    fn encode(&self) -> String {
+    #[must_use]
+    pub fn encode(&self) -> String {
         let marked = |mark: char, texts: &[String], most: usize| -> Vec<String> {
             let cut = |text: &String| text.chars().map(plain).take(FILE_WORK_MAX).collect();
             let texts = texts.iter().take(most).map(cut);
@@ -3590,7 +3591,9 @@ impl FileWork {
         texts.join("\t")
     }
 
-    fn decode(text: &str) -> Option<FileWork> {
+    /// The work that [`FileWork::encode`] gave `text`.
+    #[must_use]
+    pub fn decode(text: &str) -> Option<FileWork> {
         let mut work = FileWork::default();
         let mut texts = text.split('\t');
         work.heading = texts.next()?.strip_prefix('?').filter(|text| !text.is_empty())?.into();
@@ -3683,6 +3686,8 @@ pub enum Prompt {
         session: u64,
         /// Whose password it is.
         name: String,
+        /// Whether the one they typed before was wrong.
+        again: bool,
         /// What is to be done.
         work: FileWork,
     },
@@ -3735,8 +3740,9 @@ impl Prompt {
                 let bundle = if is_one { bundle.as_str() } else { "-" };
                 format!("screen-ask {id} {session} {name} {asker} {app} {bundle} {shown}\n")
             }
-            Prompt::ScreenFiles { id, session, name, work } => {
-                format!("screen-files {id} {session} {} {}\n", word(name), work.encode())
+            Prompt::ScreenFiles { id, session, name, again, work } => {
+                let again = if *again { "again" } else { "first" };
+                format!("screen-files {id} {session} {} {again} {}\n", word(name), work.encode())
             }
             Prompt::ScreenChoose { id, session, name, question, text } => {
                 let (name, question, text) = (word(name), question.word(), line(text));
@@ -3786,12 +3792,17 @@ impl Prompt {
                 Some(Prompt::ScreenAsk { id, session, name, asker, app, bundle, shown })
             }
             "screen-files" => {
-                let mut fields = rest.splitn(4, ' ');
+                let mut fields = rest.splitn(5, ' ');
                 let id = fields.next()?.parse().ok()?;
                 let session = fields.next()?.parse().ok()?;
                 let name = fields.next().filter(|n| !n.is_empty())?.to_string();
+                let again = match fields.next()? {
+                    "first" => false,
+                    "again" => true,
+                    _ => return None,
+                };
                 let work = FileWork::decode(fields.next()?)?;
-                Some(Prompt::ScreenFiles { id, session, name, work })
+                Some(Prompt::ScreenFiles { id, session, name, again, work })
             }
             "screen-choose" => {
                 let mut fields = rest.splitn(5, ' ');
