@@ -5,10 +5,11 @@ use super::group::Members;
 use super::lifecycle::{Day, Expiry, LifecycleChange};
 use super::managed::{AiActions, Installs, Places, RulesChange, Window};
 use super::request::{
-    Answer, BlockedEntry, CONTINUE, Choice, HelpEnded, HelpEvent, HelpKept, HelpProof, HelpStarted,
-    INSTALL_FIELD_MAX, InstallCheck, JOB_TEXT_MAX, KeepRunning, Kind, Launched, Mode, Opens,
-    PROMPT_SHOWN_MAX, Prompt, Prompted, Question, REQUEST_MAX, Relay, Request, SSH_COMMAND_MAX,
-    SshProof, SshRun, ended, ended_status, signal, stopped, stopped_signal,
+    Answer, BlockedEntry, CONTINUE, Choice, FILE_WORK_FILES, FILE_WORK_MAX, FileWork, HelpEnded,
+    HelpEvent, HelpKept, HelpProof, HelpStarted, INSTALL_FIELD_MAX, InstallCheck, JOB_TEXT_MAX,
+    KeepRunning, Kind, Launched, Mode, Opens, PROMPT_SHOWN_MAX, Prompt, Prompted, Question,
+    REQUEST_MAX, Relay, Request, SSH_COMMAND_MAX, SshProof, SshRun, ended, ended_status, signal,
+    stopped, stopped_signal,
 };
 use super::*;
 
@@ -468,6 +469,7 @@ fn requests_go_and_come_back() {
             language: Vec::new(),
             command: Vec::new(),
         },
+        Request::Files { asked: r#"{"allow":{"program":412}}"#.into(), password: None },
         Request::Unlock { password: Some(b"s3cret".to_vec()), ask: false },
         Request::Unlock { password: None, ask: false },
         Request::Unlock { password: None, ask: true },
@@ -1373,7 +1375,36 @@ fn prompt_lines() {
             text: "Give Notes".into(),
         })
     );
+    let files = Prompt::ScreenFiles {
+        id: 14,
+        session: 412,
+        name: "ana".into(),
+        work: FileWork {
+            heading: "Delete 5 files for good?".into(),
+            files: vec!["a\tb\n!c, 3 KB".into(), "and 4 more".into()],
+            places: vec!["in /shared/plans".into()],
+            warnings: vec!["Think.".into()],
+        },
+    };
+    let line = "screen-files 14 412 ana ?Delete 5 files for good?\t-a?b?!c, 3 KB\t-and 4 more\
+                \t/in /shared/plans\t!Think.\n";
+    assert_eq!(files.encode(), line);
+    assert_eq!(Prompt::decode(line).unwrap().encode(), line);
+    let long = FileWork {
+        heading: "a".repeat(FILE_WORK_MAX + 1),
+        files: vec!["b".into(); FILE_WORK_FILES + 1],
+        ..FileWork::default()
+    };
+    let long = Prompt::ScreenFiles { id: 15, session: 412, name: "ana".into(), work: long };
+    let Some(Prompt::ScreenFiles { work, .. }) = Prompt::decode(&long.encode()) else { panic!() };
+    assert_eq!((work.heading.len(), work.files.len()), (FILE_WORK_MAX, FILE_WORK_FILES));
     for bad in [
+        "screen-files 1 4 ana",
+        "screen-files 1 4 ana ?",
+        "screen-files 1 4 ana -a",
+        "screen-files 1 4 ana ?a\tb",
+        "screen-files 1 4 ana ?a\t",
+        "screen-files 1 4 ana ?a\t-1\t-2\t-3\t-4\t-5",
         "ask",
         "ask 1 pts/1",
         "ask x pts/1 a b",

@@ -44,9 +44,6 @@ pub const PLAN_SECONDS: u64 = 10;
 /// in seconds.
 pub const END_SECONDS: u64 = 10;
 
-/// The most characters of [`Running::what`] and of [`Running::left`].
-pub const WORDS_MAX: usize = 120;
-
 /// The folder with the sockets that the programs of the account `uid` reach
 /// docd by. It is root's, so that no program of theirs can put a socket of
 /// its own in docd's place.
@@ -84,14 +81,19 @@ pub enum Asked {
     },
 }
 
-/// Work that a sign-out waits for.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// Work that a sign-out waits for. It has no sentence in it: the words are
+/// those of the program that shows it, and no text of a program of the
+/// person's stands in a dialog of the system's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Running {
-    /// What it is, for a sentence to go on from: "Copying 214 files".
-    pub what: String,
-    /// How long it takes yet, when that is known: "About 2 minutes left".
+    /// What it does.
+    #[serde(rename = "do")]
+    pub doing: Doing,
+    /// With how many files.
+    pub count: u64,
+    /// How many seconds it takes yet, when that is known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub left: Option<String>,
+    pub left_s: Option<u64>,
     /// How much of it is done, in hundredths, when that is known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub percent: Option<u8>,
@@ -101,19 +103,31 @@ pub struct Running {
 }
 
 impl Running {
-    /// Whether its words are a line each that fits a dialog, and its numbers
-    /// are what they say.
+    /// Whether its numbers are what they say.
     #[must_use]
     pub fn is_sound(&self) -> bool {
-        let is_line = |words: &str| {
-            !words.trim().is_empty()
-                && words.chars().count() <= WORDS_MAX
-                && !words.chars().any(char::is_control)
-        };
-        is_line(&self.what)
-            && self.left.as_deref().is_none_or(is_line)
-            && self.percent.is_none_or(|percent| percent <= 100)
+        self.percent.is_none_or(|percent| percent <= 100)
     }
+}
+
+/// What the work does that a sign-out waits for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Doing {
+    /// It copies files.
+    Copying,
+    /// It moves them.
+    Moving,
+    /// It deletes them for good.
+    Deleting,
+    /// It empties the Trash.
+    Emptying,
+    /// It takes files out of the Trash.
+    PuttingBack,
+    /// It undoes what another job did.
+    Undoing,
+    /// Anything else.
+    Other,
 }
 
 /// What authd tells the docd that serves.
@@ -180,16 +194,11 @@ impl Refused {
 
 #[cfg(test)]
 mod tests {
-    use super::{Asked, Refused, Running, Told, WORDS_MAX, socket};
+    use super::{Asked, Doing, Refused, Running, Told, socket};
     use crate::places::Keeper;
 
     fn copying() -> Running {
-        Running {
-            what: "Copying 214 files".into(),
-            left: Some("About 2 minutes left".into()),
-            percent: Some(64),
-            more: 0,
-        }
+        Running { doing: Doing::Copying, count: 214, left_s: Some(120), percent: Some(64), more: 0 }
     }
 
     #[test]
@@ -199,7 +208,7 @@ mod tests {
         assert_eq!(line(&Asked::Running(None)), r#"{"running":null}"#);
         assert_eq!(
             line(&Asked::Running(Some(copying()))),
-            r#"{"running":{"what":"Copying 214 files","left":"About 2 minutes left","percent":64,"more":0}}"#
+            r#"{"running":{"do":"copying","count":214,"left_s":120,"percent":64,"more":0}}"#
         );
         assert_eq!(line(&Asked::Allow { program: 412 }), r#"{"allow":{"program":412}}"#);
         assert_eq!(serde_json::to_string(&Told::End).unwrap(), r#""end""#);
@@ -219,17 +228,9 @@ mod tests {
     }
 
     #[test]
-    fn work_that_holds_a_sign_out_has_words_that_fit_a_dialog() {
-        assert!(copying().is_sound());
-        assert!(Running { left: None, percent: None, ..copying() }.is_sound());
-        for bad in [
-            Running { what: " ".into(), ..copying() },
-            Running { what: "a".repeat(WORDS_MAX + 1), ..copying() },
-            Running { what: "Copying\n2 files".into(), ..copying() },
-            Running { left: Some(String::new()), ..copying() },
-            Running { percent: Some(101), ..copying() },
-        ] {
-            assert!(!bad.is_sound(), "{bad:?}");
-        }
+    fn work_that_holds_a_sign_out_is_done_to_a_hundredth_at_most() {
+        let done = |percent| Running { percent, ..copying() };
+        assert!([None, Some(0), Some(100)].into_iter().all(|percent| done(percent).is_sound()));
+        assert!(!done(Some(101)).is_sound());
     }
 }
