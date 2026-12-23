@@ -47,6 +47,10 @@ use crate::{
 mod uefi;
 pub use uefi::{restage_startup, restage_startup_of_stub};
 
+/// The folder of `out` where [`build_release`] puts the files of the image's
+/// boot partition together, and which stays as it was for the last image.
+pub(crate) const STAGING: &str = "image-root";
+
 /// What goes into an image and where it is written.
 pub struct ImageSpec<'a> {
     /// What kind of image it is: one of [`Kind::name`]'s for `ob image`'s
@@ -344,7 +348,7 @@ pub fn build_release(
                 .then(|| rescue.join("esp"))
                 .as_deref(),
             menu,
-            staging: ctx.out.join("image-root"),
+            staging: ctx.out.join(STAGING),
             output: ctx.out.join(file_name(kind)),
             iso: kind == Kind::Iso,
         },

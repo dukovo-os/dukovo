@@ -54,8 +54,9 @@ pub(crate) fn has_set_id(meta: &fs::Metadata) -> bool {
 }
 
 /// Makes the file at `path`, which must not be there, for writing. A link
-/// there is never followed, whether or not it leads anywhere.
-#[cfg(unix)]
+/// there is never followed, whether or not it leads anywhere. On Dukovo the
+/// unpacker reaches its folder by capability alone.
+#[cfg(all(unix, any(test, not(target_os = "radix"))))]
 pub(crate) fn create_new(path: &Path, executable: bool) -> io::Result<File> {
     use std::os::unix::fs::OpenOptionsExt;
     fs::OpenOptions::new()
