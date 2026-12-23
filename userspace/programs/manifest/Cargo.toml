@@ -11,8 +11,6 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-# The limits a service may set, generated from abi/*.ridl.
-radix-abi = { path = "../../../kernel/abi" }
 # Without the standard library, so that Spark reads service files with
 # the same types as the service command (ADR 0216).
 serde = { version = "1", default-features = false, features = ["alloc", "derive"] }
@@ -27,6 +25,11 @@ schemars = { version = "1.2.3", default-features = false, features = ["derive"],
 bundle = ["dep:serde_json"]
 # manifest::bundle::schema: their JSON Schema, for `bundle schema`.
 schema = ["bundle", "dep:schemars"]
+
+[dev-dependencies]
+# The interface the limits of src/limits.rs are held to. It is generated from
+# abi/*.ridl, which a build outside the source tree does not have.
+radix-abi = { path = "../../../kernel/abi" }
 
 [lints]
 workspace = true

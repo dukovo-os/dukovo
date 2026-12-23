@@ -26,6 +26,7 @@ use crate::common::{
     Context, SENDING, USES, doc_text, is_kebab, kebab, parse_uses, refuse_unknown_icon, reserved,
     site,
 };
+use crate::facts;
 use crate::fluent::{Message, Messages};
 use crate::keys;
 use crate::queries::choices_name;
@@ -33,7 +34,12 @@ use crate::shortcut::{Key, Modifiers, Shortcut, parse_sequence};
 use crate::value;
 
 pub(crate) fn derive(input: &syn::DeriveInput) -> syn::Result<TokenStream> {
-    expand(input, Context::of_crate())
+    let context = Context::of_crate();
+    let code = expand(input, context)?;
+    let package = std::env::var("CARGO_PKG_NAME").unwrap_or_default();
+    let records = Group::read(input, context)?.records(&package);
+    let facts = facts::section(&format!("commands_{}", input.ident), &records);
+    Ok(quote!(#code #facts))
 }
 
 fn expand(input: &syn::DeriveInput, context: &Context) -> syn::Result<TokenStream> {
@@ -955,6 +961,18 @@ fn match_self(arms: &[TokenStream]) -> TokenStream {
 }
 
 impl Group {
+    /// The lines of the program's facts that say what commands the group
+    /// has. An internal one is for the app alone.
+    fn records(&self, package: &str) -> Vec<String> {
+        self.commands
+            .iter()
+            .filter(|command| !command.attrs.has("internal"))
+            .filter_map(|command| {
+                facts::command(package, &format!("{}.{}", self.prefix, command.name))
+            })
+            .collect()
+    }
+
     fn write(&self, tracking: &TokenStream, messages: Option<&Messages>) -> TokenStream {
         let name = &self.name;
         let prefix = &self.prefix;

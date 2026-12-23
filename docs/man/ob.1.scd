@@ -252,11 +252,11 @@ _target/userspace/_).
 	system writes is gone when QEMU ends. *dukui run* runs this command,
 	so that an app is built as the tree builds its own programs.
 
-	_bundle.toml_ has the app's *id*, *name* and *icon*, and may have
-	*short_name* and *arguments_reach_data*, as *manifest.json*(5) has
-	them, and a table *[actions]* with the app's *description* for the
-	card that grants it, its *kinds* and the programs of it that are AI
-	clients, *client*. The rest of the manifest's *actions* is made from
+	_bundle.toml_ has the app's *id*, *name* and *icon*, and any other
+	key of *bundle.toml*(5), such as the table *[actions]* with the app's
+	*description* for the card that grants it, its *kinds* and the
+	programs of it that are AI clients, *client*. The rest of the
+	manifest's *actions* is made from
 	the app's _commands_ folder and its _skills_ folder, which goes into
 	the bundle. Each rule of *dukui-commands*(5) that the app breaks is a
 	line on standard error, and an *error* stops the build.

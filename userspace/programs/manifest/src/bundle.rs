@@ -53,9 +53,9 @@ use crate::service::{self, Oom, Ports, Restart, check_account};
 use crate::{Error, line_of};
 
 #[cfg(feature = "schema")]
-use alloc::borrow::Cow;
+use crate::limits::WEIGHT_MAX;
 #[cfg(feature = "schema")]
-use radix_abi::resource_domain::WEIGHT_MAX;
+use alloc::borrow::Cow;
 #[cfg(feature = "schema")]
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 
@@ -125,6 +125,9 @@ const REQUIRED: &[&str] = &[
 /// (`entries`), windows (`display`) and plugins bring.
 pub const RESERVED: &[&str] = &["entries", "display", "plugins"];
 
+/// The kinds of picture a bundle's icon may be, by its file's extension.
+pub const ICON_EXTENSIONS: &[&str] = &["svg", "png"];
+
 /// The architectures a bundle may carry programs for.
 pub const ARCHITECTURES: &[&str] = &["x86_64", "aarch64", "riscv64", "wasm"];
 
@@ -168,7 +171,7 @@ pub struct Manifest {
     /// address, so that a report about a catalog's bundle reaches its
     /// publisher (ADR 0389).
     pub support: Option<Support>,
-    /// Its icon: an SVG file in the bundle.
+    /// Its icon: an SVG or PNG file in the bundle.
     pub icon: Option<BundlePath>,
     /// The first Dukovo release it runs on.
     pub requires_os: OsVersion,
@@ -429,7 +432,10 @@ impl Manifest {
                 );
             }
         }
-        if self.programs.is_empty() {
+        // A bundle of files alone, such as fonts or wallpapers, has no
+        // program. One that names something to run needs one.
+        let runs = !self.commands.is_empty() || !self.services.is_empty() || self.actions.is_some();
+        if self.programs.is_empty() && runs {
             fail(&[Key("programs")], "programs names at least one program".into());
         }
         for (name, program) in self.programs.iter() {
@@ -666,9 +672,14 @@ impl Manifest {
             );
         }
         if let Some(icon) = &self.icon
-            && !icon.0.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("svg"))
+            && !icon.0.rsplit_once('.').is_some_and(|(_, ext)| {
+                ICON_EXTENSIONS.iter().any(|known| ext.eq_ignore_ascii_case(known))
+            })
         {
-            fail(&[Key("icon")], format!("icon is an SVG file in the bundle, not {}", icon.0));
+            fail(
+                &[Key("icon")],
+                format!("icon is an SVG or PNG file in the bundle, not {}", icon.0),
+            );
         }
 
         // Translations explain only what it asks for.

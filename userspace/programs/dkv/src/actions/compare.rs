@@ -125,7 +125,7 @@ fn public(group: &Group) -> impl Iterator<Item = (ActionKind, &str, &Entry)> {
 /// Whether `version` may take away what `released` had: its major version
 /// is another, or its minor one while the major is 0, which Semantic
 /// Versioning promises nothing for.
-pub(super) fn breaking_allowed(released: &str, version: &str) -> bool {
+pub fn breaking_allowed(released: &str, version: &str) -> bool {
     let parts = |version: &str| {
         let mut numbers = version.split(['.', '-', '+']).map(|part| part.parse::<u64>().ok());
         (numbers.next().flatten(), numbers.next().flatten())

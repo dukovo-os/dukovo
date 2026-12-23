@@ -55,7 +55,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use accounts::request::{Choice, Question};
 use manifest::bundle::permissions::{self, Tier};
-use manifest::bundle::{Manifest, Need, Request as Asked, RunsWith};
+use manifest::bundle::{Manifest, Need, OsVersion, Request as Asked, RunsWith};
 use radix_abi::process::LoginKind;
 use spark_api::show;
 
@@ -774,6 +774,21 @@ fn stop(how: &How<'_>, refused: &mut Option<String>, why: String) -> Result<(), 
     Ok(())
 }
 
+/// Why a bundle that needs Dukovo `needed` does not install on the release
+/// `running`, as uname(2) says it, such as `1.0.0-alpha.1`, which counts as
+/// 1.0.0. A release that does not read refuses nothing, as there is nothing
+/// to hold the bundle to.
+fn needs_newer(needed: OsVersion, running: &str) -> Option<String> {
+    let numbers = running.split(['-', '+']).next().unwrap_or_default();
+    let mut parts = numbers.split('.').map(str::parse::<u32>);
+    let (Some(Ok(major)), Some(Ok(minor))) = (parts.next(), parts.next()) else {
+        return None;
+    };
+    let patch = parts.next().and_then(Result::ok).unwrap_or(0);
+    (needed > OsVersion(major, minor, patch))
+        .then(|| format!("not installed: it needs Dukovo {needed} or newer, and this is {running}"))
+}
+
 fn install_in(
     shared: &Shared,
     mut talk: Option<&mut Connection>,
@@ -824,6 +839,9 @@ fn install_in(
     // The catalogs that vouch for the publisher of the ID (ADR 0592).
     let owners = owners(&id);
     let mut refused = None;
+    if let Some(why) = needs_newer(checked.manifest.requires_os, &crate::util::uname().1) {
+        stop(&how, &mut refused, why)?;
+    }
     // A version a catalog or feed withdrew installs nowhere (ADR 0593).
     let withdrawn =
         withdrawn_refusal(&shared.lock(), place, &id, &checked.manifest.version.0, &sha256);
@@ -6224,6 +6242,17 @@ mod tests {
         kept.keep(&first);
         assert!(second.exists() && first.exists());
         fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_bundle_that_needs_a_newer_release_does_not_install() {
+        let needs = OsVersion(1, 1, 0);
+        let said = needs_newer(needs, "1.0.0-alpha.1").unwrap();
+        assert!(said.contains("needs Dukovo 1.1 or newer"), "{said}");
+        for running in ["1.1.0", "1.1.0-beta.2", "2.0", "unknown", ""] {
+            assert_eq!(needs_newer(needs, running), None, "{running}");
+        }
+        assert!(needs_newer(OsVersion(1, 1, 1), "1.1.0").is_some());
     }
 
     #[test]

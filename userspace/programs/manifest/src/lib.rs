@@ -22,6 +22,7 @@ extern crate alloc;
 pub mod bundle;
 pub mod feature;
 pub mod legacy;
+mod limits;
 pub mod schedule;
 pub mod service;
 pub mod shares;
@@ -269,7 +270,8 @@ fn did_you_mean(message: &str) -> Option<String> {
 
 /// The name of `expected` nearest to `name`, if it is at most two edits
 /// away: the first of those that tie.
-pub(crate) fn nearest<'a>(name: &str, expected: impl Iterator<Item = &'a str>) -> Option<&'a str> {
+#[must_use]
+pub fn nearest<'a>(name: &str, expected: impl Iterator<Item = &'a str>) -> Option<&'a str> {
     let mut best: Option<(usize, &str)> = None;
     for candidate in expected {
         let distance = edits(name, candidate);

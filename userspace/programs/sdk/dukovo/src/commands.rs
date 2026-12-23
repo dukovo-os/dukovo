@@ -6,7 +6,7 @@
 
 use crate::cli::{Command, EVERYWHERE, Flag, Group};
 use crate::say::{Say, Tone};
-use crate::work;
+use crate::{check, key, pack, work};
 
 /// The first line of the list.
 const TITLE: &str = "write, see, test and publish apps for Dukovo";
@@ -25,7 +25,7 @@ const GROUPS: &[(Group, &str)] = &[
 
 /// Every command, in the order of the list. Each is written where its work
 /// is done.
-pub const COMMANDS: &[Command] = &[work::BUILD];
+pub const COMMANDS: &[Command] = &[work::BUILD, check::CHECK, pack::PACK, key::KEY];
 
 /// What `--help` prints for the command `path`, or the list of them all.
 #[must_use]

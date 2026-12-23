@@ -32,16 +32,16 @@ use alloc::vec::Vec;
 use core::fmt;
 use core::ops::Range;
 
-use radix_abi::resource_domain::{
-    IO_WEIGHT_DEFAULT, IO_WEIGHT_MAX, NAME_MAX, WEIGHT_DEFAULT, WEIGHT_MAX,
-};
-use radix_abi::startup::NETWORK_SLOTS;
 use serde::Deserialize;
 use serde::de::{self, DeserializeOwned, Deserializer, MapAccess, Visitor};
 use toml::Spanned;
 use toml::de::{DeTable, DeValue};
 
 use crate::Error;
+use crate::limits::{
+    DEVICE_SLOTS, IO_WEIGHT_DEFAULT, IO_WEIGHT_MAX, NAME_MAX, NETWORK_SLOTS, SOCKET_NAME_MAX,
+    WEIGHT_DEFAULT, WEIGHT_MAX,
+};
 
 mod container;
 mod image;
@@ -915,7 +915,7 @@ pub struct Devices {
 }
 
 /// The most cards a service is given: the slots a program has for them.
-pub const DEVICES_MAX: usize = radix_abi::startup::DEVICE_SLOTS as usize;
+pub const DEVICES_MAX: usize = DEVICE_SLOTS as usize;
 
 /// A PCI card's vendor and device IDs, as `devices.pci` names them:
 /// `"8086:100e"`, or `"8086:*"` for any of the vendor's.
@@ -2984,7 +2984,7 @@ const ACCOUNT_NAME_MAX: usize = 32;
 /// folder is at most as long as a socket's name may be
 /// (radix-file(2)'s SOCKET_NAME_MAX).
 pub const UNIX_NAME_MAX: usize =
-    radix_abi::file::SOCKET_NAME_MAX as usize - LIVE_SERVICES.len() - ACCOUNT_NAME_MAX - 1;
+    SOCKET_NAME_MAX as usize - LIVE_SERVICES.len() - ACCOUNT_NAME_MAX - 1;
 
 /// The longest `name` of a socket.
 pub const SOCKET_WORD_MAX: usize = 64;

@@ -17,6 +17,7 @@ pub mod dpkg;
 pub mod flaws;
 pub mod minisign;
 pub mod packages;
+pub mod portable;
 pub mod rollover;
 pub mod sbom;
 pub mod signed;

@@ -16,10 +16,13 @@
 #![forbid(unsafe_code)]
 
 mod cc;
+mod check;
 mod cli;
 mod commands;
 mod home;
+mod key;
 mod machine;
+mod pack;
 mod packages;
 mod say;
 mod work;

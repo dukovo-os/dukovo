@@ -12,6 +12,7 @@ use proc_macro2::TokenStream;
 use quote::{format_ident, quote, quote_spanned};
 
 use crate::common::{is_kebab, kebab, site};
+use crate::facts;
 
 /// The key that the version is under, which no field may have.
 const VERSION_KEY: &str = "stored-version";
@@ -38,6 +39,8 @@ pub(crate) fn derive(input: &syn::DeriveInput) -> syn::Result<TokenStream> {
             #key => self.#ident = __private::serde::de::MapAccess::next_value(map)?,
         }
     });
+    let stored_as = options.name.as_ref().map_or_else(|| name.to_string(), syn::LitStr::value);
+    let facts = facts::section(&format!("stored_{name}"), &[facts::stored(&stored_as, version)]);
     let file = options.name.map(|file| {
         quote! {
             impl ::dukui::StoredFile for #name {
@@ -107,6 +110,7 @@ pub(crate) fn derive(input: &syn::DeriveInput) -> syn::Result<TokenStream> {
             impl ::dukui::Stored for #name {}
             #file
         };
+        #facts
     })
 }
 

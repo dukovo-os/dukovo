@@ -18,6 +18,7 @@
 mod arg;
 mod commands;
 mod common;
+mod facts;
 mod fluent;
 mod queries;
 mod reason;

@@ -1,0 +1,197 @@
+bundle.toml(5) "Dukovo" "Dukovo Manual"
+
+; SPDX-FileCopyrightText: 2026 The Dukovo contributors
+; SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# NAME
+
+bundle.toml - what a developer writes about an app by hand
+
+# SYNOPSIS
+
+_bundle.toml_, beside the app's _Cargo.toml_
+
+# DESCRIPTION
+
+*dukovo pack* makes an app's _manifest.json_ (*manifest.json*(5)) from
+_bundle.toml_, _Cargo.toml_ and what the built program says of itself
+(ADR 1242). A developer writes only what nothing else says: who the app
+is, what it may do and why. Its version, description, license and author
+come from _Cargo.toml_, its commands from the _commands/_ folder, its
+translations from _i18n/_, and no _manifest.json_ is written by hand.
+
+The file is TOML. A key it does not know is an error that names the
+nearest one it does, and every error names its line:
+
+```
+bundle.toml:4: `sumary` is not a key of bundle.toml
+```
+
+*dukovo check* reports the same, and *dukovo check --fix* corrects a
+misspelled key. *ob app* reads the same file for an app built in the
+tree.
+
+# KEYS
+
+*id* = _"reverse.dns.name"_
+	The bundle's ID, such as _"org.example.notes"_: a domain its
+	publisher holds, reversed, and the app's own name, in lowercase. Its
+	last part names the app's program in the bundle and, unless
+	*[commands]* says otherwise, its command. Required.
+
+*name* = _"Notes"_
+	What people call the app. Required.
+
+*icon* = _"name"_ | _"icon.svg"_
+	The name of an icon of the system's set, such as
+	_accessories-calculator_, or a file of the project: an SVG or a PNG
+	image. A PNG icon needs Dukovo 1.1. Required, except for a bundle of
+	files.
+
+*sdk* = _"1.1"_
+	The SDK the app is built with, which is the release of Dukovo it
+	belongs to. It becomes the manifest's *requires_os*, so that
+	*bundle*(1) refuses to install the app on an older release.
+	Required.
+
+*kind* = _"app"_ | _"command"_ | _"service"_ | _"files"_
+	What the app is: _app_, the default, has windows and is started from
+	the desktop; _command_ is a program of the terminal; _service_ runs
+	in the background; _files_ has no program, only files for others.
+
+*short_name* = _"name"_
+	What the names of the app's actions start with for AI clients, as in
+	*manifest.json*(5).
+
+*summary* = _"text"_
+	What the app is, in one line. Without it, the first line of the
+	package's *description* in _Cargo.toml_, or the name.
+
+*description* = _"text"_
+	What the app is, at more length.
+
+*version* = _"1.0.0"_
+	The bundle's version, for a bundle without a _Cargo.toml_. An app's
+	version is its package's.
+
+*publisher* = _"name"_
+	Who publishes the app. Without it, the package's first author.
+
+*publisher_url* = _"https://..."_
+	The publisher's web address.
+
+*homepage* = _"https://..."_
+	The app's web page. Without it, the package's *homepage*.
+
+*source* = _"https://..."_
+	Where the app's source is.
+
+*support* = _"https://..."_
+	Where people ask for help.
+
+*license* = _"SPDX expression"_
+	The app's license. Without it, the package's *license*.
+
+*permissions* = _table_
+	What the app asks for, each with the reason people read when they are
+	asked. See PERMISSIONS.
+
+*data* = _table_
+	What the app keeps: *settings*, *data* and *cache*, each _true_ or
+	_false_. Without the table, an app keeps its settings.
+
+*arguments_reach_data* = _true_ | _false_
+	Whether what the app is run with can run code or reach its data, as
+	in *manifest.json*(5).
+
+*commands* = _table_
+	The commands a *kind* = _"command"_ adds, each name with how it runs:
+	_"sandbox"_ or _"your-access"_, or a table with *runs_with*. Without
+	it, one command named after the ID's last part runs in the sandbox.
+
+*service* = _table_
+	How a *kind* = _"service"_ runs: the settings *manifest.json*(5)
+	gives a service (*name*, *arguments*, *environment*, *account*,
+	*restart*, *limits*, *secrets*, *start*, *sockets*, *stop*,
+	*backup*, *needs*, *requires*, *wants*, *after*, *give_up_after*,
+	*ready*, *health*, *timer* and *logs*). The program is the app's own.
+
+*files* = _table_
+	*folders*, a list of folders of the project that go into the bundle as
+	they are, such as _"sounds"_. A folder of the bundle that *dukovo*
+	fills itself (_bin_, _resources_, _i18n_, _skills_ and _licenses_) is
+	not one of them.
+
+*actions* = _table_
+	What the app offers AI clients that no command says: its
+	*description* for the card that grants it, its *kinds* and the
+	programs of it that are AI clients, *client*.
+
+*provides* = _list_
+	The interfaces the app offers other bundles, as *manifest.json*(5)
+	writes them.
+
+*uses* = _list_
+	The interfaces of other bundles that the app uses, as
+	*manifest.json*(5) writes them.
+
+*update* = _table_
+	Where the app's own update feed is, as *manifest.json*(5) writes it.
+
+# PERMISSIONS
+
+A permission is written under the system's name for it (the list is in
+*manifest.json*(5)), with the reason people read:
+
+```
+[permissions]
+notifications = "Reminds you of a note on its day."
+network.outbound = "Syncs your notes."
+```
+
+A permission that takes more is a table with *why*, the reason; *need*,
+_"required"_, the default, or _"optional"_; and what it takes, such as
+*folders*, *ports* or *apps*:
+
+```
+[permissions]
+"files.folder" = { why = "Saves your notes.", folders = { documents = "write" } }
+network.listen = { why = "Shares a page.", ports = [8080] }
+```
+
+An app of windows is given *display* without asking for it. Adding a
+permission in a new version asks the person again at the update.
+
+# WHAT COMES FROM ELSEWHERE
+
+The rest of the manifest has no key here:
+
+- *manifest_version*, *architectures* and *programs* are made by the
+  build.
+- *runtime* names a runtime a bundle is run by, which a program built
+  from Rust has none of.
+- *requires_os* comes from *sdk*.
+- *actions*, apart from the *[actions]* table, comes from the
+  _commands/_ and _skills/_ folders (*dukui-commands*(5)).
+- *translations* comes from the Fluent files of _i18n/_: the messages
+  _app-name_, _app-summary_ and _app-description_, and for each
+  permission _permission-_ with its name, its dots as hyphens, such as
+  _permission-network-outbound_.
+- The licenses of the crates the program is made of go into the bundle
+  as _licenses/third-party.txt_.
+
+# EXAMPLE
+
+```
+id = "org.example.notes"
+name = "Notes"
+icon = "accessories-text-editor"
+sdk = "1.1"
+
+[permissions]
+notifications = "Reminds you of a note on its day."
+```
+
+# SEE ALSO
+
+*manifest.json*(5), *bundle*(1), *ob*(1), *dukui-commands*(5)

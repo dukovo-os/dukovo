@@ -14,7 +14,6 @@
 use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 use std::sync::atomic::{AtomicU8, Ordering};
 
@@ -23,7 +22,7 @@ use manifest::bundle::{self, Manifest};
 use crate::minisign::{PublicKey, SecretKey, Signature};
 use crate::sums::{self, Entry, Hasher, LIST, SIGNATURE};
 use crate::zip::{self, Archive, Source};
-use crate::{MANIFEST, sbom};
+use crate::{MANIFEST, portable, sbom};
 
 /// The prefix of the signature's first line, before the key that made it.
 pub const SIGNED_BY: &str = "signed by key ";
@@ -169,12 +168,14 @@ pub fn folder_files(folder: &Path) -> Result<Vec<(String, u64, bool)>, String> {
                 return Err(format!(
                     "{path}: a device file, pipe or socket, which a bundle may not hold"
                 ));
-            } else if meta.mode() & 0o6000 != 0 {
+            } else if portable::has_set_id(&meta) {
                 return Err(format!(
                     "{path}: it has set-ID bits, which a bundle's files may not have"
                 ));
             } else {
-                files.push((path, meta.len(), meta.permissions().mode() & 0o111 != 0));
+                let runs =
+                    portable::runs(&meta, &entry.path()).map_err(|e| format!("{path}: {e}"))?;
+                files.push((path, meta.len(), runs));
             }
         }
     }
@@ -323,17 +324,15 @@ pub struct FolderTarget<'a>(pub &'a Path);
 #[cfg(any(test, not(target_os = "radix")))]
 impl Target for FolderTarget<'_> {
     fn make_folder(&mut self, path: &str) -> Result<(), String> {
+        #[cfg(windows)]
+        portable::check_below(self.0, path)?;
         fs::create_dir(self.0.join(path)).map_err(|e| format!("{path}: {e}"))
     }
 
     fn write_file(&mut self, path: &str, executable: bool, fill: Fill<'_>) -> Result<(), String> {
-        use std::os::unix::fs::OpenOptionsExt;
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(if executable { 0o755 } else { 0o644 })
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(self.0.join(path))
+        #[cfg(windows)]
+        portable::check_below(self.0, path)?;
+        let mut file = portable::create_new(&self.0.join(path), executable)
             .map_err(|e| format!("{path}: {e}"))?;
         fill(&mut |bytes| file.write_all(bytes).map_err(|e| format!("{path}: {e}")))
     }
@@ -603,6 +602,22 @@ pub fn pack(folder: &Path, out: impl Write) -> Result<Checked, String> {
 /// [`pack`], packing its files with `method`. A file of more than
 /// [`zip::LARGE`] bytes is read twice from the folder, not held.
 pub fn pack_with(folder: &Path, out: impl Write, method: zip::Method) -> Result<Checked, String> {
+    pack_files(folder, out, method, false)
+}
+
+/// [`pack`], marking a file as one that runs by what it holds
+/// ([`portable::runs_by_content`]) and never by its mode, so that every
+/// computer packs the same bytes from the same files.
+pub fn pack_by_content(folder: &Path, out: impl Write) -> Result<Checked, String> {
+    pack_files(folder, out, zip::Method::Deflate, true)
+}
+
+fn pack_files(
+    folder: &Path,
+    out: impl Write,
+    method: zip::Method,
+    by_content: bool,
+) -> Result<Checked, String> {
     let checked = check_folder(folder)?;
     let list = fs::read_to_string(folder.join(LIST)).map_err(|e| format!("{LIST}: {e}"))?;
     let listed = sums::read(&list)?;
@@ -612,8 +627,12 @@ pub fn pack_with(folder: &Path, out: impl Write, method: zip::Method) -> Result<
     order.extend(listed.into_iter().map(|e| e.path).filter(|p| p != MANIFEST));
     for path in &order {
         let file = files.iter().find(|(p, _, _)| p == path);
-        let executable = file.is_some_and(|(_, _, x)| *x);
         let full = folder.join(path);
+        let executable = if by_content {
+            portable::runs_by_content(&full).map_err(|e| format!("{path}: {e}"))?
+        } else {
+            file.is_some_and(|(_, _, x)| *x)
+        };
         match file {
             Some((_, size, _)) if *size > zip::LARGE => {
                 let contents =
@@ -636,6 +655,8 @@ pub fn pack_with(folder: &Path, out: impl Write, method: zip::Method) -> Result<
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
     use super::*;
 
     fn key(seed: u8) -> SecretKey {
@@ -657,6 +678,22 @@ mod tests {
         fs::create_dir_all(dir.join("hello/share/doc")).unwrap();
         fs::write(dir.join("hello/share/doc/README"), "Hello.\n".repeat(100)).unwrap();
         dir
+    }
+
+    #[test]
+    fn packing_by_content_marks_programs_whatever_their_modes_say() {
+        let dir = folder("content");
+        let bundle = dir.join("hello");
+        let readme = bundle.join("share/doc/README");
+        fs::set_permissions(&readme, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(bundle.join("bin/hello"), fs::Permissions::from_mode(0o644)).unwrap();
+        sign_folder(&bundle, &key(1), 0, "1970-01-01T00:00:00Z").unwrap();
+        let mut bytes = Vec::new();
+        pack_by_content(&bundle, &mut bytes).unwrap();
+        let archive = Archive::read(&bytes[..]).unwrap();
+        assert!(archive.file("bin/hello").unwrap().executable, "a script");
+        assert!(!archive.file("share/doc/README").unwrap().executable, "text");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

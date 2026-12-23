@@ -9,7 +9,10 @@
 //! that both build the same one: who each crate is to rustc
 //! ([`identity`]), which crates Dukovo needs changed and at which version
 //! ([`patches`]), what an SDK holds ([`kit`]), the compiler made of it
-//! ([`toolchain`]) and the build itself ([`cargo`]).
+//! ([`toolchain`]), the build itself ([`cargo`]), and what the bundle is
+//! made of: `bundle.toml` ([`bundle`]), the project and its manifest
+//! ([`project`]), what the program says of itself ([`facts`]) and the folder
+//! that is packed ([`stage`]).
 //!
 //! All of it runs on Linux, macOS, Windows and Dukovo, and gives the same
 //! bytes on each.
@@ -18,10 +21,13 @@
 pub mod bundle;
 pub mod cargo;
 mod error;
+pub mod facts;
 pub mod identity;
 pub mod kit;
 pub mod lock;
 pub mod patches;
+pub mod project;
+pub mod stage;
 pub mod toolchain;
 
 pub use error::{Context, Error, Result};

@@ -255,7 +255,9 @@ folder and as a _.dkv_ file, which is a zip of the folder.
 	another system's is refused, saying which (ADR 1062): a native
 	bundle built for an earlier Dukovo, whose programs lack the note
 	that marks Dukovo's, would run them as Linux programs, which stop
-	at their first call. A file with no signature is refused, unless
+	at their first call. A bundle whose manifest needs a newer release
+	than this computer runs (*requires_os*, *manifest.json*(5)) is
+	refused, saying which. A file with no signature is refused, unless
 	*--unsigned* says to install it anyway (UNSIGNED BUNDLES).
 
 *install* _id_ [*--from* _catalog_] [*--sha256* _hex_] [*--for-everyone*] [*--yes*]
