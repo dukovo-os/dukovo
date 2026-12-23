@@ -1,27 +1,40 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The page used last, which the window opens on: Settings' own to
-//! remember, in its data folder, and not one of the settings.
+//! What Settings remembers for itself, in its data folder, and which is not
+//! one of the settings: the page used last, which the window opens on, and
+//! the theme that high contrast took the place of, which comes back when the
+//! person takes it off, also in a window opened later.
 
 use dukui::prelude::*;
 use dukui::{Attributes, ModelCommands};
 
-/// The page used last.
+/// What is remembered.
 #[derive(Stored, Clone, Debug, Default, PartialEq)]
 #[stored(name = "last")]
 pub struct Last {
-    /// Its ID; empty before there was one.
+    /// The ID of the page used last; empty before there was one.
     pub page: String,
+    /// The word of the theme before high contrast; empty where none is
+    /// known.
+    pub theme_before: String,
 }
 
-/// The person went to the page with this ID.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct WentTo(pub &'static str);
+/// What there is to remember.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Remember {
+    /// The person went to the page with this ID.
+    WentTo(&'static str),
+    /// High contrast takes the place of this theme.
+    Replaced(String),
+}
 
-impl Commands for WentTo {
+impl Commands for Remember {
     fn id(&self) -> &'static str {
-        "last.went-to"
+        match self {
+            Remember::WentTo(_) => "last.went-to",
+            Remember::Replaced(_) => "last.replaced",
+        }
     }
 
     fn attributes(&self) -> Attributes {
@@ -29,14 +42,17 @@ impl Commands for WentTo {
     }
 }
 
-impl ModelCommands for WentTo {
+impl ModelCommands for Remember {
     type Model = Last;
 }
 
 impl Model for Last {
-    type Command = WentTo;
+    type Command = Remember;
 
-    fn run(&mut self, WentTo(page): WentTo, _cx: &mut ModelCx<Last>) {
-        page.clone_into(&mut self.page);
+    fn run(&mut self, command: Remember, _cx: &mut ModelCx<Last>) {
+        match command {
+            Remember::WentTo(page) => page.clone_into(&mut self.page),
+            Remember::Replaced(theme) => self.theme_before = theme,
+        }
     }
 }

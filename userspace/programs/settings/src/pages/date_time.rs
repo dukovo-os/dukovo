@@ -6,7 +6,9 @@
 //! (`region` in windowd.json(5)).
 //!
 //! A time zone is found by a city, a country or the zone's name in the
-//! tables of the time zone database, and each result shows its time.
+//! tables of the time zone database, and each result shows its time. Under
+//! how the person reads them stands the clock as the taskbar shows it,
+//! written by the same functions of `DukUI` as desktopd(8) writes it with.
 
 use std::path::Path;
 use std::time::Duration;
@@ -16,6 +18,7 @@ use dukui::format::{DateStyle, Width};
 use dukui::prelude::*;
 use dukui::subscription::every;
 use dukui::time::Weekday;
+use icu_normalizer::DecomposingNormalizerBorrowed;
 use serde_json::{Value, json};
 use settings_file::region::{self, DateOrder, Day, Formats, Hours, Region};
 
@@ -26,16 +29,20 @@ use crate::key::Key::{self, Windows};
 use crate::look::{Face, Press, press, title};
 use crate::rows::{Row, link, own};
 use crate::store::{Changes, Store, StoreCommand};
+use settings_file::desktop::Labels;
 
 const HOURS: Key = Windows("region.hours");
 const DATE: Key = Windows("region.date");
 const FIRST_DAY: Key = Windows("region.first_day");
 
+/// The element that says why the last change was not made.
+const REFUSED: &str = "date-refused";
+
 /// The most zones that show for what is typed.
 const FOUND_MOST: usize = 8;
 
 /// The most zones that are read of the database's table, well over the
-/// some 350 that it has.
+/// some 450 that it has.
 const ZONES_MOST: usize = 1000;
 
 /// The most characters of what is typed, more than any city's or zone's
@@ -56,8 +63,9 @@ pub(super) const PAGE: Page = Page {
 
 fn rows() -> Vec<Row> {
     vec![
-        own("time-zone", [], Clock::new).words(t!("time-zone")).words(t!("time-zone-words")),
-        own("reading", [HOURS, DATE, FIRST_DAY], Reading::new)
+        own("time-zone", [HOURS, DATE, FIRST_DAY], Clock::new)
+            .words(t!("time-zone"))
+            .words(t!("time-zone-words"))
             .words(t!("hours"))
             .words(t!("reading-words")),
         link(None, t!("seconds-on-taskbar"), "taskbar"),
@@ -80,7 +88,9 @@ fn city(name: &str) -> String {
     name.rsplit('/').next().unwrap_or(name).replace('_', " ")
 }
 
-/// The zones of the database in `zoneinfo`, with their countries' names.
+/// The zones of the database in `zoneinfo`, with their countries' names,
+/// and UTC. The table read has a line for each country, so that one that
+/// shares its clock with a neighbor is found by its own name.
 fn zones(zoneinfo: &Path) -> Vec<Zone> {
     let read = |name: &str| std::fs::read_to_string(zoneinfo.join(name)).unwrap_or_default();
     let countries = read("iso3166.tab");
@@ -88,34 +98,54 @@ fn zones(zoneinfo: &Path) -> Vec<Zone> {
         let lines = countries.lines().filter_map(|line| line.split_once('\t'));
         lines.filter(|(its, _)| *its == code).map(|(_, name)| name).next()
     };
-    let table = read("zone1970.tab");
+    let table = read("zone.tab");
     let lines = table.lines().filter(|line| !line.starts_with('#'));
     let zone = |line: &str| {
         let mut fields = line.split('\t');
-        let codes = fields.next()?;
+        let code = fields.next()?;
         let name = fields.nth(1)?;
         let comment = fields.next().unwrap_or_default();
-        let first = codes.split(',').next().and_then(country);
-        let place = match first {
+        let place = match country(code) {
             Some(country) => format!("{}, {country}", city(name)),
             None => city(name),
         };
         Some(Zone { name: name.to_owned(), place, comment: comment.to_owned() })
     };
-    lines.filter_map(zone).take(ZONES_MOST).collect()
+    let utc = Zone {
+        name: "UTC".into(),
+        place: "UTC".into(),
+        comment: "Coordinated Universal Time".into(),
+    };
+    std::iter::once(utc).chain(lines.filter_map(zone)).take(ZONES_MOST).collect()
+}
+
+/// `text` as the search compares it: without case and accents, as the search
+/// of the desktop's menu takes a name.
+fn folded(text: &str) -> String {
+    let apart = DecomposingNormalizerBorrowed::new_nfkd();
+    let letters = apart.normalize_iter(text.chars()).filter_map(|letter| match letter {
+        // The combining accents.
+        '\u{300}'..='\u{36f}' => None,
+        // A letter with a stroke has no parts to take apart.
+        'ø' | 'Ø' => Some('o'),
+        'ł' | 'Ł' => Some('l'),
+        'đ' | 'Đ' => Some('d'),
+        _ => Some(letter),
+    });
+    letters.flat_map(char::to_lowercase).collect()
 }
 
 /// The zones that every word of `typed` finds, at most [`FOUND_MOST`], those
 /// whose city begins with the first word before the others.
 fn found<'a>(zones: &'a [Zone], typed: &str) -> Vec<&'a Zone> {
-    let words: Vec<String> = typed.split_whitespace().map(str::to_lowercase).collect();
+    let words: Vec<String> = typed.split_whitespace().map(folded).collect();
     let Some(first) = words.first() else { return Vec::new() };
     let all = |zone: &&Zone| {
-        let text = format!("{} {} {}", zone.place, zone.comment, zone.name).to_lowercase();
+        let text = folded(&format!("{} {} {}", zone.place, zone.comment, zone.name));
         words.iter().all(|word| text.contains(word))
     };
     let mut found: Vec<&Zone> = zones.iter().filter(all).collect();
-    found.sort_by_key(|zone| !zone.place.to_lowercase().starts_with(first));
+    found.sort_by_cached_key(|zone| !folded(&zone.place).starts_with(first));
     found.truncate(FOUND_MOST);
     found
 }
@@ -144,6 +174,8 @@ enum ClockCommand {
     Changed(Outcome),
     /// The time shown is older.
     Tick,
+    /// Sets a key of `region` to a word of the file's.
+    Read(Key, String),
 }
 
 impl Commands for ClockCommand {
@@ -157,6 +189,7 @@ impl Commands for ClockCommand {
             ClockCommand::Set => "clock.set",
             ClockCommand::Changed(_) => "clock.changed",
             ClockCommand::Tick => "clock.tick",
+            ClockCommand::Read(..) => "clock.read",
         }
     }
 
@@ -175,6 +208,9 @@ impl Commands for ClockCommand {
             ClockCommand::Network(_) => Some(t!("over-network")),
             ClockCommand::ByHand(_) => Some(t!("by-hand")),
             ClockCommand::Set => Some(t!("set-clock")),
+            ClockCommand::Read(HOURS, _) => Some(t!("hours")),
+            ClockCommand::Read(DATE, _) => Some(t!("dates")),
+            ClockCommand::Read(..) => Some(t!("week-starts")),
             _ => None,
         }
     }
@@ -194,16 +230,21 @@ impl SetsValue<String> for ClockCommand {
         match self {
             ClockCommand::Typed(_) => ClockCommand::Typed(value),
             ClockCommand::ByHand(_) => ClockCommand::ByHand(value),
+            ClockCommand::Read(key, _) => ClockCommand::Read(key, value),
             other => other,
         }
     }
 }
 
 struct Clock {
+    store: Shared<Store>,
     computer: Computer,
     zones: Vec<Zone>,
     /// The computer's zone, none for UTC or an unknown one.
     zone: Option<String>,
+    /// The country of that zone, whose habits hold where the person chose
+    /// none.
+    country: Option<String>,
     typed: String,
     by_hand: String,
     network: Option<Result<bool, Text>>,
@@ -212,19 +253,29 @@ struct Clock {
 }
 
 impl Clock {
-    #[expect(clippy::needless_pass_by_value, reason = "`own` takes a maker of this shape")]
     fn new(store: Shared<Store>) -> Clock {
         let computer = store.get().computer().clone();
-        Clock {
+        let mut clock = Clock {
+            store,
             zones: zones(&computer.zoneinfo),
-            zone: region::zone_of(&computer.localtime),
+            zone: None,
+            country: None,
             computer,
             typed: String::new(),
             by_hand: String::new(),
             network: None,
             busy: false,
             why: None,
-        }
+        };
+        clock.look();
+        clock
+    }
+
+    /// Reads which zone the computer is in, and whose country that is.
+    fn look(&mut self) {
+        self.zone = region::zone_of(&self.computer.localtime);
+        let zoneinfo = &self.computer.zoneinfo;
+        self.country = self.zone.as_deref().and_then(|zone| region::country_of(zoneinfo, zone));
     }
 
     fn listen(&self, cx: &mut Cx<Clock>) {
@@ -264,7 +315,11 @@ impl Clock {
     }
 
     fn results(&self) -> Element<ClockCommand> {
-        let rows = found(&self.zones, &self.typed).into_iter().map(|zone| {
+        let found = found(&self.zones, &self.typed);
+        if found.is_empty() && !self.typed.trim().is_empty() {
+            return text(t!("no-place")).caption().into_element();
+        }
+        let rows = found.into_iter().map(|zone| {
             let words = Text::data(&zone.place);
             let one: Press<ClockCommand> =
                 press(Face::Link, words, ClockCommand::Zone(zone.name.clone()));
@@ -277,6 +332,7 @@ impl Clock {
             ]
             .spacing(10.0)
             .align(Align::Center)
+            .key(zone.name.clone())
         });
         col(rows).spacing(6.0)
     }
@@ -290,7 +346,9 @@ impl Component for Clock {
     }
 
     fn subscriptions(&self) -> Subscriptions<ClockCommand> {
-        subscriptions![Some(every(Duration::from_secs(10), |_| ClockCommand::Tick))]
+        let seconds = self.store.get().desktop().taskbar.seconds;
+        let often = Duration::from_secs(if seconds { 1 } else { 10 });
+        subscriptions![Some(every(often, |_| ClockCommand::Tick))]
     }
 
     fn view(&self) -> Element<ClockCommand> {
@@ -315,6 +373,7 @@ impl Component for Clock {
                 // A time by hand is for a clock that nothing else sets.
                 let hand = (!on).then(|| {
                     let field = text_field(&self.by_hand, ClockCommand::ByHand)
+                        .on_submit(ClockCommand::Set)
                         .placeholder(t!("by-hand-like"))
                         .max_length(19)
                         .width(Length::Fixed(200.0));
@@ -323,8 +382,12 @@ impl Component for Clock {
                 col![labeled(None, tick), hand.map(|hand| labeled(None, hand))].spacing(10.0)
             }
         };
-        let why = self.why.clone().map(|why| text(t!("not-changed", why = why)).into_element());
-        col![top, heading(t!("time-zone"), true), search, results, network, why].spacing(12.0)
+        let why = self.why.clone().map(|why| {
+            let words = text(t!("not-changed", why = why)).into_element();
+            words.id(REFUSED)
+        });
+        let zone = col![top, heading(t!("time-zone"), true), search, results, network, why];
+        col![zone.spacing(12.0), self.reading()].spacing(12.0)
     }
 
     fn command_state(&self, command: &ClockCommand) -> CommandState {
@@ -334,6 +397,9 @@ impl Component for Clock {
             }
             ClockCommand::Set if self.by_hand.trim().is_empty() => {
                 CommandState::unavailable(t!("by-hand-none"))
+            }
+            ClockCommand::Read(key, _) if self.store.get().is_fixed(*key) => {
+                CommandState::unavailable(t!("fixed")).managed()
             }
             _ => CommandState::available(),
         }
@@ -359,53 +425,19 @@ impl Component for Clock {
                 match outcome {
                     Outcome::Done => self.typed.clear(),
                     Outcome::Canceled => {}
-                    Outcome::Failed(why) => self.why = Some(why),
+                    Outcome::Failed(why) => {
+                        cx.announce(t!("not-changed", why = why.clone()));
+                        cx.scroll_into_sight(REFUSED);
+                        self.why = Some(why);
+                    }
                 }
-                self.zone = region::zone_of(&self.computer.localtime);
+                self.look();
                 self.listen(cx);
             }
             ClockCommand::Tick => {}
+            ClockCommand::Read(key, value) => self.choose(key, &value, cx),
         }
     }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-enum ReadingCommand {
-    /// Sets a key of `region` to a word of the file's.
-    Set(Key, String),
-}
-
-impl Commands for ReadingCommand {
-    fn id(&self) -> &'static str {
-        "reading.set"
-    }
-
-    fn attributes(&self) -> Attributes {
-        Attributes::new()
-    }
-
-    fn message(&self) -> Option<Text> {
-        let ReadingCommand::Set(key, _) = self;
-        Some(match *key {
-            HOURS => t!("hours"),
-            DATE => t!("dates"),
-            _ => t!("week-starts"),
-        })
-    }
-}
-
-impl SetsValue<String> for ReadingCommand {
-    fn with_value(self, value: String) -> ReadingCommand {
-        let ReadingCommand::Set(key, _) = self;
-        ReadingCommand::Set(key, value)
-    }
-}
-
-struct Reading {
-    store: Shared<Store>,
-    /// The country of the computer's time zone, whose habits hold where the
-    /// person chose none.
-    country: Option<String>,
 }
 
 /// The word of the file for `is` among `words`.
@@ -439,14 +471,7 @@ fn dated(order: &str, today: Date) -> Text {
     Text::data(&written)
 }
 
-impl Reading {
-    fn new(store: Shared<Store>) -> Reading {
-        let computer = store.get().computer().clone();
-        let zone = region::zone_of(&computer.localtime);
-        let country = zone.and_then(|zone| region::country_of(&computer.zoneinfo, &zone));
-        Reading { store, country }
-    }
-
+impl Clock {
     /// The formats as they are for the person: what they chose, and the
     /// rest their country's.
     fn formats(&self) -> Formats {
@@ -462,23 +487,43 @@ impl Reading {
             .and_then(|is| Day::WORDS.iter().find(|(word, _)| *word == is).map(|w| w.1));
         Formats::of(&chosen, "en-US", self.country.as_deref())
     }
-}
 
-impl Component for Reading {
-    type Command = ReadingCommand;
+    /// The clock as it stands on the taskbar: with the seconds and the date
+    /// as the bar has them, and the date as short as a column has it.
+    fn on_the_taskbar(&self) -> Text {
+        let store = self.store.get();
+        let bar = &store.desktop().taskbar;
+        let now = dukui::system::now().time_in(dukui::system::time_settings().zone());
+        let time = if bar.seconds {
+            dukui::format::time_with_seconds(now)
+        } else {
+            dukui::format::time(now)
+        };
+        if !bar.date || !bar.has_room_for_date() {
+            return time;
+        }
+        let today = dukui::system::today();
+        let date = if bar.edge.is_side() && bar.labels == Labels::Never {
+            dukui::format::month_day(today)
+        } else {
+            dukui::format::date(today, DateStyle::Digits)
+        };
+        t!("taskbar-reads", time = time, date = date)
+    }
 
-    fn view(&self) -> Element<ReadingCommand> {
+    /// How the person reads the time and the date.
+    fn reading(&self) -> Element<ClockCommand> {
         let formats = self.formats();
         let today = dukui::system::today();
         let hours = dukui::choice(word_of(&Hours::WORDS, &formats.hours), |value: String| {
-            ReadingCommand::Set(HOURS, value)
+            ClockCommand::Read(HOURS, value)
         })
         .of(Hours::WORDS.map(|(word, _)| word.to_owned()))
         .label(|word: &String| if word == "12" { t!("hours-12") } else { t!("hours-24") })
         .radio();
         let order = formats.date.unwrap_or(DateOrder::MonthFirst);
         let dates = dukui::choice(word_of(&DateOrder::WORDS, &order), |value: String| {
-            ReadingCommand::Set(DATE, value)
+            ClockCommand::Read(DATE, value)
         })
         .of(DateOrder::WORDS.map(|(word, _)| word.to_owned()))
         .label(move |word: &String| dated(word, today))
@@ -489,38 +534,31 @@ impl Component for Reading {
         if !days.contains(&first) {
             days.push(first.clone());
         }
-        let week = dukui::choice(first, |value: String| ReadingCommand::Set(FIRST_DAY, value))
+        let week = dukui::choice(first, |value: String| ClockCommand::Read(FIRST_DAY, value))
             .of(days)
             .label(|word: &String| weekday(word))
             .combo()
             .width(Length::Fixed(240.0));
+        let shows = labeled(Some(t!("on-the-taskbar")), text(self.on_the_taskbar()).into_element());
         let note = text(t!("follow-country")).caption();
         col![
             heading(t!("how-i-read-it"), false),
             labeled(Some(t!("hours")), hours.into_element()),
             labeled(Some(t!("dates")), dates.into_element()),
             labeled(Some(t!("week-starts")), week.into_element()),
+            shows.read_as_one(),
             labeled(None, note.into_element()),
         ]
         .spacing(10.0)
     }
 
-    fn command_state(&self, command: &ReadingCommand) -> CommandState {
-        let ReadingCommand::Set(key, _) = command;
-        if self.store.get().is_fixed(*key) {
-            return CommandState::unavailable(t!("fixed")).managed();
-        }
-        CommandState::available()
-    }
-
-    fn run(&mut self, command: ReadingCommand, cx: &mut Cx<Reading>) {
-        let ReadingCommand::Set(key, value) = command;
-        let label =
-            ReadingCommand::Set(key, String::new()).message().unwrap_or_else(|| t!("hours"));
+    /// Gives `key` of `region` the word `value`.
+    fn choose(&self, key: Key, value: &str, cx: &mut Cx<Clock>) {
+        let label = ClockCommand::Read(key, String::new()).message();
         let value: Value = json!(value);
         let set = StoreCommand::Set(Changes {
             key,
-            label,
+            label: label.unwrap_or_else(|| t!("hours")),
             dimmed: None,
             value,
             percent: false,
@@ -560,6 +598,39 @@ mod tests {
         let found = found(&zones, "tex");
         assert_eq!(found.len(), FOUND_MOST);
         assert_eq!(found[0].name, "B/Tex");
+    }
+
+    #[test]
+    fn a_city_is_found_with_and_without_its_accents() {
+        let zones = [zone("America/Sao_Paulo", "Sao Paulo, Brazil", "")];
+        for typed in ["São Paulo", "sao", "SÃO"] {
+            assert_eq!(found(&zones, typed).len(), 1, "{typed}");
+        }
+        let zones = [zone("Africa/Abidjan", "Abidjan, Côte d'Ivoire", "")];
+        assert_eq!(found(&zones, "cote").len(), 1);
+    }
+
+    #[test]
+    fn every_country_is_found_by_its_own_line_and_utc_beside_them() {
+        let folder = std::env::temp_dir().join(format!("zones-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let countries = "DE\tGermany\nSE\tSweden\nNL\tNetherlands\nIS\tIceland\n";
+        std::fs::write(folder.join("iso3166.tab"), countries).unwrap();
+        let table = "# comment\nDE\t+5\tEurope/Berlin\nSE\t+5\tEurope/Stockholm\n\
+                     NL\t+5\tEurope/Amsterdam\nIS\t+6\tAtlantic/Reykjavik\n";
+        std::fs::write(folder.join("zone.tab"), table).unwrap();
+        let zones = zones(&folder);
+        for (typed, name) in [
+            ("Stockholm", "Europe/Stockholm"),
+            ("Sweden", "Europe/Stockholm"),
+            ("Amsterdam", "Europe/Amsterdam"),
+            ("Netherlands", "Europe/Amsterdam"),
+            ("Iceland", "Atlantic/Reykjavik"),
+            ("utc", "UTC"),
+        ] {
+            assert_eq!(found(&zones, typed)[0].name, name, "{typed}");
+        }
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

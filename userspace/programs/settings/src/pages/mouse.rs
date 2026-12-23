@@ -46,7 +46,8 @@ fn rows() -> Vec<Row> {
                 ("yellow", t!("color-yellow"), "#ffd83b"),
             ],
             "white",
-        ),
+        )
+        .with_names(),
         choice(
             Windows("pointer.main_button"),
             t!("main-button"),

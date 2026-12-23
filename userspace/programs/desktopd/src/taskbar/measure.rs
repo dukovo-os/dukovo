@@ -8,7 +8,7 @@
 //! words larger and nothing else, but where they need more room than the
 //! bar has.
 
-use settings_file::desktop::{Edge, Labels, SIZE_STEP, SIZES, Taskbar};
+use settings_file::desktop::{DATE_LEAST, Edge, Labels, SIZE_STEP, SIZES, Taskbar};
 
 /// How much of the bar's size the Super button's ball takes, an app's
 /// button, and the icon on it, of a hundred.
@@ -135,7 +135,7 @@ impl Measures {
     /// size leaves without the room has the date beside it.
     #[must_use]
     pub fn has_date(&self) -> bool {
-        self.is_side() || 2.0 * LINE + AROUND <= f64::from(self.size)
+        self.is_side() || self.size >= DATE_LEAST
     }
 
     /// How the clock lies, which shows a `date` or none.

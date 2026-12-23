@@ -117,7 +117,8 @@ with no row.
 	When the screen locks and, for everyone who uses the computer, when
 	the screens turn off and it sleeps, and what its lid, its power
 	button and an almost empty battery do. A change of those asks for an
-	administrator's password.
+	administrator's password. Whether closing the lid and every sleep
+	lock is there also on a computer without a lid.
 
 *wallpaper*
 	The picture behind the windows: one of the Dukovo pictures, one of
@@ -129,8 +130,11 @@ with no row.
 	dimmed while nothing that shows has a light side.
 
 *colors*
-	Dark, light or high contrast, the window color and its strength,
-	transparency, the size of bars and words, and motion.
+	Dark, light, high contrast or by the time of day, with the hour from
+	which it is light and the one from which it is dark; the window color
+	and its strength, transparency, the size of bars and words, and
+	motion. In high contrast the color, its strength and transparency are
+	dimmed.
 
 *taskbar*
 	Where the taskbar is, how it looks, how it shows windows and what is
@@ -183,13 +187,16 @@ with no row.
 *date-and-time*
 	The time zone, and whether the clock is set over the network, which
 	ask for an administrator's password; then the hours of the clock, the
-	order of a date and the day the week starts on.
+	order of a date and the day the week starts on, and the clock as the
+	taskbar shows it. A zone is found by a city, a country or its name,
+	with or without accents.
 
 *accessibility*
 	The size of bars and words, contrast, transparency and motion, the
 	color filter, the magnifier, the screen reader, and sticky, slow and
 	mouse keys. The first four are those of *colors*; putting this page
-	back leaves them. The reader's voice and speed are the computer's:
+	back leaves them. Taking high contrast off gives back the theme that
+	it took the place of. The reader's voice and speed are the computer's:
 	saving them asks for an administrator's password.
 
 # FILES

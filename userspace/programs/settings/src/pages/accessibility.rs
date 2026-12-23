@@ -9,6 +9,7 @@ use dukui::Attributes;
 use dukui::prelude::*;
 use serde_json::{Value, json};
 
+use super::colors::in_contrast;
 use super::{Group, Page};
 use crate::change::Edit;
 use crate::computer::Outcome;
@@ -25,6 +26,9 @@ const FOLLOWED: [&str; 4] = ["pointer", "focus", "caret", "reader"];
 
 /// The voices offered, as eSpeak NG names them.
 const VOICES: [&str; 8] = ["en", "en-us", "de", "es", "fr", "it", "pt", "cs"];
+
+/// The element that says why the reader was not changed.
+const REFUSED: &str = "reader-refused";
 
 pub(super) const PAGE: Page = Page {
     id: "accessibility",
@@ -64,7 +68,8 @@ fn seeing() -> Vec<Row> {
             (Windows("look.theme"), t!("theme-high-contrast"), "high-contrast", "dark"),
             (Windows("look.transparency"), t!("less-transparency"), "reduced", "full"),
             (Windows("look.motion"), t!("less-motion"), "reduced", "full"),
-        ]),
+        ])
+        .dimmed_one(Windows("look.transparency"), in_contrast),
         choice(
             Windows("colors.filter"),
             t!("color-filter"),
@@ -82,8 +87,10 @@ fn seeing() -> Vec<Row> {
             .ends(t!("faint"), t!("strong"))
             .dimmed(|store| {
                 let filter = store.value(Windows("colors.filter"));
-                let none = filter == "none" || filter == "inverted";
-                none.then(|| t!("no-strength"))
+                if filter == "none" {
+                    return Some(t!("no-filter"));
+                }
+                (filter == "inverted").then(|| t!("no-strength"))
             }),
         ticks([(Windows("magnifier.on"), t!("magnify"))]).label(t!("magnifier")),
         own("magnifier", [FOLLOW], Magnifier::new).words(t!("magnifier")),
@@ -397,6 +404,13 @@ fn voice_name(voice: &str) -> Text {
 }
 
 impl Reader {
+    /// Shows why a change was not made, says it and brings it into sight.
+    fn refused(&mut self, why: Text, cx: &mut Cx<Reader>) {
+        cx.announce(t!("reader-failed", why = why.clone()));
+        cx.scroll_into_sight(REFUSED);
+        self.trouble = Some(why);
+    }
+
     fn new(store: Shared<Store>) -> Reader {
         let shown = Voice { name: "en".into(), rate: 175 };
         Reader { store, on: None, saved: None, shown, saving: false, trouble: None }
@@ -420,6 +434,12 @@ impl Reader {
             .ends(t!("slow"), t!("fast"))
             .accessible_name(t!("reader-speed"))
             .width(Length::Fixed(404.0));
+        let number = number_field(self.shown.rate, ReaderCommand::Rate)
+            .format(NumberFormat::integer().range(80..=450).step(5))
+            .accessible_name(t!("reader-speed"))
+            .description(t!("type-number"))
+            .width(Length::Fixed(58.0));
+        let speed = row![speed, number].spacing(10.0).align(Align::Center);
         let labeled = |label: Text, control: Element<ReaderCommand>| {
             row![text(label).width(Length::Fixed(190.0)), control]
                 .spacing(12.0)
@@ -451,7 +471,8 @@ impl Component for Reader {
         let ticks =
             indented(wrap([turn.unwrap_or_else(Element::empty), mark]).spacing(Space::Unrelated));
         let trouble = self.trouble.as_ref().map(|why| {
-            indented(text(t!("reader-failed", why = why.clone())).caption().into_element())
+            let words = text(t!("reader-failed", why = why.clone())).caption();
+            indented(words.into_element()).id(REFUSED)
         });
         let voice = self.saved.is_some().then(|| self.voice_rows());
         col![ticks, voice, trouble].spacing(10.0)
@@ -496,7 +517,12 @@ impl Component for Reader {
                 let edit = Edit::new(move |_| json!(on));
                 cx.send(&self.store, StoreCommand::Edit(MARK, edit));
             }
-            ReaderCommand::Turned(on, done) => (self.on, self.trouble) = (on, done.err()),
+            ReaderCommand::Turned(on, done) => {
+                (self.on, self.trouble) = (on, None);
+                if let Err(why) = done {
+                    self.refused(why, cx);
+                }
+            }
             ReaderCommand::Pick(voice) => self.shown.name = voice,
             ReaderCommand::Rate(rate) => self.shown.rate = rate,
             ReaderCommand::Save => {
@@ -514,7 +540,7 @@ impl Component for Reader {
             ReaderCommand::Saved(voice, done) => {
                 (self.saving, self.trouble) = (false, None);
                 if let Outcome::Failed(why) = done {
-                    self.trouble = Some(why);
+                    self.refused(why, cx);
                 }
                 (self.shown, self.saved) = (voice.clone(), Some(voice));
             }

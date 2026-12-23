@@ -570,7 +570,7 @@ fn laptop(folder: &Folder, elevate: &str) {
     fs::write(machine.zoneinfo.join("iso3166.tab"), "US\tUnited States\n").unwrap();
     let zones = "US\t+394421-1045903\tAmerica/Denver\tMountain (most areas)\n\
                  US\t+433649-1161209\tAmerica/Boise\tMountain - ID (south), OR (east)\n";
-    fs::write(machine.zoneinfo.join("zone1970.tab"), zones).unwrap();
+    fs::write(machine.zoneinfo.join("zone.tab"), zones).unwrap();
     std::os::unix::fs::symlink("/usr/share/zoneinfo/America/Denver", &machine.localtime).unwrap();
     program(&machine.session, &format!("cat <<'END'\n{SESSION_SAYS}\nEND"));
     program(&machine.timedatectl, "echo 'NTP service: active'");
@@ -1350,6 +1350,220 @@ fn a_search_among_the_shortcuts_looks_at_words_and_at_keys() {
     finds("photos", &["Back up photos"], &[desktop, "Close the window"]);
     finds("no such thing", &[], &["Close the window"]);
     stage.app.expect(Role::Label, "No shortcut has these words or keys.");
+}
+
+/// What session(1) and the machine of [`laptop`] say, without the lid.
+fn without_a_lid(stage: &Stage) {
+    fs::write(stage.folder.files().computer.inputs, "1 key=ff name=Keyboard\n").unwrap();
+}
+
+#[test]
+fn sleep_is_said_to_lock_only_while_a_sleep_locks() {
+    let folder = Folder::with("", "");
+    laptop(&folder, "exit 0");
+    // The screen never locks by itself, so it is a sleep that does.
+    fs::write(&folder.files().windows.1, r#"{"session": {"lock_after": 0}}"#).unwrap();
+    let mut app = TestApp::new(app(folder.files(), false));
+    app.resize(1040, 690);
+    app.settle();
+    let mut stage = Stage { app, folder };
+    stage.go("Power and lock");
+    stage.app.expect(Role::Label, "Sleep locks as well");
+    stage.app.click(Role::CheckBox, "Lock when I close the lid, and whenever it sleeps");
+    stage.app.settle();
+    assert_eq!(stage.folder.has(Key::Windows("session.lock_on_lid")), Some(json!(false)));
+    stage.app.expect_none(Role::Label, "Sleep locks as well");
+}
+
+#[test]
+fn a_machine_without_a_lid_has_the_box_for_every_sleep() {
+    let folder = Folder::with("", "");
+    laptop(&folder, "exit 0");
+    let mut app = TestApp::new(app(folder.files(), false));
+    app.resize(1040, 690);
+    app.settle();
+    let mut stage = Stage { app, folder };
+    without_a_lid(&stage);
+    let mut app = stage.app.restarted(Ending::Quit, crate::app(stage.folder.files(), false));
+    app.resize(1040, 690);
+    app.settle();
+    stage.app = app;
+    stage.go("Power and lock");
+    stage.app.expect_none(Role::CheckBox, "Lock when I close the lid, and whenever it sleeps");
+    stage.app.click(Role::CheckBox, "Lock whenever it sleeps");
+    stage.app.settle();
+    assert_eq!(stage.folder.has(Key::Windows("session.lock_on_lid")), Some(json!(false)));
+}
+
+const REFUSES: &str = "echo 'elevate: you are not an administrator' >&2; exit 1";
+
+/// Whether the label with `words` lies in the window, which is 480 high.
+fn in_sight(stage: &mut Stage, words: &str) -> bool {
+    let place = stage.app.find_containing(Role::Label, words).place();
+    place.is_some_and(|[_, top, _, high]| top >= 0 && top + high <= 480)
+}
+
+#[test]
+fn a_refused_change_of_the_computer_s_is_announced_and_in_sight() {
+    let mut stage = on_a_laptop("Power and lock", REFUSES);
+    stage.app.resize(1040, 480);
+    stage.app.click(Role::ComboBox, "Turn the screen off, plugged in");
+    stage.app.settle();
+    stage.app.click(Role::ListItem, "After 5 minutes");
+    stage.app.settle();
+    let said = "This was not changed. elevate: you are not an administrator";
+    assert!(stage.said().iter().any(|its| its == said));
+    assert!(in_sight(&mut stage, "not an administrator"));
+    drop(stage);
+
+    let mut stage = on_a_laptop("Date and time", REFUSES);
+    stage.app.resize(1040, 480);
+    stage.app.click(Role::CheckBox, "Set the clock over the network");
+    stage.app.settle();
+    assert!(stage.said().iter().any(|its| its == said));
+    assert!(in_sight(&mut stage, "not an administrator"));
+}
+
+#[test]
+fn a_time_by_hand_is_set_with_enter() {
+    let folder = Folder::with("", "");
+    laptop(&folder, "exit 0");
+    program(&folder.files().computer.timedatectl, "echo 'NTP service: inactive'");
+    let mut app = TestApp::new(app(folder.files(), false));
+    app.resize(1040, 690);
+    app.settle();
+    let mut stage = Stage { app, folder };
+    stage.go("Date and time");
+    stage.app.click(Role::TextField, "Date and time by hand");
+    stage.app.type_text("2026-12-22 21:41");
+    stage.app.press("Enter");
+    stage.app.settle();
+    assert_eq!(asked(&stage), "timedatectl set-time 2026-12-22 21:41\n");
+}
+
+#[test]
+fn a_zone_that_is_not_there_is_said_to_be_so() {
+    let mut stage = on_a_laptop("Date and time", "exit 0");
+    stage.app.click(Role::SearchField, "Time zone");
+    stage.app.type_text("atlantis");
+    stage.app.settle();
+    stage.app.expect(Role::Label, "No place is called that.");
+}
+
+#[test]
+fn how_the_person_reads_it_follows_the_country_of_a_zone_that_is_changed() {
+    let folder = Folder::with("", "");
+    laptop(&folder, "exit 0");
+    let machine = folder.files().computer;
+    fs::write(machine.zoneinfo.join("iso3166.tab"), "US\tUnited States\nDE\tGermany\n").unwrap();
+    let zones = "US\t+3\tAmerica/Denver\nDE\t+5\tEurope/Berlin\n";
+    fs::write(machine.zoneinfo.join("zone.tab"), zones).unwrap();
+    // The prompt is answered, and the computer is in Berlin.
+    let at = machine.localtime.display();
+    let moves = format!("ln -sfn /usr/share/zoneinfo/Europe/Berlin '{at}'");
+    program(&machine.elevate, &moves);
+    let mut app = TestApp::new(app(folder.files(), false));
+    app.resize(1040, 690);
+    app.settle();
+    let mut stage = Stage { app, folder };
+    stage.go("Date and time");
+    assert!(stage.app.find(Role::RadioButton, "12 hours, 9:41 PM").is_checked());
+    stage.app.click(Role::SearchField, "Time zone");
+    stage.app.type_text("berlin");
+    stage.app.settle();
+    stage.app.click(Role::Link, "Berlin, Germany");
+    stage.app.settle();
+    assert!(stage.app.find(Role::RadioButton, "24 hours, 21:41").is_checked());
+}
+
+#[test]
+fn the_clock_on_the_taskbar_shows_as_the_bar_has_it() {
+    let line = |desktop: &str| {
+        let folder = Folder::with(desktop, "");
+        laptop(&folder, "exit 0");
+        let mut app = TestApp::new(app(folder.files(), false));
+        app.resize(1040, 690);
+        app.settle();
+        let mut stage = Stage { app, folder };
+        stage.go("Date and time");
+        stage.app.find_containing(Role::Group, "On the taskbar").text()
+    };
+    let usual = line("");
+    let seconds = line(r#"{"taskbar": {"seconds": true}}"#);
+    assert!(seconds.len() > usual.len(), "{usual} / {seconds}");
+    for no_date in [r#"{"taskbar": {"date": false}}"#, r#"{"taskbar": {"size": 28}}"#] {
+        let alone = line(no_date);
+        assert!(alone.len() < usual.len() && !alone.contains('/'), "{no_date}: {alone}");
+    }
+}
+
+#[test]
+fn the_theme_that_high_contrast_took_the_place_of_comes_back() {
+    let theme = Key::Windows("look.theme");
+    for before in ["light", "by-time"] {
+        let desktop = Folder::with("", "");
+        fs::write(&desktop.files().windows.1, format!(r#"{{"look": {{"theme": "{before}"}}}}"#))
+            .unwrap();
+        let mut stage = Stage::opened(desktop);
+        stage.go("Accessibility");
+        stage.app.click(Role::CheckBox, "High contrast");
+        stage.app.settle();
+        assert_eq!(stage.folder.has(theme), Some(json!("high-contrast")));
+        // Also in a window that is opened later.
+        let mut app = stage.app.restarted(Ending::Quit, crate::app(stage.folder.files(), false));
+        app.resize(1040, 690);
+        app.settle();
+        stage.app = app;
+        stage.go("Accessibility");
+        stage.app.click(Role::CheckBox, "High contrast");
+        stage.app.settle();
+        assert_eq!(stage.folder.has(theme), Some(json!(before)));
+    }
+}
+
+#[test]
+fn what_colors_the_windows_is_dimmed_in_high_contrast() {
+    let mut stage = Stage::new();
+    stage.go("Colors and theme");
+    assert!(stage.app.find(Role::Slider, "Strength").is_enabled());
+    stage.app.click(Role::RadioButton, "High contrast");
+    stage.app.settle();
+    assert!(!stage.app.find(Role::Slider, "Strength").is_enabled());
+    let less = stage
+        .app
+        .within(Role::RadioGroup, "Transparency")
+        .find(Role::RadioButton, "Less")
+        .is_enabled();
+    assert!(!less);
+    stage.go("Accessibility");
+    assert!(!stage.app.find(Role::CheckBox, "Less transparency").is_enabled());
+    assert!(stage.app.find(Role::CheckBox, "Less motion").is_enabled());
+}
+
+#[test]
+fn a_theme_by_the_time_of_day_has_its_two_hours() {
+    let mut stage = Stage::new();
+    stage.go("Colors and theme");
+    stage.app.expect_none(Role::ComboBox, "Light from");
+    stage.app.click(Role::RadioButton, "By the time of day");
+    stage.app.settle();
+    assert_eq!(stage.folder.has(Key::Windows("look.theme")), Some(json!("by-time")));
+    assert_eq!(stage.app.find(Role::ComboBox, "Light from").value(), "07:00");
+    assert_eq!(stage.app.find(Role::ComboBox, "Dark from").value(), "19:00");
+    stage.app.click(Role::ComboBox, "Dark from");
+    stage.app.press("Down");
+    stage.app.press("Down");
+    stage.app.press("Enter");
+    stage.app.settle();
+    assert_eq!(stage.folder.has(Key::Windows("look.dark_from")), Some(json!("20:00")));
+}
+
+#[test]
+fn accessibility_says_that_there_is_no_filter_and_has_the_reader_s_speed_in_digits() {
+    let mut stage = Stage::on_machine("Accessibility", "");
+    stage.app.resize(1040, 1400);
+    stage.app.expect(Role::Label, "There is no filter");
+    assert_eq!(stage.app.find(Role::SpinButton, "Speed").value(), "175");
 }
 
 impl Stage {

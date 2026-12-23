@@ -25,15 +25,19 @@ const COLUMN: f64 = 340.0;
 /// The room between the two columns of the keys.
 const BETWEEN: f64 = 48.0;
 
+/// The element that says why the layout was not changed.
+const REFUSED: &str = "layout-refused";
+
 /// Makes the words for what a key does.
 type Says = fn() -> Text;
 
 /// The rows of the table that are worth knowing, with what each does.
-const WORTH_KNOWING: [(&str, Says); 5] = [
+const WORTH_KNOWING: [(&str, Says); 6] = [
     ("super_menu", || t!("key-super-menu")),
     ("switch", || t!("key-switch")),
-    ("snap_left", || t!("key-half")),
+    ("clipboard", || t!("key-clipboard")),
     ("notices", || t!("key-notices")),
+    ("snap_left", || t!("key-half")),
     ("lock", || t!("key-lock")),
 ];
 
@@ -151,7 +155,10 @@ impl Component for Layout {
             .combo()
             .width(Length::Fixed(LAYOUTS));
         let choice = row![choice, decorative("shield")].spacing(8.0).align(Align::Center);
-        let refused = self.refused.clone().map(|why| text(why).caption());
+        let refused = self
+            .refused
+            .clone()
+            .map(|why| text(t!("not-changed", why = why)).caption().into_element().id(REFUSED));
         col![choice, text(t!("layout-note")).caption(), refused].spacing(Space::Tight)
     }
 
@@ -181,7 +188,11 @@ impl Component for Layout {
                 match done {
                     Outcome::Done => self.chosen = name,
                     Outcome::Canceled => {}
-                    Outcome::Failed(why) => self.refused = Some(why),
+                    Outcome::Failed(why) => {
+                        cx.announce(t!("not-changed", why = why.clone()));
+                        cx.scroll_into_sight(REFUSED);
+                        self.refused = Some(why);
+                    }
                 }
             }
         }
@@ -300,6 +311,6 @@ mod tests {
             .unwrap();
         let known = known(&Store::new(files, false));
         let keys: Vec<&str> = known.iter().map(|(_, keys)| keys.as_str()).collect();
-        assert_eq!(keys, ["Super", "Alt+Tab", "Super+Left", "Super+Q"]);
+        assert_eq!(keys, ["Super", "Alt+Tab", "Super+V", "Super+Left", "Super+Q"]);
     }
 }

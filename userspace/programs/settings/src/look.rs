@@ -33,6 +33,14 @@ const NAMED: f64 = 4.0;
 /// A color to choose, across.
 const SWATCH: f64 = 28.0;
 
+/// The round mark and the square of a color with its name, the room between
+/// them, what is before the name in all and the room after it.
+const DOT: f64 = 14.0;
+const CHIP: f64 = 16.0;
+const GAP: f64 = 8.0;
+const BEFORE_NAME: f64 = DOT + GAP + CHIP + 6.0;
+const AFTER_NAME: f64 = 14.0;
+
 /// What something to press looks like.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Face {
@@ -52,6 +60,8 @@ pub(crate) enum Sample {
     Screen(Edge),
     /// A color.
     Swatch(Color),
+    /// A color after a round mark and before its name.
+    Named(Color),
 }
 
 impl Sample {
@@ -97,6 +107,12 @@ impl<C: Commands> Widget<C> for Sampled {
     fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
         room.fit(match self.drawn.sample {
             Sample::Swatch(_) => Size::new(SWATCH, SWATCH),
+            Sample::Named(_) => {
+                let words = cx.words(&self.drawn.name);
+                let laid = Words::laid(cx, &words, &TextStyle::body(), f64::INFINITY);
+                let wide = BEFORE_NAME + self.words.insert(laid).size().width + AFTER_NAME;
+                Size::new(wide, SWATCH)
+            }
             Sample::Screen(_) => {
                 let words = cx.words(&self.drawn.name);
                 let laid = Words::laid(cx, &words, &TextStyle::caption(), SCREEN.width);
@@ -126,6 +142,11 @@ impl<C: Commands> Widget<C> for Sampled {
             Sample::Swatch(color) => {
                 painter.fill(&RoundedRect::new(bounds.inset(2.0), 3.0), color);
                 edge(cx, painter, bounds, look);
+            }
+            Sample::Named(color) => {
+                if let Some(words) = &self.words {
+                    named(cx, painter, look, color, words);
+                }
             }
         }
     }
@@ -405,6 +426,32 @@ fn edge(cx: &PaintCx<'_>, painter: &mut Painter<'_>, bounds: Rect, look: Look) {
     };
     let around = RoundedRect::new(bounds.inset(wide / 2.0), 4.0);
     painter.stroke(&around, color, &StrokeStyle::new(wide));
+}
+
+/// A round mark, filled where it is chosen, a little square of `color` and
+/// its name, from the side that reading starts from.
+fn named(cx: &PaintCx<'_>, painter: &mut Painter<'_>, look: Look, color: Color, words: &Words) {
+    let bounds = cx.bounds();
+    let mirrored = cx.direction() == Direction::RightToLeft;
+    // Where something `wide` points wide begins that is `after` points on.
+    let left = |after: f64, wide: f64| {
+        if mirrored { bounds.right() - after - wide } else { bounds.left() + after }
+    };
+    let middle = bounds.top() + bounds.height() / 2.0;
+    let round = Point::new(left(0.0, DOT) + DOT / 2.0, middle);
+    let ring = if look.chosen { Token::Focus } else { Token::Muted };
+    let around = Circle::new(round, DOT / 2.0 - 0.5);
+    painter.stroke(&around, cx.color(ring), &StrokeStyle::new(1.0));
+    if look.chosen {
+        painter.fill(&Circle::new(round, DOT / 2.0 - 3.5), cx.color(Token::Focus));
+    }
+    let at = Point::new(left(DOT + GAP, CHIP), middle - CHIP / 2.0);
+    let chip = RoundedRect::new(Rect::new(at, Size::new(CHIP, CHIP)), 3.0);
+    painter.fill(&chip, color);
+    painter.stroke(&chip, cx.color(Token::Border), &StrokeStyle::new(1.0));
+    let size = words.size();
+    let at = Point::new(left(BEFORE_NAME, size.width), middle - size.height / 2.0);
+    words.draw(cx, painter, at, cx.color(Token::Text));
 }
 
 /// A screen with the bar along its edge `at`.
