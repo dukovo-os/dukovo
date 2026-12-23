@@ -23,6 +23,7 @@
 //! - [`letters`] writes the words: in the desktop's fonts, or in the
 //!   consoles' letters where those are not installed.
 //! - [`draw`] is the frame itself.
+//! - [`developed`] is what marks the windows of an app in the making.
 //! - [`panel`] is the boxes windowd shows over the windows: its menu
 //!   and its list.
 //! - [`banner`] is a notification as windowd shows it, and the notice
@@ -47,6 +48,7 @@ pub mod banner;
 pub mod canvas;
 pub mod colour;
 pub mod consent;
+pub mod developed;
 pub mod draw;
 pub mod layout;
 pub mod letters;

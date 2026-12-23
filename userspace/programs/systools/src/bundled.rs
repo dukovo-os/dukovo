@@ -144,7 +144,7 @@ macro_rules! audit {
 // After `audit`, which app_data says its moves with.
 mod app_data;
 mod asks;
-mod develop;
+pub(crate) mod develop;
 mod menus;
 mod runs;
 
@@ -3465,10 +3465,11 @@ fn shown_words(words: &[String]) -> String {
 }
 
 /// The question an app's permission is asked with: a question's words
-/// begin with the app's name and ID, as the manifest says them, and say of
-/// one that runs from a folder that it does (ADR 1244).
+/// begin with the app's name and ID, as the manifest says them, with the
+/// word behind the name of one that runs from a folder (ADR 1244).
 fn named(manifest: &Manifest) -> String {
-    let developing = if dkv::develop::is_developed(&manifest.id.0) { " (developing)" } else { "" };
+    let developed = dkv::develop::is_developed(&manifest.id.0);
+    let developing = if developed { dkv::develop::DEVELOPING } else { "" };
     format!("{}{developing} ({})", sheet::shown(&manifest.name.0, NAME_SHOWN), manifest.id)
 }
 
@@ -3513,6 +3514,7 @@ fn ask(
         if found.tier == Tier::Warning { Question::Warning } else { Question::Permission };
     let text =
         format!("{} asks to: {}", named(&manifest), grants::phrase(found, Some(&request), &asked));
+    let text = develop::with_folder(&shared.lock(), &user, id, permission, text);
     let word = ask_person(&at, &user.name, question, &text)?;
     let Some(choice) = Choice::from_word(&word) else { return Ok(word) };
     let words = shown_words(&asked);
@@ -5974,6 +5976,7 @@ fn serve(shared: &Shared, stream: UnixStream, asker: u32) -> Option<menus::Follo
             develop::add_key(shared, &connection, asker, key, &from)
         }
         Ok(Request::DevelopKeyRemove { key }) => develop::remove_key(shared, asker, &key),
+        Ok(Request::DevelopAllow { on }) => develop::allow(shared, asker, on),
         Ok(Request::Get { id, catalog, everyone, yes, sha256 }) => {
             let ask = (everyone, yes);
             get(shared, &mut connection, asker, &id, catalog.as_deref(), ask, sha256.as_deref())

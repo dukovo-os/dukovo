@@ -274,6 +274,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "app-icon"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "dukui",
+ "launchers",
+ "libc",
+ "settings-file",
+ "sysapi",
+]
+
+[[package]]
 name = "appendlist"
 version = "1.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1618,6 +1629,7 @@ name = "desktopd"
 version = "1.0.0-alpha.1"
 dependencies = [
  "accounts",
+ "app-icon",
  "audio",
  "desktop-keys",
  "dukui",
@@ -6461,6 +6473,7 @@ dependencies = [
 name = "settings"
 version = "1.0.0-alpha.1"
 dependencies = [
+ "app-icon",
  "desktop-keys",
  "dukui",
  "input",
@@ -8074,6 +8087,7 @@ version = "1.0.0-alpha.1"
 dependencies = [
  "cosmic-text",
  "dukui-tokens",
+ "manifest",
  "radix-fbcon",
  "serde",
  "toml 0.9.12+spec-1.1.0",
@@ -8133,6 +8147,7 @@ dependencies = [
  "keymap",
  "launchers",
  "libc",
+ "manifest",
  "radix-abi",
  "radix-display",
  "reading",

@@ -11,6 +11,8 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+# The icons of the apps in the making, with their wrench.
+app-icon = { path = "../app-icon" }
 # The keys of the desktop as they are now, for the pages that name them.
 desktop-keys = { path = "../desktop-keys" }
 # What an input device is, by what it has (the mouse's page).

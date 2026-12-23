@@ -12,6 +12,12 @@
     "words": "sleep suspend screen off blank battery lid password Lock the screen turn the screen off sleep lid power button battery"
   },
   {
+    "group": "System",
+    "id": "developers",
+    "title": "For developers",
+    "words": "developer mode sideload unsigned sdk signing key own apps folder Developing apps here Your developer key"
+  },
+  {
     "group": "Personalize",
     "id": "wallpaper",
     "title": "Wallpaper",

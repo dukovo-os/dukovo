@@ -179,6 +179,7 @@ fn parse(name: &str, text: &str, folder: &Path) -> Result<System, String> {
             everyones: true,
             publisher: String::new(),
             version: String::new(),
+            developed: None,
         },
         program: keys.program,
         arguments: words(keys.arguments),

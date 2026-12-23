@@ -110,6 +110,43 @@ fn an_apps_menu_has_what_can_be_done_with_it() {
 }
 
 #[test]
+fn an_app_that_runs_from_a_folder_is_removed_and_never_uninstalled() {
+    const NOTES: &str = "org.a.notes.dev/main";
+    let task = Task { id: "new".into(), name: "New note".into() };
+    let notes = Launcher {
+        id: NOTES.into(),
+        name: "Notes".into(),
+        listed: true,
+        tasks: vec![task],
+        ..Launcher::default()
+    };
+    let apps = Apps::join(&[notes], &[], &[], &Language::new("en"));
+    let start = || Some(Action::Start { app: NOTES.into(), task: None, how: How::Person });
+    let removes = Some(Action::Uninstall(NOTES.into()));
+
+    let menu = app(NOTES, &apps, &Desktop::default(), rules());
+    let own = ["open", "-", "-", "pin-menu", "pin-taskbar", "-", "uninstall", "-", "edit-menu"];
+    assert_eq!(ids(&menu), own);
+    assert_eq!(english(&found(&menu, "uninstall").words), "Remove it...");
+    assert_eq!(found(&menu, "uninstall").action, removes);
+    // An app's icon with the wrench on it would not be made out in a menu.
+    assert_eq!(found(&menu, "task:new").icon, Some(Icon::Set("developing")));
+    let guest = app(NOTES, &apps, &Desktop::default(), Rules::default());
+    assert!(!ids(&guest).contains(&"uninstall"));
+
+    let menu = menu_of(&apps, Some(NOTES), 0);
+    assert_eq!(ids(&menu), ["open", "-", "-", "pin-taskbar", "uninstall", "-", "edit-menu"]);
+    assert_eq!(found(&menu, "open").action, start());
+    // While it is open, "Open" shows the window used last.
+    let menu = menu_of(&apps, Some(NOTES), 2);
+    let open = ["open", "new-window", "-", "-", "pin-taskbar", "uninstall", "-", "close"];
+    assert_eq!(ids(&menu), [&open[..], &["-", "edit-menu"]].concat());
+    assert_eq!(found(&menu, "open").action, Some(Action::Raise(2)));
+    assert_eq!(found(&menu, "new-window").action, start());
+    assert_eq!(found(&menu, "uninstall").action, removes);
+}
+
+#[test]
 fn a_launcher_of_the_persons_own_is_changed_and_removed_in_place_of_details() {
     let (apps, desktop) = (apps(), Desktop::default());
     let menu = app("own/mine", &apps, &desktop, rules());
@@ -212,31 +249,35 @@ fn the_other_menus_have_their_lines() {
     assert_eq!(ids(&strip()), ["desktop"]);
 }
 
+/// The menu of the button of the app `launcher` of `apps`, or of a program
+/// that is none, with `count` windows, of which the last is used last.
+fn menu_of(apps: &Apps, launcher: Option<&str>, count: u64) -> Vec<Entry> {
+    let windows: Vec<_> = (1..=count)
+        .map(|id| window_protocols::client::ShellWindow {
+            id,
+            launcher: launcher.map(str::to_owned),
+            screen: Some(ScreenId(1)),
+            ..Default::default()
+        })
+        .collect();
+    let mut history = History::default();
+    history.windows(&windows, std::time::Instant::now());
+    let pins = launcher.map(str::to_owned).into_iter().collect::<Vec<_>>();
+    let inputs = Inputs {
+        pins: &pins,
+        apps,
+        windows: &windows,
+        history: &history,
+        administrator: true,
+    };
+    let list = buttons(&inputs, &[(ScreenId(1), 0)]);
+    button(&list[0], apps, &Desktop::default(), rules())
+}
+
 #[test]
 fn a_buttons_menu_has_the_tasks_the_app_and_its_windows() {
     let apps = apps();
-    let menu_of = |launcher: Option<&str>, count: u64| {
-        let windows: Vec<_> = (1..=count)
-            .map(|id| window_protocols::client::ShellWindow {
-                id,
-                launcher: launcher.map(str::to_owned),
-                screen: Some(ScreenId(1)),
-                ..Default::default()
-            })
-            .collect();
-        let mut history = History::default();
-        history.windows(&windows, std::time::Instant::now());
-        let pins = launcher.map(str::to_owned).into_iter().collect::<Vec<_>>();
-        let inputs = Inputs {
-            pins: &pins,
-            apps: &apps,
-            windows: &windows,
-            history: &history,
-            administrator: true,
-        };
-        let list = buttons(&inputs, &[(ScreenId(1), 0)]);
-        button(&list[0], &apps, &Desktop::default(), rules())
-    };
+    let menu_of = |launcher, count| menu_of(&apps, launcher, count);
     let menu = menu_of(Some("a/x"), 3);
     assert_eq!(ids(&menu), ["-", "open", "pin-taskbar", "details", "-", "close", "-", "edit-menu"]);
     assert_eq!(english(&found(&menu, "open").words), "Alpha");

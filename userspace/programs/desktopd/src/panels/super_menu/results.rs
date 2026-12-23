@@ -66,6 +66,14 @@ fn picture<C: Commands>(name: &'static str, size: f64) -> Element<C> {
     icon::decorative(name).width(Length::Fixed(size)).height(Length::Fixed(size))
 }
 
+/// The folder that the app `id` runs from, if its developer runs it from
+/// one: what tells it from the installed app of its name.
+fn folder_of(desk: &Desk, id: &str) -> Option<Text> {
+    let developed = desk.apps().get(id)?.launcher.developed.as_ref()?;
+    let folder = launchers::from_home(&developed.folder, &desk.places().home);
+    (!folder.is_empty()).then(|| Text::data(&folder))
+}
+
 /// The heading over a group, in small capitals.
 fn heading(over: Heading) -> Element<SuperCommand> {
     let words = small_heading(over.capitals()).into_element().accessible_name(over.name());
@@ -86,7 +94,7 @@ impl SuperMenu {
         let desk = self.desk.get();
         let name = |id: &str| desk.apps().get(id).map(|app| Text::data(&app.launcher.name));
         match &hit.target {
-            Target::App(_) => Some(t!("an-app")),
+            Target::App(id) => Some(folder_of(&desk, id).unwrap_or_else(|| t!("an-app"))),
             Target::Task { app, .. } => name(app),
             Target::Window(id) => {
                 let window = desk.windows().iter().find(|window| window.id == *id)?;
@@ -261,11 +269,13 @@ impl SuperMenu {
         let desk = self.desk.get();
         let Some(app) = desk.apps().get(id) else { return centered([]) };
         let of = &app.launcher;
-        let kind = if of.version.is_empty() {
-            t!("an-app")
-        } else {
-            t!("an-app-of-version", version = Text::data(&of.version))
-        };
+        let kind = folder_of(&desk, id).unwrap_or_else(|| {
+            if of.version.is_empty() {
+                t!("an-app")
+            } else {
+                t!("an-app-of-version", version = Text::data(&of.version))
+            }
+        });
         let summary = text(Text::data(&of.summary)).caption().max_lines(2);
         let actions = self.actions.iter().enumerate().map(|(at, line)| self.action(at, line));
         let actions = dukui::col(actions).spacing(1.0).width(Length::Fill);

@@ -9,7 +9,8 @@
 //! answered with a list that [`read`] reads: with `follow`, the whole
 //! list again each time it changes. A list is lines of tab-separated
 //! fields, a `launcher` line for each, its `keyword` and `task` lines
-//! after it, and `end`. An `error` line says why there is no list.
+//! after it, and `end`. One that runs from its developer's folder has a
+//! `folder` line too. An `error` line says why there is no list.
 //!
 //! The answer to [`icon_request`] is one `ok` line with a read-only
 //! descriptor to the icon. A reader takes it with recvmsg(2), as
@@ -33,10 +34,15 @@ pub mod run;
 mod system;
 
 use std::io::{self, BufRead, Read};
+use std::path::Path;
 
 use manifest::bundle::launchers::{
     ID_MAX, KEYWORD_MAX, KEYWORDS_MAX, NAME_MAX, SUMMARY_MAX, TASKS_MAX, check_launcher_id,
 };
+
+/// What stands behind the name of an app that runs from its developer's
+/// folder.
+pub use manifest::bundle::DEVELOPING;
 
 pub use crate::system::{DIR, FILE_MAX, FILES_MAX, System, system, system_launcher};
 
@@ -54,6 +60,14 @@ const PUBLISHER_MAX: usize = 200;
 
 /// The most bytes of an icon's path.
 const ICON_MAX: usize = 512;
+
+/// The most bytes of the path of a developer's folder, as many as bundled
+/// takes.
+const FOLDER_MAX: usize = 1024;
+
+/// How many characters say which build is in a developer's folder: a
+/// SHA-256 hash in hexadecimal.
+const BUILD_LEN: usize = 64;
 
 /// An app as a menu shows it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -90,6 +104,37 @@ pub struct Launcher {
     pub publisher: String,
     /// Its bundle's version; empty for the system's.
     pub version: String,
+    /// Where its developer runs it from, for one that is not installed
+    /// (ADR 1244): the desktop marks it.
+    pub developed: Option<Developed>,
+}
+
+/// The folder an app runs from, which its developer works on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Developed {
+    /// The folder's whole path.
+    pub folder: String,
+    /// The hash of the list of its files, which another build changes: the
+    /// app's icon may be another then, under the same version and name.
+    pub build: String,
+}
+
+/// Whether the launcher ID `id` is of an app that runs from its developer's
+/// folder, which its bundle's ID says (ADR 1244).
+#[must_use]
+pub fn is_developed(id: &str) -> bool {
+    id.split_once('/').is_some_and(|(bundle, _)| manifest::bundle::is_developed(bundle))
+}
+
+/// The path `folder` as a person reads it: from `~` where it is in their
+/// home folder `home`.
+#[must_use]
+pub fn from_home(folder: &str, home: &Path) -> String {
+    match Path::new(folder).strip_prefix(home) {
+        Ok(rest) if rest.as_os_str().is_empty() => "~".into(),
+        Ok(rest) => format!("~/{}", rest.display()),
+        Err(_) => folder.into(),
+    }
 }
 
 /// Another way to start a launcher.
@@ -159,6 +204,12 @@ pub fn write(launchers: &[Launcher]) -> Vec<u8> {
         ];
         out += &fields.join("\t");
         out.push('\n');
+        if let Some(Developed { folder, build }) = &l.developed {
+            // A path cut short would name another folder. The line without
+            // one still says that the app is being developed.
+            let folder = if folder.len() > FOLDER_MAX { "" } else { folder };
+            out += &format!("folder\t{}\t{build}\n", field(folder, FOLDER_MAX));
+        }
         for word in l.keywords.iter().take(KEYWORDS_MAX) {
             out += &format!("keyword\t{}\n", field(word, KEYWORD_MAX));
         }
@@ -226,6 +277,11 @@ pub fn read(input: &mut impl BufRead) -> io::Result<Option<Vec<Launcher>>> {
                 }
                 launchers.push(launcher(rest)?);
             }
+            ["folder", folder, build] => {
+                let last = launchers.last_mut().filter(|l| l.developed.is_none());
+                let last = last.ok_or_else(|| bad("a folder no launcher takes"))?;
+                last.developed = Some(developed(folder, build)?);
+            }
             ["keyword", word] => {
                 let last = launchers.last_mut().filter(|l| l.keywords.len() < KEYWORDS_MAX);
                 let last = last.ok_or_else(|| bad("a keyword no launcher takes"))?;
@@ -244,6 +300,17 @@ pub fn read(input: &mut impl BufRead) -> io::Result<Option<Vec<Launcher>>> {
         return Err(bad("the list of launchers ends before its end"));
     }
     Ok(None)
+}
+
+/// What the fields after `folder` say.
+fn developed(folder: &str, build: &str) -> io::Result<Developed> {
+    if build.len() != BUILD_LEN || !build.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(bad("the build in a developer's folder is not a hash"));
+    }
+    if folder.len() > FOLDER_MAX {
+        return Err(bad("a developer's folder has too long a path"));
+    }
+    Ok(Developed { folder: text(folder, FOLDER_MAX)?, build: build.into() })
 }
 
 /// The launcher that the fields after `launcher` say.
@@ -269,6 +336,7 @@ fn launcher(fields: &[&str]) -> io::Result<Launcher> {
         everyones: either(whose, "everyone", "me")?,
         publisher: text(publisher, PUBLISHER_MAX)?,
         version: text(version, VERSION_MAX)?,
+        developed: None,
     })
 }
 
@@ -290,6 +358,21 @@ mod tests {
             everyones: false,
             publisher: "Dukovo catalog".into(),
             version: "1.0.0".into(),
+            developed: None,
+        }
+    }
+
+    fn notes() -> Launcher {
+        Launcher {
+            id: "org.example.notes.dev/main".into(),
+            name: "Notes".into(),
+            keywords: vec!["write".into()],
+            listed: true,
+            developed: Some(Developed {
+                folder: "/home/dana/my notes".into(),
+                build: "a7".repeat(32),
+            }),
+            ..Launcher::default()
         }
     }
 
@@ -304,8 +387,32 @@ mod tests {
     }
 
     #[test]
+    fn only_a_bundles_id_says_that_an_app_runs_from_a_folder() {
+        for id in ["org.example.notes.dev/main", "org.example.notes.dev@2/main"] {
+            assert!(is_developed(id), "{id}");
+        }
+        for id in ["org.example.notes/main", "org.example.notes/main.dev", "own/a.dev", "x.dev"] {
+            assert!(!is_developed(id), "{id}");
+        }
+    }
+
+    #[test]
+    fn a_folder_of_the_persons_home_reads_from_the_home_folder() {
+        for (folder, shown) in [
+            ("/users/dana/notes", "~/notes"),
+            ("/users/dana/work/my notes", "~/work/my notes"),
+            ("/users/dana", "~"),
+            ("/users/danae/notes", "/users/danae/notes"),
+            ("/data/notes", "/data/notes"),
+            ("", ""),
+        ] {
+            assert_eq!(from_home(folder, Path::new("/users/dana")), shown);
+        }
+    }
+
+    #[test]
     fn a_list_reads_as_it_was_written() {
-        let lists = [vec![mosaic(), logs()], Vec::new()];
+        let lists = [vec![mosaic(), notes(), logs()], Vec::new()];
         let bytes: Vec<u8> = lists.iter().flat_map(|list| write(list)).collect();
         let mut input = bytes.as_slice();
         for list in &lists {
@@ -321,9 +428,12 @@ mod tests {
             icon: "i".repeat(ICON_MAX + 1),
             ..mosaic()
         };
-        let read = read(&mut write(&[odd]).as_slice()).unwrap().unwrap();
+        let far = Developed { folder: "/f".repeat(FOLDER_MAX), build: "b".repeat(BUILD_LEN) };
+        let deep = Launcher { developed: Some(far), ..notes() };
+        let read = read(&mut write(&[odd, deep]).as_slice()).unwrap().unwrap();
         assert_eq!(read[0].name, format!("ab{}", "c".repeat(NAME_MAX - 2)));
         assert_eq!(read[0].icon, "");
+        assert_eq!(read[1].developed.as_ref().unwrap().folder, "");
     }
 
     #[test]
@@ -331,6 +441,7 @@ mod tests {
         let good = String::from_utf8(write(&[mosaic()])).unwrap();
         let first = good.lines().next().unwrap();
         let long = "x".repeat(LINE_MAX);
+        let build = "b".repeat(BUILD_LEN);
         let bad = [
             "end".to_string(),
             "nonsense\nend\n".into(),
@@ -343,6 +454,13 @@ mod tests {
             good.replace("org.dukovo.mosaic/main", "org.dukovo.mosaic/a b"),
             good.replace("Mine Mosaic", "Mine\u{1b}Mosaic"),
             good.replace("Mine Mosaic", &"n".repeat(NAME_MAX + 1)),
+            format!("folder\t/f\t{build}\nend\n"),
+            format!("{first}\nfolder\t/f\nend\n"),
+            format!("{first}\nfolder\t/f\t{}\nend\n", &build[1..]),
+            format!("{first}\nfolder\t/f\t{}\nend\n", build.replace('b', "x")),
+            format!("{first}\nfolder\t/f\u{1b}\t{build}\nend\n"),
+            format!("{first}\nfolder\t/{}\t{build}\nend\n", "f".repeat(FOLDER_MAX)),
+            format!("{first}\n{}end\n", format!("folder\t/f\t{build}\n").repeat(2)),
             format!("{first}\n{}end\n", "keyword\tw\n".repeat(KEYWORDS_MAX + 1)),
             format!("{first}\n{}end\n", "task\ta\tA\n".repeat(TASKS_MAX + 1)),
             format!("{long}\nend\n"),

@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The dialog that uninstalls an app. An app that is open is asked to close
+//! The dialog that uninstalls an app, or removes one that runs from its
+//! developer's folder, which stays. An app that is open is asked to close
 //! first, as its window's close button asks it, and nothing is removed
 //! before it has: its question about unsaved work is the person's to
 //! answer, for as long as they take.
@@ -25,8 +26,8 @@ use crate::uninstall::{self, Data, Facts};
 enum RemoveCommand {
     /// What becomes of the person's settings and data.
     Data(Data),
-    /// Remove it.
-    Go,
+    /// Remove it, which is `developed`, or was installed.
+    Go { developed: bool },
     /// Do nothing.
     Cancel,
     /// The desktop's state changed.
@@ -39,7 +40,7 @@ impl Commands for RemoveCommand {
     fn id(&self) -> &'static str {
         match self {
             RemoveCommand::Data(_) => "remove.data",
-            RemoveCommand::Go => "remove.go",
+            RemoveCommand::Go { .. } => "remove.go",
             RemoveCommand::Cancel => "remove.cancel",
             RemoveCommand::Look => "remove.look",
             RemoveCommand::Facts(_) => "remove.facts",
@@ -53,7 +54,8 @@ impl Commands for RemoveCommand {
     fn message(&self) -> Option<Text> {
         match self {
             RemoveCommand::Data(_) => Some(t!("data-asks")),
-            RemoveCommand::Go => Some(t!("uninstall")),
+            RemoveCommand::Go { developed: true } => Some(t!("remove-it")),
+            RemoveCommand::Go { developed: false } => Some(t!("uninstall")),
             RemoveCommand::Cancel => Some(t!("cancel")),
             _ => None,
         }
@@ -90,6 +92,9 @@ struct Remove {
     others: Vec<String>,
     /// Whether it is installed for everyone.
     everyones: bool,
+    /// The folder it runs from, if it was not installed: empty where that is
+    /// not known.
+    developed: Option<String>,
     data: Data,
     facts: Option<Facts>,
     stage: Stage,
@@ -105,6 +110,9 @@ pub(super) fn open<T: Component>(
     let held = desk.get();
     let Some(bundle) = uninstall::bundle_of(&id).map(str::to_owned) else { return };
     let Some(app) = held.apps().get(&id) else { return };
+    let folder = app.launcher.developed.as_ref().map(|its| its.folder.as_str());
+    let from_home = |folder| launchers::from_home(folder, &held.places().home);
+    let developed = app.is_developed().then(|| folder.map(from_home).unwrap_or_default());
     let remove = Remove {
         desk: desk.clone(),
         name: app.launcher.name.clone(),
@@ -112,7 +120,9 @@ pub(super) fn open<T: Component>(
         everyones: app.launcher.everyones,
         app: id,
         bundle: bundle.clone(),
-        data: Data::Keep,
+        // Of an app in the making, bundled keeps nothing.
+        data: if developed.is_some() { Data::Delete } else { Data::Keep },
+        developed,
         facts: None,
         stage: Stage::Asks,
     };
@@ -194,11 +204,14 @@ impl Remove {
         if let Some(said) = self.said() {
             return vec![text(said).into_element()];
         }
-        let size = self.facts.as_ref().map(|facts| {
-            text(t!("app-takes", size = format::bytes(facts.size))).caption().into_element()
-        });
         let others = (!self.others.is_empty()).then(|| {
             text(t!("others-go", apps = Text::data(&self.others.join(", ")))).into_element()
+        });
+        if let Some(folder) = &self.developed {
+            return others.into_iter().chain(self.says_of_developed(folder)).collect();
+        }
+        let size = self.facts.as_ref().map(|facts| {
+            text(t!("app-takes", size = format::bytes(facts.size))).caption().into_element()
         });
         let again =
             self.facts.as_ref().filter(|facts| facts.in_catalog).map(|_| {
@@ -211,6 +224,21 @@ impl Remove {
         };
         [others, size, Some(data), again].into_iter().flatten().collect()
     }
+
+    /// What goes with an app that runs from its developer's `folder`, and
+    /// what stays.
+    fn says_of_developed(&self, folder: &str) -> [Element<RemoveCommand>; 2] {
+        let goes = match self.facts.as_ref().and_then(|facts| facts.data) {
+            Some(size) => t!("developed-goes", size = format::bytes(size)),
+            None => t!("developed-goes-unmeasured"),
+        };
+        let stays = if folder.is_empty() {
+            t!("developed-stays-somewhere")
+        } else {
+            t!("developed-stays", folder = Text::data(folder))
+        };
+        [goes, stays].map(|said| text(said).into_element())
+    }
 }
 
 impl Component for Remove {
@@ -218,7 +246,8 @@ impl Component for Remove {
 
     fn view(&self) -> Element<RemoveCommand> {
         let desk = self.desk.get();
-        let go = button(RemoveCommand::Go).primary();
+        let developed = self.developed.is_some();
+        let go = button(RemoveCommand::Go { developed }).primary();
         let go = if self.everyones {
             let shield =
                 icon::decorative("shield").width(Length::Fixed(16.0)).height(Length::Fixed(16.0));
@@ -229,9 +258,13 @@ impl Component for Remove {
         let shown = dialog(
             &desk,
             Dialog {
-                title: t!("uninstall"),
+                title: if developed { t!("remove") } else { t!("uninstall") },
                 picture: dialog::picture_of(&desk, &self.app),
-                heading: t!("uninstall-asks", app = Text::data(&self.name)),
+                heading: if developed {
+                    t!("remove-developed-asks", app = Text::data(&self.name))
+                } else {
+                    t!("uninstall-asks", app = Text::data(&self.name))
+                },
                 says: self.says(),
                 buttons: vec![button(RemoveCommand::Cancel).into_element(), go.initial_focus()],
                 close: RemoveCommand::Cancel,
@@ -246,7 +279,7 @@ impl Component for Remove {
     fn command_state(&self, command: &RemoveCommand) -> CommandState {
         match command {
             // It cannot be called off once bundled was asked.
-            RemoveCommand::Go | RemoveCommand::Cancel if self.stage == Stage::Removes => {
+            RemoveCommand::Go { .. } | RemoveCommand::Cancel if self.stage == Stage::Removes => {
                 CommandState::unavailable(t!("removing"))
             }
             _ => CommandState::available(),
@@ -256,7 +289,7 @@ impl Component for Remove {
     fn run(&mut self, command: RemoveCommand, cx: &mut Cx<Remove>) {
         match command {
             RemoveCommand::Data(data) => self.data = data,
-            RemoveCommand::Go => self.go_on(true, cx),
+            RemoveCommand::Go { .. } => self.go_on(true, cx),
             RemoveCommand::Cancel => cx.close_window(),
             RemoveCommand::Look => match self.stage {
                 Stage::Asks => {}

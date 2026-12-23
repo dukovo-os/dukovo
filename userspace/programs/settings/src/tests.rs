@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use dukui::access::{Action, Role};
+use dukui::clipboard::ClipboardData;
 use dukui::prelude::{Scheme, Vector};
 use dukui::testing::{Direction, Ending, TestApp, Variants};
 use launchers::own::Own;
@@ -847,4 +848,153 @@ fn the_clock_is_taken_off_the_network_and_the_hours_are_the_person_s_own() {
     stage.app.click(Role::RadioButton, "24 hours, 21:41");
     stage.app.settle();
     assert_eq!(stage.folder.has(Key::Windows("region.hours")), Some(json!("24")));
+}
+
+const DEVELOP_KEYS: &str = r#"{"format": 1, "allowed": true, "keys": [
+    {"key": "RWS4kT9e2FqaLm08", "from": null, "added": null},
+    {"key": "RWS49Bd3xK7uQm11", "from": "laptop", "added": "2026-12-20T12:00:00Z"}]}"#;
+const DEVELOPER_KEY: &str = r#"{"format": 1, "key": "RWS4kT9e2FqaLm08", "path": "/k",
+    "since": "2026-11-02T12:00:00Z", "copied": null}"#;
+const DEVELOPED: &str = r#"{"format": 1, "bundles": [
+    {"id": "org.dukovo.sdk", "name": "SDK", "version": "1.1.0", "developed": null},
+    {"id": "org.example.loan.dev", "name": "?", "version": "?",
+     "developed": {"folder": "HOME/loan", "there": false}},
+    {"id": "org.example.notes.dev", "name": "Notes", "version": "1.0.0",
+     "developed": {"folder": "HOME/notes", "there": true}}]}"#;
+
+/// The page for developers of a person whose bundle(1) says these three
+/// documents, and ends as `does` when it is to do something. What it was
+/// asked, with what was typed, is in the file `asked`.
+fn developing(key: &str, keys: &str, list: &str, does: &str) -> Stage {
+    let folder = Folder::with("", "");
+    let machine = folder.files().computer;
+    let asked = folder.path().join("machine/asked");
+    let list = list.replace("HOME", &folder.path().display().to_string());
+    let info = r#"{"format": 1, "data_size": {"bytes": 212000}, "grants": [
+        {"permission": "network.outbound", "said": "allow", "given": []}]}"#;
+    let says = |text: &str| format!("cat <<'END'\n{text}\nEND");
+    let asked = asked.display();
+    program(
+        &machine.bundle,
+        &format!(
+            "case \"$*\" in\n'key --json') {};;\n'develop --keys --json') {};;\n\
+             'list --json') {};;\n'info org.example.notes.dev --json') {};;\ninfo*) exit 1;;\n\
+             *) read -r typed; echo \"$*|$typed\" >> {asked}\n{does};;\nesac",
+            says(key) + "\n",
+            says(keys) + "\n",
+            says(&list) + "\n",
+            says(info) + "\n",
+        ),
+    );
+    program(&machine.elevate, &format!("echo \"elevate $*\" >> {asked}\n{does}"));
+    let mut app = TestApp::new(app(folder.files(), false));
+    app.resize(1040, 760);
+    app.settle();
+    let mut stage = Stage { app, folder };
+    stage.go("For developers");
+    stage
+}
+
+fn a_developer(does: &str) -> Stage {
+    developing(DEVELOPER_KEY, DEVELOP_KEYS, DEVELOPED, does)
+}
+
+#[test]
+fn for_developers_as_the_drawing_has_it() {
+    let mut stage = a_developer("exit 0");
+    stage.app.snapshot("developers");
+    stage.app.check_accessibility();
+    let looks = Variants::one(Scheme::Light, 100, Direction::LeftToRight)
+        .union(Variants::one(Scheme::HighContrast, 100, Direction::LeftToRight))
+        .union(Variants::one(Scheme::Dark, 200, Direction::LeftToRight));
+    stage.app.snapshot_in("developers-looks", looks);
+}
+
+#[test]
+fn for_developers_says_how_to_begin_and_makes_the_first_key() {
+    let none = r#"{"format": 1, "key": null, "path": null, "since": null, "copied": null}"#;
+    let keys = r#"{"format": 1, "allowed": false, "keys": []}"#;
+    let mut stage = developing(none, keys, r#"{"format": 1, "bundles": []}"#, "exit 0");
+    stage.app.snapshot("developers-empty");
+    stage.app.check_accessibility();
+    stage.app.click(Role::Button, "Make a key");
+    stage.app.settle();
+    assert_eq!(asked(&stage), "key|\n");
+}
+
+#[test]
+fn an_app_in_the_making_and_a_computer_are_removed_after_a_question() {
+    let mut stage = a_developer("exit 0");
+    stage.app.click(Role::Button, "Remove... Notes");
+    stage.app.settle();
+    stage.app.snapshot("developers-remove");
+    stage.app.click(Role::Button, "Cancel");
+    stage.app.settle();
+    assert_eq!(asked(&stage), "");
+    stage.app.click(Role::Button, "Remove... Notes");
+    stage.app.settle();
+    stage.app.click(Role::Button, "Remove it");
+    stage.app.settle();
+    stage.app.click(Role::Button, "Remove... laptop");
+    stage.app.settle();
+    stage.app.click(Role::Button, "Remove it");
+    stage.app.settle();
+    let done = "remove org.example.notes.dev --purge|\ndevelop --remove-key RWS49Bd3xK7uQm11|\n";
+    assert_eq!(asked(&stage), done);
+}
+
+#[test]
+fn developing_here_is_turned_off_as_an_administrator_and_a_refusal_is_said() {
+    let mut stage = a_developer("echo 'elevate: you are not an administrator' >&2; exit 1");
+    stage.app.click(Role::ComboBox, "Developing apps here");
+    stage.app.settle();
+    stage.app.click(Role::ListItem, "Not allowed");
+    stage.app.settle();
+    assert_eq!(asked(&stage), "elevate bundle develop --allow off\n");
+    stage.app.find_containing(Role::Label, "not an administrator");
+    assert!(stage.app.find(Role::ComboBox, "Developing apps here").is_enabled());
+}
+
+#[test]
+fn a_copy_of_the_key_is_saved_once_its_password_is_typed_twice() {
+    let mut stage = a_developer("exit 0");
+    stage.app.click(Role::Button, "Copy the public key");
+    let copied = stage.app.clipboard().unwrap();
+    assert_eq!(copied, ClipboardData::text("RWS4kT9e2FqaLm08"));
+    stage.app.click(Role::Button, "Save a copy...");
+    let file = stage.folder.path().join("copy.key");
+    stage.app.answer_file_chooser([file.clone()]);
+    stage.app.settle();
+    let can_save = |stage: &mut Stage| stage.app.find(Role::Button, "Save the copy").is_enabled();
+    assert!(!can_save(&mut stage));
+    stage.app.click(Role::PasswordField, "Password");
+    stage.app.type_text("four words");
+    stage.app.click(Role::PasswordField, "The same again");
+    stage.app.type_text("four word");
+    stage.app.settle();
+    assert!(!can_save(&mut stage));
+    stage.app.snapshot("developers-copy");
+    stage.app.type_text("s");
+    stage.app.settle();
+    stage.app.click(Role::Button, "Save the copy");
+    stage.app.settle();
+    assert_eq!(asked(&stage), format!("key copy {}|four words\n", file.display()));
+}
+
+#[test]
+fn a_key_that_is_not_taken_says_why_where_its_password_is_typed() {
+    let mut stage = a_developer("echo 'bundle: the password is not right' >&2; exit 1");
+    stage.app.click(Role::Button, "Use another...");
+    let file = stage.folder.path().join("another.key");
+    fs::write(&file, "a key").unwrap();
+    stage.app.answer_file_chooser([file.clone()]);
+    stage.app.settle();
+    stage.app.click(Role::Button, "Use this key");
+    stage.app.settle();
+    assert_eq!(asked(&stage), format!("key use {} --replace|\n", file.display()));
+    stage.app.find_containing(Role::Label, "the password is not right");
+    assert!(stage.app.find(Role::Button, "Use this key").is_enabled());
+    stage.app.click(Role::Button, "Cancel");
+    stage.app.settle();
+    assert!(stage.app.find(Role::Button, "Use another...").is_enabled());
 }

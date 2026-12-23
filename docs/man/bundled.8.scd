@@ -228,7 +228,9 @@ reads the file each time it needs it.
 	Whether people run apps from folders of theirs: *true* unless it is
 	*false*. With *false* no such app starts and no key is added, whoever
 	asks. A file that does not read counts as *false*, since it may be the
-	one that says so.
+	one that says so. *bundle develop --allow* sets it (*bundle*(1)), which
+	*develop-allow* asks of bundled, of root alone. An app that runs then
+	goes on until it ends.
 
 # APPS' DATA
 
@@ -367,8 +369,14 @@ last the line *end*:
 launcher\tID\tme|everyone\tlisted|unlisted\tterminal|window\tupdate|current\tVERSION\tPUBLISHER\tICON\tNAME\tSUMMARY
 keyword\tWORD
 task\tID\tNAME
+folder\tFOLDER\tBUILD
 end
 ```
+
+A launcher of an app that runs from its developer's folder has a line
+*folder* too, with the folder's path and the SHA-256 of the signed list of
+its files, which another build changes. The path is empty when it is longer
+than 1024 bytes. Its name ends in *(developing)*.
 
 The fields are tab-separated. A list holds at most 512 launchers. A
 stopped version shows none. An account asks for its own, and root for
@@ -399,7 +407,10 @@ the program gets (*bundle*(1), PERMISSIONS).
 Asked *ask* about a permission the asker has not answered for good,
 bundled checks that the bundle is the one installed, reads the
 permission from its sealed manifest itself, and words the question in
-the system's own words. It finds the terminal of the process that asks,
+the system's own words. Of an app that runs from its developer's folder the
+question also says which folder, by whose key it is signed, and that the
+answer holds until the app is removed, where all of that fits on a prompt.
+bundled finds the terminal of the process that asks,
 its session's, from _/processes_, and asks *authd*(8) to have
 *consoled*(8) ask it on that console's bottom line, where no program
 draws, reads or answers. *bundle grant* asks the same way, *Y* or *N*.

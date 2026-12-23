@@ -12,7 +12,7 @@ use std::path::PathBuf;
 
 use super::*;
 use crate::bundled::app_data::Store;
-use crate::bundled::{by_full_id, is_named, managed_check, named, serve, with_manifest};
+use crate::bundled::{by_full_id, is_named, managed_check, menus, named, serve, with_manifest};
 use crate::bundles::developed::testing::{self, App as Folder, key, own_uid};
 use crate::bundles::grants::{Grant, Said};
 use crate::bundles::protocol::{Find, Found, Request};
@@ -251,6 +251,27 @@ fn an_administrator_turns_off_running_apps_from_folders_for_everyone() {
 }
 
 #[test]
+fn only_an_administrator_turns_it_off_and_the_rest_of_the_settings_stays() {
+    let refused = allow(&computer(), own_uid().max(1), false).unwrap_err();
+    assert!(refused.contains("elevate bundle develop --allow"), "{refused}");
+    let shipped = include_str!("../../../../../defaults/bundled.toml");
+    let off = with_develop(shipped, false);
+    assert_eq!(off, shipped.replace("develop = true", "develop = false"));
+    assert!(allowed(Ok(off.clone())).is_err());
+    assert_eq!(with_develop(&off, true), shipped);
+    for (text, made) in [
+        ("", "develop = false\n"),
+        ("# a word", "# a word\ndevelop = false\n"),
+        ("develop=true", "develop = false\n"),
+        // What does not read is written anew.
+        ("develop = \"no\"\nx", "develop = false\n"),
+        ("develop = true\ndevelop = true\n", "develop = false\n"),
+    ] {
+        assert_eq!(with_develop(text, false), made, "{text:?}");
+    }
+}
+
+#[test]
 fn a_managed_account_runs_from_a_folder_what_its_managers_let_it_install() {
     let shared = computer();
     let folder = Folder::with(
@@ -467,6 +488,48 @@ fn an_app_in_a_folder_is_listed_with_its_folder_and_stays_when_that_is_gone() {
     assert!(offered(&shared, uid).is_empty(), "it is not offered to start");
 }
 
+/// The launchers `uid` has in the menus.
+fn in_menus(shared: &Shared, uid: u32) -> Vec<launchers::Launcher> {
+    let said = answer(shared, uid, &Request::Launchers { uid, follow: false });
+    launchers::read(&mut said.as_bytes()).unwrap().unwrap()
+}
+
+#[test]
+fn an_app_in_a_folder_is_in_the_menus_with_its_folder_and_the_icon_of_its_build() {
+    let shared = computer();
+    let uid = own_uid();
+    install(&shared, uid, RELEASED);
+    let shows = ",\n  \"icon\": \"data/icon.svg\", \"permissions\": { \"display\": \
+                 { \"need\": \"required\", \"why\": \"Shows them.\" } }";
+    let folder = Folder::with("menus", &key(1), &testing::manifest(shows));
+    let draw = |svg: &str| {
+        fs::write(folder.at("data/icon.svg"), svg).unwrap();
+        fs::set_permissions(folder.at("data/icon.svg"), fs::Permissions::from_mode(0o644)).unwrap();
+        folder.sign(&key(1));
+        runs_from(&shared, &folder).unwrap();
+        in_menus(&shared, uid)
+    };
+    let first = draw("<svg/>");
+    let [one] = first.as_slice() else { panic!("{first:?}") };
+    assert_eq!((one.id.as_str(), one.name.as_str()), ("org.example.notes.dev/main", "Notes"));
+    let from = one.developed.clone().unwrap();
+    assert_eq!(from.folder, folder.path());
+    let icon = |file: &str| menus::icon(&shared, uid, &one.id, file).map(File::from);
+    let mut drawn = String::new();
+    icon(&one.icon).unwrap().read_to_string(&mut drawn).unwrap();
+    assert_eq!(drawn, "<svg/>");
+    assert!(icon("manifest.json").is_err(), "only the icon it names is given");
+    // Another build of the same version is told apart, for its icon.
+    let second = draw("<svg><g/></svg>");
+    assert_eq!(second[0].version, one.version);
+    assert_ne!(second[0].developed.as_ref().unwrap().build, from.build);
+
+    assert!(in_menus(&shared, uid + 1).is_empty(), "it is one person's alone");
+    let path = folder.path().to_string();
+    drop(folder);
+    assert!(in_menus(&shared, uid).is_empty(), "nothing in {path} can start");
+}
+
 #[test]
 fn a_question_says_that_the_app_runs_from_a_folder() {
     let shared = computer();
@@ -484,6 +547,40 @@ fn a_question_says_that_the_app_runs_from_a_folder() {
     assert!(another.contains("changed as it started"), "{another}");
     let same = answer(&shared, own_uid(), &ask(&installed.list));
     assert!(same.contains("does not ask for network.outbound"), "{same}");
+}
+
+#[test]
+fn a_question_says_where_the_app_is_who_signed_it_and_how_long_an_answer_holds() {
+    let shared = computer();
+    let folder = Folder::new("asked", &key(1));
+    runs_from(&shared, &folder).unwrap();
+    let path = PathBuf::from(folder.path());
+    let user = accounts::User {
+        name: "dana".into(),
+        uid: own_uid(),
+        gid: own_uid(),
+        full_name: "Dana".into(),
+        home: path.parent().unwrap().display().to_string(),
+        shell: "/system/commands/nukesh".into(),
+    };
+    let asks = |id: &str, permission: &str, question: &str| {
+        with_folder(&shared.lock(), &user, id, permission, question.into())
+    };
+    let place = format!("Q. It runs from ~/{} and is signed", path.file_name().unwrap().display());
+    let kept = "The answer holds until you remove it.";
+    assert_eq!(asks(DEV, "files.folder", "Q"), format!("{place} by you. {kept}"));
+    let run = "The answer is for this run.";
+    assert_eq!(asks(DEV, "devices.camera", "Q"), format!("{place} by you. {run}"));
+    assert_eq!(asks(RELEASED, "files.folder", "Q"), "Q", "an installed one is not in a folder");
+    let long = "Q".repeat(accounts::request::PROMPT_SHOWN_MAX - 20);
+    assert_eq!(asks(DEV, "files.folder", &long), long, "a part of it would mislead");
+
+    let laptop = AddedKey { uid: own_uid(), key: key(2).public(), from: "laptop".into(), when: 9 };
+    shared.lock().developing.add_key(laptop).unwrap();
+    let folder = Folder::new("asked", &key(2));
+    runs_from(&shared, &folder).unwrap();
+    let asked = asks(DEV, "files.folder", "Q");
+    assert!(asked.contains(" and is signed with your key of laptop. "), "{asked}");
 }
 
 #[test]

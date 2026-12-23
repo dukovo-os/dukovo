@@ -77,6 +77,34 @@ pub(super) fn is_kept(id: &str, permission: &str) -> bool {
     !is_developed(id) || !ASKED_ANEW.contains(&permission)
 }
 
+/// `question`, which asks `user` for `permission` of the app `id`, with what
+/// tells an app that runs from a folder from an installed one: where it is,
+/// who signed it and how long an answer holds. A question that has no room
+/// for all of that stays as it is, as a part would mislead.
+pub(super) fn with_folder(
+    registry: &Registry,
+    user: &accounts::User,
+    id: &str,
+    permission: &str,
+    question: String,
+) -> String {
+    // On a test machine one may run under the ID of its release, whose
+    // answers do not go with it.
+    let Some(one) = registry.developed(user.uid, id).filter(|_| is_developed(id)) else {
+        return question;
+    };
+    let mut added = registry.developing.keys_of(user.uid);
+    let signed = match added.find(|added| added.key == one.app.key) {
+        Some(added) => format!("with your key of {}", added.from),
+        None => "by you".into(),
+    };
+    let folder = launchers::from_home(&one.path, Path::new(&user.home));
+    let holds = if is_kept(id, permission) { "holds until you remove it" } else { "is for this run" };
+    let whole = format!("{question}. It runs from {folder} and is signed {signed}. The answer {holds}.");
+    let fits = whole.chars().count() <= accounts::request::PROMPT_SHOWN_MAX;
+    if fits { whole } else { question }
+}
+
 /// The settings of bundled(8).
 #[derive(Debug, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -110,6 +138,50 @@ fn allowed(settings: io::Result<String>) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+/// Whether people run apps from their folders on this computer.
+pub(crate) fn is_allowed() -> bool {
+    allowed(fs::read_to_string(SETTINGS)).is_ok()
+}
+
+/// `develop-allow`: whether people run apps from their folders here, which
+/// is an administrator's to say. What runs goes on until it ends.
+pub(super) fn allow(shared: &Shared, asker: u32, on: bool) -> Result<String, String> {
+    if asker != 0 {
+        return Err("whether apps run from folders here is an administrator's to say: run \
+                    elevate bundle develop --allow on|off"
+            .into());
+    }
+    let text = match fs::read_to_string(SETTINGS) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
+        text => text.map_err(|e| format!("{SETTINGS}: {}", strip_os_error(&e)))?,
+    };
+    write_whole(SETTINGS, &with_develop(&text, on), 0o644)?;
+    // The menus have what can start.
+    runs::changed(shared, Place::Everyone);
+    let (now, word) = if on { ("run", "on") } else { ("no longer start", "off") };
+    audit!("an administrator turned running apps from folders {word}");
+    Ok(format!("apps {now} from folders on this computer"))
+}
+
+/// The settings `text` with `develop` as `on`, and the rest as it is. Of a
+/// text that does not read, which is as if it said no, nothing stays.
+fn with_develop(text: &str, on: bool) -> String {
+    let line = format!("develop = {on}\n");
+    let is_it = |line: &&str| line.split('=').next().is_some_and(|key| key.trim() == "develop");
+    let mut made: String = text
+        .split_inclusive('\n')
+        .map(|its| if is_it(&its) { line.as_str() } else { its })
+        .collect();
+    if !text.lines().any(|its| is_it(&its)) {
+        if !made.is_empty() && !made.ends_with('\n') {
+            made.push('\n');
+        }
+        made += &line;
+    }
+    let reads = toml::from_str(&made).is_ok_and(|its: Settings| its.develop == on);
+    if reads { made } else { line }
 }
 
 /// Checks that an app may run from its folder under the ID of its release,
@@ -509,6 +581,35 @@ pub(super) fn with_manifest(
     Ok(app.map(|app| (app.developed(uid, now()).app, app.signed.manifest)))
 }
 
+/// The apps `uid` runs from folders, each with its manifest, as their
+/// folders are now. One whose folder is gone or holds nothing that may run,
+/// as while it is being built, is left out: its next build is told of.
+pub(super) fn with_manifests(shared: &Shared, uid: u32) -> Vec<(Developed, Manifest)> {
+    let ids: Vec<String> = {
+        let registry = shared.lock();
+        registry.developing.apps_of(uid).map(|one| one.app.id.clone()).collect()
+    };
+    let one = |id: String| {
+        let app = read_again(shared, uid, &id).ok()??;
+        Some((app.developed(uid, 0), app.signed.manifest))
+    };
+    ids.into_iter().filter_map(one).collect()
+}
+
+/// The folder that `uid` runs the app `id` from, open, and the manifest in
+/// it; none when they run no such app from one.
+///
+/// # Errors
+///
+/// As [`again`].
+pub(super) fn opened(
+    shared: &Shared,
+    uid: u32,
+    id: &str,
+) -> Result<Option<(Dir, Manifest)>, String> {
+    Ok(read_again(shared, uid, id)?.map(|app| (app.folder, app.signed.manifest)))
+}
+
 /// Keeps that `one` starts, whose folder was just checked. Whether it is
 /// another build than the last.
 ///
@@ -576,15 +677,11 @@ fn released_as(manifest: &Manifest, id: &str) -> bool {
 /// The apps `uid` runs from folders, as `apps` says them: those that may be
 /// started, which one whose folder is gone, or is being built, may not.
 pub(super) fn offered(shared: &Shared, uid: u32) -> Vec<Offering> {
-    let ids: Vec<String> = {
-        let registry = shared.lock();
-        registry.developing.apps_of(uid).map(|one| one.app.id.clone()).collect()
+    let one = |(one, _): (Developed, Manifest)| {
+        let Developed { app, path } = one;
+        Offering { id: app.id, version: app.version, key: app.key, dukovo: false, folder: path }
     };
-    let one = |id: String| {
-        let Developed { app, path } = again(shared, uid, &id, Files::Listed).ok()??;
-        Some(Offering { id, version: app.version, key: app.key, dukovo: false, folder: path })
-    };
-    ids.into_iter().filter_map(one).collect()
+    with_manifests(shared, uid).into_iter().map(one).collect()
 }
 
 /// What `info` says of the app `id` that `uid` runs from a folder; none

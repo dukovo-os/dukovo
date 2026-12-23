@@ -418,6 +418,12 @@ impl Store {
         self.show.as_deref()
     }
 
+    /// bundled's socket.
+    #[must_use]
+    pub fn bundled(&self) -> &std::path::Path {
+        &self.files.bundled
+    }
+
     /// The person's home folder.
     #[must_use]
     pub fn home(&self) -> &std::path::Path {
@@ -619,7 +625,10 @@ impl Store {
 
 /// The installed apps as bundled lists them to the person whose home folder
 /// is `home`.
-fn listed(socket: &std::path::Path, home: &std::path::Path) -> io::Result<Vec<Launcher>> {
+pub(crate) fn listed(
+    socket: &std::path::Path,
+    home: &std::path::Path,
+) -> io::Result<Vec<Launcher>> {
     let uid = std::fs::metadata(home)?.uid();
     let stream = UnixStream::connect(socket)?;
     // bundled answers at once; a list that does not come is given up.

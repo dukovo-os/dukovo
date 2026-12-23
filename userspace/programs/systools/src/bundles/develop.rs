@@ -27,16 +27,18 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use manifest::bundle::{Manifest, Need};
+use serde::Serialize;
 use sysapi::fd::Standard;
 use sysapi::signal::{self, Caught};
 
 use super::developed::{FROM_UNNAMED, check_from};
 use super::minisign::PublicKey;
 use super::protocol::{Answer, DevelopKey, Develops, Request};
-use super::{USAGE, answer, ask, own_public_key, simple, tell_bundled};
+use super::{USAGE, answer, ask, key, simple, tell_bundled};
 use crate::args::{Arg, Args};
+use crate::bundled::develop::is_allowed;
 use crate::util::{self, Fail, fail, usage};
-use crate::{elevate, proc, sessions, signin};
+use crate::{elevate, json, proc, sessions, signin};
 
 /// The program that runs the app: this one, from the system's own files.
 const LAUNCHER: &str = "/system/commands/bundle";
@@ -55,8 +57,13 @@ enum Asked {
     Run(Run),
     /// To add the key on the standard input, from this computer.
     AddKey(Option<String>),
-    Keys,
+    /// The keys, as one document with `json`.
+    Keys {
+        json: bool,
+    },
     RemoveKey(String),
+    /// Whether apps run from folders on this computer.
+    Allow(bool),
 }
 
 /// An app to run from its folder.
@@ -81,7 +88,8 @@ pub(super) fn main(args: &mut Args) -> Result<i32, Fail> {
         }
         Asked::Run(run) => develop(&run),
         Asked::AddKey(from) => add_key(from),
-        Asked::Keys => list_keys(),
+        Asked::Keys { json } => list_keys(json),
+        Asked::Allow(on) => simple(&Request::DevelopAllow { on }, "develop --allow"),
         Asked::RemoveKey(key) => {
             let key = PublicKey::decode(&key);
             let key = key.map_err(|why| usage(format!("--remove-key: {why}")))?;
@@ -96,6 +104,7 @@ fn asked(args: &mut Args) -> Result<Asked, Fail> {
     let wrong = || usage(USAGE.into());
     let mut run = Run::default();
     let (mut add, mut keys, mut remove, mut from) = (false, false, None, None);
+    let (mut json, mut allow) = (false, None);
     let mut operands = Vec::new();
     while let Some(arg) = args.next()? {
         match arg {
@@ -110,12 +119,27 @@ fn asked(args: &mut Args) -> Result<Asked, Fail> {
             Arg::Long(l) if l == "add-key" => add = true,
             Arg::Long(l) if l == "from" && from.is_none() => from = Some(args.text()?),
             Arg::Long(l) if l == "keys" => keys = true,
+            Arg::Long(l) if l == "json" => json = true,
+            Arg::Long(l) if l == "allow" && allow.is_none() => {
+                allow = Some(match args.text()?.as_str() {
+                    "on" => true,
+                    "off" => false,
+                    _ => return Err(wrong()),
+                });
+            }
             Arg::Long(l) if l == "remove-key" && remove.is_none() => remove = Some(args.text()?),
             Arg::Operand(operand) => operands.push(operand),
             _ => return Err(wrong()),
         }
     }
     let runs = run != Run::default() || !operands.is_empty();
+    if let Some(on) = allow {
+        let alone = !runs && !add && !keys && remove.is_none() && from.is_none() && !json;
+        return if alone { Ok(Asked::Allow(on)) } else { Err(wrong()) };
+    }
+    if json && !keys {
+        return Err(wrong());
+    }
     match (add, keys, remove) {
         (false, false, None) if from.is_none() && !operands.is_empty() => {
             run.folder = operands.remove(0).into();
@@ -123,7 +147,7 @@ fn asked(args: &mut Args) -> Result<Asked, Fail> {
             Ok(Asked::Run(run))
         }
         (true, false, None) if !runs => Ok(Asked::AddKey(from)),
-        (false, true, None) if !runs && from.is_none() => Ok(Asked::Keys),
+        (false, true, None) if !runs && from.is_none() => Ok(Asked::Keys { json }),
         (false, false, Some(key)) if !runs && from.is_none() => Ok(Asked::RemoveKey(key)),
         _ => Err(wrong()),
     }
@@ -139,7 +163,7 @@ fn develop(run: &Run) -> Result<i32, Fail> {
     let opens = run.open.iter().map(|file| to_open(file)).collect::<Result<Vec<_>, _>>()?;
     let desktop = own_desktop(&folder)?;
     // So that bundled knows the key that `bundle sign` made.
-    if let Some(key) = own_public_key() {
+    if let Some(key) = key::own_public() {
         tell_bundled(&key).map_err(fail)?;
     }
     let request =
@@ -286,7 +310,7 @@ fn name_in(text: &str) -> Option<&str> {
 
 /// `bundle develop --keys`: the keys that may sign the folders this person
 /// runs apps from.
-fn list_keys() -> Result<i32, Fail> {
+fn list_keys(json: bool) -> Result<i32, Fail> {
     let (_stream, mut input) = ask(&Request::DevelopKeys, None).map_err(fail)?;
     let mut keys = Vec::new();
     loop {
@@ -297,6 +321,10 @@ fn list_keys() -> Result<i32, Fail> {
             _ => return Err(fail("bundled answered out of turn".into())),
         }
     }
+    if json {
+        json::print(&Keys::of(&keys, is_allowed()))?;
+        return Ok(0);
+    }
     if keys.is_empty() {
         println!("no key signs apps you run from folders: `bundle key` makes yours");
     }
@@ -304,6 +332,34 @@ fn list_keys() -> Result<i32, Fail> {
         println!("{}", key_line(key));
     }
     Ok(0)
+}
+
+/// What `bundle develop --keys --json` says.
+#[derive(Serialize)]
+struct Keys {
+    /// Whether apps run from folders on this computer.
+    allowed: bool,
+    keys: Vec<KeyDetails>,
+}
+
+/// A key that may sign the folder of an app: this computer's own, of which
+/// `from` and `added` are `null`, or one that was added.
+#[derive(Serialize)]
+struct KeyDetails {
+    key: String,
+    from: Option<String>,
+    added: Option<String>,
+}
+
+impl Keys {
+    fn of(keys: &[DevelopKey], allowed: bool) -> Keys {
+        let one = |DevelopKey { key, added }: &DevelopKey| {
+            let (from, when) = added.clone().unzip();
+            let when = when.and_then(|when| i64::try_from(when).ok());
+            KeyDetails { key: key.encoded(), from, added: when.map(json::time) }
+        };
+        Keys { allowed, keys: keys.iter().map(one).collect() }
+    }
 }
 
 /// A key as `bundle develop --keys` lists it.
@@ -364,7 +420,9 @@ mod tests {
         assert_eq!(read(&["--add-key"]), Ok(Asked::AddKey(None)));
         let from = Some("laptop".to_string());
         assert_eq!(read(&["--add-key", "--from", "laptop"]), Ok(Asked::AddKey(from)));
-        assert_eq!(read(&["--keys"]), Ok(Asked::Keys));
+        assert_eq!(read(&["--keys"]), Ok(Asked::Keys { json: false }));
+        assert_eq!(read(&["--keys", "--json"]), Ok(Asked::Keys { json: true }));
+        assert_eq!(read(&["--allow", "off"]), Ok(Asked::Allow(false)));
         assert_eq!(read(&["--remove-key", "RWx"]), Ok(Asked::RemoveKey("RWx".into())));
         assert_eq!(read(&["--help"]), Ok(Asked::Help));
         for wrong in [
@@ -372,6 +430,11 @@ mod tests {
             &["--news"],
             &["--keys", "--add-key"],
             &["--keys", "notes"],
+            &["--add-key", "--json"],
+            &["--json", "notes"],
+            &["--allow", "no"],
+            &["--allow", "on", "--keys"],
+            &["--allow", "on", "notes"],
             &["--add-key", "--news"],
             &["--keys", "--from", "laptop"],
             &["notes", "--from", "laptop"],
@@ -379,6 +442,16 @@ mod tests {
         ] {
             assert!(read(wrong).is_err(), "{wrong:?}");
         }
+    }
+
+    #[test]
+    fn the_keys_document_holds_its_fields() {
+        let key = |random| testing::key(random).public();
+        let own = DevelopKey { key: key(1), added: None };
+        let laptop =
+            DevelopKey { key: key(2), added: Some(("Alex's laptop".into(), 1_797_768_000)) };
+        let line = json::line(&Keys::of(&[own, laptop], true)).unwrap();
+        json::assert_golden(&line, include_str!("../../tests/json/bundle-develop-keys.json"));
     }
 
     #[test]

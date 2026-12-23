@@ -116,6 +116,8 @@ pub struct Facts {
     /// The bytes that it and the person's data of it take. The data counts
     /// as it was last measured.
     pub size: u64,
+    /// The bytes that the person's data of it takes, if it was measured.
+    pub data: Option<u64>,
     /// What each permission that it asks for lets it do.
     pub permissions: Vec<String>,
     /// Whether a catalog has it, which it can be installed from again.
@@ -132,9 +134,11 @@ pub fn facts(socket: &Path, bundle: &str) -> Result<Facts, Text> {
     let facts = ask(socket, &info_line(bundle))?;
     let facts: Value = serde_json::from_slice(&facts).map_err(|_| t!("apps-unread"))?;
     let program = facts["bytes"].as_u64().ok_or_else(|| t!("apps-unread"))?;
+    let data = facts["data_size"]["bytes"].as_u64();
     let asked = facts["permissions"].as_array().map_or(&[][..], Vec::as_slice);
     Ok(Facts {
-        size: program.saturating_add(facts["data_size"]["bytes"].as_u64().unwrap_or(0)),
+        size: program.saturating_add(data.unwrap_or(0)),
+        data,
         permissions: asked.iter().filter_map(|p| p["lets"].as_str().map(str::to_owned)).collect(),
         in_catalog: facts["trust"]["kind"] == "catalog",
     })
@@ -242,7 +246,7 @@ mod tests {
             let permissions = vec!["use the network".to_owned()];
             assert_eq!(
                 facts(socket, "a.b"),
-                Ok(Facts { size: 1005, permissions, in_catalog: true })
+                Ok(Facts { size: 1005, data: Some(5), permissions, in_catalog: true })
             );
         });
         assert_eq!(request, "info\ta.b\tjson\n");

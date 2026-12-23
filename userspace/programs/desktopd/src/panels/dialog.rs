@@ -5,7 +5,7 @@
 //! something, in a frame like a window's. Each is as high as what it says,
 //! which scrolls on a screen too low for it, over buttons that stay.
 
-use dukui::Weight;
+use dukui::{Commands, Weight};
 
 use super::*;
 use crate::look::{Face, Ground, cross, ground, plate, words};
@@ -92,6 +92,6 @@ pub(super) fn picture<C>(icon: &'static str) -> Element<C> {
 }
 
 /// The icon of the app `id` as the picture of a dialog.
-pub(super) fn picture_of<C>(desk: &Desk, id: &str) -> Element<C> {
+pub(super) fn picture_of<C: Commands>(desk: &Desk, id: &str) -> Element<C> {
     app_icon(desk, Some(id), Side::Tile, PICTURE)
 }

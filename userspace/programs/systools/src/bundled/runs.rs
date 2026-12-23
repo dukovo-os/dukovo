@@ -711,14 +711,14 @@ pub(super) fn end_signed_by(shared: &Shared, uid: u32, key: &PublicKey, why: &st
 pub(super) fn end_before_the_next(shared: &Shared, uid: u32, id: &str) -> Result<(), String> {
     let told = end_from_folders(shared, uid, |of, _| of == id, "its next build starts");
     let until = Instant::now() + ENDS_WITHIN;
-    if told.iter().all(|runner| ends(runner, until)) {
+    if told.iter().all(|runner| has_gone(runner, until)) {
         return Ok(());
     }
     Err(format!("{id} still runs, and does not end: end it, and run this again"))
 }
 
 /// Whether the runner at the other end of `stream` has gone by `until`.
-fn ends(mut stream: &UnixStream, until: Instant) -> bool {
+fn has_gone(mut stream: &UnixStream, until: Instant) -> bool {
     let mut said = [0u8; STARTED_MAX];
     while readable(stream, until).is_ok() {
         // What it says of a process that starts is of no use any more.
@@ -864,7 +864,7 @@ mod tests {
         });
         assert_eq!(shared.watchers().len(), 3);
         let (runner, _app) = UnixStream::pair().unwrap();
-        assert!(!ends(&runner, Instant::now()), "it goes on");
+        assert!(!has_gone(&runner, Instant::now()), "it goes on");
     }
 
     /// Files of a test, each open and named by what it holds.

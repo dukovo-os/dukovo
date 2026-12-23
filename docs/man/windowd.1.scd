@@ -260,6 +260,12 @@ the theme's elevated tones with a shield and the word *Administrator*
 the bar of such a window is answered that the bar is full, whatever
 the settings say, and the window's menu does not offer the choice.
 
+The windows of an app that runs from its developer's folder, whose ID ends
+in _.dev_ (*bundle*(1), DEVELOPING, ADR 1244), have a wrench in the place of
+the icon, and *(developing)* behind the title that the program gives them,
+in the frame and wherever the desktop shows the title. A title too long for
+its place is cut before that word.
+
 # APPS' SOCKETS
 
 A bundle's program runs in a sandbox that holds no path to windowd's

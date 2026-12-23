@@ -121,6 +121,10 @@ unpin-from-menu = Unpin from Super menu
 pin-to-taskbar = Pin to the taskbar
 unpin-from-taskbar = Unpin from the taskbar
 uninstall-line = Uninstall...
+# The line of an app that runs from its developer's folder and was never
+# installed.
+remove-developed-line = Remove it...
+new-window = New window
 forget = Remove from this list
 clear-list = Clear the list
 show-pinned = Show pinned
@@ -222,6 +226,15 @@ still-open = { $app } is still open. It is removed once you have closed it.
 removing = Removing it…
 administrator-asked = An administrator's password is asked for first.
 removed = { $app } was removed
+
+# The same for an app that runs from its developer's folder. Without the size
+# of its data, or the folder, the words leave it out.
+remove-developed-asks = Remove { $app }?
+remove-it = Remove it
+developed-goes = Its own data ({ $size }) and your answers to its questions go.
+developed-goes-unmeasured = Its own data and your answers to its questions go.
+developed-stays = The folder { $folder } stays as it is, and `dukovo run` brings the app back.
+developed-stays-somewhere = Its folder stays as it is, and `dukovo run` brings the app back.
 
 ## The notices
 

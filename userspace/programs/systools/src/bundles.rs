@@ -56,6 +56,7 @@ pub(crate) mod folder;
 pub(crate) mod grants;
 pub(crate) mod health;
 pub(crate) mod history;
+mod key;
 pub(crate) mod keyring;
 pub(crate) mod names;
 pub(crate) mod protocol;
@@ -71,9 +72,9 @@ pub(crate) mod stops;
 pub(crate) mod tonight;
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufReader, IsTerminal, Read, Write};
+use std::io::{self, BufReader, IsTerminal, Write};
 use std::os::fd::AsFd;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -93,7 +94,9 @@ const USAGE: &str =
        bundle check [FOLDER | FILE]
        bundle schema
        bundle upgrade-manifest [FOLDER | FILE]
-       bundle key
+       bundle key [--json]
+       bundle key copy FILE
+       bundle key use FILE [--replace]
        bundle key rollover --id ID --from OLD-SECRET-KEY-FILE --to NEW-PUBLIC-KEY
                            [--add-to FILE]
        bundle sign [FOLDER] [--key SECRET-KEY-FILE]
@@ -126,8 +129,9 @@ const USAGE: &str =
        bundle develop FOLDER [--news] [--fresh] [--open FILE]... [--command NAME]
                       [--release-id] [-- ARGUMENT...]
        bundle develop --add-key [--from NAME]
-       bundle develop --keys
+       bundle develop --keys [--json]
        bundle develop --remove-key KEY
+       bundle develop --allow on|off
        bundle data APP [--change | --snapshot NAME] -- COMMAND [ARGUMENT...]
        bundle grant ID PERMISSION [FOLDER=read|read-write | APP-ID]...
        bundle revoke ID PERMISSION";
@@ -143,10 +147,6 @@ use dkv::EXTENSION;
 const FEED_DAYS: u32 = 30;
 const FEED_DAYS_MOST: u32 = 180;
 const FEED_ROOT_DAYS: i64 = 365;
-
-/// The developer key's files, in `$XDG_DATA_HOME/bundle`.
-const DEVELOPER_KEY: &str = "developer.key";
-const DEVELOPER_PUBLIC: &str = "developer.pub";
 
 /// Where random bytes come from.
 #[cfg(target_os = "radix")]
@@ -193,6 +193,7 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
     let mut unsigned = false;
     let mut zstd = false;
     let mut json = false;
+    let mut replace = false;
     let mut sha256 = None;
     let mut why = None;
     let mut tonight = false;
@@ -203,6 +204,7 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
             Arg::Long(l) if l == "tonight" => tonight = true,
             Arg::Long(l) if l == "not-tonight" => not_tonight = true,
             Arg::Long(l) if l == "json" => json = true,
+            Arg::Long(l) if l == "replace" => replace = true,
             Arg::Long(l) if l == "clear" => clear = true,
             Arg::Long(l) if l == "automatic" && automatic.is_none() => {
                 automatic = Some(match args.text()?.as_str() {
@@ -256,7 +258,11 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
     let zstd_ok = sub == Some("pack") || !zstd;
     let days_ok = sub == Some("feed") || days.is_none();
     let unsigned_ok = sub == Some("install") || !unsigned;
-    let json_ok = matches!(sub, Some("list" | "info" | "search" | "sheet")) || !json;
+    let json_ok = matches!(sub, Some("list" | "info" | "search" | "sheet"))
+        || (sub == Some("key") && operands.is_empty())
+        || !json;
+    let replace_ok =
+        (sub == Some("key") && operands.len() == 2 && operands[0] == "use") || !replace;
     if sub != Some("hold") && why.is_some() {
         return Err(usage(USAGE.into()));
     }
@@ -269,6 +275,7 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         || !days_ok
         || !unsigned_ok
         || !json_ok
+        || !replace_ok
         || (confined && (sub != Some("unpack") || !operands.is_empty()))
     {
         return Err(usage(USAGE.into()));
@@ -322,7 +329,10 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
             Ok(0)
         }
         (Some("upgrade-manifest"), [] | [_]) => upgrade(folder()),
-        (Some("key"), []) => show_key(),
+        (Some("key"), []) if json => key::show_json(),
+        (Some("key"), []) => key::show(),
+        (Some("key"), [word, file]) if word == "copy" => key::copy(file),
+        (Some("key"), [word, file]) if word == "use" => key::take(file, replace),
         (Some("key"), [_]) if rolling => {
             let (Some(id), Some(from), Some(to)) = (&id, &from, &to) else {
                 return Err(usage(USAGE.into()));
@@ -490,14 +500,14 @@ fn new(
              \"license\" to choose another"
         );
     }
-    let (key, made) = developer_key()?;
+    let (own, made) = key::own()?;
     if made {
         println!(
             "made your developer key, which signs your own builds: {}",
-            key_folder()?.join(DEVELOPER_KEY).display()
+            own.path.display()
         );
     }
-    let _ = tell_bundled(&key.public());
+    let _ = tell_bundled(&own.public);
     Ok(0)
 }
 
@@ -703,67 +713,6 @@ fn upgraded_text(text: &str) -> Option<String> {
     Some(format!("{}{}{}", &text[..start], bundle::VERSION, &text[start + 1..]))
 }
 
-/// The folder the developer key is in: `$XDG_DATA_HOME/bundle`, or
-/// `~/.local/share/bundle`.
-fn key_folder() -> Result<PathBuf, Fail> {
-    let data = std::env::var_os("XDG_DATA_HOME")
-        .filter(|d| Path::new(d).is_absolute())
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| Path::new(&home).join(".local/share")))
-        .ok_or_else(|| {
-            fail("HOME is not set, so there is no folder for the developer key".into())
-        })?;
-    Ok(data.join("bundle"))
-}
-
-/// `count` random bytes.
-fn random<const N: usize>() -> Result<[u8; N], Fail> {
-    let mut bytes = [0u8; N];
-    File::open(RANDOM)
-        .and_then(|mut f| f.read_exact(&mut bytes))
-        .map_err(|e| util::failed(&RANDOM, e))?;
-    Ok(bytes)
-}
-
-/// The developer key: a minisign key without a password, which `bundle
-/// new` makes the first time and which signs your own builds. Returns it,
-/// and whether it was made now.
-fn developer_key() -> Result<(SecretKey, bool), Fail> {
-    let folder = key_folder()?;
-    let path = folder.join(DEVELOPER_KEY);
-    match fs::read_to_string(&path) {
-        Ok(text) => {
-            let key =
-                SecretKey::read(&text).map_err(|why| fail(format!("{}: {why}", path.display())))?;
-            return Ok((key, false));
-        }
-        Err(e) if e.kind() != io::ErrorKind::NotFound => {
-            return Err(util::failed(&path.display(), e));
-        }
-        Err(_) => {}
-    }
-    let key = SecretKey::generate(&random::<40>()?).map_err(fail)?;
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&folder)
-        .map_err(|e| util::failed(&folder.display(), e))?;
-    let text = key.file(
-        "Dukovo developer key: it signs your own builds; keep it to yourself",
-        &random::<32>()?,
-    );
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&path)
-        .map_err(|e| util::failed(&path.display(), e))?;
-    file.write_all(text.as_bytes()).map_err(|e| util::failed(&path.display(), e))?;
-    let public = folder.join(DEVELOPER_PUBLIC);
-    fs::write(&public, key.public().file()).map_err(|e| util::failed(&public.display(), e))?;
-    Ok((key, true))
-}
-
 /// The key to sign with: the file `--key` names, or the developer key.
 fn signing_key(file: Option<&str>) -> Result<SecretKey, Fail> {
     match file {
@@ -772,50 +721,16 @@ fn signing_key(file: Option<&str>) -> Result<SecretKey, Fail> {
             SecretKey::read(&text).map_err(|why| fail(format!("{path}: {why}")))
         }
         None => {
-            let (key, made) = developer_key()?;
+            let (own, made) = key::own()?;
             if made {
                 println!(
                     "made your developer key, which signs your own builds: {}",
-                    key_folder()?.join(DEVELOPER_KEY).display()
+                    own.path.display()
                 );
             }
-            Ok(key)
+            Ok(own.into_secret())
         }
     }
-}
-
-/// The public developer key, if this account has one.
-fn own_public_key() -> Option<PublicKey> {
-    let text = fs::read_to_string(key_folder().ok()?.join(DEVELOPER_PUBLIC)).ok()?;
-    PublicKey::read(&text).ok()
-}
-
-/// How a key is named to people: the key, and whose it is if it is yours.
-fn key_words(key: &PublicKey) -> String {
-    if own_public_key().as_ref() == Some(key) {
-        format!("your developer key {}", key.encoded())
-    } else {
-        format!("key {}", key.encoded())
-    }
-}
-
-/// `bundle key`: the developer key, made if there is none.
-fn show_key() -> Result<i32, Fail> {
-    let (key, made) = developer_key()?;
-    let folder = key_folder()?;
-    if made {
-        println!("made your developer key: {}", folder.join(DEVELOPER_KEY).display());
-    }
-    println!("{}", key.public().encoded());
-    println!(
-        "it signs your own builds; its public half is in {}",
-        folder.join(DEVELOPER_PUBLIC).display()
-    );
-    match tell_bundled(&key.public()) {
-        Ok(()) => println!("this computer installs what it signs for you with no warning"),
-        Err(why) => eprintln!("bundle: {why}"),
-    }
-    Ok(0)
 }
 
 /// `bundle key rollover`: a link that moves `id` from the key in the
@@ -1039,7 +954,7 @@ fn sign_unsigned(archive: &str, file: &File) -> Result<Option<(File, PathBuf)>, 
     println!(
         "signed here by {}, which only this computer trusts, to install it; a later version of \
          it needs --unsigned too",
-        key_words(&key.public())
+        key::words(&key.public())
     );
     Ok(Some((signed, path)))
 }
@@ -1496,7 +1411,7 @@ fn list(json: bool) -> Result<i32, Fail> {
 /// developer's folder.
 fn from_folder(developed: &protocol::DevelopedIn) -> String {
     let gone = if developed.there { "" } else { ", which is gone" };
-    format!(" (developing), from {}{gone}", developed.path)
+    format!("{}, from {}{gone}", dkv::develop::DEVELOPING, developed.path)
 }
 
 /// `bundle search WORD...`: the newest version of each bundle the
@@ -1825,7 +1740,7 @@ fn sign(folder: &Path, key: Option<&str>) -> Result<Manifest, Fail> {
         folder.display(),
         manifest.id,
         manifest.version,
-        key_words(&key.public())
+        key::words(&key.public())
     );
     Ok(manifest)
 }
@@ -1872,7 +1787,7 @@ fn pack(
         checked.manifest.version,
         checked.files,
         util::human(size, false),
-        key_words(&checked.key)
+        key::words(&checked.key)
     );
     Ok(0)
 }
@@ -1919,7 +1834,7 @@ fn verify(what: &str, key: Option<&str>) -> Result<i32, Fail> {
         checked.manifest.id,
         checked.manifest.version,
         checked.files,
-        key_words(&checked.key)
+        key::words(&checked.key)
     );
     Ok(0)
 }
@@ -2016,7 +1931,7 @@ fn unpack(archive: &str, folder: &str) -> Result<i32, Fail> {
         report.id,
         report.version,
         report.files,
-        key_words(&report.key)
+        key::words(&report.key)
     );
     Ok(0)
 }

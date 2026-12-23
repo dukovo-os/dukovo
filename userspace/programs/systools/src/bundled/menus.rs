@@ -4,7 +4,8 @@
 //! The launchers bundled gives the desktop (launchers(5), ADR 1203): the
 //! list of a person's and everyone's, the same list again each time it
 //! changes for a connection that follows it, and a launcher's icon from
-//! its sealed bundle.
+//! its sealed bundle. The apps a person runs from their developer's folders
+//! (ADR 1244) are among them, as long as the folder holds one that may run.
 //!
 //! A follower has a thread of its own, which does all its writing, so a
 //! reader that is slow holds up no install: whoever changes something only
@@ -17,13 +18,13 @@ use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::sync::{Arc, PoisonError};
 
-use launchers::{Launcher, Task};
+use launchers::{Developed, Launcher, Task};
 use manifest::bundle::Manifest;
 use sysapi::deadline::Deadline;
 use sysapi::poll::{self, PollFd};
 
 use super::{
-    REQUEST_TIME, Shared, bundle_folder, installed_for, installed_manifest, newer_listed,
+    REQUEST_TIME, Shared, bundle_folder, develop, installed_for, installed_manifest, newer_listed,
     open_place, stopped_refusal,
 };
 use crate::bundles::folder::{Dir, fd_stat};
@@ -172,20 +173,23 @@ pub(super) fn list(
     send(stream, &launchers::write(&collect(shared, uid)), &[]).map_err(|e| format!("{e}"))
 }
 
-/// The launchers the account `uid` has: those of their bundles and of
-/// everyone's.
+/// The launchers the account `uid` has: those of the apps they run from
+/// folders, of their bundles and of everyone's, in the order of their IDs.
 fn collect(shared: &Shared, uid: u32) -> Vec<Launcher> {
-    // Their own of an ID before everyone's, as `run` chooses.
+    let developed = develop::with_manifests(shared, uid);
+    // Their own of an ID before everyone's, as `run` chooses. On a test
+    // machine, one that runs from a folder may have the ID of its release.
     let installed: Vec<(Installed, bool)> = {
         let registry = shared.lock();
         [Place::User(uid), Place::Everyone]
             .iter()
             .flat_map(|place| registry.installed.iter().filter(move |i| i.place == *place))
+            .filter(|i| registry.developed(uid, &i.id).is_none())
             .map(|i| (i.clone(), registry.stopped(i.place, &i.id).is_some()))
             .collect()
     };
     let mut indexes = HashMap::new();
-    of_bundles(
+    let mut all = of_bundles(
         &installed,
         |i| {
             let manifest = installed_manifest(&shared.lock(), i.place, &i.id);
@@ -197,12 +201,19 @@ fn collect(shared: &Shared, uid: u32) -> Vec<Launcher> {
             drop(registry);
             newer_listed(&mut indexes, bound.as_deref(), i).is_some()
         },
-    )
+    );
+    for (one, manifest) in &developed {
+        let from = Developed { folder: one.path.clone(), build: one.app.list.clone() };
+        let theirs = declared(&one.app, manifest, false);
+        all.extend(theirs.map(|l| Launcher { developed: Some(from.clone()), ..l }));
+    }
+    all.sort_by(|a, b| a.id.cmp(&b.id));
+    all
 }
 
 /// The launchers of the bundles `installed`, each with whether it was
-/// stopped, in the order of their IDs: the first of an ID hides the later
-/// ones, and a stopped one, which cannot run, shows none.
+/// stopped: the first of an ID hides the later ones, and a stopped one,
+/// which cannot run, shows none.
 fn of_bundles(
     installed: &[(Installed, bool)],
     mut manifest_of: impl FnMut(&Installed) -> Option<Manifest>,
@@ -215,34 +226,39 @@ fn of_bundles(
             continue;
         }
         let Some(manifest) = manifest_of(i) else { continue };
-        let declared = manifest.launchers();
-        if declared.is_empty() {
-            continue;
-        }
-        let waits = update_waits(i);
-        for l in declared {
-            all.push(Launcher {
-                id: format!("{}/{}", i.id, l.id),
-                name: l.name.map_or_default(|n| n.0),
-                summary: l.summary.map_or_default(|s| s.0),
-                keywords: l.keywords.into_iter().map(|k| k.0).collect(),
-                icon: l.icon.map_or_default(|icon| icon.0),
-                terminal: l.terminal,
-                tasks: l.tasks.into_iter().map(|t| Task { id: t.id.0, name: t.name.0 }).collect(),
-                listed: true,
-                update_waits: waits,
-                everyones: i.place == Place::Everyone,
-                publisher: manifest.publisher.name.0.clone(),
-                version: i.version.clone(),
-            });
+        if !manifest.launchers().is_empty() {
+            all.extend(declared(i, &manifest, update_waits(i)));
         }
     }
-    all.sort_by(|a, b| a.id.cmp(&b.id));
     all
 }
 
-/// `launcher-icon ID FILE`: the icon `file` of the launcher `id`, of the
-/// asker's bundle or everyone's, open to read.
+/// The launchers that the manifest of `app` declares.
+fn declared(
+    app: &Installed,
+    manifest: &Manifest,
+    update_waits: bool,
+) -> impl Iterator<Item = Launcher> {
+    let publisher = &manifest.publisher.name.0;
+    manifest.launchers().into_iter().map(move |l| Launcher {
+        id: format!("{}/{}", app.id, l.id),
+        name: l.name.map_or_default(|n| n.0),
+        summary: l.summary.map_or_default(|s| s.0),
+        keywords: l.keywords.into_iter().map(|k| k.0).collect(),
+        icon: l.icon.map_or_default(|icon| icon.0),
+        terminal: l.terminal,
+        tasks: l.tasks.into_iter().map(|t| Task { id: t.id.0, name: t.name.0 }).collect(),
+        listed: true,
+        update_waits,
+        everyones: app.place == Place::Everyone,
+        publisher: publisher.clone(),
+        version: app.version.clone(),
+        developed: None,
+    })
+}
+
+/// `launcher-icon ID FILE`: the icon `file` of the launcher `id`, of the app
+/// the asker runs from a folder, their bundle or everyone's, open to read.
 ///
 /// # Errors
 ///
@@ -251,6 +267,10 @@ fn of_bundles(
 pub(super) fn icon(shared: &Shared, asker: u32, id: &str, file: &str) -> Result<OwnedFd, String> {
     let (bundle, launcher) =
         id.split_once('/').ok_or_else(|| format!("{id} is not a bundle's launcher"))?;
+    if let Some((folder, manifest)) = develop::opened(shared, asker, bundle)? {
+        named_icon(&manifest, launcher, file)?;
+        return open_beneath(&folder, file).map_err(|e| format!("{id}'s icon {file}: {e}"));
+    }
     let installed = installed_for(shared, asker, bundle)?;
     let registry = shared.lock();
     if let Some(why) = stopped_refusal(&registry, &installed) {

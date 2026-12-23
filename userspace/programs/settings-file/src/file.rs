@@ -82,15 +82,24 @@ pub fn read_within(file: &Path, most: u64) -> io::Result<Option<String>> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         opened => opened?,
     };
-    if !opened.metadata()?.is_file() {
+    text_of(bytes_within(opened, most)?).map(Some)
+}
+
+/// The bytes of `file`, which is open: a regular file of at most `most`.
+///
+/// # Errors
+///
+/// Why it cannot be read: also that it is no file or has more.
+pub fn bytes_within(file: File, most: u64) -> io::Result<Vec<u8>> {
+    if !file.metadata()?.is_file() {
         return Err(io::Error::other("not a file"));
     }
     let mut bytes = Vec::new();
-    opened.take(most + 1).read_to_end(&mut bytes)?;
+    file.take(most + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > most {
         return Err(io::Error::other(format!("more than {most} bytes")));
     }
-    text_of(bytes).map(Some)
+    Ok(bytes)
 }
 
 /// Writes `bytes` to `path` through a new file and a rename, for the person

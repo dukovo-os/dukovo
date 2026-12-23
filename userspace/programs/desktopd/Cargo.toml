@@ -13,6 +13,8 @@ publish.workspace = true
 [dependencies]
 # The line sessiond answers with, which is authd's.
 accounts = { path = "../accounts" }
+# An app's icon, and the wrench on one in the making.
+app-icon = { path = "../app-icon" }
 # The volume and mute, as audio.toml(5) keeps them.
 audio = { path = "../audio" }
 # The keys of the desktop as the person has them, for its menus and tips.

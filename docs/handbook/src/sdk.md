@@ -52,6 +52,22 @@ use it in that folder alone. An app's `Cargo.toml` and `Cargo.lock` name
 what crates.io has; the crates that need a change to run on Dukovo come
 from the SDK when `dukovo` builds for Dukovo.
 
+## Your app beside the installed one
+
+On a Dukovo computer, `dukovo run` runs your app from its folder. The
+desktop marks it with a small wrench on its icon and with "(developing)"
+behind its name, in the Super menu, on the taskbar and in its windows'
+titles, so that you never take it for the installed one. It has data of its
+own and asks for its permissions itself. A right press on it offers
+"Remove it...", which takes its data and leaves your folder as it is.
+
+Settings, System, For developers shows every app you are developing, the
+other computers whose apps run here as yours, and your developer key. An
+app you published is updated only with the key that signed it, so press
+"Save a copy..." there, or type `dukovo key copy FILE`, and keep the copy
+away from this computer. An administrator can turn developing off there for
+everyone who uses the computer.
+
 ## What leaves your computer
 
 Nothing. There is no account, no report and no count. The network is used

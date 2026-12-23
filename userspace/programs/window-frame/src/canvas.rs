@@ -602,15 +602,17 @@ impl<'a> Canvas<'a> {
     }
 
     /// Fills the shape whose corners are `corners`, in their order
-    /// around it, with `colour`. The shape bulges nowhere inwards: a
-    /// point is in it when it is on the same side of every edge.
+    /// around it, with `colour`. No edge of it crosses another: a point
+    /// is in the shape when a line from it to the right crosses an odd
+    /// number of edges.
     pub fn shape(&mut self, corners: &[(f32, f32)], colour: Colour) {
         let edges = || corners.iter().zip(corners.iter().cycle().skip(1));
         self.sampled(corners.iter().copied(), 0.0, colour, |x, y| {
-            let side = |(from, to): (&(f32, f32), &(f32, f32))| {
-                (to.0 - from.0) * (y - from.1) - (to.1 - from.1) * (x - from.0)
+            let crossed = |(from, to): &(&(f32, f32), &(f32, f32))| {
+                let along = || from.0 + (to.0 - from.0) * (y - from.1) / (to.1 - from.1);
+                (from.1 > y) != (to.1 > y) && x < along()
             };
-            edges().all(|edge| side(edge) >= 0.0) || edges().all(|edge| side(edge) <= 0.0)
+            edges().filter(crossed).count() % 2 == 1
         });
     }
 
@@ -853,6 +855,12 @@ mod tests {
         // The same corners the other way round are the same shape.
         let reversed = [corners[2], corners[1], corners[0]];
         assert_eq!(drawn(rect, |canvas| canvas.shape(&reversed, white)), pixels);
+        // One that bulges inwards is open there: a box with a notch down
+        // from its top.
+        let notched = [(0.0, 0.0), (2.0, 0.0), (4.0, 6.0), (6.0, 0.0), (8.0, 0.0), (8.0, 8.0), (0.0, 8.0)];
+        let open = drawn(rect, |canvas| canvas.shape(&notched, white));
+        assert_eq!((at(&open, rect, 4, 1), at(&open, rect, 0, 1)), ([0; 4], [255; 4]));
+        assert_eq!((at(&open, rect, 7, 1), at(&open, rect, 4, 7)), ([255; 4], [255; 4]));
         // Cut to the canvas, as everything is.
         let part = Rect::new(4, 4, 4, 4);
         let cut = drawn(part, |canvas| canvas.shape(&corners, white));

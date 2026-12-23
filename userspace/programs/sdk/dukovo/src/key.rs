@@ -4,42 +4,30 @@
 //! The developer key, which signs the apps a developer packs, and
 //! `dukovo key`.
 //!
-//! It is a minisign key in the file format bundle(1)'s is in, `developer.key`
-//! with the public half in `developer.pub`, in the folder of the developer's
-//! own choices ([`Home::config`]). On Dukovo itself it is bundle(1)'s own
-//! file, so that an app packed with either is signed by one key. It is made
-//! the first time something is signed and never replaced by itself: who has
-//! it can publish updates of the developer's apps, and who loses it cannot.
+//! Its files are [`dkv::developer`]'s, in the folder of the developer's own
+//! choices ([`Home::config`]). On Dukovo itself they are bundle(1)'s own, so
+//! that an app packed with either is signed by one key. It is made the first
+//! time something is signed and never replaced by itself.
 //!
 //! The key is never printed. Only its public half is shown, and the one way
 //! out of its file is a copy locked with a password.
 
 use std::ffi::OsString;
-use std::io::{IsTerminal, Write};
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
 
-use app_build::{Context, Error, Result};
+use app_build::{Error, Result};
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use crossterm::terminal;
-use dkv::minisign::{PublicKey, SecretKey};
+use dkv::developer::{self, Key, NotTaken};
+use dkv::minisign::SecretKey;
 use serde_json::json;
 
 use crate::Env;
 use crate::cli::{Command, Given, flag};
-use crate::outside;
 use crate::say::Tone;
 use crate::times;
 
-/// The key's files in the folder of keys.
-const SECRET: &str = "developer.key";
-const PUBLIC: &str = "developer.pub";
-/// Holds the public key once a copy of the secret one was written.
-const COPIED: &str = "developer.copied";
-/// The comment of the key file, the same as bundle(1) writes.
-const COMMENT: &str = "Dukovo developer key: it signs your own builds; keep it to yourself";
-/// The most of a key file that is read: minisign's are under 300 bytes.
-const FILE_MAX: u64 = 4096;
 /// The longest password typed, far longer than any passphrase.
 const PASSWORD_MAX: usize = 1024;
 
@@ -82,42 +70,13 @@ pub const KEY: Command = Command {
     run: Some(show),
 };
 
-/// The developer key of this computer.
-#[derive(Debug)]
-pub struct Key {
-    /// Its public half.
-    pub public: PublicKey,
-    /// The file it is in.
-    pub path: PathBuf,
-    /// Whether a copy of it has been written.
-    pub copied: bool,
-    /// When its file was made, as the file system says.
-    pub made: Option<SystemTime>,
-    secret: SecretKey,
-}
-
-impl Key {
-    /// When a copy of the key was last written, if one was.
-    #[must_use]
-    pub fn copied_on(&self) -> Option<SystemTime> {
-        let note = self.path.with_file_name(COPIED);
-        self.copied.then(|| std::fs::metadata(note).and_then(|found| found.modified()).ok())?
-    }
-
-    /// The secret half, to sign with.
-    #[must_use]
-    pub fn secret(&self) -> &SecretKey {
-        &self.secret
-    }
-}
-
 /// The developer key, if this computer has one.
 ///
 /// # Errors
 ///
 /// If there is a key file that cannot be read.
 pub fn on_this_computer(env: &Env) -> Result<Option<Key>> {
-    read_in(&folder(env))
+    Key::read(&folder(env)).map_err(Error::new)
 }
 
 /// The developer key, made if there is none, which is said once.
@@ -127,10 +86,10 @@ pub fn on_this_computer(env: &Env) -> Result<Option<Key>> {
 /// If the key cannot be read, or made.
 pub fn get(env: &Env) -> Result<Key> {
     let folder = folder(env);
-    if let Some(key) = read_in(&folder)? {
+    if let Some(key) = Key::read(&folder).map_err(Error::new)? {
         return Ok(key);
     }
-    let key = make_in(&folder)?;
+    let key = Key::make(&folder, &random()?, &random()?).map_err(Error::new)?;
     env.say.news(
         Tone::Good,
         "made",
@@ -163,68 +122,12 @@ fn folder_of(system: &str, config: &Path, variable: &dyn Fn(&str) -> Option<OsSt
         .map_or_else(|| config.to_path_buf(), |data| data.join("bundle"))
 }
 
-/// The text of the key file `path`, if there is one.
-fn text_of(path: &Path) -> Result<Option<String>> {
-    outside::read_if_there(path, FILE_MAX)
-}
-
-fn read_in(folder: &Path) -> Result<Option<Key>> {
-    let path = folder.join(SECRET);
-    let Some(text) = text_of(&path)? else { return Ok(None) };
-    let secret =
-        SecretKey::read(&text).map_err(|why| Error::new(format!("{}: {why}", path.display())))?;
-    let public = secret.public();
-    let copied = text_of(&folder.join(COPIED))?.is_some_and(|text| text.trim() == public.encoded());
-    let made = std::fs::metadata(&path).and_then(|meta| meta.modified()).ok();
-    Ok(Some(Key { public, path, copied, made, secret }))
-}
-
 /// `count` bytes nobody can guess.
 fn random<const COUNT: usize>() -> Result<[u8; COUNT]> {
     let mut bytes = [0; COUNT];
     getrandom::fill(&mut bytes)
         .map_err(|why| Error::new(format!("the system gives no random bytes: {why}")))?;
     Ok(bytes)
-}
-
-/// Makes a key in `folder`. A key another made first is taken instead.
-fn make_in(folder: &Path) -> Result<Key> {
-    let secret = SecretKey::generate(&random::<40>()?).map_err(Error::new)?;
-    make_folder(folder)?;
-    let path = folder.join(SECRET);
-    let text = secret.file(COMMENT, &random::<32>()?);
-    match write_secret(&path, &text) {
-        Ok(()) => write_public(folder, &secret.public())?,
-        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
-        Err(err) => return Err(Error::new(format!("writing {}: {err}", path.display()))),
-    }
-    read_in(folder)?.ok_or_else(|| Error::new(format!("{} was not made", path.display())))
-}
-
-fn write_public(folder: &Path, public: &PublicKey) -> Result<()> {
-    let path = folder.join(PUBLIC);
-    std::fs::write(&path, public.file()).context(|| format!("writing {}", path.display()))
-}
-
-/// Makes the folder of keys, which on Unix only its owner may open.
-fn make_folder(folder: &Path) -> Result<()> {
-    let mut builder = std::fs::DirBuilder::new();
-    builder.recursive(true);
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder.create(folder).context(|| format!("making {}", folder.display()))
-}
-
-/// Makes the file `path`, which must not be there, and which on Unix only
-/// its owner may read.
-fn write_secret(path: &Path, text: &str) -> std::io::Result<()> {
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut file = options.open(path)?;
-    file.write_all(text.as_bytes())?;
-    file.sync_all()
 }
 
 /// The news' fields about `key`: nothing of its secret half.
@@ -278,11 +181,7 @@ fn copy(env: &Env, given: &Given) -> Result<()> {
     if ask_password("The same again:")? != password {
         return Err(Error::new("the two passwords differ"));
     }
-    let locked = key
-        .secret
-        .locked_file(COMMENT, &random::<32>()?, password.as_bytes())
-        .map_err(Error::new)?;
-    copy_to(&key, &file, &locked)?;
+    key.copy(&file, password.as_bytes(), &random()?).map_err(Error::new)?;
     env.say.news(
         Tone::Good,
         "copied",
@@ -292,21 +191,11 @@ fn copy(env: &Env, given: &Given) -> Result<()> {
     Ok(())
 }
 
-/// Writes `locked`, the locked copy of `key`, to `file`, and notes that there
-/// is a copy of it.
-fn copy_to(key: &Key, file: &Path, locked: &str) -> Result<()> {
-    write_secret(file, locked).context(|| format!("writing {}", file.display()))?;
-    let folder = key.path.parent().unwrap_or(Path::new("."));
-    let note = folder.join(COPIED);
-    std::fs::write(&note, format!("{}\n", key.public.encoded()))
-        .context(|| format!("writing {}", note.display()))
-}
-
 /// `dukovo key use FILE`.
 fn take(env: &Env, given: &Given) -> Result<()> {
     let file = env.here.join(given.only_operand("the file with the key")?);
-    let text =
-        text_of(&file)?.ok_or_else(|| Error::new(format!("{} is not there", file.display())))?;
+    let text = developer::text_of(&file).map_err(Error::new)?;
+    let text = text.ok_or_else(|| Error::new(format!("{} is not there", file.display())))?;
     let secret = if SecretKey::is_locked(&text) {
         let password = ask_password("Password of the key:")?;
         SecretKey::read_locked(&text, password.as_bytes())
@@ -327,45 +216,16 @@ fn take(env: &Env, given: &Given) -> Result<()> {
 /// Makes `secret` the key in `folder`, and gives where the one it replaced
 /// is kept. Another key is replaced only when `replace` says so.
 fn use_in(folder: &Path, secret: &SecretKey, replace: bool) -> Result<Option<PathBuf>> {
-    let old = read_in(folder)?;
-    let mut kept = None;
-    if let Some(old) = old {
-        if old.public == secret.public() {
-            return Ok(None);
-        }
-        if !replace {
-            return Err(Error::new(format!(
-                "you have a developer key already, {}",
-                old.public.encoded()
-            ))
-            .hint(
+    developer::take(folder, secret, &random()?, replace).map_err(|why| {
+        let said = Error::new(why.to_string());
+        match why {
+            NotTaken::Another(_) => said.hint(
                 "Apps you published are updated only with the key that signed them.\n\
                  `dukovo key use FILE --replace` takes this one and keeps the other beside it.",
-            ));
+            ),
+            NotTaken::Failed(_) => said,
         }
-        let beside = folder.join(format!("developer-{}.key", old.public.id));
-        let text = text_of(&old.path)?.unwrap_or_default();
-        match write_secret(&beside, &text) {
-            Ok(()) => {}
-            // It was kept before.
-            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(err) => return Err(Error::new(format!("writing {}: {err}", beside.display()))),
-        }
-        kept = Some(beside);
-    }
-    make_folder(folder)?;
-    // Written beside the old one and moved over it, so that there is a
-    // whole key at every moment.
-    let fresh = folder.join(format!("{SECRET}.new"));
-    if fresh.exists() {
-        std::fs::remove_file(&fresh).context(|| format!("removing {}", fresh.display()))?;
-    }
-    write_secret(&fresh, &secret.file(COMMENT, &random::<32>()?))
-        .context(|| format!("writing {}", fresh.display()))?;
-    let path = folder.join(SECRET);
-    std::fs::rename(&fresh, &path).context(|| format!("writing {}", path.display()))?;
-    write_public(folder, &secret.public())?;
-    Ok(kept)
+    })
 }
 
 /// A password typed at the terminal, which is not shown.
@@ -413,74 +273,17 @@ fn typed_password() -> Result<String> {
 mod tests {
     use super::*;
 
-    struct Scratch(PathBuf);
-
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
-    fn scratch(name: &str) -> Scratch {
-        let folder = std::env::temp_dir().join(format!("dukovo-key-{name}-{}", std::process::id()));
+    #[test]
+    fn another_key_is_refused_with_how_to_take_it() {
+        let folder = std::env::temp_dir().join(format!("dukovo-key-use-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
-        Scratch(folder)
-    }
-
-    #[test]
-    fn a_key_is_made_once_and_never_replaced() {
-        let folder = scratch("made");
-        assert!(read_in(&folder.0).unwrap().is_none());
-        let key = make_in(&folder.0).unwrap();
-        let text = std::fs::read_to_string(&key.path).unwrap();
-        assert!(SecretKey::read(&text).is_ok());
-        assert_eq!(
-            PublicKey::read(&std::fs::read_to_string(folder.0.join(PUBLIC)).unwrap()).unwrap(),
-            key.public
-        );
-        let again = make_in(&folder.0).unwrap();
-        assert_eq!(again.public, key.public);
-        assert_eq!(std::fs::read_to_string(&key.path).unwrap(), text);
-        assert!(!key.copied && key.made.is_some());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn only_its_owner_may_read_the_key() {
-        use std::os::unix::fs::PermissionsExt;
-        let folder = scratch("mode");
-        let key = make_in(&folder.0).unwrap();
-        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode(&key.path), 0o600);
-        assert_eq!(mode(&folder.0), 0o700);
-    }
-
-    #[test]
-    fn a_copy_is_noted_and_takes_the_place_of_a_key_only_when_asked() {
-        let folder = scratch("copy");
-        let key = make_in(&folder.0.join("here")).unwrap();
-        let file = folder.0.join("copy.key");
-        // Locking and opening a key are the dkv crate's to test: it is slow
-        // on purpose.
-        let text = key.secret.file(COMMENT, &[1; 32]);
-        copy_to(&key, &file, &text).unwrap();
-        assert!(read_in(&folder.0.join("here")).unwrap().unwrap().copied);
-        let text = std::fs::read_to_string(&file).unwrap();
-        assert!(copy_to(&key, &file, "another").is_err(), "a file there is not overwritten");
-        let read = SecretKey::read(&text).unwrap();
-        assert_eq!(read.public(), key.public);
-        let there = folder.0.join("there");
-        assert_eq!(use_in(&there, &read, false).unwrap(), None);
-        assert_eq!(read_in(&there).unwrap().unwrap().public, key.public);
-        assert_eq!(use_in(&there, &read, false).unwrap(), None, "the same key is no other");
-        let other = SecretKey::generate(&[7; 40]).unwrap();
-        let said = use_in(&there, &other, false).unwrap_err();
-        assert!(said.message.contains(&key.public.encoded()), "{said}");
-        assert_eq!(read_in(&there).unwrap().unwrap().public, key.public);
-        let kept = use_in(&there, &other, true).unwrap().unwrap();
-        assert_eq!(read_in(&there).unwrap().unwrap().public, other.public());
-        let kept = SecretKey::read(&std::fs::read_to_string(kept).unwrap()).unwrap();
-        assert_eq!(kept.public(), key.public);
+        let [first, second] = [[1; 40], [2; 40]].map(|it| SecretKey::generate(&it).unwrap());
+        assert_eq!(use_in(&folder, &first, false).unwrap(), None);
+        let said = use_in(&folder, &second, false).unwrap_err();
+        assert!(said.message.contains(&first.public().encoded()), "{said}");
+        assert!(said.hint.is_some_and(|hint| hint.contains("--replace")));
+        assert!(use_in(&folder, &second, true).unwrap().is_some());
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

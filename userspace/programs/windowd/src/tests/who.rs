@@ -14,6 +14,7 @@ use window_frame::panel::{Entry, Mark};
 use window_frame::{Canvas, Layout, Look, Theme};
 use window_test::{Heard, Open};
 
+use super::desktopd::{Desktopd, shows};
 use super::kept::{closes, drags, file, opens, world_on};
 use super::shared::{FULL_BAR, SHARED_BAR};
 use super::{World, framed, look, middle, pattern};
@@ -303,4 +304,28 @@ fn a_quiet_app_takes_no_keyboard_on_an_empty_desktop() {
     let notes = world.program_as(quiet_app("org.example.notes"));
     world.show(&notes, (320, 200), 8);
     assert!(!world.ask(&notes, |client| client.active()));
+}
+
+#[test]
+fn a_window_of_an_app_in_the_making_says_so_however_its_program_names_it() {
+    let mut world = World::one_screen();
+    let desktopd = Desktopd::on(&mut world);
+    let program = world.program_as(app("org.example.notes.dev"));
+    shows(&mut world, &program, "Letter");
+    let installed = world.program_as(app("org.example.notes"));
+    shows(&mut world, &installed, "Letter");
+    let titles = |world: &mut World| {
+        let mut titles: Vec<_> =
+            desktopd.list(world).windows.iter().map(|window| window.title.clone()).collect();
+        titles.sort();
+        titles
+    };
+    assert_eq!(titles(&mut world), ["Letter", "Letter (developing)"]);
+    // A title with no room behind it for the word gives way to it.
+    let long: &'static str = "w".repeat(4000).leak();
+    world.ask(&program, move |client| client.title(long).unwrap());
+    world.settle();
+    let [other, own] = &titles(&mut world)[..] else { panic!("two windows") };
+    assert_eq!(other, "Letter");
+    assert!(own.ends_with("ww (developing)"), "{own}");
 }

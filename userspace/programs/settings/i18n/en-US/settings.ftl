@@ -198,6 +198,80 @@ button-nothing = Does nothing
 do-nothing = Do nothing
 shield-note = Rows under a shield are the same for everyone on this computer, so a change asks for an administrator's password.
 
+## For developers
+
+developers = For developers
+developers-words = developer mode sideload unsigned sdk signing key own apps folder
+dev-and = { $first } · { $then }
+# Two sentences, the second on a line of its own.
+dev-lines =
+    { $first }
+    { $then }
+
+dev-key = Your developer key
+dev-key-note = It signs the apps you make, so that people and this computer know an update is yours.
+dev-key-none = You have none yet. It signs the apps you make, so that people and this computer know an update is yours.
+dev-key-since = On this computer since { $day }
+dev-key-here = On this computer
+dev-no-copy = There is no copy of it. If this computer is lost, nobody gets your updates any more.
+dev-copy = Copy
+dev-copy-key = Copy the public key
+dev-copy-sdk = Copy the command
+dev-make-key = Make a key
+dev-save-copy = Save a copy...
+dev-use-another = Use another...
+dev-key-copied = The public key was copied
+dev-sdk-copied = The command was copied
+dev-key-made = Your developer key was made
+
+dev-copy-title = Save a copy of your key
+dev-copy-note = A password locks the copy, and nobody can open it without that. Keep the copy away from this computer.
+dev-password = Password
+dev-password-if-any = Password, if the file has one
+dev-again = The same again
+dev-unlike = The two are not the same
+dev-needs-password = A copy needs a password
+dev-save-it = Save the copy
+dev-copy-saved = The copy is in { $file }
+dev-use-title = Use another developer key
+dev-use-note = Apps that you published are updated only with the key that signed them. The key you have now is kept in the same folder.
+dev-use-note-first = It signs the apps you make from now on.
+dev-use-it = Use this key
+dev-key-used = This is your developer key now
+dev-file-unnamed = This file cannot be used, as its name is not text.
+
+dev-machines = Other computers whose apps run here as yours
+dev-machines-none = None. On another computer, `dukovo machine add` with this one's address adds it.
+dev-added-on = added on { $day }
+dev-added = added by you
+dev-folders-only = runs from folders only
+dev-remove-machine = What it runs here ends, and none of its apps starts here again until you add it. Their data stays.
+
+dev-apps = Apps you are developing
+dev-apps-none = None. `dukovo new` begins an app, and `dukovo run` in its folder shows it here.
+dev-folder-gone = Its folder { $folder } is gone
+dev-data = { $size } of its own data
+dev-network = may use the network
+dev-remove = Remove...
+dev-remove-named = Remove... { $name }
+dev-remove-question = Remove { $name }?
+dev-goes = Its own data ({ $size }) and your answers to its questions go.
+dev-goes-unmeasured = Its own data and your answers to its questions go.
+dev-stays = The folder { $folder } stays as it is, and `dukovo run` brings the app back.
+dev-folder-gone-full = Its folder { $folder } is gone already.
+dev-remove-it = Remove it
+dev-removed = { $name } was removed
+
+dev-this-computer = This computer
+dev-allowed-here = Developing apps here
+dev-allowed = Allowed for everyone
+dev-not-allowed = Not allowed
+dev-now-allowed = Apps run from their folders on this computer
+dev-now-not-allowed = No app starts from its folder on this computer any more
+dev-sdk = The SDK
+dev-sdk-here = SDK { $version }
+dev-sdk-none = Not on this computer. In a terminal:
+
 ## Taskbar
 
 taskbar = Taskbar

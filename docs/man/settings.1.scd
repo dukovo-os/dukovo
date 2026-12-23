@@ -93,6 +93,15 @@ to the row, which is lit for a moment.
 	button and an almost empty battery do. A change of those asks for an
 	administrator's password.
 
+*developers*
+	Your developer key, which signs the apps you make, with a copy of it
+	and with another in its place; the other computers whose apps run
+	here as yours; the apps that run from the folders you build them in,
+	each with how much data it has and how it is removed; and, for
+	everyone who uses the computer, whether apps run from folders at
+	all, which an administrator says. It says what *bundle*(1) says, and
+	does nothing that *bundle* does not.
+
 *wallpaper*
 	The picture behind the windows: one of the Dukovo pictures, one of
 	your own or a color, how it fits, with several screens one picture

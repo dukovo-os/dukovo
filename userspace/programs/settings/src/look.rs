@@ -547,6 +547,8 @@ pub(crate) enum Ground {
     Edge,
     /// A line under a row of a list.
     Line,
+    /// The amber of a row that warns, with a stripe where it starts.
+    Care,
 }
 
 impl Ground {
@@ -558,6 +560,9 @@ impl Ground {
 
 /// How far the light reaches past the row.
 const AROUND: f64 = 5.0;
+
+/// How wide the stripe of a row that warns is.
+const STRIPE: f64 = 3.0;
 
 impl<C: Commands> Widget<C> for Ground {
     type Element = Ground;
@@ -597,6 +602,18 @@ impl<C: Commands> Widget<C> for Ground {
             }
             // They are drawn over what is in the list.
             Ground::Edge | Ground::Line => {}
+            Ground::Care => {
+                painter.fill(&bounds, cx.color(Token::WarnSoft));
+                let start = match cx.direction() {
+                    Direction::RightToLeft => bounds.right() - STRIPE,
+                    _ => bounds.left(),
+                };
+                let stripe = Rect::new(
+                    Point::new(start, bounds.top()),
+                    Size::new(STRIPE, bounds.height()),
+                );
+                painter.fill(&stripe, cx.color(Token::Warn));
+            }
             Ground::Sunken => {
                 painter.fill(&RoundedRect::new(bounds, 2.0), cx.color(Token::Sunken));
                 let edge = RoundedRect::new(bounds.inset(0.5), 2.0);

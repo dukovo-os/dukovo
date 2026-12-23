@@ -260,8 +260,8 @@ its program ends, whatever is here.
 	(*Shut down or sign out*) and *"desktop"*.
 
 	*"app"*, the menu of an app in the Super menu and on its button of
-	the taskbar: *"open"*, *"run-as-administrator"*, *"tasks"* (all of
-	the app's own), *"pin-menu"*, *"pin-taskbar"*,
+	the taskbar: *"open"*, *"new-window"*, *"run-as-administrator"*,
+	*"tasks"* (all of the app's own), *"pin-menu"*, *"pin-taskbar"*,
 	*"start-at-sign-in"*, *"details"*, *"uninstall"*, *"change"*,
 	*"remove"* and *"close"*.
 

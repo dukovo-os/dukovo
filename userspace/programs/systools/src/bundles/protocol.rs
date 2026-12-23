@@ -212,6 +212,9 @@ pub enum Request {
     DevelopKeyAdd { key: PublicKey, from: String },
     /// Forgets an added key.
     DevelopKeyRemove { key: PublicKey },
+    /// Whether people run apps from their folders on this computer. An
+    /// administrator's.
+    DevelopAllow { on: bool },
 }
 
 /// How an app that authd starts came to be started.
@@ -573,6 +576,9 @@ impl Request {
             Request::DevelopKeyRemove { key } => {
                 format!("develop-key-remove\t{}\n", key.encoded())
             }
+            Request::DevelopAllow { on } => {
+                format!("develop-allow\t{}\n", if *on { "on" } else { "off" })
+            }
             Request::Launchers { uid, follow } => launchers::request(*uid, *follow),
             Request::LauncherIcon { id, file } => launchers::icon_request(id, file),
         }
@@ -744,6 +750,7 @@ impl Request {
             ["develop-key-remove", key] => {
                 Ok(Request::DevelopKeyRemove { key: PublicKey::decode(key)? })
             }
+            ["develop-allow", state] => Ok(Request::DevelopAllow { on: on(state)? }),
             ["launchers", uid] => Ok(Request::Launchers { uid: checked_uid(uid)?, follow: false }),
             ["launchers", uid, "follow"] => {
                 Ok(Request::Launchers { uid: checked_uid(uid)?, follow: true })
@@ -1825,6 +1832,7 @@ mod tests {
             Request::DevelopKeys,
             Request::DevelopKeyAdd { key: key(), from: "Alex's laptop".into() },
             Request::DevelopKeyRemove { key: key() },
+            Request::DevelopAllow { on: false },
             Request::Launchers { uid: 1000, follow: false },
             Request::Launchers { uid: 1000, follow: true },
             Request::LauncherIcon {

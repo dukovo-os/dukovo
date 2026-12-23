@@ -10,15 +10,16 @@
 //! A program's words are passed as a list, never through a shell. When a
 //! change does not take, the page says the program's own last line.
 
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
+use dukui::prelude::Secret;
 use dukui::{Text, t};
 
-/// The most bytes of a program's answer that are read: the settings and the
-/// clock's state are a few hundred.
-const HEARD_MOST: u64 = 64 * 1024;
+/// The most bytes of a program's answer that are read. The longest is the
+/// list of the installed apps, with half a kilobyte for each.
+const HEARD_MOST: u64 = 1024 * 1024;
 
 /// The most characters of why something was not done, as shown.
 const WHY_MOST: usize = 300;
@@ -29,6 +30,8 @@ const CLOSED: &str = "no password was typed";
 /// Where the programs and the kernel's files of the computer are.
 #[derive(Clone, Debug)]
 pub struct Computer {
+    /// bundle(1).
+    pub bundle: PathBuf,
     /// elevate(8).
     pub elevate: PathBuf,
     /// session(1).
@@ -56,6 +59,7 @@ impl Computer {
     #[must_use]
     pub fn of_the_system() -> Computer {
         Computer {
+            bundle: "/system/commands/bundle".into(),
             elevate: "/system/commands/elevate".into(),
             session: "/system/commands/session".into(),
             timedatectl: "/system/commands/timedatectl".into(),
@@ -74,6 +78,7 @@ impl Computer {
     pub fn below(folder: &Path) -> Computer {
         let at = |name: &str| folder.join("machine").join(name);
         Computer {
+            bundle: at("bundle"),
             elevate: at("elevate"),
             session: at("session"),
             timedatectl: at("timedatectl"),
@@ -116,11 +121,13 @@ fn heard(mut from: impl Read) -> io::Result<Vec<u8>> {
     Ok(heard)
 }
 
-fn started(program: &Path, words: &[String], answers: bool) -> io::Result<Child> {
+/// Starts `program`, which `types` something or not, for its answer or, if
+/// not `answers`, for why it fails.
+fn started(program: &Path, words: &[String], types: bool, answers: bool) -> io::Result<Child> {
     let pipe_or_null = |piped: bool| if piped { Stdio::piped() } else { Stdio::null() };
     Command::new(program)
         .args(words)
-        .stdin(Stdio::null())
+        .stdin(pipe_or_null(types))
         .stdout(pipe_or_null(answers))
         .stderr(pipe_or_null(!answers))
         .spawn()
@@ -134,7 +141,7 @@ fn started(program: &Path, words: &[String], answers: bool) -> io::Result<Child>
 pub fn ask(program: &Path, words: &[&str]) -> Result<String, Text> {
     let words: Vec<String> = words.iter().map(|&word| word.to_owned()).collect();
     let failed = |why: io::Error| t!("computer-silent", why = why.to_string());
-    let mut child = started(program, &words, true).map_err(failed)?;
+    let mut child = started(program, &words, false, true).map_err(failed)?;
     let said = child.stdout.take().map_or(Ok(Vec::new()), heard).map_err(failed)?;
     if !child.wait().map_err(failed)?.success() {
         let name = program.file_name().map(|name| name.to_string_lossy().into_owned());
@@ -148,24 +155,36 @@ pub fn ask(program: &Path, words: &[&str]) -> Result<String, Text> {
 /// up among the system's.
 #[must_use]
 pub fn as_administrator(elevate: &Path, words: &[String]) -> Outcome {
-    let failed = |why: io::Error| Outcome::Failed(t!("computer-silent", why = why.to_string()));
-    let mut child = match started(elevate, words, false) {
-        Ok(child) => child,
-        Err(err) => return failed(err),
-    };
-    let said = match child.stderr.take().map_or(Ok(Vec::new()), heard) {
-        Ok(said) => said,
-        Err(err) => return failed(err),
-    };
-    match child.wait() {
-        Ok(status) if status.success() => Outcome::Done,
-        Ok(_) => match why(&said) {
-            Some(line) if line.ends_with(CLOSED) => Outcome::Canceled,
-            Some(line) => Outcome::Failed(Text::data(&line)),
-            None => Outcome::Failed(t!("computer-refused")),
-        },
-        Err(err) => failed(err),
+    as_the_person(elevate, words, None)
+}
+
+/// Has `program` do `words` as the person. A password that it asks for is
+/// `typed` on its input, and stands never among the words, which any
+/// program can see.
+#[must_use]
+pub fn as_the_person(program: &Path, words: &[String], typed: Option<&Secret>) -> Outcome {
+    match came_of(program, words, typed) {
+        Ok(outcome) => outcome,
+        Err(why) => Outcome::Failed(t!("computer-silent", why = why.to_string())),
     }
+}
+
+fn came_of(program: &Path, words: &[String], typed: Option<&Secret>) -> io::Result<Outcome> {
+    let mut child = started(program, words, typed.is_some(), false)?;
+    if let (Some(typed), Some(mut input)) = (typed, child.stdin.take()) {
+        // A program that asked for nothing has closed its input.
+        let _ = input.write_all(typed.expose_secret().as_bytes());
+        let _ = input.write_all(b"\n");
+    }
+    let said = child.stderr.take().map_or(Ok(Vec::new()), heard)?;
+    if child.wait()?.success() {
+        return Ok(Outcome::Done);
+    }
+    Ok(match why(&said) {
+        Some(line) if line.ends_with(CLOSED) => Outcome::Canceled,
+        Some(line) => Outcome::Failed(Text::data(&line)),
+        None => Outcome::Failed(t!("computer-refused")),
+    })
 }
 
 #[cfg(test)]
@@ -208,6 +227,20 @@ pub(crate) mod tests {
         assert!(matches!(asked("exit 1"), Outcome::Failed(_)));
         let none = as_administrator(&folder.join("none"), &[]);
         assert!(matches!(none, Outcome::Failed(_)));
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_password_is_typed_and_is_no_word_of_the_program_s() {
+        let folder = folder("typed");
+        let (says, heard) = (folder.join("says"), folder.join("heard"));
+        program(&says, &format!("read -r line; echo \"$line|$*\" > '{}'", heard.display()));
+        let words = ["key".to_owned(), "copy".to_owned()];
+        assert_eq!(as_the_person(&says, &words, Some(&Secret::new("a b"))), Outcome::Done);
+        assert_eq!(fs::read_to_string(&heard).unwrap(), "a b|key copy\n");
+        // Without one the program has an input that is at its end.
+        assert_eq!(as_the_person(&says, &words, None), Outcome::Done);
+        assert_eq!(fs::read_to_string(&heard).unwrap(), "|key copy\n");
         fs::remove_dir_all(folder).unwrap();
     }
 

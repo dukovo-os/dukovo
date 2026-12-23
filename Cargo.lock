@@ -1698,6 +1698,7 @@ version = "1.0.0-alpha.1"
 dependencies = [
  "cosmic-text",
  "dukui-tokens",
+ "manifest",
  "radix-fbcon",
  "serde",
  "toml",
