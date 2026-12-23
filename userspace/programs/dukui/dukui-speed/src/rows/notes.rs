@@ -106,7 +106,7 @@ pub(super) fn set_to_type(stage: &mut Stage, args: &[&str]) -> Result<Step, Stri
     stage.find(second, "item", NEWEST)?;
     stage.bring_forward(second)?;
     stage.press("Ctrl+N")?;
-    stage.wait_for_text_field()?;
+    stage.wait_for_field(second, "Title")?;
     Ok(letters())
 }
 

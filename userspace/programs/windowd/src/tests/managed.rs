@@ -541,12 +541,13 @@ fn alt_tab_goes_through_the_windows_by_last_use_and_shows_one_that_was_minimized
     assert_eq!(world.front(), 7);
     let heard = world.heard(&programs[0], |heard| *heard == Heard::Keyboard(true));
     assert!(heard.contains(&Heard::Active(true)), "{heard:?}");
-    // The window that had the keyboard heard Alt and Shift go down and
-    // up, and nothing of Tab.
+    // The window that had the keyboard heard Alt and Shift go down, and
+    // nothing of Tab, nor of Alt let go: to it that would be Alt pressed
+    // alone, which opens a menu bar.
     let heard = world.heard(&programs[2], |heard| *heard == Heard::Keyboard(false));
     assert!(!heard.iter().any(|heard| key_but(heard, &[KEY_LEFTALT, KEY_LEFTSHIFT])), "{heard:?}");
     let alt_up = Heard::Key { code: u32::from(KEY_LEFTALT), pressed: false };
-    assert!(heard.contains(&alt_up), "{heard:?}");
+    assert!(!heard.contains(&alt_up), "{heard:?}");
 
     // Super and the down arrow minimize the window, and the one then
     // in front has the keyboard. Alt+Tab shows it again.
@@ -569,6 +570,35 @@ fn alt_tab_goes_through_the_windows_by_last_use_and_shows_one_that_was_minimized
     world.key(KEY_LEFTALT, false);
     world.settle();
     assert_eq!(world.front(), 8);
+}
+
+#[test]
+fn alt_let_go_after_a_key_of_windowds_is_told_as_the_keyboard_gone_and_back() {
+    let mut world = World::one_screen();
+    let program = world.program();
+    world.show(&program, SIZE, 7);
+    world.settle();
+    let alt = |pressed| Heard::Key { code: u32::from(KEY_LEFTALT), pressed };
+    let keys = |world: &mut World| {
+        world.settle();
+        let mut heard = world.told(&program);
+        heard.retain(|heard| matches!(heard, Heard::Key { .. } | Heard::Keyboard(_)));
+        heard
+    };
+    keys(&mut world);
+    // Alt alone is the window's, which may open its menu bar.
+    world.tap(KEY_LEFTALT);
+    assert_eq!(keys(&mut world), [alt(true), alt(false)]);
+    // Alt and Space open the window's menu, which Escape closes.
+    world.key(KEY_LEFTALT, true);
+    world.tap(KEY_SPACE);
+    world.tap(KEY_ESC);
+    assert_eq!(keys(&mut world), [alt(true)]);
+    world.key(KEY_LEFTALT, false);
+    assert_eq!(keys(&mut world), [Heard::Keyboard(false), Heard::Keyboard(true)]);
+    // The next Alt alone is one again.
+    world.tap(KEY_LEFTALT);
+    assert_eq!(keys(&mut world), [alt(true), alt(false)]);
 }
 
 #[test]

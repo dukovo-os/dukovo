@@ -10,6 +10,8 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use dukui_platform::Modifiers;
+
 use crate::access::{Action, Role};
 use crate::element::{Element, IntoElement};
 use crate::testing::TestApp;
@@ -284,6 +286,22 @@ fn f10_opens_the_first_menu_and_the_arrows_move_among_the_menus_and_items() {
     app.press("Escape");
     app.press("Escape");
     assert!(app.surfaces().is_empty());
+}
+
+#[test]
+fn alt_alone_opens_the_first_menu_and_with_another_modifier_held_none() {
+    let mut app = app();
+    app.hold_alt(true);
+    assert!(app.surfaces().is_empty(), "not before it is let go");
+    app.hold_alt(false);
+    assert_eq!(app.surfaces().len(), 1);
+    app.press("Escape");
+    let held = Modifiers::default();
+    for others in [Modifiers { control: true, ..held }, Modifiers { shift: true, ..held }] {
+        app.hold_alt_with(true, others);
+        app.hold_alt_with(false, others);
+        assert!(app.surfaces().is_empty(), "{others:?}");
+    }
 }
 
 #[test]

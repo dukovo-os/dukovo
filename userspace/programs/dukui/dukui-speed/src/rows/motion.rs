@@ -85,7 +85,8 @@ fn in_dialog(stage: &mut Stage, way: Way, report: &mut Report) -> Result<(), Str
     let window = open(stage, &[])?;
     let show = stage.find(window, "button", SHOW)?;
     stage.click(Button::Left, show)?;
-    stage.find(window, "button", DONE)?;
+    let dialog = stage.new_window(PROGRAM, &[window])?;
+    stage.find(dialog, "button", DONE)?;
     stage.put_pointer_away()?;
     moving(stage, way, report)
 }
