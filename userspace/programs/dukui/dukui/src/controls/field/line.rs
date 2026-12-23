@@ -277,6 +277,8 @@ pub struct Field<C, G, V> {
     focus: Option<(Act, Act)>,
     error: Option<Text>,
     suggestions: Option<Rc<dyn SuggestionSource>>,
+    /// Whether Tab writes a suggestion into the field.
+    tab_completes: bool,
     /// Where the app's code made it.
     made: MadeAt,
     _commands: PhantomData<fn() -> C>,
@@ -396,6 +398,7 @@ where
         focus: None,
         error: None,
         suggestions: None,
+        tab_completes: false,
         made: MadeAt::here(),
         _commands: PhantomData,
     }
@@ -472,9 +475,9 @@ impl<C, G: Commands, V: Value> Field<C, G, V> {
 
 impl<C, G: Commands> Field<C, G, String> {
     /// Lists the suggestions `method` makes for the text as the person
-    /// types it in a search field, under the field. Down and Up move
-    /// through them and Enter picks; Escape closes the list, and pressed
-    /// again clears the field.
+    /// types it in a search field or a plain one, under the field. Down and
+    /// Up move through them and Enter picks; Escape closes the list, and
+    /// pressed again clears a search field.
     ///
     /// `method` is a method of the component whose view holds the field,
     /// as `submenu(label, Self::items)` takes one. It is called with the
@@ -485,7 +488,7 @@ impl<C, G: Commands> Field<C, G, String> {
     ///
     /// # Panics
     ///
-    /// In a debug build, when the field is not a search field.
+    /// In a debug build, when the field is of another kind.
     #[must_use]
     pub fn suggestions<T, M>(mut self, method: M) -> Field<C, G, String>
     where
@@ -494,12 +497,21 @@ impl<C, G: Commands> Field<C, G, String> {
         C: 'static,
     {
         debug_assert!(
-            self.look == Look::Search,
-            "the field for {:?} is no search field, which `.suggestions(..)` is for: a combo \
-             field takes its method as an argument",
+            matches!(self.look, Look::Search | Look::Line),
+            "the field for {:?} is neither a search field nor a plain one, which \
+             `.suggestions(..)` is for: a combo field takes its method as an argument",
             self.command
         );
         self.suggestions = Some(source(method));
+        self
+    }
+
+    /// Has Tab write the suggestion that is lit, or the first one, into the
+    /// field and stay there, as a shell completes a path. With no list open
+    /// Tab goes on to the next control.
+    #[must_use]
+    pub fn tab_completes(mut self) -> Field<C, G, String> {
+        self.tab_completes = true;
         self
     }
 }
@@ -576,6 +588,7 @@ impl<C: Uses<G>, G: Commands + SetsValue<V>, V: Value> IntoElement<C> for Field<
             error: self.error,
             numbers: None,
             suggestions: self.suggestions,
+            tab_completes: self.tab_completes,
         };
         Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false).made(made)
     }
@@ -614,6 +627,8 @@ pub(crate) struct LineKind<V: Value> {
     pub(super) numbers: Option<Rc<dyn Numbers>>,
     /// The method that makes the suggestions the field lists.
     pub(super) suggestions: Option<Rc<dyn SuggestionSource>>,
+    /// Whether Tab writes a suggestion into the field.
+    pub(super) tab_completes: bool,
 }
 
 impl<V: Value> ElementKind for LineKind<V> {
@@ -670,6 +685,7 @@ impl LineKind<String> {
             error: refusal,
             numbers: None,
             suggestions: None,
+            tab_completes: false,
         }
     }
 }
@@ -1444,6 +1460,13 @@ impl<V: Value> LineWidget<V> {
                     self.clear_text(cx);
                     Handled::Yes
                 })
+            }
+            Key::Named(Named::Tab)
+                if plain && self.kind.tab_completes && suggesting.showing() =>
+            {
+                let text = suggesting.lit().or(suggesting.get(0)).map(|one| one.text.clone())?;
+                self.replace_text(cx, &text);
+                Some(Handled::Yes)
             }
             Key::Named(Named::Tab) => {
                 suggesting.close();
