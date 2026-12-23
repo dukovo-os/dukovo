@@ -66,14 +66,16 @@ machine = 43_636_302
 window = 42_873_957
 
 [rows.motion_dialog]
+why = "What the UI thread moves shows at every refresh of 60 a second, where it showed at every second one"
 [rows.motion_dialog.counted]
-machine = 76_678_626
-window = 76_113_305
+machine = 146_766_692
+window = 145_876_206
 
 [rows.motion_row]
+why = "What the UI thread moves shows at every refresh of 60 a second, where it showed at every second one"
 [rows.motion_row.counted]
-machine = 37_276_321
-window = 36_850_818
+machine = 75_462_142
+window = 74_655_738
 
 [rows.open_file]
 [rows.open_file.counted]
