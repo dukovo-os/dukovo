@@ -13,11 +13,12 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use disk::label::{self, Format};
-use file_work::drives::{Ask, Drive, Kind, List, MOST, PATH, Refused, State, User, Whose};
+use file_work::drives::{Ask, Drive, Kind, List, MOST, PATH, Refused, State, Whose};
 use settings_file::files::Files;
 use sysapi::dir::Dir;
 use sysapi::mounts::EVERYONE;
 
+use crate::eject::Unpulled;
 use crate::probe::{self, Filesystem};
 use crate::proc::{self, Mount};
 use crate::unlock::Locked;
@@ -307,13 +308,12 @@ pub(crate) fn shareable(drive: &Drive) -> Result<(&str, Mount), Refused> {
 /// Does what `person`, whose session is in front, asks of `drive`, which is
 /// the one that authd found by its name and, for [`Ask::Everyone`], had an
 /// administrator allow it of. authd does [`Ask::Unlock`] itself. `called`
-/// gives the name of the app that a process is of, if it is one's, and
-/// whether it has a window.
+/// gives the name of the app that a process is of, if it is one's.
 pub(crate) fn act(
     ask: &Ask,
     drive: &Drive,
     person: u32,
-    called: impl Fn(u64) -> Option<(String, bool)>,
+    called: impl Fn(u64) -> Option<String>,
 ) -> Result<(), Refused> {
     match ask {
         Ask::Rename { to, .. } => {
@@ -334,7 +334,17 @@ pub(crate) fn act(
                 Ok(if *everyone { Some(EVERYONE) } else { is_theirs.then_some(person) })
             })
         }
-        Ask::Unlock { .. } | Ask::Eject { .. } | Ask::Show { .. } => Err(Refused::NotAllowed),
+        Ask::Eject { .. } => {
+            if !drive.can_be_ejected() {
+                return Err(Refused::NotAllowed);
+            }
+            is_there(drive)?;
+            eject::whole(&drive.device, called).map_err(|why| match why {
+                Unpulled::Busy(users) => Refused::InUse(users),
+                Unpulled::Other(why) => Refused::Failed(why),
+            })
+        }
+        Ask::Unlock { .. } => Err(Refused::NotAllowed),
     }
 }
 
@@ -352,6 +362,12 @@ fn set_label(device: &str, label: &str) -> Result<(), Refused> {
     Err(Refused::Failed(said.lines().next().unwrap_or("label(1) failed").to_owned()))
 }
 
+/// Whether the device of `drive` is still that drive's, and not another
+/// one's that was plugged in since.
+fn is_there(drive: &Drive) -> Result<(), Refused> {
+    if volumed::number_of(&drive.device) == drive.number { Ok(()) } else { Err(Refused::Gone) }
+}
+
 /// Mounts `drive`, which is mounted as `mount` says, again after `between`,
 /// which says whose it is to be; it stays as it was if that fails. It has
 /// the place of the name it has then. Another drive that has its device by
@@ -359,62 +375,30 @@ fn set_label(device: &str, label: &str) -> Result<(), Refused> {
 fn again(
     drive: &Drive,
     mount: &Mount,
-    called: impl Fn(u64) -> Option<(String, bool)>,
+    called: impl Fn(u64) -> Option<String>,
     between: impl FnOnce() -> Result<Option<u32>, Refused>,
 ) -> Result<(), Refused> {
-    if volumed::number_of(&drive.device) != drive.number {
-        return Err(Refused::Gone);
-    }
+    is_there(drive)?;
     let place = df::mount_path(mount);
-    volumed::take_away(&place).map_err(|error| in_use(&error, &place, called))?;
+    volumed::take_away(&place).map_err(|error| in_use(&error, place, called))?;
     let done = between();
     let owner = *done.as_ref().unwrap_or(&mount.owner);
-    let (said, at) = volumed::mount_volume(&mount.source, |number| {
+    let mounted = volumed::mount_volume(&mount.source, |number| {
         owner.filter(|_| number == drive.number.as_deref())
     });
-    match at {
+    match mounted.at {
         Some(_) => done.map(drop),
-        None => Err(Refused::Failed(said)),
+        None => Err(Refused::Failed(mounted.said)),
     }
 }
 
 /// Why the volume at `place` cannot be unmounted, which `error` says.
-fn in_use(
-    error: &io::Error,
-    place: &Path,
-    called: impl Fn(u64) -> Option<(String, bool)>,
-) -> Refused {
+fn in_use(error: &io::Error, place: PathBuf, called: impl Fn(u64) -> Option<String>) -> Refused {
     let users = match error.raw_os_error() {
-        Some(libc::EBUSY) => users(place, called),
+        Some(libc::EBUSY) => eject::users(&[place], called),
         _ => Vec::new(),
     };
     if users.is_empty() { failed(error) } else { Refused::InUse(users) }
-}
-
-/// The programs that have something beneath `place` open, or work in a
-/// folder there. An app is named once, by a process that has a window if
-/// one has.
-fn users(place: &Path, called: impl Fn(u64) -> Option<(String, bool)>) -> Vec<User> {
-    let is_beneath = |path: Option<&PathBuf>| path.is_some_and(|path| path.starts_with(place));
-    let mut users: Vec<User> = Vec::new();
-    for process in proc::processes().unwrap_or_default() {
-        let folder = process.directory.map(PathBuf::from);
-        let holds = || {
-            let held = proc::files(process.number).unwrap_or_default();
-            held.into_iter().any(|held| is_beneath(held.path.map(PathBuf::from).as_ref()))
-        };
-        if !is_beneath(folder.as_ref()) && !holds() {
-            continue;
-        }
-        let (name, window) = called(process.number).unwrap_or((process.name, false));
-        let user = User { name, process: process.number as u32, window };
-        match users.iter_mut().find(|known| known.name == user.name) {
-            Some(known) if window && !known.window => *known = user,
-            Some(_) => {}
-            None => users.push(user),
-        }
-    }
-    users
 }
 
 /// Why a drive did not get its new name.
@@ -467,6 +451,7 @@ mod tests {
             read_only: false,
             label: None,
             owner,
+            unwritten: false,
         };
         Part { mount: Some(mount), ..part }
     }

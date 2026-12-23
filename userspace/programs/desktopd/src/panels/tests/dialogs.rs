@@ -60,7 +60,7 @@ fn ask_of_zed(stage: &mut Stage) {
     stage.menu();
     stage.app.type_text("zed");
     stage.app.click(Role::Button, "Uninstall...");
-    stage.app.window(1);
+    stage.app.window(2);
     stage.app.settle();
 }
 
@@ -91,7 +91,7 @@ fn slow_bundled(stage: &Stage) -> (mpsc::Receiver<String>, mpsc::Sender<&'static
 fn leaving() -> Stage {
     let mut stage = Stage::new(&[]);
     stage.key(ShellKeyKind::Leave, 0);
-    stage.app.window(1);
+    stage.app.window(2);
     stage
 }
 
@@ -102,7 +102,7 @@ fn shutting_down_asks_first() {
         || Stage::new(&[]),
         |stage| {
             stage.key(ShellKeyKind::Leave, 0);
-            stage.app.window(1);
+            stage.app.window(2);
         },
     );
 }
@@ -123,7 +123,7 @@ fn close_by(stage: &mut Stage, close: &str) {
     } else {
         stage.app.click(Role::Button, close);
     }
-    assert_eq!(stage.open(), 1, "{close}");
+    assert_eq!(stage.open(), 2, "{close}");
 }
 
 #[test]
@@ -157,10 +157,10 @@ fn enter_shuts_down_and_restart_restarts_by_asking_sessiond() {
                 stage.app.click(Role::MenuItem, line);
             }
         }
-        stage.app.window(1);
+        stage.app.window(2);
         stage.app.press("Enter");
         assert_eq!(request(&asked), word);
-        assert_eq!(stage.open(), 1);
+        assert_eq!(stage.open(), 2);
     }
 }
 
@@ -176,9 +176,15 @@ fn an_app_is_removed_only_once_its_windows_have_closed() {
     assert!(asked.try_iter().all(|line| line.starts_with("info\t")));
     stage.windows(Vec::new());
     assert_eq!(request(&asked), "remove\torg.example.zed\tme\tkeep-data\n");
-    assert_eq!(stage.open(), 1);
-    stage.app.window(0);
-    assert_eq!(stage.said(), "Zed was removed");
+    assert_eq!(stage.open(), 2);
+    // What a window says as it closes is said in one that is still there,
+    // the taskbar or the desktop.
+    let mut said = Vec::new();
+    for window in [0, 1] {
+        stage.app.window(window);
+        said.extend(stage.heard());
+    }
+    assert!(said.iter().any(|said| said == "Zed was removed"), "{said:?}");
 }
 
 #[test]
@@ -189,7 +195,7 @@ fn an_app_is_uninstalled_by_the_keyboard_alone() {
     stage.menu();
     stage.app.type_text("zed");
     stage.app.press("Shift+F10 End Enter");
-    stage.app.window(1);
+    stage.app.window(2);
     stage.app.press("Enter");
     assert_eq!(request(&asked), "remove\torg.example.zed\tme\tkeep-data\n");
 }
@@ -213,19 +219,24 @@ fn the_bundles_other_apps_are_named_and_all_are_unpinned_once_they_are_gone() {
         ..Launcher::default()
     };
     let other = app("org.example.zee/main", "Zee");
-    let mut stage = Stage::new(&[APP, "terminal", "org.example.zed/draw", "org.example.zee/main"]);
+    let pins = [APP, "terminal", "org.example.zed/draw", "org.example.zee/main"];
+    let settings =
+        serde_json::json!({"taskbar": {"pinned": pins}, "icons": {"items": [APP, "terminal"]}});
+    let mut stage = Stage::with(&settings.to_string());
     let _asked = bundled(&stage, "ok removed\n");
     stage.apps(vec![app(APP, "Zed"), app("org.example.zed/draw", "Draw"), other.clone()]);
     ask_of_zed(&mut stage);
     stage.app.expect(Role::Label, "This also removes Draw.");
     stage.app.click(Role::Button, "Uninstall");
-    assert_eq!(stage.open(), 1);
+    assert_eq!(stage.open(), 2);
     let pinned =
         |stage: &mut Stage| stage.settings()["taskbar"]["pinned"].as_array().unwrap().len();
     assert_eq!(pinned(&mut stage), 4, "bundled still lists it");
     stage.apps(vec![other]);
     let left = ["terminal", "org.example.zee/main"];
     assert_eq!(stage.settings()["taskbar"]["pinned"], serde_json::json!(left));
+    let icons = serde_json::json!([{"launcher": "terminal"}]);
+    assert_eq!(stage.settings()["icons"]["items"], icons, "its icon goes as its pins do");
 }
 
 #[test]
@@ -254,11 +265,11 @@ fn a_double_press_on_uninstall_asks_once_and_calls_nothing_off() {
     uninstalling(&mut stage, false);
     stage.app.double_click(Role::Button, "Uninstall");
     stage.app.press("Escape");
-    assert_eq!(stage.app.windows(), 2);
+    assert_eq!(stage.app.windows(), 3);
     stage.app.expect(Role::Label, "Removing it…");
     go_on.send("ok removed\n").unwrap();
     assert_eq!(request(&asked), "remove\torg.example.zed\tme\tkeep-data\n");
-    assert_eq!(stage.open(), 1);
+    assert_eq!(stage.open(), 2);
     assert!(asked.try_iter().all(|line| line.starts_with("info\t")));
 }
 

@@ -65,6 +65,8 @@ enum Later {
     Fails,
     /// By a `later` task that panics.
     Panics,
+    /// Nothing at all: the press is not to be dragged.
+    Nothing,
 }
 
 thread_local! {
@@ -103,6 +105,7 @@ impl Photos {
         let later = self.later;
         let data = match later {
             Later::No => DragData::text("sunset"),
+            Later::Nothing => return DragData::nothing(),
             Later::Made | Later::Fails | Later::Panics => {
                 DragData::later(&[DataKind::Text], move || {
                     made.fetch_add(1, Ordering::SeqCst);
@@ -196,6 +199,14 @@ fn a_drop_serves_the_data_once_to_the_target_alone_and_tells_the_source() {
     assert_eq!(data.place::<u64, ()>(), Place::End);
     assert_eq!(told(), [Some(DropOperation::Move)]);
     assert_eq!(app.drag_outcome(), Some(Some(DropOperation::Move)));
+}
+
+#[test]
+fn a_press_that_offers_nothing_never_becomes_a_drag() {
+    let mut app = TestApp::showing(Photos { later: Later::Nothing, ..Photos::default() });
+    app.drag(PHOTO, ALBUM);
+    assert_eq!(app.drag_outcome(), None);
+    assert!(sent().is_empty(), "nothing is dropped and nothing is done: {:?}", sent());
 }
 
 #[test]

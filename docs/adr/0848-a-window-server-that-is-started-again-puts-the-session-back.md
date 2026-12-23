@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 0848. A window server that is started again puts the session back
 
-- Status: Accepted
+- Status: Accepted; the file keeps each window's group too since [1216](1216-windows-snapped-side-by-side-are-a-group-in-six-layouts.md)
 - Date: 2026-11-28
 
 ## Context

@@ -38,7 +38,7 @@ use super::file_service::words::{NAME_MAX, clean, quoted, size};
 use super::helper::{AUTHD, Helper};
 use super::keyring::Keyring;
 use super::yes::{NotYet, Tries};
-use super::{Authd, Files, Peer, Prompting, administrator};
+use super::{Authd, Files, Peer, Prompting, administrator, desktop};
 use crate::args::{Arg, Args};
 use crate::unlock::{Locked, Takes, Wrong};
 use crate::util::{self, Fail};
@@ -337,7 +337,7 @@ impl Authd {
             Ask::Everyone { ref name, everyone } => {
                 self.everyone(i, files, (asked, name, everyone), typed, session, peer, now)
             }
-            Ask::Eject { ref name } | Ask::Rename { ref name, .. } | Ask::Show { ref name, .. } => {
+            Ask::Eject { ref name } | Ask::Rename { ref name, .. } => {
                 Some(match drives::drive(name, person.uid) {
                     Ok(drive) => self.does(i, &drive, asked, person, now),
                     Err(refused) => (no(&refused), now),
@@ -583,10 +583,11 @@ pub(super) fn does(args: &mut Args) -> Result<i32, Fail> {
         return Err(util::fail(format!("{uid} asks for {asked} of {of}: this is for authd alone")));
     };
     let link = link()?;
-    let answer = match drives::act(&ask, &drive, uid, |_| None) {
-        Ok(()) => Answer::Done(String::new()),
-        Err(refused) => no(&refused),
-    };
+    let done = drives::act(&ask, &drive, uid, |process| desktop::app_of(process, uid));
+    if let (Ok(()), Ask::Eject { name }) = (&done, &ask) {
+        desktop::tell_of_eject(name, &Ok(()), uid);
+    }
+    let answer = done.map_or_else(|refused| no(&refused), |()| Answer::Done(String::new()));
     // The program that asked may be gone, and nobody else is to be told.
     let _ = (&link).write_all(answer.encode().as_bytes());
     let _ = link.shutdown(Shutdown::Both);

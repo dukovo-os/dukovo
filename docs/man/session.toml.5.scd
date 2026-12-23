@@ -42,6 +42,11 @@ theirs with their password.
 	Where a person is signed in, the rules of *sessiond*(8), *THE POWER
 	BUTTON*, still apply.
 
+*power-mode =* *"anyone"* | *"administrators"*
+	Who may change the power mode from the desktop: whoever is in front,
+	or an administrator alone (*sessiond*(8), *power-mode*). *"anyone"*
+	as built.
+
 *lock-after-most =* _seconds_
 	The longest a session may stay without input before it locks,
 	whatever the person set in *session.lock_after* (*windowd.json*(5)).

@@ -416,7 +416,7 @@ pub(crate) fn shortcut_parts(shortcut: &str) -> Option<Vec<ShortcutPart>> {
 
 /// `shortcut` with each modifier by its whole name, as the screen reader
 /// says it (`Control+Up`).
-fn spoken(shortcut: &str) -> Option<String> {
+pub(crate) fn spoken(shortcut: &str) -> Option<String> {
     let parts = shortcut_parts(shortcut)?;
     Some(parts.iter().map(ShortcutPart::spoken).collect::<Vec<_>>().join("+"))
 }

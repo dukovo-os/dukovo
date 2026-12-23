@@ -126,6 +126,12 @@ pub const LIST: &[Permission] = &[
     ),
     defined("start-at-login", "Start when you sign in", AtInstall, Nothing),
     defined("notifications", "Show notifications", Always, Nothing),
+    defined(
+        "notifications.critical",
+        "Show urgent notifications that come through do not disturb",
+        AtInstall,
+        Nothing,
+    ),
     defined("display", "Show windows", AtInstall, Nothing),
     defined("clipboard.read", "Read the clipboard while not in front", FirstUse, Nothing),
     defined("processes.debug", "Trace or debug your other programs", Warning, Nothing),

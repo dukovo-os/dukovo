@@ -16,6 +16,9 @@ use crate::look::Dress;
 use crate::picture::{On, Picture};
 use crate::scene::Over;
 
+/// What the tip of the pin of a window that is kept on top says.
+pub const KEPT: &str = "Kept on top";
+
 /// What a click on `button` does to a window of `shape`, as a tip
 /// says it.
 pub const fn name(button: Button, shape: Shape) -> &'static str {

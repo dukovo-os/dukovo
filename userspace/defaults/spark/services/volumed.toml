@@ -19,11 +19,12 @@ restart = "always"
 # What it holds beyond what every service reads (service.toml(5)): the
 # disks, as they come and go, to mount and unmount them and to read what
 # each holds, and nothing else of /devices (ADR 0473);
-# /system/live/disk, where it keeps the links of /devices/disk;
-# sessiond's live folder, where it learns who is at the screen, whose a
-# USB drive becomes (ADR 1223); and /volumes, where it mounts them.
+# /system/live/disk, where it keeps the links of /devices/disk; sessiond's
+# live folder, where it learns who is at the screen, whose a USB drive
+# becomes (ADR 1223); for the desktop, notifyd(8)'s socket (ADR 1209); and
+# /volumes, where it mounts them.
 [permissions]
 files.disks = "read-write"
-files.read = ["/system/live/sessiond"]
+files.read = ["/system/live/notify", "/system/live/sessiond"]
 files.read-write = ["/system/live/disk"]
 files.mount = ["/volumes"]

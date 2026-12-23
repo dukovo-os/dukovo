@@ -203,7 +203,17 @@ impl WindowHost {
             let dispatched = self.tree.deliver_to_serial(entered, &Event::Focus(true));
             self.send(app, &dispatched.sent);
         }
+        self.tell_focus_within(app);
         self.apply_mods(app, false);
+    }
+
+    /// Tells the widgets that overhear whether the keyboard is in them: in
+    /// none while it is in another app's window, and in all while a menu or
+    /// a dialog of the window's is open.
+    pub(super) fn tell_focus_within<P: Platform>(&mut self, app: &mut Common<P>) {
+        let keyboard = self.may_have_keyboard() && !self.surfaces.keyboard_away();
+        let dispatched = self.tree.tell_focus_within(keyboard, self.surfaces.takes_input());
+        self.send(app, &dispatched.sent);
     }
 
     /// The surface `window` closed: what it was told of a field went with

@@ -53,6 +53,7 @@ pub(crate) fn draft_field(draft: Draft) -> Rc<Node> {
         max_length: None,
         submit: None,
         cancel: None,
+        selected: false,
         focus: None,
         error: refusal,
         numbers: None,

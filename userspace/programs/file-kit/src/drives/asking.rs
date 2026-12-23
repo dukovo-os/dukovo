@@ -132,7 +132,7 @@ mod tests {
         let (result, request) = asked("ok\n", &eject);
         assert_eq!(result, Ok(()));
         assert_eq!(request, b"drives\0{\"eject\":{\"name\":\"SANDISK\"}}\0");
-        let answer = "no {\"in-use\":[{\"name\":\"Terminal\",\"process\":4,\"window\":true}]}\n";
+        let answer = "no {\"in-use\":[{\"name\":\"Terminal\",\"process\":4}]}\n";
         let (result, _) = asked(answer, &eject);
         let words = said(&refused(&result.unwrap_err(), drive()));
         assert_eq!(words, "Terminal is using SANDISK");
@@ -144,7 +144,7 @@ mod tests {
 
     #[test]
     fn every_reason_has_words_of_its_own() {
-        let user = |name: &str| User { name: name.into(), process: 1, window: false };
+        let user = |name: &str| User { name: name.into(), process: 1 };
         let reasons = [
             Refused::InUse(vec![user("a"), user("b")]),
             Refused::InUse(vec![user("a"), user("b"), user("c")]),

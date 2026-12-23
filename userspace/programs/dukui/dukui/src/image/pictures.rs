@@ -265,6 +265,11 @@ impl Pictures {
         Pictures { bundle, state: RefCell::new(state), answers, sender, waker: RefCell::new(None) }
     }
 
+    /// The folder of the app's bundle, if it runs from one.
+    pub(crate) fn bundle(&self) -> Option<PathBuf> {
+        self.bundle.clone()
+    }
+
     /// Wakes `waker`'s loop when a picture arrives.
     pub(crate) fn attach(&self, waker: Waker) {
         *self.waker.borrow_mut() = Some(waker);
@@ -823,7 +828,7 @@ fn decode(
 }
 
 /// Reads the bundle picture `name` from `bundle`'s `images` folder.
-fn asset_reader(bundle: Option<PathBuf>, name: Arc<str>) -> Reader {
+pub(crate) fn asset_reader(bundle: Option<PathBuf>, name: Arc<str>) -> Reader {
     Box::new(move || {
         let folder = bundle.ok_or(Failure::Missing)?.join("images");
         // A name is a file's, never a path out of the folder.

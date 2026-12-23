@@ -1,0 +1,19 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# What waits to be updated, and as tasks what the buttons of the Updates
+# notification ask for, which the desktop starts as the administrator
+# (launchers(5), update(8)).
+id = "updates"
+name = "Updates"
+summary = "See the updates that wait"
+program = "/system/commands/update"
+icon = "icons/updates.svg"
+keywords = ["upgrade", "version", "release"]
+tasks = [
+    { id = "restart", name = "Update and restart", arguments = ["apply", "--restart", "--tell"] },
+    { id = "tonight", name = "Update tonight", arguments = ["apply", "--tonight", "--tell"] },
+    { id = "apps", name = "Update the apps", arguments = ["apply", "--only", "apps", "--tell"] },
+]
+terminal = true
+listed = false

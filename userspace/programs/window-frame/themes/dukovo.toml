@@ -206,7 +206,6 @@ close = { stops = ["#8E84B0", "#6A5F92", "#4B4170", "#5F5488"], ring = "#A39AC2"
 fill = { top = "#1E3A5B", bottom = "#172E4A" }
 line = "#3A5677"
 rule = "#3A5677"
-menu-width = 330
 list-width = 480
 radius = 5
 padding = 5
@@ -232,6 +231,14 @@ shadow-rows = 0
 shadow = "#00000000"
 target = "#2C4A6E"
 target-line = "#3A5677"
+
+# The zones in the pictures of the layouts.
+[panel.zone]
+plate = "#1C2D48"
+fill = { top = "#9FA5B1", bottom = "#6A7688" }
+line = "#CCD0D6"
+lit = { top = "#7BBFFF", bottom = "#3E8EE6" }
+lit-line = "#BFE0FF"
 
 # A notification, and the notice that a password is asked for.
 [banner]
@@ -746,6 +753,13 @@ chosen-key = "#4E5966"
 target = "#E3EBF5"
 target-line = "#7F93AE"
 
+[light.panel.zone]
+plate = "#E3EBF5"
+fill = { top = "#C3CFDD", bottom = "#A3B3C6" }
+line = "#7F93AE"
+lit = { top = "#7BBFFF", bottom = "#3E8EE6" }
+lit-line = "#2870C0"
+
 [light.banner]
 shadow = "#00000029"
 outline = "#5F7391"
@@ -1031,6 +1045,13 @@ chosen-words = "#000000"
 chosen-key = "#000000"
 target = "#000000"
 target-line = "#FFFFFF"
+
+[high-contrast.panel.zone]
+plate = "#000000"
+fill = { top = "#000000", bottom = "#000000" }
+line = "#FFFFFF"
+lit = { top = "#FFD166", bottom = "#FFD166" }
+lit-line = "#FFD166"
 
 [high-contrast.banner]
 shadow-rows = 0

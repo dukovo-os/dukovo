@@ -52,7 +52,7 @@ use crate::access::{Listener, WHOLE_MOST};
 use crate::clipboard::Memory;
 use crate::ledger::{Choice, Ledger, MOST, Shape};
 use crate::present::{Canvas, Commit, Held, LARGEST, PIXEL, Presenter};
-use crate::shell::{PanelPlace, ShellRequest};
+use crate::shell::{PanelPlace, Pictured, ShellRequest};
 use crate::{
     Area, BarRoom, Claim, Clipboard, CursorShape, DropEffect, Event, Frame, FrameAct, FrameState,
     Hints, Interest, Limits, OverFrame, Placement, Platform, PlatformError, Rect, Role, Shortcut,
@@ -109,6 +109,9 @@ struct Screenless {
     shares_bar: bool,
     bar_rows: u32,
     over: OverFrame,
+    /// What its taskbar button was told.
+    progress: Option<f64>,
+    attention: bool,
 }
 
 /// A window's frames as the screen has them.
@@ -239,6 +242,8 @@ pub struct Headless {
     screen: Arc<Mutex<Screen>>,
     /// A render thread took the presenter.
     taken: bool,
+    /// The count the taskbar was told of last.
+    badge: u32,
     scale: f64,
     next_window: u32,
     clipboard: Arc<Memory>,
@@ -321,6 +326,7 @@ impl Headless {
             events: VecDeque::new(),
             screen: Arc::default(),
             taken: false,
+            badge: 0,
             scale,
             next_window: 1,
             clipboard: Arc::default(),
@@ -677,6 +683,19 @@ impl Headless {
         self.configure(window, size);
     }
 
+    /// What the taskbar was told of the window: how far something in it
+    /// is, and whether it asks for the person.
+    pub fn on_taskbar(&self, window: WindowId) -> (Option<f64>, bool) {
+        self.windows
+            .get(&window)
+            .map_or((None, false), |screenless| (screenless.progress, screenless.attention))
+    }
+
+    /// The count the taskbar was told of last.
+    pub fn badge(&self) -> u32 {
+        self.badge
+    }
+
     /// Whether the window fills the screen.
     pub fn is_full_screen(&self, window: WindowId) -> bool {
         self.windows.get(&window).is_some_and(|screenless| screenless.before_full.is_some())
@@ -816,6 +835,8 @@ impl Platform for Headless {
             shares_bar: false,
             bar_rows: 0,
             over: OverFrame::default(),
+            progress: None,
+            attention: false,
         };
         self.windows.insert(window, screenless);
         locked(&self.screen).windows.insert(window, Glass::default());
@@ -911,6 +932,21 @@ impl Platform for Headless {
     fn act_on_frame(&mut self, window: WindowId, act: FrameAct) -> Result<(), PlatformError> {
         self.toplevel_mut(window)?;
         self.frame_acts.push((window, act));
+        Ok(())
+    }
+
+    fn set_progress(&mut self, window: WindowId, done: Option<f64>) -> Result<(), PlatformError> {
+        self.toplevel_mut(window)?.progress = done;
+        Ok(())
+    }
+
+    fn set_badge(&mut self, count: u32) -> Result<(), PlatformError> {
+        self.badge = count;
+        Ok(())
+    }
+
+    fn request_attention(&mut self, window: WindowId) -> Result<(), PlatformError> {
+        self.toplevel_mut(window)?.attention = true;
         Ok(())
     }
 
@@ -1019,6 +1055,14 @@ impl Platform for Headless {
         self.spots.insert(window, *spots);
         self.spots_told += 1;
         Ok(())
+    }
+
+    fn set_pictures(
+        &mut self,
+        window: WindowId,
+        pictures: &[Pictured],
+    ) -> Result<(), PlatformError> {
+        self.put_pictures(window, pictures)
     }
 
     fn propose_shortcut(

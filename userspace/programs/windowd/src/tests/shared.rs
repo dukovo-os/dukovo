@@ -5,10 +5,11 @@
 //! say in it, and a program that asks who decorates its window.
 
 use input::abi::{BTN_LEFT, KEY_ENTER, KEY_LEFTALT, KEY_SPACE, KEY_UP};
-use window_frame::panel::{Entry, Mark};
+use window_frame::panel::Entry;
 use window_frame::{Bar, Layout, Rect, Shape, Theme};
 use window_test::{BarSaid, Client, Decoration, Heard, Mode, Open, Scheme, ToneSaid};
 
+use super::window_menu::menu_of;
 use super::{PATIENCE, Program, World, framed, look};
 use crate::look::Places;
 use crate::screens::BACKGROUND;
@@ -31,9 +32,6 @@ const REGION: (i32, i32, i32, i32) = (40, 4, 200, 28);
 /// The application the test program says its windows are of.
 const APP: &str = "org.dukovo.window-test";
 
-/// How wide the window menu is.
-const MENU_WIDTH: i32 = 330;
-
 /// The frame of a window whose surface is `size`, with a title bar
 /// that is `bar`'s and the program's `region` of it.
 fn layout_of(size: (u32, u32), shape: Shape, bar: Bar, region: Option<Rect>) -> Layout {
@@ -49,21 +47,9 @@ fn shared(size: (u32, u32), shape: Shape) -> Layout {
 
 /// The window menu's lines for a window that shares its bar or may,
 /// with the line for the full bar ticked or not.
-fn menu(full: bool) -> [Entry<'static>; 10] {
-    let line = |words, key, mark, off| Entry::Line { words, key, mark, off };
-    let mark = if full { Mark::Tick } else { Mark::None };
-    [
-        line("Restore", "", Mark::None, true),
-        line("Move", "", Mark::None, false),
-        line("Size", "", Mark::None, false),
-        line("Minimize", "", Mark::None, false),
-        line("Maximize", "", Mark::None, false),
-        line("Keep Above", "", Mark::None, false),
-        Entry::Gap,
-        line("Full title bar for this app", "", mark, false),
-        Entry::Gap,
-        line("Close", "Alt+F4", Mark::None, false),
-    ]
+fn menu(full: bool) -> Vec<Entry<'static>> {
+    let on: &[&str] = if full { &["Full title bar for this app"] } else { &[] };
+    menu_of(&["Restore"], on, true)
 }
 
 impl World {
@@ -86,10 +72,11 @@ impl World {
     /// front, by the keys.
     pub(super) fn choose_full_bar(&mut self) {
         self.chord(KEY_LEFTALT, KEY_SPACE);
-        // Up from no line is the last, Close; the one above it is the
-        // bar's.
-        self.tap(KEY_UP);
-        self.tap(KEY_UP);
+        // Up from no line is the last, Close; above it are the picture's
+        // and the bar's.
+        for _ in 0..3 {
+            self.tap(KEY_UP);
+        }
         self.tap(KEY_ENTER);
         self.settle();
     }
@@ -396,11 +383,12 @@ fn the_person_gives_an_application_the_full_bar_from_the_window_menu_and_takes_i
     world.chord(KEY_LEFTALT, KEY_SPACE);
     world.settle();
     let under_bar = (corner.0, corner.1 + 36);
-    world.shows_panel(MENU_WIDTH, &menu(false), None, under_bar);
-    world.tap(KEY_UP);
-    world.tap(KEY_UP);
+    world.shows_menu(&menu(false), None, under_bar);
+    for _ in 0..3 {
+        world.tap(KEY_UP);
+    }
     world.settle();
-    world.shows_panel(MENU_WIDTH, &menu(false), Some(7), under_bar);
+    world.shows_menu(&menu(false), Some(12), under_bar);
     world.tap(KEY_ENTER);
     world.settle();
     // Chosen, the program is told the bar is windowd's whole, and
@@ -416,9 +404,10 @@ fn the_person_gives_an_application_the_full_bar_from_the_window_menu_and_takes_i
     // application share.
     world.chord(KEY_LEFTALT, KEY_SPACE);
     world.settle();
-    world.shows_panel(MENU_WIDTH, &menu(true), None, under_bar);
-    world.tap(KEY_UP);
-    world.tap(KEY_UP);
+    world.shows_menu(&menu(true), None, under_bar);
+    for _ in 0..3 {
+        world.tap(KEY_UP);
+    }
     world.tap(KEY_ENTER);
     world.settle();
     assert_eq!(world.ask(&program, |client| client.bar().unwrap()), Some(SHARED_BAR));

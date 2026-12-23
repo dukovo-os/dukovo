@@ -44,7 +44,7 @@ use crate::controls::look::{
     spoken_shortcut, two_stops,
 };
 use crate::controls::menu::{
-    Check, Entry, MenuArg, MenuSource, Spec, bar_menu_button, flat_menu_button,
+    Check, Entry, Mark, MenuArg, MenuSource, Spec, bar_menu_button, flat_menu_button,
 };
 use crate::element::{Element, ElementKind, IntoElement, Kind, MadeAt};
 use crate::i18n::Translations;
@@ -191,7 +191,7 @@ fn slot_of(spec: Spec, shows: Shows) -> Option<Slot> {
             ));
             None
         }
-        Spec::Group { .. } | Spec::Details { .. } => {
+        Spec::Group { .. } | Spec::Heading(_) | Spec::Details { .. } => {
             log::bug(format_args!(
                 "a command bar holds `item(..)`, `check_item(..)`, `radio_items(..)`, \
                  `submenu(..)` and separators, not a standard menu"
@@ -307,9 +307,14 @@ impl Known {
                     false,
                 )
             }
-            Spec::Submenu { label, icon, .. } | Spec::Lazy { label, icon, .. } => {
+            Spec::Submenu { label, mark, .. } | Spec::Lazy { label, mark, .. } => {
+                // A button has no place for a picture; it shows in More.
+                let icon = match mark {
+                    Some(Mark::Icon(name)) => Some(*name),
+                    Some(Mark::Picture(_)) | None => None,
+                };
                 MenuArg::of_submenu(&self.spec).map_or_else(Element::empty, |menu| {
-                    bar_menu_button(label.clone(), *icon, bare, menu).into_element()
+                    bar_menu_button(label.clone(), icon, bare, menu).into_element()
                 })
             }
             _ => Element::new(Kind::Widget(Rc::new(DividerKind)), Vec::new(), false),

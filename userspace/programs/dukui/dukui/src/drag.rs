@@ -88,6 +88,14 @@ impl DragData {
         }
     }
 
+    /// Nothing: a press that would carry it never becomes a drag. A
+    /// `.drag` method gives it for a press on a part that is not to be
+    /// dragged, as the empty ground of something that has things on it.
+    #[must_use]
+    pub fn nothing() -> DragData {
+        DragData::of(None)
+    }
+
     /// Plain text.
     #[must_use]
     pub fn text(text: impl Into<String>) -> DragData {
@@ -627,6 +635,9 @@ pub(crate) struct Dragging {
     pub(crate) spring: Option<SpringSpec>,
     /// What is said under what is dragged of a drop here.
     pub(crate) words: Option<Rc<dyn WordsSource>>,
+    /// Whether only a press that moves more to a side than up or down
+    /// starts the drag.
+    pub(crate) sideways: bool,
 }
 
 /// The command `.spring_loaded`'s `make` builds.

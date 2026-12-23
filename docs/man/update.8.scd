@@ -10,7 +10,7 @@ update - see, take, hold back and undo every update: the system, its firmware se
 # SYNOPSIS
 
 *update* [*check*] [*--json*]++
-*update apply* [*--only* _part_] [*--yes*]++
+*update apply* [*--only* _part_ | *--restart* | *--tonight*] [*--yes*] [*--tell*]++
 *update undo* _item_ [*--settings-from-before* | *--keep-settings*]++
 *update hold* _item_ [*--why* _text_]++
 *update unhold* _item_++
@@ -51,13 +51,28 @@ that the update server offers.
 	caller's own */tmp*, and keeps nothing, so it never changes what the
 	system trusts. With *--json*, one document says it all; see *JSON*.
 
-*apply* [*--only* _part_] [*--yes*]
+*apply* [*--only* _part_ | *--restart* | *--tonight*] [*--yes*] [*--tell*]
 	Stages the system update into the spare slot, to start at the
 	next restart, which the owner picks; or, when no system update
 	waits, the firmware set. The two share the spare slot, so a new
 	firmware set waits until a new system has proved itself. Then it
 	updates the apps installed for everyone, asking first unless
 	*--yes* is given. An administrator's, through *elevate*(8).
+
+	With *--restart*, the computer then restarts into what is staged. In
+	a session at the screens it restarts as the desktop does it: apps
+	are asked to save first. From a console or over SSH it restarts as
+	with *reboot*(8). With *--tonight*, the apps update in tonight's window, which *bundle
+	update --tonight* has (*bundle*(1)), and *updated*(8) restarts into the
+	system or firmware update at the window's end, 03:00 or the
+	*restart* time of *updates.toml*(5). A computer that sleeps then does
+	so the next night, and one restarted before has the update already.
+	Nothing restarts when nothing is staged. With *--tell*, a
+	notification tells the person when it did not go well.
+
+	The buttons of the notification from "Updates" (*updated*(8)) ask
+	for these, through the tasks of the launcher _updates_
+	(*launchers*(5)).
 
 	With *--only*, it does that part alone and nothing else. *system*
 	stages the system update, and says that none waits when none
@@ -523,6 +538,9 @@ _/system/settings/sysupdate/updates.toml_
 _/system/settings/sysupdate/health.toml_
 	What a new version of the system must do to prove itself
 	(*health.toml*(5)), which *checks* reads and changes.
+
+_/system/live/sysupdate/restart-tonight_
+	When *--tonight* was asked, until the computer restarts.
 
 _/system/state/sysupdate/last-check.json_
 	The last check that ran as root, one line, which *last* reads.

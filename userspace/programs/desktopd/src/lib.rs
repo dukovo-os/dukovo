@@ -12,8 +12,11 @@
 //! Over those are the models of the panels, which say what a panel shows
 //! and take what was pressed: the taskbar's buttons ([`taskbar`]), the
 //! Super menu ([`super_menu`]), the right-press menus ([`menus`]), what is
-//! asked of the sign-in service ([`session`]) and the notice of the first
-//! time ([`first_time`]). None of these draws a widget or opens a window.
+//! asked of the sign-in service ([`session`]), the notice of the first
+//! time ([`first_time`]), the icons on the desktop ([`desktop_icons`]) and
+//! the views over the windows ([`views`]): Alt+Tab ([`switcher`]), Spread
+//! ([`spread`]) and the desktops' overview ([`overview`]), whose names
+//! [`desktops`] keeps. None of these draws a widget or opens a window.
 //! Where a file or a socket is, the caller says: the system's places are
 //! constants beside what reads them.
 //!
@@ -27,23 +30,32 @@
 
 pub mod apps;
 pub mod desk;
+pub mod desktop_icons;
+pub mod desktops;
 pub mod first_time;
 pub mod icons;
 pub mod log;
 pub mod look;
 pub mod machine;
 pub mod menus;
+pub mod notes;
+pub mod overview;
 pub mod panels;
 pub mod person;
 pub mod pictures;
 pub mod preferences;
+pub mod previews;
+pub mod quick;
 pub mod search;
 pub mod session;
+pub mod spread;
 mod store;
 pub mod super_menu;
+pub mod switcher;
 pub mod taskbar;
 pub mod text;
 pub mod usage;
+pub mod views;
 pub mod wallpaper;
 
 #[cfg(test)]

@@ -13,19 +13,24 @@
 //! are black with a white line, as the frames of the windows are.
 
 mod ground;
+mod held;
 mod marks;
+mod on_button;
 mod plate;
 mod strokes;
+mod wheel;
 mod words;
 
 use dukui::layout::{Point, Rect};
 use dukui::style::{Color, Gradient};
 
 pub use ground::{Ground, ground};
-pub use marks::{arrow, cross};
+pub use held::{Watch, held};
+pub use marks::{Way, arrow, cross, dot, small_cross};
 pub use plate::{AppFace, Face, Plate, mark, plate};
 pub use strokes::{Stroke, strokes};
-pub use words::{Words, heading, link, small_heading, words};
+pub use wheel::wheel;
+pub use words::{Words, aside, heading, link, name, on_accent, small_heading, words};
 
 /// White that lets all but `share` of what is under it through.
 fn white(share: f32) -> Color {

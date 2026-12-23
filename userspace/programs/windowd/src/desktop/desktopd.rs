@@ -2,24 +2,42 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! What the desktop does with desktopd(8): the keys that go to it, what it
-//! is told of the windows, and what the session asks of it
+//! is told of the windows, whether the notifications are its to show, and
+//! what the session asks of it
 //! ([`crate::shell_protocol`]).
 
+use std::io::{self, Write};
+use std::os::fd::OwnedFd;
+use std::path::Path;
+
+use notifications::{ROOT, Request, SOCKET};
 use smithay::backend::renderer::Bind;
 use smithay::backend::renderer::pixman::PixmanRenderer;
 use smithay::output::Output;
 use smithay::reexports::wayland_server::backend::{ClientId, ObjectId};
 use smithay::utils::SERIAL_COUNTER;
 use sysapi::time::monotonic_ns;
-use window_protocols::shell::Key;
+use sysapi::{net, process};
+use window_protocols::shell::{Key, Phase};
 
+use super::driving::is_view;
 use super::{Desktop, own_notice};
 use crate::clients::Serves;
 use crate::desktop_program::{HUNG_NS, STARTS_WITHIN_NS};
-use crate::keys::Ask;
 use crate::link::Link;
+use crate::screen_link::{Says, ScreenLink};
+use crate::shell_protocol::keys::Own;
 use crate::shell_protocol::launch::Start;
 use crate::shell_protocol::windows;
+
+/// A connection to the notifyd at `socket` for root's desktop that is no
+/// session's.
+fn of_root(socket: &Path) -> io::Result<OwnedFd> {
+    let mut stream = net::connect_now(socket)?;
+    let desktop = Request::Desktop { account: ROOT, session: 0 };
+    stream.write_all((serde_json::to_string(&desktop)? + "\n").as_bytes())?;
+    Ok(stream.into())
+}
 
 impl<L: Link> Desktop<L>
 where
@@ -27,7 +45,7 @@ where
 {
     /// The screen a key is for: the one with the window the person works
     /// in, or with the pointer.
-    fn key_screen(&self) -> Option<&Output> {
+    pub(super) fn key_screen(&self) -> Option<&Output> {
         let windows = &self.shell.windows;
         let works_on = self.shell.active().and_then(|window| windows.main_screen(window));
         let pointed = || windows.space.output_under(self.shell.pointer_at()).next();
@@ -44,23 +62,28 @@ where
     }
 
     /// Sends desktopd the `key` pressed at `now_ns`, with its number, for
-    /// its object `output` of a screen. A popup of a program's and an offer
-    /// of windowd's are done, as for a key of the window manager's.
+    /// its object `output` of a screen. `own` is what windowd does if
+    /// desktopd does not read it. A popup of a program's and an offer of
+    /// windowd's are done, as for a key of the window manager's.
     pub(super) fn send_key(
         &mut self,
-        (key, number): (Key, u32),
+        (key, number): (Key, i32),
+        own: Option<Own>,
         output: Option<ObjectId>,
         now_ns: u64,
     ) {
         let Some((output, program)) = output.zip(self.shell.desktopd.program().cloned()) else {
             return;
         };
+        self.finish_switch();
+        if is_view(key) {
+            self.shell.end_taken_back();
+        }
         self.shell.end_popups(None);
         self.manager.put_away_offer(&mut self.shell);
         let serial = SERIAL_COUNTER.next_serial().into();
         self.shell.clipboard.inputs.sent(&program, serial, true, monotonic_ns());
-        let own = (key == Key::Menu).then_some(Ask::List);
-        self.shell.desktopd.send_key((key, number), (serial, output), own, now_ns);
+        self.shell.desktopd.send_key((key, Phase::Pressed, number), (serial, output), own, now_ns);
         self.shell.hold_keys(now_ns);
     }
 
@@ -75,16 +98,94 @@ where
     /// Does what is due at `now_ns` of desktopd: the key it did not read
     /// in time, and what it is told once for each frame.
     pub(super) fn desktop_step(&mut self, now_ns: u64) {
+        self.drives_step(now_ns);
         let own = self.shell.desktopd.take_own_key(now_ns);
+        let does = own.is_some();
         // A screen that was locked or left meanwhile shows no list.
-        if let Some(ask) = own.filter(|_| !self.locked && self.screens.front()) {
-            self.ask(ask, self.shell.pointer_at());
+        match own.filter(|_| !self.locked && self.screens.front()) {
+            Some(Own::Ask(ask)) => self.ask(ask, self.shell.pointer_at()),
+            Some(Own::Show(window)) => self.show_switched(&window),
+            None => {}
         }
         let framed = self.screens.due(now_ns).is_some_and(|due| due <= now_ns)
             && self.shell.desktopd.windows.framed();
-        if own.is_some() || framed {
+        if self.area_step(now_ns) || does || framed {
             self.settle();
         }
+    }
+
+    /// Whether something came for desktopd to show, since it was last known
+    /// to run.
+    fn came_for_desktopd(&self) -> bool {
+        self.banners.holds_since(self.shell.desktopd.ran_ns())
+    }
+
+    /// When [`Desktop::area_step`] has something to do, on the monotonic
+    /// clock.
+    pub(super) fn area_due(&self) -> Option<u64> {
+        let desktopd = &self.shell.desktopd;
+        let turns = desktopd.shows_notifications() != self.banners.is_left();
+        let now = turns || desktopd.area_asks(self.came_for_desktopd());
+        if now { Some(0) } else { desktopd.area_hangs_at() }
+    }
+
+    /// Finds at `now_ns` whether desktopd shows what came for it, and has
+    /// the banners be here or there. Returns whether something changed.
+    fn area_step(&mut self, now_ns: u64) -> bool {
+        let came = self.banners.read_by(self.shell.desktopd.ran_ns());
+        let stepped = self.shell.desktopd.area_step(now_ns, came);
+        let left = self.shell.desktopd.shows_notifications();
+        if left != self.banners.is_left() {
+            let (dress, on) = (self.shell.windows.dress().clone(), self.pointer_screen());
+            self.shell.changed.windows |= self.banners.leave(&dress, left, now_ns, on);
+        }
+        stepped || self.shell.changed.windows
+    }
+
+    /// Asks sessiond, by its `link`, for the connection to notifyd that
+    /// desktopd asked for, once for each: there is none while sessiond is
+    /// gone. A desktop that is no session's has no sessiond, and makes the
+    /// connection itself if root runs it, as notifyd takes one from nobody
+    /// else.
+    pub fn ask_for_notifications(&mut self, link: Option<&mut ScreenLink>) {
+        let asks = self.shell.desktopd.take_notifications_asked();
+        match link {
+            Some(link) if link.is_gone() => {
+                if self.shell.desktopd.awaits_notifications() {
+                    self.give_notifications(None);
+                }
+            }
+            Some(link) if asks => link.say(&Says::Notifications),
+            None if asks => {
+                let connection = (process::euid() == ROOT).then(|| of_root(Path::new(SOCKET)));
+                self.give_notifications(connection.and_then(Result::ok).as_ref());
+            }
+            _ => {}
+        }
+    }
+
+    /// sessiond answered by its `link`: the connection `comes` with its
+    /// line, or there is none for now.
+    pub fn notifications_said(&mut self, link: &mut ScreenLink, comes: bool) {
+        let connection = if comes { link.take_fd() } else { None };
+        self.give_notifications(connection.as_ref());
+    }
+
+    /// Gives desktopd its `connection` to notifyd, or says that there is
+    /// none for now.
+    fn give_notifications(&mut self, connection: Option<&OwnedFd>) {
+        self.shell.desktopd.give_notifications(connection);
+        self.settle();
+    }
+
+    /// The person tapped the touchpad with four fingers at `now_ns`: that
+    /// is a key of desktopd's, and nothing while there is none.
+    pub fn four_tapped(&mut self, now_ns: u64) {
+        self.super_alone = false;
+        self.ctrl_tap.spoil();
+        let output = self.desktop_takes_keys(now_ns);
+        self.send_key((Key::Center, 0), None, output, now_ns);
+        self.settle();
     }
 
     /// Tells desktopd how the session is and, after something of the
@@ -224,9 +325,39 @@ where
         framed.map(|framed| framed.title().to_owned()).collect()
     }
 
+    /// The titles of the notifications that show, the newest first.
+    #[cfg(test)]
+    pub fn notices_shown(&self) -> Vec<String> {
+        self.banners.notices().map(|(notice, _)| notice.title.clone()).collect()
+    }
+
     /// Whether a panel of the window manager's shows, with the keys in it.
     #[cfg(test)]
     pub fn shows_a_panel(&self) -> bool {
         self.manager.takes_keys()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Read;
+    use std::os::unix::net::{UnixListener, UnixStream};
+
+    use super::*;
+
+    #[test]
+    fn root_s_desktop_that_is_no_session_s_says_first_whose_its_connection_is() {
+        let folder = std::env::temp_dir().join(format!("windowd-of-root-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let socket = folder.join("socket");
+        assert!(of_root(&socket).is_err(), "nothing listens");
+        let listener = UnixListener::bind(&socket).unwrap();
+        drop(UnixStream::from(of_root(&socket).unwrap()));
+        let mut said = String::new();
+        listener.accept().unwrap().0.read_to_string(&mut said).unwrap();
+        let desktop = Request::Desktop { account: 0, session: 0 };
+        assert_eq!(serde_json::from_str::<Request>(said.trim_end()).unwrap(), desktop);
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 }

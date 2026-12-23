@@ -127,7 +127,8 @@ system = "2026.3.1"
 	both, and *--unattended off* takes the time away with the setting.
 	The hour before it is also the window in which *bundled*(8)
 	installs the apps asked for with *bundle update --tonight*; without
-	it that window is 02:00 to 03:00.
+	it that window is 02:00 to 03:00. *update apply --tonight* restarts
+	the computer at its end, on any machine.
 
 *[hold]*
 	The versions held back, as *update hold* writes them: *system*,

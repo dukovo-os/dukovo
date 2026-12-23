@@ -47,6 +47,14 @@
 //!
 //! After each look it writes the list of the drives that Atlas shows
 //! ([`crate::drives`]).
+//!
+//! For the desktop (ADR 1209) it keeps the list of the volumes a person
+//! can pull out, those of USB disks, memory cards and optical discs, in
+//! [`volumes::PATH`], and tells notifyd(8), as the system, of each that
+//! comes after its start and can be opened or cannot be read. A notice
+//! goes when its volume does. One that says that data may be lost comes
+//! when a disk was pulled out with changes that the kernel had not written
+//! to it, whoever made them, as `/processes/mounts` says.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, OpenOptions};
@@ -55,10 +63,14 @@ use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use manifest::unseen::{has_use, shown_as_is};
+use notifications::{Action, Does, Send};
+use notifications::{Client, Request};
 use radix_abi::directory::{self, MountFlags};
 use radix_abi::errors::{File as FileError, Kernel};
 use radix_abi::{Status, startup};
 use sysapi::mounts::EVERYONE;
+use volumes::{Kind, Volume};
 
 use crate::args::{Arg, Args};
 use crate::at_screen::{self, AtScreen};
@@ -210,20 +222,28 @@ pub(crate) fn is_volume(name: &str, present: &BTreeSet<String>) -> bool {
     !partitioned && !efi && !empty
 }
 
+/// The most bytes of a label in a volume's place. Btrfs and NTFS take
+/// labels longer than a file name; with a device's name after it, this one
+/// is short enough for the key of a notice ([`notifications::KEY_MAX`]).
+const LABEL_MOST: usize = 96;
+
 /// The name a volume is mounted at: its filesystem's label, made a single
 /// file name, or the device's name for a volume with none; with the
 /// device's name after a dash when another volume has the label.
+///
+/// Whoever wrote the disk chose the label, and people read it in lists,
+/// notices and the log: a character that they would not see there, as one
+/// that turns the direction of the text, is `_` like a slash.
 pub fn place_for(label: Option<&str>, name: &str, taken: impl Fn(&str) -> bool) -> String {
-    let label: String = label
-        .unwrap_or_default()
-        .trim()
-        .chars()
-        .map(|c| if c == '/' || c.is_control() { '_' } else { c })
-        .collect();
-    let label = match label.as_str() {
-        "" | "." | ".." => return name.to_string(),
-        _ => label,
-    };
+    let given = label.unwrap_or_default().trim();
+    let mut label = String::new();
+    for (at, c) in given[..given.floor_char_boundary(LABEL_MOST)].char_indices() {
+        let seen = shown_as_is(c) || has_use(&given[..at], c, &given[at + c.len_utf8()..]);
+        label.push(if c == '/' || !seen { '_' } else { c });
+    }
+    if matches!(label.as_str(), "" | "." | "..") {
+        return name.to_string();
+    }
     if taken(&label) { format!("{label}-{name}") } else { label }
 }
 
@@ -330,20 +350,36 @@ fn name_in(passwd: &str, number: u32) -> String {
 /// Mounts the volume `name`, which floppy(1) just made, as volumed mounts
 /// one that comes: a line of what it did.
 pub(crate) fn mount(name: &str) -> String {
-    mount_volume(name, |number| owner_of(name, number, at_screen::person())).0
+    mount_volume(name, |number| owner_of(name, number, at_screen::person())).said
+}
+
+/// What became of a volume that was to be mounted.
+pub(crate) struct Mounted {
+    /// What volumed says of it.
+    pub(crate) said: String,
+    /// Where it mounted it.
+    pub(crate) at: Option<PathBuf>,
+    /// Why a person cannot read it, for the desktop's notice.
+    unreadable: Option<String>,
+}
+
+impl Mounted {
+    fn failed(said: String, unreadable: Option<String>) -> Mounted {
+        Mounted { said, at: None, unreadable }
+    }
 }
 
 /// Mounts the volume `name`, which is mounted nowhere, for whom `owner`
-/// says by its number: a line of what it did, and the place it mounted it
-/// at, if it did. A locked BitLocker volume is left for unlock(8), whose
-/// unlocked device comes next, and is mounted then (ADR 0240).
-pub(crate) fn mount_volume(
-    name: &str,
-    owner: impl FnOnce(Option<&str>) -> Option<u32>,
-) -> (String, Option<PathBuf>) {
+/// says by its number, and says what came of it. A locked BitLocker volume
+/// is left for unlock(8), whose unlocked device comes next, and is mounted
+/// then (ADR 0240).
+pub(crate) fn mount_volume(name: &str, owner: impl FnOnce(Option<&str>) -> Option<u32>) -> Mounted {
     let found = probe::reader(name).and_then(|mut read| probe::filesystem(&mut read));
     if found.as_ref().is_some_and(|found| found.kind == "BitLocker") {
-        return (format!("{name} is a locked BitLocker volume; `unlock {name}` unlocks it"), None);
+        return Mounted::failed(
+            format!("{name} is a locked BitLocker volume; `unlock {name}` unlocks it"),
+            Some(format!("It is locked with BitLocker. `unlock {name}` in the terminal opens it.")),
+        );
     }
     let (label, number) = found.map_or_default(|found| (found.label, found.uuid));
     let at = place_for(label.as_deref(), name, |at| Path::new("/volumes").join(at).exists());
@@ -351,12 +387,14 @@ pub(crate) fn mount_volume(
         Ok(opened) => opened,
         Err(err) => {
             let why = util::strip_os_error(&err);
-            return (format!("cannot open /devices/{name}: {why}"), None);
+            let said = format!("cannot open /devices/{name}: {why}");
+            return Mounted::failed(said, Some(format!("The device cannot be opened: {why}.")));
         }
     };
     let place = PathBuf::from(format!("/volumes/{at}"));
     if let Err(err) = std::fs::create_dir(&place) {
-        return (format!("cannot make /volumes/{at}: {}", util::strip_os_error(&err)), None);
+        let why = util::strip_os_error(&err);
+        return Mounted::failed(format!("cannot make /volumes/{at}: {why}"), None);
     }
     let owner = owner(number.as_deref());
     let mut last = None;
@@ -371,7 +409,7 @@ pub(crate) fn mount_volume(
                 };
                 let said =
                     format!("mounted the {said} filesystem of {name} at /volumes/{at}{ro}{whose}");
-                return (said, Some(place));
+                return Mounted { said, at: Some(place), unreadable: None };
             }
             Err(status) if FileError::from_status(status) == Some(FileError::UnknownFilesystem) => {
             }
@@ -382,18 +420,231 @@ pub(crate) fn mount_volume(
         }
     }
     let _ = std::fs::remove_dir(&place);
-    let said = match last {
-        None => format!(
-            "{name} holds no FAT, exFAT, NTFS, Btrfs, ext4, UDF or ISO 9660 filesystem; left alone"
+    match last {
+        None => Mounted::failed(
+            format!(
+                "{name} holds no FAT, exFAT, NTFS, Btrfs, ext4, UDF or ISO 9660 filesystem; \
+                 left alone"
+            ),
+            Some("It has no filesystem that Dukovo reads.".to_string()),
         ),
         Some(status) if FileError::from_status(status) == Some(FileError::InUse) => {
-            format!("{name} is in use already; left alone")
+            Mounted::failed(format!("{name} is in use already; left alone"), None)
         }
         Some(status) => {
-            format!("cannot mount {name}: {}", util::strip_os_error(&sys::io_error(status)))
+            let why = util::strip_os_error(&sys::io_error(status));
+            Mounted::failed(
+                format!("cannot mount {name}: {why}"),
+                Some(format!("It cannot be mounted: {why}.")),
+            )
         }
+    }
+}
+
+/// What the volume on the disk or partition `source` is on, if a person
+/// can pull it out: from its disk's transport, and whether its medium
+/// comes and goes.
+fn kind_of(source: &str, transport: Option<&str>, disc: bool, removable: bool) -> Option<Kind> {
+    if disc {
+        Some(Kind::Disc)
+    } else if transport == Some("usb") {
+        Some(Kind::Usb)
+    } else if source.starts_with("mmcblk") && removable {
+        Some(Kind::Card)
+    } else {
+        None
+    }
+}
+
+/// [`kind_of`], by what `/kernel/block` says.
+fn kind(source: &str) -> Option<Kind> {
+    let name = source.strip_suffix("-unlocked").unwrap_or(source);
+    let disk =
+        if probe::block_text(name, "partition").is_some() { probe::disk_of(name) } else { name };
+    kind_of(
+        disk,
+        probe::block_text(disk, "transport").as_deref(),
+        probe::block_text(disk, "disc").is_some(),
+        probe::block_text(disk, "removable").as_deref() == Some("1"),
+    )
+}
+
+/// The volumes of `mounts` that a person can pull out, by `kind`.
+pub(crate) fn pullable(mounts: &[Mount], kind: impl Fn(&str) -> Option<Kind>) -> Vec<Volume> {
+    mounts
+        .iter()
+        .filter_map(|mount| {
+            let name = df::mount_path(mount).file_name()?.to_string_lossy().into_owned();
+            Some(Volume { name, kind: kind(&mount.source)?, read_only: mount.read_only })
+        })
+        .take(volumes::MOST)
+        .collect()
+}
+
+/// `bytes` for people, in the units disks are sold by, to a tenth as the
+/// desktop's own list of the disks has it.
+fn size_words(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["bytes", "kB", "MB", "GB", "TB"];
+    let tenths = |scale: u128| (u128::from(bytes) * 10 + scale / 2) / scale;
+    let (mut unit, mut scale) = (0, 1);
+    while unit + 1 < UNITS.len() && tenths(scale) >= 10_000 {
+        (unit, scale) = (unit + 1, scale * 1000);
+    }
+    let (whole, tenth) = (tenths(scale) / 10, tenths(scale) % 10);
+    if tenth == 0 {
+        format!("{whole} {}", UNITS[unit])
+    } else {
+        format!("{whole}.{tenth} {}", UNITS[unit])
+    }
+}
+
+/// The name the notices of volumes go by (drawing 28).
+const APP: &str = "USB";
+
+/// The key of the notice about the volume or device `name`.
+fn key(name: &str) -> String {
+    format!("volume/{name}")
+}
+
+/// The notice that `volume` is there, with `free` bytes of `size`.
+fn ready(volume: &Volume, free: u64, size: u64) -> Send {
+    let name = &volume.name;
+    let open = Action {
+        id: "open".to_string(),
+        label: "Open".to_string(),
+        does: Some(Does::OpenFolder(volume.place())),
     };
-    (said, None)
+    let eject = Action {
+        id: "eject".to_string(),
+        label: "Eject".to_string(),
+        does: Some(Does::Eject(name.clone())),
+    };
+    Send {
+        title: format!("{name} is ready"),
+        body: format!("{} free of {}", size_words(free), size_words(size)),
+        app: Some(APP.to_string()),
+        key: Some(key(name)),
+        actions: vec![open, eject],
+        open: Some("open".to_string()),
+        ..Send::default()
+    }
+}
+
+/// The notice that what is on `name` cannot be read, and `why`.
+fn unreadable(name: &str, why: &str) -> Send {
+    Send {
+        title: format!("{name} cannot be read"),
+        body: why.to_string(),
+        app: Some(APP.to_string()),
+        key: Some(key(name)),
+        ..Send::default()
+    }
+}
+
+/// The notice that `mount`, whose disk is gone, was pulled out while it was
+/// written: the kernel still holds what the disk never saw.
+fn too_soon(mount: &Mount) -> Option<Send> {
+    let path = df::mount_path(mount);
+    let name = path.file_name().filter(|_| mount.unwritten)?.to_string_lossy();
+    Some(Send {
+        title: format!("{name} was pulled out too soon"),
+        body: "What was being written to it may be lost.".to_string(),
+        app: Some(APP.to_string()),
+        key: Some(format!("volume-lost/{name}")),
+        ..Send::default()
+    })
+}
+
+fn tell(notice: Send) {
+    if let Err(err) = notifications::send(notice, &[]) {
+        println!("cannot send a notification: {}", util::strip_os_error(&err));
+    }
+}
+
+fn withdraw(name: &str) {
+    let request = Request::Withdraw { key: key(name) };
+    if let Err(err) = Client::connect().and_then(|client| client.ask(&request, &[])) {
+        println!("cannot withdraw a notification: {}", util::strip_os_error(&err));
+    }
+}
+
+/// The volumes that came and those that went, from `before` to `now`.
+fn changed<'a>(before: &'a [Volume], now: &'a [Volume]) -> (Vec<&'a Volume>, Vec<&'a Volume>) {
+    let not_in = |list: &[Volume], volume: &Volume| !list.iter().any(|v| v.name == volume.name);
+    let came = now.iter().filter(|v| not_in(before, v)).collect();
+    let went = before.iter().filter(|v| not_in(now, v)).collect();
+    (came, went)
+}
+
+/// What the desktop was told.
+#[derive(Default)]
+struct Desk {
+    /// The list as it was last written.
+    listed: Option<Vec<Volume>>,
+    /// The devices a notice says cannot be read.
+    unread: BTreeSet<String>,
+}
+
+impl Desk {
+    /// Takes back what was said of devices that are no longer among
+    /// `present` or whose medium is one of `swapped`, and tells of the
+    /// discs among these that cannot be read.
+    fn changed(&mut self, present: &BTreeSet<String>, swapped: &BTreeSet<String>) {
+        self.unread.retain(|name| {
+            let there = present.contains(name) && !swapped.contains(name);
+            if !there {
+                withdraw(name);
+            }
+            there
+        });
+        for drive in swapped {
+            if probe::block_text(drive, "disc").as_deref() == Some("unreadable") {
+                self.cannot_read(drive, "The disc cannot be read.");
+            }
+        }
+    }
+
+    /// Tells that what is on the device `name` cannot be read, and `why`.
+    fn cannot_read(&mut self, name: &str, why: &str) {
+        tell(unreadable(name, why));
+        self.unread.insert(name.to_string());
+    }
+
+    /// Writes the list if it changed since it was written first, takes back
+    /// the notice of each volume that went, and tells of each that came and
+    /// that volumed mounted at one of the places `made`. One that came
+    /// otherwise did so by what a person did, as by label(1), and is no
+    /// news.
+    fn look(&mut self, present: &BTreeSet<String>, made: &[PathBuf]) {
+        let mut mounts = volume_mounts().unwrap_or_default();
+        // One whose disk is gone and that could not be unmounted is none.
+        mounts.retain(|mount| {
+            present.contains(mount.source.strip_suffix("-unlocked").unwrap_or(&mount.source))
+        });
+        let now = pullable(&mounts, kind);
+        if self.listed.as_ref() == Some(&now) {
+            return;
+        }
+        let part = format!("{}.new", volumes::PATH);
+        let written = std::fs::write(&part, volumes::write(&now))
+            .and_then(|()| std::fs::rename(&part, volumes::PATH));
+        if let Err(err) = written {
+            println!("cannot write {}: {}", volumes::PATH, util::strip_os_error(&err));
+        }
+        if let Some(before) = &self.listed {
+            let (came, went) = changed(before, &now);
+            for volume in went {
+                withdraw(&volume.name);
+            }
+            let made = |volume: &&Volume| made.iter().any(|at| *at == Path::new(&volume.place()));
+            for volume in came.into_iter().filter(made) {
+                let space = df::statvfs(volume.place().as_ref());
+                let (free, size) = space.map_or((0, 0), |space| (space.available, space.size));
+                tell(ready(volume, free, size));
+            }
+        }
+        self.listed = Some(now);
+    }
 }
 
 /// The mounts at `/volumes/<one name>`.
@@ -512,6 +763,9 @@ fn unmount_gone(gone: &[&Mount]) -> Vec<String> {
     let mut said = Vec::new();
     for mount in gone {
         let path = df::mount_path(mount);
+        if let Some(notice) = too_soon(mount) {
+            tell(notice);
+        }
         said.push(match unmount(&path) {
             Ok(()) => format!("{} is gone; unmounted {}", mount.source, path.display()),
             Err(why) => {
@@ -628,6 +882,9 @@ fn watch() -> Result<i32, Fail> {
     // Who was there at the last look; `None` before the first.
     let mut before = None;
     let mut listed = Listed::default();
+    // Those there at the start are listed, and told of to nobody.
+    let mut desk = Desk::default();
+    desk.look(&known.names, &[]);
     loop {
         // Who is there at the start, as after volumed was restarted, comes
         // too: what Spark mounted at boot becomes theirs.
@@ -647,16 +904,18 @@ fn watch() -> Result<i32, Fail> {
         // gone, that the volume was of that medium.
         if changes.wait_or(at_screen.changes()) {
             changes.settle(SETTLE, SETTLE_AT_MOST);
-            known = look(&mut out, &mut drives, &known, person)?;
+            known = look(&mut out, &mut desk, &mut drives, &known, person)?;
         }
     }
 }
 
 /// Looks at the disks and partitions as they are, and does what those that
 /// came or went since `known` ask for, with `person` at the screen: a line
-/// to `out` for each. What there is, for the look after it.
+/// to `out` for each, and a notice on `desk` where one is due. What there
+/// is, for the look after it.
 fn look(
     out: &mut impl Write,
+    desk: &mut Desk,
     drives: &mut BTreeMap<String, bool>,
     known: &Present,
     person: Option<u32>,
@@ -679,6 +938,7 @@ fn look(
     for drive in &swapped {
         writeln!(out, "{}", swap_note(drive))?;
     }
+    desk.changed(&now.names, &swapped);
     let came: Vec<&String> = now
         .names
         .iter()
@@ -699,13 +959,19 @@ fn look(
             writeln!(out, "{name} is new on {disk}, which was partitioned again; left unmounted")?;
             continue;
         }
-        let (said, at) = mount_volume(name, |number| owner_of(name, number, person));
-        writeln!(out, "{said}")?;
-        made.extend(at.map(|at| (name.clone(), at)));
+        let mounted = mount_volume(name, |number| owner_of(name, number, person));
+        writeln!(out, "{}", mounted.said)?;
+        if let Some(why) = mounted.unreadable
+            && kind(name).is_some()
+        {
+            desk.cannot_read(name, &why);
+        }
+        made.extend(mounted.at.map(|at| (name.clone(), at)));
     }
     // What volumed mounted is of the medium this look's counts say, or of
     // a later one: the next look that finds the drive's count moved takes
     // it as gone, as it does what this look listed.
+    let places: Vec<PathBuf> = made.iter().map(|(_, at)| at.clone()).collect();
     now.mounted.extend(made);
     if now.names != known.names || !swapped.is_empty() {
         links::refresh_quietly();
@@ -715,6 +981,7 @@ fn look(
     for drive in pressed(known, &now) {
         writeln!(out, "{}", eject_pressed(&drive))?;
     }
+    desk.look(&now.names, &places);
     Ok(now)
 }
 
@@ -745,6 +1012,50 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_what_a_person_can_pull_out_is_listed() {
+        assert_eq!(kind_of("sdb", Some("usb"), false, false), Some(Kind::Usb));
+        assert_eq!(kind_of("sr0", Some("sata"), true, true), Some(Kind::Disc));
+        assert_eq!(kind_of("mmcblk0", None, false, true), Some(Kind::Card));
+        // A built-in eMMC and a disk of the machine's.
+        assert_eq!(kind_of("mmcblk0", None, false, false), None);
+        assert_eq!(kind_of("sda", Some("sata"), false, false), None);
+        let mount = |source: &str, at: &str, read_only| Mount {
+            source: source.to_string(),
+            path: format!("/volumes/{at}").into(),
+            kind: "fat".to_string(),
+            read_only,
+            label: None,
+            owner: None,
+            unwritten: false,
+        };
+        let mounts = [mount("sda2", "DATA", false), mount("sdb1", "HOLIDAY", true)];
+        let listed = pullable(&mounts, |source| (source == "sdb1").then_some(Kind::Usb));
+        let holiday = Volume { name: "HOLIDAY".into(), kind: Kind::Usb, read_only: true };
+        assert_eq!(listed, std::slice::from_ref(&holiday));
+        assert_eq!(changed(&[], &listed), (vec![&holiday], vec![]));
+        assert_eq!(changed(&listed, &[]), (vec![], vec![&holiday]));
+    }
+
+    #[test]
+    fn the_notices_say_the_room_and_offer_only_what_can_be_done() {
+        let volume = Volume { name: "HOLIDAY".into(), kind: Kind::Usb, read_only: false };
+        let notice = ready(&volume, 12_000_000_000, 32_010_000_000);
+        assert_eq!(notice.title, "HOLIDAY is ready");
+        assert_eq!(notice.body, "12 GB free of 32 GB");
+        assert_eq!(notice.key.as_deref(), Some("volume/HOLIDAY"));
+        assert_eq!(notice.app.as_deref(), Some("USB"));
+        assert_eq!(notice.open.as_deref(), Some("open"));
+        let does: Vec<_> = notice.actions.iter().filter_map(|a| a.does.clone()).collect();
+        assert_eq!(
+            does,
+            [Does::OpenFolder("/volumes/HOLIDAY".into()), Does::Eject("HOLIDAY".into())]
+        );
+        assert!(unreadable("sdb", "No.").actions.is_empty());
+        assert_eq!(size_words(1_500_000_000), "1.5 GB");
+        assert_eq!(size_words(999), "999 bytes");
+    }
+
+    #[test]
     fn places_come_from_labels() {
         let free = |_: &str| false;
         assert_eq!(place_for(Some("DUKOVO"), "sdb1", free), "DUKOVO");
@@ -766,6 +1077,7 @@ mod tests {
             read_only: false,
             label: None,
             owner,
+            unwritten: false,
         };
         assert_eq!(heir_of(&mount("fat", Some(1000)), Some(1001)), None);
         assert_eq!(heir_of(&mount("fat", Some(EVERYONE)), Some(1000)), None);
@@ -780,6 +1092,35 @@ mod tests {
         let passwd = "root:x:0:0::/root:/bin/sh\nalice:x:1000:1000:Alice:/users/alice:/bin/sh\n";
         assert_eq!(name_in(passwd, 1000), "alice");
         assert_eq!(name_in(passwd, 1001), "user 1001");
+    }
+
+    #[test]
+    fn a_label_hides_and_turns_round_no_words_and_fits_a_notice() {
+        let free = |_: &str| false;
+        assert_eq!(place_for(Some("GPJ.\u{202e}PHOTOS"), "sdb1", free), "GPJ._PHOTOS");
+        assert_eq!(place_for(Some("a\u{200b}b\u{2028}c\n"), "sdb1", free), "a_b_c");
+        assert_eq!(place_for(Some("Ferien-Fotos \u{2600}\u{fe0f}"), "sdb1", free).len(), 19);
+        let long = place_for(Some(&"\u{e9}".repeat(200)), "nvme0n1p10", |at| !at.contains('-'));
+        let volume = Volume { name: long, kind: Kind::Usb, read_only: false };
+        assert_eq!(ready(&volume, 0, 0).check(), Ok(()));
+        assert_eq!(too_soon(&gone_mount(&volume.name)).unwrap().check(), Ok(()));
+    }
+
+    /// The mount of a disk that went with something unwritten.
+    fn gone_mount(at: &str) -> Mount {
+        let line = format!("sdb1 /volumes/{at} fat rw label=x unwritten\n");
+        crate::proc::parse_mounts(line.as_bytes()).remove(0)
+    }
+
+    #[test]
+    fn a_disk_pulled_out_is_told_of_only_when_it_had_not_seen_all() {
+        let notice = too_soon(&gone_mount("HOLIDAY")).unwrap();
+        assert_eq!(notice.title, "HOLIDAY was pulled out too soon");
+        let written = Mount { unwritten: false, ..gone_mount("HOLIDAY") };
+        assert_eq!(too_soon(&written), None);
+        // A label is no such word.
+        let named = crate::proc::parse_mounts(b"sdb1 /volumes/x fat rw label=unwritten\n");
+        assert!(!named[0].unwritten);
     }
 
     #[test]
@@ -816,6 +1157,7 @@ mod tests {
             read_only: false,
             label: None,
             owner: None,
+            unwritten: false,
         };
         let names = |list: &[&str]| list.iter().map(ToString::to_string).collect();
         let known = Present {

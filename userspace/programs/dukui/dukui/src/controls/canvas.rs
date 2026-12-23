@@ -119,6 +119,14 @@ impl CanvasCx<'_, '_> {
         self.cx.color(token)
     }
 
+    /// The color for lines and words of `token` that the canvas draws over
+    /// whatever is behind it: the token's own, and on a selected item in
+    /// high contrast the one that reads there.
+    #[must_use]
+    pub fn ink(&self, token: Token) -> Color {
+        self.cx.ink(token)
+    }
+
     /// `text` laid out in `style`, wrapped at `width` when there is one,
     /// measured before it is drawn, so a label can be centered or kept
     /// from overlapping.

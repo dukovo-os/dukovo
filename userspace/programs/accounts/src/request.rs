@@ -81,6 +81,7 @@
 //! screen-terminal\0412\0log\0
 //! screen-unlock\0412\0secret\0
 //! end-screen-session\0412\0asked\0
+//! end-program\0412\0803\0
 //! screen-events\0
 //! screen-sessions\0412,530\0
 //! app-desktop\0
@@ -1039,6 +1040,9 @@ pub enum Request {
         name: String,
         /// The ID of the launcher's task, if one was chosen.
         task: Option<String>,
+        /// The folder it starts in, if one was chosen: an absolute path. It
+        /// starts in the person's home folder where they may not enter it.
+        folder: Option<String>,
         /// Whether it runs as the administrator, through elevate(8).
         administrator: bool,
     },
@@ -1048,6 +1052,13 @@ pub enum Request {
     /// it keeps what it knows of them and a connection to bundled that
     /// speaks for their account (ADR 1098). sessiond's to ask.
     ScreenAiService {
+        /// The session.
+        number: u64,
+    },
+    /// The desktop of screen session `number` asks for the notifications:
+    /// `ok`, with one descriptor, a connection to notifyd(8) that shows and
+    /// answers those of the session's person (ADR 1205). sessiond's to ask.
+    ScreenNotifications {
         /// The session.
         number: u64,
     },
@@ -1066,6 +1077,16 @@ pub enum Request {
         /// Whether its processes are killed rather than hung up.
         forced: bool,
     },
+    /// Ends the program that `process` is of in screen session `number`,
+    /// which does not answer its window server: the app with its runner, or
+    /// the process with what it started. Answered `ok` and how many
+    /// processes it had. sessiond's to ask, for the session's person.
+    EndProgram {
+        /// The session.
+        number: u64,
+        /// The process whose window does not answer.
+        process: u64,
+    },
     /// The screen sessions' events: the connection stays open, and authd
     /// writes it [`ScreenEvent`](crate::screens::ScreenEvent) lines.
     ScreenEvents,
@@ -1075,6 +1096,20 @@ pub enum Request {
     ScreenSessions {
         /// The sessions sessiond knows.
         numbers: Vec<u64>,
+    },
+    /// Set the power mode's tune(8) profile (ADR 1209): sessiond's, for
+    /// the person in front.
+    PowerMode {
+        /// The profile.
+        profile: String,
+    },
+    /// Unmount the volume `name` of volumed's list (ADR 1209): sessiond's,
+    /// for the person in front. Answered with what to show them.
+    EjectVolume {
+        /// Its name.
+        name: String,
+        /// The person's account, which alone is told what came of it.
+        account: String,
     },
     /// Who login session `login` is (ADR 1121), as a
     /// [`LoginReport`](crate::screens::LoginReport): root's, the account
@@ -2452,6 +2487,10 @@ impl Request {
                 number = session.to_string();
                 vec![b"screen-ai-service", number.as_bytes()]
             }
+            Request::ScreenNotifications { number: session } => {
+                number = session.to_string();
+                vec![b"screen-notifications", number.as_bytes()]
+            }
             Request::ScreenApp { number: session, id, opens, launched } => {
                 number = session.to_string();
                 let mut fields =
@@ -2462,11 +2501,14 @@ impl Request {
                 }
                 fields
             }
-            Request::ScreenProgram { number: session, name, task, administrator } => {
+            Request::ScreenProgram { number: session, name, task, folder, administrator } => {
                 number = session.to_string();
                 let whose: &[u8] = if *administrator { b"administrator" } else { b"person" };
                 let mut fields = vec![b"screen-program", number.as_bytes(), whose, name.as_bytes()];
-                fields.extend(task.as_ref().map(String::as_bytes));
+                // An empty task before a folder is none: no ID is empty.
+                let task = task.as_deref().or(folder.as_ref().map(|_| ""));
+                fields.extend(task.map(str::as_bytes));
+                fields.extend(folder.as_ref().map(String::as_bytes));
                 fields
             }
             Request::ScreenUnlock { number: session, password } => {
@@ -2478,10 +2520,19 @@ impl Request {
                 let how: &[u8] = if *forced { b"forced" } else { b"asked" };
                 vec![b"end-screen-session", number.as_bytes(), how]
             }
+            Request::EndProgram { number: session, process } => {
+                number = session.to_string();
+                joined = process.to_string();
+                vec![b"end-program", number.as_bytes(), joined.as_bytes()]
+            }
             Request::ScreenEvents => vec![b"screen-events"],
             Request::ScreenSessions { numbers } => {
                 joined = numbers.iter().map(u64::to_string).collect::<Vec<_>>().join(",");
                 vec![b"screen-sessions", joined.as_bytes()]
+            }
+            Request::PowerMode { profile } => vec![b"power-mode", profile.as_bytes()],
+            Request::EjectVolume { name, account } => {
+                vec![b"eject-volume", name.as_bytes(), account.as_bytes()]
             }
             Request::SessionOf { login } => {
                 number = login.to_string();
@@ -3022,6 +3073,9 @@ impl Request {
             [b"screen-ai-service", number] => Ok(Request::ScreenAiService {
                 number: text(number)?.parse().map_err(|_| malformed())?,
             }),
+            [b"screen-notifications", number] => Ok(Request::ScreenNotifications {
+                number: text(number)?.parse().map_err(|_| malformed())?,
+            }),
             [b"screen-app", number, id, how, ref launched @ ..] => Ok(Request::ScreenApp {
                 number: text(number)?.parse().map_err(|_| malformed())?,
                 id: text(id)?,
@@ -3035,19 +3089,25 @@ impl Request {
                     _ => return Err(malformed()),
                 },
             }),
-            [b"screen-program", number, whose @ (b"person" | b"administrator"), name] => {
+            [
+                b"screen-program",
+                number,
+                whose @ (b"person" | b"administrator"),
+                name,
+                ref more @ ..,
+            ] => {
+                let (task, folder) = match more {
+                    [] => (None, None),
+                    [task] => (Some(text(task)?), None),
+                    [b"", folder] => (None, Some(text(folder)?)),
+                    [task, folder] => (Some(text(task)?), Some(text(folder)?)),
+                    _ => return Err(malformed()),
+                };
                 Ok(Request::ScreenProgram {
                     number: text(number)?.parse().map_err(|_| malformed())?,
                     name: text(name)?,
-                    task: None,
-                    administrator: whose == b"administrator",
-                })
-            }
-            [b"screen-program", number, whose @ (b"person" | b"administrator"), name, task] => {
-                Ok(Request::ScreenProgram {
-                    number: text(number)?.parse().map_err(|_| malformed())?,
-                    name: text(name)?,
-                    task: Some(text(task)?),
+                    task,
+                    folder,
                     administrator: whose == b"administrator",
                 })
             }
@@ -3061,6 +3121,10 @@ impl Request {
                     forced: how == b"forced",
                 })
             }
+            [b"end-program", number, process] => Ok(Request::EndProgram {
+                number: text(number)?.parse().map_err(|_| malformed())?,
+                process: text(process)?.parse().map_err(|_| malformed())?,
+            }),
             [b"screen-events"] => Ok(Request::ScreenEvents),
             [b"screen-sessions", numbers] => {
                 let numbers = text(numbers)?;
@@ -3071,6 +3135,10 @@ impl Request {
                     .collect::<Result<Vec<u64>, _>>()
                     .map_err(|_| malformed())?;
                 Ok(Request::ScreenSessions { numbers })
+            }
+            [b"power-mode", profile] => Ok(Request::PowerMode { profile: text(profile)? }),
+            [b"eject-volume", name, account] => {
+                Ok(Request::EjectVolume { name: text(name)?, account: text(account)? })
             }
             [b"session-of", login] => {
                 Ok(Request::SessionOf { login: text(login)?.parse().map_err(|_| malformed())? })
@@ -3228,13 +3296,17 @@ impl Request {
             | Request::ScreenApp { .. }
             | Request::ScreenProgram { .. }
             | Request::ScreenAiService { .. }
+            | Request::ScreenNotifications { .. }
             | Request::RunApp { .. }
             | Request::RunData { .. }
             | Request::AppDesktop
             | Request::AppAgain
             | Request::EndScreenSession { .. }
+            | Request::EndProgram { .. }
             | Request::ScreenEvents
             | Request::ScreenSessions { .. }
+            | Request::PowerMode { .. }
+            | Request::EjectVolume { .. }
             | Request::SessionOf { .. }
             | Request::Guest { .. }
             | Request::SetPicture { .. }
@@ -3453,15 +3525,18 @@ impl std::fmt::Debug for Request {
             Request::ScreenAiService { number } => {
                 write!(f, "ScreenAiService {{ number: {number} }}")
             }
+            Request::ScreenNotifications { number } => {
+                write!(f, "ScreenNotifications {{ number: {number} }}")
+            }
             Request::ScreenApp { number, id, opens, launched } => write!(
                 f,
                 "ScreenApp {{ number: {number}, id: {id:?}, opens: {opens:?}, launched: \
                  {launched:?} }}"
             ),
-            Request::ScreenProgram { number, name, task, administrator } => write!(
+            Request::ScreenProgram { number, name, task, folder, administrator } => write!(
                 f,
                 "ScreenProgram {{ number: {number}, name: {name:?}, task: {task:?}, \
-                 administrator: {administrator} }}"
+                 folder: {folder:?}, administrator: {administrator} }}"
             ),
             Request::AppDesktop => f.write_str("AppDesktop"),
             Request::AppAgain => f.write_str("AppAgain"),
@@ -3482,6 +3557,9 @@ impl std::fmt::Debug for Request {
             Request::EndScreenSession { number, forced } => {
                 write!(f, "EndScreenSession {{ number: {number}, forced: {forced} }}")
             }
+            Request::EndProgram { number, process } => {
+                write!(f, "EndProgram {{ number: {number}, process: {process} }}")
+            }
             Request::ScreenEvents => write!(f, "ScreenEvents"),
             Request::ScreenSessions { numbers } => {
                 write!(f, "ScreenSessions {{ numbers: {numbers:?} }}")
@@ -3496,6 +3574,10 @@ impl std::fmt::Debug for Request {
             }
             Request::ScreenStart { name, auto, command } => {
                 write!(f, "ScreenStart {{ name: {name:?}, auto: {auto}, command: {command:?} }}")
+            }
+            Request::PowerMode { profile } => write!(f, "PowerMode {{ profile: {profile:?} }}"),
+            Request::EjectVolume { name, account } => {
+                write!(f, "EjectVolume {{ name: {name:?}, account: {account:?} }}")
             }
         }
     }
