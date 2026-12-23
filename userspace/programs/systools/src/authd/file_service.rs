@@ -56,10 +56,6 @@ const SOON: Duration = Duration::from_secs(10);
 /// one in a row twice as long.
 const REST_MAX: Duration = Duration::from_secs(30);
 
-/// The most connections that are closed at the start of a rest: all that a
-/// socket holds for whoever takes them.
-const WAITING_MAX: usize = 4096;
-
 /// How often authd looks for the end of what is no child of its own.
 const LOOK_AGAIN: Duration = Duration::from_secs(5);
 
@@ -173,10 +169,11 @@ impl Service {
         }
         let rest = Duration::from_secs(1 << self.short.min(5)).min(REST_MAX);
         (self.short, self.rest) = (self.short + 1, Some(now + rest));
-        // Whoever waits hears that nobody comes.
-        if let Some(listener) = &self.listener {
-            (0..WAITING_MAX).take_while(|_| listener.accept().is_ok()).for_each(drop);
-        }
+        // Whoever waits hears that nobody comes: their connections go with
+        // the socket, and the next docd gets another. None is taken from
+        // this one, since docd had it too: a program of the person's that
+        // got hold of it could have authd wait there for good.
+        self.listener = None;
     }
 
     /// What sessiond is to be told for the person's screen session `screen`,
