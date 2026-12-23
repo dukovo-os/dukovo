@@ -9,6 +9,7 @@
 //! place, and speaks the same protocol.
 
 use std::io::{ErrorKind, Read, Write};
+use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::Arc;
@@ -20,6 +21,7 @@ use dukui_actions_protocol::frame::{Frames, frame};
 use dukui_actions_protocol::{
     Arguments, CALLS_MOST, Call, Client, End, FromApp, Go, ToApp, VERSION,
 };
+use sysapi::poll::{PollFd, poll_until};
 
 /// From one call to the next: a thousand of them a second.
 const EVERY: Duration = Duration::from_millis(1);
@@ -102,15 +104,16 @@ fn calls(mut stream: &UnixStream, mut call: Call, stop: &AtomicBool) -> Result<T
                 stream.write_all(&said).map_err(failed)?;
             }
         }
-        // No wait at all would be one without end.
-        let rest = due.saturating_duration_since(Instant::now()).max(Duration::from_micros(10));
-        stream.set_read_timeout(Some(rest)).map_err(failed)?;
-        match stream.read(&mut bytes) {
-            Ok(0) => return Err("the app hung up on its client".to_owned()),
-            Ok(read) => frames.take(&bytes[..read]),
-            Err(why) if matches!(why.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
-            Err(why) if why.kind() == ErrorKind::Interrupted => {}
+        let mut heard = [PollFd::new(stream.as_fd(), libc::POLLIN)];
+        match poll_until(&mut heard, Some(due)) {
+            Ok(0) => continue,
+            Ok(_) => {}
+            Err(why) if why.kind() == ErrorKind::Interrupted => continue,
             Err(why) => return Err(failed(why)),
+        }
+        match stream.read(&mut bytes).map_err(failed)? {
+            0 => return Err("the app hung up on its client".to_owned()),
+            read => frames.take(&bytes[..read]),
         }
         while let Some(message) = frames.message().map_err(|why| why.to_string())? {
             match message {
