@@ -257,21 +257,13 @@ impl Stage {
     ///
     /// When its tree does not say.
     pub fn area(&mut self, window: u32) -> Result<Area, String> {
-        let title = self
-            .driver
-            .said()
-            .windows
-            .into_iter()
-            .find_map(|said| (said.number == window).then_some(said.title))
-            .ok_or("the window is gone")?;
         let tree = self
             .driver
             .tree(window, TREE_PATIENCE)
             .map_err(|why| why.to_string())?
             .ok_or("the window has no tree")?;
-        let root = tree::find(&tree.json, "window", &title)?;
         let [_, _, width, height] =
-            root.first().ok_or_else(|| format!("no root called {title}"))?.at;
+            tree::root(&tree.json)?.ok_or("the window has no place yet")?.at;
         let corner = Place { x: f64::from(tree.at.0), y: f64::from(tree.at.1) };
         Ok(Area { corner, width, height })
     }

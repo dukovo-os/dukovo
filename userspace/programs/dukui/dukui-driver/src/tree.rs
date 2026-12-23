@@ -46,10 +46,22 @@ impl Found {
 ///
 /// When `json` is no tree.
 pub fn find(json: &str, role: &str, name: &str) -> Result<Vec<Found>, String> {
-    let tree: Value =
-        serde_json::from_str(json).map_err(|why| format!("a tree that is no JSON: {why}"))?;
-    let nodes = tree.get("nodes").and_then(Value::as_array).ok_or("a tree with no nodes")?;
+    let tree = parsed(json)?;
+    let nodes = nodes(&tree)?;
     Ok(nodes.iter().filter_map(|node| found(node, role, name)).collect())
+}
+
+/// The window itself: the node the tree in `json` starts at. None when it
+/// has no place yet.
+///
+/// # Errors
+///
+/// When `json` is no tree.
+pub fn root(json: &str) -> Result<Option<Found>, String> {
+    let tree = parsed(json)?;
+    let root = tree.get("root").and_then(Value::as_u64).ok_or("a tree with no root")?;
+    let mut nodes = nodes(&tree)?.iter();
+    Ok(nodes.find(|node| node.get("id").and_then(Value::as_u64) == Some(root)).and_then(placed))
 }
 
 /// The role and the name of the node the tree in `json` gives the
@@ -61,9 +73,8 @@ pub fn find(json: &str, role: &str, name: &str) -> Result<Vec<Found>, String> {
 ///
 /// When `json` is no tree.
 pub fn focused(json: &str) -> Result<Option<(String, String)>, String> {
-    let tree: Value =
-        serde_json::from_str(json).map_err(|why| format!("a tree that is no JSON: {why}"))?;
-    let nodes = tree.get("nodes").and_then(Value::as_array).ok_or("a tree with no nodes")?;
+    let tree = parsed(json)?;
+    let nodes = nodes(&tree)?;
     let Some(focus) = tree.get("focus").and_then(Value::as_u64) else { return Ok(None) };
     let node = nodes.iter().find(|node| node.get("id").and_then(Value::as_u64) == Some(focus));
     Ok(node.and_then(|node| {
@@ -80,18 +91,32 @@ fn as_read(text: &str) -> String {
         .collect()
 }
 
+fn parsed(json: &str) -> Result<Value, String> {
+    serde_json::from_str(json).map_err(|why| format!("a tree that is no JSON: {why}"))
+}
+
+fn nodes(tree: &Value) -> Result<&Vec<Value>, String> {
+    Ok(tree.get("nodes").and_then(Value::as_array).ok_or("a tree with no nodes")?)
+}
+
 /// The node `node` as a find, if it is of `role` and `name` and has a
 /// place.
 fn found(node: &Value, role: &str, name: &str) -> Option<Found> {
-    if node.get("role")?.as_str()? != role || as_read(node.get("name")?.as_str()?) != name {
-        return None;
-    }
+    placed(node).filter(|found| found.role == role && found.name == name)
+}
+
+/// The node `node` as a find, if it has a place.
+fn placed(node: &Value) -> Option<Found> {
     let at = node.get("at")?.as_array()?;
     let [x, y, width, height] = at.iter().map(Value::as_f64).collect::<Option<Vec<_>>>()?[..]
     else {
         return None;
     };
-    Some(Found { role: role.to_owned(), name: name.to_owned(), at: [x, y, width, height] })
+    Some(Found {
+        role: node.get("role")?.as_str()?.to_owned(),
+        name: as_read(node.get("name")?.as_str()?),
+        at: [x, y, width, height],
+    })
 }
 
 #[cfg(test)]
@@ -111,6 +136,14 @@ mod tests {
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].line(), "button Save 10 20 60 24");
         assert_eq!(found[0].center(), (40.0, 32.0));
+    }
+
+    #[test]
+    fn the_root_is_the_window_whatever_its_name() {
+        assert_eq!(root(TREE).unwrap().unwrap().line(), "window Notes 0 0 320 200");
+        let unplaced = r#"{"root":1,"nodes":[{"id":1,"role":"window","name":"Notes"}]}"#;
+        assert_eq!(root(unplaced).unwrap(), None);
+        assert!(root(r#"{"nodes":[]}"#).is_err());
     }
 
     #[test]
