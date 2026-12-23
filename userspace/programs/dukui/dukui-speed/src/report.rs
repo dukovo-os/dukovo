@@ -11,11 +11,11 @@
 //! ```
 //!
 //! A line for each thread of the apps and the window server that ran in a
-//! row, and for each other process, the most first: they explain its
-//! numbers. And one for a row that could not be measured, with the reason:
+//! row, with how often it was woken, and for each other process, the most
+//! first: they explain its numbers. And one for a row that could not be measured, with the reason:
 //!
 //! ```text
-//! SPEED-THREAD typing 3100200 ns speed-notes
+//! SPEED-THREAD typing 3100200 ns 3 times speed-notes
 //! SPEED-OTHER typing 40000 ns logd
 //! SPEED-FAILED typing the window is gone
 //! ```
@@ -25,7 +25,7 @@ use std::time::Duration;
 
 use dukui::measure::Frame;
 
-use crate::cost::Passed;
+use crate::cost::{Passed, Ran};
 use crate::frames::{Spread, Times};
 
 /// How many of the other processes a row names.
@@ -82,12 +82,13 @@ impl Report {
     pub fn say_cost(&mut self, passed: &Passed, steps: u32) {
         self.say("window", Amount::Time(passed.window / steps));
         self.say("machine", Amount::Time(passed.machine / steps));
-        let others = passed.others.iter().take(OTHERS);
-        for (kind, (name, cpu)) in
-            passed.threads.iter().map(|ran| ("THREAD", ran)).chain(others.map(|ran| ("OTHER", ran)))
-        {
+        for Ran { name, cpu, wakes } in &passed.threads {
+            let (ns, wakes) = ((*cpu / steps).as_nanos(), wakes / u64::from(steps));
+            self.lines.push(format!("SPEED-THREAD {} {ns} ns {wakes} times {name}", self.row));
+        }
+        for Ran { name, cpu, .. } in passed.others.iter().take(OTHERS) {
             let ns = (*cpu / steps).as_nanos();
-            self.lines.push(format!("SPEED-{kind} {} {ns} ns {name}", self.row));
+            self.lines.push(format!("SPEED-OTHER {} {ns} ns {name}", self.row));
         }
     }
 
@@ -132,12 +133,13 @@ mod tests {
     fn a_rows_cost_is_said_by_step_with_the_threads_behind_it() {
         let mut report = Report::new("typing");
         let ns = Duration::from_nanos;
+        let ran = |name: &str, cpu, wakes| Ran { name: name.into(), cpu: ns(cpu), wakes };
         let passed = Passed {
             window: ns(1_000),
             machine: ns(3_000),
             wakes: 9,
-            threads: vec![("speed-notes".into(), ns(700)), ("dukui render".into(), ns(300))],
-            others: vec![("logd".into(), ns(90))],
+            threads: vec![ran("speed-notes", 700, 29), ran("dukui render", 300, 10)],
+            others: vec![ran("logd", 90, 0)],
         };
         report.say_cost(&passed, 10);
         assert_eq!(
@@ -145,8 +147,8 @@ mod tests {
             [
                 "SPEED typing window 100 ns",
                 "SPEED typing machine 300 ns",
-                "SPEED-THREAD typing 70 ns speed-notes",
-                "SPEED-THREAD typing 30 ns dukui render",
+                "SPEED-THREAD typing 70 ns 2 times speed-notes",
+                "SPEED-THREAD typing 30 ns 1 times dukui render",
                 "SPEED-OTHER typing 9 ns logd",
             ]
         );

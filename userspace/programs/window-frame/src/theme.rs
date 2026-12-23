@@ -1017,8 +1017,12 @@ fn lay(under: &mut Table, over: &Table) {
     }
 }
 
+/// A key of a theme file that is no table: its name after those of the
+/// tables it is in, and what it is set to.
+type Key = (Vec<String>, Value);
+
 /// Every key of `table` that is no table, with the tables it is in.
-fn keys(table: &Table, within: &mut Vec<String>, found: &mut Vec<(Vec<String>, Value)>) {
+fn keys(table: &Table, within: &mut Vec<String>, found: &mut Vec<Key>) {
     for (key, value) in table {
         within.push(key.clone());
         match value {
@@ -1027,6 +1031,12 @@ fn keys(table: &Table, within: &mut Vec<String>, found: &mut Vec<(Vec<String>, V
         }
         within.pop();
     }
+}
+
+/// What `table` has at `path`.
+fn at<'a>(table: &'a Table, path: &[String]) -> Option<&'a Value> {
+    let (first, rest) = path.split_first()?;
+    rest.iter().try_fold(table.get(first)?, |value, name| value.get(name))
 }
 
 /// Puts `value` at `path` in `table`, making the tables on the way.
@@ -1089,16 +1099,47 @@ impl Source {
         };
         let mut found = Vec::new();
         keys(&over, &mut Vec::new(), &mut found);
-        let (mut source, mut refused) = (self.clone(), Vec::new());
+        // The installed file has every key, most of them as they are here.
+        found.retain(|(path, value)| at(&self.table, path) != Some(value));
+        let mut source = self.clone();
+        loop {
+            let refused = source.take(&found);
+            if refused.is_empty() || refused.len() == found.len() {
+                let refused = refused
+                    .into_iter()
+                    .map(|((path, _), why)| Refusal { key: path.join("."), why: plainly(why) });
+                return (source, refused.collect());
+            }
+            // One of them may hold beside a key that was taken after it.
+            found = refused.into_iter().map(|(key, _)| key).collect();
+        }
+    }
+
+    /// Takes the keys `found` of a theme file, and returns those that this
+    /// theme cannot have, with why. A check reads every scheme several
+    /// times, so the keys are checked together, and by halves only where one
+    /// of them is wrong.
+    fn take(&mut self, found: &[Key]) -> Vec<(Key, String)> {
+        if found.is_empty() {
+            return Vec::new();
+        }
+        let mut with = self.clone();
         for (path, value) in found {
-            let mut with = source.clone();
-            put(&mut with.table, &path, value);
-            match with.checked() {
-                Ok(()) => source = with,
-                Err(why) => refused.push(Refusal { key: path.join("."), why: plainly(why) }),
+            put(&mut with.table, path, value.clone());
+        }
+        match (found, with.checked()) {
+            (_, Ok(())) => {
+                *self = with;
+                Vec::new()
+            }
+            ([key], Err(why)) => vec![(key.clone(), why)],
+            (several, Err(_)) => {
+                let (first, rest) = several.split_at(several.len() / 2);
+                let mut refused = self.take(first);
+                refused.extend(self.take(rest));
+                refused
             }
         }
-        (source, refused)
     }
 
     /// Whether every scheme of the theme can be shown.
@@ -2044,6 +2085,26 @@ mod tests {
         assert_eq!(refused.len(), 1);
         assert!(refused[0].key.is_empty());
     }
+
+    #[test]
+    fn keys_that_hold_only_together_are_taken() {
+        let (alone, refused) = Source::built_in().laid_over("bar = 20\n");
+        assert_eq!(refused.len(), 1, "the buttons are higher: {refused:?}");
+        assert_eq!(&alone, Source::built_in());
+        let lower = "bar = 20\nbutton-height = 18\n";
+        let (both, refused) = Source::built_in().laid_over(lower);
+        assert_eq!(refused, []);
+        let theme = both.theme(both.first());
+        assert_eq!((theme.bar, theme.button_height), (20, 18));
+        // A wrong key beside them is refused by itself.
+        let (same, refused) = Source::built_in().laid_over(&format!("{lower}sparkle = true\n"));
+        assert_eq!(
+            refused.iter().map(|refusal| refusal.key.as_str()).collect::<Vec<_>>(),
+            ["sparkle"]
+        );
+        assert_eq!(same, both);
+    }
+
     #[test]
     fn a_level_too_narrow_for_its_icon_bar_and_percent_is_refused() {
         let (source, refused) =

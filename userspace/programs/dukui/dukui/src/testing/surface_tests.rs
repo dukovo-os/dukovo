@@ -376,8 +376,10 @@ fn a_dialog_is_a_window_of_its_own_that_has_the_focus_until_it_is_closed() {
     let (dialog, place) = surfaces[0];
     assert_eq!(place, None, "a dialog is not placed against the window");
     let window = app.engine().window();
-    let shell = app.engine().host.platform().role(dialog);
-    assert_eq!(shell, Some(Shell::Dialog { parent: window, modal: true }));
+    let platform = app.engine().host.platform();
+    assert_eq!(platform.role(dialog), Some(Shell::Dialog { parent: window, modal: true }));
+    let app_id = platform.app_id(dialog);
+    assert!(app_id == platform.app_id(window) && app_id.is_some_and(|id| !id.is_empty()));
     assert_eq!(focused(&mut app).as_deref(), Some("Pick"));
     app.click(Role::Button, "Pick");
     assert_eq!(PICKED.with_borrow(|picked| *picked), 1);

@@ -104,6 +104,10 @@ pub struct Stage {
     way: Way,
     /// The home folder of the row's apps.
     home: PathBuf,
+    /// The buttons that are down.
+    held: Vec<Button>,
+    /// Whether two fingers are on the touchpad.
+    scrolling: bool,
     apps: Vec<App>,
 }
 
@@ -131,7 +135,17 @@ impl Stage {
         let apps = Vec::new();
         let way = Way::Counted;
         let home = std::env::temp_dir().join(format!("dukui-speed-home-{}", std::process::id()));
-        let mut stage = Stage { driver, window_server, programs, timed, way, home, apps };
+        let mut stage = Stage {
+            driver,
+            window_server,
+            programs,
+            timed,
+            way,
+            home,
+            held: Vec::new(),
+            scrolling: false,
+            apps,
+        };
         stage.send(|input| input.want_trees(false))?;
         Ok(stage)
     }
@@ -241,12 +255,20 @@ impl Stage {
         self.new_window(program, &before)
     }
 
-    /// Ends every app, and waits for their windows to go.
+    /// Lets go of what the row held, ends every app, and waits for their
+    /// windows to go.
     ///
     /// # Errors
     ///
     /// When the window server is gone.
     pub fn close(&mut self) -> Result<(), String> {
+        // A button that stays down would make the next row's click none.
+        for button in self.held.clone() {
+            self.button(button, false)?;
+        }
+        if self.scrolling {
+            self.fingers(0.0)?;
+        }
         let ids: Vec<&str> = self.apps.iter().map(|app| app.program.app_id).collect();
         self.apps.clear();
         let gone = self
@@ -519,6 +541,8 @@ impl Stage {
     ///
     /// When the window server is gone.
     pub fn button(&mut self, button: Button, down: bool) -> Result<(), String> {
+        self.held.retain(|held| *held != button);
+        self.held.extend(down.then_some(button));
         self.send(|input| input.button(button.code().into(), down))
     }
 
@@ -539,6 +563,7 @@ impl Stage {
     ///
     /// When the window server is gone.
     pub fn fingers(&mut self, down: f64) -> Result<(), String> {
+        self.scrolling = down != 0.0;
         command::fingers(&mut self.driver, 0.0, down)
     }
 

@@ -4,6 +4,7 @@
 //! The rows of several apps at once: two clocks, five counters as the
 //! person's scheme changes, and ten counters of which seven are minimized.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -61,7 +62,7 @@ fn open_counter(stage: &mut Stage, number: usize) -> Result<u32, String> {
     Ok(window)
 }
 
-fn clocks(stage: &mut Stage, _way: Way, report: &mut Report) -> Result<(), String> {
+fn clocks(stage: &mut Stage, way: Way, report: &mut Report) -> Result<(), String> {
     for (number, app_id) in CLOCKS.into_iter().enumerate() {
         let program = Program { file: "speed-clock", app_id };
         stage.open(program, &[&format!("-{}", number + 1)])?;
@@ -71,6 +72,15 @@ fn clocks(stage: &mut Stage, _way: Way, report: &mut Report) -> Result<(), Strin
         let of_app = |app| machine::status(app).map(|status| status.sleeps);
         stage.apps().into_iter().map(of_app).collect::<Result<Vec<u64>, String>>()
     };
+    // The refreshes in which either was shown since this was last asked.
+    let refreshes = |stage: &Stage| {
+        let mut shown = BTreeSet::new();
+        for listener in stage.frames() {
+            shown.extend(listener.take()?.iter().filter_map(|frame| frame.record.presented));
+        }
+        Ok::<usize, String>(shown.len())
+    };
+    refreshes(stage)?;
     let before = sleeps(stage)?;
     let passed = rest(stage, Duration::from_mins(1))?;
     for (number, (after, before)) in (1..).zip(sleeps(stage)?.into_iter().zip(before)) {
@@ -78,6 +88,10 @@ fn clocks(stage: &mut Stage, _way: Way, report: &mut Report) -> Result<(), Strin
     }
     report.say("wakes", Amount::Times(passed.wakes));
     report.say_cost(&passed, 1);
+    if way == Way::Timed {
+        let refreshes = refreshes(stage)?.try_into().unwrap_or(u64::MAX);
+        report.say("refreshes", Amount::Times(refreshes));
+    }
     Ok(())
 }
 

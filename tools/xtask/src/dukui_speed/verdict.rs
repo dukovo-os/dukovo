@@ -7,7 +7,7 @@
 use std::fmt::Write as _;
 
 use super::budgets::{Budgets, PATH, Verdict, judge};
-use super::said::{Number, Said, Unit};
+use super::said::{Number, Said, Thread, Unit};
 
 /// How many of a row's threads the report names.
 const THREADS: usize = 4;
@@ -104,15 +104,16 @@ pub fn report(said: &Said, budgets: &Budgets, main: Option<&Budgets>) -> String 
     for failure in &said.failures {
         let _ = writeln!(out, "\n**{} could not be measured:** {}", failure.row, failure.why);
     }
-    let mut rows: Vec<&str> = said.threads.iter().map(|(row, ..)| row.as_str()).collect();
+    let mut rows: Vec<&str> = said.threads.iter().map(|thread| thread.row.as_str()).collect();
     rows.dedup();
     if !rows.is_empty() {
         let _ = writeln!(out, "\nThe threads that took the most of each step:\n");
     }
     for row in rows {
-        let of_row = said.threads.iter().filter(|(of, ..)| of == row);
-        let named: Vec<String> =
-            of_row.take(THREADS).map(|(_, count, name)| format!("{name} {count}")).collect();
+        let of_row = said.threads.iter().filter(|thread| thread.row == row).take(THREADS);
+        let named: Vec<String> = of_row
+            .map(|Thread { name, value, wakes, .. }| format!("{name} {value} in {wakes} wake-ups"))
+            .collect();
         let _ = writeln!(out, "- {row}: {}", named.join(", "));
     }
     out
@@ -230,12 +231,13 @@ mod tests {
 
     #[test]
     fn the_report_shows_the_change_and_the_threads() {
-        let log = "SPEED typing window 970000 ns\nSPEED-THREAD typing 600000 ns render\n\
-                   SPEED-THREAD typing 370000 ns speed-notes\n";
+        let log = "SPEED typing window 970000 ns\nSPEED-THREAD typing 600000 ns 2 times render\n\
+                   SPEED-THREAD typing 370000 ns 1 times speed-notes\n";
         let report = report(&said(log), &budgets(), None);
         let row = "| typing | window | 970000 instructions | 1000000 | -3.0% | lower its budget |";
         assert!(report.contains(row), "{report}");
-        assert!(report.contains("- typing: render 600000, speed-notes 370000\n"), "{report}");
+        let named = "- typing: render 600000 in 2 wake-ups, speed-notes 370000 in 1 wake-ups\n";
+        assert!(report.contains(named), "{report}");
     }
 
     #[test]

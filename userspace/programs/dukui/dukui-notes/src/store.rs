@@ -167,7 +167,7 @@ impl NoteStore {
                 if let Some(error) = held.failing.clone() {
                     return Err(error);
                 }
-                match held.notes.iter_mut().find(|saved| saved.id == note.id) {
+                match held.notes.iter_mut().rfind(|saved| saved.id == note.id) {
                     Some(saved) => *saved = note,
                     None => held.notes.push(note),
                 }

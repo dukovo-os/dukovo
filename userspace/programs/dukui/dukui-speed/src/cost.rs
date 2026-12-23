@@ -48,6 +48,15 @@ pub struct Reading {
     others: BTreeMap<u32, Process>,
 }
 
+/// What a thread or a process did between two readings.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Ran {
+    pub name: String,
+    pub cpu: Duration,
+    /// How often it was woken: for a process, not counted.
+    pub wakes: u64,
+}
+
 /// What passed between two readings.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Passed {
@@ -57,12 +66,12 @@ pub struct Passed {
     pub machine: Duration,
     /// How often the threads of the apps and the window server were woken.
     pub wakes: u64,
-    /// The CPU time of each thread of theirs that ran and is still there,
+    /// Each thread of theirs that ran and is still there, the one that ran
     /// the most first.
-    pub threads: Vec<(String, Duration)>,
-    /// The CPU time of each other process that ran, the most first. The
+    pub threads: Vec<Ran>,
+    /// Each other process that ran, the one that ran the most first. The
     /// rest of the machine's time was the kernel's.
-    pub others: Vec<(String, Duration)>,
+    pub others: Vec<Ran>,
 }
 
 impl Reading {
@@ -96,12 +105,17 @@ impl Reading {
     /// What passed since `before`.
     pub fn since(&self, before: &Reading) -> Passed {
         let threads = self.threads.iter().map(|(number, thread)| {
-            let had = before.threads.get(number).map(|had| had.cpu);
-            (&thread.name, thread.cpu, had)
+            let had = before.threads.get(number).map(|had| (had.cpu, had.sleeps));
+            let (cpu, sleeps) = had.unwrap_or_default();
+            Ran {
+                name: thread.name.clone(),
+                cpu: thread.cpu.saturating_sub(cpu),
+                wakes: thread.sleeps.saturating_sub(sleeps),
+            }
         });
         let others = self.others.iter().map(|(number, process)| {
-            let had = before.others.get(number).map(|had| had.cpu);
-            (&process.name, process.cpu, had)
+            let had = before.others.get(number).map_or_default(|had| had.cpu);
+            Ran { name: process.name.clone(), cpu: process.cpu.saturating_sub(had), wakes: 0 }
         });
         let machine = self.machine.saturating_sub(before.machine);
         Passed {
@@ -114,17 +128,10 @@ impl Reading {
     }
 }
 
-/// The name and the CPU time of each of `all` that ran, the most first,
-/// where each comes with its time now and the time it had before, if it was
-/// there.
-fn ran<'a>(
-    all: impl Iterator<Item = (&'a String, Duration, Option<Duration>)>,
-) -> Vec<(String, Duration)> {
-    let mut ran: Vec<(String, Duration)> = all
-        .map(|(name, now, had)| (name.clone(), now.saturating_sub(had.unwrap_or_default())))
-        .filter(|(_, cpu)| !cpu.is_zero())
-        .collect();
-    ran.sort_by(|(name, cpu), (other, less)| less.cmp(cpu).then_with(|| name.cmp(other)));
+/// Those of `all` that ran, the one that ran the most first.
+fn ran(all: impl Iterator<Item = Ran>) -> Vec<Ran> {
+    let mut ran: Vec<Ran> = all.filter(|ran| !ran.cpu.is_zero()).collect();
+    ran.sort_by(|one, other| other.cpu.cmp(&one.cpu).then_with(|| one.name.cmp(&other.name)));
     ran
 }
 
@@ -147,7 +154,7 @@ fn still(passed: &Passed) -> Result<(), String> {
     if passed.wakes == 0 && passed.window.is_zero() {
         return Ok(());
     }
-    let names: Vec<&str> = passed.threads.iter().map(|(name, _)| name.as_str()).collect();
+    let names: Vec<&str> = passed.threads.iter().map(|ran| ran.name.as_str()).collect();
     Err(format!(
         "{} woke {} times {AFTER:?} after the last step, so its count has no end",
         if names.is_empty() { "a thread".to_owned() } else { names.join(", ") },
@@ -183,15 +190,19 @@ mod tests {
         Duration::from_millis(ms)
     }
 
+    fn of(name: &str, cpu: u64, wakes: u64) -> Ran {
+        Ran { name: name.into(), cpu: ms(cpu), wakes }
+    }
+
     fn reading(
         machine: u64,
         itself: u64,
         window: u64,
         sleeps: u64,
-        threads: &[(u32, &str, u64)],
+        threads: &[(u32, &str, u64, u64)],
     ) -> Reading {
-        let threads = threads.iter().map(|&(number, name, cpu)| {
-            (number, Thread { number, name: name.into(), cpu: ms(cpu), sleeps: 0 })
+        let threads = threads.iter().map(|&(number, name, cpu, sleeps)| {
+            (number, Thread { number, name: name.into(), cpu: ms(cpu), sleeps })
         });
         Reading {
             machine: ms(machine),
@@ -213,30 +224,25 @@ mod tests {
 
     #[test]
     fn a_thread_that_began_or_ended_between_two_readings_is_told_apart_by_its_number() {
-        let before = reading(0, 0, 0, 0, &[(1, "speed-notes", 5), (2, "pool", 9), (3, "idle", 1)]);
-        let after = reading(0, 0, 0, 0, &[(1, "speed-notes", 7), (3, "idle", 1), (4, "pool", 4)]);
-        assert_eq!(
-            after.since(&before).threads,
-            [("pool".to_owned(), ms(4)), ("speed-notes".to_owned(), ms(2))]
-        );
+        let first = [(1, "speed-notes", 5, 8), (2, "pool", 9, 1), (3, "idle", 1, 1)];
+        let then = [(1, "speed-notes", 7, 11), (3, "idle", 1, 1), (4, "pool", 4, 2)];
+        let (before, after) = (reading(0, 0, 0, 0, &first), reading(0, 0, 0, 0, &then));
+        assert_eq!(after.since(&before).threads, [of("pool", 4, 2), of("speed-notes", 2, 3)]);
     }
 
     #[test]
     fn the_other_processes_that_ran_are_named_the_most_first() {
-        let of = |list: &[(u32, &str, u64)]| Reading {
+        let others = |list: &[(u32, &str, u64)]| Reading {
             others: list
                 .iter()
                 .map(|&(number, name, cpu)| (number, Process { name: name.into(), cpu: ms(cpu) }))
                 .collect(),
             ..Reading::default()
         };
-        let before = of(&[(1, "spark", 5), (2, "logd", 5), (3, "timed", 1)]);
-        let after = of(&[(1, "spark", 5), (2, "logd", 7), (3, "timed", 9), (4, "logturn", 3)]);
-        let named = [("timed", 8), ("logturn", 3), ("logd", 2)];
-        assert_eq!(
-            after.since(&before).others,
-            named.map(|(name, cpu)| (name.to_owned(), ms(cpu)))
-        );
+        let before = others(&[(1, "spark", 5), (2, "logd", 5), (3, "timed", 1)]);
+        let after = others(&[(1, "spark", 5), (2, "logd", 7), (3, "timed", 9), (4, "logturn", 3)]);
+        let named = [of("timed", 8, 0), of("logturn", 3, 0), of("logd", 2, 0)];
+        assert_eq!(after.since(&before).others, named);
     }
 
     #[test]
@@ -245,7 +251,7 @@ mod tests {
         let ran = Passed {
             wakes: 2,
             window: ms(1),
-            threads: vec![("render".into(), ms(1))],
+            threads: vec![of("render", 1, 2)],
             ..Passed::default()
         };
         assert!(still(&ran).unwrap_err().starts_with("render woke 2 times 35s after"));
