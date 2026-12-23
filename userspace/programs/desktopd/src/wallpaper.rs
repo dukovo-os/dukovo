@@ -13,6 +13,7 @@
 
 pub mod behind;
 mod draw;
+pub mod slides;
 
 use std::collections::BTreeSet;
 use std::fs::{self, File};
@@ -139,6 +140,24 @@ fn length(value: f64) -> u32 {
     u32::try_from(whole(value).max(1)).unwrap_or(u32::MAX)
 }
 
+/// The most desktops of one screen that are given pictures of their own.
+/// Each is a screen's pixels held twice, here for a moment and in the window
+/// server, and past this many that is memory better left to the apps.
+const OWN_MOST: usize = 16;
+
+/// The pictures of those desktops of `shown`'s screen that have their own,
+/// each with its number from 0, as the window server counts them. A picture
+/// that spans the screens leaves them none.
+#[must_use]
+pub fn desktops(settings: &Wallpaper, shown: &Shown) -> Vec<(u32, Shown)> {
+    let own = settings.screens.get(&shown.screen.key).filter(|_| !settings.span);
+    let of = |(&number, picture): (&u32, &Picture)| {
+        let its = Shown { picture: picture.clone(), ..shown.clone() };
+        (number.saturating_sub(1), its)
+    };
+    own.into_iter().flat_map(|own| own.desktops.iter()).take(OWN_MOST).map(of).collect()
+}
+
 /// Which picture each screen shows and over what. A picture that spans the
 /// screens is every screen's, and its canvas is the box around them all.
 #[must_use]
@@ -212,6 +231,8 @@ pub struct Drawn {
     pub pixels: Vec<u8>,
     /// Why a picture was passed over, each reason once in a painter's life.
     pub said: Vec<String>,
+    /// Whether the picture that was asked for is not the one made.
+    pub failed: bool,
 }
 
 /// Makes screens' pixels.
@@ -258,11 +279,14 @@ impl Painter {
             && (1..=SIDE_MOST).contains(&height)
             && u64::from(width) * u64::from(height) <= PIXELS_MOST;
         if !possible {
-            return Drawn { pixels: Vec::new(), said };
+            return Drawn { pixels: Vec::new(), said, failed: false };
         }
         let plain = |[r, g, b]: [u8; 3]| [b, g, r, 0xff].repeat(width as usize * height as usize);
+        let mut failed = false;
         let light = match scheme {
-            Scheme::HighContrast => return Drawn { pixels: plain(CONTRAST_GROUND), said },
+            Scheme::HighContrast => {
+                return Drawn { pixels: plain(CONTRAST_GROUND), said, failed };
+            }
             scheme => scheme == Scheme::Light,
         };
         let ground = if light { LIGHT_GROUND } else { DARK_GROUND };
@@ -272,7 +296,7 @@ impl Painter {
             Picture::File(path) => Ok(path.clone()),
             Picture::Color(color) => {
                 let [_, r, g, b] = color.to_be_bytes();
-                return Drawn { pixels: plain([r, g, b]), said };
+                return Drawn { pixels: plain([r, g, b]), said, failed };
             }
         };
         let mut tried = None;
@@ -287,9 +311,10 @@ impl Painter {
                     .map_err(|why| io::Error::other(format!("{}: {why}", path.display())))
             });
             match made {
-                Ok(Some(pixels)) => return Drawn { pixels, said },
+                Ok(Some(pixels)) => return Drawn { pixels, said, failed },
                 Ok(None) => {}
                 Err(why) => {
+                    failed = true;
                     let why = why.to_string();
                     if self.said.len() < SAID_MOST && self.said.insert(why.clone()) {
                         said.push(why);
@@ -297,7 +322,7 @@ impl Painter {
                 }
             }
         }
-        Drawn { pixels: plain(ground), said }
+        Drawn { pixels: plain(ground), said, failed }
     }
 
     /// The pixels made of the picture at `path`, or a kept copy of them.

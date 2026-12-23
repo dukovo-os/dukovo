@@ -41,7 +41,10 @@ fn no_key_is_on_two_pages() {
     let mut seen = BTreeSet::new();
     for page in PAGES {
         for key in page.keys().iter().chain(page.pins) {
-            assert!(seen.insert(*key), "{}: {key:?} is on another page or twice here", page.id);
+            // People look for the look's keys on Accessibility too, which
+            // has them besides the page that is their home.
+            let also = page.id == "accessibility" && seen.contains(key);
+            assert!(seen.insert(*key) || also, "{}: {key:?} is on another page or twice", page.id);
         }
     }
 }

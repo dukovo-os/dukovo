@@ -7,6 +7,7 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::process;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
@@ -35,7 +36,7 @@ impl Folder {
     pub(crate) fn with(desktop: &str, system: &str) -> Folder {
         static CALLS: AtomicUsize = AtomicUsize::new(0);
         let call = CALLS.fetch_add(1, Ordering::Relaxed);
-        let name = format!("settings-{}-{call}", std::process::id());
+        let name = format!("settings-{}-{call}", process::id());
         let folder = Folder(std::env::temp_dir().join(name));
         let _ = fs::remove_dir_all(&folder.0);
         for path in [".config", "system"] {
@@ -74,11 +75,55 @@ struct Stage {
 
 impl Stage {
     fn with(desktop: &str, system: &str) -> Stage {
-        let folder = Folder::with(desktop, system);
+        Stage::opened(Folder::with(desktop, system))
+    }
+
+    /// The window on the files of `folder`.
+    fn opened(folder: Folder) -> Stage {
         let mut app = TestApp::new(app(folder.files(), false));
         app.resize(1040, 690);
         app.settle();
+        // The window opens on the page used last, which the tests of the
+        // frame take to be the taskbar's.
+        app.click(Role::TreeItem, "Taskbar");
+        app.settle();
+        let mut app = app.restarted(Ending::Quit, crate::app(folder.files(), false));
+        app.resize(1040, 690);
+        app.settle();
         Stage { app, folder }
+    }
+
+    /// A machine with what the pages of the look ask about: two screens, the
+    /// pictures, and a screen reader that is off. The window is on `page`.
+    fn on_machine(page: &str, desktop: &str) -> Stage {
+        let folder = Folder::with(desktop, "");
+        let paths = folder.files().host;
+        fs::create_dir_all(&paths.wallpapers).unwrap();
+        fs::create_dir_all(paths.session.parent().unwrap()).unwrap();
+        let six = ["twilight", "daybreak", "aurora", "ember", "ridgeline", "tide"];
+        for (at, name) in six.iter().enumerate() {
+            let color = format!("#{:02x}3060", 30 + at * 40);
+            let svg = format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="9"><rect width="16" height="9" fill="{color}"/></svg>"#
+            );
+            fs::write(paths.wallpapers.join(format!("{name}.svg")), svg).unwrap();
+        }
+        let screens = r#"{"cards":[{"name":"virtio0","screens":[
+            {"number":1,"plugged":true,"monitor":"Example 24"},
+            {"number":2,"plugged":true,"monitor":null}]}]}"#;
+        script(&paths.hardware, &format!("cat <<'END'\n{screens}\nEND"));
+        let state = folder.path().join("reader-on");
+        let state = state.display();
+        script(
+            &paths.session,
+            &format!(
+                "case \"$2\" in on) touch '{state}';; off) rm '{state}';; esac\n\
+                 if [ -e '{state}' ]; then echo on; else echo off; fi"
+            ),
+        );
+        let mut stage = Stage::opened(folder);
+        stage.go(page);
+        stage
     }
 
     fn new() -> Stage {
@@ -105,6 +150,114 @@ impl Stage {
     fn is_on(&mut self, page: &str) -> bool {
         self.app.find_containing(Role::Group, "Settings, ").text().ends_with(page)
     }
+}
+
+/// A program at `path` that does `body`. A shell writes it, as a file that
+/// this process wrote may not run yet (ETXTBSY).
+fn script(path: &Path, body: &str) {
+    let written = process::Command::new("sh")
+        .args(["-c", r#"printf '#!/bin/sh\n%s\n' "$2" > "$1" && chmod 755 "$1""#, "sh"])
+        .arg(path)
+        .arg(body)
+        .status();
+    assert!(written.unwrap().success());
+}
+
+#[test]
+fn the_pages_of_the_look_as_they_are_drawn() {
+    let mut stage = Stage::on_machine("Wallpaper", r#"{"wallpaper": {"slide_minutes": 30}}"#);
+    stage.app.snapshot("wallpaper");
+    stage.app.check_accessibility();
+    stage.go("Colors and theme");
+    stage.app.snapshot("colors");
+    stage.app.check_accessibility();
+    stage.go("Accessibility");
+    stage.app.snapshot("accessibility");
+    stage.app.check_accessibility();
+    let looks = Variants::one(Scheme::HighContrast, 100, Direction::LeftToRight)
+        .union(Variants::one(Scheme::Light, 100, Direction::LeftToRight))
+        .union(Variants::one(Scheme::Dark, 200, Direction::LeftToRight));
+    stage.app.snapshot_in("accessibility-looks", looks);
+}
+
+#[test]
+fn a_picture_a_color_and_a_screen_s_own_are_chosen_for_the_wallpaper() {
+    let mut stage = Stage::on_machine("Wallpaper", "");
+    let picture = Key::Desktop("wallpaper.picture");
+    stage.app.click(Role::Button, "Aurora");
+    stage.app.settle();
+    assert_eq!(stage.folder.has(picture), Some(json!("aurora")));
+    stage.app.click(Role::Button, "Choose a picture...");
+    stage.app.answer_file_chooser(["/users/dana/sea.jpg"]);
+    stage.app.settle();
+    assert_eq!(stage.folder.has(picture), Some(json!("/users/dana/sea.jpg")));
+    stage.app.expect(Role::Button, "Your picture");
+    stage.app.click(Role::Button, "Choose a color...");
+    stage.app.click(Role::TextField, "Color as #rrggbb");
+    stage.app.type_text("#123456");
+    stage.app.press("Enter");
+    stage.app.settle();
+    assert_eq!(stage.folder.has(picture), Some(json!("#123456")));
+
+    stage.app.click(Role::ComboBox, "Screen 2");
+    stage.app.click(Role::ListItem, "Ember");
+    stage.app.settle();
+    let screens = Key::Desktop("wallpaper.screens");
+    assert_eq!(stage.folder.has(screens), Some(json!({"virtio0/2": {"picture": "ember"}})));
+    stage.app.click(Role::CheckBox, "One picture across all screens");
+    stage.app.settle();
+    stage.app.expect_none(Role::ComboBox, "Screen 2");
+}
+
+#[test]
+fn a_slide_show_is_set_with_its_time_and_folder() {
+    let mut stage = Stage::on_machine("Wallpaper", "");
+    stage.app.resize(1040, 900);
+    stage.app.expect_none(Role::ComboBox, "Pictures from");
+    stage.app.click(Role::ComboBox, "Change the picture");
+    stage.app.click(Role::ListItem, "Every 30 minutes");
+    stage.app.settle();
+    assert_eq!(stage.folder.has(Key::Desktop("wallpaper.slide_minutes")), Some(json!(30)));
+    stage.app.click(Role::ComboBox, "Pictures from");
+    stage.app.click(Role::ListItem, "A folder...");
+    stage.app.answer_file_chooser([stage.folder.path()]);
+    stage.app.settle();
+    let folder = stage.folder.has(Key::Desktop("wallpaper.slide_folder"));
+    assert_eq!(folder, Some(json!(stage.folder.path())));
+}
+
+#[test]
+fn a_box_of_the_look_is_ticked_on_accessibility_and_its_home_is_colors() {
+    let mut stage = Stage::on_machine("Accessibility", "");
+    let theme = Key::Windows("look.theme");
+    stage.app.click(Role::CheckBox, "High contrast");
+    stage.app.click(Role::CheckBox, "Sticky keys: press one at a time");
+    stage.app.settle();
+    assert_eq!(stage.folder.has(theme), Some(json!("high-contrast")));
+    stage.app.click(Role::Link, "Put this page back as it was built");
+    stage.app.settle();
+    assert_eq!(stage.folder.has(Key::Windows("keyboard.sticky_keys")), None);
+    assert_eq!(stage.folder.has(theme), Some(json!("high-contrast")), "it is Colors' to put back");
+}
+
+#[test]
+fn the_reader_is_turned_on_and_its_voice_is_saved_for_everyone() {
+    let mut stage = Stage::on_machine("Accessibility", "");
+    stage.app.resize(1040, 1400);
+    stage.app.click(Role::CheckBox, "Read the screen aloud");
+    stage.app.settle();
+    assert!(stage.app.find(Role::CheckBox, "Read the screen aloud").is_checked());
+    assert!(stage.folder.path().join("reader-on").exists());
+    assert!(!stage.app.find(Role::Button, "Save voice and speed").is_enabled());
+    let paths = stage.folder.files().host;
+    let asked = stage.folder.path().join("elevated");
+    script(&paths.elevate, &format!("echo \"$@\" >> '{}'", asked.display()));
+    stage.app.click(Role::ComboBox, "Voice");
+    stage.app.click(Role::ListItem, "German");
+    stage.app.click(Role::Button, "Save voice and speed");
+    stage.app.settle();
+    let asked = fs::read_to_string(asked).unwrap();
+    assert_eq!(asked, format!("{} voice de\n", paths.reader.display()));
 }
 
 /// The pictures of the drawings 07 and 11, and what else is in a picture.

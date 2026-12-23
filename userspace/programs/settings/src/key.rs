@@ -10,6 +10,8 @@ use serde_json::Value;
 use settings_file::desktop::{self, Desktop, Whose};
 use settings_file::windows::{self, Windows};
 
+use crate::host;
+
 /// One of the files that Settings changes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum File {
@@ -92,6 +94,8 @@ pub struct Files {
     pub home: PathBuf,
     /// The kernel's account of the input devices ([`crate::machine`]).
     pub inputs: PathBuf,
+    /// Where the pages find the machine's commands and files.
+    pub host: host::Paths,
 }
 
 impl Files {
@@ -107,6 +111,7 @@ impl Files {
             bundled: BUNDLED.into(),
             home: home.into(),
             inputs: crate::machine::STATE.into(),
+            host: host::Paths::of_the_system(),
         }
     }
 
@@ -121,6 +126,7 @@ impl Files {
             bundled: folder.join("bundled"),
             home: folder.into(),
             inputs: folder.join("inputs"),
+            host: host::Paths::below(folder),
         }
     }
 

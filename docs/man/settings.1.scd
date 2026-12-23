@@ -87,6 +87,15 @@ to the row, which is lit for a moment.
 	Whether the desktop keeps what was copied, to be pasted again, and for
 	how many hours.
 
+*wallpaper*
+	The picture behind the windows: one of the Dukovo pictures, one of
+	your own or a color, how it fits, with several screens one picture
+	across them or one for each, and a slide show.
+
+*colors*
+	Dark, light or high contrast, the window color and its strength,
+	transparency, the size of bars and words, and motion.
+
 *taskbar*
 	Where the taskbar is, how it looks, how it shows windows and what is
 	at its end.
@@ -121,6 +130,13 @@ to the row, which is lit for a moment.
 	The computer's keyboard layout, which asks for an administrator to
 	change, how a held key repeats, and the keys worth knowing.
 
+*accessibility*
+	The size of bars and words, contrast, transparency and motion, the
+	color filter, the magnifier, the screen reader, and sticky, slow and
+	mouse keys. The first four are those of *colors*; putting this page
+	back leaves them. The reader's voice and speed are the computer's:
+	saving them asks for an administrator's password.
+
 # FILES
 
 _~/.config/desktop.json_, _~/.config/windowd.json_
@@ -139,4 +155,5 @@ wrong.
 
 # SEE ALSO
 
-*desktop*(1), *desktop.json*(5), *windowd.json*(5)
+*desktop*(1), *elevate*(8), *reader*(1), *session*(1), *desktop.json*(5),
+*windowd.json*(5)

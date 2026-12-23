@@ -5,7 +5,7 @@
 //! the person's settings and the machine's state, and what is done with
 //! them. A panel reads it to draw itself and sends it what was pressed.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::os::fd::{AsFd, OwnedFd};
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
@@ -47,15 +47,18 @@ use crate::text::{Language, english};
 use crate::uninstall::{self, Data, ELEVATE, bundle_of};
 use crate::usage::Usage;
 use crate::wallpaper::behind::{Behind, Strips};
+use crate::wallpaper::slides::Slides;
 use crate::wallpaper::{self, Painter, Shown};
 
 mod copies;
 mod own;
 mod startup;
+mod slides;
 
 pub use copies::CopiesCommand;
 pub use own::{Gone, OwnCommand};
 pub use startup::StartupCommand;
+pub use slides::SlidesCommand;
 
 /// How often a button fills a little more while its app starts.
 const FILLS_EVERY: Duration = Duration::from_millis(100);
@@ -71,18 +74,28 @@ const FADE: Duration = Duration::from_millis(400);
 #[derive(Clone, Debug)]
 pub struct Hung {
     screen: ScreenId,
+    /// The desktop it is for, or every one.
+    desktop: u32,
+    /// Whether it comes without a fade.
+    still: bool,
     shown: Shown,
     scheme: Scheme,
     picture: Result<Picture, String>,
     strips: Strips,
+    failed: bool,
 }
 
 impl PartialEq for Hung {
     fn eq(&self, other: &Hung) -> bool {
         // What is made of the same is the same.
-        (self.screen, self.scheme) == (other.screen, other.scheme) && self.shown == other.shown
+        (self.screen, self.desktop, self.scheme) == (other.screen, other.desktop, other.scheme)
+            && self.shown == other.shown
     }
 }
+
+/// The pictures of a screen: the scheme they are made for, and what goes on
+/// every desktop and then on those with their own.
+type Papers = (Scheme, Vec<(u32, Shown)>);
 
 /// What the person is to be told.
 #[derive(Clone, Debug, PartialEq)]
@@ -126,6 +139,8 @@ pub enum DeskCommand {
     Settings,
     /// Pictures for the screens were made.
     Wallpaper(Vec<Hung>),
+    /// Something of the slide show.
+    Slides(SlidesCommand),
     /// The machine's state is to be read.
     Look,
     /// The machine's state was read.
@@ -221,6 +236,7 @@ impl Commands for DeskCommand {
             DeskCommand::Portrait(_) => "desk.portrait",
             DeskCommand::Settings => "desk.settings",
             DeskCommand::Wallpaper(_) => "desk.wallpaper",
+            DeskCommand::Slides(_) => "desk.slides",
             DeskCommand::Look => "desk.look",
             DeskCommand::Machine(_) => "desk.machine",
             DeskCommand::Starting => "desk.starting",
@@ -328,9 +344,10 @@ pub struct Desk {
     launched: u32,
     painter: Arc<Mutex<Painter>>,
     /// What each screen has or is being given.
-    hung: HashMap<ScreenId, (Shown, Scheme)>,
-    /// How light that is along each edge, where a taskbar lies.
-    strips: HashMap<ScreenId, Strips>,
+    hung: HashMap<ScreenId, Papers>,
+    /// How light that is along each edge, where a taskbar lies, by desktop.
+    strips: HashMap<ScreenId, BTreeMap<u32, Strips>>,
+    slides: Slides,
     said: Option<Said>,
     /// The bundles that the person removed and that are not there again.
     removed: Vec<String>,
@@ -441,6 +458,7 @@ impl Desk {
             painter: Arc::new(Mutex::new(painter)),
             hung: HashMap::new(),
             strips: HashMap::new(),
+            slides: Slides::default(),
             said,
             super_menu: Err(None),
             openings: 0,
@@ -639,7 +657,11 @@ impl Desk {
     /// from `edge`.
     #[must_use]
     pub fn behind(&self, screen: ScreenId, edge: Edge, deep: u32) -> Behind {
-        self.strips.get(&screen).map_or_else(Behind::default, |strips| strips.under(edge, deep))
+        let shown = self.shown_desktop(screen);
+        let strips = self.strips.get(&screen).and_then(|its| {
+            shown.and_then(|desktop| its.get(&desktop)).or_else(|| its.get(&EVERY_DESKTOP))
+        });
+        strips.map_or_else(Behind::default, |strips| strips.under(edge, deep))
     }
 
     /// The buttons of the taskbar on `screen`: of its own windows, or of
@@ -974,6 +996,8 @@ impl Desk {
     /// Has the pictures behind the windows made that the screens do not
     /// have.
     fn hang(&mut self, cx: &mut ModelCx<Desk>) {
+        // A slide show that the settings turned off has no picture from here on.
+        self.follow_slides();
         let screens: Vec<wallpaper::Screen> = self
             .screens
             .iter()
@@ -991,7 +1015,11 @@ impl Desk {
         self.strips.retain(|id, _| there(id));
         let built_in = Desktop::default();
         let settings = if self.plain { &built_in } else { self.settings() };
-        let shown = wallpaper::assign(&settings.wallpaper, &screens);
+        let mut wallpaper = settings.wallpaper.clone();
+        if let Some(picture) = self.slides.picture() {
+            wallpaper.picture = picture.clone();
+        }
+        let shown = wallpaper::assign(&wallpaper, &screens);
         let mut wanted = Vec::new();
         for (screen, shown) in self.screens.iter().zip(shown) {
             // Only a picture with a side for each scheme is another then.
@@ -999,12 +1027,23 @@ impl Desk {
                 Scheme::Light if !shown.match_theme => Scheme::Dark,
                 scheme => scheme,
             };
-            if self.hung.get(&screen.id) != Some(&(shown.clone(), scheme)) {
-                wanted.push((screen.id, shown, scheme));
+            let own = wallpaper::desktops(&wallpaper, &shown);
+            let papers: Vec<(u32, Shown)> = iter::once((EVERY_DESKTOP, shown)).chain(own).collect();
+            let had = self.hung.get(&screen.id).filter(|(its, _)| *its == scheme);
+            let has = |paper: &(u32, Shown)| had.is_some_and(|(_, had)| had.contains(paper));
+            // The picture of every desktop takes the place of each one's
+            // own, so all are given again when it changes or one is gone.
+            let gone = had.is_some_and(|(_, had)| {
+                had.iter().any(|(desktop, _)| papers.iter().all(|(its, _)| its != desktop))
+            });
+            let all = gone || !has(&papers[0]);
+            for paper in papers.iter().filter(|paper| all || !has(paper)) {
+                // Its own picture comes over that of every desktop at once,
+                // or the desktop would show the other for a moment.
+                let still = all && paper.0 != EVERY_DESKTOP;
+                wanted.push((screen.id, scheme, still, paper.clone()));
             }
-        }
-        for (id, shown, scheme) in &wanted {
-            self.hung.insert(*id, (shown.clone(), *scheme));
+            self.hung.insert(screen.id, (scheme, papers));
         }
         if wanted.is_empty() {
             return;
@@ -1020,18 +1059,30 @@ impl Desk {
     }
 
     fn hung(&mut self, hung: Vec<Hung>, cx: &mut ModelCx<Desk>) {
-        for Hung { screen, shown, scheme, picture, strips } in hung {
+        for Hung { screen, desktop, still, shown, scheme, picture, strips, failed } in hung {
             // Another may be on its way already.
-            if self.hung.get(&screen) != Some(&(shown, scheme)) {
+            let paper = (desktop, shown);
+            let wanted = |(its, papers): &Papers| *its == scheme && papers.contains(&paper);
+            if !self.hung.get(&screen).is_some_and(wanted) {
                 continue;
             }
-            self.strips.insert(screen, strips);
+            // The slide show goes on to the next instead of showing what
+            // stands in for one that does not read.
+            if failed && self.slides.failed(&paper.1.picture, self.now) {
+                self.hung.remove(&screen);
+                continue;
+            }
+            let its = self.strips.entry(screen).or_default();
+            if desktop == EVERY_DESKTOP {
+                its.clear();
+            }
+            its.insert(desktop, strips);
             match picture {
                 Ok(picture) => cx.ask_shell(ShellRequest::Wallpaper {
                     screen,
-                    desktop: EVERY_DESKTOP,
+                    desktop,
                     picture,
-                    fade_ms: if system::accessibility().reduce_motion() {
+                    fade_ms: if still || system::accessibility().reduce_motion() {
                         0
                     } else {
                         FADE.as_millis() as u32
@@ -1174,6 +1225,7 @@ impl Model for Desk {
             DeskCommand::Portrait(Err(why)) => log::say(&why),
             DeskCommand::Settings => self.look_at_settings(cx),
             DeskCommand::Wallpaper(hung) => self.hung(hung, cx),
+            DeskCommand::Slides(command) => self.slides_command(command, cx),
             DeskCommand::Look => {
                 if let Follows::Nothing(machine) = &self.follows {
                     self.machine = Machine::clone(machine);
@@ -1259,11 +1311,13 @@ impl Model for Desk {
         if self.startup.finds() {
             self.sign_in();
         }
+        self.follow_slides();
     }
 
     fn subscriptions(&self) -> Subscriptions<DeskCommand> {
         let starting = self.shows() && self.history.give_up_at().is_some();
         let keep = self.usage.save_at(self.now).map(|due| self.clock.time_of(due));
+        let slide = self.slides_due();
         subscriptions![
             shell::events(DeskCommand::Told),
             system::events(|_| DeskCommand::Look),
@@ -1274,6 +1328,9 @@ impl Model for Desk {
             keep.map(|due| at(due, |_| DeskCommand::Keep).in_background()),
             self.copies_due().map(|due| {
                 at(due, |_| DeskCommand::Copies(CopiesCommand::Late)).in_background()
+            }),
+            slide.map(|due| {
+                at(due, |_| DeskCommand::Slides(SlidesCommand::Due)).in_background()
             }),
         ]
     }
@@ -1296,17 +1353,22 @@ fn tell_of_settings(waits: &mpsc::Receiver<Waited>, sender: &Sender<DeskCommand>
 }
 
 /// Paints the pictures `wanted`, each into memory for the window server.
-fn paint(painter: &mut Painter, wanted: Vec<(ScreenId, Shown, Scheme)>) -> Vec<Hung> {
-    let paint = |(screen, shown, scheme): (ScreenId, Shown, Scheme)| {
+fn paint(painter: &mut Painter, wanted: Vec<Wanted>) -> Vec<Hung> {
+    let paint = |(screen, scheme, still, (desktop, shown)): Wanted| {
         let drawn = painter.paint(&shown, scheme);
         log_all(drawn.said);
         let picture = shared(&shown, &drawn.pixels).map_err(|why| why.to_string());
         let size = (shown.screen.width, shown.screen.height);
         let strips = Strips::of(&drawn.pixels, size, shown.screen.scale);
-        Hung { screen, shown, scheme, picture, strips }
+        let failed = drawn.failed;
+        Hung { screen, desktop, still, shown, scheme, picture, strips, failed }
     };
     wanted.into_iter().map(paint).collect()
 }
+
+/// A picture to paint: its screen, the scheme, whether it comes without a
+/// fade, and what goes on which desktop.
+type Wanted = (ScreenId, Scheme, bool, (u32, Shown));
 
 /// `pixels`, those of the screen of `shown`, in memory that the window
 /// server reads.

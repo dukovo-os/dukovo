@@ -18,23 +18,29 @@ use serde_json::Value;
 use crate::key::Key;
 use crate::rows::Row;
 
+mod accessibility;
 mod added;
 mod clipboard;
+mod colors;
 mod keyboard;
 mod mouse;
 mod startup;
 mod super_menu;
 mod taskbar;
+mod wallpaper;
 
 /// Every page, in the order of the tree: those of a group together.
 pub const PAGES: &[Page] = &[
     clipboard::PAGE,
+    wallpaper::PAGE,
+    colors::PAGE,
     taskbar::PAGE,
     super_menu::PAGE,
     mouse::PAGE,
     keyboard::PAGE,
     startup::PAGE,
     added::PAGE,
+    accessibility::PAGE,
 ];
 
 /// What the pages are grouped by in the tree.
@@ -138,6 +144,15 @@ impl Page {
     #[must_use]
     pub fn named(id: &str) -> Option<&'static Page> {
         PAGES.iter().find(|page| page.id == id)
+    }
+
+    /// The keys whose home this page is: those of its rows that no page
+    /// before it has. Putting the page back puts these back.
+    #[must_use]
+    pub fn home_keys(&self) -> Vec<Key> {
+        let before = PAGES.iter().take_while(|page| page.id != self.id);
+        let theirs: Vec<Key> = before.flat_map(Page::keys).collect();
+        self.keys().into_iter().filter(|key| !theirs.contains(key)).collect()
     }
 
     /// The keys that its rows change.

@@ -195,9 +195,27 @@ its program ends, whatever is here.
 	the theme that shows. *true* as built. Only pictures of the system's
 	have two sides.
 
+*wallpaper.slide_minutes*
+	How many minutes each picture of a slide show stays, from 0 to 1440.
+	With *0*, as built, there is no slide show. The pictures are those of
+	*wallpaper.slide_folder* in the order of their names, over every screen
+	that has no picture of its own. It waits while the session is locked,
+	while the machine runs on its battery, while a full-screen window
+	covers every screen, and in high contrast, and goes on with the time
+	that was left. A picture that does not read is passed over and said
+	once in the log.
+
+*wallpaper.slide_folder*
+	The whole path of the folder whose pictures the slide show has: the
+	regular files in it that end in *.png*, *.jpg*, *.jpeg*, *.gif*,
+	*.webp* or *.svg*, of 64 MiB at the most, the first 1000 by name. Without
+	it, or with *null*, the slide show has the system's pictures.
+
 *wallpaper.screens*
 	An object from a screen to what it has of its own: a *picture*, a
-	*fit* or both, 64 screens at the most. It has none as built. While
+	*fit* or both, 64 screens at the most, and *desktops*: an object from
+	a desktop's number, from 1, to that desktop's own picture, of which the
+	first 16 by number are shown. It has none as built. While
 	*wallpaper.span* is *true* it is not looked at.
 
 # SIGN-IN

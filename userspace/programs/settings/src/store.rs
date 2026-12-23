@@ -95,6 +95,9 @@ pub(crate) fn rounded(number: f64) -> Value {
 pub enum StoreCommand {
     /// Sets a key.
     Set(Changes),
+    /// A box for a key of words, ticked or not: sets the first word or the
+    /// second.
+    Tick(Changes, [&'static str; 2], bool),
     /// Changes a list, or another value in a part, from what the file has
     /// by then.
     Edit(Key, Edit),
@@ -130,6 +133,7 @@ impl Commands for StoreCommand {
     fn id(&self) -> &'static str {
         match self {
             StoreCommand::Set(_) => "store.set",
+            StoreCommand::Tick(..) => "store.tick",
             StoreCommand::Edit(..) => "store.edit",
             StoreCommand::Reset(_) => "store.reset",
             StoreCommand::Undo => "store.undo",
@@ -152,7 +156,9 @@ impl Commands for StoreCommand {
 
     fn message(&self) -> Option<Text> {
         match self {
-            StoreCommand::Set(changes) => Some(changes.label.clone()),
+            StoreCommand::Set(changes) | StoreCommand::Tick(changes, ..) => {
+                Some(changes.label.clone())
+            }
             StoreCommand::Undo => Some(t!("undo")),
             StoreCommand::Dismiss => Some(t!("dismiss")),
             _ => None,
@@ -179,7 +185,10 @@ impl StoreCommand {
 
 impl SetsValue<bool> for StoreCommand {
     fn with_value(self, value: bool) -> StoreCommand {
-        self.valued(|_| json!(value))
+        match self {
+            StoreCommand::Tick(changes, words, _) => StoreCommand::Tick(changes, words, value),
+            other => other.valued(|_| json!(value)),
+        }
     }
 }
 
@@ -348,6 +357,12 @@ impl Store {
     #[must_use]
     pub fn was_reset(&self) -> bool {
         self.before.is_some()
+    }
+
+    /// Where the machine's commands and files are.
+    #[must_use]
+    pub fn host(&self) -> &crate::host::Paths {
+        &self.files.host
     }
 
     /// Why something was not written, until the person has read it.
@@ -634,7 +649,9 @@ impl Model for Store {
     }
 
     fn command_state(&self, command: &StoreCommand) -> CommandState {
-        let StoreCommand::Set(changes) = command else { return CommandState::available() };
+        let (StoreCommand::Set(changes) | StoreCommand::Tick(changes, ..)) = command else {
+            return CommandState::available();
+        };
         if self.is_fixed(changes.key) {
             return CommandState::unavailable(t!("fixed")).managed();
         }
@@ -657,6 +674,9 @@ impl Model for Store {
     fn run(&mut self, command: StoreCommand, cx: &mut ModelCx<Store>) {
         match command {
             StoreCommand::Set(Changes { key, value, .. }) => self.set(key, value, cx.now()),
+            StoreCommand::Tick(Changes { key, .. }, [on, off], ticked) => {
+                self.set(key, json!(if ticked { on } else { off }), cx.now());
+            }
             StoreCommand::Edit(key, _) if self.is_fixed(key) => {}
             StoreCommand::Edit(key, edit) => self.change(key.file(), Does::Edits(key, edit)),
             StoreCommand::Reset(keys) => self.reset(&keys),

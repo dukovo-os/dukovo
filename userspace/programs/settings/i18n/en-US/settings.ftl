@@ -61,6 +61,90 @@ copies-never = What never gets into it
 copies-secret = What a program marks as a secret when it is copied, such as a password.
 copies-elevated = What is copied in a program that runs as the administrator.
 
+## Wallpaper
+
+wallpaper = Wallpaper
+wallpaper-words = background picture desktop
+picture = Picture
+picture-words = photo color image
+picture-twilight = Twilight
+picture-daybreak = Daybreak
+picture-aurora = Aurora
+picture-ember = Ember
+picture-ridgeline = Ridgeline
+picture-tide = Tide
+your-picture = Your picture
+chosen = Chosen
+choose-picture = Choose a picture...
+choose-picture-title = Choose a picture for the wallpaper
+choose-color = Choose a color...
+color-code = Color as #rrggbb
+color-placeholder = #rrggbb
+color-wrong = A color is written as # and six digits or letters a to f
+picture-unnamed = This picture cannot be used, as its name is not text.
+ground-night = Night
+ground-day = Day
+fit = How it fits
+fit-fill = Fill the screen
+fit-fit = Show all of it
+fit-stretch = Stretch
+fit-center = Center
+fit-tile = Tile
+match-theme = Follow the light and the dark theme
+screens-words = monitor every screen
+span = One picture across all screens
+screen-number = Screen { $number }
+screen-named = Screen { $number }, { $monitor }
+as-all = The same as all
+slide-show = Slide show
+slide-words = change rotate folder
+slide-every = Change the picture
+slide-off = Never
+slide-day = Every day
+slide-hours = { $hours ->
+    [one] Every hour
+   *[other] Every { $hours } hours
+  }
+slide-minutes = Every { $minutes } minutes
+slide-from = Pictures from
+slide-system = The Dukovo pictures
+slide-folder = A folder...
+slide-folder-title = Choose a folder of pictures
+
+## Colors
+
+colors = Colors and theme
+colors-words = dark light mode accent appearance
+theme = Theme
+theme-dark = Dark
+theme-light = Light
+theme-high-contrast = High contrast
+window-color = Window color
+no-color-in-contrast = High contrast has its own colors
+color-sky = Sky
+color-twilight = Twilight
+color-steel = Steel
+color-lagoon = Lagoon
+color-fern = Fern
+color-duke = Duke
+color-orchid = Orchid
+color-graphite = Graphite
+strength = Strength
+faint = Faint
+strong = Strong
+transparency-full = Full
+transparency-reduced = Less
+colors-heading = Colors
+windows-heading = Windows
+size-and-motion = Size and motion
+bars-and-words = Bars and words
+size-normal = Normal
+size-larger = Larger
+size-largest = Largest
+motion = Motion
+motion-full = Full
+motion-reduced = Less
+
 ## Taskbar
 
 taskbar = Taskbar
@@ -263,3 +347,71 @@ every-key = See and change every key...
 hard-to-press = If keys are hard to press
 hard-to-press-note = Sticky keys, slow keys and moving the pointer by keyboard are under
 
+
+## Accessibility
+
+accessibility = Accessibility
+accessibility-words = a11y vision hearing disability ease of access
+seeing = Seeing
+less-transparency = Less transparency
+less-motion = Less motion
+color-filter = Colors I tell apart poorly
+filter-none = None
+filter-weak-green = Red and green, weak green
+filter-weak-red = Red and green, weak red
+filter-weak-blue = Blue and yellow
+filter-grayscale = Gray only
+filter-inverted = Inverted
+filter-inverted-grayscale = Inverted gray
+filter-strength = Filter strength
+no-strength = This filter has no strength
+magnifier = Magnifier
+magnify = Magnify the screen
+magnify-keys = { $larger } makes the screen larger, { $smaller } smaller.
+magnify-percent = Size in percent
+magnify-shape = Shape
+shape-screen = Whole screen
+shape-lens = Lens
+magnify-pointer = With the pointer
+pointer-edge = Moves at the edge
+pointer-centered = Keeps it centered
+follows = Follows
+follow-pointer = The pointer
+follow-focus = The keyboard's place
+follow-caret = The text cursor
+follow-reader = What is being read
+screen-reader = Screen reader
+reader-on = Read the screen aloud
+reader-words = speech voice speak narrator
+reader-mark = Mark what is being read
+reader-voice = Voice
+reader-speed = Speed
+reader-save = Save voice and speed
+keys-and = { $held } and { $key }
+reader-failed = The screen reader was not changed. { $why }
+for-everyone = For everyone on this computer
+nothing-to-save = Voice and speed are as saved
+saving = Saving
+words-a-minute = { $rate } words a minute
+voice-en = English
+voice-en-us = English, American
+voice-de = German
+voice-es = Spanish
+voice-fr = French
+voice-it = Italian
+voice-pt = Portuguese
+voice-cs = Czech
+keys = Keys
+sticky-keys = Sticky keys: press one at a time
+slow-keys = Slow keys: ignore quick presses
+slow-keys-wait = Slow keys wait, ms
+slow-keys-off = Slow keys are off
+short = Short
+long = Long
+slow = Slow
+fast = Fast
+mouse-keys = Move the pointer with the number pad
+mouse-keys-by = { $keys } turns this on and off.
+mouse-keys-speed = Pointer speed
+mouse-keys-ramp = Time to full speed, ms
+mouse-keys-off = The number pad does not move the pointer

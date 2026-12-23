@@ -297,7 +297,7 @@ impl Frame {
         let page = self.page;
         let store = self.store.get();
         let stays = |key: Key| store.personal(key).and_then(|value| (page.stays)(key, &value));
-        let keys = page.keys().into_iter().map(|key| (key, stays(key)));
+        let keys = page.home_keys().into_iter().map(|key| (key, stays(key)));
         let too = page.pins.iter().filter(|_| pins).map(|key| (*key, None));
         let keys = keys.chain(too).collect();
         drop(store);

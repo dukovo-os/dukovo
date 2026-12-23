@@ -55,6 +55,9 @@ const TRACK: f64 = 404.0;
 /// The field of a slider's number.
 const NUMBER: f64 = 58.0;
 
+/// The least a box to tick is high, so that a finger hits it.
+const TARGET: f64 = 24.0;
+
 /// One row of a page.
 pub struct Row {
     label: Option<Text>,
@@ -78,13 +81,16 @@ enum Kind {
     Choice {
         key: Key,
         of: Vec<(&'static str, Text)>,
-        radio: bool,
+        look: Choose,
     },
     /// Pictures to choose one of.
     Faces {
         key: Key,
         of: Vec<(&'static str, Text, Face)>,
+        /// The one chosen while the key has no value.
+        built: Option<&'static str>,
     },
+    Words(Vec<(Key, Text, &'static str, &'static str)>),
     Slider(Slide),
     Own(Own),
     /// Words that go to another page, after what leads to them.
@@ -93,6 +99,14 @@ enum Kind {
         words: Text,
         page: &'static str,
     },
+}
+
+/// How a choice shows.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Choose {
+    Box,
+    Under,
+    Across,
 }
 
 struct Slide {
@@ -169,7 +183,7 @@ pub fn ticks(flags: impl IntoIterator<Item = (Key, Text)>) -> Row {
 /// which reads as the text beside it.
 #[must_use]
 pub fn choice(key: Key, label: Text, of: impl IntoIterator<Item = (&'static str, Text)>) -> Row {
-    row(Kind::Choice { key, of: of.into_iter().collect(), radio: false }).label(label)
+    row(Kind::Choice { key, of: of.into_iter().collect(), look: Choose::Box }).label(label)
 }
 
 /// A slider with a field for its number. It takes what windowd.json(5) says
@@ -203,26 +217,34 @@ pub fn link(lead: Option<Text>, words: Text, page: &'static str) -> Row {
     row(Kind::Link { lead, words, page })
 }
 
-/// Colors to choose one of, each a word of the file with its name and the
-/// color it shows (`#rrggbb`).
-#[must_use]
-pub fn named_swatches(
-    key: Key,
-    label: Text,
-    of: impl IntoIterator<Item = (&'static str, Text, &'static str)>,
-) -> Row {
-    let of = of.into_iter();
-    let of = of.map(|(word, name, color)| (word, name, Face::Swatch(Color::hex(color)))).collect();
-    row(Kind::Faces { key, of }).label(label)
-}
-
 /// Colors to choose one of, each as the file has it (`#rrggbb`) with its
 /// name.
 #[must_use]
 pub fn swatches(key: Key, label: Text, of: impl IntoIterator<Item = (&'static str, Text)>) -> Row {
     let face = |color| Face::Swatch(Color::hex(color));
     let of = of.into_iter().map(|(color, name)| (color, name, face(color))).collect();
-    row(Kind::Faces { key, of }).label(label)
+    row(Kind::Faces { key, of, built: None }).label(label)
+}
+
+/// Colors to choose one of by their names, each with the color it looks
+/// like. Without a value in either file `built` is the one chosen.
+#[must_use]
+pub fn named_swatches(
+    key: Key,
+    label: Text,
+    of: impl IntoIterator<Item = (&'static str, Text, &'static str)>,
+    built: &'static str,
+) -> Row {
+    let face = |color| Face::Swatch(Color::hex(color));
+    let of = of.into_iter().map(|(word, name, color)| (word, name, face(color))).collect();
+    row(Kind::Faces { key, of, built: Some(built) }).label(label)
+}
+
+/// Boxes to tick, side by side, each for a key that is one of two words: the
+/// one it has while the box is ticked, and the one while it is not.
+#[must_use]
+pub fn word_ticks(flags: impl IntoIterator<Item = (Key, Text, &'static str, &'static str)>) -> Row {
+    row(Kind::Words(flags.into_iter().collect()))
 }
 
 /// Little screens to choose one of, each with the taskbar at an edge.
@@ -233,7 +255,7 @@ pub fn screens(
     of: impl IntoIterator<Item = (&'static str, Text, Edge)>,
 ) -> Row {
     let of = of.into_iter().map(|(word, name, edge)| (word, name, Face::Screen(edge))).collect();
-    row(Kind::Faces { key, of }).label(label)
+    row(Kind::Faces { key, of, built: None }).label(label)
 }
 
 /// An element that the page draws itself: a component of its own, which
@@ -281,9 +303,19 @@ impl Row {
 
     /// A choice as round buttons under each other, for a few long answers.
     #[must_use]
-    pub fn radio(mut self) -> Row {
-        if let Kind::Choice { radio, .. } = &mut self.kind {
-            *radio = true;
+    pub fn radio(self) -> Row {
+        self.chosen_as(Choose::Under)
+    }
+
+    /// A choice as buttons side by side, for a few short answers.
+    #[must_use]
+    pub fn across(self) -> Row {
+        self.chosen_as(Choose::Across)
+    }
+
+    fn chosen_as(mut self, as_: Choose) -> Row {
+        if let Kind::Choice { look, .. } = &mut self.kind {
+            *look = as_;
         }
         self
     }
@@ -385,6 +417,7 @@ impl Row {
             Kind::Choice { key, .. } | Kind::Faces { key, .. } => vec![*key],
             Kind::Slider(slide) => vec![slide.key],
             Kind::Own(own) => own.keys.clone(),
+            Kind::Words(flags) => flags.iter().map(|(key, ..)| *key).collect(),
         }
     }
 
@@ -402,6 +435,7 @@ impl Row {
         let first = match &self.kind {
             Kind::Heading(_) | Kind::Note(_) | Kind::Link { .. } => return None,
             Kind::Flags { flags, .. } => flags.first().map(|(_, words)| words.clone()),
+            Kind::Words(flags) => flags.first().map(|(_, words, ..)| words.clone()),
             _ => None,
         };
         self.label.clone().or(first).or_else(|| self.words.first().cloned())
@@ -411,6 +445,7 @@ impl Row {
     pub(crate) fn found_by(&self) -> Vec<Text> {
         let its: Vec<Text> = match &self.kind {
             Kind::Flags { flags, .. } => flags.iter().map(|(_, words)| words.clone()).collect(),
+            Kind::Words(flags) => flags.iter().map(|(_, words, ..)| words.clone()).collect(),
             Kind::Choice { of, .. } => of.iter().map(|(_, words)| words.clone()).collect(),
             Kind::Faces { of, .. } => of.iter().map(|(_, words, _)| words.clone()).collect(),
             _ => Vec::new(),
@@ -433,10 +468,18 @@ impl Row {
                 let both = |(key, _): &(Key, Text)| [(*key, true.into()), (*key, false.into())];
                 flags.iter().flat_map(both).collect()
             }
+            Kind::Words(flags) => {
+                let both = |(key, _, on, off): &(Key, Text, &str, &str)| {
+                    [(*key, (*on).into()), (*key, (*off).into())]
+                };
+                flags.iter().flat_map(both).collect()
+            }
             Kind::Choice { key, of, .. } => {
                 of.iter().map(|(word, _)| (*key, (*word).into())).collect()
             }
-            Kind::Faces { key, of } => of.iter().map(|(word, ..)| (*key, (*word).into())).collect(),
+            Kind::Faces { key, of, .. } => {
+                of.iter().map(|(word, ..)| (*key, (*word).into())).collect()
+            }
             Kind::Slider(slide) => match &slide.takes {
                 Some(Span::Whole(range, _)) => {
                     [range.start(), range.end()].map(|end| (slide.key, (*end).into())).into()
@@ -477,10 +520,13 @@ impl Row {
                 };
             }
             Kind::Flags { flags, switch } => shown_flags(flags, *switch, store, why.as_ref()),
-            Kind::Choice { key, of, radio } => {
-                self.shown_choice(*key, of, *radio, store, why.as_ref())
+            Kind::Choice { key, of, look } => {
+                self.shown_choice(*key, of, *look, store, why.as_ref())
             }
-            Kind::Faces { key, of } => self.shown_faces(*key, of, store, why.as_ref()),
+            Kind::Faces { key, of, built } => {
+                self.shown_faces(*key, of, *built, store, why.as_ref())
+            }
+            Kind::Words(flags) => shown_words(flags, store, why.as_ref()),
             Kind::Slider(slide) => slide.shown(store, why.as_ref()),
         };
         // A key that is fixed says so under its control, not only in the
@@ -498,7 +544,7 @@ impl Row {
         &self,
         key: Key,
         of: &[(&'static str, Text)],
-        radio: bool,
+        look: Choose,
         store: &Store,
         why: Option<&Text>,
     ) -> Element<WindowCommand> {
@@ -512,21 +558,24 @@ impl Row {
         let choice = dukui::choice(value, move |value: String| make(value.into()))
             .of(of.iter().map(|(word, _)| (*word).to_owned()))
             .label(words);
-        if radio {
-            return choice.radio().id(key.name());
+        match look {
+            Choose::Under => choice.radio().id(key.name()),
+            Choose::Across => choice.segmented().id(key.name()),
+            Choose::Box => choice.combo().id(key.name()).width(Length::Fixed(COMBO)),
         }
-        choice.combo().id(key.name()).width(Length::Fixed(COMBO))
     }
 
     fn shown_faces(
         &self,
         key: Key,
         of: &[(&'static str, Text, Face)],
+        built: Option<&'static str>,
         store: &Store,
         why: Option<&Text>,
     ) -> Element<WindowCommand> {
         let label = self.label.clone().unwrap_or_else(|| Text::verbatim(""));
         let value = store.value(key);
+        let value = built.filter(|_| value.is_null()).map_or(value, Value::from);
         let dimmed = if store.is_fixed(key) { Some(t!("fixed")) } else { why.cloned() };
         let faces = of.iter().enumerate().map(|(at, (word, words, face))| {
             let make = set(key, words.clone(), why, false);
@@ -585,7 +634,31 @@ fn shown_flags(
     let flags = flags.iter().map(|(key, words)| {
         let make = set(*key, words.clone(), why, false);
         let flag = toggle(store.is_on(*key), move |on| make(on.into()));
-        if switch { flag.switch().id(key.name()) } else { flag.id(key.name()) }
+        let flag = if switch { flag.switch().id(key.name()) } else { flag.id(key.name()) };
+        flag.key(key.name()).min_height(TARGET)
+    });
+    wrap(flags).spacing(Space::Unrelated)
+}
+
+fn shown_words(
+    flags: &[(Key, Text, &'static str, &'static str)],
+    store: &Store,
+    why: Option<&Text>,
+) -> Element<WindowCommand> {
+    let flags = flags.iter().map(|(key, words, on, off)| {
+        let changes = Changes {
+            key: *key,
+            label: words.clone(),
+            dimmed: why.cloned(),
+            value: Value::Null,
+            percent: false,
+            mirror: None,
+        };
+        let words = [*on, *off];
+        let flag = toggle(store.value(*key) == *on, move |ticked| {
+            WindowCommand::Store(StoreCommand::Tick(changes.clone(), words, ticked))
+        });
+        flag.id(key.name()).key(key.name()).min_height(TARGET)
     });
     wrap(flags).spacing(Space::Unrelated)
 }
