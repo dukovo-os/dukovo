@@ -454,10 +454,14 @@ impl TestApp {
     }
 
     /// The next moment something of the app comes by itself: a timer, the
-    /// person's midnight, or a frame of an animation the app draws.
+    /// person's midnight, a frame of an animation the app draws, or a step
+    /// of a drag that rests or scrolls what is under it.
     fn next_stop(&mut self) -> Option<DateTime> {
+        let now = self.clock.get();
         let engine = self.engine.as_mut()?;
+        let step = engine.host.drag_wakes_in().and_then(|step| now.checked_add(step));
         let wakes = engine.host.runtime_mut().wakes_at();
+        let wakes = step.map_or(wakes, |step| step.min(wakes));
         if !engine.host.wants_frames() {
             return Some(wakes);
         }

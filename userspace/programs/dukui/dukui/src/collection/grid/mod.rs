@@ -70,9 +70,6 @@ pub(crate) trait Grid {
     /// How the cells are laid out.
     fn shape(&self) -> Shape;
 
-    /// How many cells a full row of `snapshot` holds.
-    fn cells(&self, snapshot: &Snapshot) -> usize;
-
     /// The items of `snapshot` in rows of `cells` cells; none when they
     /// are so already.
     fn split(&self, snapshot: &Snapshot, cells: usize) -> Option<Snapshot>;

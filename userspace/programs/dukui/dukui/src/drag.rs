@@ -18,6 +18,7 @@
 //! `drag_outcome` in a test; the log names a place read as the wrong type
 //! and a drop whose data could not be made.
 
+pub(crate) mod caption;
 mod stack;
 
 use std::any::Any;
@@ -34,6 +35,7 @@ pub use crate::clipboard::{DataKind, OwnKind};
 use crate::collection::Place;
 use crate::command::{AnyCommand, Route};
 use crate::element::{Act, Element, Node};
+use crate::key::ElementKey;
 use crate::layout::{Point, Rect};
 use crate::{CommandArg, Commands, Component, FileRef, Text, Uses};
 
@@ -86,6 +88,12 @@ impl DragData {
             count: None,
             on_done: None,
         }
+    }
+
+    /// Nothing that a target takes: rows on their way to another place in
+    /// their own list.
+    pub(crate) fn nothing() -> DragData {
+        DragData::of(None).operations(&[DropOperation::Move])
     }
 
     /// Plain text.
@@ -280,6 +288,7 @@ impl DragData {
             place: landed.place,
             operation: landed.operation,
             point: landed.point,
+            asks: landed.asks,
             shared,
             own,
         }
@@ -301,6 +310,8 @@ pub(crate) struct Landed {
     pub(crate) place: PlaceAny,
     pub(crate) operation: DropOperation,
     pub(crate) point: Point,
+    /// Whether the person is to be asked what the drop does.
+    pub(crate) asks: bool,
 }
 
 /// A place in a target with its type hidden: a list's `Place<K, S>`, as
@@ -351,16 +362,16 @@ impl fmt::Debug for PlaceAny {
 
 /// What a widget says of the place under the pointer while a drag is
 /// over it (`AnyWidget::drop_place`): the place a drop would go, the
-/// rectangle highlighted for it, and whether a rest there opens it, as a
-/// folder row's does.
+/// rectangle highlighted for it, and the item a rest there opens, as a
+/// folder's row does.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct DropPlace {
     /// Where a drop there goes.
     pub(crate) place: PlaceAny,
     /// What is highlighted, from the corner of the widget's content.
     pub(crate) highlight: Rect,
-    /// Whether a rest there opens what is there.
-    pub(crate) spring: bool,
+    /// The item a rest there opens, if it opens one.
+    pub(crate) spring: Option<ElementKey>,
     /// The path below the widget of the row or the cell that a drop there
     /// goes onto, where it goes onto one that shows.
     pub(crate) onto: Option<Vec<usize>>,
@@ -368,6 +379,16 @@ pub(crate) struct DropPlace {
     /// goes to, and its highlight, when the target refuses a drop onto
     /// the row, as a file list refuses one onto a file.
     pub(crate) between: Option<(PlaceAny, Rect)>,
+}
+
+/// What a drop between the rows of the list they were dragged from does
+/// (`AnyWidget::reorder_place`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum OwnDrop {
+    /// Puts them at this line, from the corner of the widget's content.
+    At(Rect),
+    /// Leaves them where they are.
+    Same,
 }
 
 /// What a target is told while a drag is over it, asked through its
@@ -378,6 +399,7 @@ pub struct DropOffer {
     pub(crate) place: PlaceAny,
     pub(crate) proposed: DropOperation,
     pub(crate) modifiers: dukui_platform::Modifiers,
+    pub(crate) asks: bool,
 }
 
 impl DropOffer {
@@ -406,6 +428,13 @@ impl DropOffer {
     pub fn modifiers(&self) -> dukui_platform::Modifiers {
         self.modifiers
     }
+
+    /// Whether the person is to be asked what the drop does, as
+    /// [`DropData::asks`] says of it.
+    #[must_use]
+    pub fn asks(&self) -> bool {
+        self.asks
+    }
 }
 
 /// What a target's `make` is given once a drop lands on it: the kinds it
@@ -417,6 +446,7 @@ pub struct DropData {
     place: PlaceAny,
     operation: DropOperation,
     point: Point,
+    asks: bool,
     shared: Option<ClipboardData>,
     own: Vec<(DataKind, OwnValue)>,
 }
@@ -446,6 +476,16 @@ impl DropData {
     #[must_use]
     pub fn point(&self) -> Point {
         self.point
+    }
+
+    /// Whether the person is to be asked what the drop does: they dragged
+    /// with the secondary button (`.drag_with_secondary`), so the target
+    /// opens a menu at [`DropData::point`] with what it can do, as "Copy
+    /// here" and "Move here", and does what is chosen. The operation is
+    /// then the one a drag with the primary button would have done.
+    #[must_use]
+    pub fn asks(&self) -> bool {
+        self.asks
     }
 
     /// The plain text, if it holds some.
@@ -534,6 +574,8 @@ pub(crate) trait PreviewSource {
 
 /// A component's `.drop_words` method, with its type hidden.
 pub(crate) trait WordsSource {
+    fn owner_type(&self) -> &'static str;
+
     /// What `owner`'s method says of the drop `offer` describes; none when
     /// `owner` is another type.
     fn words(&self, owner: &dyn Any, offer: &DropOffer) -> Option<Text>;
@@ -577,6 +619,10 @@ impl<T: Component, F: Fn(&T) -> Element<T::Command> + 'static> PreviewSource for
 }
 
 impl<T: Component, F: Fn(&T, &DropOffer) -> Text + 'static> WordsSource for Method<T, F> {
+    fn owner_type(&self) -> &'static str {
+        std::any::type_name::<T>()
+    }
+
     fn words(&self, owner: &dyn Any, offer: &DropOffer) -> Option<Text> {
         owner.downcast_ref::<T>().map(|owner| (self.method)(owner, offer))
     }
@@ -616,6 +662,12 @@ impl DropSpec {
 #[derive(Clone, Default)]
 pub(crate) struct Dragging {
     pub(crate) source: Option<Rc<dyn DragSource>>,
+    /// What a drag of a collection's rows carries where the collection
+    /// lets the person put them in another order: nothing, where it has no
+    /// `source` that says more.
+    pub(crate) reorder: Option<Rc<dyn DragSource>>,
+    /// Whether the secondary button drags as well, for a drop that asks.
+    pub(crate) secondary: bool,
     pub(crate) drop: Option<DropSpec>,
     /// The operations the target supports; all three when not given.
     pub(crate) operations: Option<Vec<DropOperation>>,
@@ -660,6 +712,8 @@ impl Dragging {
 impl PartialEq for Dragging {
     fn eq(&self, other: &Dragging) -> bool {
         self.source.is_some() == other.source.is_some()
+            && self.reorder.is_some() == other.reorder.is_some()
+            && self.secondary == other.secondary
             && self.drop.as_ref().map(|spec| &spec.kinds)
                 == other.drop.as_ref().map(|spec| &spec.kinds)
             && self.operations == other.operations

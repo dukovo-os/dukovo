@@ -40,8 +40,8 @@ pub use dukui_render::geometry::{
 pub use grid::{Grid, grid, grid_auto};
 pub(crate) use layers::{Layers, OverlayKind};
 pub(crate) use scroll::{
-    Bar, Coasting, Follow, ScrollOptions, ScrollWidget, TRACK, Told, next_page, paint_bar, pixels,
-    record, rows, thumb_layer,
+    Bar, Coasting, Follow, ScrollOptions, ScrollWidget, TRACK, Told, edge_speed, next_page,
+    paint_bar, pixels, record, rows, thumb_layer,
 };
 pub use scroll::{Edge, Scroll, ScrollPosition, Snap, scroll};
 pub use space::{Align, Anchor, Gap, Space};

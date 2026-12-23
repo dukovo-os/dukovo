@@ -302,6 +302,30 @@ macro_rules! list_options {
                 $builder { list: self.list.spring_loaded(make), $($extra: self.$extra),* }
             }
 
+            /// Sends `command` when a drag leaves with nothing dropped
+            /// after a rest opened something, as a list's `.spring_back`.
+            #[must_use]
+            pub fn spring_back(self, command: T::Command) -> $builder<T, I, K, S> {
+                $builder { list: self.list.spring_back(command), $($extra: self.$extra),* }
+            }
+
+            /// Lets the secondary button drag the items as well, as a
+            /// list's `.drag_with_secondary`.
+            #[must_use]
+            pub fn drag_with_secondary(self) -> $builder<T, I, K, S> {
+                $builder { list: self.list.drag_with_secondary(), $($extra: self.$extra),* }
+            }
+
+            /// Opens `menu` for a press of the secondary button on no item,
+            /// as a list's `.empty_menu`.
+            #[must_use]
+            pub fn empty_menu<M>(
+                self,
+                menu: impl $crate::controls::menu::IntoMenuSource<T::Command, M>,
+            ) -> $builder<T, I, K, S> {
+                $builder { list: self.list.empty_menu(menu), $($extra: self.$extra),* }
+            }
+
             /// Sends the steps the wheel turns with Ctrl held, as a list's
             /// `.on_zoom`.
             #[must_use]

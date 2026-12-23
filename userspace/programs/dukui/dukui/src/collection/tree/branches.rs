@@ -5,6 +5,8 @@
 //! 13.3): where an item stands in the tree, and what expanding it, or
 //! collapsing it, or expanding all below it asks of the app.
 
+use std::ops::Range;
+
 use crate::element::Act;
 
 use super::super::source::Snapshot;
@@ -45,6 +47,12 @@ pub(crate) trait Branches {
 
     /// What expanding item `index` and every branch below it asks.
     fn expand_all(&self, snapshot: &Snapshot, index: usize) -> Expansion;
+
+    /// The rows of item `index` and what shows under it.
+    fn subtree(&self, snapshot: &Snapshot, index: usize) -> Range<usize>;
+
+    /// What collapsing the items `indices` together asks.
+    fn collapse(&self, snapshot: &Snapshot, indices: &[usize]) -> Expansion;
 
     /// The item `index` hangs from.
     fn parent(&self, snapshot: &Snapshot, index: usize) -> Option<usize>;

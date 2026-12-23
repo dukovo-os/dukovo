@@ -20,6 +20,7 @@ use std::rc::Rc;
 
 use crate::access::Role;
 use crate::command::{Commands, Route};
+use crate::controls::menu::MenuArg;
 use crate::drag::PlaceAny;
 use crate::element::{Act, Element, Node};
 use crate::key::ElementKey;
@@ -259,6 +260,12 @@ pub(crate) trait ListSource {
     /// What shows when there are no items.
     fn empty(&self) -> Option<Rc<Node>>;
 
+    /// The menu a press of the secondary button opens where there is no
+    /// item.
+    fn empty_menu(&self) -> Option<MenuArg> {
+        None
+    }
+
     /// What the reader hears an item's row is: a list's item, unless the
     /// source is a table's.
     fn item_role(&self) -> Role {
@@ -344,6 +351,35 @@ pub(crate) trait ListSource {
     /// The place a drop at `spot` goes, as a `Place<K, S>` with its types
     /// hidden.
     fn place_of(&self, _snapshot: &Snapshot, _spot: Spot) -> Option<PlaceAny> {
+        None
+    }
+
+    /// The command that puts the items `moved`, in order, at `spot`, in a
+    /// list the person reorders.
+    fn put(&self, _snapshot: &Snapshot, _moved: &[usize], _spot: Spot) -> Option<Act> {
+        None
+    }
+
+    /// The indices of the items of `keys`, a list's `Keys` with their type
+    /// hidden, in order.
+    fn indices_of_keys(&self, _snapshot: &Snapshot, _keys: &dyn Any) -> Vec<usize> {
+        Vec::new()
+    }
+
+    /// Whether `.spring_loaded` was given, which a drag that rests on an
+    /// item asks.
+    fn springs(&self) -> bool {
+        false
+    }
+
+    /// The command `.spring_loaded` of `owner` gives for the item `item`,
+    /// if a rest there opens it.
+    fn spring(&self, _owner: &dyn Any, _snapshot: &Snapshot, _item: usize) -> Option<Act> {
+        None
+    }
+
+    /// The command of `.spring_back`.
+    fn spring_back(&self) -> Option<Act> {
         None
     }
 
@@ -622,10 +658,14 @@ pub(crate) struct Source<T, C, I, K, S> {
     pub(crate) on_visible: Option<Make<Visible<K>, C>>,
     pub(crate) on_near_end: Option<C>,
     pub(crate) empty: Option<Element<C>>,
+    pub(crate) empty_menu: Option<MenuArg>,
     pub(crate) aids: AidsSource<T, C>,
     pub(crate) edit_row: Option<RowEdit<T, K, C>>,
     pub(crate) row_state: Option<Describe<T, I, Option<RowLook>>>,
     pub(crate) springs: Option<Springs<T, K, C>>,
+    /// What tells the app that a drag left with nothing dropped after one
+    /// of `springs`' commands.
+    pub(crate) spring_back: Option<C>,
     pub(crate) on_zoom: Option<Make<i32, C>>,
     pub(crate) drag: Dragger,
 }
@@ -651,6 +691,17 @@ where
     /// it, as when a view gives the list items of another type.
     fn held(snapshot: &Snapshot) -> Option<&Held<I, K, S>> {
         snapshot.held.downcast_ref::<Held<I, K, S>>()
+    }
+
+    /// The place `spot` is in the items held, by their keys.
+    fn place(&self, held: &Held<I, K, S>, spot: Spot) -> Option<Place<K, S>> {
+        let key = |index: usize| held.items.get(index).map(|item| (self.key_of)(item));
+        Some(match spot {
+            Spot::Before(index) => Place::Before(key(index)?),
+            Spot::On(index) => Place::On(key(index)?),
+            Spot::EndOf(section) => Place::EndOf(held.sections.get(section)?.clone()),
+            Spot::End => Place::End,
+        })
     }
 
     /// The keys of the items `indices`, in their order.
@@ -1178,19 +1229,48 @@ where
     }
 
     fn place_of(&self, snapshot: &Snapshot, spot: Spot) -> Option<PlaceAny> {
+        Some(PlaceAny::of(self.place(Self::held(snapshot)?, spot)?))
+    }
+
+    fn empty_menu(&self) -> Option<MenuArg> {
+        self.empty_menu.clone()
+    }
+
+    fn put(&self, snapshot: &Snapshot, moved: &[usize], spot: Spot) -> Option<Act> {
+        let (make, _) = self.reorder.as_ref()?;
         let held = Self::held(snapshot)?;
-        let key = |index: usize| held.items.get(index).map(|item| (self.key_of)(item));
-        let place: Place<K, S> = match spot {
-            Spot::Before(index) => Place::Before(key(index)?),
-            Spot::On(index) => Place::On(key(index)?),
-            Spot::EndOf(section) => Place::EndOf(held.sections.get(section)?.clone()),
-            Spot::End => Place::End,
+        let to = self.place(held, spot)?;
+        Some(Self::act(make(Move { keys: self.keys_at(held, moved.iter().copied()), to })))
+    }
+
+    fn indices_of_keys(&self, snapshot: &Snapshot, keys: &dyn Any) -> Vec<usize> {
+        let (Some(held), Some(keys)) = (Self::held(snapshot), keys.downcast_ref::<Keys<K>>())
+        else {
+            return Vec::new();
         };
-        Some(PlaceAny::of(place))
+        let positions = self.positions(held);
+        let mut indices: Vec<usize> =
+            keys.iter().filter_map(|key| positions.get(key).copied()).collect();
+        indices.sort_unstable();
+        indices
+    }
+
+    fn springs(&self) -> bool {
+        self.springs.is_some()
+    }
+
+    fn spring(&self, owner: &dyn Any, snapshot: &Snapshot, item: usize) -> Option<Act> {
+        let (springs, owner) = (self.springs.as_ref()?, owner.downcast_ref::<T>()?);
+        let key = (self.key_of)(Self::held(snapshot)?.items.get(item)?);
+        springs(owner, &key).map(Self::act)
+    }
+
+    fn spring_back(&self) -> Option<Act> {
+        self.spring_back.clone().map(Self::act)
     }
 
     fn drops_on_rows(&self) -> bool {
-        self.drag.asks()
+        self.drag.asks() || self.springs.is_some()
     }
 
     fn drags(&self) -> bool {

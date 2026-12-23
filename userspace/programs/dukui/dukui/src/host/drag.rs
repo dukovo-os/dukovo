@@ -31,24 +31,39 @@
 //! goes astray, compare the offers a target's `.accepts` was asked with
 //! its answers; the log names a drop whose data could not be made, and a
 //! test reads `drag_outcome`.
+//!
+//! `place` finds where a drop would go and shows it, and `pace` does what
+//! a drag does as time goes by: opening what it rests on, and scrolling a
+//! list it is held near the edge of.
+//!
+//! The rows of a collection with `.reorder` are dragged as well, to put
+//! them in another order: over their own list such a drop is the list's
+//! own, which sends the app its `Move`, and over anything else the drag
+//! carries what the collection's `.drag` gave, or nothing.
+//!
+//! Where a collection lets the secondary button drag
+//! (`.drag_with_secondary`), the menu a press of it opens waits for its
+//! release: the press is held here, and given to the widgets when the
+//! button comes up where it went down.
 
+mod pace;
+mod place;
+
+use std::any::Any;
 use std::mem;
 use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
-use std::time::Duration;
 
 use dukui_platform::{
-    Button, CursorShape, DragEvent, DropEffect, Platform, PointerEvent, PointerKind, WindowId,
+    Button, CursorShape, DragEvent, DropEffect, Modifiers, Platform, PointerEvent, PointerKind,
+    WindowId,
 };
-use dukui_render::geometry::Rect;
 
 use crate::access::Politeness;
 use crate::clipboard::ClipboardData;
 use crate::command::Route;
 use crate::controls::badge;
-use crate::drag::{
-    DataKind, DragData, Dragging, DropOffer, DropOperation, DropSpec, Landed, PlaceAny,
-};
+use crate::drag::{DataKind, DragData, Dragging, DropOperation, DropSpec, Landed};
 use crate::element::{Act, Element, Node};
 use crate::ids::{Address, InstanceId};
 use crate::inspector::record::Via;
@@ -61,13 +76,13 @@ use crate::{Origin, Priority, Text, log};
 use super::dock::Held;
 use super::keys::owner_at;
 use super::{Common, WindowHost};
+use pace::{Edging, Rest};
+use place::Over;
+#[cfg(test)]
+use place::propose;
 
 /// How far a press moves, in logical pixels, before it becomes a drag.
 pub(crate) const START: f64 = 4.0;
-
-/// How long a drag rests over an element with `.spring_loaded`, or over a
-/// place that opens, before it springs, as long as a hover card's rest.
-const SPRING_REST: Duration = Duration::from_millis(700);
 
 /// What the window's drag is doing.
 #[derive(Default)]
@@ -75,6 +90,9 @@ pub(super) struct Drag {
     state: State,
     /// Drops waiting for their source's `later` data.
     waiting: Vec<Waiting>,
+    /// A press of the secondary button that may still begin a drag, which
+    /// the widgets are given when the button comes up instead.
+    held_back: Option<Event>,
 }
 
 #[derive(Default)]
@@ -101,6 +119,7 @@ struct Press {
     part: Option<NodeRef>,
     /// Where the press was from the corner of what the preview shows.
     grab: Point,
+    button: Button,
 }
 
 /// A drag under way.
@@ -123,10 +142,58 @@ pub(super) struct Session {
     /// Where the pointer was last, in the window, where a change of the
     /// modifiers held asks the target again.
     pointer: Point,
+    /// The modifiers held as the place under the pointer was asked last.
+    modifiers: Modifiers,
+    /// The view the place under the pointer was asked of.
+    asked_of: Rc<Node>,
     /// What the pointer has rested on, which springs once it has rested
     /// long enough.
     rest: Option<Rest>,
+    /// What scrolls because the drag is near an edge of it.
+    edge: Option<Edging>,
+    /// The elements that opened something the drag rested on, and close it
+    /// again when the drag leaves them.
+    sprung: Vec<NodeRef>,
+    /// The collection the rows dragged are of, where it lets the person
+    /// put them in another order.
+    home: Option<NodeRef>,
+    /// The keys of the rows dragged, where a collection's are.
+    keys: Option<Rc<dyn Any>>,
+    /// The button that is held, whose release drops.
+    button: Button,
     carrier: Carrier,
+}
+
+impl Session {
+    /// A drag of `data` that began in the window of `root` showing `view`,
+    /// at `pointer`, with nothing at the pointer yet.
+    fn new(root: InstanceId, view: Rc<Node>, data: DragData, pointer: Point) -> Session {
+        Session {
+            root,
+            asked_of: Rc::clone(&view),
+            view,
+            source: Vec::new(),
+            kinds: data.kinds(),
+            data,
+            over: None,
+            preview: None,
+            grab: Point::default(),
+            pointer,
+            modifiers: Modifiers::default(),
+            rest: None,
+            edge: None,
+            sprung: Vec::new(),
+            home: None,
+            keys: None,
+            button: Button::Primary,
+            carrier: Carrier::Pointer,
+        }
+    }
+
+    /// Whether the person is to be asked what a drop does.
+    fn asks(&self) -> bool {
+        self.button == Button::Secondary
+    }
 }
 
 /// What carries a drag from place to place.
@@ -141,10 +208,12 @@ enum Carrier {
     Desktop,
 }
 
-/// What a drag shows at the pointer, laid out in `size`.
+/// What a drag shows at the pointer.
 struct Preview {
     node: Rc<Node>,
-    size: Size,
+    /// The size it is laid out in, or none for a picture the app made,
+    /// which takes its own.
+    size: Option<Size>,
 }
 
 /// A drag that windowd carries over the app's windows, while its data
@@ -156,37 +225,7 @@ pub(crate) struct AppDrag {
     pub(super) session: Option<Box<Session>>,
     /// The modifiers held, which the operation proposed follows: the
     /// window with the keyboard hears of them, whichever has the drag.
-    pub(super) modifiers: dukui_platform::Modifiers,
-}
-
-/// The element a drag rests on, and the place in it that opens, if one
-/// does.
-type RestOn = (NodeRef, Option<Rect>);
-
-/// What a drag rests on that springs open, and since when.
-struct Rest {
-    on: RestOn,
-    /// The pointer, from the element's corner.
-    point: Point,
-    since: u64,
-    sprung: bool,
-}
-
-/// A drop target under the pointer.
-struct Over {
-    path: Vec<usize>,
-    /// What the reader names the target by: the row a drop onto a row
-    /// goes into, else the target.
-    named: Vec<usize>,
-    place: PlaceAny,
-    /// The point under the pointer, from the target's corner.
-    point: Point,
-    /// What a drop here performs; none when it is refused here.
-    operation: Option<DropOperation>,
-    /// What is highlighted, in the window, where it shows.
-    highlight: Option<Rect>,
-    /// Whether a rest here opens what is there.
-    spring: bool,
+    pub(super) modifiers: Modifiers,
 }
 
 /// A drop served to its target, whose source and reader are told how the
@@ -246,36 +285,6 @@ fn node_of(view: &Rc<Node>, path: &[usize]) -> Option<Rc<Node>> {
         node = node.children.get(index)?;
     }
     Some(Rc::clone(node))
-}
-
-/// The operation the platform's rules propose (section 16.4) for the
-/// modifiers held, among those both `source` and `target` allow: a move
-/// within the app, Ctrl a copy, Shift a move, Ctrl+Shift a link. A
-/// combination asked for that one side refuses proposes nothing; with no
-/// modifiers, the first both allow of move, copy and link.
-pub(super) fn propose(
-    modifiers: dukui_platform::Modifiers,
-    source: &[DropOperation],
-    target: &[DropOperation],
-) -> Option<DropOperation> {
-    let both = |operation: &DropOperation| source.contains(operation) && target.contains(operation);
-    let asked = match (modifiers.control, modifiers.shift) {
-        (true, true) => Some(DropOperation::Link),
-        (true, false) => Some(DropOperation::Copy),
-        (false, true) => Some(DropOperation::Move),
-        (false, false) => None,
-    };
-    match asked {
-        Some(asked) => Some(asked).filter(both),
-        None => DropOperation::ALL.into_iter().find(both),
-    }
-}
-
-/// How long a rest lasts before it springs, in nanoseconds, as long as the
-/// person's accessibility settings make it.
-fn spring_nanos() -> u64 {
-    let rest = crate::system::accessibility().timeout(SPRING_REST);
-    u64::try_from(rest.as_nanos()).unwrap_or(u64::MAX)
 }
 
 /// Adds the path of each element with `.drag` in `node`, at `path`, and
@@ -341,37 +350,71 @@ impl WindowHost {
         sources.into_iter().map(|path| named(self, path)).collect()
     }
 
-    /// The press `chain` was given in the window, at `at` in its logical
-    /// pixels, which the widget at `taken_by` handled, if one did: it may
-    /// become a drag of the deepest element in the chain with `.drag`,
-    /// unless a widget inside that element took the press for itself.
+    /// The press of `button` that `chain` was given in the window, at `at`
+    /// in its logical pixels, which the widget at `taken_by` handled, if
+    /// one did: it may become a drag of the deepest element in the chain
+    /// that drags with that button, unless a widget inside that element
+    /// took the press for itself. Returns whether it may.
     pub(super) fn drag_pressed(
         &mut self,
         chain: &[Vec<usize>],
         at: Point,
         taken_by: Option<&[usize]>,
-    ) {
+        button: Button,
+    ) -> bool {
         self.drag.state = State::Idle;
-        let Some(view) = self.view.clone() else { return };
-        let Some(source) = chain.iter().find(|path| {
-            dragging_at(&view, path).is_some_and(|dragging| dragging.source.is_some())
-        }) else {
-            return;
+        let Some(view) = self.view.clone() else { return false };
+        let drags = |dragging: &Dragging| {
+            let source = dragging.source.is_some() || dragging.reorder.is_some();
+            source && (button == Button::Primary || dragging.secondary)
+        };
+        let Some(source) = chain.iter().find(|path| dragging_at(&view, path).is_some_and(drags))
+        else {
+            return false;
         };
         if taken_by.is_some_and(|taken| taken.len() > source.len()) {
-            return;
+            return false;
         }
         let (Some(noted), Some(local)) =
             (self.tree.node_ref(source), self.tree.local_point(source, at))
         else {
-            return;
+            return false;
         };
         let part = self.tree.drag_part(source, local).map(|below| [source, &below[..]].concat());
         let shown = part.as_deref().unwrap_or(source);
         let corner = self.tree.window_place(shown).map_or(at, |place| place.origin);
         let grab = Point::new(at.x - corner.x, at.y - corner.y);
+        let dragged = part.is_some();
         let part = part.and_then(|part| self.tree.node_ref(&part));
-        self.drag.state = State::Pressed(Press { at, source: noted, part, grab });
+        self.drag.state = State::Pressed(Press { at, source: noted, part, grab, button });
+        dragged
+    }
+
+    /// Holds back the press `event` of the secondary button, at `at` in
+    /// the window over `chain`, where it may begin a drag of a row: the
+    /// collection chooses the row at once, and the rest of what the press
+    /// does, as opening a menu, waits for the button to come up. Returns
+    /// the commands it sent, or none where the press is not held back.
+    pub(super) fn hold_back_press(
+        &mut self,
+        chain: &[Vec<usize>],
+        at: Point,
+        event: &Event,
+    ) -> Option<Vec<(Vec<usize>, Act)>> {
+        if !self.drag_pressed(chain, at, None, Button::Secondary) {
+            self.drag.state = State::Idle;
+            return None;
+        }
+        let State::Pressed(press) = &self.drag.state else { return None };
+        let source = self.tree.find(&press.source)?;
+        self.drag.held_back = Some(event.clone());
+        Some(self.tree.deliver(&[source], event).sent)
+    }
+
+    /// The press held back for a drag that did not begin, as the button
+    /// comes up.
+    pub(super) fn take_held_back(&mut self) -> Option<Event> {
+        self.drag.held_back.take()
     }
 
     /// Takes the pointer's `event`, at `at` in the window's logical
@@ -419,6 +462,9 @@ impl WindowHost {
                 PointerKind::Button { pressed: false, .. } | PointerKind::Leave,
             ) => {
                 self.drag.state = State::Idle;
+                if event.kind == PointerKind::Leave {
+                    self.drag.held_back = None;
+                }
                 false
             }
             (State::Pressed(_), _) => false,
@@ -428,10 +474,9 @@ impl WindowHost {
                 }
                 true
             }
-            (
-                State::Dragging(_),
-                PointerKind::Button { button: Button::Primary, pressed: false },
-            ) => {
+            (State::Dragging(session), PointerKind::Button { button, pressed: false })
+                if button == session.button =>
+            {
                 self.drag_moved(app, at, event.modifiers);
                 self.drop_here(app);
                 true
@@ -458,21 +503,10 @@ impl WindowHost {
         let Some(view) = self.view.clone() else { return };
         let files = paths.iter().map(crate::FileRef::at);
         let data = DragData::files(files).operations(&[DropOperation::Copy, DropOperation::Link]);
-        let kinds = data.kinds();
-        self.drag.state = State::Dragging(Box::new(Session {
-            root: self.root,
-            view,
-            source: Vec::new(),
-            data,
-            kinds,
-            over: None,
-            preview: None,
-            grab: Point::new(0.0, 0.0),
-            pointer: at,
-            rest: None,
-            carrier: Carrier::PointerAlone,
-        }));
-        self.drag_moved(app, at, dukui_platform::Modifiers::default());
+        let mut session = Session::new(self.root, view, data, at);
+        session.carrier = Carrier::PointerAlone;
+        self.drag.state = State::Dragging(Box::new(session));
+        self.drag_moved(app, at, Modifiers::default());
         self.drop_here(app);
     }
 
@@ -482,7 +516,7 @@ impl WindowHost {
     pub(super) fn drag_modifiers<P: Platform>(
         &mut self,
         app: &mut Common<P>,
-        modifiers: dukui_platform::Modifiers,
+        modifiers: Modifiers,
     ) {
         let State::Dragging(session) = &self.drag.state else { return };
         let pointer = session.pointer;
@@ -517,8 +551,10 @@ impl WindowHost {
             return false;
         }
         let part = part.flatten();
-        let Some(method) = dragging_at(&view, &source).and_then(|dragging| dragging.source.clone())
-        else {
+        let Some(dragging) = dragging_at(&view, &source).cloned() else { return false };
+        // The rows of a list that only puts them in another order carry
+        // nothing that another element takes.
+        let Some(method) = dragging.source.or_else(|| dragging.reorder.clone()) else {
             return false;
         };
         let below = part.as_deref().and_then(|part| part.strip_prefix(&source[..]));
@@ -545,23 +581,15 @@ impl WindowHost {
             let sent = self.tree.deliver(&self.tree.find_all(&chain), &cancel).sent;
             self.send(app, &sent);
         }
+        self.drag.held_back = None;
         let count = data.how_many();
-        let kinds = data.kinds();
-        let (preview, grab) =
-            self.show_preview(app, &view, (&source, part.as_deref()), count, (at, press.grab));
-        self.drag.state = State::Dragging(Box::new(Session {
-            root: self.root,
-            view,
-            source,
-            data,
-            kinds,
-            over: None,
-            preview,
-            grab,
-            pointer: at,
-            rest: None,
-            carrier: Carrier::Pointer,
-        }));
+        let rows = (&source[..], part.as_deref(), keys.as_deref());
+        let (preview, grab) = self.show_preview(app, &view, rows, count, (at, press.grab));
+        let mut session = Session::new(self.root, view, data, at);
+        session.home = dragging.reorder.and_then(|_| self.tree.node_ref(&source));
+        (session.source, session.keys) = (source, keys);
+        (session.preview, session.grab, session.button) = (preview, grab, press.button);
+        self.drag.state = State::Dragging(Box::new(session));
         let started = Text::message("dukui-drag-started").arg("count", count);
         let words = self.tree.env().text(&started);
         self.tree.say(words, Politeness::Assertive);
@@ -573,15 +601,16 @@ impl WindowHost {
 
     /// Shows what is dragged at the pointer, at `at` with the press `grab`
     /// from the corner of what it shows: the element `.drag_preview`
-    /// makes, at the size it takes, else the row or cell of the collection
-    /// the press was on (`part`), else the dragged element itself, with a
-    /// badge of `count` past one. Returns the preview, and where the
-    /// pointer is from its corner.
+    /// makes, given the `keys` of the rows, at the size it takes and with
+    /// `count` past one at its corner; else the row or cell of the
+    /// collection the press was on (`part`), else the dragged element
+    /// itself, with a badge of the count at its end. Returns the preview,
+    /// and where the pointer is from its corner.
     fn show_preview<P: Platform>(
         &mut self,
         app: &mut Common<P>,
         view: &Rc<Node>,
-        (source, part): (&[usize], Option<&[usize]>),
+        (source, part, keys): (&[usize], Option<&[usize]>, Option<&dyn Any>),
         count: usize,
         (at, grab): (Point, Point),
     ) -> (Option<Preview>, Point) {
@@ -590,174 +619,44 @@ impl WindowHost {
             .and_then(|dragging| dragging.preview.clone())
             .and_then(|preview| {
                 app.runtime
-                    .with_component(owner, |component| preview.build(component, None))
+                    .with_component(owner, |component| preview.build(component, keys))
                     .flatten()
             });
-        let shown = part.unwrap_or(source);
-        let Some(place) = self.tree.window_place(shown) else { return (None, grab) };
-        let size = if made.is_some() { None } else { Some(place.size) };
-        let Some(node) = made.or_else(|| node_of(view, shown)) else {
-            return (None, grab);
-        };
-        let mut element = Element::<()>::from_node(Node::clone(&node));
-        if count > 1 {
-            element = badge::counted(element, u32::try_from(count).unwrap_or(u32::MAX));
-        }
-        let corner = Point::new(at.x - grab.x, at.y - grab.y);
-        let laid = self.tree.set_drag_preview(&element.node, size, corner);
-        // A preview of another size than what was pressed keeps the
-        // pointer over it.
-        let grab = Point::new(grab.x.clamp(0.0, laid.width), grab.y.clamp(0.0, laid.height));
-        (Some(Preview { node: element.node, size: laid }), grab)
-    }
-
-    /// Finds the place under the pointer at `at` that a drop would go to,
-    /// and what it would do there with `modifiers` held, and shows it.
-    fn drag_moved<P: Platform>(
-        &mut self,
-        app: &mut Common<P>,
-        at: Point,
-        modifiers: dukui_platform::Modifiers,
-    ) {
-        let Some(view) = self.view.clone() else { return };
-        let State::Dragging(session) = &self.drag.state else { return };
-        let carrier = session.carrier;
-        let kinds = session.kinds.clone();
-        let allowed = session.data.allowed().to_vec();
-        let target = self.hit_at(at).into_iter().find_map(|path| {
-            let dragging = dragging_at(&view, &path)?;
-            let spec = dragging.drop.as_ref()?;
-            spec.kinds.iter().any(|kind| kinds.contains(kind)).then(|| (path, dragging.clone()))
-        });
-        let over = target.and_then(|(path, dragging)| {
-            let point = self.tree.local_point(&path, at)?;
-            let content = self.tree.window_content(&path)?;
-            let in_window = |rect: Rect| {
-                let corner = Point::new(content.left() + rect.left(), content.top() + rect.top());
-                // A row partly scrolled out shows its outline only where
-                // the row shows.
-                Rect::new(corner, rect.size).intersect(&content)
-            };
-            let found = self.tree.drop_place(&path, point);
-            let (place, highlight, spring, on) = match &found {
-                Some(found) => {
-                    let highlight = in_window(found.highlight);
-                    (found.place.clone(), highlight, found.spring, found.onto.clone())
+        let preview = match made {
+            Some(node) => Preview { node, size: None },
+            None => {
+                let shown = part.unwrap_or(source);
+                let (Some(place), Some(node)) =
+                    (self.tree.window_place(shown), node_of(view, shown))
+                else {
+                    return (None, grab);
+                };
+                let mut element = Element::<()>::from_node(Node::clone(&node));
+                if count > 1 {
+                    element = badge::counted(element, u32::try_from(count).unwrap_or(u32::MAX));
                 }
-                None => (PlaceAny::default(), self.tree.window_place(&path), false, None),
-            };
-            let mut ask = |place: &PlaceAny| {
-                let proposed = propose(modifiers, &allowed, dragging.supports())?;
-                let offer =
-                    DropOffer { kinds: kinds.clone(), place: place.clone(), proposed, modifiers };
-                self.accepted(app, (&view, &path), (&dragging, &allowed), &offer)
-            };
-            let (mut place, mut highlight, mut on) = (place, highlight, on);
-            let mut operation = ask(&place);
-            // A drop onto a row the target refuses goes between rows, if
-            // the target takes it there.
-            if operation.is_none()
-                && let Some((between, line)) = found.and_then(|found| found.between)
-                && let Some(taken) = ask(&between)
-            {
-                (operation, place, highlight, on) = (Some(taken), between, in_window(line), None);
+                Preview { node: element.node, size: Some(place.size) }
             }
-            let named = on.map_or_else(|| path.clone(), |on| [&path[..], &on[..]].concat());
-            Some(Over { path, named, place, point, operation, highlight, spring })
-        });
-        let operation = over.as_ref().and_then(|over| over.operation);
-        if carrier == Carrier::Desktop {
-            app.platform.set_drop(operation.map(effect));
-        } else {
-            self.set_cursor(app, shape(operation));
-        }
-        self.tree.set_drop_highlight(
-            over.as_ref().filter(|over| over.operation.is_some()).and_then(|over| over.highlight),
-        );
-        let rests = self.rest_on(&view, at, over.as_ref());
-        let since = self.tip_now(app);
-        if let State::Dragging(session) = &mut self.drag.state {
-            let grab = session.grab;
-            self.tree.move_drag_preview(Point::new(at.x - grab.x, at.y - grab.y));
-            session.pointer = at;
-            session.over = over;
-            if session.rest.as_ref().map(|rest| &rest.on) != rests.as_ref().map(|(on, _)| on) {
-                session.rest = rests.map(|(on, point)| Rest { on, point, since, sprung: false });
-            }
-        }
-    }
-
-    /// What the target at `path` of `view`, with the drag modifiers
-    /// `dragging`, answers to `offer`: its `.accepts` method's operation,
-    /// when it is one the target and the source (`allowed`) both allow,
-    /// or the proposed one when it has no `.accepts`.
-    fn accepted<P: Platform>(
-        &mut self,
-        app: &mut Common<P>,
-        (view, path): (&Rc<Node>, &[usize]),
-        (dragging, allowed): (&Dragging, &[DropOperation]),
-        offer: &DropOffer,
-    ) -> Option<DropOperation> {
-        let Some(accepts) = &dragging.accepts else { return Some(offer.proposed) };
-        let owner = owner_at(view, self.root, path);
-        let answer =
-            app.runtime.with_component(owner, |component| accepts.accepts(component, offer));
-        let Some(answer) = answer.flatten() else {
-            log::bug(format_args!(
-                "a drop target that accepts with a method of {} is in the view of another \
-                 component",
-                accepts.owner_type()
-            ));
-            return None;
         };
-        // An answer outside what both sides allow is refused.
-        answer.filter(|answer| allowed.contains(answer) && dragging.supports().contains(answer))
+        let grab = self.show_in_hand(&preview, count, (at, grab));
+        (Some(preview), grab)
     }
 
-    /// What the pointer at `at` rests on that springs, and where in it:
-    /// the place that opens under it, else the deepest element with
-    /// `.spring_loaded`.
-    fn rest_on(&self, view: &Rc<Node>, at: Point, over: Option<&Over>) -> Option<(RestOn, Point)> {
-        if let Some(over) = over.filter(|over| over.spring) {
-            let place = over.highlight.unwrap_or_default();
-            return Some(((self.tree.node_ref(&over.path)?, Some(place)), over.point));
-        }
-        self.hit_at(at).into_iter().find_map(|path| {
-            dragging_at(view, &path)?.spring.as_ref()?;
-            let point = self.tree.local_point(&path, at)?;
-            Some(((self.tree.node_ref(&path)?, None), point))
-        })
-    }
-
-    /// Springs what the drag has rested on for long enough, once for a
-    /// rest.
-    pub(super) fn tick_drag<P: Platform>(&mut self, app: &mut Common<P>, now: u64) {
-        let State::Dragging(session) = &mut self.drag.state else { return };
-        let Some(rest) = &mut session.rest else { return };
-        if rest.sprung || now.saturating_sub(rest.since) < spring_nanos() {
-            return;
-        }
-        rest.sprung = true;
-        let ((on, place), point) = (rest.on.clone(), rest.point);
-        let (Some(view), Some(path)) = (self.view.clone(), self.tree.find(&on)) else { return };
-        if place.is_none() {
-            if let Some(spring) = dragging_at(&view, &path).and_then(|d| d.spring.clone()) {
-                self.send_in(app, &view, &[(path, spring.act())]);
-            }
-            return;
-        }
-        if self.tree.spring_open(&path, point) {
-            self.lay_out(app);
-        }
-        self.run_batch(app);
-    }
-
-    /// When the drag's rest springs, if it is resting on something that
-    /// does, on the app's clock, as the tips go by.
-    pub(super) fn drag_due(&self) -> Option<u64> {
-        let State::Dragging(session) = &self.drag.state else { return None };
-        let rest = session.rest.as_ref().filter(|rest| !rest.sprung)?;
-        Some(rest.since.saturating_add(spring_nanos()))
+    /// Shows `preview` of `count` things with the pointer, at `at`, `grab`
+    /// from its corner, or on its edge where it is not that large. Returns
+    /// where in it the pointer is.
+    fn show_in_hand(
+        &mut self,
+        preview: &Preview,
+        count: usize,
+        (at, grab): (Point, Point),
+    ) -> Point {
+        let corner = Point::new(at.x - grab.x, at.y - grab.y);
+        let laid = self.tree.set_drag_preview(&preview.node, preview.size, corner);
+        let grab = Point::new(grab.x.clamp(0.0, laid.width), grab.y.clamp(0.0, laid.height));
+        self.tree.move_drag_preview(Point::new(at.x - grab.x, at.y - grab.y));
+        self.tree.hold_drag_preview(grab, count);
+        grab
     }
 
     /// Ends the drag with a drop where the pointer is, if the place there
@@ -775,6 +674,13 @@ impl WindowHost {
             self.end_drag(app, *session);
             return;
         };
+        // What a rest opened of the target stays open with what was
+        // dropped there.
+        self.close_sprung(app, &mem::take(&mut session.sprung), true);
+        if over.own {
+            self.put_elsewhere(app, *session, &over);
+            return;
+        }
         let Some(spec) = dragging_at(&view, &over.path).and_then(|dragging| dragging.drop.clone())
         else {
             self.end_drag(app, *session);
@@ -782,7 +688,8 @@ impl WindowHost {
         };
         let wanted: Vec<DataKind> =
             spec.kinds.iter().filter(|kind| session.kinds.contains(kind)).copied().collect();
-        let landed = Landed { place: over.place, operation, point: over.point };
+        let landed =
+            Landed { place: over.place, operation, point: over.point, asks: session.asks() };
         let name = self.tree.name_at(&over.named);
         if session.data.needs_later(&wanted) {
             self.make_later(app, *session, (&over.path, spec), (wanted, landed), name);
@@ -796,6 +703,23 @@ impl WindowHost {
             (wanted, None, landed),
             name,
         );
+    }
+
+    /// Has the collection the rows dragged are of send the app where the
+    /// person put them, at `over`. The rows are still the source's, which
+    /// hears that nothing was dropped: `.reorder`'s command says it all.
+    fn put_elsewhere<P: Platform>(&mut self, app: &mut Common<P>, session: Session, over: &Over) {
+        let keys = session.keys.as_deref();
+        if keys.is_some_and(|keys| self.tree.reorder_dropped(&over.path, over.point, keys)) {
+            let moved =
+                Text::message("dukui-drag-moved-nameless").arg("count", session.data.how_many());
+            let words = self.tree.env().text(&moved);
+            self.tree.say(words, Politeness::Assertive);
+            self.lay_out(app);
+            self.run_batch(app);
+        }
+        let mut data = session.data;
+        self.tell_source(app, &mut data, (session.root, &session.view, &session.source), None);
     }
 
     /// Serves `data` to the target at `target` alone, as its `spec` makes
@@ -1021,7 +945,7 @@ impl WindowHost {
     /// down comes up over what the person is kept from. One that windowd
     /// carries goes on over the app's other windows.
     pub(super) fn end_drag_behind<P: Platform>(&mut self, app: &mut Common<P>) {
-        if let Some(session) = self.give_drag() {
+        if let Some(session) = self.give_drag(app) {
             if let Some(drag) = app.drag.as_mut() {
                 drag.session = Some(session);
             }
@@ -1036,6 +960,7 @@ impl WindowHost {
 
     /// Ends `session` with nothing dropped.
     fn end_drag<P: Platform>(&mut self, app: &mut Common<P>, mut session: Session) {
+        self.close_sprung(app, &mem::take(&mut session.sprung), false);
         let source = (session.root, &session.view, &session.source[..]);
         self.nothing_dropped(app, &mut session.data, source);
     }
@@ -1085,11 +1010,7 @@ impl WindowHost {
     /// open for it to go to, and returns whether it did: windowd says at
     /// once which of the app's windows the pointer is over. A drag that
     /// windowd cannot carry stays with the pointer.
-    fn hand_to_desktop<P: Platform>(
-        &mut self,
-        app: &mut Common<P>,
-        modifiers: dukui_platform::Modifiers,
-    ) -> bool {
+    fn hand_to_desktop<P: Platform>(&mut self, app: &mut Common<P>, modifiers: Modifiers) -> bool {
         let State::Dragging(session) = &mut self.drag.state else { return false };
         if session.carrier != Carrier::Pointer || app.open_windows < 2 || app.drag.is_some() {
             return false;
@@ -1102,13 +1023,13 @@ impl WindowHost {
         session.carrier = Carrier::Desktop;
         self.pointer.released_elsewhere();
         self.set_cursor(app, CursorShape::Default);
-        app.drag = Some(AppDrag { from: self.id, session: self.give_drag(), modifiers });
+        app.drag = Some(AppDrag { from: self.id, session: self.give_drag(app), modifiers });
         true
     }
 
     /// Gives up the drag windowd carries, if the window has it, and shows
     /// nothing of it more.
-    pub(super) fn give_drag(&mut self) -> Option<Box<Session>> {
+    pub(super) fn give_drag<P: Platform>(&mut self, app: &mut Common<P>) -> Option<Box<Session>> {
         match &self.drag.state {
             State::Dragging(session) if session.carrier == Carrier::Desktop => {}
             _ => return None,
@@ -1116,8 +1037,8 @@ impl WindowHost {
         let State::Dragging(mut session) = mem::take(&mut self.drag.state) else { return None };
         self.tree.set_drop_highlight(None);
         self.tree.clear_drag_preview();
-        session.over = None;
-        session.rest = None;
+        (session.over, session.rest, session.edge) = (None, None, None);
+        self.close_sprung(app, &mem::take(&mut session.sprung), false);
         Some(session)
     }
 
@@ -1139,17 +1060,20 @@ impl WindowHost {
         let (DragEvent::Enter { x, y } | DragEvent::Motion { x, y } | DragEvent::Drop { x, y }) =
             event
         else {
-            if let Some(given) = self.give_drag() {
-                drag.session = Some(given);
+            let given = self.give_drag(app);
+            if let Some(drag) = app.drag.as_mut()
+                && given.is_some()
+            {
+                drag.session = given;
             }
             return;
         };
         let text_size = self.tree.env().text_size;
         let at = Point::new(x / text_size, y / text_size);
         if let Some(session) = drag.session.take() {
-            if let Some(Preview { node, size }) = &session.preview {
-                let corner = Point::new(at.x - session.grab.x, at.y - session.grab.y);
-                self.tree.set_drag_preview(node, Some(*size), corner);
+            if let Some(preview) = &session.preview {
+                let count = session.data.how_many();
+                self.show_in_hand(preview, count, (at, session.grab));
             }
             self.drag.state = State::Dragging(session);
         }

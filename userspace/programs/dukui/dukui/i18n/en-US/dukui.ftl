@@ -586,6 +586,11 @@ dukui-drag-failed = The dropped items could not be made: { $reason }
 dukui-drag-not-made = The dropped items could not be made.
 dukui-drag-gone = The place the items were dropped on closed before they arrived.
 
+# After what a drop does, while a drag is over its place, as in "Move to
+# Receipts  Ctrl to copy": the key that has the drop do the other thing.
+dukui-drag-key-copies = { $key } to copy
+dukui-drag-key-moves = { $key } to move
+
 # The About window (section 9.6).
 dukui-about-title = About { $name }
 dukui-about-version = Version { $says }

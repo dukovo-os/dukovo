@@ -51,6 +51,7 @@ mod waits;
 pub(crate) mod window_mods;
 
 pub(crate) use focus::NodeRef;
+pub(crate) use preview::Caption;
 pub(crate) use surfaces::{Declared, popover_surface};
 #[cfg(test)]
 mod tests;
@@ -62,7 +63,7 @@ use std::time::Duration;
 
 use accesskit::{Action as Asks, ActionData, ActionRequest, NodeId, TreeUpdate};
 use dukui_platform::{CursorShape, WindowId};
-use dukui_render::geometry::{self, Point, Rect, Size};
+use dukui_render::geometry::{self, Point, Rect, Size, Vector};
 use dukui_render::scene::Scene;
 use dukui_tokens::Token;
 
@@ -1079,16 +1080,71 @@ impl WindowTree {
         self.node(path)?.state.as_ref()?.drop_place(point)
     }
 
-    /// Has the widget at `path` open what a drag rested on at `point`,
-    /// from its corner. Returns whether it did.
-    pub(crate) fn spring_open(&mut self, path: &[usize], point: Point) -> bool {
+    /// Has the widget at `path` open its item `item`, which a drag rested
+    /// on, or note that the app was `sent` the command that does. Returns
+    /// whether there is something to close again.
+    pub(crate) fn spring_open(&mut self, path: &[usize], item: &ElementKey, sent: bool) -> bool {
+        self.change_at(path, |widget| widget.spring_open(item, sent))
+    }
+
+    /// Has the widget at `path` keep what a rest opened of it, where
+    /// something was `dropped` there, or close it again. Returns whether
+    /// what it shows changed.
+    pub(crate) fn spring_end(&mut self, path: &[usize], dropped: bool) -> bool {
+        self.change_at(path, |widget| widget.spring_end(dropped))
+    }
+
+    /// What a drop at `point` between the rows of the widget at `path`
+    /// does with its rows of `keys`, dragged from it; none where they may
+    /// not go.
+    pub(crate) fn reorder_place(
+        &self,
+        path: &[usize],
+        point: Point,
+        keys: &dyn std::any::Any,
+    ) -> Option<crate::drag::OwnDrop> {
+        self.node(path)?.state.as_ref()?.reorder_place(point, keys)
+    }
+
+    /// Has the widget at `path` tell the app that its rows of `keys` were
+    /// dropped at `point`. Returns whether they go anywhere.
+    pub(crate) fn reorder_dropped(
+        &mut self,
+        path: &[usize],
+        point: Point,
+        keys: &dyn std::any::Any,
+    ) -> bool {
+        self.change_at(path, |widget| widget.reorder_dropped(point, keys))
+    }
+
+    /// How fast a drag at `point` of the widget at `path` scrolls it, near
+    /// an edge of it, in logical pixels a second.
+    pub(crate) fn drag_scrolls(&self, path: &[usize], point: Point) -> Option<Vector> {
+        self.node(path)?.state.as_ref()?.drag_scrolls(point)
+    }
+
+    /// Scrolls the widget at `path` by `by`, as a drag near its edge does.
+    pub(crate) fn drag_scroll(&mut self, path: &[usize], by: Vector) {
+        self.change_at(path, |widget| {
+            widget.drag_scroll(by);
+            true
+        });
+    }
+
+    /// Lays the widget at `path` out again if `change`, which it is given,
+    /// says that it changed. Returns whether it did.
+    fn change_at(
+        &mut self,
+        path: &[usize],
+        change: impl FnOnce(&mut dyn crate::widget::AnyWidget) -> bool,
+    ) -> bool {
         let Some(root) = &mut self.root else { return false };
         let Some(node) = node_at_mut(root, path) else { return false };
-        let opened = node.state.as_mut().is_some_and(|widget| widget.spring_open(point));
-        if opened {
+        let changed = node.state.as_deref_mut().is_some_and(change);
+        if changed {
             mark_path(root, path, Dirty::ALL);
         }
-        opened
+        changed
     }
 
     /// The keys of the rows a drag of `part`, the path of a node below the

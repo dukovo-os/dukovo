@@ -83,7 +83,7 @@ fn join_of(held: Modifiers) -> Option<Join> {
 
 impl ListWidget {
     /// `point` with its distance from the side that reading starts at.
-    pub(super) fn from_start(&self, point: Point) -> Point {
+    pub(super) fn read_from_start(&self, point: Point) -> Point {
         match self.direction {
             Direction::LeftToRight => point,
             Direction::RightToLeft => Point::new(self.viewport.width - point.x, point.y),
@@ -141,7 +141,7 @@ impl ListWidget {
         if !self.frame_begins(cx, pointer, under) {
             return;
         }
-        let at = self.from_start(pointer.position());
+        let at = self.read_from_start(pointer.position());
         let joins = join_of(pointer.modifiers());
         self.frame = Some(Frame {
             from: Point::new(at.x, at.y + self.offset),
@@ -177,7 +177,7 @@ impl ListWidget {
     ) -> Option<Handled> {
         match pointer.phase() {
             PointerPhase::Move => {
-                let to = self.from_start(pointer.position());
+                let to = self.read_from_start(pointer.position());
                 let offset = self.offset;
                 let frame = self.frame.as_mut()?;
                 frame.to = to;
@@ -308,7 +308,8 @@ impl ListWidget {
     /// The rows among the entries from `first` to `last`, in order.
     fn rows_between(&self, first: usize, last: usize) -> Vec<Range<usize>> {
         if self.entries.sections() == 0 {
-            return vec![first..last + 1];
+            let whole = first..last + 1;
+            return vec![whole];
         }
         let shown = (0..self.entries.sections()).filter(|section| !self.entries.folded(*section));
         shown

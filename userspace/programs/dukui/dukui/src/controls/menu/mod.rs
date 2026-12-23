@@ -35,7 +35,9 @@ pub use crate::{
     __menu_view as view, __menu_window as window,
 };
 
-pub(crate) use opener::{MenuArg, context_menu_of, flat_menu_button, fold_menu_button};
+pub(crate) use opener::{
+    MenuArg, context_menu_of, empty_menu_of, flat_menu_button, fold_menu_button,
+};
 pub(crate) use spec::{Ask, Check, Group, MenuSource, Need, Spec};
 pub(crate) use widget::MENU;
 

@@ -943,9 +943,32 @@ pub(crate) fn context_menu_of<C>(element: Element<C>, menu: &MenuArg) -> Element
         Kind::Widget(kind) => label_of(&element.node, &**kind),
         _ => None,
     };
-    let kind = ContextKind { menu: menu.with_details(), empty: menu.is_empty(), form_label };
+    let kind = ContextKind {
+        menu: menu.with_details(),
+        empty: menu.is_empty(),
+        form_label,
+        on_nothing: None,
+    };
     let mut wrapper = Element::new(Kind::Widget(Rc::new(kind)), vec![element], false);
     Rc::make_mut(&mut wrapper.node).offers = menu.offers();
+    wrapper
+}
+
+/// Opens `menu` for a press on the part of `element`, a collection, where
+/// it has no items: `on_nothing` holds, as the collection says of each
+/// press of the secondary button before the menu hears it, whether that
+/// was on nothing. Keys and the reader ask for the menu of the item they
+/// are on, never for this one.
+pub(crate) fn empty_menu_of<C>(
+    element: Element<C>,
+    menu: MenuArg,
+    on_nothing: Rc<Cell<bool>>,
+) -> Element<C> {
+    let offers = menu.offers();
+    let (empty, on_nothing) = (menu.is_empty(), Some(on_nothing));
+    let kind = ContextKind { menu, empty, form_label: None, on_nothing };
+    let mut wrapper = Element::new(Kind::Widget(Rc::new(kind)), vec![element], false);
+    Rc::make_mut(&mut wrapper.node).offers = offers;
     wrapper
 }
 
@@ -956,6 +979,9 @@ struct ContextKind {
     empty: bool,
     /// The label of the control it wraps.
     form_label: Option<Text>,
+    /// For the menu of a collection's empty part: whether the last press
+    /// of the secondary button was on nothing.
+    on_nothing: Option<Rc<Cell<bool>>>,
 }
 
 impl ElementKind for ContextKind {
@@ -1073,7 +1099,14 @@ impl AnyWidget for ContextWidget {
             Event::Action(Action::ShowMenu) => Some(self.keyed_at(cx)),
             _ => None,
         };
-        let Some(point) = asked.filter(|_| !self.kind.empty) else { return Handled::No };
+        let pressed = matches!(event, Event::Pointer(_));
+        let wanted = match &self.kind.on_nothing {
+            Some(on_nothing) => pressed && on_nothing.get(),
+            None => true,
+        };
+        let Some(point) = asked.filter(|_| wanted && !self.kind.empty) else {
+            return Handled::No;
+        };
         self.at = Rect::new(point, Size::default());
         self.shell.open(self.kind.menu.entries(), &self.translations);
         cx.relayout();
@@ -1081,7 +1114,7 @@ impl AnyWidget for ContextWidget {
     }
 
     fn accessibility(&self, _cx: &AccessCx, node: &mut access::Node) {
-        if !self.kind.empty {
+        if !self.kind.empty && self.kind.on_nothing.is_none() {
             node.add_action(Action::ShowMenu);
         }
     }
