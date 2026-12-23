@@ -1,0 +1,36 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+#
+# What makes this system the SDK's test machine (ADR 1243): test-machine
+# takes the developer's SSH key from the disk that `dukovo machine start`
+# gives the machine, signs the person `developer` in at the screen with no
+# password, and sets the clock when the machine is taken up from its
+# snapshot, as `machine-awake` asks. No other Dukovo has this file or its
+# program.
+#
+# service.toml(5) explains each setting. `service check test-machine`
+# checks this file, and `service edit test-machine` checks it as you save.
+
+service_version = 2
+description = "The SDK's test machine"
+program = "/system/commands/test-machine"
+# sshd waits for it, so that nobody is refused for a key it has not put in
+# place yet.
+order = 20
+restart = "on-failure"
+# authd knows the accounts, and sessiond opens the session.
+after = ["authd", "sessiond"]
+
+[ready]
+when = "socket"
+path = "/system/live/test-machine/socket"
+
+[limits]
+memory = "32M"
+
+# What it holds: the whole tree, as Spark does, past the owners and modes
+# of files, as it reads a disk and writes into the person's home; and the
+# clock.
+[permissions]
+runs-with-your-access = true
+admin.time = true

@@ -299,6 +299,7 @@ sched-pi 20
 sched-rt 13
 screen 27
 sd-card-change 88
+sdk-machine 360
 secure-boot 107
 secure-boot-own-keys 158
 secure-boot-rescue 157

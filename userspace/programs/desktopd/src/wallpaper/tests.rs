@@ -248,6 +248,15 @@ fn every_shipped_picture_draws_whole() {
     }
 }
 
+#[test]
+fn the_picture_of_the_sdks_test_machine_draws_whole() {
+    // `ob sdk` fills its two places in (tools/xtask/src/sdk/machine/picture.rs).
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../image/sdk/test-machine.svg");
+    let drawing = fs::read_to_string(file).unwrap();
+    let filled = drawing.replace("@WRENCH@", "600").replace("@WORDS@", "M624 19 L632 9 L632 19 Z");
+    draws_whole("test-machine", filled.as_bytes(), (1600, 1000));
+}
+
 /// Fails unless the picture `name`, in `bytes`, is drawn at `size` with no
 /// pixel left clear.
 fn draws_whole(name: &str, bytes: &[u8], (width, height): (u16, u16)) {

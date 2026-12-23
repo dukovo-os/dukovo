@@ -30,7 +30,7 @@ use std::path::{Path, PathBuf};
 
 use slots::Slot;
 use slots::restore;
-use slots::version::Version;
+use slots::version::{Version, is_test_machine};
 use system_release::archive::Archive;
 use system_release::list::{Entry, Kind, Release, sha256_file};
 use system_release::store::Store;
@@ -95,6 +95,9 @@ fn keep_signatures(offered: Option<&[u8]>) {
 /// files it changes, or a write failed. The running slot and
 /// the slot state are untouched by a stage that fails.
 pub fn stage(root: &Root, asked: &Asked<'_>) -> Result<(), Fail> {
+    if let Some(about) = root.about(root.running) {
+        updates(&about.version)?;
+    }
     let _lock = place::lock()?;
     let (copies, state) = place::state(root)?;
     // Refused now, before anything is built, as it would be at the end.
@@ -415,6 +418,19 @@ pub(crate) fn running_version(root: &Root) -> Result<String, Fail> {
     root.about(root.running)
         .map(|about| about.version)
         .ok_or_else(|| fail("the running slot does not say its version (startup/slot.env)".into()))
+}
+
+/// Refuses to update a system of version `running` that is the SDK's test
+/// machine (ADR 1243): a release in its place would keep its account and
+/// settings, which let anyone in who reaches it.
+fn updates(running: &str) -> Result<(), Fail> {
+    if is_test_machine(running) {
+        return Err(fail(format!(
+            "this is the SDK's test machine, Dukovo {running}, which is not updated: a newer SDK \
+             has a newer one (`dukovo sdk` on your own computer)"
+        )));
+    }
+    Ok(())
 }
 
 /// Refuses a release that is not newer than the running slot's, or one
@@ -778,6 +794,13 @@ mod tests {
             std::fs::create_dir_all(full.parent().unwrap()).unwrap();
             std::fs::write(full, bytes).unwrap();
         }
+    }
+
+    #[test]
+    fn the_sdks_test_machine_is_not_updated() {
+        assert!(updates("1.0.0-alpha.1").is_ok());
+        let why = updates("1.0.0-alpha.1-dev").unwrap_err().message;
+        assert!(why.contains("the SDK's test machine, Dukovo 1.0.0-alpha.1-dev"), "{why}");
     }
 
     #[test]

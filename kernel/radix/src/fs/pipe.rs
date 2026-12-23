@@ -892,7 +892,7 @@ impl Pipe {
         signal: bool,
     ) -> Result<usize, Status> {
         let mut files = files;
-        self.put(data, &mut files, 0, non_blocking, signal, &mut |_| Ok(()))
+        self.put(data, &mut files, None, non_blocking, signal, &mut |_| Ok(()))
     }
 
     /// Writes `data`, of at most [`ATOMIC`] bytes, whole and at once, with
@@ -912,7 +912,7 @@ impl Pipe {
         admit: &mut dyn FnMut(&Files) -> Result<(), Status>,
     ) -> Result<usize, Status> {
         debug_assert!(data.len() <= ATOMIC);
-        self.put(data, files, 0, true, signal, admit)
+        self.put(data, files, None, true, signal, admit)
     }
 
     /// Waits until a write of `len` bytes would put some in at once, as
@@ -933,28 +933,29 @@ impl Pipe {
         Ok(())
     }
 
-    /// Writes `data`, of at most [`ATOMIC`] bytes, whole, as the kernel
-    /// writes a trace's records (`trace`): waits, unless `non_blocking`,
-    /// until it fits with `keep` bytes still free after it. Fails with
-    /// gone once no end reads the pipe, without SIGPIPE.
+    /// Writes `data` whole, however long it is, as the kernel writes a
+    /// trace's records (`trace`): waits, unless `non_blocking`, until it
+    /// fits with `keep` bytes still free after it. Fails with gone once no
+    /// end reads the pipe, without SIGPIPE, and with would_block if the
+    /// pipe is too small to ever hold it, as its reader may make it.
     pub(super) fn write_keeping(
         &self,
         data: &dyn In,
         keep: usize,
         non_blocking: bool,
     ) -> Result<usize, Status> {
-        debug_assert!(data.len() <= ATOMIC);
-        self.put(data, &mut None, keep, non_blocking, false, &mut |_| Ok(()))
+        self.put(data, &mut None, Some(keep), non_blocking, false, &mut |_| Ok(()))
     }
 
-    /// [`Pipe::write_files`], leaving `keep` bytes free after a write of
-    /// up to [`ATOMIC`] bytes. `files` stay where they are until they go
-    /// in with the first byte written, once `admit` has let them in.
+    /// [`Pipe::write_files`]. With `keep`, a write longer than [`ATOMIC`]
+    /// goes in whole too, leaving `keep` bytes free after it. `files` stay
+    /// where they are until they go in with the first byte written, once
+    /// `admit` has let them in.
     fn put(
         &self,
         data: &dyn In,
         files: &mut Option<Files>,
-        keep: usize,
+        keep: Option<usize>,
         non_blocking: bool,
         signal: bool,
         admit: &mut dyn FnMut(&Files) -> Result<(), Status>,
@@ -964,7 +965,8 @@ impl Pipe {
         if total == 0 {
             return Ok(0);
         }
-        let atomic = total <= ATOMIC;
+        let atomic = total <= ATOMIC || keep.is_some();
+        let keep = keep.unwrap_or(0);
         let mut done = 0;
         while done < total {
             {
@@ -1014,6 +1016,11 @@ impl Pipe {
                     }
                     continue;
                 }
+                // No reading would make room for it. Without `keep`, a pipe
+                // holds ATOMIC bytes at any size it can have.
+                if atomic && buffer.ring.capacity() < left + keep {
+                    return Err(Kernel::WouldBlock.status(0));
+                }
             }
             if non_blocking {
                 return if done > 0 { Ok(done) } else { Err(Kernel::WouldBlock.status(0)) };
@@ -1021,6 +1028,7 @@ impl Pipe {
             let room = if atomic { total - done + keep } else { 1 };
             self.waits.wait_until(self.key(), "pipe write", || {
                 self.free_bytes(self.len.load(Ordering::Acquire)) >= room
+                    || self.capacity.load(Ordering::Acquire) < room
                     || self.readers.load(Ordering::Acquire) == 0
                     || sched::interrupted()
             });

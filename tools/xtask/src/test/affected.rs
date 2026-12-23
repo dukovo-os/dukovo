@@ -498,12 +498,15 @@ mod tests {
     }
 
     #[test]
-    fn what_only_the_sdk_jobs_try_runs_no_boot_test() {
+    fn what_only_the_sdk_jobs_try_runs_no_boot_test_and_dukovo_runs_its_own() {
         let choice = choose_for(&[
             "tools/xtask/src/sdk/index.rs",
             "userspace/programs/sdk/samples/notes/src/main.rs",
         ]);
         assert!(choice.cases.is_empty() && !choice.sample);
+        let choice = choose_for(&["userspace/programs/sdk/dukovo/src/machine/qemu.rs"]);
+        assert!(names(&choice).contains(&"sdk-machine"));
+        assert!(!choice.sample);
     }
 
     #[test]
