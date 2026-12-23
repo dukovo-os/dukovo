@@ -232,6 +232,12 @@ pub(crate) trait AnyWidget: Any {
         None
     }
 
+    /// Whether what it holds is drawn on a surface of its own and nothing
+    /// of it in the window, so that it covers nothing there.
+    fn apart(&self) -> bool {
+        false
+    }
+
     /// Handles `event`, sending commands through `cx`.
     fn event(&mut self, cx: &mut EventCx<'_>, event: &Event) -> Handled;
 
