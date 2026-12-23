@@ -1,0 +1,100 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The work that runs, waits or ended, as docd keeps it.
+//!
+//! One list is for the whole program: every window shows the same work, and
+//! so do the desktop and another program that asks docd.
+
+use file_work::ask::{Row, State};
+use file_work::plan::Act;
+
+/// A change to the list of jobs, for [`Jobs::hear`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum JobsNews {
+    /// These are all the jobs there are.
+    All(Vec<Row>),
+    /// This one is new, or is so now.
+    Row(Box<Row>),
+    /// This one is off the list.
+    Off(u64),
+    /// docd ended or does not answer: what it did is not known until it is
+    /// there again, and a [`JobsNews::All`] comes.
+    Away,
+}
+
+/// The jobs there are, the oldest first.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Jobs {
+    rows: Vec<Row>,
+}
+
+impl Jobs {
+    /// Takes in a change.
+    pub fn hear(&mut self, news: JobsNews) {
+        match news {
+            JobsNews::All(rows) => self.rows = rows,
+            JobsNews::Row(row) => match self.rows.iter_mut().find(|old| id(old) == id(&row)) {
+                Some(old) => *old = *row,
+                None => self.rows.push(*row),
+            },
+            JobsNews::Off(job) => self.rows.retain(|row| id(row) != job),
+            JobsNews::Away => self.rows.clear(),
+        }
+    }
+
+    /// Every job, the oldest first.
+    #[must_use]
+    pub fn rows(&self) -> &[Row] {
+        &self.rows
+    }
+
+    /// The job with the number `job`.
+    #[must_use]
+    pub fn get(&self, job: u64) -> Option<&Row> {
+        self.rows.iter().find(|row| id(row) == job)
+    }
+
+    /// The jobs that are not over: they run, wait or need an answer.
+    pub fn under_way(&self) -> impl Iterator<Item = &Row> {
+        self.rows.iter().filter(|row| !matches!(row.state, State::Ended(_) | State::CutOff))
+    }
+
+    /// How far all of them are together, from 0 to 1, for the bar on Atlas's
+    /// button; none when nothing is under way.
+    #[must_use]
+    pub fn progress(&self) -> Option<f32> {
+        let (mut done, mut of) = (0.0, 0.0);
+        let mut any = false;
+        for row in self.under_way() {
+            any = true;
+            done += f64::from(progress(row).unwrap_or(0.0));
+            of += 1.0;
+        }
+        any.then(|| (done / of) as f32)
+    }
+
+    /// The job that deletes for good or empties the Trash, if it is the one
+    /// with the number `job`.
+    #[must_use]
+    pub fn is_delete(&self, job: u64) -> bool {
+        self.get(job).is_some_and(|row| row.doing.act == Act::Delete && !row.back)
+    }
+}
+
+/// The number of a job.
+fn id(row: &Row) -> u64 {
+    row.doing.id
+}
+
+/// How far a job is, from 0 to 1: by its bytes if it has any to move, and
+/// else by its files.
+#[must_use]
+pub fn progress(row: &Row) -> Option<f32> {
+    let progress = row.progress.as_ref()?;
+    let (done, of) = match progress.bytes_of {
+        0 => (progress.done, progress.of),
+        of => (progress.bytes, of),
+    };
+    (of > 0).then(|| (done.min(of) as f64 / of as f64) as f32)
+}

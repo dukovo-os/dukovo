@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! The settings files that a person, the desktop and the Settings
-//! program all write: windowd.json(5) and desktop.json(5), each one
-//! JSON object in `/system/settings` for everyone and in `~/.config` for
-//! the person (ADR 1207).
+//! program all write: windowd.json(5), desktop.json(5) and files.json(5),
+//! each one JSON object in `/system/settings` for everyone and in
+//! `~/.config` for the person (ADR 1207).
 //!
 //! The parts, in the order a program needs them:
 //!
@@ -16,8 +16,9 @@
 //! - [`change`] does that to a file: under a lock, in a new file beside
 //!   the old one, which then takes its place.
 //! - [`Watched`] says when a file holds something else.
-//! - [`desktop`] is what desktop.json holds, and [`region`] how a person
-//!   writes the time and the date, by their country until they choose.
+//! - [`desktop`] is what desktop.json holds, [`files`] what files.json
+//!   holds, and [`region`] how a person writes the time and the date, by
+//!   their country until they choose.
 //!
 //! The crate prints nothing: what goes wrong is returned in words for the
 //! person, with the file's name, and the program says it (`log windowd`
@@ -28,6 +29,8 @@
 pub mod desktop;
 mod edit;
 mod file;
+pub mod files;
+mod laid;
 mod reading;
 pub mod region;
 mod watched;
