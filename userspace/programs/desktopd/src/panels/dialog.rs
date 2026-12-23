@@ -69,7 +69,11 @@ pub(super) fn dialog<C: Commands>(desk: &Desk, dialog: Dialog<C>) -> Element<C> 
     let says = dialog.says.into_iter().enumerate().map(|(at, part)| part.key(at));
     let says = dukui::col(says).spacing(BETWEEN).width(Length::Fill);
     let says = col![text(dialog.heading).heading(), says].spacing(BETWEEN).width(Length::Fill);
-    let body = row![dialog.picture, says].spacing(AROUND).padding(AROUND).width(Length::Fill);
+    let body = row![dialog.picture, says]
+        .spacing(AROUND)
+        .padding(AROUND)
+        .align(Align::Start)
+        .width(Length::Fill);
     let buttons = dialog.buttons.into_iter().enumerate().map(|(at, button)| button.key(at));
     let foot = row![spacer().width(Length::Fill), dukui::row(buttons).spacing(BETWEEN)]
         .padding(BETWEEN + 2.0)

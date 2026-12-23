@@ -14,10 +14,11 @@ use dukui::widget::KeyCode;
 use dukui::{Attributes, Commands};
 
 use super::views::parts::{Acts, Backing, Face, Lie, Spot, Takes, at, backed, list, spot, surface};
-use super::views::{icon, spoken, title};
-use super::{over, points};
+use super::views::{app_name, icon, spoken, title};
+use super::{over, own_picture, points};
 use crate::desk::{Desk, DeskCommand, PreviewCommand, ViewCommand};
 use crate::look::{Face as PlateFace, Ground, cross, ground, plate, words};
+use crate::pictures::Own;
 use crate::previews::{Arrangement, BESIDE, Card, LIST_WIDE, arrange, left_of};
 use crate::taskbar::{Key, Row};
 use crate::views::Entry;
@@ -39,6 +40,12 @@ const PICTURE_TOP: f64 = INSET + TITLE + 5.0;
 
 /// A card's picture box, with its line.
 const PICTURE_BOX: Size = Size::new(162.0, 104.0);
+
+/// The narrowest picture that says that its window's contents are hidden.
+const HIDDEN_LEAST: f64 = 100.0;
+
+/// The room between the pictures of a group's windows.
+const BETWEEN: f64 = 2.0;
 
 /// The size of the button that closes a window.
 const CLOSE: Size = Size::new(20.0, 18.0);
@@ -79,6 +86,8 @@ pub(super) enum PreviewsCommand {
     HoverGroup(u64, (i32, i32)),
     /// A group's card was pressed.
     PressGroup(u64),
+    /// Its close button, or the middle button on it.
+    ShutGroup(u64),
     /// The desktop's state changed.
     Look,
 }
@@ -94,6 +103,7 @@ impl Commands for PreviewsCommand {
             PreviewsCommand::Shut(_) => "previews.shut",
             PreviewsCommand::HoverGroup(..) => "previews.hover-group",
             PreviewsCommand::PressGroup(_) => "previews.press-group",
+            PreviewsCommand::ShutGroup(_) => "previews.shut-group",
             PreviewsCommand::Look => "previews.look",
         }
     }
@@ -137,85 +147,95 @@ fn fitted(shape: Size, room: Size) -> Size {
 }
 
 /// What stands in place of the picture of a window whose contents are not
-/// shown.
-fn hidden(desk: &Desk, entry: &Entry) -> Element<PreviewsCommand> {
+/// shown: only its icon where `width` does not hold the words.
+fn hidden(desk: &Desk, entry: &Entry, width: f64) -> Element<PreviewsCommand> {
+    let icon = icon(desk, entry, LARGE_ICON);
+    if width < HIDDEN_LEAST {
+        return icon;
+    }
     let why = words(t!("contents-hidden")).style(TextStyle::caption()).centered().into_element();
-    let column = col![icon(desk, entry, LARGE_ICON), why].spacing(4.0).align(Align::Center);
-    column.into_element()
+    col![icon, why].spacing(4.0).align(Align::Center).into_element()
 }
 
-/// The picture of `entry` in a box of `size`.
-fn picture(desk: &Desk, entry: &Entry, size: Size) -> Element<PreviewsCommand> {
-    let room = Size::new(size.width - 2.0, size.height - 2.0);
-    let shown = if entry.private {
-        hidden(desk, entry)
-    } else {
-        let shape = fitted(entry.place.size, room);
-        let shown = window_picture(entry.id)
-            .into_element()
-            .width(Length::Fixed(shape.width))
-            .height(Length::Fixed(shape.height));
-        let dim = entry.minimized || entry.stuck;
-        if dim { shown.opacity(DIMMED) } else { shown }
+/// What shows of the window of `entry` in `room`.
+fn shown(desk: &Desk, entry: &Entry, room: Size) -> Element<PreviewsCommand> {
+    if entry.private {
+        return hidden(desk, entry, room.width);
+    }
+    let shape = fitted(entry.place.size, room);
+    let shown = window_picture(entry.id)
+        .into_element()
+        .width(Length::Fixed(shape.width))
+        .height(Length::Fixed(shape.height));
+    if entry.minimized || entry.stuck { shown.opacity(DIMMED) } else { shown }
+}
+
+/// The picture of `entry` in a card's box.
+fn picture(desk: &Desk, entry: &Entry) -> Placed {
+    let room = rect(1.0, 1.0, PICTURE_BOX.width - 2.0, PICTURE_BOX.height - 2.0);
+    vec![(room, Lie::Middle, shown(desk, entry, room.size))]
+}
+
+/// The pictures of a group's windows in a card's box, each where it stands
+/// beside the others.
+fn group_picture(desk: &Desk, entries: &[Entry]) -> Placed {
+    let places = entries.iter().map(|entry| entry.place);
+    let Some(around) = places.reduce(|all, place| all.union(&place)) else { return Vec::new() };
+    let whole = fitted(around.size, Size::new(PICTURE_BOX.width - 2.0, PICTURE_BOX.height - 2.0));
+    let scale = whole.width / around.width().max(1.0);
+    let middle = |room: f64, of: f64| ((room - of) / 2.0).floor();
+    let left = middle(PICTURE_BOX.width, whole.width);
+    let top = middle(PICTURE_BOX.height, whole.height);
+    let part = |entry: &Entry| {
+        let from = entry.place.origin - around.origin;
+        let place = rect(
+            left + from.x * scale,
+            top + from.y * scale,
+            entry.place.width() * scale,
+            entry.place.height() * scale,
+        );
+        let place = place.inset(BETWEEN / 2.0);
+        (place, Lie::Middle, shown(desk, entry, place.size))
     };
-    let inner = rect(1.0, 1.0, room.width, room.height);
-    backed(Backing::Picture, at(size, true, vec![(inner, Lie::Middle, shown)]))
+    entries.iter().map(part).collect()
 }
 
-/// The icon and title over a window's picture.
-fn card(desk: &Desk, entry: &Entry, size: Size) -> Element<PreviewsCommand> {
+/// A card: `icon` and `title` over the box of `pictures`.
+fn card(
+    icon: Element<PreviewsCommand>,
+    title: Text,
+    pictures: Placed,
+    size: Size,
+) -> Element<PreviewsCommand> {
     let title_left = INSET + SMALL_ICON + CARD_GAP;
     let title_width = size.width - title_left - INSET - CLOSE.width - CARD_GAP;
+    // The windows of a screen lie the same whichever way its words run.
+    let pictures = backed(Backing::Picture, at(PICTURE_BOX, false, pictures));
     let parts = vec![
-        (rect(INSET, INSET, SMALL_ICON, TITLE), Lie::Middle, icon(desk, entry, SMALL_ICON)),
-        (
-            rect(title_left, INSET, title_width, TITLE),
-            Lie::Start,
-            words(title(entry)).into_element(),
-        ),
-        (
-            rect(INSET, PICTURE_TOP, PICTURE_BOX.width, PICTURE_BOX.height),
-            Lie::Fill,
-            picture(desk, entry, PICTURE_BOX),
-        ),
+        (rect(INSET, INSET, SMALL_ICON, TITLE), Lie::Middle, icon),
+        (rect(title_left, INSET, title_width, TITLE), Lie::Start, words(title).into_element()),
+        (rect(INSET, PICTURE_TOP, PICTURE_BOX.width, PICTURE_BOX.height), Lie::Fill, pictures),
     ];
-    at(size, true, parts)
-}
-
-/// The icons of a group's windows over their pictures side by side.
-fn group_card(desk: &Desk, entries: &[Entry], size: Size) -> Element<PreviewsCommand> {
-    let fit = ((size.width - 2.0 * INSET + CARD_GAP) / (SMALL_ICON + CARD_GAP)) as usize;
-    let icons = entries.iter().take(fit).enumerate().map(|(at, entry)| {
-        let left = INSET + at as f64 * (SMALL_ICON + CARD_GAP);
-        (rect(left, INSET, SMALL_ICON, TITLE), Lie::Middle, icon(desk, entry, SMALL_ICON))
-    });
-    let mut parts: Vec<_> = icons.collect();
-    let across = entries.len().max(1) as f64;
-    let width = (PICTURE_BOX.width / across).floor();
-    let pictures = entries.iter().enumerate().map(|(at, entry)| {
-        let left = INSET + at as f64 * width;
-        let shown = picture(desk, entry, Size::new(width, PICTURE_BOX.height));
-        (rect(left, PICTURE_TOP, width, PICTURE_BOX.height), Lie::Fill, shown)
-    });
-    parts.extend(pictures);
     at(size, true, parts)
 }
 
 /// The row of a window, or of a group, in the list.
-fn row(desk: &Desk, entry: &Entry, name: Text, size: Size) -> Element<PreviewsCommand> {
+fn row(icon: Element<PreviewsCommand>, title: Text, size: Size) -> Element<PreviewsCommand> {
     let inset = 7.0;
     let title_left = inset + SMALL_ICON + LIST_GAP;
     let title_width = size.width - title_left - CLOSE.width - 2.0 * inset;
+    let title = words(title).into_element();
     let parts = vec![
-        (rect(inset, 0.0, SMALL_ICON, size.height), Lie::Middle, icon(desk, entry, SMALL_ICON)),
-        (rect(title_left, 0.0, title_width, size.height), Lie::Start, words(name).into_element()),
+        (rect(inset, 0.0, SMALL_ICON, size.height), Lie::Middle, icon),
+        (rect(title_left, 0.0, title_width, size.height), Lie::Start, title),
     ];
     at(size, true, parts)
 }
 
-/// The button that closes the window of the chosen card or row.
-fn close_button(entry: &Entry) -> Element<PreviewsCommand> {
-    plate(PlateFace::Close, t!("close-windows", count = 1), PreviewsCommand::Shut(entry.id))
+/// The button that closes the `count` windows of the chosen card or row,
+/// for which it sends `command`.
+fn close_button(count: usize, command: PreviewsCommand) -> Element<PreviewsCommand> {
+    plate(PlateFace::Close, t!("close-windows", count = count), command)
         .reached(false)
         .holds([cross()])
         .width(Length::Fixed(CLOSE.width))
@@ -229,9 +249,18 @@ fn close_place(whole: Rect, list: bool) -> Rect {
     rect(whole.right() - INSET - CLOSE.width, top, CLOSE.width, height)
 }
 
-/// The name of the group whose windows are `entries`.
-fn group_name(entries: &[Entry]) -> Text {
-    t!("window-group", count = entries.len())
+/// The title of the group whose windows are `entries`: their apps' names.
+fn group_title(entries: &[Entry]) -> Text {
+    match entries {
+        [] => Text::data(""),
+        [one] => app_name(one),
+        [first, second] => {
+            t!("group-two", first = app_name(first), second = app_name(second))
+        }
+        [first, second, more @ ..] => {
+            t!("group-more", first = app_name(first), second = app_name(second), count = more.len())
+        }
+    }
 }
 
 impl PreviewsPanel {
@@ -276,35 +305,38 @@ impl PreviewsPanel {
         (arrangement, place)
     }
 
-    /// What one card or row is, its name and whether a window of it can be
-    /// closed from it.
+    /// What one card or row is, its name, and how many windows its close
+    /// button closes.
     fn content(
         desk: &Desk,
         card_of: Card,
         list: bool,
         size: Size,
-    ) -> Option<(Element<PreviewsCommand>, Text, Option<Entry>)> {
+    ) -> Option<(Element<PreviewsCommand>, Text, usize)> {
         match card_of {
             Card::Window(id) => {
                 let open = desk.previews()?;
                 let entry = desk.previewed(open.screen, &open.key).into_iter().find(|e| e.id == id);
                 let entry = entry?;
+                let icon = icon(desk, &entry, SMALL_ICON);
                 let content = if list {
-                    row(desk, &entry, title(&entry), size)
+                    row(icon, title(&entry), size)
                 } else {
-                    card(desk, &entry, size)
+                    card(icon, title(&entry), picture(desk, &entry), size)
                 };
-                Some((content, spoken(&entry), Some(entry)))
+                Some((content, spoken(&entry), 1))
             }
             Card::Group(group) => {
                 let entries = desk.grouped(group);
-                let name = group_name(&entries);
+                let (title, count) = (group_title(&entries), entries.len());
+                let name = t!("window-group", names = title.clone(), count = count);
+                let icon = own_picture(desk, Own::Layouts);
                 let content = if list {
-                    row(desk, entries.first()?, name.clone(), size)
+                    row(icon, title, size)
                 } else {
-                    group_card(desk, &entries, size)
+                    card(icon, title, group_picture(desk, &entries), size)
                 };
-                Some((content, name, None))
+                Some((content, name, count))
             }
         }
     }
@@ -320,14 +352,14 @@ impl PreviewsPanel {
             .iter()
             .filter_map(|&(at_place, place)| {
                 let card_of = *cards.get(at_place)?;
-                let (content, name, entry) =
+                let (content, name, count) =
                     Self::content(desk, card_of, arrangement.list, place.size)?;
                 let chosen = chosen == Some(card_of);
-                if let Some(entry) = entry.filter(|_| chosen) {
-                    let button = close_button(&entry);
+                let (window, acts) = acts_of(card_of);
+                if let Some(shut) = acts.middle.filter(|_| chosen) {
+                    let button = close_button(count, shut(window));
                     close = Some((close_place(place, arrangement.list), Lie::Middle, button));
                 }
-                let (window, acts) = acts_of(card_of);
                 let position = Some((at_place + 1, cards.len()));
                 let shown = Spot { window, face, name, chosen, position, acts };
                 Some((place, Lie::Fill, spot(shown, content).key((window, acts.menu.is_some()))))
@@ -429,7 +461,7 @@ fn acts_of(card: Card) -> (u64, Acts<PreviewsCommand>) {
             Acts {
                 hover: Some(PreviewsCommand::HoverGroup),
                 press: PreviewsCommand::PressGroup,
-                middle: None,
+                middle: Some(PreviewsCommand::ShutGroup),
                 menu: None,
             },
         ),
@@ -449,7 +481,7 @@ impl Component for PreviewsPanel {
         };
         let spots = at(size, true, self.spots(&desk, &arrangement));
         let frame = desk.on_frame();
-        let panel = ground(Ground::Frame, list(t!("windows-list"), spots)).scheme(frame);
+        let panel = ground(Ground::Frame, list(t!("windows-list"), spots).scheme(frame));
         let leave = PreviewsCommand::Desk(PreviewCommand::PanelLeave);
         let takes = Takes {
             keys: PreviewsPanel::keys(),
@@ -480,7 +512,10 @@ impl Component for PreviewsPanel {
                 self.send(PreviewCommand::Point(Some(Card::Window(id))), cx);
             }
             PreviewsCommand::Press(id) => self.send(PreviewCommand::Show(Card::Window(id)), cx),
-            PreviewsCommand::Shut(id) => self.send(PreviewCommand::Shut(id), cx),
+            PreviewsCommand::Shut(id) => self.send(PreviewCommand::Shut(Card::Window(id)), cx),
+            PreviewsCommand::ShutGroup(group) => {
+                self.send(PreviewCommand::Shut(Card::Group(group as u32)), cx);
+            }
             PreviewsCommand::HoverGroup(group, _) => {
                 let group = Card::Group(group as u32);
                 self.send(PreviewCommand::Point(Some(group)), cx);

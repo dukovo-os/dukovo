@@ -235,7 +235,7 @@ fn draw_choice(
     if chosen && !choice.off {
         draw_plate(theme, rect, canvas);
     }
-    let color = if choice.off { colors.muted } else { colors.text };
+    let color = if choice.off { theme.panel.words_off } else { colors.text };
     let centered = |side: i32| {
         let middle = rect.x + theme.points(COLUMN);
         Rect::new(middle - side / 2, rect.y + (rect.h - side) / 2, side, side)

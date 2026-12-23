@@ -36,9 +36,9 @@ pub enum PreviewCommand {
     Show(Card),
     /// Enter shows the chosen card.
     Enter,
-    /// A window's close button, or the middle button on its card.
-    Shut(u64),
-    /// Delete closes the chosen window.
+    /// A card's close button, or the middle button on it.
+    Shut(Card),
+    /// Delete closes the windows of the chosen card.
     Delete,
     /// The previews are done with.
     Close,
@@ -170,10 +170,10 @@ impl Desk {
                 Some(card) => self.show_card(card),
                 None => Vec::new(),
             },
-            PreviewCommand::Shut(id) => vec![ShellRequest::Close(id)],
+            PreviewCommand::Shut(card) => self.shut_card(card),
             PreviewCommand::Delete => match self.previews().and_then(|open| open.chosen) {
-                Some(Card::Window(id)) => vec![ShellRequest::Close(id)],
-                _ => Vec::new(),
+                Some(card) => self.shut_card(card),
+                None => Vec::new(),
             },
             PreviewCommand::Close => self.previews.close(),
             PreviewCommand::Back => {
@@ -206,6 +206,16 @@ impl Desk {
         let count = cards.len() as i32;
         let next = at.map_or(0, |at| (at as i32 + by).rem_euclid(count));
         self.previews.choose(cards.get(next as usize).copied(), now)
+    }
+
+    /// Closes the windows that `card` stands for.
+    fn shut_card(&self, card: Card) -> Vec<ShellRequest> {
+        match card {
+            Card::Window(id) => vec![ShellRequest::Close(id)],
+            Card::Group(group) => {
+                self.grouped(group).iter().map(|entry| ShellRequest::Close(entry.id)).collect()
+            }
+        }
     }
 
     /// Shows what `card` stands for, and closes the previews.

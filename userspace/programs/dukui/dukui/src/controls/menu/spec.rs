@@ -193,6 +193,8 @@ pub(crate) struct Link {
     origin: Rc<RefCell<Vec<usize>>>,
     /// The letters typed since the last pause, and when the last came.
     typed: RefCell<(String, Duration)>,
+    /// The item of this menu the pointer is on, and when it came there.
+    pointed: Cell<Option<(usize, Duration)>>,
 }
 
 impl Link {
@@ -204,6 +206,7 @@ impl Link {
             owner: Rc::default(),
             origin: Rc::default(),
             typed: RefCell::default(),
+            pointed: Cell::default(),
         })
     }
 
@@ -215,6 +218,7 @@ impl Link {
             owner: Rc::clone(&parent.owner),
             origin: Rc::clone(&parent.origin),
             typed: RefCell::default(),
+            pointed: Cell::default(),
         })
     }
 
@@ -234,6 +238,43 @@ impl Link {
         if let Some(parent) = &self.parent {
             parent.close_all();
         }
+    }
+
+    /// Notes that the pointer moves on the item `index` of this menu at
+    /// `now`.
+    pub(crate) fn point(&self, index: usize, now: Duration) {
+        self.enter();
+        if self.pointed().is_none_or(|(on, _)| on != index) {
+            self.pointed.set(Some((index, now)));
+        }
+    }
+
+    /// Notes that the pointer is in this menu. The items of the menus it
+    /// hangs from that the pointer crossed on its way here are left, so none
+    /// of them closes this menu.
+    pub(crate) fn enter(&self) {
+        let mut above = self.parent.as_ref();
+        while let Some(link) = above {
+            link.pointed.set(None);
+            above = link.parent.as_ref();
+        }
+    }
+
+    /// Notes that the pointer is not on the item `index` any more.
+    pub(crate) fn leave(&self, index: usize) {
+        if self.pointed().is_some_and(|(on, _)| on == index) {
+            self.forget();
+        }
+    }
+
+    /// Forgets which item the pointer is on, until it moves.
+    pub(crate) fn forget(&self) {
+        self.pointed.set(None);
+    }
+
+    /// The item of this menu the pointer is on, and since when.
+    pub(crate) fn pointed(&self) -> Option<(usize, Duration)> {
+        self.pointed.get()
     }
 
     /// Notes the component whose methods build the chain's lazy menus.

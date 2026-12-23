@@ -212,7 +212,7 @@ fn foretold(moves: &[PointerSample], lead: u64) -> Option<PointerSample> {
 
 impl WindowHost {
     /// The paths of the widgets under the pointer, the deepest first.
-    pub(super) fn hovered(&self) -> Vec<Vec<usize>> {
+    pub(crate) fn hovered(&self) -> Vec<Vec<usize>> {
         self.tree.find_all(&self.pointer.hovered)
     }
 
@@ -307,13 +307,13 @@ impl WindowHost {
                 let chain =
                     captured.map_or_else(|| self.hit_at(at), |chain| self.tree.find_all(&chain));
                 let dispatched = self.tree.deliver(&chain, &widget_event);
-                sent.extend(self.hover(&self.hit_at(at), event));
+                sent.extend(self.hover(&self.lit_at(at), event));
                 Some(dispatched)
             }
             PointerKind::Enter | PointerKind::Move => match &self.pointer.pressed {
                 Some(chain) => Some(self.tree.deliver(&self.tree.find_all(chain), &widget_event)),
                 None => {
-                    let chain = self.hit_at(at);
+                    let chain = self.lit_at(at);
                     sent.extend(self.hover(&chain, event));
                     let dispatched = self.tree.deliver(&chain, &widget_event);
                     self.set_cursor(app, dispatched.cursor.unwrap_or_default());

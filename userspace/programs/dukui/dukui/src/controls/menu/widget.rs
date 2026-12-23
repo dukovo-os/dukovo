@@ -9,7 +9,9 @@
 //! The menu takes what no item does: Left and Right between the menus of
 //! a bar or back out of a submenu, Home and End, the letter of an access
 //! key with Alt held, and typed letters, which move to the next item that
-//! starts with them. An item that runs closes the whole chain through the
+//! starts with them. A submenu opens by a press, by the arrow that points
+//! to it, or once the pointer has been on its item for [`REST`], and closes
+//! when the pointer has been on another item for as long. An item that runs closes the whole chain through the
 //! menus' [`Link`]; the element that opened them stops answering a
 //! surface, and the window gives the focus back. A submenu is the item's
 //! own surface, placed against the item. When a menu draws or answers
@@ -41,7 +43,7 @@ use crate::i18n::Translations;
 use crate::render::Painter;
 use crate::widget::{
     AccessCx, AnyWidget, BuildCx, Constraints, Edge, Event, EventCx, Focus, Handled, KeyPhase,
-    LayoutCx, PaintCx, PopupEvent, Surface, SurfaceKind, UpdateCx,
+    LayoutCx, PaintCx, PointerPhase, PopupEvent, Surface, SurfaceKind, UpdateCx,
 };
 use crate::window_tree::env::Direction;
 
@@ -66,6 +68,10 @@ const INSET: f64 = 8.0;
 const MOST: f64 = 480.0;
 /// The height of a separator.
 const LINE: f64 = 9.0;
+/// How long the pointer is on an item before the item's submenu opens, and
+/// another's that is open closes: long enough to cross an item on the way
+/// into the submenu, and short enough not to be waited for.
+const REST: Duration = Duration::from_millis(250);
 /// How long typed letters wait for the next one before they start over.
 const PAUSE: Duration = Duration::from_secs(1);
 
@@ -285,6 +291,11 @@ impl AnyWidget for MenuWidget {
                 }
                 Handled::Yes
             }
+            // Its edge, a line or a heading; an item says so itself.
+            Event::Pointer(pointer) if pointer.phase() == PointerPhase::Move => {
+                self.kind.link.enter();
+                Handled::No
+            }
             _ => Handled::No,
         }
     }
@@ -346,6 +357,7 @@ impl ElementKind for ItemKind {
             hint: None,
             translations: Rc::clone(&cx.env.translations),
             sub: None,
+            opened_at: None,
             rtl: false,
             versions: 0,
         };
@@ -363,6 +375,9 @@ struct ItemWidget {
     translations: Rc<Translations>,
     /// The submenu while it is open.
     sub: Option<Panel>,
+    /// When the pointer had come to the item as the submenu opened last. It
+    /// does not open again for that, once a key closed it.
+    opened_at: Option<Duration>,
     rtl: bool,
     versions: u64,
 }
@@ -383,6 +398,7 @@ impl ItemWidget {
             _ => Shown { available: true, reason: None },
         };
         self.translations = Rc::clone(&env.translations);
+        self.rtl = env.direction == Direction::RightToLeft;
     }
 
     fn separator(&self) -> bool {
@@ -406,8 +422,24 @@ impl ItemWidget {
         }
     }
 
+    /// Whether its submenu shows.
+    fn is_open(&self) -> bool {
+        self.sub.as_ref().is_some_and(|panel| !panel.closed())
+    }
+
+    /// When the pointer came to the item it is on, if that is this one.
+    fn pointed_at(&self) -> Option<Duration> {
+        self.kind.link.pointed().filter(|(on, _)| *on == self.kind.index).map(|(_, since)| since)
+    }
+
     fn open_submenu(&mut self) {
         let Some(entries) = self.entries() else { return };
+        self.opened_at = self.pointed_at();
+        if self.opened_at.is_none() {
+            // Opened by a key: an item the pointer happens to lie on does
+            // not close it.
+            self.kind.link.forget();
+        }
         self.versions += VERSIONS_PER_OPEN;
         let link = Link::child(&self.kind.link);
         self.sub = Some(Panel::new(entries, link, false, self.versions, &self.translations));
@@ -431,8 +463,7 @@ impl ItemWidget {
                 self.kind.link.close_all();
             }
             Spec::Submenu { .. } | Spec::Lazy { .. } => {
-                self.rtl = cx.direction() == Direction::RightToLeft;
-                if self.sub.as_ref().is_none_or(Panel::closed) {
+                if !self.is_open() {
                     self.open_submenu();
                 }
             }
@@ -502,10 +533,7 @@ impl AnyWidget for ItemWidget {
             painter.fill(&line, cx.color(Token::AreaBorder));
             return;
         }
-        let lit = self.shown.available
-            && (self.touch.hovered
-                || cx.ringed()
-                || self.sub.as_ref().is_some_and(|s| !s.closed()));
+        let lit = self.shown.available && (self.touch.hovered || cx.ringed() || self.is_open());
         if lit {
             let outline = RoundedRect::new(bounds, cx.token_size("corner.field"));
             painter.fill(&outline, cx.color_named("item.hover.1"));
@@ -675,6 +703,17 @@ impl AnyWidget for ItemWidget {
             }
         }
         let Some(touched) = self.touch.event(event, cx.size()) else { return Handled::No };
+        if let Event::Pointer(pointer) = event {
+            // Only a pointer that moves chooses: a menu that opens under one
+            // that lies still waits for it.
+            match pointer.phase() {
+                PointerPhase::Move if self.touch.hovered => {
+                    self.kind.link.point(self.kind.index, cx.now());
+                }
+                PointerPhase::Leave | PointerPhase::Cancel => self.kind.link.leave(self.kind.index),
+                _ => {}
+            }
+        }
         if touched.changed {
             cx.repaint();
         }
@@ -682,6 +721,23 @@ impl AnyWidget for ItemWidget {
             self.run(cx);
         }
         Handled::Yes
+    }
+
+    fn due(&self) -> Option<Duration> {
+        let (_, since) = self.kind.link.pointed()?;
+        let is_due = match self.pointed_at() {
+            Some(since) => self.submenu() && !self.is_open() && self.opened_at != Some(since),
+            None => self.is_open(),
+        };
+        is_due.then(|| since.saturating_add(crate::system::accessibility().timeout(REST)))
+    }
+
+    fn tick(&mut self, _now: Duration) -> bool {
+        match self.pointed_at() {
+            Some(_) => self.open_submenu(),
+            None => self.sub = None,
+        }
+        true
     }
 
     fn accessibility(&self, _cx: &AccessCx, node: &mut access::Node) {
@@ -710,11 +766,7 @@ impl AnyWidget for ItemWidget {
             node.set_state(State::Checked);
         }
         if self.submenu() {
-            node.set_state(if self.sub.as_ref().is_some_and(|panel| !panel.closed()) {
-                State::Expanded
-            } else {
-                State::Collapsed
-            });
+            node.set_state(if self.is_open() { State::Expanded } else { State::Collapsed });
             node.add_action(Action::Expand);
         }
         match (&self.shown.reason, self.shown.available) {

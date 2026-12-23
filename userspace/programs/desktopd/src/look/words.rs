@@ -41,7 +41,8 @@ pub struct Words {
     style: TextStyle,
     ink: Ink,
     centered: bool,
-    two_lines: bool,
+    /// How high each line is, for words on two of them.
+    two_lines: Option<f64>,
 }
 
 /// `words` in white.
@@ -72,7 +73,7 @@ pub fn small_heading(words: impl Into<Text>) -> Words {
 
 impl Words {
     fn of(words: Text, style: TextStyle, ink: Ink) -> Words {
-        Words { words, style, ink, centered: false, two_lines: false }
+        Words { words, style, ink, centered: false, two_lines: None }
     }
 
     /// In `style`, whose color is not used.
@@ -88,16 +89,21 @@ impl Words {
     }
 
     /// On two lines where one does not hold them, broken at a space where
-    /// there is one.
+    /// there is one, each line `line` high.
     #[must_use]
-    pub fn two_lines(self) -> Words {
-        Words { two_lines: true, ..self }
+    pub fn two_lines(self, line: f64) -> Words {
+        Words { two_lines: Some(line), ..self }
     }
 
     /// In the middle of their room.
     #[must_use]
     pub fn centered(self) -> Words {
         Words { centered: true, ..self }
+    }
+
+    /// How high the line of `laid` is.
+    fn line_of(&self, laid: &TextLayout) -> f64 {
+        self.two_lines.unwrap_or_else(|| laid.height())
     }
 }
 
@@ -160,7 +166,7 @@ impl<C: Commands> Widget<C> for Written {
         let ends_of = |words: &str| words.char_indices().map(|(at, _)| at).collect::<Vec<_>>();
         let mut rest = words.as_str();
         let mut laid = Vec::new();
-        if self.words.two_lines && !fits(rest) {
+        if self.words.two_lines.is_some() && !fits(rest) {
             // At the last space that fits, or else within a word.
             let spaces = rest.match_indices(' ').map(|(at, _)| at);
             let space = spaces.take_while(|&at| fits(&rest[..at])).last();
@@ -182,18 +188,19 @@ impl<C: Commands> Widget<C> for Written {
             laid.push(lay(&cut(ends[most.saturating_sub(1)])));
         }
         let width = laid.iter().map(TextLayout::width).fold(0.0, f64::max);
-        let height = laid.iter().map(TextLayout::height).sum();
+        let height = laid.iter().map(|laid| self.words.line_of(laid)).sum();
         self.laid = laid;
         room.fit(Size::new(width, height))
     }
 
     fn baseline(&self) -> Option<f64> {
-        self.laid.first().map(TextLayout::baseline)
+        let first = self.laid.first()?;
+        Some(first.baseline() + (self.words.line_of(first) - first.height()) / 2.0)
     }
 
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
         let bounds = cx.bounds();
-        let height: f64 = self.laid.iter().map(TextLayout::height).sum();
+        let height: f64 = self.laid.iter().map(|laid| self.words.line_of(laid)).sum();
         let mut top = bounds.top() + (bounds.height() - height) / 2.0;
         for laid in &self.laid {
             let room = bounds.width() - laid.width();
@@ -202,8 +209,9 @@ impl<C: Commands> Widget<C> for Written {
                 Direction::LeftToRight => bounds.left(),
                 Direction::RightToLeft => bounds.left() + room,
             };
-            self.draw(cx, painter, laid, Point::new(left, top));
-            top += laid.height();
+            let line = self.words.line_of(laid);
+            self.draw(cx, painter, laid, Point::new(left, top + (line - laid.height()) / 2.0));
+            top += line;
         }
     }
 

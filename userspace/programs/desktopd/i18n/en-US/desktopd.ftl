@@ -25,9 +25,12 @@ app-failed = { $app }, failed at { $percent } percent
 app-busy = { $app }, busy
 app-badge = { $app }, { $count } waiting
 badge-more = { $most }+
+# Windows that were laid side by side, by the names of their apps.
+group-two = { $first } and { $second }
+group-more = { $first }, { $second } and { $count } more
 window-group = { $count ->
-    [one] Group of { $count } window
-   *[other] Group of { $count } windows
+    [one] { $names }, group of { $count } window
+   *[other] { $names }, group of { $count } windows
 }
 # Its tip, with the keys that press it.
 app-tip = { $app }, Super+{ $number }
@@ -272,6 +275,7 @@ open-in-terminal = Open in Terminal
 desktop-list = Desktop
 removed-from-desktop = Removed from the desktop
 undo = Undo
+choose-an-app = Choose an app
 type-to-find-an-app = Type to find an app
 on-the-desktop = On the desktop
 add = Add

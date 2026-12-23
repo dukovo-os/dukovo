@@ -247,16 +247,26 @@ impl Desktop {
 
     /// Takes the icons of `ids` off, and offers to undo that.
     fn remove(&mut self, ids: &[String], cx: &mut Cx<Desktop>) {
-        let (icons, items) = {
+        let (icons, items, arrange) = {
             let desk = self.desk.get();
-            (self.icons(&desk), desk.icon_settings().items.clone())
+            let set = desk.icon_settings();
+            (self.icons(&desk), set.items.clone(), set.arrange)
         };
         let Some(first) = icons.iter().find(|icon| ids.contains(&icon.placed.launcher)) else {
             return;
         };
-        let taken = Change::taken(&items, ids);
+        let mut taken = Change::taken(&items, ids);
+        let mut kept = Vec::new();
+        if !arrange {
+            for (_, item) in &mut taken {
+                let placed = icons.iter().find(|icon| icon.placed.launcher == item.launcher);
+                item.at = item.at.or(placed.map(|icon| icon.placed.at));
+            }
+            let placed: Vec<_> = icons.iter().map(|icon| icon.placed.clone()).collect();
+            kept = grid::kept(&placed, ids);
+        }
         self.surface.took(taken, first.rect, cx.now());
-        self.send(Desked::Change(Change::Remove(ids.to_vec())), cx);
+        self.send(Desked::Change(Change::Remove(ids.to_vec(), kept)), cx);
         cx.announce(t!("removed-from-desktop"));
     }
 
@@ -396,9 +406,7 @@ impl Desktop {
         let size = desk.icon_settings().size;
         let side = f64::from(size);
         let renaming = self.surface.renaming().is_some_and(|r| r.launcher == id);
-        let shown = if renaming { String::new() } else { icon.name.clone() };
-        let name = words(Text::data(&shown)).two_lines().centered().halo().into_element();
-        let picture = app_icon(desk, Some(id), Side::Desktop(size as u16), side);
+        let words = if renaming { "" } else { &icon.name };
         let shaded = desk.bright_under(self.screen, self.under_name(desk, icon.rect, side));
         let chosen = self.surface.is_chosen(id);
         let shown = Cell {
@@ -411,7 +419,7 @@ impl Desktop {
         };
         let with = if chosen { self.surface.chosen(icons) } else { vec![id.to_owned()] };
         let menu = menus::desktop::icon(&with, desk.apps(), desk.settings(), desk.rules());
-        cell(shown, picture, name)
+        cell(shown, picture(desk, id), name(words))
             .context_menu(lines::menu(desk, menu, DesktopCommand::Act))
             .id(Part::Icon(n))
             .key(id.to_owned())
@@ -451,7 +459,8 @@ impl Desktop {
             .into_element()
             .accessible_name(t!("name-of-icon"))
             .initial_focus()
-            .id(Part::Name);
+            .id(Part::Name)
+            .key("name");
         Some((place, Lie::Fill, field))
     }
 
@@ -472,8 +481,19 @@ impl Desktop {
             .width(Length::Fill)
             .height(Length::Fill)
             .scheme(desk.on_frame());
-        Some((Rect::new(corner, UNDO), Lie::Fill, ground(Ground::Frame, line)))
+        Some((Rect::new(corner, UNDO), Lie::Fill, ground(Ground::Frame, line).key("undo")))
     }
+}
+
+/// The picture of the icon of `launcher`.
+fn picture(desk: &Desk, launcher: &str) -> Element<DesktopCommand> {
+    let size = desk.icon_settings().size;
+    app_icon(desk, Some(launcher), Side::Desktop(size as u16), f64::from(size))
+}
+
+/// The name under an icon.
+fn name(words: &str) -> Element<DesktopCommand> {
+    crate::look::words(Text::data(words)).two_lines(LINE).centered().halo().into_element()
 }
 
 impl Component for Desktop {
@@ -499,6 +519,7 @@ impl Component for Desktop {
             .drag(Desktop::carry)
             .drag_preview(Desktop::copies)
             .drop(&[DataKind::own::<Moved>(), DataKind::own::<Dragged>()], DesktopCommand::Drop)
+            .drop_unmarked()
             .context_menu(lines::menu(&desk, menu, DesktopCommand::Act))
             .id(Part::Ground)
     }

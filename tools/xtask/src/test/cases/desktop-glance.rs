@@ -86,10 +86,10 @@ const BEFORE_THE_STOP: u32 = 20;
 const UNANSWERED: Duration = Duration::from_secs(8);
 
 /// How many rows up from no choice "Keep on top" is in the window's menu:
-/// Close, Full title bar for this app, Hide contents in previews, Keep on
-/// top. It is counted from the end, as the lines above it vary with the
-/// screens and the desktops.
-const UP_TO_KEEP_ON_TOP: usize = 4;
+/// Close, Full title bar for this app, Hide contents in previews, Show on all
+/// desktops, Keep on top. It is counted from the end, as the lines above it
+/// vary with the screens and the desktops.
+const UP_TO_KEEP_ON_TOP: usize = 5;
 
 /// Places of the 1024 by 768 screen: one in the left half that no window
 /// of the usual size reaches, one in the right half, and one in the left

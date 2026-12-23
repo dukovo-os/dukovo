@@ -618,6 +618,8 @@ pub(crate) struct Dragging {
     /// Whether only a press that moves more to a side than up or down
     /// starts the drag.
     pub(crate) sideways: bool,
+    /// Whether nothing is outlined while a drop would go to the element.
+    pub(crate) unmarked: bool,
 }
 
 /// The command `.spring_loaded`'s `make` builds.

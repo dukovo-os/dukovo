@@ -30,8 +30,9 @@ pub enum Change {
         /// The icon they go before, or none for the end.
         before: Option<String>,
     },
-    /// Icons go.
-    Remove(Vec<String>),
+    /// Icons go, and others get these places, so that none of them moves
+    /// into a cell that is left.
+    Remove(Vec<String>, Vec<(String, At)>),
     /// Icons come back, each to its place of the list.
     PutBack(Vec<(usize, Item)>),
     /// An icon gets a name of the person's, or loses it.
@@ -46,6 +47,15 @@ fn before(items: &[Item], launcher: Option<&str>) -> usize {
     launcher.and_then(found).unwrap_or(items.len())
 }
 
+/// Gives those of `items` that `places` names the places it has for them.
+fn place(items: &mut [Item], places: &[(String, At)]) {
+    for (launcher, at) in places {
+        if let Some(item) = items.iter_mut().find(|item| item.launcher == *launcher) {
+            item.at = Some(*at);
+        }
+    }
+}
+
 impl Change {
     /// Does it to `items`. What it names that is not there is passed over,
     /// and a list never gets longer than [`ICONS_MOST`].
@@ -58,13 +68,7 @@ impl Change {
                     items.insert(before(items, next.as_deref()), item);
                 }
             }
-            Change::Place(places) => {
-                for (launcher, at) in places {
-                    if let Some(item) = items.iter_mut().find(|item| item.launcher == *launcher) {
-                        item.at = Some(*at);
-                    }
-                }
-            }
+            Change::Place(places) => place(items, places),
             Change::Insert { launchers, before: next } => {
                 let mut moved = Vec::new();
                 for launcher in launchers {
@@ -75,7 +79,8 @@ impl Change {
                 let at = before(items, next.as_deref());
                 items.splice(at..at, moved);
             }
-            Change::Remove(launchers) => {
+            Change::Remove(launchers, places) => {
+                place(items, places);
                 items.retain(|item| !launchers.contains(&item.launcher));
             }
             Change::PutBack(back) => {
@@ -151,7 +156,7 @@ mod tests {
         let mut list = items(&["a", "b", "c", "d"]);
         let gone = vec!["b".to_owned(), "d".to_owned()];
         let taken = Change::taken(&list, &gone);
-        Change::Remove(gone).apply(&mut list);
+        Change::Remove(gone, Vec::new()).apply(&mut list);
         assert_eq!(ids(&list), ["a", "c"]);
         Change::PutBack(taken).apply(&mut list);
         assert_eq!(ids(&list), ["a", "b", "c", "d"]);

@@ -319,6 +319,7 @@ impl Taskbar {
         plate = plate
             .rests(TaskbarCommand::Preview(rest), leave)
             .lifts(TaskbarCommand::Lift(at))
+            .menus(TaskbarCommand::Preview(PreviewCommand::Close))
             .reads_direction(mirrored);
         if button.open() {
             let open = PreviewCommand::Open(self.screen, button.key.clone());
