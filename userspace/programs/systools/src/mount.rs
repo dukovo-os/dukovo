@@ -357,6 +357,7 @@ mod tests {
             kind: kind.into(),
             read_only: false,
             label: None,
+            unwritten: false,
         }
     }
 

@@ -255,6 +255,7 @@ mod tests {
             kind: "tmpfs".into(),
             read_only: false,
             label: None,
+            unwritten: false,
         }
     }
 

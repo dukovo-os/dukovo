@@ -21,7 +21,8 @@
 //! - `/processes/<number>/hostname`: the name and domain of the host name
 //!   it holds (ADR 0634), nothing for one that holds none;
 //! - `/processes/mounts`: one line per mount, `source /path kind rw|ro`, with
-//!   the filesystem's label if it has one; a space, tab, newline or
+//!   the filesystem's label if it has one, and `unwritten` once its disk is
+//!   gone and never saw changes it holds; a space, tab, newline or
 //!   backslash in a field is written as Linux writes it, `\040` and so on;
 //! - `/processes/meminfo`: memory in KiB, in all, free, by owner, and in
 //!   all and free on each NUMA node (`node0_total`, `node0_free`, ...;
@@ -858,6 +859,9 @@ fn mounts(text: &mut Text) -> fmt::Result {
             if !label.as_str().is_empty() {
                 text.write_str(" label=")?;
                 write_escaped(text, label.as_str().as_bytes(), FIELD_SPECIAL)?;
+            }
+            if mount.is_cut_short() {
+                text.write_str(" unwritten")?;
             }
             text.write_char('\n')
         })();

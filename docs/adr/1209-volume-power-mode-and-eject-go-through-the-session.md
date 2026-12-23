@@ -40,6 +40,7 @@ server's link, and nobody behind or over SSH does.
   profile or the disks: it can ask only what sessiond takes, while its
   person is in front.
 - sessiond never waits for audiod or for a disk that still writes.
-- volumed's notice that a disk was pulled out too soon sees the open files
-  of root's programs alone, as a service in a view reads no other
-  account's.
+- volumed's notice that a disk was pulled out too soon goes by what the
+  kernel says of the mount, that the disk never saw some of its changes. It
+  reads no other account's open files for it, and says nothing of a disk
+  that had seen all.

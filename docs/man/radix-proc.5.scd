@@ -287,7 +287,9 @@ _/processes/mounts_
 	*btrfs*, *ext4*, *ntfs*, *udf*, *iso9660*, *proc*, *sys*, *dev* or
 	*bootfs*), *rw* or
 	*ro*, and
-	*label=*_label_. The
+	*label=*_label_. A line ends with *unwritten* once the disk it was
+	mounted from is gone and never saw changes that the filesystem still
+	holds: they are lost. The
 	first four fields are those of Linux's _/proc/mounts_, and as there,
 	a space, tab, newline or backslash in a field is written *\\040*,
 	*\\011*, *\\012* or *\\134*.

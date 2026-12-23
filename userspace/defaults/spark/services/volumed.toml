@@ -20,13 +20,10 @@ restart = "always"
 # disks, as they come and go, to mount and unmount them and to read what
 # each holds, and nothing else of /devices (ADR 0473);
 # /system/live/disk, where it keeps the links of /devices/disk; and
-# /volumes, where it mounts them; and, for the desktop (ADR 1209), every
-# process, to see whether one was writing to a disk that was pulled out
-# (of which it, without the right to pass owners and modes, reads the
-# open files of root's alone),
-# and notifyd(8)'s socket.
+# /volumes, where it mounts them; and, for the desktop (ADR 1209),
+# notifyd(8)'s socket.
 [permissions]
 files.disks = "read-write"
-files.read = ["/processes", "/system/live/notify"]
+files.read = ["/system/live/notify"]
 files.read-write = ["/system/live/disk"]
 files.mount = ["/volumes"]

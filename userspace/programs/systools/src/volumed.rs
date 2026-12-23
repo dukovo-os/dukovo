@@ -40,9 +40,8 @@
 //! [`volumes::PATH`], and tells notifyd(8), as the system, of each that
 //! comes after its start and can be opened or cannot be read. A notice
 //! goes when its volume does. One that says that data may be lost comes
-//! when a disk was pulled out while a program had a file of its volume
-//! open to write: what the kernel still had to write then, nobody can
-//! say.
+//! when a disk was pulled out with changes that the kernel had not written
+//! to it, whoever made them, as `/processes/mounts` says.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, OpenOptions};
@@ -51,6 +50,7 @@ use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use manifest::unseen::{has_use, shown_as_is};
 use notifications::{Action, Does, Send};
 use notifications::{Client, Request};
 use radix_abi::directory::{self, MountFlags};
@@ -200,20 +200,28 @@ fn is_volume(name: &str, present: &BTreeSet<String>) -> bool {
     !partitioned && !efi && !empty
 }
 
+/// The most bytes of a label in a volume's place. Btrfs and NTFS take
+/// labels longer than a file name; with a device's name after it, this one
+/// is short enough for the key of a notice ([`notifications::KEY_MAX`]).
+const LABEL_MOST: usize = 96;
+
 /// The name a volume is mounted at: its filesystem's label, made a single
 /// file name, or the device's name for a volume with none; with the
 /// device's name after a dash when another volume has the label.
+///
+/// Whoever wrote the disk chose the label, and people read it in lists,
+/// notices and the log: a character that they would not see there, as one
+/// that turns the direction of the text, is `_` like a slash.
 pub fn place_for(label: Option<&str>, name: &str, taken: impl Fn(&str) -> bool) -> String {
-    let label: String = label
-        .unwrap_or_default()
-        .trim()
-        .chars()
-        .map(|c| if c == '/' || c.is_control() { '_' } else { c })
-        .collect();
-    let label = match label.as_str() {
-        "" | "." | ".." => return name.to_string(),
-        _ => label,
-    };
+    let given = label.unwrap_or_default().trim();
+    let mut label = String::new();
+    for (at, c) in given[..given.floor_char_boundary(LABEL_MOST)].char_indices() {
+        let seen = shown_as_is(c) || has_use(&given[..at], c, &given[at + c.len_utf8()..]);
+        label.push(if c == '/' || !seen { '_' } else { c });
+    }
+    if matches!(label.as_str(), "" | "." | "..") {
+        return name.to_string();
+    }
     if taken(&label) { format!("{label}-{name}") } else { label }
 }
 
@@ -460,15 +468,18 @@ fn unreadable(name: &str, why: &str) -> Send {
     }
 }
 
-/// The notice that the volume `name` was pulled out while it was written.
-fn lost(name: &str) -> Send {
-    Send {
+/// The notice that `mount`, whose disk is gone, was pulled out while it was
+/// written: the kernel still holds what the disk never saw.
+fn too_soon(mount: &Mount) -> Option<Send> {
+    let path = df::mount_path(mount);
+    let name = path.file_name().filter(|_| mount.unwritten)?.to_string_lossy();
+    Some(Send {
         title: format!("{name} was pulled out too soon"),
         body: "What was being written to it may be lost.".to_string(),
         app: Some(APP.to_string()),
         key: Some(format!("volume-lost/{name}")),
         ..Send::default()
-    }
+    })
 }
 
 fn tell(notice: Send) {
@@ -482,18 +493,6 @@ fn withdraw(name: &str) {
     if let Err(err) = Client::connect().and_then(|client| client.ask(&request, &[])) {
         println!("cannot withdraw a notification: {}", util::strip_os_error(&err));
     }
-}
-
-/// Whether a program has a file beneath `place` open to write.
-fn written_to(place: &Path) -> bool {
-    let processes = proc::processes().unwrap_or_default();
-    processes.iter().any(|process| {
-        proc::files(process.number).unwrap_or_default().iter().any(|held| {
-            held.kind == "file"
-                && held.access.as_deref().is_some_and(|access| access.contains('w'))
-                && held.path.as_ref().is_some_and(|path| Path::new(path).starts_with(place))
-        })
-    })
 }
 
 /// The volumes that came and those that went, from `before` to `now`.
@@ -615,13 +614,8 @@ fn unmount_gone(gone: &[&Mount]) -> Vec<String> {
     let mut said = Vec::new();
     for mount in gone {
         let path = df::mount_path(mount);
-        // Looked at before the unmount, while the paths still lead there.
-        if !mount.read_only
-            && kind(&mount.source) != Some(Kind::Disc)
-            && written_to(&path)
-            && let Some(name) = path.file_name()
-        {
-            tell(lost(&name.to_string_lossy()));
+        if let Some(notice) = too_soon(mount) {
+            tell(notice);
         }
         said.push(match unmount(&path) {
             Ok(()) => format!("{} is gone; unmounted {}", mount.source, path.display()),
@@ -866,6 +860,7 @@ mod tests {
             kind: "fat".to_string(),
             read_only,
             label: None,
+            unwritten: false,
         };
         let mounts = [mount("sda2", "DATA", false), mount("sdb1", "HOLIDAY", true)];
         let listed = pullable(&mounts, |source| (source == "sdb1").then_some(Kind::Usb));
@@ -906,6 +901,35 @@ mod tests {
     }
 
     #[test]
+    fn a_label_hides_and_turns_round_no_words_and_fits_a_notice() {
+        let free = |_: &str| false;
+        assert_eq!(place_for(Some("GPJ.\u{202e}PHOTOS"), "sdb1", free), "GPJ._PHOTOS");
+        assert_eq!(place_for(Some("a\u{200b}b\u{2028}c\n"), "sdb1", free), "a_b_c");
+        assert_eq!(place_for(Some("Ferien-Fotos \u{2600}\u{fe0f}"), "sdb1", free).len(), 19);
+        let long = place_for(Some(&"\u{e9}".repeat(200)), "nvme0n1p10", |at| !at.contains('-'));
+        let volume = Volume { name: long, kind: Kind::Usb, read_only: false };
+        assert_eq!(ready(&volume, 0, 0).check(), Ok(()));
+        assert_eq!(too_soon(&gone_mount(&volume.name)).unwrap().check(), Ok(()));
+    }
+
+    /// The mount of a disk that went with something unwritten.
+    fn gone_mount(at: &str) -> Mount {
+        let line = format!("sdb1 /volumes/{at} fat rw label=x unwritten\n");
+        crate::proc::parse_mounts(line.as_bytes()).remove(0)
+    }
+
+    #[test]
+    fn a_disk_pulled_out_is_told_of_only_when_it_had_not_seen_all() {
+        let notice = too_soon(&gone_mount("HOLIDAY")).unwrap();
+        assert_eq!(notice.title, "HOLIDAY was pulled out too soon");
+        let written = Mount { unwritten: false, ..gone_mount("HOLIDAY") };
+        assert_eq!(too_soon(&written), None);
+        // A label is no such word.
+        let named = crate::proc::parse_mounts(b"sdb1 /volumes/x fat rw label=unwritten\n");
+        assert!(!named[0].unwritten);
+    }
+
+    #[test]
     fn a_disk_has_its_partitions() {
         assert!(of_disk("sdb", "sdb"));
         assert!(of_disk("sdb", "sdb1"));
@@ -938,6 +962,7 @@ mod tests {
             kind: "fat".to_string(),
             read_only: false,
             label: None,
+            unwritten: false,
         };
         let names = |list: &[&str]| list.iter().map(ToString::to_string).collect();
         let known = Present {

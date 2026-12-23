@@ -120,10 +120,9 @@ with why. The notification goes when the volume does. Those there at the
 start are not announced.
 
 _NAME_ *was pulled out too soon* says that what was being written may be
-lost. It comes when a disk goes while a program has a file of a volume
-of it open to write. volumed sees the open files of root's programs
-alone, as its view holds no right to pass the owners and modes of files,
-so a disk pulled while a person's program writes to it is not told of.
+lost. It comes when a disk goes and the kernel still holds changes to a
+volume of it that the disk never saw, whoever made them, which is what
+*unwritten* in _/processes/mounts_ says (*radix-proc*(5)).
 
 volumed takes the disks there are when it starts as done: Spark has
 mounted them. It looks at _/kernel/block_ (*radix-sysfs*(5)) every
