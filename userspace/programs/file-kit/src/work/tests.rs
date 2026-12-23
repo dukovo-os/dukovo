@@ -130,6 +130,84 @@ fn what_docd_was_doing_when_it_ended_is_lost_and_what_is_followed_goes_on() {
 }
 
 #[test]
+fn work_that_docd_heard_only_half_of_is_lost_whole() {
+    let mut played = Played::new();
+    let docd = played.docd();
+    let mut told = docd.act(Act::Copy, copies(3_000, &"/long".repeat(200)));
+    played.accept();
+    let Ask::Do(work) = played.asked().ask else { panic!("no work") };
+    assert!(work.items.more, "the rest is still to be said");
+    played.end();
+    assert_eq!(next(&mut told), Step::Lost);
+    let mut told = docd.undo(1);
+    played.accept();
+    let id = played.asked_for(&Ask::Undo { act: 1 });
+    played.answer(id, Answer::Ended(end(0)));
+    assert_eq!(next(&mut told), Step::Ended(end(0)));
+}
+
+#[test]
+fn a_list_that_was_cut_off_begins_anew() {
+    let mut played = Played::new();
+    let docd = played.docd();
+    let mut jobs = docd.jobs();
+    played.accept();
+    let id = played.asked_for(&Ask::Jobs);
+    let rows = |id, more| Answer::Jobs(Group { rows: vec![row(id, State::Running)], more });
+    played.answer(id, rows(1, true));
+    played.end();
+    assert_eq!(next(&mut jobs), JobsNews::Away);
+    played.accept();
+    played.asked_for(&Ask::Jobs);
+    played.answer(id, rows(1, false));
+    assert_eq!(next(&mut jobs), JobsNews::All(vec![row(1, State::Running)]));
+}
+
+#[test]
+fn the_last_answers_of_a_docd_that_ends_are_heard() {
+    for _ in 0..20 {
+        let mut played = Played::new();
+        let docd = played.docd();
+        let mut told = docd.undo(1);
+        played.accept();
+        let id = played.asked_for(&Ask::Undo { act: 1 });
+        // It ends with a request of ours unread.
+        let _other = docd.undo(2);
+        played.answer(id, Answer::Ended(end(4)));
+        played.end();
+        assert_eq!(next(&mut told), Step::Ended(end(4)));
+    }
+}
+
+#[test]
+fn a_docd_that_ends_again_and_again_is_not_asked_all_the_time() {
+    let mut played = Played::new();
+    let docd = played.docd();
+    let _jobs = docd.jobs();
+    let mut waits = Vec::new();
+    for _ in 0..4 {
+        let began = std::time::Instant::now();
+        played.accept();
+        waits.push(began.elapsed());
+        played.end();
+    }
+    assert!(waits[3] > std::time::Duration::from_millis(900), "{waits:?}");
+    // The next try would be in two seconds, but a person asks now.
+    let began = std::time::Instant::now();
+    let mut told = docd.undo(1);
+    played.accept();
+    assert!(began.elapsed() < waits[3], "{:?}", began.elapsed());
+    let id = loop {
+        let asked = played.asked();
+        if asked.ask != Ask::Jobs {
+            break asked.id;
+        }
+    };
+    played.answer(id, Answer::Ended(end(1)));
+    assert_eq!(next(&mut told), Step::Ended(end(1)));
+}
+
+#[test]
 fn without_a_docd_the_person_is_told_after_a_few_tries() {
     let docd = super::Docd::new("/nowhere/docd");
     let mut told = docd.act(Act::Trash, copies(1, ""));

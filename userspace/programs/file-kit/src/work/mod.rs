@@ -99,7 +99,9 @@ impl<T> Stream for Told<T> {
     }
 }
 
-/// The connection to a person's docd. A copy is the same connection.
+/// The connection to a person's docd. A copy is the same connection, and
+/// answers come for as long as somebody keeps one: work that was asked for
+/// goes on without.
 #[derive(Clone, Debug)]
 pub struct Docd(Arc<Client>);
 
