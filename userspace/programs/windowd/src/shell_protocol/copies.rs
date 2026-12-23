@@ -156,8 +156,10 @@ impl Shell {
         (instead, serial): (u32, u32),
     ) {
         let Some(source) = fresh(handle, source) else { return };
-        let its = self.desktopd.is_its(sender);
-        let may = its
+        // What is put back while nobody can see it is as little the person's
+        // as a paste is.
+        let may = self.desktopd.is_its(sender)
+            && !self.desktopd.locked()
             && match instead {
                 0 => self.person_copies(serial),
                 // Told of it and with nothing copied since: what desktopd

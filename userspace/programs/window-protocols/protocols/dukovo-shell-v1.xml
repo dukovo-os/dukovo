@@ -78,6 +78,10 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
       <entry name="new" value="4"
              summary="the person signed in, and the window server did not
                       start again in a session that went on"/>
+      <entry name="signing_out" value="8"
+             summary="the session signs out: told before any window is asked
+                      to close, whoever asked for it, and taken back when
+                      the sign-out is canceled"/>
     </enum>
 
     <enum name="how">

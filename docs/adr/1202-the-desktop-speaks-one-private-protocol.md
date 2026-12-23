@@ -91,6 +91,12 @@ stays when the panel's program ends.
   answers with a word when it runs or why it does not. A command comes over
   the protocol for what is the person's own alone, one they typed or one of
   the launchers they made, and ADR 1203 says what holds it.
+- **The session is told in bits:** whether it is locked, has the machine's
+  screens, is new, and signs out. The last is windowd's word alone, since a
+  sign-out may come from the desktop, from the secure screen or from the
+  computer shutting down, and is canceled on windowd's own sheet. desktopd
+  is told before any window is asked to close, so that it notes the apps
+  that are open while they all are, and again when the sign-out is canceled.
 - **What stays when desktopd ends** is the picture and the work area, until
   the next desktopd has a panel on that screen: no window moves for a
   desktop that is started again.

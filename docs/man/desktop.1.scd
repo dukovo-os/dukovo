@@ -804,12 +804,18 @@ started is passed over.
 in *settings*(1), says which apps start. An app cannot add itself.
 
 *Open my apps again* is on as built, and the dialogs that shut down and
-start again show it. When you sign out, restart or shut down from the
-desktop, it notes which apps have windows, and starts them at your next
-sign-in. After a session that ended without that, as when the desktop or
-the window server crashed, it asks first, with *Open them* and *Not
-now*, so that an app that ends the desktop is not started again and
-again.
+start again show it. When the session signs out, from the desktop, from
+the secure screen or as the computer restarts or shuts down, it notes
+which apps have windows before any of them is asked to close, and starts
+them at your next sign-in. A sign-out that you cancel counts for nothing,
+and the next one notes what is open then. After a session that ended
+without a sign-out, as when the computer lost its power, it asks first,
+with *Open them* and *Not now*, so that an app that ends the desktop is
+not started again and again.
+
+A window server that is started again within your session, after a crash
+or an update, is no sign-in: the desktop asks in the same way about the
+apps that were open, and starts no startup app a second time.
 
 # AT SIGN-IN
 

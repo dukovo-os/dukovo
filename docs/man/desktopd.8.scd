@@ -143,7 +143,9 @@ _~/.config/desktop.json_
 	lock.
 
 _~/.config/windowd.json_
-	_look.theme_, when the person turns *Dark theme* on or off.
+	_look.theme_, when the person turns *Dark theme* on or off. That is a
+	choice of one theme, and ends *"by-time"* (*windowd.json*(5)) where the
+	file had it.
 
 _~/.local/state/desktopd/usage.json_
 	How often and how lately each app was started, and the text typed
@@ -161,17 +163,21 @@ _~/.local/share/launchers/_
 	A launcher that the person makes in the Run box, or removes.
 
 _~/.local/state/desktopd/session.json_
-	The apps that have windows, at most 32, and whether you signed out,
-	for *Open my apps again* (*desktop*(1)).
+	The apps that have windows, at most 32, and whether the session signed
+	out, for *Open my apps again* (*desktop*(1)). The window server says
+	when a sign-out begins, whoever asked for it, and when it is canceled:
+	in between, the windows that close stay noted.
 
 _~/.local/state/desktopd/startup.json_
 	How long each startup app took to show its first window, in
 	milliseconds.
 
 _$XDG_RUNTIME_DIR/desktopd-session_
-	The number of the window server's process. A desktopd that finds its
-	window server's there was started again within a session, and starts
-	nothing.
+	The number of the session, a space and the number of the window
+	server's process. A desktopd that finds both as they are was started
+	again within a session, and starts nothing. One that finds its session
+	with another window server asks about the apps that were open and
+	starts no startup app.
 
 _~/.local/state/desktopd/first-time_
 	That the first notice has shown.

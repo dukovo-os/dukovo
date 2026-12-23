@@ -125,7 +125,14 @@ fn timed_runs() -> bool {
     fs::read_to_string(timed::PID)
         .ok()
         .and_then(|text| text.trim().parse::<i32>().ok())
-        .is_some_and(|pid| process::kill(pid, 0).is_ok())
+        .is_some_and(|pid| is_there(&process::kill(pid, 0)))
+}
+
+/// Whether the process that signal 0 was sent to is there, by what kill(2)
+/// answered. Only ESRCH says that it is not: timed is a service in a domain
+/// of its own, so whoever is not root is answered EPERM while it runs.
+fn is_there(sent: &io::Result<()>) -> bool {
+    !sent.as_ref().is_err_and(|error| error.raw_os_error() == Some(libc::ESRCH))
 }
 
 fn status() {
@@ -304,6 +311,14 @@ mod tests {
             assert!(!is_zone_in(&dir, zone), "{zone:?}");
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_service_that_the_person_may_not_signal_runs_all_the_same() {
+        let failed = |errno| Err(io::Error::from_raw_os_error(errno));
+        assert!(is_there(&Ok(())));
+        assert!(is_there(&failed(libc::EPERM)));
+        assert!(!is_there(&failed(libc::ESRCH)));
     }
 
     #[test]

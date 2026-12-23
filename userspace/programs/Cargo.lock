@@ -6345,6 +6345,7 @@ dependencies = [
  "screen-loan",
  "serde_json",
  "session-screens",
+ "settings-file",
  "spark-api",
  "supplies",
  "sysapi",
@@ -6374,6 +6375,7 @@ name = "settings-file"
 version = "1.0.0-alpha.1"
 dependencies = [
  "desktop-keys",
+ "jiff",
  "libc",
  "serde_json",
  "sysapi",

@@ -17,6 +17,8 @@ pub enum StartupCommand {
     OpenAgain(Vec<String>),
     /// Have "Open my apps again" on or off.
     Keep(bool),
+    /// The note of what is open is written, and the next one may be.
+    Wrote,
 }
 
 impl Desk {
@@ -28,7 +30,9 @@ impl Desk {
         }
         let Some(found) = self.startup.found() else { return };
         let session = self.preferences.desktop().session.clone();
-        let apps: Vec<&str> = session.starts().take(APPS_MOST).collect();
+        // A window server that started again is no sign-in.
+        let most = if found.signed_in { APPS_MOST } else { 0 };
+        let apps: Vec<&str> = session.starts().take(most).collect();
         let open: Vec<String> =
             found.open.into_iter().filter(|id| self.apps.get(id).is_some()).collect();
         let open = if session.open_again { open } else { Vec::new() };
@@ -66,6 +70,25 @@ impl Desk {
         self.startup.windows(open, self.now);
     }
 
+    /// The window server told how the session is: whether it signs out is
+    /// its word alone, as a sign-out may come from the secure screen and be
+    /// canceled on the window server's own sheet.
+    pub(super) fn session_leaves(&mut self, leaves: bool) {
+        if leaves {
+            self.startup.leave();
+        } else {
+            self.startup.stay();
+        }
+    }
+
+    /// Has what is to be noted written, on a thread of its own.
+    pub(super) fn write_startup(&mut self, cx: &mut ModelCx<Desk>) {
+        if let Some(writing) = self.startup.next_write() {
+            let wrote = |()| DeskCommand::Startup(StartupCommand::Wrote);
+            cx.spawn_blocking(move || writing.write(), wrote);
+        }
+    }
+
     pub(super) fn startup_command(&mut self, command: StartupCommand, cx: &mut ModelCx<Desk>) {
         match command {
             StartupCommand::Next => {
@@ -74,6 +97,7 @@ impl Desk {
                 }
             }
             StartupCommand::OpenAgain(open) => self.startup.line_up(&open, &[]),
+            StartupCommand::Wrote => self.startup.wrote(),
             StartupCommand::Keep(on) => {
                 let done = self.preferences.set_open_again(on);
                 self.changed(done, cx);

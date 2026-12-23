@@ -43,6 +43,15 @@ depend on a colour.
 - **The desktop where no window is has the scheme's `ground`.**
 - **A program that draws in its title bar is told the scheme** (ADR
   0876).
+- **The scheme may go by the time of day.** With `look.theme` at
+  `by-time` it is the light one from `look.light_from` to
+  `look.dark_from`, 07:00 and 19:00 until a person sets others, and the
+  dark one otherwise. The hours are kept as the screen tint's are (ADR
+  1171), by the same code. `by-time` is a way to choose a scheme and none
+  itself: windowd works out which one holds, and tells that one to the
+  programs and to sessiond, so that nothing else has a schedule to keep.
+  sessiond, whose own sign-in screen has no window server, works it out
+  from the system's file with the same code.
 
 ## Alternatives
 
@@ -52,9 +61,8 @@ depend on a colour.
 - **High contrast as a window colour.** A colour turns hues and keeps
   the design's lightness steps (ADR 0872), which are exactly what
   has to change.
-- **Follow the time of day.** Nothing in the system knows where the
-  sun is, and a person who wants it has a setting and a signal to
-  script it with.
+- **Hours from sunrise and sunset.** They need where the machine is,
+  and Dukovo has no location service.
 
 ## Consequences
 

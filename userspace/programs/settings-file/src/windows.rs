@@ -20,6 +20,7 @@ use desktop_keys::Table;
 use serde_json::{Value, json};
 
 use crate::desktop::{Whose, names_a_launcher};
+use crate::hours::{BY_TIME, minute_of_day};
 use crate::keys::DesktopKeys;
 use crate::{Reading, object_of, read};
 
@@ -58,6 +59,9 @@ pub enum Takes {
     },
     /// One of these words, the first of which is as built.
     Word(&'static [&'static str]),
+    /// A time of the day, "HH:MM" on the 24-hour clock, with this one as
+    /// built.
+    Time(&'static str),
     /// Something else, which the window server alone checks. As built the
     /// key is not in the file.
     Else,
@@ -72,6 +76,7 @@ impl Takes {
             Takes::Whole { built, .. } => json!(built),
             Takes::Number { built, .. } => json!(built),
             Takes::Word(words) => json!(words.first()),
+            Takes::Time(built) => json!(built),
             Takes::Else => Value::Null,
         }
     }
@@ -88,6 +93,7 @@ impl Takes {
                 value.as_f64().is_some_and(|it| (least..=most).contains(&it))
             }
             Takes::Word(words) => value.as_str().is_some_and(|it| words.contains(&it)),
+            Takes::Time(_) => value.as_str().and_then(minute_of_day).is_some(),
             Takes::Else => true,
         }
     }
@@ -111,7 +117,9 @@ pub const KEYS: &[(&str, Takes)] = &[
     ("title_bars.full", Takes::Else),
     ("title_bars.shared", Takes::Else),
     ("look.name", Takes::Else),
-    ("look.theme", Takes::Word(&["dark", "light", "high-contrast"])),
+    ("look.theme", Takes::Word(&["dark", "light", "high-contrast", BY_TIME])),
+    ("look.light_from", Takes::Time("07:00")),
+    ("look.dark_from", Takes::Time("19:00")),
     ("look.color", Takes::Else),
     ("look.intensity", whole(42, (15, 85), 1)),
     ("look.frame", Takes::Word(&["basic", "glass"])),
@@ -396,7 +404,7 @@ mod tests {
     fn what_a_key_does_not_take_is_passed_over() {
         let mut windows = Windows::default();
         windows.lay(
-            r#"{"look": {"theme": "pink"}, "keyboard": {"repeat_delay_ms": 99}, "pointer": 3}"#,
+            r#"{"look": {"theme": "pink", "light_from": "7 AM"}, "keyboard": {"repeat_delay_ms": 99}, "pointer": 3}"#,
             Whose::Person,
         );
         windows.lay("no settings", Whose::Person);

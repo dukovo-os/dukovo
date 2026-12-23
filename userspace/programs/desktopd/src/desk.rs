@@ -439,7 +439,7 @@ impl Desk {
         let (usage, wrong) = Usage::load(places.home.join(crate::usage::PERSONAL));
         log_all(wrong);
         let (startup, wrong) =
-            Startup::begin(&places.home, places.runtime.as_deref(), places.server);
+            Startup::begin(&places.home, places.runtime.as_deref(), places.started);
         log_all(wrong);
         let cache = Some(places.home.join(wallpaper::CACHE));
         let painter = Painter::new(places.wallpapers.clone(), cache);
@@ -794,6 +794,7 @@ impl Desk {
             ShellEvent::Session(session) => {
                 let shows = self.shows();
                 self.session = session;
+                self.session_leaves(session.signing_out);
                 if self.shows() && !shows {
                     cx.run_next(DeskCommand::Look);
                 }
@@ -1014,9 +1015,6 @@ impl Desk {
     }
 
     fn ask(&mut self, ask: Ask, cx: &mut ModelCx<Desk>) -> Result<(), Text> {
-        if matches!(ask, Ask::SignOut | Ask::Restart | Ask::ShutDown) {
-            self.startup.leave();
-        }
         let sender = cx.sender();
         let heard = move |answer| {
             sender.send(DeskCommand::Done(answer));
@@ -1351,8 +1349,6 @@ impl Model for Desk {
             DeskCommand::Startup(command) => self.startup_command(command, cx),
             DeskCommand::Done(done) => {
                 if let Err(why) = done {
-                    // A sign-out that was refused leaves the session.
-                    self.startup.stay();
                     self.refused(why);
                 }
             }
@@ -1387,6 +1383,7 @@ impl Model for Desk {
         if self.startup.finds() {
             self.sign_in();
         }
+        self.write_startup(cx);
         self.follow_slides();
     }
 
@@ -1479,7 +1476,7 @@ mod tests {
             programs: Vec::new(),
             commands: nowhere,
             runtime: None,
-            server: 1,
+            started: crate::startup::Started { session: 1, server: 1 },
         };
         let shown = crate::super_menu::Person::default();
         let person = Person { uid: 1000, shown, administrator: false, guest: false };

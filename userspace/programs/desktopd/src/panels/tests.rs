@@ -118,7 +118,7 @@ impl Stage {
             programs: vec![home.join("commands"), home.join("bin")],
             commands: home.join("commands"),
             runtime: Some(home.join(".run")),
-            server: 1,
+            started: crate::startup::Started { session: 1, server: 1 },
             home: home.clone(),
         };
         let mut app =

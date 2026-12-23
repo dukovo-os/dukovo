@@ -208,12 +208,14 @@ impl Desktopd {
         self.new = new;
     }
 
-    /// The session is `locked`, or has the machine's screens (`front`):
-    /// desktopd is told what changed.
-    pub fn session_is(&mut self, locked: bool, front: bool) {
+    /// The session is `locked`, has the machine's screens (`front`), or
+    /// signs out (`leaves`): desktopd is told what changed.
+    pub fn session_is(&mut self, locked: bool, front: bool, leaves: bool) {
         let bit = |on: bool, bit: u32| if on { bit } else { 0 };
-        let now =
-            bit(locked, session::LOCKED) | bit(front, session::FRONT) | bit(self.new, session::NEW);
+        let now = bit(locked, session::LOCKED)
+            | bit(front, session::FRONT)
+            | bit(self.new, session::NEW)
+            | bit(leaves, session::SIGNING_OUT);
         if now != self.session {
             self.session = now;
             self.tell(manager::SESSION, [Argument::Uint(now)]);

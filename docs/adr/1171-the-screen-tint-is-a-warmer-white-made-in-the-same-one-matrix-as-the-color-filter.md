@@ -60,11 +60,17 @@ on every machine.
 - **windowd sleeps until the next time the hours begin or end.** It is a
   deadline on the monotonic clock beside the other deadlines of the
   desktop, so a desktop at rest wakes for nothing. At that time, when
-  the settings are read and when the session is unlocked, the answer is
-  worked out again from the wall clock, and the screens are drawn anew
-  only if what they show changed. The offset of the time zone at the
-  deadline is counted in, so that a change to or from daylight saving
-  time moves the deadline with the wall clock.
+  the settings are read, when the clock is set, when the link of the
+  time zone leads elsewhere, when the computer wakes and when the session
+  is unlocked, the answer is worked out again from the wall clock, and
+  the screens are drawn anew only if what they show changed. The offset
+  of the time zone at the deadline is counted in, so that a change to or
+  from daylight saving time moves the deadline with the wall clock.
+- **The zone's rules are read from the file its link leads to,** by the
+  library that DukUI and timerd read them with, since the C library's are
+  those of the zone a program read first. The code is
+  `settings_file::hours`, which the theme that goes by the time of day
+  uses too (ADR 0871).
 - **There is no shortcut key.** No key is free that the reserved list of
   the global shortcuts allows without a review; the Settings page of
   Phase 25 gives the switch.
@@ -91,9 +97,8 @@ on every machine.
   filter (ADR 0887).
 - A screen with a tint on gives up the direct path for a full-screen
   window, as one with a filter does (ADR 0728).
-- A change of the wall clock by hand while a tint has hours is met at
-  the next of its times or the next reading of the settings, not at
-  once.
+- windowd holds one timer of the wall clock that rings when the clock is
+  set, and wakes for it at no other time.
 - The consoles are not tinted: a tint there is a row in
   `docs/deferred.md`.
 - `screen-colors` is a crate with no dependencies, so DukUI's test

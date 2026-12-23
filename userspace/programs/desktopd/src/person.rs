@@ -8,6 +8,7 @@ use std::path::PathBuf;
 
 use accounts::guest;
 
+use crate::startup::Started;
 use crate::super_menu;
 
 /// The person whose session it is.
@@ -86,8 +87,8 @@ pub struct Places {
     pub commands: PathBuf,
     /// The person's runtime folder, if the session has one.
     pub runtime: Option<PathBuf>,
-    /// The number of the window server's process, which started the desktop.
-    pub server: u32,
+    /// Which start of the desktop this is.
+    pub started: Started,
 }
 
 impl Places {
@@ -108,7 +109,10 @@ impl Places {
                 .map_or_else(Vec::new, |path| std::env::split_paths(&path).collect()),
             commands: "/system/commands".into(),
             runtime: std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from),
-            server: std::os::unix::process::parent_id(),
+            started: Started::of(
+                std::env::var("XDG_SESSION_ID").ok().as_deref(),
+                std::os::unix::process::parent_id(),
+            ),
         }
     }
 }

@@ -131,6 +131,9 @@ pub struct Session {
     /// The person signed in, and the window server did not start again
     /// in a session that went on.
     pub new: bool,
+    /// The session signs out: told before any window is asked to close,
+    /// whoever asked for it, and taken back when the sign-out is canceled.
+    pub signing_out: bool,
 }
 
 impl Hears for Told {
@@ -141,6 +144,7 @@ impl Hears for Told {
                 locked: bits & session::LOCKED != 0,
                 front: bits & session::FRONT != 0,
                 new: bits & session::NEW != 0,
+                signing_out: bits & session::SIGNING_OUT != 0,
             })),
             (manager::LAUNCHED, &[Argument::Uint(token)]) => Some(Told::Launched(token)),
             (manager::NOT_LAUNCHED, [Argument::Uint(token), Argument::Str(Some(words))]) => {
@@ -1027,7 +1031,7 @@ mod tests {
         };
         for event in [
             event(manager::PING, uints(&[7])),
-            event(manager::SESSION, uints(&[session::FRONT | session::NEW])),
+            event(manager::SESSION, uints(&[session::FRONT | session::NEW | session::SIGNING_OUT])),
             event(manager::LAUNCHED, uints(&[1])),
             event(manager::NOT_LAUNCHED, vec![Argument::Uint(2), words("no such app")]),
             event(manager::COPY, copy(CopyState::Held as u32)),
@@ -1041,7 +1045,7 @@ mod tests {
         ] {
             assert!(heard.clone().event(&backend, event).is_none());
         }
-        let session = Session { locked: false, front: true, new: true };
+        let session = Session { locked: false, front: true, new: true, signing_out: true };
         assert_eq!(
             heard.take(),
             [

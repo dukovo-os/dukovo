@@ -14,6 +14,11 @@
 //! dispatching, through one lock that is never held while a message is
 //! waited for.
 //!
+//! A source the app offered stays its own until windowd cancels it, which
+//! it does to a source it refuses, and to the one it held when it takes
+//! another. So a copy windowd refuses, as one that answers to a press of
+//! too long ago, leaves the one before on the clipboard.
+//!
 //! A drag of the app's ([`Data::start_drag`]) offers one private kind,
 //! [`DRAG_KIND`], whose data is never read: windowd lets the drag over
 //! the app's own windows alone, and the app resolves the drop itself.
@@ -48,6 +53,11 @@ pub(super) const MANAGER_VERSION: u32 = 3;
 /// inside the app, so nothing reads it.
 pub(super) const DRAG_KIND: &str = "application/x-dukovo-drag";
 
+/// How many sources the app has offered at most without word of which the
+/// window server holds. windowd answers each within a turn of its loop, and
+/// the app makes no more copies than this in one.
+const SOURCES_MOST: usize = 16;
+
 /// What the clipboard's objects heard, and what the handle needs to
 /// speak for them.
 #[derive(Debug, Default)]
@@ -58,9 +68,9 @@ pub(super) struct Held {
     /// The offer that is the clipboard's selection, and its kinds.
     selection: Option<wl_data_offer::WlDataOffer>,
     kinds: Vec<String>,
-    /// What the app set last, and the source that offers it, while that
-    /// source is the one the window server has.
-    source: Option<(wl_data_source::WlDataSource, Arc<Offer>)>,
+    /// The sources the app offered that the window server has not canceled,
+    /// the last offered last, with what each offers.
+    sources: Vec<(wl_data_source::WlDataSource, Arc<Offer>)>,
     /// The serial of the last key or button press in the app's windows.
     serial: Option<u32>,
     /// The serial of the last press of a pointer's button, which a drag
@@ -193,7 +203,7 @@ impl Data {
 
 impl Data {
     /// Makes the source that offers `offer` and gives it to `give`, which
-    /// has the window server take it, in place of the one before.
+    /// has the window server take it, in place of the one before if it does.
     pub(super) fn offer(
         &self,
         offer: Arc<Offer>,
@@ -211,10 +221,10 @@ impl Data {
 impl Held {
     /// Lets go of what the app offers. Returns whether there was any.
     fn let_go(&mut self) -> bool {
-        let Some((source, _)) = self.source.take() else { return false };
+        let sources = std::mem::take(&mut self.sources);
         // A source that is no longer the selection leaves the one that is.
-        source.destroy();
-        true
+        sources.iter().for_each(|(source, _)| source.destroy());
+        !sources.is_empty()
     }
 
     /// As [`Data::offer`].
@@ -231,9 +241,10 @@ impl Held {
             source.offer(kind);
         }
         give(&source);
-        if let Some((before, _)) = self.source.replace((source, offer)) {
-            before.destroy();
+        if self.sources.len() == SOURCES_MOST {
+            self.sources.remove(0).0.destroy();
         }
+        self.sources.push((source, offer));
         Ok(())
     }
 }
@@ -442,21 +453,21 @@ impl Dispatch<wl_data_source::WlDataSource, ()> for Told {
             // A drag's kind is never read: `send`'s pipe closes with it.
             return;
         }
-        let ours = held.source.as_ref().filter(|(current, _)| current.id() == source.id());
+        let ours = held.sources.iter().position(|(kept, _)| kept.id() == source.id());
         match event {
             wl_data_source::Event::Send { mime_type, fd } => {
                 // A kind that is not held, or a source that is no longer
                 // the app's, is answered by closing the pipe, which is an
                 // empty read.
-                let bytes = ours.and_then(|(_, offer)| offer.bytes(&mime_type));
+                let bytes = ours.and_then(|at| held.sources[at].1.bytes(&mime_type));
                 if let Some(bytes) = bytes {
                     // A pipe that cannot be served is closed with `fd`.
                     let _ = clipboard::serve(fd, bytes);
                 }
             }
             wl_data_source::Event::Cancelled => {
-                if ours.is_some() {
-                    held.source = None;
+                if let Some(at) = ours {
+                    held.sources.remove(at);
                 }
                 source.destroy();
             }

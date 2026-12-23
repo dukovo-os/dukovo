@@ -24,6 +24,8 @@
 //!   keys, for the window server and for whatever shows a key.
 //! - [`screens`] is where windowd.json's `screens` and `layouts` put the
 //!   screens on the desktop.
+//! - [`hours`] says when hours of the day that a file names begin and end,
+//!   by the clock on the wall.
 //!
 //! The crate prints nothing: what goes wrong is returned in words for the
 //! person, with the file's name, and the program says it (`log windowd`
@@ -34,6 +36,7 @@
 pub mod desktop;
 mod edit;
 mod file;
+pub mod hours;
 pub mod keys;
 mod reading;
 pub mod region;

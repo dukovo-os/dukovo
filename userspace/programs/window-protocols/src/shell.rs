@@ -350,6 +350,9 @@ pub mod session {
     pub const FRONT: u32 = 2;
     /// The person signed in, and the window server did not start again in a session that went on.
     pub const NEW: u32 = 4;
+    /// The session signs out: told before any window is asked to close, whoever asked for it, and
+    /// taken back when the sign-out is canceled.
+    pub const SIGNING_OUT: u32 = 8;
 }
 
 /// What a copy can be read as, the bits of the event `copy`, of which
@@ -641,6 +644,7 @@ mod tests {
             ("session.locked", session::LOCKED),
             ("session.front", session::FRONT),
             ("session.new", session::NEW),
+            ("session.signing_out", session::SIGNING_OUT),
             ("how.person", How::Person as u32),
             ("how.administrator", How::Administrator as u32),
             ("how.quiet", How::Quiet as u32),

@@ -8,17 +8,20 @@
 //!
 //! With them goes the link that names the computer's time zone. It is no
 //! setting of the desktop's, but the formats of a person who chose none
-//! are those of the zone's country (ADR 1212).
+//! are those of the zone's country (ADR 1212), and the hours of the tint
+//! and of the theme are of its clock.
 
 use std::collections::BTreeSet;
 use std::os::fd::BorrowedFd;
 use std::path::{Path, PathBuf};
 
-use serde_json::Value;
+use serde_json::{Map, Value};
+use settings_file::hours::WallClock;
 use settings_file::region::{self, Formats};
 use settings_file::windows::fixes;
-use settings_file::{Change, Watched, change, read, with, without};
+use settings_file::{Change, Watched, change, object_of, read, with, without};
 
+use super::screens::ScreensSet;
 use super::{Choice, SYSTEM, Settings, SignIn, with_app, with_choice};
 
 /// What the person's own file holds of the screens: `screens` and
@@ -32,9 +35,26 @@ pub struct OwnScreens {
 impl OwnScreens {
     fn of(file: Option<&Path>) -> OwnScreens {
         let text = file.and_then(|file| read(file).ok().flatten());
-        let root: Option<Value> = text.and_then(|text| serde_json::from_str(&text).ok());
-        let has = |name| root.as_ref().and_then(|root| root.get(name)).cloned();
-        OwnScreens { screens: has("screens"), layouts: has("layouts") }
+        text.and_then(|text| OwnScreens::from_text("", &text).ok()).unwrap_or_default()
+    }
+
+    /// Those of `text`, a settings file's or [`OwnScreens::text`], which is
+    /// that of the file `name`.
+    ///
+    /// # Errors
+    ///
+    /// That it is no JSON object, for the person to read.
+    pub fn from_text(name: &str, text: &str) -> Result<OwnScreens, String> {
+        let mut root = object_of(name, text)?;
+        Ok(OwnScreens { screens: root.remove("screens"), layouts: root.remove("layouts") })
+    }
+
+    /// A settings file that holds them and nothing else.
+    pub fn text(&self) -> String {
+        let has = [("screens", &self.screens), ("layouts", &self.layouts)];
+        let has = has.into_iter().filter_map(|(name, value)| Some((name, value.clone()?)));
+        let root: Map<String, Value> = has.map(|(name, value)| (name.to_owned(), value)).collect();
+        Value::from(root).to_string()
     }
 }
 
@@ -53,7 +73,9 @@ pub struct Files {
     wrong: BTreeSet<String>,
     /// The keys and the groups that the system's file alone sets.
     fixed: BTreeSet<String>,
-    /// The screens of the person's file, as it was last read or written.
+    /// The screens of the person's file as it was last read, with what
+    /// windowd wrote since. What another program wrote is not of them until
+    /// it is read, so that it is tried.
     own_screens: OwnScreens,
 }
 
@@ -67,7 +89,12 @@ impl Files {
 
     /// As [`Files::new`], with the system's file at `system`, the link of
     /// the time zone at `localtime` and the time zone database at `zones`.
-    fn at(system: PathBuf, personal: Option<PathBuf>, localtime: PathBuf, zones: PathBuf) -> Files {
+    pub fn at(
+        system: PathBuf,
+        personal: Option<PathBuf>,
+        localtime: PathBuf,
+        zones: PathBuf,
+    ) -> Files {
         let watched =
             Watched::new([&*system].into_iter().chain(personal.as_deref()), [&*localtime]);
         let (wrong, fixed) = (BTreeSet::new(), BTreeSet::new());
@@ -108,7 +135,8 @@ impl Files {
     /// sign-in, `sign_in`, where the person's own file says nothing of it,
     /// and what the files leave out of the person's locale as `session`,
     /// which reads the environment, and the country of the time zone have
-    /// it. With them comes what is wrong in the files.
+    /// it, and with the clock of that zone. With them comes what is wrong in
+    /// the files.
     pub fn read(
         &mut self,
         sign_in: Option<SignIn>,
@@ -132,6 +160,7 @@ impl Files {
         let formats = Formats::of(&region, &locale.languages[0], country.as_deref());
         locale.formats = Some(formats.tag());
         settings.locale = locale;
+        settings.wall_clock = WallClock::of(&self.localtime);
         (settings, wrong)
     }
 
@@ -140,6 +169,12 @@ impl Files {
     pub fn news(&mut self, wrong: Vec<String>) -> Vec<String> {
         let before = std::mem::replace(&mut self.wrong, wrong.iter().cloned().collect());
         wrong.into_iter().filter(|line| !before.contains(line)).collect()
+    }
+
+    /// Of `wrong`, what came to be wrong beside that while the settings
+    /// stay as they are laid, the lines that are not said yet.
+    pub fn news_beside(&mut self, wrong: Vec<String>) -> Vec<String> {
+        wrong.into_iter().filter(|line| self.wrong.insert(line.clone())).collect()
     }
 
     /// Gives the application `app` an entry of its own in the person's
@@ -165,8 +200,8 @@ impl Files {
         self.keep(|before| with_choice(before, choice))
     }
 
-    /// What the person's file held of the screens when it was last read or
-    /// written.
+    /// What the person's file held of the screens when it was last read,
+    /// with what windowd wrote since.
     pub fn own_screens(&self) -> OwnScreens {
         self.own_screens.clone()
     }
@@ -188,7 +223,20 @@ impl Files {
                 };
             }
             Ok(text.unwrap_or_else(|| "{}".to_owned()))
-        })
+        })?;
+        // What another program wrote of them meanwhile goes with the rest.
+        self.own_screens.clone_from(own);
+        Ok(())
+    }
+
+    /// The screens as the files have them, both together.
+    pub fn screens(&self) -> ScreensSet {
+        Settings::read(&self.system, self.personal.as_deref()).0.screens
+    }
+
+    /// The system's file.
+    pub fn system(&self) -> &Path {
+        &self.system
     }
 
     /// Whether the person's file may set `key`: one that the system's
@@ -204,14 +252,16 @@ impl Files {
     /// is as they chose already, so it lays nothing for it.
     fn keep(
         &mut self,
-        edit: impl FnOnce(Option<&str>) -> Result<String, String>,
+        edit: impl Fn(Option<&str>) -> Result<String, String>,
     ) -> Result<(), String> {
         let file = self.personal.as_deref().ok_or("HOME is not set")?;
         let made: Option<Change> = change(file, |before| edit(before).map(Some))?;
         if let Some(made) = made {
             self.watched.wrote(file, &made);
         }
-        self.own_screens = OwnScreens::of(Some(file));
+        if let Some(own) = edit(Some(&self.own_screens.text())).ok().as_deref() {
+            self.own_screens = OwnScreens::from_text("", own).unwrap_or_default();
+        }
         Ok(())
     }
 }
@@ -339,6 +389,28 @@ mod tests {
     }
 
     #[test]
+    fn what_another_program_wrote_of_the_screens_is_new_after_a_choice_is_kept_too() {
+        let place = Place::new("meanwhile");
+        let mut files = place.files();
+        fs::create_dir(place.0.join("home/.config")).unwrap();
+        fs::write(place.own(), r#"{"screens": {"a": {"turn": 90}}}"#).unwrap();
+        files.read(None, &plain);
+        // Another program turns the screen, and before the file is read
+        // again the person makes the desktop larger and lets an app have
+        // its title bar.
+        fs::write(place.own(), r#"{"screens": {"a": {"turn": 180}}}"#).unwrap();
+        let scale = Choice { entry: Some("a".into()), ..Choice::of("screens", "scale", 2) };
+        files.keep_choice(&scale).unwrap();
+        files.keep_app("org.example.notes", true).unwrap();
+        let before = files.own_screens();
+        assert_eq!(before.screens, Some(serde_json::json!({"a": {"turn": 90, "scale": 2}})));
+        assert!(changes(&mut files, 0));
+        files.read(None, &plain);
+        let after = files.own_screens();
+        assert_eq!(after.screens, Some(serde_json::json!({"a": {"turn": 180, "scale": 2}})));
+    }
+
+    #[test]
     fn what_a_key_or_a_menu_turns_on_is_not_kept_where_the_system_fixes_it() {
         let place = Place::new("fixed");
         let system = r#"{"fixed": ["colors.on", "screens", "title_bars.full"],
@@ -375,6 +447,24 @@ mod tests {
     }
 
     #[test]
+    fn the_hours_go_by_the_clock_of_the_zone_and_by_another_when_its_link_changes() {
+        let place = Place::new("clock");
+        let mut files = place.files();
+        assert_eq!(files.read(None, &plain).0.wall_clock, WallClock::default());
+        // Two versions of one kind of time and no change (RFC 9636).
+        let part = |kind: &[u8]| {
+            let counts = [0, 0, 0, 0, 1, 4].map(u32::to_be_bytes).concat();
+            [b"TZif2", &[0; 15][..], &counts, kind, &[0, 0], b"EST\0"].concat()
+        };
+        let hour = part(&3600i32.to_be_bytes());
+        let rules = [&hour[..], &hour[..], b"\n<+01>-1\n"].concat();
+        fs::write(place.0.join("zones/east"), rules).unwrap();
+        symlink(place.0.join("zones/east"), place.0.join("system/localtime")).unwrap();
+        assert!(changes(&mut files, 0));
+        assert_ne!(files.read(None, &plain).0.wall_clock, WallClock::default());
+    }
+
+    #[test]
     fn the_formats_the_person_chose_go_before_the_sessions_and_the_countrys() {
         let place = Place::new("formats");
         place.go_to("Europe/Berlin");
@@ -399,6 +489,8 @@ mod tests {
         let lines = |lines: &[&str]| lines.iter().map(|&line| line.to_owned()).collect::<Vec<_>>();
         assert_eq!(files.news(lines(&["a", "b"])), ["a", "b"]);
         assert_eq!(files.news(lines(&["a", "c"])), ["c"]);
+        assert_eq!(files.news_beside(lines(&["a", "d"])), ["d"]);
+        assert_eq!(files.news_beside(lines(&["d"])), [""; 0]);
         assert_eq!(files.news(lines(&[])), [""; 0]);
         assert_eq!(files.news(lines(&["a"])), ["a"], "it was put right in between");
     }

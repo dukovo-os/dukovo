@@ -40,6 +40,7 @@ use keymap::Keymap;
 use radix_abi::input::{PRESSED, RELEASED};
 use reading::{Pressed, ReaderKey};
 use serde_json::Value;
+use settings_file::hours::{self, WallClock};
 use settings_file::screens::entry_key;
 use smithay::backend::input::{Axis, AxisSource, ButtonState, KeyState};
 use smithay::backend::renderer::Bind;
@@ -92,7 +93,6 @@ use crate::shell_protocol::started::TERMINAL;
 use crate::shell_protocol::surfaces::keyboard::Key as TypedKey;
 #[cfg(feature = "test-input")]
 use crate::test_input;
-use crate::tinting;
 use crate::tips::{self, Help};
 #[cfg(test)]
 use crate::typed::Typed;
@@ -280,6 +280,8 @@ where
     /// When the monotonic clock reads the time the tint's hours begin
     /// or end next, if they do.
     tint_due: Option<u64>,
+    /// The clock those hours go by.
+    wall_clock: WallClock,
     /// What the person has set of the magnifier, and changed with its
     /// keys since.
     magnifying: Magnifying,
@@ -433,6 +435,7 @@ where
             colors: Colors::default(),
             tint: Tint::default(),
             tint_due: None,
+            wall_clock: WallClock::default(),
             magnifying: Magnifying::default(),
             looked: Looked::default(),
             chose: Vec::new(),
@@ -486,8 +489,7 @@ where
         self.marks = settings.reader_mark;
         self.colors = settings.colors;
         self.tint = settings.tint;
-        // The hours are worked out from the clock again whenever the
-        // settings are laid, which a person who has set the clock wants.
+        self.wall_clock.clone_from(&settings.wall_clock);
         self.color();
         if self.magnifying != settings.magnifier {
             self.magnifying = settings.magnifier;
@@ -594,6 +596,10 @@ where
     /// ([`session_protocol`]).
     pub fn sign_out(&mut self, now_ns: u64, forced: bool) {
         self.manager.put_away_sheet(&mut self.shell);
+        // desktopd notes the windows that are open, to open them again at
+        // the next sign-in: it hears of the sign-out while they all are.
+        self.shell.sessions.leave();
+        self.tell_desktop(false);
         session_protocol::sign_out(&mut self.shell, now_ns, forced);
         self.settle();
     }
@@ -785,10 +791,20 @@ where
     /// Has every screen show its colors as the filter and the tint are
     /// set now: the filter first, then the tint over what it made. The
     /// screens are drawn anew only if that is not what they show.
+    ///
+    /// The tint's hours are worked out from the wall clock, and the next
+    /// time they begin or end is a deadline of [`Desktop::due`], so a
+    /// desktop at rest wakes for nothing else. The boot test
+    /// `desktop-seeing` turns the tint on, at half warmth and with hours
+    /// that hold no time of the day, and compares the screen with what the
+    /// host works out.
     fn color(&mut self) {
         let Colors { filter, strength, on } = self.colors;
         let filter = if on { Filter::of(filter, strength) } else { None };
-        let shows = tinting::shows(self.tint.hours(), monotonic_ns());
+        let shows = match self.tint.hours() {
+            Some(its) => self.wall_clock.shows(its, monotonic_ns()),
+            None => hours::Shows::ALWAYS,
+        };
         self.tint_due = self.tint.on.then_some(shows.until_ns).flatten();
         let tint = (self.tint.on && shows.now).then(|| tint::tint(self.tint.warmth)).flatten();
         let both = match (filter, tint) {
@@ -1032,6 +1048,12 @@ where
     pub fn sleeps(&mut self) {
         self.shell.power.sleep();
         self.settle();
+    }
+
+    /// The wall clock came to read another time than it was thought to: it
+    /// was set, or the computer slept.
+    pub fn clock_moved(&mut self) {
+        self.color();
     }
 
     /// sessiond says that it woke after `seconds`.
