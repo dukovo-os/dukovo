@@ -522,6 +522,17 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
       <arg name="to" type="uint"/>
     </request>
 
+    <request name="name_desktop">
+      <description summary="call a desktop by a name">
+        What the window server calls it where it lists the desktops, or
+        nothing for its number. It has at most 64 bytes, without control
+        characters.
+      </description>
+      <arg name="output" type="object" interface="wl_output"/>
+      <arg name="desktop" type="uint"/>
+      <arg name="name" type="string"/>
+    </request>
+
     <request name="arrange">
       <description summary="lay the windows side by side, or put them back">
         With 1, the windows that show on the screen go into the places of

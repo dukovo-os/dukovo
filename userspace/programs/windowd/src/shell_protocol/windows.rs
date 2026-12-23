@@ -40,18 +40,19 @@ use smithay::utils::{Logical, Rectangle};
 use smithay::wayland::seat::WaylandFocus;
 use sysapi::time::monotonic_ns;
 use window_protocols::shell::{
-    Belongs as Kind, DESTROY, TITLE_MOST, WINDOW, manager, state, window, windows,
+    Belongs as Kind, DESTROY, NAME_MOST, TITLE_MOST, WINDOW, manager, state, window, windows,
 };
 use window_protocols::title_bar;
 
 use super::belongs::Belongs;
 use super::serials::Use;
-use super::{Fault, cleaned, screen_of, send};
+use super::{Fault, cleaned, screen_of, send, text_of};
 use crate::manager::close;
 use crate::shell::Shell;
 use crate::starts::MINUTE_NS;
 use crate::titlebar::TitleBar;
 use crate::windows::Framed;
+use crate::windows::desks::{Desk, Row};
 use crate::windows::zones::Fills;
 
 /// The most windows desktopd is told of, the ones that opened first: more
@@ -83,8 +84,8 @@ struct Shown {
 }
 
 /// The desktops of a screen as desktopd was told them: its object of the
-/// screen, how many there are, and the number of the one that shows.
-type Desktops = (ObjectId, u32, u32);
+/// screen, and the desktops.
+type Desktops = (ObjectId, Row);
 
 /// A screen of which desktopd has an object, with that object, the
 /// screen's name and its area of the desktop.
@@ -362,20 +363,24 @@ impl Told {
         said
     }
 
-    /// Says how many desktops each of `screens` has and which shows, where
+    /// Says which desktops each of `screens` has and which shows, where
     /// that is not what was said. Returns whether anything was.
     fn say_desktops(&mut self, shell: &Shell, list: &ObjectId, screens: &[Screen]) -> bool {
         let mut said = false;
         self.desktops.retain(|(told, ..)| screens.iter().any(|screen| screen.output == *told));
         for Screen { output, name, .. } in screens {
-            let row = shell.windows.desks().rows.get(name).copied().unwrap_or_default();
-            let now = (output.clone(), number(row.count(), u32::MAX), number(row.shown(), 0));
+            let row = shell.windows.desks().row(name);
+            let now = (output.clone(), row);
             if self.desktops.contains(&now) {
                 continue;
             }
             self.desktops.retain(|(told, ..)| told != output);
-            let args =
-                [Argument::Object(output.clone()), Argument::Uint(now.1), Argument::Uint(now.2)];
+            let numbers = row.numbers().iter().flat_map(|number| number.to_ne_bytes()).collect();
+            let args = [
+                Argument::Object(output.clone()),
+                Argument::Array(Box::new(numbers)),
+                Argument::Uint(number(row.shown(), 0)),
+            ];
             send(&shell.desktopd.display, list, windows::DESKTOPS, args);
             self.desktops.push(now);
             said = true;
@@ -465,17 +470,6 @@ impl Shell {
         self.held_keys_go();
     }
 
-    /// Shows the desktop of the number `desk` of `screen`, with the
-    /// keyboard as [`Shell::desk`] gives it.
-    fn go_to_desk(&mut self, screen: &Output, desk: u32) {
-        if self.windows.show_desk(&screen.name(), desk as usize) {
-            let at = self.windows.space.output_geometry(screen).unwrap_or_default().loc;
-            let last = self.windows.last_used_at(at.to_f64());
-            let still = self.active().cloned().filter(|window| self.windows.showing(window));
-            self.focus(last.or(still).as_ref());
-        }
-    }
-
     /// Does the request `opcode` with `args` for `window`.
     fn do_with(
         &mut self,
@@ -552,9 +546,39 @@ impl ObjectData<Shell> for OfAll {
                 if shell.person_has(*serial, Use::Request, "go to a desktop")
                     && let Some(screen) = screen_of(handle, output)
                 {
-                    shell.go_to_desk(&screen, *desk);
+                    shell.change_desks(&screen.name(), Desk::Show(*desk as usize), None);
                 }
             }
+            (windows::ADD_DESKTOP, [Argument::Object(output)]) => {
+                if let Some(screen) = screen_of(handle, output) {
+                    shell.change_desks(&screen.name(), Desk::Append, None);
+                }
+            }
+            (windows::CLOSE_DESKTOP, [Argument::Object(output), Argument::Uint(desk)]) => {
+                if let Some(screen) = screen_of(handle, output) {
+                    shell.change_desks(&screen.name(), Desk::CloseAt(*desk as usize), None);
+                }
+            }
+            (
+                windows::MOVE_DESKTOP,
+                [Argument::Object(output), Argument::Uint(desk), Argument::Uint(to)],
+            ) => {
+                if let Some(screen) = screen_of(handle, output) {
+                    let carry = Desk::Carry(*desk as usize, *to as usize);
+                    shell.change_desks(&screen.name(), carry, None);
+                }
+            }
+            (
+                windows::NAME_DESKTOP,
+                [Argument::Object(output), Argument::Uint(desk), Argument::Str(Some(name))],
+            ) => match text_of(name, NAME_MOST) {
+                Ok(name) => {
+                    if let Some(screen) = screen_of(handle, output) {
+                        shell.windows.call_desk(&screen.name(), *desk as usize, name);
+                    }
+                }
+                Err(fault) => fault.post(handle, sender),
+            },
             // `destroy` is told of in `destroyed`.
             _ => {}
         }

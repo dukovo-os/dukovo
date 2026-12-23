@@ -348,7 +348,7 @@ fn text_of(table: &Table, open: impl Fn(&Key) -> bool) -> String {
             "open": open(key),
         })
     };
-    let screen = |(name, row): (&String, &Row)| json!({ "name": name, "desktops": row.count(), "shown": row.shown() });
+    let screen = |(name, row): (&String, &Row)| json!({ "name": name, "desktops": row.numbers(), "shown": row.shown() });
     let splits = |((screen, desk), splits): (&(String, usize), &Splits)| {
         let [across, left, right] = splits.shares();
         json!({
@@ -390,7 +390,7 @@ fn table_of(text: &str) -> Result<Table, String> {
     };
     let splits = list("splits").iter().filter_map(splits_of).filter(on_row);
     let splits = splits.take(SCREENS_MOST * desks::MOST).collect();
-    Ok(Table { kept, open, desks: Desks { rows, splits } })
+    Ok(Table { kept, open, desks: Desks { rows, splits, ..Desks::default() } })
 }
 
 /// A whole number of the file's that is none below zero.
@@ -398,10 +398,18 @@ fn count_of(entry: &Value, name: &str) -> Option<usize> {
     usize::try_from(entry.get(name)?.as_u64()?).ok()
 }
 
-/// One screen's row of desktops in the file.
+/// One screen's row of desktops in the file: by their numbers, or how many
+/// there are from a windowd that gave them none.
 fn row_of(entry: &Value) -> Option<(String, Row)> {
     let name = entry.get("name")?.as_str().filter(|name| !name.is_empty())?;
-    let row = Row::of(count_of(entry, "desktops")?, count_of(entry, "shown")?)?;
+    let number = |number: &Value| u32::try_from(number.as_u64()?).ok();
+    let shown = count_of(entry, "shown")?;
+    let row = if let Some(numbers) = entry.get("desktops")?.as_array() {
+        let numbers = numbers.iter().take(desks::MOST + 1).map(number);
+        Row::numbered(&numbers.collect::<Option<Vec<u32>>>()?, shown)?
+    } else {
+        Row::of(count_of(entry, "desktops")?, shown)?
+    };
     Some((name.to_owned(), row))
 }
 
@@ -638,6 +646,9 @@ mod tests {
             { "name": "Virtual-3", "desktops": 17, "shown": 0 },
             { "name": "", "desktops": 1, "shown": 0 },
             { "name": "Virtual-4", "desktops": -1, "shown": 0 },
+            { "name": "Virtual-5", "desktops": [4, 1], "shown": 1 },
+            { "name": "Virtual-6", "desktops": [4, 4], "shown": 1 },
+            { "name": "Virtual-7", "desktops": [4, -1], "shown": 1 },
             "a screen",
         ]);
         let split = |screen: &str, desktop: i64, across: i64| {
@@ -659,7 +670,8 @@ mod tests {
         ]);
         let desks = table_of(&root.to_string()).unwrap().desks;
         let rows: Vec<_> = desks.rows.iter().map(|(name, row)| (name.as_str(), *row)).collect();
-        assert_eq!(rows, [("Virtual-1", Row::of(2, 1).unwrap())]);
+        let numbered = Row::numbered(&[4, 1], 1).unwrap();
+        assert_eq!(rows, [("Virtual-1", Row::of(2, 1).unwrap()), ("Virtual-5", numbered)]);
         let splits: Vec<_> =
             desks.splits.keys().map(|(name, desk)| (name.as_str(), *desk)).collect();
         // A screen with no row has the one desktop.

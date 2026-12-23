@@ -425,6 +425,9 @@ impl Told {
             ShellRequest::MoveDesktop(screen, desktop, to) => {
                 windows.move_desktop(&output(screen)?, *desktop, *to)
             }
+            ShellRequest::NameDesktop(screen, desktop, name) => {
+                windows.name_desktop(&output(screen)?, *desktop, name)
+            }
             ShellRequest::Launch { token, launcher, task, how } => {
                 let task = task.as_deref().unwrap_or_default();
                 shell.launch(*token, launcher, task, *how, serial)

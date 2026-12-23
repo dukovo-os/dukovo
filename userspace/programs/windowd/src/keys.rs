@@ -305,7 +305,7 @@ pub fn ask(held: &ModifiersState, code: u16) -> Option<Ask> {
 /// whether no window has the keyboard. The digits are the row's keys by
 /// their place, whatever the layout types with them, and never the number
 /// pad's.
-pub fn desktop(held: &ModifiersState, code: u16, rests: bool) -> Option<(Key, u32)> {
+pub fn desktop(held: &ModifiersState, code: u16, rests: bool) -> Option<(Key, i32)> {
     if held.ctrl || held.logo == held.alt {
         return None;
     }
@@ -315,7 +315,7 @@ pub fn desktop(held: &ModifiersState, code: u16, rests: bool) -> Option<(Key, u3
     match code {
         KEY_1..=KEY_9 => {
             let key = if held.shift { Key::NewWindow } else { Key::App };
-            Some((key, u32::from(code - KEY_1) + 1))
+            Some((key, i32::from(code - KEY_1) + 1))
         }
         _ if held.shift => None,
         KEY_S => Some((Key::Menu, 0)),

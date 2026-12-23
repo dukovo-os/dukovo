@@ -122,7 +122,7 @@ enum Kept {
     /// A key of the window manager's.
     Ask(Ask),
     /// A key of desktopd's, with the number of a button of the taskbar.
-    Desktop(Key, u32),
+    Desktop(Key, i32),
     /// A key of the desktop's aids.
     Aid(Aid),
     /// A key while the window manager has the keys, with Ctrl and Shift

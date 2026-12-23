@@ -10,7 +10,8 @@ use std::cell::Cell;
 
 use smithay::desktop::Window;
 
-use super::{Desk, Framed, Windows, desks, most_of};
+use super::desks::Desk;
+use super::{Framed, Windows, most_of};
 
 /// Whether a window is on all desktops of its screen, kept with the
 /// window.
@@ -93,26 +94,10 @@ impl Windows {
         self.framed.iter().filter(on).map(|framed| framed.window.clone()).collect()
     }
 
-    /// Has the desktop at `desk` of the screen named `screen` show.
-    /// Returns whether another did before: a desktop that is not there
-    /// does not come to show.
-    pub fn show_desk(&mut self, screen: &str, desk: usize) -> bool {
-        let Some((_, area)) = self.screens().into_iter().find(|(name, _)| name == screen) else {
-            return false;
-        };
-        if desk >= self.row(screen).count() {
-            return false;
-        }
-        let mut stepped = false;
-        // A row has no more desktops than this to step over.
-        for _ in 1..desks::MOST {
-            let shown = self.row(screen).shown();
-            if shown == desk {
-                break;
-            }
-            stepped |= self.desk(area.loc.to_f64(), Desk::Step { back: desk < shown }, None);
-        }
-        stepped
+    /// Has the desktop at `desk` of the screen named `screen` show, if the
+    /// screen has it.
+    pub fn show_desk(&mut self, screen: &str, desk: usize) {
+        self.desk(screen, Desk::Show(desk), None);
     }
 
     /// Moves `window`, with the windows fastened to it and their dialogs,

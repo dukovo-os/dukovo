@@ -40,7 +40,7 @@ use window_protocols::shell::{EVERY_DESKTOP, FADE_MOST_MS, manager};
 use super::Fault;
 use crate::scene::{Onto, Piece};
 use crate::shell::Shell;
-use crate::windows::desks;
+use crate::windows::desks::{self, Moved};
 
 /// How long the pictures of a screen that went are kept for its coming
 /// back, in nanoseconds: a minute, in which a monitor that is turned off
@@ -268,6 +268,24 @@ impl Wallpapers {
     /// Whether the screen named `screen` has a picture.
     pub fn has_one(&self, screen: &str) -> bool {
         self.screens.get(screen).is_some_and(|held| held.papers().next().is_some())
+    }
+
+    /// The desktops of the screen named `screen`, which were `count`, are
+    /// where `moved` says: the picture of one goes with it, and that of a
+    /// closed one is let go of. One that was given for a desktop that is
+    /// not there yet waits in its place.
+    pub fn desks_moved(&mut self, screen: &str, count: usize, moved: Moved) {
+        let Some(held) = self.screens.get_mut(screen) else { return };
+        let there = held.own.keys().copied().filter(|desk| (*desk as usize) < count);
+        let there: Vec<u32> = there.collect();
+        let went: Vec<(u32, Rc<Paper>)> = there
+            .into_iter()
+            .filter_map(|desk| {
+                let paper = held.own.remove(&desk)?;
+                Some((u32::try_from(moved.stays(desk as usize)?).ok()?, paper))
+            })
+            .collect();
+        held.own.extend(went);
     }
 
     /// The screens there are at `now_ns` are those named `screens`.

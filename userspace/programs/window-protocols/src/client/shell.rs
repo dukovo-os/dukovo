@@ -325,9 +325,7 @@ impl Shell {
     ///
     /// When the connection is gone.
     pub fn say(&self, words: &str) -> Result<(), NotSent> {
-        let mut words = words.replace(char::is_control, " ");
-        words.truncate(words.floor_char_boundary(SAID_MOST));
-        self.send(manager::SAY, [text(&words)])
+        self.send(manager::SAY, [text(&cut(words, SAID_MOST))])
     }
 }
 
@@ -336,6 +334,14 @@ impl Drop for Shell {
         // A connection that is gone took the object with it.
         let _ = self.send(DESTROY, []);
     }
+}
+
+/// The first `most` bytes of `words`, or less to end on a character's edge,
+/// with a space for each control character.
+fn cut(words: &str, most: usize) -> String {
+    let mut words = words.replace(char::is_control, " ");
+    words.truncate(words.floor_char_boundary(most));
+    words
 }
 
 /// What the window server told a surface.
@@ -1101,6 +1107,22 @@ impl Windows {
     pub fn move_desktop(&self, output: &ObjectId, desktop: u32, to: u32) -> Result<(), NotSent> {
         let args = [Argument::Object(output.clone()), Argument::Uint(desktop), Argument::Uint(to)];
         self.send(windows::MOVE_DESKTOP, args)
+    }
+
+    /// Calls `desktop` of the screen `output` by `name`, or by its number
+    /// for none. Of more than [`NAME_MOST`] bytes it is sent the first, and
+    /// a control character is a space.
+    ///
+    /// # Errors
+    ///
+    /// As [`Windows::add_desktop`].
+    pub fn name_desktop(&self, output: &ObjectId, desktop: u32, name: &str) -> Result<(), NotSent> {
+        let args = [
+            Argument::Object(output.clone()),
+            Argument::Uint(desktop),
+            text(&cut(name, NAME_MOST)),
+        ];
+        self.send(windows::NAME_DESKTOP, args)
     }
 
     /// Lays the windows of the screen `output` side by side, or puts them

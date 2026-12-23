@@ -11,7 +11,7 @@ use smithay::output::Output;
 use smithay::reexports::wayland_server::backend::{ClientId, ObjectId};
 use smithay::utils::SERIAL_COUNTER;
 use sysapi::time::monotonic_ns;
-use window_protocols::shell::Key;
+use window_protocols::shell::{Key, Phase};
 
 use super::{Desktop, own_notice};
 use crate::clients::Serves;
@@ -48,7 +48,7 @@ where
     /// of windowd's are done, as for a key of the window manager's.
     pub(super) fn send_key(
         &mut self,
-        (key, number): (Key, u32),
+        (key, number): (Key, i32),
         output: Option<ObjectId>,
         now_ns: u64,
     ) {
@@ -60,7 +60,7 @@ where
         let serial = SERIAL_COUNTER.next_serial().into();
         self.shell.clipboard.inputs.sent(&program, serial, true, monotonic_ns());
         let own = (key == Key::Menu).then_some(Ask::List);
-        self.shell.desktopd.send_key((key, number), (serial, output), own, now_ns);
+        self.shell.desktopd.send_key((key, Phase::Pressed, number), (serial, output), own, now_ns);
         self.shell.hold_keys(now_ns);
     }
 

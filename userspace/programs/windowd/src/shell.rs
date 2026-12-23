@@ -128,9 +128,10 @@ use crate::test_input::{self, TestInput};
 use crate::text_input::TextInput;
 use crate::titlebar::{self, TitleBar, Tone};
 use crate::typed::Typed;
+use crate::windows::desks::Desk;
 use crate::windows::resize::answered;
 use crate::windows::zones::Fills;
-use crate::windows::{Desk, Known, Windows, elevated};
+use crate::windows::{Known, Windows, elevated};
 
 /// The version of xdg-shell that has the toplevel's suspended state.
 const SUSPENDED_SINCE: u32 = 6;
@@ -709,14 +710,25 @@ impl Shell {
 
     /// Changes the desktops of the screen the pointer is on as
     /// `change` says, with the window the person works in for `along`
-    /// (ADR 0726). The window last used on the desktop that shows then
-    /// has the keyboard. If that desktop has no window, the window that
-    /// had the keyboard keeps it if it still shows, on another screen.
+    /// (ADR 0726).
     pub fn desk(&mut self, change: Desk, along: bool) {
-        let at = self.pointer_at();
+        let Some(screen) = self.windows.screen_name_at(self.pointer_at()) else { return };
         let along = self.active.clone().filter(|_| along);
-        if self.windows.desk(at, change, along.as_ref()) {
-            let last = self.windows.last_used_at(at);
+        self.change_desks(&screen, change, along.as_ref());
+    }
+
+    /// Changes the desktops of the screen named `screen` as `change` says,
+    /// with the window `along` ([`Windows::desk`]). Where another shows
+    /// then, the window last used there has the keyboard. If there is none,
+    /// the window that had the keyboard keeps it if it still shows, on
+    /// another screen.
+    pub fn change_desks(&mut self, screen: &str, change: Desk, along: Option<&Window>) {
+        let count = self.windows.desks().row(screen).count();
+        let Some((moved, turned)) = self.windows.desk(screen, change, along) else { return };
+        self.desktopd.wallpapers.desks_moved(screen, count, moved);
+        self.changed.windows = true;
+        if turned {
+            let last = self.windows.last_used_on(screen);
             let still = self.active.clone().filter(|window| self.windows.showing(window));
             self.focus(last.or(still).as_ref());
         }

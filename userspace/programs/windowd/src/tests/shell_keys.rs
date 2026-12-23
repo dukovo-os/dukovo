@@ -25,7 +25,7 @@ const SUPER: &[u16] = &[KEY_LEFTMETA];
 
 /// The keys desktopd was sent since this was last asked, each with its
 /// number.
-fn sent(world: &mut World, desktopd: &Desktopd) -> Vec<(Key, u32)> {
+fn sent(world: &mut World, desktopd: &Desktopd) -> Vec<(Key, i32)> {
     desktopd.pressed(world).iter().map(|pressed| (pressed.key, pressed.number)).collect()
 }
 

@@ -178,6 +178,9 @@ pub enum ShellRequest {
     CloseDesktop(ScreenId, u32),
     /// Puts a desktop of a screen at another place of the row.
     MoveDesktop(ScreenId, u32, u32),
+    /// Calls a desktop of a screen by a name, or by its number for an empty
+    /// one.
+    NameDesktop(ScreenId, u32, Box<str>),
     /// Moves the windows of a screen about for a view: the first begins the
     /// screen's scene, and each one after it is another step of the same.
     /// A scene of another kind takes the place of the one there is.

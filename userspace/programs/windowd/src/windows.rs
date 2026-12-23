@@ -59,7 +59,7 @@ use window_frame::{
     Bar, Beneath, Button, Edge, Layout, Lit, Look, Margins, Part, Rect, Shape, Theme, Zoom,
 };
 
-use desks::{Desks, Row};
+use desks::{Desk, Desks, Moved, Row};
 use resize::Resize;
 use shape::Lead;
 use work::Reserved;
@@ -205,21 +205,6 @@ struct Came {
     at: Point<i32, Logical>,
     /// The corner the last change put it at.
     put: Point<i32, Logical>,
-}
-
-/// What changes of a screen's desktops (ADR 0726).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Desk {
-    /// A desktop is made after the one that shows, and shows.
-    New,
-    /// The one that shows closes: its windows are on the one before
-    /// it, or on the one after for the first, which shows.
-    Close,
-    /// The one after shows, or the one before.
-    Step {
-        /// Whether the one before.
-        back: bool,
-    },
 }
 
 /// A screen: its name and its area of the desktop.
@@ -955,12 +940,18 @@ impl Windows {
 
     /// The desktops of the screen named `screen`.
     fn row(&self, screen: &str) -> Row {
-        self.desks.rows.get(screen).copied().unwrap_or_default()
+        self.desks.row(screen)
     }
 
-    /// Each screen's desktops, and where the zones of each meet.
+    /// Each screen's desktops, and what there is of each.
     pub fn desks(&self) -> &Desks {
         &self.desks
+    }
+
+    /// Calls the desktop at `desk` of the screen named `screen` by `name`
+    /// ([`Desks::call`]).
+    pub fn call_desk(&mut self, screen: &str, desk: usize, name: &str) {
+        self.desks.call(screen, desk, name);
     }
 
     /// Has the screens' desktops be `desks`, before any window shows:
@@ -977,7 +968,7 @@ impl Windows {
     }
 
     /// The name of the screen the place `at` is on, or of the first.
-    fn screen_name_at(&self, at: Point<f64, Logical>) -> Option<String> {
+    pub fn screen_name_at(&self, at: Point<f64, Logical>) -> Option<String> {
         let under = self.space.output_under(at).next();
         under.or_else(|| self.space.outputs().next()).map(Output::name)
     }
@@ -995,45 +986,30 @@ impl Windows {
         }
     }
 
-    /// Changes the desktops of the screen the place `at` is on as
-    /// `change` says. The window `along`, if it is on that screen, is
-    /// then on the desktop that shows. Returns whether another desktop
-    /// shows: none does at the row's end, for the only desktop that
-    /// would close, or in a row that is full.
-    pub fn desk(&mut self, at: Point<f64, Logical>, change: Desk, along: Option<&Window>) -> bool {
-        let Some(screen) = self.screen_name_at(at) else { return false };
+    /// Changes the desktops of the screen named `screen` as `change` says.
+    /// The window `along`, if it is on that screen, is then on the desktop
+    /// that shows. Returns where the desktops are then, and whether another
+    /// one shows, or `None` if nothing changed ([`Row::change`]).
+    pub fn desk(
+        &mut self,
+        screen: &str,
+        change: Desk,
+        along: Option<&Window>,
+    ) -> Option<(Moved, bool)> {
         // A window goes along with the windows fastened to it, or the
         // window it is fastened to, and their dialogs.
         let mut along = along.map_or_default(|window| self.family_of(&self.holder(window)));
-        along.extend(self.everywhere_on(&screen));
-        let mut row = self.row(&screen);
-        let moved: fn(usize, usize) -> usize = match change {
-            Desk::New => desks::after_add,
-            Desk::Close => desks::after_close,
-            Desk::Step { .. } => |desk, _| desk,
-        };
-        let changed = match change {
-            Desk::New => row.add(),
-            Desk::Close => row.close(),
-            Desk::Step { back } => row.step(back),
-        };
-        let Some(changed) = changed else { return false };
+        along.extend(self.everywhere_on(screen));
+        let mut row = self.row(screen);
+        let showed = row.numbers()[row.shown()];
+        let moved = row.change(change)?;
         for framed in self.framed.iter_mut().filter(|framed| framed.screen == screen) {
-            framed.desk = moved(framed.desk, changed);
+            framed.desk = moved.now(framed.desk);
             if along.contains(&framed.window) {
                 framed.desk = row.shown();
             }
         }
-        self.desks.rows.insert(screen.clone(), row);
-        // Each desktop's splits go where the desktop does: a new one
-        // has none, and a closed one's are let go.
-        let splits = core::mem::take(&mut self.desks.splits);
-        let kept = splits.into_iter().filter_map(|((name, desk), splits)| {
-            let closed = change == Desk::Close && desk == changed;
-            let desk = if name == screen { moved(desk, changed) } else { desk };
-            (!closed || name != screen).then_some(((name, desk), splits))
-        });
-        self.desks.splits = kept.collect();
+        self.desks.follow(screen, row, moved);
         // The windows that show now are over one another as they were
         // last used.
         let mut order: Vec<usize> =
@@ -1047,7 +1023,7 @@ impl Windows {
             }
         }
         self.restack();
-        true
+        Some((moved, row.numbers()[row.shown()] != showed))
     }
 
     /// Whether `window` shows: it is not minimized, and on a desktop
@@ -1056,10 +1032,9 @@ impl Windows {
         self.framed(window).is_some_and(|framed| !framed.minimized && self.on_shown_desk(framed))
     }
 
-    /// The window last used of those that show on the screen the place
-    /// `at` is on.
-    pub fn last_used_at(&self, at: Point<f64, Logical>) -> Option<Window> {
-        let screen = self.screen_name_at(at)?;
+    /// The window last used of those that show on the screen named
+    /// `screen`.
+    pub fn last_used_on(&self, screen: &str) -> Option<Window> {
         let shows = |framed: &&Framed| framed.screen == screen && self.showing(&framed.window);
         self.by_use().into_iter().find(shows).map(|framed| framed.window.clone())
     }

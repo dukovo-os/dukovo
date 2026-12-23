@@ -615,6 +615,7 @@ impl Desk {
                 self.list = list;
             }
             ShellEvent::Key(key) => self.key(key, cx),
+            ShellEvent::Scene(..) => {}
             ShellEvent::Launched { token, refused } => {
                 let app = self.launches.remove(&token);
                 if let (Some(app), Some(why)) = (app, refused) {
@@ -646,7 +647,7 @@ impl Desk {
             ShellKeyKind::NewWindow => Press::Another,
             _ => return,
         };
-        let numbered = |button: &Button| button.number.map(u32::from) == Some(key.number);
+        let numbered = |button: &Button| button.number.map(i32::from) == Some(key.number);
         if let Some(button) = self.buttons(key.screen).iter().find(|button| numbered(button)) {
             self.press(button, how, cx);
         }

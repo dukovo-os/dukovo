@@ -16,7 +16,7 @@ use crate::{WL_OUTPUT, WL_SURFACE, XDG_POPUP};
 /// `identity` names, have at the most.
 pub const ID_MOST: usize = 256;
 
-/// How many bytes the name of a surface has at the most.
+/// How many bytes the name of a surface or of a desktop has at the most.
 pub const NAME_MOST: usize = 64;
 
 /// The most bytes that `say` takes, which is what the screen reader is told
@@ -164,6 +164,12 @@ pub static WINDOWS: Interface = Interface {
         about("add_desktop", &[Object(AllowNull::No)], None, &[&WL_OUTPUT]),
         about("close_desktop", &[Object(AllowNull::No), Uint], None, &[&WL_OUTPUT]),
         about("move_desktop", &[Object(AllowNull::No), Uint, Uint], None, &[&WL_OUTPUT]),
+        about(
+            "name_desktop",
+            &[Object(AllowNull::No), Uint, Str(AllowNull::No)],
+            None,
+            &[&WL_OUTPUT],
+        ),
         about("arrange", &[Object(AllowNull::No), Uint], None, &[&WL_OUTPUT]),
         message("show_group", &[Uint, Uint]),
         about("look_through", &[Object(AllowNull::No), Uint], None, &[&WL_OUTPUT]),
@@ -334,12 +340,14 @@ pub mod windows {
     pub const CLOSE_DESKTOP: u16 = 4;
     /// The request `move_desktop`: output, desktop, to.
     pub const MOVE_DESKTOP: u16 = 5;
+    /// The request `name_desktop`: output, desktop, name.
+    pub const NAME_DESKTOP: u16 = 6;
     /// The request `arrange`: output, arranged.
-    pub const ARRANGE: u16 = 6;
+    pub const ARRANGE: u16 = 7;
     /// The request `show_group`: group, serial.
-    pub const SHOW_GROUP: u16 = 7;
+    pub const SHOW_GROUP: u16 = 8;
     /// The request `look_through`: output, through.
-    pub const LOOK_THROUGH: u16 = 8;
+    pub const LOOK_THROUGH: u16 = 9;
     /// The event `window`: id.
     pub const WINDOW: u16 = 0;
     /// The event `desktops`: output, desktops, shown.
@@ -907,6 +915,7 @@ mod tests {
         for said in [
             format!("An ID has at\n        most {ID_MOST} bytes"),
             format!("it has at most {NAME_MOST} bytes"),
+            format!("for its number. It has at most {NAME_MOST} bytes"),
             format!("They have at most {SAID_MOST} bytes"),
             format!("the window's title, of at most {TITLE_MOST} bytes"),
             format!("one longer than {LENGTH_MOST}"),

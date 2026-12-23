@@ -10,8 +10,8 @@ use std::sync::Arc;
 
 use dukui::access::Role;
 use dukui::shell::{
-    How, ScreenId, ShellEvent, ShellKey, ShellKeyKind, ShellList, ShellLook, ShellRequest,
-    ShellSession, ShellWindow, state,
+    How, ScreenId, ShellEvent, ShellKey, ShellKeyKind, ShellKeyPhase, ShellList, ShellLook,
+    ShellRequest, ShellSession, ShellWindow, state,
 };
 use dukui::testing::{Direction, Modifiers, TestApp, Variants, screen};
 use launchers::Launcher;
@@ -120,9 +120,9 @@ impl Stage {
         self.app.window(1);
     }
 
-    fn key(&mut self, kind: ShellKeyKind, number: u32) {
-        let screen = ScreenId(1);
-        self.app.tell_shell(ShellEvent::Key(ShellKey { kind, number, screen }));
+    fn key(&mut self, kind: ShellKeyKind, number: i32) {
+        let (phase, screen) = (ShellKeyPhase::Pressed, ScreenId(1));
+        self.app.tell_shell(ShellEvent::Key(ShellKey { kind, phase, number, screen }));
     }
 
     /// Has the person use `scheme`, `text_size` percent text and

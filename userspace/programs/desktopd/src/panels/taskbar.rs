@@ -309,6 +309,13 @@ impl Taskbar {
             }
             // The desk presses these.
             ShellKeyKind::App | ShellKeyKind::NewWindow => {}
+            // The views of the windows have these, and the icons the last.
+            ShellKeyKind::Switch
+            | ShellKeyKind::SwitchApp
+            | ShellKeyKind::Spread
+            | ShellKeyKind::SpreadApp
+            | ShellKeyKind::Overview
+            | ShellKeyKind::Desk => {}
         }
     }
 

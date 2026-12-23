@@ -17,7 +17,7 @@ use smithay::output::Output;
 use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::backend::protocol::{Argument, Message};
 use smithay::reexports::wayland_server::backend::{ClientId, Handle, ObjectData, ObjectId};
-use window_protocols::shell::{Key, keys, manager};
+use window_protocols::shell::{Key, Phase, keys, manager};
 
 use super::{Desktopd, Fault, HANGS_NS, send};
 use crate::keys::Ask;
@@ -89,7 +89,7 @@ impl Desktopd {
     /// the key itself.
     pub fn send_key(
         &mut self,
-        (key, number): (Key, u32),
+        (key, phase, number): (Key, Phase, i32),
         (serial, output): (u32, ObjectId),
         own: Option<Ask>,
         now_ns: u64,
@@ -97,7 +97,8 @@ impl Desktopd {
         let Some(object) = &self.keys.object else { return };
         let args = [
             Argument::Uint(key as u32),
-            Argument::Uint(number),
+            Argument::Uint(phase as u32),
+            Argument::Int(number),
             Argument::Uint(serial),
             Argument::Object(output),
         ];

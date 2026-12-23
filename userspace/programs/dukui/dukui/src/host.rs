@@ -67,6 +67,8 @@ mod notices;
 mod notifications;
 mod opening;
 mod palette;
+#[cfg(any(test, feature = "shell"))]
+mod pictures;
 mod plan;
 mod popup;
 mod power;
@@ -354,6 +356,10 @@ pub(crate) struct WindowHost {
     /// Where the platform was last told the focus and the text cursor
     /// are, for a magnifier, and on which of the window's surfaces.
     spots: (WindowId, dukui_platform::Spots),
+    /// The pictures of windows and desktops that the platform was last told
+    /// the window shows, which only a panel has.
+    #[cfg(any(test, feature = "shell"))]
+    pictures: Vec<dukui_platform::shell::Pictured>,
     /// The pastes the widgets asked for that are still being read.
     pastes: Vec<effects::Paste>,
     /// The drag under way, and the drops waiting for their data.
@@ -504,6 +510,8 @@ impl WindowHost {
             pointer_layer: None,
             typing: text_input::Typing::default(),
             spots: (id, dukui_platform::Spots::default()),
+            #[cfg(any(test, feature = "shell"))]
+            pictures: Vec::new(),
             pastes: Vec::new(),
             drag: drag::Drag::default(),
             dock: dock::Dock::default(),
@@ -661,6 +669,8 @@ impl WindowHost {
         self.describe(app);
         self.tell_text_input(app);
         self.tell_spots(app);
+        #[cfg(any(test, feature = "shell"))]
+        self.tell_pictures(app);
     }
 
     /// Plans the next frame, from `now`, if the window wants one and none

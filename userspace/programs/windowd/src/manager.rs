@@ -50,8 +50,9 @@ use crate::shell::{Shell, app_of};
 use crate::sign_out::{self, Choice};
 use crate::tips::{self, Tip};
 use crate::titlebar::TitleBar;
+use crate::windows::desks::Desk;
 use crate::windows::zones::{self, Fills, Then, Zone};
-use crate::windows::{Desk, Framed, Restore, Split, Under, elevated};
+use crate::windows::{Framed, Restore, Split, Under, elevated};
 
 /// How far the pointer moves with a button held on a title bar before
 /// the window follows it, and how far apart the two presses of a double

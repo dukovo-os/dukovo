@@ -85,7 +85,7 @@ fn whatever_desktopd_asks_of_the_windows_what_it_is_told_holds_together() {
             assert!(active.clone().all(|window| !window.is(state::MINIMIZED)), "{at}");
             assert_eq!(list.desktops.len(), 2, "{at}");
             for desktops in &list.desktops {
-                assert!(desktops.shown < desktops.count, "{at}");
+                assert!(desktops.shown < desktops.count(), "{at}");
             }
             assert!(!desktopd.is_ended(&mut world), "{at}");
         }

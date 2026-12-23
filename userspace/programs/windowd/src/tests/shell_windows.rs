@@ -63,7 +63,7 @@ fn each_window_is_told_with_its_title_its_place_and_who_it_belongs_to() {
     assert_eq!(two.place, (x + 32, y + 32, size.0, size.1));
     assert!(two.used > one.used);
     assert_eq!(list.desktops.len(), 1);
-    assert_eq!((list.desktops[0].count, list.desktops[0].shown), (1, 0));
+    assert_eq!((list.desktops[0].count(), list.desktops[0].shown), (1, 0));
 }
 
 #[test]
@@ -243,7 +243,7 @@ fn a_window_is_shown_on_its_own_desktop_and_out_of_the_minimized_ones() {
     world.ask(&program, |client| client.minimize().unwrap());
     chord(&mut world, &SUPER_CTRL, KEY_D);
     let list = desktopd.list(&mut world);
-    assert_eq!((list.desktops[0].count, list.desktops[0].shown), (2, 1));
+    assert_eq!((list.desktops[0].count(), list.desktops[0].shown), (2, 1));
     let serial = desktopd.serial(&mut world);
     desktopd.windows.activate(window, serial).unwrap();
     let list = desktopd.list(&mut world);
