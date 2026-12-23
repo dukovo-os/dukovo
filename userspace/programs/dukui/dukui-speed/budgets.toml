@@ -1,0 +1,142 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# What each row of DukUI's speed costs (ADR 1050). `ob bench --dukui --gate`
+# fails when a count is more than 2 percent over the one here (5 percent for
+# the row `clocks`), which one wake-up over none is. `window` is what the app
+# and the window server take for a step and `machine` what the whole machine
+# does, both in instructions; memory is in KiB, `program` and `read` are in
+# bytes and `wakes` are times.
+#
+# `ob bench --dukui --bless --why TEXT` writes this file. Do not edit it by
+# hand, and settle a conflict in it by blessing again.
+
+qemu = "8.2.2"
+
+[rows.clocks]
+[rows.clocks.counted]
+machine = 136_248_483
+wakes = 1_248
+wakes_1 = 499
+wakes_2 = 492
+window = 130_292_330
+
+[rows.full_screen]
+[rows.full_screen.counted]
+machine = 34_030_070
+window = 33_835_124
+
+[rows.hidden]
+[rows.hidden.counted]
+machine = 3_356_199
+wakes = 0
+window = 0
+
+[rows.hover]
+[rows.hover.counted]
+machine = 1_576_398
+window = 1_525_111
+
+[rows.idle]
+[rows.idle.counted]
+machine = 2_833_482
+wakes = 0
+window = 0
+
+[rows.layout]
+[rows.layout.counted]
+machine = 37_443_589
+window = 37_393_468
+
+[rows.memory_counter]
+[rows.memory_counter.counted]
+private = 7_168
+private_idle = 7_168
+private_menu = 9_116
+program = 6_440
+program_idle = 6_440
+program_menu = 7_112
+windows = 3_920
+windows_idle = 3_920
+windows_menu = 3_984
+
+[rows.motion]
+[rows.motion.counted]
+machine = 43_636_302
+window = 42_873_957
+
+[rows.motion_dialog]
+[rows.motion_dialog.counted]
+machine = 76_678_626
+window = 76_113_305
+
+[rows.motion_row]
+[rows.motion_row.counted]
+machine = 37_276_321
+window = 36_850_818
+
+[rows.open_file]
+[rows.open_file.counted]
+machine = 537_333_262
+program = 29_556_440
+read = 20_685_340
+window = 529_615_298
+
+[rows.redraw_split]
+[rows.redraw_split.counted]
+machine = 9_643_877
+window = 9_583_265
+
+[rows.resize]
+[rows.resize.counted]
+machine = 13_763_330
+window = 13_711_989
+
+[rows.scroll]
+[rows.scroll.counted]
+machine = 6_351_969
+window = 6_324_723
+
+[rows.start_counter]
+[rows.start_counter.counted]
+machine = 82_619_950
+program = 29_470_128
+read = 685_281
+window = 75_410_567
+
+[rows.start_editor]
+[rows.start_editor.counted]
+machine = 176_043_796
+program = 29_556_440
+read = 1_685_340
+window = 168_349_054
+
+[rows.tabs]
+[rows.tabs.counted]
+machine = 15_751_741
+window = 15_629_135
+
+[rows.theme]
+[rows.theme.counted]
+machine = 57_517_294
+window = 57_381_805
+
+[rows.tips]
+[rows.tips.counted]
+machine = 3_533_896
+window = 3_467_069
+
+[rows.type_ahead]
+[rows.type_ahead.counted]
+machine = 32_674_318
+window = 32_043_639
+
+[rows.typing]
+[rows.typing.counted]
+machine = 9_394_591
+window = 9_323_568
+
+[rows.typing_end]
+[rows.typing_end.counted]
+machine = 10_558_346
+window = 10_498_119
