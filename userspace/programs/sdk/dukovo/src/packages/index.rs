@@ -16,8 +16,8 @@ use sha2::{Digest, Sha256};
 use tuf::{Updater, Url};
 
 use super::outside::Outside;
-use super::store::hex;
 use crate::Env;
+use crate::hash::hex;
 use crate::say::Tone;
 
 /// A file the index lists.

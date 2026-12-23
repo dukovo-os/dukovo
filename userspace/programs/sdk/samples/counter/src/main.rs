@@ -83,4 +83,11 @@ mod tests {
         app.click(Role::Button, "Reset");
         app.expect(Role::Heading, "Count: 0");
     }
+
+    /// The same on a Dukovo, under its window server and in its sandbox.
+    #[dukui::test(machine)]
+    fn a_press_counts_on_a_dukovo(app: &mut dukui::testing::MachineApp) {
+        app.click(Role::Button, "Increment");
+        app.expect(Role::Heading, "Count: 1");
+    }
 }

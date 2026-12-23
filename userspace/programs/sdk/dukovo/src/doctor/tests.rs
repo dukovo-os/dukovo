@@ -8,10 +8,11 @@ use std::io::ErrorKind;
 use super::checks::{self, Manager};
 use super::computer::fake::Fake;
 use super::*;
+use crate::home::Home;
 use crate::outside::Scratch;
 use crate::say::Form;
 
-const GB: u64 = 1 << 30;
+const GB: u64 = 1_000_000_000;
 
 fn plain() -> Say {
     Say::new(Form::Quiet, false)
@@ -98,7 +99,8 @@ Your key
 fn with_nothing_wrong_the_report_is_three_lines() {
     let mut fake = ubuntu()
         .program("qemu-system-x86_64 --version", "QEMU emulator version 10.1.0 (Debian)\n")
-        .file("/usr/share/OVMF/OVMF_CODE_4M.fd", "");
+        .file("/usr/share/OVMF/OVMF_CODE_4M.fd", "")
+        .file("/usr/share/OVMF/OVMF_VARS_4M.fd", "");
     fake.kvm = Ok(());
     let mut found = found();
     found.key = Some(DeveloperKey { shown: "RWS4".into(), copied: Some("December 20".into()) });
@@ -171,7 +173,8 @@ fn a_mac_with_an_arm_chip_is_told_why_the_machine_is_slow() {
     let mut mac = Fake::new(System::MacOs)
         .program("sw_vers -productVersion", "15.2\n")
         .program("/opt/homebrew/bin/qemu-system-x86_64 --version", "QEMU emulator version 9.2.0\n")
-        .file("/opt/homebrew/share/qemu/edk2-x86_64-code.fd", "");
+        .file("/opt/homebrew/share/qemu/edk2-x86_64-code.fd", "")
+        .file("/opt/homebrew/share/qemu/edk2-i386-vars.fd", "");
     mac.arm = true;
     assert_eq!(checks::system_name(&mac), "macOS 15.2");
     assert_eq!(checks::qemu(&mac).state, State::Good);
@@ -235,11 +238,10 @@ fn free_room_is_read_from_df_and_little_of_it_is_said() {
          /dev/sda 2 1000000 1 3145728 25% /my disk\n",
     );
     // A device name with spaces does not move the column.
-    assert_eq!(checks::free_room(&fake, std::path::Path::new("/data")), Some(3 * GB));
+    assert_eq!(checks::free_room(&fake, std::path::Path::new("/data")), Some(3 << 30));
     let row = checks::room(Some(3 * GB), 0, 0);
     assert_eq!(row.state, State::Low);
     assert_eq!(row.text, "3.0 GB free. The SDK uses nothing,\nthe test machine nothing");
-    assert_eq!(checks::size(96 << 20), "96 MB");
 }
 
 #[test]
@@ -289,4 +291,24 @@ fn the_app_s_c_code_and_the_sdk_s_sizes_are_found_in_folders() {
     folder.write("app/src/x.c", "");
     assert!(has_c(&folder.0.join("app")));
     assert_eq!(there(&folder.0.join("sdk/none/deeper")), folder.0.join("sdk"));
+}
+
+#[test]
+fn the_key_s_row_shows_the_start_of_its_public_half_and_when_it_was_copied() {
+    let folder = Scratch::new("doctor-key");
+    let env = Env {
+        say: plain(),
+        home: Home::in_folder(&folder.0),
+        here: folder.0.clone(),
+        package: None,
+    };
+    assert_eq!(developer_key(&env).unwrap(), None);
+    let key = key::get(&env).unwrap();
+    let encoded = key.public.encoded();
+    let found = developer_key(&env).unwrap().unwrap();
+    assert_eq!(found.shown.replace(' ', ""), encoded[..12]);
+    assert_eq!((found.shown.len(), found.copied), (14, None));
+    std::fs::write(key.path.with_file_name("developer.copied"), &encoded).unwrap();
+    let copied = developer_key(&env).unwrap().unwrap().copied;
+    assert_eq!(copied, Some(times::day(times::now())));
 }

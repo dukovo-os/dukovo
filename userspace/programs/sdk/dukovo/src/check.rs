@@ -28,16 +28,20 @@ use dkv::actions::{Severity, breaking_allowed};
 use serde_json::{Value, json};
 
 use crate::Env;
+use crate::advice::Place;
 use crate::cli::{Command, Given, Group, flag};
+use crate::outside;
 use crate::say::Tone;
 use crate::work;
 
 /// The most source files that are read for places, and the biggest of them:
 /// more than any app has, so that a folder cannot take all of the memory.
 const SOURCES_MAX: usize = 10_000;
-const SOURCE_MAX: u64 = 1 << 20;
+const SOURCE_MAX: u64 = outside::SOURCE_MOST;
 /// How deep folders of source are read.
 const DEPTH_MAX: usize = 32;
+/// Far more than a manifest made of a project holds.
+pub const MANIFEST_MOST: u64 = dkv::signed::MANIFEST_MAX;
 /// The most findings shown: after a few hundred the next fix is the first.
 const FINDINGS_MAX: usize = 500;
 /// The longest line of code shown beside a place.
@@ -87,19 +91,6 @@ impl Level {
     }
 }
 
-/// A place in a file of the project.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Place {
-    /// The file, below the project's folder.
-    pub file: PathBuf,
-    /// The line, from 1.
-    pub line: usize,
-    /// The column, from 1, when it is known.
-    pub column: Option<usize>,
-    /// The line of code there.
-    pub code: Option<String>,
-}
-
 /// A change `--fix` makes: a word of one line.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Edit {
@@ -124,6 +115,10 @@ pub struct Finding {
     pub message: String,
     /// Where, if it is in one place.
     pub place: Option<Place>,
+    /// The column of that place, from 1, when it is known.
+    pub column: Option<usize>,
+    /// The line of code there.
+    pub code: Option<String>,
     /// What to do about it.
     pub fix: Option<String>,
     /// The change `--fix` makes, when there is one sure one.
@@ -132,12 +127,28 @@ pub struct Finding {
 
 impl Finding {
     fn new(level: Level, rule: &'static str, message: impl Into<String>) -> Finding {
-        Finding { level, rule, message: message.into(), place: None, fix: None, edit: None }
+        Finding {
+            level,
+            rule,
+            message: message.into(),
+            place: None,
+            column: None,
+            code: None,
+            fix: None,
+            edit: None,
+        }
     }
 
     fn at(mut self, place: Place) -> Finding {
         self.place = Some(place);
         self
+    }
+
+    /// The finding at `spot`, with the code and column there.
+    fn found_at(mut self, spot: Spot) -> Finding {
+        self.column = spot.column;
+        self.code = spot.code;
+        self.at(spot.place)
     }
 
     fn fixed_by(mut self, fix: impl Into<String>) -> Finding {
@@ -153,9 +164,9 @@ impl Finding {
             "level": self.level.word(),
             "rule": self.rule,
             "text": self.message,
-            "file": place.map(|p| p.file.display().to_string()),
+            "file": place.map(|p| &p.file),
             "line": place.map(|p| p.line),
-            "column": place.and_then(|p| p.column),
+            "column": self.column,
             "fix": self.fix,
         })
     }
@@ -186,10 +197,13 @@ pub struct Read {
 pub fn of_project(folder: &Path) -> Result<Read> {
     let mut read = Read { findings: Vec::new(), project: None, manifest: None };
     let path = folder.join(bundle::FILE);
-    let text = std::fs::read_to_string(&path).context(|| format!("reading {}", path.display()))?;
+    // One byte more than is allowed is read, so that the reader says a larger
+    // file is one.
+    let text = outside::read(&path, bundle::FILE_MAX as u64 + 1)?;
     if let Err(problem) = Bundle::parse(&text) {
-        let place = place_in(&text, bundle::FILE, problem.line);
-        let mut finding = Finding::new(Level::Error, "bundle", problem.message.clone()).at(place);
+        let spot = spot_in(&text, Path::new(bundle::FILE), problem.line);
+        let mut finding =
+            Finding::new(Level::Error, "bundle", problem.message.clone()).found_at(spot);
         if let Some(suggestion) = &problem.suggestion {
             finding = finding.fixed_by(format!("Did you mean `{}`?", suggestion.meant));
             finding.edit = Some(Edit {
@@ -237,10 +251,17 @@ fn of_actions(finding: &dkv::actions::Finding) -> Finding {
     Finding::new(level, finding.rule, finding.message.clone())
 }
 
+/// A place in the code, with what stands there.
+struct Spot {
+    place: Place,
+    column: Option<usize>,
+    code: Option<String>,
+}
+
 /// Line `line` of the file `name`, whose text is `text`.
-fn place_in(text: &str, name: impl Into<PathBuf>, line: usize) -> Place {
+fn spot_in(text: &str, name: &Path, line: usize) -> Spot {
     let code = text.lines().nth(line.saturating_sub(1)).map(snippet);
-    Place { file: name.into(), line: line.max(1), column: None, code }
+    Spot { place: Place::new(name, line), column: None, code }
 }
 
 /// A line of code as it is shown: trimmed, cut and with no control
@@ -277,7 +298,7 @@ fn sources(folder: &Path) -> Result<Vec<Source>> {
                 continue;
             }
             // A file that is not text is not Rust, which the build says.
-            let Ok(text) = std::fs::read_to_string(&path) else { continue };
+            let Ok(text) = outside::read(&path, SOURCE_MAX) else { continue };
             let file = path.strip_prefix(folder).map_or_else(|_| path.clone(), Path::to_path_buf);
             found.push(Source { file, text });
         }
@@ -287,16 +308,15 @@ fn sources(folder: &Path) -> Result<Vec<Source>> {
 }
 
 /// The first line of the sources that has one of `calls` and is no comment.
-fn first_of(sources: &[Source], calls: &[&str]) -> Option<Place> {
+fn first_of(sources: &[Source], calls: &[&str]) -> Option<Spot> {
     sources.iter().find_map(|source| {
         source.text.lines().enumerate().find_map(|(number, line)| {
             if line.trim_start().starts_with("//") {
                 return None;
             }
             let at = calls.iter().find_map(|call| line.find(call))?;
-            Some(Place {
-                file: source.file.clone(),
-                line: number + 1,
+            Some(Spot {
+                place: Place::new(&source.file, number + 1),
                 column: Some(line[..at].chars().count() + 1),
                 code: Some(snippet(line)),
             })
@@ -329,14 +349,9 @@ fn words(project: &Project, findings: &mut Vec<Finding>) -> Result<()> {
             return Ok(());
         }
     };
-    let place = |message: &project::Message| Place {
-        file: message
-            .file
-            .strip_prefix(&project.folder)
-            .map_or_else(|_| message.file.clone(), Path::to_path_buf),
-        line: message.line,
-        column: None,
-        code: None,
+    let place = |message: &project::Message| {
+        let file = message.file.strip_prefix(&project.folder).unwrap_or(&message.file);
+        Place::new(file, message.line)
     };
     let english: BTreeMap<&str, &project::Message> =
         messages.iter().filter(|m| m.language == "en-US").map(|m| (m.id.as_str(), m)).collect();
@@ -385,9 +400,8 @@ fn literals(source: &Source, findings: &mut Vec<Finding>) {
             if !has_words(literal) {
                 continue;
             }
-            let place = Place {
-                file: source.file.clone(),
-                line: number + 1,
+            let spot = Spot {
+                place: Place::new(&source.file, number + 1),
                 column: Some(line[..at].chars().count() + 1),
                 code: Some(snippet(line)),
             };
@@ -396,7 +410,7 @@ fn literals(source: &Source, findings: &mut Vec<Finding>) {
                 "words",
                 "these words are never translated, as they are not a message",
             )
-            .at(place)
+            .found_at(spot)
             .fixed_by("Put them in i18n/en-US/main.ftl and show them with t!(\"ID\").");
             findings.push(finding);
         }
@@ -461,7 +475,9 @@ fn permissions(project: &Project, facts: &Facts, sources: &[Source], findings: &
             "Add it with the reason people will read:\n\
              dukovo permissions add {name} --why \"WHY THE APP NEEDS IT\""
         ));
-        finding.place = place;
+        if let Some(spot) = place {
+            finding = finding.found_at(spot);
+        }
         findings.push(finding);
     }
 }
@@ -499,7 +515,7 @@ fn folder_ids(folder: &Path) -> Result<BTreeSet<String>> {
             continue;
         }
         // A file that is no TOML is a finding of the actions'.
-        let Ok(text) = std::fs::read_to_string(&path) else { continue };
+        let Ok(text) = outside::read(&path, SOURCE_MAX) else { continue };
         let Ok(table) = text.parse::<toml::Table>() else { continue };
         let prefix = table.get("prefix").and_then(toml::Value::as_str);
         let listed = table.get("commands").and_then(toml::Value::as_table);
@@ -632,9 +648,9 @@ fn shown(env: &Env, finding: &Finding) -> String {
     };
     let mut text = format!("{}: {}", env.say.tone(tone, finding.level.word()), finding.message);
     if let Some(place) = &finding.place {
-        let at = format!("{}:{}", place.file.display(), place.line);
+        let at = format!("{}:{}", place.file, place.line);
         text.push_str(&format!("\n  {}", env.say.tone(Tone::Place, &at)));
-        if let Some(code) = &place.code {
+        if let Some(code) = &finding.code {
             text.push_str(&format!("    {code}"));
         }
     }
@@ -655,14 +671,13 @@ fn sarif(findings: &[Finding]) -> Value {
                 "message": { "text": finding.message },
             });
             if let Some(place) = &finding.place {
-                // SARIF names a file by a URI, with `/` on every system.
-                let parts: Vec<_> = place.file.iter().map(|part| part.to_string_lossy()).collect();
                 let mut region = json!({ "startLine": place.line });
-                if let Some(column) = place.column {
+                if let Some(column) = finding.column {
                     region["startColumn"] = column.into();
                 }
                 result["locations"] = json!([{ "physicalLocation": {
-                    "artifactLocation": { "uri": parts.join("/") },
+                    // SARIF names a file by a URI, with `/` on every system.
+                    "artifactLocation": { "uri": place.file },
                     "region": region,
                 }}]);
             }
@@ -687,15 +702,14 @@ fn apply(folder: &Path, findings: &[Finding]) -> Result<usize> {
     let mut made = 0;
     for edit in findings.iter().filter_map(|finding| finding.edit.as_ref()) {
         let path = folder.join(&edit.file);
-        let text =
-            std::fs::read_to_string(&path).context(|| format!("reading {}", path.display()))?;
+        let text = outside::read(&path, SOURCE_MAX)?;
         let mut lines: Vec<String> = text.split_inclusive('\n').map(str::to_string).collect();
         let Some(line) = lines.get_mut(edit.line.saturating_sub(1)) else { continue };
         if !line.contains(&edit.from) {
             continue;
         }
         *line = line.replacen(&edit.from, &edit.to, 1);
-        std::fs::write(&path, lines.concat()).context(|| format!("writing {}", path.display()))?;
+        outside::replace(&path, lines.concat().as_bytes())?;
         made += 1;
     }
     Ok(made)
@@ -724,7 +738,7 @@ fn check(env: &Env, given: &Given) -> Result<()> {
     if buildable && errors(&findings) == 0 {
         let ready = work::ready(env)?;
         let program = ready.cargo().build(Profile::Run, &|news| env.say.done("moved", news))?;
-        let previous = std::fs::read_to_string(ready.cargo().folder().join(PACKED)).ok();
+        let previous = outside::read(&ready.cargo().folder().join(PACKED), MANIFEST_MOST).ok();
         findings.extend(of_program(&read, Some(&program), previous.as_deref())?);
     }
     print(env, &findings);

@@ -10,6 +10,7 @@
 //! action reads no prose. `--quiet` leaves errors alone. Errors go to
 //! standard error, each with what to do on the line below it.
 
+use std::cell::RefCell;
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::Path;
 
@@ -82,6 +83,14 @@ impl Say {
         Say { form, color, agreed: yes || (set("CI") && !std::io::stdin().is_terminal()) }
     }
 
+    /// Says in `form` without color, whatever the test's output is, and
+    /// agrees to what is asked.
+    #[cfg(test)]
+    #[must_use]
+    pub fn uncolored(form: Form) -> Say {
+        Say { form, color: false, agreed: true }
+    }
+
     /// Whether a program reads the news.
     #[must_use]
     pub fn is_json(self) -> bool {
@@ -136,7 +145,7 @@ impl Say {
     /// Shows how far a long step is, on one line of the terminal that each
     /// call writes over, and takes the line away when `text` is empty. A
     /// program and a file get none of it.
-    pub fn progress(&self, text: &str) {
+    pub fn progress(self, text: &str) {
         let mut error = std::io::stderr().lock();
         if self.form == Form::Lines && error.is_terminal() {
             // Nobody reads it when standard error is gone.
@@ -215,7 +224,39 @@ impl Say {
     /// Writes a line. A reader that went away, as `head` does, wants no
     /// more of them.
     fn write(line: &str) {
-        let _ = writeln!(std::io::stdout().lock(), "{line}");
+        let line = HELD.with_borrow_mut(|held| match held {
+            Some(held) => {
+                held.push(line.to_string());
+                None
+            }
+            None => Some(line),
+        });
+        if let Some(line) = line {
+            let _ = writeln!(std::io::stdout().lock(), "{line}");
+        }
+    }
+}
+
+thread_local! {
+    /// The lines this thread's news is kept in while [`hold`] runs.
+    static HELD: RefCell<Option<Vec<String>>> = const { RefCell::new(None) };
+}
+
+/// Does `work` and keeps what it says on standard output, for
+/// [`release`] to write later: news of one step that runs beside
+/// another is said after it, not in the middle. Only what this thread says
+/// is kept, and errors and questions are not.
+pub fn hold<T>(work: impl FnOnce() -> T) -> (T, Vec<String>) {
+    let before = HELD.replace(Some(Vec::new()));
+    let done = work();
+    let held = HELD.replace(before).unwrap_or_default();
+    (done, held)
+}
+
+/// Writes the lines [`hold`] kept.
+pub fn release(lines: &[String]) {
+    for line in lines {
+        Say::write(line);
     }
 }
 
@@ -225,6 +266,30 @@ impl Say {
 #[must_use]
 pub fn printable(text: &str, most: usize) -> String {
     text.chars().map(|letter| if letter.is_control() { ' ' } else { letter }).take(most).collect()
+}
+
+/// `bytes` as a person reads a size, in the units disks and downloads are
+/// sold in: `999 B`, `52 kB`, `3.1 MB`, `450 MB`, `2.4 GB`.
+#[must_use]
+pub fn size_in_words(bytes: u64) -> String {
+    const UNITS: [(u64, &str); 4] =
+        [(1000, "kB"), (1_000_000, "MB"), (1_000_000_000, "GB"), (1_000_000_000_000, "TB")];
+    if bytes < 1000 {
+        return format!("{bytes} B");
+    }
+    for (unit, name) in UNITS {
+        let whole = bytes.saturating_add(unit / 2) / unit;
+        // Below ten of a unit the first place after the point says something.
+        let tenths = bytes.saturating_add(unit / 20) / (unit / 10);
+        if unit > 1000 && tenths < 100 {
+            return format!("{}.{} {name}", tenths / 10, tenths % 10);
+        }
+        if whole < 1000 {
+            return format!("{whole} {name}");
+        }
+    }
+    let (unit, name) = UNITS[UNITS.len() - 1];
+    format!("{} {name}", bytes / unit)
 }
 
 /// `path` as a person writes it: from `~` when it is below `home`.
@@ -272,6 +337,38 @@ mod tests {
     fn text_from_outside_holds_no_control_character_and_is_cut() {
         assert_eq!(printable("a\x1b[31mb\nc", 100), "a [31mb c");
         assert_eq!(printable("abcdef", 3), "abc");
+    }
+
+    #[test]
+    fn a_size_is_said_in_the_units_of_disks() {
+        for (bytes, said) in [
+            (0, "0 B"),
+            (999, "999 B"),
+            (1500, "2 kB"),
+            (52_000, "52 kB"),
+            (999_600, "1.0 MB"),
+            (3_149_000, "3.1 MB"),
+            (3_150_000, "3.2 MB"),
+            (96_000_000, "96 MB"),
+            (450_000_000, "450 MB"),
+            (2_400_000_000, "2.4 GB"),
+            (25_000_000_000, "25 GB"),
+            (3_000_000_000_000, "3.0 TB"),
+        ] {
+            assert_eq!(size_in_words(bytes), said, "{bytes}");
+        }
+    }
+
+    #[test]
+    fn what_is_said_while_held_is_kept_for_later() {
+        let say = Say::new(Form::Lines, false);
+        let (given, held) = hold(|| {
+            say.lines("one");
+            say.done("done", "two");
+            5
+        });
+        assert_eq!(given, 5);
+        assert_eq!(held, ["one", "done     two"]);
     }
 
     #[test]

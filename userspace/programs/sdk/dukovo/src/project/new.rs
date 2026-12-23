@@ -19,8 +19,9 @@ use super::templates::{self, Words};
 use super::{EDITOR, Extras, GITHUB, ID, KIND, Kind, SDK, check_name, id_of, sdk_number};
 use crate::Env;
 use crate::cli::{Command, Given, Group, flag};
-use crate::packages::{self, Part};
+use crate::packages;
 use crate::say::{Say, Tone};
+use crate::work;
 
 /// `dukovo new`.
 pub const NEW: Command = Command {
@@ -53,7 +54,8 @@ struct Asked {
     extras: Extras,
 }
 
-fn asked(given: &Given) -> Result<Asked> {
+/// What the line asks for, with `chosen` for the SDK where it names none.
+fn asked(given: &Given, chosen: &str) -> Result<Asked> {
     let name = given.only_operand("the project's name")?.to_string();
     check_name(&name)?;
     let from = given.value("from").map(templates::sample).transpose()?;
@@ -68,7 +70,10 @@ fn asked(given: &Given) -> Result<Asked> {
         (None, kind) => kind.unwrap_or_default(),
     };
     let id = id_of(&name, given.value(ID.name))?;
-    let sdk = sdk_number(given.value(SDK.name))?;
+    let sdk = match given.value(SDK.name) {
+        Some(number) => sdk_number(Some(number))?,
+        None => chosen.to_string(),
+    };
     Ok(Asked { words: Words { name, id, sdk }, kind, from, extras: Extras::given(given)? })
 }
 
@@ -88,13 +93,13 @@ fn files(asked: &Asked) -> Result<Vec<(String, String)>> {
 }
 
 fn run(env: &Env, given: &Given) -> Result<()> {
-    let asked = asked(given)?;
+    let asked = asked(given, &packages::chosen(env)?)?;
     let name = &asked.words.name;
     let folder = env.here.join(name);
     refuse_taken(&env.here, name)?;
     let files = files(&asked)?;
     if asked.kind.has_program() {
-        packages::need(env, &asked.words.sdk, &[Part::Rust])?;
+        work::toolchain(env, &asked.words.sdk)?;
     }
     let in_repository = in_repository(&env.here);
     create(&folder, &files)?;
@@ -263,7 +268,7 @@ mod tests {
 
     /// The project `text` asks for, written into `here`.
     fn written(here: &Path, text: &str) -> PathBuf {
-        let asked = asked(&line(text)).unwrap();
+        let asked = asked(&line(text), &sdk_number(None).unwrap()).unwrap();
         let folder = here.join(&asked.words.name);
         refuse_taken(here, &asked.words.name).unwrap();
         create(&folder, &files(&asked).unwrap()).unwrap();
@@ -306,6 +311,12 @@ mod tests {
     }
 
     #[test]
+    fn the_sdk_is_the_chosen_one_unless_the_line_names_another() {
+        assert_eq!(asked(&line("new notes"), "1.4").unwrap().words.sdk, "1.4");
+        assert_eq!(asked(&line("new notes --sdk 1.2"), "1.4").unwrap().words.sdk, "1.2");
+    }
+
+    #[test]
     fn a_sample_is_copied_with_its_toolchain_and_the_extras_asked_for() {
         let here = scratch("from");
         let folder = written(&here, "new list --from notes --editor zed --github --sdk 1.4");
@@ -337,7 +348,7 @@ mod tests {
             ("new notes --sdk one", "no number of an SDK"),
             ("new notes --editor vi", "no editor `vi`"),
         ] {
-            let why = asked(&line(text)).unwrap_err();
+            let why = asked(&line(text), &sdk_number(None).unwrap()).unwrap_err();
             assert!(why.message.contains(message), "{text}: {why}");
         }
     }
@@ -387,7 +398,7 @@ mod tests {
     #[test]
     fn it_ends_with_the_files_and_what_to_type_next() {
         let say = Say::new(Form::Json, false);
-        let asked = asked(&line("new notes")).unwrap();
+        let asked = asked(&line("new notes"), &sdk_number(None).unwrap()).unwrap();
         assert_eq!(
             ending(say, "notes", Kind::App, &files(&asked).unwrap()),
             "\nnotes is ready:\n  \

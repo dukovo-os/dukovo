@@ -6,10 +6,12 @@
 //! [`Row`] how it stands and what to type if something is to be done.
 
 use std::io::ErrorKind;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::cc;
 use crate::doctor::computer::{Computer, System};
+use crate::machine::qemu;
+use crate::say::size_in_words;
 
 /// How a row stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -283,20 +285,9 @@ pub fn free_room(computer: &dyn Computer, folder: &Path) -> Option<u64> {
     kilobytes.checked_mul(1024)
 }
 
-/// `bytes` as a person reads a size.
-#[must_use]
-pub fn size(bytes: u64) -> String {
-    const MB: u64 = 1 << 20;
-    const GB: u64 = 1 << 30;
-    match bytes {
-        0 => "nothing".to_string(),
-        _ if bytes < GB => format!("{} MB", bytes.div_ceil(MB)),
-        _ if bytes < 10 * GB => {
-            let tenths = (bytes * 10 + GB / 2) / GB;
-            format!("{}.{} GB", tenths / 10, tenths % 10)
-        }
-        _ => format!("{} GB", bytes / GB),
-    }
+/// `bytes` as a person reads a size, or that there are none.
+fn size(bytes: u64) -> String {
+    if bytes == 0 { "nothing".to_string() } else { size_in_words(bytes) }
 }
 
 /// Rust: rustup, and the nightly `nightly` the SDK was built with, if the
@@ -363,48 +354,6 @@ pub fn sdk(number: &str, found: &Sdk) -> Row {
     }
 }
 
-/// Where a system keeps QEMU when it is not on the path, and its UEFI
-/// firmware.
-fn qemu_places(computer: &dyn Computer) -> (Vec<String>, Vec<String>) {
-    let owned = |paths: &[&str]| paths.iter().map(ToString::to_string).collect::<Vec<_>>();
-    match computer.system() {
-        System::Windows => {
-            let files = computer.variable("ProgramFiles").unwrap_or_default();
-            (
-                vec![format!(r"{files}\qemu\qemu-system-x86_64.exe")],
-                vec![format!(r"{files}\qemu\share\edk2-x86_64-code.fd")],
-            )
-        }
-        System::MacOs => (
-            owned(&["/opt/homebrew/bin/qemu-system-x86_64", "/usr/local/bin/qemu-system-x86_64"]),
-            owned(&[
-                "/opt/homebrew/share/qemu/edk2-x86_64-code.fd",
-                "/usr/local/share/qemu/edk2-x86_64-code.fd",
-            ]),
-        ),
-        System::Linux | System::Dukovo => (
-            owned(&["/usr/libexec/qemu-kvm"]),
-            owned(&[
-                // Debian and Ubuntu.
-                "/usr/share/OVMF/OVMF_CODE_4M.fd",
-                "/usr/share/OVMF/OVMF_CODE.fd",
-                "/usr/share/ovmf/OVMF.fd",
-                // Fedora.
-                "/usr/share/edk2/ovmf/OVMF_CODE.fd",
-                // Arch.
-                "/usr/share/edk2/x64/OVMF_CODE.4m.fd",
-                "/usr/share/edk2-ovmf/x64/OVMF_CODE.fd",
-                // openSUSE.
-                "/usr/share/qemu/ovmf-x86_64-code.bin",
-                "/usr/share/qemu/ovmf-x86_64-4m-code.bin",
-            ]),
-        ),
-    }
-}
-
-/// The oldest QEMU the test machine runs on.
-const QEMU_OLDEST: u32 = 9;
-
 /// QEMU, which runs the test machine, and its firmware.
 #[must_use]
 pub fn qemu(computer: &dyn Computer) -> Row {
@@ -416,11 +365,24 @@ pub fn qemu(computer: &dyn Computer) -> Row {
             |manager| manager.install(manager.qemu()),
         )
     };
-    let (programs, firmware) = qemu_places(computer);
-    let said = std::iter::once("qemu-system-x86_64")
-        .chain(programs.iter().map(String::as_str))
-        .find_map(|program| computer.run(program, &["--version"]));
-    let Some(said) = said else {
+    let system = match computer.system() {
+        System::Windows => "windows",
+        System::MacOs => "macos",
+        System::Linux => "linux",
+        System::Dukovo => "radix",
+    };
+    let folders = qemu::search_folders(system, &|name| computer.variable(name).map(Into::into));
+    let places = qemu::places(system, &folders);
+    let run = |program: &Path| computer.run(program.to_str()?, &["--version"]);
+    let bare = Path::new("qemu-system-x86_64");
+    let found = run(bare)
+        .map(|said| {
+            // The one on the path, whose folder says where its firmware is.
+            let there = |place: &&PathBuf| place.to_str().is_some_and(|p| computer.exists(p));
+            (places.iter().find(there).map_or(bare, PathBuf::as_path), said)
+        })
+        .or_else(|| places.iter().find_map(|place| Some((place.as_path(), run(place)?))));
+    let Some((program, said)) = found else {
         return row(State::Missing, name, "needed by `dukovo run`", Some(install()));
     };
     // `QEMU emulator version 9.2.0 (...)`.
@@ -429,12 +391,13 @@ pub fn qemu(computer: &dyn Computer) -> Row {
         .and_then(|(_, rest)| rest.split_whitespace().next())
         .unwrap_or_default();
     let major: u32 = version.split('.').next().and_then(|part| part.parse().ok()).unwrap_or(0);
-    if major < QEMU_OLDEST {
+    if major < qemu::OLDEST {
         let fix = manager.map_or_else(install, |manager| manager.upgrade(manager.qemu()[0]));
-        let text = format!("QEMU {version}, and {QEMU_OLDEST} or later is needed");
+        let text = format!("QEMU {version}, and {} or later is needed", qemu::OLDEST);
         return row(State::Old, name, text, Some(fix));
     }
-    if !firmware.iter().any(|path| computer.exists(path)) {
+    let there = |path: &Path| path.to_str().is_some_and(|path| computer.exists(path));
+    if qemu::firmware(system, program, &there).is_err() {
         let text = format!("QEMU {version}, without its UEFI firmware");
         return row(State::Missing, name, text, Some(install()));
     }

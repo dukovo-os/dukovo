@@ -1,0 +1,116 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+use dkv::minisign::SecretKey;
+use dkv::zip;
+
+use super::*;
+use crate::home::Home;
+use crate::outside::Scratch;
+use crate::say::{Form, Say};
+
+fn env(folder: &Scratch) -> Env {
+    Env {
+        say: Say::uncolored(Form::Quiet),
+        home: Home::in_folder(&folder.0.join("home")),
+        here: folder.0.clone(),
+        package: None,
+    }
+}
+
+fn manifest() -> String {
+    manifest::bundle::template("org.example.counter", "Counter", "Example", "MIT")
+}
+
+/// A package of a program, signed with `secret`.
+fn signed_package(folder: &Scratch, secret: &SecretKey) -> PathBuf {
+    folder.write("bundle/manifest.json", &manifest());
+    folder.write("bundle/bin/counter", "#!/bin/sh\n");
+    let bundle = folder.0.join("bundle");
+    crate::pack::sign(&bundle, secret, 0).unwrap();
+    let path = folder.0.join("counter.dkv");
+    signed::pack_by_content(&bundle, File::create(&path).unwrap()).unwrap();
+    path
+}
+
+/// The same, with no signature.
+fn unsigned_package(folder: &Scratch) -> PathBuf {
+    let path = folder.0.join("unsigned.dkv");
+    let mut writer = zip::Writer::new(File::create(&path).unwrap());
+    let manifest = manifest();
+    for (name, data) in [("manifest.json", manifest.as_str()), ("bin/counter", "#!/bin/sh\n")] {
+        let input = zip::Input { path: name, executable: false, data: data.as_bytes() };
+        writer.add(&input).unwrap();
+    }
+    writer.finish().unwrap();
+    path
+}
+
+#[test]
+fn a_package_is_unpacked_with_the_key_that_signed_it() {
+    let folder = Scratch::new("package-signed");
+    let env = env(&folder);
+    let other = SecretKey::generate(&[7; 40]).unwrap();
+    let file = signed_package(&folder, &other);
+    let key = key::get(&env).unwrap();
+    let package = Package::unpack(&env, &key, &file).unwrap();
+    assert_eq!(package.signer, Some(other.public().encoded()));
+    assert_eq!((package.id.as_str(), package.name.as_str()), ("org.example.counter", "Counter"));
+    assert!(package.folder.starts_with(env.home.data()));
+    assert_eq!(fs::read_to_string(package.folder.join("bin/counter")).unwrap(), "#!/bin/sh\n");
+    // A second run of it begins from an empty folder.
+    fs::write(package.folder.join("left"), "over").unwrap();
+    let again = Package::unpack(&env, &key, &file).unwrap();
+    assert!(!again.folder.join("left").exists());
+}
+
+#[test]
+fn a_package_that_nobody_signed_is_unpacked_and_said_to_be_so() {
+    let folder = Scratch::new("package-unsigned");
+    let env = env(&folder);
+    let file = unsigned_package(&folder);
+    let key = key::get(&env).unwrap();
+    let package = Package::unpack(&env, &key, &file).unwrap();
+    assert_eq!(package.signer, None);
+    let checked = signed::check_folder(&package.folder).unwrap();
+    assert_eq!(checked.key, key.public);
+    let left: Vec<_> = fs::read_dir(env.home.data().join("run"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(left, ["org.example.counter"], "the signed copy is removed");
+}
+
+#[test]
+fn a_file_that_is_no_package_is_refused_by_its_name() {
+    let folder = Scratch::new("package-broken");
+    let env = env(&folder);
+    folder.write("a.dkv", "not a zip file");
+    let key = key::get(&env).unwrap();
+    let error = Package::unpack(&env, &key, &folder.0.join("a.dkv")).unwrap_err();
+    assert!(error.message.contains("a.dkv cannot be run: "), "{error}");
+}
+
+#[test]
+fn whose_signature_it_is_is_said_in_words() {
+    assert_eq!(signer_words(None, "RWme"), "signed by nobody");
+    assert_eq!(signer_words(Some("RWme"), "RWme"), "signed with your key");
+    assert_eq!(signer_words(Some("RWother"), "RWme"), "signed by key RWother");
+}
+
+#[cfg(unix)]
+#[test]
+fn what_dukovo_unpacks_by_itself_keeps_what_may_be_run() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let folder = Scratch::new("package-own");
+    let secret = SecretKey::generate(&[7; 40]).unwrap();
+    let source = File::open(signed_package(&folder, &secret)).unwrap();
+    let out = folder.0.join("out");
+    fs::create_dir(&out).unwrap();
+    signed::unpack(&source, Some(&mut OwnFolder(&out))).unwrap();
+    signed::check_folder(&out).unwrap();
+    let mode = |name: &str| fs::metadata(out.join(name)).unwrap().permissions().mode() & 0o111;
+    assert_ne!(mode("bin/counter"), 0);
+    assert_eq!(mode("manifest.json"), 0);
+}

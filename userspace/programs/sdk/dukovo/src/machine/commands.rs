@@ -20,9 +20,9 @@ use crate::machine::snapshot::{self, Files, State};
 use crate::machine::ssh::Target;
 use crate::machine::{
     Machine, Reached, Wanted, check_name, check_release, check_sdk, connect, developer_key,
-    files_of, quoted, reach, release_of, size_text, terminal,
+    files_of, quoted, reach, release_of, terminal,
 };
-use crate::say::{Say, Tone};
+use crate::say::{Say, Tone, size_in_words};
 use crate::work;
 
 /// How often a machine's keeper looks.
@@ -120,16 +120,6 @@ fn sdk_at_hand(env: &Env, given: &Given) -> Result<String> {
 
 /// The machine a command is about.
 fn wanted(env: &Env, given: &Given) -> Result<Wanted> {
-    let number = |name: &str, least: u32, most: u32| {
-        given
-            .value(name)
-            .map(|text| {
-                text.parse().ok().filter(|n| (least..=most).contains(n)).ok_or_else(|| {
-                    Error::new(format!("--{name} is a number from {least} to {most}, not `{text}`"))
-                })
-            })
-            .transpose()
-    };
     if let [first, ..] = given.operands.as_slice() {
         return Err(Error::new(format!("`{first}` is one word too many"))
             .hint("`--name NAME` says which machine."));
@@ -142,8 +132,8 @@ fn wanted(env: &Env, given: &Given) -> Result<Wanted> {
         name,
         sdk: sdk_at_hand(env, given)?,
         headless: given.has("headless"),
-        memory: number("memory", 512, 262_144)?,
-        cpus: number("cpus", 1, 64)?,
+        memory: super::memory_asked(given)?,
+        cpus: super::cpus_asked(given)?,
     })
 }
 
@@ -193,7 +183,7 @@ fn reset(env: &Env, given: &Given) -> Result<()> {
     env.say.news(
         Tone::Good,
         "reset",
-        &format!("{}: {} given back", called(&wanted), size_text(freed)),
+        &format!("{}: {} given back", called(&wanted), size_in_words(freed)),
         &[("sdk", json!(wanted.sdk)), ("bytes", json!(freed))],
     );
     Ok(())
@@ -336,7 +326,7 @@ fn remove(env: &Env, given: &Given) -> Result<()> {
     env.say.news(
         Tone::Good,
         "removed",
-        &format!("the test machine {name}: {} given back", size_text(freed)),
+        &format!("the test machine {name}: {} given back", size_in_words(freed)),
         &[("name", json!(name)), ("bytes", json!(freed))],
     );
     Ok(())
@@ -379,7 +369,7 @@ fn list(env: &Env, given: &Given) -> Result<()> {
             "  {:<26}{:<10}{}",
             format!("test machine {folder}"),
             state,
-            size_text(size)
+            size_in_words(size)
         ));
         env.say.object(&json!({
             "kind": "machine", "name": folder, "test": true, "state": state, "bytes": size,

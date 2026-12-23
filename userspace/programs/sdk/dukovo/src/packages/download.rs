@@ -12,10 +12,10 @@ use std::time::Duration;
 
 use app_build::{Context, Error, Result};
 use sha2::{Digest, Sha256};
+
+use crate::hash::hex;
 use tuf::Url;
 use tuf::fetch;
-
-use super::store::hex;
 
 /// How often in a row a fetch that brings nothing is tried again.
 const TRIES: u32 = 4;

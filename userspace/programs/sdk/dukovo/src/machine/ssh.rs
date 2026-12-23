@@ -13,6 +13,7 @@ use std::borrow::Cow;
 use std::ffi::OsString;
 use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
@@ -229,6 +230,8 @@ pub struct Client {
     handle: Handle<Offered>,
     /// What the machine is called in errors.
     name: String,
+    /// Whether the last command was told to end.
+    stopped: AtomicBool,
 }
 
 impl Client {
@@ -273,7 +276,7 @@ impl Client {
         let key = key.ok_or_else(|| Error::new("the server showed no key"))?;
         check_host_key(target, host_key, &key, ask)?;
         runtime.block_on(sign_in(&mut handle, target, login, ask))?;
-        Ok(Client { runtime, handle, name: target.address() })
+        Ok(Client { runtime, handle, name: target.address(), stopped: AtomicBool::new(false) })
     }
 
     /// Runs `future` on the connection's runtime.
@@ -373,6 +376,7 @@ impl Client {
         hear: &mut dyn FnMut(Stream, &[u8]),
         stop: &mut mpsc::Receiver<()>,
     ) -> Result<i32> {
+        self.stopped.store(false, Ordering::Relaxed);
         self.block_on(async {
             let mut channel = self.channel().await?;
             channel.exec(true, quoted(words)).await.context(|| self.lost())?;
@@ -404,6 +408,7 @@ impl Client {
                         if told.is_some() {
                             break;
                         }
+                        self.stopped.store(true, Ordering::Relaxed);
                         told = Some(tokio::time::Instant::now());
                         // A channel that is gone ends the loop by itself.
                         let _ = channel.signal(Sig::TERM).await;
@@ -422,6 +427,12 @@ impl Client {
             }
             code.ok_or_else(|| Error::new(self.lost()))
         })
+    }
+
+    /// Whether the last [`Client::run_until`] was told to end.
+    #[must_use]
+    pub fn stopped(&self) -> bool {
+        self.stopped.load(Ordering::Relaxed)
     }
 
     /// [`Client::run_until`], with Ctrl+C here as what stops it.
@@ -443,7 +454,7 @@ static HEARING: OnceLock<()> = OnceLock::new();
 /// Hears Ctrl+C from here on: what it gives receives one `()` for each
 /// while it is kept. Once it is dropped, Ctrl+C ends `dukovo`, as it does
 /// before the first call.
-fn ctrl_c() -> mpsc::Receiver<()> {
+pub(super) fn ctrl_c() -> mpsc::Receiver<()> {
     let (sender, receiver) = mpsc::channel(2);
     *STOPPING.lock().unwrap_or_else(PoisonError::into_inner) = Some(sender);
     HEARING.get_or_init(|| {

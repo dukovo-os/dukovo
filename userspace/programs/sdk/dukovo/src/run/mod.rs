@@ -1,0 +1,520 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! `dukovo run`: the app on a Dukovo, from its folder (design 6, ADR 1244).
+//!
+//! The app is built and its bundle folder made and signed with the
+//! developer key, the folder is sent to the machine, and `bundle develop`
+//! runs it there, writing news that [`log`] shows. The test machine is
+//! started while Cargo builds. [`package`] does the same with a `.dkv` file
+//! of somebody else.
+//!
+//! When a run stops short, the last line it wrote says which step it was:
+//! `built`, `started` (the machine), `running` (the app). What `bundle
+//! develop` says on its standard error comes through as it is, and a bad
+//! end leaves a report in `target/dukovo/`.
+
+mod advice;
+mod frames;
+mod log;
+mod package;
+mod report;
+
+use std::path::{Path, PathBuf};
+
+use app_build::bundle::{Bundle, Kind};
+use app_build::cargo::Profile;
+use app_build::{Context, Error, Result};
+use serde_json::json;
+
+use crate::Env;
+use crate::advice::Advice;
+use crate::check;
+use crate::cli::{Command, Given, Group, flag};
+use crate::key;
+use crate::machine::{self, Machine, Wanted};
+use crate::pack::{self, For, Staged};
+use crate::packages::{self, Part};
+use crate::permissions::{self, Asked};
+use crate::say::{self, Tone};
+use crate::times;
+use crate::work;
+
+use self::log::{Log, Outcome, Shown};
+
+/// The folder of apps below the person's home on the machine. An app keeps
+/// its folder, so that the next run sends only what changed.
+const THERE: &str = ".cache/dukovo";
+/// The files one run can hand to the app: more is a mistake in a script.
+const OPEN_MOST: usize = 32;
+/// The options that only a test machine can do.
+const TEST_MACHINE_ONLY: [&str; 5] = ["release-id", "headless", "name", "memory", "cpus"];
+
+/// `dukovo run`.
+pub const RUN: Command = Command {
+    name: "run",
+    group: Some(Group::Write),
+    operands: "[FILE.dkv]",
+    brief: "run it on a Dukovo",
+    help: "Builds the app, runs it from its folder on the test machine and shows what it\n\
+           writes. What follows -- is given to the app. Ctrl+C stops it. With FILE.dkv,\n\
+           runs that package instead, signed with your key.",
+    flags: &[
+        flag("on", Some("MACHINE"), "a computer `machine add` kept, or another test machine"),
+        flag("here", None, "run it on this computer, which is a Dukovo"),
+        flag("fresh", None, "empty the app's data first"),
+        flag("open", Some("FILE"), "open the file with the app; may be given again"),
+        flag("release-id", None, "run under its own ID, without .dev (test machine only)"),
+        flag("headless", None, "show no window of the test machine"),
+        flag("name", Some("NAME"), "a test machine of that name"),
+        flag("memory", Some("MB"), "the test machine's memory"),
+        flag("cpus", Some("N"), "the test machine's processors"),
+    ],
+    words: &[],
+    run: Some(run),
+};
+
+/// Where an app is run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Where {
+    /// On this computer, which is a Dukovo.
+    Here,
+    /// On a computer `dukovo machine add` kept.
+    Computer(Wanted),
+    /// On a test machine.
+    TestMachine(Wanted),
+}
+
+impl Where {
+    /// The place the options name, for an app of the SDK `sdk`, on a
+    /// computer that runs `system`.
+    fn of(env: &Env, given: &Given, sdk: &str, system: &str) -> Result<Where> {
+        let (here, on) = (given.has("here"), given.value("on"));
+        if here && on.is_some() {
+            return Err(Error::new("--here and --on name two places; give one of them"));
+        }
+        let wanted = |name: Option<&str>| -> Result<Wanted> {
+            Ok(Wanted {
+                name: name.map(String::from),
+                sdk: sdk.to_string(),
+                headless: given.has("headless"),
+                memory: machine::memory_asked(given)?,
+                cpus: machine::cpus_asked(given)?,
+            })
+        };
+        let place = match on {
+            _ if here || (system == "radix" && on.is_none()) => Where::Here,
+            Some(name) if machine::is_computer(&env.home, name)? => {
+                Where::Computer(wanted(Some(name))?)
+            }
+            Some(name) if machine::has_test_machine(&env.home, sdk, name) => {
+                if given.value("name").is_some_and(|other| other != name) {
+                    return Err(Error::new("--on and --name name two test machines"));
+                }
+                Where::TestMachine(wanted(Some(name))?)
+            }
+            Some(name) => {
+                return Err(Error::new(format!("there is no machine `{name}`")).hint(
+                    "`dukovo machine list` shows them, and `dukovo machine add USER@HOST` keeps \
+                     a computer.",
+                ));
+            }
+            None => Where::TestMachine(wanted(given.value("name"))?),
+        };
+        if !matches!(place, Where::TestMachine(_))
+            && let Some(flag) = TEST_MACHINE_ONLY.iter().find(|flag| given.has(flag))
+        {
+            return Err(Error::new(format!("--{flag} works on the test machine only")));
+        }
+        Ok(place)
+    }
+
+    /// What it is called in a question, before it is open.
+    fn name(&self) -> String {
+        match self {
+            Where::Here => "this computer".to_string(),
+            Where::Computer(wanted) => wanted.name.clone().unwrap_or_default(),
+            Where::TestMachine(wanted) => match &wanted.name {
+                None => "the test machine".to_string(),
+                Some(name) => format!("the test machine {name}"),
+            },
+        }
+    }
+
+    /// The parts of the SDK that running there takes.
+    fn parts(&self, kind: Kind) -> Vec<Part> {
+        let mut parts = Vec::new();
+        if kind != Kind::Files {
+            parts.push(Part::Rust);
+        }
+        if matches!(self, Where::TestMachine(_)) {
+            parts.push(Part::Machine);
+        }
+        parts
+    }
+
+    /// The machine there, started and signed in to.
+    fn open(&self, env: &Env, sdk: &str) -> Result<Box<dyn Machine>> {
+        match self {
+            Where::Here => machine::here(sdk),
+            Where::Computer(wanted) | Where::TestMachine(wanted) => machine::open(env, wanted),
+        }
+    }
+}
+
+/// An app that is ready to be run from its bundle folder.
+#[derive(Debug)]
+struct App<'a> {
+    /// The bundle's folder, which is signed.
+    folder: &'a Path,
+    id: String,
+    name: String,
+    version: String,
+    sdk: String,
+    kind: Kind,
+    /// The program that was built here, with the lines of its code.
+    program: Option<&'a Path>,
+    /// Cargo's target folder of the app, or one that stands for it: advice
+    /// and reports are kept in its `dukovo` folder.
+    target: PathBuf,
+    /// What it asks for. None where its `bundle.toml` is not at hand, and
+    /// then there is no advice to give.
+    asked: Option<Vec<Asked>>,
+}
+
+impl App<'_> {
+    /// The folder of what `dukovo` keeps about the app.
+    fn keep(&self) -> PathBuf {
+        self.target.join("dukovo")
+    }
+}
+
+/// What the line asks of `bundle develop`.
+#[derive(Debug, Default)]
+struct Options<'a> {
+    fresh: bool,
+    release_id: bool,
+    /// The files to open with the app, on this computer.
+    open: Vec<PathBuf>,
+    /// The words for the app.
+    words: &'a [String],
+}
+
+impl<'a> Options<'a> {
+    fn of(env: &Env, given: &'a Given) -> Result<Options<'a>> {
+        let open: Vec<PathBuf> =
+            given.values("open").iter().map(|file| env.here.join(file)).collect();
+        if open.len() > OPEN_MOST {
+            return Err(Error::new(format!("--open is given at most {OPEN_MOST} times")));
+        }
+        Ok(Options {
+            fresh: given.has("fresh"),
+            release_id: given.has("release-id"),
+            open,
+            words: &given.rest,
+        })
+    }
+}
+
+fn run(env: &Env, given: &Given) -> Result<()> {
+    if let Some(code) = drive(env, given)? {
+        // Everything the run held, the machine among it, is let go by now.
+        std::process::exit(i32::from(code));
+    }
+    Ok(())
+}
+
+/// Runs what the line names, and gives the exit code the command has when
+/// that is not 0.
+fn drive(env: &Env, given: &Given) -> Result<Option<u8>> {
+    match given.operands.as_slice() {
+        [] => project(env, given),
+        [file] if Path::new(file).extension().is_some_and(|e| e == dkv::EXTENSION) => {
+            package::run(env, given, &env.here.join(file))
+        }
+        [word] => Err(Error::new(format!("`{word}` is not a .{} file", dkv::EXTENSION))
+            .hint(format!("`dukovo run -- {word}` gives the word to the app."))),
+        [_, more, ..] => Err(Error::new(format!("`{more}` is one word too many"))),
+    }
+}
+
+/// Runs the app of the project at hand.
+fn project(env: &Env, given: &Given) -> Result<Option<u8>> {
+    let folder = work::app_folder(env)?;
+    let bundle = Bundle::read(&folder)?;
+    if bundle.kind == Kind::Files {
+        return Err(Error::new("a bundle of files has nothing to run")
+            .hint("`dukovo pack` puts the files in a .dkv file."));
+    }
+    let place = Where::of(env, given, &bundle.sdk, std::env::consts::OS)?;
+    // A mistake in the project is said before anything is fetched or
+    // started.
+    pack::stop_on_errors(env, &check::of_project(&folder)?.findings, For::Run)?;
+    let options = Options::of(env, given)?;
+    // Both are needed before the two threads start, which then ask nothing
+    // and make nothing twice.
+    let key = key::get(env)?;
+    packages::need(env, &bundle.sdk, &place.parts(bundle.kind))?;
+    let (machine, staged) = build_and_open(env, &place, &bundle.sdk)?;
+    pack::sign(&staged.folder, key.secret(), times::now())?;
+    let asked = permissions::asked(&permissions::read_bundle(&folder)?);
+    let app = app_of(&staged, &bundle, asked)?;
+    develop(env, machine.as_ref(), &app, &options)
+}
+
+/// The app `staged` is, with what it asks for.
+fn app_of<'a>(staged: &'a Staged, bundle: &Bundle, asked: Vec<Asked>) -> Result<App<'a>> {
+    let target = staged.builds.parent().unwrap_or(&staged.builds).to_path_buf();
+    Ok(App {
+        folder: &staged.folder,
+        id: bundle.id.clone(),
+        name: bundle.name.clone(),
+        version: staged.project.version()?.to_string(),
+        sdk: bundle.sdk.clone(),
+        kind: bundle.kind,
+        program: staged.program.as_deref(),
+        target,
+        asked: Some(asked),
+    })
+}
+
+/// Builds the app and opens the machine. A test machine starts while Cargo
+/// builds, and what it says waits until the build has said its own.
+fn build_and_open(env: &Env, place: &Where, sdk: &str) -> Result<(Box<dyn Machine>, Staged)> {
+    let build = || pack::stage_app(env, Profile::Run, For::Run);
+    if *place == Where::Here {
+        // A computer that is no Dukovo is said before the build, not after.
+        let machine = place.open(env, sdk)?;
+        return Ok((machine, build()?));
+    }
+    if !matches!(place, Where::TestMachine(_)) {
+        // Signing in to a computer may ask for a passphrase, which must not
+        // be typed over Cargo's lines.
+        let staged = build()?;
+        return Ok((place.open(env, sdk)?, staged));
+    }
+    std::thread::scope(|scope| {
+        let starting = scope.spawn(|| say::hold(|| place.open(env, sdk)));
+        let staged = build();
+        if staged.is_ok() && !starting.is_finished() {
+            env.say.news(Tone::Faint, "waiting", "for the test machine", &[]);
+        }
+        let (machine, said) = starting.join().unwrap_or_else(|why| std::panic::resume_unwind(why));
+        say::release(&said);
+        let staged = staged?;
+        Ok((machine?, staged))
+    })
+}
+
+/// Sends the app to `machine`, runs it there until it ends, and says what
+/// the run showed.
+fn develop(
+    env: &Env,
+    machine: &dyn Machine,
+    app: &App<'_>,
+    options: &Options<'_>,
+) -> Result<Option<u8>> {
+    let there = format!("{THERE}/{}", app.id);
+    machine.send(app.folder, &there)?;
+    let mut words: Vec<String> = ["bundle", "develop", &there, "--news"].map(String::from).to_vec();
+    if options.fresh {
+        words.push("--fresh".into());
+    }
+    for file in send_files(machine, app, &there, &options.open)? {
+        words.extend(["--open".into(), file]);
+    }
+    if options.release_id {
+        words.push("--release-id".into());
+    }
+    if !options.words.is_empty() {
+        words.push("--".into());
+        words.extend_from_slice(options.words);
+    }
+
+    let turn = Turn::take(&app.keep(), machine.name())?;
+    let before = Advice::read(Path::new("."), Some(&app.target)).unwrap_or_else(|why| {
+        env.say.news(Tone::Notice, "advice", &why.message, &[]);
+        None
+    });
+    let command = app.kind == Kind::Command;
+    let shown = Shown { machine: machine.name(), command, program: app.program };
+    let mut log = Log::new(env.say, shown, before.unwrap_or_default());
+    let code = machine.run(&words, &mut |stream, bytes| log.hear(stream, bytes))?;
+    let outcome = log.finish();
+
+    let stopped = machine.interrupted();
+    if !outcome.started && !stopped && code != 0 {
+        return Err(Error::new(format!("the app did not start on {}", machine.name())));
+    }
+    advise(env, app, &outcome)?;
+    if stopped {
+        return Ok(None);
+    }
+    let ended = outcome.end.as_ref();
+    let code = ended.map_or(code, |end| end.code);
+    let why = ended.and_then(|end| end.why.as_deref());
+    // A run that was replaced ends by a signal, which says nothing is wrong
+    // with the app.
+    if why.is_none() && turn.was_taken() {
+        env.say.news(
+            Tone::Notice,
+            "ended",
+            "another `dukovo run` of this app started it again",
+            &[],
+        );
+        return Ok(None);
+    }
+    // A command says by its code what it found, which is no bad end.
+    if why.is_some() || (code != 0 && !(command && ended.is_some())) {
+        say_bad_end(env, machine.name(), app, &outcome, code)?;
+        return Ok(Some(exit_code(command && !options.words.is_empty(), code)));
+    }
+    let own = command && !options.words.is_empty() && code != 0;
+    Ok(own.then(|| exit_code(true, code)))
+}
+
+/// The exit code of `run` after the app ended with `code`: 1, or the code of
+/// a command that was given words, which a script reads.
+fn exit_code(own: bool, code: i32) -> u8 {
+    match u8::try_from(code) {
+        Ok(code) if own && code != 0 => code,
+        _ => 1,
+    }
+}
+
+/// Copies the files of `--open` to a folder of their own on the machine and
+/// gives their paths there.
+fn send_files(
+    machine: &dyn Machine,
+    app: &App<'_>,
+    there: &str,
+    files: &[PathBuf],
+) -> Result<Vec<String>> {
+    if files.is_empty() {
+        return Ok(Vec::new());
+    }
+    let folder = app.keep().join("open");
+    if folder.exists() {
+        std::fs::remove_dir_all(&folder).context(|| format!("emptying {}", folder.display()))?;
+    }
+    std::fs::create_dir_all(&folder).context(|| format!("making {}", folder.display()))?;
+    let mut names = Vec::new();
+    for file in files {
+        let name = file.file_name().and_then(|name| name.to_str());
+        let name = name.filter(|_| file.is_file()).ok_or_else(|| {
+            Error::new(format!("{} is not a file that can be opened", file.display()))
+        })?;
+        if names.iter().any(|other| other == name) {
+            return Err(Error::new(format!("--open has two files called {name}")));
+        }
+        let copy = folder.join(name);
+        std::fs::copy(file, &copy).context(|| format!("copying {}", file.display()))?;
+        names.push(name.to_string());
+    }
+    let open = format!("{there}-open");
+    machine.send(&folder, &open)?;
+    Ok(names.iter().map(|name| format!("{open}/{name}")).collect())
+}
+
+/// The latest run of an app on a machine, which this computer keeps so that
+/// a run can tell that a later one took its place.
+struct Turn {
+    path: PathBuf,
+    mine: String,
+}
+
+impl Turn {
+    fn take(keep: &Path, machine: &str) -> Result<Turn> {
+        let plain = |c: char| if c.is_ascii_alphanumeric() || c == '.' { c } else { '-' };
+        let machine: String = machine.chars().map(plain).collect();
+        std::fs::create_dir_all(keep).context(|| format!("making {}", keep.display()))?;
+        let path = keep.join(format!("latest-run-{machine}"));
+        let since = std::time::UNIX_EPOCH.elapsed().unwrap_or_default();
+        let mine = format!("{}-{}", std::process::id(), since.as_nanos());
+        std::fs::write(&path, &mine).context(|| format!("writing {}", path.display()))?;
+        Ok(Turn { path, mine })
+    }
+
+    fn was_taken(&self) -> bool {
+        std::fs::read_to_string(&self.path).is_ok_and(|latest| latest != self.mine)
+    }
+}
+
+/// Keeps what the run showed of the app's permissions, and says it.
+fn advise(env: &Env, app: &App<'_>, outcome: &Outcome) -> Result<()> {
+    let Some(asked) = &app.asked else { return Ok(()) };
+    let advice = &outcome.advice;
+    // A run that neither ended nor was refused anything shows nothing.
+    if outcome.end.is_none() && advice.refusals.is_empty() {
+        return Ok(());
+    }
+    let path = crate::advice::file(&app.target);
+    let text = serde_json::to_string(advice).context(|| "writing the advice".to_string())?;
+    crate::outside::replace(&path, text.as_bytes())?;
+    permissions::report_advice(env.say, &app.name, asked, advice);
+    Ok(())
+}
+
+/// Says that the app ended badly and where, and keeps the report.
+fn say_bad_end(
+    env: &Env,
+    machine: &str,
+    app: &App<'_>,
+    outcome: &Outcome,
+    code: i32,
+) -> Result<()> {
+    let end = outcome.end.as_ref();
+    let why = end.and_then(|end| end.why.as_deref());
+    let places: Vec<String> = match (app.program, end) {
+        (Some(program), Some(end)) => frames::own(program, &end.frames)
+            .into_iter()
+            .map(|place| format!("{}:{}", place.file, place.line))
+            .collect(),
+        _ => Vec::new(),
+    };
+    let mut lines = why.unwrap_or_default().lines();
+    let first = lines.next().map_or_else(String::new, |line| format!(": {line}"));
+    let text = format!("{} {} with code {code}{first}", app.name, app.version);
+    env.say.news(
+        Tone::Bad,
+        "ended",
+        &text,
+        &[("code", json!(code)), ("why", json!(why)), ("places", json!(places))],
+    );
+    for line in lines {
+        env.say.lines(&format!("         {line}"));
+    }
+    for place in &places {
+        env.say.lines(&format!("         {}", env.say.tone(Tone::Place, place)));
+    }
+
+    let now = times::now();
+    let mut report = format!(
+        "{} {} ({}) on {machine}, SDK {}\n{}\n{text}\n",
+        app.name,
+        app.version,
+        app.id,
+        app.sdk,
+        times::rfc3339(now),
+    );
+    if let Some(why) = why {
+        report.push_str(&format!("\n{why}\n"));
+    }
+    if !places.is_empty() {
+        report.push_str("\nIn the app's code:\n");
+        report.extend(places.iter().map(|place| format!("  {place}\n")));
+    }
+    report.push_str("\nThe end of the run:\n");
+    report.extend(outcome.log.iter().map(|line| format!("  {line}\n")));
+    let path = report::write(&app.keep(), &times::stamp(now), &report)?;
+    env.say.news(
+        Tone::Place,
+        "report",
+        &crate::say::shown_path(&path, std::env::home_dir().as_deref()),
+        &[("file", json!(path.display().to_string()))],
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

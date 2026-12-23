@@ -20,6 +20,7 @@ mod commands;
 mod common;
 mod facts;
 mod fluent;
+mod machine_test;
 mod queries;
 mod reason;
 mod settings;
@@ -105,6 +106,14 @@ pub fn queries(attr: TokenStream, item: TokenStream) -> TokenStream {
 #[proc_macro_attribute]
 pub fn prompts(attr: TokenStream, item: TokenStream) -> TokenStream {
     finish(queries::prompts(attr.into(), item.into()))
+}
+
+/// `#[dukui::test(machine)]` on a test that wants a real Dukovo: `cargo
+/// test` ignores it, and `dukovo test` runs it on a test machine, where its
+/// argument, a `dukui::testing::MachineApp`, drives the app.
+#[proc_macro_attribute]
+pub fn test(attr: TokenStream, item: TokenStream) -> TokenStream {
+    finish(machine_test::expand(attr.into(), item.into()))
 }
 
 /// `t!("message-id", name = value, ..)`: a translated message, checked

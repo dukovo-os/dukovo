@@ -109,6 +109,12 @@ impl Given {
         self.options.get(name)?.last().map(String::as_str)
     }
 
+    /// Every value the option `name` was given, in the order of the line.
+    #[must_use]
+    pub fn values(&self, name: &str) -> &[String] {
+        self.options.get(name).map_or(&[], Vec::as_slice)
+    }
+
     /// The one operand, called `what` in the message when it is missing
     /// or there are more.
     ///
@@ -323,6 +329,8 @@ mod tests {
         assert_eq!(names(&path), ["machine", "add"]);
         assert_eq!(given.operands, ["run"], "a word after a command's last is no command");
         assert_eq!(given.value("package"), Some("notes"));
+        let (_, given) = read(TABLE, &line("run --on a --on=b")).unwrap();
+        assert_eq!((given.values("on"), given.values("fresh")), (&line("a b")[..], &[][..]));
     }
 
     #[test]

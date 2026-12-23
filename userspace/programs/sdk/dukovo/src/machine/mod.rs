@@ -11,15 +11,16 @@
 
 pub mod commands;
 mod computers;
+mod here;
 mod list;
-mod qemu;
+pub mod qemu;
 mod qmp;
 mod sftp;
 mod snapshot;
 mod ssh;
 mod terminal;
 #[cfg(test)]
-mod testing;
+pub mod testing;
 
 use std::path::Path;
 use std::time::Duration;
@@ -27,13 +28,15 @@ use std::time::Duration;
 use app_build::{Context, Error, Result};
 
 use crate::Env;
+use crate::cli::Given;
 use crate::home::Home;
+use crate::key;
 use crate::machine::computers::Computers;
 use crate::machine::snapshot::{Files, InUse, Start, Tools};
 use crate::machine::ssh::{Client, HostKey, Login, Target};
 use crate::machine::terminal::Terminal;
 use crate::packages::{self, Part};
-use crate::say::Say;
+use crate::say::{Say, size_in_words};
 
 /// The file of the SDK's `machine` part that test machines boot from.
 const IMAGE: &str = "disk.qcow2";
@@ -61,7 +64,6 @@ pub struct Wanted {
 
 /// Which of a command's two outputs a piece of text is from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(dead_code, reason = "`dukovo run`, which is written beside this, reads it")]
 pub enum Stream {
     /// Standard output.
     Out,
@@ -70,13 +72,13 @@ pub enum Stream {
 }
 
 /// A machine that is on, and signed in to.
-#[allow(dead_code, reason = "`dukovo run`, which is written beside this, calls it")]
-pub trait Machine {
+pub trait Machine: Send {
     /// What it is called in news: `the test machine`, `alex@192.168.1.20`.
     fn name(&self) -> &str;
 
     /// Whether it is a test machine of this SDK, which may do what a
     /// person's computer may not.
+    #[cfg_attr(not(test), expect(dead_code, reason = "no command asks yet"))]
     fn is_test_machine(&self) -> bool;
 
     /// Makes the folder `to` there hold what `from` holds here, sending
@@ -97,6 +99,9 @@ pub trait Machine {
     /// If it cannot be started, or the machine is gone.
     fn run(&self, words: &[String], hear: &mut dyn FnMut(Stream, &[u8])) -> Result<i32>;
 
+    /// Whether Ctrl+C ended the last [`Self::run`].
+    fn interrupted(&self) -> bool;
+
     /// The file `path` there, of at most `most` bytes.
     ///
     /// # Errors
@@ -110,9 +115,109 @@ pub trait Machine {
 /// # Errors
 ///
 /// If there is none of that name, or it cannot be reached.
-#[allow(dead_code, reason = "`dukovo run`, which is written beside this, calls it")]
 pub fn open(env: &Env, wanted: &Wanted) -> Result<Box<dyn Machine>> {
     Ok(Box::new(reach(env, wanted)?))
+}
+
+/// The computer that `client` is signed in to, called `name`, for the tests
+/// of what runs on a machine.
+#[cfg(test)]
+pub fn stand_in(client: Client, name: &str) -> Box<dyn Machine> {
+    Box::new(Reached { client, name: name.to_string(), test: None })
+}
+
+/// This computer, which is a Dukovo, as a machine to run apps on.
+///
+/// # Errors
+///
+/// If it is no Dukovo as new as `sdk`.
+pub fn here(sdk: &str) -> Result<Box<dyn Machine>> {
+    let home = std::env::home_dir()
+        .ok_or_else(|| Error::new("this system does not say where your home folder is"))?;
+    let machine = here::Here::new(home);
+    let release = std::fs::read_to_string("/etc/os-release").unwrap_or_default();
+    check_release(&release, sdk, machine.name()).map_err(|error| {
+        if std::env::consts::OS == "radix" {
+            error
+        } else {
+            error.hint("`--here` runs on this computer, which must be a Dukovo.")
+        }
+    })?;
+    Ok(Box::new(machine))
+}
+
+/// Whether `name` is a computer `dukovo machine add` kept.
+///
+/// # Errors
+///
+/// If the list of computers cannot be read.
+pub fn is_computer(home: &Home, name: &str) -> Result<bool> {
+    Ok(Computers::read(home.config())?.find(name).is_some())
+}
+
+/// Whether there is a test machine of `sdk` called `name`.
+#[must_use]
+pub fn has_test_machine(home: &Home, sdk: &str, name: &str) -> bool {
+    files_of(home, sdk, Some(name)).folder.is_dir()
+}
+
+/// Stops the test machine `wanted` if it runs and no `dukovo` uses it, so
+/// that the next [`open`] takes it up from its snapshot as it was made.
+///
+/// # Errors
+///
+/// If another `dukovo` uses it, or it cannot be stopped.
+pub fn end_for_a_clean_start(home: &Home, wanted: &Wanted) -> Result<()> {
+    let files = files_of(home, &wanted.sdk, wanted.name.as_deref());
+    if files.in_use()? {
+        return Err(Error::new("the test machine is in use, and tests start it anew")
+            .hint("End the other `dukovo run` or `dukovo test` with Ctrl+C first."));
+    }
+    snapshot::stop(&files).map(drop)
+}
+
+/// The test machine whose folder is `folder`: the room it takes.
+#[must_use]
+pub fn room_of_test_machine(folder: &Path) -> u64 {
+    Files { folder: folder.to_path_buf() }.size()
+}
+
+/// Ends the test machine of the folder `folder` and removes it.
+///
+/// # Errors
+///
+/// If it cannot be stopped or removed.
+pub fn remove_test_machine(folder: &Path) -> Result<()> {
+    snapshot::remove(&Files { folder: folder.to_path_buf() }).map(drop)
+}
+
+/// The number `--memory` gives, in MiB.
+///
+/// # Errors
+///
+/// If it is not one a machine can have.
+pub fn memory_asked(given: &Given) -> Result<Option<u32>> {
+    number_asked(given, "memory", 512, 262_144)
+}
+
+/// The number `--cpus` gives.
+///
+/// # Errors
+///
+/// If it is not one a machine can have.
+pub fn cpus_asked(given: &Given) -> Result<Option<u32>> {
+    number_asked(given, "cpus", 1, 64)
+}
+
+fn number_asked(given: &Given, name: &str, least: u32, most: u32) -> Result<Option<u32>> {
+    given
+        .value(name)
+        .map(|text| {
+            text.parse().ok().filter(|number| (least..=most).contains(number)).ok_or_else(|| {
+                Error::new(format!("--{name} is a number from {least} to {most}, not `{text}`"))
+            })
+        })
+        .transpose()
 }
 
 /// A machine reached over SSH.
@@ -202,8 +307,7 @@ fn check_name(name: &str) -> Result<()> {
 
 /// That `sdk` is an SDK's number, which names a folder.
 fn check_sdk(sdk: &str) -> Result<()> {
-    let number = |part: &str| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit());
-    if sdk.len() <= 16 && sdk.split('.').all(number) {
+    if sdk.len() <= 16 && sdk.parse::<sdk_index::Number>().is_ok() {
         return Ok(());
     }
     Err(Error::new(format!("`{sdk}` is no SDK's number, which is as `1.1`")))
@@ -215,15 +319,9 @@ fn files_of(home: &Home, sdk: &str, name: Option<&str>) -> Files {
 }
 
 /// The public half of the developer key, which a machine takes to run apps
-/// signed with it.
+/// signed with it. The key is made if there is none yet.
 fn developer_key(env: &Env) -> Result<String> {
-    let path = env.home.config().join("developer.pub");
-    let text = std::fs::read_to_string(&path)
-        .map_err(|_| Error::new("there is no developer key yet").hint("`dukovo key` makes one."))?;
-    if text.len() > 4096 {
-        return Err(Error::new(format!("{} is no public key", path.display())));
-    }
-    Ok(text)
+    Ok(key::get(env)?.public.file())
 }
 
 /// That this system can run a test machine.
@@ -314,7 +412,7 @@ impl Reached {
         if room.is_some_and(|room| room < ROOM_LEAST) {
             return Error::new("the test machine's disk is full").hint(format!(
                 "`dukovo machine reset` gives back {}.",
-                size_text(files.disk_size())
+                size_in_words(files.disk_size())
             ));
         }
         why
@@ -337,6 +435,10 @@ impl Machine for Reached {
 
     fn run(&self, words: &[String], hear: &mut dyn FnMut(Stream, &[u8])) -> Result<i32> {
         self.client.run(words, hear)
+    }
+
+    fn interrupted(&self) -> bool {
+        self.client.stopped()
     }
 
     fn read(&self, path: &str, most: u64) -> Result<Vec<u8>> {
@@ -374,21 +476,6 @@ fn random<const N: usize>() -> Result<[u8; N]> {
     getrandom::fill(&mut bytes)
         .map_err(|why| Error::new(format!("cannot get random bytes: {why}")))?;
     Ok(bytes)
-}
-
-/// A size in words, `2.4 GB`.
-fn size_text(bytes: u64) -> String {
-    const UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
-    let mut size = bytes;
-    let mut unit = 0;
-    let mut tenths = 0;
-    while unit < UNITS.len() && (size >= 1000 || unit == 0) {
-        tenths = (size % 1000) / 100;
-        size /= 1000;
-        unit += 1;
-    }
-    let name = UNITS[unit.saturating_sub(1)];
-    if size < 10 && unit > 1 { format!("{size}.{tenths} {name}") } else { format!("{size} {name}") }
 }
 
 #[cfg(test)]
@@ -467,13 +554,13 @@ mod tests {
         std::fs::write(here.join("f"), "abc").unwrap();
         // The fake's guest is a server of its own process: a folder that
         // cannot be written to stands in its disk's way.
-        std::fs::create_dir_all(folder.path().join("guest/to/.dukovo-sent.dukovo-new")).unwrap();
+        std::fs::create_dir_all(folder.path().join("guest/to.dukovo-sent.dukovo-new")).unwrap();
         let error = machine.send(&here, "to").unwrap_err();
         assert!(error.message.starts_with("writing "), "{error}");
         fake.put("status", "io-error");
         let error = machine.send(&here, "to").unwrap_err();
         assert!(error.message.contains("this computer's disk is full"), "{error}");
-        assert!(error.hint.unwrap().contains("gives back 7 KB"));
+        assert!(error.hint.unwrap().contains("gives back 7 kB"));
         drop(machine);
         snapshot::stop(&files).unwrap();
     }
@@ -498,20 +585,6 @@ mod tests {
     }
 
     #[test]
-    fn a_size_is_said_in_words() {
-        for (bytes, said) in [
-            (0, "0 KB"),
-            (999, "0 KB"),
-            (52_000, "52 KB"),
-            (450_000_000, "450 MB"),
-            (2_400_000_000, "2.4 GB"),
-            (25_000_000_000, "25 GB"),
-        ] {
-            assert_eq!(size_text(bytes), said, "{bytes}");
-        }
-    }
-
-    #[test]
     fn there_is_no_test_machine_on_dukovo_and_no_window_without_a_display() {
         assert!(check_host("radix").unwrap_err().hint.unwrap().contains("--on NAME"));
         check_host("linux").unwrap();
@@ -530,5 +603,6 @@ mod tests {
             assert!(check_sdk(sdk).is_err(), "{sdk}");
         }
         check_sdk("1.10").unwrap();
+        check_sdk("1.2-beta.1").unwrap();
     }
 }

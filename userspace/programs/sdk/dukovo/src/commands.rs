@@ -12,7 +12,8 @@ use crate::cli::{Command, EVERYWHERE, Flag, Group};
 use crate::project::{init, new};
 use crate::say::{Say, Tone, printable, shown_path};
 use crate::{
-    check, completions, doctor, key, machine, outside, pack, packages, permissions, words, work,
+    check, completions, doctor, key, machine, outside, pack, packages, permissions, run, test,
+    words, work,
 };
 
 /// The first line of the list.
@@ -39,8 +40,10 @@ pub const COMMANDS: &[Command] = &[
     new::NEW,
     init::INIT,
     doctor::DOCTOR,
+    run::RUN,
     permissions::PERMISSIONS,
     words::WORDS,
+    test::TEST,
     check::CHECK,
     work::BUILD,
     pack::PACK,
@@ -113,7 +116,14 @@ fn list(say: Say, commands: &[Command], app: Option<&str>) -> String {
         }
         text.push_str(&format!("{}\n", say.tone(Tone::Strong, heading)));
         for command in commands {
-            text.push_str(&row(&usage(command), command.brief));
+            // The list shows what a command needs; `--help` shows what it
+            // may be given besides, in brackets.
+            let typed = if command.operands.starts_with('[') {
+                command.name.to_string()
+            } else {
+                usage(command)
+            };
+            text.push_str(&row(&typed, command.brief));
         }
     }
     text.push_str("\nEach has --help and --json.");
@@ -189,48 +199,15 @@ mod tests {
         Say::new(Form::Quiet, false)
     }
 
-    const fn listed(
-        name: &'static str,
-        group: Group,
-        operands: &'static str,
-        brief: &'static str,
-    ) -> Command {
-        Command {
-            name,
-            group: Some(group),
-            operands,
-            brief,
-            help: "",
-            flags: &[],
-            words: &[],
-            run: None,
-        }
-    }
-
-    /// The commands of drawing 02 that this release has, which are not all
-    /// in [`COMMANDS`] as the modules of each are written apart.
-    const DRAWN: &[Command] = &[
-        listed("new", Group::Begin, "NAME", "write a project that runs"),
-        doctor::DOCTOR,
-        listed("run", Group::Write, "", "run it on a Dukovo"),
-        permissions::PERMISSIONS,
-        words::WORDS,
-        listed("test", Group::LookCloser, "", "run its tests"),
-        listed("check", Group::LookCloser, "", "what a compiler cannot see"),
-        listed("pack", Group::HandItOut, "", "one signed file"),
-        listed("machine", Group::TheKit, "", "test machines and Dukovo computers"),
-        listed("sdk", Group::TheKit, "", "versions of the SDK"),
-        completions::COMPLETIONS,
-    ];
-
     #[test]
     fn the_list_is_the_drawing_s() {
         assert_eq!(
-            list(plain(), DRAWN, Some("In ~/notes: Notes 0.1.0, SDK 1.1.")),
+            list(plain(), COMMANDS, Some("In ~/notes: Notes 0.1.0, SDK 1.1.")),
             "dukovo  write, see, test and publish apps for Dukovo
 
 Begin
   new NAME         write a project that runs
+  init             make an app of a project you have
   doctor           what this computer still needs
 Write
   run              run it on a Dukovo
@@ -246,7 +223,7 @@ The kit
 
 Each has --help and --json. In ~/notes: Notes 0.1.0, SDK 1.1."
         );
-        assert!(list(plain(), DRAWN, None).ends_with("\nEach has --help and --json."));
+        assert!(list(plain(), COMMANDS, None).ends_with("\nEach has --help and --json."));
     }
 
     #[test]

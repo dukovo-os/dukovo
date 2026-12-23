@@ -61,8 +61,8 @@ fn a_literal_shown_as_data_is_advice_and_data_alone_is_not() {
     let read = of_project(&folder.0).unwrap();
     assert_eq!(rules(&read.findings), [("words", Level::Advice)]);
     let place = read.findings[0].place.as_ref().unwrap();
-    assert_eq!((place.line, place.column), (2, Some(5)));
-    assert_eq!(place.file, Path::new("src").join("main.rs"));
+    assert_eq!((place.line, read.findings[0].column), (2, Some(5)));
+    assert_eq!(place.file, "src/main.rs");
 }
 
 #[test]
@@ -95,7 +95,7 @@ fn a_permission_the_code_uses_and_bundle_toml_does_not_ask_is_an_error_at_its_li
         "the code shows notifications, and bundle.toml does not ask for it"
     );
     let place = found[0].place.as_ref().unwrap();
-    assert_eq!((place.line, place.code.as_deref()), (2, Some("cx.notify(Note::new());")));
+    assert_eq!((place.line, found[0].code.as_deref()), (2, Some("cx.notify(Note::new());")));
     assert!(found[0].fix.as_ref().unwrap().contains("dukovo permissions add notifications"));
 
     let bundle = format!("{BUNDLE}[permissions]\nnotifications = \"Reminds you.\"\n");
@@ -163,12 +163,9 @@ fn a_command_that_is_gone_or_takes_something_else_needs_a_new_major_version() {
 
 #[test]
 fn sarif_names_each_rule_file_and_line() {
-    let finding = Finding::new(Level::Advice, "words", "untranslated").at(Place {
-        file: Path::new("src").join("main.rs"),
-        line: 3,
-        column: Some(7),
-        code: None,
-    });
+    let mut finding = Finding::new(Level::Advice, "words", "untranslated")
+        .at(Place::new(&Path::new("src").join("main.rs"), 3));
+    finding.column = Some(7);
     let log = sarif(&[finding, Finding::new(Level::Error, "manifest", "no name")]);
     assert_eq!(log["version"], "2.1.0");
     let results = &log["runs"][0]["results"];

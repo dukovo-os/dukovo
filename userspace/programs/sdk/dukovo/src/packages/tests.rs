@@ -301,7 +301,8 @@ fn a_disk_without_room_is_found_before_the_fetch() {
     scene.publish(&[dev("1.0")]);
     let outside = Outside { room: |_| Some(10), ..scene.outside() };
     let why = bring(&scene.env(true), &outside, one(), &[Part::Dev]).unwrap_err();
-    assert!(why.message.contains("there is not room: it takes 1 MB"), "{why}");
+    assert!(why.message.contains("there is not room: it takes "), "{why}");
+    assert!(why.message.ends_with(" has 10 B free"), "{why}");
     assert!(!scene.dir.join("home/downloads").exists());
 }
 
@@ -453,6 +454,10 @@ fn remove_takes_the_sdk_and_its_machines_and_leaves_the_others_and_the_key() {
     }
     let key = scene.dir.join("home/config/developer.key");
     put(&key, b"secret");
+    // The machines go only with a yes, which nobody is there to give here.
+    let why = remove_one(&scene.env(false), &outside, "1.2".parse().unwrap()).unwrap_err();
+    assert!(why.message.contains("its test machines, which take 8 B?"), "{why}");
+    assert!(scene.sdk("1.2").exists() && scene.dir.join("home/machines/1.2-desk/disk").exists());
     remove_one(&env, &outside, "1.2".parse().unwrap()).unwrap();
     assert!(!scene.sdk("1.2").exists() && scene.sdk("1.2-beta.1").exists());
     assert_eq!(store::folders(&scene.dir.join("home/machines")), ["1.2-beta.1"]);

@@ -22,6 +22,7 @@ mod cli;
 mod commands;
 mod completions;
 mod doctor;
+mod hash;
 mod home;
 mod key;
 mod machine;
@@ -30,7 +31,10 @@ mod pack;
 mod packages;
 mod permissions;
 mod project;
+mod run;
 mod say;
+mod test;
+mod times;
 mod words;
 mod work;
 

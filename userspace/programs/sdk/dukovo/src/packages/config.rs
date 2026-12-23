@@ -16,6 +16,7 @@ use sdk_index::{Channel, Number};
 use toml_edit::{DocumentMut, value};
 
 use crate::Env;
+use crate::outside;
 
 /// The file of the choices.
 pub(crate) const FILE: &str = "config.toml";
@@ -33,13 +34,12 @@ fn path(env: &Env) -> PathBuf {
     env.home.config().join(FILE)
 }
 
+/// Far more than the few choices a person makes take.
+const CONFIG_MOST: u64 = 1 << 16;
+
 fn document(env: &Env) -> Result<DocumentMut> {
     let path = path(env);
-    let text = match std::fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(why) if why.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(why) => return Err(Error::new(format!("reading {}: {why}", path.display()))),
-    };
+    let text = outside::read_if_there(&path, CONFIG_MOST)?.unwrap_or_default();
     text.parse().map_err(|why| Error::new(format!("{}: {why}", path.display())))
 }
 

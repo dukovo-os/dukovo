@@ -182,7 +182,7 @@ pub use deferred::{Idiom, SizeClass};
 pub use dialog::{Dialog, dialog, task_dialog};
 pub use document::{Edit, EditKind, TextDocument};
 pub use dukui_macros::{
-    CommandArg, Commands, QueryValue, Reason, Settings, Stored, library, prompts, queries, t,
+    CommandArg, Commands, QueryValue, Reason, Settings, Stored, library, prompts, queries, t, test,
 };
 pub use dukui_text::{Numerals, TextAlign, TextStyle, Truncate, Weight};
 pub use element::{Element, IntoElement, memo};

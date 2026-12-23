@@ -367,7 +367,8 @@ impl server::Handler for Connection {
     ) -> Result<(), Self::Error> {
         session.channel_success(id)?;
         let command = String::from_utf8_lossy(command).into_owned();
-        if command.starts_with("bundle develop") {
+        // A command that reads its input is answered once that has ended.
+        if command.contains("--add-key") {
             self.waiting.insert(id, (command, Vec::new()));
         } else {
             self.state.note(command.clone());

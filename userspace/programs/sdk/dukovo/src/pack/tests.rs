@@ -68,11 +68,3 @@ fn a_new_version_says_what_it_asks_for_that_the_last_did_not() {
     let two = ["notifications".to_string(), "network.outbound".to_string()];
     assert_eq!(asks(&two).unwrap(), "for two things more: notifications, network.outbound");
 }
-
-#[test]
-fn a_size_is_said_in_the_units_people_use() {
-    assert_eq!(size_of(999), "999 B");
-    assert_eq!(size_of(1500), "2 kB");
-    assert_eq!(size_of(3_149_000), "3.1 MB");
-    assert_eq!(size_of(3_150_000), "3.2 MB");
-}

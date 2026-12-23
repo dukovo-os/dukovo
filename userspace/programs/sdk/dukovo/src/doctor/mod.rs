@@ -21,12 +21,17 @@ use serde_json::json;
 
 use crate::Env;
 use crate::cli::{Command, Given, Group, flag};
+use crate::key;
 use crate::permissions;
 use crate::say::{Say, Tone, shown_path, wrap};
+use crate::times;
 use crate::work;
 
 use checks::{DeveloperKey, Row, Sdk, State};
 use computer::{Computer, System, ThisComputer};
+
+/// The characters of the key's public half that its row shows.
+const SHOWN_OF_A_KEY: usize = 12;
 
 /// `dukovo doctor`.
 pub const DOCTOR: Command = Command {
@@ -93,12 +98,12 @@ struct Section {
 }
 
 /// The developer's key, if there is one.
-///
-/// This is where `key::on_this_computer(env)` is joined: the row shows the
-/// start of the key's public half and the day it was copied.
-#[allow(clippy::unnecessary_wraps, reason = "reading the key fails when its file cannot be read")]
-fn developer_key(_env: &Env) -> Result<Option<DeveloperKey>> {
-    Ok(None)
+fn developer_key(env: &Env) -> Result<Option<DeveloperKey>> {
+    let Some(key) = key::on_this_computer(env)? else { return Ok(None) };
+    let public: Vec<char> = key.public.encoded().chars().take(SHOWN_OF_A_KEY).collect();
+    let groups: Vec<String> = public.chunks(4).map(|group| group.iter().collect()).collect();
+    let copied = key.copied_on().map(|when| times::day(times::seconds(when)));
+    Ok(Some(DeveloperKey { shown: groups.join(" "), copied }))
 }
 
 /// The number of the SDK of this release of `dukovo`, `1.1`.

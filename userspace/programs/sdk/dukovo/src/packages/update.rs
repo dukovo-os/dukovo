@@ -19,7 +19,7 @@ use super::index::{self, Index, Offer, older};
 use super::outside::Outside;
 use super::{config, download, store};
 use crate::Env;
-use crate::say::Tone;
+use crate::say::{Tone, size_in_words};
 
 /// The newest program the index offers for this system that is newer than
 /// this one: a pre-release only to a person who follows the betas, or has
@@ -111,8 +111,8 @@ pub(crate) fn update(env: &Env, outside: &Outside) -> Result<()> {
     let fetched = download::fetch(&wanted, &beside, &mut |have| {
         env.say.progress(&format!(
             "fetching dukovo {version}  {} of {}",
-            store::readable(have),
-            store::readable(offer.length)
+            size_in_words(have),
+            size_in_words(offer.length)
         ));
     });
     env.say.progress("");

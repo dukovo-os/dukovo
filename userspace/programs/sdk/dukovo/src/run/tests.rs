@@ -1,0 +1,392 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+use std::sync::Mutex;
+
+use dkv::develop::{News, Refused};
+
+use super::*;
+use crate::cli;
+use crate::commands::COMMANDS;
+use crate::home::Home;
+use crate::machine::Stream;
+use crate::machine::testing::{Folder, Script, Server, client_of};
+use crate::say::{Form, Say, hold};
+
+const THERE_OF_APP: &str = ".cache/dukovo/org.example.counter";
+
+/// A developer's computer with a signed bundle folder and Cargo's target
+/// folder, and the server of the machine beside it.
+struct Bench {
+    folder: Folder,
+    env: Env,
+    server: Server,
+}
+
+impl Bench {
+    fn new(name: &str) -> Bench {
+        let folder = Folder::new(name);
+        let env = Env {
+            say: Say::uncolored(Form::Lines),
+            home: Home::in_folder(&folder.path().join("home")),
+            here: folder.path().to_path_buf(),
+            package: None,
+        };
+        let bundle = folder.path().join("bundle");
+        std::fs::create_dir_all(bundle.join("bin")).unwrap();
+        let manifest =
+            manifest::bundle::template("org.example.counter", "Counter", "Example", "MIT");
+        std::fs::write(bundle.join("manifest.json"), manifest).unwrap();
+        std::fs::write(bundle.join("bin/counter"), "#!/bin/sh\n").unwrap();
+        pack::sign(&bundle, key::get(&env).unwrap().secret(), 0).unwrap();
+        let server = Server::start(folder.path().join("guest"));
+        Bench { folder, env, server }
+    }
+
+    fn app<'a>(&self, bundle: &'a Path, kind: Kind) -> App<'a> {
+        App {
+            folder: bundle,
+            id: "org.example.counter".into(),
+            name: "Counter".into(),
+            version: "0.1.0".into(),
+            sdk: "1.1".into(),
+            kind,
+            program: None,
+            target: self.folder.path().join("target"),
+            asked: Some(Vec::new()),
+        }
+    }
+
+    /// Runs the bundle on the server, which answers `command` with `script`,
+    /// and gives what was said.
+    fn run(
+        &self,
+        kind: Kind,
+        options: &Options<'_>,
+        command: &str,
+        script: Script,
+    ) -> (Result<Option<u8>>, Vec<String>) {
+        self.server.script(command, script);
+        let bundle = self.folder.path().join("bundle");
+        let machine = machine::stand_in(client_of(&self.server, &self.folder), "alex@desk");
+        hold(|| develop(&self.env, machine.as_ref(), &self.app(&bundle, kind), options))
+    }
+
+    fn kept(&self, name: &str) -> PathBuf {
+        self.folder.path().join("target/dukovo").join(name)
+    }
+
+    fn reports(&self) -> Vec<String> {
+        let entries = std::fs::read_dir(self.kept("")).unwrap();
+        let names = entries.map(|entry| entry.unwrap().file_name().into_string().unwrap());
+        names.filter(|name| name.starts_with("report-")).collect()
+    }
+}
+
+fn plain_command() -> String {
+    format!("bundle develop {THERE_OF_APP} --news")
+}
+
+fn script(news: &[News], code: u32) -> Script {
+    let out: String = news.iter().flat_map(|news| [news.line(), "\n".to_string()]).collect();
+    Script { out: out.into_bytes(), err: Vec::new(), code: Some(code) }
+}
+
+fn started() -> News {
+    News::Started {
+        id: "org.example.counter.dev".into(),
+        name: "Counter".into(),
+        version: "0.1.0".into(),
+    }
+}
+
+fn ended(code: i32, why: Option<&str>) -> News {
+    News::Ended {
+        code,
+        why: why.map(String::from),
+        frames: Vec::new(),
+        refused: Vec::new(),
+        used: vec!["display".into()],
+    }
+}
+
+fn without_times(said: &[String]) -> Vec<&str> {
+    let time = |line: &str| line.len() > 10 && line.as_bytes()[2] == b':';
+    said.iter().map(|line| if time(line) { &line[10..] } else { line.as_str() }).collect()
+}
+
+#[test]
+fn an_app_is_sent_run_and_followed_to_its_advice() {
+    let bench = Bench::new("run-whole");
+    let refusal = News::Refused(Refused {
+        permission: Some("network.outbound".into()),
+        what: "connect to sync.example.org, port 443".into(),
+        asked: false,
+        frames: Vec::new(),
+    });
+    let news = [
+        started(),
+        News::Shown { after_ms: 41, width: 760, height: 480 },
+        News::Out { text: "Count: 0\n".into() },
+        refusal,
+        ended(0, None),
+    ];
+    let (code, said) =
+        bench.run(Kind::App, &Options::default(), &plain_command(), script(&news, 0));
+    assert_eq!(code.unwrap(), None);
+    assert_eq!(bench.server.commands(), [plain_command()]);
+    let sent = bench.server.path(THERE_OF_APP);
+    dkv::signed::check_folder(&sent).unwrap();
+    let said = without_times(&said);
+    assert_eq!(
+        said[..4],
+        [
+            "running  org.example.counter on alex@desk. Ctrl+C stops it",
+            "window open, 760 by 480, first frame after 41 ms",
+            "Count: 0",
+            "refused: network.outbound, connect to sync.example.org, port 443",
+        ]
+    );
+    let advice = said[4..].join("\n");
+    assert!(advice.contains("Counter was refused 1 thing it did not ask for"), "{advice}");
+    assert!(advice.contains("dukovo permissions add network.outbound --why"), "{advice}");
+    let kept = Advice::read(bench.folder.path(), Some(&bench.folder.path().join("target")))
+        .unwrap()
+        .unwrap();
+    assert_eq!(kept.refusals.len(), 1);
+    assert_eq!(kept.runs.len(), 1);
+    assert_eq!(kept.runs[0].used, ["display"]);
+}
+
+#[test]
+fn an_app_that_ends_badly_says_why_exits_with_1_and_leaves_a_report() {
+    let bench = Bench::new("run-bad");
+    let news = [
+        started(),
+        News::Out { text: "loading\n".into() },
+        ended(101, Some("panicked: no notes\nthe second line")),
+    ];
+    let (code, said) =
+        bench.run(Kind::App, &Options::default(), &plain_command(), script(&news, 101));
+    assert_eq!(code.unwrap(), Some(1));
+    let said = said.join("\n");
+    assert!(said.contains("Counter 0.1.0 with code 101: panicked: no notes"), "{said}");
+    let reports = bench.reports();
+    assert_eq!(reports.len(), 1, "{reports:?}");
+    let report = std::fs::read_to_string(bench.kept(&reports[0])).unwrap();
+    assert!(report.contains("on alex@desk, SDK 1.1"), "{report}");
+    assert!(report.contains("the second line") && report.contains("loading"), "{report}");
+}
+
+#[test]
+fn an_app_that_never_started_is_an_error_that_names_the_machine() {
+    let bench = Bench::new("run-refused");
+    let script = Script {
+        out: Vec::new(),
+        err: b"bundle: alex is not signed in at this computer\n".to_vec(),
+        code: Some(1),
+    };
+    let (result, _) = bench.run(Kind::App, &Options::default(), &plain_command(), script);
+    let error = result.unwrap_err();
+    assert_eq!(error.message, "the app did not start on alex@desk");
+    assert!(!bench.kept("advice.json").exists());
+}
+
+#[test]
+fn a_command_with_words_gives_its_own_code_and_no_report() {
+    let bench = Bench::new("run-command");
+    let words = vec!["--verbose".to_string(), "a b".to_string()];
+    let options = Options { words: &words, ..Options::default() };
+    let command = format!("bundle develop {THERE_OF_APP} --news -- --verbose 'a b'");
+    let news = [started(), News::Out { text: "found nothing\n".into() }, ended(3, None)];
+    let (code, said) = bench.run(Kind::Command, &options, &command, script(&news, 3));
+    assert_eq!(code.unwrap(), Some(3));
+    assert_eq!(said[0], "found nothing");
+    assert!(
+        !bench
+            .kept("")
+            .read_dir()
+            .unwrap()
+            .any(|entry| { entry.unwrap().file_name().to_string_lossy().starts_with("report-") })
+    );
+}
+
+#[test]
+fn what_the_line_asks_reaches_bundle_develop_in_its_order() {
+    let bench = Bench::new("run-options");
+    let notes = bench.folder.path().join("a note.txt");
+    std::fs::write(&notes, "text").unwrap();
+    let options = Options { fresh: true, release_id: true, open: vec![notes], words: &[] };
+    let command = format!(
+        "bundle develop {THERE_OF_APP} --news --fresh --open '{THERE_OF_APP}-open/a note.txt' \
+         --release-id"
+    );
+    let (code, _) = bench.run(Kind::App, &options, &command, script(&[started()], 0));
+    assert_eq!(code.unwrap(), None);
+    assert_eq!(bench.server.commands(), [command]);
+    let sent = bench.server.path(&format!("{THERE_OF_APP}-open/a note.txt"));
+    assert_eq!(std::fs::read_to_string(sent).unwrap(), "text");
+}
+
+#[test]
+fn two_files_of_one_name_and_a_folder_cannot_be_opened() {
+    let bench = Bench::new("run-open");
+    for folder in ["a", "b"] {
+        std::fs::create_dir(bench.folder.path().join(folder)).unwrap();
+        std::fs::write(bench.folder.path().join(folder).join("note"), "x").unwrap();
+    }
+    let path = |name: &str| bench.folder.path().join(name);
+    for (open, wrong) in [
+        (vec![path("a/note"), path("b/note")], "--open has two files called note"),
+        (vec![path("a")], "is not a file that can be opened"),
+    ] {
+        let options = Options { open, ..Options::default() };
+        let (result, _) = bench.run(Kind::App, &options, &plain_command(), script(&[started()], 0));
+        let error = result.unwrap_err();
+        assert!(error.message.contains(wrong), "{error}");
+    }
+}
+
+/// A machine that is told what happens while the app runs.
+struct Scripted {
+    news: Vec<News>,
+    code: i32,
+    interrupted: bool,
+    meanwhile: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+}
+
+impl Machine for Scripted {
+    fn name(&self) -> &str {
+        "the test machine"
+    }
+
+    fn is_test_machine(&self) -> bool {
+        true
+    }
+
+    fn send(&self, _: &Path, _: &str) -> Result<u64> {
+        Ok(0)
+    }
+
+    fn run(&self, _: &[String], hear: &mut dyn FnMut(Stream, &[u8])) -> Result<i32> {
+        for news in &self.news {
+            hear(Stream::Out, format!("{}\n", news.line()).as_bytes());
+        }
+        if let Some(meanwhile) = self.meanwhile.lock().unwrap().take() {
+            meanwhile();
+        }
+        Ok(self.code)
+    }
+
+    fn interrupted(&self) -> bool {
+        self.interrupted
+    }
+
+    fn read(&self, _: &str, _: u64) -> Result<Vec<u8>> {
+        Ok(Vec::new())
+    }
+}
+
+#[test]
+fn ctrl_c_is_no_bad_end() {
+    let bench = Bench::new("run-stopped");
+    let machine = Scripted {
+        news: vec![started(), ended(143, Some("ended by a signal"))],
+        code: 143,
+        interrupted: true,
+        meanwhile: Mutex::new(None),
+    };
+    let bundle = bench.folder.path().join("bundle");
+    let app = bench.app(&bundle, Kind::App);
+    let (code, _) = hold(|| develop(&bench.env, &machine, &app, &Options::default()));
+    assert_eq!(code.unwrap(), None);
+    assert!(bench.reports().is_empty());
+}
+
+#[test]
+fn a_run_whose_place_a_later_one_took_says_so_and_exits_with_0() {
+    let bench = Bench::new("run-twice");
+    let turn = bench.kept("latest-run-the-test-machine");
+    let machine = Scripted {
+        news: vec![started(), ended(143, None)],
+        code: 143,
+        interrupted: false,
+        meanwhile: Mutex::new(Some(Box::new(move || {
+            std::fs::write(turn, "another run").unwrap();
+        }))),
+    };
+    let bundle = bench.folder.path().join("bundle");
+    let app = bench.app(&bundle, Kind::App);
+    let (code, said) = hold(|| develop(&bench.env, &machine, &app, &Options::default()));
+    assert_eq!(code.unwrap(), None);
+    let said = said.join("\n");
+    assert!(said.contains("another `dukovo run` of this app started it again"), "{said}");
+}
+
+#[test]
+fn a_run_that_loses_the_app_without_word_of_its_end_is_a_bad_end() {
+    let bench = Bench::new("run-lost");
+    let (code, _) =
+        bench.run(Kind::App, &Options::default(), &plain_command(), script(&[started()], 137));
+    assert_eq!(code.unwrap(), Some(1));
+    assert_eq!(bench.reports().len(), 1);
+    assert!(!bench.kept("advice.json").exists(), "nothing was learned about its permissions");
+}
+
+fn given(line: &str) -> Given {
+    let line: Vec<String> = line.split_whitespace().map(String::from).collect();
+    cli::read(COMMANDS, &line).unwrap().1
+}
+
+#[test]
+fn a_run_goes_to_the_test_machine_unless_the_line_or_the_system_says_otherwise() {
+    let bench = Bench::new("run-where");
+    let env = &bench.env;
+    let of = |line: &str, system: &str| Where::of(env, &given(line), "1.1", system);
+    let Where::TestMachine(wanted) = of("run --headless --memory 4096", "linux").unwrap() else {
+        panic!("the test machine");
+    };
+    assert_eq!((wanted.headless, wanted.memory, wanted.name), (true, Some(4096), None));
+    assert_eq!(of("run", "radix").unwrap(), Where::Here);
+    assert_eq!(of("run --here", "linux").unwrap(), Where::Here);
+    assert_eq!(of("run", "macos").unwrap().name(), "the test machine");
+    assert_eq!(of("run --name two", "linux").unwrap().name(), "the test machine two");
+}
+
+#[test]
+fn what_only_a_test_machine_does_is_refused_elsewhere() {
+    let bench = Bench::new("run-refuses");
+    let env = &bench.env;
+    let why = |line: &str| Where::of(env, &given(line), "1.1", "linux").unwrap_err().message;
+    for flag in ["--release-id", "--headless", "--memory 4096", "--cpus 2", "--name x"] {
+        let message = why(&format!("run --here {flag}"));
+        assert!(message.ends_with("works on the test machine only"), "{message}");
+    }
+    assert!(why("run --here --on desk").starts_with("--here and --on"));
+    assert_eq!(why("run --on desk"), "there is no machine `desk`");
+    assert!(why("run --memory 1").starts_with("--memory is a number"));
+}
+
+#[test]
+fn files_have_nothing_to_run_and_a_word_that_is_no_package_is_named() {
+    let bench = Bench::new("run-words");
+    let why = drive(&bench.env, &given("run notes")).unwrap_err();
+    assert_eq!(why.message, "`notes` is not a .dkv file");
+    let why = drive(&bench.env, &given("run a.dkv b.dkv")).unwrap_err();
+    assert_eq!(why.message, "`b.dkv` is one word too many");
+    std::fs::write(
+        bench.folder.path().join("bundle.toml"),
+        "id = \"org.example.pictures\"\nname = \"Pictures\"\nkind = \"files\"\nsdk = \"1.1\"\n",
+    )
+    .unwrap();
+    let why = drive(&bench.env, &given("run")).unwrap_err();
+    assert_eq!(why.message, "a bundle of files has nothing to run");
+}
+
+#[test]
+fn only_a_command_given_words_keeps_its_exit_code() {
+    assert_eq!(exit_code(true, 3), 3);
+    assert_eq!(exit_code(true, 0), 1);
+    assert_eq!(exit_code(true, 300), 1);
+    assert_eq!(exit_code(false, 3), 1);
+}

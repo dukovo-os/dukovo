@@ -10,7 +10,6 @@
 //! a fetch did not finish, or one that was put there by hand, and counts as
 //! missing.
 
-use std::fmt::Write as _;
 use std::fs::{self, File, TryLockError};
 use std::path::{Path, PathBuf};
 
@@ -122,38 +121,9 @@ fn room_at(folder: &Path) -> Option<u64> {
     String::from_utf8(said.stdout).ok()?.trim().parse().ok()
 }
 
-/// `bytes` in hex, as hashes are written.
-pub(crate) fn hex(bytes: &[u8]) -> String {
-    bytes.iter().fold(String::new(), |mut text, byte| {
-        // Writing into a string cannot fail.
-        let _ = write!(text, "{byte:02x}");
-        text
-    })
-}
-
-/// A number of bytes as people read it, in the units of disks.
-pub(crate) fn readable(bytes: u64) -> String {
-    const MB: u64 = 1_000_000;
-    const GB: u64 = 1000 * MB;
-    if bytes >= GB {
-        // To one place after the point, rounded down.
-        format!("{}.{} GB", bytes / GB, bytes % GB / (GB / 10))
-    } else {
-        format!("{} MB", bytes.div_ceil(MB))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn sizes_read_as_disks_are_sold() {
-        assert_eq!(readable(1), "1 MB");
-        assert_eq!(readable(96_000_000), "96 MB");
-        assert_eq!(readable(1_250_000_000), "1.2 GB");
-        assert_eq!(readable(0), "0 MB");
-    }
 
     #[test]
     fn the_room_of_a_folder_that_is_not_there_yet_is_its_disks() {

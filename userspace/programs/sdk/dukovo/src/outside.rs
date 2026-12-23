@@ -1,8 +1,10 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Files of an app's folder, which may hold anything: each is read up to a
-//! size its reader names, so that no file makes `dukovo` take all memory.
+//! Files that hold what somebody else wrote, such as those of an app's
+//! folder: each is read up to a size its reader names, so that no file makes
+//! `dukovo` take all memory, and each that `dukovo` writes over is replaced
+//! whole.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -26,6 +28,38 @@ pub fn read(path: &Path, most: u64) -> Result<String> {
     Ok(text)
 }
 
+/// The text of `path` as [`read`] gives it, or none if there is no such
+/// file.
+///
+/// # Errors
+///
+/// As [`read`], for a file that is there.
+pub fn read_if_there(path: &Path, most: u64) -> Result<Option<String>> {
+    match std::fs::metadata(path) {
+        Err(why) if why.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        // What else is wrong with it, reading says.
+        _ => read(path, most).map(Some),
+    }
+}
+
+/// Writes `bytes` to the file `path` by writing beside it and moving the
+/// new file into its place, so that whoever reads it finds the old text or
+/// the new one, and never a part.
+///
+/// # Errors
+///
+/// If it cannot be written.
+pub fn replace(path: &Path, bytes: &[u8]) -> Result<()> {
+    let mut beside = path.as_os_str().to_owned();
+    beside.push(format!(".{}.new", std::process::id()));
+    let beside = PathBuf::from(beside);
+    std::fs::write(&beside, bytes).and_then(|()| std::fs::rename(&beside, path)).map_err(|why| {
+        // What cannot be removed stays, under a name that says what it is.
+        let _ = std::fs::remove_file(&beside);
+        Error::new(format!("writing {}: {why}", path.display()))
+    })
+}
+
 /// The folder of the Cargo workspace that `folder` belongs to: the nearest
 /// at or above it whose `Cargo.toml` has a `[workspace]` table.
 #[must_use]
@@ -41,8 +75,61 @@ pub fn workspace_of(folder: &Path) -> Option<PathBuf> {
         .map(Path::to_path_buf)
 }
 
+/// Far more than a file of code written by a person holds.
+pub const SOURCE_MOST: u64 = 1 << 20;
+
 /// Far more than a `Cargo.toml` written by a person holds.
 pub const CARGO_TOML_MOST: u64 = 1 << 20;
+
+/// Bytes split into lines, however they come in pieces. A line that reaches
+/// `most` bytes is handed on there, so no stream makes this grow.
+#[derive(Debug)]
+pub struct Lines {
+    held: Vec<u8>,
+    most: usize,
+}
+
+impl Lines {
+    /// Lines of at most `most` bytes.
+    #[must_use]
+    pub fn new(most: usize) -> Lines {
+        Lines { held: Vec::new(), most }
+    }
+
+    /// Takes in `bytes` and hands each line they end to `line`, without the
+    /// end of line.
+    pub fn push(&mut self, bytes: &[u8], mut line: impl FnMut(&str)) {
+        for piece in bytes.split_inclusive(|byte| *byte == b'\n') {
+            let (mut piece, ends) = match piece.strip_suffix(b"\n") {
+                Some(piece) => (piece, true),
+                None => (piece, false),
+            };
+            while self.held.len() + piece.len() > self.most {
+                let (fits, rest) = piece.split_at(self.most - self.held.len());
+                self.held.extend_from_slice(fits);
+                self.hand_on(&mut line);
+                piece = rest;
+            }
+            self.held.extend_from_slice(piece);
+            if ends {
+                self.hand_on(&mut line);
+            }
+        }
+    }
+
+    /// Hands on a line that has no end.
+    pub fn finish(&mut self, mut line: impl FnMut(&str)) {
+        if !self.held.is_empty() {
+            self.hand_on(&mut line);
+        }
+    }
+
+    fn hand_on(&mut self, line: &mut impl FnMut(&str)) {
+        let text = String::from_utf8_lossy(&self.held);
+        line(text.strip_suffix('\r').unwrap_or(&text));
+        self.held.clear();
+    }
+}
 
 /// A folder of a test's own, gone when the test ends.
 #[cfg(test)]
@@ -84,12 +171,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn lines_come_whole_however_the_bytes_are_cut_and_a_long_one_is_cut() {
+        let mut lines = Lines::new(8);
+        let mut said = Vec::new();
+        for piece in ["ab", "c\r\nde\n\nlonger tha", "n eight\nend"] {
+            lines.push(piece.as_bytes(), |line| said.push(line.to_string()));
+        }
+        lines.finish(|line| said.push(line.to_string()));
+        assert_eq!(said, ["abc", "de", "", "longer t", "han eigh", "t", "end"]);
+    }
+
+    #[test]
     fn a_file_larger_than_its_reader_takes_is_refused() {
         let folder = Scratch::new("outside");
         folder.write("a", "12345");
         assert_eq!(read(&folder.0.join("a"), 5).unwrap(), "12345");
         let why = read(&folder.0.join("a"), 4).unwrap_err();
         assert!(why.message.ends_with("is larger than 4 bytes"), "{why}");
+    }
+
+    #[test]
+    fn a_file_is_replaced_whole_and_one_that_is_not_there_is_none() {
+        let folder = Scratch::new("outside-replace");
+        let path = folder.0.join("a");
+        assert_eq!(read_if_there(&path, 5).unwrap(), None);
+        replace(&path, b"one").unwrap();
+        replace(&path, b"two").unwrap();
+        assert_eq!(read_if_there(&path, 5).unwrap().as_deref(), Some("two"));
+        assert!(read_if_there(&path, 2).is_err());
+        assert_eq!(std::fs::read_dir(&folder.0).unwrap().count(), 1, "nothing stays beside it");
+        assert!(replace(&folder.0.join("none/a"), b"x").is_err());
     }
 
     #[test]

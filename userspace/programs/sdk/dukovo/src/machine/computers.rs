@@ -11,6 +11,8 @@ use std::path::Path;
 use app_build::{Context, Error, Result};
 use serde::{Deserialize, Serialize};
 
+use crate::outside;
+
 /// The file in the folder of the developer's choices.
 const FILE: &str = "machines.toml";
 /// The most computers a person keeps names for, and the largest file that
@@ -42,15 +44,10 @@ impl Computers {
     /// If the file cannot be read or is no list of computers.
     pub fn read(config: &Path) -> Result<Computers> {
         let path = config.join(FILE);
-        let reading = || format!("reading {}", path.display());
-        match fs::metadata(&path) {
-            Ok(found) if found.len() > FILE_MAX => {
-                Err(Error::new(format!("{} is too large", path.display())))
-            }
-            Ok(_) => toml::from_str(&fs::read_to_string(&path).context(reading)?).context(reading),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Computers::default()),
-            Err(err) => Err(err).context(reading),
-        }
+        let Some(text) = outside::read_if_there(&path, FILE_MAX)? else {
+            return Ok(Computers::default());
+        };
+        toml::from_str(&text).context(|| format!("reading {}", path.display()))
     }
 
     /// Writes them.
@@ -66,9 +63,7 @@ impl Computers {
         let path = config.join(FILE);
         let writing = || format!("writing {}", path.display());
         fs::create_dir_all(config).context(writing)?;
-        let new = path.with_extension("new");
-        fs::write(&new, toml::to_string(self).context(writing)?).context(writing)?;
-        fs::rename(&new, &path).context(writing)
+        outside::replace(&path, toml::to_string(self).context(writing)?.as_bytes())
     }
 
     /// The computer `name`.
@@ -97,6 +92,6 @@ mod tests {
         }
         assert!(computers.write(folder.path()).is_err());
         std::fs::write(folder.path().join(FILE), "x".repeat(70_000)).unwrap();
-        assert!(Computers::read(folder.path()).unwrap_err().message.contains("too large"));
+        assert!(Computers::read(folder.path()).unwrap_err().message.contains("is larger than"));
     }
 }

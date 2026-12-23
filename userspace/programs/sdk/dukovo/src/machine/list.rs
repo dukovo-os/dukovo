@@ -3,8 +3,10 @@
 
 //! Sending a folder: only what changed, by size and SHA-256.
 //!
-//! After each send the folder there holds [`LIST`], which names every file
-//! and folder sent. The next send compares the folder here with it. Before
+//! After each send a list beside the folder there, its name with [`LIST`]
+//! behind it, names every file and folder sent. It is not in the folder,
+//! since a bundle that runs from a folder may hold only what was signed. The
+//! next send compares the folder here with it. Before
 //! anything there is changed the list is written again with every name it
 //! could then hold and no hashes, so that a send that was cut off sends
 //! them all once more and still removes what is gone here. Only names a list
@@ -23,9 +25,10 @@ use app_build::{Context, Error, Result};
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncRead, AsyncWrite};
 
+use crate::hash::hex;
 use crate::machine::sftp::{Failure, NO_SUCH_FILE, Sftp};
 
-/// The file there that lists what was sent.
+/// What the name of the list of what was sent ends in, behind the folder's.
 pub const LIST: &str = ".dukovo-sent";
 /// What a file that is on its way ends in.
 const NEW: &str = ".dukovo-new";
@@ -111,7 +114,6 @@ fn is_sendable(name: &str) -> bool {
         && !name.chars().any(char::is_control)
         && name.split('/').all(|part| !matches!(part, "" | "." | ".."))
         && !name.ends_with(NEW)
-        && name != LIST
 }
 
 fn hash(path: &Path) -> Result<Entry> {
@@ -129,16 +131,6 @@ fn hash(path: &Path) -> Result<Entry> {
         size += count as u64;
     }
     Ok(Entry::File { size, hash: hex(&hasher.finalize()) })
-}
-
-/// `bytes` in lowercase hexadecimal.
-#[must_use]
-pub fn hex(bytes: &[u8]) -> String {
-    bytes.iter().flat_map(|byte| [byte >> 4, byte & 15]).map(hex_digit).collect()
-}
-
-fn hex_digit(nibble: u8) -> char {
-    char::from_digit(u32::from(nibble), 16).unwrap_or('0')
 }
 
 /// The list's text for `entries`.
@@ -205,7 +197,7 @@ where
         return Err(Error::new("that is no folder to send to"));
     }
     make_folders(sftp, to).await?;
-    let list = format!("{to}/{LIST}");
+    let list = format!("{to}{LIST}");
     let there = read_sent(sftp, &list).await?.unwrap_or_default();
     let changed: Vec<(&String, &Entry)> =
         here.iter().filter(|(name, entry)| there.get(*name) != Some(*entry)).collect();
@@ -380,6 +372,8 @@ mod tests {
             };
             assert_eq!((mode("bin/app"), mode("manifest.json")), (0o755, 0o644));
         }
+        assert!(!server.path("apps/notes/.dukovo-sent").exists(), "the folder holds what was sent");
+        assert!(server.path("apps/notes.dukovo-sent").is_file());
         // Something the app keeps beside what was sent.
         server.put("apps/notes/log", "kept");
         assert_eq!(sent(&client, &here, "apps/notes").unwrap(), 0);
@@ -425,7 +419,7 @@ mod tests {
         let error = sent(&client, &here, "to").unwrap_err();
         assert!(error.message.starts_with("writing "), "{error}");
         server.faults(Faults::default());
-        let list = std::fs::read_to_string(server.path("to/.dukovo-sent")).unwrap();
+        let list = std::fs::read_to_string(server.path("to.dukovo-sent")).unwrap();
         assert!(list.contains("? 0 a\n") && list.contains("? 0 big\n"), "{list}");
         assert_eq!(sent(&client, &here, "to").unwrap(), 200_003);
         assert!(!server.path("to/gone").exists());
@@ -438,9 +432,9 @@ mod tests {
         let here = folder.path().join("here");
         write(&here, "a", b"one");
         sent(&client, &here, "to").unwrap();
-        std::fs::remove_file(server.path("to/.dukovo-sent")).unwrap();
+        std::fs::remove_file(server.path("to.dukovo-sent")).unwrap();
         assert_eq!(sent(&client, &here, "to").unwrap(), 3);
-        server.put("to/.dukovo-sent", "dukovo-sent 1\n? 0 ../../x\n");
+        server.put("to.dukovo-sent", "dukovo-sent 1\n? 0 ../../x\n");
         assert_eq!(sent(&client, &here, "to").unwrap(), 3);
     }
 
@@ -487,7 +481,7 @@ mod tests {
             ("half".to_string(), Entry::Unknown),
         ]);
         assert_eq!(read_list(&write_list(&entries)), Some(entries));
-        for name in ["../x", "/etc/passwd", "a//b", "a/..", "x.dukovo-new", LIST] {
+        for name in ["../x", "/etc/passwd", "a//b", "a/..", "x.dukovo-new"] {
             assert_eq!(read_list(&format!("{HEADING}\n? 0 {name}\n")), None, "{name}");
         }
         assert_eq!(read_list("something else\n"), None);

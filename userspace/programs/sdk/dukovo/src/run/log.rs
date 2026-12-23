@@ -1,0 +1,390 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! What `bundle develop --news` writes, shown as it comes (design 6).
+//!
+//! The app's text comes with the time it arrived, a refusal is said once,
+//! and a command's output is written as the command wrote it, since a
+//! script may read it. When a line of the app is missing from the terminal,
+//! it is in the news that is no [`News`] of this version, which is passed
+//! over.
+
+use std::collections::{BTreeSet, VecDeque};
+use std::io::Write as _;
+use std::path::Path;
+
+use dkv::develop::{LINE_MOST, News, Refused};
+use serde_json::json;
+
+use crate::advice::Advice;
+use crate::machine::Stream;
+use crate::outside::Lines;
+use crate::run::{advice, frames};
+use crate::say::{Say, Tone, printable};
+use crate::times;
+
+/// A line of the app's text is cut after this many bytes: wider than any
+/// terminal, and small enough to keep a few hundred.
+const TEXT_MOST: usize = 4096;
+/// The last lines of a run that a report of a bad end holds.
+const KEPT: usize = 200;
+/// The refusals said as they happen. The advice at the end has its own
+/// bound.
+const REFUSALS_MOST: usize = 64;
+/// The message of a panic is a few lines at most.
+const WHY_MOST: usize = 2000;
+
+/// How an app ended, as the news says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct End {
+    /// Its exit code.
+    pub code: i32,
+    /// Why, when it ended badly.
+    pub why: Option<String>,
+    /// Return addresses at the end.
+    pub frames: Vec<u64>,
+}
+
+/// What a run has been heard to do.
+#[derive(Debug)]
+pub struct Outcome {
+    /// Whether the app started.
+    pub started: bool,
+    /// How it ended, if the news said.
+    pub end: Option<End>,
+    /// What the runs, this one with them, show of its permissions.
+    pub advice: Advice,
+    /// The last lines of the run.
+    pub log: Vec<String>,
+}
+
+/// The app that is run, as far as showing its news goes.
+#[derive(Clone, Copy, Debug)]
+pub struct Shown<'a> {
+    /// Where it runs, as news names it.
+    pub machine: &'a str,
+    /// Whether it is a command, whose output is its own.
+    pub command: bool,
+    /// The program, whose lines a refusal is in; none if it was not built
+    /// here.
+    pub program: Option<&'a Path>,
+}
+
+/// Shows a run's news as it comes.
+#[derive(Debug)]
+pub struct Log<'a> {
+    say: Say,
+    app: Shown<'a>,
+    /// The lines of `bundle develop`'s own outputs.
+    news: Lines,
+    errors: Lines,
+    /// The app's text, which the news hands on in pieces.
+    out: Lines,
+    err: Lines,
+    seen: advice::Seen,
+    started: bool,
+    end: Option<End>,
+    refused: BTreeSet<(String, String)>,
+    kept: VecDeque<String>,
+}
+
+impl<'a> Log<'a> {
+    /// Nothing heard yet of a run of `app`, after the runs `before` showed.
+    #[must_use]
+    pub fn new(say: Say, app: Shown<'a>, before: Advice) -> Log<'a> {
+        Log {
+            say,
+            app,
+            news: Lines::new(LINE_MOST),
+            errors: Lines::new(TEXT_MOST),
+            out: Lines::new(TEXT_MOST),
+            err: Lines::new(TEXT_MOST),
+            seen: advice::Seen::new(app.program.unwrap_or(Path::new("")), before),
+            started: false,
+            end: None,
+            refused: BTreeSet::new(),
+            kept: VecDeque::new(),
+        }
+    }
+
+    /// Takes in what `bundle develop` wrote on `stream`.
+    pub fn hear(&mut self, stream: Stream, bytes: &[u8]) {
+        let mut lines = Vec::new();
+        match stream {
+            Stream::Out => self.news.push(bytes, |line| lines.push(line.to_string())),
+            Stream::Err => self.errors.push(bytes, |line| lines.push(line.to_string())),
+        }
+        for line in lines {
+            match stream {
+                Stream::Out => self.line_of_news(&line),
+                Stream::Err => self.said_by_bundle(&line),
+            }
+        }
+    }
+
+    /// Shows what is left without an end of line, and gives what was heard.
+    #[must_use]
+    pub fn finish(mut self) -> Outcome {
+        let mut rest = Vec::new();
+        self.errors.finish(|line| rest.push(line.to_string()));
+        for line in rest {
+            self.said_by_bundle(&line);
+        }
+        self.finish_text(Stream::Out);
+        self.finish_text(Stream::Err);
+        Outcome {
+            started: self.started,
+            end: self.end,
+            advice: self.seen.end(),
+            log: self.kept.into(),
+        }
+    }
+
+    fn line_of_news(&mut self, line: &str) {
+        let Some(news) = News::read(line) else { return };
+        self.seen.hear(&news);
+        match news {
+            News::Started { id, .. } => self.on_started(&id),
+            News::Shown { after_ms, width, height } => self.on_shown(after_ms, width, height),
+            News::Out { text } => self.text(Stream::Out, &text),
+            News::Err { text } => self.text(Stream::Err, &text),
+            News::Refused(refused) => self.on_refused(&refused),
+            News::Ended { code, why, frames, .. } => {
+                let why = why.map(|why| {
+                    let lines = why.lines().map(|line| printable(line, TEXT_MOST));
+                    lines.collect::<Vec<_>>().join("\n").chars().take(WHY_MOST).collect()
+                });
+                self.end = Some(End { code, why, frames });
+            }
+        }
+    }
+
+    fn on_started(&mut self, id: &str) {
+        self.started = true;
+        if self.app.command {
+            return;
+        }
+        let id = printable(id, TEXT_MOST);
+        let id = id.strip_suffix(dkv::develop::SUFFIX).unwrap_or(&id);
+        self.say.news(
+            Tone::Good,
+            "running",
+            &format!("{id} on {}. Ctrl+C stops it", self.app.machine),
+            &[("id", json!(id)), ("machine", json!(self.app.machine))],
+        );
+    }
+
+    fn on_shown(&mut self, after_ms: u32, width: u32, height: u32) {
+        let text = format!("window open, {width} by {height}, first frame after {after_ms} ms");
+        let clock = times::clock(times::now());
+        self.keep(format!("{clock}  {text}"));
+        self.say.lines(&self.say.tone(Tone::Faint, &format!("{clock}  {text}")));
+        self.say.object(&json!({
+            "kind": "shown", "time": clock,
+            "after_ms": after_ms, "width": width, "height": height,
+        }));
+    }
+
+    /// What `bundle develop` says itself: why it cannot run the app.
+    fn said_by_bundle(&mut self, line: &str) {
+        let line = printable(line, TEXT_MOST);
+        self.keep(line.clone());
+        if self.say.is_json() {
+            self.say.object(&json!({"kind": "err", "text": line}));
+        } else {
+            // Nobody reads it when standard error is closed.
+            let _ = writeln!(std::io::stderr().lock(), "{line}");
+        }
+    }
+
+    fn text(&mut self, stream: Stream, text: &str) {
+        let mut lines = Vec::new();
+        let held = match stream {
+            Stream::Out => &mut self.out,
+            Stream::Err => &mut self.err,
+        };
+        held.push(text.as_bytes(), |line| lines.push(line.to_string()));
+        for line in lines {
+            self.show(stream, &line);
+        }
+    }
+
+    fn finish_text(&mut self, stream: Stream) {
+        let mut lines = Vec::new();
+        let held = match stream {
+            Stream::Out => &mut self.out,
+            Stream::Err => &mut self.err,
+        };
+        held.finish(|line| lines.push(line.to_string()));
+        for line in lines {
+            self.show(stream, &line);
+        }
+    }
+
+    /// Shows a line the app wrote.
+    fn show(&mut self, stream: Stream, line: &str) {
+        let line = plain_but_tabs(line);
+        let clock = times::clock(times::now());
+        self.keep(format!("{clock}  {line}"));
+        let kind = match stream {
+            Stream::Out => "out",
+            Stream::Err => "err",
+        };
+        if self.say.is_json() {
+            self.say.object(&json!({"kind": kind, "time": clock, "text": line}));
+        } else if !self.app.command {
+            self.say.lines(&format!("{}  {line}", self.say.tone(Tone::Faint, &clock)));
+        } else if stream == Stream::Out {
+            self.say.lines(&line);
+        } else {
+            // Nobody reads it when standard error is closed.
+            let _ = writeln!(std::io::stderr().lock(), "{line}");
+        }
+    }
+
+    fn on_refused(&mut self, refused: &Refused) {
+        let Some(permission) = refused.permission.as_deref().filter(|_| !refused.asked) else {
+            return;
+        };
+        let permission = printable(permission, TEXT_MOST);
+        let what = printable(&refused.what, TEXT_MOST);
+        if self.refused.len() == REFUSALS_MOST
+            || !self.refused.insert((permission.clone(), what.clone()))
+        {
+            return;
+        }
+        let place = self
+            .app
+            .program
+            .and_then(|program| frames::own(program, &refused.frames).into_iter().next());
+        let place =
+            place.map_or_else(String::new, |place| format!(", {}:{}", place.file, place.line));
+        let clock = times::clock(times::now());
+        let text = format!("refused: {permission}, {what}{place}");
+        self.keep(format!("{clock}  {text}"));
+        let time = self.say.tone(Tone::Faint, &clock);
+        self.say.lines(&format!("{time}  {}", self.say.tone(Tone::Notice, &text)));
+        self.say.object(&json!({
+            "kind": "refused-now", "time": clock, "permission": permission, "words": what,
+        }));
+    }
+
+    fn keep(&mut self, line: String) {
+        if self.kept.len() == KEPT {
+            self.kept.pop_front();
+        }
+        self.kept.push_back(line);
+    }
+}
+
+/// `line` without control characters, its tabs left.
+fn plain_but_tabs(line: &str) -> String {
+    let parts: Vec<String> = line.split('\t').map(|part| printable(part, TEXT_MOST)).collect();
+    parts.join("\t")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::say::{Form, hold};
+
+    const APP: Shown<'static> =
+        Shown { machine: "the test machine", command: false, program: None };
+
+    /// What a run of `app` shows and gives when it hears `news`, one line
+    /// each.
+    fn heard(app: Shown<'_>, news: &[News]) -> (Outcome, Vec<String>) {
+        hold(|| {
+            let mut log = Log::new(Say::uncolored(Form::Lines), app, Advice::default());
+            for one in news {
+                log.hear(Stream::Out, format!("{}\n", one.line()).as_bytes());
+            }
+            log.finish()
+        })
+    }
+
+    fn started() -> News {
+        News::Started {
+            id: "org.example.notes.dev".into(),
+            name: "Notes".into(),
+            version: "0.1.0".into(),
+        }
+    }
+
+    fn refused(permission: Option<&str>, asked: bool) -> News {
+        News::Refused(Refused {
+            permission: permission.map(String::from),
+            what: "connect to sync.example.org, port 443".into(),
+            asked,
+            frames: vec![1],
+        })
+    }
+
+    /// A line as it is shown, without the time.
+    fn after_time(line: &str) -> &str {
+        line.split_once("  ").map_or(line, |(_, rest)| rest)
+    }
+
+    #[test]
+    fn a_run_says_that_it_runs_when_its_window_opens_and_what_the_app_writes() {
+        let news = [
+            started(),
+            News::Shown { after_ms: 41, width: 760, height: 480 },
+            News::Out { text: "one\ntw".into() },
+            News::Out { text: "o\u{1b}[2J\tx".into() },
+        ];
+        let (outcome, said) = heard(APP, &news);
+        assert_eq!(said[0], "running  org.example.notes on the test machine. Ctrl+C stops it");
+        assert_eq!(after_time(&said[1]), "window open, 760 by 480, first frame after 41 ms");
+        assert_eq!(after_time(&said[2]), "one");
+        assert_eq!(after_time(&said[3]), "two [2J\tx");
+        assert_eq!(said[2].find("  "), Some(8), "a time such as 21:41:07: {}", said[2]);
+        assert!(outcome.started && outcome.end.is_none());
+        assert_eq!(outcome.log.len(), 3);
+    }
+
+    #[test]
+    fn a_refusal_is_said_once_and_one_a_person_chose_is_not_said() {
+        let news = [
+            refused(Some("network.outbound"), false),
+            refused(Some("network.outbound"), false),
+            refused(Some("network.local"), true),
+            refused(None, false),
+        ];
+        let (_, said) = heard(APP, &news);
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert_eq!(
+            after_time(&said[0]),
+            "refused: network.outbound, connect to sync.example.org, port 443"
+        );
+    }
+
+    #[test]
+    fn a_command_is_heard_in_its_own_words_without_times() {
+        let command = Shown { command: true, ..APP };
+        let news = [started(), News::Out { text: "42\n".into() }];
+        assert_eq!(heard(command, &news).1, ["42"]);
+    }
+
+    #[test]
+    fn how_the_app_ended_is_kept_and_news_of_a_later_version_is_passed_over() {
+        let ended = News::Ended {
+            code: 101,
+            why: Some("panicked: no\u{7}\nsecond line".into()),
+            frames: vec![7],
+            refused: Vec::new(),
+            used: vec!["display".into()],
+        };
+        let (outcome, said) = heard(APP, &[started(), ended]);
+        let why = outcome.end.and_then(|end| end.why);
+        assert_eq!(why.as_deref(), Some("panicked: no \nsecond line"));
+        assert_eq!(outcome.advice.runs.len(), 1);
+        assert_eq!(said.len(), 1);
+        let (outcome, _) = hold(|| {
+            let mut log = Log::new(Say::uncolored(Form::Quiet), APP, Advice::default());
+            log.hear(Stream::Out, b"{\"kind\":\"sang\"}\nno JSON\n");
+            log.finish()
+        });
+        assert!(!outcome.started && outcome.end.is_none());
+    }
+}

@@ -136,23 +136,41 @@ pub fn search_folders(system: &str, variable: &dyn Fn(&str) -> Option<OsString>)
     folders
 }
 
+/// Where RHEL and its kin put their QEMU, which is not on the path.
+const LIBEXEC: &str = "/usr/libexec/qemu-kvm";
+
+/// Each place `qemu-system-x86_64` may be on `system`, the best first:
+/// among `folders`, and where a distribution keeps it off the path.
+#[must_use]
+pub fn places(system: &str, folders: &[PathBuf]) -> Vec<PathBuf> {
+    let name = program(system, SYSTEM);
+    let mut places: Vec<PathBuf> = folders.iter().map(|folder| folder.join(&name)).collect();
+    if system == "linux" {
+        places.push(LIBEXEC.into());
+    }
+    places
+}
+
+/// The file name of the program `name` on `system`.
+fn program(system: &str, name: &str) -> String {
+    let suffix = if system == "windows" { ".exe" } else { "" };
+    format!("{name}{suffix}")
+}
+
 /// The programs `qemu-system-x86_64` and `qemu-img` among `folders`.
 ///
 /// # Errors
 ///
 /// If either is not there.
 pub fn locate(system: &str, folders: &[PathBuf]) -> Result<(PathBuf, PathBuf)> {
-    let suffix = if system == "windows" { ".exe" } else { "" };
-    let find = |name: &str| {
-        let file = format!("{name}{suffix}");
-        folders.iter().map(|folder| folder.join(&file)).find(|path| path.is_file()).ok_or_else(
-            || {
-                Error::new(format!("QEMU is not installed: `{name}` is not found"))
-                    .hint(install_hint(system))
-            },
-        )
+    let find = |name: &str, places: Vec<PathBuf>| {
+        places.into_iter().find(|path| path.is_file()).ok_or_else(|| {
+            Error::new(format!("QEMU is not installed: `{name}` is not found"))
+                .hint(install_hint(system))
+        })
     };
-    Ok((find(SYSTEM)?, find(IMAGE)?))
+    let images = folders.iter().map(|folder| folder.join(program(system, IMAGE))).collect();
+    Ok((find(SYSTEM, places(system, folders))?, find(IMAGE, images)?))
 }
 
 /// The version `qemu` says it is, `9.0.2`.
@@ -207,6 +225,7 @@ const OVMF_PAIRS: &[(&str, &str)] = &[
     ("/usr/share/edk2-ovmf/x64/OVMF_CODE.fd", "/usr/share/edk2-ovmf/x64/OVMF_VARS.fd"),
     // openSUSE.
     ("/usr/share/qemu/ovmf-x86_64-code.bin", "/usr/share/qemu/ovmf-x86_64-vars.bin"),
+    ("/usr/share/qemu/ovmf-x86_64-4m-code.bin", "/usr/share/qemu/ovmf-x86_64-4m-vars.bin"),
 ];
 
 /// The names of the firmware QEMU itself carries, as Homebrew, Windows'
@@ -457,6 +476,12 @@ mod tests {
         assert!(search_folders("macos", &set).contains(&"/opt/homebrew/bin".into()));
         let windows = search_folders("windows", &set);
         assert!(windows.last().unwrap().ends_with("qemu"));
+        let folders = [PathBuf::from("/usr/bin")];
+        assert_eq!(
+            places("linux", &folders),
+            [PathBuf::from("/usr/bin/qemu-system-x86_64"), PathBuf::from(LIBEXEC)]
+        );
+        assert!(places("windows", &folders)[0].ends_with("qemu-system-x86_64.exe"));
         let error = locate("macos", &[]).unwrap_err();
         assert!(error.hint.unwrap().contains("brew install qemu"));
     }

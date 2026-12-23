@@ -40,25 +40,50 @@ app's name, version and SDK.
 	*pictures*, *wordcount* or *hello-http*. *--editor* adds tasks to run
 	and test the app for *code* or *zed*, *--github* the files with which
 	GitHub tests and packs it. The app's ID is _org.example.name_ unless
-	*--id* gives one. *--sdk* picks another SDK than the one of this
-	release of *dukovo*.
+	*--id* gives one. *--sdk* picks another SDK than the one *sdk use*
+	chose, or than the one of this release of *dukovo*.
 
 *init*
 	Makes an app of the project in this folder: writes _bundle.toml_ and
 	_rust-toolchain.toml_, shows what it would add to _Cargo.toml_, and
 	changes no file without a yes.
 
-*run* [_file_.dkv] [*--on* _machine_] [*--here*] [*--fresh*] [*--open* _file_] [*--* _words_]
-	Builds the app and runs it on the test machine, or on the one *--on*
-	names, and prints its log until Ctrl+C. *--here* runs it on this
-	computer, which is what a Dukovo does by itself. *--fresh* begins with
-	no data, *--open* hands it _file_ as Atlas would, and the words after
-	*--* go to the program. With _file_.dkv, it runs a package somebody
-	made.
+*run* [*--on* _machine_] [*--here*] [*--fresh*] [*--open* _file_]... [*--release-id*] [*--headless*] [*--name* _name_] [*--memory* _mb_] [*--cpus* _n_] [_file_.dkv] [*--* _words_]
+	Builds the app and runs it from its folder on the test machine, which
+	starts while Cargo builds, or on the one *--on* names: a computer
+	*machine add* kept, or a test machine of another name. *--here* runs it
+	on this computer, which is what a Dukovo does by itself. The app has
+	its ID with _.dev_ behind it and data of its own, never those of an
+	installed copy.
 
-*test* [*--on* _machine_]
-	Runs the app's tests; those that need a Dukovo on the test machine, or
-	on the one *--on* names.
+	Its log comes with the time of each line, and a refused permission is
+	said once, when it happens. Ctrl+C stops the app, and then *run* says
+	what it was refused and did not ask for, and what it asks for and has
+	not used. An app that ends badly leaves its message, the lines of its
+	code and the end of the log in _target/dukovo/report-\*.txt_, of which
+	the last five are kept. A second *run* of an app takes its place on the
+	machine.
+
+	*--fresh* begins with no data, and *--open* hands the app _file_, up to
+	32 of them, as Atlas would. The words after *--* go to the program.
+	*--release-id* runs it under its own ID, *--headless* shows no window,
+	and *--name*, *--memory* and *--cpus* say which test machine and how
+	large: those work on the test machine only. A command that is given
+	words ends *run* with its own exit status.
+
+	With _file_.dkv it runs a package somebody made: it says who signed it,
+	asks, signs it with your key and runs it in the same way. A bundle of
+	files has nothing to run.
+
+*test* [_name_] [*--on* _machine_] [*--junit* _file_] [*--* _words_]
+	Runs the app's tests on this computer, with no machine and no screen,
+	then those marked *#[dukui::test(machine)]* on the test machine, which
+	starts clean from its snapshot. _name_ runs the tests whose names
+	contain it, and the words after *--* go to the test programs. A
+	person's computer named with *--on* lets no program type for it, so
+	those tests still run on the test machine. The end says what ran, how
+	long it took and which was slowest, and *--junit* writes the results as
+	JUnit XML.
 
 *check* [*--fix*] [*--sarif* _file_]
 	Looks for what a compiler cannot see, such as a permission the code
@@ -160,7 +185,8 @@ app's name, version and SDK.
 
 *sdk remove* _number_|*--all*
 	Removes an SDK, or everything *dukovo* made, and says how much room that
-	gives. Projects and the developer key stay.
+	gives. An SDK's test machines go with it, after saying their size and
+	asking. Projects and the developer key stay.
 
 *sdk update*
 	Brings a newer *dukovo* where this one is a file that was downloaded.
@@ -236,7 +262,8 @@ _bundle.toml_
 
 _target/dukovo/_
 	What a build and the runs leave: _advice.json_, which says what the
-	app was refused and which permissions its last runs used.
+	app was refused and which permissions its last runs used, and the
+	reports of runs that ended badly.
 
 _~/.local/share/dukovo_
 	SDKs, toolchains and test machines on Linux and Dukovo;

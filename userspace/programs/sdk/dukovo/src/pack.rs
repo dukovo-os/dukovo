@@ -29,8 +29,10 @@ use serde_json::{Value, json};
 use crate::Env;
 use crate::check::{self, PACKED};
 use crate::cli::{Command, Given, Group, flag};
+use crate::outside;
 use crate::packages::{self, Part};
-use crate::say::Tone;
+use crate::say::{Tone, size_in_words};
+use crate::times;
 use crate::{key, work};
 
 /// The time written in a packed bundle without `SOURCE_DATE_EPOCH`: the
@@ -55,6 +57,33 @@ pub const PACK: Command = Command {
     run: Some(pack),
 };
 
+/// What an app's bundle folder is made for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum For {
+    /// A `.dkv` file.
+    Pack,
+    /// A run from the folder.
+    Run,
+}
+
+impl For {
+    /// The folder below the builds' that the bundle is made in.
+    const fn folder(self) -> &'static str {
+        match self {
+            For::Pack => "bundle",
+            For::Run => "run",
+        }
+    }
+
+    /// What cannot be done while the check finds an error.
+    const fn refused(self) -> &'static str {
+        match self {
+            For::Pack => "packed",
+            For::Run => "run",
+        }
+    }
+}
+
 /// An app's bundle folder, made from its project and build.
 #[derive(Debug)]
 pub struct Staged {
@@ -66,19 +95,22 @@ pub struct Staged {
     pub manifest: String,
     /// The folder of builds for Dukovo, where `dukovo` keeps what it makes.
     pub builds: PathBuf,
+    /// The program that was built, with the lines of its code; none for a
+    /// bundle of files.
+    pub program: Option<PathBuf>,
 }
 
 /// Checks the app at hand, builds it with `profile` and makes its bundle's
-/// folder, in `target/dukovo/bundle`. Its manifest is also written to
+/// folder, in `target/dukovo/` as `purpose` names it. Its manifest is also written to
 /// `target/dukovo/manifest.json`, for the developer to read.
 ///
 /// # Errors
 ///
 /// If the check finds an error, or the app does not build.
-pub fn stage_app(env: &Env, profile: Profile) -> Result<Staged> {
+pub fn stage_app(env: &Env, profile: Profile, purpose: For) -> Result<Staged> {
     let folder = work::app_folder(env)?;
     let read = check::of_project(&folder)?;
-    stop_on_errors(env, &read.findings)?;
+    stop_on_errors(env, &read.findings, purpose)?;
     let Some(project) = &read.project else {
         return Err(Error::new("the project cannot be read"));
     };
@@ -91,18 +123,24 @@ pub fn stage_app(env: &Env, profile: Profile) -> Result<Staged> {
         let began = std::time::Instant::now();
         let program = ready.cargo().build(profile, &|news| env.say.done("moved", news))?;
         let took = began.elapsed().as_secs_f32();
-        env.say.done("built", &format!("{} in {took:.1} s", ready.package.name));
+        let version = project.version()?;
+        env.say.news(
+            Tone::Good,
+            "built",
+            &format!("{} {version} in {took:.1} s", ready.package.name),
+            &[("name", json!(ready.package.name)), ("version", json!(version))],
+        );
         let mut cargo = ready.cargo().host("metadata");
         let licenses = stage::licenses(&metadata(&mut cargo)?, &ready.package.name)?;
         (ready.cargo().folder(), ready.kit.folder.clone(), Some(program), Some(licenses))
     };
-    let previous = std::fs::read_to_string(builds.join(PACKED)).ok();
+    let previous = outside::read(&builds.join(PACKED), check::MANIFEST_MOST).ok();
     let mut findings = read.findings.clone();
     findings.extend(check::of_program(&read, program.as_deref(), previous.as_deref())?);
-    stop_on_errors(env, &findings)?;
+    stop_on_errors(env, &findings, purpose)?;
     check::print(env, &findings);
     let icons = ICONS.iter().fold(kit, |path, part| path.join(part)).join("icons");
-    let out = builds.join("bundle");
+    let out = builds.join(purpose.folder());
     let defaults = check::defaults();
     let what = Stage {
         project,
@@ -116,18 +154,22 @@ pub fn stage_app(env: &Env, profile: Profile) -> Result<Staged> {
     let kept = builds.join("manifest.json");
     std::fs::write(&kept, &manifest).context(|| format!("writing {}", kept.display()))?;
     let project = project.clone();
-    Ok(Staged { folder: out, project, manifest, builds })
+    Ok(Staged { folder: out, project, manifest, builds, program })
 }
 
 /// Says the findings and ends with an error if one of them is an error.
-fn stop_on_errors(env: &Env, findings: &[check::Finding]) -> Result<()> {
+///
+/// # Errors
+///
+/// If one of them is an error.
+pub fn stop_on_errors(env: &Env, findings: &[check::Finding], purpose: For) -> Result<()> {
     let wrong = check::errors(findings);
     if wrong == 0 {
         return Ok(());
     }
     check::print(env, findings);
-    Err(Error::new(format!("{wrong} to fix before the app can be packed"))
-        .hint("`dukovo check` says them again without building for release."))
+    Err(Error::new(format!("{wrong} to fix before the app can be {}", purpose.refused()))
+        .hint("`dukovo check` says them again."))
 }
 
 /// What `cargo metadata` says, from `cargo`, a command for it.
@@ -144,7 +186,7 @@ fn metadata(cargo: &mut std::process::Command) -> Result<Value> {
 
 /// `dukovo pack`.
 fn pack(env: &Env, given: &Given) -> Result<()> {
-    let staged = stage_app(env, Profile::Release)?;
+    let staged = stage_app(env, Profile::Release, For::Pack)?;
     let key = key::get(env)?;
     let version = staged.project.version()?;
     let name = format!("{}-{version}.{}", staged.project.program(), dkv::EXTENSION);
@@ -156,7 +198,7 @@ fn pack(env: &Env, given: &Given) -> Result<()> {
     sign_and_pack(&staged.folder, key.secret(), time, &out)?;
 
     let packed = staged.builds.join(PACKED);
-    if let Ok(before) = std::fs::read_to_string(&packed)
+    if let Ok(before) = outside::read(&packed, check::MANIFEST_MOST)
         && let Some(text) = asks(&stage::asks_more(&before, &staged.manifest)?)
     {
         env.say.news(Tone::Notice, "asks", &text, &[]);
@@ -168,7 +210,7 @@ fn pack(env: &Env, given: &Given) -> Result<()> {
     env.say.news(
         Tone::Good,
         "packed",
-        &format!("{}, {}", file.unwrap_or_default(), size_of(size)),
+        &format!("{}, {}", file.unwrap_or_default(), size_in_words(size)),
         &[
             ("file", json!(out.display().to_string())),
             ("bytes", json!(size)),
@@ -190,13 +232,25 @@ fn epoch(set: Option<&str>) -> Result<u64> {
     })
 }
 
+/// Signs the bundle in `folder` with `secret`, as of `time`: its list of
+/// files and the signature of it, which an install and a run from the folder
+/// both want.
+///
+/// # Errors
+///
+/// If the folder cannot be read or written.
+pub fn sign(folder: &Path, secret: &SecretKey, time: u64) -> Result<()> {
+    let signed_at = i64::try_from(time)
+        .map_err(|_| Error::new("SOURCE_DATE_EPOCH is too far in the future"))?;
+    dkv::signed::sign_folder(folder, secret, signed_at, &times::rfc3339(time))
+        .map_err(|why| Error::new(format!("signing: {why}")))?;
+    Ok(())
+}
+
 /// Signs the bundle in `folder` with `secret`, as of `time`, and packs it
 /// into the file `out`.
 fn sign_and_pack(folder: &Path, secret: &SecretKey, time: u64, out: &Path) -> Result<()> {
-    let signed_at = i64::try_from(time)
-        .map_err(|_| Error::new("SOURCE_DATE_EPOCH is too far in the future"))?;
-    dkv::signed::sign_folder(folder, secret, signed_at, &key::rfc3339(time))
-        .map_err(|why| Error::new(format!("signing: {why}")))?;
+    sign(folder, secret, time)?;
     if let Some(parent) = out.parent() {
         std::fs::create_dir_all(parent).context(|| format!("making {}", parent.display()))?;
     }
@@ -225,20 +279,6 @@ fn asks(more: &[String]) -> Option<String> {
         many => format!("{many} things"),
     };
     Some(format!("for {count} more: {}", more.join(", ")))
-}
-
-/// `bytes` as a person reads it, `3.1 MB`.
-fn size_of(bytes: u64) -> String {
-    const KILO: u64 = 1000;
-    const MEGA: u64 = 1000 * KILO;
-    match bytes {
-        0..KILO => format!("{bytes} B"),
-        KILO..MEGA => format!("{} kB", (bytes + KILO / 2) / KILO),
-        _ => {
-            let tenths = (bytes + MEGA / 20) / (MEGA / 10);
-            format!("{}.{} MB", tenths / 10, tenths % 10)
-        }
-    }
 }
 
 #[cfg(test)]

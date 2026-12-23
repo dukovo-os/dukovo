@@ -1,0 +1,383 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! `dukovo test`: the app's tests, here and on a Dukovo (design 9).
+//!
+//! `cargo test` runs on this computer with DukUI's headless engine. A test
+//! marked `#[dukui::test(machine)]` wants a real Dukovo: here it is ignored,
+//! under a name that ends in `on_a_dukovo`. Those are then built for Dukovo,
+//! sent to a test machine started clean, and run there while `bundle
+//! develop` runs the app, which they drive with `dukui-driver`.
+//!
+//! [`results`] reads what libtest writes. When a test on the machine finds
+//! no app, what `bundle develop` said is shown above the results.
+
+mod results;
+
+use std::io::{BufReader, Read, Write as _};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::{Duration, Instant};
+
+use app_build::bundle::Kind;
+use app_build::cargo::Profile;
+use app_build::{Context, Error, Result};
+use serde_json::json;
+
+use crate::Env;
+use crate::cli::{Command, Given, Group, flag};
+use crate::key;
+use crate::machine::{self, Machine, Stream, Wanted};
+use crate::outside::Lines;
+use crate::pack::{self, For};
+use crate::packages::{self, Part};
+use crate::say::{Tone, printable};
+use crate::times;
+use crate::work::{self, Ready};
+
+use self::results::{Case, Outcome, Results};
+
+/// What the name of a test of `#[dukui::test(machine)]` ends in: the macro
+/// makes a module of the function's name with this test in it.
+const ON_A_DUKOVO: &str = "::on_a_dukovo";
+/// A line of libtest or of a test is cut after this many bytes.
+const LINE_MOST: usize = 4096;
+/// The slowest tests the summary names.
+const SLOWEST: usize = 3;
+/// The folder of the app on the machine, as for `dukovo run`.
+const THERE: &str = ".cache/dukovo";
+
+/// `dukovo test`.
+pub const TEST: Command = Command {
+    name: "test",
+    group: Some(Group::LookCloser),
+    operands: "[NAME]",
+    brief: "run its tests",
+    help: "Runs the tests of the app on this computer, then those marked\n\
+           #[dukui::test(machine)] on a test machine. NAME runs the tests whose names\n\
+           contain it, and what follows -- is given to the test programs.",
+    flags: &[
+        flag("on", Some("MACHINE"), "another test machine"),
+        flag("junit", Some("FILE"), "also write the results as JUnit XML"),
+    ],
+    words: &[],
+    run: Some(test),
+};
+
+fn test(env: &Env, given: &Given) -> Result<()> {
+    let name = match given.operands.as_slice() {
+        [] => None,
+        [name] => Some(name.as_str()),
+        [_, more, ..] => return Err(Error::new(format!("`{more}` is one word too many"))),
+    };
+    let ready = work::ready(env)?;
+    if ready.bundle.kind == Kind::Files {
+        return Err(Error::new("a bundle of files has nothing to test"));
+    }
+    // A name of a machine that there is not is said before the tests run.
+    let wanted = wanted(env, given, &ready.bundle.sdk, std::env::consts::OS)?;
+
+    let began = Instant::now();
+    let mut results = host_tests(env, &ready, name, &given.rest)?;
+    let machine_tests: Vec<String> = results
+        .cases
+        .iter()
+        .filter(|case| case.outcome == Outcome::Skipped && case.name.ends_with(ON_A_DUKOVO))
+        .map(|case| case.name.clone())
+        .collect();
+    if !machine_tests.is_empty() {
+        match wanted {
+            Some(wanted) => {
+                machine_tests_run(env, &ready, &wanted, &machine_tests, &given.rest, &mut results)?;
+            }
+            None => env.say.news(
+                Tone::Notice,
+                "note",
+                "there is no test machine on Dukovo: run these in the GitHub Action, or from \
+                 another computer",
+                &[],
+            ),
+        }
+    }
+    finish(env, given, &ready, &results, began.elapsed())
+}
+
+/// The test machine the tests that want a Dukovo run on, or none on a
+/// computer that runs `system` and can have none.
+fn wanted(env: &Env, given: &Given, sdk: &str, system: &str) -> Result<Option<Wanted>> {
+    let mut name = None;
+    if let Some(on) = given.value("on") {
+        if machine::is_computer(&env.home, on)? {
+            env.say.news(
+                Tone::Notice,
+                "note",
+                "UI tests need the test machine, since a person's computer lets no program type \
+                 for them.",
+                &[],
+            );
+        } else if machine::has_test_machine(&env.home, sdk, on) {
+            name = Some(on.to_string());
+        } else {
+            return Err(Error::new(format!("there is no machine `{on}`"))
+                .hint("`dukovo machine list` shows them."));
+        }
+    }
+    let wanted = Wanted { name, sdk: sdk.to_string(), headless: true, memory: None, cpus: None };
+    Ok((system != "radix").then_some(wanted))
+}
+
+/// Runs `cargo test` on this computer and reads what it says.
+fn host_tests(env: &Env, ready: &Ready, name: Option<&str>, words: &[String]) -> Result<Results> {
+    let mut cargo = ready.cargo().host("test");
+    cargo.arg("--no-fail-fast").args(name);
+    // The SDK's toolchain is a nightly, which gives each test's time.
+    cargo.args(["--", "-Zunstable-options", "--report-time"]).args(words);
+    let mut child = cargo
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .spawn()
+        .context(|| "running cargo".to_string())?;
+    let out = child.stdout.take().ok_or_else(|| Error::new("cargo has no output"))?;
+    let mut results = Results::default();
+    each_line(out, |line| hear(env, &mut results, line, "here"))
+        .context(|| "reading what `cargo test` wrote".to_string())?;
+    let status = child.wait().context(|| "running cargo".to_string())?;
+    if !status.success() && results.count(Outcome::Failed) == 0 {
+        return Err(
+            Error::new("the tests did not run to their end").hint("What Cargo said is above.")
+        );
+    }
+    Ok(results)
+}
+
+/// Hands each line of `out` to `line`.
+fn each_line(out: impl Read, mut line: impl FnMut(&str)) -> std::io::Result<()> {
+    let mut out = BufReader::new(out);
+    let mut lines = Lines::new(LINE_MOST);
+    let mut chunk = [0; 4096];
+    loop {
+        let count = out.read(&mut chunk)?;
+        if count == 0 {
+            lines.finish(&mut line);
+            return Ok(());
+        }
+        lines.push(&chunk[..count], &mut line);
+    }
+}
+
+/// Takes in a line of libtest, and shows it.
+fn hear(env: &Env, results: &mut Results, line: &str, place: &str) {
+    let line: Vec<String> = line.split('\t').map(|part| printable(part, LINE_MOST)).collect();
+    let line = line.join("\t");
+    env.say.lines(&line.replace(ON_A_DUKOVO, ""));
+    if let Some(case) = results.line(&line) {
+        env.say.object(&json!({
+            "kind": "test",
+            "name": shown(&case.name),
+            "result": case.outcome.word(),
+            "seconds": case.seconds,
+            "where": place,
+        }));
+    }
+}
+
+/// A test's name as a person wrote it.
+fn shown(name: &str) -> &str {
+    name.strip_suffix(ON_A_DUKOVO).unwrap_or(name)
+}
+
+/// Builds the tests for Dukovo and runs those of `names` on the test machine
+/// `wanted`, started clean, and puts their results in place of the ignored
+/// ones.
+fn machine_tests_run(
+    env: &Env,
+    ready: &Ready,
+    wanted: &Wanted,
+    names: &[String],
+    words: &[String],
+    results: &mut Results,
+) -> Result<()> {
+    let key = key::get(env)?;
+    packages::need(env, &ready.bundle.sdk, &[Part::Rust, Part::Machine])?;
+    let staged = pack::stage_app(env, Profile::Run, For::Run)?;
+    pack::sign(&staged.folder, key.secret(), times::now())?;
+    let programs =
+        ready.cargo().test_programs(Profile::Run, &|news| env.say.done("moved", news))?;
+    let folder = staged.builds.join("test");
+    let names_there = gather(&programs, &folder)?;
+
+    machine::end_for_a_clean_start(&env.home, wanted)?;
+    let machine = machine::open(env, wanted)?;
+    let id = &ready.bundle.id;
+    machine.send(&staged.folder, &format!("{THERE}/{id}"))?;
+    machine.send(&folder, &format!("{THERE}/{id}-test"))?;
+    env.say.news(
+        Tone::Good,
+        "testing",
+        &format!("{} on {}", tests_in_words(names.len()), machine.name()),
+        &[],
+    );
+    run_there(env, machine.as_ref(), id, &names_there, names, words, results)
+}
+
+/// Copies the test programs into `folder`, emptied first, and gives the
+/// names they have there.
+fn gather(programs: &[PathBuf], folder: &Path) -> Result<Vec<String>> {
+    if folder.exists() {
+        std::fs::remove_dir_all(folder).context(|| format!("emptying {}", folder.display()))?;
+    }
+    std::fs::create_dir_all(folder).context(|| format!("making {}", folder.display()))?;
+    programs
+        .iter()
+        .map(|program| {
+            let name = program.file_name().and_then(|name| name.to_str());
+            let name = name.ok_or_else(|| {
+                Error::new(format!("{} is no program of a test", program.display()))
+            })?;
+            let copy = folder.join(name);
+            std::fs::copy(program, &copy).context(|| format!("copying {}", program.display()))?;
+            Ok(name.to_string())
+        })
+        .collect()
+}
+
+/// The shell script that runs the app of `id` from its folder, then the
+/// tests `names` of each of `programs`, and ends the app.
+fn script(id: &str, programs: &[String], names: &[String], words: &[String]) -> String {
+    let quote = |word: &str| format!("'{}'", word.replace('\'', r"'\''"));
+    let tests = format!("{THERE}/{id}-test");
+    let named: Vec<String> = names.iter().chain(words).map(|name| quote(name)).collect();
+    let named = named.join(" ");
+    // A program in the background reads the null device, and `bundle
+    // develop` stops the app when its input ends: it is given this one's.
+    let mut text = format!(
+        "exec 3<&0\n\
+         bundle develop {THERE}/{id} <&3 >{tests}/develop.log 2>&1 &\n\
+         app=$!\n\
+         code=0\n\
+         export DUKOVO_TEST_APP={id}{} WAYLAND_DISPLAY=\"${{WAYLAND_DISPLAY:-wayland-0}}\"\n",
+        dkv::develop::SUFFIX
+    );
+    for program in programs {
+        text.push_str(&format!(
+            "{tests}/{} --test-threads 1 -Zunstable-options --report-time --ignored --exact \
+             {named} || code=1\n",
+            quote(program)
+        ));
+    }
+    text.push_str(&format!(
+        "kill $app 2>/dev/null\n\
+         wait $app\n\
+         [ $code = 0 ] || cat {tests}/develop.log >&2\n\
+         exit $code"
+    ));
+    text
+}
+
+/// Runs the tests on `machine`, where the app and the programs are.
+fn run_there(
+    env: &Env,
+    machine: &dyn Machine,
+    id: &str,
+    programs: &[String],
+    names: &[String],
+    words: &[String],
+    results: &mut Results,
+) -> Result<()> {
+    results.forget(names);
+    let mut there = Results::default();
+    let mut lines = Lines::new(LINE_MOST);
+    let words = ["sh".to_string(), "-c".to_string(), script(id, programs, names, words)];
+    let code = machine.run(&words, &mut |stream, bytes| match stream {
+        Stream::Out => lines.push(bytes, |line| hear(env, &mut there, line, "machine")),
+        // Nobody reads it when standard error is closed.
+        Stream::Err => {
+            let _ = std::io::stderr().lock().write_all(bytes);
+        }
+    })?;
+    lines.finish(|line| hear(env, &mut there, line, "machine"));
+    if machine.interrupted() {
+        return Err(Error::new("the tests were stopped"));
+    }
+    // A test the machine never answered for has failed, whatever ended it.
+    for name in names {
+        if !there.cases.iter().any(|case| case.name == *name) {
+            there.cases.push(Case {
+                name: name.clone(),
+                outcome: Outcome::Failed,
+                seconds: None,
+                output: format!("it did not run: the tests on the machine ended with {code}"),
+            });
+        }
+    }
+    let unexplained = code != 0 && there.count(Outcome::Failed) == 0;
+    results.cases.append(&mut there.cases);
+    if unexplained {
+        return Err(Error::new(format!("the tests on {} ended with {code}", machine.name())));
+    }
+    Ok(())
+}
+
+fn tests_in_words(count: usize) -> String {
+    if count == 1 { "1 test".to_string() } else { format!("{count} tests") }
+}
+
+/// Says what ran, how long it took and which tests were slowest, writes the
+/// JUnit file, and ends with an error if a test failed.
+fn finish(
+    env: &Env,
+    given: &Given,
+    ready: &Ready,
+    results: &Results,
+    took: Duration,
+) -> Result<()> {
+    if let Some(file) = given.value("junit") {
+        let path = env.here.join(file);
+        let xml = results::junit(&ready.package.name, &results.cases, ON_A_DUKOVO);
+        crate::outside::replace(&path, xml.as_bytes())?;
+    }
+    summary(env, results, took.as_secs_f64());
+    match results.count(Outcome::Failed) {
+        0 => Ok(()),
+        failed => Err(Error::new(format!("{} failed", tests_in_words(failed)))),
+    }
+}
+
+/// Says what ran and how long it took.
+fn summary(env: &Env, results: &Results, seconds: f64) {
+    let (passed, failed) = (results.count(Outcome::Passed), results.count(Outcome::Failed));
+    let skipped = results.count(Outcome::Skipped);
+    let ran = passed + failed;
+    let mut text = format!("{passed} of {}", tests_in_words(ran));
+    if failed > 0 {
+        let names: Vec<&str> = results
+            .cases
+            .iter()
+            .filter(|case| case.outcome == Outcome::Failed)
+            .map(|case| shown(&case.name))
+            .collect();
+        text = format!("{failed} of {}: {}", tests_in_words(ran), names.join(", "));
+    }
+    text.push_str(&format!(" in {seconds:.1} s"));
+    if skipped > 0 {
+        text.push_str(&format!(", {skipped} skipped"));
+    }
+    let (tone, state) = if failed > 0 { (Tone::Bad, "failed") } else { (Tone::Good, "passed") };
+    env.say.news(
+        tone,
+        state,
+        &text,
+        &[("passed", json!(passed)), ("failed", json!(failed)), ("skipped", json!(skipped))],
+    );
+    let slowest: Vec<String> = results
+        .slowest(SLOWEST)
+        .into_iter()
+        .map(|(name, seconds)| format!("{} {seconds:.2} s", shown(name)))
+        .collect();
+    if !slowest.is_empty() {
+        env.say.news(Tone::Faint, "slowest", &slowest.join(", "), &[]);
+    }
+}
+
+#[cfg(test)]
+mod tests;

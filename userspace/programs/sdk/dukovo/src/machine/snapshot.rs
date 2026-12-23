@@ -27,7 +27,7 @@ use std::io::Write;
 use std::net::{Ipv4Addr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use app_build::{Context, Error, Result};
 use russh::keys::PrivateKey;
@@ -36,12 +36,14 @@ use russh::keys::ssh_key::private::{Ed25519Keypair, KeypairData};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::machine::list::hex;
+use crate::hash::hex;
 use crate::machine::qemu::{self, Accel, Firmware, Spec};
 use crate::machine::qmp::{Address, Qmp};
+use crate::machine::random;
 use crate::machine::ssh::{Ask, Client, HostKey, Login, Target, Unreached};
-use crate::machine::{random, size_text};
-use crate::say::{Say, Tone};
+use crate::outside;
+use crate::say::{Say, Tone, size_in_words};
+use crate::times::{self, now};
 
 /// Its memory and processors, unless `--memory` and `--cpus` say others.
 pub const MEMORY: u32 = 4096;
@@ -161,6 +163,24 @@ impl Files {
         let file = self.lock_file("inuse")?;
         file.lock_shared().context(|| format!("locking {}", self.folder.display()))?;
         Ok(InUse { files: self.clone(), _file: file })
+    }
+
+    /// Whether a `dukovo` holds it, as [`Self::hold`] has it.
+    ///
+    /// # Errors
+    ///
+    /// If the folder cannot be read.
+    pub fn in_use(&self) -> Result<bool> {
+        if !self.folder.is_dir() {
+            return Ok(false);
+        }
+        match self.lock_file("inuse")?.try_lock() {
+            Ok(()) => Ok(false),
+            Err(TryLockError::WouldBlock) => Ok(true),
+            Err(TryLockError::Error(why)) => {
+                Err(why).context(|| format!("locking {}", self.folder.display()))
+            }
+        }
     }
 
     /// Notes the time of its latest use.
@@ -415,8 +435,7 @@ fn fits(running: &Running, asked: &Start) -> Result<()> {
 fn made_with(tools: &Tools, asked: &Start) -> Result<Made> {
     let stamp = |path: &Path| -> Result<(u64, u64)> {
         let found = fs::metadata(path).context(|| format!("reading {}", path.display()))?;
-        let changed = found.modified().ok().and_then(|at| at.duration_since(UNIX_EPOCH).ok());
-        Ok((found.len(), changed.map_or(0, |since| since.as_secs())))
+        Ok((found.len(), found.modified().map_or(0, times::seconds)))
     };
     Ok(Made {
         layout: LAYOUT,
@@ -465,7 +484,7 @@ fn resume(files: &Files, control: &mut Qmp) -> Result<bool> {
 fn full_disk(files: &Files) -> Error {
     Error::new("the test machine stopped: this computer's disk is full").hint(format!(
         "`dukovo machine reset` gives back {}. Then start it again.",
-        size_text(files.disk_size())
+        size_in_words(files.disk_size())
     ))
 }
 
@@ -918,22 +937,15 @@ fn uuid() -> Result<String> {
     Ok(parts.join("-"))
 }
 
-/// Seconds since 1970.
-fn now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs())
-}
-
 fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
     serde_json::from_slice(&fs::read(path).ok()?).ok()
 }
 
 /// Writes `value` to `path` whole, by way of a file beside it.
 fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
-    let writing = || format!("writing {}", path.display());
-    let text = serde_json::to_vec_pretty(value).context(writing)?;
-    let new = path.with_extension("new");
-    fs::write(&new, text).context(writing)?;
-    fs::rename(&new, path).context(writing)
+    let text =
+        serde_json::to_vec_pretty(value).context(|| format!("writing {}", path.display()))?;
+    outside::replace(path, &text)
 }
 
 #[cfg(all(test, unix))]
@@ -1117,7 +1129,7 @@ mod tests {
         s.fake.put("status", "io-error");
         let error = s.start(&s.asked()).err().unwrap();
         assert!(error.message.contains("disk is full"), "{error}");
-        assert!(error.hint.unwrap().contains("gives back 5 KB"));
+        assert!(error.hint.unwrap().contains("gives back 5 kB"));
         assert!(stopped_for_room(&s.files).is_some());
     }
 

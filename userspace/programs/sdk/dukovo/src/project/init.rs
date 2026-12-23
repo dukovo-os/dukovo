@@ -10,10 +10,9 @@
 //! answers leaves the project as it was. `toml_edit` keeps the comments and
 //! the order of what it changes.
 
-use std::fs;
 use std::path::{Path, PathBuf};
 
-use app_build::{Context, Error, Result, bundle};
+use app_build::{Error, Result, bundle};
 use serde_json::{Value, json};
 use toml_edit::{DocumentMut, InlineTable, Item, Table, value};
 
@@ -21,8 +20,10 @@ use super::templates::{self, Words};
 use super::{EDITOR, Extras, GITHUB, ID, KIND, Kind, SDK, below, id_of, sdk_number};
 use crate::Env;
 use crate::cli::{Command, Given, Group};
-use crate::packages::{self, Part};
+use crate::outside;
+use crate::packages;
 use crate::say::{Say, Tone};
+use crate::work;
 
 /// `dukovo init`.
 pub const INIT: Command = Command {
@@ -72,8 +73,8 @@ fn run(env: &Env, given: &Given) -> Result<()> {
         return Err(Error::new(format!("`{word}` is one word too many"))
             .hint("`dukovo init` makes a project of the folder it is typed in."));
     }
-    let plan = plan(&env.here, given)?;
-    packages::need(env, &plan.sdk, &[Part::Rust])?;
+    let plan = plan(&env.here, given, &packages::chosen(env)?)?;
+    work::toolchain(env, &plan.sdk)?;
     let agreed = ask(env.say, &plan)?;
     apply(env.say, &plan, &agreed)
 }
@@ -91,7 +92,7 @@ fn package_folder(here: &Path) -> Result<PathBuf> {
 }
 
 fn read(path: &Path) -> Result<String> {
-    fs::read_to_string(path).context(|| format!("reading {}", path.display()))
+    outside::read(path, outside::CARGO_TOML_MOST)
 }
 
 fn parse(path: &Path, text: &str) -> Result<DocumentMut> {
@@ -99,7 +100,7 @@ fn parse(path: &Path, text: &str) -> Result<DocumentMut> {
 }
 
 /// What to do for the package at or above `here`.
-fn plan(here: &Path, given: &Given) -> Result<Plan> {
+fn plan(here: &Path, given: &Given, chosen: &str) -> Result<Plan> {
     let folder = package_folder(here)?;
     let cargo_path = folder.join(CARGO);
     let cargo_text = read(&cargo_path)?;
@@ -120,9 +121,9 @@ fn plan(here: &Path, given: &Given) -> Result<Plan> {
     };
     let bundle_path = folder.join(bundle::FILE);
     if bundle_path.is_file() {
-        keep_bundle(&mut plan, &bundle_path, given)?;
+        keep_bundle(&mut plan, &bundle_path, given, chosen)?;
     } else {
-        write_bundle(&mut plan, &name, &cargo, given)?;
+        write_bundle(&mut plan, &name, &cargo, given, chosen)?;
     }
     toolchain(&mut plan)?;
     if plan.kind == Kind::App
@@ -164,7 +165,7 @@ fn has_program(folder: &Path, cargo: &DocumentMut) -> bool {
 
 /// Takes the kind and the SDK from the `bundle.toml` that is there, which
 /// stays as it is.
-fn keep_bundle(plan: &mut Plan, path: &Path, given: &Given) -> Result<()> {
+fn keep_bundle(plan: &mut Plan, path: &Path, given: &Given, chosen: &str) -> Result<()> {
     let written = parse(path, &read(path)?)?;
     let said = |key: &str| written.get(key).and_then(Item::as_str);
     if let Some(flag) = [KIND.name, ID.name, SDK.name].into_iter().find(|flag| given.has(flag)) {
@@ -177,7 +178,7 @@ fn keep_bundle(plan: &mut Plan, path: &Path, given: &Given) -> Result<()> {
     plan.kind = said("kind").map_or(Ok(Kind::App), Kind::named)?;
     let sdk = said("sdk").ok_or_else(|| {
         Error::new(format!("{} has no `sdk` line", path.display()))
-            .hint(format!("Add one, such as sdk = \"{}\".", sdk_number(None).unwrap_or_default()))
+            .hint(format!("Add one, such as sdk = \"{chosen}\"."))
     })?;
     plan.sdk = sdk_number(Some(sdk))?;
     plan.kept.push(bundle::FILE.to_string());
@@ -185,7 +186,13 @@ fn keep_bundle(plan: &mut Plan, path: &Path, given: &Given) -> Result<()> {
 }
 
 /// Plans the `bundle.toml` of a project that has none.
-fn write_bundle(plan: &mut Plan, name: &str, cargo: &DocumentMut, given: &Given) -> Result<()> {
+fn write_bundle(
+    plan: &mut Plan,
+    name: &str,
+    cargo: &DocumentMut,
+    given: &Given,
+    chosen: &str,
+) -> Result<()> {
     let kind = given.value(KIND.name).map(Kind::named).transpose()?;
     plan.kind =
         kind.unwrap_or_else(|| if depends_on_dukui(cargo) { Kind::App } else { Kind::Command });
@@ -193,7 +200,10 @@ fn write_bundle(plan: &mut Plan, name: &str, cargo: &DocumentMut, given: &Given)
         return Err(Error::new("a project of files has no program, and this one has")
             .hint("`dukovo new NAME --kind files` writes one."));
     }
-    plan.sdk = sdk_number(given.value(SDK.name))?;
+    plan.sdk = match given.value(SDK.name) {
+        Some(number) => sdk_number(Some(number))?,
+        None => chosen.to_string(),
+    };
     let id = match given.value(ID.name) {
         Some(id) => id_of(name, Some(id))?,
         None => id_in_code(&plan.folder).map_or_else(|| id_from_package(name), Ok)?,
@@ -211,7 +221,7 @@ fn depends_on_dukui(cargo: &DocumentMut) -> bool {
 /// The ID the app's code gives itself, which `launch` holds to the one in
 /// `bundle.toml`: the first `App::new("..")` of `src/main.rs`.
 fn id_in_code(folder: &Path) -> Option<String> {
-    let code = fs::read_to_string(folder.join("src").join("main.rs")).ok()?;
+    let code = outside::read(&folder.join("src").join("main.rs"), outside::SOURCE_MOST).ok()?;
     let (_, after) = code.split_once("App::new(\"")?;
     let (id, _) = after.split_once('"')?;
     manifest::bundle::check_id(id).is_ok().then(|| id.to_string())
@@ -230,7 +240,7 @@ fn id_from_package(name: &str) -> Result<String> {
 /// Plans `rust-toolchain.toml`, or the change to the one there.
 fn toolchain(plan: &mut Plan) -> Result<()> {
     let name = app_build::toolchain::name(&plan.sdk);
-    let older = fs::read_to_string(plan.folder.join(OLD_TOOLCHAIN)).ok();
+    let older = outside::read(&plan.folder.join(OLD_TOOLCHAIN), outside::CARGO_TOML_MOST).ok();
     if older.is_some_and(|text| text.trim() != name) {
         plan.warnings.push(format!(
             "{OLD_TOOLCHAIN} is read before {TOOLCHAIN}: remove it, or have it say {name}"
@@ -356,7 +366,7 @@ fn apply(say: Say, plan: &Plan, agreed: &[&str]) -> Result<()> {
     }
     for change in &plan.changes {
         if agreed.contains(&change.file) {
-            replace(&plan.folder.join(change.file), &change.text)?;
+            outside::replace(&plan.folder.join(change.file), change.text.as_bytes())?;
             told("changed", Tone::Good, change.file);
         } else {
             told("kept", Tone::Notice, change.file);
@@ -369,25 +379,19 @@ fn apply(say: Say, plan: &Plan, agreed: &[&str]) -> Result<()> {
     Ok(())
 }
 
-/// Writes `text` beside the file `path` and moves it into its place, so that
-/// a failure leaves the file as it was.
-fn replace(path: &Path, text: &str) -> Result<()> {
-    let mut beside = path.as_os_str().to_owned();
-    beside.push(".new");
-    let beside = PathBuf::from(beside);
-    fs::write(&beside, text).and_then(|()| fs::rename(&beside, path)).map_err(|why| {
-        // What cannot be removed stays, under a name that says what it is.
-        let _ = fs::remove_file(&beside);
-        Error::new(format!("writing {}: {why}", path.display()))
-    })
-}
-
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
     use crate::cli;
     use crate::project::tests::{listing, scratch};
     use crate::say::Form;
+
+    /// The SDK a new `bundle.toml` names when the person has chosen none.
+    fn own() -> String {
+        sdk_number(None).unwrap()
+    }
 
     fn line(text: &str) -> Given {
         const TABLE: &[Command] = &[INIT];
@@ -414,7 +418,7 @@ mod tests {
     }
 
     fn done(folder: &Path, text: &str, agree: bool) -> Plan {
-        let plan = plan(folder, &line(text)).unwrap();
+        let plan = plan(folder, &line(text), &own()).unwrap();
         let say = Say::new(Form::Quiet, agree);
         let agreed = if agree { ask(say, &plan).unwrap() } else { Vec::new() };
         apply(say, &plan, &agreed).unwrap();
@@ -545,8 +549,8 @@ mod tests {
             ],
         );
         let below = folder.join("src");
-        let plan = plan(&below, &line("init")).unwrap();
-        let refused = super::plan(&folder, &line("init --id org.example.other"));
+        let plan = plan(&below, &line("init"), &own()).unwrap();
+        let refused = super::plan(&folder, &line("init --id org.example.other"), &own());
         let _ = fs::remove_dir_all(&folder);
         assert!(plan.new.is_empty() && plan.changes.is_empty(), "{plan:?}");
         assert_eq!(plan.kept, ["bundle.toml", "rust-toolchain.toml"]);
@@ -582,7 +586,7 @@ mod tests {
         ] {
             let folder = package(name, files);
             let before = listing(&folder);
-            let why = plan(&folder, &line(text)).unwrap_err();
+            let why = plan(&folder, &line(text), &own()).unwrap_err();
             let after = listing(&folder);
             let _ = fs::remove_dir_all(&folder);
             assert!(why.message.contains(message), "{name}: {why}");

@@ -74,6 +74,17 @@ pub struct Place {
     pub line: u32,
 }
 
+impl Place {
+    /// Line `line`, or the first for a line of 0, of `file`, a path below the
+    /// app's folder as this system writes one.
+    #[must_use]
+    pub fn new(file: &Path, line: usize) -> Place {
+        let parts: Vec<_> = file.iter().map(|part| part.to_string_lossy()).collect();
+        let line = u32::try_from(line).unwrap_or(u32::MAX).max(1);
+        Place { file: parts.join("/"), line }
+    }
+}
+
 /// One run of the app.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Run {

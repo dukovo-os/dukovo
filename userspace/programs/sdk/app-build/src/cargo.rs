@@ -146,6 +146,47 @@ impl Cargo<'_> {
     /// If the app's crates cannot be settled, or it does not build. Cargo
     /// has then said why.
     pub fn build(&self, profile: Profile, say: &dyn Fn(&str)) -> Result<PathBuf> {
+        let (used, lock) = self.settle(say)?;
+        let mut cmd = self.radix("build", profile, &used, &lock);
+        cmd.args(["--bin", &self.package.program]);
+        let status = cmd
+            .stdin(Stdio::null())
+            .status()
+            .map_err(|err| not_run("cargo", &err).hint("Rust comes from https://rustup.rs"))?;
+        if !status.success() {
+            return Err(Error::new(format!("{} does not build for Dukovo", self.package.name)));
+        }
+        let program = &self.package.program;
+        Ok(self.cargo_folder().join(TARGET).join(profile.name()).join(program))
+    }
+
+    /// Builds the app's test programs for Dukovo, as `cargo test` makes
+    /// them, and gives their files. `say` is as for [`Self::build`].
+    ///
+    /// # Errors
+    ///
+    /// As for [`Self::build`].
+    pub fn test_programs(&self, profile: Profile, say: &dyn Fn(&str)) -> Result<Vec<PathBuf>> {
+        let (used, lock) = self.settle(say)?;
+        let mut cmd = self.radix("test", profile, &used, &lock);
+        cmd.args(["--no-run", "--message-format", "json-render-diagnostics"]);
+        let built = cmd
+            .stdin(Stdio::null())
+            .stderr(Stdio::inherit())
+            .output()
+            .map_err(|err| not_run("cargo", &err).hint("Rust comes from https://rustup.rs"))?;
+        if !built.status.success() {
+            return Err(Error::new(format!(
+                "the tests of {} do not build for Dukovo",
+                self.package.name
+            )));
+        }
+        Ok(test_programs_of(&String::from_utf8_lossy(&built.stdout)))
+    }
+
+    /// Settles which crates the app takes and writes the lock of its builds
+    /// for Dukovo. Gives the changed crates that are used, and that lock.
+    fn settle(&self, say: &dyn Fn(&str)) -> Result<(Vec<Patch>, PathBuf)> {
         let lock = self.package.workspace.join(kit::LOCK);
         if !lock.exists() {
             // Cargo keeps the entries the app uses, adds its own and drops
@@ -165,16 +206,7 @@ impl Cargo<'_> {
         make_folder(&folder)?;
         let own_lock = folder.join(kit::LOCK);
         std::fs::copy(&lock, &own_lock).context(|| format!("writing {}", own_lock.display()))?;
-        let mut cmd = self.radix("build", profile, &used, &own_lock);
-        let status = cmd
-            .stdin(Stdio::null())
-            .status()
-            .map_err(|err| not_run("cargo", &err).hint("Rust comes from https://rustup.rs"))?;
-        if !status.success() {
-            return Err(Error::new(format!("{} does not build for Dukovo", self.package.name)));
-        }
-        let program = &self.package.program;
-        Ok(self.cargo_folder().join(TARGET).join(profile.name()).join(program))
+        Ok((used, own_lock))
     }
 
     /// Where the builds for Dukovo and what `dukovo` makes of them go.
@@ -192,7 +224,7 @@ impl Cargo<'_> {
     /// `lock`.
     fn radix(&self, subcommand: &str, profile: Profile, used: &[Patch], lock: &Path) -> Command {
         let mut cmd = self.plain(subcommand);
-        cmd.args(["--bin", &self.package.program, "--target", TARGET, "--profile", profile.name()])
+        cmd.args(["--target", TARGET, "--profile", profile.name()])
             .arg("--target-dir")
             .arg(self.cargo_folder());
         let mut config = |line: String| {
@@ -266,9 +298,45 @@ impl Cargo<'_> {
     }
 }
 
+/// The test programs among the messages `cargo` wrote as it built them.
+fn test_programs_of(messages: &str) -> Vec<PathBuf> {
+    messages
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|message| {
+            message["reason"] == "compiler-artifact" && message["profile"]["test"] == true
+        })
+        .filter_map(|message| message["executable"].as_str().map(PathBuf::from))
+        .collect()
+}
+
 /// Cargo's home: `$CARGO_HOME`, or `.cargo` in the home folder.
 fn cargo_home() -> Option<PathBuf> {
     std::env::var_os("CARGO_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::home_dir().map(|home| home.join(".cargo")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_programs_of_tests_are_taken_from_what_cargo_built() {
+        let artifact = |test: bool, executable: &str| {
+            format!(
+                "{{\"reason\":\"compiler-artifact\",\"profile\":{{\"test\":{test}}},\
+                 \"executable\":{executable}}}"
+            )
+        };
+        let messages = [
+            artifact(false, "\"/t/notes\""),
+            artifact(true, "null"),
+            artifact(true, "\"/t/deps/notes-1f\""),
+            "{\"reason\":\"build-finished\",\"success\":true}".to_string(),
+            "not JSON".to_string(),
+        ];
+        let found = test_programs_of(&messages.join("\n"));
+        assert_eq!(found, [PathBuf::from("/t/deps/notes-1f")]);
+    }
 }

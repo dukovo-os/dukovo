@@ -45,7 +45,7 @@ use self::index::{Index, Offer};
 use self::outside::Outside;
 use self::rustup::State;
 use crate::Env;
-use crate::say::Tone;
+use crate::say::{Tone, size_in_words};
 
 pub use self::commands::SDK;
 
@@ -295,9 +295,9 @@ fn check_room(env: &Env, outside: &Outside, lacking: &Lacking<'_>) -> Result<()>
     let check = |folder: &Path, takes: u64| match (outside.room)(folder) {
         Some(free) if free < takes => Err(Error::new(format!(
             "there is not room: it takes {} and {} has {} free",
-            store::readable(takes),
+            size_in_words(takes),
             shown(folder),
-            store::readable(free),
+            size_in_words(free),
         ))
         .hint("`dukovo sdk remove NUMBER` takes away an SDK you no longer use.")),
         _ => Ok(()),
@@ -334,7 +334,7 @@ fn shown(path: &Path) -> String {
 
 /// One line of the list of what will be fetched.
 fn row(what: &str, bytes: u64, place: &str) -> String {
-    format!("  {what:<28}{:>8}   {place}", store::readable(bytes))
+    format!("  {what:<28}{:>8}   {place}", size_in_words(bytes))
 }
 
 /// Says what will be fetched, how large it is and where it goes.
@@ -394,8 +394,8 @@ fn package(env: &Env, folder: &Path, part: Part, offer: &Offer<Package>) -> Resu
             env.say.progress(&format!(
                 "fetching {}  {} of {}",
                 part.words(),
-                store::readable(have),
-                store::readable(offer.length)
+                size_in_words(have),
+                size_in_words(offer.length)
             ));
         }
     });

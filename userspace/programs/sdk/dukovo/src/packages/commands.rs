@@ -19,7 +19,10 @@ use super::outside::Outside;
 use super::{Fresh, Part, bring_with, index, nightlies, rustup, store, update};
 use crate::Env;
 use crate::cli::{Command, Given, Group, flag};
-use crate::say::Tone;
+use crate::machine;
+use crate::outside;
+use crate::permissions;
+use crate::say::{Tone, size_in_words};
 use crate::work;
 
 /// `dukovo sdk`.
@@ -148,7 +151,7 @@ pub(super) fn list_on(env: &Env, outside: &Outside) -> Result<()> {
         }
         if let Some(sdk) = found {
             let parts: Vec<&str> = sdk.parts.iter().map(|part| part.name()).collect();
-            notes.push(format!("{}, {}", parts.join(" "), store::readable(sdk.bytes)));
+            notes.push(format!("{}, {}", parts.join(" "), size_in_words(sdk.bytes)));
         }
         env.say.lines(format!("  {number:<14}{state:<11}{}", notes.join("; ")).trim_end());
         env.say.object(&json!({
@@ -243,7 +246,7 @@ pub(super) fn use_on(env: &Env, outside: &Outside, word: &str) -> Result<()> {
 /// Sets `sdk` in the `bundle.toml` at `path`, whose comments and order
 /// stay.
 fn set_in_bundle(path: &std::path::Path, sdk: Number) -> Result<()> {
-    let text = std::fs::read_to_string(path).context(|| format!("reading {}", path.display()))?;
+    let text = outside::read(path, permissions::BUNDLE_MOST)?;
     let mut document: DocumentMut =
         text.parse().map_err(|why| Error::new(format!("{}: {why}", path.display())))?;
     let mut new = value(sdk.to_string());
@@ -289,6 +292,21 @@ fn nightly_of(env: &Env, sdk: Number) -> Option<String> {
     Some(kit.about.rust)
 }
 
+/// Asks before the test machines of `sdk` go with it, saying their room.
+fn agree_to_machines(env: &Env, sdk: Number) -> Result<()> {
+    let machines = machines_of(env, sdk);
+    if machines.is_empty() {
+        return Ok(());
+    }
+    let room = machines.iter().map(|folder| machine::room_of_test_machine(folder)).sum();
+    let what = if machines.len() == 1 { "test machine" } else { "test machines" };
+    let question = format!("Remove SDK {sdk} and its {what}, which take {}?", size_in_words(room));
+    if !env.say.agree(&question)? {
+        return Err(Error::new("nothing was removed"));
+    }
+    Ok(())
+}
+
 /// Takes away the SDK `sdk` with its toolchain and test machines, and gives
 /// the bytes that are free again. The toolchain's files are links, which
 /// take no room of their own.
@@ -304,10 +322,14 @@ fn take_away(env: &Env, outside: &Outside, sdk: Number) -> Result<u64> {
         }
         store::remove(&made)?;
     }
-    for folder in machines_of(env, sdk).into_iter().chain([env.home.sdk(&sdk.to_string())]) {
+    for folder in machines_of(env, sdk) {
         bytes += store::size(&folder);
-        store::remove(&folder)?;
+        // A machine that runs is ended first.
+        machine::remove_test_machine(&folder)?;
     }
+    let folder = env.home.sdk(&sdk.to_string());
+    bytes += store::size(&folder);
+    store::remove(&folder)?;
     Ok(bytes)
 }
 
@@ -346,12 +368,13 @@ pub(super) fn remove_one(env: &Env, outside: &Outside, sdk: Number) -> Result<()
         return Err(Error::new(format!("SDK {sdk} is not on this computer"))
             .hint("`dukovo sdk list` shows what is."));
     }
+    agree_to_machines(env, sdk)?;
     let nightly = nightly_of(env, sdk);
     let bytes = take_away(env, outside, sdk)?;
     env.say.news(
         Tone::Good,
         "removed",
-        &format!("SDK {sdk}, {} of room", store::readable(bytes)),
+        &format!("SDK {sdk}, {} of room", size_in_words(bytes)),
         &[("sdk", sdk.to_string().into()), ("bytes", bytes.into())],
     );
     offer_nightlies(env, outside, nightly.as_slice())
@@ -379,7 +402,7 @@ pub(super) fn remove_all(env: &Env, outside: &Outside) -> Result<()> {
         env.say.done("done", "there is nothing of the SDK to remove");
         return Ok(());
     }
-    let size = store::readable(bytes);
+    let size = size_in_words(bytes);
     env.say.lines(&format!(
         "Every SDK, toolchain and test machine dukovo made is removed: {size}.\n\
          Your projects and your key stay."
@@ -391,6 +414,10 @@ pub(super) fn remove_all(env: &Env, outside: &Outside) -> Result<()> {
     let installed_by_us = store::files(&nightlies(env));
     for sdk in sdks {
         take_away(env, outside, sdk)?;
+    }
+    // Those of an SDK that went before still run, perhaps.
+    for name in store::folders(&env.home.machines()) {
+        machine::remove_test_machine(&env.home.machines().join(name))?;
     }
     for folder in &others {
         store::remove(folder)?;

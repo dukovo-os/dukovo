@@ -36,11 +36,46 @@ pub const BUILD: Typed = Typed {
     run: Some(build),
 };
 
+/// The toolchain of an SDK, which rustup knows by its name.
+#[derive(Debug)]
+pub struct Toolchain {
+    /// The SDK's package for Rust.
+    pub kit: Kit,
+    /// The toolchain's folder.
+    pub folder: PathBuf,
+    /// Its name, `dukovo-1.1`.
+    pub name: String,
+    /// This program, which rustc is run through.
+    me: PathBuf,
+}
+
+/// The toolchain of the SDK `sdk`, after fetching what is missing of the SDK
+/// and making it, so that Cargo and an editor work at once.
+///
+/// # Errors
+///
+/// If something is missing and cannot be fetched or made.
+pub fn toolchain(env: &Env, sdk: &str) -> Result<Toolchain> {
+    let me = std::env::current_exe().context(|| "finding this program".to_string())?;
+    let folder = packages::need(env, sdk, &[Part::Rust])?;
+    let kit = Kit::open(&folder.join(Part::Rust.name()))?;
+    let name = toolchain::name(sdk);
+    let made = env.home.toolchains().join(&name);
+    let rustup = Path::new("rustup");
+    if !toolchain::is_made(&kit, &me, &made) {
+        let rust = toolchain::folder_of(rustup, &kit.about.rust)?
+            .ok_or_else(|| Error::new(format!("Rust {} is not installed", kit.about.rust)))?;
+        toolchain::make(&kit, &rust, &me, &made)?;
+    }
+    if toolchain::folder_of(rustup, &name)?.is_none() {
+        toolchain::tell_rustup(rustup, &name, &made)?;
+    }
+    Ok(Toolchain { kit, folder: made, name, me })
+}
+
 /// The app at hand, ready to be built.
 #[derive(Debug)]
 pub struct Ready {
-    /// The folder of the app.
-    pub folder: PathBuf,
     /// Its `bundle.toml`.
     pub bundle: Bundle,
     /// The SDK's package for Rust.
@@ -99,22 +134,9 @@ pub fn app_folder(env: &Env) -> Result<PathBuf> {
 pub fn ready(env: &Env) -> Result<Ready> {
     let folder = app_folder(env)?;
     let bundle = Bundle::read(&folder)?;
-    let me = std::env::current_exe().context(|| "finding this program".to_string())?;
-    let sdk = packages::need(env, &bundle.sdk, &[Part::Rust])?;
-    let kit = Kit::open(&sdk.join(Part::Rust.name()))?;
-    let name = toolchain::name(&bundle.sdk);
-    let made = env.home.toolchains().join(&name);
-    let rustup = Path::new("rustup");
-    if !toolchain::is_made(&kit, &me, &made) {
-        let rust = toolchain::folder_of(rustup, &kit.about.rust)?
-            .ok_or_else(|| Error::new(format!("Rust {} is not installed", kit.about.rust)))?;
-        toolchain::make(&kit, &rust, &me, &made)?;
-    }
-    if toolchain::folder_of(rustup, &name)?.is_none() {
-        toolchain::tell_rustup(rustup, &name, &made)?;
-    }
+    let Toolchain { kit, folder: made, name, me } = toolchain(env, &bundle.sdk)?;
     let package = package(&name, &folder)?;
-    Ok(Ready { folder, bundle, kit, toolchain: made, me, package })
+    Ok(Ready { bundle, kit, toolchain: made, me, package })
 }
 
 /// The package in `folder` as Cargo has it.

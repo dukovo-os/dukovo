@@ -15,9 +15,9 @@
 //! out of its file is a copy locked with a password.
 
 use std::ffi::OsString;
-use std::io::{IsTerminal, Read, Write};
+use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::SystemTime;
 
 use app_build::{Context, Error, Result};
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
@@ -27,7 +27,9 @@ use serde_json::json;
 
 use crate::Env;
 use crate::cli::{Command, Given, flag};
+use crate::outside;
 use crate::say::Tone;
+use crate::times;
 
 /// The key's files in the folder of keys.
 const SECRET: &str = "developer.key";
@@ -95,6 +97,13 @@ pub struct Key {
 }
 
 impl Key {
+    /// When a copy of the key was last written, if one was.
+    #[must_use]
+    pub fn copied_on(&self) -> Option<SystemTime> {
+        let note = self.path.with_file_name(COPIED);
+        self.copied.then(|| std::fs::metadata(note).and_then(|found| found.modified()).ok())?
+    }
+
     /// The secret half, to sign with.
     #[must_use]
     pub fn secret(&self) -> &SecretKey {
@@ -156,19 +165,7 @@ fn folder_of(system: &str, config: &Path, variable: &dyn Fn(&str) -> Option<OsSt
 
 /// The text of the key file `path`, if there is one.
 fn text_of(path: &Path) -> Result<Option<String>> {
-    let file = match std::fs::File::open(path) {
-        Ok(file) => file,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(err) => return Err(Error::new(format!("{}: {err}", path.display()))),
-    };
-    let mut text = String::new();
-    file.take(FILE_MAX + 1)
-        .read_to_string(&mut text)
-        .context(|| format!("reading {}", path.display()))?;
-    if text.len() as u64 > FILE_MAX {
-        return Err(Error::new(format!("{} is too big to be a key", path.display())));
-    }
-    Ok(Some(text))
+    outside::read_if_there(path, FILE_MAX)
 }
 
 fn read_in(folder: &Path) -> Result<Option<Key>> {
@@ -235,7 +232,7 @@ fn fields(key: &Key) -> [(&'static str, serde_json::Value); 4] {
     [
         ("public", json!(key.public.encoded())),
         ("path", json!(key.path.display().to_string())),
-        ("made", json!(key.made.map(|made| date(seconds(made))))),
+        ("made", json!(key.made.map(|made| times::date(times::seconds(made))))),
         ("copied", json!(key.copied)),
     ]
 }
@@ -253,7 +250,7 @@ fn show(env: &Env, _: &Given) -> Result<()> {
     };
     env.say.news(Tone::Good, "key", &key.public.encoded(), &fields(&key));
     if let Some(made) = key.made {
-        env.say.lines(&format!("made     {}", date(seconds(made))));
+        env.say.lines(&format!("made     {}", times::date(times::seconds(made))));
     }
     env.say.lines(&format!("in       {}", key.path.display()));
     env.say.lines(if key.copied {
@@ -412,41 +409,6 @@ fn typed_password() -> Result<String> {
     }
 }
 
-/// The seconds from the start of 1970 to `time`.
-fn seconds(time: SystemTime) -> u64 {
-    time.duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs())
-}
-
-/// The year, month and day of `seconds` after the start of 1970, in UTC.
-fn civil(seconds: u64) -> (u64, u64, u64) {
-    // Howard Hinnant's days_from_civil, backwards: an era is 400 years, and
-    // the year begins in March, so that a leap day is its last.
-    let days = seconds / 86_400 + 719_468;
-    let era = days / 146_097;
-    let day_of_era = days % 146_097;
-    let year_of_era =
-        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let month_of_march = (5 * day_of_year + 2) / 153;
-    let day = day_of_year - (153 * month_of_march + 2) / 5 + 1;
-    let month = if month_of_march < 10 { month_of_march + 3 } else { month_of_march - 9 };
-    let year = year_of_era + era * 400 + u64::from(month <= 2);
-    (year, month, day)
-}
-
-/// The day of `seconds` after 1970, `2026-12-23`.
-fn date(seconds: u64) -> String {
-    let (year, month, day) = civil(seconds);
-    format!("{year:04}-{month:02}-{day:02}")
-}
-
-/// The moment `seconds` after 1970 as RFC 3339 writes it, in UTC.
-#[must_use]
-pub fn rfc3339(seconds: u64) -> String {
-    let of_day = seconds % 86_400;
-    format!("{}T{:02}:{:02}:{:02}Z", date(seconds), of_day / 3600, of_day / 60 % 60, of_day % 60)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -530,14 +492,5 @@ mod tests {
         assert_eq!(folder_of("linux", config, &set), config);
         let moved = |name: &str| (name == "DUKOVO_HOME").then(|| OsString::from("/one"));
         assert_eq!(folder_of("radix", config, &moved), config);
-    }
-
-    #[test]
-    fn a_moment_is_written_as_its_day_and_time() {
-        assert_eq!(rfc3339(0), "1970-01-01T00:00:00Z");
-        assert_eq!(rfc3339(315_532_800), "1980-01-01T00:00:00Z");
-        assert_eq!(rfc3339(951_782_399), "2000-02-28T23:59:59Z");
-        assert_eq!(date(951_782_400), "2000-02-29");
-        assert_eq!(date(1_798_000_000), "2026-12-23");
     }
 }
