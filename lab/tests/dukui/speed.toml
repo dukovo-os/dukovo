@@ -32,6 +32,15 @@ expect = "copied: dukui-speed"
 run = "hardware show"
 [[step]]
 run = "hardware screens"
+# Both systems of a comparison run at the base clock (ADR 0557): the
+# benchmark profile holds Dukovo's CPUs there, as the toolkits' kit holds
+# Linux's (dukui/toolkits). Left to themselves, CPUs that rest between two
+# keys answer each at half their speed. The balanced profile is back at the
+# end, since a passed test shares its boot with the next test.
+[[step]]
+run = "tune set benchmark"
+root = true
+expect = "the profile is benchmark"
 [[step]]
 run = "tune"
 [[step]]
@@ -68,3 +77,7 @@ run = "cat speed.counted"
 expect = "SPEED-DONE"
 [[step]]
 run = "sh -c 'rm -rf dukui-speed speed.timed speed.counted'"
+[[step]]
+run = "tune set balanced"
+root = true
+expect = "the profile is balanced"

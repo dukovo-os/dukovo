@@ -24,6 +24,12 @@ host = "sh {here}/../services/copy-program.sh dukui-speed {machine} {machine-por
 expect = "copied: dukui-speed"
 [[step]]
 run = "hardware show"
+# At the base clock, so that a size is compared and not the CPUs' own choice
+# of speed (ADR 0557).
+[[step]]
+run = "tune set benchmark"
+root = true
+expect = "the profile is benchmark"
 [[step]]
 run = "tune"
 
@@ -51,3 +57,7 @@ run = "cat sweep.report"
 expect = "SPEED-DONE"
 [[step]]
 run = "rm -rf dukui-speed sweep.report"
+[[step]]
+run = "tune set balanced"
+root = true
+expect = "the profile is balanced"
