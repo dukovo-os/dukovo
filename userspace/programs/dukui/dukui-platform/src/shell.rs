@@ -16,14 +16,14 @@ use std::os::fd::OwnedFd;
 use std::sync::Arc;
 
 pub use window_protocols::client::{
-    Lies as PanelPlace, ShellDesktops, ShellList, ShellSession, ShellWindow,
+    Lies as PanelPlace, ShellCaret, ShellCopy, ShellDesktops, ShellList, ShellSession, ShellWindow,
 };
 pub use window_protocols::shell::{
-    BLUR_WHOLE, Backdrop, EVERY_DESKTOP, How, Key as ShellKeyKind, Keyboard as PanelKeyboard,
-    LENGTH_MOST, Layer, ScreenId, edge, state,
+    BLUR_WHOLE, Backdrop, CopyState, EVERY_DESKTOP, How, Key as ShellKeyKind,
+    Keyboard as PanelKeyboard, LENGTH_MOST, Layer, Pasted, ScreenId, copied, edge, state,
 };
 
-use crate::{PlatformError, Scheme, Size};
+use crate::{Offer, PlatformError, Scheme, Size};
 
 /// A screen of the session.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -118,6 +118,13 @@ pub enum ShellEvent {
         /// Why it was not started, for the person, if it was not.
         refused: Option<String>,
     },
+    /// What a program copied last, when the app starts and at each change.
+    Copy(ShellCopy),
+    /// What became of a [`ShellRequest::Paste`].
+    Pasted(Pasted),
+    /// Where the person types, before the key [`ShellKeyKind::Clipboard`]:
+    /// none when the window does not say.
+    Caret(Option<ShellCaret>),
 }
 
 /// A key of the desktop's own that was pressed, in whatever program has
@@ -176,6 +183,31 @@ pub enum ShellRequest {
         /// As whom.
         how: How,
     },
+    /// Has what a program copied written into a pipe, whose end is the end
+    /// of the bytes. The program takes as long as it likes.
+    ReadCopy {
+        /// The copy, by its [`ShellCopy::number`].
+        number: u32,
+        /// What to read it as, one bit of [`copied`].
+        kind: u32,
+        /// The pipe's end to write to.
+        into: Arc<OwnedFd>,
+    },
+    /// Holds a copy, as a program does that copied something.
+    OfferCopy {
+        /// The copy.
+        offer: Arc<Offer>,
+        /// The copy whose program ended, which this is in the place of, or
+        /// none for one that the person chose.
+        instead: Option<u32>,
+    },
+    /// Holds a copy as [`ShellRequest::OfferCopy`] does for the person, and
+    /// presses Paste once in the window they work in, when the panel that
+    /// has the keyboard gave it back. [`ShellEvent::Pasted`] answers it.
+    Paste(Arc<Offer>),
+    /// Lets go of the copy that the app holds, which leaves none. One that
+    /// a program made since stays.
+    DropCopy,
     /// Has the screen reader say this, whatever has the keyboard: the
     /// reader reads the window that does, which a panel may not.
     Say(String),
@@ -205,6 +237,9 @@ impl ShellRequest {
             }
             ShellRequest::Launch { .. } | ShellRequest::Run { .. } => {
                 Some("only the person starts apps from the desktop")
+            }
+            ShellRequest::Paste(_) | ShellRequest::OfferCopy { instead: None, .. } => {
+                Some("only the person chooses what was copied last")
             }
             _ => None,
         }
@@ -293,6 +328,8 @@ mod tests {
             ShellRequest::ShowDesktop(ScreenId(1), 0),
             launch,
             run,
+            ShellRequest::Paste(Arc::default()),
+            ShellRequest::OfferCopy { offer: Arc::default(), instead: None },
         ];
         for request in &theirs {
             assert!(request.check(true).is_ok(), "{request:?}");
@@ -302,6 +339,8 @@ mod tests {
             ShellRequest::Minimize(1),
             ShellRequest::Maximize(1, true),
             ShellRequest::ShowEverywhere(1, true),
+            ShellRequest::OfferCopy { offer: Arc::default(), instead: Some(1) },
+            ShellRequest::DropCopy,
         ];
         for request in &anyone {
             assert!(request.check(false).is_ok(), "{request:?}");

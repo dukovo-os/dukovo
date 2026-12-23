@@ -81,6 +81,10 @@ to the row, which is lit for a moment.
 
 # PAGES
 
+*clipboard*
+	Whether the desktop keeps what was copied, to be pasted again, and for
+	how many hours.
+
 *taskbar*
 	Where the taskbar is, how it looks, how it shows windows and what is
 	at its end.

@@ -16,6 +16,7 @@
 //! are the desktop's own, and [`launch`] has apps started. What a person
 //! has to have asked for is held to that by [`serials`]. Whose a window is
 //! comes from [`belongs`], and [`cleared`] is the desk that is cleared.
+//! [`copies`] is what the person copied, which desktopd keeps.
 //!
 //! **When desktopd is gone or hangs,** windowd goes on: it keeps the
 //! pictures, forgets the panels, and does itself what it can for the
@@ -43,6 +44,7 @@ use crate::starts::MINUTE_NS;
 
 pub mod belongs;
 mod cleared;
+pub mod copies;
 pub mod keys;
 pub mod launch;
 mod serials;
@@ -140,6 +142,8 @@ pub struct Desktopd {
     pub owners: belongs::Owners,
     /// What clearing the desk minimized, until it is put back.
     cleared: Option<cleared::Cleared>,
+    /// What it is told of the copies.
+    pub copies: copies::Copies,
 }
 
 /// Sends the event `opcode` of `object` with `args`. An object whose
@@ -173,6 +177,7 @@ impl Desktopd {
             launches: launch::Launches::default(),
             owners: belongs::Owners::default(),
             cleared: None,
+            copies: copies::Copies::default(),
         }
     }
 
@@ -272,6 +277,7 @@ impl Desktopd {
         // What the desktopd of before was told is not what this one was.
         self.unbound();
         self.windows = windows::Told::default();
+        self.copies = copies::Copies::default();
         self.object = Some(object);
         self.program = Some(program);
         // It reads its files first, and is asked in a while.
@@ -432,6 +438,29 @@ impl ObjectData<Shell> for Offer {
                     shell.reader.did(words);
                     None
                 })
+            }
+            (manager::READ_COPY, Some(Argument::Uint(copy))) => {
+                let (Some(Argument::Uint(kind)), Some(Argument::Fd(pipe))) =
+                    (args.next(), args.next())
+                else {
+                    return None;
+                };
+                shell.read_copy(&sender, copy, kind, &pipe);
+                Ok(None)
+            }
+            (manager::OFFER_COPY, Some(Argument::Object(source))) => {
+                let (Some(Argument::Uint(instead)), Some(Argument::Uint(serial))) =
+                    (args.next(), args.next())
+                else {
+                    return None;
+                };
+                shell.offer_copy(handle, &sender, source, (instead, serial));
+                Ok(None)
+            }
+            (manager::PASTE, Some(Argument::Object(source))) => {
+                let Some(Argument::Uint(serial)) = args.next() else { return None };
+                shell.paste_copy(handle, &sender, source, serial);
+                Ok(None)
             }
             // `destroy` is told of in `destroyed`.
             _ => Ok(None),

@@ -7,12 +7,16 @@
 
 use display_pattern::pattern;
 use input::abi::{
-    BTN_LEFT, KEY_A, KEY_B, KEY_C, KEY_ESC, KEY_F4, KEY_LEFTALT, KEY_LEFTSHIFT, KEY_TAB,
+    BTN_LEFT, KEY_A, KEY_B, KEY_C, KEY_ESC, KEY_F4, KEY_LEFTALT, KEY_LEFTCTRL, KEY_LEFTSHIFT,
+    KEY_TAB,
 };
+use window_protocols::client::ShellTold;
+use window_protocols::shell::Pasted;
 use window_test::panels::{Backdrop, Ink, Keyboard, Layer, Lies, PanelTold};
 use window_test::{Client, Heard};
 
 use super::{Desk, TASKBAR, corner};
+use crate::clients::Kind;
 use crate::tests::direct::fills;
 use crate::tests::{Program, World};
 
@@ -504,4 +508,52 @@ fn a_panel_over_a_full_screen_window_has_the_pointer_and_a_covered_one_does_not(
     desk.shows(&mut world, Layer::Top, corner((40, 40)), Ink::Pattern(3));
     world.point(10, 10);
     assert_eq!(heard(&mut world, &desk.program), [Heard::Enter(10.5, 10.5)]);
+}
+
+/// Has desktopd paste for the last key it was sent, and returns what became
+/// of that.
+fn pastes(desk: &Desk, world: &mut World) -> Vec<Pasted> {
+    desk.does(world, Client::desktop_told);
+    desk.does(world, |client| client.pastes_for_the_person("picked"));
+    let told = desk.does(world, Client::desktop_told).into_iter();
+    told.filter_map(|told| if let ShellTold::Pasted(how) = told { Some(how) } else { None })
+        .collect()
+}
+
+#[test]
+fn the_panel_gives_the_keyboard_back_for_a_paste_and_what_is_held_down_is_not_told() {
+    const PASTE: u16 = 135;
+    let (mut world, window, desk) = with_a_window();
+    let panel = shows(&desk, &mut world, TASKBAR, Keyboard::OnDemand, false);
+    world.click(500, 740);
+    world.key(KEY_LEFTCTRL, true);
+    world.key(KEY_A, true);
+    assert_eq!(keyboard_on(&desk, &mut world), Some(panel));
+    heard(&mut world, &window);
+    assert_eq!(pastes(&desk, &mut world), [Pasted::Pressed]);
+    assert_eq!(keyboard_on(&desk, &mut world), None);
+    assert_eq!(keys(&heard(&mut world, &window)), taps(&[PASTE]));
+    let with = world.ask(&window, |client| client.pressed_with().unwrap().unwrap());
+    assert_eq!(with, (PASTE.into(), 0), "Ctrl is held down for the panel's sake");
+    // What the person presses next comes with what they hold.
+    world.key(KEY_B, true);
+    heard(&mut world, &window);
+    let (key, held) = world.ask(&window, |client| client.pressed_with().unwrap().unwrap());
+    assert_eq!(key, u32::from(KEY_B));
+    assert_ne!(held, 0);
+}
+
+#[test]
+fn a_panel_keeps_the_keyboard_where_nothing_is_pressed_for_a_paste() {
+    let mut world = World::one_screen();
+    let elevated = world.program_as(Kind::Elevated);
+    world.show(&elevated, (320, 200), 5);
+    let desk = Desk::on(&mut world);
+    let panel = shows(&desk, &mut world, TASKBAR, Keyboard::OnDemand, false);
+    world.click(500, 740);
+    world.tap(KEY_A);
+    heard(&mut world, &elevated);
+    assert_eq!(pastes(&desk, &mut world), [Pasted::Elevated]);
+    assert_eq!(keyboard_on(&desk, &mut world), Some(panel));
+    assert_eq!(keys(&heard(&mut world, &elevated)), []);
 }

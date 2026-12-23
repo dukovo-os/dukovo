@@ -10,6 +10,7 @@
 //! to the taskbar is [`lay::place`]'s to say.
 
 mod acts;
+mod copies;
 mod dialog;
 mod lay;
 mod leave;

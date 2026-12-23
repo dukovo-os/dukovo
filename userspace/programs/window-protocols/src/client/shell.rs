@@ -19,8 +19,9 @@ use wayland_backend::protocol::{Argument, Message};
 
 use super::{Global, NotSent, bind_with, request, string, text};
 use crate::shell::{
-    Backdrop, Belongs, DESTROY, How, ID_MOST, Key, Keyboard, Layer, MANAGER, NAME_MOST, SAID_MOST,
-    ScreenId, TITLE_MOST, WINDOWS_MOST, keys, manager, session, state, surface, window, windows,
+    Backdrop, Belongs, CopyState, DESTROY, How, ID_MOST, Key, Keyboard, Layer, MANAGER, NAME_MOST,
+    Pasted, SAID_MOST, ScreenId, TITLE_MOST, WINDOWS_MOST, keys, manager, session, state, surface,
+    window, windows,
 };
 
 /// An argument of a request.
@@ -89,6 +90,35 @@ pub enum Told {
         /// Why, for the person.
         why: String,
     },
+    /// What a program copied last.
+    Copy(Copy),
+    /// What became of a [`Shell::paste`].
+    Pasted(Pasted),
+    /// Where the person types, before the key that opens the copies.
+    Caret(Option<Caret>),
+}
+
+/// What a program copied last, as the desktop is told of it: never what
+/// is in it, and of a secret not even what it could be read as.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Copy {
+    /// How it is.
+    pub state: CopyState,
+    /// Its number, which [`Shell::read_copy`] names it by, or 0.
+    pub number: u32,
+    /// The ID of the launcher of the app that made it, or empty.
+    pub app: String,
+    /// What it can be read as, the bits of [`copied`](crate::shell::copied).
+    pub kinds: u32,
+}
+
+/// The place of the text cursor on a screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Caret {
+    /// Its corner.
+    pub at: (i32, i32),
+    /// Its size.
+    pub size: (u32, u32),
 }
 
 /// How the session is.
@@ -115,6 +145,31 @@ impl Hears for Told {
             (manager::LAUNCHED, &[Argument::Uint(token)]) => Some(Told::Launched(token)),
             (manager::NOT_LAUNCHED, [Argument::Uint(token), Argument::Str(Some(words))]) => {
                 Some(Told::NotLaunched { token: *token, why: string(words) })
+            }
+            (
+                manager::COPY,
+                [
+                    Argument::Uint(state),
+                    Argument::Uint(number),
+                    Argument::Str(Some(app)),
+                    Argument::Uint(kinds),
+                ],
+            ) => {
+                let state = CopyState::of(*state)?;
+                Some(Told::Copy(Copy { state, number: *number, app: string(app), kinds: *kinds }))
+            }
+            (manager::PASTED, &[Argument::Uint(outcome)]) => Pasted::of(outcome).map(Told::Pasted),
+            (
+                manager::CARET,
+                &[
+                    Argument::Int(x),
+                    Argument::Int(y),
+                    Argument::Uint(width),
+                    Argument::Uint(height),
+                ],
+            ) => {
+                let caret = Caret { at: (x, y), size: (width, height) };
+                Some(Told::Caret((height > 0).then_some(caret)))
             }
             _ => None,
         }
@@ -343,6 +398,47 @@ impl Shell {
         let mut words = words.replace(char::is_control, " ");
         words.truncate(words.floor_char_boundary(SAID_MOST));
         self.send(manager::SAY, [text(&words)])
+    }
+
+    /// Has the copy `number` written into `pipe` as the one `kind`, a bit
+    /// of [`copied`](crate::shell::copied). The pipe is closed with nothing
+    /// in it when that copy is not there to be read.
+    ///
+    /// # Errors
+    ///
+    /// When the connection is gone.
+    pub fn read_copy(&self, number: u32, kind: u32, pipe: BorrowedFd<'_>) -> Result<(), NotSent> {
+        let args = [Argument::Uint(number), Argument::Uint(kind), Argument::Fd(pipe.as_raw_fd())];
+        self.send(manager::READ_COPY, args)
+    }
+
+    /// Makes the `wl_data_source` `source` what was copied last: in the
+    /// place of the copy `instead`, whose program ended, or for the
+    /// person's `serial` where that is none.
+    ///
+    /// # Errors
+    ///
+    /// When an object is gone.
+    pub fn offer_copy(
+        &self,
+        source: &ObjectId,
+        instead: Option<u32>,
+        serial: u32,
+    ) -> Result<(), NotSent> {
+        let instead = Argument::Uint(instead.unwrap_or(0));
+        let args = [Argument::Object(source.clone()), instead, Argument::Uint(serial)];
+        self.send(manager::OFFER_COPY, args)
+    }
+
+    /// Makes the `wl_data_source` `source` what was copied last and gives
+    /// the window the person works in one press of the Paste key, for the
+    /// person's `serial`. [`Told::Pasted`] answers it.
+    ///
+    /// # Errors
+    ///
+    /// When an object is gone.
+    pub fn paste(&self, source: &ObjectId, serial: u32) -> Result<(), NotSent> {
+        self.send(manager::PASTE, [Argument::Object(source.clone()), Argument::Uint(serial)])
     }
 }
 
@@ -919,11 +1015,27 @@ mod tests {
     fn what_the_desktop_and_a_surface_are_told_comes_in_its_order() {
         let (backend, _theirs) = connected();
         let heard = Arc::new(Heard::<Told>::default());
+        let copy = |state| {
+            let mut args = uints(&[state, 5]);
+            args.extend([words("org.dukovo.notes/main"), Argument::Uint(3)]);
+            args
+        };
+        let caret = |height| {
+            let mut args = vec![Argument::Int(40), Argument::Int(-6)];
+            args.extend(uints(&[1, height]));
+            args
+        };
         for event in [
             event(manager::PING, uints(&[7])),
             event(manager::SESSION, uints(&[session::FRONT | session::NEW])),
             event(manager::LAUNCHED, uints(&[1])),
             event(manager::NOT_LAUNCHED, vec![Argument::Uint(2), words("no such app")]),
+            event(manager::COPY, copy(CopyState::Held as u32)),
+            // A state of a later version says nothing here.
+            event(manager::COPY, copy(4)),
+            event(manager::PASTED, uints(&[Pasted::Elevated as u32])),
+            event(manager::CARET, caret(16)),
+            event(manager::CARET, caret(0)),
             // A message of another shape is no event of this object.
             event(manager::PING, uints(&[1, 2])),
         ] {
@@ -937,6 +1049,15 @@ mod tests {
                 Told::Session(session),
                 Told::Launched(1),
                 Told::NotLaunched { token: 2, why: "no such app".into() },
+                Told::Copy(Copy {
+                    state: CopyState::Held,
+                    number: 5,
+                    app: "org.dukovo.notes/main".into(),
+                    kinds: 3,
+                }),
+                Told::Pasted(Pasted::Elevated),
+                Told::Caret(Some(Caret { at: (40, -6), size: (1, 16) })),
+                Told::Caret(None),
             ]
         );
         assert_eq!(heard.take(), []);

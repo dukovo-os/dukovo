@@ -37,8 +37,8 @@ const SENSITIVE_VALUE: &[u8] = b"secret";
 pub struct Content {
     /// The kind, as a MIME type: `text/plain;charset=utf-8`.
     pub mime: String,
-    /// The bytes of that kind.
-    pub bytes: Vec<u8>,
+    /// The bytes of that kind, which the kinds that say the same share.
+    pub bytes: Arc<[u8]>,
 }
 
 /// What a program puts on the clipboard: the same thing in each kind it
@@ -63,11 +63,12 @@ impl Offer {
 
     /// The bytes of the kind `mime`, if the offer holds it.
     #[must_use]
-    pub fn bytes(&self, mime: &str) -> Option<&[u8]> {
+    pub fn bytes(&self, mime: &str) -> Option<Arc<[u8]>> {
         if self.sensitive && mime == SENSITIVE_HINT {
-            return Some(SENSITIVE_VALUE);
+            return Some(SENSITIVE_VALUE.into());
         }
-        self.contents.iter().find(|content| content.mime == mime).map(|content| &content.bytes[..])
+        let content = self.contents.iter().find(|content| content.mime == mime)?;
+        Some(Arc::clone(&content.bytes))
     }
 }
 
@@ -224,7 +225,7 @@ impl Memory {
         let mut inner = self.inner();
         for (pipe, mime, generation) in std::mem::take(&mut inner.asked) {
             let held = inner.offer.as_ref().filter(|_| generation == inner.generation);
-            let bytes = held.and_then(|offer| offer.bytes(&mime)).map(Arc::<[u8]>::from);
+            let bytes = held.and_then(|offer| offer.bytes(&mime));
             if let Some(bytes) = bytes {
                 // A pipe that cannot be served is closed with it.
                 let _ = serve(pipe, bytes);
@@ -300,7 +301,7 @@ impl Clipboard for Memory {
     fn receive(&self, mime: &str) -> Result<OwnedFd, PlatformError> {
         let mut inner = self.inner();
         let bytes = inner.offer.as_ref().and_then(|offer| offer.bytes(mime));
-        let bytes = bytes.map(Arc::<[u8]>::from).ok_or_else(|| {
+        let bytes = bytes.ok_or_else(|| {
             PlatformError::Io(io::Error::new(
                 io::ErrorKind::NotFound,
                 format!("the clipboard holds no {mime}"),
@@ -324,7 +325,7 @@ mod tests {
     use super::*;
 
     fn text(words: &str) -> Offer {
-        let content = Content { mime: "text/plain".into(), bytes: words.as_bytes().to_vec() };
+        let content = Content { mime: "text/plain".into(), bytes: words.as_bytes().into() };
         Offer { contents: vec![content], sensitive: false }
     }
 
@@ -339,7 +340,7 @@ mod tests {
         let memory = Memory::default();
         let big = vec![7_u8; 300_000];
         let offer = Offer {
-            contents: vec![Content { mime: "image/png".into(), bytes: big.clone() }],
+            contents: vec![Content { mime: "image/png".into(), bytes: big.clone().into() }],
             sensitive: false,
         };
         memory.set(offer).unwrap();
@@ -357,7 +358,7 @@ mod tests {
     fn a_sensitive_offer_tells_the_hint_last_and_serves_it() {
         let offer = Offer { sensitive: true, ..text("hunter2") };
         assert_eq!(offer.kinds(), ["text/plain", SENSITIVE_HINT]);
-        assert_eq!(offer.bytes(SENSITIVE_HINT), Some(&b"secret"[..]));
+        assert_eq!(offer.bytes(SENSITIVE_HINT).as_deref(), Some(&b"secret"[..]));
         assert_eq!(text("plain").bytes(SENSITIVE_HINT), None);
     }
 

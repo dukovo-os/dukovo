@@ -28,6 +28,7 @@ use sysapi::poll::{PollFd, poll};
 use sysapi::time::monotonic_ns;
 
 use crate::apps::{self, Apps, Follow};
+use crate::copies::Copies;
 use crate::first_time::{self, Notice};
 use crate::icons::{Icons, Made};
 use crate::log;
@@ -47,8 +48,10 @@ use crate::usage::Usage;
 use crate::wallpaper::behind::{Behind, Strips};
 use crate::wallpaper::{self, Painter, Shown};
 
+mod copies;
 mod own;
 
+pub use copies::CopiesCommand;
 pub use own::{Gone, OwnCommand};
 
 /// How often a button fills a little more while its app starts.
@@ -174,6 +177,8 @@ pub enum DeskCommand {
     AsksToRemove(String),
     /// Something of the Run box, or of the person's own launchers.
     Own(OwnCommand),
+    /// Something of what was copied.
+    Copies(CopiesCommand),
     /// Remove an app, whose windows have closed.
     Remove {
         /// Its bundle's ID.
@@ -223,6 +228,7 @@ impl Commands for DeskCommand {
             DeskCommand::Pins(..) => "desk.pins",
             DeskCommand::AsksToRemove(_) => "desk.asks-to-remove",
             DeskCommand::Own(_) => "desk.own",
+            DeskCommand::Copies(_) => "desk.copies",
             DeskCommand::Remove { .. } => "desk.remove",
             DeskCommand::Removed(..) => "desk.removed",
             DeskCommand::Done(_) => "desk.done",
@@ -288,6 +294,7 @@ pub struct Desk {
     own: Vec<launchers::own::Own>,
     own_wrong: Vec<String>,
     runs: Runs,
+    copies: Copies,
     /// The window server's settings, and the desktop's keys by them.
     windows: Windows,
     keys: Table,
@@ -395,6 +402,7 @@ impl Desk {
             own,
             own_wrong,
             runs,
+            copies: Copies::default(),
             keys: keys_by(&windows),
             windows,
             apps: Apps::default(),
@@ -712,6 +720,9 @@ impl Desk {
                 self.list = list;
             }
             ShellEvent::Key(key) => self.key(key, cx),
+            ShellEvent::Copy(copy) => self.copy_told(&copy, cx),
+            ShellEvent::Pasted(how) => self.copy_pasted(how),
+            ShellEvent::Caret(caret) => self.copies.caret = caret,
             ShellEvent::Launched { token, refused } => {
                 if self.ran(token, refused.as_deref(), cx) {
                     return;
@@ -1114,6 +1125,7 @@ impl Model for Desk {
 
     fn run(&mut self, command: DeskCommand, cx: &mut ModelCx<Desk>) {
         self.now = self.clock.at(cx.now());
+        self.follow_copies(cx.now());
         match command {
             DeskCommand::Begin => {
                 self.clock.began = (self.now, cx.now());
@@ -1180,6 +1192,7 @@ impl Model for Desk {
             }
             DeskCommand::Removed(bundle, done) => self.removed(bundle, done, cx),
             DeskCommand::Own(command) => self.own_command(command, cx),
+            DeskCommand::Copies(command) => self.copies_command(command, cx),
             DeskCommand::Done(done) => {
                 if let Err(why) = done {
                     self.refused(why);
@@ -1220,6 +1233,9 @@ impl Model for Desk {
             self.shows().then(|| every(POLL_EVERY, |_| DeskCommand::Look)),
             starting.then(|| every(FILLS_EVERY, |_| DeskCommand::Starting)),
             keep.map(|due| at(due, |_| DeskCommand::Keep).in_background()),
+            self.copies_due().map(|due| {
+                at(due, |_| DeskCommand::Copies(CopiesCommand::Late)).in_background()
+            }),
         ]
     }
 }

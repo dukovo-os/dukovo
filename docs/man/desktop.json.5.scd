@@ -149,6 +149,19 @@ The menu that the Super button and the Super key open.
 	What the power button in it does: *"shut-down"*, *"restart"*,
 	*"sleep"*, *"sign-out"* or *"lock"*. *"shut-down"* as built.
 
+# CLIPBOARD
+
+What is kept of what was copied (*desktop*(1)). The last copy stays when
+its program ends, whatever is here.
+
+*clipboard.history*
+	Whether the copies before the last one are kept too, for *Super+V*
+	to show. *false* as built. *false* empties the history at once.
+
+*clipboard.hours*
+	How many hours a copy stays in the history, from 1 to 72. *8* as
+	built. A pinned copy stays until the person signs out.
+
 # WALLPAPER
 
 *wallpaper.picture*

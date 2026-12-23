@@ -12,7 +12,7 @@ use smithay::backend::renderer::Bind;
 use smithay::backend::renderer::pixman::PixmanRenderer;
 use smithay::output::Output;
 use smithay::reexports::wayland_server::backend::{ClientId, ObjectId};
-use smithay::utils::SERIAL_COUNTER;
+use smithay::utils::{Logical, Rectangle, SERIAL_COUNTER};
 use sysapi::time::monotonic_ns;
 use window_protocols::shell::Key;
 
@@ -35,6 +35,21 @@ where
         let works_on = self.shell.active().and_then(|window| windows.main_screen(window));
         let pointed = || windows.space.output_under(self.shell.pointer_at()).next();
         works_on.or_else(pointed).or_else(|| windows.space.outputs().next())
+    }
+
+    /// Where the person types on the screen a key is for, if the window they
+    /// work in says so.
+    fn caret(&self) -> Option<Rectangle<i32, Logical>> {
+        let (surface, caret) = self.shell.text_input.caret()?;
+        let windows = &self.shell.windows;
+        // A popup's place would be its own, and nobody types long in one.
+        let framed = windows.framed(windows.of_surface(surface)?)?;
+        let screen = windows.space.output_geometry(self.key_screen()?)?;
+        let at = framed.surface_at() + caret.loc - screen.loc;
+        // A program may say anything: what is off the window's own frame is
+        // no place to open beside.
+        let shown = Rectangle::new(framed.frame().loc - screen.loc, framed.frame().size);
+        shown.contains(at).then_some(Rectangle::new(at, caret.size))
     }
 
     /// desktopd's object of the screen a key pressed at `now_ns` is for, if
@@ -62,6 +77,9 @@ where
         self.manager.put_away_offer(&mut self.shell);
         let serial = SERIAL_COUNTER.next_serial().into();
         self.shell.clipboard.inputs.sent(&program, serial, true, monotonic_ns());
+        if key == Key::Clipboard {
+            self.shell.desktopd.caret_is(self.caret());
+        }
         let own = (key == Key::Menu).then_some(Ask::List);
         self.shell.desktopd.send_key((key, number), (serial, output), own, now_ns);
         self.shell.hold_keys(now_ns);
@@ -95,6 +113,7 @@ where
     pub(super) fn tell_desktop(&mut self, changed: bool) {
         let (locked, front) = (self.locked, self.screens.front());
         self.shell.desktopd.session_is(locked, front);
+        self.shell.tell_copy();
         windows::settle(&mut self.shell, changed);
     }
 

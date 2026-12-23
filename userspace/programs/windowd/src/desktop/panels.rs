@@ -8,14 +8,32 @@
 use smithay::backend::input::KeyState;
 use smithay::backend::renderer::Bind;
 use smithay::backend::renderer::pixman::PixmanRenderer;
+use smithay::input::keyboard::{ModifiersState, SerializedMods};
+use smithay::reexports::wayland_server::Resource;
 use smithay::utils::SERIAL_COUNTER;
+use sysapi::time::monotonic_ns;
 
 use super::{Desktop, ms};
+use crate::clients::Peer;
 use crate::constraints::{Held, Kind};
 use crate::link::Link;
 use crate::reader;
 use crate::shell_protocol::surfaces::keyboard::Key;
 use crate::windows::Under;
+
+/// The Paste key's Linux code.
+const KEY_PASTE: u16 = 135;
+
+/// What XKB's codes are more than Linux's.
+const XKB_FROM: u32 = 8;
+
+/// `held` without the modifiers that are held down: those that are locked,
+/// and the layout, stay.
+fn let_go(held: ModifiersState) -> ModifiersState {
+    let ModifiersState { caps_lock, num_lock, serialized, .. } = held;
+    let serialized = SerializedMods { depressed: 0, latched: 0, ..serialized };
+    ModifiersState { caps_lock, num_lock, serialized, ..ModifiersState::default() }
+}
 
 impl<L: Link> Desktop<L>
 where
@@ -82,6 +100,34 @@ where
         if told != keyboard.modifier_state() {
             self.shell.tell_modifiers(keyboard.modifier_state());
         }
+    }
+
+    /// Gives the press of Paste that the person asked the desktop for, if it
+    /// is due, to the program that has the keyboard: the one it is for, and
+    /// never one that runs as the administrator. It comes with no modifier,
+    /// whatever the person holds down of the keys they asked with.
+    pub(super) fn settle_paste(&mut self) {
+        let Some(program) = self.shell.desktopd.copies.take_press() else { return };
+        let Some(keyboard) = self.shell.seat.get_keyboard() else { return };
+        let client = keyboard.current_focus().and_then(|focus| focus.client());
+        let its = client.filter(|its| its.id() == program);
+        if self.locked || its.is_none_or(|its| Peer::of(&its).who.kind.elevated()) {
+            return;
+        }
+        let held = keyboard.modifier_state();
+        self.shell.tell_modifiers(let_go(held));
+        for pressed in [true, false] {
+            self.give(Key {
+                time_ns: monotonic_ns(),
+                code: KEY_PASTE,
+                xkb: (u32::from(KEY_PASTE) + XKB_FROM).into(),
+                pressed,
+                again: false,
+                modifiers: let_go(held),
+                modifies: false,
+            });
+        }
+        self.shell.tell_modifiers(held);
     }
 
     /// Gives `key` to the program that has the keyboard.

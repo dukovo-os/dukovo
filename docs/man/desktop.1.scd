@@ -403,9 +403,52 @@ The desktop has one clipboard, which holds what a program last copied
   nothing left of what was copied before.
 
 A copy is its program's own data until another pastes it: the desktop
-hands the pasting program's pipe to the program that copied, and none
-of the data passes through the desktop. When the program that copied
-ends, the clipboard is empty.
+hands the pasting program's pipe to the program that copied.
+
+The last copy stays when the program that made it ends: the desktop
+(*desktopd*(8)) reads it as it is made, and offers it from then on
+(ADR 1206). It reads text, text with a layout, a picture and a list of
+files, of at most 32 MiB together. A program has 10 seconds to write
+them; what it has not finished by then is left out.
+
+With *Super+V* the person picks one of the copies before. That history
+is off until it is turned on, in the panel that *Super+V* opens or on
+the page Clipboard of Settings (*settings*(1)). It keeps the last 50
+copies, of at most 64 MiB together, each for as many hours as
+*clipboard.hours* says (*desktop.json*(5)). A copy that is pinned stays
+until the person signs out. Turning the history off empties it at once.
+
+The panel opens beside the text cursor, or in the middle of the screen
+when the window does not say where that is:
+
+- Typing finds the copies with these words in them, or from the app of
+  that name. The arrows go through them.
+- *Enter*, or a press on a copy, pastes it into the window that had the
+  keyboard. *Ctrl+Enter* pastes its text without the layout.
+- While nothing is typed, *P* pins the chosen copy or unpins it, and
+  *Delete* removes it. *Shift+P* begins a search with that letter.
+- A right press on a copy, or the Menu key, opens the menu with all of
+  that, and with Copy, which makes it the last copy and pastes nothing.
+- "Clear all" removes every copy but the pinned ones.
+
+Removing a copy that is the last one also takes it off the clipboard,
+if the program that made it has ended.
+
+What is kept is in memory only. It is never written to a disk or to the
+log, and it is gone when the person signs out. Two kinds of copies are
+never kept, and the desktop is told no more of them than that they were
+made:
+
+- What a program marks as a secret, as password managers do and as the
+  programs of the system do for a password.
+- What an elevated program copied.
+
+Such a copy also ends the one before it, so that nothing comes back in
+its place. While the screen is locked, nothing is read and nothing is
+pasted.
+
+The desktop presses no key in an elevated window. The copy that was
+picked is made, a notice says so, and *Ctrl+V* pastes it there.
 
 There is one clipboard: what is selected is not pasted with the middle
 button. A program drags between its own windows. A drag carries nothing
@@ -812,6 +855,9 @@ letter.
 *Super+I*
 	Opens Settings, on the page used last (*settings*(1)).
 
+*Super+V*
+	Shows what was copied before, to paste it again (*CLIPBOARD*).
+
 *Super+1* to *Super+9*
 	Does what a press on the button of that number in the taskbar does.
 	The keys are the digits' by their place in the row, whatever the
@@ -823,8 +869,8 @@ letter.
 *Super+T*, *Super+B*
 	Gives the keyboard to the taskbar's buttons; to the desktop's own
 	notice, while one shows, and else to the notification area. These,
-	*Super+S*, *Super+X*, *Super+R*, *Super+I* and the digits are the
-	program's that has the keyboard while no shell takes them.
+	*Super+S*, *Super+X*, *Super+R*, *Super+I*, *Super+V* and the digits
+	are the program's that has the keyboard while no shell takes them.
 
 *Super+D*
 	Minimizes the windows that show, on every screen. Pressed again,

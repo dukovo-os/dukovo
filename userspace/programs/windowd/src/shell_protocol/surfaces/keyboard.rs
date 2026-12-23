@@ -256,6 +256,14 @@ impl Shell {
         }
     }
 
+    /// The panel that has the keyboard gives it back to the window the
+    /// person works in, which is to have a key.
+    pub(in crate::shell_protocol) fn panel_gives_back_keys(&mut self) {
+        if let Some(panel) = self.panel_with_keys().cloned() {
+            self.keys_from(&panel);
+        }
+    }
+
     /// Gives the keyboard to `surface`.
     fn keyboard_with(&mut self, surface: Option<WlSurface>) {
         if let Some(keyboard) = self.seat.get_keyboard() {

@@ -24,6 +24,7 @@ use crate::machine::{Battery, Machine, Network, Volume};
 use crate::person::{Person, Places};
 
 mod bar;
+mod copies;
 mod dialogs;
 mod keys;
 mod notice;

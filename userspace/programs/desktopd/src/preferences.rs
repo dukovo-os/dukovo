@@ -370,6 +370,15 @@ impl Preferences {
         self.pins(pins, move |list| list.retain(|pin| !ids.contains(pin)))
     }
 
+    /// Turns the history of what was copied on.
+    ///
+    /// # Errors
+    ///
+    /// As [`Preferences::pin`].
+    pub fn keep_copies(&mut self) -> Result<(), Text> {
+        self.set("clipboard", "history", |_| Value::from(true))
+    }
+
     /// Shows or hides a part of the Super menu.
     ///
     /// # Errors

@@ -118,6 +118,7 @@ pub const TABLE: &[Row] = &[
     sent("orb_menu", &["Super+X"], shell::Key::OrbMenu),
     sent("run", &["Super+R"], shell::Key::Run),
     sent("settings", &["Super+I"], shell::Key::Settings),
+    sent("clipboard", &["Super+V"], shell::Key::Clipboard),
     Row { run: 9, ..sent("app", &["Super+1"], shell::Key::App) },
     Row { run: 9, ..sent("new_window", &["Super+Shift+1"], shell::Key::NewWindow) },
     sent("taskbar", &["Super+T"], shell::Key::Taskbar),

@@ -234,12 +234,14 @@ impl WindowHost {
 
     /// Has the window, if it is a panel, lie where its view says.
     pub(super) fn tell_place<P: Platform>(&mut self, app: &mut Common<P>) {
+        // Its own view alone: a menu open over it is no part of it.
+        let view = self.app_view();
         let Some(placed) = &mut self.panel else { return };
         let mut place = self.mods.place.unwrap_or(placed.panel.place);
         if leaves_its_height(place) {
-            let Some(view) = &self.view else { return };
+            let Some(view) = view else { return };
             let text_size = self.tree.env().text_size;
-            let high = self.tree.height_of(view, f64::from(place.size.0) / text_size);
+            let high = self.tree.height_of(&view, f64::from(place.size.0) / text_size);
             // The window server ends the desktop for a longer one.
             place.size.1 = (high * text_size).ceil().clamp(1.0, f64::from(LENGTH_MOST)) as u32;
         }

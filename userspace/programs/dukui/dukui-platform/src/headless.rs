@@ -1460,7 +1460,7 @@ mod tests {
         let mut platform = Headless::default();
         platform.events();
         let clipboard = platform.clipboard();
-        let content = Content { mime: "text/plain".into(), bytes: b"a".to_vec() };
+        let content = Content { mime: "text/plain".into(), bytes: (*b"a").into() };
         clipboard.set(Offer { contents: vec![content], sensitive: false }).unwrap();
         assert_eq!(platform.events(), [Event::Clipboard(vec!["text/plain".to_owned()])]);
         assert_eq!(platform.events(), []);
@@ -1550,7 +1550,7 @@ mod tests {
         let mut platform = Headless::default();
         platform.events();
         let primary = platform.primary_selection().expect("a window server that offers one");
-        let content = Content { mime: "text/plain".into(), bytes: b"selected".to_vec() };
+        let content = Content { mime: "text/plain".into(), bytes: (*b"selected").into() };
         primary.set(Offer { contents: vec![content], sensitive: false }).unwrap();
         assert_eq!(primary.kinds(), ["text/plain"]);
         assert!(platform.memory_primary_selection().contents().is_some());
@@ -1565,7 +1565,7 @@ mod tests {
         let mut platform = Headless::default();
         platform.set_middle_click_paste(false);
         let primary = platform.primary_selection().expect("windowd always offers one");
-        let content = Content { mime: "text/plain".into(), bytes: b"selected".to_vec() };
+        let content = Content { mime: "text/plain".into(), bytes: (*b"selected").into() };
         primary.set(Offer { contents: vec![content], sensitive: false }).unwrap();
         assert_eq!(primary.kinds(), Vec::<String>::new());
         assert_eq!(platform.memory_primary_selection().contents(), None);
@@ -1578,7 +1578,7 @@ mod tests {
         use crate::{Content, Offer};
         let mut platform = Headless::default();
         let primary = platform.primary_selection().expect("windowd always offers one");
-        let content = Content { mime: "text/plain".into(), bytes: b"selected".to_vec() };
+        let content = Content { mime: "text/plain".into(), bytes: (*b"selected").into() };
         primary.set(Offer { contents: vec![content], sensitive: false }).unwrap();
         let asked = primary.receive("text/plain").unwrap();
         platform.events();

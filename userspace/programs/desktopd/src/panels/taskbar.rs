@@ -29,7 +29,7 @@ use settings_file::desktop::{self, Edge};
 
 use self::grip::{Grip, Pull, grip};
 use super::super_menu::{self, At};
-use super::{Dragged, acts, lay, lines, notice, own_picture};
+use super::{Dragged, acts, copies, lay, lines, notice, own_picture};
 use crate::desk::{Desk, DeskCommand, Said};
 use crate::look::{Face, Ground, Under, ground, plate};
 use crate::menus::{self, Action, Line};
@@ -351,6 +351,7 @@ impl Taskbar {
             ShellKeyKind::Settings => {
                 acts::act(menus::Action::settings(), self.screen, &self.desk, cx);
             }
+            ShellKeyKind::Clipboard => copies::open(self.screen, &self.desk, cx),
             // The desk presses these.
             ShellKeyKind::App | ShellKeyKind::NewWindow | ShellKeyKind::Own => {}
         }

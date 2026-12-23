@@ -120,7 +120,7 @@ These keys are terminal's own, and no program in a tab gets them:
 *Ctrl+Shift+C*, *Ctrl+Insert*
 	Copies what is selected.
 
-*Ctrl+V*, *Ctrl+Shift+V*, *Shift+Insert*
+*Ctrl+V*, *Ctrl+Shift+V*, *Shift+Insert*, the Paste key
 	Pastes.
 
 *Shift+PageUp*, *Shift+PageDown*

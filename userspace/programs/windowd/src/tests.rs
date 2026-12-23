@@ -47,6 +47,7 @@ mod screens;
 mod seeing;
 mod session;
 mod shared;
+mod shell_copies;
 mod shell_keys;
 mod shell_launch;
 mod shell_windows;

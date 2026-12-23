@@ -159,6 +159,46 @@ run-not-there = There is no program called { $program }.
 run-open = A { $quote } is not closed.
 run-shell = This box starts one program, and gives it the words behind its name. For |, >, $ and the like, open a terminal.
 
+## What was copied
+
+copies-field = Find a copy
+copies-paste = Paste
+copies-paste-plain = Paste as plain text
+copies-copy = Copy
+copies-pin = Pin
+copies-unpin = Unpin
+copies-remove = Remove
+copies-clear = Clear all
+copies-keys = Enter pastes · Ctrl+Enter as plain text · P pins · Delete removes
+copies-pinned = Pinned until you sign out
+copies-left-out = Something was left out: it is secret
+copies-left-out-why = It was marked secret, as a password is, or was copied in a program that runs as the administrator.
+# Under a copy: the app it is from, or what it is, and when.
+copies-from = { $app } · { $when }
+copies-rich = Text with a layout
+copies-picture = Picture, { $width } × { $height }
+copies-unseen = This picture cannot be shown.
+copies-files = { $more ->
+    [0] Files: { $names }
+   *[other] Files: { $names } and { $more } more
+}
+copies-more = and { $count } more
+# What the screen reader says of a copy.
+copies-row = { $what }, from { $app }, { $when }
+copies-row-plain = { $what }, { $when }
+copies-row-pinned = { $row }, pinned
+copies-is-pinned = Pinned
+copies-is-unpinned = Unpinned
+copies-is-removed = Removed
+copies-none = What you copy from now on shows here.
+copies-not-found = No copy has these words.
+copies-first = Paste what you copied before
+copies-first-says = This desktop can keep a list of what you copy, for you to pick from here.
+copies-first-stays = The list is in memory only. It is gone when you sign out, it is never written to the disk and never sent. What is marked secret, such as a password, never gets into it.
+copies-turn-on = Turn it on
+copies-fixed = It is turned off for everyone on this computer.
+copies-elevated = The copy is made, but nothing is pasted for you into a window of the administrator. Press Ctrl+V to paste it there.
+
 ## The dialogs
 
 cancel = Cancel

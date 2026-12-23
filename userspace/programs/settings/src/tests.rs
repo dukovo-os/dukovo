@@ -100,6 +100,9 @@ fn the_pages_as_the_drawings_have_them() {
     let mut stage = Stage::with(folders, "");
     stage.app.snapshot("taskbar");
     stage.app.check_accessibility();
+    stage.go("Clipboard");
+    stage.app.snapshot("clipboard");
+    stage.app.check_accessibility();
     stage.go("Super menu");
     stage.app.snapshot("super-menu");
     // The menu of the row that was picked does what dragging it does.
@@ -333,4 +336,16 @@ fn the_reader_has_the_rows_of_a_page_in_their_order() {
     let stops = ["Pages", "Pinned", "My name and picture", "Power button", "Add a folder"];
     assert!(stops.map(at).is_sorted(), "{order:#?}");
     assert_eq!(stage.app.find(Role::List, "Places").items(), ["Settings", "Help", "Run"]);
+}
+
+#[test]
+fn the_hours_of_a_copy_are_dimmed_until_the_history_is_on() {
+    let mut stage = Stage::new();
+    stage.go("Clipboard");
+    let hours = stage.app.find(Role::Slider, "Hours a copy stays");
+    assert_eq!(hours.reason(), "Nothing is kept while the history is off");
+    stage.app.click(Role::Switch, "Keep what you copy, to paste it again with Super+V");
+    stage.app.settle();
+    assert_eq!(stage.folder.has(Key::Desktop("clipboard.history")), Some(json!(true)));
+    assert!(stage.app.find(Role::Slider, "Hours a copy stays").is_enabled());
 }

@@ -20,13 +20,14 @@
 
 use std::os::unix::net::UnixStream;
 
-pub use dukui_platform::Size;
 use dukui_platform::WindowColor;
 pub use dukui_platform::shell::{
-    BLUR_WHOLE, Backdrop, EVERY_DESKTOP, How, Layer, Panel, PanelKeyboard, PanelManner, PanelPlace,
-    Picture, Screen, ScreenId, ShellDesktops, ShellEvent, ShellKey, ShellKeyKind, ShellList,
-    ShellLook, ShellRequest, ShellSession, ShellWindow, edge, state,
+    BLUR_WHOLE, Backdrop, CopyState, EVERY_DESKTOP, How, Layer, Panel, PanelKeyboard, PanelManner,
+    PanelPlace, Pasted, Picture, Screen, ScreenId, ShellCaret, ShellCopy, ShellDesktops,
+    ShellEvent, ShellKey, ShellKeyKind, ShellList, ShellLook, ShellRequest, ShellSession,
+    ShellWindow, copied, edge, state,
 };
+pub use dukui_platform::{Content, Offer, Size};
 
 pub use crate::subscription::shell_events as events;
 

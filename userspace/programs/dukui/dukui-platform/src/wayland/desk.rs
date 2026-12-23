@@ -20,6 +20,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::os::fd::AsFd;
+use std::sync::Arc;
 
 use wayland_client::backend::Backend;
 use wayland_client::protocol::{wl_output, wl_registry, wl_surface};
@@ -306,6 +307,27 @@ impl Told {
                 let run = ShellRun { command, launcher, terminal: *terminal, how: *how };
                 shell.run(*token, run, serial)
             }
+            ShellRequest::ReadCopy { number, kind, into } => {
+                shell.read_copy(*number, *kind, into.as_fd())
+            }
+            ShellRequest::OfferCopy { offer, instead } => {
+                let mut sent = Ok(());
+                self.data.offer(Arc::clone(offer), |source| {
+                    sent = shell.offer_copy(&source.id(), *instead, serial);
+                })?;
+                sent
+            }
+            ShellRequest::Paste(offer) => {
+                let mut sent = Ok(());
+                self.data.offer(Arc::clone(offer), |source| {
+                    sent = shell.paste(&source.id(), serial);
+                })?;
+                sent
+            }
+            ShellRequest::DropCopy => {
+                self.data.let_go();
+                Ok(())
+            }
             ShellRequest::Say(words) => shell.say(words),
             ShellRequest::Wallpaper { screen, desktop, picture, fade_ms } => {
                 let wallpaper = Wallpaper {
@@ -344,6 +366,9 @@ impl Told {
                 ShellTold::NotLaunched { token, why } => {
                     ShellEvent::Launched { token, refused: Some(why) }
                 }
+                ShellTold::Copy(copy) => ShellEvent::Copy(copy),
+                ShellTold::Pasted(outcome) => ShellEvent::Pasted(outcome),
+                ShellTold::Caret(caret) => ShellEvent::Caret(caret),
             };
             self.events.push_back(Event::Shell(event));
         }

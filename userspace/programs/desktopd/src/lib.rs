@@ -13,10 +13,10 @@
 //! and take what was pressed: the taskbar's buttons ([`taskbar`]), the
 //! Super menu ([`super_menu`]), the right-press menus ([`menus`]), what is
 //! asked of the sign-in service ([`session`]), the Run box ([`run`]),
-//! removing an app ([`uninstall`]) and the notice of the first time
-//! ([`first_time`]). None of these draws a widget or opens a window. Where a
-//! file or a socket is, the caller says: the system's places are constants
-//! beside what reads them.
+//! removing an app ([`uninstall`]), what was copied ([`copies`]) and the
+//! notice of the first time ([`first_time`]). None of these draws a widget
+//! or opens a window. Where a file or a socket is, the caller says: the
+//! system's places are constants beside what reads them.
 //!
 //! What is on the screen: one [`desk`] holds the state, the [`panels`] read
 //! it and send it what was pressed, and [`look`] has how they are drawn.
@@ -27,6 +27,7 @@
 #![forbid(unsafe_code)]
 
 pub mod apps;
+pub mod copies;
 pub mod desk;
 pub mod first_time;
 pub mod icons;

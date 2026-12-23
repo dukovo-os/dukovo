@@ -439,6 +439,29 @@ fn a_panel_that_leaves_its_height_is_as_high_as_its_view() {
 }
 
 #[test]
+fn a_menu_open_over_a_panel_leaves_it_as_high_as_its_view() {
+    struct Row;
+
+    impl Component for Row {
+        type Command = BarCommand;
+
+        fn view(&self) -> Element<BarCommand> {
+            button(BarCommand::Taller).context_menu(context_menu![item(BarCommand::Quiet)])
+        }
+
+        fn run(&mut self, _command: BarCommand, _cx: &mut Cx<Row>) {}
+    }
+    let place = PanelPlace { size: (300, 0), edges: edge::BOTTOM, margin: [0; 4], reserve: 0 };
+    let shown =
+        move |screen: &shell::Screen| Window::new(Row).panel(Panel { place, ..bar_on(screen.id) });
+    let mut app = TestApp::new(App::new("org.dukovo.desktop").shell(shown));
+    let area = app.panel_area();
+    app.right_click(Role::Button, "Taller");
+    app.expect(Role::MenuItem, "Quiet");
+    assert_eq!(app.panel_area(), area);
+}
+
+#[test]
 fn an_element_with_a_focus_ring_of_its_own_gets_no_other() {
     /// A button, whose focus only the ring shows.
     struct Page(bool);

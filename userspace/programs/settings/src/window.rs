@@ -223,6 +223,9 @@ impl Layout for Beside {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct RowOf(&'static str);
 
+/// The page that the window opens on before one was used.
+const FIRST: &str = "taskbar";
+
 /// The search box's name, where the keyboard goes.
 const SEARCH_BOX: &str = "search";
 
@@ -230,7 +233,7 @@ impl Frame {
     /// The window on the page used last.
     #[must_use]
     pub fn window(store: Shared<Store>, last: Shared<Last>) -> Window<Frame> {
-        let page = Page::named(&last.get().page).unwrap_or(&PAGES[0]);
+        let page = Page::named(&last.get().page).or(Page::named(FIRST)).unwrap_or(&PAGES[0]);
         let rows = PAGES.iter().flat_map(|page| (page.rows)());
         let owns = Owns::of_rows(rows, &store);
         let frame = Frame {

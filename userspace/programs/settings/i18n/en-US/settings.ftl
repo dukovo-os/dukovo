@@ -45,6 +45,22 @@ not-saved = This change was not saved. { $why }
 not-followed = What changes elsewhere does not show here until this window opens again. { $why }
 dismiss = Close
 
+## Clipboard
+
+clipboard = Clipboard
+clipboard-words = copy paste history copied
+copies = What was copied
+copies-history = History
+copies-keep = Keep what you copy, to paste it again with Super+V
+copies-hours = Hours a copy stays
+copies-shortest = 1 hour
+copies-longest = 3 days
+copies-off = Nothing is kept while the history is off
+copies-stay = The history is in memory only: it is gone when you sign out. A copy that you pin stays until then.
+copies-never = What never gets into it
+copies-secret = What a program marks as a secret when it is copied, such as a password.
+copies-elevated = What is copied in a program that runs as the administrator.
+
 ## Taskbar
 
 taskbar = Taskbar

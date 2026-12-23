@@ -1284,6 +1284,7 @@ where
         }
         self.manager.check(&mut self.shell);
         self.settle_panels();
+        self.settle_paste();
         self.settle_cards();
         self.settle_acting();
         #[cfg(feature = "test-input")]

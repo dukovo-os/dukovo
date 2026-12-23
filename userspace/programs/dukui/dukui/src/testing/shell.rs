@@ -57,6 +57,16 @@ impl TestApp {
         self.settle_work();
     }
 
+    /// Has the program that copied something last write it as each of
+    /// `parts` when the app reads that copy, by the bits of
+    /// [`copied`](crate::shell::copied): a read is answered, and is not
+    /// among what [`TestApp::shell_asked`] gives.
+    pub fn set_copied(&mut self, parts: impl IntoIterator<Item = (u32, Vec<u8>)>) {
+        self.start();
+        let parts = parts.into_iter().map(|(kind, bytes)| (kind, bytes.into())).collect();
+        self.engine_mut().host.platform_mut().set_copied(parts);
+    }
+
     /// What the app asked of the window server since the test last looked,
     /// in order, and whether each was for the person. What only the person
     /// may ask for is not there when it was for no one: it was refused.

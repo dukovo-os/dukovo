@@ -1,5 +1,11 @@
 [
   {
+    "group": "System",
+    "id": "clipboard",
+    "title": "Clipboard",
+    "words": "copy paste history copied History Keep what you copy, to paste it again with Super+V Hours a copy stays"
+  },
+  {
     "group": "Personalize",
     "id": "taskbar",
     "title": "Taskbar",

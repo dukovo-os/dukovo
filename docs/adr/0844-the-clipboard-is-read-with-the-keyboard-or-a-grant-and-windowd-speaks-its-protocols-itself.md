@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 0844. The clipboard is read with the keyboard or a grant, and windowd speaks its protocols itself
 
-- Status: Accepted
+- Status: Accepted; the desktop keeps the last copy when its program ends, and a history of copies, since [1206](1206-the-desktop-keeps-the-last-copy-and-a-history-that-the-person-turns-on.md)
 - Date: 2026-11-28
 
 ## Context

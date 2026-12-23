@@ -778,6 +778,7 @@ search            Super+S
 orb_menu          Super+X
 run               Super+R
 settings          Super+I
+clipboard         Super+V
 app               Super+1 to Super+9
 new_window        Super+Shift+1 to Super+Shift+9
 taskbar           Super+T
