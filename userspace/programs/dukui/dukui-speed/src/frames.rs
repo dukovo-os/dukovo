@@ -4,6 +4,7 @@
 //! The frames an app of the measuring build tells (`dukui::measure`), and
 //! the times of a row read from them.
 
+use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
@@ -159,8 +160,14 @@ impl Times {
             Spread::of(times.map(|(from, to)| nanoseconds(from, to)).collect())
         };
         let beats = runs.iter().flat_map(|run| {
-            let shown: Vec<u64> = run.iter().filter_map(|frame| frame.record.presented).collect();
-            shown.windows(2).map(|pair| nanoseconds(pair[0], pair[1])).collect::<Vec<_>>()
+            // Each window has a beat of its own.
+            let mut last = BTreeMap::new();
+            let shown =
+                run.iter().filter_map(|frame| Some((frame.window, frame.record.presented?)));
+            let beats = shown.filter_map(|(window, time)| {
+                last.insert(window, time).map(|before| nanoseconds(before, time))
+            });
+            beats.collect::<Vec<_>>()
         });
         Times {
             frames: frames.len(),
@@ -247,7 +254,7 @@ mod tests {
         // One the render thread drew alone, which showed late.
         let mut second = frame(2);
         (second.record.render, second.record.commit) = (3_100, 3_200);
-        (second.record.predicted, second.record.presented) = (4_000, Some(5_000));
+        (second.record.predicted, second.record.presented) = (4_000, Some(5_003_000));
         // One at a new size, which never showed.
         let mut third = frame(3);
         third.record.configured = Some(5_000);
@@ -261,10 +268,25 @@ mod tests {
         assert_eq!(times.resized.map(|spread| spread.worst), ns(900));
         assert_eq!(times.build.map(|spread| spread.worst), ns(300));
         assert_eq!(times.draw.map(|spread| spread.median), ns(500));
-        assert_eq!(times.beat.map(|spread| spread.worst), ns(2_000));
+        assert_eq!(times.beat.map(|spread| spread.worst), ns(5_000_000));
         assert_eq!(Times::of(&[]), Times::default());
         // The rest between two runs is no beat.
         let apart = Times::of_runs(&[vec![first], vec![second]]);
         assert_eq!((apart.frames, apart.beat), (2, None));
+    }
+
+    #[test]
+    fn two_windows_that_show_at_once_have_a_beat_each() {
+        let shown = |window, time| {
+            let mut frame = Frame { window, ..frame(1) };
+            frame.record.presented = Some(time);
+            frame
+        };
+        let frames = [shown(1, 100), shown(2, 100), shown(1, 300), shown(2, 500)];
+        let beat = Times::of(&frames).beat.unwrap();
+        assert_eq!(
+            (beat.median, beat.worst),
+            (Duration::from_nanos(200), Duration::from_nanos(400))
+        );
     }
 }
