@@ -39,6 +39,7 @@ mod menus;
 pub(crate) mod motion;
 pub(crate) mod paint;
 pub(crate) mod pass;
+mod paths;
 mod preview;
 mod scrolls;
 mod surfaces;
@@ -87,6 +88,8 @@ use pass::Pass;
 pub(crate) struct WindowTree {
     env: Env,
     root: Option<Retained>,
+    /// Where `root` has the widgets asked for many times a frame.
+    paths: paths::Paths,
     /// The view `root` shows, which its widgets read again when the
     /// person's languages change.
     view: Option<Rc<Node>>,
@@ -222,6 +225,7 @@ impl WindowTree {
         WindowTree {
             env,
             root: None,
+            paths: paths::Paths::default(),
             view: None,
             size: Size::default(),
             pass: 0,
@@ -361,6 +365,7 @@ impl WindowTree {
         let mut repainted = Vec::new();
         update(&mut retained, root, &self.env, &mut Vec::new(), &mut repainted, &mut self.effects);
         repainted.iter().for_each(|path| self.damaged.mark(path));
+        self.paths = paths::Paths::of(&mut retained);
         self.root = Some(retained);
         self.view = Some(Rc::clone(root));
         self.motion.leave(left, self.env.device_scale());

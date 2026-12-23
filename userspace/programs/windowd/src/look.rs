@@ -81,7 +81,7 @@ pub struct Dress {
     /// The letters.
     pub letters: Rc<dyn Letters>,
     /// What every program draws with, resolved for the scheme.
-    pub tokens: Resolved,
+    pub tokens: Rc<Resolved>,
     /// What the person chose of the window color: the name they gave
     /// it, or the theme's for the color it was designed in.
     pub color_name: String,
@@ -103,7 +103,7 @@ impl Default for Dress {
             scheme: Scheme::Dark,
             theme: Theme::basic(),
             letters: Rc::new(Fixed::new()),
-            tokens: Resolved::built_in().clone(),
+            tokens: Rc::new(Resolved::built_in().clone()),
             color_name: Source::built_in().designed_name(),
             chosen: Source::built_in().first(),
             size: Size::Normal,
@@ -200,7 +200,7 @@ impl Dress {
             }
         };
         let theme = source.theme(chosen).sized(looks.size);
-        let tokens = source.app_tokens(looks.scheme);
+        let tokens = Rc::new(source.app_tokens(looks.scheme));
         let size = looks.size;
         let dress =
             Dress { scheme: looks.scheme, theme, letters, tokens, color_name, chosen, size, named };

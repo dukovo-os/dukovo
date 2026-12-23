@@ -8,7 +8,7 @@ use vello_common::fearless_simd::Level;
 
 use super::*;
 use crate::color::Color;
-use crate::geometry::{Rect, Size};
+use crate::geometry::{Rect, RoundedRect, Size};
 use crate::layer::{Constraint, Scrolling, Section, Spec, Track};
 use crate::motion::{Coast, Motion};
 use crate::painter::Painter;
@@ -598,4 +598,34 @@ fn each_arrival_is_sampled_with_its_layer_and_property() {
         arrived.extend(frame(&mut composer, number * FRAME, Mode::Layers, &mut buffer).arrived);
     }
     assert_eq!(arrived, [(CARD, Property::Opacity)]);
+}
+
+#[test]
+fn a_window_covers_all_under_it_when_its_base_begins_with_an_opaque_fill_of_it_all() {
+    let all = Rect::new(Point::new(0.0, 0.0), Size::new(400.0, 500.0));
+    let covers = |draw: &dyn Fn(&mut Painter<'_>)| {
+        let mut scene = Scene::new(1.0);
+        draw(&mut Painter::new(&mut scene, all));
+        Composer::new(WINDOW.0, WINDOW.1, Arc::new(scene), REACH).covers()
+    };
+    let gray = Color::rgb8(240, 240, 240);
+    let clear = gray.with_alpha(0.5);
+    let less = Rect::new(Point::new(0.0, 0.0), Size::new(400.0, 499.5));
+    assert!(covers(&|painter| painter.fill(&all, gray)));
+    assert!(covers(&|painter| {
+        painter.fill(&all, gray);
+        painter.fill(&less, clear);
+    }));
+    assert!(covers(&|painter| painter.clip(&all, |painter| painter.fill(&all, gray))));
+    assert!(!covers(&|_| {}));
+    assert!(!covers(&|painter| painter.fill(&less, gray)));
+    assert!(!covers(&|painter| painter.fill(&all, clear)));
+    assert!(!covers(&|painter| painter.clip(&less, |painter| painter.fill(&all, gray))));
+    assert!(!covers(&|painter| painter.fill(&RoundedRect::new(all, 8.0), gray)));
+
+    // A window that grew before its base was drawn for its new size.
+    let mut composer = Composer::new(WINDOW.0, WINDOW.1, squares(gray, WINDOW), REACH);
+    assert!(composer.covers());
+    composer.resize(WINDOW.0 + 1, WINDOW.1);
+    assert!(!composer.covers());
 }

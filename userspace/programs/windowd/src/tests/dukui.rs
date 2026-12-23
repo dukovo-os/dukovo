@@ -821,6 +821,48 @@ fn a_popup_flips_at_the_screen_s_edge_takes_a_press_and_a_press_elsewhere_dismis
 }
 
 #[test]
+fn a_popup_that_opens_and_closes_has_its_own_pixels_drawn_and_not_its_window_s() {
+    let (mut world, app, window) = with_window();
+    let (left, top) = middle((SIZE.width, SIZE.height));
+    let size = Size { width: 100, height: 30 };
+    let placement = Placement {
+        anchor: Area { x: 40, y: 50, width: 20, height: 10 },
+        size,
+        anchor_edge: Edge::BottomLeft,
+        gravity: Edge::BottomRight,
+        ..Placement::default()
+    };
+    let before = world.showed();
+    let popup = ask(&mut world, &app, move |pump| {
+        let role = Role::Popup { parent: window, placement, grab: false, pointer: false };
+        let popup = pump.platform.open(&WindowOptions { size, role, ..WindowOptions::default() });
+        let popup = popup.expect("the desktop takes the popup");
+        pump.until(|event| matches!(event, Event::Configure { window, .. } if *window == popup));
+        assert!(pump.platform.present(popup, &whole(1, size, &pattern_of(size, 21))).unwrap());
+        pump.send();
+        popup
+    });
+    world.settle();
+    let (x, y) = (left + 40, top + 60);
+    assert_eq!(world.colour(x + 99, y + 29), pattern::colour(21, 99, 29));
+    let drawn = |world: &World, from: usize| -> Vec<radix_display::Rect> {
+        world.showed_since(from).into_iter().flat_map(|showed| showed.damage).collect()
+    };
+    let place = radix_display::Rect { x: x as i32, y: y as i32, width: 100, height: 30 };
+    let opened = drawn(&world, before);
+    assert!(!opened.is_empty() && opened.iter().all(|rect| *rect == place), "{opened:?}");
+    let before = world.showed();
+    ask(&mut world, &app, move |pump| {
+        pump.platform.close(popup);
+        pump.send();
+    });
+    world.settle();
+    assert_eq!(world.colour(x + 99, y + 29), pattern::colour(7, 139, 89));
+    let closed = drawn(&world, before);
+    assert!(!closed.is_empty() && closed.iter().all(|rect| *rect == place), "{closed:?}");
+}
+
+#[test]
 fn an_attached_dialog_dims_its_window_which_hears_no_press_while_it_shows() {
     let (mut world, app, window) = with_window();
     let size = Size { width: 200, height: 100 };

@@ -178,6 +178,24 @@ fn a_frame_of_glass_over_the_bare_desktop_is_glass_over_the_desktop_s_colour() {
 }
 
 #[test]
+fn another_title_on_a_frame_of_glass_leaves_the_frame_as_if_drawn_whole_with_it() {
+    let mut world = World::one_screen();
+    glaze(&mut world);
+    let program = world.program();
+    world.ask(&program, |client| client.show_plain(FRONT.0, FRONT.1).unwrap());
+    world.settle();
+    let theme = glass(Scheme::Dark);
+    let (layout, corner) = frame_of(&theme, FRONT.0, 0);
+    for title in ["A longer name", "Short", "A name so long that the title bar has no room for it"]
+    {
+        world.ask(&program, |client| client.title(title)).unwrap();
+        world.settle();
+        let (bounds, drawn) = whole(&theme, &layout, &Look { title, ..look(true) });
+        world.shows_drawn((bounds, &drawn), corner, &[layout.content], true);
+    }
+}
+
+#[test]
 fn what_lies_under_a_frame_of_glass_shows_through_it_blurred() {
     let (mut world, _behind, _front) = two_windows();
     let theme = glass(Scheme::Dark);

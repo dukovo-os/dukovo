@@ -626,6 +626,10 @@ impl AnyWidget for BarWidget {
         self.kind.name.is_some()
     }
 
+    fn wants_window(&self) -> bool {
+        true
+    }
+
     fn surface(&self) -> Option<Surface> {
         let version = self.session.version();
         let kind = match self.session.mode.get() {

@@ -9,6 +9,9 @@
 //! samples the blend in the gradient's space densely enough that the straight
 //! lines between neighboring ramp stops stay within half an 8-bit step of it.
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use crate::color::{Color, ColorSpace};
 use crate::geometry::Point;
 
@@ -22,6 +25,25 @@ const RAMP_TOLERANCE: f32 = 0.25 / 255.0;
 /// corner in the blend, where a channel meets 0 or 1 in gamut mapping, goes
 /// that deep.
 const RAMP_DEPTH: u32 = 14;
+
+/// The most ramps kept from one painting to the next: a window paints few
+/// gradients, and the same ones again and again.
+const RAMPS_KEPT: usize = 16;
+
+thread_local! {
+    /// The ramps last asked for, the latest at the end.
+    static RAMPS: RefCell<Vec<Kept>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Stops of an offset and a non-premultiplied sRGB color with its opacity.
+type Ramp = Rc<[(f32, [f32; 4])]>;
+
+/// A ramp, with what it was made of.
+struct Kept {
+    stops: Vec<(f64, Color)>,
+    space: ColorSpace,
+    ramp: Ramp,
+}
 
 /// The shape of a gradient's colors in the plane.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -95,9 +117,29 @@ impl Gradient {
     /// sRGB color with its opacity, so the pipeline's linear interpolation of
     /// sRGB values between neighbors lands within half an 8-bit step of the
     /// blend in the gradient's space. Each color goes through
-    /// `Color::to_standard`.
+    /// `Color::to_standard`. A ramp asked for lately is kept.
     #[must_use]
-    pub(crate) fn ramp(&self) -> Vec<(f32, [f32; 4])> {
+    pub(crate) fn ramp(&self) -> Ramp {
+        RAMPS.with_borrow_mut(|kept| {
+            let same = |kept: &Kept| kept.space == self.space && kept.stops == self.stops;
+            let found = match kept.iter().position(same) {
+                Some(at) => kept.remove(at),
+                None => {
+                    let ramp = self.new_ramp().into();
+                    Kept { stops: self.stops.clone(), space: self.space, ramp }
+                }
+            };
+            if kept.len() == RAMPS_KEPT {
+                kept.remove(0);
+            }
+            let ramp = Rc::clone(&found.ramp);
+            kept.push(found);
+            ramp
+        })
+    }
+
+    /// The gradient's ramp, made anew.
+    fn new_ramp(&self) -> Vec<(f32, [f32; 4])> {
         let standard = |color: Color| color.to_standard();
         let Some(&(first_offset, first)) = self.stops.first() else {
             return Vec::new();

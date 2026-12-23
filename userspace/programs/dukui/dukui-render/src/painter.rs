@@ -24,7 +24,7 @@ use crate::glyph::{Antialias, Glyph, GlyphRun, Run, outline_path};
 use crate::gradient::{Gradient, Kind};
 use crate::image::Image;
 use crate::scene::{BlendMode, Brush, Fill, Geometry, GroupKind, Scene, Shadow as SceneShadow};
-use crate::stroke::{self, StrokeStyle};
+use crate::stroke::{self, Expanded, StrokeStyle};
 
 /// The widest a stroke's flattening may stray from the true outline, in
 /// device pixels.
@@ -246,6 +246,18 @@ impl<'a> Painter<'a> {
 
     /// Strokes the outline of `shape` with `paint` in the style `style`.
     pub fn stroke(&mut self, shape: &impl Shape, paint: impl Into<Paint>, style: &StrokeStyle) {
+        self.stroke_kept(shape, paint, style, None);
+    }
+
+    /// As [`stroke`](Self::stroke), with what the stroke was expanded to in
+    /// `kept`, which is of this shape and this style alone.
+    pub(crate) fn stroke_kept(
+        &mut self,
+        shape: &impl Shape,
+        paint: impl Into<Paint>,
+        style: &StrokeStyle,
+        kept: Option<&Expanded>,
+    ) {
         if !style.draws() {
             return;
         }
@@ -258,8 +270,15 @@ impl<'a> Painter<'a> {
         let Some(brush) = self.brush(&paint.into()) else {
             return;
         };
-        let outline =
-            stroke::stroke(&shape.to_path().to_kurbo(), style, STROKE_TOLERANCE / largest);
+        if let Some(band) = shape.band(style) {
+            let geometry = geometry(&band, &self.device());
+            self.scene.fill(Fill { geometry, rule: FillRule::EvenOdd, brush });
+            return;
+        }
+        let expand =
+            |tolerance| Arc::new(stroke::stroke(&shape.to_path().to_kurbo(), style, tolerance));
+        let tolerance = STROKE_TOLERANCE / largest;
+        let outline = kept.map_or_else(|| expand(tolerance), |kept| kept.get(tolerance, expand));
         let geometry = Geometry::Path(Arc::new(map_path(&outline, &self.device())));
         self.scene.fill(Fill { geometry, rule: FillRule::NonZero, brush });
     }
@@ -347,8 +366,8 @@ impl<'a> Painter<'a> {
             Paint::Gradient(gradient) => {
                 let stops: Vec<(f32, AlphaColor<Srgb>)> = gradient
                     .ramp()
-                    .into_iter()
-                    .map(|(offset, color)| (offset, AlphaColor::new(clamped(color))))
+                    .iter()
+                    .map(|&(offset, color)| (offset, AlphaColor::new(clamped(color))))
                     .collect();
                 if stops.is_empty() {
                     return None;

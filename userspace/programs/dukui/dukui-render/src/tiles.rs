@@ -37,6 +37,7 @@ use crate::effects;
 use crate::glyph::{GlyphCache, Placed};
 use crate::scene::{Bounds, Brush, Fill, Geometry, GroupKind, Item, Scene, Shadow};
 
+mod lay;
 mod stack;
 mod text;
 
@@ -321,10 +322,14 @@ impl Renderer {
                 return;
             }
             let mut tools = self.take();
-            self.draw_part((stack, &prepared, &bounds), part, &mut tools);
+            let (under, on_top) = stack.split_at(stack.len() - lay::on_top(stack, &bounds, part));
+            self.draw_part((under, &prepared, &bounds), part, &mut tools);
             let drawn = tools.pixmap.data_as_u8_slice();
             let mut band = band.lock().unwrap_or_else(PoisonError::into_inner);
-            copy_part(part, drawn, &mut band, stride, order);
+            lay::copy(part, drawn, (&mut band, stride), order, self.level);
+            for (piece, bounds) in on_top.iter().zip(&bounds[under.len()..]) {
+                lay::lay(piece, *bounds, part, (&mut band, stride), order, self.level);
+            }
             drop(band);
             self.give_back(tools);
         });
@@ -770,25 +775,6 @@ fn count_drawn(parts: &[Part], stack: &[Piece<'_>]) {
         }
     }
     crate::measure::drawn(pixels, copied);
-}
-
-/// Copies the pixels of `part`, row after row in `drawn`, into its band,
-/// which starts at the tile's top row, in `order`. Only here are red and
-/// blue swapped, after everything that draws in the renderer's order, LCD
-/// text's stripes included.
-fn copy_part(part: &Part, drawn: &[u8], band: &mut [u8], stride: usize, order: Order) {
-    let row_bytes = usize::from(part.area.width) * 4;
-    for (to, from) in rows_in(part, band, stride).zip(drawn.chunks_exact(row_bytes)) {
-        match order {
-            Order::Rgba => to.copy_from_slice(from),
-            Order::Bgra => {
-                for (to, from) in to.as_chunks_mut::<4>().0.iter_mut().zip(from.as_chunks::<4>().0)
-                {
-                    *to = [from[2], from[1], from[0], from[3]];
-                }
-            }
-        }
-    }
 }
 
 /// Makes the pixels of `part` transparent in its band: the scene does not

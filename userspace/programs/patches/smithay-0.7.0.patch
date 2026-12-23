@@ -20,6 +20,12 @@ a client's memory. `with_buffer_contents_mut` refuses with `NotWritable`
 without calling its closure, and the pool's own mutable access is gone,
 so a write through the read-only mapping cannot happen.
 
+Also everywhere, less is drawn. An element's place in the stack is counted
+among the elements that were there before and still are, so that a popup
+which opens or closes damages its own pixels and not those of every window
+behind it. And the pixman renderer copies the opaque regions of a texture
+it draws whole, at its own size, where it blended all of it.
+
 diff -ruN a/src/backend/allocator/dmabuf.rs b/src/backend/allocator/dmabuf.rs
 --- a/src/backend/allocator/dmabuf.rs
 +++ b/src/backend/allocator/dmabuf.rs
@@ -58,6 +64,198 @@ diff -ruN a/src/backend/allocator/dmabuf.rs b/src/backend/allocator/dmabuf.rs
  const DMA_BUF_SYNC: rustix::ioctl::Opcode = rustix::ioctl::opcode::write::<dma_buf_sync>(b'b', 0);
  
  /// A mapping into a [`Dmabuf`]
+diff -ruN a/src/backend/renderer/damage/mod.rs b/src/backend/renderer/damage/mod.rs
+--- a/src/backend/renderer/damage/mod.rs
++++ b/src/backend/renderer/damage/mod.rs
+@@ -141,12 +141,14 @@
+         transform: Transform,
+         alpha: f32,
+         z_index: usize,
++        gone_at: &[usize],
+     ) -> bool {
++        let gone_before = gone_at.iter().filter(|at| **at < self.last_z_index).count();
+         self.last_src == src
+             && self.last_geometry == geometry
+             && self.last_transform == transform
+             && self.last_alpha == alpha
+-            && self.last_z_index == z_index
++            && self.last_z_index - gone_before == z_index
+     }
+ }
+ 
+@@ -165,10 +167,11 @@
+         transform: Transform,
+         alpha: f32,
+         z_index: usize,
++        gone_at: &[usize],
+     ) -> bool {
+         self.last_instances
+             .iter()
+-            .any(|instance| instance.matches(src, geometry, transform, alpha, z_index))
++            .any(|instance| instance.matches(src, geometry, transform, alpha, z_index, gone_at))
+     }
+ }
+ 
+@@ -605,6 +608,9 @@
+             &mut element_visible_area_workhouse,
+         );
+ 
++        // Where the elements that are gone were in the stack, from its front.
++        let mut gone_at: SmallVec<[usize; 8]> = SmallVec::new();
++
+         // add the damage for elements gone that are not covered an opaque region
+         let elements_gone = self.last_state.elements.iter().filter(|(id, _)| {
+             element_render_states
+@@ -615,6 +621,7 @@
+         });
+ 
+         for (_, state) in elements_gone {
++            gone_at.extend(state.last_instances.iter().map(|i| i.last_z_index));
+             self.damage.extend(
+                 state
+                     .last_instances
+@@ -624,12 +631,20 @@
+         }
+ 
+         // if the element has been moved or it's alpha or z index changed, damage it
++        //
++        // The z index is counted among the elements that were here before and still are. One that
++        // is new or gone is damage of its own, and does not have those behind it drawn again, as
++        // all of them would be each time a popup opens or closes.
++        let mut new_before = 0;
+         for (z_index, element) in render_elements.iter().enumerate() {
+             let element_src = element.src();
+             let element_geometry = element.geometry(output_scale);
+             let element_transform = element.transform();
+             let element_alpha = element.alpha();
+             let element_last_state = self.last_state.elements.get(element.id());
++            if element_last_state.is_none() {
++                new_before += 1;
++            }
+ 
+             if element_last_state
+                 .map(|s| {
+@@ -638,7 +653,8 @@
+                         element_geometry,
+                         element_transform,
+                         element_alpha,
+-                        z_index,
++                        z_index - new_before,
++                        &gone_at,
+                     )
+                 })
+                 .unwrap_or(true)
+diff -ruN a/src/backend/renderer/pixman/mod.rs b/src/backend/renderer/pixman/mod.rs
+--- a/src/backend/renderer/pixman/mod.rs
++++ b/src/backend/renderer/pixman/mod.rs
+@@ -393,7 +393,7 @@
+         src: Rectangle<f64, BufferCoords>,
+         dst: Rectangle<i32, Physical>,
+         damage: &[Rectangle<i32, Physical>],
+-        _opaque_regions: &[Rectangle<i32, Physical>],
++        opaque_regions: &[Rectangle<i32, Physical>],
+         src_transform: Transform,
+         alpha: f32,
+     ) -> Result<(), Self::Error> {
+@@ -553,28 +553,38 @@
+                     dst.size.h as u32,
+                 ));
+ 
+-        let damage_boxes = damage
+-            .iter()
+-            .copied()
+-            .map(|mut rect| {
+-                rect.loc += dst_loc;
+-
+-                let rect = self.transform.transform_rect_in(rect, &self.size);
+-
+-                let p1 = rect.loc;
+-                let p2 = p1 + rect.size.to_point();
+-                pixman::Box32 {
+-                    x1: p1.x,
+-                    y1: p1.y,
+-                    x2: p2.x,
+-                    y2: p2.y,
+-                }
+-            })
+-            .collect::<Vec<_>>();
+-        let damage_region = pixman::Region32::init_rects(&damage_boxes);
+-        clip_region = clip_region.intersect(&damage_region);
++        let region_of = |rects: &[Rectangle<i32, Physical>]| {
++            let boxes = rects
++                .iter()
++                .copied()
++                .map(|mut rect| {
++                    rect.loc += dst_loc;
++
++                    let rect = self.transform.transform_rect_in(rect, &self.size);
++
++                    let p1 = rect.loc;
++                    let p2 = p1 + rect.size.to_point();
++                    pixman::Box32 {
++                        x1: p1.x,
++                        y1: p1.y,
++                        x2: p2.x,
++                        y2: p2.y,
++                    }
++                })
++                .collect::<Vec<_>>();
++            pixman::Region32::init_rects(&boxes)
++        };
++        clip_region = clip_region.intersect(&region_of(damage));
+ 
+-        target_image.set_clip_region32(Some(&clip_region))?;
++        // What is opaque is copied, which takes a fraction of blending it. A
++        // scaled picture is blended everywhere: its edges are mixed with what
++        // is beside them.
++        let opaque_region = if transform.is_none() && alpha == 1f32 && !opaque_regions.is_empty() {
++            clip_region.intersect(&region_of(opaque_regions))
++        } else {
++            pixman::Region32::default()
++        };
++        let blended_region = clip_region.subtract(&opaque_region);
+ 
+         src_image_accessor.with_image(|src_image| {
+             if let Some(transform) = transform {
+@@ -608,15 +618,21 @@
+                 None
+             };
+ 
+-            target_image.composite32(
+-                op,
+-                src_image,
+-                mask.as_deref(),
+-                (src_x, src_y),
+-                (0, 0),
+-                (dest_x, dest_y),
+-                (width, height),
+-            );
++            for (op, region) in [(Operation::Src, &opaque_region), (op, &blended_region)] {
++                if !region.is_non_empty() {
++                    continue;
++                }
++                target_image.set_clip_region32(Some(region))?;
++                target_image.composite32(
++                    op,
++                    src_image,
++                    mask.as_deref(),
++                    (src_x, src_y),
++                    (0, 0),
++                    (dest_x, dest_y),
++                    (width, height),
++                );
++            }
+ 
+             src_image.clear_transform()?;
+ 
+@@ -624,6 +640,7 @@
+         })??;
+ 
+         if self.renderer.debug_flags.contains(DebugFlags::TINT) {
++            target_image.set_clip_region32(Some(&clip_region))?;
+             target_image.composite32(
+                 Operation::Over,
+                 &self.renderer.tint,
 diff -ruN a/src/utils/sealed_file.rs b/src/utils/sealed_file.rs
 --- a/src/utils/sealed_file.rs
 +++ b/src/utils/sealed_file.rs

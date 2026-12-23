@@ -15,7 +15,7 @@ use std::fmt::Write as _;
 
 use serde::{Deserialize, Serialize};
 
-use super::said::{Number, Unit};
+use super::said::Number;
 
 /// The file, in the tree.
 pub const PATH: &str = "userspace/programs/dukui/dukui-speed/budgets.toml";
@@ -24,10 +24,10 @@ pub const PATH: &str = "userspace/programs/dukui/dukui-speed/budgets.toml";
 /// may be, in parts of a thousand: more than two boots differ by.
 const LIMIT: u64 = 20;
 
-/// The same for a count of wake-ups. Whether two clocks' ticks are shown in
+/// The row of the two clocks and its limit. Whether their ticks are shown in
 /// one refresh or in two depends on where in a refresh the second begins,
 /// which each boot sets anew.
-const WAKES: u64 = 50;
+const CLOCKS: (&str, u64) = ("clocks", 50);
 
 /// The share of a change's own, against main's newest counts, from which a
 /// row over its budget is the change's and not main's, in the same parts.
@@ -39,11 +39,11 @@ const HEAD: &str = "\
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # What each row of DukUI's speed costs (ADR 1050). `ob bench --dukui --gate`
-# fails when a count is more than 2 percent over the one here, and a number
-# of wake-ups when it is more than 5 percent over, which one is where there
-# were none. `window` is what the app and the window server take for a step
-# and `machine` what the whole machine does, both in instructions; memory is
-# in KiB, `program` and `read` are in bytes and `wakes` are times.
+# fails when a count is more than 2 percent over the one here (5 percent for
+# the row `clocks`), which one wake-up over none is. `window` is what the app
+# and the window server take for a step and `machine` what the whole machine
+# does, both in instructions; memory is in KiB, `program` and `read` are in
+# bytes and `wakes` are times.
 #
 # `ob bench --dukui --bless --why TEXT` writes this file. Do not edit it by
 # hand, and settle a conflict in it by blessing again.
@@ -187,7 +187,7 @@ impl Budgets {
 pub fn judge(number: &Number, budget: Option<u64>, main: Option<u64>) -> Verdict {
     let Some(budget) = budget else { return Verdict::New };
     let over = |count: u64, parts: u64| above(number.value, count, parts);
-    let limit = if number.unit == Unit::Times { WAKES } else { LIMIT };
+    let limit = if number.row == CLOCKS.0 { CLOCKS.1 } else { LIMIT };
     if over(budget, limit) {
         if main.is_some_and(|main| !over(main, OWN)) { Verdict::Drifted } else { Verdict::Over }
     } else if above(budget, number.value, limit) {
@@ -224,6 +224,7 @@ fn grouped(count: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dukui_speed::said::Unit;
 
     fn number(row: &str, name: &str, value: u64, unit: Unit) -> Number {
         Number { row: row.into(), name: name.into(), value, unit }
@@ -244,12 +245,18 @@ mod tests {
     }
 
     #[test]
+    fn two_clocks_may_be_further_over() {
+        let wakes = |row, value| number(row, "wakes", value, Unit::Times);
+        assert_eq!(judge(&wakes("clocks", 1050), Some(1000), None), Verdict::Kept);
+        assert_eq!(judge(&wakes("clocks", 1051), Some(1000), None), Verdict::Over);
+        assert_eq!(judge(&wakes("hidden", 1021), Some(1000), None), Verdict::Over);
+    }
+
+    #[test]
     fn one_wake_up_of_an_app_at_rest_is_over() {
         let wakes = |value| number("idle", "wakes", value, Unit::Times);
         assert_eq!(judge(&wakes(0), Some(0), None), Verdict::Kept);
         assert_eq!(judge(&wakes(1), Some(0), None), Verdict::Over);
-        assert_eq!(judge(&wakes(1050), Some(1000), None), Verdict::Kept);
-        assert_eq!(judge(&wakes(1051), Some(1000), None), Verdict::Over);
         assert_eq!(judge(&wakes(1), Some(0), Some(1)), Verdict::Drifted);
         assert_eq!(judge(&wakes(2), Some(0), Some(1)), Verdict::Over);
     }

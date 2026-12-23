@@ -412,6 +412,10 @@ impl AnyWidget for BarWidget {
         Focus::None
     }
 
+    fn wants_window(&self) -> bool {
+        true
+    }
+
     fn surface(&self) -> Option<Surface> {
         self.sync();
         let place = *self.places.get(self.open?)?;
@@ -866,6 +870,10 @@ impl AnyWidget for ButtonWidget {
         Focus::Stop
     }
 
+    fn wants_window(&self) -> bool {
+        true
+    }
+
     fn surface(&self) -> Option<Surface> {
         self.shell.surface(None, true)
     }
@@ -1040,6 +1048,10 @@ impl AnyWidget for ContextWidget {
 
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
         cx.paint_children(painter);
+    }
+
+    fn wants_window(&self) -> bool {
+        true
     }
 
     fn surface(&self) -> Option<Surface> {

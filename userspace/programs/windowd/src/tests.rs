@@ -16,6 +16,7 @@ mod desks;
 mod dialogs;
 mod direct;
 mod dragged;
+mod drawn;
 mod dukui;
 mod feedback;
 mod full;

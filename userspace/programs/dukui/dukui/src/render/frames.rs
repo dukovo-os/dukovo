@@ -151,6 +151,11 @@ impl Rig {
     pub(crate) fn shown(&self) -> Vec<u32> {
         self.screen.shown(self.id).unwrap().pixels.clone()
     }
+
+    /// Whether the frame on the screen said that it covers all under it.
+    pub(crate) fn covers(&self) -> bool {
+        self.screen.shown(self.id).unwrap().covers
+    }
 }
 
 #[test]

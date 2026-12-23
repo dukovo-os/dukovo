@@ -1325,6 +1325,10 @@ impl<V: Value> AnyWidget for LineWidget<V> {
         self.input.describe(cx, node, &self.text);
     }
 
+    fn wants_window(&self) -> bool {
+        true
+    }
+
     fn surface(&self) -> Option<Surface> {
         let name = label_message(&*self.kind.shown.command);
         self.suggesting.as_ref()?.surface(name, self.size.width, self.rtl)

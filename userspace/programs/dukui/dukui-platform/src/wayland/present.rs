@@ -34,7 +34,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use sysapi::memory::{MemoryFile, SealedMapping};
 use wayland_client::backend::{ReadEventsGuard, WaylandError};
-use wayland_client::protocol::{wl_buffer, wl_shm, wl_shm_pool, wl_surface};
+use wayland_client::protocol::{wl_buffer, wl_region, wl_shm, wl_shm_pool, wl_surface};
 use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle, delegate_noop};
 use wayland_protocols::wp::presentation_time::client::{wp_presentation, wp_presentation_feedback};
 use wayland_protocols::wp::single_pixel_buffer::v1::client::wp_single_pixel_buffer_manager_v1;
@@ -156,6 +156,8 @@ pub(super) type Doors = Arc<Mutex<BTreeMap<WindowId, Surfaces>>>;
 #[derive(Debug)]
 pub(super) struct Offered {
     pub(super) shm: wl_shm::WlShm,
+    /// All of any surface: what a window whose frames are opaque covers.
+    pub(super) whole: wl_region::WlRegion,
     pub(super) single_pixels:
         Option<wp_single_pixel_buffer_manager_v1::WpSinglePixelBufferManagerV1>,
     /// The presentation global, where its times are of the monotonic
@@ -214,6 +216,9 @@ struct Drawing {
     reserve: Option<(u32, u32)>,
     /// The buffer of one color the window shows, if it does.
     single: Option<wl_buffer::WlBuffer>,
+    /// Whether the window server was told that the window covers all
+    /// under it.
+    covers: Cell<bool>,
     /// The slot of the last canvas, until its commit.
     lent: Option<usize>,
     /// The slot of the last spare, until it caught up.
@@ -232,6 +237,7 @@ impl Drawing {
             picture_behind: false,
             reserve: None,
             single: None,
+            covers: Cell::new(false),
             lent: None,
             spare: None,
             waiting: false,
@@ -502,6 +508,7 @@ impl Presenter for WaylandPresenter {
     fn commit(&mut self, window: WindowId, commit: &Commit<'_>) -> Result<(), PlatformError> {
         let handle = self.queue.handle();
         let presentation = self.drawn.offered.presentation.clone();
+        let whole = self.drawn.offered.whole.clone();
         let drawing = self.drawing(window)?;
         let slot = drawing.lent.take().ok_or_else(|| refused("no canvas was given to commit"))?;
         let shape =
@@ -523,6 +530,7 @@ impl Presenter for WaylandPresenter {
         for [x, y, width, height] in rects {
             surfaces.surface.damage_buffer(x, y, width, height);
         }
+        cover(drawing, commit.covers, &whole);
         finish(drawing, shape.size, commit, presentation.as_ref(), &handle, window);
         drop(turn);
         if let Some(single) = drawing.single.take() {
@@ -540,6 +548,7 @@ impl Presenter for WaylandPresenter {
     ) -> Result<bool, PlatformError> {
         let handle = self.queue.handle();
         let presentation = self.drawn.offered.presentation.clone();
+        let whole = self.drawn.offered.whole.clone();
         let Some(colors) = self.drawn.offered.single_pixels.clone() else { return Ok(false) };
         let drawing = self.drawing(window)?;
         // Without a viewport a buffer of one pixel shows as one pixel.
@@ -555,6 +564,7 @@ impl Presenter for WaylandPresenter {
         let turn = drawing.surfaces.turn.take();
         drawing.surfaces.surface.attach(Some(&buffer), 0, 0);
         drawing.surfaces.surface.damage_buffer(0, 0, 1, 1);
+        cover(drawing, alpha == u32::MAX, &whole);
         finish(drawing, size, commit, presentation.as_ref(), &handle, window);
         drop(turn);
         if let Some(before) = drawing.single.replace(buffer) {
@@ -716,6 +726,15 @@ fn damage_rects(damage: &[Rect], size: (u32, u32)) -> Result<Vec<[i32; 4]>, Plat
             ])
         })
         .collect()
+}
+
+/// Tells the window server whether the frame about to be committed covers
+/// all under it, if that is news. `whole` is all of any surface, so that
+/// it stays true as the window changes its size.
+fn cover(drawing: &Drawing, covers: bool, whole: &wl_region::WlRegion) {
+    if drawing.covers.replace(covers) != covers {
+        drawing.surfaces.surface.set_opaque_region(covers.then_some(whole));
+    }
 }
 
 /// Ends a commit of a frame of `size`: the size it shows at, the

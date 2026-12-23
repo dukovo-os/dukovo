@@ -523,7 +523,8 @@ impl Window {
             } else {
                 damage.rects().iter().copied().map(platform_rect).collect()
             };
-            let commit = Commit { number: self.number, damage: &rects, configure, scale };
+            let covers = composer.covers();
+            let commit = Commit { number: self.number, damage: &rects, configure, scale, covers };
             if let Err(error) = drawn.and_then(|()| presenter.commit(self.id, &commit)) {
                 // The composer has what changed; the next frame draws all
                 // of it, and answers the configure.

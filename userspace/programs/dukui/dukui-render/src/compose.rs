@@ -412,6 +412,14 @@ impl Composer {
         self.lacking()
     }
 
+    /// Whether every pixel of its frames covers all under the window: the
+    /// window server then has nothing to blend, and nothing under the
+    /// window to draw.
+    #[must_use]
+    pub fn covers(&self) -> bool {
+        self.base.covers(self.size.0, self.size.1)
+    }
+
     /// Whether a layer that shows lacks its pixels, or a scroll layer the
     /// rows beyond its view: work for [`Composer::make_next`].
     #[must_use]

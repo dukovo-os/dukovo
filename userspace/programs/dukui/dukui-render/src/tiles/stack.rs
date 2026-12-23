@@ -13,7 +13,7 @@
 
 use std::sync::Arc;
 
-use vello_common::kurbo::{Affine, Rect, Shape as _};
+use vello_common::kurbo::{Rect, Shape as _};
 use vello_common::paint::{Image, ImageSource, PaintType};
 use vello_common::peniko::{Extend, Fill, ImageQuality, ImageSampler};
 use vello_common::pixmap::Pixmap;
@@ -77,6 +77,11 @@ impl Picture {
     /// The bytes its memory holds, which may be more than its pixels use.
     pub(crate) fn capacity(&self) -> usize {
         self.pixmap.capacity() * 4
+    }
+
+    /// Its pixels, row after row, in the renderer's order.
+    pub(super) fn data(&self) -> &[u8] {
+        self.pixmap.data_as_u8_slice()
     }
 
     /// The rectangle of its pixels, in its own.
@@ -194,7 +199,8 @@ pub(super) fn paint_picture(
     origin: (i32, i32),
 ) {
     let affine = transform.to_kurbo();
-    let quality = if whole_translation(affine) { ImageQuality::Low } else { ImageQuality::Medium };
+    let whole = whole_offset(transform).is_some();
+    let quality = if whole { ImageQuality::Low } else { ImageQuality::Medium };
     let sampler =
         ImageSampler { x_extend: Extend::Pad, y_extend: Extend::Pad, quality, alpha: 1.0 };
     let image = Image { image: ImageSource::Pixmap(Arc::clone(&picture.pixmap)), sampler };
@@ -210,11 +216,14 @@ pub(super) fn paint_picture(
     }
 }
 
-/// Whether `affine` only moves by whole pixels, so a picture's pixels land
-/// on the target's one for one.
-fn whole_translation(affine: Affine) -> bool {
-    let [a, b, c, d, x, y] = affine.as_coeffs();
-    (a, b, c, d) == (1.0, 0.0, 0.0, 1.0) && x.fract() == 0.0 && y.fract() == 0.0
+/// How far `transform` moves a picture, if it only moves it by whole pixels,
+/// so that the picture's pixels land on the target's one for one.
+pub(super) fn whole_offset(transform: Transform) -> Option<(i32, i32)> {
+    let [a, b, c, d, x, y] = transform.to_kurbo().as_coeffs();
+    let whole = |by: f64| by.fract() == 0.0 && by.abs() < f64::from(i32::MAX / 2);
+    #[expect(clippy::cast_possible_truncation, reason = "whole, and far inside i32's range")]
+    let by = (x as i32, y as i32);
+    ((a, b, c, d) == (1.0, 0.0, 0.0, 1.0) && whole(x) && whole(y)).then_some(by)
 }
 
 /// A rectangle of whole pixels as the renderer's.
@@ -233,6 +242,7 @@ fn bounds_of(rect: PixelRect) -> Bounds {
 mod tests {
     use vello_common::fearless_simd::Level;
 
+    use super::super::TILE;
     use super::*;
     use crate::color::Color;
     use crate::geometry::{Point, Rect as Area, Size, Vector};
@@ -307,6 +317,77 @@ mod tests {
                 &mut placed,
             );
             assert!(drawn == placed, "at {at:?}");
+        }
+    }
+
+    #[test]
+    fn a_picture_laid_on_top_is_as_the_renderer_draws_it() {
+        // A picture of every cover there is, clear and opaque runs among
+        // them, over a ground that shows through.
+        let ground = squares(Color::hex("#2266aa"));
+        let mut picture = Picture::new(300, 300);
+        let mut random = 1_u32;
+        let pixels = picture.pixels().unwrap();
+        for (number, pixel) in pixels.data.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let alpha = match number / 21 % 4 {
+                0 => 0,
+                1 => 255,
+                _ => random >> 24,
+            };
+            let part = |shift: u32| u8::try_from((random >> shift & 0xff) * alpha / 255).unwrap();
+            *pixel = [part(0), part(8), part(16), u8::try_from(alpha).unwrap()];
+        }
+        let nothing = Scene::new(1.0);
+        let mut clear = Scene::new(1.0);
+        let all = Area::new(Point::new(0.0, 0.0), Size::new(600.0, 520.0));
+        Painter::new(&mut clear, all).fill(&all, Color::rgb8(0, 0, 0).with_alpha(0.0));
+        let clip = PixelRect { x: 30, y: 41, width: 211, height: 260 };
+        for level in [Level::fallback(), Level::new()] {
+            for order in [Order::Rgba, Order::Bgra] {
+                for (at, clip) in [((0, 0), None), ((37, 129), Some(clip)), ((-20, -7), Some(clip))]
+                {
+                    let by = Vector::new(f64::from(at.0), f64::from(at.1));
+                    let content =
+                        Content::Picture { picture: &picture, transform: Transform::translate(by) };
+                    let picture = Piece { content, clip, opacity: 1.0 };
+                    // A clear scene over all has the renderer draw both.
+                    let [laid, drawn] = [&nothing, &clear].map(|over| {
+                        let mut data = blank();
+                        let stack = [scene_at(&ground, (0, 0)), picture, scene_at(over, (0, 0))];
+                        let mut target =
+                            Pixels::new(&mut data, SIZE.0, SIZE.1, usize::from(SIZE.0) * 4)
+                                .unwrap()
+                                .with_order(order);
+                        let renderer = Renderer::with_level(level);
+                        renderer.draw_stack(&stack, &mut target, &[whole()], &CallingThread);
+                        data
+                    });
+                    // The renderer draws the blocks of four pixels at a
+                    // rectangle's sides as an outline's, which may round
+                    // another way.
+                    let whole = PixelRect { x: 0, y: 0, width: 337, height: 429 };
+                    let shown = clip.unwrap_or(whole);
+                    let lies = [at.0.max(0), at.1.max(0), at.0 + 300, at.1 + 300];
+                    let lies = lies.map(|side| u16::try_from(side).unwrap() / 4);
+                    let sides = |from: u16, length: u16, lies: [u16; 2]| {
+                        [from / 4, (from + length) / 4, TILE / 4, lies[0], lies[1]]
+                    };
+                    let across = sides(shown.x, shown.width, [lies[0], lies[2]]);
+                    let down = sides(shown.y, shown.height, [lies[1], lies[3]]);
+                    let row = usize::from(SIZE.0) * 4;
+                    for (place, (laid, drawn)) in laid.iter().zip(&drawn).enumerate() {
+                        let block = |at: usize| u16::try_from(at / 4).unwrap();
+                        let (x, y) = (block(place % row / 4), block(place / row));
+                        let near = u8::from(across.contains(&x) || down.contains(&y));
+                        assert!(
+                            laid.abs_diff(*drawn) <= near,
+                            "{level:?} {order:?} at {at:?} in {clip:?}: {laid} for {drawn} at {place}"
+                        );
+                    }
+                    assert!(laid.iter().any(|byte| *byte != 0));
+                }
+            }
         }
     }
 

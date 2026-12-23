@@ -17,7 +17,7 @@ use std::sync::Arc;
 use std::vec::Vec;
 
 use vello_common::color::{AlphaColor, Srgb};
-use vello_common::kurbo::{Affine, BezPath, Rect, Shape as _};
+use vello_common::kurbo::{Affine, BezPath, Rect};
 use vello_common::paint::Image;
 use vello_common::peniko::{self, Compose, Fill as FillRule, Mix};
 
@@ -205,11 +205,12 @@ pub(crate) enum Geometry {
 }
 
 impl Geometry {
-    /// The box that holds it.
+    /// A box that holds it: for a path the one its points and handles lie
+    /// in, which is found with a fraction of the work of the curves' own.
     pub(crate) fn bounding_box(&self) -> Rect {
         match self {
             Self::Rect(rect) => rect.abs(),
-            Self::Path(path) => path.bounding_box(),
+            Self::Path(path) => path.control_box(),
         }
     }
 }
@@ -347,6 +348,33 @@ impl Scene {
     pub(crate) fn bounds(&self) -> Bounds {
         top_level(&self.items, 0, self.items.len())
             .fold(Bounds::EMPTY, |all, item| all.union(item.bounds()))
+    }
+
+    /// Whether it covers all under every pixel of a picture of `width` by
+    /// `height`: the first it draws, on nothing or inside clips that
+    /// leave the whole picture, fills all of it with an opaque color.
+    /// What is drawn over that leaves it covered, since every blend is
+    /// composited source over.
+    #[must_use]
+    pub(crate) fn covers(&self, width: u16, height: u16) -> bool {
+        let holds = |geometry: &Geometry| {
+            let Geometry::Rect(rect) = geometry else { return false };
+            let rect = rect.abs();
+            rect.x0 <= 0.0
+                && rect.y0 <= 0.0
+                && rect.x1 >= f64::from(width)
+                && rect.y1 >= f64::from(height)
+        };
+        for item in self.items() {
+            match item {
+                Item::Begin(Group { kind: GroupKind::Clip(clip), .. }) if holds(clip) => {}
+                Item::Fill(Fill { geometry, brush: Brush::Solid(color), .. }, _) => {
+                    return color.components[3] >= 1.0 && holds(geometry);
+                }
+                _ => return false,
+            }
+        }
+        false
     }
 
     /// Records a fill.
