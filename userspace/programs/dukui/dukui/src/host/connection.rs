@@ -297,6 +297,7 @@ impl WindowHost {
         self.resized = true;
         self.spots = (self.id, Spots::default());
         self.typing.untold();
+        self.keys.held_in = None;
         self.tree.draw_anew();
         self.surfaces_again(app);
         Ok(())

@@ -168,12 +168,12 @@ pub use component::{Component, Declare};
 pub use controls::menu;
 pub use controls::{
     Avatar, AvatarStack, Bar, Button, Calendar, Canvas, CanvasCx, CanvasNode, Card, Choice,
-    CursorShape, Editor, Field, Fit, Gesture, KeysLabel, Mark, Meter, NumberField, Picture,
-    Presence, Several, Slider, SliderValue, StatusPage, Suggestion, Swatch, Toggle, TokenField,
-    TokenLook, Words, avatar, avatar_stack, button, calendar, canvas, card, choice, choices,
-    combo_field, double_tap_at, image, keys_label, meter, number_field, password_field,
-    pen_gesture, progress, search_field, slider, status_page, stepper, swatch, text, text_area,
-    text_editor, text_field, toggle, token_field,
+    CursorShape, Editor, Field, Fit, Gesture, KeysLabel, Mark, Meter, NextKeys, NumberField,
+    Picture, Presence, Several, Slider, SliderValue, StatusPage, Suggestion, Swatch, Toggle,
+    TokenField, TokenLook, Words, avatar, avatar_stack, button, calendar, canvas, card, choice,
+    choices, combo_field, double_tap_at, image, keys_label, meter, next_keys, number_field,
+    password_field, pen_gesture, progress, search_field, slider, status_page, stepper, swatch,
+    text, text_area, text_editor, text_field, toggle, token_field,
 };
 pub use controls::{
     CommandBar, Crumb, InfoBar, InfoKind, IntoBarEntries, KeepVisible, Kept, NavItem, Page, Tab,

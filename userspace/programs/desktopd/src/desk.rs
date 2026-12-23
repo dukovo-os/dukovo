@@ -390,13 +390,6 @@ struct Waited {
     due: Option<u64>,
 }
 
-/// The desktop's keys with the changes of `windows` in them. The window
-/// server says which cannot be.
-fn keys_by(windows: &Windows) -> Table {
-    let changes = windows.changed_keys();
-    Table::new(changes.iter().map(|(id, keys)| (&id[..], &keys[..]))).0
-}
-
 fn log_all(words: impl IntoIterator<Item = String>) {
     words.into_iter().for_each(|words| log::say(&words));
 }
@@ -460,7 +453,7 @@ impl Desk {
             copies: Copies::default(),
             startup,
             apps_listed: false,
-            keys: keys_by(&windows),
+            keys: windows.key_table(),
             windows,
             apps: Apps::default(),
             pages: Vec::new(),
@@ -846,7 +839,7 @@ impl Desk {
     /// 1. The window server says why an app that is not there does not start.
     fn own_key(&mut self, place: u32, cx: &mut ModelCx<Desk>) {
         let at = usize::try_from(place).ok().and_then(|place| place.checked_sub(1));
-        let own = at.and_then(|at| self.windows.own_keys().into_iter().nth(at).flatten());
+        let own = at.and_then(|at| self.windows.keys().own().get(at)?.clone());
         if let Some(own) = own {
             self.start_app(&own.launcher, own.task, How::Person, "", cx);
         }
@@ -1157,7 +1150,7 @@ impl Desk {
         // What the window server's have wrong is the window server's to say.
         let own = self.places.home.join(windows::PERSONAL);
         self.windows = Windows::read(&self.places.windows, Some(&own));
-        self.keys = keys_by(&self.windows);
+        self.keys = self.windows.key_table();
         if other {
             self.hang(cx);
         }

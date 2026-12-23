@@ -6,8 +6,8 @@
 //! is not there or hangs.
 
 use input::abi::{
-    KEY_1, KEY_9, KEY_A, KEY_B, KEY_D, KEY_E, KEY_ESC, KEY_F4, KEY_LEFT, KEY_LEFTALT, KEY_LEFTMETA,
-    KEY_LEFTSHIFT, KEY_S, KEY_T, KEY_X,
+    KEY_1, KEY_9, KEY_A, KEY_B, KEY_D, KEY_E, KEY_ENTER, KEY_ESC, KEY_F4, KEY_F9, KEY_LEFT,
+    KEY_LEFTALT, KEY_LEFTMETA, KEY_LEFTSHIFT, KEY_S, KEY_T, KEY_TAB, KEY_X,
 };
 use window_frame::consent::Spot;
 use window_protocols::client::ShellTold as Told;
@@ -413,4 +413,55 @@ fn a_key_of_the_person_s_own_goes_to_desktopd_with_its_place_and_is_never_a_prog
     let desktopd = Desktopd::on(&mut world);
     assert!(hears(&mut world, &program, &[KEY_E]).is_empty());
     assert_eq!(sent(&mut world, &desktopd), [(Key::Own, 2)]);
+}
+
+/// Which of the programs' windows the person works in.
+fn in_front(world: &mut World, programs: [&Program; 2]) -> [bool; 2] {
+    programs.map(|program| active(world, program))
+}
+
+#[test]
+fn a_list_of_windows_is_held_by_the_keys_that_opened_it_whichever_way_they_go() {
+    let mut world = World::one_screen();
+    let [first, second] = ["First", "Second"].map(|title| titled(&mut world, title));
+    world.desktop.set(&settings(r#"{"keys": {"changed": {"switch": "Super+Tab"}}}"#)).unwrap();
+    // The way back is as built still, with Alt.
+    let ways: [(&[u16], u16); 2] =
+        [(&[KEY_LEFTALT, KEY_LEFTSHIFT], KEY_LEFTALT), (&[KEY_LEFTMETA], KEY_LEFTMETA)];
+    for (at, (held, holds)) in ways.into_iter().enumerate() {
+        for key in held {
+            world.key(*key, true);
+        }
+        world.tap(KEY_TAB);
+        assert!(lists(&world), "{held:?}");
+        for key in held.iter().filter(|key| **key != holds) {
+            world.key(*key, false);
+            assert!(lists(&world), "{key}");
+        }
+        world.key(holds, false);
+        world.settle();
+        assert!(!lists(&world), "{held:?}");
+        assert_eq!(in_front(&mut world, [&first, &second]), [at == 0, at == 1]);
+    }
+}
+
+#[test]
+fn a_list_that_a_key_alone_opens_stays_until_the_person_chooses() {
+    let mut world = World::one_screen();
+    let [first, second] = ["First", "Second"].map(|title| titled(&mut world, title));
+    world.desktop.set(&settings(r#"{"keys": {"changed": {"switch": "F9"}}}"#)).unwrap();
+    world.tap(KEY_F9);
+    assert!(lists(&world));
+    world.tap(KEY_LEFTALT);
+    assert!(lists(&world));
+    world.tap(KEY_ENTER);
+    world.settle();
+    assert!(!lists(&world));
+    assert_eq!(in_front(&mut world, [&first, &second]), [true, false]);
+    // The key again goes on to the next.
+    world.tap(KEY_F9);
+    world.tap(KEY_F9);
+    world.tap(KEY_ENTER);
+    world.settle();
+    assert_eq!(in_front(&mut world, [&first, &second]), [true, false]);
 }

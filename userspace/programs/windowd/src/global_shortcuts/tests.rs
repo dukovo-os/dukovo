@@ -395,6 +395,47 @@ fn what_the_person_chose_in_place_of_the_proposal_is_told_as_changed() {
 }
 
 #[test]
+fn an_app_that_runs_is_told_of_the_key_that_the_person_gives_it_in_settings_or_takes_away() {
+    let (mut rig, mut notes, _) = allowed("org.example.notes", "quick", "Ctrl+Alt+N");
+    let (mut clips, id) = rig.app("org.example.clips");
+    rig.propose(&id, "paste", "Ctrl+Alt+M");
+    rig.settle();
+    rig.click(Choice::Allow);
+    rig.flush();
+    notes.heard();
+    clips.heard();
+    let kept = |quick: &str, paste: &str| -> Kept {
+        let one = |command: &str, key: &str| [(command.to_owned(), key.to_owned())].into();
+        [
+            ("org.example.notes".to_owned(), one("quick", quick)),
+            ("org.example.clips".to_owned(), one("paste", paste)),
+        ]
+        .into()
+    };
+    // The same again, as the file is read after an answer, tells nothing.
+    rig.shortcuts.set_kept(&kept("Ctrl+Alt+N", "Ctrl+Alt+M"));
+    rig.flush();
+    assert_eq!((notes.heard(), clips.heard()), (vec![], vec![]));
+    // The key of the one goes to the other while it is down.
+    rig.shortcuts.fired(&ctrl_alt(), KEY_M).unwrap();
+    rig.shortcuts.set_kept(&kept("Ctrl+Alt+M", ""));
+    rig.flush();
+    let gone = [pressed("paste"), released("paste"), refused("paste", Reason::Declined)];
+    assert_eq!(clips.heard(), gone);
+    assert_eq!(notes.heard(), vec![changed("quick", "Ctrl+Alt+M")]);
+    assert_eq!(rig.shortcuts.fired(&ctrl_alt(), KEY_M).unwrap().command, "quick");
+    assert!(rig.shortcuts.fired(&ctrl_alt(), KEY_N).is_none());
+    // One without a key can be given one, and never one of the desktop's.
+    rig.shortcuts.set_kept(&kept("Ctrl+Alt+Delete", "Ctrl+Alt+N"));
+    rig.flush();
+    assert_eq!(clips.heard(), vec![changed("paste", "Ctrl+Alt+N")]);
+    let heard = notes.heard();
+    assert_eq!(heard.last(), Some(&refused("quick", Reason::Kept)));
+    // Only the answers on the two cards are for the file.
+    assert_eq!(rig.shortcuts.take_chose().len(), 2);
+}
+
+#[test]
 fn a_shortcut_the_person_did_not_allow_is_refused_at_once_from_then_on() {
     let mut rig = Rig::new();
     let (mut notes, id) = rig.app("org.example.notes");

@@ -119,6 +119,16 @@ to the row, which is lit for a moment.
 	The computer's keyboard layout, which asks for an administrator to
 	change, how a held key repeats, and the keys worth knowing.
 
+*shortcuts*
+	Every key of the desktop's by what it does, the keys that open what
+	you chose, and those you allowed apps. Press a key, then the new ones:
+	*Escape* keeps what it had, and *Backspace* leaves none. Keys that
+	something has already are said with what has them, and "Use it here
+	instead" gives them here and takes them there. "As built" puts a changed
+	one back. "Add a shortcut..." has a key open an app, one of its tasks, a
+	program of your own or a page of Settings. What cannot be changed says
+	so (*windowd.json*(5), *keys*).
+
 *startup-apps*
 	What starts when you sign in: each app with a switch, how long it
 	took to show its first window last, and a button that removes it.

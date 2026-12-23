@@ -63,13 +63,15 @@ pub struct Changes {
     pub mirror: Option<u32>,
 }
 
-/// An app that can start at a sign-in.
+/// An app that can start at a sign-in or by a key.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct App {
     /// Its launcher's ID.
     pub id: String,
     /// What the menus call it.
     pub name: String,
+    /// The other ways to start it.
+    pub tasks: Vec<launchers::Task>,
     /// Whether it is one of the person's own.
     pub own: bool,
 }
@@ -102,6 +104,10 @@ pub enum StoreCommand {
     /// Changes a list, or another value in a part, from what the file has
     /// by then.
     Edit(Key, Edit),
+    /// Changes several keys, those of one file in one write, so that no
+    /// program reads the file with one of them changed and another not.
+    /// None is changed if one is fixed.
+    EditAll(Vec<(Key, Edit)>),
     /// Puts each key back as it was built: gives it the value here, or takes
     /// the person's out.
     Reset(Vec<(Key, Option<Value>)>),
@@ -136,6 +142,7 @@ impl Commands for StoreCommand {
             StoreCommand::Set(_) => "store.set",
             StoreCommand::Tick(..) => "store.tick",
             StoreCommand::Edit(..) => "store.edit",
+            StoreCommand::EditAll(..) => "store.edit-all",
             StoreCommand::Reset(_) => "store.reset",
             StoreCommand::Undo => "store.undo",
             StoreCommand::WriteOwn(_) => "store.write-own",
@@ -444,6 +451,7 @@ impl Store {
         let app = |launcher: &Launcher, own| App {
             id: launcher.id.clone(),
             name: launcher.name.clone(),
+            tasks: launcher.tasks.clone(),
             own,
         };
         let (system, _) = launchers::system(&self.files.launchers.1);
@@ -679,7 +687,19 @@ impl Model for Store {
                 self.set(key, json!(if ticked { on } else { off }), cx.now());
             }
             StoreCommand::Edit(key, _) if self.is_fixed(key) => {}
-            StoreCommand::Edit(key, edit) => self.change(key.file(), Does::Edits(key, edit)),
+            StoreCommand::Edit(key, edit) => {
+                self.change(key.file(), Does::Edits(vec![(key, edit)]));
+            }
+            StoreCommand::EditAll(edits) if edits.iter().any(|(key, _)| self.is_fixed(*key)) => {}
+            StoreCommand::EditAll(edits) => {
+                for file in File::ALL {
+                    let its = edits.iter().filter(|(key, _)| key.file() == file);
+                    let its: Vec<_> = its.cloned().collect();
+                    if !its.is_empty() {
+                        self.change(file, Does::Edits(its));
+                    }
+                }
+            }
             StoreCommand::Reset(keys) => self.reset(&keys),
             StoreCommand::Undo => {
                 if let Some(before) = self.before.take() {

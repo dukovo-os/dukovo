@@ -5,7 +5,6 @@
 //! The size of bars and words, contrast, transparency and motion have their
 //! home on Colors and are here too, as this is where people look for them.
 
-use desktop_keys::Table;
 use dukui::Attributes;
 use dukui::prelude::*;
 use serde_json::{Value, json};
@@ -138,8 +137,7 @@ fn keys() -> Vec<Row> {
 /// The keys of the row `id` of the table of keys, as the person has them
 /// now.
 fn keys_of(store: &Store, id: &str) -> Option<String> {
-    let changes = store.windows().changed_keys();
-    Table::new(changes.iter().map(|(id, keys)| (&id[..], &keys[..]))).0.shown(id)
+    store.windows().key_table().shown(id)
 }
 
 /// Keys such as `Super++` as a sentence says them: "Super and +".

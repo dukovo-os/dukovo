@@ -31,6 +31,7 @@ use std::time::Duration;
 use aids::settings::Access;
 use serde_json::{Map, Value};
 use settings_file::desktop::Whose;
+use settings_file::keys::DesktopKeys;
 use settings_file::region::{Region, is_tag};
 use settings_file::windows::{fixed_keys, fixes, takes};
 use settings_file::{Reading, object_of, with};
@@ -45,11 +46,9 @@ use crate::mouse_keys;
 use screen_colors::filter::Kind;
 
 pub mod at_sign_in;
-mod desktop_keys;
 mod files;
 pub mod screens;
 
-pub use desktop_keys::DesktopKeys;
 pub use files::{Files, OwnScreens};
 use screens::ScreensSet;
 
@@ -896,7 +895,7 @@ impl Settings {
         };
         let mut reading = Reading::new(file);
         self.settle_fixed(&mut reading, &mut root, whose);
-        let clashes = self.desktop_keys.clashes();
+        let clashes = self.desktop_keys.table().1;
         for (key, value) in &root {
             match key.as_str() {
                 "screens" => {
@@ -1137,8 +1136,12 @@ impl Settings {
                         let ms = reading.whole(&key, value, &MOUSE_RAMP_MS);
                         self.keys.mouse_ramp_ms = ms.unwrap_or(self.keys.mouse_ramp_ms);
                     }
-                    "keys.changed" => self.desktop_keys.lay_changed(&mut reading, &key, value),
-                    "keys.own" => self.desktop_keys.lay_own(&mut reading, &key, value),
+                    "keys.changed" => {
+                        self.desktop_keys.lay_changed(&mut reading, &key, value);
+                    }
+                    "keys.own" => {
+                        self.desktop_keys.lay_own(&mut reading, &key, value);
+                    }
                     "magnifier.on" => {
                         let on = reading.flag(&key, value);
                         self.magnifier.on = on.unwrap_or(self.magnifier.on);
@@ -1313,7 +1316,7 @@ impl Settings {
                 }
             }
         }
-        for clash in self.desktop_keys.clashes() {
+        for clash in self.desktop_keys.table().1 {
             // One that the files before had is not this one's.
             if !clashes.contains(&clash) {
                 reading.note(clash);
@@ -1516,6 +1519,26 @@ mod tests {
             .map(|((name, whose), text)| (name.to_owned(), whose, Ok((*text).to_owned())));
         let wrong = settings.lay_each(files);
         (settings, wrong)
+    }
+
+    #[test]
+    fn keys_that_two_are_to_have_are_the_first_one_s_and_are_said_of_the_file_that_gave_them() {
+        let mut settings = Settings::default();
+        let system = r#"{"keys": {"changed": {"lock": "Super+D"}}}"#;
+        let personal = r#"{"keys": {"own": [{"keys": "Super+D", "launcher": "terminal"},
+            {"keys": "Super+F9", "launcher": "help"}]}}"#;
+        assert_eq!(
+            settings.lay("system", system, Whose::System),
+            ["system: `keys.changed.lock` is \"Super+D\", which `clear` has"]
+        );
+        assert_eq!(
+            settings.lay("personal", personal, Whose::Person),
+            ["personal: `keys.own` has \"Super+D\", which `clear` has"]
+        );
+        let (table, _) = settings.desktop_keys.table();
+        assert_eq!(table.shown("lock"), None);
+        let own = table.holder(desktop_keys::Keys::read("Super+F9").unwrap()).unwrap();
+        assert_eq!((own.row, own.number), (None, 2));
     }
 
     #[test]

@@ -64,13 +64,14 @@ use crate::consent::Status;
 use crate::constraints::{self, Held, Kind};
 use crate::curve::Curve;
 use crate::frame_clock;
+use crate::given_keys;
 use crate::key_aids::KeyAids;
 use crate::keys::{self, Aid, Ask, Chord};
 use crate::link::Link;
 use crate::locator::{self, Locator};
 use crate::look::Dress;
 use crate::magnify::{self, PERCENT_LEAST};
-use crate::manager::Manager;
+use crate::manager::{HeldBy, Manager};
 use crate::mouse_keys::{Button, Does, MouseKeys, Pace};
 use crate::notices::Notice;
 use crate::osd::OnScreen;
@@ -473,8 +474,8 @@ where
             keyboard.change_repeat_info(rate, delay);
         }
         self.shell.title_bars = settings.title_bars.clone();
-        self.shell.shortcuts.set_kept(&settings.global_shortcuts);
         self.shell.shortcuts.set_own(settings.desktop_keys.table().0);
+        self.shell.shortcuts.set_kept(&settings.global_shortcuts);
         self.shell.settle_bars();
         self.shell.windows.still = settings.look.still;
         self.shell.clipboard.primary.allow(settings.middle_click_paste);
@@ -1896,6 +1897,11 @@ where
         let left_shift = down.contains(&(u32::from(KEY_LEFTSHIFT) + 8).into());
         let dress = self.shell.windows.dress().clone();
         let lists = self.manager.lists();
+        // A program that asked has the desktop's keys too, while its window
+        // has the keyboard and nothing of windowd's own does.
+        let focus = keyboard.current_focus().filter(|_| !self.locked && !takes);
+        let asked = focus.filter(|on| given_keys::wants(&self.shell.seat, on));
+        let whole = asked.is_some() && !self.shell.cards.takes_keys();
         let own = |table: &keys::Table, held: &ModifiersState, code: u16| {
             // A key of the person's own is no program's while desktopd is
             // away: it does nothing.
@@ -1915,20 +1921,22 @@ where
                     };
                 }
                 let table = &shell.shortcuts.own;
+                let whole = whole && !table.is_fixed(held, code);
                 // The secure key, the desktop's chords (lock, switch
                 // console, end the session) and the aids act even while
                 // a card waits for a key.
                 let what = if secure {
                     Kept::Secure
                 } else if let Some(chord) = table.chord(held, code).filter(|chord| match chord {
+                    _ if whole => false,
                     Chord::Lock => locks,
                     Chord::End => !locks,
                     _ => true,
                 }) {
                     Kept::Chord(chord)
-                } else if let Some(aid) = table.aid(held, code) {
+                } else if let Some(aid) = table.aid(held, code).filter(|_| !whole) {
                     Kept::Aid(aid)
-                } else if table.turns_mouse_keys(held, code, left_shift) {
+                } else if !whole && table.turns_mouse_keys(held, code, left_shift) {
                     Kept::Aid(Aid::MouseKeys)
                 } else if shell.shortcuts.key(&dress, &mut shell.cards, held, code) {
                     // The card asks for the key the person wants: it is
@@ -1938,7 +1946,7 @@ where
                     Kept::PutBack
                 } else if code == KEY_ESC && shell.clipboard.drags() {
                     Kept::Drag
-                } else if keys::modifier(code) {
+                } else if whole || keys::modifier(code) {
                     return FilterResult::Forward;
                 } else if shell.cards.takes_keys() {
                     // Never a key of the card's: Alt+Tab goes to a window,
@@ -1990,19 +1998,27 @@ where
         let tapped = !pressed
             && keys::is_super(code)
             && self.super_alone
+            && !whole
             && self.shell.shortcuts.own.super_alone();
         self.super_alone = pressed && keys::is_super(code) && keyboard.pressed_keys().len() == 1;
         match what {
             Some(Kept::Chord(chord)) => self.asked.push(chord),
-            Some(Kept::Ask(ask)) => self.ask(ask, at),
-            Some(Kept::Aid(aid)) => self.aid(time_ns, aid),
+            Some(Kept::Ask(ask)) => {
+                self.ask(ask, at, HeldBy::keys(&keyboard.modifier_state()));
+            }
+            Some(Kept::Aid(aid)) => {
+                if let (Aid::MagnifyOff, Some(on)) = (aid, &asked) {
+                    given_keys::take_back(&self.shell.seat, on);
+                }
+                self.aid(time_ns, aid);
+            }
             Some(Kept::Key { ctrl, shift }) => self.manager.key(&mut self.shell, code, ctrl, shift),
             Some(Kept::Desktop(key, number)) => self.send_key((key, number), desktopd, time_ns),
             // It puts away the list, or a menu of windowd's own.
             None if tapped && (!takes || offers) && desktopd.is_some() => {
                 self.send_key((Key::Menu, 0), desktopd, time_ns);
             }
-            None if tapped => self.ask(Ask::List, at),
+            None if tapped => self.ask(Ask::List, at, None),
             Some(Kept::Shortcut) => self.shell.changed.windows = true,
             Some(Kept::Card { shift }) => {
                 self.shell.cards.key(&dress, time_ns, code, shift);
@@ -2012,9 +2028,7 @@ where
             Some(Kept::PutBack) => self.put_screens_back(),
             Some(Kept::Secure | Kept::BesideCard) | None => {}
         }
-        if !self.shell.shortcuts.own.holds_the_list(&keyboard.modifier_state()) {
-            self.manager.alt_let_go(&mut self.shell);
-        }
+        self.manager.keys_let_go(&mut self.shell, &keyboard.modifier_state());
         self.manager.hint(&self.shell, time_ns);
         self.settle();
     }
@@ -2141,10 +2155,11 @@ where
     }
 
     /// A key of the window manager's asked `ask`, with the pointer at
-    /// `at`. A popup that had the keys is done.
-    fn ask(&mut self, ask: Ask, at: Point<f64, Logical>) {
+    /// `at`. A popup that had the keys is done. `held` is what holds a list
+    /// of windows that it shows.
+    fn ask(&mut self, ask: Ask, at: Point<f64, Logical>, held: Option<HeldBy>) {
         self.shell.end_popups(None);
-        self.manager.ask(&mut self.shell, ask, at);
+        self.manager.ask(&mut self.shell, ask, at, held);
     }
 
     /// Whether a button's press at `at`, or its release, is a
@@ -2531,30 +2546,31 @@ where
                     Toward::Right => (Ask::Next, Ask::Previous),
                     _ => (Ask::Previous, Ask::Next),
                 };
+                let fingers = Some(HeldBy::Fingers);
                 match phase {
-                    Phase::Armed | Phase::Step { back: false } => self.ask(on, at),
-                    Phase::Step { back: true } => self.ask(back, at),
+                    Phase::Armed | Phase::Step { back: false } => self.ask(on, at, fingers),
+                    Phase::Step { back: true } => self.ask(back, at, fingers),
                     Phase::Done => {
                         // A swipe fast enough acts without having shown
                         // the list.
                         if !self.manager.lists() {
-                            self.ask(on, at);
+                            self.ask(on, at, fingers);
                         }
-                        self.manager.alt_let_go(&mut self.shell);
+                        self.manager.let_list_go(&mut self.shell);
                     }
                     Phase::Canceled => self.manager.put_away(&mut self.shell),
                 }
             }
             (3, Phase::Done) if toward == Toward::Up => {
                 if !self.bring_back() {
-                    self.ask(Ask::List, at);
+                    self.ask(Ask::List, at, None);
                 }
             }
-            (3, Phase::Done) if self.manager.lists() => self.ask(Ask::List, at),
+            (3, Phase::Done) if self.manager.lists() => self.ask(Ask::List, at, None),
             (3, Phase::Done) => self.show_desktop(),
             (4, Phase::Done) if sideways => {
                 let back = toward == Toward::Right;
-                self.ask(Ask::DeskStep { back, along: false }, at);
+                self.ask(Ask::DeskStep { back, along: false }, at, None);
             }
             _ => return,
         }

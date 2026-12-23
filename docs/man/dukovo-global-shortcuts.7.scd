@@ -69,6 +69,10 @@ at once or when the person has chosen:
 	*5* the program is no bundle's, so no answer can be kept for it.
 	A number of a later version means the same as *4*.
 
+*changed* or *refused* comes again for a command the person already
+answered, when they change its key on the page *Shortcuts* of *settings*(1)
+or take it away there.
+
 *pressed*(command)
 	The key of the command went down.
 

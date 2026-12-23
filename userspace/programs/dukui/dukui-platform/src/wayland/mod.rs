@@ -38,6 +38,7 @@ mod access;
 mod activation;
 mod clipboard;
 mod desk;
+mod every_key;
 mod pointer;
 mod popup;
 mod present;
@@ -164,6 +165,7 @@ struct Told {
     data: clipboard::Data,
     primary: primary::Data,
     text_input: text_input::TextInput,
+    every_key: every_key::EveryKey,
     /// The number and version of the globals of Dukovo's own that a
     /// window asks for its object of.
     frame_clocks: Option<Global>,
@@ -653,6 +655,7 @@ impl Platform for Wayland {
             told.pointer.over = None;
         }
         told.text_input.forget(window);
+        told.every_key.forget(window);
         told.close_window(window);
     }
 
@@ -748,6 +751,10 @@ impl Platform for Wayland {
         state: Option<&TextInputState>,
     ) -> Result<(), PlatformError> {
         self.ask(|link| link.told.set_text_input(window, state))
+    }
+
+    fn hold_keys(&mut self, window: WindowId, holds: bool) -> Result<(), PlatformError> {
+        self.ask(|link| link.told.hold_keys(window, holds, &link.queue.handle()))
     }
 
     fn set_limits(&mut self, window: WindowId, limits: Limits) -> Result<(), PlatformError> {
@@ -972,6 +979,9 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Told {
                 told.primary.manager = Some(registry.bind(name, 1, handle, ()));
             }
             // Version 2 only moves where the cursor rectangle applies.
+            "zwp_keyboard_shortcuts_inhibit_manager_v1" => {
+                told.every_key.manager = Some(registry.bind(name, 1, handle, ()));
+            }
             "zwp_text_input_manager_v3" => {
                 told.text_input.manager = Some(registry.bind(name, 1, handle, ()));
             }

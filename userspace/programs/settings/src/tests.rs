@@ -848,3 +848,196 @@ fn the_clock_is_taken_off_the_network_and_the_hours_are_the_person_s_own() {
     stage.app.settle();
     assert_eq!(stage.folder.has(Key::Windows("region.hours")), Some(json!("24")));
 }
+
+/// The page Shortcuts on the settings `windows`, with a terminal and the
+/// programs of the person's own.
+fn shortcuts(windows: &str) -> Stage {
+    let folder = Folder::with("", "");
+    own_programs(&folder);
+    let files = folder.files();
+    fs::write(&files.windows.1, windows).unwrap();
+    fs::create_dir_all(&files.launchers.1).unwrap();
+    for (id, name) in [("terminal", "Terminal"), ("settings", "Settings")] {
+        let text = format!(
+            "id = \"{id}\"\nname = \"{name}\"\nsummary = \"It\"\n\
+             program = \"/system/commands/{id}\"\nicon = \"icons/{id}.svg\"\n"
+        );
+        fs::write(files.launchers.1.join(format!("{id}.toml")), text).unwrap();
+    }
+    let mut stage = Stage::opened(folder);
+    stage.go("Shortcuts");
+    stage
+}
+
+const CHANGED: Key = Key::Windows("keys.changed");
+const GIVEN: Key = Key::Windows("keys.own");
+const OF_APPS: Key = Key::Windows("global_shortcuts");
+
+const SHORTCUTS: &str = r#"{
+    "keys": {
+        "changed": {"clear": "Super+E", "notices_close": ""},
+        "own": [{"keys": "Ctrl+Alt+A", "launcher": "terminal"},
+            {"keys": "Super+F9", "launcher": "own/backup-photos"}]
+    },
+    "global_shortcuts": {"org.example.meander": {"pause": "Ctrl+Alt+P"}}
+}"#;
+
+#[test]
+fn the_page_of_the_shortcuts_as_the_drawing_has_it() {
+    let mut stage = shortcuts(SHORTCUTS);
+    stage.app.click(Role::Button, "Switch windows, the other way");
+    stage.app.expect(Role::Button, "Switch windows, the other way");
+    assert!(stage.app.holds_keys());
+    stage.app.snapshot("shortcuts");
+    stage.app.press("Super+E");
+    stage.app.settle();
+    assert!(!stage.app.holds_keys());
+    stage.app.expect(Role::Label, "Super+E is taken: Show the desktop, and the windows again.");
+    stage.app.snapshot("shortcuts-taken");
+    stage.app.resize(1040, 2200);
+    stage.app.snapshot("shortcuts-all");
+    stage.app.check_accessibility();
+}
+
+#[test]
+fn a_shortcut_is_added_in_a_pane_with_what_it_opens_and_its_keys() {
+    let mut stage = shortcuts(SHORTCUTS);
+    stage.app.click(Role::Button, "Add a shortcut...");
+    stage.app.click(Role::SearchField, "Search apps, tasks and pages of Settings");
+    stage.app.type_text("keyboard");
+    stage.app.settle();
+    stage.app.expect_none(Role::Button, "Free space");
+    stage.app.snapshot("shortcuts-add");
+    stage.app.resize(1040, 2400);
+    stage.app.check_accessibility();
+    assert!(!stage.app.find(Role::Button, "Add").is_enabled());
+    stage.app.click(Role::Button, "Settings: Keyboard");
+    stage.app.click(Role::Button, "Its keys");
+    stage.app.press("Super+K");
+    stage.app.settle();
+    stage.app.click(Role::Button, "Add");
+    stage.app.settle();
+    let own = stage.folder.has(GIVEN).unwrap();
+    assert_eq!(
+        own[2],
+        json!({"keys": "Super+K", "launcher": "settings", "task": "keyboard"}),
+        "{own}"
+    );
+    assert_eq!(stage.app.find(Role::Button, "Settings: Keyboard").description(), "Super+K");
+
+    // Keys that something has are taken from it as the shortcut is added.
+    stage.app.click(Role::Button, "Add a shortcut...");
+    stage.app.click(Role::Button, "Its keys");
+    stage.app.press("Super+E");
+    stage.app.settle();
+    assert!(!stage.app.find(Role::Button, "Use it here instead").is_enabled());
+    stage.app.click(Role::Button, "Free space");
+    stage.app.click(Role::Button, "Use it here instead");
+    stage.app.settle();
+    let own = stage.folder.has(GIVEN).unwrap();
+    assert_eq!(own[3], json!({"keys": "Super+E", "launcher": "own/free-space"}));
+    assert_eq!(stage.folder.has(CHANGED), Some(json!({"clear": "", "notices_close": ""})));
+}
+
+#[test]
+fn the_keys_pressed_take_the_place_of_a_shortcut_s_and_backspace_leaves_none() {
+    let mut stage = shortcuts("{}");
+    let mut press = |name: &str, keys: &str| {
+        stage.app.click(Role::Button, name);
+        stage.app.press(keys);
+        stage.app.settle();
+        (stage.app.find(Role::Button, name).description(), stage.folder.has(CHANGED))
+    };
+    let changed = |keys: &str| Some(json!({ "close": keys }));
+    let built = "Close the window";
+    assert_eq!(press(built, "Escape"), ("Alt+F4".to_owned(), None));
+    assert_eq!(press(built, "Super+K"), ("Super+K".to_owned(), changed("Super+K")));
+    assert_eq!(press(built, "Escape"), ("Super+K".to_owned(), changed("Super+K")));
+    assert_eq!(press(built, "Backspace"), ("No key".to_owned(), changed("")));
+    // What types, and what is the reader's or the secure key's, is not had.
+    for (keys, why) in [
+        ("K", "K types. Hold Ctrl, Alt or Super with it."),
+        ("Super+Insert", "Super+Insert is the screen reader's, as is every key with Insert."),
+        (
+            "Ctrl+Alt+Delete",
+            "Ctrl+Alt+Delete cannot be changed: The computer's own menu and passwords.",
+        ),
+    ] {
+        stage.app.click(Role::Button, built);
+        stage.app.press(keys);
+        stage.app.settle();
+        stage.app.expect(Role::Label, why);
+        assert_eq!(stage.folder.has(CHANGED), changed(""), "{keys}");
+    }
+    stage.app.click(Role::Link, "As built: Close the window");
+    stage.app.settle();
+    assert_eq!(stage.app.find(Role::Button, built).description(), "Alt+F4");
+    assert_eq!(stage.folder.has(CHANGED), Some(json!({})));
+    stage.app.expect_none(Role::Link, "As built: Close the window");
+}
+
+#[test]
+fn keys_that_are_taken_go_over_in_one_change_once_the_person_says_so() {
+    let mut stage = shortcuts(SHORTCUTS);
+    stage.app.click(Role::Button, "Close the window");
+    stage.app.press("Ctrl+Alt+P");
+    stage.app.settle();
+    let pause = |keys: &str| Some(json!({"org.example.meander": {"pause": keys}}));
+    assert_eq!(stage.folder.has(OF_APPS), pause("Ctrl+Alt+P"), "it is not taken unasked");
+    stage.app.click(Role::Button, "Use it here instead");
+    stage.app.settle();
+    assert_eq!(stage.folder.has(OF_APPS), pause(""));
+    assert_eq!(stage.folder.has(CHANGED).unwrap()["close"], "Ctrl+Alt+P");
+    // The app's command is there still, to be given keys again.
+    assert_eq!(stage.app.find(Role::Button, "org.example.meander: pause").description(), "No key");
+    stage.app.expect_none(Role::Link, "Remove: org.example.meander: pause");
+}
+
+#[test]
+fn what_was_added_is_removed_and_stays_when_the_page_is_put_back() {
+    let mut stage = shortcuts(SHORTCUTS);
+    stage.app.resize(1040, 2100);
+    stage.app.click(Role::Link, "Remove: Terminal");
+    stage.app.settle();
+    let left = json!([{"keys": "Super+F9", "launcher": "own/backup-photos"}]);
+    assert_eq!(stage.folder.has(GIVEN), Some(left.clone()));
+    stage.app.click(Role::Link, "Put this page back as it was built");
+    stage.app.settle();
+    assert_eq!((stage.folder.has(CHANGED), stage.folder.has(GIVEN)), (None, Some(left)));
+}
+
+#[test]
+fn what_cannot_be_changed_has_no_button_and_super_alone_is_turned_off_and_on() {
+    let mut stage = shortcuts("{}");
+    stage.app.resize(1040, 2100);
+    for never in ["The consoles", "Turn the magnifier off", "The screen reader, while it is on"] {
+        stage.app.expect(Role::Label, never);
+        stage.app.expect_none(Role::Button, never);
+    }
+    stage.app.click(Role::Link, "Turn off: Super menu");
+    stage.app.settle();
+    assert_eq!(stage.folder.has(CHANGED), Some(json!({"super_menu": ""})));
+    stage.app.click(Role::Link, "As built: Super menu");
+    stage.app.settle();
+    assert_eq!(stage.folder.has(CHANGED), Some(json!({})));
+}
+
+#[test]
+fn a_search_among_the_shortcuts_looks_at_words_and_at_keys() {
+    let mut stage = shortcuts(SHORTCUTS);
+    stage.app.resize(1040, 2100);
+    let mut finds = |asked: &str, there: &[&str], not: &[&str]| {
+        stage.app.click(Role::SearchField, "Find a shortcut");
+        stage.app.press("Ctrl+A");
+        stage.app.type_text(asked);
+        stage.app.settle();
+        there.iter().for_each(|name| stage.app.expect(Role::Button, name));
+        not.iter().for_each(|name| stage.app.expect_none(Role::Button, name));
+    };
+    let desktop = "Show the desktop, and the windows again";
+    finds("super+e", &[desktop], &["Close the window", "Terminal"]);
+    finds("close f4", &["Close the window", "Close this desktop"], &[desktop, "Terminal"]);
+    finds("photos", &["Back up photos"], &[desktop, "Close the window"]);
+    finds("no such thing", &[], &["Close the window"]);
+    stage.app.expect(Role::Label, "No shortcut has these words or keys.");
+}

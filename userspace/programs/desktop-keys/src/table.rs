@@ -8,7 +8,7 @@ use std::fmt;
 use window_protocols::shell;
 
 use crate::keys::{Key, Keys};
-use crate::shortcut::Named;
+use crate::shortcut::{Modifiers, Named};
 
 /// What a row is shown among.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -192,6 +192,36 @@ pub struct Held {
     pub keys: Keys,
 }
 
+/// What asks for keys ([`Table::others`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum For {
+    /// This row.
+    Row(&'static Row),
+    /// The entry at this place of the person's own, from 1, or one more.
+    Own(Option<u32>),
+    /// An app that asks for a key wherever the person works (ADR 1087).
+    App,
+}
+
+impl For {
+    /// The keys that this would have where `written` writes them, or for
+    /// none the ones it is built with.
+    ///
+    /// # Errors
+    ///
+    /// Why it cannot have them, whatever has them now.
+    pub fn keys(self, written: Option<&str>) -> Result<Vec<Keys>, Why> {
+        let keys = match (self, written) {
+            (For::Row(row), Some(written)) => changed(row, written)?,
+            (For::Row(row), None) => row.built(),
+            (_, None | Some("")) => Vec::new(),
+            (For::Own(_), Some(written)) => vec![(may_be(written)?, 0)],
+            (For::App, Some(written)) => vec![(may_be_an_app_s(written)?, 0)],
+        };
+        Ok(keys.into_iter().map(|(keys, _)| keys).collect())
+    }
+}
+
 /// Why keys cannot be what a file says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Why {
@@ -209,6 +239,8 @@ pub enum Why {
     Alone,
     /// The screen reader has every key pressed with Insert.
     Reader,
+    /// The desktop keeps them from apps ([`is_desktops`]).
+    Desktop,
     /// This row has them.
     Taken(&'static Row),
     /// An earlier one of the person's own has them.
@@ -226,6 +258,7 @@ impl fmt::Display for Why {
             Why::Types => f.write_str("which types: hold Ctrl, Alt or Super with it"),
             Why::Alone => f.write_str("which is for the Super menu alone"),
             Why::Reader => f.write_str("which is the screen reader's"),
+            Why::Desktop => f.write_str("which the desktop keeps"),
             Why::Taken(row) => write!(f, "which `{}` has", row.id),
             Why::TakenByOwn => f.write_str("which another of these has"),
         }
@@ -265,7 +298,40 @@ fn may_be(written: &str) -> Result<Keys, Why> {
     if keys.key == Key::Named(Named::Insert) {
         return Err(Why::Reader);
     }
+    // Whatever else is held, the secure key stays what it is: no row and no
+    // app gets a press that a person means it with.
+    if keys.key == Key::Named(Named::Delete) && keys.ctrl && keys.alt {
+        return Err(row("secure").map_or(Why::Never, Why::Taken));
+    }
     if keys.types_nothing() { Ok(keys) } else { Err(Why::Types) }
+}
+
+/// Whether a key pressed with the modifiers `held` is the desktop's and no
+/// app's, whichever key it is: one with Super and neither Ctrl nor Alt, which
+/// are the desktop's to give a meaning later, and Alt with the key above Tab
+/// (`above_tab`), which goes through the windows of one app. One that a row is
+/// built with and that nothing has is an app's to ask for all the same
+/// ([`Table::freed`]).
+#[must_use]
+pub fn is_desktops(held: Modifiers, above_tab: bool) -> bool {
+    let plain = !held.control && !held.alt;
+    (held.logo && plain) || (above_tab && held.alt && !held.control && !held.logo)
+}
+
+/// The keys `written` writes, if they can be an app's.
+fn may_be_an_app_s(written: &str) -> Result<Keys, Why> {
+    let keys = may_be(written)?;
+    if !(keys.ctrl || keys.alt || keys.logo) {
+        return Err(Why::Types);
+    }
+    let shift = keys.shift == Some(true);
+    let held = Modifiers { control: keys.ctrl, alt: keys.alt, shift, logo: keys.logo };
+    let is_a_row_s = TABLE.iter().flat_map(Row::built).any(|(built, _)| built.clashes(keys));
+    // Keys of a row that has them still are said by the row's name.
+    if is_desktops(held, keys.key == Key::Character('`')) && !is_a_row_s {
+        return Err(Why::Desktop);
+    }
+    Ok(keys)
 }
 
 /// The keys `row` has where a file has `written` for it.
@@ -339,17 +405,41 @@ impl Table {
     }
 
     /// The keys `written` writes, if nothing has them and they can be the
-    /// desktop's: what a program that asks for new keys tells the person.
-    ///
-    /// # Errors
-    ///
-    /// Why they cannot be had.
-    pub fn free(&self, written: &str) -> Result<Keys, Why> {
+    /// desktop's.
+    fn free(&self, written: &str) -> Result<Keys, Why> {
         let keys = may_be(written)?;
         match self.holder(keys) {
             None => Ok(keys),
             Some(held) => Err(held.row.map_or(Why::TakenByOwn, Why::Taken)),
         }
+    }
+
+    /// What would lose keys if `asks` had those that `written` writes, or
+    /// for none the ones it is built with: nothing, or each that has one of
+    /// them now, once. Of what an app has, the table knows nothing.
+    ///
+    /// # Errors
+    ///
+    /// Why it cannot have them, whatever another gives up.
+    pub fn others(&self, asks: For, written: Option<&str>) -> Result<Vec<Held>, Why> {
+        let wanted = asks.keys(written)?;
+        let itself = |held: &Held| match asks {
+            For::Row(row) => held.row.is_some_and(|its| its.id == row.id),
+            For::Own(place) => held.row.is_none() && place == Some(held.number),
+            For::App => false,
+        };
+        let mut others: Vec<Held> = Vec::new();
+        for held in self.held.iter().filter(|held| !itself(held)) {
+            if !wanted.iter().any(|keys| keys.clashes(held.keys)) {
+                continue;
+            }
+            match held.row {
+                Some(row) if row.change == Change::Never => return Err(Why::Taken(row)),
+                Some(row) if others.iter().any(|other| other.row == Some(row)) => {}
+                _ => others.push(*held),
+            }
+        }
+        Ok(others)
     }
 
     /// What has `keys`, or keys that a press could be as well.
@@ -492,6 +582,70 @@ mod tests {
             Why::Reader,
         ];
         assert_eq!(why, expected);
+    }
+
+    #[test]
+    fn delete_with_ctrl_and_alt_is_the_secure_key_s_whatever_else_is_held() {
+        let secure = Why::Taken(row("secure").unwrap());
+        for written in ["Ctrl+Alt+Delete", "Ctrl+Alt+Shift+Delete", "Super+Ctrl+Alt+Delete"] {
+            let (mut table, mistakes) = Table::new([("lock", written)]);
+            assert_eq!(mistakes.iter().map(|wrong| wrong.why).collect::<Vec<_>>(), [secure]);
+            assert_eq!(table.shown("lock").as_deref(), Some("Super+L"), "{written}");
+            assert_eq!(table.give_own(1, written), Err(secure));
+            assert_eq!(table.others(For::App, Some(written)), Err(secure));
+        }
+        let (table, mistakes) = Table::new([("lock", "Ctrl+Delete")]);
+        assert_eq!((table.shown("lock").as_deref(), mistakes), (Some("Ctrl+Delete"), Vec::new()));
+    }
+
+    #[test]
+    fn what_has_the_keys_that_another_asks_for_is_said_once_and_never_is_itself() {
+        let (mut table, _) = Table::new([("lock", "Super+Ctrl+1")]);
+        table.give_own(1, "Super+Ctrl+2").unwrap();
+        let others = |asks, written| {
+            let others = table.others(asks, written)?;
+            Ok(others.iter().map(|held| (held.row.map(|row| row.id), held.number)).collect())
+        };
+        let row = |id| For::Row(row(id).unwrap());
+        // Nine keys from a 1 on, two of which others have.
+        let two: Result<Vec<_>, Why> = Ok(vec![(Some("lock"), 0), (None, 1)]);
+        assert_eq!(others(row("app"), Some("Super+Ctrl+1")), two);
+        assert_eq!(others(row("app"), Some("Super+Ctrl+2")), Err(Why::NoKeys));
+        let nine = Ok(vec![(Some("app"), 1)]);
+        assert_eq!(others(For::Own(None), Some("Super+1")), nine);
+        for (asks, written) in [
+            (row("app"), Some("Super+1")),
+            (row("app"), None),
+            (row("lock"), Some("")),
+            (row("lock"), None),
+            (For::Own(Some(1)), Some("Super+Ctrl+2")),
+            (For::Own(None), Some("")),
+            (For::App, Some("Ctrl+Alt+P")),
+        ] {
+            assert_eq!(others(asks, written), Ok(vec![]), "{asks:?} {written:?}");
+        }
+        assert_eq!(others(For::Own(None), Some("Super+Ctrl+2")), Ok(vec![(None, 1)]));
+        // What nobody changes gives nothing up.
+        let magnifier = super::row("magnify_off").unwrap();
+        let off = Some("Super+Escape");
+        assert_eq!(others(For::Own(None), off), Err(Why::Taken(magnifier)));
+        assert_eq!(others(row("secure"), Some("")), Err(Why::Never));
+        assert_eq!(others(row("super_menu"), Some("Super+M")), Err(Why::OnlyOff));
+    }
+
+    #[test]
+    fn an_app_has_no_key_that_types_and_none_that_the_desktop_keeps() {
+        let (table, _) = Table::new([("clear", "")]);
+        let app = |written| table.others(For::App, Some(written)).map(|others| others.len());
+        assert_eq!((app("Ctrl+Alt+P"), app("Super+Ctrl+X"), app("Alt+F13")), (Ok(0), Ok(0), Ok(0)));
+        assert_eq!(
+            (app("F13"), app("Print"), app("P")),
+            (Err(Why::Types), Err(Why::Types), Err(Why::Types))
+        );
+        assert_eq!((app("Super+Q"), app("Alt+`")), (Err(Why::Desktop), Err(Why::Desktop)));
+        // One that a row has is that row's to give, and one that a row gave
+        // up is free.
+        assert_eq!((app("Super+L"), app("Super+D")), (Ok(1), Ok(0)));
     }
 
     #[test]

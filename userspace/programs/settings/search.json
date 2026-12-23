@@ -45,7 +45,13 @@
     "group": "Devices",
     "id": "keyboard",
     "title": "Keyboard",
-    "words": "keys typing language repeat shortcuts Layout language keymap Wait before repeating Repeat Try it here Keys worth knowing"
+    "words": "keys typing language repeat Layout language keymap Wait before repeating Repeat Try it here Keys worth knowing"
+  },
+  {
+    "group": "Devices",
+    "id": "shortcuts",
+    "title": "Shortcuts",
+    "words": "keys hotkeys keyboard bindings chords change Shortcuts Switch windows Switch windows, the other way Close the window The window's menu Window to the left half Window to the right half Window up, then maximized Window down, then minimized Window to the screen before Window to the screen after Show the desktop, and the windows again New desktop Close this desktop The desktop before The desktop after Window to the desktop before Window to the desktop after Super menu Search in the Super menu The Super button's menu Run a command Settings What was copied before An app of the taskbar, by its place A new window of that app To the taskbar's buttons To the notification area Read the notifications aloud Close the notifications To the question that waits, and back Terminal Lock the screen Sleep End the desktop at once The computer's own menu and passwords The consoles Magnify the screen, and more Magnify it less Turn the magnifier off The screens as they were before a change Magnify in a lens, or the whole screen The color filter Everything larger Everything smaller Move the pointer with the number pad Touchpad on or off Brighter screen Darker screen The next brightness The least brightness"
   },
   {
     "group": "Apps",

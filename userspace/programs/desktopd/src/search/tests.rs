@@ -384,6 +384,21 @@ fn a_page_ranks_below_an_app_that_matches_as_well() {
 }
 
 #[test]
+fn a_page_that_has_the_words_in_its_title_comes_before_one_that_has_them_on_it() {
+    let listed =
+        [("shortcuts", "Shortcuts", "To the taskbar's buttons"), ("taskbar", "Taskbar", "")];
+    let index = index(&[]).with_pages(&pages(&listed));
+    let mut used = usage("pages-title");
+    let best = |used: &Usage| index.search("taskbar", &[], used, NOW, '.').best.unwrap().target;
+    assert_eq!(best(&used), Target::Setting("taskbar".into()));
+    // Not for being opened often, but for being opened after these words.
+    used.opened("setting:shortcuts", "keys", NOW);
+    assert_eq!(best(&used), Target::Setting("taskbar".into()));
+    used.opened("setting:shortcuts", "taskbar", NOW);
+    assert_eq!(best(&used), Target::Setting("shortcuts".into()));
+}
+
+#[test]
 fn a_page_that_matches_better_than_every_app_is_the_best() {
     let apps = [launcher(("a/x", "Subdisplayer", ""))];
     let index = index(&apps).with_pages(&pages(&[("display", "Display", "")]));

@@ -35,28 +35,39 @@ fn fill<C: Commands>(
             Entry::Line(line) if !line.submenu.is_empty() => {
                 menu::submenu_of(line.words, |menu| fill(menu, desk, line.submenu, command))
             }
-            Entry::Line(line) => match line.ticked {
-                Some(ticked) => check_item(ticked, |_| command(line.clone())),
-                None => {
-                    let icon = match &line.icon {
-                        Some(Icon::App(app)) => desk.icons().get(app, Side::Bar),
-                        Some(Icon::Set(_)) | None => None,
-                    };
-                    let image = icon.map(|icon| icon.image.clone());
-                    let item = item(command(line));
-                    match image {
-                        Some(image) => item.picture(&image),
-                        None => item,
+            Entry::Line(line) => keyed(
+                line.keys.clone(),
+                match line.ticked {
+                    Some(ticked) => check_item(ticked, |_| command(line.clone())),
+                    None => {
+                        let icon = match &line.icon {
+                            Some(Icon::App(app)) => desk.icons().get(app, Side::Bar),
+                            Some(Icon::Set(_)) | None => None,
+                        };
+                        let image = icon.map(|icon| icon.image.clone());
+                        let item = item(command(line));
+                        match image {
+                            Some(image) => item.picture(&image),
+                            None => item,
+                        }
                     }
-                }
-            },
+                },
+            ),
         });
+    }
+}
+
+/// `item` with the `keys` that ask the same from anywhere, if any do.
+fn keyed<C>(keys: Option<String>, item: menu::Entry<C>) -> menu::Entry<C> {
+    match keys {
+        Some(keys) => item.keys(&keys),
+        None => item,
     }
 }
 
 /// How `line` looks as a command.
 pub(super) fn attributes(line: &Line) -> Attributes {
-    let attributes = Attributes::new().shortcuts(line.keys());
+    let attributes = Attributes::new();
     match line.icon {
         Some(Icon::Set(icon)) => attributes.icon(icon),
         // The menu draws an app's own, and this one where it has none.

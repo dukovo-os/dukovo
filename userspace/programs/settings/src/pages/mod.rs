@@ -26,6 +26,7 @@ mod date_time;
 mod keyboard;
 mod mouse;
 mod power;
+mod shortcuts;
 mod startup;
 mod super_menu;
 mod taskbar;
@@ -41,6 +42,7 @@ pub const PAGES: &[Page] = &[
     super_menu::PAGE,
     mouse::PAGE,
     keyboard::PAGE,
+    shortcuts::PAGE,
     startup::PAGE,
     added::PAGE,
     date_time::PAGE,

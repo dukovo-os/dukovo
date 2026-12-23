@@ -53,7 +53,7 @@ mod guard_popup_tests;
 mod guard_tests;
 mod input;
 mod inspecting;
-mod keys;
+pub(crate) mod keys;
 #[cfg(test)]
 mod list_coast_tests;
 mod lists;
@@ -660,6 +660,7 @@ impl WindowHost {
         }
         self.describe(app);
         self.tell_text_input(app);
+        self.tell_held_keys(app);
         self.tell_spots(app);
     }
 

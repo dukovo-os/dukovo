@@ -6418,6 +6418,7 @@ dependencies = [
 name = "settings-file"
 version = "1.0.0-alpha.1"
 dependencies = [
+ "desktop-keys",
  "libc",
  "serde_json",
  "sysapi",

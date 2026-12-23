@@ -144,7 +144,7 @@ fn written(update: &Update) -> String {
 impl World {
     /// Starts the screen reader, which binds its object, and waits for
     /// the desktop to have told it everything.
-    fn reads(&mut self) -> Program {
+    pub(super) fn reads(&mut self) -> Program {
         let reader = self.reader();
         self.ask(&reader, |client| client.read_desktop().unwrap());
         self.settle();

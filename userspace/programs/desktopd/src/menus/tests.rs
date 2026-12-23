@@ -268,16 +268,17 @@ fn a_windows_menu_shows_it_or_closes_it() {
 }
 
 #[test]
-fn a_menu_names_the_keys_as_built_and_none_for_a_line_whose_keys_the_person_changed() {
-    let keys = |changes: &[(&'static str, &'static str)]| {
+fn a_menu_names_the_keys_as_they_are_and_none_for_a_line_whose_keys_were_taken_away() {
+    let keys = |changes: &[(&str, &str)]| {
         let table = Table::new(changes.iter().copied()).0;
         let menu = keyed(orb(&apps(), &Desktop::default(), rules()), &table);
-        [found(&menu, "search").keys(), found(&menu, "desktop").keys(), found(&menu, "logs").keys()]
+        ["search", "desktop", "logs"].map(|line| found(&menu, line).keys.clone())
     };
-    assert_eq!(keys(&[]), [&["Super+S"][..], &["Super+D"], &[]]);
-    assert_eq!(keys(&[("search", "Super+E"), ("clear", "")]), [&[""; 0][..], &[], &[]]);
+    let named = |keys: [&str; 3]| keys.map(|keys| (!keys.is_empty()).then(|| keys.to_owned()));
+    assert_eq!(keys(&[]), named(["Super+S", "Super+D", ""]));
+    assert_eq!(keys(&[("search", "Super+E"), ("clear", "")]), named(["Super+E", "", ""]));
     let menu = keyed(account(), &Table::default());
-    assert_eq!(found(&menu, "lock").keys(), ["Super+L"]);
+    assert_eq!(found(&menu, "lock").keys.as_deref(), Some("Super+L"));
 }
 
 #[test]

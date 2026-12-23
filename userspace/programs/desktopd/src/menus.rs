@@ -17,7 +17,7 @@
 
 use std::iter;
 
-use desktop_keys::{Row, Table};
+use desktop_keys::Table;
 use dukui::{Text, t};
 use settings_file::desktop::Desktop;
 use window_protocols::shell::How;
@@ -231,15 +231,14 @@ impl Action {
     }
 
     /// The row of the desktop's keys that asks it from anywhere.
-    fn row(&self) -> Option<&'static Row> {
-        desktop_keys::row(match self {
-            Action::Search => "search",
-            Action::Run => "run",
-            Action::Desktop => "clear",
-            Action::Session(Ask::Lock) => "lock",
-            asks if *asks == Action::settings() => "settings",
-            _ => return None,
-        })
+    fn row(&self) -> Option<&'static str> {
+        match self {
+            Action::Search => Some("search"),
+            Action::Run => Some("run"),
+            Action::Desktop => Some("clear"),
+            Action::Session(Ask::Lock) => Some("lock"),
+            asks => (*asks == Action::settings()).then_some("settings"),
+        }
     }
 }
 
@@ -254,21 +253,13 @@ pub struct Line {
     pub ticked: Option<bool>,
     /// Its icon: the shield where an administrator is asked.
     pub icon: Option<Icon>,
-    /// The row of the desktop's keys that ask it from anywhere, for a menu
-    /// that names them ([`keyed`]).
-    pub row: Option<&'static Row>,
+    /// The keys that ask it from anywhere, for a menu that names them
+    /// ([`keyed`]).
+    pub keys: Option<String>,
     /// What it asks; none for one that opens a submenu.
     pub action: Option<Action>,
     /// The lines below it.
     pub submenu: Vec<Entry>,
-}
-
-impl Line {
-    /// The keys it names.
-    #[must_use]
-    pub fn keys(&self) -> &'static [&'static str] {
-        self.row.map_or(&[], |row| row.keys)
-    }
 }
 
 /// An entry of a menu.
@@ -287,7 +278,7 @@ fn line(id: &str, words: Text, action: Action) -> Line {
         words,
         ticked: None,
         icon: action.icon(),
-        row: None,
+        keys: None,
         action: Some(action),
         submenu: Vec::new(),
     }
@@ -332,16 +323,13 @@ fn joined(groups: impl IntoIterator<Item = Vec<Line>>) -> Vec<Entry> {
     menu
 }
 
-/// `menu` with the keys of each line that `table` still gives it. A line
-/// whose keys the person changed names none, as the keys of a command are
-/// text that a program is built with.
+/// `menu` with the keys of each line as `table` has them now.
 #[must_use]
 pub fn keyed(mut menu: Vec<Entry>, table: &Table) -> Vec<Entry> {
     for entry in &mut menu {
         let Entry::Line(line) = entry else { continue };
         let row = line.action.as_ref().and_then(Action::row);
-        let as_built = |row: &&Row| table.shown(row.id).as_deref() == row.keys.first().copied();
-        line.row = row.filter(as_built);
+        line.keys = row.and_then(|row| table.shown(row));
     }
     menu
 }
@@ -581,7 +569,7 @@ pub fn orb(apps: &Apps, desktop: &Desktop, rules: Rules) -> Vec<Entry> {
         id: "leave".into(),
         words: t!("leave"),
         ticked: None,
-        row: None,
+        keys: None,
         icon: None,
         action: None,
         submenu: power(),

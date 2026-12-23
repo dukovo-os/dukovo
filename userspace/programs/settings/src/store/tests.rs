@@ -144,6 +144,32 @@ fn what_two_programs_write_is_all_there() {
 }
 
 #[test]
+fn two_keys_of_a_file_are_changed_in_one_write_and_neither_if_one_is_fixed() {
+    let edits = || {
+        let to = |value: Value| Edit::new(move |_| value.clone());
+        StoreCommand::EditAll(vec![(SIZE, to(json!(48))), (HIDE, to(json!(true)))])
+    };
+    let folder = Folder::with("", "");
+    let mut running = Running::on(&folder);
+    running.run(edits());
+    assert_eq!((running.value(SIZE), running.value(HIDE)), (json!(48), json!(true)));
+    running.app.settle();
+    assert_eq!((folder.has(SIZE), folder.has(HIDE)), (Some(json!(48)), Some(json!(true))));
+    // The whole of it is one change of the file's text.
+    let both = vec![(SIZE, Edit::new(|_| json!(40))), (HIDE, Edit::new(|_| json!(false)))];
+    let done = Does::Edits(both).done(File::Desktop, None, &Held::default()).unwrap().unwrap();
+    let done: Value = serde_json::from_str(&done).unwrap();
+    assert_eq!(done["taskbar"], json!({"size": 40, "hide": false}));
+
+    drop(running);
+    let folder = Folder::with("", r#"{"fixed": ["taskbar.hide"]}"#);
+    let mut running = Running::on(&folder);
+    running.run(edits());
+    running.app.settle();
+    assert_eq!((folder.has(SIZE), folder.has(HIDE)), (None, None));
+}
+
+#[test]
 fn a_change_made_elsewhere_shows() {
     let folder = Folder::with("", "");
     let mut running = Running::on(&folder);

@@ -20,6 +20,8 @@
 //!   windowd.json for a program that shows them, and [`region`] how a
 //!   person writes the time and the date, by their country until they
 //!   choose.
+//! - [`keys`] is the one reader of what a person set of the desktop's
+//!   keys, for the window server and for whatever shows a key.
 //!
 //! The crate prints nothing: what goes wrong is returned in words for the
 //! person, with the file's name, and the program says it (`log windowd`
@@ -30,6 +32,7 @@
 pub mod desktop;
 mod edit;
 mod file;
+pub mod keys;
 mod reading;
 pub mod region;
 mod watched;

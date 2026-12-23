@@ -354,9 +354,42 @@ impl Shortcuts {
     }
 
     /// What the person chose, which the settings are read as: replaces
-    /// what is kept.
+    /// what is kept. An app that runs is told of each command that the
+    /// person gave another key or none since, as in Settings, and what was
+    /// chosen holds from then on. The desktop's own keys are to be set
+    /// before ([`Shortcuts::set_own`]).
     pub fn set_kept(&mut self, kept: &Kept) {
-        self.kept.clone_from(kept);
+        let before = std::mem::replace(&mut self.kept, kept.clone());
+        let chosen = |kept: &Kept, bundle: &str, command: &str| {
+            kept.get(bundle).and_then(|commands| commands.get(command)).cloned()
+        };
+        let mut told = Vec::new();
+        for bound in &self.objects {
+            let Some(bundle) = &bound.bundle else { continue };
+            for command in &bound.commands {
+                let key = chosen(kept, bundle, command);
+                // What was chosen on a card is kept before the file has it.
+                if key.is_some() && key != chosen(&before, bundle, command) {
+                    told.push((bound.id.clone(), bundle.clone(), command.clone()));
+                }
+            }
+        }
+        // Each gives up what it had before any is given keys, as one may
+        // have been given another's.
+        for (id, _, command) in &told {
+            let down = |held: &Held| held.object == *id && held.command == *command;
+            if self.held.iter().any(down) {
+                self.tell(id, object::RELEASED, vec![text(command)]);
+            }
+            self.withdraw(monotonic_ns(), id, command);
+        }
+        for (id, bundle, command) in told {
+            match self.chosen(&bundle, &command) {
+                Chosen::Declined => self.refuse(&id, &command, Reason::Declined),
+                Chosen::Key(key) => self.answer(&id, (&bundle, &command), "", key),
+                Chosen::Nothing => self.refuse(&id, &command, Reason::InvalidKey),
+            }
+        }
     }
 
     /// What the person chose since this was last asked, for their
