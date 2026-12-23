@@ -323,6 +323,9 @@ pub struct Prompt {
     /// The password field, with the arrow button beside it, when a
     /// password is asked for.
     pub password: Option<FieldView>,
+    /// For a locked drive, what else there is to say about its key; the
+    /// drive's picture then stands in place of the shield.
+    pub key: Option<DriveKey>,
     /// What went wrong, and Caps Lock.
     pub lines: Vec<Line>,
     /// The answers, in order, each a button.
@@ -330,6 +333,17 @@ pub struct Prompt {
     /// Whether the password is being checked: the field and the answers
     /// wait.
     pub checking: bool,
+}
+
+/// What a prompt for the key of a locked drive has under its field.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DriveKey {
+    /// Whether the key is to be kept in the person's keyring; none where it
+    /// cannot be.
+    pub keep: Option<bool>,
+    /// What asks for the drive's other key in place of this one, if it has
+    /// two: [`Button::UseRecoveryKey`] or [`Button::UsePassword`].
+    pub instead: Option<Button>,
 }
 
 /// The files shown in a prompt, and what is done with them besides what its
@@ -428,6 +442,8 @@ pub enum Control {
     Field(Field),
     /// The arrow button beside a panel's last field.
     Go,
+    /// Whether a drive's key is kept in the keyring, a tick box.
+    Keep,
     /// A button.
     Button(Button),
     /// The accessibility button, bottom left.
@@ -464,6 +480,10 @@ pub enum Field {
     AdministratorName,
     /// An administrator's password.
     AdministratorPassword,
+    /// The password of a locked drive.
+    DrivePassword,
+    /// The recovery key of a locked drive: its digits, shown in groups.
+    RecoveryKey,
 }
 
 impl Field {
@@ -477,7 +497,8 @@ impl Field {
             Field::New => "New password",
             Field::Again => "Type it again",
             Field::AdministratorName => "Administrator",
-            Field::AdministratorPassword => "Password",
+            Field::AdministratorPassword | Field::DrivePassword => "Password",
+            Field::RecoveryKey => "The 48 digits of the recovery key",
         }
     }
 }
@@ -531,6 +552,10 @@ pub enum Button {
     Stay,
     /// Leave when the work is done.
     WhenDone(Leaving),
+    /// Type a locked drive's recovery key and not its password.
+    UseRecoveryKey,
+    /// Type a locked drive's password and not its recovery key.
+    UsePassword,
 }
 
 impl Button {
@@ -564,6 +589,8 @@ impl Button {
             Button::WhenDone(Leaving::SignOut) => "Sign out when done",
             Button::WhenDone(Leaving::ShutDown) => "Shut down when done",
             Button::WhenDone(Leaving::Restart) => "Restart when done",
+            Button::UseRecoveryKey => "Use the recovery key instead",
+            Button::UsePassword => "Use the password instead",
         }
     }
 }
@@ -775,6 +802,10 @@ impl Page {
                 if !prompt.checking {
                     if let Some(field) = &prompt.password {
                         controls.extend([Control::Field(field.field), Control::Go]);
+                    }
+                    if let Some(key) = &prompt.key {
+                        controls.extend(key.keep.map(|_| Control::Keep));
+                        controls.extend(key.instead.map(Control::Button));
                     }
                     controls.extend(prompt.choices.iter().copied().map(Control::Button));
                 }

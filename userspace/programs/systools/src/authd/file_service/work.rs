@@ -411,8 +411,8 @@ fn looked_at(uid: u32) -> Result<(Asked, FileWork), Refused> {
     check::is_fit(&asked, &person)?;
     // From here on nothing that is changed counts.
     let things = check::fill(&System, &mut asked, &person, wall_now());
-    let undo = !asked.steps.is_empty();
-    Ok((asked, words(&things, undo, &names)))
+    let words = words(&things, &asked.plan, &names);
+    Ok((asked, words))
 }
 
 /// Whom the job is for, and the names in its words.

@@ -12,7 +12,7 @@
 //! [`Secret`] and leaves it only in an intent, as the bytes the request
 //! to authd carries and wipes.
 
-use accounts::request::{Choice, Question};
+use accounts::request::{Choice, DriveLock, Question};
 use accounts::screens::{ScreenRefusal, Tile};
 use display::screen_link::ago;
 use session_screens::Secret;
@@ -25,6 +25,7 @@ use session_screens::view::{
 
 use window_frame::level::Level;
 
+use crate::drive_key::Way;
 use crate::prompts::{Asked, Key, Named, What};
 use crate::sessions::Number;
 use crate::unfinished::{self, Then};
@@ -152,6 +153,8 @@ pub enum Intent {
 pub enum Answer {
     /// The password typed.
     Password(Password),
+    /// What opens a locked drive, and whether to keep it in the keyring.
+    DriveKey { key: Password, keep: bool },
     /// The answer chosen to an app's question.
     Chose(Choice),
     /// What becomes of the running work, and of the session.
@@ -288,15 +291,21 @@ enum Page {
         words: String,
         try_again: Option<String>,
     },
-    Prompt {
-        asked: Asked,
-        password: Secret,
-        all_shown: bool,
-        /// What a confirming's check said.
-        lines: Vec<Line>,
-        /// Whether authd checks the password of a confirming.
-        checking: bool,
-    },
+    Prompt(PromptState),
+}
+
+/// A prompt that shows.
+struct PromptState {
+    asked: Asked,
+    password: Secret,
+    /// Whether all of a long command shows.
+    all_shown: bool,
+    /// How the key of a locked drive is given, where one is asked for.
+    way: Way,
+    /// What a confirming's check said, or what is wrong with a drive's key.
+    lines: Vec<Line>,
+    /// Whether authd checks the password of a confirming.
+    checking: bool,
 }
 
 /// sessiond's own screens.
@@ -321,6 +330,9 @@ pub struct Ui {
     battery: Option<Battery>,
     /// The on-screen level, until it goes.
     level: Option<(Level, u64)>,
+    /// How the last key of a locked drive was given, and for which, to be
+    /// asked again in the same way.
+    drive_way: Option<(String, Way)>,
 }
 
 impl Ui {
@@ -345,6 +357,7 @@ impl Ui {
             guest_busy: false,
             battery: None,
             level: None,
+            drive_way: None,
         };
         ui.people_screen();
         ui
@@ -469,14 +482,14 @@ impl Ui {
             Page::ChangePassword { name, .. } => format!("the password change of {name}"),
             Page::PowerCheck { .. } => "the power check".to_owned(),
             Page::Note { words, .. } => format!("the note `{words}`"),
-            Page::Prompt { asked, .. } => format!("the prompt of session {}", asked.session),
+            Page::Prompt(prompt) => format!("the prompt of session {}", prompt.asked.session),
         }
     }
 
     /// Which prompt shows, if one does.
     pub fn prompt_shown(&self) -> Option<Key> {
         match &self.page {
-            Page::Prompt { asked, .. } => Some(asked.id),
+            Page::Prompt(prompt) => Some(prompt.asked.id),
             _ => None,
         }
     }
@@ -489,22 +502,32 @@ impl Ui {
         if self.prompt_shown() == Some(asked.id) {
             return;
         }
-        self.show(Page::Prompt {
+        let mut prompt = PromptState {
             asked: asked.clone(),
             password: Secret::new(),
             all_shown: false,
+            way: Way::new(DriveLock::Either),
             lines: Vec::new(),
             checking: false,
-        });
+        };
+        if let What::Drive(drive) = &asked.what {
+            let before =
+                self.drive_way.take().filter(|(name, _)| drive.again && *name == drive.name);
+            prompt.way = before.map_or(Way::new(drive.lock), |(_, way)| way);
+            if drive.again {
+                prompt.lines.push(wrong(prompt.way.refusal()));
+            }
+        }
+        self.show(Page::Prompt(prompt));
     }
 
     /// The prompt that shows stands as `asked` now, if it is that one. What
     /// has the focus keeps it.
     pub fn prompt_changed(&mut self, asked: &Asked) {
-        if let Page::Prompt { asked: shown, .. } = &mut self.page
-            && shown.id == asked.id
+        if let Page::Prompt(prompt) = &mut self.page
+            && prompt.asked.id == asked.id
         {
-            shown.what = asked.what.clone();
+            prompt.asked.what = asked.what.clone();
         }
     }
 
@@ -533,7 +556,7 @@ impl Ui {
                 Some(Checking::ChangePassword(name))
             }
             Page::PowerCheck { checking: true, .. } => Some(Checking::Power),
-            Page::Prompt { asked, checking: true, .. } => Some(Checking::Verify(asked.id)),
+            Page::Prompt(prompt) if prompt.checking => Some(Checking::Verify(prompt.asked.id)),
             _ => None,
         }
     }
@@ -546,7 +569,7 @@ impl Ui {
             Page::Secure { .. }
                 | Page::ChangePassword { .. }
                 | Page::PowerCheck { .. }
-                | Page::Prompt { .. }
+                | Page::Prompt(_)
         )
     }
 
@@ -636,7 +659,8 @@ impl Ui {
     pub fn secure_key(&mut self, now: u64) {
         self.secure_key_pressed = true;
         match &mut self.page {
-            Page::Panel(PanelState { password, .. }) | Page::Prompt { password, .. } => {
+            Page::Panel(PanelState { password, .. })
+            | Page::Prompt(PromptState { password, .. }) => {
                 password.clear();
             }
             _ => {}
@@ -941,21 +965,13 @@ impl Ui {
                 words: words.clone(),
                 button: try_again.as_ref().map(|_| Button::TryAgain),
             }),
-            Page::Prompt { asked, password, all_shown, lines, checking } => {
-                self.prompt_view(asked, password, *all_shown, lines, *checking)
-            }
+            Page::Prompt(prompt) => self.prompt_view(prompt),
         }
     }
 
-    /// The view of the prompt `asked`, with what is typed in its field.
-    fn prompt_view(
-        &self,
-        asked: &Asked,
-        password: &Secret,
-        all_shown: bool,
-        lines: &[Line],
-        checking: bool,
-    ) -> PageView {
+    /// The view of `prompt`, with what is typed in its field.
+    fn prompt_view(&self, prompt: &PromptState) -> PageView {
+        let PromptState { asked, password, all_shown, way, lines, checking } = prompt;
         PageView::Prompt(match &asked.what {
             What::Password { name, asker, app, shown, named, .. } => {
                 // An app authd started has no terminal above it: the window
@@ -970,7 +986,7 @@ impl Ui {
                 } else {
                     format!("{app_shown} wants to run a command as administrator")
                 };
-                let command = (!shown.is_empty()).then(|| command_view(shown, all_shown));
+                let command = (!shown.is_empty()).then(|| command_view(shown, *all_shown));
                 let asked_by = match (known(asker), known(app)) {
                     (Some(asker), Some(app)) if asker != app => {
                         Some(format!("Asked by {asker}, started in {app_shown} by {name}"))
@@ -997,6 +1013,7 @@ impl Ui {
                     words: format!("Type {name}'s password to allow it."),
                     warning: false,
                     password: Some(hidden(Field::Password, password)),
+                    key: None,
                     lines,
                     choices: vec![Button::Allow, Button::Cancel],
                     checking: false,
@@ -1022,8 +1039,29 @@ impl Ui {
                     words: format!("Type {name}'s password to allow it."),
                     warning: false,
                     password: Some(hidden(Field::Password, password)),
+                    key: None,
                     lines,
                     choices: vec![Button::Allow, Button::Cancel],
+                    checking: false,
+                }
+            }
+            What::Drive(drive) => {
+                let mut lines = lines.clone();
+                lines.extend(way.wrong(password).map(|words| wrong(&words)));
+                if self.caps_lock && way.field() == Field::DrivePassword {
+                    lines.push(Line { mark: Mark::Warning, words: "Caps Lock is on".to_owned() });
+                }
+                Prompt {
+                    heading: format!("Unlock {}", drive.name),
+                    command: None,
+                    files: None,
+                    asked_by: None,
+                    words: drive.about.clone(),
+                    warning: false,
+                    password: Some(hidden(way.field(), password)),
+                    key: Some(way.under(drive)),
+                    lines,
+                    choices: vec![Button::Unlock, Button::Cancel],
                     checking: false,
                 }
             }
@@ -1043,6 +1081,7 @@ impl Ui {
                     words: text.clone(),
                     warning: *question == Question::Warning,
                     password: None,
+                    key: None,
                     lines: Vec::new(),
                     choices,
                     checking: false,
@@ -1063,9 +1102,10 @@ impl Ui {
                     words: format!("Type {name}'s password to confirm."),
                     warning: false,
                     password: Some(hidden(Field::Password, password)),
+                    key: None,
                     lines: shown,
                     choices: vec![Button::Confirm, Button::Cancel],
-                    checking,
+                    checking: *checking,
                 }
             }
             What::Unfinished { running, leaving } => {
@@ -1091,10 +1131,11 @@ impl Ui {
                 Some(Control::Field(Field::Password))
             }
             Page::Panel(_) => first,
-            Page::Prompt { asked, .. } => Some(match &asked.what {
+            Page::Prompt(prompt) => Some(match &prompt.asked.what {
                 What::Password { .. } | What::Files { .. } | What::Verify { .. } => {
                     Control::Field(Field::Password)
                 }
+                What::Drive(_) => Control::Field(prompt.way.field()),
                 // The safe answer has the focus, so that Enter given
                 // without reading allows nothing.
                 What::Choose { question: Question::Grant, .. } => Control::Button(Button::No),
@@ -1123,7 +1164,7 @@ impl Ui {
             Page::NewPassword { lines: now, checking, .. }
             | Page::ChangePassword { lines: now, checking, .. }
             | Page::PowerCheck { lines: now, checking, .. }
-            | Page::Prompt { lines: now, checking, .. } => {
+            | Page::Prompt(PromptState { lines: now, checking, .. }) => {
                 (*now, *checking) = (lines, false);
             }
             _ => return,
@@ -1163,10 +1204,15 @@ impl Ui {
         let Some(Control::Field(field)) = self.focus else { return None };
         match (&mut self.page, field) {
             (Page::Panel(state), Field::Password) => Some(&mut state.password),
-            (Page::Prompt { asked, password, .. }, Field::Password)
-                if !matches!(asked.what, What::Choose { .. } | What::Unfinished { .. }) =>
-            {
-                Some(password)
+            (Page::Prompt(prompt), field) => {
+                let its = match prompt.asked.what {
+                    What::Password { .. } | What::Files { .. } | What::Verify { .. } => {
+                        Field::Password
+                    }
+                    What::Drive(_) => prompt.way.field(),
+                    What::Choose { .. } | What::Unfinished { .. } => return None,
+                };
+                (field == its).then_some(&mut prompt.password)
             }
             (Page::NewPassword { new, .. }, Field::New) => Some(new),
             (Page::NewPassword { again, .. }, Field::Again) => Some(again),
@@ -1202,13 +1248,23 @@ impl Ui {
         if self.waits() {
             return;
         }
+        let drives = match &self.page {
+            Page::Prompt(prompt) if matches!(prompt.asked.what, What::Drive(_)) => Some(prompt.way),
+            _ => None,
+        };
         if let Some(secret) = self.secret() {
+            let before = drives.and_then(|way| way.wrong(secret));
             match typed {
+                Some(typed) if drives.is_some_and(|way| !way.takes(typed, secret)) => {}
                 Some(typed) if !typed.is_control() => {
                     secret.push(typed);
                 }
                 Some(_) => {}
                 None => secret.pop(),
+            }
+            let now = drives.and_then(|way| way.wrong(secret));
+            if now.is_some() && now != before {
+                self.spoken.push(Speak::Lines);
             }
             return;
         }
@@ -1237,8 +1293,8 @@ impl Ui {
             Page::NewPassword { checking, .. }
             | Page::ChangePassword { checking, .. }
             | Page::PowerCheck { checking, .. } => *checking,
-            Page::Prompt { checking, .. } => {
-                *checking || (self.secure_key_required && !self.secure_key_pressed)
+            Page::Prompt(prompt) => {
+                prompt.checking || (self.secure_key_required && !self.secure_key_pressed)
             }
             _ => false,
         }
@@ -1259,8 +1315,8 @@ impl Ui {
                 self.secure_screen(&name);
             }
             Page::PowerCheck { checking: false, .. } => self.people_screen(),
-            Page::Prompt { checking: false, asked, .. } => {
-                return vec![Intent::Prompted { id: asked.id, answer: Answer::Canceled }];
+            Page::Prompt(prompt) if !prompt.checking => {
+                return vec![Intent::Prompted { id: prompt.asked.id, answer: Answer::Canceled }];
             }
             _ => {}
         }
@@ -1364,28 +1420,36 @@ impl Ui {
                 (*checking, *lines) = (administrator.is_some(), Vec::new());
                 vec![Intent::PowerConfirmed { item: *item, administrator }]
             }
-            Page::Prompt {
-                asked: Asked { id, what: What::Password { .. } | What::Files { .. }, .. },
-                password,
-                ..
-            } => {
-                let answer = Answer::Password(Password(password.take()));
-                vec![Intent::Prompted { id: *id, answer }]
+            Page::Prompt(prompt) => {
+                let id = prompt.asked.id;
+                let answer = match &prompt.asked.what {
+                    What::Password { .. } | What::Files { .. } => {
+                        Answer::Password(Password(prompt.password.take()))
+                    }
+                    What::Verify { .. } => {
+                        (prompt.checking, prompt.lines) = (true, Vec::new());
+                        Answer::Password(Password(prompt.password.take()))
+                    }
+                    What::Drive(drive) => {
+                        prompt.lines.clear();
+                        if let Some(why) = prompt.way.unready(&prompt.password) {
+                            // What is wrong with a group stands there already.
+                            if prompt.way.wrong(&prompt.password).is_none() && !why.is_empty() {
+                                prompt.lines.push(wrong(&why));
+                            }
+                            self.focus = Some(Control::Field(prompt.way.field()));
+                            self.spoken.push(Speak::Lines);
+                            return Vec::new();
+                        }
+                        self.drive_way = Some((drive.name.clone(), prompt.way));
+                        let keep = prompt.way.keeps(drive);
+                        Answer::DriveKey { key: Password(prompt.password.take()), keep }
+                    }
+                    What::Choose { .. } | What::Unfinished { .. } => return Vec::new(),
+                };
+                vec![Intent::Prompted { id, answer }]
             }
-            Page::Prompt {
-                asked: Asked { id, what: What::Verify { .. }, .. },
-                password,
-                lines,
-                checking,
-                ..
-            } => {
-                let answer = Answer::Password(Password(password.take()));
-                (*checking, *lines) = (true, Vec::new());
-                vec![Intent::Prompted { id: *id, answer }]
-            }
-            Page::People | Page::Secure { .. } | Page::Note { .. } | Page::Prompt { .. } => {
-                Vec::new()
-            }
+            Page::People | Page::Secure { .. } | Page::Note { .. } => Vec::new(),
         }
     }
 
@@ -1411,6 +1475,13 @@ impl Ui {
             }
             Control::Field(_) => Vec::new(),
             Control::Go => self.submit(),
+            Control::Keep => {
+                if let Page::Prompt(prompt) = &mut self.page {
+                    prompt.way.tick();
+                    self.spoken.push(Speak::Focus(Control::Keep));
+                }
+                Vec::new()
+            }
             Control::Button(button) => self.button(button),
             Control::Aids => {
                 (self.aids_open, self.power_open) = (!self.aids_open, false);
@@ -1440,12 +1511,20 @@ impl Ui {
 
     /// The button `button` pressed.
     fn button(&mut self, button: Button) -> Vec<Intent> {
-        if let Page::Prompt { asked, all_shown, .. } = &mut self.page {
-            let id = asked.id;
+        if let Page::Prompt(prompt) = &mut self.page {
+            let id = prompt.asked.id;
             let answer = match button {
-                Button::Allow | Button::Confirm => return self.submit(),
+                Button::Allow | Button::Confirm | Button::Unlock => return self.submit(),
+                Button::UseRecoveryKey | Button::UsePassword => {
+                    prompt.way.change();
+                    prompt.password.clear();
+                    prompt.lines.clear();
+                    let field = Control::Field(prompt.way.field());
+                    self.set_focus(Some(field));
+                    return Vec::new();
+                }
                 Button::ShowAll => {
-                    *all_shown = true;
+                    prompt.all_shown = true;
                     self.spoken.push(Speak::Page);
                     return Vec::new();
                 }
@@ -1530,6 +1609,8 @@ impl Ui {
             | Button::No
             | Button::Confirm
             | Button::ShowAll
+            | Button::UseRecoveryKey
+            | Button::UsePassword
             | Button::StopAnd(_)
             | Button::Stay
             | Button::WhenDone(_) => Vec::new(),
@@ -1595,6 +1676,7 @@ mod tests {
     use display::screen_link::Behind;
 
     use super::*;
+    use crate::drive_key::Drive;
 
     fn tile(name: &str, full: &str, signed_in: Option<Number>) -> Tile {
         Tile {
@@ -1725,6 +1807,67 @@ mod tests {
             ui.press(Press::Escape, 0),
             [Intent::Prompted { id: Key::Authd(8), answer: Answer::Canceled }]
         );
+    }
+
+    #[test]
+    fn a_locked_drive_takes_its_password_or_its_recovery_key() {
+        let mut ui = two();
+        let asked = |id, again| Asked {
+            id: Key::Authd(id),
+            session: 40,
+            what: What::Drive(Drive {
+                person: "ana".into(),
+                again,
+                lock: DriveLock::Either,
+                keeps: true,
+                name: "Old laptop".into(),
+                about: "465 GB, locked with BitLocker.".into(),
+            }),
+        };
+        let given = |id, key: &str, keep| {
+            let answer = Answer::DriveKey { key: Password::from(key.as_bytes().to_vec()), keep };
+            [Intent::Prompted { id: Key::Authd(id), answer }]
+        };
+        ui.prompt_screen(&asked(7, false), false);
+        let view = prompt_view(&ui);
+        assert_eq!((view.heading.as_str(), view.lines.len()), ("Unlock Old laptop", 0));
+        assert_eq!(view.words, "465 GB, locked with BitLocker.");
+        // Nothing typed is nothing to try.
+        assert_eq!(ui.press(Press::Enter, 0), []);
+        typed(&mut ui, "s3 cret");
+        assert_eq!(ui.click(Control::Button(Button::Unlock)), given(7, "s3 cret", true));
+
+        // The recovery key: what was typed of the password goes.
+        ui.prompt_screen(&asked(8, false), false);
+        typed(&mut ui, "s3cret");
+        assert_eq!(ui.click(Control::Keep), []);
+        assert_eq!(ui.click(Control::Button(Button::UseRecoveryKey)), []);
+        assert_eq!(ui.focus, Some(Control::Field(Field::RecoveryKey)));
+        let view = prompt_view(&ui);
+        assert_eq!(view.password.unwrap().text, FieldText::Hidden(0));
+        let under = view.key.unwrap();
+        assert_eq!((under.keep, under.instead), (Some(false), Some(Button::UsePassword)));
+        typed(&mut ui, "660000-660001");
+        assert!(prompt_view(&ui).lines[0].words.starts_with("Group 2 "));
+        assert_eq!(ui.press(Press::Enter, 0), []);
+        assert_eq!(prompt_view(&ui).lines.len(), 1);
+        ui.press(Press::Backspace, 0);
+        assert_eq!(prompt_view(&ui).lines, []);
+        assert_eq!(ui.press(Press::Enter, 0), []);
+        assert!(prompt_view(&ui).lines[0].words.contains("has 48 digits"));
+        typed(&mut ui, "0");
+        typed(&mut ui, &"660000".repeat(6));
+        assert_eq!(ui.press(Press::Enter, 0), given(8, &"660000".repeat(8), false));
+
+        // It is asked again as it was given, and another drive as at first.
+        ui.prompt_screen(&asked(9, true), false);
+        let view = prompt_view(&ui);
+        assert_eq!(view.lines, [wrong("That recovery key does not open this drive.")]);
+        assert_eq!(view.key.unwrap().keep, Some(false));
+        let canceled = Intent::Prompted { id: Key::Authd(9), answer: Answer::Canceled };
+        assert_eq!(ui.press(Press::Escape, 0), [canceled]);
+        ui.prompt_screen(&asked(10, false), false);
+        assert_eq!(prompt_view(&ui).key.unwrap().instead, Some(Button::UseRecoveryKey));
     }
 
     #[test]

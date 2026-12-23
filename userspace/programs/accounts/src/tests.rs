@@ -5,11 +5,11 @@ use super::group::Members;
 use super::lifecycle::{Day, Expiry, LifecycleChange};
 use super::managed::{AiActions, Installs, Places, RulesChange, Window};
 use super::request::{
-    Answer, BlockedEntry, CONTINUE, Choice, FILE_WORK_FILES, FILE_WORK_MAX, FileWork, HelpEnded,
-    HelpEvent, HelpKept, HelpProof, HelpStarted, INSTALL_FIELD_MAX, InstallCheck, JOB_TEXT_MAX,
-    KeepRunning, Kind, Launched, Mode, Opens, PROMPT_SHOWN_MAX, Prompt, Prompted, Question,
-    REQUEST_MAX, Relay, Request, SSH_COMMAND_MAX, SshProof, SshRun, ended, ended_status, signal,
-    stopped, stopped_signal,
+    Answer, BlockedEntry, CONTINUE, Choice, DriveLock, FILE_WORK_FILES, FILE_WORK_MAX, FileWork,
+    HelpEnded, HelpEvent, HelpKept, HelpProof, HelpStarted, INSTALL_FIELD_MAX, InstallCheck,
+    JOB_TEXT_MAX, KeepRunning, Kind, Launched, Mode, Opens, PROMPT_SHOWN_MAX, Prompt, Prompted,
+    Question, REQUEST_MAX, Relay, Request, SSH_COMMAND_MAX, SshProof, SshRun, ended, ended_status,
+    signal, stopped, stopped_signal,
 };
 use super::*;
 
@@ -470,6 +470,7 @@ fn requests_go_and_come_back() {
             command: Vec::new(),
         },
         Request::Files { asked: r#"{"allow":{"program":412}}"#.into(), password: None },
+        Request::Drives { asked: r#"{"eject":{"name":"A\nB c"}}"#.into(), typed: None },
         Request::Unlock { password: Some(b"s3cret".to_vec()), ask: false },
         Request::Unlock { password: None, ask: false },
         Request::Unlock { password: None, ask: true },
@@ -478,6 +479,11 @@ fn requests_go_and_come_back() {
         Request::Prompts { screen: true },
         Request::Prompted { id: 7, typed: Prompted::Password(b"s3cret".to_vec()) },
         Request::Prompted { id: 0, typed: Prompted::Password(Vec::new()) },
+        Request::Prompted {
+            id: 12,
+            typed: Prompted::DriveKey { key: b"s3cret".to_vec(), keep: true },
+        },
+        Request::Prompted { id: 13, typed: Prompted::DriveKey { key: Vec::new(), keep: false } },
         Request::Prompted { id: u64::MAX, typed: Prompted::Cancelled },
         Request::Prompted { id: 8, typed: Prompted::Elsewhere },
         Request::Prompted { id: 9, typed: Prompted::Chose(Choice::Once) },
@@ -1401,7 +1407,25 @@ fn prompt_lines() {
     assert!(long.encode().starts_with("screen-files 15 412 ana again ?a"));
     let Some(Prompt::ScreenFiles { work, .. }) = Prompt::decode(&long.encode()) else { panic!() };
     assert_eq!((work.heading.len(), work.files.len()), (FILE_WORK_MAX, FILE_WORK_FILES));
+    let drive = Prompt::ScreenDrive {
+        id: 16,
+        session: 412,
+        name: "ana".into(),
+        again: true,
+        lock: DriveLock::Either,
+        keeps: true,
+        drive: "Old\tlaptop".into(),
+        about: "465 GB, locked with BitLocker.".into(),
+    };
+    let line = "screen-drive 16 412 ana again either keeps Old?laptop\t465 GB, locked with \
+                BitLocker.\n";
+    assert_eq!(drive.encode(), line);
+    assert_eq!(Prompt::decode(line).unwrap().encode(), line);
     for bad in [
+        "screen-drive 16 412 ana again either keeps Old",
+        "screen-drive 16 412 ana again either keeps \t465 GB",
+        "screen-drive 16 412 ana again either yes Old\t465 GB",
+        "screen-drive 16 412 ana again any - Old\t465 GB",
         "screen-files 1 4 ana",
         "screen-files 1 4 ana ?a",
         "screen-files 1 4 ana first ?",
