@@ -98,8 +98,9 @@ pub fn truncate(user: &UserRef, address: u64, length: u64) -> Result<u64> {
 }
 
 /// `rename`, `renameat` and `renameat2`: the native `rename` of the
-/// directory the old path is beneath, to the one the new is. `how` is the
-/// `renameat2` flags, none of which Dukovo has.
+/// directory the old path is beneath, to the one the new is, or its
+/// `rename_new` with RENAME_NOREPLACE, the one `renameat2` flag in `how`
+/// Dukovo has. A filesystem that cannot promise it is EINVAL, as on Linux.
 pub fn rename(
     user: &UserRef,
     old_dirfd: u64,
@@ -108,16 +109,24 @@ pub fn rename(
     new_address: u64,
     how: u64,
 ) -> Result<u64> {
-    if how as u32 != 0 {
-        return fail(EINVAL);
-    }
+    let label = match how as u32 {
+        0 => directory::RENAME,
+        flags::RENAME_NOREPLACE => directory::RENAME_NEW,
+        _ => return fail(EINVAL),
+    };
     at2(user, old_dirfd, old_address, new_dirfd, new_address, |from, to| {
         let args = directory::RenameArgs {
             from: given(0, from.path.len()),
             to_dir: to.slot,
             to: given(1, to.path.len()),
         };
-        directory(user, from, directory::RENAME, args.encode(), &[to.path.as_slice()]).map(drop)
+        directory(user, from, label, args.encode(), &[to.path.as_slice()]).map(drop)
+    })
+    .map_err(|err| match err {
+        Error::Native(status) if status == crate::fs::status(radix_vfs::Error::NotSupported) => {
+            Error::Errno(EINVAL)
+        }
+        err => err,
     })?;
     Ok(0)
 }

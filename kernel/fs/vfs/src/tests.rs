@@ -310,6 +310,16 @@ fn the_second_gate_narrows_what_a_name_may_do() {
         vfs.rename(&ALICE, &root, "tmp/alices", &ALICE, &root, "tmp/bobs"),
         Err(Error::NotPermitted)
     );
+    // Replacing nothing, that a name is there comes first, as on Linux:
+    // alice may look in the directory.
+    assert_eq!(
+        vfs.rename_new(&ALICE, &root, "tmp/alices", &ALICE, &root, "tmp/bobs"),
+        Err(Error::Exists)
+    );
+    assert_eq!(
+        vfs.rename_new(&ALICE, &root, "tmp/bobs", &ALICE, &root, "tmp/x"),
+        Err(Error::NotPermitted)
+    );
     // A hard link: of her own file, or one she may read and write.
     assert_eq!(
         vfs.link(&ALICE, &root, "tmp/bobs", &ALICE, &root, "tmp/l", true),
@@ -376,6 +386,8 @@ fn a_directory_one_may_not_search_hides_its_names_from_every_call() {
     let moved = "home/alice/moved";
     assert_eq!(vfs.rename(&ALICE, &root, missing, &ALICE, &root, moved), Err(Error::Denied));
     assert_eq!(vfs.rename(&ALICE, &root, own, &ALICE, &root, notes), Err(Error::Denied));
+    assert_eq!(vfs.rename_new(&ALICE, &root, missing, &ALICE, &root, moved), Err(Error::Denied));
+    assert_eq!(vfs.rename_new(&ALICE, &root, own, &ALICE, &root, notes), Err(Error::Denied));
     // The same from the directory itself, as through a descriptor that
     // only names it.
     let home_bob = vfs.resolve(&K, &root, "home/bob").unwrap();
@@ -846,6 +858,15 @@ fn a_slash_or_a_dot_after_a_file_is_not_a_directory() {
     vfs.rename(&K, &root, "dir/", &K, &root, "moved/").unwrap();
     assert_eq!(vfs.stat(&K, &root, "moved").unwrap().kind, Kind::Directory);
     vfs.rename(&K, &root, "moved", &K, &root, "dir").unwrap();
+    // Replacing nothing, a name that is there is, `.` and `..` too.
+    for to in ["dir/", "dir/.", "dir/..", "file", "to-dir"] {
+        let kept = vfs.rename_new(&K, &root, "empty-not", &K, &root, to);
+        let there = if to.contains('.') { Error::Exists } else { Error::NotFound };
+        assert_eq!(kept, Err(there), "nothing to {to}");
+        assert_eq!(vfs.rename_new(&K, &root, "dir", &K, &root, to), Err(Error::Exists), "{to}");
+    }
+    vfs.rename_new(&K, &root, "dir/", &K, &root, "moved/").unwrap();
+    vfs.rename_new(&K, &root, "moved", &K, &root, "dir").unwrap();
     // Linking: from a file with `/` after it, and to a new name with one,
     // which asks for a directory that is not there.
     assert_eq!(
@@ -2139,6 +2160,7 @@ enum TreeOp {
     Write(u8, u8, u8),
     Remove(u8, u8),
     Rename(u8, u8, u8, u8),
+    RenameNew(u8, u8, u8, u8),
 }
 
 proptest! {
@@ -2150,6 +2172,7 @@ proptest! {
         (0u8..4, 0u8..4, any::<u8>()).prop_map(|(d, n, b)| TreeOp::Write(d, n, b)),
         (0u8..4, 0u8..4).prop_map(|(d, n)| TreeOp::Remove(d, n)),
         (0u8..4, 0u8..4, 0u8..4, 0u8..4).prop_map(|(a, b, c, d)| TreeOp::Rename(a, b, c, d)),
+        (0u8..4, 0u8..4, 0u8..4, 0u8..4).prop_map(|(a, b, c, d)| TreeOp::RenameNew(a, b, c, d)),
     ], 1..80)) {
         // Directories "", "d1", "d2", "d3" may exist at the top; names
         // n0..n3 in each. The model maps a path to None (a directory) or
@@ -2192,9 +2215,18 @@ proptest! {
                         model.remove(&p);
                     }
                 }
-                TreeOp::Rename(a, b, c, d) => {
+                TreeOp::Rename(a, b, c, d) | TreeOp::RenameNew(a, b, c, d) => {
                     let (from, to) = (path(a, b), path(c, d));
-                    let got = vfs.rename(&K, &root, &from, &K, &root, &to);
+                    let replace = matches!(op, TreeOp::Rename(..));
+                    let got = if replace {
+                        vfs.rename(&K, &root, &from, &K, &root, &to)
+                    } else {
+                        vfs.rename_new(&K, &root, &from, &K, &root, &to)
+                    };
+                    if !replace && model.contains_key(&from) && model.contains_key(&to) {
+                        prop_assert_eq!(got, Err(Error::Exists));
+                        continue;
+                    }
                     let from_kind = model.get(&from).copied();
                     let to_kind = model.get(&to).copied();
                     let from_prefix = std::format!("{from}/");

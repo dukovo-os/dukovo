@@ -1478,13 +1478,49 @@ impl Vfs {
         to_base: &Location,
         to: &str,
     ) -> Result<()> {
+        self.move_name((who, base, from), (to_who, to_base, to), true)
+    }
+
+    /// As [`Vfs::rename`], but `to` must not be there: one that is fails
+    /// with [`Error::Exists`], a name made while this runs too (ADR 1236).
+    pub fn rename_new(
+        &self,
+        who: &Who,
+        base: &Location,
+        from: &str,
+        to_who: &Who,
+        to_base: &Location,
+        to: &str,
+    ) -> Result<()> {
+        self.move_name((who, base, from), (to_who, to_base, to), false)
+    }
+
+    /// Moves the name of the first side to the second's, each a path with
+    /// whom it is resolved for and beneath what.
+    fn move_name(
+        &self,
+        (who, base, from): (&Who, &Location, &str),
+        (to_who, to_base, to): (&Who, &Location, &str),
+        replace: bool,
+    ) -> Result<()> {
         let (source, from_name) = self.resolve_parent(who, base, from)?;
-        let (target, to_name) = self.resolve_parent(to_who, to_base, to)?;
+        let (target, to_name) = if replace {
+            self.resolve_parent(to_who, to_base, to)?
+        } else {
+            self.resolve_new(to_who, to_base, to)?
+        };
         if !MountRef::ptr_eq(&source.mount, &target.mount) {
             return Err(Error::CrossMount);
         }
         source.writable()?;
         let moving = source.node.lookup(from_name)?;
+        let replaced = target.node.lookup(to_name).ok();
+        // Before any other reason not to, as on Linux. The same file is
+        // the filesystem's to tell: another name of it is in the way, its
+        // own in another case is not.
+        if !replace && replaced.as_ref().is_some_and(|there| address(there) != address(&moving)) {
+            return Err(Error::Exists);
+        }
         // A `/` after either name is a directory's: only a directory
         // moves with one, as on Linux.
         slash_is_a_directory(from, &*moving)?;
@@ -1492,7 +1528,6 @@ impl Vfs {
         if self.mounted_on(&source.mount, &moving).is_some() {
             return Err(Error::InUse);
         }
-        let replaced = target.node.lookup(to_name).ok();
         if let Some(replaced) = &replaced
             && self.mounted_on(&target.mount, replaced).is_some()
         {
@@ -1512,7 +1547,7 @@ impl Vfs {
         // A directory with only some names: `to_name` must be one, and its
         // filesystem gets the directory itself (ADR 0473).
         let to_dir = crate::named::unwrap_dir(&*target.node, to_name)?;
-        source.node.rename(from_name, to_dir, to_name)
+        source.node.move_entry(from_name, to_dir, to_name, replace)
     }
 
     /// What `path` beneath `base` is.

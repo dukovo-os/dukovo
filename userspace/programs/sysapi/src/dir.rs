@@ -187,6 +187,43 @@ impl Dir {
         Ok(())
     }
 
+    /// As [`Dir::move_to`], but what is at `new` is never replaced: the
+    /// file system looks and renames in one step, so that a file someone
+    /// else makes there meanwhile stays (ADR 1236).
+    ///
+    /// # Errors
+    ///
+    /// EEXIST when something has the name `new`, `name` itself too; ENOENT
+    /// when there is no `name`; EXDEV when `to` is on another file system;
+    /// EOPNOTSUPP (EINVAL on Linux) when a program serves the file system
+    /// and cannot promise it.
+    #[cfg(target_os = "radix")]
+    pub fn move_new(&self, name: &str, to: &Dir, new: &str) -> io::Result<()> {
+        use crate::kernel::{SYS, io_error, slot_of};
+        // Checked as every name is; the kernel takes them without the NUL.
+        let (name, new) = (c_name(name)?, c_name(new)?);
+        let (from, to) = (slot_of(&self.0), slot_of(&to.0));
+        radix_abi::directory::rename_new(&SYS, from, name.to_bytes(), to, new.to_bytes())
+            .map_err(io_error)
+    }
+
+    /// As on Radix, by renameat2(2) with RENAME_NOREPLACE.
+    #[cfg(not(target_os = "radix"))]
+    pub fn move_new(&self, name: &str, to: &Dir, new: &str) -> io::Result<()> {
+        let (name, new) = (c_name(name)?, c_name(new)?);
+        // SAFETY: both names are C strings, which renameat2 only reads.
+        checked(unsafe {
+            libc::renameat2(
+                self.0.as_raw_fd(),
+                name.as_ptr(),
+                to.0.as_raw_fd(),
+                new.as_ptr(),
+                libc::RENAME_NOREPLACE,
+            )
+        })?;
+        Ok(())
+    }
+
     /// Gives the file `name` beneath it a second name, `new` beneath `to`,
     /// not following `name` if it is a link: what was at `new` is never
     /// replaced.
@@ -570,6 +607,32 @@ mod tests {
         assert!(dir.stat_at("inner").unwrap().is_none());
         dir.unlink("renamed").unwrap();
         assert!(dir.names().unwrap().is_empty());
+        std::fs::remove_dir_all(&path).unwrap();
+    }
+
+    #[test]
+    fn a_move_to_a_new_name_replaces_nothing() {
+        let (path, dir) = scratch("new");
+        dir.make("inner", 0o700).unwrap();
+        let inner = dir.dir_at("inner").unwrap();
+        for (folder, name) in [(&dir, "first"), (&dir, "second"), (&inner, "there")] {
+            let mut file = std::fs::File::from(folder.create_new(name, 0o600).unwrap());
+            file.write_all(name.as_bytes()).unwrap();
+        }
+        let exists = |moved: std::io::Result<()>| {
+            assert_eq!(moved.unwrap_err().raw_os_error(), Some(libc::EEXIST));
+        };
+        exists(dir.move_new("first", &dir, "second"));
+        exists(dir.move_new("first", &inner, "there"));
+        exists(dir.move_new("first", &dir, "inner"));
+        exists(dir.move_new("first", &dir, "first"));
+        assert_eq!(inner.read("there", 16).unwrap().0, b"there");
+        let missing = dir.move_new("none", &inner, "other").unwrap_err();
+        assert_eq!(missing.kind(), std::io::ErrorKind::NotFound);
+        assert!(dir.move_new("first", &inner, "../out").is_err(), "one part of a path");
+        dir.move_new("first", &inner, "here").unwrap();
+        assert_eq!(inner.read("here", 16).unwrap().0, b"first");
+        assert!(dir.stat_at("first").unwrap().is_none());
         std::fs::remove_dir_all(&path).unwrap();
     }
 

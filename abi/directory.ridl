@@ -602,7 +602,7 @@ struct ScrubProgress {
 }
 
 /// A directory.
-interface directory = 0x000b version 19 {
+interface directory = 0x000b version 20 {
     kind = directory;
     /// Opens the file or directory at `path` (`.` for this one) and puts
     /// a capability to it with `rights` in slot `to`. Returns what it is.
@@ -1546,4 +1546,29 @@ interface directory = 0x000b version 19 {
         raises [no_such_slot, empty_slot, wrong_kind, missing_rights, invalid_argument,
                 occupied, no_memory, bad_address, not_found, not_directory, name_too_long,
                 bad_name, outside, too_many_links, no_space, not_supported];
+    /// As `mount`, for a user: `fat`, `exfat` and `ntfs` keep no owners,
+    /// and every file and directory of one mounted this way is user
+    /// `owner`'s and of the group of the same number, their own, with mode
+    /// 0700, so that no other user reads the disk. A change of an owner or
+    /// a group on it is refused, and one of a mode changes nothing, as on
+    /// one mounted by `mount`. `owner` 0xffffffff, and any other
+    /// filesystem, which keeps its own, fail with invalid_argument.
+    /// (Since version 20, ADR 1223.)
+    method mount_owned = 69 (path: in bytes, filesystem: in bytes, source: u32, flags: MountFlags,
+                             owner: u32) -> ()
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights, invalid_argument, no_memory,
+                bad_address, not_found, not_directory, name_too_long, bad_name, outside, in_use, io,
+                corrupt, unknown_filesystem, not_block_device, too_many_links, denied,
+                not_supported];
+    /// As `rename`, but it replaces nothing: exists if `to` is there, also
+    /// one made while the call runs, as Linux's RENAME_NOREPLACE has it. A
+    /// name that differs from the file's own only in its case is not in
+    /// the way on a filesystem that takes the two for one. Fails with
+    /// not_supported on a filesystem a program serves that cannot promise
+    /// it. (Since version 20, ADR 1236.)
+    method rename_new = 70 (from: in bytes, to_dir: slot, to: in bytes) -> ()
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights, invalid_argument, no_memory,
+                bad_address, not_found, exists, not_directory, read_only, no_space, quota_exceeded,
+                name_too_long, bad_name, outside, cross_mount, in_use, io, corrupt,
+                too_many_links, denied, not_permitted, not_supported];
 }

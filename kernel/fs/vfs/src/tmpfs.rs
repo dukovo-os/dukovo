@@ -824,7 +824,7 @@ impl Node for TmpNode {
         Ok(())
     }
 
-    fn rename(&self, from: &str, to_dir: &dyn Node, to: &str) -> Result<()> {
+    fn move_entry(&self, from: &str, to_dir: &dyn Node, to: &str, replace: bool) -> Result<()> {
         check_name(from)?;
         check_name(to)?;
         let target = crate::downcast::<TmpNode>(to_dir).ok_or(Error::CrossMount)?;
@@ -834,7 +834,7 @@ impl Node for TmpNode {
         target.dir()?;
         let _namespace = self.shared.namespace.lock();
         if core::ptr::eq(self, target) {
-            return rename_within(&mut self.dir()?.lock(), self.names()?, from, to);
+            return rename_within(&mut self.dir()?.lock(), self.names()?, from, to, replace);
         }
         // The entry to move, checked against what it would replace.
         let moving = {
@@ -854,6 +854,9 @@ impl Node for TmpNode {
             // `to` leads to the entry it names, which keeps its place in
             // listings, or to a new one.
             let replaced = seq_of(names, to);
+            if replaced.is_some() && !replace {
+                return Err(Error::Exists);
+            }
             let named =
                 Named { seq: replaced.unwrap_or(dest.next_seq), node: KArc::downgrade(&moving) };
             let pending = names.pending(to.as_bytes(), named).ok_or(Error::NoMemory)?;
@@ -1062,15 +1065,25 @@ fn check_replace(moving: &TmpNode, old: &TmpNode) -> Result<()> {
 }
 
 /// A rename inside one directory. The entry keeps its place in listings
-/// unless it replaces another, whose place it takes.
-fn rename_within(dir: &mut DirState, names: &Names, from: &str, to: &str) -> Result<()> {
+/// unless it replaces another, whose place it takes, which only `replace`
+/// lets it do.
+fn rename_within(
+    dir: &mut DirState,
+    names: &Names,
+    from: &str,
+    to: &str,
+    replace: bool,
+) -> Result<()> {
     let from_seq = seq_of(names, from).ok_or(Error::NotFound)?;
+    let replaced = seq_of(names, to);
+    if replaced.is_some() && !replace {
+        return Err(Error::Exists);
+    }
     if from == to {
         return Ok(());
     }
     let mut name = mem::copy(to.as_bytes())?;
     let moving = dir.get(from_seq)?.node.clone();
-    let replaced = seq_of(names, to);
     let named = Named { seq: replaced.unwrap_or(from_seq), node: KArc::downgrade(&moving) };
     let pending = names.pending(to.as_bytes(), named).ok_or(Error::NoMemory)?;
     // The node replaced is kept until the map leads to the new one.
@@ -1121,6 +1134,7 @@ mod tests {
         Make(u16),
         Remove(u16),
         Rename(u16, u16),
+        RenameNew(u16, u16),
     }
 
     fn name(n: u16) -> String {
@@ -1174,6 +1188,7 @@ mod tests {
             4 => (0u16..400).prop_map(Op::Make),
             2 => (0u16..400).prop_map(Op::Remove),
             1 => (0u16..400, 0u16..400).prop_map(|(a, b)| Op::Rename(a, b)),
+            1 => (0u16..400, 0u16..400).prop_map(|(a, b)| Op::RenameNew(a, b)),
         ], 1..1500)) {
             let fs = Tmpfs::new(1 << 20, u64::MAX, 0o755).unwrap();
             let root = &fs.root;
@@ -1203,6 +1218,17 @@ mod tests {
                             }
                             (Some(from), None) => model[from] = name(b),
                             (None, _) => {}
+                        }
+                    }
+                    Op::RenameNew(a, b) => {
+                        let renamed = root.move_entry(&name(a), &**root, &name(b), false);
+                        match (place(&model, a), place(&model, b)) {
+                            (None, _) => prop_assert_eq!(renamed, Err(Error::NotFound)),
+                            (Some(_), Some(_)) => prop_assert_eq!(renamed, Err(Error::Exists)),
+                            (Some(from), None) => {
+                                prop_assert_eq!(renamed, Ok(()));
+                                model[from] = name(b);
+                            }
                         }
                     }
                 }

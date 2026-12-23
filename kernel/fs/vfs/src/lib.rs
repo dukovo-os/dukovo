@@ -326,6 +326,19 @@ impl Access {
         };
         Access { owner: 0, group: 0, mode }
     }
+
+    /// What a file or directory shows when its filesystem is a disk's that
+    /// keeps no owners or modes (FAT, exFAT, NTFS). Mounted with an
+    /// `owner`, a user's number, it is that user's and their own group's,
+    /// which has the same number, and 0700: nobody else reads the disk
+    /// (ADR 1223). Mounted without one, it is user 0's and 0755, as Linux
+    /// shows such a disk with its default umask of 022 (ADR 0213).
+    pub const fn of_mount(owner: Option<u32>) -> Access {
+        match owner {
+            Some(owner) => Access { owner, group: owner, mode: 0o700 },
+            None => Access { owner: 0, group: 0, mode: 0o755 },
+        }
+    }
 }
 
 /// What a call asks of a node, as the bits of a mode for one class: read,
@@ -951,7 +964,18 @@ pub trait Node: Send + Sync + Any {
     /// Moves entry `from` of this directory to `to` in `to_dir`, on the
     /// same filesystem, replacing a file (or empty directory, for a
     /// directory) of that name.
-    fn rename(&self, _from: &str, _to_dir: &dyn Node, _to: &str) -> Result<()> {
+    fn rename(&self, from: &str, to_dir: &dyn Node, to: &str) -> Result<()> {
+        self.move_entry(from, to_dir, to, true)
+    }
+
+    /// As [`Node::rename`] with `replace`. Without it, a name `to` that is
+    /// there fails with [`Error::Exists`], which the filesystem finds under
+    /// the lock it adds names under, so that a file made meanwhile is never
+    /// replaced (ADR 1236). A name that differs from the entry's own only
+    /// in its case, on a filesystem that takes the two for one, is the
+    /// entry itself and not in the way. Fails with [`Error::NotSupported`]
+    /// where the filesystem's server cannot promise it.
+    fn move_entry(&self, _from: &str, _to_dir: &dyn Node, _to: &str, _replace: bool) -> Result<()> {
         Err(Error::NotDirectory)
     }
 
@@ -1389,6 +1413,11 @@ pub trait FileSystem: Send + Sync {
     /// Its label, if it has one.
     fn label(&self, _out: &mut dyn fmt::Write) -> fmt::Result {
         Ok(())
+    }
+    /// The number of the user it was mounted for, whose every file on it
+    /// is ([`Access::of_mount`]).
+    fn owner(&self) -> Option<u32> {
+        None
     }
     /// Writes everything it holds in memory to the disk.
     fn sync(&self) -> Result<()> {

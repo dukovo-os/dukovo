@@ -69,7 +69,12 @@ pub mod op {
     pub const INTERRUPT: u32 = 36;
     pub const DESTROY: u32 = 38;
     pub const BATCH_FORGET: u32 = 42;
+    pub const RENAME2: u32 = 45;
 }
+
+/// `RENAME2`'s flag that a name that is there is not replaced, Linux's
+/// `RENAME_NOREPLACE`.
+pub const RENAME_NOREPLACE: u32 = 1 << 0;
 
 /// `INIT`'s flags the kernel offers.
 pub mod init {

@@ -195,11 +195,12 @@ pub enum Paths<'a> {
 
 /// The methods the Linux table calls with [`Paths::Given`]: those whose
 /// paths [`Path::take`] reads.
-const GIVEN_PATHS: [u32; 17] = [
+const GIVEN_PATHS: [u32; 18] = [
     directory::OPEN,
     directory::MAKE_DIRECTORY,
     directory::REMOVE,
     directory::RENAME,
+    directory::RENAME_NEW,
     directory::STAT,
     directory::SET_TIMES,
     directory::SET_ACCESS,
@@ -964,8 +965,9 @@ pub fn directory_method(
     directory_call(user, found, label, args, Paths::Caller)
 }
 
-/// radix-directory(2)'s `rename`, for [`directory_call`]. Out of line: the
-/// two names it acts for are not in that frame (ADR 0058).
+/// radix-directory(2)'s `rename`, and `rename_new` if not `replace`, whose
+/// arguments are the same, for [`directory_call`]. Out of line: the two
+/// names it acts for are not in that frame (ADR 0058).
 #[inline(never)]
 fn rename(
     me: &Caller,
@@ -973,6 +975,7 @@ fn rename(
     found: &Found,
     args: &[u64; 8],
     paths: Paths<'_>,
+    replace: bool,
 ) -> Result<()> {
     let a = directory::RenameArgs::decode(args)?;
     let dir = directory_of(found, Rights::WRITE)?;
@@ -987,7 +990,12 @@ fn rename(
     } else {
         None
     };
-    vfs()?.rename(&who, &dir.at, from, &to_who, &to_dir.at, to).map_err(fs::status)?;
+    if replace {
+        vfs()?.rename(&who, &dir.at, from, &to_who, &to_dir.at, to)
+    } else {
+        vfs()?.rename_new(&who, &dir.at, from, &to_who, &to_dir.at, to)
+    }
+    .map_err(fs::status)?;
     if let Some(moving) = moving {
         notices::renamed(moving);
     }
@@ -1158,8 +1166,8 @@ pub(super) fn directory_call(
             }
             answer(label, 0, [0; 8])
         }
-        directory::RENAME => {
-            rename(&me, cspace, found, args, paths)?;
+        directory::RENAME | directory::RENAME_NEW => {
+            rename(&me, cspace, found, args, paths, label == directory::RENAME)?;
             answer(label, 0, [0; 8])
         }
         directory::LIST => {
@@ -1566,7 +1574,7 @@ pub(super) fn directory_call(
             let results = directory::EnterResults { len: found as u64 };
             answer(label, directory::EnterResults::WORDS, results.encode())
         }
-        directory::MOUNT => mount_method(user, found, label, args),
+        directory::MOUNT | directory::MOUNT_OWNED => mount_method(user, found, label, args),
         directory::MOUNT_FUSE => mount_fuse_method(user, found, label, args),
         directory::SERVE_FUSE => serve_fuse_method(user, found, label, args),
         directory::MEMORY_FILESYSTEM => memory_filesystem_method(user, found, label, args),
@@ -2272,14 +2280,14 @@ fn ipc_checkpoint_method(
     }
 }
 
-/// `mount`, out of [`directory_method`]: Spark's mount of a Btrfs root is
+/// `mount` and `mount_owned`, out of [`directory_method`]: Spark's mount of a Btrfs root is
 /// the deepest path of the kernel's stack, and it then has this frame
 /// instead of the one every directory method shares.
 #[inline(never)]
 fn mount_method(user: &UserRef, found: &Found, label: u32, args: &[u64; 8]) -> Result<Answer> {
     let me = Caller::new();
     let cspace = user.cspace;
-    let a = directory::MountArgs::decode(args)?;
+    let (a, owner) = mount_args(label, args)?;
     let dir = directory_of(found, Rights::CONTROL)?;
     if dir.at.in_view() {
         return Err(Kernel::NotSupported.status(0));
@@ -2294,6 +2302,10 @@ fn mount_method(user: &UserRef, found: &Found, label: u32, args: &[u64; 8]) -> R
     let kind = kind.as_str()?;
     let rw = if read_only { Rights::READ } else { Rights::READ.union(Rights::WRITE) };
     let who = who(&me, found.cap.rights(), dir)?;
+    // Only these keep no owners of their own (ADR 1223).
+    if owner.is_some() && !matches!(kind, "fat" | "exfat" | "ntfs") {
+        return Err(Kernel::InvalidArgument.status(4));
+    }
     // A bind mount: the directory in slot `source`, mounted again.
     if kind == "bind" {
         if compress || discard_hibernation {
@@ -2316,13 +2328,28 @@ fn mount_method(user: &UserRef, found: &Found, label: u32, args: &[u64; 8]) -> R
     if compress && kind != "btrfs" || discard_hibernation && kind != "ntfs" {
         return Err(Kernel::InvalidArgument.status(3));
     }
-    let flags = fs::Flags { read_only, compress, discard_hibernation };
+    let flags = fs::Flags { read_only, compress, discard_hibernation, owner };
     let made = fs::make(kind, source.as_ref().map(|s| &s.at.node), flags).map_err(fs::status)?;
     let mount = vfs()?
         .mount(&who, &dir.at, path.as_str()?, made.fs, made.source.as_str(), read_only)
         .map_err(fs::status)?;
     mounted(mount, false);
     answer(label, 0, [0; 8])
+}
+
+/// What a `mount` or a `mount_owned` asks: `mount`'s arguments, and the
+/// owner the second gives. The number that names no user, `u32::MAX`, is
+/// refused.
+fn mount_args(label: u32, args: &[u64; 8]) -> Result<(directory::MountArgs, Option<u32>)> {
+    if label == directory::MOUNT {
+        return Ok((directory::MountArgs::decode(args)?, None));
+    }
+    let directory::MountOwnedArgs { path, filesystem, source, flags, owner } =
+        directory::MountOwnedArgs::decode(args)?;
+    if owner == u32::MAX {
+        return Err(Kernel::InvalidArgument.status(4));
+    }
+    Ok((directory::MountArgs { path, filesystem, source, flags }, Some(owner)))
 }
 
 /// `mount_fuse` (ADR 0226): mounts the filesystem a program serves
@@ -2498,6 +2525,9 @@ fn mounted(mount: radix_vfs::mount::MountRef, bind: bool) {
         let _ = mount.fs.label(&mut name);
         if !name.as_str().is_empty() {
             let _ = write!(said, ", labelled {}", name.as_str());
+        }
+        if let Some(owner) = mount.fs.owner() {
+            let _ = write!(said, ", for user {owner}");
         }
     }
     drop(mount);

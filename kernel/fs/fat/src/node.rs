@@ -658,11 +658,9 @@ impl Node for FatNode {
         Ok(Inner::node_for(&self.fs, self.dir_key(), found.index, found.offset, &found.short)?)
     }
 
-    // FAT keeps no owners or modes: everything is user 0's, and as
-    // Linux's vfat shows it with its default umask of 022, 0755 (ADR
-    // 0213).
+    // FAT keeps no owners or modes, so the mount says them.
     fn access(&self) -> Access {
-        Access { owner: 0, group: 0, mode: 0o755 }
+        Access::of_mount(self.fs.owner)
     }
 
     // As Linux's vfat: a change that keeps the owner and group shown
@@ -738,7 +736,7 @@ impl Node for FatNode {
         Ok(())
     }
 
-    fn rename(&self, from: &str, to_dir: &dyn Node, to: &str) -> Result<()> {
+    fn move_entry(&self, from: &str, to_dir: &dyn Node, to: &str, replace: bool) -> Result<()> {
         self.writable()?;
         check_name(from)?;
         check_name(to)?;
@@ -755,7 +753,7 @@ impl Node for FatNode {
         let same_dir = core::ptr::eq(self, target);
         let source = self.find(&mut ns, from, &[])?.ok_or(Error::NotFound)?;
         if same_dir && from == to {
-            return Ok(());
+            return if replace { Ok(()) } else { Err(Error::Exists) };
         }
         let (dir, to_key) = (self.dir_key(), target.dir_key());
         let moving = Inner::node_for(&self.fs, dir, source.index, source.offset, &source.short)?;
@@ -765,6 +763,7 @@ impl Node for FatNode {
         // What it replaces, unless that is itself under another spelling.
         let replaced = match target.find(&mut ns, to, &[])? {
             Some(old) if same_dir && old.index == source.index => None,
+            Some(_) if !replace => return Err(Error::Exists),
             Some(old) => {
                 let node = Inner::node_for(&self.fs, to_key, old.index, old.offset, &old.short)?;
                 check_replace(&mut ns, moving.kind, &node)?;

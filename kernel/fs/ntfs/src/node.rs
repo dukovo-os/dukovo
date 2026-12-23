@@ -2056,16 +2056,19 @@ impl Node for NtfsNode {
         Ok(Inner::node_for(&self.fs, found.reference)?)
     }
 
-    // NTFS keeps Windows' permissions, which Radix does not map: as
-    // Linux's drivers show them with the default umask of 022, everything
-    // is user 0's and 0755, and a read-only file loses its write bits.
+    // NTFS keeps Windows' permissions, which Radix does not map: the
+    // mount says whose a file is, and a read-only file loses its write
+    // bits, as Linux's drivers show it.
     fn access(&self) -> Access {
-        let mut mode = if self.kind == Kind::Symlink { 0o777 } else { 0o755 };
-        if self.kind == Kind::File && self.state.lock().info.attributes & attributes::READ_ONLY != 0
+        let mut access = Access::of_mount(self.fs.owner);
+        if self.kind == Kind::Symlink {
+            access.mode = 0o777;
+        } else if self.kind == Kind::File
+            && self.state.lock().info.attributes & attributes::READ_ONLY != 0
         {
-            mode &= !0o222;
+            access.mode &= !0o222;
         }
-        Access { owner: 0, group: 0, mode }
+        access
     }
 
     // As Linux's ntfs3: a file without write bits is read-only for
@@ -2248,7 +2251,7 @@ impl Node for NtfsNode {
         Ok(())
     }
 
-    fn rename(&self, from: &str, to_dir: &dyn Node, to: &str) -> Result<()> {
+    fn move_entry(&self, from: &str, to_dir: &dyn Node, to: &str, replace: bool) -> Result<()> {
         self.writable()?;
         check_name(from)?;
         check_name(to)?;
@@ -2269,7 +2272,7 @@ impl Node for NtfsNode {
         let moving = Inner::node_for(&self.fs, source.reference)?;
         let stored = self.stored_name(&moving, &from_units)?;
         if same_dir && stored[..] == to_units[..] {
-            return Ok(());
+            return if replace { Ok(()) } else { Err(Error::Exists) };
         }
         if moving.kind == Kind::Directory && !same_dir && moving.holds(target)? {
             return Err(Error::BadName);
@@ -2283,10 +2286,11 @@ impl Node for NtfsNode {
                 if !case_only {
                     // Two names of one file: as POSIX has it, nothing
                     // changes.
-                    return Ok(());
+                    return if replace { Ok(()) } else { Err(Error::Exists) };
                 }
                 None
             }
+            Some(_) if !replace => return Err(Error::Exists),
             Some(old) => {
                 let node = Inner::node_for(&self.fs, old.reference)?;
                 check_replace(moving.kind, &node)?;

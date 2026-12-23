@@ -1337,7 +1337,7 @@ impl Node for Ext4Node {
         done
     }
 
-    fn rename(&self, from: &str, to_dir: &dyn Node, to: &str) -> Result<()> {
+    fn move_entry(&self, from: &str, to_dir: &dyn Node, to: &str, replace: bool) -> Result<()> {
         self.fs.writable()?;
         check_name(from)?;
         check_name(to)?;
@@ -1355,7 +1355,7 @@ impl Node for Ext4Node {
         let same = core::ptr::eq(self, target);
         let source = self.find_entry(&mut ns, from)?.ok_or(Error::NotFound)?;
         if same && from == to {
-            return Ok(());
+            return if replace { Ok(()) } else { Err(Error::Exists) };
         }
         let moving = Inner::node_for(fs, source.ino, &mut ns.b)?;
         let moving_dir = moving.kind == Kind::Directory;
@@ -1363,6 +1363,7 @@ impl Node for Ext4Node {
             return Err(Error::BadName);
         }
         let replaced = match target.find_entry(&mut ns, to)? {
+            Some(_) if !replace => return Err(Error::Exists),
             // Another name of the same file: nothing to do, as POSIX says.
             Some(old) if old.ino == source.ino => return Ok(()),
             Some(old) => {
