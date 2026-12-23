@@ -84,12 +84,15 @@ fn portrait<C>(desk: &Desk) -> Element<C> {
     stack![picture.width(side).height(side).clip(Outline::Circle), own_picture(desk, Own::Rim)]
 }
 
+/// The icon of a plain program, in the system's set.
+const PLAIN: &str = "application-x-executable";
+
 /// The icon of the app `id`, `size` across, or the plain program's.
 fn app_icon<C>(desk: &Desk, id: Option<&str>, side: Side, size: f64) -> Element<C> {
     let square = Length::Fixed(size);
     match id.and_then(|id| desk.icons().get(id, side)) {
         Some(icon) => image::decorative(icon.image.clone()).width(square).height(square),
-        None => icon::decorative("application-x-executable").width(square).height(square),
+        None => icon::decorative(PLAIN).width(square).height(square),
     }
 }
 

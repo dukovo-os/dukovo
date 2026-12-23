@@ -54,6 +54,7 @@ fn battery(battery: Battery) -> Element<TaskbarCommand> {
 fn draw_battery(painter: &mut Painter<'_>, cx: &CanvasCx<'_, '_>, battery: Battery) {
     let (percent, charging) = (battery.charge.percent, battery.charging());
     let white = Color::rgb8(255, 255, 255);
+    let green = Color::rgb8(108, 210, 96);
     let unit = cx.size().width / MARK;
     let part = |x: f64, y: f64, width: f64, height: f64| {
         Rect::new(Point::new(x * unit, y * unit), Size::new(width * unit, height * unit))
@@ -65,7 +66,7 @@ fn draw_battery(painter: &mut Painter<'_>, cx: &CanvasCx<'_, '_>, battery: Batte
     );
     painter.fill(&part(13.5, 6.5, 1.0, 3.0), white);
     let fill =
-        if percent <= supplies::LOW && !charging { Color::rgb8(255, 120, 90) } else { white };
+        if percent <= supplies::LOW && !charging { Color::rgb8(255, 120, 90) } else { green };
     painter.fill(&part(3.0, 6.0, 8.0 * f64::from(percent.min(100)) / 100.0, 4.0), fill);
     if charging {
         let bolt = [(8.2, 2.6), (4.6, 8.6), (6.8, 8.6), (5.8, 13.4), (9.6, 7.2), (7.4, 7.2)];
@@ -111,7 +112,7 @@ impl Taskbar {
         let size = CLOCK * (high / LINE).min(1.0);
         let line =
             |text: Text| words(text).style(TextStyle::caption().size(size as f32)).centered();
-        let (clock, date) = (line(format::time(time)), line(format::date(day, DateStyle::Short)));
+        let (clock, date) = (line(format::time(time)), line(format::date(day, DateStyle::Digits)));
         let lines = if 2.0 * LINE <= high {
             col![clock, date].spacing(0.0)
         } else {

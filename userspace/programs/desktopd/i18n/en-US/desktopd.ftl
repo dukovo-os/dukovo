@@ -46,9 +46,9 @@ search-stays = Searching only this computer. Nothing leaves it.
 all-apps = All apps
 back = Back
 pinned = Pinned
-pinned-empty = Drag an app here to keep it
+pinned-empty = Drag an app here to keep it.
 recent = Recent
-recent-empty = Apps you open show here
+recent-empty = Apps you open show here.
 new = New
 # What the screen reader calls an app that came since the menu last was open,
 # and one in "Recent" with how long ago that was.
@@ -119,6 +119,7 @@ show-all = Show all apps
 show-window = Show
 close-windows = { $count ->
     [one] Close window
+    [2] Close both windows
    *[other] Close all { $count } windows
 }
 logs = Logs

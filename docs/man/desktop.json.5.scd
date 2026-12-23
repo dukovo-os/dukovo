@@ -95,7 +95,8 @@ The menu that the Super button and the Super key open.
 	at most 64 lowercase letters, digits and *-*, or the whole path of a
 	file of the person's, at most 4096 bytes. *"twilight"* as built. A
 	picture that cannot be read gives way to *twilight*, and that to a
-	plain color.
+	plain color. While the theme is *high-contrast* the screens are
+	black, whatever is here.
 
 *wallpaper.fit*
 	How a picture that has not the screen's shape is laid on it.

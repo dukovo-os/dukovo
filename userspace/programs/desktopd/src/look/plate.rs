@@ -314,7 +314,7 @@ impl<C: Commands> Widget<C> for Pressed<C> {
             _ => 1,
         };
         for child in 0..shown {
-            cx.paint_child(child, painter);
+            cx.paint_child_of_item(child, face == Face::Item && self.plate.chosen, painter);
         }
         painter.transform(Transform::scale(point), |painter| {
             let mut edge = RoundedRect::new(bounds.inset(1.0), CORNER - 1.0);

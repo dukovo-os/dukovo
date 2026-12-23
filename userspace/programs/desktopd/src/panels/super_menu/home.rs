@@ -5,7 +5,7 @@
 //! "Pinned" over the lines of "Recent", and "All apps" by its letters.
 
 use super::*;
-use crate::look::link;
+use crate::look::{heading, link};
 use crate::super_menu::Section;
 
 /// How high a tile is.
@@ -27,7 +27,7 @@ const AROUND: f64 = 12.0;
 /// The head of a part of the panel: what it is called, and what goes
 /// elsewhere from it.
 fn head(name: Text, goes: Option<Element<SuperCommand>>) -> Element<SuperCommand> {
-    row![beside(2.0), text(name).group_header(), spacer().width(Length::Fill), goes]
+    row![beside(2.0), heading(name), spacer().width(Length::Fill), goes]
         .spacing(0.0)
         .align(Align::Center)
         .width(Length::Fill)
@@ -77,7 +77,10 @@ impl SuperMenu {
                 .height(Length::Fixed(24.0))
                 .id(Item::AllApps)
         });
-        let nothing = |words: Text| row![beside(2.0), text(words).caption()].spacing(0.0);
+        let nothing = |words: Text| {
+            let words = text(words).caption().text_align(dukui::TextAlign::Center);
+            row![words.into_element().width(Length::Fill)].padding(8.0).width(Length::Fill)
+        };
         let mut parts = Vec::new();
         if let Some(pinned) = &model.pinned {
             let of = pinned.len();
@@ -126,7 +129,7 @@ impl SuperMenu {
             .opener(Face::Item, &item, self.tile_name(tile, false), place)
             .holds([inside.width(Length::Fill).height(Length::Fill)])
             .height(Length::Fixed(TILE));
-        let element = carried(element, &tile.app).context_menu(SuperMenu::menu_of(menu)).id(item);
+        let element = carried(element, &tile.app).context_menu(self.menu_of(menu)).id(item);
         let at = place.0 - 1;
         takes(element, move |app| SuperCommand::Drop(app, at))
     }
@@ -159,7 +162,7 @@ impl SuperMenu {
             .opener(Face::Item, item, self.tile_name(tile, recent), place)
             .holds([inside.spacing(0.0).align(Align::Center).width(Length::Fill)])
             .height(Length::Fixed(height));
-        carried(element, app).context_menu(SuperMenu::menu_of(menu)).id(item.clone())
+        carried(element, app).context_menu(self.menu_of(menu)).id(item.clone())
     }
 
     /// Every app, by its letter, under the letters to jump by.
@@ -192,7 +195,8 @@ impl SuperMenu {
                 self.section(section, before, of)
             })
             .collect();
-        let top = col![head(t!("all-apps"), back), wrap(letters).spacing(1.0)].spacing(0.0);
+        let above = spacer().height(Length::Fixed(AROUND));
+        let top = col![above, head(t!("all-apps"), back), wrap(letters).spacing(1.0)].spacing(0.0);
         let list = dukui::col(sections).spacing(0.0).width(Length::Fill);
         let list = col![list, spacer().height(Length::Fixed(6.0))].spacing(0.0);
         col![

@@ -72,7 +72,7 @@ fn an_apps_menu_has_what_can_be_done_with_it() {
         ids(&menu),
         ["open", "run-as-administrator", "-", "pin-menu", "pin-taskbar", "-", "details"]
     );
-    assert_eq!(found(&menu, "run-as-administrator").icon, Some("shield"));
+    assert_eq!(found(&menu, "run-as-administrator").icon, Some(Icon::Set("shield")));
     assert_eq!(english(&found(&menu, "pin-menu").words), "Unpin from Super menu");
     assert_eq!(english(&found(&menu, "pin-taskbar").words), "Unpin from the taskbar");
     assert!(app("gone/x", &apps, &desktop, rules).is_empty());
@@ -120,6 +120,7 @@ fn the_super_buttons_menu_shows_only_what_exists() {
         ids(&menu),
         [
             "apps",
+            "-",
             "logs",
             "network",
             "disks",
@@ -128,8 +129,8 @@ fn the_super_buttons_menu_shows_only_what_exists() {
             "terminal-administrator",
             "-",
             "search",
-            "leave",
             "-",
+            "leave",
             "desktop"
         ]
     );
@@ -140,7 +141,7 @@ fn the_super_buttons_menu_shows_only_what_exists() {
         ["lock", "switch", "sign-out", "-", "sleep", "restart", "shut-down"]
     );
     let bare = orb(&Apps::default(), Rules::default());
-    assert_eq!(ids(&bare), ["apps", "-", "search", "leave", "-", "desktop"]);
+    assert_eq!(ids(&bare), ["apps", "-", "search", "-", "leave", "desktop"]);
 }
 
 #[test]
@@ -182,6 +183,15 @@ fn a_buttons_menu_has_the_tasks_the_app_and_its_windows() {
     let menu = menu_of(Some("a/x"), 3);
     assert_eq!(ids(&menu), ["-", "open", "pin-taskbar", "details", "-", "close"]);
     assert_eq!(english(&found(&menu, "open").words), "Alpha");
+    // The app's own icon is on its line and on its tasks.
+    let own = Some(Icon::App("a/x".into()));
+    let lines = menu.iter().filter_map(|entry| match entry {
+        Entry::Line(line) if line.icon == own => Some(line.id.as_str()),
+        _ => None,
+    });
+    assert_eq!(lines.filter(|id| id.starts_with("task:")).count(), TASKS_MOST);
+    assert_eq!(found(&menu, "open").icon, own);
+    assert_eq!(found(&menu, "close").icon, None);
     assert_eq!(english(&found(&menu, "close").words), "Close all 3 windows");
     assert_eq!(english(&found(&menu_of(Some("a/x"), 1), "close").words), "Close window");
     let pinned = menu_of(Some("terminal"), 0);

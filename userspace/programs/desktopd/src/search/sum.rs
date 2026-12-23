@@ -1,8 +1,12 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Sums typed into the search: `+ - * / % ^`, parentheses, a unary minus
-//! and decimal numbers.
+//! Sums typed into the search: `+ - * / ^`, percentages, remainders,
+//! parentheses, a unary minus and decimal numbers.
+//!
+//! A `%` between two numbers is the remainder. Any other is a percentage:
+//! 20% * 50 is 10, and 50 + 6% is 6 percent more than 50, as it is on a
+//! pocket calculator.
 //!
 //! The arithmetic is in fractions of whole numbers, so that 0.1+0.2 is 0.3
 //! and a third of 3 is 1. Only a power with a fraction as its exponent goes
@@ -36,6 +40,7 @@ fn gcd(a: i128, b: i128) -> Option<i128> {
 
 impl Fraction {
     const ONE: Fraction = Fraction { num: 1, den: 1 };
+    const HUNDREDTH: Fraction = Fraction { num: 1, den: 100 };
 
     fn new(num: i128, den: i128) -> Option<Fraction> {
         if den == 0 {
@@ -200,28 +205,52 @@ impl Parser<'_> {
         out
     }
 
+    /// Takes a `%` that no number follows.
+    fn percent(&mut self) -> bool {
+        let Some((b'%', after)) = self.next().zip(self.rest.get(1..)) else { return false };
+        let next = after.iter().find(|&&c| c != b' ');
+        if next.is_some_and(|&c| c.is_ascii_digit() || c == b'(' || c == self.point) {
+            return false;
+        }
+        self.rest = after;
+        true
+    }
+
     fn sum(&mut self) -> Option<Fraction> {
-        let mut value = self.product()?;
+        let mut value = self.product()?.0;
         while let Some(sign) = self.take(b"+-") {
-            let other = self.product()?;
+            let (other, percent) = self.product()?;
+            let other = if percent { value.times(other)? } else { other };
             value = value.add(if sign == b'-' { other.negated()? } else { other })?;
             self.worked = true;
         }
         Some(value)
     }
 
-    fn product(&mut self) -> Option<Fraction> {
-        let mut value = self.signed()?;
+    /// A product, and whether it is one percentage by itself.
+    fn product(&mut self) -> Option<(Fraction, bool)> {
+        let (mut value, mut percent) = self.part()?;
         while let Some(sign) = self.take(b"*/%") {
-            let other = self.signed()?;
+            let other = self.part()?.0;
             value = match sign {
                 b'*' => value.times(other)?,
                 b'/' => value.over(other)?,
                 _ => value.remainder(other)?,
             };
+            percent = false;
             self.worked = true;
         }
-        Some(value)
+        Some((value, percent))
+    }
+
+    /// A part of a product, and whether it is a percentage.
+    fn part(&mut self) -> Option<(Fraction, bool)> {
+        let value = self.signed()?;
+        if self.percent() {
+            Some((value.times(Fraction::HUNDREDTH)?, true))
+        } else {
+            Some((value, false))
+        }
     }
 
     /// A unary minus binds looser than a power: -2^2 is -4.
@@ -298,6 +327,17 @@ mod tests {
             ("7%3", "1"),
             ("-7%3", "-1"),
             ("7.5%2", "1.5"),
+            ("7 % 3", "1"),
+            ("7%(1+2)", "1"),
+            ("18 * 24 + 6%", "457.92"),
+            ("18*24+6%", "457.92"),
+            ("200 - 10% - 10%", "162"),
+            ("20% * 50", "10"),
+            ("50*20%", "10"),
+            ("50*20%+1", "11"),
+            ("100+2*5%", "100.1"),
+            ("(100+50%)/2", "75"),
+            ("100%-50%", "0.5"),
             ("1/3", "0.333333333333"),
             ("2/3", "0.666666666667"),
             ("1/3*3", "1"),
@@ -338,6 +378,10 @@ mod tests {
             "two+2",
             "1/0",
             "5%0",
+            "5%",
+            "-5%",
+            "%",
+            "1+%",
             "0^-1",
             "(-8)^0.5",
             "2^1000",
