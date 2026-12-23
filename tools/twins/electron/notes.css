@@ -1,0 +1,103 @@
+/*
+ * SPDX-FileCopyrightText: 2026 The Dukovo contributors
+ * SPDX-License-Identifier: Apache-2.0 OR MIT
+ */
+
+#panes {
+  box-sizing: border-box;
+  display: flex;
+  height: 100%;
+  padding-top: 7px;
+}
+
+#list-pane,
+#detail {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+#list-pane {
+  min-width: 220px;
+  border-right: 1px solid #ccc;
+}
+
+#heading {
+  margin-top: 7px;
+  line-height: 19px;
+}
+
+#list {
+  position: relative;
+  flex: 1;
+  overflow-y: scroll;
+  outline: none;
+  contain: strict;
+}
+
+.note-row {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  height: 65px;
+  white-space: nowrap;
+  contain: strict;
+}
+
+.note-row > div {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 19px;
+}
+
+.note-row > .caption {
+  font-size: 0.75em;
+  line-height: 16px;
+  opacity: 0.65;
+}
+
+.note-row.pinned > .note-title::before {
+  content: '📌 ';
+}
+
+.note-row.selected {
+  background: Highlight;
+  color: HighlightText;
+}
+
+#detail {
+  position: relative;
+}
+
+#none {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  margin: 0;
+  opacity: 0.65;
+}
+
+/* Laid out before a note is open, so that the title's place is known. */
+#note {
+  visibility: hidden;
+}
+
+#title,
+#text {
+  flex: 1;
+  min-width: 0;
+}
+
+#text {
+  resize: none;
+}
+
+#none[hidden] {
+  display: none;
+}

@@ -1,0 +1,31 @@
+<!doctype html>
+<!--
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+-->
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'">
+<title>Notes</title>
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="notes.css">
+<main id="panes">
+  <section id="list-pane">
+    <input id="search" type="search" placeholder="Search notes">
+    <div id="heading">Pinned</div>
+    <div id="list" tabindex="0" role="listbox" aria-label="Notes">
+      <div id="extent"></div>
+    </div>
+  </section>
+  <section id="detail">
+    <p id="none">Pick a note, or make a new one</p>
+    <div id="note" class="page">
+      <div class="row">
+        <input id="title" type="text" placeholder="Untitled" aria-label="Title">
+        <label><input id="pinned" type="checkbox"> Pinned</label>
+      </div>
+      <textarea id="text" aria-label="Text"></textarea>
+    </div>
+  </section>
+</main>
+<script src="ready.js"></script>
+<script src="notes.js"></script>
