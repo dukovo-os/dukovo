@@ -35,8 +35,15 @@
 //! menu of its button, Super+1 to 9 for the taskbar's buttons, by the
 //! place of the key and with Shift for a new window, Super+T and Super+B
 //! for the keyboard to go to the taskbar, and Alt+F4 while no window has
-//! the keyboard. While it does not, Super alone shows the list, and the
-//! others are keys like any.
+//! the keyboard. Alt+Tab, and Alt with the key above Tab for the windows of
+//! one app, are its own once they are held, with Shift the other way round
+//! ([`crate::drives::switching`]); Super+W shows every window side by side,
+//! with Shift those of one app, and Super+Tab the desktops. Super+Space
+//! held looks through the windows, which windowd does itself. While desktopd
+//! takes no keys, Super alone and Alt+Tab show the list, and the others are
+//! keys like any; while it hangs, so does Super+W, and what else opens a
+//! view does nothing. A window that fills its screen and has the pointer to
+//! itself has all to itself: Super+W, Super+Tab and Super+Space do nothing.
 //!
 //! The desktop's aids have keys too, which work whatever else shows:
 //! Super+Ctrl+C turns the chosen color filter on and off. Super+Plus
@@ -54,11 +61,11 @@
 
 use input::abi::{
     KEY_1, KEY_9, KEY_A, KEY_B, KEY_BACKSPACE, KEY_C, KEY_CAPSLOCK, KEY_D, KEY_DELETE, KEY_DOWN,
-    KEY_EQUAL, KEY_ESC, KEY_F1, KEY_F4, KEY_F10, KEY_F11, KEY_F12, KEY_F24, KEY_KPDOT, KEY_KPMINUS,
-    KEY_KPPLUS, KEY_L, KEY_LEFT, KEY_LEFTALT, KEY_LEFTCTRL, KEY_LEFTMETA, KEY_LEFTSHIFT, KEY_M,
-    KEY_MINUS, KEY_N, KEY_NUMLOCK, KEY_RIGHT, KEY_RIGHTALT, KEY_RIGHTCTRL, KEY_RIGHTMETA,
-    KEY_RIGHTSHIFT, KEY_S, KEY_SCROLLLOCK, KEY_SLEEP, KEY_SPACE, KEY_T, KEY_TAB,
-    KEY_TOUCHPAD_TOGGLE, KEY_UP, KEY_X, KEY_Z,
+    KEY_EQUAL, KEY_ESC, KEY_F1, KEY_F4, KEY_F10, KEY_F11, KEY_F12, KEY_F24, KEY_GRAVE, KEY_KPDOT,
+    KEY_KPMINUS, KEY_KPPLUS, KEY_L, KEY_LEFT, KEY_LEFTALT, KEY_LEFTCTRL, KEY_LEFTMETA,
+    KEY_LEFTSHIFT, KEY_M, KEY_MINUS, KEY_N, KEY_NUMLOCK, KEY_RIGHT, KEY_RIGHTALT, KEY_RIGHTCTRL,
+    KEY_RIGHTMETA, KEY_RIGHTSHIFT, KEY_S, KEY_SCROLLLOCK, KEY_SLEEP, KEY_SPACE, KEY_T, KEY_TAB,
+    KEY_TOUCHPAD_TOGGLE, KEY_UP, KEY_W, KEY_X, KEY_Z,
 };
 use keymap::{Keymap, Sym};
 use smithay::input::keyboard::{LedState, ModifiersState};
@@ -306,29 +313,49 @@ pub fn ask(held: &ModifiersState, code: u16) -> Option<Ask> {
 
 /// What pressing the key of Linux code `code` is to desktopd while the
 /// modifiers are `held`, if it is one of its keys, with the number of the
-/// button of the taskbar, or 0 for a key that is for none. `rests` is
-/// whether no window has the keyboard. The digits are the row's keys by
-/// their place, whatever the layout types with them, and never the number
-/// pad's.
+/// button of the taskbar, or for a switch between the windows how many it
+/// goes on, or 0 for a key that is for none. `rests` is whether no window has
+/// the keyboard. The digits and the key above Tab are the row's keys by their
+/// place, whatever the layout types with them, and never the number pad's.
 pub fn desktop(held: &ModifiersState, code: u16, rests: bool) -> Option<(Key, i32)> {
     if held.ctrl || held.logo == held.alt {
         return None;
     }
+    let on = if held.shift { -1 } else { 1 };
     if held.alt {
-        return (code == KEY_F4 && !held.shift && rests).then_some((Key::Leave, 0));
+        return match code {
+            KEY_TAB => Some((Key::Switch, on)),
+            KEY_GRAVE => Some((Key::SwitchApp, on)),
+            KEY_F4 if !held.shift && rests => Some((Key::Leave, 0)),
+            _ => None,
+        };
     }
     match code {
         KEY_1..=KEY_9 => {
             let key = if held.shift { Key::NewWindow } else { Key::App };
             Some((key, i32::from(code - KEY_1) + 1))
         }
+        KEY_W if held.shift => Some((Key::SpreadApp, 0)),
         _ if held.shift => None,
+        KEY_W => Some((Key::Spread, 0)),
+        KEY_TAB => Some((Key::Overview, 0)),
         KEY_S => Some((Key::Menu, 0)),
         KEY_X => Some((Key::OrbMenu, 0)),
         KEY_T => Some((Key::Taskbar, 0)),
         KEY_B => Some((Key::Area, 0)),
         _ => None,
     }
+}
+
+/// Whether pressing the key of Linux code `code` while the modifiers are
+/// `held` begins a look through the windows: Super and Space.
+pub fn looks(held: &ModifiersState, code: u16) -> bool {
+    is_space(code) && held.logo && !held.ctrl && !held.alt && !held.shift
+}
+
+/// Whether the key of Linux code `code` is Space.
+pub fn is_space(code: u16) -> bool {
+    code == KEY_SPACE
 }
 
 /// Whether the key of Linux code `code` is one that changes what other
@@ -609,10 +636,13 @@ mod tests {
         assert_eq!(plain(KEY_1), Some((Key::App, 1)));
         assert_eq!(plain(KEY_9), Some((Key::App, 9)));
         assert_eq!(desktop(&held(true), KEY_1 + 2, false), Some((Key::NewWindow, 3)));
-        for code in [KEY_0, KEY_KP1, KEY_A, KEY_D, KEY_F4] {
+        assert_eq!(plain(KEY_W), Some((Key::Spread, 0)));
+        assert_eq!(desktop(&held(true), KEY_W, false), Some((Key::SpreadApp, 0)));
+        assert_eq!(plain(KEY_TAB), Some((Key::Overview, 0)));
+        for code in [KEY_0, KEY_KP1, KEY_A, KEY_D, KEY_F4, KEY_GRAVE, KEY_SPACE] {
             assert_eq!(plain(code), None, "{code}");
         }
-        for code in [KEY_S, KEY_X, KEY_T, KEY_B] {
+        for code in [KEY_S, KEY_X, KEY_T, KEY_B, KEY_TAB, KEY_GRAVE] {
             assert_eq!(desktop(&held(true), code, false), None, "{code}");
         }
         for more in [
@@ -620,7 +650,8 @@ mod tests {
             ModifiersState { ctrl: true, ..held(false) },
             ModifiersState { alt: true, ..held(false) },
         ] {
-            assert!([KEY_S, KEY_1].iter().all(|code| desktop(&more, *code, true).is_none()));
+            let keys = [KEY_S, KEY_1, KEY_W];
+            assert!(keys.iter().all(|code| desktop(&more, *code, true).is_none()));
         }
     }
 
@@ -631,6 +662,24 @@ mod tests {
         assert_eq!(desktop(&alt, KEY_F4, false), None);
         assert_eq!(desktop(&ModifiersState { shift: true, ..alt }, KEY_F4, true), None);
         assert_eq!(desktop(&ModifiersState::default(), KEY_F4, true), None);
+    }
+
+    #[test]
+    fn alt_with_tab_or_the_key_above_it_switches_and_with_shift_the_other_way() {
+        let held = |shift, ctrl| ModifiersState { alt: true, shift, ctrl, ..Default::default() };
+        for (code, key) in [(KEY_TAB, Key::Switch), (KEY_GRAVE, Key::SwitchApp)] {
+            assert_eq!(desktop(&held(false, false), code, false), Some((key, 1)));
+            assert_eq!(desktop(&held(true, false), code, false), Some((key, -1)));
+            assert_eq!(desktop(&held(false, true), code, false), None);
+            assert_eq!(desktop(&ModifiersState::default(), code, false), None);
+        }
+    }
+
+    #[test]
+    fn super_and_space_alone_looks_through_the_windows() {
+        let held = |shift| ModifiersState { logo: true, shift, ..Default::default() };
+        assert!(looks(&held(false), KEY_SPACE) && !looks(&held(true), KEY_SPACE));
+        assert!(!looks(&held(false), KEY_S) && !looks(&ModifiersState::default(), KEY_SPACE));
     }
 
     #[test]

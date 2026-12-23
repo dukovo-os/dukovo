@@ -17,7 +17,7 @@ use crate::windows::{Framed, elevated};
 
 /// What the line that opens the picker of layouts says, and the picker
 /// over its pictures.
-pub(super) const LAYOUTS: &str = "Put it in a layout";
+pub const LAYOUTS: &str = "Put it in a layout";
 
 /// What the line that opens the menu of desktops says, and that menu to
 /// the screen reader. The menu of screens has its own.
@@ -185,8 +185,8 @@ pub(super) fn desktops(shell: &Shell, framed: &Framed) -> Lines {
     let count = all.row(screen).count();
     let one = |desk: usize| {
         let its = desk == framed.desk();
-        let line = line(&all.name(screen, desk), "", Does::ToDesk(desk), its);
-        // Its own is dimmed and has the dot.
+        // The dot says which it is on: to choose that one changes nothing.
+        let line = line(&all.name(screen, desk), "", Does::ToDesk(desk), false);
         checked(line, if its { Check::One } else { Check::None })
     };
     let more = line("A new desktop", "", Does::ToNewDesk, count >= desks::MOST);

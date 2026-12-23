@@ -101,6 +101,8 @@ pub enum Told {
     Arrived,
     /// They are in their own places, and the view is over.
     Left,
+    /// They are there because fingers took back a view that was to come.
+    TakenBack,
 }
 
 /// A window on its way.
@@ -145,6 +147,8 @@ struct View<W> {
     /// where they were before this way.
     home: bool,
     was_home: bool,
+    /// Whether they do so because fingers took the view back.
+    taken_back: bool,
 }
 
 impl<W: Clone + PartialEq> View<W> {
@@ -159,6 +163,7 @@ impl<W: Clone + PartialEq> View<W> {
             over: true,
             home: true,
             was_home: true,
+            taken_back: false,
         }
     }
 
@@ -200,13 +205,25 @@ impl<W: Clone + PartialEq> View<W> {
         self.ground.turn(ground, share);
         self.others.turn(if home { 1.0 } else { 0.0 }, share);
         (self.was_home, self.home) = (self.home, home);
-        (self.way, self.over) = (way, false);
+        (self.way, self.over, self.taken_back) = (way, false, false);
+    }
+
+    /// Has the windows go to their own places on `way`.
+    fn go_home(&mut self, way: Way, windows: &[Own<W>]) {
+        self.turn(way, true, 1.0, windows, &vec![Goal::Own; windows.len()]);
+        self.front = None;
     }
 
     /// Has the windows go on to where they are to be, or `on` not, back to
-    /// where they were, once fingers let go of them.
+    /// where they were, once fingers let go of them. A view that was to come
+    /// goes, though it was changed on its way.
     fn let_go(&mut self, on: bool, windows: &[Own<W>]) {
         let way = self.way.let_go(on);
+        if !on && !self.home {
+            self.go_home(way, windows);
+            self.taken_back = true;
+            return;
+        }
         let goal = |own: &Own<W>| {
             let came_since = if self.was_home { Goal::Own } else { Goal::Nowhere };
             match self.moving(&own.window) {
@@ -238,7 +255,11 @@ impl<W: Clone + PartialEq> View<W> {
             return None;
         }
         self.over = true;
-        Some(if self.home { Told::Left } else { Told::Arrived })
+        Some(match (self.home, self.taken_back) {
+            (false, _) => Told::Arrived,
+            (true, false) => Told::Left,
+            (true, true) => Told::TakenBack,
+        })
     }
 }
 
@@ -279,8 +300,7 @@ impl<W: Clone + PartialEq> Scenes<W> {
             self.told.push((screen.to_owned(), Told::Left));
             return;
         };
-        view.turn(way, true, 1.0, windows, &vec![Goal::Own; windows.len()]);
-        view.front = None;
+        view.go_home(way, windows);
     }
 
     /// Fingers have hold of the windows, and have them at `share` of the
@@ -335,6 +355,17 @@ impl<W: Clone + PartialEq> Scenes<W> {
     /// Whether the windows of `screen` move.
     pub fn moves(&self, screen: &str) -> bool {
         self.views.get(screen).is_some_and(|view| !view.over)
+    }
+
+    /// Whether `screen` has a view whose windows are not on their way home.
+    pub fn is_open(&self, screen: &str) -> bool {
+        self.views.get(screen).is_some_and(|view| !view.home)
+    }
+
+    /// Whether the windows of `screen` are on their way home because fingers
+    /// took its view back.
+    pub fn is_taken_back(&self, screen: &str) -> bool {
+        self.views.get(screen).is_some_and(|view| view.taken_back)
     }
 
     /// Where the window `own` of `screen` shows, if it does. The screen has a

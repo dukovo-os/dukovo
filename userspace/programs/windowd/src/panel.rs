@@ -11,6 +11,7 @@
 //! ([`window_frame::panel`]).
 
 use smithay::utils::{Logical, Point, Rectangle, Size};
+use window_frame::letters::Letters;
 use window_frame::menu::{self, Check, Icon};
 use window_frame::panel::{self, Entry, Mark, Placed};
 use window_frame::{Theme, Zoom};
@@ -115,6 +116,14 @@ pub struct Panel {
     picture: Picture,
 }
 
+/// How wide the menu of `entries` is: as its longest line, up to a list.
+pub(crate) fn menu_width(theme: &Theme, letters: &dyn Letters, entries: &[Entry<'_>]) -> i32 {
+    let width = menu::width(theme, letters, entries);
+    // Letters are shaped for the screen's pixels, and may be a little
+    // wider there than for the theme's own.
+    (width + width / 32).min(theme.panel.list_width)
+}
+
 impl Panel {
     /// A panel of `rows`, `width` wide, with the row `chosen` chosen,
     /// its top left corner as near to `at` as leaves it whole on
@@ -183,23 +192,27 @@ impl Panel {
         panel
     }
 
+    /// The menu of `rows`, as wide as its longest line, its corner as near
+    /// to `at` as leaves it whole on the screen.
+    pub fn menu(dress: &Dress, rows: Vec<Row>, at: Point<i32, Logical>, on: On) -> Panel {
+        let theme = &dress.theme;
+        let entries: Vec<Entry<'_>> = rows.iter().map(Row::entry).collect();
+        let width = menu_width(theme, &*dress.letters, &entries);
+        Panel::new(dress, width, rows, None, at, on)
+    }
+
     /// The menu of `rows` that a line of another opens: beside the box
     /// `of`, from the height of that line, which lies at `line`
-    /// ([`beside`]), and as wide as its longest line.
+    /// ([`beside`]).
     pub fn beside(
         dress: &Dress,
         rows: Vec<Row>,
         (of, line): (Rectangle<i32, Logical>, Rectangle<i32, Logical>),
         on: On,
     ) -> Panel {
-        let theme = &dress.theme;
-        let entries: Vec<Entry<'_>> = rows.iter().map(Row::entry).collect();
-        let width = menu::width(theme, &*dress.letters, &entries);
-        // Letters are shaped for the screen's pixels, and may be a little
-        // wider there than for the theme's own.
-        let width = (width + width / 32).min(theme.panel.list_width);
-        let mut panel = Panel::new(dress, width, rows, None, line.loc, on);
-        let inset = theme.panel.padding + theme.hairline;
+        let mut panel = Panel::menu(dress, rows, line.loc, on);
+        // Its first line is level with the one that opens it.
+        let inset = panel.placed.entries.first().map_or(0, |first| first.y);
         let line = Rectangle::new(line.loc - Point::from((0, inset)), line.size);
         panel.at = beside(panel.area().size, of, line, on.0);
         panel

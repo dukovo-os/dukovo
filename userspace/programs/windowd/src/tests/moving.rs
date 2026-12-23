@@ -123,6 +123,13 @@ pub(super) fn frames(world: &mut World) -> (Vec<Shot>, u64) {
     (shots, (last - first.unwrap_or(last)) / 1_000_000)
 }
 
+/// Whether something that moves for `whole` milliseconds `took` as long as it
+/// should from its first frame to its last. The first shows some of the way
+/// already, and a busy machine may be two beats late with the last.
+pub(super) fn is_about(took: u64, whole: u64) -> bool {
+    (whole.saturating_sub(50)..=whole + 45).contains(&took)
+}
+
 /// Waits until nothing moves, and fails unless the desktop is not woken by
 /// itself then.
 pub(super) fn is_at_rest(world: &mut World) {

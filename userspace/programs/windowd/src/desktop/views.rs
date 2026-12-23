@@ -39,7 +39,7 @@ where
     fn tell_of_cleared(&mut self, now_ns: u64) -> bool {
         let cleared = self.shell.windows.views.cleared.take_untold();
         if cleared {
-            self.send_key((Key::Desk, 0), self.desktop_takes_keys(now_ns), now_ns);
+            self.send_key((Key::Desk, 0), None, self.desktop_takes_keys(now_ns), now_ns);
         }
         cleared
     }
@@ -105,7 +105,6 @@ where
 }
 
 /// What fingers on a touchpad do with what moves the windows.
-#[allow(dead_code, reason = "the touchpads' gestures drive it with them")]
 impl Shell {
     /// Fingers have the view of the screen named `screen` at `share` of its
     /// present way, of 1.

@@ -9,7 +9,7 @@ use window_frame::{Colour, Rect, Theme, shown_over};
 use window_protocols::shell::state;
 
 use super::desktopd::Desktopd;
-use super::moving::{SIZE, Shot, frames, is_at_rest, own_corner, titled_at};
+use super::moving::{SIZE, Shot, frames, is_about, is_at_rest, own_corner, titled_at};
 use super::{Program, World, framed};
 use crate::screens::BACKGROUND;
 
@@ -166,7 +166,7 @@ fn a_look_fades_in_and_out_in_120_ms() {
             two.desktopd.windows.look_through(&output, on).unwrap();
             two.world.ask(&two.desktopd.program, |client| client.caught_up().unwrap());
             let (shots, took) = frames(&mut two.world);
-            assert!((80..=130).contains(&took) && shots.len() > 3, "{motion} {on} {took}");
+            assert!(is_about(took, 120) && shots.len() > 3, "{motion} {on} {took}");
         }
     }
 }

@@ -503,14 +503,24 @@ impl Manager {
         turned
     }
 
-    /// It is `now_ns`, and the list of windows may have opened, closed
-    /// or moved its selection: the windows it hints are told, as are
-    /// those whose hint is due. Returns whether a program was told.
+    /// It is `now_ns`, and the list of windows, or a switch between them
+    /// without it, may have opened, closed or moved its selection: the
+    /// windows it hints are told, as are those whose hint is due. Returns
+    /// whether a program was told.
     pub fn hint(&mut self, shell: &Shell, now_ns: u64) -> bool {
-        let Hold::List { panel, listed, first, .. } = &self.hold else {
-            return self.hints.closed(shell, None);
+        let selected = match &self.hold {
+            Hold::List { panel, listed, first, .. } => {
+                panel.chosen().and_then(|row| window_of(listed, *first, row))
+            }
+            _ => {
+                let switched = shell.drives.switch.chosen().or(shell.desktopd.keys.shows());
+                // The one that desktopd showed is told no other thing.
+                let Some(window) = switched else {
+                    return self.hints.closed(shell, shell.active());
+                };
+                Some(window)
+            }
         };
-        let selected = panel.chosen().and_then(|row| window_of(listed, *first, row));
         let canceled = self.hints.selecting(shell, selected, now_ns);
         self.hints.tick(shell, now_ns) || canceled
     }
@@ -1290,9 +1300,8 @@ impl Manager {
         let screen_at = anchor.loc.to_f64();
         let Some(screen) = shell.windows.screen_name_at(screen_at) else { return };
         let dress = shell.windows.dress();
-        let name = tips::name(Button::Maximize, shell.windows.shape_of_frame(&window));
-        let picker = Picker::under(dress, name, anchor, shell.windows.on_at(screen_at));
-        let picker = picker.keyed(dress);
+        let on = shell.windows.on_at(screen_at);
+        let picker = Picker::under(dress, window_menu::LAYOUTS, anchor, on).keyed(dress);
         self.hold = Hold::Picker { window, screen, picker, around: None };
         shell.changed.windows = true;
     }
@@ -1429,7 +1438,29 @@ impl Manager {
     /// used before the present one chosen, or for `back` the one used
     /// longest ago.
     fn list(&mut self, shell: &mut Shell, at: Point<f64, Logical>, back: Option<bool>) {
-        let all = shell.windows.listed();
+        let listed: Vec<Window> =
+            shell.windows.listed().iter().map(|framed| framed.window.clone()).collect();
+        let chosen = match back {
+            Some(true) => listed.len().saturating_sub(1),
+            Some(false) => 1.min(listed.len().saturating_sub(1)),
+            None => 0,
+        };
+        self.list_of(shell, at, (listed, chosen), back.is_some());
+    }
+
+    /// Shows the list of the windows `listed`, with the one at `chosen`
+    /// chosen, on the screen the pointer, at `at`, is on. With `held`,
+    /// letting Alt go chooses.
+    pub fn list_of(
+        &mut self,
+        shell: &mut Shell,
+        at: Point<f64, Logical>,
+        (mut listed, chosen): (Vec<Window>, usize),
+        held: bool,
+    ) {
+        listed.retain(|window| shell.windows.framed(window).is_some());
+        let all: Vec<&Framed> =
+            listed.iter().filter_map(|window| shell.windows.framed(window)).collect();
         if all.is_empty() {
             return;
         }
@@ -1441,18 +1472,20 @@ impl Manager {
         }
         let first = rows.len();
         rows.extend(all.iter().map(|framed| row_of(framed)));
-        let listed: Vec<Window> = all.iter().map(|framed| framed.window.clone()).collect();
-        let chosen = match back {
-            Some(true) => listed.len() - 1,
-            Some(false) => 1.min(listed.len() - 1),
-            None => 0,
-        };
+        let chosen = chosen.min(listed.len() - 1);
         let dress = shell.windows.dress();
         let screen = shell.windows.on_at(at);
         let width = dress.theme.panel.list_width;
         let panel = Panel::in_the_middle(dress, width, rows, Some(first + chosen), screen);
-        self.hold = Hold::List { panel, listed, first, held: back.is_some() };
+        self.hold = Hold::List { panel, listed, first, held };
         shell.changed.windows = true;
+    }
+
+    /// `window` was chosen of those that are switched between without the
+    /// list: it shows, with the keyboard.
+    pub fn show(&mut self, shell: &mut Shell, window: &Window) {
+        self.hints.closed(shell, Some(window));
+        shell.go_to(window);
     }
 
     /// The person chose the row `row` of the panel that shows.

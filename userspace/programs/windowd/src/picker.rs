@@ -30,6 +30,9 @@ use crate::windows::zones::{Arrow, Zone};
 /// How many pictures a row of the picker holds.
 const COLUMNS: usize = 3;
 
+/// How far under the top of the work area the snap bar is, in points.
+const UNDER_TOP: i32 = 8;
+
 /// The keys of the keypad's digits from 1 on.
 const KEYPAD: [u16; 9] =
     [KEY_KP1, KEY_KP2, KEY_KP3, KEY_KP4, KEY_KP5, KEY_KP6, KEY_KP7, KEY_KP8, KEY_KP9];
@@ -167,14 +170,14 @@ impl Picker {
         self
     }
 
-    /// The snap bar: the layouts a screen offers in one row, at the top
-    /// in the middle of its work area, whose zoom `screen` is too.
+    /// The snap bar: the layouts a screen offers in one row, a little under
+    /// the top in the middle of its work area, whose zoom `screen` is too.
     pub fn row(dress: &Dress, screen: On) -> Picker {
         let (work, zoom) = screen;
         let layouts = Layout::offered(work.size);
         let columns = layouts.len();
         let mut picker = Picker::new(dress, None, layouts, columns, zoom);
-        picker.at = work.loc + Point::from(((work.size.w - picker.placed.size.0) / 2, 0));
+        picker.at = work.loc + Point::from(((work.size.w - picker.placed.size.0) / 2, UNDER_TOP));
         picker.draw(dress);
         picker
     }
@@ -345,8 +348,8 @@ mod tests {
         let work = Rectangle::new((0, 40).into(), (1920, 1040).into());
         let bar = Picker::row(&Dress::default(), (work, Zoom::ONE));
         let area = bar.area();
-        assert_eq!((area.loc.y, area.size.h), (40, 12 + 48));
+        assert_eq!((area.loc.y, area.size.h), (40 + 8, 12 + 48 + 2 * 3));
         assert_eq!(area.loc.x, (1920 - area.size.w) / 2);
-        assert_eq!(area.size.w, 12 + 5 * 72 + 4 * 10);
+        assert_eq!(area.size.w, 12 + 5 * (72 + 2 * 3) + 4 * 10);
     }
 }

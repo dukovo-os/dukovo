@@ -5,6 +5,7 @@
 //! the kernel's own display layer on the other ([`rig`]), and the
 //! desktop told of each thing as `main` tells it.
 
+mod stage;
 mod acting;
 mod activation;
 mod again;
@@ -94,6 +95,7 @@ use window_test::{Client, Heard};
 use crate::clients::{Kind, Serves, Who};
 use crate::desktop::Desktop;
 use crate::keys::Chord;
+use crate::panel::menu_width;
 use crate::screens::BACKGROUND;
 use crate::settings::{Looks, Settings};
 use rig::{FakeCard, FakeKernel, Showed, Wire};
@@ -146,6 +148,11 @@ struct World {
     card: Rc<FakeCard>,
     /// The programs that did something here, for [`World::all_pong`].
     asked: Vec<Weak<Sender<Job>>>,
+}
+
+/// How wide the menu of `entries` is as built.
+fn wide(entries: &[Entry<'_>]) -> i32 {
+    menu_width(&Theme::basic(), &Fixed::new(), entries)
 }
 
 impl World {
@@ -460,6 +467,12 @@ impl World {
         let canvas = &mut Canvas::over(all, &mut drawn);
         window_frame::panel::draw(&theme, &Fixed::new(), width, entries, chosen, canvas);
         self.shows_drawn((all, &drawn), corner, &[], false);
+    }
+
+    /// Fails unless the first screen shows the menu of `entries`, as
+    /// [`World::shows_panel`] does.
+    fn shows_menu(&mut self, entries: &[Entry<'_>], chosen: Option<usize>, corner: (i32, i32)) {
+        self.shows_panel(wide(entries), entries, chosen, corner);
     }
 
     /// Moves the pointer to the middle of the pixel (`x`, `y`) of the

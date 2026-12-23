@@ -13,7 +13,9 @@
 //! when it has to: while the session is locked or has not the machine's
 //! screens, as for a prompt that takes them, and when desktopd hangs or is
 //! gone. desktopd is told `closed` then, and what it asks of that scene
-//! afterwards is passed over.
+//! afterwards is passed over. So it is where fingers on a touchpad took a
+//! view back that they had begun: desktopd did not ask for that, and has its
+//! panels go for it.
 
 use std::os::fd::OwnedFd;
 use std::sync::Arc;
@@ -39,6 +41,7 @@ const FURTHEST: i32 = 1 << 20;
 struct Scene {
     object: ObjectId,
     screen: Output,
+    kind: SceneKind,
     /// What the next commit has it be.
     asked: Asked<Window>,
     /// Whether the windows left it: it is over unless desktopd commits it
@@ -91,9 +94,9 @@ pub fn get(
     screen: Option<Output>,
     kind: u32,
 ) -> Result<Arc<dyn ObjectData<Shell>>, Fault> {
-    if SceneKind::of(kind).is_none() {
+    let Some(kind) = SceneKind::of(kind) else {
         return Err(Fault(manager::BAD_SCENE, c"there is no such kind of scene"));
-    }
+    };
     let desktopd = &mut shell.desktopd;
     let its = desktopd.is_its(&object);
     let Some(screen) = screen.filter(|_| its) else {
@@ -105,7 +108,7 @@ pub fn get(
         return Err(Fault(manager::BAD_SCENE, c"the screen has a scene already"));
     }
     scenes.retain(|scene| scene.screen != screen);
-    scenes.push(Scene { object, screen, asked: Asked::default(), left: false });
+    scenes.push(Scene { object, screen, kind, asked: Asked::default(), left: false });
     Ok(Arc::new(OfScene))
 }
 
@@ -233,14 +236,53 @@ impl Shell {
     /// or in their own places. Returns whether any has.
     pub fn tell_scenes(&mut self) -> bool {
         let told = self.windows.views.scenes.take_told();
+        let scenes = &mut self.desktopd.scenes.scenes;
         for (screen, what) in &told {
-            let its = |scene: &&mut Scene| scene.screen.name() == *screen;
-            let Some(scene) = self.desktopd.scenes.scenes.iter_mut().find(its) else { continue };
-            scene.left = *what == Told::Left;
-            let event = if scene.left { scene::LEFT } else { scene::ARRIVED };
-            send(&self.desktopd.display, &scene.object, event, []);
+            let its = |scene: &Scene| scene.screen.name() == *screen;
+            let Some(at) = scenes.iter().position(its) else { continue };
+            scenes[at].left = *what != Told::Arrived;
+            let event = match what {
+                Told::Arrived => scene::ARRIVED,
+                Told::Left => scene::LEFT,
+                Told::TakenBack => scene::CLOSED,
+            };
+            send(&self.desktopd.display, &scenes[at].object, event, []);
+            if *what == Told::TakenBack {
+                scenes.remove(at);
+            }
         }
         !told.is_empty()
+    }
+
+    /// The kind of the view that is open, on whichever screen: its windows
+    /// are where desktopd has them, or on their way there.
+    pub fn open_view(&self) -> Option<SceneKind> {
+        let views = &self.windows.views.scenes;
+        let open = |scene: &&Scene| views.is_open(&scene.screen.name());
+        self.desktopd.scenes.scenes.iter().find(open).map(|scene| scene.kind)
+    }
+
+    /// The names of the screens on which the windows of a view of `kind` are
+    /// on their way: there if it `comes`, or else home.
+    pub fn views_on_their_way(&self, kind: SceneKind, comes: bool) -> Vec<String> {
+        let views = &self.windows.views.scenes;
+        let of_kind = self.desktopd.scenes.scenes.iter().filter(|scene| scene.kind == kind);
+        let mut screens: Vec<String> = of_kind.map(|scene| scene.screen.name()).collect();
+        screens.retain(|screen| views.moves(screen) && views.is_open(screen) == comes);
+        screens
+    }
+
+    /// The person asks for a view: one that fingers took back is over at
+    /// once, so that desktopd does not take the key for one that closes it.
+    pub fn end_taken_back(&mut self) {
+        let views = &self.windows.views.scenes;
+        let back = |scene: &mut Scene| views.is_taken_back(&scene.screen.name());
+        let over: Vec<Scene> = self.desktopd.scenes.scenes.extract_if(.., back).collect();
+        for Scene { object, screen, .. } in over {
+            send(&self.desktopd.display, &object, scene::CLOSED, []);
+            self.windows.end_views_on(&screen.name());
+            self.changed.windows = true;
+        }
     }
 }
 

@@ -470,6 +470,20 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
       before one `done`.
     </description>
 
+    <enum name="layout">
+      <description summary="places that windows are laid into"/>
+      <entry name="none" value="0" summary="the places they had"/>
+      <entry name="halves" value="1" summary="two halves"/>
+      <entry name="two_thirds" value="2"
+             summary="two thirds and one third"/>
+      <entry name="columns" value="3" summary="three columns"/>
+      <entry name="quarters" value="4" summary="four quarters"/>
+      <entry name="stacked" value="5"
+             summary="one large, and two over each other beside it"/>
+      <entry name="middle" value="6"
+             summary="a quarter, a half and a quarter"/>
+    </enum>
+
     <request name="destroy" type="destructor">
       <description summary="be told of no more windows">
         The objects of the windows stay until they are destroyed, and
@@ -489,7 +503,9 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
     <request name="show_desktop">
       <description summary="go to a desktop of a screen">
-        Passed over without a person's serial.
+        Passed over without a person's serial, but for a step of the wheel
+        over a surface of the desktop's: that has no serial, and lets one
+        such request in the second after it, whatever serial this names.
       </description>
       <arg name="output" type="object" interface="wl_output"/>
       <arg name="desktop" type="uint"/>
@@ -535,13 +551,14 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
     <request name="arrange">
       <description summary="lay the windows side by side, or put them back">
-        With 1, the windows that show on the screen go into the places of
-        a layout that suits it, the last used first, and those there is
-        no place for stay beneath. With 0 they get back the places they
-        had, as long as `arranged` says that they can.
+        The windows that show on the screen go into the places of the
+        layout, the last used first, and those there is no place for stay
+        beneath. With `none` those that still lie so get back the places
+        they had before the first of the layouts; `arranged` says whether
+        all of them do.
       </description>
       <arg name="output" type="object" interface="wl_output"/>
-      <arg name="arranged" type="uint"/>
+      <arg name="layout" type="uint" enum="layout"/>
     </request>
 
     <request name="show_group">
@@ -582,12 +599,14 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
     </event>
 
     <event name="arranged">
-      <description summary="whether the windows can be put back">
+      <description summary="how the windows can be laid, and put back">
         With 1 the windows of the screen lie as `arrange` laid them, and
-        it can put them back.
+        it can put them back. `layouts` holds those that suit the screen:
+        for each the bit whose number is the layout's.
       </description>
       <arg name="output" type="object" interface="wl_output"/>
       <arg name="arranged" type="uint"/>
+      <arg name="layouts" type="uint"/>
     </event>
 
     <event name="done">
@@ -848,15 +867,16 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
     <event name="left">
       <description summary="the windows are in their places">
-        After `leave`, or because the fingers went back. The desktop
-        destroys the object.
+        After `leave`. The desktop destroys the object.
       </description>
     </event>
 
     <event name="closed">
       <description summary="the scene is over">
-        Its screen is gone, or the window server had to show the windows
-        themselves. The desktop destroys the object.
+        Its screen is gone, the fingers that the windows followed took them
+        back, or the window server had to show the windows themselves. The
+        desktop takes the view that the scene is of for closed, and
+        destroys the object.
       </description>
     </event>
   </interface>
@@ -882,7 +902,8 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
       <entry name="leave" value="6"
              summary="Alt+F4 while no window has the keyboard"/>
       <entry name="switch" value="7"
-             summary="the windows in the order they were used: Alt+Tab"/>
+             summary="the windows in the order they were used: Alt+Tab, or
+                      three fingers sideways"/>
       <entry name="switch_app" value="8"
              summary="those of the app of the window the person works in:
                       Alt and the key above Tab"/>
@@ -907,6 +928,12 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
         Meanwhile every other key goes to the surface that takes the
         keyboard for the serial of `held`. A shorter press is the window
         server's to answer, and the desktop does not hear of it.
+
+        Once that surface has the keyboard, `held` may come again with
+        another number: fingers that go sideways chose on, and the choice
+        is so many steps from the present window. A key that is let go
+        before the surface has the keyboard ends with `canceled`: the
+        window server has shown the window that the keys chose.
       </description>
       <entry name="pressed" value="0" summary="it was pressed"/>
       <entry name="held" value="1" summary="it is held to choose"/>

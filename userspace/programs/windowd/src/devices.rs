@@ -304,6 +304,12 @@ impl Pad {
                 Act::Swipe { fingers, toward, phase } => {
                     desktop.swiped(time_ns, fingers, toward, phase);
                 }
+                Act::SwipeMoved { fingers, toward, share } => {
+                    desktop.swipe_moved(time_ns, fingers, toward, share);
+                }
+                Act::SwipeEnded { share, speed, .. } => {
+                    desktop.swipe_ended(time_ns, share, speed);
+                }
             }
         }
     }

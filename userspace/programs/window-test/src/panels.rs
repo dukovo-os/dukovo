@@ -137,6 +137,17 @@ impl Client {
         self.caught_up()
     }
 
+    /// desktopd's manager, which is bound if it was not: what the test
+    /// makes of it is the same desktopd's as the panels are.
+    ///
+    /// # Errors
+    ///
+    /// As [`Client::be_the_desktop`].
+    pub fn desktop(&mut self) -> Outcome<&Shell> {
+        self.be_the_desktop()?;
+        self.desk()
+    }
+
     /// desktopd's manager, once it is bound.
     fn desk(&self) -> Outcome<&Shell> {
         self.desk.desk.as_deref().ok_or_else(|| "the desktop's manager is not bound".into())

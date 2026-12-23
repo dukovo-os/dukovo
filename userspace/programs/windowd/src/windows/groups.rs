@@ -194,7 +194,6 @@ impl<W: Clone + PartialEq> Groups<W> {
 
 impl Windows {
     /// The number of the group of windows `window` is in, 0 for none.
-    #[allow(dead_code, reason = "the shell's protocol tells it of each window")]
     pub fn group_of(&self, window: &Window) -> u32 {
         self.groups.number(window)
     }
@@ -263,7 +262,6 @@ impl Shell {
     /// Shows all windows of the group `group`, minimized ones too, over
     /// the others in the order they were last used, and gives the last
     /// used the keyboard.
-    #[allow(dead_code, reason = "the shell's protocol asks for it")]
     pub fn show_group(&mut self, group: u32) {
         let members = self.windows.group_members(group);
         let Some(last) = members.last() else { return };

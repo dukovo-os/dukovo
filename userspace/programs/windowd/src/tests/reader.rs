@@ -554,7 +554,7 @@ fn the_list_of_windows_and_the_window_menu_are_read_as_the_desktop_s_own() {
     }
     says_of_own(&mut own, world.reader_told(&reader));
     world.tap(KEY_RIGHT);
-    assert_eq!(says_of_own(&mut own, world.reader_told(&reader)), ["A new desktop, 2 of 2"]);
+    assert_eq!(says_of_own(&mut own, world.reader_told(&reader)), ["Desktop 1, 1 of 2, checked"]);
     world.tap(KEY_LEFT);
     assert_eq!(
         says_of_own(&mut own, world.reader_told(&reader)),

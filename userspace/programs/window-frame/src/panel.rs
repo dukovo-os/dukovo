@@ -163,6 +163,9 @@ pub(crate) fn boxed_beside(theme: &Theme, around: Rect, canvas: &mut Canvas<'_>)
 
 /// Places `entries` in a panel `width` wide.
 pub fn place(theme: &Theme, width: i32, entries: &[Entry<'_>]) -> Placed {
+    if menu::is(entries) {
+        return menu::place(theme, width, entries);
+    }
     let panel = &theme.panel;
     // The line around the panel is a hairline.
     let edge = theme.hairline + panel.padding;
@@ -171,6 +174,7 @@ pub fn place(theme: &Theme, width: i32, entries: &[Entry<'_>]) -> Placed {
         .iter()
         .map(|entry| {
             let rows = match entry {
+                // A panel with a choice is a menu, which is placed above.
                 Entry::Line { .. } | Entry::Choice(_) | Entry::Says(_) => panel.row,
                 // Two lines of words, with less room between them than
                 // two entries have.

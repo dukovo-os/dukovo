@@ -17,6 +17,7 @@ use super::{Desktop, ms};
 use crate::constraints::{Held, Kind};
 use crate::copies::sources::Sources;
 use crate::copies::{Asked, Of};
+use crate::keys;
 use crate::link::Link;
 use crate::reader;
 use crate::scene::desk::at_rest;
@@ -71,8 +72,40 @@ where
 
     /// Gives the keys that were held to the program that has the keyboard,
     /// in their order, each with the modifiers that were down with it.
-    fn give_held(&mut self) {
+    pub(super) fn give_held(&mut self) {
         let keys = self.shell.take_held();
+        self.give_all(keys);
+    }
+
+    /// The keys that were held for the panel of a switch are nobody's. The
+    /// program that has the keyboard hears of the modifiers among them, and
+    /// of the release of what it was told went down.
+    pub(super) fn drop_held(&mut self) {
+        let mut keys = self.shell.take_held();
+        let mut down: Vec<u16> = Vec::new();
+        keys.retain(|key| {
+            let was = down.iter().position(|code| *code == key.code);
+            match (keys::modifier(key.code), key.pressed, was) {
+                (true, ..) | (false, false, None) => true,
+                (false, true, None) => {
+                    down.push(key.code);
+                    false
+                }
+                (false, true, Some(_)) => false,
+                (false, false, Some(at)) => {
+                    down.swap_remove(at);
+                    false
+                }
+            }
+        });
+        self.give_all(keys);
+        // Those that are down still go up unheard as well.
+        self.kept.extend(down);
+    }
+
+    /// Gives `keys` to the program that has the keyboard, as
+    /// [`Desktop::give_held`] does.
+    fn give_all(&mut self, keys: Vec<Key>) {
         let Some(keyboard) = self.shell.seat.get_keyboard() else { return };
         // What the program was told as it was given the keyboard.
         let mut told = keyboard.modifier_state();

@@ -4,22 +4,23 @@
 //! The box over a window whose program does not answer: the person waits,
 //! or ends the program.
 //!
-//! It has a title bar with a warning triangle, the window's name and a
-//! close button; under it a larger triangle beside what the person can do
-//! and how long the program has not answered; and its buttons at the lower
-//! right. The colors are those of the cards that ask the person
-//! ([`crate::consent`]), and its fill lets nothing through.
+//! It looks as a window does, with a warning triangle for its icon and a
+//! close button alone; in it a larger triangle beside what the person can do
+//! and how long the program has not answered; and its buttons in a band at
+//! the bottom. The colors of the frame are the theme's for the window a
+//! person works in, those within it are of the cards that ask the person
+//! ([`crate::consent`]), and nothing shows through it.
 //!
 //! [`place`] says how large the box is and where each part that can be
 //! pressed lies, from the box's own top left corner; [`draw`] draws it.
 //! What a press does is windowd's to know.
 
-use crate::canvas::{Canvas, Rect, all_round};
+use crate::canvas::{Canvas, Rect};
 use crate::consent::flow::{self, Line, Piece};
-use crate::consent::{self, Icon, Set, button_rows, draw_button, fill_at, focus_ring, radius_of};
-use crate::draw::{CLOSE, mark};
-use crate::letters::{Face, Letters, fitted, middle, words};
-use crate::panel::{cast, with_shadow};
+use crate::consent::{self, Icon, Set, draw_button, focus_ring};
+use crate::draw::{Lit as LitButtons, Look, own_frame, title_before_close};
+use crate::layout::{self, Bar, Layout, Shape};
+use crate::letters::{Letters, fitted};
 use crate::theme::Theme;
 
 pub use crate::consent::Button;
@@ -27,27 +28,32 @@ pub use crate::consent::Button;
 /// What the title says after the window's name.
 const SAID: &str = " is not answering";
 
-/// The size of the theme's body text, in tenths of a point, for which the
-/// lengths here are given: they grow with the text.
-const BODY: i32 = 135;
+/// The box's width, in points as all lengths here: they grow with the text.
+const WIDTH: i32 = 418;
 
-/// The box's width in points.
-const WIDTH: i32 = 326;
+/// The least height of what is over the buttons' band.
+const LEAST: i32 = 89;
 
-/// The height of the title bar, and the side of the triangle in it.
-const BAR: i32 = 34;
-const SMALL: i32 = 18;
+/// Where the triangle is in the content, and its side.
+const SIGN: (i32, i32) = (20, 18);
+const SIDE: i32 = 30;
 
-/// The side of the triangle beside the words.
-const LARGE: i32 = 32;
+/// Where the words begin in the content, and the room right of them and
+/// under them.
+const WORDS: (i32, i32) = (64, 16);
+const ROOM: i32 = 20;
 
-/// The room between the box's edge and its parts, and between a triangle
-/// and the words after it.
-const ROOM: i32 = 14;
-const AFTER: i32 = 12;
+/// The room between what the person can do and the quiet line.
+const BETWEEN: i32 = 4;
 
-/// The width and the height of the close button.
-const CROSS: (i32, i32) = (32, 22);
+/// The least width of a button, its height, and the room beside its words.
+const BUTTON: (i32, i32) = (72, 23);
+const ASIDE: i32 = 13;
+
+/// The room between two buttons, right of the last, and over and under them.
+const GAP: i32 = 7;
+const RIGHT: i32 = 14;
+const OVER: i32 = 9;
 
 /// What the box says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,6 +98,10 @@ pub struct Placed {
     pub close: Rect,
     /// The buttons, in their order.
     pub buttons: Vec<Rect>,
+    /// Its frame.
+    frame: Layout,
+    /// The band its buttons are in.
+    band: Rect,
 }
 
 impl Placed {
@@ -113,27 +123,17 @@ impl Placed {
 
     /// Every pixel of the box, with the line outside it and its shadow: the
     /// rectangle of a canvas it shows whole in.
-    pub fn bounds(&self, theme: &Theme) -> Rect {
-        let line = theme.hairline;
-        let around = Rect::new(0, 0, self.size.0, self.size.1).grown(line);
-        with_shadow(theme, around, theme.banner.shadow_rows.max(line) - line)
+    pub fn bounds(&self) -> Rect {
+        self.frame.bounds()
     }
 }
 
-/// `points` of the box, as large as the theme's text is.
-fn long(theme: &Theme, points: i32) -> i32 {
-    (points * theme.text.body + BODY / 2) / BODY
-}
-
-/// The lines of both texts of the box.
-fn lines(set: Set<'_>, said: &Said<'_>) -> [Vec<Line>; 2] {
-    let theme = set.theme;
-    let from = long(theme, ROOM) + long(theme, LARGE) + long(theme, AFTER);
-    let room = long(theme, WIDTH) - from - long(theme, ROOM);
+/// The lines of both texts of the box, in `room` columns.
+fn lines(set: Set<'_>, room: i32, said: &Said<'_>) -> [Vec<Line>; 2] {
     let of = |text, face, color| {
         flow::wrapped(set.letters, room, &[Piece { text, face, color, underline: false }])
     };
-    let colors = theme.consent;
+    let colors = set.theme.consent;
     [of(said.what, set.body(), colors.text), of(said.since, set.small(), colors.muted)]
 }
 
@@ -141,54 +141,61 @@ fn lines(set: Set<'_>, said: &Said<'_>) -> [Vec<Line>; 2] {
 /// where its parts lie.
 pub fn place(theme: &Theme, letters: &dyn Letters, said: &Said<'_>) -> Placed {
     let set = Set { theme, letters };
-    let long = |points| long(theme, points);
-    let (width, room, bar) = (long(WIDTH), long(ROOM), long(BAR));
-    let rows = lines(set, said).map(|lines| lines.iter().map(|line| line.rows).sum::<i32>());
-    let from = room + long(LARGE) + long(AFTER);
-    let across = width - from - room;
-    let what = Rect::new(from, bar + room, across, rows[0]);
-    let since = Rect::new(from, what.bottom() + long(6), across, rows[1]);
-    let below = since.bottom().max(bar + room + long(LARGE)) + room;
-    let (mut buttons, high) = button_rows(set, width, room, said.buttons);
-    buttons.iter_mut().for_each(|rect| rect.y += below);
-    let cross = (long(CROSS.0), long(CROSS.1));
-    let close = Rect::new(width - long(6) - cross.0, (bar - cross.1) / 2, cross.0, cross.1);
-    Placed { size: (width, below + high + room), words: [what, since], close, buttons }
+    let long = |points| theme.points(points);
+    let width = long(WIDTH) - 2 * theme.border;
+    let room = width - long(WORDS.0) - long(ROOM);
+    let rows = lines(set, room, said).map(|lines| lines.iter().map(|line| line.rows).sum());
+    let what = Rect::new(long(WORDS.0), long(WORDS.1), room, rows[0]);
+    let since = Rect::new(what.x, what.bottom() + long(BETWEEN), room, rows[1]);
+    let above = long(LEAST).max(since.bottom() + long(WORDS.1));
+
+    let face = set.body();
+    let high = long(BUTTON.1).max(letters.rows(face));
+    let top = above + theme.hairline + long(OVER);
+    let mut right = width - long(RIGHT);
+    let mut buttons: Vec<Rect> = Vec::new();
+    for button in said.buttons.iter().rev() {
+        let wide = (letters.width(face, button.words) + 2 * long(ASIDE)).max(long(BUTTON.0));
+        buttons.insert(0, Rect::new(right - wide, top, wide, high));
+        right -= wide + long(GAP);
+    }
+
+    let height = top + high + long(OVER);
+    let frame = Layout::of(theme, (width, height), Shape::Normal, Bar::Full, None);
+    let content = frame.content;
+    let within = |rect: Rect| rect.moved(content.x, content.y);
+    Placed {
+        size: (frame.frame.w, frame.frame.h),
+        words: [what, since].map(within),
+        close: frame.button(layout::Button::Close),
+        buttons: buttons.into_iter().map(within).collect(),
+        band: within(Rect::new(0, above, width, height - above)),
+        frame,
+    }
 }
 
-/// Draws the title bar: the triangle, the name, which is cut before the
-/// words after it are, and the close button.
-fn draw_bar(set: Set<'_>, said: &Said<'_>, placed: &Placed, hot: bool, canvas: &mut Canvas<'_>) {
-    let theme = set.theme;
-    let (colors, line) = (theme.consent, theme.hairline);
-    let (bar, frame) = (long(theme, BAR), set.frame(1));
-    let corner = radius_of(theme) - frame;
-    let strip = Rect::new(frame, frame, placed.size.0 - 2 * frame, bar - frame);
-    canvas.round(strip, [corner, corner, 0, 0], |_| colors.area);
-    canvas.fill(Rect::new(strip.x, bar - line, strip.w, line), colors.area_border);
-    let side = long(theme, SMALL);
-    let sign = Rect::new(long(theme, ROOM), (bar - side) / 2, side, side);
-    consent::icons::draw(canvas, theme, Icon::Warning, sign);
-
-    let face = Face::of(theme.text.body, 700);
-    let from = sign.right() + long(theme, 8);
-    let room = placed.close.x - long(theme, 6) - from;
-    let after = set.letters.width(face, SAID);
-    let name = fitted(set.letters, face, room - after, said.name).unwrap_or_default();
+/// Draws the box's frame: the triangle, the title, whose name is cut before
+/// the words after it are, and the close button.
+fn draw_frame(set: Set<'_>, said: &Said<'_>, placed: &Placed, hot: bool, canvas: &mut Canvas<'_>) {
+    let (theme, letters) = (set.theme, set.letters);
+    let face = theme.text.title_face();
+    let room = title_before_close(theme, &placed.frame).w - letters.width(face, SAID);
+    let name = fitted(letters, face, room, said.name).unwrap_or_default();
     let title = format!("{name}{SAID}");
-    let at = (from, middle(set.letters, face, 0, bar));
-    words(canvas, set.letters, at, room, face, title.trim_start(), colors.text, None);
-
-    let close = placed.close;
-    if hot {
-        canvas.round(close, all_round(3 * line), |_| colors.hover_border);
-        canvas.round(close.grown(-line), all_round(2 * line), |y| {
-            colors.hover[((y - close.y) * 4 / close.h.max(1)).clamp(0, 3) as usize]
-        });
-    }
-    let side = theme.mark_side;
-    let at = (close.x + (close.w - side) / 2, close.y + (close.h - side) / 2);
-    mark(canvas, theme, (at.0 as f32, at.1 as f32), &CLOSE, colors.text);
+    let look = Look {
+        title: title.trim_start(),
+        acting: None,
+        active: true,
+        elevated: false,
+        edited: false,
+        kept: false,
+        lit: LitButtons::on(hot.then_some(layout::Button::Close)),
+        pressed: None,
+    };
+    let sign = |canvas: &mut Canvas<'_>, at| {
+        consent::icons::draw(canvas, theme, Icon::Warning, at);
+    };
+    own_frame(theme, letters, &placed.frame, &look, sign, canvas);
 }
 
 /// Draws the box of `said` as [`place`] places it, with what `lit` names
@@ -204,25 +211,17 @@ pub fn draw(
 ) {
     let set = Set { theme, letters };
     let placed = place(theme, letters, said);
-    let (colors, line, frame) = (theme.consent, theme.hairline, set.frame(1));
-    let around = Rect::new(0, 0, placed.size.0, placed.size.1);
-    let radius = radius_of(theme);
-    canvas.clear();
-    let border = if colors.contrast { colors.text } else { colors.control };
-    if !colors.contrast {
-        let shadow = (theme.banner.shadow_rows, theme.banner.shadow);
-        cast(theme, around.grown(line), radius + line, shadow, canvas);
-        canvas.round(around.grown(line), all_round(radius + line), |_| colors.border);
-    }
-    canvas.round(around, all_round(radius), |_| border);
-    canvas.round(around.grown(-frame), all_round(radius - frame), |y| {
-        if colors.contrast { colors.background } else { fill_at(theme, around, y) }
-    });
-    draw_bar(set, said, &placed, lit.hot == Some(Spot::Close), canvas);
-    let side = long(theme, LARGE);
-    let sign = Rect::new(long(theme, ROOM), placed.words[0].y, side, side);
+    let (colors, line) = (theme.consent, theme.hairline);
+    draw_frame(set, said, &placed, lit.hot == Some(Spot::Close), canvas);
+
+    let (content, band) = (placed.frame.content, placed.band);
+    canvas.fill(content, colors.background);
+    canvas.fill(band, colors.area);
+    canvas.fill(Rect::new(band.x, band.y, band.w, line), colors.area_border);
+    let (x, y, side) = (theme.points(SIGN.0), theme.points(SIGN.1), theme.points(SIDE));
+    let sign = Rect::new(content.x + x, content.y + y, side, side);
     consent::icons::draw(canvas, theme, Icon::Warning, sign);
-    for (rect, lines) in placed.words.iter().zip(lines(set, said)) {
+    for (rect, lines) in placed.words.iter().zip(lines(set, placed.words[0].w, said)) {
         let mut y = rect.y;
         for shown in &lines {
             for run in &shown.runs {
@@ -259,29 +258,29 @@ mod tests {
 
     fn drawn(theme: &Theme, said: &Said<'_>, lit: Lit) -> (Rect, Vec<u8>) {
         let letters = &Fixed::new();
-        let rect = place(theme, letters, said).bounds(theme);
+        let rect = place(theme, letters, said).bounds();
         let mut pixels = vec![0x55; Canvas::bytes_of(&rect)];
         draw(theme, letters, said, lit, &mut Canvas::over(rect, &mut pixels));
         (rect, pixels)
     }
 
     #[test]
-    fn the_box_is_326_wide_with_its_buttons_at_the_lower_right() {
+    fn the_box_is_418_wide_with_its_buttons_at_the_lower_right() {
         let theme = Theme::basic();
         let placed = place(&theme, &Fixed::new(), &SAID);
-        assert_eq!(placed.size.0, 326);
+        assert_eq!(placed.size.0, 418);
         let [wait, end] = placed.buttons[..] else { panic!("{placed:?}") };
         assert!(wait.right() < end.x && wait.y == end.y, "{placed:?}");
-        assert_eq!(end.right(), 326 - ROOM);
-        assert_eq!(end.bottom(), placed.size.1 - ROOM);
-        assert!(placed.words[1].bottom() < wait.y);
+        assert_eq!(end.right(), 418 - theme.border - RIGHT);
+        assert_eq!(end.bottom(), placed.size.1 - theme.border - OVER);
+        assert!(placed.words[1].bottom() < placed.band.y && placed.band.y < wait.y);
         // Everything that can be pressed is found where it lies, and
         // nothing is beside it.
         for spot in [Spot::Close, Spot::Button(0), Spot::Button(1)] {
             let rect = placed.rect_of(spot).unwrap();
             assert_eq!(placed.spot_at(rect.x + rect.w / 2, rect.y + rect.h / 2), Some(spot));
         }
-        assert_eq!(placed.spot_at(ROOM, BAR / 2), None);
+        assert_eq!(placed.spot_at(ROOM, theme.bar / 2), None);
         assert_eq!(placed.rect_of(Spot::Button(2)), None);
     }
 
@@ -289,7 +288,7 @@ mod tests {
     fn the_box_grows_with_the_text() {
         let sized = Theme::basic().sized(Size::Largest);
         let placed = place(&sized, &Fixed::new(), &SAID);
-        assert!((540..=545).contains(&placed.size.0), "{placed:?}");
+        assert!((694..=700).contains(&placed.size.0), "{placed:?}");
         assert!(placed.buttons.iter().all(|rect| rect.right() < placed.size.0));
     }
 

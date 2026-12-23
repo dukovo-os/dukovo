@@ -34,8 +34,8 @@ use smithay::reexports::wayland_server::Resource;
 use smithay::utils::{Logical, Point, Rectangle};
 use smithay::wayland::seat::WaylandFocus;
 use sysapi::process;
+use window_frame::Zoom;
 use window_frame::stuck::{self as drawn, Button, Lit, Placed, Said, Spot};
-use window_frame::{Rect, Zoom};
 
 use crate::clients::Peer;
 use crate::look::Dress;
@@ -144,6 +144,14 @@ fn since(passed_ns: u64) -> String {
     }
 }
 
+/// What the box says of the program of the window `name`, which is
+/// `elevated` or not and has not answered `since`.
+fn said_of<'a>(name: &'a str, elevated: bool, since: &'a str) -> Said<'a> {
+    let (what, buttons) =
+        if elevated { (ELEVATED, &BUTTONS[..=WAIT]) } else { (WHAT, &BUTTONS[..]) };
+    Said { name, what, since, buttons }
+}
+
 /// The box on the desktop.
 #[derive(Debug)]
 pub struct Sheet {
@@ -176,32 +184,29 @@ impl Sheet {
         passed_ns: u64,
     ) -> Sheet {
         let name = if name.is_empty() { UNTITLED } else { name };
+        let since = since(passed_ns);
+        let placed = drawn::place(&dress.theme, &*dress.letters, &said_of(name, elevated, &since));
+        let within =
+            |at: i32, size: i32, from: i32, room: i32| at.min(from + room - size).max(from);
+        let size = placed.size;
+        let half = Point::from((size.0 / 2, size.1 / 2));
+        let middle = frame.loc + frame.size.downscale(2).to_point() - half;
+        let at = Point::from((
+            within(middle.x, size.0, screen.loc.x, screen.size.w),
+            within(middle.y, size.1, screen.loc.y, screen.size.h),
+        ));
         let mut sheet = Sheet {
             window,
             name: name.to_owned(),
             elevated,
-            since: since(passed_ns),
+            since,
             due_ns: 0,
-            at: frame.loc,
-            placed: Placed {
-                size: (0, 0),
-                words: [Rect::default(); 2],
-                close: Rect::default(),
-                buttons: Vec::new(),
-            },
+            at,
+            placed,
             zoom,
             lit: Lit { hot: None, keyed: Some(Spot::Button(WAIT)) },
             picture: Picture::default(),
         };
-        sheet.placed = drawn::place(&dress.theme, &*dress.letters, &sheet.said());
-        let size = sheet.placed.size;
-        let within =
-            |at: i32, size: i32, from: i32, room: i32| at.min(from + room - size).max(from);
-        let middle = frame.loc + (frame.size - size.into()).downscale(2).to_point();
-        sheet.at = Point::from((
-            within(middle.x, size.0, screen.loc.x, screen.size.w),
-            within(middle.y, size.1, screen.loc.y, screen.size.h),
-        ));
         sheet.draw(dress);
         sheet
     }
@@ -212,16 +217,14 @@ impl Sheet {
     }
 
     fn said(&self) -> Said<'_> {
-        let (what, buttons) =
-            if self.elevated { (ELEVATED, &BUTTONS[..=WAIT]) } else { (WHAT, &BUTTONS[..]) };
-        Said { name: &self.name, what, since: &self.since, buttons }
+        said_of(&self.name, self.elevated, &self.since)
     }
 
     fn draw(&mut self, dress: &Dress) {
         let (theme, letters) = (dress.theme.zoomed(self.zoom), &*dress.letters);
         let mut picture = core::mem::take(&mut self.picture);
         let said = self.said();
-        let all = drawn::place(&theme, letters, &said).bounds(&theme);
+        let all = drawn::place(&theme, letters, &said).bounds();
         picture.draw(self.zoom, all, |canvas| {
             drawn::draw(&theme, letters, &said, self.lit, canvas);
         });

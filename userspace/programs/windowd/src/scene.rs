@@ -565,6 +565,7 @@ impl Scene<'_> {
         }
         if let Some(output) = output {
             self.panels.pieces(renderer, Layer::Top, (output, onto), &mut pieces)?;
+            self.panels.lifted_pieces(renderer, (output, onto), &mut pieces);
             self.pieces_under(renderer, Layer::Top, (output, screen), onto, &mut pieces)?;
         }
         Ok(pieces)

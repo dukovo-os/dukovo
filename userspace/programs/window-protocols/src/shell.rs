@@ -177,7 +177,7 @@ pub static WINDOWS: Interface = Interface {
     events: &[
         about("window", &[NewId], Some(&WINDOW), &[]),
         about("desktops", &[Object(AllowNull::No), Array, Uint], None, &[&WL_OUTPUT]),
-        about("arranged", &[Object(AllowNull::No), Uint], None, &[&WL_OUTPUT]),
+        about("arranged", &[Object(AllowNull::No), Uint, Uint], None, &[&WL_OUTPUT]),
         message("done", &[]),
     ],
     c_ptr: None,
@@ -342,7 +342,7 @@ pub mod windows {
     pub const MOVE_DESKTOP: u16 = 5;
     /// The request `name_desktop`: output, desktop, name.
     pub const NAME_DESKTOP: u16 = 6;
-    /// The request `arrange`: output, arranged.
+    /// The request `arrange`: output, layout.
     pub const ARRANGE: u16 = 7;
     /// The request `show_group`: group, serial.
     pub const SHOW_GROUP: u16 = 8;
@@ -352,7 +352,7 @@ pub mod windows {
     pub const WINDOW: u16 = 0;
     /// The event `desktops`: output, desktops, shown.
     pub const DESKTOPS: u16 = 1;
-    /// The event `arranged`: output, arranged.
+    /// The event `arranged`: output, arranged, layouts.
     pub const ARRANGED: u16 = 2;
     /// The event `done`.
     pub const DONE: u16 = 3;
@@ -601,6 +601,52 @@ impl Belongs {
     }
 }
 
+/// The places that the windows of a screen are laid into.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub enum Layout {
+    /// Two halves.
+    Halves = 1,
+    /// Two thirds and one third.
+    TwoThirds = 2,
+    /// Three columns.
+    Columns = 3,
+    /// Four quarters.
+    Quarters = 4,
+    /// One large, and two over each other beside it.
+    Stacked = 5,
+    /// A quarter, a half and a quarter.
+    Middle = 6,
+}
+
+impl Layout {
+    /// All of them, in the order they are shown.
+    pub const ALL: [Layout; 6] = [
+        Layout::Halves,
+        Layout::TwoThirds,
+        Layout::Columns,
+        Layout::Quarters,
+        Layout::Stacked,
+        Layout::Middle,
+    ];
+
+    /// What `number` stands for, if anything.
+    pub fn of(number: u32) -> Option<Layout> {
+        Layout::ALL.into_iter().find(|layout| *layout as u32 == number)
+    }
+
+    /// The layouts that `bits` holds, as the event `arranged` says them.
+    pub fn held(bits: u32) -> impl Iterator<Item = Layout> {
+        Layout::ALL.into_iter().filter(move |layout| bits & layout.bit() != 0)
+    }
+
+    /// Its bit in the event `arranged`.
+    #[must_use]
+    pub const fn bit(self) -> u32 {
+        1 << self as u32
+    }
+}
+
 /// What the progress of something in a window says.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(u32)]
@@ -755,7 +801,11 @@ mod tests {
             ("backdrop.none", Backdrop::None as u32),
             ("backdrop.glass", Backdrop::Glass as u32),
         ];
-        let windows_entries = [];
+        let layouts = ["halves", "two_thirds", "columns", "quarters", "stacked", "middle"];
+        let layouts = layouts.map(|name| format!("layout.{name}"));
+        let mut windows_entries = vec![("layout.none", 0)];
+        let numbered = layouts.iter().zip(Layout::ALL);
+        windows_entries.extend(numbered.map(|(name, layout)| (name.as_str(), layout as u32)));
         let window_entries = [
             ("kind.program", Belongs::Program as u32),
             ("kind.launcher", Belongs::Launcher as u32),
@@ -908,6 +958,10 @@ mod tests {
         assert_eq!(Key::of(Key::Desk as u32), Some(Key::Desk));
         assert_eq!((SceneKind::of(2), Progress::of(5), Phase::of(4)), (None, None, None));
         assert_eq!(Key::of(13), None);
+        for (number, layout) in (1..).zip(Layout::ALL) {
+            assert_eq!((Layout::of(number), layout.bit()), (Some(layout), 1 << number));
+        }
+        assert_eq!((Layout::of(0), Layout::of(7)), (None, None));
     }
 
     #[test]

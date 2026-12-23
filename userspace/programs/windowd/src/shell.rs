@@ -111,6 +111,7 @@ use crate::clients::{self, Kind, Peer};
 use crate::clipboard::Clipboard;
 use crate::consent::{self, Consents};
 use crate::constraints::{self, Held};
+use crate::drives::Drives;
 use crate::frame_clock;
 use crate::global_shortcuts::{self, Shortcuts};
 use crate::keys;
@@ -276,6 +277,8 @@ pub struct Shell {
     pub consents: Consents,
     /// What desktopd, which draws the desktop's panels, has windowd do.
     pub desktopd: Desktopd,
+    /// What the person's hands are in the middle of that drives its views.
+    pub drives: Drives,
     /// The cards the person is asked with (ADR 1048).
     pub cards: Cards,
     /// The shortcuts that work from anywhere.
@@ -353,6 +356,7 @@ impl Shell {
             sessions: Sessions::new(display),
             consents: Consents::new(display),
             desktopd: Desktopd::new(display),
+            drives: Drives::default(),
             cards: Cards::new(0),
             shortcuts: Shortcuts::new(display, keys::typing(keymap::DEFAULT)),
             typed: Typed::new(display),

@@ -671,6 +671,67 @@ pub fn mark_at(
     })
 }
 
+/// Writes the title in `room`, a part of the title bar.
+fn write_title(
+    canvas: &mut Canvas<'_>,
+    theme: &Theme,
+    letters: &dyn Letters,
+    room: Rect,
+    look: &Look<'_>,
+) {
+    let tone = theme.tone(look.active, look.elevated);
+    let face = theme.text.title_face();
+    let at = (room.x, middle(letters, face, room.y, room.h));
+    let shadow = tone.title_shadow;
+    // On glass the title's shadow is all around its letters; on
+    // any other frame it is the title again, a line lower.
+    let spread = theme.pane.map_or(0, |pane| pane.title_halo);
+    let under = (shadow.cover > 0 && spread == 0).then_some((theme.hairline, shadow));
+    if shadow.cover > 0 && spread > 0 {
+        title_shadow(canvas, letters, at, room.w, face, look.title, shadow, spread);
+    }
+    words(canvas, letters, at, room.w, face, look.title, tone.title, under);
+}
+
+/// Draws the line and the ring around the content of `layout`.
+fn around_content(canvas: &mut Canvas<'_>, theme: &Theme, layout: &Layout, look: &Look<'_>) {
+    let line = theme.hairline;
+    canvas.fill(layout.content.grown(2 * line), theme.content_ring_of(look.elevated));
+    canvas.fill(layout.content.grown(line), theme.content_line);
+}
+
+/// Draws the frame of `layout` for a box of windowd's own that looks as a
+/// window does: with a picture that `sign` draws where a window's icon is,
+/// and a close button and no other. Nothing shows through it. What the
+/// canvas held is gone, and the content is the caller's to draw.
+pub(crate) fn own_frame(
+    theme: &Theme,
+    letters: &dyn Letters,
+    layout: &Layout,
+    look: &Look<'_>,
+    sign: impl FnOnce(&mut Canvas<'_>, Rect),
+    canvas: &mut Canvas<'_>,
+) {
+    canvas.clear();
+    match &theme.pane {
+        Some(pane) => glass_box(canvas, theme, pane, layout, look, None),
+        None => plain_box(canvas, theme, layout, look),
+    }
+    around_content(canvas, theme, layout, look);
+    sign(canvas, layout.icon);
+    write_title(canvas, theme, letters, title_before_close(theme, layout), look);
+    button(canvas, theme, layout, look, Button::Close);
+    if let Some(pane) = &theme.pane {
+        button_glow(canvas, pane, layout, look, Button::Close);
+    }
+}
+
+/// The room of the title of a frame whose one button is the close button.
+pub(crate) fn title_before_close(theme: &Theme, layout: &Layout) -> Rect {
+    let to = layout.button(Button::Close).x - theme.title_gap;
+    Rect { w: (to - layout.title.x).max(0), ..layout.title }
+}
+
 /// What every frame has over its box: the ring and the line around
 /// the content, the icon or the shield, the title, and the buttons.
 fn furnish(
@@ -680,14 +741,11 @@ fn furnish(
     layout: &Layout,
     look: &Look<'_>,
 ) {
-    let tone = theme.tone(look.active, look.elevated);
-    let line = theme.hairline;
     let layout = &pinned(layout, look);
     if let Some(pin) = layout.pin().filter(|_| look.kept) {
         draw_pin(canvas, pin);
     }
-    canvas.fill(layout.content.grown(2 * line), theme.content_ring_of(look.elevated));
-    canvas.fill(layout.content.grown(line), theme.content_line);
+    around_content(canvas, theme, layout, look);
 
     let icon_at = (layout.icon.x, layout.icon.y);
     if look.elevated {
@@ -701,7 +759,6 @@ fn furnish(
         } else {
             layout.title
         };
-        let face = theme.text.title_face();
         let room = match look.acting {
             Some(who) => {
                 let (mark, title) = following_title(theme, letters, layout, look.title, who, room);
@@ -710,16 +767,7 @@ fn furnish(
             }
             None => room,
         };
-        let at = (room.x, middle(letters, face, room.y, room.h));
-        let shadow = tone.title_shadow;
-        // On glass the title's shadow is all around its letters; on
-        // any other frame it is the title again, a line lower.
-        let spread = theme.pane.map_or(0, |pane| pane.title_halo);
-        let under = (shadow.cover > 0 && spread == 0).then_some((line, shadow));
-        if shadow.cover > 0 && spread > 0 {
-            title_shadow(canvas, letters, at, room.w, face, look.title, shadow, spread);
-        }
-        words(canvas, letters, at, room.w, face, look.title, tone.title, under);
+        write_title(canvas, theme, letters, room, look);
     }
     for each in Button::ALL {
         button(canvas, theme, layout, look, each);

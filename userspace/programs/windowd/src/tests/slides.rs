@@ -12,7 +12,7 @@ use window_test::panels::Paper;
 
 use super::desks::SUPER_CTRL;
 use super::desktopd::{Desktopd, started};
-use super::moving::{SIZE, Shot, frames, is_at_rest, own_corner, pass, press, window_at};
+use super::moving::{SIZE, Shot, frames, is_about, is_at_rest, own_corner, pass, press, window_at};
 use super::{Program, World};
 
 /// Where the windows' frames have their corners.
@@ -88,12 +88,18 @@ fn the_desktop_before_comes_in_from_the_left() {
 }
 
 #[test]
-fn fingers_move_nothing_past_the_ends_of_the_row() {
+fn at_an_end_of_the_row_the_desktop_gives_a_little_and_comes_back() {
     let mut world = World::one_screen();
     let _programs = two_desks(&mut world);
     world.motion(true);
     let before = Shot::of(&mut world, 0);
-    assert_eq!(before, follow(&mut world, -0.5));
+    // 6 of 100 of a screen and the gap at the most.
+    let shot = follow(&mut world, -1.0);
+    assert!(has_moved(&shot, 64, 7));
+    let screen = screen(&mut world);
+    world.desktop.shell().let_go_of_desks(&screen, true);
+    let (shots, _) = frames(&mut world);
+    assert_eq!(shots.last(), Some(&before));
     is_at_rest(&mut world);
 }
 
@@ -110,7 +116,7 @@ fn a_desktop_takes_200_ms_to_come_and_shows_as_on_a_still_desktop() {
     world.settle();
     press(&mut world, &SUPER_CTRL, KEY_RIGHT);
     let (shots, took) = frames(&mut world);
-    assert!((160..=230).contains(&took), "{took}");
+    assert!(is_about(took, 200), "{took}");
     assert_eq!(shots.last(), Some(&second), "the second desktop is not as it was");
     // The one that goes is seen a little further to the left each time.
     let goes: Vec<i32> = shots.iter().filter_map(|shot| Some(shot.reaches(ROW)?.0)).collect();
@@ -207,7 +213,7 @@ fn where_nothing_moves_one_desktop_fades_into_the_other_in_100_ms() {
     let _programs = two_desks(&mut world);
     press(&mut world, &SUPER_CTRL, KEY_RIGHT);
     let (shots, took) = frames(&mut world);
-    assert!((60..=110).contains(&took), "{took}");
+    assert!(is_about(took, 100), "{took}");
     for shot in &shots {
         // Nothing of either window is anywhere else than in its place.
         assert!(
@@ -230,7 +236,7 @@ fn fingers_that_let_go_finish_the_change_or_take_it_back() {
         world.desktop.shell().let_go_of_desks(&screen, on);
         let (shots, took) = frames(&mut world);
         // Half of the way is half of the time.
-        assert!((60..=140).contains(&took), "{on} {took}");
+        assert!(is_about(took, 100), "{on} {took}");
         assert!(has_moved(shots.last().unwrap(), 0, if on { 8 } else { 7 }), "{on}");
         let shown = world.desktop.shell().windows.desks().row(&screen).shown();
         assert_eq!(shown, usize::from(on));

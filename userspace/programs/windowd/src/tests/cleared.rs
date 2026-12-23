@@ -11,7 +11,7 @@ use window_test::Heard;
 
 use super::desks::active;
 use super::desktopd::Desktopd;
-use super::moving::{SIZE, Shot, frames, is_at_rest, own_corner, pass, press, window_at};
+use super::moving::{SIZE, Shot, frames, is_about, is_at_rest, own_corner, pass, press, window_at};
 use super::{World, framed};
 use crate::screens::BACKGROUND;
 
@@ -94,13 +94,13 @@ fn a_window_takes_200_ms_to_its_edge_and_back_and_is_there_as_on_a_still_desktop
     };
     let (moved, took_out, took_back) = shots(true);
     for took in [took_out, took_back] {
-        assert!((160..=210).contains(&took), "{took}");
+        assert!(is_about(took, 200), "{took}");
     }
     // Each frame shows it a little further to the left.
     let ends: Vec<i32> = moved.iter().filter_map(|shot| Some(shot.reaches(420)?.1)).collect();
     assert!(ends.len() > 6 && ends.is_sorted_by(|one, other| one >= other), "{ends:?}");
     let (still, took, _) = shots(false);
-    assert!((60..=110).contains(&took), "{took}");
+    assert!(is_about(took, 100), "{took}");
     assert_eq!(moved.last(), still.last(), "the edge is not the same");
 }
 

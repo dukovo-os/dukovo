@@ -19,8 +19,7 @@ use window_test::panels::{Ink, Layer, Lies};
 
 use super::desks::{SUPER_CTRL, chord};
 use super::desktopd::{Desktopd, titled};
-use super::managed::MENU_WIDTH;
-use super::{Program, World, framed, look};
+use super::{Program, World, framed, look, wide};
 use crate::manager::Showing;
 use crate::panel::Row;
 use crate::settings::Settings;
@@ -60,12 +59,12 @@ pub(super) fn menu_of(off: &[&str], on: &[&str], bar: bool) -> Vec<Entry<'static
 
 /// A line of the menu that has the keys, as it shows.
 #[derive(Clone, Debug, PartialEq)]
-struct Line {
+pub(super) struct Line {
     words: String,
     check: Check,
     off: bool,
     chosen: bool,
-    at: Rectangle<i32, Logical>,
+    pub(super) at: Rectangle<i32, Logical>,
 }
 
 impl World {
@@ -85,7 +84,7 @@ impl World {
         Some((name, lines.collect()))
     }
 
-    fn menu_line(&self, words: &str) -> Line {
+    pub(super) fn menu_line(&self, words: &str) -> Line {
         let (_, lines) = self.menu_lines().expect("no menu shows");
         let named = lines.iter().find(|line| line.words == words);
         named.unwrap_or_else(|| panic!("no line {words:?} in {lines:?}")).clone()
@@ -152,10 +151,10 @@ fn the_same_menu_opens_from_the_title_bar_from_alt_space_and_from_the_desktop() 
     world.button(BTN_RIGHT, true);
     world.button(BTN_RIGHT, false);
     world.settle();
-    world.shows_panel(MENU_WIDTH, &menu, None, (left + 100, top + 15));
+    world.shows_menu(&menu, None, (left + 100, top + 15));
     world.tap(KEY_ESC);
     world.opens_menu();
-    world.shows_panel(MENU_WIDTH, &menu, None, (left, top + layout.bar_rows()));
+    world.shows_menu(&menu, None, (left, top + layout.bar_rows()));
     world.tap(KEY_ESC);
     world.settle();
     // desktopd says where, from the corner of a screen, and has to have it
@@ -167,7 +166,7 @@ fn the_same_menu_opens_from_the_title_bar_from_alt_space_and_from_the_desktop() 
     desktopd.windows.open_menu(id, &output, (200, 90), serial).unwrap();
     desktopd.catches_up(&mut world);
     world.settle();
-    world.shows_panel(MENU_WIDTH, &menu, None, (200, 90));
+    world.shows_menu(&menu, None, (200, 90));
     // The keys are the menu's.
     world.tap(KEY_DOWN);
     assert_eq!(world.chosen_line().as_deref(), Some("Move"));
@@ -177,8 +176,8 @@ fn the_same_menu_opens_from_the_title_bar_from_alt_space_and_from_the_desktop() 
     desktopd.windows.open_menu(id, &output, (5000, 5000), serial).unwrap();
     desktopd.catches_up(&mut world);
     world.settle();
-    let size = window_frame::panel::place(&Theme::basic(), MENU_WIDTH, &menu).size;
-    world.shows_panel(MENU_WIDTH, &menu, None, (1024 - size.0, 768 - size.1));
+    let size = window_frame::panel::place(&Theme::basic(), wide(&menu), &menu).size;
+    world.shows_menu(&menu, None, (1024 - size.0, 768 - size.1));
 }
 
 #[test]
@@ -198,8 +197,8 @@ fn the_menu_opens_over_the_desktop_s_panel_and_has_the_keyboard_from_it() {
     desktopd.catches_up(&mut world);
     world.settle();
     let menu = menu_of(&["Restore"], &[], false);
-    let rows = window_frame::panel::place(&Theme::basic(), MENU_WIDTH, &menu).size.1;
-    world.shows_panel(MENU_WIDTH, &menu, None, (300, 768 - rows));
+    let rows = window_frame::panel::place(&Theme::basic(), wide(&menu), &menu).size.1;
+    world.shows_menu(&menu, None, (300, 768 - rows));
     world.tap(KEY_END);
     assert_eq!(world.chosen_line().as_deref(), Some("Close"));
     // Beside the taskbar it stays off it.
@@ -208,7 +207,7 @@ fn the_menu_opens_over_the_desktop_s_panel_and_has_the_keyboard_from_it() {
     desktopd.windows.open_menu(id, &output, (300, 700), serial).unwrap();
     desktopd.catches_up(&mut world);
     world.settle();
-    world.shows_panel(MENU_WIDTH, &menu, None, (300, 768 - 48 - rows));
+    world.shows_menu(&menu, None, (300, 768 - 48 - rows));
 }
 
 #[test]
@@ -284,9 +283,9 @@ fn a_line_opens_its_menu_after_200_ms_under_the_pointer_and_another_line_closes_
     let (name, lines) = world.menu_lines().unwrap();
     assert_eq!(name, "Move to desktop");
     assert_eq!(lines[0].words, "Desktop 1");
-    assert_eq!((lines[0].check, lines[0].off), (Check::One, true));
+    assert_eq!((lines[0].check, lines[0].off), (Check::One, false));
     // Back on another line for long enough, it closes.
-    let keep = (parent.loc.x + 100, parent.loc.y + 30 + 11 + 15);
+    let keep = (parent.loc.x + 100, parent.loc.y + parent.size.h + 9 + 12);
     world.point(keep.0, keep.1);
     world.settle();
     assert_eq!(world.chosen_line().as_deref(), Some("Keep on top"));
@@ -306,8 +305,7 @@ fn a_press_and_right_and_enter_open_a_line_s_menu_at_once_and_left_and_escape_cl
     assert!(!world.desktop.window_menu_is_open_beside());
     for (opens, closes) in [(KEY_RIGHT, KEY_LEFT), (KEY_ENTER, KEY_ESC)] {
         world.tap(opens);
-        // The first line that can be chosen has the keys.
-        assert_eq!(world.chosen_line().as_deref(), Some("A new desktop"));
+        assert_eq!(world.chosen_line().as_deref(), Some("Desktop 1"));
         world.tap(closes);
         assert_eq!(world.chosen_line().as_deref(), Some("Move to desktop"));
     }
@@ -334,24 +332,26 @@ fn a_menu_beside_shows_at_the_right_and_at_the_left_where_there_is_no_room() {
         desktopd.catches_up(&mut world);
         world.settle();
         let opener = world.menu_line("Move to desktop").at;
+        let ends = opener.loc.x + opener.size.w;
         world.clicks("Move to desktop");
         world.tap(KEY_RIGHT);
+        world.tap(KEY_DOWN);
         world.settle();
         let line = world.menu_line("A new desktop").at;
         if at_left {
             assert!(line.loc.x + line.size.w <= x, "{line:?}");
         } else {
-            assert!(line.loc.x >= x + MENU_WIDTH, "{line:?}");
+            assert!(line.loc.x >= ends, "{line:?}");
         }
-        // Both are drawn: the line shows the chosen plate, and the menu
-        // beside it is still there.
-        let chosen = Theme::basic().panel.chosen;
-        let plate = [chosen.red, chosen.green, chosen.blue];
-        let (right, middle) = (line.loc.x + line.size.w - 3, line.loc.y + 15);
-        assert_eq!(world.colour(right as u32, middle as u32), plate);
+        // Both are drawn: the line shows the light of a chosen one, and
+        // the menu beside it is still there.
+        let lit = Theme::basic().consent.row_hover_border;
+        let edge = [lit.red, lit.green, lit.blue];
         // The line that opened it is still the chosen one of its menu.
-        let (within, middle) = (opener.loc.x + 220, opener.loc.y + 15);
-        assert_eq!(world.colour(within as u32, middle as u32), plate);
+        for line in [line, opener] {
+            let middle = line.loc.x + line.size.w / 2;
+            assert_eq!(world.colour(middle as u32, line.loc.y as u32), edge);
+        }
     }
 }
 
@@ -362,6 +362,7 @@ fn a_window_moves_to_another_desktop_and_to_a_new_one_behind_the_last() {
     let desktopd = Desktopd::on(&mut world);
     world.has_menu_do("Move to desktop");
     world.tap(KEY_RIGHT);
+    world.tap(KEY_DOWN);
     world.tap(KEY_ENTER);
     world.settle();
     let list = desktopd.list(&mut world);

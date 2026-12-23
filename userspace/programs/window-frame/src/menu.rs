@@ -4,11 +4,12 @@
 //! The look of a window's menu: a panel ([`crate::panel`]) of
 //! [`Choice`]s.
 //!
-//! A menu's lines lie where any panel's do. Its look is its own: a column
-//! of icons at the left that a thin upright line closes, the letters a
-//! little larger, a triangle at the end of a line that opens another menu,
-//! and lines between the groups that begin after the icons' column. The box
-//! lets nothing through whatever theme is on, and casts a soft shadow.
+//! It is the look of the menus in the programs' windows and on the
+//! taskbar, which draw their own: a person sees one kind of menu. A column
+//! of icons at the left ends in a thin upright line, a triangle stands at
+//! the end of a line that opens another menu, and the lines between the
+//! groups begin after the icons' column. The box lets nothing through
+//! whatever theme is on, and casts a soft shadow.
 //!
 //! The icons are drawn here, each a body that is lighter at its top, as the
 //! title bar's buttons are, and in the same colors in every theme.
@@ -16,27 +17,37 @@
 use crate::canvas::{Canvas, Colour, Line, Radii, Rect, all_round};
 use crate::draw::{Stroke, tick};
 use crate::letters::{Face, Letters, middle, words};
-use crate::panel::{Entry, place};
+use crate::panel::{Entry, Placed};
 use crate::theme::{Soft, Theme};
 
-/// The side of the box the icons are given in, which is as many points.
+/// The side of the box the icons are given in, and the side they show in.
 const BOX: i32 = 18;
+const SIDE: i32 = 16;
 
-/// The height of a line for which the lengths here are given: they grow
-/// with it.
-const ROW: i32 = 30;
+/// The height of a line, and of the room between two groups.
+const ROW: i32 = 25;
+const GAP: i32 = 9;
 
-/// The radius of the box's corners.
-const RADIUS: i32 = 6;
+/// The room between the box's edge and its lines, and the radius of the
+/// box's corners and of a chosen line's.
+const PADDING: i32 = 4;
+const RADIUS: i32 = 5;
+const LINE_RADIUS: i32 = 2;
 
-/// The room between the icons' column and the words, and the side of the
-/// triangle and of the dot.
-const BESIDE: i32 = 10;
-const TRIANGLE: i32 = 8;
+/// Where the icons' column has its middle, where the upright line is and
+/// where the words begin, from a line's left end.
+const COLUMN: i32 = 16;
+const UPRIGHT_AT: i32 = 29;
+const WORDS_AT: i32 = 32;
+
+/// The room right of a line's words, and the least between them and what
+/// stands at the line's end.
+const MARGIN: i32 = 8;
+const BETWEEN: i32 = 24;
+
+/// The width and the height of the triangle, and the side of the dot.
+const TRIANGLE: (i32, i32) = (5, 8);
 const DOT: i32 = 6;
-
-/// The size of the letters, in 10ths of that of any other panel.
-const LETTERS: (i32, i32) = (150, 140);
 
 /// The soft shadow in a theme that has none of its own: how far down it
 /// lies, how far it reaches, and how dark it is.
@@ -89,11 +100,6 @@ pub struct Choice<'a> {
     pub off: bool,
 }
 
-/// `points` of a menu, as high as the theme's lines are.
-fn long(theme: &Theme, points: i32) -> i32 {
-    (points * theme.panel.row + ROW / 2) / ROW
-}
-
 /// Whether `entries` are a menu's.
 pub(crate) fn is(entries: &[Entry<'_>]) -> bool {
     entries.iter().any(|entry| matches!(entry, Entry::Choice(_)))
@@ -101,33 +107,42 @@ pub(crate) fn is(entries: &[Entry<'_>]) -> bool {
 
 /// The face of a menu's words.
 fn face(theme: &Theme) -> Face {
-    let plain = theme.text.menu_face();
-    Face { size: (plain.size * LETTERS.0 + LETTERS.1 / 2) / LETTERS.1, ..plain }
+    theme.text.body_face()
 }
 
-/// Where the words begin in a line at `rect`.
-fn words_from(theme: &Theme, rect: Rect) -> i32 {
-    rect.x + theme.panel.indent + theme.hairline + long(theme, BESIDE)
+/// Places `entries` in a menu `width` wide.
+pub(crate) fn place(theme: &Theme, width: i32, entries: &[Entry<'_>]) -> Placed {
+    let edge = theme.points(PADDING);
+    let mut top = edge;
+    let entries = entries
+        .iter()
+        .map(|entry| {
+            let rows = theme.points(if matches!(entry, Entry::Gap) { GAP } else { ROW });
+            let rect = Rect::new(edge, top, width - 2 * edge, rows);
+            top += rows;
+            rect
+        })
+        .collect();
+    Placed { size: (width, top + edge), entries }
 }
 
 /// The least width of a menu of `entries` whose words `letters` writes, so
 /// that none of them is cut.
 pub fn width(theme: &Theme, letters: &dyn Letters, entries: &[Entry<'_>]) -> i32 {
-    let (panel, face) = (&theme.panel, face(theme));
-    let aside = 2 * (theme.hairline + panel.padding);
+    let face = face(theme);
     let widths = entries.iter().map(|entry| match entry {
         Entry::Choice(choice) => {
             let end = match (choice.opens, choice.key) {
-                (true, _) => long(theme, TRIANGLE) + panel.margin,
+                (true, _) => theme.points(TRIANGLE.0 + BETWEEN),
                 (false, "") => 0,
-                (false, key) => letters.width(face, key) + panel.margin,
+                (false, key) => letters.width(face, key) + theme.points(BETWEEN),
             };
             letters.width(face, choice.words) + end
         }
         _ => 0,
     });
-    let from = words_from(theme, Rect::default());
-    aside + from + widths.max().unwrap_or(0) + panel.margin
+    let aside = 2 * theme.points(PADDING) + theme.points(WORDS_AT) + theme.points(MARGIN);
+    aside + widths.max().unwrap_or(0)
 }
 
 /// The shadow the box casts: the theme's own where its boxes cast a soft
@@ -135,8 +150,8 @@ pub fn width(theme: &Theme, letters: &dyn Letters, entries: &[Entry<'_>]) -> i32
 fn shadow(theme: &Theme) -> Option<Soft> {
     let (down, blur, cover) = SHADOW;
     let own = || Soft {
-        down: long(theme, down),
-        blur: long(theme, blur),
+        down: theme.points(down),
+        blur: theme.points(blur),
         colour: Colour::BLACK.covering(cover),
     };
     (!theme.consent.contrast).then(|| theme.pane.map_or_else(own, |pane| pane.boxes))
@@ -149,20 +164,16 @@ pub(crate) fn bounds(theme: &Theme, size: (i32, i32)) -> Rect {
     shadow(theme).map_or(outside, |soft| soft.around(outside))
 }
 
-/// Draws the box of a menu: its shadow, the line outside it, the light line
-/// at its edge and its fill.
+/// Draws the box of a menu: its shadow, the line at its edge and its fill.
 fn draw_box(theme: &Theme, around: Rect, canvas: &mut Canvas<'_>) {
-    let (panel, line, radius) = (&theme.panel, theme.hairline, long(theme, RADIUS));
-    let outside = around.grown(line);
+    let (colors, line, radius) = (&theme.consent, theme.hairline, theme.points(RADIUS));
     if let Some(soft) = shadow(theme) {
         let all = canvas.rect();
-        canvas.shadow(outside.moved(0, soft.down), radius + line, soft.blur, soft.colour, all);
+        canvas.shadow(around.moved(0, soft.down), radius, soft.blur, soft.colour, all);
     }
-    canvas.round(outside, all_round(radius + line), |_| panel.outline);
-    canvas.round(around, all_round(radius), |_| panel.line);
-    canvas.round(around.grown(-line), all_round((radius - line).max(0)), |y| {
-        panel.fill.at(y - around.y - line, around.h - 2 * line).covering(255)
-    });
+    canvas.round(around, all_round(radius), |_| colors.area_border.covering(255));
+    let inside = all_round((radius - line).max(0));
+    canvas.round(around.grown(-line), inside, |_| colors.pane.covering(255));
 }
 
 /// Draws the menu of `entries`, `width` wide, with the entry `chosen` shown
@@ -175,28 +186,39 @@ pub(crate) fn draw(
     chosen: Option<usize>,
     canvas: &mut Canvas<'_>,
 ) {
-    let (panel, line) = (&theme.panel, theme.hairline);
+    let (rule, line) = (theme.consent.area_border, theme.hairline);
     let placed = place(theme, width, entries);
     let around = Rect::new(0, 0, placed.size.0, placed.size.1);
     canvas.clear();
     draw_box(theme, around, canvas);
-    let edge = line + panel.padding;
-    let column = Rect::new(edge + panel.indent, edge, line, around.h - 2 * edge);
-    canvas.fill(column, panel.rule);
+    let edge = theme.points(PADDING);
+    canvas.fill(Rect::new(edge + theme.points(UPRIGHT_AT), edge, line, around.h - 2 * edge), rule);
     for (index, (entry, rect)) in entries.iter().zip(&placed.entries).enumerate() {
         match entry {
             Entry::Choice(choice) => {
                 draw_choice(theme, letters, *rect, choice, chosen == Some(index), canvas);
             }
             Entry::Gap => {
-                let from = column.right() + panel.gap_inset;
-                let across = rect.right() - panel.gap_inset - from;
-                canvas.fill(Rect::new(from, rect.y + rect.h / 2, across, line), panel.rule);
+                let from = rect.x + theme.points(WORDS_AT);
+                let across = Rect::new(from, rect.y + rect.h / 2, rect.right() - from, line);
+                canvas.fill(across, rule);
             }
             // No menu has any other.
             Entry::Line { .. } | Entry::Says(_) | Entry::Two(..) => {}
         }
     }
+}
+
+/// Draws the plate of the line at `rect`, which the pointer or the keys are
+/// on. The upright line goes on over it.
+fn draw_plate(theme: &Theme, rect: Rect, canvas: &mut Canvas<'_>) {
+    let (colors, line, radius) = (&theme.consent, theme.hairline, theme.points(LINE_RADIUS));
+    canvas.round(rect, all_round(radius), |_| colors.row_hover_border);
+    let inside = all_round((radius - line).max(0));
+    canvas.round(rect.grown(-line), inside, |_| colors.row_hover[0]);
+    let upright =
+        Rect::new(rect.x + theme.points(UPRIGHT_AT), rect.y + line, line, rect.h - 2 * line);
+    canvas.fill(upright, colors.area_border);
 }
 
 /// Draws the line `choice` at `rect`, which the pointer or the keys are on
@@ -209,48 +231,41 @@ fn draw_choice(
     chosen: bool,
     canvas: &mut Canvas<'_>,
 ) {
-    let (panel, line, face) = (&theme.panel, theme.hairline, face(theme));
-    let lit = chosen && !choice.off;
-    if lit {
-        canvas.round(rect, all_round(panel.row_radius), |_| panel.chosen_line);
-        let inside = all_round(panel.row_radius - line);
-        canvas.round(rect.grown(-line), inside, |_| panel.chosen);
+    let (colors, face) = (&theme.consent, face(theme));
+    if chosen && !choice.off {
+        draw_plate(theme, rect, canvas);
     }
-    let (color, quiet) = match (choice.off, lit) {
-        (true, _) => (panel.words_off, panel.words_off),
-        (false, true) => (panel.chosen_words, panel.chosen_key),
-        (false, false) => (panel.words, panel.key),
-    };
-    let room = Rect::new(rect.x, rect.y, panel.indent, rect.h);
+    let color = if choice.off { colors.muted } else { colors.text };
     let centered = |side: i32| {
-        Rect::new(room.x + (room.w - side) / 2, room.y + (room.h - side) / 2, side, side)
+        let middle = rect.x + theme.points(COLUMN);
+        Rect::new(middle - side / 2, rect.y + (rect.h - side) / 2, side, side)
     };
     match choice.check {
         Check::None => {}
-        Check::On => tick(canvas, theme, room, color),
+        Check::On => tick(canvas, theme, centered(theme.points(SIDE)), color),
         Check::One => {
-            let dot = centered(long(theme, DOT));
+            let dot = centered(theme.points(DOT));
             canvas.round(dot, all_round(dot.w / 2), |_| color);
         }
     }
     if let Some(icon) = choice.icon {
-        draw_icon(canvas, theme, icon, centered(long(theme, BOX)), choice.off);
+        draw_icon(canvas, theme, icon, centered(theme.points(SIDE)), choice.off);
     }
     let row = middle(letters, face, rect.y, rect.h);
-    let mut end = rect.right() - panel.margin;
+    let mut end = rect.right() - theme.points(MARGIN);
     if choice.opens {
-        let (high, wide) = (long(theme, TRIANGLE), long(theme, TRIANGLE) / 2);
-        let (left, middle) = ((end - wide) as f32, (rect.y + rect.h / 2) as f32);
+        let (wide, high) = (theme.points(TRIANGLE.0), theme.points(TRIANGLE.1));
+        let (left, middle) = ((end - wide) as f32, rect.y as f32 + rect.h as f32 / 2.0);
         let half = high as f32 / 2.0;
         let corners = [(left, middle - half), (left + wide as f32, middle), (left, middle + half)];
-        canvas.shape(&corners, quiet);
-        end -= wide + panel.margin;
+        canvas.shape(&corners, color);
+        end -= wide + theme.points(BETWEEN);
     } else if !choice.key.is_empty() {
         let from = end - letters.width(face, choice.key);
-        letters.write(canvas, (from, row), face, choice.key, quiet);
-        end = from - panel.margin;
+        letters.write(canvas, (from, row), face, choice.key, colors.muted);
+        end = from - theme.points(BETWEEN);
     }
-    let from = words_from(theme, rect);
+    let from = rect.x + theme.points(WORDS_AT);
     words(canvas, letters, (from, row), end - from, face, choice.words, color, None);
 }
 
@@ -321,7 +336,7 @@ pub(crate) const RED: Colour = Colour::rgb(0xD0_3A32);
 
 /// Draws `icon` in the square box `at`, dimmed for a line that is off.
 fn draw_icon(canvas: &mut Canvas<'_>, theme: &Theme, icon: Icon, at: Rect, off: bool) {
-    let ground = off.then(|| theme.panel.fill.at(1, 2).covering(255));
+    let ground = off.then(|| theme.consent.pane.covering(255));
     let mut drawing = Drawing { canvas, at, ground };
     match icon {
         Icon::Layouts => {
@@ -392,11 +407,11 @@ mod tests {
     }
 
     #[test]
-    fn a_menu_s_lines_are_30_high_and_lie_as_any_panel_s() {
+    fn a_menu_s_lines_are_25_high_and_the_room_between_groups_9() {
         let theme = Theme::basic();
         let placed = place(&theme, WIDTH, &entries());
         let heights: Vec<i32> = placed.entries.iter().map(|rect| rect.h).collect();
-        assert_eq!(heights, [30, 30, 11, 30]);
+        assert_eq!(heights, [25, 25, 9, 25]);
         assert!(entries()[0].can_be_chosen() && !entries()[2].can_be_chosen());
         assert!(!Entry::Choice(Choice { off: true, ..CLOSE }).can_be_chosen());
     }
@@ -432,11 +447,11 @@ mod tests {
         let (all, pixels) = drawn(&theme, &entries(), None);
         let gap = place(&theme, WIDTH, &entries()).entries[2];
         let row = gap.y + gap.h / 2;
-        let upright = gap.x + theme.panel.indent;
+        let upright = gap.x + UPRIGHT_AT;
         let rule = at(&pixels, all, upright, row);
         assert_ne!(at(&pixels, all, upright - 2, row), rule);
         assert_ne!(at(&pixels, all, upright + 2, row), rule);
-        assert_eq!(at(&pixels, all, upright + 1 + theme.panel.gap_inset, row), rule);
+        assert_eq!(at(&pixels, all, gap.x + WORDS_AT, row), rule);
     }
 
     #[test]
@@ -445,7 +460,7 @@ mod tests {
         let bare = Choice { words: "Close", ..Choice::default() };
         let none = drawn(&theme, &[Entry::Choice(bare)], None);
         let rect = place(&theme, WIDTH, &[Entry::Choice(bare)]).entries[0];
-        let column = Rect::new(rect.x, rect.y, theme.panel.indent, rect.h);
+        let column = Rect::new(rect.x, rect.y, UPRIGHT_AT, rect.h);
         let beside = Rect::new(column.right(), rect.y, rect.w - column.w, rect.h);
         let icons = [Icon::Layouts, Icon::Desktops, Icon::Screen, Icon::Close, Icon::More];
         let with_icon = icons.map(|icon| Choice { icon: Some(icon), ..bare });
@@ -470,8 +485,8 @@ mod tests {
         let (without, with) =
             (drawn(&theme, &[Entry::Choice(bare)], None), drawn(&theme, &entries, None));
         let rect = place(&theme, WIDTH, &entries).entries[0];
-        let end = rect.right() - theme.panel.margin;
-        let triangle = Rect::new(end - 4, rect.y, 4, rect.h);
+        let end = rect.right() - MARGIN;
+        let triangle = Rect::new(end - TRIANGLE.0, rect.y, TRIANGLE.0, rect.h);
         assert!(differ(&without, &with, triangle) >= 10);
         assert_eq!(differ(&without, &with, rect), differ(&without, &with, triangle));
     }
@@ -486,8 +501,8 @@ mod tests {
         let rect = place(&theme, WIDTH, &on).entries[0];
         let color = |color: Colour| [color.red, color.green, color.blue, 255];
         let middle = rect.x + rect.w / 2;
-        assert_eq!(at(&pixels, all, middle, rect.y), color(theme.panel.chosen_line));
-        assert_eq!(at(&pixels, all, middle, rect.y + 2), color(theme.panel.chosen));
+        assert_eq!(at(&pixels, all, middle, rect.y), color(theme.consent.row_hover_border));
+        assert_eq!(at(&pixels, all, middle, rect.y + 2), color(theme.consent.row_hover[0]));
     }
 
     #[test]
@@ -506,6 +521,6 @@ mod tests {
         );
         let sized = theme.sized(Size::Largest);
         assert!(width(&sized, &letters, &entries()) > width(&theme, &letters, &entries()));
-        assert_eq!(place(&sized, 700, &entries()).entries[0].h, sized.panel.row);
+        assert_eq!(place(&sized, 700, &entries()).entries[0].h, 42);
     }
 }

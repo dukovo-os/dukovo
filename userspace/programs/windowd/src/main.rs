@@ -50,6 +50,7 @@ mod curve;
 mod desktop;
 mod desktop_program;
 mod devices;
+mod drives;
 mod frame_clock;
 mod global_shortcuts;
 mod handed;

@@ -31,8 +31,8 @@ use smithay::utils::{Logical, Point, Rectangle};
 use window_frame::{Canvas, Rect};
 
 pub use acts::act;
-pub use lines::Does;
-use lines::{DESKTOPS, Item, LAYOUTS, Lines, Opens, SCREENS, desktops, lines, screens};
+use lines::{DESKTOPS, Item, Lines, Opens, SCREENS, desktops, lines, screens};
+pub use lines::{Does, LAYOUTS};
 
 use crate::look::Dress;
 use crate::panel::{self, Panel, Row};
@@ -149,7 +149,7 @@ impl WindowMenu {
         let on = (area, zoom);
         let dress = shell.windows.dress();
         let (items, rows) = apart(lines(shell, framed));
-        let panel = Panel::new(dress, dress.theme.panel.menu_width, rows, None, at, on);
+        let panel = Panel::menu(dress, rows, at, on);
         Some(WindowMenu {
             minimized: framed.minimized(),
             screen: framed.screen().to_owned(),

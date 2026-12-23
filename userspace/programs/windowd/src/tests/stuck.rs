@@ -198,7 +198,7 @@ fn a_close_of_a_stuck_window_shows_the_box_over_its_middle_and_asks_the_program_
     let words: Vec<_> = reads.buttons.iter().map(|button| button.words).collect();
     assert_eq!(words, ["Wait", "End it"]);
     let area = sheet.area();
-    assert_eq!(area.size.w, 326);
+    assert_eq!(area.size.w, 418);
     let center = |area: Rectangle<i32, Logical>| area.loc + area.size.downscale(2).to_point();
     let frame = Rectangle::new((left, top).into(), (layout.frame.w, layout.frame.h).into());
     let apart: Point<i32, Logical> = center(area) - center(frame);

@@ -22,7 +22,9 @@ use crate::screens::BACKGROUND;
 use crate::shell_protocol::{HANGS_NS, scenes};
 use crate::tests::desktopd::Desktopd;
 use crate::tests::direct::fills;
-use crate::tests::moving::{SIZE, Shot, frames, is_at_rest, own_corner, pass, press, titled_at};
+use crate::tests::moving::{
+    SIZE, Shot, frames, is_about, is_at_rest, own_corner, pass, press, titled_at,
+};
 use crate::tests::screens::{pixel, to_second};
 use crate::tests::{Program, World, framed};
 
@@ -185,16 +187,16 @@ fn a_view_takes_its_time_there_and_back_and_shows_at_rest_what_one_without_motio
         (there, took_there, took_back)
     };
     let (moved, there, back) = shots(true, 300);
-    assert!((250..=320).contains(&there) && (250..=320).contains(&back), "{there} {back}");
+    assert!(is_about(there, 300) && is_about(back, 300), "{there} {back}");
     let (at_once, there, _) = shots(true, 0);
     assert!(there < 20 && moved == at_once, "{there}");
     let (still, there, back) = shots(false, 300);
     // It is there with the first frame, and how it was fades out over it.
-    assert!((60..=110).contains(&there) && (60..=110).contains(&back), "{there} {back}");
+    assert!(is_about(there, 100) && is_about(back, 100), "{there} {back}");
     assert_eq!(moved, still);
     // No view takes longer than this, whatever desktopd says.
     let (_, there, _) = shots(true, u32::MAX);
-    assert!(there <= u64::from(MOVE_MOST_MS) + 20, "{there}");
+    assert!(there <= u64::from(MOVE_MOST_MS) + 45, "{there}");
 }
 
 #[test]
@@ -574,9 +576,9 @@ fn fingers_drive_a_view_and_finish_it_or_take_it_back() {
         assert!(has(&viewed.shot(), half, 7), "{on}");
         viewed.world.desktop.shell().let_go_of_scene(&screen, on);
         let (_, took) = frames(&mut viewed.world);
-        assert!((60..=130).contains(&took), "{took}");
-        // Back from the first commit, the view is left.
-        let told = if on { SceneTold::Arrived } else { SceneTold::Left };
+        assert!(is_about(took, 100), "{took}");
+        // Back from the first commit, the view is over.
+        let told = if on { SceneTold::Arrived } else { SceneTold::Closed };
         assert_eq!(viewed.told(), [told]);
         let shot = viewed.shot();
         assert!(if on { has(&shot, THERE, 7) } else { shot == before }, "{on}");

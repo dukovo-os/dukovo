@@ -11,7 +11,7 @@ use window_frame::{Look, Shape};
 use window_protocols::title_bar::{Kind as WindowKind, bar};
 use window_test::{Open, Surface};
 
-use super::managed::{MENU_WIDTH, frame_of, menu};
+use super::managed::{frame_of, menu};
 use super::*;
 
 const SIZE: (u32, u32) = (320, 160);
@@ -221,7 +221,7 @@ fn the_window_menu_lies_over_a_window_kept_above() {
     world.chord(KEY_LEFTALT, KEY_SPACE);
     world.settle();
     let under_bar = (left + 32, top + 32 + layout.bar_rows());
-    world.shows_panel(MENU_WIDTH, &menu(false), None, under_bar);
+    world.shows_menu(&menu(false), None, under_bar);
 }
 
 #[test]

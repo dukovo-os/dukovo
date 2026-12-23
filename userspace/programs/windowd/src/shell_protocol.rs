@@ -34,6 +34,7 @@ use smithay::reexports::wayland_server::backend::{
     ClientData, ClientId, GlobalHandler, GlobalId, Handle, ObjectData, ObjectId,
 };
 use smithay::reexports::wayland_server::protocol::wl_output::WlOutput;
+use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::{DisplayHandle, Resource};
 use sysapi::time::monotonic_ns;
 use window_protocols::shell::{MANAGER, SAID_MOST, manager, session};
@@ -307,6 +308,23 @@ impl Shell {
         program
             .as_ref()
             .is_some_and(|program| spent.take(inputs, program, serial, what, monotonic_ns()))
+    }
+
+    /// The person turned the wheel, or scrolled, over `surface`: noted where
+    /// that is the desktop's, which alone has a use for it.
+    pub fn scrolled_over(&mut self, surface: Option<&WlSurface>) {
+        let its = surface.filter(|surface| self.desktopd.is_its(&surface.id()));
+        if let Some(program) = self.desktopd.program.as_ref().filter(|_| its.is_some()) {
+            self.clipboard.inputs.scrolled(program, monotonic_ns());
+        }
+    }
+
+    /// Whether they did so in the last second, for a step that has led to nothing yet. It is spent
+    /// with the answer.
+    pub fn person_scrolled(&mut self) -> bool {
+        let inputs = &mut self.clipboard.inputs;
+        let program = self.desktopd.program.as_ref();
+        program.is_some_and(|program| inputs.take_scroll(program, monotonic_ns()))
     }
 }
 

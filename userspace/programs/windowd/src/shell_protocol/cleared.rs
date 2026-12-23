@@ -118,6 +118,11 @@ impl<W: Clone + PartialEq> Cleared<W> {
         sets_off
     }
 
+    /// Whether any window is off the desk, or on its way there.
+    pub fn any_off(&self) -> bool {
+        self.off.iter().any(|off| off.to > 0.0)
+    }
+
     /// Whether any window is off its place.
     pub fn any(&self) -> bool {
         !self.off.is_empty()
@@ -174,17 +179,25 @@ impl Shell {
     /// Has the windows that show go past the edges of their screens, on every
     /// screen, or, where none shows, brings back those that did.
     pub fn clear_desk(&mut self) {
+        if !self.clear_windows() {
+            self.uncover_desk();
+        }
+    }
+
+    /// Has the windows that show go past the edges of their screens, on every
+    /// screen. Returns whether any showed.
+    pub fn clear_windows(&mut self) -> bool {
         let active = self.active().cloned();
         let showed = self.windows.clear();
         if showed.is_empty() {
-            self.uncover_desk();
-            return;
+            return false;
         }
         self.close_popups(&showed);
         let still = self.windows.still;
         self.windows.views.cleared.take_off(showed, active, still);
         self.focus(None);
         self.changed.windows = true;
+        true
     }
 
     /// Brings back the windows that clearing the desk took off it, over one
@@ -253,6 +266,7 @@ mod tests {
         let mut cleared = cleared();
         assert!(cleared.settle(|window| Some(*window == 'a'), false));
         assert_eq!(cleared.out(&'b'), Some(1.0));
+        assert!(cleared.any_off(), "the other is off still");
         assert!(cleared.step(MS * 2000) && cleared.step(MS * 2092));
         assert!((cleared.out(&'b').unwrap() - 0.125).abs() < 1e-6);
         cleared.settle(|_| Some(true), false);

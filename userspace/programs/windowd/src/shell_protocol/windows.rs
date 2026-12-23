@@ -27,6 +27,9 @@
 //! person's input ([`Shell::person_asked`]). The rest is what the window's
 //! own menu does, by the same calls.
 
+mod layouts;
+mod switched;
+
 use std::borrow::Cow;
 use std::os::fd::OwnedFd;
 use std::sync::Arc;
@@ -83,6 +86,8 @@ struct Shown {
     state: Option<u32>,
     place: Option<Place>,
     used: Option<u32>,
+    /// The number of its group, or 0.
+    group: u32,
     /// What its button shows, once it was told of anything.
     progress: Option<(Progress, u32)>,
     badge: Option<u32>,
@@ -118,6 +123,7 @@ pub struct Told {
     /// In the order they were told.
     windows: Vec<Shown>,
     desktops: Vec<Desktops>,
+    offers: Vec<layouts::Offer>,
     /// Whether what is so is to be looked at though no window changed.
     stale: bool,
     /// Whether the launchers, or what a program calls itself, changed.
@@ -375,6 +381,7 @@ impl Told {
             state: None,
             place: None,
             used: None,
+            group: 0,
             progress: None,
             badge: None,
         };
@@ -459,9 +466,11 @@ impl Told {
                 continue;
             }
             let did = self.windows[at].say(display, now, &screens, paced);
+            said |= self.windows[at].say_group(display, shell.windows.group_of(window));
             (said, drawn, waits) = (said | did.0, drawn | did.1, waits | did.2);
         }
         said |= self.say_desktops(shell, &list, &screens);
+        said |= self.say_arranged(shell, &list, &screens);
         (self.paced, self.waits) = (paced | drawn, waits);
         if said {
             send(display, &list, windows::DONE, []);
@@ -505,19 +514,6 @@ impl Shell {
             crate::log::say(&format!("the desktop asked to {what} without the person's input"));
         }
         false
-    }
-
-    /// Shows `window` on its own desktop, out of the minimized ones and
-    /// over the others, with the keyboard, as a choice from the list of
-    /// windows does. A window with a modal dialog has that take the
-    /// keyboard.
-    fn go_to(&mut self, window: &Window) {
-        let Some(framed) = self.windows.framed(window) else { return };
-        let (screen, desk) = (framed.screen().to_owned(), framed.desk());
-        self.windows.show_desk(&screen, desk);
-        self.focus(Some(window));
-        // What was typed after the key that led here is the window's.
-        self.held_keys_go();
     }
 
     /// Does the request `opcode` with `args` for `window`.
@@ -615,7 +611,8 @@ impl ObjectData<Shell> for OfAll {
                 windows::SHOW_DESKTOP,
                 [Argument::Object(output), Argument::Uint(desk), Argument::Uint(serial)],
             ) => {
-                if shell.person_has(*serial, Use::Request, "go to a desktop")
+                let scrolled = shell.person_scrolled();
+                if (scrolled || shell.person_has(*serial, Use::Request, "go to a desktop"))
                     && let Some(screen) = screen_of(handle, output)
                 {
                     shell.change_desks(&screen.name(), Desk::Show(*desk as usize), None);
@@ -658,7 +655,7 @@ impl ObjectData<Shell> for OfAll {
                 }
             }
             // `destroy` is told of in `destroyed`.
-            _ => {}
+            _ => shell.lay(handle, opcode, &args),
         }
         None
     }

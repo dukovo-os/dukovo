@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! What desktop.json(5) holds: the taskbar, the Super menu and the
-//! wallpaper, as the person has them.
+//! What desktop.json(5) holds: the taskbar, the Super menu, the wallpaper
+//! and the icons on the desktop, as the person has them.
 //!
 //! Two files hold it, as windowd.json(5) is held: the system's,
 //! [`SYSTEM`], for everyone, and the person's own, [`PERSONAL`] in their
@@ -24,6 +24,12 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use crate::{Reading, object_of, read};
+
+mod icons;
+
+pub use icons::{
+    At, CELLS_MOST, ICON_NAME_MOST, ICON_SIZES, ICONS_MOST, IconScreens, Icons, Item, Sort,
+};
 
 /// The system's settings.
 pub const SYSTEM: &str = "/system/settings/desktop.json";
@@ -192,6 +198,8 @@ pub struct Desktop {
     pub super_menu: SuperMenu,
     /// What is behind the windows.
     pub wallpaper: Wallpaper,
+    /// The icons on the desktop.
+    pub icons: Icons,
     /// The names of each screen's desktops by the screen's name, one for each
     /// place of its row and empty for a desktop without one.
     pub desktops: BTreeMap<String, Vec<String>>,
@@ -220,6 +228,7 @@ impl Default for Desktop {
                 match_theme: true,
                 screens: BTreeMap::new(),
             },
+            icons: Icons::default(),
             desktops: BTreeMap::new(),
             fixed: BTreeSet::new(),
         }
@@ -266,6 +275,30 @@ const KEYS: &[(&str, Lay)] = &[
     }),
     ("wallpaper.screens", |set, file, key, value| {
         file.wallpapers(key, value, &mut set.wallpaper.screens);
+    }),
+    ("icons.show", |set, file, key, value| {
+        put(&mut set.icons.show, file.flag(key, value));
+    }),
+    ("icons.items", |set, file, key, value| {
+        put(&mut set.icons.items, file.icon_items(key, value));
+    }),
+    ("icons.size", |set, file, key, value| {
+        put(&mut set.icons.size, file.whole(key, value, &ICON_SIZES));
+    }),
+    ("icons.grid", |set, file, key, value| {
+        put(&mut set.icons.grid, file.flag(key, value));
+    }),
+    ("icons.arrange", |set, file, key, value| {
+        put(&mut set.icons.arrange, file.flag(key, value));
+    }),
+    ("icons.sort", |set, file, key, value| {
+        put(&mut set.icons.sort, file.word(key, value, &Sort::WORDS));
+    }),
+    ("icons.one_press", |set, file, key, value| {
+        put(&mut set.icons.one_press, file.flag(key, value));
+    }),
+    ("icons.screens", |set, file, key, value| {
+        put(&mut set.icons.screens, file.word(key, value, &IconScreens::WORDS));
     }),
     ("desktops", |set, file, key, value| {
         file.desktops(key, value, &mut set.desktops);
@@ -708,6 +741,60 @@ mod tests {
         assert!(desktop.wallpaper.span, "a key beside it is still the person's");
         assert_eq!(desktop.main_screen, None);
         assert!(desktop.is_fixed("wallpaper.picture") && !desktop.is_fixed("taskbar.pinned"));
+    }
+
+    #[test]
+    fn with_no_icons_key_settings_and_terminal_stand_on_the_grid_of_the_main_screen() {
+        let icons = Desktop::default().icons;
+        let launchers: Vec<_> = icons.items.iter().map(|item| item.launcher.as_str()).collect();
+        assert_eq!(launchers, ["settings", "terminal"]);
+        assert!(icons.show && icons.grid && !icons.arrange && !icons.one_press);
+        assert_eq!((icons.size, icons.sort, icons.screens), (48, Sort::None, IconScreens::Main));
+    }
+
+    #[test]
+    fn an_icon_is_a_launcher_alone_or_with_a_name_and_a_place_that_may_lie_between_cells() {
+        let (desktop, wrong) = laid(
+            "{}",
+            r#"{"icons": {"items": ["help", {"launcher": "terminal", "name": "Shell", "at": [1, 2.5]},
+                "help"], "size": 96, "sort": "kind", "screens": "all", "show": false,
+                "grid": false, "arrange": true, "one_press": true}}"#,
+        );
+        assert_eq!(wrong, [""; 0]);
+        let icons = desktop.icons;
+        let shell = Item {
+            launcher: "terminal".into(),
+            name: Some("Shell".into()),
+            at: Some(At::new(1.0, 2.5)),
+        };
+        assert_eq!(icons.items, [Item::new("help"), shell.clone()]);
+        assert_eq!(
+            shell.value(),
+            serde_json::json!({ "launcher": "terminal", "name": "Shell", "at": [1, 2.5] })
+        );
+        assert_eq!((icons.size, icons.sort, icons.screens), (96, Sort::Kind, IconScreens::All));
+        assert!(!icons.show && !icons.grid && icons.arrange && icons.one_press);
+    }
+
+    #[test]
+    fn a_wrong_icon_is_said_and_the_others_stand() {
+        let long = "x".repeat(ICON_NAME_MOST + 1);
+        let text = serde_json::json!({ "icons": { "size": 31, "items": [
+            "a b", 3, {"name": "n"}, {"launcher": "a/x", "name": long, "at": [1], "glow": 1},
+            {"launcher": "b/x", "name": "a\nb", "at": [-1, 0]}, "c/x",
+        ] } });
+        let (desktop, wrong) = laid("{}", &text.to_string());
+        let items = desktop.icons.items;
+        assert_eq!(items, [Item::new("a/x"), Item::new("b/x"), Item::new("c/x")]);
+        assert_eq!((wrong.len(), desktop.icons.size), (9, 48), "{wrong:#?}");
+    }
+
+    #[test]
+    fn there_are_no_more_icons_than_their_most() {
+        let ids: Vec<String> = (0..=ICONS_MOST).map(|at| format!("a/{at}")).collect();
+        let text = serde_json::json!({ "icons": { "items": ids } }).to_string();
+        let (desktop, wrong) = laid("{}", &text);
+        assert_eq!((desktop.icons.items.len(), wrong.len()), (ICONS_MOST, 1));
     }
 
     #[test]

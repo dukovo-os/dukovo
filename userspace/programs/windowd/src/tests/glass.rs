@@ -10,10 +10,10 @@ use window_frame::letters::Fixed;
 use window_frame::theme::{Chosen, Scheme, Source};
 use window_frame::{Bar, Beneath, Canvas, Layout, Look, Rect, Shape, Theme, Zoom, backdrop};
 
-use super::managed::{MENU_WIDTH, menu};
+use super::managed::menu;
 use super::screens::set;
 use super::zoomed::step;
-use super::{Program, World, look};
+use super::{Program, World, look, wide};
 use crate::clients::Kind;
 use crate::look::Places;
 use crate::screens::BACKGROUND;
@@ -311,11 +311,12 @@ fn on_glass_the_window_menu_is_solid_and_casts_a_soft_shadow() {
     world.chord(KEY_LEFTALT, KEY_SPACE);
     world.settle();
     let entries = menu(false);
-    let size = window_frame::panel::place(&theme, MENU_WIDTH, &entries).size;
+    let width = wide(&entries);
+    let size = window_frame::panel::place(&theme, width, &entries).size;
     let all = Rect::new(0, 0, size.0, size.1);
     let mut drawn = vec![0; Canvas::bytes_of(&all)];
     let canvas = &mut Canvas::over(all, &mut drawn);
-    window_frame::panel::draw(&theme, &Fixed::new(), MENU_WIDTH, &entries, None, canvas);
+    window_frame::panel::draw(&theme, &Fixed::new(), width, &entries, None, canvas);
     let under_bar = (corner.0, corner.1 + layout.bar_rows());
     world.shows_drawn((all, &drawn), under_bar, &[], false);
     // Its shadow darkens the window's own pixels beside it, less and

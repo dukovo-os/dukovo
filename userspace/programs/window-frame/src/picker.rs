@@ -114,12 +114,18 @@ fn target_rect(theme: &Theme, picture: Rect, part: Part) -> Rect {
     Rect::new(picture.x + x, picture.y + y, w, h)
 }
 
+/// How far the plate of a picture reaches past it on every side.
+fn plate(theme: &Theme) -> i32 {
+    theme.panel.picture_room + theme.hairline
+}
+
 /// Places the pictures of `menu`, under its name written in `letters`.
 pub fn place(theme: &Theme, letters: &dyn Letters, menu: &Menu<'_>) -> Placed {
     let panel = &theme.panel;
-    let ((width, height), gap) = (panel.picture, panel.picture_gap);
+    let plate = plate(theme);
+    let ((width, height), gap) = (panel.picture, panel.picture_gap + 2 * plate);
     // The line around the box is a hairline.
-    let edge = theme.hairline + panel.padding;
+    let edge = theme.hairline + panel.padding + plate;
     let top = edge + head(theme, letters, menu.name);
     let columns = menu.columns.min(menu.layouts.len()).max(1);
     let rows = menu.layouts.len().div_ceil(columns).max(1);
@@ -193,20 +199,21 @@ pub fn draw(
     let around = Rect::new(0, 0, placed.size.0, placed.size.1);
     boxed(theme, around, canvas);
     let hairline = theme.hairline;
-    let edge = hairline + panel.padding;
+    let edge = hairline + panel.padding + plate(theme);
     if let Some(name) = menu.name {
         let room = around.w - 2 * edge;
         words(canvas, letters, (edge, edge), room, theme.text.tip_face(), name, panel.words, None);
     }
+    let zone = &panel.zone;
+    for picture in &placed.pictures {
+        canvas.round(picture.grown(plate(theme)), all_round(panel.row_radius), |_| zone.plate);
+    }
     for (index, target) in placed.targets.iter().enumerate() {
-        let (line, fill) = if hot == Some(index) {
-            (panel.chosen_line, panel.chosen)
-        } else {
-            (panel.target_line, panel.target)
-        };
+        let (line, fill) =
+            if hot == Some(index) { (zone.lit_line, zone.lit) } else { (zone.line, zone.fill) };
         canvas.round(target.rect, all_round(panel.row_radius), |_| line);
-        let inside = all_round(panel.row_radius - hairline);
-        canvas.round(target.rect.grown(-hairline), inside, |_| fill);
+        let (inner, radius) = (target.rect.grown(-hairline), panel.row_radius - hairline);
+        canvas.round(inner, all_round(radius), |y| fill.at(y - inner.y, inner.h));
     }
     numbered(theme, letters, &placed, numbers, canvas);
 }
@@ -214,6 +221,7 @@ pub fn draw(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::canvas::Colour;
     use crate::draw::tests::at;
     use crate::letters::Fixed;
 
@@ -261,28 +269,37 @@ mod tests {
         [(value >> 16) as u8, (value >> 8) as u8, value as u8, 255]
     }
 
+    /// The room between the box's edge and its pictures: the line, the
+    /// padding and what the plates reach past them.
+    const EDGE: i32 = 1 + 5 + PLATE;
+    const PLATE: i32 = 3;
+
+    /// The room between two pictures.
+    const APART: i32 = 10 + 2 * PLATE;
+
     #[test]
     fn three_pictures_stand_in_a_row_and_the_next_begins_under_the_first() {
         let placed = placed(&layouts());
-        assert_eq!(placed.size, (12 + 3 * 72 + 2 * 10, 12 + HEAD + 2 * 48 + 10));
-        let top = 6 + HEAD;
-        assert_eq!(placed.pictures[0], Rect::new(6, top, 72, 48));
-        assert_eq!(placed.pictures[2], Rect::new(170, top, 72, 48));
-        assert_eq!(placed.pictures[3], Rect::new(6, top + 58, 72, 48));
+        let (wide, high) = (3 * 72 + 2 * APART, HEAD + 2 * 48 + APART);
+        assert_eq!(placed.size, (2 * EDGE + wide, 2 * EDGE + high));
+        let top = EDGE + HEAD;
+        assert_eq!(placed.pictures[0], Rect::new(EDGE, top, 72, 48));
+        assert_eq!(placed.pictures[2], Rect::new(EDGE + 2 * (72 + APART), top, 72, 48));
+        assert_eq!(placed.pictures[3], Rect::new(EDGE, top + 48 + APART, 72, 48));
     }
 
     #[test]
     fn a_part_has_its_true_share_of_a_picture_with_room_between_parts() {
         let placed = placed(&layouts());
-        let top = 6 + HEAD;
+        let (top, second) = (EDGE + HEAD, EDGE + 72 + APART);
         let rects: Vec<Rect> = placed.targets.iter().map(|target| target.rect).collect();
-        assert_eq!(rects[0], Rect::new(6, top, 35, 48));
-        assert_eq!(rects[1], Rect::new(43, top, 35, 48));
-        assert_eq!(rects[3], Rect::new(125, top, 35, 23));
-        assert_eq!(rects[4], Rect::new(125, top + 25, 35, 23));
+        assert_eq!(rects[0], Rect::new(EDGE, top, 35, 48));
+        assert_eq!(rects[1], Rect::new(EDGE + 37, top, 35, 48));
+        assert_eq!(rects[3], Rect::new(second + 37, top, 35, 23));
+        assert_eq!(rects[4], Rect::new(second + 37, top + 25, 35, 23));
         // Two thirds of 74 is 49, of which 2 are the room.
-        assert_eq!(rects[9], Rect::new(6, top + 58, 47, 48));
-        assert_eq!(rects[10], Rect::new(55, top + 58, 23, 48));
+        assert_eq!(rects[9], Rect::new(EDGE, top + 48 + APART, 47, 48));
+        assert_eq!(rects[10], Rect::new(EDGE + 49, top + 48 + APART, 23, 48));
         let stands_for = |index: usize| (placed.targets[index].layout, placed.targets[index].zone);
         assert_eq!((stands_for(4), stands_for(10)), ((1, 2), (3, 1)));
     }
@@ -292,18 +309,19 @@ mod tests {
         let layouts = layouts();
         let menu = Menu { layouts: &layouts[..2], columns: 3, name: None };
         let placed = place(&Theme::basic(), &Fixed::new(), &menu);
-        assert_eq!(placed.size, (12 + 2 * 72 + 10, 12 + 48));
-        assert_eq!(placed.pictures[0].y, 6);
+        assert_eq!(placed.size, (2 * EDGE + 2 * 72 + APART, 2 * EDGE + 48));
+        assert_eq!(placed.pictures[0].y, EDGE);
     }
 
     #[test]
     fn a_point_is_in_one_target_or_in_none() {
         let placed = placed(&layouts());
-        assert_eq!(placed.target_at(6, HEAD + 6), Some(0));
-        assert_eq!(placed.target_at(41, HEAD + 30), None);
-        assert_eq!(placed.target_at(43, HEAD + 53), Some(1));
-        assert_eq!(placed.target_at(130, HEAD + 29), None);
-        assert_eq!(placed.target_at(130, HEAD + 31), Some(4));
+        let (top, right) = (EDGE + HEAD, EDGE + 72 + APART + 37);
+        assert_eq!(placed.target_at(EDGE, top), Some(0));
+        assert_eq!(placed.target_at(EDGE + 35, top + 24), None);
+        assert_eq!(placed.target_at(EDGE + 37, top + 47), Some(1));
+        assert_eq!(placed.target_at(right, top + 23), None);
+        assert_eq!(placed.target_at(right, top + 25), Some(4));
         assert_eq!(placed.target_at(0, 0), None);
         // The name is no target.
         assert_eq!(placed.target_at(10, 10), None);
@@ -327,16 +345,23 @@ mod tests {
     fn the_target_under_the_pointer_is_lit_and_no_other_changes() {
         let (rect, plain) = drawn(None, Numbers::None);
         let (_, hot) = drawn(Some(3), Numbers::None);
+        let targets = placed(&layouts()).targets;
+        let (upper, lower) = (targets[3].rect, targets[4].rect);
+        let zone = Theme::basic().panel.zone;
+        let of = |color: Colour| [color.red, color.green, color.blue, 255];
+        // The first row within a zone's line has the first of its colors.
+        let first = |pixels: &[u8], zone: Rect| at(pixels, rect, zone.x + 9, zone.y + 1);
         assert_eq!(at(&plain, rect, 0, 0), [0; 4]);
         assert_eq!(at(&plain, rect, 0, 30), rgb(0x3a_5677));
-        assert_eq!(at(&plain, rect, 130, HEAD + 15), rgb(0x2c_4a6e));
-        assert_eq!(at(&hot, rect, 130, HEAD + 15), rgb(0x2b_5c97));
-        assert_eq!(at(&hot, rect, 125, HEAD + 15), rgb(0x6c_b2ff));
-        assert_eq!(at(&hot, rect, 130, HEAD + 40), rgb(0x2c_4a6e));
+        assert_eq!(first(&plain, upper), of(zone.fill.top));
+        assert_eq!(first(&hot, upper), of(zone.lit.top));
+        assert_eq!(at(&hot, rect, upper.x, upper.y + 9), of(zone.lit_line));
+        assert_eq!(first(&hot, lower), of(zone.fill.top));
+        assert_eq!(at(&plain, rect, upper.x + 9, upper.y - 2), of(zone.plate));
         // The name is written over the pictures, in the panel's words'
         // colour, and stays as it is.
         let named = |pixels: &[u8]| {
-            (6..80).any(|x| (6..22).any(|y| at(pixels, rect, x, y) == rgb(0xe8_f0fa)))
+            (EDGE..80).any(|x| (EDGE..EDGE + 16).any(|y| at(pixels, rect, x, y) == rgb(0xe8_f0fa)))
         };
         assert!(named(&plain) && named(&hot));
         let lit = placed(&layouts()).targets[3].rect;

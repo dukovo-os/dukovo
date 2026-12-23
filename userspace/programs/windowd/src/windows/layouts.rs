@@ -253,11 +253,6 @@ impl Windows {
         Some((window, anchor))
     }
 
-    /// The shape of the frame of `window`.
-    pub fn shape_of_frame(&self, window: &Window) -> Shape {
-        self.framed(window).map_or(Shape::Normal, |framed| framed.layout.shape)
-    }
-
     /// `window`, which was snapped by a drag, goes back to where `was`
     /// says when it is restored.
     pub fn restores_from(&mut self, window: &Window, was: Restore) {

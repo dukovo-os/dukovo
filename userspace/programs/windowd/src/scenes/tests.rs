@@ -51,9 +51,13 @@ fn way() -> Way {
 /// Scenes with a view of `a` and `b` on the screen `s`, that has not begun.
 fn opened() -> Scenes<char> {
     let mut scenes = Scenes::default();
-    let targets = vec![target('a', rect(500, 0, 100, 100)), target('b', rect(700, 0, 100, 100))];
-    scenes.commit("s", &asked(targets), way(), &windows());
+    scenes.commit("s", &asked(both()), way(), &windows());
     scenes
+}
+
+/// Where that view has the two.
+fn both() -> Vec<Target<char>> {
+    vec![target('a', rect(500, 0, 100, 100)), target('b', rect(700, 0, 100, 100))]
 }
 
 fn pose(scenes: &Scenes<char>, window: char) -> Option<Pose> {
@@ -228,15 +232,24 @@ fn fingers_have_the_windows_where_they_are_and_let_them_go_on() {
 }
 
 #[test]
-fn fingers_that_go_back_from_the_opening_leave_the_view() {
-    let mut scenes = opened();
-    scenes.follow("s", 0.25);
-    scenes.step(START);
-    scenes.let_go("s", false, &windows());
-    scenes.step(START);
-    assert!(!scenes.step(START + 42 * MS));
-    assert!(!scenes.lives("s"));
-    assert_eq!(told(&mut scenes), [Told::Left]);
+fn fingers_that_go_back_from_the_opening_take_the_view_back() {
+    // Whether desktopd changed it on its way or not.
+    for changed in [false, true] {
+        let mut scenes = opened();
+        scenes.follow("s", 0.25);
+        scenes.step(START);
+        if changed {
+            scenes.commit("s", &asked(both()), way(), &windows());
+            scenes.follow("s", 0.25);
+        }
+        assert!(scenes.is_open("s") && !scenes.is_taken_back("s"));
+        scenes.let_go("s", false, &windows());
+        assert!(!scenes.is_open("s") && scenes.is_taken_back("s"));
+        scenes.step(START);
+        assert!(!scenes.step(START + 42 * MS));
+        assert!(!scenes.lives("s"));
+        assert_eq!(told(&mut scenes), [Told::TakenBack], "{changed}");
+    }
 }
 
 #[test]

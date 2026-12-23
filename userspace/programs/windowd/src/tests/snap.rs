@@ -20,6 +20,7 @@ use super::screens::pixel;
 use super::window_menu::menu_of;
 use super::{Program, World, framed, middle};
 use crate::screens::BACKGROUND;
+use crate::window_menu::LAYOUTS;
 use crate::windows;
 
 /// The size a window's program is asked to draw for a frame's box of
@@ -624,7 +625,7 @@ pub(super) fn parts(width: i32, height: i32) -> Vec<Vec<Part>> {
 /// Where the targets of the picker lie on a screen of 1024 by 768.
 pub(super) fn picker_placed() -> Placed {
     let layouts = parts(1024, 768);
-    let menu = Menu { layouts: &layouts, columns: 3, name: Some("Maximize") };
+    let menu = Menu { layouts: &layouts, columns: 3, name: Some(LAYOUTS) };
     picker::place(&Theme::basic(), &Fixed::new(), &menu)
 }
 
@@ -638,7 +639,9 @@ pub(super) fn shows_picker(
 ) {
     let (theme, letters) = (Theme::basic(), Fixed::new());
     let layouts = parts(1024, 768);
-    let menu = Menu { layouts: &layouts, columns: 3, name: Some("Maximize") };
+    // The pointer is told what a click on its button does.
+    let name = if numbers == Numbers::None { "Maximize" } else { LAYOUTS };
+    let menu = Menu { layouts: &layouts, columns: 3, name: Some(name) };
     let (width, height) = picker_placed().size;
     let all = Rect::new(0, 0, width, height);
     let mut drawn = vec![0; Canvas::bytes_of(&all)];
@@ -655,15 +658,24 @@ fn the_pointer_resting_on_the_maximize_button_is_shown_the_layouts_to_pick_from(
     let (layout, at) = framed((320, 200));
     let (on, corner) = picker_under(at, (layout.frame.w, layout.frame.h));
     let targets = picker_placed().targets;
-    let target = Theme::basic().panel.target;
-    let target = [target.red, target.green, target.blue];
-    let in_first = ((corner.0 + 20) as u32, (corner.1 + 40) as u32);
+    // A point of the first picture's plate, between its two targets.
+    let plate = Theme::basic().panel.zone.plate;
+    let plate = [plate.red, plate.green, plate.blue];
+    let between = targets[0].rect;
+    let between = (between.right(), between.y + 4);
+    let in_first =
+        |corner: (i32, i32)| ((corner.0 + between.0) as u32, (corner.1 + between.1) as u32);
+    let shows_first = |world: &mut World, corner| {
+        let (x, y) = in_first(corner);
+        world.colour(x, y) == plate
+    };
     // The pointer comes to the button: nothing shows until it has been
     // there half a second.
     world.point(on.0, on.1);
     world.settle();
-    assert_ne!(world.colour(in_first.0, in_first.1), target);
+    assert!(!shows_first(&mut world, corner));
     rest(&mut world);
+    assert!(shows_first(&mut world, corner));
     shows_picker(&mut world, corner, None, Numbers::None);
     // The target under the pointer is lit, and a click on it snaps the
     // window to what it stands for: the lower part of the right side
@@ -677,19 +689,19 @@ fn the_pointer_resting_on_the_maximize_button_is_shown_the_layouts_to_pick_from(
     let (size, _) = world.follow(&program, (320, 200), 6);
     world.settle();
     fills(&mut world, ((512, 384), (512, 384)), size, 6);
-    assert_eq!(world.colour(in_first.0, in_first.1), BACKGROUND);
+    assert!(!shows_first(&mut world, corner));
     // It shows again for the button where it is now, and goes when the
     // pointer leaves it and the button.
     let (on, corner) = picker_under((512, 384), (512, 384));
     world.point(on.0, on.1);
     rest(&mut world);
     shows_picker(&mut world, corner, None, Numbers::None);
-    world.point(on.0, on.1 + 60);
+    world.point(on.0, corner.1 + picker_placed().size.1 - 3);
     world.settle();
     shows_picker(&mut world, corner, None, Numbers::None);
     world.point(600, 500);
     world.settle();
-    assert_ne!(world.colour((corner.0 + 20) as u32, (corner.1 + 40) as u32), target);
+    assert!(!shows_first(&mut world, corner));
     // A click on the button does what it does, with the picker or not.
     world.point(on.0, on.1);
     rest(&mut world);
@@ -715,7 +727,7 @@ fn the_window_menu_restores_a_snapped_window_and_maximizes_it() {
     let bar = Theme::basic().bar;
     world.chord(KEY_LEFTALT, KEY_SPACE);
     world.settle();
-    world.shows_panel(330, &menu, None, (0, bar));
+    world.shows_menu(&menu, None, (0, bar));
     world.tap(KEY_DOWN);
     world.tap(KEY_ENTER);
     assert_eq!(world.follow(&program, (320, 200), 7), ((320, 200), false));

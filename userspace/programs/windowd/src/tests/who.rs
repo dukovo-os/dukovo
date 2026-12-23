@@ -27,9 +27,6 @@ const SIZE: (u32, u32) = (600, 400);
 /// How far from a window the next one first shows.
 const STEP: i32 = 32;
 
-/// How wide the window menu is.
-const MENU_WIDTH: i32 = 330;
-
 /// How wide the list of windows is.
 const LIST_WIDTH: i32 = 480;
 
@@ -121,7 +118,7 @@ fn an_elevated_program_is_never_given_a_part_of_its_title_bar() {
     world.chord(KEY_LEFTALT, KEY_SPACE);
     world.settle();
     let menu = menu_of(&["Restore"], &[], false);
-    world.shows_panel(MENU_WIDTH, &menu, None, (corner.0, corner.1 + 36));
+    world.shows_menu(&menu, None, (corner.0, corner.1 + 36));
 }
 
 #[test]

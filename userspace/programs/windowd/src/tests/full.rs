@@ -166,7 +166,7 @@ fn the_keys_and_the_window_menu_put_a_full_screen_window_back() {
     let menu = menu_of(&off, &[], false);
     world.chord(KEY_LEFTALT, KEY_SPACE);
     world.settle();
-    world.shows_panel(330, &menu, None, (0, 0));
+    world.shows_menu(&menu, None, (0, 0));
     world.tap(KEY_DOWN);
     world.tap(KEY_ENTER);
     let heard = world.heard(&program, |heard| matches!(heard, Heard::Size { .. }));

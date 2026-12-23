@@ -19,7 +19,7 @@ use wayland_backend::protocol::{Argument, Message};
 
 use super::{Global, NotSent, bind_with, request, string, text};
 use crate::shell::{
-    Backdrop, Belongs, DESTROY, How, ID_MOST, Key, Keyboard, Layer, MANAGER, MOVE_MOST_MS,
+    Backdrop, Belongs, DESTROY, How, ID_MOST, Key, Keyboard, Layer, Layout, MANAGER, MOVE_MOST_MS,
     NAME_MOST, PICTURES_MOST, Phase, Progress, SAID_MOST, SceneKind, ScreenId, TITLE_MOST, WHOLE,
     WINDOWS_MOST, keys, manager, scene, session, state, surface, window, windows,
 };
@@ -831,6 +831,8 @@ pub struct Desktops {
     pub shown: u32,
     /// Whether the screen's windows lie as [`Windows::arrange`] laid them.
     pub arranged: bool,
+    /// The layouts that suit the screen.
+    pub layouts: Vec<Layout>,
 }
 
 impl Desktops {
@@ -884,15 +886,20 @@ impl Saying {
                             row,
                             shown: *shown,
                             arranged: false,
+                            layouts: Vec::new(),
                         });
                     }
                 }
             }
-            (windows::ARRANGED, [Argument::Object(output), Argument::Uint(arranged)]) => {
+            (
+                windows::ARRANGED,
+                [Argument::Object(output), Argument::Uint(arranged), Argument::Uint(layouts)],
+            ) => {
                 let screen = ScreenId::from(output);
                 let known = self.desktops.iter_mut().find(|known| known.screen == screen);
                 if let Some(known) = known {
                     known.arranged = *arranged != 0;
+                    known.layouts = Layout::held(*layouts).collect();
                 }
             }
             (windows::DONE, []) => {
@@ -1125,14 +1132,15 @@ impl Windows {
         self.send(windows::NAME_DESKTOP, args)
     }
 
-    /// Lays the windows of the screen `output` side by side, or puts them
-    /// back.
+    /// Lays the windows of the screen `output` into `layout`, or with none
+    /// puts them back.
     ///
     /// # Errors
     ///
     /// As [`Windows::add_desktop`].
-    pub fn arrange(&self, output: &ObjectId, arranged: bool) -> Result<(), NotSent> {
-        let args = [Argument::Object(output.clone()), Argument::Uint(u32::from(arranged))];
+    pub fn arrange(&self, output: &ObjectId, layout: Option<Layout>) -> Result<(), NotSent> {
+        let number = layout.map_or(0, |layout| layout as u32);
+        let args = [Argument::Object(output.clone()), Argument::Uint(number)];
         self.send(windows::ARRANGE, args)
     }
 
@@ -1352,13 +1360,16 @@ mod tests {
         let row = |numbers: &[u32]| {
             Argument::Array(Box::new(numbers.iter().flat_map(|n| n.to_ne_bytes()).collect()))
         };
-        saying.hear(windows::ARRANGED, &[screen(), Argument::Uint(1)]);
+        let offered = Layout::Halves.bit() | Layout::Middle.bit() | 1 | 1 << 31;
+        let arranged = || [screen(), Argument::Uint(1), Argument::Uint(offered)];
+        saying.hear(windows::ARRANGED, &arranged());
         assert_eq!(saying.desktops, [], "a screen is named by its desktops first");
         saying.hear(windows::DESKTOPS, &[screen(), row(&[3, 1]), Argument::Uint(1)]);
-        saying.hear(windows::ARRANGED, &[screen(), Argument::Uint(1)]);
+        saying.hear(windows::ARRANGED, &arranged());
         saying.hear(windows::DESKTOPS, &[screen(), row(&[1, 3, 4]), Argument::Uint(0)]);
         let [known] = &saying.desktops[..] else { panic!("{:?}", saying.desktops) };
         assert_eq!((&known.row[..], known.shown, known.arranged), (&[1, 3, 4][..], 0, true));
+        assert_eq!(known.layouts, [Layout::Halves, Layout::Middle], "a bit of none is passed over");
         assert_eq!(known.count(), 3);
     }
 

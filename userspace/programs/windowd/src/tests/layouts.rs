@@ -18,6 +18,7 @@ use super::snap::{arrow, draws_on, fills, parts, picker_placed, picker_under, sh
 use super::{Program, World, framed};
 use crate::screens::BACKGROUND;
 use crate::settings::{Looks, Settings};
+use crate::windows::layouts::Layout;
 use crate::windows::work::Reserved;
 use crate::windows::zones::{Fills, Level, Place, Side, Zone};
 
@@ -25,12 +26,12 @@ use crate::windows::zones::{Fills, Level, Place, Side, Zone};
 const SIZE: (u32, u32) = (320, 200);
 
 /// Where the snap bar lies on a screen 1024 wide: four pictures in a
-/// row, in the middle at the top.
-const BAR: (i32, i32) = (347, 0);
+/// row, in the middle and a little under the top.
+const BAR: (i32, i32) = (335, 8);
 
 /// The middle of the right part of the bar's second picture, two thirds
 /// and one third.
-const BAR_THIRD: (i32, i32) = (495, 30);
+const BAR_THIRD: (i32, i32) = (493, 41);
 
 /// The middle of the title bar of a window of [`SIZE`] as it first
 /// shows.
@@ -358,13 +359,18 @@ fn showing_a_group_brings_all_of_it_forward_with_the_keyboard_on_the_last_used()
 }
 
 #[test]
-fn arranging_lays_the_windows_out_by_their_number_and_puts_them_back() {
+fn arranging_lays_the_windows_into_a_layout_or_another_and_puts_them_back() {
     let mut world = World::one_screen();
     let (_programs, [one, two, three]) = shown::<3>(&mut world);
     let output = world.desktop.shell_mut().windows.space.outputs().next().unwrap().clone();
     let name = output.name();
     let before = [&one, &two, &three].map(|window| frame_of(&mut world, window));
-    world.desktop.shell_mut().arrange(&output, true);
+    // Those a layout has no zone for stay as they are.
+    world.desktop.shell_mut().arrange(&output, Some(Layout::Halves));
+    world.settle();
+    let halves = [&three, &two, &one].map(|window| zone_of(&mut world, window));
+    assert_eq!(halves, [LEFT, RIGHT, Fills::Nothing]);
+    world.desktop.shell_mut().arrange(&output, Some(Layout::Stacked));
     world.settle();
     // The last used has the large zone.
     assert_eq!(zone_of(&mut world, &three), LEFT);
@@ -373,7 +379,7 @@ fn arranging_lays_the_windows_out_by_their_number_and_puts_them_back() {
     assert_eq!([zone_of(&mut world, &two), zone_of(&mut world, &one)], [upper, lower]);
     assert!(group_of(&mut world, &one) != 0);
     assert!(world.desktop.shell_mut().windows.arranged(&name));
-    world.desktop.shell_mut().arrange(&output, false);
+    world.desktop.shell_mut().arrange(&output, None);
     world.settle();
     for (window, frame) in [&one, &two, &three].into_iter().zip(before) {
         assert_eq!(zone_of(&mut world, window), Fills::Nothing);
@@ -383,13 +389,13 @@ fn arranging_lays_the_windows_out_by_their_number_and_puts_them_back() {
 }
 
 #[test]
-fn one_window_is_maximized_by_arranging_and_a_change_ends_the_arrangement() {
+fn one_window_has_the_first_zone_and_a_change_ends_the_arrangement() {
     let mut world = World::one_screen();
     let (_programs, [one]) = shown::<1>(&mut world);
     let output = world.desktop.shell_mut().windows.space.outputs().next().unwrap().clone();
-    world.desktop.shell_mut().arrange(&output, true);
+    world.desktop.shell_mut().arrange(&output, Some(Layout::Halves));
     world.settle();
-    assert_eq!(zone_of(&mut world, &one), Fills::All);
+    assert_eq!(zone_of(&mut world, &one), LEFT);
     assert!(world.desktop.shell_mut().windows.arranged(&output.name()));
     let _other = shown_one(&mut world);
     assert!(!world.desktop.shell_mut().windows.arranged(&output.name()));
@@ -415,14 +421,14 @@ fn windows_are_arranged_and_snapped_in_the_work_area_of_their_own_screen() {
     let windows = &mut world.desktop.shell_mut().windows;
     let outputs: Vec<_> = windows.space.outputs().cloned().collect();
     let second = outputs.iter().find(|output| output.name() == screens[1].0).unwrap().clone();
-    world.desktop.shell_mut().arrange(&second, true);
+    world.desktop.shell_mut().arrange(&second, Some(Layout::Halves));
     world.settle();
-    assert_eq!(zone_of(&mut world, &two), Fills::All);
+    assert_eq!(zone_of(&mut world, &two), LEFT);
     assert_eq!(frame_of(&mut world, &one), first);
     // A layout chosen on the second screen snaps there, above what the
     // taskbar keeps.
     let third = Zone::Third(Place::Right);
-    let columns = crate::windows::layouts::Layout::Columns;
+    let columns = Layout::Columns;
     let windows = &mut world.desktop.shell_mut().windows;
     windows.snap_in(&one, &screens[1].0, columns, third);
     let area = windows.area_in(&screens[1].0, columns, third).unwrap();

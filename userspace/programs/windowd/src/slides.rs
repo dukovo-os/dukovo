@@ -28,6 +28,11 @@ use crate::motion::{Way, between};
 /// which way it went, and over before the hand is on the mouse again.
 const SLIDE_NS: u64 = 200_000_000;
 
+/// How far the desktops give at the most where the row ends, of the screen's
+/// width: enough to see that there is none beside, and that it was the
+/// fingers' doing.
+const GIVES: f64 = 0.06;
+
 /// The room between the windows of two desktops that slide, in points: the
 /// edge of one screenful is seen to end before the next begins.
 pub const GAP: i32 = 48;
@@ -131,8 +136,8 @@ impl<W: PartialEq> Slides<W> {
     /// Fingers have the desktop that shows, `shown`, off its place by `share`
     /// of the screen, from -1 to 1: over 0 the one after it, `beside`, comes
     /// in from the right, and under 0 the one before it from the left. At an
-    /// end of the row there is none, and nothing moves. Nor does anything
-    /// where the desktop is `still`, until they let go.
+    /// end of the row there is none, and the one that shows gives a little.
+    /// Nothing moves where the desktop is `still`, until they let go.
     pub fn follow(
         &mut self,
         screen: &str,
@@ -140,20 +145,13 @@ impl<W: PartialEq> Slides<W> {
         (shown, beside): (u32, Option<u32>),
         stays: Vec<W>,
     ) {
-        let Some(beside) = beside else {
-            self.screens.remove(screen);
-            return;
-        };
         let side = if share < 0.0 { -1 } else { 1 };
         let mut way = Way::new(SLIDE_NS, still);
         way.follow(share.abs());
-        let slide = Slide {
-            strip: vec![(shown, 0), (beside, side)],
-            from: 0.0,
-            to: f64::from(side),
-            way,
-            stays,
-        };
+        let mut strip = vec![(shown, 0)];
+        strip.extend(beside.map(|beside| (beside, side)));
+        let to = if beside.is_some() { f64::from(side) } else { GIVES * f64::from(side) };
+        let slide = Slide { strip, from: 0.0, to, way, stays };
         self.screens.insert(screen.to_owned(), slide);
     }
 
@@ -347,9 +345,19 @@ mod tests {
     }
 
     #[test]
-    fn at_an_end_of_the_row_nothing_follows_the_fingers() {
+    fn at_an_end_of_the_row_the_desktop_gives_a_little_and_comes_back() {
         let mut slides: Slides<char> = Slides::default();
         slides.follow("s", (0.5, false), (2, None), Vec::new());
+        near(slides.offset("s", 2), -0.03);
+        slides.follow("s", (-1.0, false), (2, None), Vec::new());
+        near(slides.offset("s", 2), 0.06);
+        assert_eq!(slides.coming("s"), None, "there is none to come");
+        assert_eq!(slides.papers("s"), Some(Papers { under: 2, over: None }));
+        slides.go_back("s");
+        near(slides.offset("s", 2), 0.06);
+        assert!(slides.step(START));
+        near(slides.offset("s", 2), 0.06 * (24.0_f64 / 25.0).powi(3));
+        assert!(!slides.step(into(200)));
         assert!(!slides.lives("s"));
     }
 }

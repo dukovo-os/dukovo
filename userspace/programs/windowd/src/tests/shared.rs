@@ -32,9 +32,6 @@ const REGION: (i32, i32, i32, i32) = (40, 4, 200, 28);
 /// The application the test program says its windows are of.
 const APP: &str = "org.dukovo.window-test";
 
-/// How wide the window menu is.
-const MENU_WIDTH: i32 = 330;
-
 /// The frame of a window whose surface is `size`, with a title bar
 /// that is `bar`'s and the program's `region` of it.
 fn layout_of(size: (u32, u32), shape: Shape, bar: Bar, region: Option<Rect>) -> Layout {
@@ -336,11 +333,11 @@ fn the_person_gives_an_application_the_full_bar_from_the_window_menu_and_takes_i
     world.chord(KEY_LEFTALT, KEY_SPACE);
     world.settle();
     let under_bar = (corner.0, corner.1 + 36);
-    world.shows_panel(MENU_WIDTH, &menu(false), None, under_bar);
+    world.shows_menu(&menu(false), None, under_bar);
     world.tap(KEY_UP);
     world.tap(KEY_UP);
     world.settle();
-    world.shows_panel(MENU_WIDTH, &menu(false), Some(12), under_bar);
+    world.shows_menu(&menu(false), Some(12), under_bar);
     world.tap(KEY_ENTER);
     world.settle();
     // Chosen, the program is told the bar is windowd's whole, and
@@ -356,7 +353,7 @@ fn the_person_gives_an_application_the_full_bar_from_the_window_menu_and_takes_i
     // application share.
     world.chord(KEY_LEFTALT, KEY_SPACE);
     world.settle();
-    world.shows_panel(MENU_WIDTH, &menu(true), None, under_bar);
+    world.shows_menu(&menu(true), None, under_bar);
     world.tap(KEY_UP);
     world.tap(KEY_UP);
     world.tap(KEY_ENTER);

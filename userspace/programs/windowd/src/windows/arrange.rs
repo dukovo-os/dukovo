@@ -54,32 +54,10 @@ pub struct Arranged {
     put: Vec<Lies>,
 }
 
-/// What `count` windows are arranged as.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Plan {
-    /// There is nothing to arrange.
-    Nothing,
-    /// The one window is maximized.
-    Maximize,
-    /// The first windows go into the zones of this layout.
-    Into(Layout),
-}
-
-fn plan(count: usize) -> Plan {
-    match count {
-        0 => Plan::Nothing,
-        1 => Plan::Maximize,
-        2 => Plan::Into(Layout::Halves),
-        3 => Plan::Into(Layout::Stacked),
-        _ => Plan::Into(Layout::Quarters),
-    }
-}
-
 impl Windows {
     /// Whether the desktop the screen named `screen` shows was arranged,
     /// and every window there lies as it was put: none has opened,
     /// closed or moved since.
-    #[allow(dead_code, reason = "the shell's protocol tells it of each screen")]
     pub fn arranged(&self, screen: &str) -> bool {
         let Some(arranged) = self.arranged.get(screen) else { return false };
         let now = self.lying(screen, arranged.desk);
@@ -113,34 +91,28 @@ impl Windows {
         self.framed.iter().position(|framed| framed.window == *window)
     }
 
-    /// Arranges the windows that show on the screen named `screen`. An
-    /// arrangement that still holds stays.
-    fn arrange_on(&mut self, screen: &str) {
+    /// Arranges the windows that show on the screen named `screen` into
+    /// the zones of `layout`. An arrangement that still holds is put back
+    /// first, so that one after the other leads to where they first were.
+    fn arrange_on(&mut self, screen: &str, layout: Layout) {
         if self.arranged(screen) {
-            return;
+            self.put_back_arranged(screen);
         }
         let mut windows = self.arrangeable(screen);
+        windows.truncate(layout.zones().len());
+        if windows.is_empty() {
+            return;
+        }
         let desk = self.row(screen).shown();
         let splits = self.splits_of(screen, desk);
-        let plan = plan(windows.len());
-        windows.truncate(match plan {
-            Plan::Nothing => return,
-            Plan::Maximize => 1,
-            Plan::Into(layout) => layout.zones().len(),
-        });
         let before = windows.iter().filter_map(|window| {
             let framed = self.framed(window)?;
             let window = window.clone();
             Some(Before { window, fills: framed.fills(), restore: framed.restore })
         });
         let before = before.collect();
-        match plan {
-            Plan::Into(layout) => {
-                for (window, zone) in windows.iter().zip(layout.zones()) {
-                    self.snap_in(window, screen, layout, *zone);
-                }
-            }
-            _ => self.maximize(&windows[0]),
+        for (window, zone) in windows.iter().zip(layout.zones()) {
+            self.snap_in(window, screen, layout, *zone);
         }
         // Those without a zone stay beneath, and the last used in front.
         for window in windows.iter().rev() {
@@ -179,31 +151,14 @@ impl Windows {
 }
 
 impl Shell {
-    /// With `on`, has the windows that show on `screen`'s desktop go into
-    /// the zones of a layout by how many there are, the last used first;
-    /// without, gives them back the places they had.
-    #[allow(dead_code, reason = "the shell's protocol asks for it")]
-    pub fn arrange(&mut self, screen: &Output, on: bool) {
-        if on {
-            self.windows.arrange_on(&screen.name());
-        } else {
-            self.windows.put_back_arranged(&screen.name());
+    /// Has the windows that show on `screen`'s desktop go into the zones
+    /// of `layout`, the last used first; with none, gives them back the
+    /// places they had.
+    pub fn arrange(&mut self, screen: &Output, layout: Option<Layout>) {
+        match layout {
+            Some(layout) => self.windows.arrange_on(&screen.name(), layout),
+            None => self.windows.put_back_arranged(&screen.name()),
         }
         self.changed.windows = true;
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_layout_goes_by_how_many_windows_there_are() {
-        assert_eq!(plan(0), Plan::Nothing);
-        assert_eq!(plan(1), Plan::Maximize);
-        assert_eq!(plan(2), Plan::Into(Layout::Halves));
-        assert_eq!(plan(3), Plan::Into(Layout::Stacked));
-        assert_eq!(plan(4), Plan::Into(Layout::Quarters));
-        assert_eq!(plan(9), Plan::Into(Layout::Quarters));
     }
 }
