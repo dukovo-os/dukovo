@@ -691,14 +691,14 @@ dukui-actions userspace/programs/windowd/ userspace/programs/window-protocols/ u
 dukui-actions userspace/programs/sessiond/ userspace/programs/systools/src/authd.rs userspace/programs/systools/src/authd/
 dukui-actions userspace/programs/systools/src/bundled/ userspace/programs/systools/src/bundles/
 dukui-actions userspace/programs/dukui/dukui/ userspace/programs/dukui/dukui-macros/ userspace/programs/dukui/dukui-test/ userspace/programs/dkv/
-dukui-actions tools/xtask/src/app.rs tools/xtask/src/bundles/actions.rs tools/xtask/src/test/cases/dukui-actions.rs
+dukui-actions tools/xtask/src/app.rs tools/xtask/src/bundles/actions.rs userspace/programs/sdk/app-build/ tools/xtask/src/test/cases/dukui-actions.rs
 dukui-window userspace/programs/windowd/ userspace/programs/window-protocols/ userspace/programs/dukui/ userspace/programs/consoled/
 dukui-window userspace/programs/inputd/ userspace/programs/display/ userspace/programs/input/ userspace/programs/keymap/
 dukui-window kernel/lib/display/ kernel/radix/src/display/ kernel/lib/input/ kernel/radix/src/input/ kernel/radix/src/fs/shm/ kernel/radix/src/fs/kmsg.rs
 dukui-window kernel/drivers/virtio/ ports/pixman/ ports/libxkbcommon/ ports/xkeyboard-config/ ports/rust-crates/ userspace/programs/window-frame/
 dukui-window userspace/programs/sysapi/src/memory.rs userspace/programs/sysapi/src/memory/ kernel/radix/src/user/memory/
 dukui-window userspace/programs/patches/smithay-0.7.0.patch userspace/programs/patches/crates.toml
-dukui-window tools/xtask/src/userspace.rs tools/xtask/src/app.rs tools/xtask/src/bundles.rs userspace/programs/dukui/dukui-tool/ userspace/programs/dukui/dukui-driver/ tools/xtask/src/test/cases/dukui-window.rs tools/xtask/src/test/cases/desktop-windows.rs
+dukui-window tools/xtask/src/userspace.rs tools/xtask/src/app.rs tools/xtask/src/bundles.rs userspace/programs/dukui/dukui-tool/ userspace/programs/sdk/app-build/ userspace/programs/dukui/dukui-driver/ tools/xtask/src/test/cases/dukui-window.rs tools/xtask/src/test/cases/desktop-windows.rs
 dukui-frames userspace/programs/windowd/ userspace/programs/window-protocols/ userspace/programs/dukui/ userspace/programs/consoled/
 dukui-frames userspace/programs/inputd/ userspace/programs/display/ userspace/programs/input/ userspace/programs/keymap/
 dukui-frames kernel/lib/display/ kernel/radix/src/display/ kernel/lib/input/ kernel/radix/src/input/ kernel/radix/src/fs/shm/ kernel/radix/src/fs/kmsg.rs

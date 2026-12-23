@@ -105,6 +105,8 @@ const CORE: &[&str] = &[
     "userspace/targets/",
     "userspace/programs/Cargo.toml",
     "userspace/programs/Cargo.lock",
+    // The identity every crate of the system is compiled with (ADR 0535).
+    "userspace/programs/sdk/app-build/src/identity.rs",
     "userspace/programs/systools/src/main.rs",
     "userspace/programs/systools/src/lib.rs",
     "tools/xtask/",

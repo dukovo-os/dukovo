@@ -81,6 +81,7 @@ const CHECK_CODE: &[(&str, &[u8])] = &[
     ("recipes", include_bytes!("wheels/recipe.rs")),
     ("repro", include_bytes!("repro.rs")),
     ("rustc-wrapper", include_bytes!("rustc_wrapper.rs")),
+    ("identity", include_bytes!("../../../userspace/programs/sdk/app-build/src/identity.rs")),
 ];
 
 /// `ob wheels [PROJECT...]`, `ob wheels --list` and `ob wheels check
@@ -2069,7 +2070,16 @@ mod tests {
         let labels: Vec<&str> = CHECK_CODE.iter().map(|(label, _)| *label).collect();
         assert_eq!(
             labels,
-            ["check", "loaded", "archive", "builder", "recipes", "repro", "rustc-wrapper"]
+            [
+                "check",
+                "loaded",
+                "archive",
+                "builder",
+                "recipes",
+                "repro",
+                "rustc-wrapper",
+                "identity"
+            ]
         );
         assert!(CHECK_CODE.iter().all(|(_, code)| code.starts_with(b"// SPDX-FileCopyrightText")));
     }

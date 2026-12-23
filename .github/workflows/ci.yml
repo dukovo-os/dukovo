@@ -678,7 +678,7 @@ jobs:
           restore-keys: |
             wheels-${{ needs.ports.outputs.key }}-
             wheels-
-          key: wheels-${{ needs.ports.outputs.key }}-${{ hashFiles('wheels/**', 'tools/xtask/src/wheels.rs', 'tools/xtask/src/wheels/**', 'tools/xtask/src/elf/**', 'tools/xtask/src/repro.rs', 'tools/xtask/src/rustc_wrapper.rs', 'ports/open-webui/**', 'tools/xtask/src/python_packages.rs', 'tools/xtask/src/python_packages/**', 'tools/xtask/src/ports.rs', 'tools/xtask/src/npm.rs', 'tools/xtask/src/bundles.rs', 'tools/xtask/src/bundles/**', 'tools/xtask/src/licenses.rs', 'userspace/programs/dkv/**', 'userspace/programs/manifest/**') }}
+          key: wheels-${{ needs.ports.outputs.key }}-${{ hashFiles('wheels/**', 'tools/xtask/src/wheels.rs', 'tools/xtask/src/wheels/**', 'tools/xtask/src/elf/**', 'tools/xtask/src/repro.rs', 'tools/xtask/src/rustc_wrapper.rs', 'userspace/programs/sdk/app-build/src/identity.rs', 'ports/open-webui/**', 'tools/xtask/src/python_packages.rs', 'tools/xtask/src/python_packages/**', 'tools/xtask/src/ports.rs', 'tools/xtask/src/npm.rs', 'tools/xtask/src/bundles.rs', 'tools/xtask/src/bundles/**', 'tools/xtask/src/licenses.rs', 'userspace/programs/dkv/**', 'userspace/programs/manifest/**') }}
 
       # What the Python applications' ports fetch, which the Ports job,
       # leaving them out, does not: their sources, the npm packages of a
@@ -886,7 +886,7 @@ jobs:
           restore-keys: |
             wheels-${{ needs.ports.outputs.key }}-
             wheels-
-          key: wheels-${{ needs.ports.outputs.key }}-${{ hashFiles('wheels/**', 'tools/xtask/src/wheels.rs', 'tools/xtask/src/wheels/**', 'tools/xtask/src/elf/**', 'tools/xtask/src/repro.rs', 'tools/xtask/src/rustc_wrapper.rs', 'ports/open-webui/**', 'tools/xtask/src/python_packages.rs', 'tools/xtask/src/python_packages/**', 'tools/xtask/src/ports.rs', 'tools/xtask/src/npm.rs', 'tools/xtask/src/bundles.rs', 'tools/xtask/src/bundles/**', 'tools/xtask/src/licenses.rs', 'userspace/programs/dkv/**', 'userspace/programs/manifest/**') }}
+          key: wheels-${{ needs.ports.outputs.key }}-${{ hashFiles('wheels/**', 'tools/xtask/src/wheels.rs', 'tools/xtask/src/wheels/**', 'tools/xtask/src/elf/**', 'tools/xtask/src/repro.rs', 'tools/xtask/src/rustc_wrapper.rs', 'userspace/programs/sdk/app-build/src/identity.rs', 'ports/open-webui/**', 'tools/xtask/src/python_packages.rs', 'tools/xtask/src/python_packages/**', 'tools/xtask/src/ports.rs', 'tools/xtask/src/npm.rs', 'tools/xtask/src/bundles.rs', 'tools/xtask/src/bundles/**', 'tools/xtask/src/licenses.rs', 'userspace/programs/dkv/**', 'userspace/programs/manifest/**') }}
 
       # A pull request's shard starts from main's newest build of the
       # kernel and programs (ADR 0928).
@@ -1141,6 +1141,7 @@ jobs:
       go: ${{ steps.scope.outputs.go }}
       linux: ${{ steps.scope.outputs.linux }}
       wheels: ${{ steps.scope.outputs.wheels }}
+      sdk: ${{ steps.scope.outputs.sdk }}
       boot-parts: ${{ steps.boot.outputs.parts }}
       boot-shards: ${{ steps.boot.outputs.shards }}
       bench: ${{ steps.bench.outputs.bench }}
@@ -1212,7 +1213,8 @@ jobs:
             # library and crates, maturin, and the ports whose static
             # libraries python3 links), or the code and
             # the policy that build, check and write them: ob's wheels, its
-            # ELF reader, its ports, its rustc wrapper and its CRC, and dkv's
+            # ELF reader, its ports, its rustc wrapper (with the identities it
+            # gives, which app-build has) and its CRC, and dkv's
             # zip and base64. So are the ports of Python applications, which
             # the job builds on them (ADR 0936), for a change to one of them,
             # to the code that installs their packages or packs their
@@ -1220,13 +1222,18 @@ jobs:
             # or to the boot test of one: the bundles exist only in a run
             # whose wheels job built them, or in the cache of an earlier run
             # whose key, which names all of this, is the same.
-            echo "wheels=$(needs '^(wheels/|abi/|ports/(python|python3\.12|libffi|openssl|zlib|xz|zstd|bzip2|libedit|ncurses|sqlite|mlibc|llvm-runtimes|rust-std|rust-crates|maturin|libxml2|libxslt|libjpeg-turbo|freetype|libwebp|libyaml|abseil-cpp|re2|postgresql|open-webui)/|tools/xtask/src/(wheels(\.rs|/)|python_packages(\.rs|/)|bundles(\.rs|/)|elf/|ports\.rs|npm\.rs|licenses\.rs|repro\.rs|rustc_wrapper\.rs|image\.rs|test/cases/open-webui\.rs)|userspace/programs/(dkv|manifest)/)')"
+            echo "wheels=$(needs '^(wheels/|abi/|ports/(python|python3\.12|libffi|openssl|zlib|xz|zstd|bzip2|libedit|ncurses|sqlite|mlibc|llvm-runtimes|rust-std|rust-crates|maturin|libxml2|libxslt|libjpeg-turbo|freetype|libwebp|libyaml|abseil-cpp|re2|postgresql|open-webui)/|tools/xtask/src/(wheels(\.rs|/)|python_packages(\.rs|/)|bundles(\.rs|/)|elf/|ports\.rs|npm\.rs|licenses\.rs|repro\.rs|rustc_wrapper\.rs|image\.rs|test/cases/open-webui\.rs)|userspace/programs/sdk/app-build/src/identity\.rs|userspace/programs/(dkv|manifest)/)')"
             # VirtualBox boots the cloud image: cloud-setup, the guest
             # agent, the image, and the drivers VirtualBox's machine uses.
             echo "virtualbox=$(needs '^(userspace/programs/systools/src/(cloud|guest_agent)|userspace/defaults/spark/services/(cloud-setup|guest-agent)\.toml|tools/xtask/src/image\.rs|tools/virtualbox/|kernel/drivers/(ahci|intel)/)')"
             # DukUI's renderer is tested on the other hosts and processors
             # for a change to it, to the crates it patches or how they are
             # patched, to the host lock or to the toolchain.
+            # The SDK is made and tried on the three hosts for a change to
+            # dukovo and its packages, to what they are made of that an app
+            # is built with (dkv, the manifest, tuf, DukUI and Rust's
+            # library and crates) or to `ob sdk`.
+            echo "sdk=$(needs '^(userspace/programs/(sdk|dkv|manifest|tuf|dukui)/|ports/rust-|tools/xtask/src/sdk)')"
             echo "render=$(needs '^(userspace/programs/dukui/dukui-render/|userspace/programs/patches/|userspace/programs/host/Cargo\.lock|tools/xtask/src/patched\.rs|rust-toolchain\.toml)')"
           } | tee -a "$GITHUB_OUTPUT"
 
@@ -1578,6 +1585,226 @@ jobs:
         run: |
           "$RUNNER_TEMP/actionlint/actionlint" -color
 
+  # The SDK's packages from the ports this run built, listed in an index
+  # signed with keys made here, and the developer key with which the three
+  # hosts below sign: the .dkv files are the same only when the key is.
+  sdk-packages:
+    name: SDK packages
+    needs: [scope, ports]
+    if: >-
+      github.event_name == 'pull_request' && needs.scope.outputs.sdk == 'true'
+      && needs.scope.outputs.code == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install host packages
+        uses: ./.github/actions/apt-install
+        with:
+          packages: >-
+            gcc flex gawk scdoc mandoc minisign
+            clang-20 lld-20 llvm-20 libclang-rt-20-dev meson ninja-build cmake bison pkgconf autoconf
+            zlib1g-dev libssl-dev libffi-dev libbz2-dev liblzma-dev
+
+      # For the ports' fallback, as in the wheels job.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+          shared-key: wheels
+          save-if: false
+
+      - name: Restore the built ports
+        id: ports
+        uses: ./.github/actions/restore-ports
+        with:
+          key: ${{ needs.ports.outputs.key }}
+          restore-keys: ${{ needs.ports.outputs.prefix }}
+
+      - name: ./ob ports --no-python-apps
+        if: steps.ports.outputs.cache-hit != 'true'
+        timeout-minutes: 120
+        run: ./ob ports --no-python-apps
+
+      - name: ./ob sdk
+        run: ./ob sdk --local out/sdk-mirror
+
+      # The key signs nothing that anyone trusts, and is gone with the
+      # artifact. The keys of the index stay here: the hosts need only
+      # its root.
+      - name: Gather what the hosts take
+        run: |
+          mkdir -p out/sdk-ci
+          cp -r out/sdk-mirror out/sdk-ci/mirror
+          rm out/sdk-ci/mirror/keys/*.key
+          minisign -G -W -s out/sdk-ci/developer.key -p out/sdk-ci/developer.pub
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sdk
+          path: out/sdk-ci/
+          retention-days: 1
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sdk-patched-crates
+          path: userspace/programs/patched/
+          retention-days: 1
+
+  # A developer's computer: dukovo, built for the host, and the SDK, with
+  # no source tree on the disk once dukovo is built. macOS builds the
+  # counter alone, as its minutes cost ten times Linux's. Tests of an app
+  # with a window build on Linux alone, as DukUI draws on no other host
+  # yet.
+  sdk-hosts:
+    name: SDK on ${{ matrix.name }}
+    needs: [scope, sdk-packages]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux
+            os: ubuntu-24.04
+          - name: macOS
+            os: macos-15
+          - name: Windows
+            os: windows-2025
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # dukovo holds the files of its templates and samples, and a packed
+      # app holds them: Git on Windows would check them out with CRLF, and
+      # the counter would not be the bytes of the other hosts'.
+      - name: Check out with the repository's line endings
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@v4
+        with:
+          path: tree
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: sdk-patched-crates
+          path: tree/userspace/programs/patched
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: sdk
+          path: ${{ runner.temp }}/sdk
+
+      - name: Install the pinned Rust toolchain
+        working-directory: tree
+        run: rustup toolchain install
+
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/dukovo-target
+          key: sdk-dukovo-${{ matrix.name }}-${{ hashFiles('tree/rust-toolchain.toml', 'tree/userspace/programs/host/Cargo.lock') }}
+
+      - name: Build dukovo
+        working-directory: tree
+        run: |
+          # The host lock as a path Cargo reads on every host.
+          lock="$PWD/userspace/programs/host/Cargo.lock"
+          if [ "$RUNNER_OS" = Windows ]; then lock=$(cygpath -m "$lock"); fi
+          cargo build --release --locked --manifest-path userspace/programs/Cargo.toml -p dukovo \
+            --config "resolver.lockfile-path='$lock'" --target-dir "$RUNNER_TEMP/dukovo-target"
+          exe=""
+          if [ "$RUNNER_OS" = Windows ]; then exe=.exe; fi
+          mkdir "$RUNNER_TEMP/bin"
+          cp "$RUNNER_TEMP/dukovo-target/release/dukovo$exe" "$RUNNER_TEMP/bin/"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - name: Remove the source tree
+        run: rm -rf tree
+
+      - name: Set up the SDK
+        run: |
+          {
+            echo "DUKOVO_HOME=$RUNNER_TEMP/dukovo-home"
+            echo "DUKOVO_SDK_MIRROR=$RUNNER_TEMP/sdk/mirror"
+            echo "DUKOVO_SDK_ROOT=$RUNNER_TEMP/sdk/mirror/keys/root.json"
+            # One build folder for all the apps, so DukUI is built once.
+            echo "CARGO_TARGET_DIR=$RUNNER_TEMP/apps-target"
+          } >> "$GITHUB_ENV"
+
+      - name: Take the developer key
+        run: dukovo key use "$RUNNER_TEMP/sdk/developer.key"
+
+      - name: The counter, packed
+        run: |
+          mkdir "$RUNNER_TEMP/apps" "$RUNNER_TEMP/dkv"
+          cd "$RUNNER_TEMP/apps"
+          dukovo new counter --from counter
+          cd counter
+          dukovo pack --out "$RUNNER_TEMP/dkv/counter.dkv"
+
+      - name: A new app and the samples
+        if: matrix.name != 'macOS'
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends libxkbcommon-dev
+          fi
+          cd "$RUNNER_TEMP/apps"
+          dukovo new fresh-app
+          dukovo new fresh-command --kind command
+          for sample in clock hello-http notes pictures preferences tasks wordcount; do
+            dukovo new "$sample" --from "$sample"
+          done
+          for app in *; do
+            echo "::group::$app"
+            (
+              cd "$app"
+              dukovo build
+              # The shared folder keeps one packed manifest, which the
+              # next app would be checked against.
+              rm -rf "$CARGO_TARGET_DIR/dukovo/packed"
+              dukovo pack
+              # An app with a window names DukUI, and its tests draw.
+              if [ "$RUNNER_OS" = Linux ] || ! grep -q '^dukui' Cargo.toml; then
+                dukovo test
+              fi
+            )
+            echo "::endgroup::"
+          done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sdk-counter-${{ matrix.name }}
+          path: ${{ runner.temp }}/dkv/counter.dkv
+          retention-days: 3
+
+  # The same sources, SDK and key pack to the same bytes on every host
+  # (ADR 1241).
+  sdk-same-bytes:
+    name: SDK packs alike
+    needs: [scope, sdk-hosts]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: sdk-counter-*
+          path: counters
+
+      - name: Compare the counter of the three hosts
+        run: |
+          sha256sum counters/*/counter.dkv
+          cmp counters/sdk-counter-Linux/counter.dkv counters/sdk-counter-macOS/counter.dkv
+          cmp counters/sdk-counter-Linux/counter.dkv counters/sdk-counter-Windows/counter.dkv
+
   # The one check main's ruleset requires: it passes when every job above
   # passed, or was skipped on purpose, so that a job can be added, renamed
   # or split without changing the ruleset. The benchmarks are left out, as
@@ -1586,7 +1813,7 @@ jobs:
   passed:
     name: CI passed
     if: always()
-    needs: [lint, build, docs, unit, chkdsk, smb-windows, render-crates, render-hosts, virtualbox, boot, wheels, instructions, go-suite, linux-suite, scope, ports, kani, tla, corpus, container, checks, workflows]
+    needs: [lint, build, docs, unit, chkdsk, smb-windows, render-crates, render-hosts, virtualbox, boot, wheels, instructions, go-suite, linux-suite, scope, ports, kani, tla, corpus, container, checks, workflows, sdk-packages, sdk-hosts, sdk-same-bytes]
     runs-on: ubuntu-24.04
     steps:
       - name: Check that every job passed or was skipped
