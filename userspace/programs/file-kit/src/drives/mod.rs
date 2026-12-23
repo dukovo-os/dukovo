@@ -8,6 +8,7 @@
 //! A program keeps one [`Drives`]. It is there at once, without the room,
 //! since asking a drive for that can take a while; [`Drives::news`] brings
 //! the room, and tells whenever a drive comes, goes, fills or empties.
+//! [`ask`] has one ejected, unlocked or renamed by authd(8).
 //!
 //! What is known of the drives is what volumed(8) wrote
 //! ([`file_work::drives`]): a drive that is missing here is missing in
@@ -15,6 +16,7 @@
 //! is on which drive for the thread that reads folders is asked of the
 //! kernel, in `mounts`.
 
+mod asking;
 mod follow;
 mod mounts;
 
@@ -25,6 +27,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use dukui::{Commands, Subscription, Text, t};
 use file_work::drives::{Drive as Said, Kind, List, State, Whose};
 
+pub use asking::{ask, refused};
 pub(crate) use mounts::{Mounts, is_attached_at};
 
 use crate::menus::Goal;

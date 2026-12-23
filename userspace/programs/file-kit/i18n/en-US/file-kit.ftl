@@ -335,6 +335,7 @@ file-kit-drive-used-by-more =
        *[other] { $one } and { $count } more programs are using { $drive }
     }
 file-kit-drive-gone = { $drive } is not plugged in any more
+file-kit-drive-left = { $drive } was left as it was
 file-kit-drive-not-allowed = { $drive } belongs to somebody else, or your session is not the one on the screen
 file-kit-drive-name-too-long =
     { $count ->

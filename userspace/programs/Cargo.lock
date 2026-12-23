@@ -2238,6 +2238,7 @@ dependencies = [
 name = "file-kit"
 version = "1.0.0-alpha.1"
 dependencies = [
+ "accounts",
  "acl",
  "dukui",
  "file-job",
