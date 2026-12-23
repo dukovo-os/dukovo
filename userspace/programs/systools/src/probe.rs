@@ -164,7 +164,7 @@ pub fn filesystem(read: &mut Read<'_>) -> Option<Filesystem> {
     if &boot[3..11] == b"NTFS    " {
         return Some(ntfs(&boot, read));
     }
-    fat(&boot)
+    fat(&boot, read)
 }
 
 /// A BitLocker volume, from its first sector (ADR 0240): libblkid's
@@ -451,8 +451,9 @@ fn exfat(boot: &[u8], read: &mut Read<'_>) -> Filesystem {
 }
 
 /// FAT12, FAT16 or FAT32, from its boot sector: the extended boot
-/// record's type, serial number and label.
-fn fat(boot: &[u8]) -> Option<Filesystem> {
+/// record's type, serial number and label, and the label in the top folder,
+/// which counts where there is one: Windows changes that alone.
+fn fat(boot: &[u8], read: &mut Read<'_>) -> Option<Filesystem> {
     let sector = u16_at(boot, 11);
     if !sector.is_power_of_two() || !(512..=4096).contains(&sector) {
         return None;
@@ -468,11 +469,14 @@ fn fat(boot: &[u8]) -> Option<Filesystem> {
     };
     // The extended boot record: its signature, serial and label.
     let extended = matches!(boot[at + 2], 0x28 | 0x29);
-    let label = if boot[at + 2] == 0x29 { text(&boot[at + 7..at + 18]) } else { None };
+    let label = disk::label::of_fat(boot, read).or_else(|| {
+        let label = if boot[at + 2] == 0x29 { text(&boot[at + 7..at + 18]) } else { None };
+        label.filter(|label| label != "NO NAME")
+    });
     Some(Filesystem {
         kind: "vfat",
         version: version.into(),
-        label: label.filter(|l| l != "NO NAME"),
+        label,
         uuid: extended.then(|| serial(u32_at(boot, at + 3))),
         uuid_sub: None,
         block_size: Some(u32::from(sector)),
@@ -702,7 +706,7 @@ mod tests {
         assert_eq!((found.label.as_deref(), found.block_size), (Some("data"), Some(512)));
         assert_eq!(found.uuid.as_deref(), Some("7139997854D49D57"));
         // FAT takes it for none of its.
-        assert_eq!(fat(&image), None);
+        assert_eq!(fat(&image, &mut |_, _| None), None);
     }
 
     #[test]

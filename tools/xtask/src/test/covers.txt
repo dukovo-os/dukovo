@@ -58,6 +58,8 @@ atlas-drives userspace/programs/systools/src/findmnt.rs userspace/programs/sysap
 atlas-drives userspace/programs/sessiond/src/ userspace/defaults/spark/services/volumed.toml
 atlas-drives userspace/defaults/spark/services/sessiond.toml userspace/spark/src/views.rs
 atlas-drives kernel/fs/fat/ kernel/fs/exfat/ kernel/fs/ntfs/
+atlas-drives userspace/programs/disk/src/label.rs userspace/programs/systools/src/drives.rs
+atlas-drives userspace/programs/systools/src/label.rs
 admin userspace/programs/systools/src/admin.rs userspace/admin/ userspace/defaults/admin.toml userspace/defaults/spark/services/admind.toml
 admin userspace/programs/accounts/ userspace/programs/consoled/ userspace/programs/systools/src/admind.rs
 admin userspace/programs/systools/src/admind/ userspace/programs/systools/src/authd.rs

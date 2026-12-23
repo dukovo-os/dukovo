@@ -327,14 +327,21 @@ impl Access {
         Access { owner: 0, group: 0, mode }
     }
 
+    /// The `owner` of a mount that is every user's. It is no user's number:
+    /// Linux's calls take it for "leave the owner as it is".
+    pub const EVERYONE: u32 = u32::MAX;
+
     /// What a file or directory shows when its filesystem is a disk's that
     /// keeps no owners or modes (FAT, exFAT, NTFS). Mounted with an
     /// `owner`, a user's number, it is that user's and their own group's,
     /// which has the same number, and 0700: nobody else reads the disk
-    /// (ADR 1223). Mounted without one, it is user 0's and 0755, as Linux
-    /// shows such a disk with its default umask of 022 (ADR 0213).
+    /// (ADR 1223). Mounted for [`Access::EVERYONE`], it is user 0's and
+    /// 0777: every user reads and writes it. Mounted without an owner, it is
+    /// user 0's and 0755, as Linux shows such a disk with its default umask
+    /// of 022 (ADR 0213).
     pub const fn of_mount(owner: Option<u32>) -> Access {
         match owner {
+            Some(Self::EVERYONE) => Access { owner: 0, group: 0, mode: 0o777 },
             Some(owner) => Access { owner, group: owner, mode: 0o700 },
             None => Access { owner: 0, group: 0, mode: 0o755 },
         }

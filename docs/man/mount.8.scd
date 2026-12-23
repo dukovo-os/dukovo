@@ -60,8 +60,9 @@ bundle's, is refused.
 	*-t*, and *owner=*_account_, a name or a number, for a FAT, exFAT or
 	NTFS, which keep no owners: every file and folder is that account's
 	and its group's, with mode 0700, so that no other account reads the
-	disk (ADR 1223). Without it they are root's with mode 0755. The other
-	kinds, which keep owners, refuse it. For a share, those *smb*(1) takes;
+	disk (ADR 1223). With *owner=everyone* they are root's with mode 0777,
+	so that every account reads and writes it, and without it root's with
+	mode 0755. The other kinds, which keep owners, refuse it. For a share, those *smb*(1) takes;
 	for an NFS folder, those *nfs*(1) takes.
 
 *-r*, *--read-only*

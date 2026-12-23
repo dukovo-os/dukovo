@@ -752,6 +752,7 @@ impl Authd {
         } else {
             self.open_keyring_at_sign_in(files, user, password);
         }
+        self.open_file_service(user);
         runs::tell_home(user.uid);
         let groups = guest::other_groups(files, user);
         let keeper = Keeper {
@@ -1247,6 +1248,7 @@ impl Authd {
         for event in frozen {
             self.clients[i].tell(event.encode().as_bytes(), now);
         }
+        self.file_services.tell_again();
         Answer::Done(String::new())
     }
 
@@ -1272,6 +1274,7 @@ impl Authd {
             }
             let started = processes.iter().find(|p| p.number == number).map_or(0, |p| p.started_ns);
             audit!("took back screen session {number} of {}", user.name);
+            self.open_file_service(user);
             self.screens.open.push(Screen {
                 number,
                 uid: user.uid,

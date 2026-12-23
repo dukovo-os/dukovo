@@ -25,7 +25,8 @@
 //! (ADR 1055): its [`Hints`], its aspect ratio and whether it stays
 //! above the others, each the window's from its next commit. The
 //! person's choice of Keep Above is kept here too, so a window with no
-//! object has it as well.
+//! object has it as well. From version 4 it says how many rows below the
+//! bar the frame goes on under, for a header of glass (ADR 1238).
 //!
 //! The protocol is spoken from the tables of `window-protocols`, with
 //! no code written by a tool.
@@ -90,8 +91,9 @@ pub struct Hints {
     pub private: bool,
     /// The close button has the dot of unsaved changes.
     pub edited: bool,
-    /// The frame's glass goes on behind the command bar. It is kept for
-    /// the frame, which does not draw it yet (docs/deferred.md).
+    /// The program would have the frame's glass go on behind its command
+    /// bar. From version 4 it says how far ([`TitleBar::glass`]), and
+    /// the frame is drawn from that.
     pub glass: bool,
     /// What the window is for. A utility window has no taskbar entry.
     pub kind: Kind,
@@ -137,6 +139,10 @@ pub struct TitleBar {
     named: Option<Rect>,
     /// The region the program draws.
     region: Option<Rect>,
+    /// How many rows of the window below the title bar the program last
+    /// said the frame goes on under, and how many are the window's now.
+    named_glass: i32,
+    glass: i32,
     /// What the program was told and has not drawn yet, each with the
     /// serial of the configure that followed.
     out: VecDeque<(Serial, Bar)>,
@@ -172,6 +178,8 @@ impl TitleBar {
             tone: None,
             named: None,
             region: None,
+            named_glass: 0,
+            glass: 0,
             out: VecDeque::new(),
             drawn: Bar::Full,
         }
@@ -227,12 +235,19 @@ impl TitleBar {
         }
     }
 
+    /// How many rows of the window below the title bar the frame goes on
+    /// under, in what the program last drew.
+    pub fn glass(&self) -> i32 {
+        self.glass
+    }
+
     /// The program committed the window's surface, having answered the
     /// configure of `answered` and those before it. What the program
     /// said of the window is the window's now. Returns what of it
     /// changed.
     pub fn committed(&mut self, display: &DisplayHandle, answered: Option<Serial>) -> Applied {
         self.region = self.named;
+        self.glass = self.named_glass;
         self.hints = self.named_hints;
         let aspect = std::mem::replace(&mut self.aspect, self.named_aspect) != self.named_aspect;
         let above = self.named_above.take().filter(|above| *above != self.above);
@@ -375,7 +390,7 @@ impl ObjectData<Shell> for Manager {
             bar.keeps_full = false;
             bar.heard = false;
             bar.tone = None;
-            bar.named = None;
+            (bar.named, bar.named_glass) = (None, 0);
         }
         let surface = window.toplevel().map(|toplevel| toplevel.wl_surface().clone());
         shell.settle_bar(&window);
@@ -442,8 +457,11 @@ impl ObjectData<Shell> for Object {
                 }
                 TitleBar::of(&window).named_aspect = (ratio != 0.0).then_some(ratio);
             }
-            (bar::KEEP_FULL, []) => {
-                TitleBar::of(&window).keeps_full = true;
+            (bar::SET_GLASS, &[Argument::Uint(rows)]) => {
+                TitleBar::of(&window).named_glass = rows.min(FAR as u32) as i32;
+            }
+            (bar::KEEP_FULL | bar::SHARE, []) => {
+                TitleBar::of(&window).keeps_full = request.opcode == bar::KEEP_FULL;
                 shell.settle_bar(&window);
             }
             _ => {}
@@ -462,7 +480,7 @@ impl ObjectData<Shell> for Object {
         let lowered = {
             let mut bar = TitleBar::of(&window);
             bar.object = None;
-            bar.named = None;
+            (bar.named, bar.named_glass) = (None, 0);
             // What the program said of the window goes with the object:
             // that it is kept above too, unless the person was the last
             // to choose that.

@@ -2338,17 +2338,13 @@ fn mount_method(user: &UserRef, found: &Found, label: u32, args: &[u64; 8]) -> R
 }
 
 /// What a `mount` or a `mount_owned` asks: `mount`'s arguments, and the
-/// owner the second gives. The number that names no user, `u32::MAX`, is
-/// refused.
+/// owner the second gives.
 fn mount_args(label: u32, args: &[u64; 8]) -> Result<(directory::MountArgs, Option<u32>)> {
     if label == directory::MOUNT {
         return Ok((directory::MountArgs::decode(args)?, None));
     }
     let directory::MountOwnedArgs { path, filesystem, source, flags, owner } =
         directory::MountOwnedArgs::decode(args)?;
-    if owner == u32::MAX {
-        return Err(Kernel::InvalidArgument.status(4));
-    }
     Ok((directory::MountArgs { path, filesystem, source, flags }, Some(owner)))
 }
 

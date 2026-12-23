@@ -356,6 +356,28 @@ impl TitleBar {
         request(&self.backend, &self.object, bar::KEEP_FULL, [], None, None).map(|_| ())
     }
 
+    /// Asks for a part of the bar again after [`TitleBar::keep_full`].
+    /// Only a window server of the version [`bar::GLASS_SINCE`] takes it.
+    ///
+    /// # Errors
+    ///
+    /// When the object is gone.
+    pub fn share(&self) -> Result<(), NotSent> {
+        request(&self.backend, &self.object, bar::SHARE, [], None, None).map(|_| ())
+    }
+
+    /// Has the frame go on under the first `rows` rows of the window
+    /// below the title bar, from the window's next commit. Only a window
+    /// server of the version [`bar::GLASS_SINCE`] takes it.
+    ///
+    /// # Errors
+    ///
+    /// When the object is gone.
+    pub fn glass(&self, rows: u32) -> Result<(), NotSent> {
+        let args = [Argument::Uint(rows)];
+        request(&self.backend, &self.object, bar::SET_GLASS, args, None, None).map(|_| ())
+    }
+
     /// Whether the window server last said the window is kept above:
     /// nothing, from one of an older version.
     pub fn above(&self) -> Option<bool> {

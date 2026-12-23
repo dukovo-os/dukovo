@@ -15,6 +15,7 @@ accounts = { path = "../accounts" }
 # Sticky keys by the consoles' rules (ADR 0889).
 aids = { path = "../aids" }
 display = { path = "../display" }
+file-work = { path = "../file-work" }
 input = { path = "../input" }
 keymap = { path = "../keymap" }
 libc = "0.2.191"

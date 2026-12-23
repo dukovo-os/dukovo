@@ -464,6 +464,15 @@ From version 3 a program also says what windowd is to keep of its
 window (*KEPT ABOVE, SHAPE AND HINTS*). One that draws no part of the
 bar says so (_keep_full_) and keeps the full title bar.
 
+From version 4 (ADR 1238) a program that said so can ask for the bar
+again (_share_), as when it has something to put there. And it can have
+the window's frame go on below the bar (_set_glass_): under as many of its
+window's first rows as it names, windowd draws the frame as it draws the
+bar, from one side of the window to the other, and the line around the
+content begins below them. A header drawn see-through there is one piece with
+the bar and the sides, whether the bar is shared or not. A window that fills
+its screen has no frame, and nothing lies under it.
+
 # LOOKS
 
 What windowd draws itself, the frames, the menus and lists, the
@@ -630,7 +639,8 @@ its close button until the pointer is on it; that it is private, so
 neither it nor a dialog of it is told to a test driver (*TEST INPUT*),
 nor is its field's text, and what is selected in it is not the primary
 selection; its kind; and whether its glass goes on behind the command
-bar. windowd keeps the kind and the glass and draws nothing for them yet.
+bar. windowd keeps the kind and the glass and draws nothing for them yet:
+the rows its frame goes on under are named by _set_glass_ (*TITLE BARS*).
 
 # KEYBOARD AND POINTER
 

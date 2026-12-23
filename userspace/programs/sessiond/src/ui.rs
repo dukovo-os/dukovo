@@ -18,14 +18,19 @@ use display::screen_link::ago;
 use session_screens::Secret;
 use session_screens::view::{
     Aid, Battery, Button, ChangePassword, Command, Control, Corners, Entry, Field, FieldText,
-    FieldView, GuestState, Line, Mark, NewPassword, Note, Page as PageView, Panel, People, Person,
-    PowerCheck, PowerItem, Prompt, Purpose, Secure, TILES_SHOWN, TileView, View,
+    FieldView, Files, GuestState, Line, Mark, NewPassword, Note, Page as PageView, Panel, People,
+    Person, PowerCheck, PowerItem, Prompt, Purpose, Secure, TILES_SHOWN, TileView,
+    Unfinished as UnfinishedView, View,
 };
 
 use window_frame::level::Level;
 
 use crate::prompts::{Asked, Key, Named, What};
 use crate::sessions::Number;
+use crate::unfinished::{self, Then};
+
+/// What every page says of a wrong password.
+pub const WRONG_PASSWORD: &str = "That password is not right.";
 
 /// The most characters of a command line a prompt shows on its one
 /// line, before Show all.
@@ -149,6 +154,8 @@ pub enum Answer {
     Password(Password),
     /// The answer chosen to an app's question.
     Chose(Choice),
+    /// What becomes of the running work, and of the session.
+    Unfinished(Then),
     /// Cancel or Escape.
     Canceled,
 }
@@ -491,6 +498,16 @@ impl Ui {
         });
     }
 
+    /// The prompt that shows stands as `asked` now, if it is that one. What
+    /// has the focus keeps it.
+    pub fn prompt_changed(&mut self, asked: &Asked) {
+        if let Page::Prompt { asked: shown, .. } = &mut self.page
+            && shown.id == asked.id
+        {
+            shown.what = asked.what.clone();
+        }
+    }
+
     /// Shows nothing but the ground while a prompt waits to be named, so
     /// that nothing is there to choose. With `proven`, the secure key
     /// brought it, and counts as pressed.
@@ -652,7 +669,7 @@ impl Ui {
                 if let Page::Panel(state) = &mut self.page {
                     state.wait = (wait_s > 0).then(|| (now + wait_s * SECOND, tries));
                 }
-                vec![wrong("That password is not right.")]
+                vec![wrong(WRONG_PASSWORD)]
             }
             ScreenRefusal::Closed(words)
             | ScreenRefusal::NotNow(words)
@@ -925,7 +942,7 @@ impl Ui {
                 button: try_again.as_ref().map(|_| Button::TryAgain),
             }),
             Page::Prompt { asked, password, all_shown, lines, checking } => {
-                PageView::Prompt(self.prompt_view(asked, password, *all_shown, lines, *checking))
+                self.prompt_view(asked, password, *all_shown, lines, *checking)
             }
         }
     }
@@ -938,8 +955,8 @@ impl Ui {
         all_shown: bool,
         lines: &[Line],
         checking: bool,
-    ) -> Prompt {
-        match &asked.what {
+    ) -> PageView {
+        PageView::Prompt(match &asked.what {
             What::Password { name, asker, app, shown, named, .. } => {
                 // An app authd started has no terminal above it: the window
                 // server's name for it stands then.
@@ -975,7 +992,33 @@ impl Ui {
                 Prompt {
                     heading,
                     command,
+                    files: None,
                     asked_by,
+                    words: format!("Type {name}'s password to allow it."),
+                    warning: false,
+                    password: Some(hidden(Field::Password, password)),
+                    lines,
+                    choices: vec![Button::Allow, Button::Cancel],
+                    checking: false,
+                }
+            }
+            What::Files { name, again, work } => {
+                let mut lines = Vec::new();
+                if *again {
+                    lines.push(wrong(WRONG_PASSWORD));
+                }
+                if self.caps_lock {
+                    lines.push(Line { mark: Mark::Warning, words: "Caps Lock is on".to_owned() });
+                }
+                Prompt {
+                    heading: work.heading.clone(),
+                    command: None,
+                    files: Some(Files {
+                        names: work.files.clone(),
+                        places: work.places.clone(),
+                        warnings: work.warnings.clone(),
+                    }),
+                    asked_by: None,
                     words: format!("Type {name}'s password to allow it."),
                     warning: false,
                     password: Some(hidden(Field::Password, password)),
@@ -995,6 +1038,7 @@ impl Ui {
                 Prompt {
                     heading: heading.to_owned(),
                     command: None,
+                    files: None,
                     asked_by: None,
                     words: text.clone(),
                     warning: *question == Question::Warning,
@@ -1012,6 +1056,7 @@ impl Ui {
                 Prompt {
                     heading: format!("{} wants to make sure it's you", program_shown(app)),
                     command: None,
+                    files: None,
                     // The app's own words, in quotes: never read as the
                     // system's.
                     asked_by: (!words.is_empty()).then(|| format!("\u{201c}{words}\u{201d}")),
@@ -1023,7 +1068,15 @@ impl Ui {
                     checking,
                 }
             }
-        }
+            What::Unfinished { running, leaving } => {
+                return PageView::Unfinished(UnfinishedView {
+                    heading: unfinished::heading(running),
+                    words: unfinished::words(running, *leaving),
+                    percent: running.percent,
+                    leaving: *leaving,
+                });
+            }
+        })
     }
 
     fn show(&mut self, page: Page) {
@@ -1039,10 +1092,13 @@ impl Ui {
             }
             Page::Panel(_) => first,
             Page::Prompt { asked, .. } => Some(match &asked.what {
-                What::Password { .. } | What::Verify { .. } => Control::Field(Field::Password),
+                What::Password { .. } | What::Files { .. } | What::Verify { .. } => {
+                    Control::Field(Field::Password)
+                }
                 // The safe answer has the focus, so that Enter given
                 // without reading allows nothing.
                 What::Choose { question: Question::Grant, .. } => Control::Button(Button::No),
+                What::Unfinished { leaving, .. } => Control::Button(Button::WhenDone(*leaving)),
                 What::Choose { .. } => Control::Button(Button::DontAllow),
             }),
             _ => first,
@@ -1108,7 +1164,7 @@ impl Ui {
         match (&mut self.page, field) {
             (Page::Panel(state), Field::Password) => Some(&mut state.password),
             (Page::Prompt { asked, password, .. }, Field::Password)
-                if matches!(asked.what, What::Password { .. } | What::Verify { .. }) =>
+                if !matches!(asked.what, What::Choose { .. } | What::Unfinished { .. }) =>
             {
                 Some(password)
             }
@@ -1231,9 +1287,12 @@ impl Ui {
                 }
             }
             // The arrows move through a menu and the secure screen's
-            // choices as Tab does.
-            (Press::Up | Press::Down, Some(_)) if at.is_some() => {
-                let next = view.next_control(self.focus, press == Press::Up);
+            // choices as Tab does, and along a row of buttons.
+            (Press::Up | Press::Down, Some(_))
+            | (Press::Left | Press::Right, Some(Control::Button(_)))
+                if at.is_some() =>
+            {
+                let next = view.next_control(self.focus, matches!(press, Press::Up | Press::Left));
                 self.set_focus(next);
             }
             _ => {}
@@ -1306,7 +1365,9 @@ impl Ui {
                 vec![Intent::PowerConfirmed { item: *item, administrator }]
             }
             Page::Prompt {
-                asked: Asked { id, what: What::Password { .. }, .. }, password, ..
+                asked: Asked { id, what: What::Password { .. } | What::Files { .. }, .. },
+                password,
+                ..
             } => {
                 let answer = Answer::Password(Password(password.take()));
                 vec![Intent::Prompted { id: *id, answer }]
@@ -1391,7 +1452,9 @@ impl Ui {
                 Button::AllowOnce => Answer::Chose(Choice::Once),
                 Button::AlwaysAllow | Button::Yes => Answer::Chose(Choice::Always),
                 Button::DontAllow | Button::No => Answer::Chose(Choice::Never),
-                Button::Cancel => Answer::Canceled,
+                Button::StopAnd(_) => Answer::Unfinished(Then::Stop),
+                Button::WhenDone(_) => Answer::Unfinished(Then::WhenDone),
+                Button::Cancel | Button::Stay => Answer::Canceled,
                 _ => return Vec::new(),
             };
             return vec![Intent::Prompted { id, answer }];
@@ -1466,7 +1529,10 @@ impl Ui {
             | Button::Yes
             | Button::No
             | Button::Confirm
-            | Button::ShowAll => Vec::new(),
+            | Button::ShowAll
+            | Button::StopAnd(_)
+            | Button::Stay
+            | Button::WhenDone(_) => Vec::new(),
         }
     }
 }
@@ -1613,6 +1679,94 @@ mod tests {
         };
         assert_eq!(*password, Password::from(b"s3cret".to_vec()));
         assert!(!format!("{given:?}").contains("s3cret"));
+    }
+
+    #[test]
+    fn a_prompt_about_files_says_what_authd_wrote_and_takes_a_password() {
+        let mut ui = two();
+        let work = accounts::request::FileWork {
+            heading: "Copy 2 files into the system's settings?".into(),
+            files: vec!["fonts.conf, 3 KB".into(), "local.conf, 1 KB".into()],
+            places: vec!["from Downloads to /system/settings/fonts".into()],
+            warnings: vec!["This changes how Dukovo works for everyone here.".into()],
+        };
+        let asked = |id, again| Asked {
+            id: Key::Authd(id),
+            session: 40,
+            what: What::Files { name: "ana".into(), again, work: work.clone() },
+        };
+        ui.prompt_screen(&asked(7, false), false);
+        let view = prompt_view(&ui);
+        assert_eq!(view.heading, work.heading);
+        let files = view.files.unwrap();
+        assert_eq!((&files.names, &files.places), (&work.files, &work.places));
+        assert_eq!(files.warnings, work.warnings);
+        assert_eq!(view.words, "Type ana's password to allow it.");
+        assert_eq!(
+            (view.choices.as_slice(), view.lines.len()),
+            (&[Button::Allow, Button::Cancel][..], 0)
+        );
+        assert_eq!(ui.focus, Some(Control::Field(Field::Password)));
+        typed(&mut ui, "s3cret");
+        assert_eq!(
+            ui.press(Press::Enter, 0),
+            [Intent::Prompted {
+                id: Key::Authd(7),
+                answer: Answer::Password(Password::from(b"s3cret".to_vec())),
+            }]
+        );
+        // The next one, after a wrong password, says so, and keeps nothing
+        // of what was typed.
+        ui.prompt_screen(&asked(8, true), false);
+        let view = prompt_view(&ui);
+        assert_eq!(view.lines, [wrong("That password is not right.")]);
+        assert_eq!(view.password.unwrap().text, FieldText::Hidden(0));
+        assert_eq!(
+            ui.press(Press::Escape, 0),
+            [Intent::Prompted { id: Key::Authd(8), answer: Answer::Canceled }]
+        );
+    }
+
+    #[test]
+    fn running_work_asks_whether_to_leave_and_starts_on_leaving_when_it_is_done() {
+        use file_work::allow::{Doing, Running};
+        use session_screens::view::Leaving;
+        let mut ui = two();
+        let running = |percent| Running {
+            doing: Doing::Copying,
+            count: 214,
+            left_s: Some(110),
+            percent: Some(percent),
+            more: 0,
+        };
+        let asked = |percent| Asked {
+            id: Key::Unfinished(40),
+            session: 40,
+            what: What::Unfinished { running: running(percent), leaving: Leaving::SignOut },
+        };
+        let answered = |answer| [Intent::Prompted { id: Key::Unfinished(40), answer }];
+        ui.prompt_screen(&asked(64), false);
+        let PageView::Unfinished(view) = ui.view(0, "", "").page else { panic!() };
+        assert_eq!(view.heading, "Copying 214 files is not finished");
+        assert_eq!(view.percent, Some(64));
+        assert_eq!(ui.focus, Some(Control::Button(Button::WhenDone(Leaving::SignOut))));
+        typed(&mut ui, "x");
+        assert_eq!(ui.press(Press::Enter, 0), answered(Answer::Unfinished(Then::WhenDone)));
+        // What it says keeps up with the work, and the focus stays.
+        ui.press(Press::Left, 0);
+        assert_eq!(ui.focus, Some(Control::Button(Button::Stay)));
+        ui.take_spoken();
+        ui.prompt_changed(&asked(65));
+        let PageView::Unfinished(view) = ui.view(0, "", "").page else { panic!() };
+        assert_eq!(view.percent, Some(65));
+        assert_eq!(ui.focus, Some(Control::Button(Button::Stay)));
+        assert!(ui.take_spoken().is_empty());
+        assert_eq!(ui.press(Press::Enter, 0), answered(Answer::Canceled));
+        assert_eq!(
+            ui.click(Control::Button(Button::StopAnd(Leaving::SignOut))),
+            answered(Answer::Unfinished(Then::Stop))
+        );
+        assert_eq!(ui.press(Press::Escape, 0), answered(Answer::Canceled));
     }
 
     /// A prompt of an app authd started, which the window server named

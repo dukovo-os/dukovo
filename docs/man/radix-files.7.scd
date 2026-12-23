@@ -232,7 +232,8 @@ changed, kept by tmpfs and Btrfs; FAT and exFAT give *modified*.
 	(*make_link* fails with EPERM). It keeps no owners and no modes, nor
 	do _exfat_ and _ntfs_: every file is root's with mode 0755, or, of one
 	mounted for a user (*mount_owned*, *radix-directory*(2)), that user's
-	and their group's with mode 0700 (ADR 1223).
+	and their group's with mode 0700, or, of one mounted for everyone,
+	root's with mode 0777 (ADR 1223).
 
 *proc*
 	The processes and what the kernel holds, as text (*radix-proc*(5)).

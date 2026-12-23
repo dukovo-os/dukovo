@@ -93,5 +93,5 @@ line.
 
 # SEE ALSO
 
-*volumed*(8), *remount*(8), *findmnt*(8), *lsblk*(8), *floppy*(1), *burn*(1),
-*radix-block*(2), *systools*(1)
+*volumed*(8), *remount*(8), *findmnt*(8), *label*(1), *lsblk*(8), *floppy*(1),
+*burn*(1), *radix-block*(2), *systools*(1)

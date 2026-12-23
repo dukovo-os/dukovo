@@ -110,6 +110,7 @@ impl WindowHost {
                     }
                 }
                 Effect::Retry(source) => app.shared.pictures.retry(&source),
+                Effect::Title(act) => self.act_on_frame(app, serial, act),
                 Effect::ViewDue => app.runtime.rebuild_every_view(SystemValue::Room),
             }
         }

@@ -8,6 +8,10 @@ use std::ffi::OsString;
 use std::io;
 use std::os::unix::ffi::OsStringExt;
 
+/// The [owner](Mount::owner) of a mount that is every user's, which is no
+/// user's number.
+pub const EVERYONE: u32 = u32::MAX;
+
 /// The list of mounts, those that the reader's view has.
 const MOUNTS: &str = "/processes/mounts";
 
@@ -49,8 +53,8 @@ pub struct Mount {
     pub read_only: bool,
     /// The filesystem's label, if it has one.
     pub label: Option<String>,
-    /// The number of the user it was mounted for, whose alone all on it is
-    /// (ADR 1223).
+    /// The number of the user it was mounted for, whose alone all on it is,
+    /// or [`EVERYONE`] (ADR 1223).
     pub owner: Option<u32>,
 }
 
@@ -61,6 +65,7 @@ impl Mount {
     pub fn options(&self) -> String {
         let access = if self.read_only { "ro" } else { "rw" };
         match self.owner {
+            Some(EVERYONE) => format!("{access},owner=everyone"),
             Some(owner) => format!("{access},owner={owner}"),
             None => access.into(),
         }
@@ -91,7 +96,10 @@ pub fn parse_mounts(text: &[u8]) -> Vec<Mount> {
             kind: String::from_utf8_lossy(kind).into_owned(),
             read_only: *access == b"ro",
             label: label.map(|label| String::from_utf8_lossy(&unescape(label)).into_owned()),
-            owner: owner.and_then(|owner| std::str::from_utf8(owner).ok()?.parse().ok()),
+            owner: owner.and_then(|owner| match owner {
+                b"everyone" => Some(EVERYONE),
+                number => std::str::from_utf8(number).ok()?.parse().ok(),
+            }),
         });
     }
     mounts
@@ -123,10 +131,11 @@ mod tests {
     fn a_mount_says_its_label_and_its_owner() {
         let text = b"sda2 / btrfs rw\n\
             sdb1 /volumes/A\\040B fat rw label=A\\040owner=5 owner=1000\n\
-            sdc1 /volumes/C ntfs ro owner=1001\n";
+            sdc1 /volumes/C ntfs ro owner=1001\n\
+            sdd1 /volumes/D fat rw owner=everyone\n";
         let mounts = parse_mounts(text);
         let options: Vec<String> = mounts.iter().map(Mount::options).collect();
-        assert_eq!(options, ["rw", "rw,owner=1000", "ro,owner=1001"]);
+        assert_eq!(options, ["rw", "rw,owner=1000", "ro,owner=1001", "rw,owner=everyone"]);
         assert_eq!(mounts[1].path, "/volumes/A B");
         assert_eq!(mounts[1].label.as_deref(), Some("A owner=5"));
         assert_eq!((mounts[0].owner, mounts[2].label.as_deref()), (None, None));

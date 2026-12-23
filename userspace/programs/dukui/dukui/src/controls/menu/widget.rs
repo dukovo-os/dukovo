@@ -16,6 +16,7 @@
 
 use std::any::Any;
 use std::collections::HashMap;
+use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -29,6 +30,7 @@ use dukui_tokens::Token;
 
 use super::panel::{Entries, Panel, VERSIONS_PER_OPEN};
 use super::spec::{Ask, Check, Link, Spec};
+use crate::CommandState;
 use crate::access::{self, Action, Role, State};
 use crate::access_keys::{self, AccessKey};
 use crate::command::{AnyCommand, label_message};
@@ -53,6 +55,11 @@ const MARK: f64 = 24.0;
 
 /// How large an item's icon is drawn, in the room for its mark.
 const ICON: f64 = 16.0;
+/// How high the row of icons is, how wide each of its places is at the
+/// least, and how large the icons are.
+const TILE_ROW: f64 = 30.0;
+const TILE: f64 = 36.0;
+const TILE_ICON: f64 = 18.0;
 /// How far the line between the marks and the labels is from the labels.
 const RULE: f64 = 3.0;
 /// The room at the end of an item for a submenu's arrow.
@@ -98,6 +105,7 @@ pub(crate) fn content(specs: &[Spec], link: &Rc<Link>, t: &Translations, top: bo
                 | Spec::Standard { state: Some(state), .. } => state.is_available(),
                 _ => true,
             },
+            tile: spec.is_tile(),
         })
         .collect();
     let slots = Rc::new(slots);
@@ -156,6 +164,18 @@ pub(crate) struct Slot {
     label: String,
     key: Option<char>,
     selectable: bool,
+    /// It stands in a row of icons with those beside it that do too.
+    tile: bool,
+}
+
+/// The row of icons that the item `at` stands in, or the item alone.
+fn row_of(slots: &[Slot], at: usize) -> Range<usize> {
+    if !slots[at].tile {
+        return at..at + 1;
+    }
+    let before = slots[..at].iter().rev().take_while(|slot| slot.tile).count();
+    let after = slots[at..].iter().take_while(|slot| slot.tile).count();
+    at - before..at + after
 }
 
 /// The name of a menu's kind, by which the host knows its surface.
@@ -175,12 +195,48 @@ impl ElementKind for MenuKind {
     }
 
     fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
-        Box::new(MenuWidget { kind: self.clone() })
+        Box::new(MenuWidget { kind: self.clone(), lines: Vec::new() })
     }
 }
 
 struct MenuWidget {
     kind: MenuKind,
+    /// How far down the lines under the rows of icons are.
+    lines: Vec<f64>,
+}
+
+impl MenuWidget {
+    /// Moves the focus from the item `from` to the next one that can be
+    /// chosen, down or up, round the ends. A row of icons is one step, which
+    /// begins at its first.
+    fn step(&self, cx: &mut EventCx<'_>, from: usize, down: bool) {
+        let slots = &self.kind.slots;
+        let (row, count) = (row_of(slots, from), slots.len());
+        let to = (1..count)
+            .map(|by| if down { from + by } else { from + count - by } % count)
+            .find(|at| slots[*at].selectable && !row.contains(at));
+        let first = to.and_then(|to| row_of(slots, to).find(|at| slots[*at].selectable));
+        if let Some(first) = first {
+            cx.focus_child(first);
+        }
+    }
+
+    /// Moves the focus along the row of icons that the item with the focus
+    /// is in. Answers false for one that is in none.
+    fn step_along(&self, cx: &mut EventCx<'_>, forward: bool) -> bool {
+        let slots = &self.kind.slots;
+        let Some(from) = cx.via_child().filter(|from| slots[*from].tile) else { return false };
+        let row = row_of(slots, from);
+        let to = if forward {
+            (from + 1..row.end).find(|at| slots[*at].selectable)
+        } else {
+            (row.start..from).rfind(|at| slots[*at].selectable)
+        };
+        if let Some(to) = to {
+            cx.focus_child(to);
+        }
+        true
+    }
 }
 
 impl AnyWidget for MenuWidget {
@@ -196,15 +252,31 @@ impl AnyWidget for MenuWidget {
         let across = (room.max.width - 2.0 * PAD).max(0.0);
         let loose = Constraints { min: Size::default(), max: Size::new(across, f64::INFINITY) };
         let sizes: Vec<Size> = (0..cx.len()).map(|index| cx.measure(index, loose)).collect();
-        let width = sizes.iter().fold(0.0_f64, |most, size| most.max(size.width)).max(160.0);
-        let width = width.min(across.max(0.0));
+        let rows: Vec<Range<usize>> = {
+            let slots = &self.kind.slots;
+            (0..slots.len()).map(|at| row_of(slots, at)).filter(|row| !row.is_empty()).collect()
+        };
+        let width = rows
+            .iter()
+            .map(|row| sizes[row.clone()].iter().map(|size| size.width).sum())
+            .fold(160.0, f64::max)
+            .min(across);
         let mut top = PAD;
-        for (index, size) in sizes.iter().enumerate() {
-            let tight = Size::new(width, size.height);
+        self.lines.clear();
+        for (index, (size, row)) in sizes.iter().zip(&rows).enumerate() {
+            // The icons of a row share its width.
+            let part = width / row.len() as f64;
+            let tight = Size::new(part, size.height);
             let fixed = Constraints { min: tight, max: tight };
             let size = cx.measure(index, fixed);
-            cx.place(index, Point::new(PAD, top), size);
-            top += size.height;
+            cx.place(index, Point::new(PAD + part * (index - row.start) as f64, top), size);
+            if index + 1 == row.end {
+                top += size.height;
+            }
+            if index + 1 == row.end && self.kind.slots[index].tile {
+                self.lines.push(top + LINE / 2.0);
+                top += LINE;
+            }
         }
         room.fit(Size::new(width + 2.0 * PAD, top + PAD))
     }
@@ -214,6 +286,11 @@ impl AnyWidget for MenuWidget {
         let radius = cx.token_size("corner.menu");
         painter.fill(&RoundedRect::new(bounds, radius), cx.color(Token::Pane));
         cx.paint_children(painter);
+        for line in &self.lines {
+            let from = Point::new(bounds.left() + PAD, bounds.top() + line.floor());
+            let line = Rect::new(from, Size::new(bounds.width() - 2.0 * PAD, 1.0));
+            painter.fill(&line, cx.color(Token::AreaBorder));
+        }
         let edge = RoundedRect::new(bounds.inset(0.5), radius);
         painter.stroke(&edge, cx.color(Token::AreaBorder), &StrokeStyle::new(1.0));
     }
@@ -230,15 +307,7 @@ impl AnyWidget for MenuWidget {
                 match key.key() {
                     Key::Named(step @ (Named::Up | Named::Down)) => {
                         let Some(from) = cx.via_child() else { return Handled::No };
-                        let slots = &self.kind.slots;
-                        let count = slots.len();
-                        let down = *step == Named::Down;
-                        let next = (1..count).map(|by| {
-                            if down { (from + by) % count } else { (from + count - by) % count }
-                        });
-                        if let Some(found) = next.into_iter().find(|at| slots[*at].selectable) {
-                            cx.focus_child(found);
-                        }
+                        self.step(cx, from, *step == Named::Down);
                     }
                     Key::Named(Named::Home) => {
                         if let Some(first) = self.kind.slots.iter().position(|slot| slot.selectable)
@@ -257,6 +326,9 @@ impl AnyWidget for MenuWidget {
                         // into a submenu, which an item took; the other
                         // goes back, or to the bar's menu beside.
                         let forward = (*side == Named::Right) != rtl;
+                        if self.step_along(cx, forward) {
+                            return Handled::Yes;
+                        }
                         if self.kind.top {
                             cx.step_bar(if forward { 1 } else { -1 });
                         } else if !forward {
@@ -331,6 +403,21 @@ impl ItemKind {
 impl ElementKind for ItemKind {
     fn name(&self) -> &'static str {
         "menu_item"
+    }
+
+    /// The words of an icon that has none beside it, and for any item why it
+    /// cannot be chosen now.
+    fn tooltip(&self) -> Option<crate::Text> {
+        let state = match &self.spec {
+            Spec::Command { state, .. } | Spec::Standard { state, .. } => state.as_ref(),
+            _ => None,
+        };
+        let refusal = state.filter(|state| !state.is_available()).and_then(CommandState::reason);
+        let words = || match &self.shortcut {
+            Some(keys) => format!("{} ({keys})", self.label),
+            None => self.label.clone(),
+        };
+        refusal.cloned().or_else(|| self.spec.is_tile().then(|| crate::Text::from(words())))
     }
 
     fn build(&self, cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
@@ -457,6 +544,9 @@ impl AnyWidget for ItemWidget {
         if self.separator() {
             return room.fit(Size::new(0.0, LINE));
         }
+        if self.kind.spec.is_tile() {
+            return room.fit(Size::new(TILE, TILE_ROW));
+        }
         let label = cx.line(&self.kind.label, &TextStyle::body(), Some(MOST));
         let mut width = INSET + MARK + label.size().width + INSET;
         self.hint = self.kind.shortcut.as_deref().map(|keys| {
@@ -501,6 +591,14 @@ impl AnyWidget for ItemWidget {
             let edge = RoundedRect::new(bounds.inset(0.5), cx.token_size("corner.field"));
             painter.stroke(&edge, cx.color_named("item.hover.border"), &StrokeStyle::new(1.0));
         }
+        if let Spec::Command { act, check: Check::Tile, .. } = &self.kind.spec {
+            if let Some(icon) = act.command.attributes().icon {
+                let dim = if self.shown.available { 1.0 } else { 0.4 };
+                let place = in_the_middle(bounds, TILE_ICON);
+                painter.opacity(dim, |painter| paint_icon(cx, painter, icon, place));
+            }
+            return;
+        }
         paint_rule(painter);
         let ink = if self.shown.available { Token::Text } else { Token::Muted };
         let ink = cx.color(ink);
@@ -544,6 +642,9 @@ impl AnyWidget for ItemWidget {
                 if let Some(icon) = standard.attributes().icon {
                     paint_icon(cx, painter, icon, in_the_middle(slot, ICON));
                 }
+            }
+            Spec::Submenu { icon: Some(icon), .. } | Spec::Lazy { icon: Some(icon), .. } => {
+                paint_icon(cx, painter, icon, in_the_middle(slot, ICON));
             }
             _ => {}
         }

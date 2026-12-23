@@ -386,6 +386,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "atlas"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "dukui",
+ "file-kit",
+ "file-work",
+ "settings-file",
+ "sysapi",
+]
+
+[[package]]
 name = "atomic-waker"
 version = "1.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1718,6 +1729,20 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "toml 0.9.12+spec-1.1.0",
+]
+
+[[package]]
+name = "docd"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "accounts",
+ "file-job",
+ "file-work",
+ "libc",
+ "serde",
+ "serde_json",
+ "settings-file",
+ "sysapi",
 ]
 
 [[package]]
@@ -6365,6 +6390,7 @@ dependencies = [
  "accounts",
  "aids",
  "display",
+ "file-work",
  "input",
  "keymap",
  "libc",
@@ -7047,6 +7073,8 @@ dependencies = [
  "disk",
  "display",
  "dkv",
+ "file-job",
+ "file-work",
  "getrandom 0.4.3",
  "gimli",
  "http",
@@ -7092,6 +7120,7 @@ dependencies = [
  "rustls-webpki",
  "serde",
  "serde_json",
+ "settings-file",
  "slots",
  "smoltcp",
  "socket2",

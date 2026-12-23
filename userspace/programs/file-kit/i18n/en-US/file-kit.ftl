@@ -301,6 +301,7 @@ file-kit-rename-videos = Video players look for your videos here, and will not f
 file-kit-rename-applications = The apps you installed for yourself are in this folder, and will not start under another name
 
 ## Drives. What each is, the line under its name, and what to know of it.
+file-kit-drive-no-label = { $kind } ({ $device })
 file-kit-drive-system = The disk Dukovo is on
 file-kit-drive-inside = Disk in this computer
 file-kit-drive-usb = USB drive

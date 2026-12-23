@@ -79,13 +79,16 @@ pub struct Drive {
 
 impl Drive {
     /// What it is called: the main disk, its label, or for one without a
-    /// name what it is.
+    /// label what it is and the name its folder has: "USB drive (sdb1)".
     #[must_use]
     pub fn words(&self) -> Text {
         match &self.said.name {
             _ if self.said.kind == Kind::System => Place::MainDisk.words(),
-            Some(name) => Text::from(names::shown(name).into_owned()),
-            None => self.kind(),
+            Some(name) if *name != self.said.device => Text::from(names::shown(name).into_owned()),
+            _ => {
+                let device = names::shown(&self.said.device).into_owned();
+                t!("file-kit-drive-no-label", kind = self.kind(), device = device)
+            }
         }
     }
 
@@ -138,10 +141,11 @@ impl Drive {
     }
 
     /// Whether it is one that can be called something else, though perhaps
-    /// not now: [`Drive::is_read_only`].
+    /// not now: [`Drive::is_read_only`]. A disk inside the computer keeps
+    /// its name.
     #[must_use]
     pub fn can_be_renamed(&self) -> bool {
-        self.said.kind != Kind::System && self.said.name.is_some() && self.path().is_some()
+        self.said.can_be_ejected() && self.path().is_some()
     }
 
     /// Whether everyone here may use it or only the person, for a drive
@@ -311,6 +315,7 @@ fn seen(
 fn main_disk_alone() -> List {
     let main = Said {
         name: None,
+        device: String::new(),
         place: Some("/".into()),
         kind: Kind::System,
         state: State::Open,
@@ -334,6 +339,7 @@ mod tests {
         let is_open = !matches!(state, State::Locked | State::Unreadable);
         Said {
             name: Some(name.into()),
+            device: "sdb1".into(),
             place: is_open.then(|| format!("/volumes/{name}")),
             kind,
             state,
@@ -416,6 +422,17 @@ mod tests {
         let on = |path| drives.of(path).unwrap().path().unwrap().to_owned();
         assert_eq!(on("/volumes/A/b/c"), "/volumes/A");
         assert_eq!(on("/volumes/AB"), "/");
+    }
+
+    #[test]
+    fn a_drive_without_a_label_says_what_it_is() {
+        let drives = drives(vec![
+            said("sdb1", Kind::Usb, State::Open, Whose::Everyone),
+            said("HOLIDAY", Kind::Card, State::Open, Whose::Everyone),
+        ]);
+        let words = |name| scratch::said(&drives.get(name).unwrap().words());
+        assert_eq!(words("sdb1"), "USB drive (sdb1)");
+        assert_eq!(words("HOLIDAY"), "HOLIDAY");
     }
 
     #[test]

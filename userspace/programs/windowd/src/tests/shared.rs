@@ -167,6 +167,55 @@ fn what_a_program_leaves_see_through_in_its_region_shows_the_bar() {
 }
 
 #[test]
+fn a_header_the_frame_goes_on_under_shows_it_from_the_next_commit() {
+    let mut world = World::one_screen();
+    let program = world.sharing();
+    let (_, corner) = framed(FULL);
+    let plain = shared(SHARED, Shape::Normal);
+    world.ask(&program, |client| client.glass(34).unwrap());
+    world.settle();
+    world.shows_frame(&plain, corner, &look(true));
+    let show = |client: &mut Client, size| {
+        client.cover(false);
+        client.show_plain(size, 0).unwrap();
+        let frame = |heard: &Heard| matches!(heard, Heard::Frame(_)).then_some(());
+        client.wait(PATIENCE, frame).unwrap();
+    };
+    world.ask(&program, move |client| show(client, SHARED));
+    let header = plain.extended(34);
+    world.shows_frame(&header, corner, &look(true));
+    world.shows_bar_in_region(&header, corner, &look(true));
+    // It holds under a bar that is windowd's whole too.
+    world.choose_full_bar();
+    assert_eq!(world.ask(&program, |client| client.bar().unwrap()), Some(FULL_BAR));
+    world.ask(&program, move |client| show(client, FULL));
+    world.settle();
+    let (full, _) = framed(FULL);
+    world.shows_frame(&full.extended(34), corner, &look(true));
+    // None is none again.
+    world.ask(&program, |client| client.glass(0).unwrap());
+    world.ask(&program, move |client| show(client, FULL));
+    world.settle();
+    world.shows_frame(&full, corner, &look(true));
+}
+
+#[test]
+fn a_program_gives_the_bar_back_and_asks_for_it_again() {
+    let mut world = World::one_screen();
+    let program = world.sharing();
+    for (share, said) in [(false, FULL_BAR), (true, SHARED_BAR)] {
+        world.ask(&program, move |client| client.share(share).unwrap());
+        world.settle();
+        assert_eq!(world.ask(&program, |client| client.bar().unwrap()), Some(said));
+    }
+    // The person's word stands above the program's.
+    world.choose_full_bar();
+    world.ask(&program, |client| client.share(true).unwrap());
+    world.settle();
+    assert_eq!(world.ask(&program, |client| client.bar().unwrap()), Some(FULL_BAR));
+}
+
+#[test]
 fn a_region_is_cut_to_what_windowd_keeps_and_changes_with_a_commit() {
     let mut world = World::one_screen();
     let program = world.sharing();

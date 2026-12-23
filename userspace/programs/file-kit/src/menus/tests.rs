@@ -69,6 +69,7 @@ fn drive(name: &str, kind: Kind, state: State) -> Drive {
     let is_open = !matches!(state, State::Locked | State::Unreadable);
     let said = Said {
         name: Some(name.into()),
+        device: "sdb1".into(),
         place: is_open.then(|| format!("/volumes/{name}")),
         kind,
         state,
@@ -272,7 +273,7 @@ fn a_drives_lines_go_by_how_it_is() {
     assert!(has(&locked, &Does::Unlock) && has(&locked, &Does::Eject));
     assert!(!has(&locked, &Does::Open) && !has(&locked, &Does::RenameDrive));
     let inside = menu(&drive("sdb1", Kind::Inside, State::Open));
-    assert!(!has(&inside, &Does::Eject));
+    assert!(!has(&inside, &Does::Eject) && !has(&inside, &Does::RenameDrive));
     let unreadable = menu(&drive("sdc", Kind::Usb, State::Unreadable));
     assert!(!has(&unreadable, &Does::Open) && has(&unreadable, &Does::Eject));
     let disc = menu(&drive("FILM", Kind::Disc, State::ReadOnly));
