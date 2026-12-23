@@ -5,7 +5,8 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 1214. A file shown for reading alone gets no other name
 
-- Status: Accepted
+- Status: Accepted; extended with the places of the home that an app with
+  `files.home` only reads
 - Date: 2026-12-23
 
 ## Context
@@ -25,8 +26,38 @@ sandbox (ADR 1203).
 
 ## Decision
 
-`link` refuses a file reached through a read-only place with EXDEV, the
+**`link` refuses a file reached through a read-only place** with EXDEV, the
 error Linux gives for a bind mount, whatever filesystem the new name is on.
+
+**An app with the whole home reads there what the desktop goes by, and does
+not write it:** `.config/desktop.json` and `.config/windowd.json`, the folder
+`.local/share/launchers` and the desktop's state, `.local/state/desktopd`.
+The rest of the home is as it is. Each of these places is held by the app's
+view (ADR 0640), in every folder through which the app reaches it:
+
+- The names are the view's, so the app removes, renames and replaces none of
+  them. The folders on the way, `.config` and `.local` among them, are the
+  view's own folders, which hold their real folder's other files, so that
+  `mv .config .other` is refused and no other folder gets their name.
+- A name that has nothing yet is held as well, with an empty file, and a
+  folder that is not there is made first. An app cannot be there before the
+  person.
+- A file is attached as the file that has the name when the app starts.
+  Settings puts another file there with each change (ADR 1207), and the app
+  goes on reading the old one: the name stays the view's, so what it writes
+  is never what the desktop reads. The folder in which Settings writes the
+  next version is held the same way.
+- The places are locked, so that a program of the app's that makes a view of
+  its own from this one cannot take them off and find the real file below.
+- A link in a place's way is followed as the app starts, and where it leads is
+  held too, if the app has that. A folder the app was given beside the home,
+  or a shared folder, that is or holds one of the places by another path has
+  them held in it as well.
+
+A bundle's Linux programs have the same places as read-only mounts. reach(1)
+shows them as read only, and the permission's words say what stays: an app
+with the home "can change what starts with your terminal", since a shell's
+start-up files are among the files it writes, as an editor has to.
 
 ## Alternatives
 
@@ -34,6 +65,11 @@ error Linux gives for a bind mount, whatever filesystem the new name is on.
   copy when they cannot link look for EXDEV.
 - **A mount for each attached place.** It is Linux's own way, and costs
   every view a mount for each of its places for what one comparison does.
+- **The whole of `.config` for reading alone.** Every app that keeps its
+  settings there would fail, for four names that matter.
+- **A second look before the desktop starts a command,** as whether a file
+  changed since the person last saw it. A person cannot tell a command that an
+  app wrote from their own, and is soon used to saying yes.
 
 ## Consequences
 
@@ -41,3 +77,13 @@ error Linux gives for a bind mount, whatever filesystem the new name is on.
   a container on Linux; `git clone` of such a folder copies.
 - Everything else a view does with a read-only place was held to it
   already: a write, a rename, a removal and a new name in it.
+- An app sees the settings and launchers as they were when it started, but for
+  a new file in the launchers' folder.
+- An app that is to change the desktop's settings asks the person to, in
+  Settings. A backup app with `files.home` reads these files and cannot put
+  them back.
+- A script in the home that a launcher runs can be written by an app with the
+  home, as a shell's start-up files can. A place that the person moves while
+  the app runs is held where it was until the app starts again.
+- `linux run --home` and a program run without a sandbox have the person's own
+  access and are held to none of this.

@@ -7127,6 +7127,7 @@ dependencies = [
  "rustls-webpki",
  "serde",
  "serde_json",
+ "settings-file",
  "slots",
  "smoltcp",
  "socket2",

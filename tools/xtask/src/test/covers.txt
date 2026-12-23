@@ -540,6 +540,10 @@ desktop-braille tools/xtask/src/test/cases/desktop-terminal.rs tools/xtask/src/t
 desktop-braille tools/xtask/src/bundles.rs userspace/programs/dkv/ userspace/programs/manifest/ userspace/programs/nukesh/ userspace/programs/systools/src/logger.rs
 desktop-braille kernel/drivers/usb/ kernel/drivers/xhci/ kernel/radix/src/usb/ ports/brltty/ userspace/defaults/spark/services/brailled.toml
 desktop-braille userspace/programs/systools/src/braille.rs tools/xtask/src/test/cases/braille.rs
+desktop-files kernel/fs/vfs/ tools/xtask/src/bundles.rs tools/xtask/src/test/cases/app-data.rs
+desktop-files userspace/programs/launchers/src/own.rs userspace/programs/settings-file/
+desktop-files userspace/programs/systools/src/bundled.rs userspace/programs/systools/src/bundles.rs
+desktop-files userspace/programs/systools/src/bundles/
 desktop-firmware userspace/programs/windowd/ userspace/programs/window-test/ userspace/programs/display-pattern/ userspace/programs/consoled/
 desktop-firmware userspace/programs/inputd/ userspace/programs/display/ userspace/programs/input/ userspace/programs/keymap/
 desktop-firmware kernel/lib/display/ kernel/radix/src/display/ kernel/lib/input/ kernel/radix/src/input/ kernel/radix/src/fs/shm/

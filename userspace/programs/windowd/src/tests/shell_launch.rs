@@ -7,6 +7,7 @@
 
 use std::collections::BTreeMap;
 use std::os::fd::{AsFd, OwnedFd};
+use std::path::Path;
 
 use display::screen_link::{Launches, Says};
 use input::abi::KEY_A;
@@ -171,6 +172,31 @@ fn a_page_of_a_system_launcher_is_asked_for_as_a_task_is() {
     desktopd.shell.launch(9, "logs", "this-week", How::Person, 0).unwrap();
     desktopd.catches_up(&mut world);
     assert_eq!(world.desktop.take_launches().len(), 1);
+}
+
+#[test]
+fn every_page_of_settings_is_opened_from_the_desktop() {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../launchers");
+    let settings = launchers::system_launcher(&folder, "settings").unwrap();
+    let mut pages = settings.pages.clone();
+    assert!(pages.len() > 1);
+    // A page may be asked for with the thing on it that is to show.
+    pages.push(format!("{}/mine", pages[0]));
+    let mut world = World::one_screen();
+    world.desktop.set_system_launchers(vec![settings]);
+    let desktopd = Desktopd::on(&mut world);
+    desktopd.told(&mut world);
+    for page in pages {
+        desktopd.shell.launch(9, "settings", &page, How::Person, 0).unwrap();
+        desktopd.catches_up(&mut world);
+        let starts = world.desktop.take_launches();
+        let [start] = &starts[..] else { panic!("{page}: {starts:?}") };
+        assert_eq!(start.task.as_deref(), Some(&*page));
+        world.desktop.launched(start.token, Ok(40));
+        assert_eq!(desktopd.told(&mut world), [Told::Launched(9)]);
+    }
+    let unknown = why(&mut world, &desktopd, "settings", "fonts", How::Person);
+    assert_eq!(unknown.as_deref(), Some("The app has no such task."));
 }
 
 #[test]

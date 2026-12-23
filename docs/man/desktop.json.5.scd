@@ -284,10 +284,15 @@ what the person does in the menus and by dragging: the pins, what the Super
 menu shows and the order of its places, the lines taken out of the menus,
 and the taskbar's edge, size, lock, hiding and clock.
 
-A program that changes a key writes the whole file beside the old one, which
-the new one then replaces, under a lock on _.desktop.json.lock_ in the same
-folder, as *windowd.json*(5) is changed. Everything but the key stays as it
-was written, a key that no program of this version knows among it.
+A program that changes a key writes the whole file in the folder
+_.desktop.json.new_ beside the old one, which the new one then replaces,
+under a lock on _.desktop.json.lock_ in the same folder, as
+*windowd.json*(5) is changed. Everything but the key stays as it was
+written, a key that no program of this version knows among it.
+
+An app in a sandbox does not write the person's file, with the permission
+*files.home* either: it reads the one that was there when the app started
+(ADR 1214).
 
 # MISTAKES
 

@@ -284,25 +284,27 @@ nothing matches, the menu says *Nothing here is called that.*
 A right press, or the *Menu* key or *Shift+F10* on what has the
 keyboard, shows a menu. A line that cannot be done is left out.
 
-- The Super button, as *Super+X*: *All apps*, *Logs*, *Network*, *Disks*;
-  *Terminal*, *Terminal as administrator*; *Search*, *Run...*; *Shut down
-  or sign out*, *Desktop*.
+- The Super button, as *Super+X*: *All apps*; *Power options*, *Logs*,
+  *Network*, *Disks*; *Terminal*, *Terminal as administrator*; *Settings*,
+  *Super menu settings*, *Search*, *Run...*; *Shut down or sign out*,
+  *Desktop*.
 - A button of the taskbar: the app's tasks; its name, for a new window;
   *Run as administrator*; *Pin to the taskbar* or *Unpin from the
   taskbar*; *App details*; *Close window*, or *Close all* _N_ *windows*.
 - An empty part of the taskbar: *Show the desktop*; whether to *Lock the
-  taskbar* and to *Hide it until I need it*.
+  taskbar* and to *Hide it until I need it*; *Taskbar settings*.
 - The clock: whether to *Show the date* and to *Show seconds*; *Copy the
-  date and time*.
+  date and time*, *Taskbar settings*.
 - The strip at the taskbar's end: *Show the desktop*.
 - An app in the Super menu: *Open*; *Run as administrator*; its tasks;
-  *Pin to* or *Unpin from* the Super menu and the taskbar; *App
-  details*; *Uninstall...*.
+  *Pin to* or *Unpin from* the Super menu and the taskbar, and whether to
+  *Start it when I sign in*; *App details*, *Uninstall...*, or for a
+  launcher of the person's own *Change...*, *Remove*.
 - An app in *Recent*: *Open*, *Pin to Super menu*, *Remove from this
   list*, *Clear the list*.
 - A place: *Open*, *Remove from Super menu*, *Choose places...*.
 - An empty part of the Super menu: whether to show *Pinned*, *Recent* and
-  *All apps*.
+  *All apps*; *Super menu settings*.
 
 *Edit this menu* is the last line of the menus of the Super button, of an
 app and of an empty part of the taskbar. It lists every line of the menu

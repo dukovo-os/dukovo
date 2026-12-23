@@ -580,7 +580,10 @@ closes the connection, but for a session (below):
 	most 32768 bytes together, and there are at most 256 words. The answer
 	is *ok* and the process number, with the word *terminal* after the
 	number of a terminal, or why it did not start: that there is no such
-	program, or that the folder cannot be opened. The start is in the audit
+	program, or that the folder cannot be opened. It comes once that is
+	known, and authd answers others meanwhile; a command that has not said
+	why it does not start within 10 seconds, as in a folder on a share that
+	does not answer, counts as started. The start is in the audit
 	log with the program's name and without its arguments, which can hold a
 	secret. Refused as *screen-terminal* is. Only *sessiond* may ask.
 

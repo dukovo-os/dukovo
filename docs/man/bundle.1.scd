@@ -755,7 +755,15 @@ real path:
   _~/documents_, read-only or not as given, each made if it is not
   there;
 - *files.home*: all of your home, which holds the data of no other app
-  (APPS' DATA);
+  (APPS' DATA). What the desktop starts commands from and goes by is there
+  to read alone: _~/.config/desktop.json_, _~/.config/windowd.json_,
+  _~/.local/share/launchers_ and _~/.local/state/desktopd_, by any path the
+  program has to them (ADR 1214). The two files are those of the program's
+  start, whatever *settings*(1) writes since. A name there that has nothing
+  yet is an empty device. The folders on the way to them, such as
+  _~/.config_, cannot be renamed or removed. Your shell's start-up files
+  are as any other of yours, so the program can change what starts with
+  your terminal;
 - *files.volumes*: _/volumes_, the drives you plug in;
 - *files.shared*: the folders of _/shared_ it names;
 - *files.app-data*: the data folders of the other apps it names, to

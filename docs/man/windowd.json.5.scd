@@ -822,7 +822,7 @@ darkest           BrightnessZero
 ```
 
 If two are to have the same keys, the first has them: the keys that cannot be
-changed before all others, then the order below, then *keys.own* in its order.
+changed before all others, then the order above, then *keys.own* in its order.
 The other has none, which is said as a mistake. An app's global shortcut cannot
 have keys that are the desktop's by these two settings, and can have those that
 a change freed.
@@ -864,11 +864,16 @@ or another file takes its place, what it says holds, for the windows that
 are open as well: whether an editor wrote it, the Settings program or a
 script. A file that is written as it was changes nothing.
 
-A program that changes a key writes the whole file beside the old one, which
-the new one then replaces, and holds a lock on _.windowd.json.lock_ in the
-same folder while it does, so that two programs lose nothing of each other's.
-Everything but the key stays as it was written. A symbolic link in the file's
-place stays one, and the file it leads to is changed.
+A program that changes a key writes the whole file in the folder
+_.windowd.json.new_ beside the old one, which the new one then replaces, and
+holds a lock on _.windowd.json.lock_ in the same folder while it does, so that
+two programs lose nothing of each other's. Everything but the key stays as it
+was written. A symbolic link in the file's place stays one, and the file it
+leads to is changed.
+
+An app in a sandbox does not write the person's file, with the permission
+*files.home* either: it reads the one that was there when the app started
+(ADR 1214).
 
 The desktop also reads both files again, and the themes and pointers they
 name, when it is sent SIGUSR1:

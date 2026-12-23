@@ -194,8 +194,11 @@ what its file says.
 	*true* for one that runs in a terminal's window, which stays once the
 	program ended (*terminal*(1), *--stay*).
 
-It runs as you, outside every sandbox, as if you had typed it. *Run as
-administrator* starts it through *elevate*(8). At most 256 files are read,
+It runs as you, outside every sandbox, as if you had typed it. An app in a
+sandbox writes nothing in the folder, with the permission *files.home*
+either (ADR 1214); a script of yours that a launcher runs is a file as any
+other, which such an app can change. *Run as administrator* starts it
+through *elevate*(8). At most 256 files are read,
 of at most 256 KiB each. A key with a mistake is passed over by itself; a
 file without a name or a command, or with a wrong _NAME_, is passed over
 whole. The system's log says which and why.

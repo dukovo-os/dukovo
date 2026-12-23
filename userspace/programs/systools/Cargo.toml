@@ -37,6 +37,9 @@ keymap = { path = "../keymap" }
 # bundled(8)'s lists of the apps the desktop's menus show (launchers(5),
 # ADR 1203).
 launchers = { path = "../launchers" }
+# Where the desktop's settings are in a home, for the view of an app that
+# has all of it (ADR 1214).
+settings-file = { path = "../settings-file" }
 libc = "0.2.191"
 # resolved(8)'s DNS messages (ADR 0193), and timed(8)'s NTP and Network
 # Time Security (ADR 0194).
