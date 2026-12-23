@@ -49,7 +49,10 @@ fn a_key_that_is_not_one_is_at_its_line_and_fix_writes_the_near_one() {
     let finding = &read.findings[0];
     assert_eq!(finding.place.as_ref().unwrap().line, 2);
     assert_eq!(finding.fix.as_deref(), Some("Did you mean `name`?"));
-    assert_eq!(apply(&folder.0, &read.findings).unwrap(), 1);
+    let told = std::cell::RefCell::new(Vec::new());
+    let say = |edit: &Edit| told.borrow_mut().push((edit.from.clone(), edit.to.clone()));
+    assert_eq!(apply(&folder.0, &read.findings, &say).unwrap(), 1);
+    assert_eq!(told.into_inner(), [("nmae".to_string(), "name".to_string())]);
     assert_eq!(of_project(&folder.0).unwrap().findings, []);
 }
 
@@ -92,7 +95,7 @@ fn a_permission_the_code_uses_and_bundle_toml_does_not_ask_is_an_error_at_its_li
     assert_eq!(rules(&found), [("permissions", Level::Error)]);
     assert_eq!(
         found[0].message,
-        "the code shows notifications, and bundle.toml does not ask for it"
+        "the code shows notifications, and bundle.toml does not ask for them"
     );
     let place = found[0].place.as_ref().unwrap();
     assert_eq!((place.line, found[0].code.as_deref()), (2, Some("cx.notify(Note::new());")));
@@ -162,19 +165,164 @@ fn a_command_that_is_gone_or_takes_something_else_needs_a_new_major_version() {
 }
 
 #[test]
+fn fix_changes_the_word_that_is_wrong_and_no_other() {
+    let place = |text: &str, line, column, from: &str| {
+        let at = At { line, column };
+        let edit = Edit { file: bundle::FILE.into(), at, from: from.into(), to: "X".into() };
+        place_of(text, &edit)
+    };
+    // A person's own words before the key, the last part of a dotted key, and
+    // a value, whose place is its key's.
+    let words = "# nead\nx = { why = \"a nead of it\", nead = \"optional\" }\n";
+    let key = words.rfind("nead").unwrap();
+    let column = words.lines().nth(1).unwrap().rfind("nead").unwrap() + 1;
+    assert_eq!(place(words, 2, column, "nead"), Some(key..key + 4));
+    assert_eq!(place("network.outbond = \"w\"\n", 1, 9, "network.outbond"), Some(0..15));
+    assert_eq!(place("kind = \"in\" # in\n", 1, 1, "in"), Some(8..10));
+    assert_eq!(place("names = 1\n", 1, 1, "name"), None, "a part of a word is no word");
+    assert_eq!(place("a = 1\n", 7, 1, "a"), None);
+}
+
+#[test]
+fn what_is_cut_of_many_findings_is_never_an_error() {
+    let advice = || Finding::new(Level::Advice, "words", "advice");
+    let mut findings: Vec<Finding> = (0..2 * FINDINGS_MAX).map(|_| advice()).collect();
+    findings.push(Finding::new(Level::Error, "words", "error"));
+    cut(&mut findings);
+    assert_eq!((findings.len(), errors(&findings)), (FINDINGS_MAX, 1));
+}
+
+#[test]
+fn what_the_packing_would_refuse_is_an_error_at_its_place() {
+    let bundle = BUNDLE.replace("accessories-calculator", "icon.png");
+    let bundle = format!("{bundle}[files]\nfolders = [\"art\"]\n");
+    let folder = project("files", &bundle, &[("icon.png", "no picture")]);
+    let found = || of_project(&folder.0).unwrap().findings;
+    let findings = found();
+    assert_eq!(rules(&findings), [("files", Level::Error)]);
+    assert_eq!(findings[0].message, "icon.png: it is no PNG picture");
+    std::fs::write(folder.0.join("icon.png"), b"\x89PNG\r\n\x1a\nrest").unwrap();
+    let findings = found();
+    assert_eq!(rules(&findings), [("files", Level::Error)]);
+    let place = findings[0].place.as_ref().unwrap();
+    assert_eq!((place.file.as_str(), place.line), (bundle::FILE, 6), "{}", findings[0].message);
+    std::fs::create_dir(folder.0.join("art")).unwrap();
+    assert_eq!(found(), []);
+
+    // An icon by name is looked for once the SDK is here.
+    std::fs::write(folder.0.join(bundle::FILE), BUNDLE).unwrap();
+    let project = of_project(&folder.0).unwrap().project.unwrap();
+    let finding = of_icon(&project, &folder.0).unwrap();
+    assert_eq!((finding.rule, finding.place.unwrap().line), ("icon", 3));
+    std::fs::write(folder.0.join("accessories-calculator.svg"), "<svg/>").unwrap();
+    assert_eq!(of_icon(&project, &folder.0), None);
+}
+
+#[test]
+fn an_error_of_a_project_is_where_a_person_can_mend_it() {
+    let folder = project("places", BUNDLE, &[]);
+    let found = |path: &str, text: &str| {
+        std::fs::write(folder.0.join(path), text).unwrap();
+        let findings = of_project(&folder.0).unwrap().findings;
+        let first = &findings[0];
+        let place = first.place.clone().unwrap();
+        (first.rule, place.file, place.line, first.column, first.code.clone().unwrap())
+    };
+    let cargo = "[package]\nname = \"counter\"\nversion = \"0.2.0\"\nhomepage = \"http://a.org\"\n";
+    let expected =
+        ("manifest", "Cargo.toml".into(), 4, Some(1), "homepage = \"http://a.org\"".into());
+    assert_eq!(found("Cargo.toml", cargo), expected);
+    let expected = ("project", "Cargo.toml".into(), 2, Some(16), "name = \"counter".into());
+    assert_eq!(found("Cargo.toml", "[package]\nname = \"counter\nversion = \"1.0.0\"\n"), expected);
+    std::fs::write(folder.0.join("Cargo.toml"), cargo.replace("http:", "https:")).unwrap();
+    let no_sdk = BUNDLE.replace("sdk = \"1.1\"\n", "");
+    let expected =
+        ("bundle", "bundle.toml".into(), 1, Some(1), "id = \"org.example.counter\"".into());
+    assert_eq!(found("bundle.toml", &no_sdk), expected);
+    let findings = of_project(&folder.0).unwrap().findings;
+    assert!(findings[0].fix.as_ref().unwrap().contains("sdk = \""), "{findings:?}");
+}
+
+#[test]
+fn a_version_beside_cargos_is_advice_as_nothing_reads_it() {
+    let folder = project("version", &format!("{BUNDLE}version = \"9.0.0\"\n"), &[]);
+    let findings = of_project(&folder.0).unwrap().findings;
+    assert_eq!(rules(&findings), [("project", Level::Advice)]);
+    assert_eq!(findings[0].place.as_ref().unwrap().line, 5);
+}
+
+#[test]
+fn a_damaged_fluent_file_is_said_once_at_its_line() {
+    let words = "app-name = Counter\n\n= x\n";
+    let folder = project("fluent", BUNDLE, &[("i18n/en-US/main.ftl", words)]);
+    let findings = of_project(&folder.0).unwrap().findings;
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    let place = findings[0].place.as_ref().unwrap();
+    assert_eq!((place.file.as_str(), place.line), ("i18n/en-US/main.ftl", 3));
+}
+
+#[test]
+fn a_shortcut_used_twice_is_advice_and_a_prefix_used_twice_an_error() {
+    let group = |prefix: &str, command: &str| {
+        format!(
+            "prefix = \"{prefix}\"\n\n[commands.{command}]\ndescription = \"Counts.\"\n\
+             shortcut = [\"Ctrl+J\"]\n"
+        )
+    };
+    let of = |name: &str, file: &str, second: &str| {
+        let files = [("commands/counter.toml", group("counter", "one")), (file, second.into())];
+        let files: Vec<_> = files.iter().map(|(path, text)| (*path, text.as_str())).collect();
+        let folder = project(name, BUNDLE, &files);
+        of_project(&folder.0).unwrap().findings
+    };
+    let has = |findings: &[Finding], rule: &str, level: Level| {
+        assert!(rules(findings).contains(&(rule, level)), "{findings:?}");
+    };
+    has(
+        &of("shortcut", "commands/note.toml", &group("note", "two")),
+        "shortcut-shared",
+        Level::Advice,
+    );
+    has(
+        &of("prefix", "commands/other.toml", &group("counter", "two")),
+        "folder-file",
+        Level::Error,
+    );
+}
+
+#[test]
+fn a_message_has_no_control_characters_of_what_it_names() {
+    let finding = Finding::new(Level::Error, "files", "a\x1b[31m\nb");
+    assert_eq!(finding.message, "a [31m b");
+}
+
+#[test]
+fn sarif_names_a_file_by_its_uri_in_the_repository() {
+    assert_eq!(uri("src/main.rs"), "src/main.rs");
+    assert_eq!(uri("my app/ä#1%.rs"), "my%20app/%C3%A4%231%25.rs");
+    let folder = project("repository", BUNDLE, &[(".git/HEAD", ""), ("apps/a/bundle.toml", "")]);
+    assert_eq!(in_repository(&folder.0.join("apps/a")), "apps/a/");
+    assert_eq!(in_repository(&folder.0), "");
+}
+
+#[test]
 fn sarif_names_each_rule_file_and_line() {
     let mut finding = Finding::new(Level::Advice, "words", "untranslated")
         .at(Place::new(&Path::new("src").join("main.rs"), 3));
     finding.column = Some(7);
-    let log = sarif(&[finding, Finding::new(Level::Error, "manifest", "no name")]);
+    let log = sarif(&[finding, Finding::new(Level::Error, "manifest", "no name")], "a/");
     assert_eq!(log["version"], "2.1.0");
     let results = &log["runs"][0]["results"];
     assert_eq!(results[0]["level"], "note");
     let location = &results[0]["locations"][0]["physicalLocation"];
-    assert_eq!(location["artifactLocation"]["uri"], "src/main.rs");
+    assert_eq!(location["artifactLocation"]["uri"], "a/src/main.rs");
     assert_eq!(location["region"], json!({ "startLine": 3, "startColumn": 7 }));
     assert_eq!(results[1]["level"], "error");
-    assert!(results[1].get("locations").is_none());
+    // A code host takes no result that is nowhere.
+    let location = &results[1]["locations"][0]["physicalLocation"];
+    assert_eq!(location["artifactLocation"]["uri"], "a/bundle.toml");
+    assert_eq!(location["region"], json!({ "startLine": 1 }));
+    assert_eq!(log["runs"][0]["columnKind"], "unicodeCodePoints");
     assert_eq!(log["runs"][0]["tool"]["driver"]["rules"][0]["id"], "manifest");
 }
 

@@ -55,6 +55,8 @@ toml_edit = { version = "0.25.17", default-features = false, features = ["parse"
 tuf = { path = "../../tuf" }
 # BCP 47 language tags, as DukUI names the folders of translations.
 unic-langid = "0.9"
+# Takes a password and a key's text out of memory once they are used.
+zeroize = { version = "1.9", default-features = false, features = ["alloc"] }
 
 # The room left on a disk, which the standard library does not say.
 [target.'cfg(unix)'.dependencies]

@@ -161,7 +161,6 @@ impl Cargo<'_> {
         }
         let mut cmd = self.plain(subcommand);
         cmd.args(patches::configs(&given));
-        cmd.env("CARGO_TARGET_DIR", &self.package.target);
         cmd
     }
 

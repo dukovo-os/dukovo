@@ -8,7 +8,8 @@
 //! same bundle wherever it is built. What differs between the two is given:
 //! who publishes an app that does not say ([`Defaults`]). The manifest is
 //! held to manifest.json(5) by the same reader that installs it, and each of
-//! its errors is named on the line of `bundle.toml` that it came from.
+//! its errors is named where it came from ([`Wrong`]): on a line of
+//! `bundle.toml` or `Cargo.toml`, or in the folder of a language.
 //! [`crate::stage`] puts the manifest in a folder with the rest of the
 //! bundle and adds what the app offers AI clients.
 
@@ -19,7 +20,7 @@ use fluent_syntax::ast;
 use manifest::bundle::{ICON_EXTENSIONS, VERSION};
 use serde_json::{Map, Value as Json, json};
 
-use crate::bundle::{self, Bundle, Kind, Permission};
+use crate::bundle::{self, At, Bundle, Kind, Permission, in_words, place_of, places_of};
 use crate::error::read;
 use crate::{Context, Error, Result};
 
@@ -28,6 +29,61 @@ const ICON_AT: &str = "resources/app";
 
 /// The biggest Fluent file read for translations.
 const FLUENT_MAX: u64 = 1 << 20;
+/// The app's `Cargo.toml`.
+const CARGO: &str = "Cargo.toml";
+/// The folder of the app's Fluent files.
+const I18N: &str = "i18n";
+
+/// What is wrong with a project, and where.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Wrong {
+    /// The file or folder, below the project's, or by its whole path when it
+    /// is elsewhere, as a workspace's `Cargo.toml` is.
+    pub file: PathBuf,
+    /// The place in the file, when it is in one.
+    pub at: Option<At>,
+    /// What is wrong, in a sentence without its full stop.
+    pub message: String,
+    /// What to do about it.
+    pub hint: Option<String>,
+}
+
+impl Wrong {
+    /// What is wrong with the whole of `file`.
+    pub(crate) fn new(file: impl Into<PathBuf>, message: impl Into<String>) -> Wrong {
+        Wrong { file: file.into(), at: None, message: message.into(), hint: None }
+    }
+
+    pub(crate) fn at(mut self, at: At) -> Wrong {
+        self.at = Some(at);
+        self
+    }
+
+    pub(crate) fn hint(mut self, hint: impl Into<String>) -> Wrong {
+        self.hint = Some(hint.into());
+        self
+    }
+
+    /// It as an error that names the file in `folder`, the project's.
+    #[must_use]
+    pub fn error(&self, folder: &Path) -> Error {
+        let path = folder.join(&self.file);
+        let place = self.at.map_or_else(String::new, |at| format!(":{}", at.line));
+        let message = format!("{}{place}: {}", path.display(), self.message);
+        Error { message, hint: self.hint.clone() }
+    }
+}
+
+/// Where a line of the manifest came from.
+#[derive(Clone, Debug)]
+enum Origin {
+    /// The key of `bundle.toml`, by its dotted path.
+    Bundle(String),
+    /// The key of `[package]` in `Cargo.toml`.
+    Cargo(&'static str),
+    /// The Fluent files of a language.
+    Words(String),
+}
 
 /// What a manifest says of an app that does not say it itself.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -77,7 +133,16 @@ impl Project {
     pub fn read(folder: &Path) -> Result<Project> {
         let path = folder.join(bundle::FILE);
         let bundle = Bundle::parse(&read(&path)?).map_err(|problem| problem.error(&path))?;
-        let cargo = if bundle.kind == Kind::Files && !folder.join("Cargo.toml").exists() {
+        Project::of(folder, bundle).map_err(|wrong| wrong.error(folder))
+    }
+
+    /// The project in `folder` whose `bundle.toml` is `bundle`.
+    ///
+    /// # Errors
+    ///
+    /// What is wrong with its `Cargo.toml`.
+    pub fn of(folder: &Path, bundle: Bundle) -> Result<Project, Wrong> {
+        let cargo = if bundle.kind == Kind::Files && !folder.join(CARGO).exists() {
             None
         } else {
             Some(cargo_file(folder)?)
@@ -139,14 +204,27 @@ impl Project {
     ///
     /// # Errors
     ///
-    /// If it breaks a rule of manifest.json(5); the message names the line
-    /// of `bundle.toml`.
+    /// The first few of what [`Project::made`] finds wrong, as one.
     pub fn manifest(&self, defaults: &Defaults) -> Result<String> {
+        self.made(defaults).map_err(|wrongs| {
+            let errors = wrongs.iter().take(3).map(|wrong| wrong.error(&self.folder));
+            let (messages, hints): (Vec<_>, Vec<_>) =
+                errors.map(|error| (error.message, error.hint)).unzip();
+            Error { message: messages.join("\n"), hint: hints.into_iter().flatten().next() }
+        })
+    }
+
+    /// The bundle's `manifest.json`, without its `actions`.
+    ///
+    /// # Errors
+    ///
+    /// Each rule of manifest.json(5) it breaks, where the project does.
+    pub fn made(&self, defaults: &Defaults) -> Result<String, Vec<Wrong>> {
         let mut out = Writer::default();
-        self.identity(&mut out, defaults)?;
+        self.identity(&mut out, defaults).map_err(|wrong| vec![wrong])?;
         self.runs(&mut out);
         self.asks(&mut out);
-        self.rest(&mut out)?;
+        self.rest(&mut out).map_err(|wrong| vec![wrong])?;
         let (text, origins) = out.finish();
         match manifest::bundle::from_json(&text) {
             Ok(_) => Ok(text),
@@ -155,54 +233,77 @@ impl Project {
     }
 
     /// The fields that say what the app is.
-    fn identity(&self, out: &mut Writer, defaults: &Defaults) -> Result<()> {
+    fn identity(&self, out: &mut Writer, defaults: &Defaults) -> Result<(), Wrong> {
         let bundle = &self.bundle;
         let cargo = self.cargo.clone().unwrap_or_default();
+        // The value that bundle.toml has under `key`, or else Cargo.toml's.
+        let either = |own: &Option<String>, key: &str, theirs: Option<String>, cargo| match own {
+            Some(own) => Some((own.clone(), Origin::Bundle(key.into()))),
+            None => theirs.map(|text| (text, Origin::Cargo(cargo))),
+        };
         out.field("manifest_version", &json!(VERSION), None);
-        out.field("id", &json!(bundle.id), Some("id"));
+        out.keyed("id", &json!(bundle.id));
         if let Some(short) = &bundle.short_name {
-            out.field("short_name", &json!(short), Some("short_name"));
+            out.keyed("short_name", &json!(short));
         }
-        out.field("name", &json!(bundle.name), Some("name"));
-        let summary = bundle
-            .summary
-            .clone()
-            .or(cargo.description.clone().map(|text| one_line(&text)))
-            .or_else(|| defaults.summary.clone())
-            .unwrap_or_else(|| bundle.name.clone());
-        out.field("summary", &json!(summary), Some("summary"));
+        out.keyed("name", &json!(bundle.name));
+        let description = cargo.description.as_deref().map(one_line);
+        let (summary, origin) = either(&bundle.summary, "summary", description, "description")
+            .unwrap_or_else(|| {
+                let name = defaults.summary.clone().unwrap_or_else(|| bundle.name.clone());
+                (name, Origin::Bundle("name".into()))
+            });
+        out.field("summary", &json!(summary), Some(origin));
         if let Some(description) = &bundle.description {
-            out.field("description", &json!(description), Some("description"));
+            out.keyed("description", &json!(description));
         }
-        out.field("version", &json!(self.version()?), Some("version"));
+        let version = self.version().map_err(|error| Wrong {
+            hint: error.hint,
+            ..Wrong::new(bundle::FILE, "it has no `version` line")
+        })?;
+        let origin = match &self.cargo {
+            Some(_) => Origin::Cargo("version"),
+            None => Origin::Bundle("version".into()),
+        };
+        out.field("version", &json!(version), Some(origin));
         let mut publisher = Map::new();
-        let name = bundle.publisher.clone().or(cargo.author);
-        publisher.insert("name".into(), json!(name.unwrap_or_else(|| defaults.publisher.clone())));
+        let (name, origin) = either(&bundle.publisher, "publisher", cargo.author, "authors")
+            .map_or_else(
+                || (defaults.publisher.clone(), None),
+                |(name, origin)| (name, Some(origin)),
+            );
+        publisher.insert("name".into(), json!(name));
         if let Some(url) = &bundle.publisher_url {
             publisher.insert("url".into(), json!(url));
         }
-        out.field("publisher", &Json::Object(publisher), Some("publisher"));
+        // What is wrong with the two is said in one, of the one written here.
+        let origin = match &bundle.publisher_url {
+            Some(_) if bundle.publisher.is_none() => Some(Origin::Bundle("publisher_url".into())),
+            _ => origin,
+        };
+        out.field("publisher", &Json::Object(publisher), origin);
         // Cargo's older way of writing a choice of licenses.
-        let license = bundle
-            .license
-            .clone()
-            .or(cargo.license.map(|license| license.replace('/', " OR ")))
-            .unwrap_or_else(|| defaults.license.clone());
-        out.field("license", &json!(license), Some("license"));
-        if let Some(source) = &bundle.source {
-            out.field("source", &json!(source), Some("source"));
+        let theirs = cargo.license.map(|license| license.replace('/', " OR "));
+        match either(&bundle.license, "license", theirs, "license") {
+            Some((license, origin)) => out.field("license", &json!(license), Some(origin)),
+            None => out.field("license", &json!(defaults.license), None),
         }
-        if let Some(homepage) = bundle.homepage.clone().or(cargo.homepage) {
-            out.field("homepage", &json!(homepage), Some("homepage"));
+        if let Some(source) = &bundle.source {
+            out.keyed("source", &json!(source));
+        }
+        if let Some((homepage, origin)) =
+            either(&bundle.homepage, "homepage", cargo.homepage, "homepage")
+        {
+            out.field("homepage", &json!(homepage), Some(origin));
         }
         if let Some(support) = &bundle.support {
-            out.field("support", &json!(support), Some("support"));
+            out.keyed("support", &json!(support));
         }
         if let Some(icon) = self.icon_path() {
-            out.field("icon", &json!(icon), Some("icon"));
+            out.keyed("icon", &json!(icon));
         }
         let release = if bundle.sdk.is_empty() { "1.0" } else { &bundle.sdk };
-        out.field("requires_os", &json!(release), Some("sdk"));
+        out.field("requires_os", &json!(release), Some(Origin::Bundle("sdk".into())));
         out.field("architectures", &json!(["x86_64"]), None);
         Ok(())
     }
@@ -214,7 +315,7 @@ impl Project {
         let mut programs = Vec::new();
         if bundle.kind != Kind::Files {
             let path = json!({ "path": { "x86_64": format!("bin/{program}") } });
-            programs.push((program.to_string(), path, "id".to_string()));
+            programs.push((program.to_string(), path, Origin::Bundle("id".into())));
         }
         out.members("programs", programs);
         let commands: BTreeMap<&str, &str> = match bundle.kind {
@@ -227,7 +328,7 @@ impl Project {
         if !commands.is_empty() {
             let commands = commands.into_iter().map(|(name, runs_with)| {
                 let value = json!({ "name": name, "program": program, "runs_with": runs_with });
-                (value, format!("commands.{name}"))
+                (value, Origin::Bundle(format!("commands.{name}")))
             });
             out.items("commands", commands.collect());
         }
@@ -235,7 +336,8 @@ impl Project {
             let mut service = bundle.service.clone().unwrap_or_default();
             service.entry("name").or_insert_with(|| json!(program));
             service.insert("program".into(), json!(program));
-            out.items("services", vec![(Json::Object(service), "service".to_string())]);
+            let origin = Origin::Bundle("service".into());
+            out.items("services", vec![(Json::Object(service), origin)]);
         }
     }
 
@@ -255,31 +357,36 @@ impl Project {
                 request.insert("why".into(), json!(why));
             }
             request.extend(permission.takes);
-            (name.to_string(), Json::Object(request), format!("permissions.{name}"))
+            let origin = Origin::Bundle(format!("permissions.{name}"));
+            (name.to_string(), Json::Object(request), origin)
         });
         out.members("permissions", permissions.collect());
         if bundle.kind != Kind::Files {
             let data = bundle.data.clone().unwrap_or_else(|| [("settings".into(), true)].into());
-            out.field("data", &json!(data), Some("data"));
+            out.keyed("data", &json!(data));
         }
         if bundle.arguments_reach_data {
-            out.field("arguments_reach_data", &json!(true), Some("arguments_reach_data"));
+            out.keyed("arguments_reach_data", &json!(true));
         }
     }
 
     /// The interfaces, the update feed and the translations.
-    fn rest(&self, out: &mut Writer) -> Result<()> {
+    fn rest(&self, out: &mut Writer) -> Result<(), Wrong> {
         let bundle = &self.bundle;
         for (key, value) in
             [("provides", &bundle.provides), ("uses", &bundle.uses), ("update", &bundle.update)]
         {
             if let Some(value) = value {
-                out.field(key, value, Some(key));
+                out.keyed(key, value);
             }
         }
         let translations = translations(&self.folder, &self.asked())?;
         if !translations.is_empty() {
-            out.field("translations", &Json::Object(translations), None);
+            let languages = translations.into_iter().map(|(language, texts)| {
+                let origin = Origin::Words(language.clone());
+                (language, texts, origin)
+            });
+            out.members("translations", languages.collect());
         }
         Ok(())
     }
@@ -289,38 +396,51 @@ impl Project {
         self.bundle.permissions.keys().map(String::as_str).collect()
     }
 
-    /// The manifest's errors, each on the line of `bundle.toml` that the
-    /// field came from.
-    fn refused(&self, errors: &[manifest::Error], origins: &[(usize, String)]) -> Error {
-        let path = self.folder.join(bundle::FILE);
-        let said: Vec<String> = errors
+    /// The manifest's errors, each where the field came from.
+    fn refused(
+        &self,
+        errors: &[manifest::Error],
+        origins: &[(usize, Option<Origin>)],
+    ) -> Vec<Wrong> {
+        let origin_of = |line: usize| {
+            let (_, origin) = origins.iter().rev().find(|(at, _)| *at <= line)?;
+            origin.as_ref()
+        };
+        errors
             .iter()
-            .take(3)
-            .map(|error| {
-                let origin = error.line.and_then(|line| {
-                    origins.iter().rev().find(|(at, _)| *at <= line).map(|(_, origin)| origin)
-                });
-                match origin {
-                    Some(origin) => format!(
-                        "{}:{}: {}",
-                        path.display(),
-                        self.bundle.line(origin),
-                        error.message
-                    ),
-                    None => format!("{}: {}", path.display(), error.message),
+            .map(|error| match error.line.and_then(origin_of) {
+                Some(Origin::Bundle(key)) => {
+                    Wrong::new(bundle::FILE, &error.message).at(self.bundle.at(key))
                 }
+                Some(Origin::Cargo(key)) => {
+                    Wrong::new(CARGO, &error.message).at(self.at_in_cargo(key))
+                }
+                Some(Origin::Words(language)) => {
+                    Wrong::new(Path::new(I18N).join(language), &error.message)
+                }
+                None => Wrong::new(bundle::FILE, &error.message),
             })
-            .collect();
-        Error::new(said.join("\n"))
+            .collect()
+    }
+
+    /// Where `Cargo.toml` has the package's `key`; a web site that is not
+    /// there is the repository's address.
+    fn at_in_cargo(&self, key: &str) -> At {
+        // It was read before: one that went away since has no place to name.
+        let text = read(&self.folder.join(CARGO)).unwrap_or_default();
+        let places = places_of(&text);
+        let written = |key: &str| places.contains_key(&format!("package.{key}"));
+        let key = if key == "homepage" && !written(key) { "repository" } else { key };
+        place_of(&places, &format!("package.{key}"))
     }
 }
 
-/// Writes a manifest a line for each field, and remembers which key of
-/// `bundle.toml` each line came from.
+/// Writes a manifest a line for each field, and remembers where each line
+/// came from.
 #[derive(Default)]
 struct Writer {
     lines: Vec<String>,
-    origins: Vec<(usize, String)>,
+    origins: Vec<(usize, Option<Origin>)>,
 }
 
 impl Writer {
@@ -335,41 +455,46 @@ impl Writer {
         self.lines.push(text);
     }
 
-    fn origin(&mut self, origin: &str) {
+    /// Notes that the last line, and those after it up to the next noted,
+    /// came from `origin`.
+    fn origin(&mut self, origin: Option<Origin>) {
         // The first line of a manifest is its opening brace.
-        self.origins.push((self.lines.len() + 1, origin.to_string()));
+        self.origins.push((self.lines.len() + 1, origin));
     }
 
-    fn field(&mut self, key: &str, value: &Json, origin: Option<&str>) {
+    fn field(&mut self, key: &str, value: &Json, origin: Option<Origin>) {
         self.push(format!("  {}: {}", json!(key), inline(value)));
-        if let Some(origin) = origin {
-            self.origin(origin);
-        }
+        self.origin(origin);
     }
 
-    fn members(&mut self, key: &str, members: Vec<(String, Json, String)>) {
+    /// A field that `bundle.toml` has under the same name.
+    fn keyed(&mut self, key: &str, value: &Json) {
+        self.field(key, value, Some(Origin::Bundle(key.into())));
+    }
+
+    fn members(&mut self, key: &str, members: Vec<(String, Json, Origin)>) {
         if members.is_empty() {
-            self.push(format!("  {}: {{}}", json!(key)));
+            self.field(key, &json!({}), None);
             return;
         }
         self.push(format!("  {}: {{", json!(key)));
         for (name, value, origin) in members {
             self.push(format!("    {}: {}", json!(name), inline(&value)));
-            self.origin(&origin);
+            self.origin(Some(origin));
         }
         self.lines.push("  }".into());
     }
 
-    fn items(&mut self, key: &str, items: Vec<(Json, String)>) {
+    fn items(&mut self, key: &str, items: Vec<(Json, Origin)>) {
         self.push(format!("  {}: [", json!(key)));
         for (value, origin) in items {
             self.push(format!("    {}", inline(&value)));
-            self.origin(&origin);
+            self.origin(Some(origin));
         }
         self.lines.push("  ]".into());
     }
 
-    fn finish(self) -> (String, Vec<(usize, String)>) {
+    fn finish(self) -> (String, Vec<(usize, Option<Origin>)>) {
         (format!("{{\n{}\n}}\n", self.lines.join("\n")), self.origins)
     }
 }
@@ -400,7 +525,7 @@ fn one_line(text: &str) -> String {
 /// The texts of the manifest in each language of the app's `i18n/` but
 /// English: the messages `app-name`, `app-summary`, `app-description` and,
 /// for each permission, `permission-` with its name, its dots as hyphens.
-fn translations(folder: &Path, asked: &[&str]) -> Result<Map<String, Json>> {
+fn translations(folder: &Path, asked: &[&str]) -> Result<Map<String, Json>, Wrong> {
     let mut translations = Map::new();
     for (language, messages) in languages(folder)? {
         if language == "en-US" {
@@ -433,15 +558,12 @@ fn translations(folder: &Path, asked: &[&str]) -> Result<Map<String, Json>> {
 
 /// The messages of each language of the app in `folder`, by their IDs, each
 /// that is plain text with no argument.
-fn languages(folder: &Path) -> Result<BTreeMap<String, BTreeMap<String, String>>> {
+fn languages(folder: &Path) -> Result<BTreeMap<String, BTreeMap<String, String>>, Wrong> {
     let mut languages = BTreeMap::new();
-    for (language, path) in fluent_files(folder)? {
+    for (language, file) in fluent_files(folder).map_err(|error| Wrong::new(I18N, error.message))? {
         let messages: &mut BTreeMap<String, String> = languages.entry(language).or_default();
-        let text = fluent_text(&path)?;
-        let resource = fluent_syntax::parser::parse(text.as_str()).map_err(|_| {
-            Error::new(format!("{} is not a Fluent file", path.display()))
-                .hint("`dukovo check` names the line.")
-        })?;
+        let text = fluent_text(folder, &file)?;
+        let resource = fluent(&file, &text)?;
         for entry in &resource.body {
             let ast::Entry::Message(message) = entry else { continue };
             let Some(pattern) = &message.value else { continue };
@@ -461,10 +583,10 @@ fn languages(folder: &Path) -> Result<BTreeMap<String, BTreeMap<String, String>>
     Ok(languages)
 }
 
-/// The Fluent files of the app in `folder`, each with its language, in the
-/// order of their paths.
-pub(crate) fn fluent_files(folder: &Path) -> Result<Vec<(String, PathBuf)>> {
-    let i18n = folder.join("i18n");
+/// The Fluent files of the app in `folder`, each with its language and by
+/// its path below the folder, in the order of their paths.
+fn fluent_files(folder: &Path) -> Result<Vec<(String, PathBuf)>> {
+    let i18n = folder.join(I18N);
     let mut files = Vec::new();
     if !i18n.is_dir() {
         return Ok(files);
@@ -482,6 +604,8 @@ pub(crate) fn fluent_files(folder: &Path) -> Result<Vec<(String, PathBuf)>> {
         let name = name.to_string();
         for file in entries(&language)? {
             if file.extension().is_some_and(|extension| extension == "ftl") {
+                let file =
+                    file.strip_prefix(folder).map_or_else(|_| file.clone(), Path::to_path_buf);
                 files.push((name.clone(), file));
             }
         }
@@ -498,10 +622,10 @@ pub struct Message {
     pub id: String,
     /// The arguments it and its attributes name.
     pub variables: BTreeSet<String>,
-    /// The file it is in.
+    /// The file it is in, below the app's folder.
     pub file: PathBuf,
-    /// The line it begins on, from 1.
-    pub line: usize,
+    /// Where in the file it begins.
+    pub at: At,
 }
 
 /// Every message of every language of the app in `folder`, in the order of
@@ -510,22 +634,11 @@ pub struct Message {
 /// # Errors
 ///
 /// If a file cannot be read, or is no Fluent file: the error names the line.
-pub fn messages(folder: &Path) -> Result<Vec<Message>> {
+pub fn messages(folder: &Path) -> Result<Vec<Message>, Wrong> {
     let mut found = Vec::new();
-    for (language, file) in fluent_files(folder)? {
-        let text = fluent_text(&file)?;
-        let line_of = |at: usize| text.get(..at).map_or(0, |before| before.lines().count() + 1);
-        let resource = match fluent_syntax::parser::parse(text.as_str()) {
-            Ok(resource) => resource,
-            Err((_, errors)) => {
-                let at = errors.first().map_or(0, |error| error.pos.start);
-                return Err(Error::new(format!(
-                    "{}:{}: this line is no Fluent",
-                    file.display(),
-                    line_of(at).max(1)
-                )));
-            }
-        };
+    for (language, file) in fluent_files(folder).map_err(|error| Wrong::new(I18N, error.message))? {
+        let text = fluent_text(folder, &file)?;
+        let resource = fluent(&file, &text)?;
         for entry in &resource.body {
             let ast::Entry::Message(message) = entry else { continue };
             let mut variables = BTreeSet::new();
@@ -535,26 +648,35 @@ pub fn messages(folder: &Path) -> Result<Vec<Message>> {
             }
             // The ID is a slice of `text`, so where it is says its line.
             let at = message.id.name.as_ptr() as usize - text.as_ptr() as usize;
-            let line = text.get(..at).map_or(1, |before| before.matches('\n').count() + 1);
             found.push(Message {
                 language: language.clone(),
                 id: message.id.name.to_string(),
                 variables,
                 file: file.clone(),
-                line,
+                at: At::of(&text, at),
             });
         }
     }
     Ok(found)
 }
 
-/// The text of the Fluent file `file`, which is at most [`FLUENT_MAX`].
-fn fluent_text(file: &Path) -> Result<String> {
-    let length = std::fs::metadata(file).context(|| format!("reading {}", file.display()))?.len();
-    if length > FLUENT_MAX {
-        return Err(Error::new(format!("{} is bigger than a MiB", file.display())));
+/// The text of the Fluent file `file` of the app in `folder`, which is at
+/// most [`FLUENT_MAX`].
+fn fluent_text(folder: &Path, file: &Path) -> Result<String, Wrong> {
+    let path = folder.join(file);
+    if std::fs::metadata(&path).is_ok_and(|meta| meta.len() > FLUENT_MAX) {
+        return Err(Wrong::new(file, "it is bigger than a MiB"));
     }
-    read(file)
+    std::fs::read_to_string(&path)
+        .map_err(|why| Wrong::new(file, format!("it does not read: {why}")))
+}
+
+/// The messages of `text`, that of the Fluent file `file`.
+fn fluent<'t>(file: &Path, text: &'t str) -> Result<ast::Resource<&'t str>, Wrong> {
+    fluent_syntax::parser::parse(text).map_err(|(_, errors)| {
+        let at = errors.first().map_or(0, |error| error.pos.start);
+        Wrong::new(file, "this line is no Fluent").at(At::of(text, at))
+    })
 }
 
 /// Adds the arguments `pattern` names to `found`.
@@ -593,11 +715,10 @@ fn inline_variables(expression: &ast::InlineExpression<&str>, found: &mut BTreeS
 
 /// Reads the `[package]` of the `Cargo.toml` in `folder`, taking what it
 /// leaves to the workspace from the workspace's.
-fn cargo_file(folder: &Path) -> Result<CargoFile> {
-    let path = folder.join("Cargo.toml");
-    let cargo = table(&path)?;
+fn cargo_file(folder: &Path) -> Result<CargoFile, Wrong> {
+    let cargo = table(&folder.join(CARGO), CARGO.into())?;
     let package = cargo.get("package").and_then(toml::Value::as_table).ok_or_else(|| {
-        Error::new(format!("{} has no [package]", path.display()))
+        Wrong::new(CARGO, "it has no [package]")
             .hint("An app is one package; name it with `--package` in a workspace.")
     })?;
     let workspace = if package.values().any(inherited) {
@@ -611,9 +732,8 @@ fn cargo_file(folder: &Path) -> Result<CargoFile> {
     };
     let text = |key: &str| field(key).and_then(toml::Value::as_str).map(str::to_string);
     let needed = |key: &str| {
-        text(key).ok_or_else(|| {
-            Error::new(format!("{} has no package `{key}` with text", path.display()))
-        })
+        let missing = || Wrong::new(CARGO, format!("its [package] has no `{key}` with text"));
+        text(key).ok_or_else(missing)
     };
     let author = field("authors")
         .and_then(toml::Value::as_array)
@@ -637,13 +757,13 @@ fn inherited(value: &toml::Value) -> bool {
 }
 
 /// The `[workspace.package]` of the nearest workspace above `folder`.
-fn workspace_package(folder: &Path) -> Result<toml::Table> {
+fn workspace_package(folder: &Path) -> Result<toml::Table, Wrong> {
     for above in folder.ancestors() {
-        let path = above.join("Cargo.toml");
+        let path = above.join(CARGO);
         if !path.is_file() {
             continue;
         }
-        if let Some(workspace) = table(&path)?.get("workspace") {
+        if let Some(workspace) = table(&path, path.clone())?.get("workspace") {
             let package = workspace.get("package").and_then(toml::Value::as_table);
             return Ok(package.cloned().unwrap_or_default());
         }
@@ -651,9 +771,16 @@ fn workspace_package(folder: &Path) -> Result<toml::Table> {
     Ok(toml::Table::new())
 }
 
-/// The table in the TOML file `path`.
-fn table(path: &Path) -> Result<toml::Table> {
-    read(path)?.parse().map_err(|why| Error::new(format!("{}: {why}", path.display())))
+/// The table in the TOML file `path`, which `file` names.
+fn table(path: &Path, file: PathBuf) -> Result<toml::Table, Wrong> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(why) => return Err(Wrong::new(file, format!("it does not read: {why}"))),
+    };
+    text.parse().map_err(|why: toml::de::Error| {
+        let at = why.span().map_or(At::START, |span| At::of(&text, span.start));
+        Wrong::new(file, in_words(why.message(), &text, at)).at(at)
+    })
 }
 
 #[cfg(test)]
@@ -706,13 +833,16 @@ pub(crate) mod tests {
         let text = "# A note.\nhello = Hi { $name }\n    .tooltip = { $count ->\n        [one] one\n       *[other] { $many }\n    }\nbare = x\n";
         std::fs::write(i18n.join("main.ftl"), text).unwrap();
         let found = messages(&folder.0).unwrap();
-        let ids: Vec<(&str, usize)> = found.iter().map(|m| (m.id.as_str(), m.line)).collect();
+        let ids: Vec<(&str, usize)> = found.iter().map(|m| (m.id.as_str(), m.at.line)).collect();
         assert_eq!(ids, [("hello", 2), ("bare", 7)]);
         let names: Vec<&str> = found[0].variables.iter().map(String::as_str).collect();
         assert_eq!(names, ["count", "many", "name"]);
-        std::fs::write(i18n.join("main.ftl"), "hello = Hi\n= x\n").unwrap();
-        let said = messages(&folder.0).unwrap_err().to_string();
-        assert!(said.contains("main.ftl:2:"), "{said}");
+        for (text, line) in [("hello = Hi\n= x\n", 2), ("a = A\nb = { $x\nc = C\n", 3)] {
+            std::fs::write(i18n.join("main.ftl"), text).unwrap();
+            let wrong = messages(&folder.0).unwrap_err();
+            assert_eq!(wrong.file, Path::new("i18n/en-US/main.ftl"));
+            assert_eq!(wrong.at.unwrap().line, line, "{text}");
+        }
     }
 
     #[test]
@@ -786,6 +916,64 @@ pub(crate) mod tests {
             let at = format!("{}:{line}: ", folder.0.join(bundle::FILE).display());
             assert!(error.message.starts_with(&at), "{more}: {}", error.message);
         }
+    }
+
+    #[test]
+    fn a_cargo_toml_that_says_no_package_is_named_with_the_line() {
+        let folder = scratch("cargo");
+        let bundle = Bundle::parse(BUNDLE).unwrap();
+        for (text, at) in [
+            ("[package]\nname = \"a\nversion = \"1\"\n", true),
+            ("[package]\nname = \"a\"\n", false),
+            ("[workspace]\n", false),
+        ] {
+            std::fs::write(folder.0.join(CARGO), text).unwrap();
+            let wrong = Project::of(&folder.0, bundle.clone()).unwrap_err();
+            assert_eq!(wrong.file, Path::new(CARGO), "{text}: {}", wrong.message);
+            assert_eq!(wrong.at.map(|at| at.line), at.then_some(2), "{text}: {}", wrong.message);
+        }
+        std::fs::remove_file(folder.0.join(CARGO)).unwrap();
+        assert_eq!(Project::of(&folder.0, bundle).unwrap_err().file, Path::new(CARGO));
+    }
+
+    #[test]
+    fn a_bundle_of_files_says_its_version_itself() {
+        let folder = scratch("files-version");
+        let text = "id = \"org.example.art\"\nname = \"Art\"\nsdk = \"1.1\"\nkind = \"files\"\n";
+        let made = |text: &str| {
+            let project = Project::of(&folder.0, Bundle::parse(text).unwrap()).unwrap();
+            project.made(&defaults())
+        };
+        let wrongs = made(text).unwrap_err();
+        assert_eq!(wrongs[0].message, "it has no `version` line");
+        assert!(wrongs[0].hint.as_ref().unwrap().contains("bundle.toml"), "{wrongs:?}");
+        assert!(made(&format!("{text}version = \"1.0.0\"\n")).is_ok());
+    }
+
+    #[test]
+    fn an_error_of_what_another_file_says_names_that_file() {
+        let folder = scratch("elsewhere");
+        let wrong = |cargo: &str| {
+            let text = format!("[package]\nname = \"counter\"\nversion = \"0.2.0\"\n{cargo}\n");
+            std::fs::write(folder.0.join(CARGO), text).unwrap();
+            std::fs::write(folder.0.join(bundle::FILE), BUNDLE).unwrap();
+            let wrongs = Project::read(&folder.0).unwrap().made(&defaults()).unwrap_err();
+            assert_eq!(wrongs.len(), 1, "{wrongs:?}");
+            wrongs[0].clone()
+        };
+        for cargo in [
+            "homepage = \"http://example.org\"",
+            "repository = \"git@example.org:counter\"",
+            "license = \"GPL-3.0-only\"",
+        ] {
+            let wrong = wrong(cargo);
+            assert_eq!(wrong.file, Path::new(CARGO), "{cargo}: {}", wrong.message);
+            assert_eq!(wrong.at, Some(At { line: 4, column: 1 }), "{cargo}");
+        }
+        let german = folder.0.join("i18n/de");
+        std::fs::create_dir_all(&german).unwrap();
+        std::fs::write(german.join("main.ftl"), "app-name = Zwei\n    Zeilen\n").unwrap();
+        assert_eq!(wrong("").file, Path::new("i18n/de"));
     }
 
     #[test]

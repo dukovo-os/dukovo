@@ -90,9 +90,11 @@ app's name, version and SDK.
 *check* [*--fix*] [*--sarif* _file_]
 	Looks for what a compiler cannot see, such as a permission the code
 	uses and _bundle.toml_ does not ask for, or a word the app shows that
-	no Fluent file holds. *--fix* corrects what has one right answer.
-	*--sarif* writes the findings as SARIF, which code hosts show beside
-	the code.
+	no Fluent file holds, and for what would keep the app from being packed
+	or installed. *--fix* corrects what has one right answer, and says each
+	change before it makes it. *--sarif* writes the findings as SARIF, with
+	the paths that the files have in the Git repository, and code hosts show
+	them beside the code.
 
 *words*
 	Says for each language of the app how many of the messages of

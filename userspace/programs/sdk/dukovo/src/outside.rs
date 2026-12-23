@@ -50,14 +50,21 @@ pub fn read_if_there(path: &Path, most: u64) -> Result<Option<String>> {
 ///
 /// If it cannot be written.
 pub fn replace(path: &Path, bytes: &[u8]) -> Result<()> {
-    let mut beside = path.as_os_str().to_owned();
-    beside.push(format!(".{}.new", std::process::id()));
-    let beside = PathBuf::from(beside);
+    let beside = beside(path);
     std::fs::write(&beside, bytes).and_then(|()| std::fs::rename(&beside, path)).map_err(|why| {
         // What cannot be removed stays, under a name that says what it is.
         let _ = std::fs::remove_file(&beside);
         Error::new(format!("writing {}: {why}", path.display()))
     })
+}
+
+/// The file beside `path` in which this process writes what goes there once
+/// it is whole.
+#[must_use]
+pub fn beside(path: &Path) -> PathBuf {
+    let mut beside = path.as_os_str().to_owned();
+    beside.push(format!(".{}.new", std::process::id()));
+    PathBuf::from(beside)
 }
 
 /// The folder of the Cargo workspace that `folder` belongs to: the nearest

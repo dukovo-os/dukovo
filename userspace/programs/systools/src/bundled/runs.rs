@@ -716,7 +716,7 @@ pub(super) fn end_from_folder(
 ) -> Result<(), String> {
     let told = end_from_folders(shared, uid, |of, _| of == id, why);
     let until = Instant::now() + ENDS_WITHIN;
-    if told.iter().all(|runner| goes_by(runner, until)) {
+    if told.iter().all(|runner| has_gone(runner, until)) {
         return Ok(());
     }
     Err(format!("{id} still runs, and does not end: end it, and run this again"))
@@ -724,7 +724,7 @@ pub(super) fn end_from_folder(
 
 /// Waits for the runner at the other end of `stream` to go, up to `until`:
 /// whether it did.
-fn goes_by(mut stream: &UnixStream, until: Instant) -> bool {
+fn has_gone(mut stream: &UnixStream, until: Instant) -> bool {
     let mut said = [0u8; STARTED_MAX];
     while readable(stream, until).is_ok() {
         // What it says of a process that starts is of no use any more.
@@ -875,7 +875,7 @@ pub(super) mod tests {
         });
         assert_eq!(shared.watchers().len(), 3);
         let (runner, _app) = UnixStream::pair().unwrap();
-        assert!(!goes_by(&runner, Instant::now()), "it goes on");
+        assert!(!has_gone(&runner, Instant::now()), "it goes on");
     }
 
     /// Files of a test, each open and named by what it holds.

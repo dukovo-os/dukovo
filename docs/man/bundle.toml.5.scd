@@ -37,7 +37,8 @@ tree.
 	The bundle's ID, such as _"org.example.notes"_: a domain its
 	publisher holds, reversed, and the app's own name, in lowercase. Its
 	last part names the app's program in the bundle and, unless
-	*[commands]* says otherwise, its command. Required.
+	*[commands]* says otherwise, its command. It may not be _dev_, which
+	*bundle*(1) adds to the ID of an app that runs from a folder. Required.
 
 *name* = _"Notes"_
 	What people call the app. Required.

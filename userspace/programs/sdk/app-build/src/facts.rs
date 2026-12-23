@@ -177,16 +177,21 @@ fn records_into(facts: &mut Facts, section: &[u8]) {
 /// An ELF64 little-endian file, read a section at a time.
 struct Elf {
     file: File,
+    /// The file as an error names it.
+    shown: String,
     length: u64,
-    /// The name of each section, its offset in the file and its size.
-    sections: Vec<(String, u64, u64)>,
+    /// The names of the sections, each up to a byte of 0.
+    names: Vec<u8>,
+    /// Of each section where its name begins in `names`, its offset in the
+    /// file and its size.
+    sections: Vec<(usize, u64, u64)>,
 }
 
 impl Elf {
     /// The file at `path`, or none when it is no 64-bit little-endian ELF
     /// file.
     fn open(path: &Path) -> Result<Option<Elf>> {
-        let shown = path.display();
+        let shown = path.display().to_string();
         let mut file = File::open(path).context(|| format!("reading {shown}"))?;
         let length = file.metadata().context(|| format!("reading {shown}"))?.len();
         let mut header = [0u8; 64];
@@ -203,7 +208,8 @@ impl Elf {
         let count = u16_at(&header, 0x3c);
         let names_index = u16_at(&header, 0x3e);
         if count == 0 {
-            return Ok(Some(Elf { file, length, sections: Vec::new() }));
+            let (names, sections) = (Vec::new(), Vec::new());
+            return Ok(Some(Elf { file, shown, length, names, sections }));
         }
         if entry != 64 || count > SECTIONS_MAX || names_index >= count {
             return Err(damaged());
@@ -221,25 +227,32 @@ impl Elf {
         for index in 0..count {
             let header = header_at(index);
             let start = usize::try_from(u32_at(header, 0)).map_err(|_| damaged())?;
-            let name = names.get(start..).ok_or_else(damaged)?;
-            let end = name.iter().position(|&b| b == 0).ok_or_else(damaged)?;
-            let name = String::from_utf8_lossy(&name[..end]).into_owned();
-            sections.push((name, u64_at(header, 24), u64_at(header, 32)));
+            if start >= names.len() {
+                return Err(damaged());
+            }
+            // The name stays in the table: many headers may name one that is
+            // as long as the table.
+            sections.push((start, u64_at(header, 24), u64_at(header, 32)));
         }
-        Ok(Some(Elf { file, length, sections }))
+        Ok(Some(Elf { file, shown, length, names, sections }))
     }
 
     /// The bytes of the section `name`, of at most `most` bytes.
     fn section(&mut self, name: &str, most: u64) -> Result<Option<Vec<u8>>> {
-        let Some(&(_, at, size)) = self.sections.iter().find(|(known, _, _)| known == name) else {
+        let is_it = |start: usize| {
+            let rest = self.names[start..].strip_prefix(name.as_bytes());
+            rest.is_some_and(|rest| rest.first() == Some(&0))
+        };
+        let Some(&(_, at, size)) = self.sections.iter().find(|(start, _, _)| is_it(*start)) else {
             return Ok(None);
         };
+        let damaged = |why: String| Error::new(format!("{}: its section {name} {why}", self.shown));
         if size > most {
-            return Err(Error::new(format!("its section {name} is bigger than {most} bytes")));
+            return Err(damaged(format!("is bigger than {most} bytes")));
         }
         read_at(&mut self.file, self.length, at, size)
             .map(Some)
-            .ok_or_else(|| Error::new(format!("its section {name} is not in the file")))
+            .ok_or_else(|| damaged("is not in the file".into()))
     }
 }
 
@@ -347,5 +360,31 @@ pub(crate) mod tests {
         let mut wild = good.clone();
         wild[0x3c..0x3e].copy_from_slice(&u16::MAX.to_le_bytes());
         assert!(read_bytes("wild", &wild).is_err());
+    }
+
+    #[test]
+    fn a_forged_size_place_or_name_of_a_section_is_an_error_that_names_the_file() {
+        let good = elf(&[(SECTION, b"dukui\t1\n")]);
+        let table = usize::try_from(u64_at(&good, 0x28)).unwrap();
+        // The first header is that of no section, and the second the facts'.
+        for (field, value) in [
+            (24, u64::MAX),
+            (24, good.len() as u64),
+            (32, u64::MAX),
+            (32, FACTS_MAX + 1),
+            (32, good.len() as u64),
+        ] {
+            let mut forged = good.clone();
+            forged[table + 64 + field..][..8].copy_from_slice(&value.to_le_bytes());
+            let error = read_bytes("forged", &forged).unwrap_err();
+            assert!(error.message.contains("facts-forged"), "{field} {value}: {error}");
+        }
+        let mut forged = good.clone();
+        forged[table + 64..][..4].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(read_bytes("forged", &forged).is_err());
+        // The last name has no end: it is none that is looked for.
+        let mut endless = good;
+        endless[table - 1] = b'x';
+        assert!(read_bytes("endless", &endless).is_ok());
     }
 }

@@ -37,6 +37,12 @@ use crate::{key, work};
 
 /// The time written in a packed bundle without `SOURCE_DATE_EPOCH`: the
 /// start of 1980, the first a zip file can name.
+///
+/// It is not one that every bundle can be signed at. An install holds a
+/// bundle whose key took over from another to the times in its links
+/// (`dkv::rollover`), and refuses one signed before the last of them. No
+/// `rollover` file is written here; what writes one signs with the time it
+/// is, or with a `SOURCE_DATE_EPOCH` after its links.
 const EPOCH: u64 = 315_532_800;
 
 /// Where the system's icons are in the SDK's package for Rust, folder by
@@ -93,11 +99,78 @@ pub struct Staged {
     pub project: Project,
     /// Its `manifest.json`.
     pub manifest: String,
+    /// The manifest of the version last packed, if there is one.
+    pub before: Option<String>,
     /// The folder of builds for Dukovo, where `dukovo` keeps what it makes.
     pub builds: PathBuf,
     /// The program that was built, with the lines of its code; none for a
     /// bundle of files.
     pub program: Option<PathBuf>,
+}
+
+/// An app that was built, and what of the SDK its bundle takes.
+#[derive(Debug)]
+pub struct Built {
+    /// The program; none for a bundle of files.
+    program: Option<PathBuf>,
+    /// The folder of the system's icons.
+    icons: PathBuf,
+    /// The folder of builds for Dukovo.
+    builds: PathBuf,
+    /// How long Cargo took, in seconds.
+    took: f32,
+    /// The app's package with its toolchain; none for a bundle of files.
+    ready: Option<work::Ready>,
+}
+
+/// Builds `project`, the app at hand, with `profile`. For a bundle of files
+/// there is nothing to build, and the SDK is fetched only for an icon of the
+/// system's set.
+///
+/// # Errors
+///
+/// If the SDK cannot be had, or the app does not build.
+pub fn build(env: &Env, project: &Project, profile: Profile) -> Result<Built> {
+    let icons_of = |kit: &Path| {
+        ICONS.iter().fold(kit.to_path_buf(), |path, part| path.join(part)).join("icons")
+    };
+    if project.bundle.kind == Kind::Files {
+        let of_the_set = project.icon_path().is_some() && project.bundle.icon_file().is_none();
+        let icons = if of_the_set {
+            let sdk = packages::need(env, &project.bundle.sdk, &[Part::Rust])?;
+            icons_of(&sdk.join(Part::Rust.name()))
+        } else {
+            PathBuf::new()
+        };
+        let builds = project.folder.join("target").join("dukovo");
+        return Ok(Built { program: None, icons, builds, took: 0.0, ready: None });
+    }
+    let ready = work::ready(env)?;
+    let began = std::time::Instant::now();
+    let program = ready.cargo().build(profile, &|news| env.say.done("moved", news))?;
+    let took = began.elapsed().as_secs_f32();
+    let (icons, builds) = (icons_of(&ready.kit.folder), ready.cargo().folder());
+    Ok(Built { program: Some(program), icons, builds, took, ready: Some(ready) })
+}
+
+impl Built {
+    /// What the check finds in the app of `read` once it is built, and the
+    /// manifest of the version last packed, which it was compared with.
+    ///
+    /// # Errors
+    ///
+    /// If a file cannot be read.
+    pub fn look(
+        &self,
+        env: &Env,
+        read: &check::Read,
+    ) -> Result<(Vec<check::Finding>, Option<String>)> {
+        let Some(project) = &read.project else { return Ok((Vec::new(), None)) };
+        let before = check::last_packed(env, &self.builds, &project.bundle.id);
+        let mut findings = check::of_program(read, self.program.as_deref(), before.as_deref())?;
+        findings.extend(check::of_icon(project, &self.icons));
+        Ok((findings, before))
+    }
 }
 
 /// Checks the app at hand, builds it with `profile` and makes its bundle's
@@ -114,50 +187,41 @@ pub fn stage_app(env: &Env, profile: Profile, purpose: For) -> Result<Staged> {
     let Some(project) = &read.project else {
         return Err(Error::new("the project cannot be read"));
     };
-    let (builds, kit, program, licenses) = if project.bundle.kind == Kind::Files {
-        // Read as an app's is, so that one without an SDK is told to name it.
-        let sdk = Bundle::read(&folder)?.sdk;
-        let sdk = packages::need(env, &sdk, &[Part::Rust])?;
-        let builds = folder.join("target").join("dukovo");
-        (builds, sdk.join(Part::Rust.name()), None, None)
-    } else {
-        let ready = work::ready(env)?;
-        let began = std::time::Instant::now();
-        let program = ready.cargo().build(profile, &|news| env.say.done("moved", news))?;
-        let took = began.elapsed().as_secs_f32();
-        let version = project.version()?;
-        env.say.news(
-            Tone::Good,
-            "built",
-            &format!("{} {version} in {took:.1} s", ready.package.name),
-            &[("name", json!(ready.package.name)), ("version", json!(version))],
-        );
-        let mut cargo = ready.cargo().host("metadata");
-        let licenses = stage::licenses(&metadata(&mut cargo)?, &ready.package.name)?;
-        (ready.cargo().folder(), ready.kit.folder.clone(), Some(program), Some(licenses))
+    let built = build(env, project, profile)?;
+    let licenses = match &built.ready {
+        Some(ready) => {
+            let version = project.version()?;
+            env.say.news(
+                Tone::Good,
+                "built",
+                &format!("{} {version} in {:.1} s", ready.package.name, built.took),
+                &[("name", json!(ready.package.name)), ("version", json!(version))],
+            );
+            let mut cargo = ready.cargo().host("metadata");
+            Some(stage::licenses(&metadata(&mut cargo)?, &ready.package.name)?)
+        }
+        None => None,
     };
-    let last = check::packed(&builds, &project.bundle.id);
-    let previous = outside::read(&last, check::MANIFEST_MOST).ok();
-    let mut findings = read.findings.clone();
-    findings.extend(check::of_program(&read, program.as_deref(), previous.as_deref())?);
+    let (found, before) = built.look(env, &read)?;
+    let findings = [read.findings.clone(), found].concat();
     stop_on_errors(env, &findings, purpose)?;
     check::print(env, &findings);
-    let icons = ICONS.iter().fold(kit, |path, part| path.join(part)).join("icons");
-    let out = builds.join(purpose.folder());
+    let out = built.builds.join(purpose.folder());
     let defaults = check::defaults();
     let what = Stage {
         project,
-        program: program.as_deref(),
-        icons: &icons,
+        program: built.program.as_deref(),
+        icons: &built.icons,
         defaults: &defaults,
         licenses: licenses.as_deref(),
     };
     // What the app offers was said by the check.
     let manifest = stage::stage(&what, &out, &|_| {})?;
+    let Built { program, builds, .. } = built;
     let kept = builds.join("manifest.json");
     std::fs::write(&kept, &manifest).context(|| format!("writing {}", kept.display()))?;
     let project = project.clone();
-    Ok(Staged { folder: out, project, manifest, builds, program })
+    Ok(Staged { folder: out, project, manifest, before, builds, program })
 }
 
 /// Says the findings and ends with an error if one of them is an error.
@@ -200,12 +264,12 @@ fn pack(env: &Env, given: &Given) -> Result<()> {
     let time = epoch(std::env::var("SOURCE_DATE_EPOCH").ok().as_deref())?;
     sign_and_pack(&staged.folder, key.secret(), time, &out)?;
 
-    let packed = check::packed(&staged.builds, &staged.project.bundle.id);
-    if let Ok(before) = outside::read(&packed, check::MANIFEST_MOST)
-        && let Some(text) = asks(&stage::asks_more(&before, &staged.manifest)?)
+    if let Some(before) = &staged.before
+        && let Some(text) = asks(&stage::asks_more(before, &staged.manifest)?)
     {
         env.say.news(Tone::Notice, "asks", &text, &[]);
     }
+    let packed = check::packed(&staged.builds, &staged.project.bundle.id);
     keep(&packed, &staged.manifest)?;
 
     let size = std::fs::metadata(&out).context(|| format!("reading {}", out.display()))?.len();
@@ -251,17 +315,38 @@ pub fn sign(folder: &Path, secret: &SecretKey, time: u64) -> Result<()> {
 }
 
 /// Signs the bundle in `folder` with `secret`, as of `time`, and packs it
-/// into the file `out`.
+/// into the file `out`, which is written beside its place and takes it once
+/// it is whole and one that an install would take: a file that was there
+/// stays until then.
 fn sign_and_pack(folder: &Path, secret: &SecretKey, time: u64, out: &Path) -> Result<()> {
     sign(folder, secret, time)?;
     if let Some(parent) = out.parent() {
         std::fs::create_dir_all(parent).context(|| format!("making {}", parent.display()))?;
     }
-    let file = std::fs::File::create(out).context(|| format!("writing {}", out.display()))?;
-    let mut writer = std::io::BufWriter::new(file);
+    let beside = outside::beside(out);
+    let packed = pack_whole(folder, &beside).and_then(|()| {
+        std::fs::rename(&beside, out).context(|| format!("writing {}", out.display()))
+    });
+    if packed.is_err() {
+        // What cannot be removed stays, under a name that says what it is.
+        let _ = std::fs::remove_file(&beside);
+    }
+    packed
+}
+
+/// Packs the signed bundle in `folder` into the file `path`, and reads it
+/// again as an install does.
+fn pack_whole(folder: &Path, path: &Path) -> Result<()> {
+    let writing = || format!("writing {}", path.display());
+    let mut writer = std::io::BufWriter::new(std::fs::File::create(path).context(writing)?);
     dkv::signed::pack_by_content(folder, &mut writer)
         .map_err(|why| Error::new(format!("packing: {why}")))?;
-    writer.flush().context(|| format!("writing {}", out.display()))
+    writer.flush().context(writing)?;
+    drop(writer);
+    let file = std::fs::File::open(path).context(|| format!("reading {}", path.display()))?;
+    dkv::signed::check_archive(&file)
+        .map(drop)
+        .map_err(|why| Error::new(format!("an install would refuse the file: {why}")))
 }
 
 /// Keeps `manifest` as that of the last version packed, at `path`.
@@ -269,7 +354,7 @@ fn keep(path: &Path, manifest: &str) -> Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).context(|| format!("making {}", parent.display()))?;
     }
-    std::fs::write(path, manifest).context(|| format!("writing {}", path.display()))
+    outside::replace(path, manifest.as_bytes())
 }
 
 /// What the news says of the permissions `more` than the last version had.
