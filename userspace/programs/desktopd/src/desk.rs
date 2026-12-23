@@ -238,6 +238,8 @@ pub enum DeskCommand {
     Done(Result<(), Text>),
     /// The person has read what was said.
     Read,
+    /// It was kept that the first notice showed, or was not, and why.
+    Marked(Result<(), String>),
     /// Turn the dark theme on, or off when it is on.
     DarkTheme,
     /// The Super menu opened.
@@ -288,6 +290,7 @@ impl Commands for DeskCommand {
             DeskCommand::Removed(..) => "desk.removed",
             DeskCommand::Done(_) => "desk.done",
             DeskCommand::Read => "desk.read",
+            DeskCommand::Marked(_) => "desk.marked",
             DeskCommand::DarkTheme => "desk.dark-theme",
             DeskCommand::Opened(_) => "desk.opened",
             DeskCommand::Closed(_) => "desk.closed",
@@ -385,6 +388,9 @@ pub struct Desk {
     strips: HashMap<ScreenId, BTreeMap<u32, Strips>>,
     slides: Slides,
     said: Option<Said>,
+    /// The apps of the question what to open again, while another notice
+    /// stands in its place.
+    unanswered: Option<Vec<String>>,
     /// The bundles that the person removed and that are not there again.
     removed: Vec<String>,
     /// What came of removing a bundle, for the dialog that asked for it. The
@@ -490,6 +496,7 @@ impl Desk {
             strips: HashMap::new(),
             slides: Slides::default(),
             said,
+            unanswered: None,
             super_menu: Err(None),
             openings: 0,
         };
@@ -821,17 +828,30 @@ impl Desk {
         }
     }
 
+    /// Says `said`. A question that was to be answered comes back when it
+    /// goes.
+    fn say(&mut self, said: Said) {
+        if let Some(Said::OpenAgain(open)) = self.said.replace(said) {
+            self.unanswered = Some(open);
+        }
+    }
+
     fn refused(&mut self, why: Text) {
-        self.said = Some(Said::Refused(why));
+        self.say(Said::Refused(why));
     }
 
     /// The person read what was said.
-    fn read(&mut self) {
-        if let Some(Said::First(_)) = self.said.take()
-            && let Err(why) = first_time::shown(&self.places.home)
-        {
-            log::say(&format!("the first notice will show again: {why}"));
+    fn read(&mut self, cx: &mut ModelCx<Desk>) {
+        if let Some(Said::First(_)) = self.said.take() {
+            let home = self.places.home.clone();
+            // The mark waits for the disk, which the thread that draws does
+            // not.
+            cx.spawn_blocking(
+                move || first_time::shown(&home).map_err(|why| why.to_string()),
+                DeskCommand::Marked,
+            );
         }
+        self.said = self.unanswered.take().map(Said::OpenAgain);
     }
 
     /// The keys that reach a taskbar's buttons by their number, and the
@@ -1060,10 +1080,16 @@ impl Desk {
         let built_in = Desktop::default();
         let settings = if self.plain { &built_in } else { self.settings() };
         let mut wallpaper = settings.wallpaper.clone();
-        if let Some(picture) = self.slides.picture() {
+        // The person's own picture is kept for the next start; another of a
+        // slide show's is not.
+        let slide = self.slides.picture().filter(|slide| **slide != wallpaper.picture).cloned();
+        if let Some(picture) = &slide {
             wallpaper.picture = picture.clone();
         }
-        let shown = wallpaper::assign(&wallpaper, &screens);
+        let mut shown = wallpaper::assign(&wallpaper, &screens);
+        for shown in &mut shown {
+            shown.passing = slide.as_ref() == Some(&shown.picture);
+        }
         let mut wanted = Vec::new();
         for (screen, shown) in self.screens.iter().zip(shown) {
             // Only a picture with a side for each scheme is another then.
@@ -1352,7 +1378,11 @@ impl Model for Desk {
                     self.refused(why);
                 }
             }
-            DeskCommand::Read => self.read(),
+            DeskCommand::Read => self.read(cx),
+            DeskCommand::Marked(Ok(())) => {}
+            DeskCommand::Marked(Err(why)) => {
+                log::say(&format!("the first notice will show again: {why}"));
+            }
             DeskCommand::DarkTheme => {
                 let (home, dark) = (self.places.home.clone(), !self.dark());
                 if self.windows.is_fixed("look.theme") {
@@ -1371,7 +1401,7 @@ impl Model for Desk {
                 // Who opens it knows the way. A question is still to be
                 // answered.
                 if !matches!(self.said, Some(Said::OpenAgain(_))) {
-                    self.read();
+                    self.read(cx);
                 }
             }
             DeskCommand::Closed(number) if number == self.openings => {

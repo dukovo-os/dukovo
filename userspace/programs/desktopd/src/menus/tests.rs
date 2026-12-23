@@ -145,14 +145,14 @@ fn what_the_rules_and_fixed_keys_forbid_is_left_out() {
     let mut fixed = Desktop::default();
     fixed.fixed.extend(["taskbar.pinned", "super_menu.show_all"].map(String::from));
     assert!(!ids(&app("a/x", &apps, &fixed, rules())).contains(&"pin-taskbar"));
-    assert_eq!(ids(&empty_part(&fixed, Rules::default())), ["show-pinned", "show-recent"]);
+    assert_eq!(ids(&empty_part(&fixed, Rules::default(), false)), ["show-pinned", "show-recent"]);
 }
 
 #[test]
 fn an_empty_part_ticks_what_shows_and_a_line_turns_it_over() {
     let mut desktop = Desktop::default();
     desktop.super_menu.show_recent = false;
-    let menu = empty_part(&desktop, rules());
+    let menu = empty_part(&desktop, rules(), false);
     let recent = found(&menu, "show-recent");
     assert_eq!(
         (recent.ticked, &recent.action),
@@ -161,6 +161,17 @@ fn an_empty_part_ticks_what_shows_and_a_line_turns_it_over() {
     assert_eq!(found(&menu, "show-pinned").ticked, Some(true));
     let page = Action::Settings("super-menu".into());
     assert_eq!(found(&menu, "super-menu-settings").action, Some(page));
+}
+
+#[test]
+fn an_empty_part_of_all_apps_adds_a_program_before_its_last_line() {
+    let desktop = Desktop::default();
+    let menu = empty_part(&desktop, rules(), true);
+    assert_eq!(ids(&menu)[ids(&menu).len() - 2..], ["add-program", "super-menu-settings"]);
+    let page = Action::Settings("added-by-you/new".into());
+    assert_eq!(found(&menu, "add-program").action, Some(page));
+    assert!(!ids(&empty_part(&desktop, rules(), false)).contains(&"add-program"));
+    assert!(!ids(&empty_part(&desktop, Rules::default(), true)).contains(&"add-program"));
 }
 
 #[test]
@@ -376,7 +387,7 @@ fn every_page_that_a_menu_opens_is_one_that_the_launcher_of_settings_names() {
         app("own/mine", &apps, &desktop, rules),
         recent("a/x", &apps, &desktop),
         place(Place::Help, &places_apps(), &desktop, rules),
-        empty_part(&desktop, rules),
+        empty_part(&desktop, rules, true),
         account(),
         power(),
         orb(&apps, &desktop, rules),
@@ -389,7 +400,8 @@ fn every_page_that_a_menu_opens_is_one_that_the_launcher_of_settings_names() {
     pages.dedup();
     // The lines there are, so that none is missed for want of its app.
     let own = format!("{OWN_PAGE}/mine");
-    assert_eq!(pages, [own.as_str(), "power", "super-menu", "taskbar"]);
+    let empty_row = format!("{OWN_PAGE}/new");
+    assert_eq!(pages, [own.as_str(), empty_row.as_str(), "power", "super-menu", "taskbar"]);
     // The Run box opens the page of the person's own launchers as well.
     for page in pages.iter().map(String::as_str).chain([OWN_PAGE]) {
         assert!(settings.command(Some(page)).is_some(), "{page} is no page of Settings");

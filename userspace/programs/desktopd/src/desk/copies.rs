@@ -7,7 +7,7 @@
 use dukui::shell::{Pasted, ShellCopy, copied};
 
 use super::*;
-use crate::copies::{Next, Reading, Taken, WRITTEN_WITHIN};
+use crate::copies::{Next, Now, Reading, Taken, WRITTEN_WITHIN};
 
 /// What is asked of the copies, or came of it.
 #[derive(Clone, Debug, PartialEq)]
@@ -47,20 +47,25 @@ impl Desk {
         Duration::from_hours(u64::from(self.settings().clipboard.hours))
     }
 
+    /// `wall`, the app's time, with the clock that is never set.
+    fn copies_now(wall: DateTime) -> Now {
+        Now { wall, steady: Instant::now() }
+    }
+
     /// Has the copies be as the settings are at `now`.
     pub(super) fn follow_copies(&mut self, now: DateTime) {
         let (on, stay) = (self.settings().clipboard.history, self.copies_stay());
-        self.copies.follow(on, stay, now);
+        self.copies.follow(on, stay, Desk::copies_now(now));
     }
 
     /// When the history has something to drop next.
     pub(super) fn copies_due(&self) -> Option<DateTime> {
-        self.copies.due(self.copies_stay())
+        self.copies.due(self.copies_stay(), Desk::copies_now(self.clock.time_of(self.now)))
     }
 
     /// The window server told how the last copy is.
     pub(super) fn copy_told(&mut self, copy: &ShellCopy, cx: &mut ModelCx<Desk>) {
-        match self.copies.told(copy, cx.now()) {
+        match self.copies.told(copy, Desk::copies_now(cx.now())) {
             Some(Next::Read(number)) => {
                 if let Err(why) = self.read_copy(number, copy.kinds, cx) {
                     log::say(&format!("what was copied cannot be read: {why}"));
@@ -98,8 +103,11 @@ impl Desk {
     /// What became of the paste that was asked for last.
     pub(super) fn copy_pasted(&mut self, how: Pasted) {
         self.copies.answered(how);
-        if how == Pasted::Elevated {
-            self.refused(t!("copies-elevated"));
+        match how {
+            Pasted::Elevated => self.refused(t!("copies-elevated")),
+            // The panel closes all the same, with nothing to be seen.
+            Pasted::NoWindow => self.refused(t!("copies-no-window")),
+            Pasted::Pressed | Pasted::Refused => {}
         }
     }
 
@@ -115,7 +123,9 @@ impl Desk {
         let contents =
             |desk: &Desk, id| desk.copies.entry(id).map(|entry| Arc::clone(&entry.taken.contents));
         match command {
-            CopiesCommand::Read(number, taken) => self.copies.read(number, taken, cx.now()),
+            CopiesCommand::Read(number, taken) => {
+                self.copies.read(number, taken, Desk::copies_now(cx.now()));
+            }
             // Every command drops what is over before it does anything.
             CopiesCommand::Late => {}
             CopiesCommand::TurnOn => {

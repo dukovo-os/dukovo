@@ -216,6 +216,21 @@ fn a_slow_screen_is_kept_and_a_copy_of_another_length_is_made_again() {
 }
 
 #[test]
+fn no_copy_is_kept_of_a_slide_show_s_pictures() {
+    let folder = pictures(&[("twilight", "#100000"), ("tide", "#001000")]);
+    let cache = folder.join("cache");
+    let mut painter = Painter::new(folder.clone(), Some(cache.clone()));
+    painter.slow = Duration::ZERO;
+    for name in ["twilight", "tide", "twilight"] {
+        let mut shown = assign(&settings(name, Fit::Fill), &[screen("a", 0, 32, 18, 1.0)]);
+        shown[0].passing = true;
+        painter.paint(&shown[0], Scheme::Dark);
+    }
+    assert!(copies(&cache).is_empty());
+    fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
 fn at_most_twelve_copies_are_kept_and_the_least_used_goes() {
     let folder = pictures(&[("twilight", "#100000")]);
     let cache = folder.join("cache");

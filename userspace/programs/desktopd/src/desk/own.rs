@@ -271,7 +271,7 @@ impl Desk {
                     let done = self.preferences.start_at_sign_in(&gone.own.id(), false);
                     self.changed(done, cx);
                 }
-                self.said = Some(Said::Removed(gone));
+                self.say(Said::Removed(gone));
                 self.changed(Ok(()), cx);
             }
             OwnCommand::Back(gone) => {

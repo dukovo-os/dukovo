@@ -128,6 +128,7 @@ clear-list = Clear the list
 show-pinned = Show pinned
 show-recent = Show recent
 show-all = Show all apps
+add-program = Add a program...
 show-window = Show
 close-windows = { $count ->
     [one] Close window
@@ -173,7 +174,7 @@ copies-pin = Pin
 copies-unpin = Unpin
 copies-remove = Remove
 copies-clear = Clear all
-copies-keys = Enter pastes · Ctrl+Enter as plain text · P pins · Delete removes
+copies-keys = Enter pastes · Ctrl+Enter as plain text · Ctrl+P pins · Delete removes
 copies-pinned = Pinned until you sign out
 copies-left-out = Something was left out: it is secret
 copies-left-out-why = It was marked secret, as a password is, or was copied in a program that runs as the administrator.
@@ -202,6 +203,7 @@ copies-first-stays = The list is in memory only. It is gone when you sign out, i
 copies-turn-on = Turn it on
 copies-fixed = It is turned off for everyone on this computer.
 copies-elevated = The copy is made, but nothing is pasted for you into a window of the administrator. Press Ctrl+V to paste it there.
+copies-no-window = The copy is made. Press Ctrl+V where you want it.
 
 ## The dialogs
 

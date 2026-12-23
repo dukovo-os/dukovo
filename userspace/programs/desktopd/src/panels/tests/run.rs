@@ -315,7 +315,12 @@ fn run_in_the_super_buttons_menu_and_in_the_search_open_the_box() {
 /// Adds the script to the Super menu from the box, and closes that.
 fn added() -> Stage {
     let mut stage = opened();
-    stage.app.type_text("./backup-photos.sh");
+    // The box keeps room for as many rows as it ever offered. What is in the
+    // home folder is read beside the test, so it is waited for, as it comes
+    // between two keys of a person.
+    stage.app.type_text("./");
+    stage.app.settle();
+    stage.app.type_text("backup-photos.sh");
     stage.app.click(Role::Button, "Add to Super menu");
     stage.app.settle();
     stage

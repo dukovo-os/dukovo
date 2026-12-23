@@ -30,9 +30,9 @@ use settings_file::desktop::{self, Edge};
 
 use self::grip::{Grip, Pull, grip};
 use super::super_menu::{self, At};
-use super::{Dragged, acts, copies, lay, lines, notice, own_picture};
+use super::{Dragged, acts, copies, edit, lay, lines, notice, own_picture};
 use crate::desk::{Desk, DeskCommand, Said};
-use crate::look::{Face, Ground, Place, Under, ground, plate};
+use crate::look::{Asked, Face, Ground, Place, Under, asked, ground, plate};
 use crate::menus::{self, Action, Line};
 use crate::pictures::Own;
 use crate::preferences::Bar;
@@ -165,6 +165,8 @@ pub(super) struct Taskbar {
     rests: Option<DateTime>,
     /// Where the arrow of the notification area is drawn.
     arrow: Place,
+    /// Where on the bar a menu was asked for last.
+    asked: Asked,
     /// The apps whose icons were asked for as large as a large bar shows
     /// them.
     enlarged: HashSet<String>,
@@ -184,6 +186,7 @@ pub(super) fn on(screen: ScreenId) -> Window<Taskbar> {
         reserve: 0,
         rests: None,
         arrow: Place::default(),
+        asked: Asked::default(),
         enlarged: HashSet::new(),
     };
     let bar = Taskbar { reserve: bar.wants(), ..bar };
@@ -295,14 +298,15 @@ impl Taskbar {
         let place = fixed(f64::from(measures.orb_place()));
         let (width, height) =
             if measures.is_side() { (Length::Fill, place) } else { (place, Length::Fill) };
-        plate(Face::Orb { across }, t!("super-menu"), TaskbarCommand::Orb)
+        let orb = plate(Face::Orb { across }, t!("super-menu"), TaskbarCommand::Orb)
             .opens(open)
             .at_once()
             .in_points(point())
             .holds(pictures)
             .width(width)
             .height(height)
-            .tooltip(with_keys(t!("super-menu"), desk.keys().shown("super_menu")))
+            .tooltip(with_keys(t!("super-menu"), desk.keys().shown("super_menu")));
+        asked(orb, &self.asked)
             .context_menu(lines::menu(&desk, menu, TaskbarCommand::Act))
             .id(Part::Orb)
     }
@@ -343,6 +347,9 @@ impl Taskbar {
             ShellKeyKind::Menu => self.open_or_close(cx),
             ShellKeyKind::OrbMenu => {
                 cx.take_keyboard();
+                // The menu of the key is the Super button's, not where a
+                // menu was asked for before.
+                let _ = self.asked.take();
                 cx.show_menu(Part::Orb);
             }
             ShellKeyKind::Taskbar => {
@@ -508,6 +515,12 @@ impl Taskbar {
             let now = t!("clock", time = area::time(time, self.settings().seconds), date = date);
             return cx.copy(ClipboardData::text(format::in_words(&now)));
         }
+        let at = self.asked.take();
+        if let Action::Edit(menu, lines) = action {
+            let side = self.measures().is_side();
+            let middle = at.map(|at| if side { at.y } else { at.x } / point());
+            return edit::open(menu, lines, self.screen, middle, &self.desk, cx);
+        }
         acts::act(action, self.screen, &self.desk, cx);
     }
 }
@@ -539,7 +552,7 @@ impl Component for Taskbar {
             row![parts.0, parts.1, parts.2, parts.3]
         };
         let bar = bar.spacing(0.0).align(Align::Center).scheme(desk.on_frame());
-        let bar = grip(self.grip(), bar, TaskbarCommand::Pull);
+        let bar = asked(grip(self.grip(), bar, TaskbarCommand::Pull), &self.asked);
         let transparency = settings.taskbar.transparency;
         let menu = menus::keyed(menus::taskbar(settings, desk.rules()), desk.keys());
         ground(Ground::Bar { edge: measures.edge, transparency }, bar)

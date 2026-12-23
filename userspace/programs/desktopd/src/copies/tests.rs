@@ -4,6 +4,7 @@
 //! What is kept of what was copied, and for how long.
 
 use std::io::{self, PipeWriter, Write};
+use std::sync::OnceLock;
 use std::thread;
 use std::time::Instant;
 
@@ -19,9 +20,15 @@ fn noon() -> DateTime {
     "2026-12-12T12:00:00Z".parse().unwrap()
 }
 
+/// `wait` after noon, by both clocks.
+fn later(wait: Duration) -> Now {
+    static START: OnceLock<Instant> = OnceLock::new();
+    Now { wall: noon().plus(wait), steady: *START.get_or_init(Instant::now) + wait }
+}
+
 /// `minutes` after noon.
-fn after(minutes: u64) -> DateTime {
-    noon().plus(Duration::from_mins(minutes))
+fn after(minutes: u64) -> Now {
+    later(Duration::from_mins(minutes))
 }
 
 fn copy(state: CopyState, number: u32) -> ShellCopy {
@@ -36,7 +43,7 @@ fn text(text: &str) -> Taken {
 /// Copies whose history is on.
 fn on() -> Copies {
     let mut copies = Copies::default();
-    copies.follow(true, HOURS, noon());
+    copies.follow(true, HOURS, after(0));
     copies
 }
 
@@ -48,7 +55,7 @@ fn copies_text(copies: &mut Copies, number: u32, words: &str, minutes: u64) {
 }
 
 /// What is offered when the program of the copy `number` ends at `now`.
-fn ended(copies: &mut Copies, number: u32, now: DateTime) -> Option<Arc<Contents>> {
+fn ended(copies: &mut Copies, number: u32, now: Now) -> Option<Arc<Contents>> {
     match copies.told(&copy(CopyState::ProgramEnded, number), now) {
         Some(Next::Offer(of, contents)) if of == number => Some(contents),
         _ => None,
@@ -72,7 +79,7 @@ fn id(copies: &Copies, words: &str) -> u64 {
 #[test]
 fn the_last_copy_is_offered_when_its_program_ends_with_the_history_off() {
     let mut copies = Copies::default();
-    copies.follow(false, HOURS, noon());
+    copies.follow(false, HOURS, after(0));
     copies_text(&mut copies, 7, "kept", 0);
     assert!(!copies.on() && copies.entries().is_empty(), "it is off until it is turned on");
     let offered = ended(&mut copies, 7, after(1)).unwrap().offer(false);
@@ -94,20 +101,20 @@ fn what_is_copied_next_drops_the_last_copy_whatever_it_is() {
 #[test]
 fn a_read_that_ends_after_the_next_copy_is_let_go() {
     let mut copies = on();
-    copies.told(&copy(CopyState::Held, 1), noon());
-    copies.told(&copy(CopyState::Hidden, 0), noon());
-    copies.read(1, Some(text("late")), noon());
+    copies.told(&copy(CopyState::Held, 1), after(0));
+    copies.told(&copy(CopyState::Hidden, 0), after(0));
+    copies.read(1, Some(text("late")), after(0));
     assert!(copies.entries().is_empty());
-    assert!(ended(&mut copies, 1, noon()).is_none());
+    assert!(ended(&mut copies, 1, after(0)).is_none());
 }
 
 #[test]
 fn a_program_that_ends_before_it_was_read_leaves_nothing() {
     let mut copies = on();
-    copies.told(&copy(CopyState::Held, 1), noon());
-    assert!(ended(&mut copies, 1, noon()).is_none());
+    copies.told(&copy(CopyState::Held, 1), after(0));
+    assert!(ended(&mut copies, 1, after(0)).is_none());
     assert_eq!(copies.wanted().load(Ordering::Relaxed), 0, "the read goes on for nothing");
-    copies.read(1, Some(text("half")), noon());
+    copies.read(1, Some(text("half")), after(0));
     assert!(copies.entries().is_empty());
 }
 
@@ -117,12 +124,12 @@ fn a_long_copy_whose_program_ends_as_it_was_read_is_not_kept() {
     for (ends, kept) in [(Duration::ZERO, false), (CUT_SHORT, true)] {
         let mut copies = on();
         copies_text(&mut copies, 1, &long, 0);
-        assert_eq!(ended(&mut copies, 1, noon().plus(ends)).is_some(), kept);
+        assert_eq!(ended(&mut copies, 1, later(ends)).is_some(), kept);
         assert_eq!(copies.entries().len(), usize::from(kept));
     }
     let mut copies = on();
     copies_text(&mut copies, 1, "short", 0);
-    assert!(ended(&mut copies, 1, noon()).is_some(), "a short one was in the pipe whole");
+    assert!(ended(&mut copies, 1, after(0)).is_some(), "a short one was in the pipe whole");
 }
 
 #[test]
@@ -173,12 +180,37 @@ fn a_copy_is_dropped_after_its_hours_and_a_pinned_one_stays() {
     copies_text(&mut copies, 1, "pinned", 0);
     let pinned = id(&copies, "pinned");
     copies.pin(pinned);
-    assert_eq!(copies.due(HOURS), None);
+    assert_eq!(copies.due(HOURS, after(2)), None);
     copies_text(&mut copies, 2, "old", 1);
     copies_text(&mut copies, 3, "new", 2);
-    assert_eq!(copies.due(HOURS), Some(after(1).plus(HOURS)));
-    copies.follow(true, HOURS, after(1).plus(HOURS));
+    assert_eq!(copies.due(HOURS, after(2)), Some(after(1).wall.plus(HOURS)));
+    copies.follow(true, HOURS, later(Duration::from_mins(1) + HOURS));
     assert_eq!(texts(&copies), ["new", "pinned"]);
+}
+
+#[test]
+fn a_clock_that_is_set_back_keeps_no_copy_longer_than_its_hours() {
+    let mut copies = on();
+    copies_text(&mut copies, 1, "password", 0);
+    let day = Duration::from_hours(24);
+    let set_back = |ran| Now { wall: noon().plus(ran).minus(day), ..later(ran) };
+    let hour = Duration::from_hours(1);
+    copies.follow(true, HOURS, set_back(hour));
+    assert_eq!(texts(&copies), ["password"]);
+    // The timer is set by the clock as it is now.
+    let due = copies.due(HOURS, set_back(hour));
+    assert_eq!(due, Some(set_back(HOURS).wall));
+    copies.follow(true, HOURS, set_back(HOURS));
+    assert!(copies.entries().is_empty());
+}
+
+#[test]
+fn a_copy_is_over_by_the_wall_clock_after_the_machine_slept() {
+    let mut copies = on();
+    copies_text(&mut copies, 1, "password", 0);
+    let woke = Now { wall: noon().plus(HOURS), ..after(1) };
+    copies.follow(true, HOURS, woke);
+    assert!(copies.entries().is_empty());
 }
 
 #[test]
@@ -187,10 +219,10 @@ fn turning_the_history_off_empties_it_and_keeps_the_last_copy() {
     copies_text(&mut copies, 1, "pinned", 0);
     let pinned = id(&copies, "pinned");
     copies.pin(pinned);
-    copies.told(&copy(CopyState::Hidden, 0), noon());
+    copies.told(&copy(CopyState::Hidden, 0), after(0));
     copies_text(&mut copies, 2, "last", 0);
-    copies.follow(false, HOURS, noon());
-    copies.follow(true, HOURS, noon());
+    copies.follow(false, HOURS, after(0));
+    copies.follow(true, HOURS, after(0));
     assert!(copies.entries().is_empty() && !copies.left_out());
     assert!(ended(&mut copies, 2, after(1)).is_some());
 }
@@ -198,10 +230,10 @@ fn turning_the_history_off_empties_it_and_keeps_the_last_copy() {
 #[test]
 fn a_secret_is_only_known_to_have_been_left_out() {
     let mut copies = on();
-    copies.told(&copy(CopyState::Hidden, 0), noon());
+    copies.told(&copy(CopyState::Hidden, 0), after(0));
     assert!(copies.left_out() && copies.entries().is_empty());
-    assert_eq!(copies.due(HOURS), Some(noon().plus(HOURS)));
-    copies.follow(true, HOURS, noon().plus(HOURS));
+    assert_eq!(copies.due(HOURS, after(2)), Some(after(0).wall.plus(HOURS)));
+    copies.follow(true, HOURS, later(HOURS));
     assert!(!copies.left_out(), "that is over too");
 }
 
@@ -228,7 +260,7 @@ fn clearing_leaves_what_is_pinned_and_forgets_that_something_was_left_out() {
     let pinned = id(&copies, "pinned");
     copies.pin(pinned);
     copies_text(&mut copies, 2, "other", 0);
-    copies.told(&copy(CopyState::Hidden, 0), noon());
+    copies.told(&copy(CopyState::Hidden, 0), after(0));
     assert!(!copies.remove(None));
     assert_eq!(texts(&copies), ["pinned"]);
     assert!(!copies.left_out());

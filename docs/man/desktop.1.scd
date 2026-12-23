@@ -309,14 +309,16 @@ keyboard, shows a menu. A line that cannot be done is left out.
   list*, *Clear the list*.
 - A place: *Open*, *Remove from Super menu*, *Choose places...*.
 - An empty part of the Super menu: whether to show *Pinned*, *Recent* and
-  *All apps*; *Super menu settings*.
+  *All apps*; in the list of all apps, *Add a program...*, which opens an
+  empty row on the page Added by you of *settings*(1); *Super menu
+  settings*.
 
 *Edit this menu* is the last line of the menus of the Super button, of an
 app and of an empty part of the taskbar. It lists every line of the menu
-with a box that says whether it shows. A change shows at once; *Put back*
-shows every line again, and *Done*, *Enter*, *Escape* or a press beside the
-list ends it. Where the system's *desktop.json*(5) fixes *menus.hidden*,
-there is no such line.
+with a box that says whether it shows, where the menu was opened. A change
+shows at once; *Put back* shows every line again, and *Done*, which has the
+keyboard at first, *Escape* or a press beside the list ends it. Where the
+system's *desktop.json*(5) fixes *menus.hidden*, there is no such line.
 
 *App details* shows the app's publisher and version, whom it is installed
 for, what it takes on disk and what it may do.
@@ -342,7 +344,8 @@ The first time it says how to begin, or, to a person who used the
 desktop before it had a taskbar, what moved, with *See every key*, which
 opens this page. It goes when it is closed or the Super menu opens. When
 something asked for was not done, it says *That did not work* and why,
-for 15 seconds. After a program of the person's own is removed, it says
+for 15 seconds. A question that waits for an answer comes back once
+another notice that took its place is gone. After a program of the person's own is removed, it says
 that the program was removed and no longer is in the Super menu or on the
 taskbar, with *Undo*, for 10 seconds. It never takes the keyboard by
 itself.
@@ -450,8 +453,9 @@ when the window does not say where that is:
   that name. The arrows go through them.
 - *Enter*, or a press on a copy, pastes it into the window that had the
   keyboard. *Ctrl+Enter* pastes its text without the layout.
-- While nothing is typed, *P* pins the chosen copy or unpins it, and
-  *Delete* removes it. *Shift+P* begins a search with that letter.
+- *Ctrl+P* pins the chosen copy or unpins it. Once an arrow chose the
+  copy, so does *P*, and *Delete* removes it; *Delete* removes it too while
+  nothing is typed. A search can begin with any letter.
 - A right press on a copy, or the Menu key, opens the menu with all of
   that, and with Copy, which makes it the last copy and pastes nothing.
 - "Clear all" removes every copy but the pinned ones.
@@ -473,7 +477,8 @@ its place. While the screen is locked, nothing is read and nothing is
 pasted.
 
 The desktop presses no key in an elevated window. The copy that was
-picked is made, a notice says so, and *Ctrl+V* pastes it there.
+picked is made, a notice says so, and *Ctrl+V* pastes it there. The
+same goes where no window has the keyboard.
 
 There is one clipboard: what is selected is not pasted with the middle
 button. A program drags between its own windows. A drag carries nothing

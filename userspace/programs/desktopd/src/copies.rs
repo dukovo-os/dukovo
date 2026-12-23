@@ -13,7 +13,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use dukui::prelude::DateTime;
 use dukui::shell::{CopyState, Pasted, ShellCaret, ShellCopy};
@@ -37,6 +37,33 @@ const PIPE: usize = 64 << 10;
 /// part of it may be missing.
 const CUT_SHORT: Duration = Duration::from_secs(1);
 
+/// A moment by two clocks. A copy is over by whichever says so first: the
+/// person, or timed(8), can set the wall clock back, and a password would
+/// then stay longer than the history keeps one; the steady clock stands
+/// while the machine sleeps.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Now {
+    /// By the wall clock, which the panels show.
+    pub wall: DateTime,
+    /// By the clock that is never set.
+    pub steady: Instant,
+}
+
+impl Now {
+    /// Whether what came at this moment has stayed `stays` at `now`.
+    fn is_over(self, stays: Duration, now: Now) -> bool {
+        now.wall >= self.wall.plus(stays)
+            || now.steady.saturating_duration_since(self.steady) >= stays
+    }
+
+    /// The wall clock's time, as it is set at `now`, when what came at this
+    /// moment has stayed `stays`.
+    fn over_at(self, stays: Duration, now: Now) -> DateTime {
+        let left = stays.saturating_sub(now.steady.saturating_duration_since(self.steady));
+        self.wall.plus(stays).min(now.wall.plus(left))
+    }
+}
+
 /// A copy in the history.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Entry {
@@ -47,7 +74,7 @@ pub struct Entry {
     /// The ID of the launcher of the app that it was copied in, or empty.
     pub app: String,
     /// When.
-    pub at: DateTime,
+    pub at: Now,
     /// Whether it stays until the person signs out.
     pub pinned: bool,
 }
@@ -62,7 +89,7 @@ enum Last {
     Reads { number: u32, app: String },
     /// The program that made the copy of this number offers it, and it was
     /// read at a time.
-    Kept { number: u32, contents: Arc<Contents>, at: DateTime },
+    Kept { number: u32, contents: Arc<Contents>, at: Now },
     /// The desktop offers it.
     Held(Arc<Contents>),
 }
@@ -97,7 +124,7 @@ pub struct Copies {
     /// The ID that the last entry was given.
     given: u64,
     /// When a copy was left out last because it was a secret.
-    left_out: Option<DateTime>,
+    left_out: Option<Now>,
     /// What was pasted and is not answered.
     pasting: Option<Arc<Contents>>,
     /// How many pastes were answered, with how the last one was.
@@ -110,22 +137,23 @@ impl Copies {
     /// The history is on or off, as `on` says, and a copy stays in it for
     /// `hours`: takes out what is over at `now`, and all of it when it is
     /// off.
-    pub fn follow(&mut self, on: bool, hours: Duration, now: DateTime) {
+    pub fn follow(&mut self, on: bool, hours: Duration, now: Now) {
         if !on {
             (self.history, self.left_out) = (None, None);
             return;
         }
-        let stays = |at: DateTime| now < at.plus(hours);
+        let stays = |at: Now| !at.is_over(hours, now);
         let history = self.history.get_or_insert_default();
         history.retain(|entry| entry.pinned || stays(entry.at));
         self.left_out = self.left_out.filter(|at| stays(*at));
     }
 
-    /// When the next copy is over that stays for `hours`.
+    /// When the next copy is over that stays for `hours`, by the wall clock
+    /// as it is set at `now`.
     #[must_use]
-    pub fn due(&self, hours: Duration) -> Option<DateTime> {
+    pub fn due(&self, hours: Duration, now: Now) -> Option<DateTime> {
         let entries = self.entries().iter().filter(|entry| !entry.pinned).map(|entry| entry.at);
-        entries.chain(self.left_out).min().map(|at| at.plus(hours))
+        entries.chain(self.left_out).map(|at| at.over_at(hours, now)).min()
     }
 
     /// Whether the history is on.
@@ -153,7 +181,7 @@ impl Copies {
     }
 
     /// The window server told how the last copy is, at `now`.
-    pub fn told(&mut self, copy: &ShellCopy, now: DateTime) -> Option<Next> {
+    pub fn told(&mut self, copy: &ShellCopy, now: Now) -> Option<Next> {
         // What came before is no longer the last copy, whatever this is.
         let before = std::mem::take(&mut self.last);
         self.wanted.store(0, Ordering::Relaxed);
@@ -183,7 +211,7 @@ impl Copies {
 
     /// The copy `number` was read, as `taken`, at `now`. One that is not the
     /// last any more is let go.
-    pub fn read(&mut self, number: u32, taken: Option<Taken>, now: DateTime) {
+    pub fn read(&mut self, number: u32, taken: Option<Taken>, now: Now) {
         let Last::Reads { number: reads, app } = &mut self.last else { return };
         if *reads != number {
             return;
@@ -199,7 +227,7 @@ impl Copies {
 
     /// Puts a copy on top of the history, if that is on. What is in it
     /// already moves there.
-    fn add(&mut self, taken: Taken, app: String, at: DateTime) {
+    fn add(&mut self, taken: Taken, app: String, at: Now) {
         let Some(history) = &mut self.history else { return };
         let same = history.iter().position(|entry| entry.taken.contents == taken.contents);
         let entry = match same.map(|same| history.remove(same)) {
@@ -219,12 +247,12 @@ impl Copies {
 
     /// The program that made the copy `number` ended at `now`, and `last` was
     /// the last copy: what is offered in its place, if all of it was read.
-    fn outlives(&mut self, last: Last, number: u32, now: DateTime) -> Option<Arc<Contents>> {
+    fn outlives(&mut self, last: Last, number: u32, now: Now) -> Option<Arc<Contents>> {
         let Last::Kept { number: kept, contents, at } = last else { return None };
         if kept != number {
             return None;
         }
-        if contents.len() > PIPE && now < at.plus(CUT_SHORT) {
+        if contents.len() > PIPE && now.steady.saturating_duration_since(at.steady) < CUT_SHORT {
             if let Some(history) = &mut self.history {
                 history.retain(|entry| !Arc::ptr_eq(&entry.taken.contents, &contents));
             }

@@ -68,6 +68,22 @@ fn after_a_session_without_a_sign_out_the_person_is_asked_first() {
 }
 
 #[test]
+fn another_notice_does_not_take_the_question_of_what_to_open_away() {
+    let mut stage = sign_in("{}", &["paint"], false);
+    stage.app.settle();
+    stage.app.run(DeskCommand::Done(Err(dukui::Text::verbatim("No."))));
+    stage.app.settle();
+    stage.app.window(1);
+    stage.app.expect(Role::Label, "No.");
+    stage.app.click(Role::Button, "Close");
+    stage.app.settle();
+    stage.app.window(1);
+    stage.app.click(Role::Button, "Open them");
+    assert_eq!(starts(&mut stage), quietly(&["paint"]));
+    assert_eq!(stage.open(), 1);
+}
+
+#[test]
 fn the_question_of_what_to_open_again() {
     pictures(
         "open-again",

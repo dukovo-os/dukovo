@@ -3,8 +3,9 @@
 
 //! "Edit this menu": the lines of a menu, each with a box that says whether
 //! it shows, over "Put back" and "Done". A change shows at once and is kept
-//! in `menus.hidden` of desktop.json(5). Enter, Escape and a press beside
-//! the panel end it.
+//! in `menus.hidden` of desktop.json(5). "Done", which has the keyboard at
+//! the start, Escape and a press beside the panel end it. It opens where the
+//! menu was opened.
 
 use dukui::prelude::*;
 use dukui::shell::{Panel, PanelPlace, ScreenId};
@@ -32,8 +33,8 @@ const AROUND: f64 = 8.0;
 /// What reaches the panel.
 #[derive(Clone, Debug, PartialEq)]
 enum EditCommand {
-    /// The line with this number shows, or does not.
-    Show(usize, bool),
+    /// The line with this number and these words shows, or does not.
+    Show(usize, Text, bool),
     /// Every line shows again.
     PutBack,
     /// The person is finished.
@@ -55,8 +56,9 @@ impl Commands for EditCommand {
 
     fn message(&self) -> Option<Text> {
         match self {
-            // The line's words are the box's name, which the view gives it.
-            EditCommand::Show(..) => Some(Text::verbatim("")),
+            // The line's words are the box's label, on which a press ticks
+            // it too.
+            EditCommand::Show(_, words, _) => Some(words.clone()),
             EditCommand::PutBack => Some(t!("put-back")),
             EditCommand::Done => Some(t!("done")),
         }
@@ -66,7 +68,7 @@ impl Commands for EditCommand {
 impl SetsValue<bool> for EditCommand {
     fn with_value(self, value: bool) -> EditCommand {
         match self {
-            EditCommand::Show(at, _) => EditCommand::Show(at, value),
+            EditCommand::Show(at, words, _) => EditCommand::Show(at, words, value),
             other => other,
         }
     }
@@ -78,30 +80,42 @@ struct Edit {
     screen: ScreenId,
     menu: MenuName,
     lines: Vec<EditLine>,
+    /// How far along the taskbar the menu was opened, if it was one of the
+    /// taskbar's.
+    middle: Option<f64>,
 }
 
-/// Over the Super button's end of the taskbar, as high as its lines, or as
-/// the screen has room for.
-fn place(desk: &Desk, screen: ScreenId, lines: usize) -> PanelPlace {
+/// Over `middle` of the taskbar, or over the Super button's end of it, as
+/// high as its lines, or as the screen has room for.
+fn place(desk: &Desk, screen: ScreenId, lines: usize, middle: Option<f64>) -> PanelPlace {
     let high = 2.0 * EDGE + 2.0 * AROUND + ROW * lines as f64 + RULE + FOOT;
     let room = desk.screen(screen).map_or(u32::MAX, |found| {
         found.size.height.saturating_sub(lay::covered(desk, screen) + 2 * MARGIN)
     });
     let size = (points(WIDE), points(high).min(room));
-    lay::place(desk, screen, Over::Orb, size, MARGIN)
+    let edge = desk.settings().taskbar.edge;
+    let aside = middle.zip(desk.screen(screen)).map_or(MARGIN, |(middle, found)| {
+        let (long, deep) =
+            if edge.is_side() { (found.size.height, size.1) } else { (found.size.width, size.0) };
+        let aside = lay::over_the_point(edge, Over::Orb, (middle, f64::from(long)), size);
+        aside.min(long.saturating_sub(deep + MARGIN))
+    });
+    lay::place(desk, screen, Over::Orb, size, aside)
 }
 
-/// Opens the panel that edits `menu`, whose lines are `lines`, on `screen`.
+/// Opens the panel that edits `menu`, whose lines are `lines`, on `screen`,
+/// over `middle` of its taskbar if the menu was opened there.
 pub(super) fn open<T: Component>(
     menu: MenuName,
     lines: Vec<EditLine>,
     screen: ScreenId,
+    middle: Option<f64>,
     desk: &Shared<Desk>,
     cx: &mut Cx<T>,
 ) {
-    let place = place(&desk.get(), screen, lines.len());
+    let place = place(&desk.get(), screen, lines.len(), middle);
     let panel = Panel { dismiss: true, ..over(screen, "edit-menu", place) };
-    let edit = Edit { desk: desk.clone(), screen, menu, lines };
+    let edit = Edit { desk: desk.clone(), screen, menu, lines, middle };
     cx.open_window(Window::new(edit).panel(panel).unique(menu.word()));
 }
 
@@ -115,14 +129,12 @@ impl Edit {
 
     fn row(&self, at: usize, line: &EditLine) -> Element<EditCommand> {
         let shown = self.shows(&line.word);
-        let tick = toggle(shown, move |on| EditCommand::Show(at, on))
+        let words = line.words.clone();
+        let tick = toggle(shown, move |on| EditCommand::Show(at, words.clone(), on))
             .into_element()
-            .accessible_name(line.words.clone())
             .description(if shown { t!("line-shown") } else { t!("line-hidden") });
-        let words = text(line.words.clone()).single_line().width(Length::Fill);
-        let words = if shown { words } else { words.opacity(0.65) };
-        row![tick, words]
-            .spacing(8.0)
+        let tick = if shown { tick } else { tick.opacity(0.65) };
+        row![tick.width(Length::Fill)]
             .align(Align::Center)
             .width(Length::Fill)
             .height(Length::Fixed(ROW))
@@ -154,18 +166,18 @@ impl Component for Edit {
             ground(Ground::Sheet, sheet.spacing(0.0)).width(Length::Fill).height(Length::Fill);
         let inside = col![sheet].padding(EDGE).width(Length::Fill).height(Length::Fill);
         let frame = ground(Ground::Frame, inside).width(Length::Fill).height(Length::Fill);
-        let keys = [KeyCode::Enter, KeyCode::Escape]
-            .map(|code| (Stroke { code, control: false, shift: false }, EditCommand::Done));
-        strokes(keys.into(), frame).width(Length::Fill).height(Length::Fill).panel_place(place(
-            &self.desk.get(),
-            self.screen,
-            self.lines.len(),
-        ))
+        // Enter is for the button that has the keyboard: "Put back" or "Done".
+        let escape = Stroke { code: KeyCode::Escape, control: false, shift: false };
+        let place = place(&self.desk.get(), self.screen, self.lines.len(), self.middle);
+        strokes(vec![(escape, EditCommand::Done)], frame)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .panel_place(place)
     }
 
     fn run(&mut self, command: EditCommand, cx: &mut Cx<Edit>) {
         match command {
-            EditCommand::Show(at, shown) => {
+            EditCommand::Show(at, _, shown) => {
                 let Some(line) = self.lines.get(at) else { return };
                 let hide =
                     DeskCommand::Hide { menu: self.menu, line: line.word.clone(), hidden: !shown };
