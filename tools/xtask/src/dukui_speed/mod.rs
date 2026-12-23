@@ -61,6 +61,8 @@ struct Asked {
     why: Option<String>,
     /// The file of main's newest counts, as a run on main left it.
     main: Option<PathBuf>,
+    /// How many times the machine boots to say how far counts spread.
+    runs: Option<u32>,
     /// A file the report goes to as well.
     summary: Option<String>,
     /// The rows to measure; every row for none.
@@ -74,6 +76,7 @@ impl Asked {
             bless: args.flag("--bless"),
             why: args.value("--why")?,
             main: args.value("--main")?.map(PathBuf::from),
+            runs: runs(args.value("--runs")?)?,
             summary: args.value("--summary")?,
             rows: std::iter::from_fn(|| args.positional()).collect(),
         };
@@ -84,7 +87,19 @@ impl Asked {
         if asked.why.is_some() && !asked.bless {
             crate::bail!("--why says what --bless raises a budget for");
         }
+        if asked.runs.is_some() && (asked.gate || asked.bless) {
+            crate::bail!("--runs says how far counts spread, and neither gates nor blesses");
+        }
         Ok(asked)
+    }
+}
+
+/// The number of runs `value` gives, which is 2 or more.
+fn runs(value: Option<String>) -> Result<Option<u32>> {
+    let Some(value) = value else { return Ok(None) };
+    match value.parse::<u32>() {
+        Ok(runs) if runs > 1 => Ok(Some(runs)),
+        _ => crate::bail!("--runs takes a number of runs from 2, not `{value}`"),
     }
 }
 
@@ -123,6 +138,15 @@ pub fn command(ctx: &Ctx, args: &mut Args) -> Result<()> {
     let count =
         |rows: &[String]| boot(ctx, &dir, &base, &programs, rows).map(|log| Said::read(&log));
     let mut said = count(&asked.rows)?;
+    if let Some(runs) = asked.runs {
+        let mut all = vec![said];
+        for run in 2..=runs {
+            step(&format!("Counting again: run {run} of {runs}"));
+            all.push(count(&asked.rows)?);
+        }
+        println!("{}", verdict::spread(&all));
+        return Ok(());
+    }
     let over = verdict::over(&said, &budgets);
     if !over.is_empty() && !asked.bless {
         step(&format!("Counting once more what was over its budget: {}", over.join(", ")));
@@ -274,7 +298,7 @@ mod tests {
 
     #[test]
     fn options_that_do_not_go_together_are_refused() {
-        for words in ["--gate --bless", "--why because", "--fast"] {
+        for words in ["--gate --bless", "--why because", "--fast", "--runs 1", "--runs 3 --gate"] {
             assert!(asked(words).is_err(), "{words}");
         }
         assert!(asked("--bless --why because").is_ok());

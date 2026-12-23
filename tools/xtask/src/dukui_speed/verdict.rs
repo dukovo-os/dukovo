@@ -118,6 +118,35 @@ pub fn report(said: &Said, budgets: &Budgets, main: Option<&Budgets>) -> String 
     out
 }
 
+/// How far each number spread over `runs` of the same build, in Markdown:
+/// its least count, its most, and the difference between them.
+pub fn spread(runs: &[Said]) -> String {
+    let mut out = String::from("| Row | Number | Least | Most | Spread |\n");
+    let _ = writeln!(out, "| --- | --- | ---: | ---: | ---: |");
+    let Some(first) = runs.first() else { return out };
+    for number in &first.numbers {
+        let same = |other: &&Number| other.row == number.row && other.name == number.name;
+        let values: Vec<u64> = runs
+            .iter()
+            .filter_map(|run| run.numbers.iter().find(same).map(|other| other.value))
+            .collect();
+        let least = values.iter().copied().min().unwrap_or(number.value);
+        let most = values.iter().copied().max().unwrap_or(number.value);
+        let _ = writeln!(
+            out,
+            "| {} | {} | {least} | {most} | {} |",
+            number.row,
+            number.name,
+            change(most, least, number.unit)
+        );
+    }
+    let failures = runs.iter().flat_map(|run| &run.failures);
+    for failure in failures {
+        let _ = writeln!(out, "\n**{} could not be measured:** {}", failure.row, failure.why);
+    }
+    out
+}
+
 /// How far `value` is from `budget`, with its sign.
 fn change(value: u64, budget: u64, unit: Unit) -> String {
     let by = i128::from(value) - i128::from(budget);
@@ -207,6 +236,15 @@ mod tests {
         let row = "| typing | window | 970000 instructions | 1000000 | -3.0% | lower its budget |";
         assert!(report.contains(row), "{report}");
         assert!(report.contains("- typing: render 600000, speed-notes 370000\n"), "{report}");
+    }
+
+    #[test]
+    fn a_spread_is_from_the_least_count_to_the_most() {
+        let runs = [1_000_000, 1_004_000, 1_002_000]
+            .map(|count| said(&format!("SPEED typing window {count} ns\n")));
+        let table = spread(&runs);
+        assert!(table.ends_with("| typing | window | 1000000 | 1004000 | +0.4% |\n"), "{table}");
+        assert_eq!(spread(&[]).lines().count(), 2);
     }
 
     #[test]

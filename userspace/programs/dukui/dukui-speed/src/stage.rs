@@ -17,7 +17,7 @@ use dukui_driver::command::{self, Button};
 use dukui_driver::keys::chord;
 use dukui_driver::tree::{self, Found};
 use dukui_driver::{Driver, Error};
-use window_protocols::client::{NotSent, TestInput};
+use window_protocols::client::{NotSent, TestInput, WindowsSaid};
 
 use crate::frames::Listener;
 use crate::machine;
@@ -175,24 +175,55 @@ impl Stage {
         of_app.map(|window| window.number).collect()
     }
 
-    /// Waits for a window of `program` that is not one of `before` and has
-    /// the keyboard. Returns its number.
+    /// Waits for a window of `program` that is not one of `before`. Returns
+    /// its number.
     ///
     /// # Errors
     ///
     /// When none comes in time.
     pub fn new_window(&mut self, program: Program, before: &[u32]) -> Result<u32, String> {
-        self.driver
-            .wait_for(PATIENCE, |said| {
-                said.windows.iter().map(|window| (window.number, window)).find_map(
-                    |(number, window)| {
-                        let new = window.app_id == program.app_id && !before.contains(&number);
-                        (new && said.active == number).then_some(number)
-                    },
-                )
-            })
-            .map_err(|why| why.to_string())?
-            .ok_or_else(|| format!("{} showed no window in {PATIENCE:?}", program.file))
+        let found = self.driver.wait_for(PATIENCE, |said| {
+            let new = said
+                .windows
+                .iter()
+                .find(|window| window.app_id == program.app_id && !before.contains(&window.number));
+            new.map(|window| window.number)
+        });
+        found.map_err(|why| why.to_string())?.ok_or_else(|| {
+            format!("{} showed no window in {PATIENCE:?}: {}", program.file, self.standing())
+        })
+    }
+
+    /// Clicks at `place`, which is in `window`, and waits for the window to
+    /// have the keyboard. A window that opens long after what asked for it
+    /// does not take the keyboard by itself (windowd(1)).
+    ///
+    /// # Errors
+    ///
+    /// When it does not get it in time.
+    pub fn bring_forward(&mut self, window: u32, place: Place) -> Result<(), String> {
+        self.click(Button::Left, place)?;
+        let active = |said: &WindowsSaid| (said.active == window).then_some(());
+        self.driver.wait_for(PATIENCE, active).map_err(|why| why.to_string())?.ok_or_else(|| {
+            format!("a click gave the window no keyboard in {PATIENCE:?}: {}", self.standing())
+        })
+    }
+
+    /// How things stand on the desktop, for the message of a row that does
+    /// not go on: the windows, and what each app has done and waits for.
+    fn standing(&self) -> String {
+        let said = self.driver.said();
+        let windows = said.windows.iter().map(|window| {
+            let keyboard = if window.number == said.active { "*" } else { "" };
+            format!("{keyboard}{} {:?}", window.app_id, window.title)
+        });
+        let apps = self.apps.iter().map(|app| {
+            let threads = machine::threads(app.child.id()).unwrap_or_default();
+            let ran = threads.iter().map(|thread| format!("{} {:?}", thread.name, thread.cpu));
+            format!("{} [{}]", app.program.file, ran.collect::<Vec<_>>().join(", "))
+        });
+        let all: Vec<String> = windows.chain(apps).collect();
+        if all.is_empty() { "nothing is open".to_owned() } else { all.join("; ") }
     }
 
     /// Waits for `window` to show a node of `role` and `name`. Returns
