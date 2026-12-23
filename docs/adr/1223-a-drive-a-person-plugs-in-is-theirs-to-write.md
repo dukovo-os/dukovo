@@ -56,6 +56,23 @@ whose session is in front and whether it is locked.
   comes to the screen is given it.
 - **A drive stays its owner's** until it is taken out or ejected: neither
   another person at the screen nor `remount` changes whose it is.
+- **A drive can be everyone's.** A family's disk is for all of its members,
+  and a service may have to read one. An administrator says so in the
+  drive's properties: its number, the UUID that its format gives it, goes
+  into `drives.everyone` of `/system/settings/files.json`, and volumed
+  mounts it for everyone from then on, whoever plugs it in and whoever is
+  at the screen. The mount's owner is `0xffffffff` then, which is no user's
+  number: every file is root's with mode 0777. A mode of its own is not an
+  option of the mount, since these two are all that a person chooses from.
+- **A drive's name is changed on the drive**, by authd for the person whose
+  drive it is: it is unmounted, its label written, and mounted again at the
+  place of its new name, so that it has that name on every machine. What a
+  format cannot keep in a label is refused before anything is unmounted.
+  `disk` writes one directory entry of FAT and exFAT, one record of NTFS and
+  one superblock of Btrfs and ext4, so a drive pulled out meanwhile has its
+  old name or its new one. FAT has two labels, in its top folder and in its
+  boot sector; Windows changes the first alone, which is why that one
+  counts where the two differ, here and in blkid(8).
 - **sessiond says who is at the screen in a file**, `front` in its live
   folder: the number of the account whose session is the one worked in and
   is not locked, or nothing. It writes the file beside itself and renames
@@ -100,8 +117,8 @@ refused. So there is nothing for a `nosuid` or `nodev` to turn off.
 - volumed mounts a drive again when somebody signs in, which writes out
   and forgets what the kernel had cached of it.
 - A person who signs in at the screen of a machine with a USB disk that a
-  service reads only now and then takes it from the service. A choice kept
-  for a drive, that it is for everyone here, comes with Phase 26's file
-  manager; volumed decides whose a drive is in one place, `owner_of`,
-  where that choice belongs.
+  service reads only now and then takes it from the service, unless the
+  disk was made everyone's.
+- Every file of a drive that is everyone's can be changed or deleted by any
+  account, as on a stick handed round.
 - Btrfs and ext4 on a stick keep the owners they hold, as on Linux.

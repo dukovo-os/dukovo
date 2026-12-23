@@ -1551,9 +1551,10 @@ interface directory = 0x000b version 20 {
     /// `owner`'s and of the group of the same number, their own, with mode
     /// 0700, so that no other user reads the disk. A change of an owner or
     /// a group on it is refused, and one of a mode changes nothing, as on
-    /// one mounted by `mount`. `owner` 0xffffffff, and any other
-    /// filesystem, which keeps its own, fail with invalid_argument.
-    /// (Since version 20, ADR 1223.)
+    /// one mounted by `mount`. With `owner` 0xffffffff, which is no user's
+    /// number, it is everyone's: user 0's with mode 0777. Any other
+    /// filesystem, which keeps its own owners, fails with
+    /// invalid_argument. (Since version 20, ADR 1223.)
     method mount_owned = 69 (path: in bytes, filesystem: in bytes, source: u32, flags: MountFlags,
                              owner: u32) -> ()
         raises [no_such_slot, empty_slot, wrong_kind, missing_rights, invalid_argument, no_memory,

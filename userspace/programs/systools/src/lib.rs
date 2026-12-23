@@ -160,6 +160,7 @@ mod discoverd;
 mod disk_errors;
 mod diskhealth;
 mod dmesg;
+mod drives;
 mod dukofetch;
 mod dumps;
 mod e1000d;
@@ -200,6 +201,7 @@ mod json;
 mod kerberos;
 mod keymaps;
 mod keyring;
+mod label;
 mod last;
 mod links;
 mod linux;
@@ -420,6 +422,7 @@ const TOOLS: &[(&str, Tool)] = &[
     ("kinit", kerberos::kinit),
     ("klist", kerberos::klist),
     ("kvno", kerberos::kvno),
+    ("label", label::main),
     ("last", last::last),
     ("lastb", last::lastb),
     ("lastlog", last::lastlog),
