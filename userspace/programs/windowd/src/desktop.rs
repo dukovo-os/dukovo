@@ -216,6 +216,8 @@ where
     kept: Vec<u16>,
     /// The pointers' buttons that are held.
     held: Vec<u16>,
+    /// The keys and buttons that are down, and when each went down.
+    down: Vec<(u16, u64)>,
     /// The banners over the windows.
     banners: Banners,
     /// The notification of an almost empty battery, until the machine is
@@ -398,6 +400,7 @@ where
             alt_used: false,
             kept: Vec::new(),
             held: Vec::new(),
+            down: Vec::new(),
             banners: Banners::default(),
             almost_empty: None,
             help: None,
@@ -1546,6 +1549,7 @@ where
     /// `time_ns`. With slow keys it is a key for nothing until it has
     /// been held for their delay (ADR 0889).
     pub fn key(&mut self, time_ns: u64, code: u16, pressed: bool) {
+        self.went(time_ns, code, pressed);
         for (code, pressed) in self.aids.waits((code, pressed), self.at(time_ns)) {
             self.of_a_device(time_ns, code, pressed);
         }
@@ -2143,6 +2147,7 @@ where
     /// to the front; one on a frame is the window manager's, and one
     /// on a banner the banner's.
     pub fn button(&mut self, time_ns: u64, code: u16, pressed: bool) {
+        self.went(time_ns, code, pressed);
         let Some(pointer) = self.shell.seat.get_pointer() else { return };
         let at = pointer.current_location();
         self.super_alone = false;
@@ -2554,36 +2559,56 @@ where
         true
     }
 
-    /// Every key and button that is held counts as let go: the desktop
-    /// went to the back, or a device's events were lost.
+    /// Notes when a key or a button went down, until it goes up.
+    fn went(&mut self, time_ns: u64, code: u16, pressed: bool) {
+        self.down.retain(|(down, _)| *down != code);
+        if pressed {
+            self.down.push((code, time_ns));
+        }
+    }
+
+    /// Every key and button that went down by `time_ns` counts as let
+    /// go: the desktop went to the back then, or a device's events were
+    /// lost.
+    ///
+    /// Each device says by itself that the desktop went to the back, and
+    /// one may be read only after another has said that it is in front
+    /// again and which keys went down since. Those stay down.
     pub fn let_go(&mut self, time_ns: u64) {
         let time = ms(time_ns);
+        self.down.retain(|(_, since)| *since > time_ns);
+        let since: Vec<u16> = self.down.iter().map(|(code, _)| *code).collect();
         if let Some(keyboard) = self.shell.seat.get_keyboard() {
             self.shell.stamps.keys(keyboard.current_focus().as_ref(), time_ns);
-            for held in keyboard.pressed_keys() {
+            let mut before = keyboard.pressed_keys();
+            before.retain(|key| !since.iter().any(|code| *key == (u32::from(*code) + 8).into()));
+            for held in before {
                 let (serial, up) = (SERIAL_COUNTER.next_serial(), KeyState::Released);
                 let shell = &mut self.shell;
                 keyboard
                     .input(shell, held, up, serial, time, |_, _, _| FilterResult::<()>::Forward);
             }
         }
-        self.kept.clear();
-        self.on_banner.clear();
-        self.shell.cards.let_go();
-        (self.pinch_ctrl, self.scrolling) = (false, [false; 2]);
-        // Nothing waits for slow keys or is held by sticky keys, and
-        // mouse keys hold no key; the button they held goes up with
-        // the others.
-        self.aids.let_go();
-        self.ctrl_tap.let_go();
-        self.pad.clear();
-        if let Some(mouse) = &mut self.mouse {
-            mouse.end();
+        self.kept.retain(|code| since.contains(code));
+        self.on_banner.retain(|code| since.contains(code));
+        if since.is_empty() {
+            self.shell.cards.let_go();
+            (self.pinch_ctrl, self.scrolling) = (false, [false; 2]);
+            // Nothing waits for slow keys or is held by sticky keys, and
+            // mouse keys hold no key; the button they held goes up with
+            // the others.
+            self.aids.let_go();
+            self.ctrl_tap.let_go();
+            self.pad.clear();
+            if let Some(mouse) = &mut self.mouse {
+                mouse.end();
+            }
         }
         if let Some(pointer) = self.shell.seat.get_pointer() {
             self.shell.stamps.pointer([pointer.current_focus().as_ref(), None], time_ns);
-            for button in self.held.drain(..).map(u32::from) {
+            for button in self.held.extract_if(.., |button| !since.contains(button)) {
                 let (serial, state) = (SERIAL_COUNTER.next_serial(), ButtonState::Released);
+                let button = u32::from(button);
                 pointer.button(&mut self.shell, &ButtonEvent { serial, time, button, state });
             }
             pointer.frame(&mut self.shell);
