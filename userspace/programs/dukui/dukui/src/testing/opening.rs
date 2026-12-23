@@ -41,7 +41,7 @@ impl TestApp {
 
     /// Asks the app to open `opened`, on behalf of `by`.
     pub(super) fn open(&mut self, opened: Opened, by: Origin) {
-        let request = Request { opened, token: None, by };
+        let request = Request { opened, by, ..Request::default() };
         if self.waiting.is_some() {
             self.asked = Some(request);
             self.start();

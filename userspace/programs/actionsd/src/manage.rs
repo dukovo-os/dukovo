@@ -10,7 +10,7 @@
 //! printed with what tells it apart, and is taken back by that.
 
 use actions::manage::{Grant, REPLY_MAX, Record, Refusal, Reply};
-use consent::plain;
+use consent::{Reach, plain};
 use dukui_actions_protocol::What as Chain;
 use serde_json::json;
 
@@ -219,6 +219,15 @@ pub fn record(record: &log::Record) -> Reply {
         What::Card { asked, answer } => {
             (String::new(), format!("asked {}: {}", plain(asked), answered(*answer)))
         }
+        What::Data { reach, command, answer, end, .. } => {
+            let answer = match (answer, end) {
+                (Some(answer), End::Done { .. }) => answered(*answer).into(),
+                (None, End::Done { .. }) => "allowed without a card".into(),
+                (_, end) => ended(end, Said::AtEnd),
+            };
+            let does = reaches(reach);
+            (String::new(), format!("asked to {does} with `{}`: {answer}", plain(command)))
+        }
         What::Chain { first, action, what } => {
             (plain(action.as_ref().unwrap_or(first)), chained(what))
         }
@@ -255,6 +264,16 @@ fn ended(end: &End, said: Said) -> String {
         Said::AtEnd => ended,
         Said::Nothing => format!("{ended}; the app did not say what it changed"),
         Said::Later => format!("{ended}, as the app said later"),
+    }
+}
+
+/// What a command does with an app's data, in words.
+fn reaches(reach: &Reach) -> String {
+    match reach {
+        Reach::Read => "read its data".into(),
+        Reach::Change => "read and change its data".into(),
+        Reach::Snapshot(name) => format!("read its data of the snapshot {}", plain(name)),
+        Reach::Arguments { .. } => "run it".into(),
     }
 }
 

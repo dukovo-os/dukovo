@@ -19,9 +19,6 @@ display = { path = "../display" }
 # The test patterns and the lines that say what each screen shows, which
 # the boot tests on the host read (tools/xtask/src/test/screens.rs).
 display-pattern = { path = "../display-pattern" }
-# What actionsd and an app tell each other, which the app of the boot test
-# `dukui-actions` speaks.
-dukui-actions-protocol = { path = "../dukui/dukui-actions-protocol" }
 # The libc crate with its Radix module, which ob patches in from the
 # rust-std port (ADR 0070).
 libc = "0.2.191"
@@ -45,10 +42,6 @@ window-frame = { path = "../window-frame" }
 # The tables of the title bar's protocol, which the program speaks to
 # draw a part of its window's title bar (ADR 0720).
 window-protocols = { path = "../window-protocols" }
-
-[dev-dependencies]
-# The reader the system has for the manifest the app is packed with.
-manifest = { path = "../manifest", features = ["bundle"] }
 
 [lints]
 workspace = true

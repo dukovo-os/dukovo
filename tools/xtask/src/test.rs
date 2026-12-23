@@ -668,6 +668,10 @@ const DUKUI_TIME_FILES: u8 = 72;
 /// ([`cases::dukui_gallery::make_disk`]).
 const DUKUI_GALLERY_FILES: u8 = 73;
 
+/// [`Disk::fat`] for the bundle of the app of notes of the `dukui-actions`
+/// test ([`cases::dukui_actions::make_disk`]).
+const DUKUI_ACTIONS_FILES: u8 = 74;
+
 /// [`Disk::fat`] for a [`BUNDLE_FILES`] disk that holds the bundles of the
 /// catalog's developer tools built with Go, for the `developer-tools` test
 /// ([`cases::developer_tools::make_disk`]).
@@ -6245,6 +6249,11 @@ fn make_disks(
         }
         if disk.fat == DUKUI_RECONNECT_FILES {
             cases::dukui_reconnect::make_disk(ctx, disk, &image.path)?;
+            made.push(image);
+            continue;
+        }
+        if disk.fat == DUKUI_ACTIONS_FILES {
+            cases::dukui_actions::make_disk(ctx, disk, &image.path)?;
             made.push(image);
             continue;
         }

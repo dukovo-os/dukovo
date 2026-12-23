@@ -59,7 +59,7 @@ Apps live outside `/system`: yours in `~/applications`, everyone's in
 the system never touches an app.
 
 An app's folders are named by the last part of its ID: `org.example.notes`
-is in `/applications/notes` and keeps its data in `~/app-data/notes`; a
+is in `/applications/notes` and finds its data at `~/app-data/notes`; a
 line adds its number, `node@24`. When another app has the name already,
 the next gets `-2`, `-3` and on, so `org.example.linux` is `linux-2`
 (`add-ons`, `commands` and `linux` are never a name). An app keeps its name
@@ -150,13 +150,14 @@ Notes 2.0.0, for yourself
 ```
 
 On a yes, the old app is removed, and what it kept is moved, not
-deleted: your `app-data/NAME` and its copies go to
-`app-data/.set-aside/NAME-DAY/`, as `data` and `snapshots`, where you can
-read them or move them back. An app installed for everyone is replaced
-only by an administrator, with `--for-everyone`, and the data of each
-person's home and of its services (`/shared/services/ID`) is set aside
-the same way, in a `.set-aside` folder beside it. What you allowed the
-old app is forgotten, and the new one asks again.
+deleted: your data of it and its copies go to `.set-aside/NAME-DAY/`,
+beside what your other apps keep ([What an app
+keeps](#what-an-app-keeps)), as `data` and `snapshots`, where an
+administrator can read them or move them back. An app installed for
+everyone is replaced only by an administrator, with `--for-everyone`, and
+each person's data of it and that of its services (`/shared/services/ID`)
+is set aside the same way, in a `.set-aside` folder beside it. What you
+allowed the old app is forgotten, and the new one asks again.
 
 ## Installing from a file
 
@@ -197,7 +198,7 @@ installed: someone changed it after it was signed.
 ## Permissions
 
 An app runs in a sandbox of its own: it sees the system's programs and
-libraries, read-only, its own folder of data, `~/app-data/NAME`, and only
+libraries, read-only, its own folder of data, and only
 what you give it. It cannot see your files, other apps' data, or the
 network unless it asks and you agree.
 
@@ -209,7 +210,7 @@ console's bottom line, which only the console draws:
 ```
 
 `O` allows it this time, `A` from now on, and `D` not. A permission that
-reaches what other apps keep, such as all of your files, is marked
+reaches much, such as all of your files or what another app keeps, is marked
 `[warning]`. Some permissions, such as connecting to the internet, are
 given at install, where the sheet names them, unless you take them back.
 
@@ -227,6 +228,60 @@ Command-line tools such as ripgrep run with your own access, as on
 Linux, because searching your files is their job. The sheet says so
 plainly, and the first run of such a command asks, with a warning,
 whether it may.
+
+## What an app keeps
+
+An app keeps its settings and data in a folder of its own, which it finds
+at `~/app-data/NAME`. The folder is not in your home: it is
+`/users/.app-data/NUMBER/NAME`, with the number of your account, and only
+an administrator opens the folders above it. So what your mail or your
+browser keeps is read by no other program of yours: not by another app, by
+a script you copied from a web page, or by an app you gave all of your
+files. The app itself reaches it, and so does an app you let read that
+app's data, a permission of its own that is asked with a warning.
+
+When you want a command of your own to read it, to search your notes or to
+copy them out, say so with `bundle data`, in a terminal window of your
+desktop:
+
+```
+$ bundle data notes -- grep -ri dentist ~/app-data/notes
+$ bundle data notes -- cp -r ~/app-data/notes ~/documents/notes-copy
+```
+
+A card shows the whole command and asks whether it may. The command runs
+once you say yes, and finds the data at `~/app-data/notes`, to read only.
+With `--change` before the `--` it may change the data, and the card says
+so; with `--snapshot NAME` it reads the data as a snapshot has it. Each run
+asks, and only that command has the data, not the program that asked for
+it. A script or an AI client that runs `bundle data` has you asked in the
+same way, and the card says which program it is. So read the command
+before you say yes: a script that it names does whatever is in that file.
+
+Some apps show or change what they keep when they are run with arguments,
+as one with an export command does. When a program runs such an app with
+arguments, a card asks you first, once for each program. The line you type
+yourself asks nothing.
+
+No card shows over SSH, at a text console or in a scheduled job, so there
+both are refused. An administrator looks at the data with `elevate`, and
+brings back an older state of it from a snapshot:
+
+```
+$ elevate ls -l --app /users/.app-data/$(id -u)
+$ elevate snap restore --from 2026-11-11-0300 --beside "Nov 11" /users/.app-data/$(id -u)/notes
+```
+
+It is in the same filesystem as the homes, so snapshots and backups of
+`/users` hold it. Snapshots and backups made before the data was moved out
+of your home hold it there, open to your own programs, until they are
+pruned.
+
+Two things are not covered. Any program of yours may start an app and read
+what it writes, so a command that prints what it keeps prints it for all of
+them. And a command that runs with your own access, or a program you run
+with `linux run`, keeps its settings in your home, as any program of yours
+does.
 
 ## Updates
 

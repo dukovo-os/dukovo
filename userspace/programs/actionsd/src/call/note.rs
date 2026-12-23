@@ -275,7 +275,7 @@ impl Calls {
                 (client(&open.who), format!("{action}: {}", sentence(&shown.says)))
             }
             Held::Link { address, .. } => (client(&open.who), format!("to open {address}")),
-            Held::Marked { wants, .. } => {
+            Held::Marked { wants, address, .. } => {
                 // What the card says of the marks, which may be others since.
                 let kept = match &open.stage {
                     Stage::Card { about, .. } => match &**about {
@@ -289,7 +289,9 @@ impl Calls {
                     format!("{}, which {who} changed", kept.mark.item)
                 });
                 let items: Vec<String> = items.collect();
-                (By::App, format!("{wants:?}: {}", items.join("; ")))
+                let address =
+                    address.as_ref().map_or_default(|address| format!(" {address}, after"));
+                (By::App, format!("{wants:?}:{address} {}", items.join("; ")))
             }
         };
         let app = in_app(&state.catalog, app);

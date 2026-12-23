@@ -29,6 +29,13 @@ path = "userspace/programs/**/commands/*.toml"
 SPDX-FileCopyrightText = "2026 The Dukovo contributors"
 SPDX-License-Identifier = "Apache-2.0 OR MIT"
 
+# The skills an app gives to AI clients: their front matter comes first, and
+# a client is given the text whole.
+[[annotations]]
+path = "userspace/programs/**/skills/*/SKILL.md"
+SPDX-FileCopyrightText = "2026 The Dukovo contributors"
+SPDX-License-Identifier = "Apache-2.0 OR MIT"
+
 # The files `dukui new` writes into a person's own project (section 5 of
 # DukUI's design), byte for byte: a header would be written into every app.
 [[annotations]]

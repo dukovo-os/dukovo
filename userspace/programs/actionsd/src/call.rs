@@ -61,6 +61,8 @@ mod run;
 mod tests;
 mod watch;
 
+pub(crate) use card::{made, name};
+
 use acting::{Acting, Doing};
 use app::Peer;
 
@@ -571,6 +573,13 @@ impl Calls {
         now: Now,
     ) {
         self.app_reached(state, app, link, now);
+        self.settle(state, now);
+    }
+
+    /// The app `app` runs, holds work that came from a client, and asks for
+    /// the service to come to it.
+    pub fn app_wants(&mut self, state: &mut State, app: &AppKey, now: Now) {
+        self.reach_wanting(state, app, now);
         self.settle(state, now);
     }
 

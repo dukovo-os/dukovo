@@ -1,0 +1,7 @@
+format = 1
+prefix = "board"
+owner = "component"
+
+[commands.sort]
+flags = ["view"]
+description = "Sorts the list."

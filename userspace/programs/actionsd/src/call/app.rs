@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! The connections to apps: one is made for the first call that may go to
-//! the app, which is started if it does not run, and ends with the app, or
-//! a while after the last call to one that was started for clients and has
-//! no window.
+//! the app, which is started if it does not run, or because the app itself
+//! asks for it, as it holds work that came from a client. It ends with the
+//! app, or a while after the last there was to do in one that was started
+//! for clients, or asked, and has no window.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -75,6 +76,8 @@ pub(super) struct Peer {
     pub(super) process: Option<u64>,
     /// Whether it was started for a client.
     started: bool,
+    /// Whether it runs and asked for the connection itself.
+    wanted: bool,
     /// When its way is late.
     pub(super) due: Option<Duration>,
     /// Its windows that are not private, the one used last first.
@@ -143,6 +146,7 @@ impl Peer {
             link: None,
             process: None,
             started: false,
+            wanted: false,
             due: None,
             windows: Vec::new(),
             documents: Vec::new(),
@@ -234,6 +238,18 @@ impl Calls {
             }
         }
         self.enter(number, Stage::App, Some(now.tick + REACHED_WITHIN));
+    }
+
+    /// Connects to `app`, which runs and asks for that. One that is
+    /// connected, or will be, has what it asks for, and one that is left
+    /// alone asks again if it still needs to.
+    pub(super) fn reach_wanting(&mut self, state: &mut State, app: &AppKey, now: Now) {
+        if self.apps.contains_key(app) || state.catalog.app(app).is_none() {
+            return;
+        }
+        self.apps.insert(app.clone(), Peer { wanted: true, ..Peer::new() });
+        self.app_due(app, Some(now.tick + REACHED_WITHIN));
+        state.does.push(Does::Reach { app: app.clone() });
     }
 
     /// Those that wait for `app` to be there.
@@ -392,18 +408,23 @@ impl Calls {
                 }
                 self.app_ended(state, app, false, now);
             }
+            // Those that wait for it give it up themselves.
+            Way::Asked | Way::Greets if nobody_waits => {
+                self.stop_app(state, app, "it asked for the service and did not answer it", now);
+            }
             Way::Asked | Way::Starts(_) | Way::Greets => {}
         }
     }
 
-    /// Has each app that was started for clients end in a while once
-    /// nothing is open there, and not end while something is.
+    /// Has each app that was started for clients, or asked for the service,
+    /// end in a while once nothing is open there, and not end while
+    /// something is. One with a window does not end.
     pub(super) fn rest_apps(&mut self, now: Now) {
         let mut found = Vec::new();
         for (app, peer) in &self.apps {
             let all = (app.clone(), 0)..=(app.clone(), Number::MAX);
             let is_kept = peer.way == Way::Up
-                && peer.started
+                && (peer.started || peer.wanted)
                 && peer.windows.is_empty()
                 && self.of_app.range(all).next().is_none();
             if is_kept != peer.kept_for.is_some() {
@@ -414,7 +435,10 @@ impl Calls {
             if is_kept {
                 let Some(peer) = self.apps.get_mut(&app) else { continue };
                 let (client, name) = peer.last_client.clone();
-                self.acting.turn(client, &name, None, Some((Doing::Keeps, app.clone())));
+                // One that asked itself may have had no client's call yet.
+                if client != 0 {
+                    self.acting.turn(client, &name, None, Some((Doing::Keeps, app.clone())));
+                }
                 peer.kept_for = Some((client, name));
                 self.app_due(&app, Some(now.tick + KEPT_FOR));
             } else {
@@ -427,7 +451,7 @@ impl Calls {
     /// `app` is not kept for a client any more.
     fn keep_no_more(&mut self, app: &AppKey) {
         let kept_for = self.apps.get_mut(app).and_then(|peer| peer.kept_for.take());
-        if let Some((client, name)) = kept_for {
+        if let Some((client, name)) = kept_for.filter(|(client, _)| *client != 0) {
             self.acting.turn(client, &name, Some((Doing::Keeps, app.clone())), None);
         }
     }
@@ -449,6 +473,7 @@ impl Calls {
                 }
                 peer.way = Way::Up;
                 peer.windows = first_windows(windows);
+                self.app_due(app, None);
                 self.marks.told(app, marks, &|mark| self.apps.get(app)?.left_by(mark));
                 self.say(state, app, ToApp::Hello { version: version.min(VERSION) });
                 self.say_ended(state, app);

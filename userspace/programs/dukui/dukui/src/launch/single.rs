@@ -10,8 +10,12 @@
 //! `ID.sock` is the socket it listens on; [`file_name`] says what stands
 //! for an ID too long for a socket's path. For an app in a bundle the
 //! folder is in the sandbox's own `/tmp`, where no other app reaches it,
-//! and in any case the app takes requests only of its own user and of the
-//! system's services; the kernel names who asks.
+//! and in any case the app takes requests only of its own user; the kernel
+//! names who asks.
+//!
+//! The service that AI clients use the app through, actionsd(8), comes to
+//! the same socket: bundled(8) brings its connection as root, and that is
+//! how the app tells it from a launch. `actions/link.rs` speaks with it.
 //!
 //! A launch tries both in turn until one answers. It gets the lock, and is
 //! the app; or it connects, sends its request and waits for the word that
@@ -92,9 +96,34 @@ pub(crate) struct Serving {
     _lock: File,
 }
 
-/// The requests the UI thread has yet to take, and what wakes it.
+/// What came to the socket and the UI thread has yet to take, and what
+/// wakes it.
 #[derive(Debug, Default)]
-struct Inbox(Mutex<(Vec<HandedOver>, Option<Waker>)>);
+struct Inbox(Mutex<Came>);
+
+#[derive(Debug, Default)]
+struct Came {
+    launches: Vec<HandedOver>,
+    /// The connection of the service that AI clients use the app through,
+    /// the last one it made.
+    service: Option<UnixStream>,
+    waker: Option<Waker>,
+}
+
+/// Whose a connection to the app's socket is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Whose {
+    /// Another launch of the app.
+    Launch,
+    /// The service's, actionsd(8), which bundled(8) brings as root.
+    Service,
+}
+
+/// A connection, once it is known whose it is.
+enum Heard {
+    Launch(HandedOver),
+    Service(UnixStream),
+}
 
 /// The request of a launch, which waits for the word that it was taken.
 #[derive(Debug)]
@@ -113,7 +142,7 @@ impl HandedOver {
 }
 
 impl Inbox {
-    fn locked(&self) -> MutexGuard<'_, (Vec<HandedOver>, Option<Waker>)> {
+    fn locked(&self) -> MutexGuard<'_, Came> {
         // Every change under the lock leaves it whole.
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -124,12 +153,18 @@ impl Serving {
     /// before too.
     pub(crate) fn wake_with(&self, waker: Waker) {
         waker.wake();
-        self.inbox.locked().1 = Some(waker);
+        self.inbox.locked().waker = Some(waker);
     }
 
     /// The requests that came since the last call, in order.
     pub(crate) fn take(&self) -> Vec<HandedOver> {
-        std::mem::take(&mut self.inbox.locked().0)
+        std::mem::take(&mut self.inbox.locked().launches)
+    }
+
+    /// The service's connection, if it made one since the last call: it
+    /// takes the place of any before it.
+    pub(crate) fn take_service(&self) -> Option<UnixStream> {
+        self.inbox.locked().service.take()
     }
 }
 
@@ -274,6 +309,9 @@ fn written<'a>(request: &Request, handles: &'a [Option<Arc<File>>]) -> (Vec<u8>,
     for link in &request.opened.links {
         field(b"L", link.as_str().as_bytes());
     }
+    if request.quiet {
+        field(b"Q", b"");
+    }
     field(b"", ENDS);
     (bytes, sent)
 }
@@ -297,6 +335,7 @@ fn read(bytes: &[u8], descriptors: Vec<OwnedFd>) -> Option<Request> {
             b'H' => files.push(FileRef::passed(path(), File::from(descriptors.next()?))),
             b'F' => files.push(FileRef::chosen(path())),
             b'L' => links.push(text()?.parse().ok()?),
+            b'Q' if value.is_empty() => request.quiet = true,
             _ => return None,
         }
     }
@@ -318,10 +357,13 @@ fn serve(socket: PathBuf, held: File) -> io::Result<Serving> {
     thread::Builder::new().name("launches".into()).spawn(move || {
         for launch in listener.incoming() {
             match launch.and_then(received) {
-                Ok(handed) => {
-                    let mut inbox = to.locked();
-                    inbox.0.push(handed);
-                    if let Some(waker) = &inbox.1 {
+                Ok(heard) => {
+                    let mut came = to.locked();
+                    match heard {
+                        Heard::Launch(handed) => came.launches.push(handed),
+                        Heard::Service(stream) => came.service = Some(stream),
+                    }
+                    if let Some(waker) = &came.waker {
                         waker.wake();
                     }
                 }
@@ -336,18 +378,27 @@ fn serve(socket: PathBuf, held: File) -> io::Result<Serving> {
     Ok(Serving { inbox, socket, _lock: held })
 }
 
-/// Whether a program of user `from` may ask something of the app, which
-/// `own` runs: the person's own programs, and the system's.
-pub(super) fn may_ask(from: u32, own: u32) -> bool {
-    from == own || from == 0
+/// Whose the connection of a program of user `from` is to the app, which
+/// `own` runs: the person's own programs launch it, and the system's one
+/// that reaches it brings the service. None when it is neither's.
+pub(super) fn who(from: u32, own: u32) -> Option<Whose> {
+    if from == own {
+        return Some(Whose::Launch);
+    }
+    (from == 0).then_some(Whose::Service)
+}
+
+/// Finds out whose `stream` is, and reads the request of a launch.
+fn received(stream: UnixStream) -> io::Result<Heard> {
+    match who(peer_user(&stream)?, sysapi::process::euid()) {
+        Some(Whose::Launch) => request_of(stream).map(Heard::Launch),
+        Some(Whose::Service) => Ok(Heard::Service(stream)),
+        None => Err(io::Error::new(ErrorKind::InvalidData, "another user's program sent it")),
+    }
 }
 
 /// Reads the request of `launch`.
-fn received(launch: UnixStream) -> io::Result<HandedOver> {
-    let refused = |why: &str| Err(io::Error::new(ErrorKind::InvalidData, why.to_owned()));
-    if !may_ask(peer_user(&launch)?, sysapi::process::euid()) {
-        return refused("another user's program sent it");
-    }
+fn request_of(launch: UnixStream) -> io::Result<HandedOver> {
     let mut from_launch = Deadline::new(&launch, REQUEST_WITHIN)?;
     let (mut bytes, mut descriptors) = (vec![0; 64 << 10], Vec::new());
     let came = from_launch.receive_with_fds(&mut bytes, &mut descriptors, FDS_MAX)?;
@@ -355,6 +406,9 @@ fn received(launch: UnixStream) -> io::Result<HandedOver> {
     from_launch.take(REQUEST_MOST).read_to_end(&mut bytes)?;
     match read(&bytes, descriptors) {
         Some(request) => Ok(HandedOver { request, launch }),
-        None => refused("it is not one this version knows"),
+        None => {
+            let why = "it is not one this version knows";
+            Err(io::Error::new(ErrorKind::InvalidData, why))
+        }
     }
 }

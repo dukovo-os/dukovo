@@ -54,7 +54,6 @@
 
 mod access;
 mod actions;
-mod ai_app;
 mod apps;
 mod cost;
 mod keys;
@@ -510,8 +509,6 @@ fn main() -> ExitCode {
         ["notes"] => return quietly(actions::app(false)),
         ["notes", "propose"] => return quietly(actions::app(true)),
         ["relays", file] => return quietly(actions::relays(Path::new(file))),
-        ["ai-app"] => return quietly(ai_app::run()),
-        ["mcp", "manifest", file] => return quietly(ai_app::write_manifest(Path::new(file))),
         ["mcp", ref script @ ..] => return quietly(mcp_client::run(script)),
         ["steps"] => steps(false),
         ["steps", "pointer-drawn"] => steps(true),

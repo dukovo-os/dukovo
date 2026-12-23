@@ -4,7 +4,7 @@
 //! The cards apps ask for.
 
 use consent::Wants as Uses;
-use dukui_actions_protocol::{By as MarkBy, Client};
+use dukui_actions_protocol::{By as MarkBy, Client, Digest};
 
 use super::apps::mark;
 use super::*;
@@ -35,7 +35,7 @@ fn opens(client: ClientNumber, call: CallNumber, address: &str) -> Held {
 }
 
 fn uses(wants: Uses, marks: &[u64]) -> Held {
-    Held::Marked { wants, marks: marks.to_vec() }
+    Held::Marked { wants, address: None, marks: marks.to_vec() }
 }
 
 fn yes(says: &Shown) -> ToldApp {
@@ -287,7 +287,8 @@ fn work_that_met_a_mark_names_the_item_the_client_and_the_command() {
         through: "note.export".into(),
         ago: 120,
     };
-    let asks = consent::Marked { app, wants: Uses::Send, items: vec![item], always: true };
+    let asks =
+        consent::Marked { app, wants: Uses::Send, address: None, items: vec![item], always: true };
     assert_eq!(shows.asks, consent::Asks::Marked(asks));
     world.answer(*card, Answer::Allowed);
     let to =
@@ -356,6 +357,31 @@ fn always_is_offered_only_for_what_sends_and_only_for_clients_that_are_known() {
         assert_eq!(world.cards().len(), usize::from(!offered), "{wants:?} {marks:?}");
         world.app_says(link, FromApp::Withdraw { ask: ask + 90 });
     }
+}
+
+#[test]
+fn a_card_about_a_marked_address_shows_it_and_the_yes_is_to_it() {
+    let (mut world, _, link) = marked_by_client("mark-address");
+    let opens = |address: Option<&str>| {
+        let address = address.map(str::to_owned);
+        Held::Marked { wants: Uses::Open, address, marks: vec![1] }
+    };
+    let address = "https://example.org/?q=what+it+read";
+    world.app_asks(link, 1, opens(Some(address)));
+    let (card, asks) = world.card();
+    let consent::Asks::Marked(marked) = asks else { panic!("{asks:?}") };
+    assert_eq!(marked.address.as_deref(), Some(address));
+    assert!(!marked.always, "each address is seen before it opens");
+    world.answer(card, Answer::Allowed);
+    let to = Digest::of_marks(Some(address), [(1, "Draft 1")]);
+    assert_eq!(world.app_is_answered(link), [(1, ToldApp::Yes { to })]);
+    let (_, asked, _) = world.cards_logged().pop().unwrap();
+    assert_eq!(asked, format!("Open: {address}, after Draft 1, which {NAME} changed"));
+    // A card that cannot show where it leads is none.
+    world.app_asks(link, 2, opens(None));
+    assert!(world.cards().is_empty());
+    let answered = world.app_is_answered(link);
+    assert!(matches!(&answered[..], [(2, ToldApp::No { .. })]), "{answered:?}");
 }
 
 #[test]

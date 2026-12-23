@@ -6,7 +6,8 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 # 0442. ls names each file's app and marks subvolumes
 
 - Status: Accepted; its folders are named by the app's name since [0930](0930-an-app-s-folders-are-named-by-the-last-part-of-its-id-bound-to-it-for-good-on-the-machine.md); an app's
-  temporary files are in `/system/live/bundled/tmp/NUMBER/NAME` since [1098](1098-authd-starts-every-app-and-every-terminal-of-a-session.md)
+  temporary files are in `/system/live/bundled/tmp/NUMBER/NAME` since [1098](1098-authd-starts-every-app-and-every-terminal-of-a-session.md); what an
+  app keeps is in `/users/.app-data/NUMBER/NAME` since [1099](1099-app-data-leaves-the-home-and-bundled-hands-it-to-each-app.md)
 - Date: 2026-11-09
 
 ## Context

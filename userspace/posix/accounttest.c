@@ -214,7 +214,6 @@ static void files(void) {
 	OWNED("/users/alice", 0700, ALICE);
 	OWNED("/users/alice/documents", 0755, ALICE);
 	OWNED("/users/alice/applications", 0755, ALICE);
-	OWNED("/users/alice/app-data", 0700, ALICE);
 	OWNED("/users/bob", 0700, BOB);
 }
 

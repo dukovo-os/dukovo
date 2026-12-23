@@ -45,7 +45,7 @@ use std::fmt::Write as _;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::Shutdown;
-use std::os::fd::{AsFd, AsRawFd};
+use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -77,6 +77,7 @@ use crate::bundles::registry::{
 };
 use crate::bundles::services::{self, Record};
 use crate::bundles::sheet::{self, Facts};
+use crate::bundles::snapshots::Copying;
 use crate::bundles::{
     MANIFEST, confine, documents, names, rollover, signed, sizes, snapshots, sums, tonight,
 };
@@ -85,15 +86,12 @@ use crate::{proc, signin, sys};
 use sysapi::poll::{self, PollFd};
 use sysapi::signal;
 
-mod runs;
-
-use self::runs::{Account, Watcher};
-
 /// Where bundles for everyone are.
 pub const EVERYONE: &str = "/applications";
 /// A person's bundles' folder, in their home.
 pub const APPLICATIONS: &str = "applications";
-/// A person's apps' data folder, in their home.
+/// The folder in a home that each app finds its data in, in the view it
+/// has, and that people's apps' data was in before (ADR 1099).
 pub const APP_DATA: &str = "app-data";
 /// The folder of a place that holds a link by each command of its
 /// bundles, which a session's PATH names.
@@ -101,6 +99,13 @@ pub const COMMANDS: &str = "commands";
 /// Where each command's link leads: bundle(1), which runs the command of
 /// that name (ADR 0225).
 pub const LAUNCHER: &str = "/system/commands/bundle";
+
+/// The file in a [`COMMANDS`] folder that lists the commands of the apps
+/// whose arguments reach their data, a name a line: nukesh(1) tells
+/// actionsd(8) of a line the person typed with one of these, so that they
+/// are not asked about it, and of no other app's. It is not there when
+/// there are none, and it decides nothing else.
+pub const REACHING: &str = ".arguments-reach-data";
 
 /// The folder in a place's applications folder that holds the add-ons
 /// of each line, by its full ID (ADR 0388).
@@ -130,6 +135,15 @@ const HISTORY_SHOWN: usize = 200;
 macro_rules! audit {
     ($($arg:tt)*) => { println!("<86>bundled: {}", format_args!($($arg)*)) };
 }
+
+// After `audit`, which app_data says its moves with.
+mod app_data;
+mod asks;
+mod runs;
+
+use self::app_data::{Store, Tree};
+use self::asks::Asks;
+use self::runs::{Account, Watcher};
 
 /// Makes `fd`'s file root's, with `mode`.
 fn set_root(fd: impl AsFd, mode: libc::mode_t) -> io::Result<()> {
@@ -191,6 +205,10 @@ struct Shared {
     sheet: Kept,
     /// Whether apps' new folders are made by their names (ADR 0930).
     in_force: bool,
+    /// Where people's apps' data is (ADR 1099).
+    data: Store,
+    /// The runs that wait for the person's answer before they reach it.
+    asks: Asks,
 }
 
 /// The one download bundled keeps beyond the install it was fetched for:
@@ -1425,6 +1443,22 @@ fn stop_services(names: &[String], time: Duration) -> Option<String> {
     }
 }
 
+/// Brings the data of the account `account` of a bundle's services, its
+/// folder in `data`, to `version`, which is about to run (ADR 0386):
+/// what is to be said of it, if anything. bundled copies it as root, and
+/// each copy keeps the owners of what it is of.
+fn carry_service_data(data: &Path, account: &str, version: &str) -> Result<Option<String>, String> {
+    let shown = data.display().to_string();
+    let data = fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(data)
+        .and_then(|()| Dir::open(&shown))
+        .map_err(|e| format!("{shown}: {e}"))?;
+    let copy = snapshots::copier(&data, account, Copying { owners: true });
+    snapshots::carry(&data, account, version, SystemTime::now(), &copy)
+}
+
 /// Writes the files of `manifest`'s services, installed for everyone in
 /// its folder `at`, in place of those of `old`, the version it replaced,
 /// if any (ADR 0385, 0386): takes away the services `old` ran that it
@@ -1470,7 +1504,7 @@ fn run_services(
     }
     let data = Path::new(services::DATA).join(id);
     for account in services::accounts(manifest) {
-        match snapshots::carry_owned(&data, &account, &manifest.version.0, SystemTime::now()) {
+        match carry_service_data(&data, &account, &manifest.version.0) {
             Ok(None) => {}
             Ok(Some(done)) => {
                 let _ = write!(said, "; the data of its account {done}");
@@ -1801,15 +1835,17 @@ fn commands_in_reach(registry: &Registry, place: Place, id: &str) -> Vec<(String
     commands
 }
 
-/// The commands of the bundles installed in `place`, and each command
+/// The commands of the bundles installed in `place` that `of` is true for
+/// by their manifests, and each command
 /// of a line a second time as `NAME-LINE`, which runs that line (ADR
 /// 0387). A stopped one's stay, to say why it does not run (ADR 0593).
-fn commands_of(registry: &Registry, place: Place) -> Vec<String> {
+fn commands_of(registry: &Registry, place: Place, of: impl Fn(&Manifest) -> bool) -> Vec<String> {
     let mut commands: Vec<String> = registry
         .installed
         .iter()
         .filter(|i| i.place == place)
         .filter_map(|i| installed_manifest(registry, i.place, &i.id).ok())
+        .filter(of)
         .flat_map(|m| {
             let line = m.line.map(|l| l.0);
             m.commands.into_iter().flat_map(move |c| {
@@ -1825,9 +1861,9 @@ fn commands_of(registry: &Registry, place: Place) -> Vec<String> {
 }
 
 /// Makes the `commands` folder of `place` hold a link to [`LAUNCHER`] by
-/// each command of its bundles, and nothing else: root's, mode 0755, made
-/// if it is not there. A `commands` there that is not a folder of root's
-/// is not bundled's, and bundled links nothing in it.
+/// each command of its bundles, the list [`REACHING`], and nothing else:
+/// root's, mode 0755, made if it is not there. A `commands` there that is
+/// not a folder of root's is not bundled's, and bundled links nothing in it.
 fn link_commands(registry: &Registry, place: Place) -> Result<(), String> {
     let (places, path) = open_place(place)?;
     let folder = format!("{path}/{COMMANDS}");
@@ -1845,7 +1881,9 @@ fn link_commands(registry: &Registry, place: Place) -> Result<(), String> {
     if st.st_uid != 0 {
         return Err(format!("{folder} changed as it was opened"));
     }
-    let mut wanted = commands_of(registry, place);
+    let reaching = commands_of(registry, place, |manifest| manifest.arguments_reach_data);
+    list_reaching(&links, &reaching).map_err(|e| format!("{folder}/{REACHING}: {e}"))?;
+    let mut wanted = commands_of(registry, place, |_| true);
     let system = Dir::open(SYSTEM_COMMANDS).and_then(|d| d.names()).unwrap_or_default();
     wanted.extend(
         add_on_commands(registry, place)
@@ -1857,7 +1895,8 @@ fn link_commands(registry: &Registry, place: Place) -> Result<(), String> {
     wanted.dedup();
     for name in links.names().map_err(|e| format!("{folder}: {e}"))? {
         let target = links.read_link(&name).map_err(|e| format!("{folder}/{name}: {e}"))?;
-        let keep = wanted.contains(&name) && target.as_deref() == Some(LAUNCHER);
+        let keep =
+            wanted.contains(&name) && target.as_ref().is_some_and(|target| target == LAUNCHER);
         if target.is_some() && !keep {
             links.unlink(&name).map_err(|e| format!("{folder}/{name}: {e}"))?;
         }
@@ -1868,6 +1907,31 @@ fn link_commands(registry: &Registry, place: Place) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Has the [`COMMANDS`] folder `links` list `names` in [`REACHING`], whole
+/// or as before.
+fn list_reaching(links: &Dir, names: &[String]) -> io::Result<()> {
+    if names.is_empty() {
+        return match links.unlink(REACHING) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            removed => removed,
+        };
+    }
+    let new = format!("{REACHING}.new");
+    // One that a stop left behind is not written on.
+    match links.unlink(&new) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    let mut file = File::from(links.create_new(&new, 0o644)?);
+    for name in names {
+        writeln!(file, "{name}")?;
+    }
+    // Whatever mask bundled runs with, a person's shell reads it.
+    sysapi::fs::set_mode(&file, 0o644)?;
+    file.sync_all()?;
+    links.rename(&new, REACHING)
 }
 
 /// Whose add-ons `asker`'s are: an administrator's are everyone's (ADR
@@ -2305,19 +2369,21 @@ fn folders(
     ids: &[String],
 ) -> Result<String, String> {
     let registry = shared.lock();
-    let places = [Place::User(asker), Place::Everyone];
     let mut named = 0;
-    for id in ids {
-        let known = places.iter().any(|place| registry.bound(*place, id).is_some());
-        if known && registry.name_of(base_id(id)).is_some() {
-            let name = new_name(shared, &registry, id);
-            connection
-                .send(&Answer::Folder { id: id.clone(), name })
-                .map_err(|e| format!("{e}"))?;
-            named += 1;
-        }
+    for id in ids.iter().filter(|id| is_named(&registry, asker, id)) {
+        let name = new_name(shared, &registry, id);
+        connection.send(&Answer::Folder { id: id.clone(), name }).map_err(|e| format!("{e}"))?;
+        named += 1;
     }
     Ok(format!("{named} folders"))
+}
+
+/// Whether the app `id` is installed for the account `uid` or for everyone,
+/// or was, and has a name.
+fn is_named(registry: &Registry, uid: u32, id: &str) -> bool {
+    let places = [Place::User(uid), Place::Everyone];
+    places.iter().any(|place| registry.bound(*place, id).is_some())
+        && registry.name_of(base_id(id)).is_some()
 }
 
 /// Sends what `asker` said of app `id`'s permissions, signed by `key`.
@@ -2340,6 +2406,13 @@ fn send_grants(
 /// 0930).
 fn new_name(shared: &Shared, registry: &Registry, id: &str) -> String {
     if shared.in_force { registry.folder_of(id) } else { id.into() }
+}
+
+/// The name of the data folder of the app of the full ID `id`, of the
+/// account `uid`: its folder name wherever data is out of the homes, else
+/// as [`new_name`] gives it.
+fn data_name(shared: &Shared, registry: &Registry, uid: u32, id: &str) -> String {
+    if shared.data.is_out(uid) { registry.folder_of(id) } else { new_name(shared, registry, id) }
 }
 
 /// The folder of the bundle `id` installed in `place`: the path of the
@@ -2494,7 +2567,11 @@ fn info(
         let registry = shared.lock();
         let (path, entry) = bundle_folder(&registry, installed.place, id)?;
         let manifest = installed_manifest(&registry, installed.place, id)?;
-        (format!("{path}/{entry}"), manifest, new_name(shared, &registry, id))
+        let name = match installed.place {
+            Place::Everyone => new_name(shared, &registry, id),
+            Place::User(uid) => data_name(shared, &registry, uid, id),
+        };
+        (format!("{path}/{entry}"), manifest, name)
     };
     let list =
         fs::read_to_string(format!("{folder}/{}", sums::LIST)).map_err(|e| format!("{e}"))?;
@@ -2517,11 +2594,11 @@ fn info(
         all_flaws: true,
     };
     let data = match installed.place {
-        Place::Everyone => format!("each person's {APP_DATA}/{name}"),
+        Place::Everyone => shared.data.of_each(&name),
         Place::User(_) => account(asker).map_or_else(
             |_| format!("{APP_DATA}/{name}"),
             |u| {
-                let app_data = format!("{}/{APP_DATA}", u.home.trim_end_matches('/'));
+                let app_data = shared.data.path(&u);
                 format!("{app_data}/{}", names::entry_at(&app_data, id, &name))
             },
         ),
@@ -2532,7 +2609,12 @@ fn info(
         let withdrawn = withdrawn_by(&registry, installed.place, id, &installed.version);
         (kept, registry.held(installed.place, id).is_some(), withdrawn)
     };
-    let data_size = data_size_of(installed.place, &installed.id);
+    let data_size = match installed.place {
+        Place::Everyone => data_size_of(&installed.id),
+        // No program of theirs sees it, so it is measured as they ask.
+        Place::User(uid) if shared.data.is_out(uid) => sizes::asked(Path::new(&data), now() * 1000),
+        Place::User(_) => None,
+    };
     if json {
         let said = shared.grants().of(asker, id, &installed.key);
         let started = started_services(&manifest, installed.place);
@@ -2678,21 +2760,11 @@ fn remove(
     let mut purged = false;
     if purge && let Place::User(uid) = place {
         let user = account(uid)?;
-        let folder = format!("{}/{APP_DATA}", user.home.trim_end_matches('/'));
-        let dir = Dir::open(&folder).map_err(|e| format!("{folder}: {e}"))?;
-        if dir.stat().is_ok_and(|st| st.st_uid == uid) {
-            let at = names::entry(&dir, id, &named).map_err(|e| format!("{folder}: {e}"))?;
-            dir.remove_tree(&at, 0).map_err(|e| format!("{folder}/{at}: {e}"))?;
-            // And the copies of its data each version left.
-            if let Ok(copies) = dir.dir_at(crate::bundles::snapshots::SNAPSHOTS)
-                && copies.stat().is_ok_and(|st| st.st_uid == uid)
-                && let Ok(at) = names::entry(&copies, id, &named)
-            {
-                let _ = copies.remove_tree(&at, 0);
-            }
-            data = format!(", and its data in {folder}/{at}");
-            purged = true;
+        let gone = shared.data.purge(&user, (id, &named))?;
+        if !gone.is_empty() {
+            data = format!(", and its data in {}", gone.join(" and "));
         }
+        purged = true;
         // Its own /tmp, which nothing of theirs but the app reaches.
         if let Ok(tmps) = Dir::open(&format!("{}/{uid}", signin::APPS_TMP)) {
             let _ = tmps.remove_tree(&named, 0);
@@ -2745,11 +2817,21 @@ const SET_ASIDE_NAMES: u32 = 1000;
 fn make_private(parent: &Dir, name: &str) -> io::Result<Dir> {
     parent.make(name, 0o700)?;
     let dir = parent.dir_at(name)?;
-    let owner = parent.stat()?;
-    std::os::unix::fs::fchown(&dir, Some(owner.st_uid), Some(owner.st_gid))?;
-    // The mask may have taken bits off the mode made.
-    sysapi::fs::set_mode(&dir, 0o700)?;
+    give_away(&dir, &parent.stat()?).map_err(|e| io::Error::other(format!("{name}: {e}")))?;
     Ok(dir)
+}
+
+/// Gives `dir`, a folder bundled just made in the one `parent` is of, to
+/// that one's owner alone. In a person's home a program of theirs may have
+/// put another's folder at its name since: only an empty one of bundled's
+/// own is given away.
+fn give_away(dir: &Dir, parent: &libc::stat) -> io::Result<()> {
+    if dir.stat()?.st_uid != sysapi::process::euid() || !dir.entries()?.is_empty() {
+        return Err(io::Error::other("changed as it was made"));
+    }
+    std::os::unix::fs::fchown(dir, Some(parent.st_uid), Some(parent.st_gid))?;
+    // The mask may have taken bits off the mode made.
+    sysapi::fs::set_mode(dir, 0o700)
 }
 
 /// The folder `name` beneath `parent`, made if it is not there, and never
@@ -2765,6 +2847,29 @@ fn private_folder(parent: &Dir, name: &str) -> io::Result<Dir> {
 /// `base` for the first try at a name, then `base-2`, `base-3`, ….
 fn numbered(base: &str, number: u32) -> String {
     if number == 1 { base.to_string() } else { format!("{base}-{number}") }
+}
+
+/// What is set aside of the folder `folder` at `when` is called: the
+/// folder's name and the day.
+fn aside_name(folder: &str, when: u64) -> String {
+    let day = util::time_text(i64::try_from(when).unwrap_or(i64::MAX), "%Y-%m-%d", true);
+    format!("{folder}-{day}")
+}
+
+/// Makes the folder `base`, or `base-2`, … in `aside`, a folder of what was
+/// set aside: its name, and the folder.
+fn new_aside(aside: &Dir, base: &str) -> io::Result<(String, Dir)> {
+    let mut number = 1;
+    loop {
+        let name = numbered(base, number);
+        match make_private(aside, &name) {
+            Ok(folder) => return Ok((name, folder)),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists && number < SET_ASIDE_NAMES => {
+                number += 1;
+            }
+            Err(e) => return Err(e),
+        }
+    }
 }
 
 /// Moves the data and the version copies of `id` in `app_data`, which is
@@ -2796,18 +2901,7 @@ fn set_aside_app_data(
     if !has_data && !has_copies {
         return Ok(None);
     }
-    let aside = private_folder(app_data, SET_ASIDE)?;
-    let mut number = 1;
-    let (name, aside_folder) = loop {
-        let name = numbered(base, number);
-        match make_private(&aside, &name) {
-            Ok(folder) => break (name, folder),
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists && number < SET_ASIDE_NAMES => {
-                number += 1;
-            }
-            Err(e) => return Err(e),
-        }
-    };
+    let (name, aside_folder) = new_aside(&private_folder(app_data, SET_ASIDE)?, base)?;
     if has_data {
         app_data.move_to(&data_at, &aside_folder, "data")?;
     }
@@ -2817,18 +2911,21 @@ fn set_aside_app_data(
     Ok(Some(name))
 }
 
-/// Sets `id`'s data aside in the home of `user`, by its ID or its folder
-/// name, as [`set_aside_app_data`] does: the folder it went to, as a path,
-/// if it had any there.
-fn set_aside_in_home(
+/// Sets `id`'s data of `user`'s aside, by its ID or its folder name, as
+/// [`set_aside_app_data`] does: the folder it went to, as a path, if they
+/// had any.
+fn set_aside_of(
+    store: &Store,
     user: &accounts::User,
     named: (&str, &str),
     base: &str,
 ) -> Result<Option<String>, String> {
-    let Some((app_data, folder)) = open_app_data(user)? else { return Ok(None) };
-    let name = set_aside_app_data(&app_data, user.uid, named, base)
-        .map_err(|e| format!("{folder}/{}: {e}", named.1))?;
-    Ok(name.map(|name| format!("{folder}/{SET_ASIDE}/{name}")))
+    let moved = store.with(user, named, |place| {
+        let name = set_aside_app_data(&place.dir, place.owner, named, base)
+            .map_err(|e| format!("{}/{}: {e}", place.path, named.1))?;
+        Ok(name.map(|name| format!("{}/{SET_ASIDE}/{name}", place.path)))
+    })?;
+    Ok(moved.flatten())
 }
 
 /// Opens the `app-data` folder in the home of `user`, and gives its path;
@@ -2869,10 +2966,11 @@ fn set_aside_service_data(data: &Dir, id: &str, base: &str) -> io::Result<Option
 }
 
 /// Sets aside what the old publisher's app `id` left in `place`, when a
-/// catalog takes its ID (ADR 0592): for a person, their `app-data/FOLDER`
-/// and its copies, each by its ID or its folder name `folder` (ADR 0930),
-/// moved to `app-data/.set-aside/FOLDER-DAY/` as `data` and `snapshots`;
-/// for everyone, the same in each home, and the services'
+/// catalog takes its ID (ADR 0592): for a person, its data in the folder
+/// of their apps' data in `store` and the copies of it, each by its ID or
+/// its folder name `folder` (ADR 0930), moved to `.set-aside/FOLDER-DAY/`
+/// there as `data` and `snapshots`; for everyone, the same for each person,
+/// and the services'
 /// `/shared/services/ID`, moved to `/shared/services/.set-aside/ID-DAY`.
 /// `DAY` is the date of `when`, and a name already there gets `-2`, `-3`.
 /// Everything is renamed beneath descriptors of its folders, never through
@@ -2882,19 +2980,23 @@ fn set_aside_service_data(data: &Dir, id: &str, base: &str) -> io::Result<Option
 ///
 /// A folder it cannot open or a rename that fails stops it; what it moved
 /// before stays where it went.
-fn set_aside(place: Place, (id, folder): (&str, &str), when: u64) -> Result<Vec<String>, String> {
-    let day = util::time_text(i64::try_from(when).unwrap_or(i64::MAX), "%Y-%m-%d", true);
-    let base = format!("{folder}-{day}");
+fn set_aside(
+    store: &Store,
+    place: Place,
+    (id, folder): (&str, &str),
+    when: u64,
+) -> Result<Vec<String>, String> {
+    let base = aside_name(folder, when);
     let mut moved = Vec::new();
     match place {
         Place::User(uid) => {
-            moved.extend(set_aside_in_home(&account(uid)?, (id, folder), &base)?);
+            moved.extend(set_aside_of(store, &account(uid)?, (id, folder), &base)?);
         }
         Place::Everyone => {
             let text = fs::read_to_string(accounts::PASSWD)
                 .map_err(|e| format!("{}: {e}", accounts::PASSWD))?;
             for user in accounts::users(&text).entries() {
-                moved.extend(set_aside_in_home(user, (id, folder), &base)?);
+                moved.extend(set_aside_of(store, user, (id, folder), &base)?);
             }
             let data = match Dir::open(services::DATA) {
                 Ok(dir) => Some(dir),
@@ -2902,7 +3004,7 @@ fn set_aside(place: Place, (id, folder): (&str, &str), when: u64) -> Result<Vec<
                 Err(e) => return Err(format!("{}: {e}", services::DATA)),
             };
             if let Some(data) = data
-                && let Some(name) = set_aside_service_data(&data, id, &format!("{id}-{day}"))
+                && let Some(name) = set_aside_service_data(&data, id, &aside_name(id, when))
                     .map_err(|e| format!("{}/{id}: {e}", services::DATA))?
             {
                 moved.push(format!("{}/{SET_ASIDE}/{name}", services::DATA));
@@ -2948,7 +3050,7 @@ fn take_over(
     let mut aside = Vec::new();
     for old in &ids {
         let folder = shared.lock().folder_of(old);
-        aside.extend(set_aside(place, (old, &folder), when)?);
+        aside.extend(set_aside(&shared.data, place, (old, &folder), when)?);
     }
     Ok(aside)
 }
@@ -2992,7 +3094,7 @@ fn carry_over(
     if let Err(why) = move_grants(shared, place, &kept, (old, new)) {
         let _ = write!(said, "; its grants are not moved to {new}: {why}");
     }
-    match move_data(place, &kept, ((old, &old_folder), (new, &new_folder))) {
+    match move_data(shared, place, &kept, ((old, &old_folder), (new, &new_folder))) {
         Ok(stays) if stays.is_empty() => {}
         Ok(stays) => {
             let _ = write!(
@@ -3035,6 +3137,7 @@ fn move_grants(
 /// those of the people `kept` says still have `old`. The paths of the
 /// data that stays where it is, because `new` has data there already.
 fn move_data(
+    shared: &Shared,
     place: Place,
     kept: &[Place],
     (old, new): ((&str, &str), (&str, &str)),
@@ -3049,12 +3152,14 @@ fn move_data(
     };
     let mut stays = Vec::new();
     for user in people.iter().filter(|user| !still_has(kept, user.uid)) {
-        let Some((app_data, folder)) = open_app_data(user)? else { continue };
-        let left = rename_app_data(&app_data, user.uid, (old, new))
-            .map_err(|e| format!("{folder}/{}: {e}", old.1))?;
-        if let Some(left) = left {
-            stays.push(format!("{folder}/{left}"));
-        }
+        let name = data_name(shared, &shared.lock(), user.uid, new.0);
+        let left = shared.data.with(user, old, |place| {
+            let new = (new.0, name.as_str());
+            let left = rename_app_data(&place.dir, place.owner, (old, new))
+                .map_err(|e| format!("{}/{}: {e}", place.path, old.1))?;
+            Ok(left.map(|left| format!("{}/{left}", place.path)))
+        })?;
+        stays.extend(left.flatten());
     }
     Ok(stays)
 }
@@ -4729,9 +4834,10 @@ fn data_requests(shared: &Shared) -> (Vec<sizes::Request>, Vec<String>) {
     (requests, ids)
 }
 
-/// Measures what the data of each app installed for everyone takes, in a
-/// process of its own at idle priority, and keeps it in `sizes.json`. A
-/// person's own apps are never walked: their data is in their home.
+/// Measures what the data of the services of each app installed for
+/// everyone takes, in a process of its own at idle priority, and keeps it
+/// in `sizes.json`. A person's data is walked as they ask of an app of
+/// theirs ([`sizes::asked`]).
 fn measure_data(shared: &Shared) {
     let (requests, installed) = data_requests(shared);
     let lines = if requests.is_empty() {
@@ -4758,12 +4864,9 @@ fn measure_data(shared: &Shared) {
     }
 }
 
-/// What the last walk found of the data of app `id`, if it is installed for
-/// everyone and the walk reached it.
-fn data_size_of(place: Place, id: &str) -> Option<sizes::DataSize> {
-    if place != Place::Everyone {
-        return None;
-    }
+/// What the last walk found of the data of the services of app `id`, if it
+/// is installed for everyone and the walk reached it.
+fn data_size_of(id: &str) -> Option<sizes::DataSize> {
     sizes::Sizes::read(&read_state(sizes::FILE).unwrap_or_default()).data_size(id)
 }
 
@@ -5230,7 +5333,7 @@ fn forget(shared: &Shared, asker: u32, id: &str, everyone: bool) -> Result<Strin
     drop(registry);
     let when = now();
     // Set aside before the binding goes, so that a failure leaves both.
-    let aside = set_aside(place, (id, &folder), when)?;
+    let aside = set_aside(&shared.data, place, (id, &folder), when)?;
     let mut registry = shared.lock();
     registry.unbind(place, id);
     save(&registry)?;
@@ -5621,8 +5724,23 @@ fn serve(shared: &Shared, stream: UnixStream, asker: u32) {
             Some(fd) if fds.is_empty() => catalog_add(shared, asker, &name, &url, &File::from(fd)),
             _ => Err("adding a catalog comes with its root, and nothing else".into()),
         },
+        Ok(Request::Started { id, uid, how, by }) => {
+            let run =
+                |tree| runs::started(shared, asker, (uid, &id, how, by), &tree, &connection.stream);
+            match the_tree(&mut fds).and_then(run) {
+                Ok(()) => return,
+                Err(why) => Err(why),
+            }
+        }
+        Ok(Request::Lend { id, uid, by }) => {
+            let run = |tree| runs::lend(shared, asker, (uid, &id, by), &tree, &connection.stream);
+            match the_tree(&mut fds).and_then(run) {
+                Ok(()) => return,
+                Err(why) => Err(why),
+            }
+        }
         Ok(_) if !fds.is_empty() => {
-            Err("only an install request, or adding a catalog, comes with a file".into())
+            Err("only an install request, adding a catalog and a run come with a file".into())
         }
         Ok(Request::Get { id, catalog, everyone, yes, sha256 }) => {
             let ask = (everyone, yes);
@@ -5692,17 +5810,23 @@ fn serve(shared: &Shared, stream: UnixStream, asker: u32) {
             }
             return;
         }
-        Ok(Request::Started { id, uid, how }) => {
-            match runs::started(shared, asker, (uid, &id, how), &connection.stream) {
-                Ok(()) => return,
-                Err(why) => Err(why),
-            }
+        Ok(Request::Home { uid }) if asker == 0 => {
+            // authd waits for no answer.
+            return bring_home(shared, uid);
+        }
+        Ok(Request::Home { .. }) => {
+            Err("only authd, which runs as root, says that a home is there".into())
         }
         Ok(Request::Account { uid }) if asker == 0 => {
             return runs::serve_account(shared, uid, connection.stream, rest);
         }
         Ok(
-            Request::Account { .. } | Request::RunOf { .. } | Request::Reach { .. } | Request::Apps,
+            Request::Account { .. }
+            | Request::RunOf { .. }
+            | Request::Reach { .. }
+            | Request::Apps
+            | Request::Asked { .. }
+            | Request::Allow { .. },
         ) => Err("only authd, which runs as root, asks for an account's apps".into()),
         Ok(Request::DeveloperKey { key }) => {
             let mut registry = shared.lock();
@@ -5715,6 +5839,14 @@ fn serve(shared: &Shared, stream: UnixStream, asker: u32) {
         Err(why) => Answer::Error(why),
     };
     let _ = connection.send(&answer);
+}
+
+/// The tree that comes with a run, the one descriptor of `fds`.
+fn the_tree(fds: &mut Vec<OwnedFd>) -> Result<Tree, String> {
+    match fds.pop() {
+        Some(tree) if fds.is_empty() => Ok(Tree::from(tree)),
+        _ => Err("a run comes with the tree as its person sees it, and nothing else".into()),
+    }
 }
 
 /// Moves the folders named by full IDs to their names (ADR 0930), as
@@ -5832,6 +5964,32 @@ fn move_home_to_names(registry: &Registry, user: &accounts::User) -> Result<(), 
     Ok(())
 }
 
+/// Moves the apps' data in the home of the account `uid` out of it (ADR
+/// 1099): as its person signs in, when a home that was away is there.
+fn bring_home(shared: &Shared, uid: u32) {
+    let apps = app_data::Names::of(&shared.lock());
+    match account(uid) {
+        Ok(user) => shared.data.bring_all(&user, &apps),
+        Err(why) => eprintln!("bundled: the apps' data of user {uid} is not looked for: {why}"),
+    }
+}
+
+/// Moves the apps' data in every home that is there out of it (ADR 1099),
+/// as bundled starts.
+fn bring_homes(shared: &Shared) {
+    let text = match fs::read_to_string(accounts::PASSWD) {
+        Ok(text) => text,
+        Err(e) => {
+            eprintln!("bundled: people's apps' data stays as it is: {}: {e}", accounts::PASSWD);
+            return;
+        }
+    };
+    let apps = app_data::Names::of(&shared.lock());
+    for user in accounts::users(&text).entries() {
+        shared.data.bring_all(user, &apps);
+    }
+}
+
 /// Forgets the bundles whose folders went while bundled was not running.
 fn notice(registry: &mut Registry) -> bool {
     let gone: Vec<(Place, String)> = registry
@@ -5905,7 +6063,7 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
     if noticed || registry.names.len() != named {
         save(&registry).map_err(util::fail)?;
     }
-    let in_force = names::in_force();
+    let in_force = names::in_force(names::MARK);
     if in_force {
         move_to_names(&registry);
     }
@@ -5937,6 +6095,9 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         .mode(0o755)
         .create(folder)
         .map_err(|e| util::failed(&folder.display(), e))?;
+    // Before its socket goes, which an earlier start left.
+    let out_of_homes =
+        app_data::out_of_homes(Path::new(socket), || names::in_force(app_data::MARK));
     let _ = fs::remove_file(socket);
     let listener = UnixListener::bind(socket).map_err(|e| util::failed(&socket, e))?;
     // Anyone may ask: it tells who asks by the connection.
@@ -5968,7 +6129,18 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         tonight: Mutex::new(()),
         sheet: Kept::default(),
         in_force,
+        data: Store::new(out_of_homes),
+        asks: Asks::default(),
     });
+    // Beside the answers: a home on a disk of its own may take long, and an
+    // app that starts meanwhile has its own data moved first.
+    let bringing = Arc::clone(&shared);
+    let brought = std::thread::Builder::new().name("homes".into()).spawn(move || {
+        bring_homes(&bringing);
+    });
+    if brought.is_err() {
+        eprintln!("bundled: cannot start the thread that moves the apps' data out of the homes");
+    }
     let updating = Arc::clone(&shared);
     if std::thread::Builder::new().name("updater".into()).spawn(move || updater(&updating)).is_err()
     {
@@ -6187,6 +6359,17 @@ mod tests {
     const NOTES: (&str, &str) = ("org.example.notes", "notes");
 
     #[test]
+    fn a_folder_that_came_in_place_of_the_one_made_is_not_given_away() {
+        let (path, dir) = app_data_with("give-away", "org.example.notes");
+        let owner = dir.stat().unwrap();
+        let why = give_away(&dir.dir_at("org.example.notes").unwrap(), &owner).unwrap_err();
+        assert_eq!(why.to_string(), "changed as it was made");
+        dir.make("empty", 0o755).unwrap();
+        give_away(&dir.dir_at("empty").unwrap(), &owner).unwrap();
+        fs::remove_dir_all(&path).unwrap();
+    }
+
+    #[test]
     fn a_persons_data_and_copies_are_set_aside_in_a_private_folder_not_deleted() {
         // By its folder name; by its ID is as before names (the tests
         // below).
@@ -6316,6 +6499,29 @@ mod tests {
                  it, or `bundle update org.example.notes` takes a fixed version"
             )
         );
+    }
+
+    #[test]
+    fn the_commands_whose_arguments_reach_data_are_listed_for_every_shell() {
+        use std::os::unix::fs::PermissionsExt;
+        let top = std::env::temp_dir().join(format!("reaching-{}", std::process::id()));
+        fs::create_dir_all(&top).unwrap();
+        let links = Dir::open(top.to_str().unwrap()).unwrap();
+        let list = |names: &[&str]| {
+            let names: Vec<String> = names.iter().map(ToString::to_string).collect();
+            list_reaching(&links, &names).unwrap();
+            fs::read_to_string(top.join(REACHING)).ok()
+        };
+        assert_eq!(list(&[]), None);
+        // One that a stop left behind is in nobody's way.
+        fs::write(top.join(format!("{REACHING}.new")), "old").unwrap();
+        assert_eq!(list(&["mail", "notes-2"]).as_deref(), Some("mail\nnotes-2\n"));
+        let mode = fs::metadata(top.join(REACHING)).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o644);
+        assert_eq!(list(&["mail"]).as_deref(), Some("mail\n"));
+        assert_eq!(list(&[]), None);
+        assert_eq!(fs::read_dir(&top).unwrap().count(), 0);
+        fs::remove_dir_all(&top).unwrap();
     }
 
     /// A catalog's entry of `id` at `version`, with `commands`.
@@ -6589,6 +6795,8 @@ mod tests {
             tonight: Mutex::new(()),
             sheet: Kept::default(),
             in_force: true,
+            data: Store::new(true),
+            asks: Asks::default(),
         };
         // The runner's ends, kept open: a run whose end closed has ended.
         let mut runners = Vec::new();
@@ -6634,6 +6842,8 @@ mod tests {
             tonight: Mutex::new(()),
             sheet: Kept::default(),
             in_force: true,
+            data: Store::new(true),
+            asks: Asks::default(),
         };
         shared.grants().0.insert(59_001, Vec::new());
         let refused = forget_person(&shared, 59_001, 59_001);

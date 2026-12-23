@@ -43,6 +43,9 @@ pub(crate) enum Report {
     /// Scroll layers of the window want the content rows named, which
     /// their scenes lack (section 35.4).
     Wants(WindowId, Vec<(LayerId, Range<u32>)>),
+    /// The window's frame of this number, which asked to be told of, was
+    /// committed, with those before it, or had nothing to commit.
+    Drawn(WindowId, u64),
     /// A hidden window's spare buffer was made at a hint and holds the
     /// shown frame (`true`), or went as its show did not come (`false`).
     Spare(WindowId, bool),

@@ -86,6 +86,30 @@ screen reader says it.
 - `CommandState::gone(reason)`: what it names no longer exists, so an undo
   step that needs it is dropped.
 
+## What the card of a call says
+
+When an AI client calls a command, the person may be asked on a card
+first. The card says the command's `.card` message, with each ID read as
+the name your `Names` gives. Two methods add to it:
+
+- `describe` gives the whole sentence, where one message cannot say it.
+- `acts_on` names what the command reads besides its arguments, such as
+  the recipients of a draft it sends. Each is a line of the card, and the
+  command runs at the person's yes only if the same is read then.
+
+A card has at most 64 lines, and each argument has its label and the start
+of its value there. A long list is cut and says how many more there are. A
+command whose single values need more lines is refused with nobody asked, so
+`acts_on` adds a list as one value and not as a line for each item.
+
+```rust,ignore
+fn acts_on(&self, command: &NoteCommand, on: &mut ActsOn) {
+    if let NoteCommand::Send { draft } = command {
+        on.text(t!("note-recipients"), Text::data(&self.recipients(*draft)));
+    }
+}
+```
+
 ## Parts
 
 A component may hold another as a `Part<T>` field and show it with
@@ -99,8 +123,13 @@ What a command of an AI client or a web page changes keeps a mark, and so
 does the work it sets going. Later the app may send something by itself, as
 a timer does. DukUI then looks at the marks on all that this work read, and
 holds the send back when the client's own command named no such use in its
-`uses`. The system has no card yet that asks the person about it, so the
-send is refused.
+`uses`. The person is asked on a card, which names the items that the client
+changed. The send waits for the answer, and so do the commands that come
+after it in the same work. A yes counts for these marks and this use from
+then on. Where the work opens an address, which may hold what the client
+read, the card shows it and a yes is to that address alone. After a no the
+send is refused, as `cx.send(..).then(..)` or the `outbound` call hears, and
+the work ends there.
 
 An app that sends by itself says which item it sends, so that a client's
 item holds up none of the person's:

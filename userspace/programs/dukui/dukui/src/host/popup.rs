@@ -18,6 +18,7 @@
 
 use dukui_platform::{Platform, PointerEvent, PointerKind};
 
+use super::guard::By;
 use super::{Common, WindowHost};
 use crate::layout::Point;
 use crate::widget::{Event, PopupEvent};
@@ -38,7 +39,8 @@ impl WindowHost {
     ) -> bool {
         let Some((layer, owner)) = self.pointer_list() else { return false };
         let text_size = self.tree.env().text_size;
-        let chain = self.hit_at(Point::new(event.x / text_size, event.y / text_size));
+        let at = Point::new(event.x / text_size, event.y / text_size);
+        let chain = self.hit_at(at);
         let under = |path: &&Vec<usize>| path.starts_with(&[layer, 0]);
         let in_list = chain.iter().any(|path| path.starts_with(&[layer, 0]));
         let row = chain.iter().filter(under).find(|path| path.len() == 3).map(|path| path[2]);
@@ -46,6 +48,10 @@ impl WindowHost {
             PointerKind::Move => (row.map(PopupEvent::Hover), false),
             PointerKind::Scroll { y, .. } if in_list => (Some(PopupEvent::Scroll(rows(y))), true),
             PointerKind::Button { pressed: true, .. } if in_list => {
+                if self.press_held_back(app, &chain, at) {
+                    return true;
+                }
+                self.guard.arrives(Some(By::Choice));
                 (row.map(PopupEvent::Pick), true)
             }
             _ => (None, false),
@@ -71,6 +77,13 @@ impl WindowHost {
         let Some(path) = self.tree.path_of(request.target_node) else { return false };
         let &[layer, 0, row] = path.as_slice() else { return false };
         let Some(owner) = self.list_owner(layer) else { return false };
+        // They read the row by its place, as a press names it.
+        if let Some(place) = self.tree.place_of(&path)
+            && self.press_held_back(app, &[path, vec![layer, 0]], place.center())
+        {
+            return true;
+        }
+        self.guard.arrives(Some(By::Choice));
         let dispatched = self.tree.deliver(&[owner], &Event::Popup(PopupEvent::Pick(row)));
         self.send(app, &dispatched.sent);
         true

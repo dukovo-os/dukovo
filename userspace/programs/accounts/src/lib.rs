@@ -81,6 +81,13 @@ pub const RETIRED: &str = "/system/state/authd/retired";
 /// Where the homes of removed accounts are archived, if they are: no
 /// account's name starts with a dot.
 pub const REMOVED: &str = "/users/.removed";
+/// Where people's apps keep their data, out of each home (ADR 1099): a
+/// folder for each account, named by its number, with a folder for each
+/// app. It is root's alone, and so is each account's, so that none of a
+/// person's programs finds the way to an app's data. It is beside the
+/// homes, so that what copies those copies it too, and no account's name
+/// starts with a dot.
+pub const APP_DATA: &str = "/users/.app-data";
 /// The socket authd answers at.
 pub const SOCKET: &str = "/system/live/authd/socket";
 /// Where homes are: `/users/<name>`.
@@ -139,9 +146,9 @@ pub const DISPLAY: &str = "display";
 /// files and the backlights' files.
 pub const DISPLAY_GROUP: u32 = 13;
 /// The folders a new home has, as the security design names them: each
-/// of the user's own, with `applications` for their bundles and
-/// `app-data` for apps' private data (Phase 13d).
-pub const HOME_FOLDERS: [&str; 9] = [
+/// of the user's own, with `applications` for their bundles. What their
+/// apps keep is in [`APP_DATA`].
+pub const HOME_FOLDERS: [&str; 8] = [
     "documents",
     "downloads",
     "desktop",
@@ -150,7 +157,6 @@ pub const HOME_FOLDERS: [&str; 9] = [
     "pictures",
     "videos",
     "applications",
-    "app-data",
 ];
 /// The longest name, in bytes, as Linux's useradd takes.
 pub const NAME_MAX: usize = 32;

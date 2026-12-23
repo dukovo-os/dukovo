@@ -10,13 +10,15 @@ use std::fmt;
 use std::ops::Deref;
 use std::rc::Rc;
 
+use crate::actions::ActsOn;
 use crate::command::{AnyCommand, downcast};
 use crate::component::Declare;
 use crate::context;
 use crate::cx::{CxCore, ModelCx};
 use crate::ids::ModelId;
+use crate::query::Offering;
 use crate::subscription::{ErasedSubscription, Subscriptions};
-use crate::{CommandState, ModelCommands, TrimLevel};
+use crate::{CommandState, ModelCommands, Text, TrimLevel};
 
 /// Plain data with commands of its own and a `run`: a component without a
 /// view, which several components read.
@@ -32,6 +34,21 @@ pub trait Model: Sized + 'static {
     fn command_state(&self, command: &Self::Command) -> CommandState {
         let _ = command;
         CommandState::available()
+    }
+
+    /// How a command reads to a person, as
+    /// [`Component::describe`](crate::Component::describe) says. Nothing
+    /// unless this says otherwise.
+    fn describe(&self, command: &Self::Command) -> Option<Text> {
+        let _ = command;
+        None
+    }
+
+    /// What a command will read besides its arguments, as
+    /// [`Component::acts_on`](crate::Component::acts_on) says. Nothing
+    /// unless this says otherwise.
+    fn acts_on(&self, command: &Self::Command, on: &mut ActsOn) {
+        let _ = (command, on);
     }
 
     /// Inputs that last as long as the state says. None unless this says
@@ -198,6 +215,11 @@ pub(crate) trait AnyModel: 'static {
     fn reports_touched(&self) -> bool;
     fn run(&self, command: Box<dyn AnyCommand>, core: CxCore) -> CxCore;
     fn command_state(&self, command: &dyn AnyCommand) -> CommandState;
+    fn describe(&self, command: &dyn AnyCommand) -> Option<Text>;
+    fn acts_on(&self, command: &dyn AnyCommand, on: &mut ActsOn);
+    fn offering(&self) -> Offering;
+    /// Calls `look` with the model itself.
+    fn look(&self, look: &mut dyn FnMut(&dyn Any));
     fn subscriptions(&self) -> Vec<ErasedSubscription>;
     fn start(&self, core: CxCore) -> CxCore;
     fn trim(&self, level: TrimLevel);
@@ -205,6 +227,15 @@ pub(crate) trait AnyModel: 'static {
     fn keyed(&self) -> Vec<crate::command::ErasedKeyed>;
     /// The type of its command group, which a test's `run` is sent by.
     fn group(&self) -> std::any::TypeId;
+    /// Whether it can take a client's call ([`Model::ready`]).
+    fn is_ready(&self) -> bool;
+    /// The command `id` of its group with a client's `arguments`
+    /// ([`crate::command::read_called`]).
+    fn read_called(
+        &self,
+        id: &str,
+        arguments: &dukui_actions_protocol::Arguments,
+    ) -> Option<Result<Box<dyn AnyCommand>, String>>;
     /// `command` as one of its group, if the group has it.
     #[cfg(any(test, feature = "unstable-dynamic"))]
     fn read_command(&self, command: &crate::dynamic::Command) -> Option<crate::command::Read>;
@@ -254,6 +285,26 @@ impl<T: Model> AnyModel for ModelCell<T> {
         }
     }
 
+    fn describe(&self, command: &dyn AnyCommand) -> Option<Text> {
+        self.state().describe(command.as_any().downcast_ref()?)
+    }
+
+    fn acts_on(&self, command: &dyn AnyCommand, on: &mut ActsOn) {
+        if let Some(command) = command.as_any().downcast_ref() {
+            self.state().acts_on(command, on);
+        }
+    }
+
+    fn offering(&self) -> Offering {
+        let mut declare = Declare::of_type();
+        T::declare(&mut declare);
+        declare.offering()
+    }
+
+    fn look(&self, look: &mut dyn FnMut(&dyn Any)) {
+        look(&*self.state());
+    }
+
     fn trim(&self, level: TrimLevel) {
         self.state_mut().trim(level);
     }
@@ -274,6 +325,18 @@ impl<T: Model> AnyModel for ModelCell<T> {
 
     fn group(&self) -> std::any::TypeId {
         std::any::TypeId::of::<T::Command>()
+    }
+
+    fn is_ready(&self) -> bool {
+        self.state().ready()
+    }
+
+    fn read_called(
+        &self,
+        id: &str,
+        arguments: &dukui_actions_protocol::Arguments,
+    ) -> Option<Result<Box<dyn AnyCommand>, String>> {
+        crate::command::read_called::<T::Command>(id, arguments)
     }
 
     #[cfg(any(test, feature = "unstable-dynamic"))]

@@ -144,15 +144,32 @@ pub enum Request {
     /// disk: root's, which authd asks as it erases the guest (ADR 1126).
     ForgetPerson { uid: u32 },
     /// authd starts app `id` for the account `uid`, `how` (ADR 1098): root's
-    /// alone. bundled answers as it does `run`, and the connection stays,
-    /// as a `watch` one does. authd gives it to the app's runner, and
-    /// bundled takes the word of whoever holds it for that one run: the
-    /// runner says which process is the app ([`started_line`]) before it
-    /// runs.
-    Started { id: String, uid: u32, how: Started },
+    /// alone. It comes with the tree as that account sees it, which passes
+    /// every folder, so that bundled opens the folders it gives the run as
+    /// the person's (ADR 1099). bundled answers as it does `run`, and the
+    /// connection stays, as a `watch` one does. authd gives it to the app's
+    /// runner, and bundled takes the word of whoever holds it for that one
+    /// run: the runner asks for its app's data once ([`data_line`]), then
+    /// says which process is the app ([`started_line`]) before it runs.
+    /// `by` is the process that asked, if one did: the person is asked of
+    /// this run's arguments for it alone ([`Request::Asked`]).
+    Started { id: String, uid: u32, how: Started, by: Option<u64> },
+    /// authd starts a runner that gives the data of app `id` to one command
+    /// of the account `uid`'s, for the process `by` (ADR 1099): root's
+    /// alone, with the tree as `Started` has it. The runner says what the
+    /// command is ([`DataAsk`]) on the connection, and is given the folder
+    /// there, once the person said yes.
+    ///
+    /// [`DataAsk`]: super::data_ask::DataAsk
+    Lend { id: String, uid: u32, by: u64 },
+    /// The home of the account `uid` is there now, as its person signs in:
+    /// root's alone, which authd says and waits for no answer to. bundled
+    /// moves the apps' data it holds to where that is kept (ADR 1099).
+    Home { uid: u32 },
     /// Has the rest of this connection speak for the account `uid`: root's
     /// alone, which authd opens for the service that answers AI clients on
-    /// a person's desktop. Only `RunOf`, `Reach` and `Apps` come after it.
+    /// a person's desktop. Only `RunOf`, `Reach`, `Apps`, `Asked` and
+    /// `Allow` come after it.
     Account { uid: u32 },
     /// Which app the process is, if it is one that bundled knows as an
     /// app's first, of a run of the account's.
@@ -163,6 +180,14 @@ pub enum Request {
     /// Which apps the account can run: a
     /// line for each ([`Answer::App`]), then [`Answer::End`].
     Apps,
+    /// What the run that waits as `number` for the person's answer asks of
+    /// an app's data ([`Asker::line`]).
+    ///
+    /// [`Asker::line`]: super::data_ask::Asker::line
+    Asked { number: u64 },
+    /// The person allowed what the run that waits as `number` asks, which
+    /// goes on: once, as no other run has that number.
+    Allow { number: u64 },
 }
 
 /// How an app that authd starts came to be started.
@@ -210,7 +235,8 @@ pub fn app_socket(id: &str) -> PathBuf {
     PathBuf::from(format!("runtime/dukui/{name}.sock"))
 }
 
-/// The longest line of a runner's ([`started_line`]).
+/// The longest line in which a runner says which process is the app
+/// ([`started_line`]).
 pub const STARTED_MAX: usize = 32;
 
 /// What an app's runner says on the run's connection before the app runs:
@@ -227,8 +253,47 @@ pub fn started_process(line: &[u8]) -> Option<u64> {
     line.strip_prefix("started\t")?.parse().ok()
 }
 
-/// The most apps one `folders` request names.
+/// The most apps one `folders` request names, and the most other apps
+/// whose data a run is given.
 pub const FOLDERS_MAX: usize = 64;
+
+/// The longest line in which a runner asks for its app's data
+/// ([`data_line`]): [`FOLDERS_MAX`] full IDs, of 255 bytes and a line's
+/// each, and the word before them.
+pub const DATA_LINE_MAX: usize = FOLDERS_MAX * 320 + 16;
+
+/// What an app's runner asks on the run's connection, once, before the app
+/// runs (ADR 1099): the folder of the app's data, and those of the apps
+/// `others`, at most [`FOLDERS_MAX`], whose data the person lets it read.
+/// bundled answers with what is to be said of the data (`note`), a
+/// `folder` line for each folder, the app's own first, whose descriptors
+/// come in that order, and `ok`.
+#[must_use]
+pub fn data_line(others: &[String]) -> String {
+    let mut line = "data".to_string();
+    for id in others {
+        line += &format!("\t{id}");
+    }
+    line + "\n"
+}
+
+/// The other apps of a [`data_line`], which is `line` without its newline.
+///
+/// # Errors
+///
+/// When it is another line, or names more apps than one may or what is no
+/// app.
+pub fn data_others(line: &str) -> Result<Vec<String>, String> {
+    let mut words = line.split('\t');
+    if words.next() != Some("data") {
+        return Err("a run asks for its data first".into());
+    }
+    let others: Vec<String> = words.map(checked_id).collect::<Result<_, _>>()?;
+    if others.len() > FOLDERS_MAX {
+        return Err(format!("a run is given the data of at most {FOLDERS_MAX} other apps"));
+    }
+    Ok(others)
+}
 
 /// Which bundle `run` asks for.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -242,6 +307,11 @@ pub enum Find {
 
 fn whose(everyone: bool) -> &'static str {
     if everyone { "everyone" } else { "me" }
+}
+
+/// The number of a process, or of a run that waits.
+fn checked_number(number: &str) -> Result<u64, String> {
+    number.parse().map_err(|_| format!("{number:?} is no number"))
 }
 
 /// An ID, or a full ID with its line (ADR 0387).
@@ -447,7 +517,14 @@ impl Request {
                 line + "\n"
             }
             Request::ForgetPerson { uid } => format!("forget-person\t{uid}\n"),
-            Request::Started { id, uid, how } => format!("started\t{id}\t{uid}\t{}\n", how.word()),
+            Request::Started { id, uid, how, by } => {
+                let by = by.map_or_else(|| "-".into(), |by| by.to_string());
+                format!("started\t{id}\t{uid}\t{}\t{by}\n", how.word())
+            }
+            Request::Lend { id, uid, by } => format!("lend\t{id}\t{uid}\t{by}\n"),
+            Request::Asked { number } => format!("asked\t{number}\n"),
+            Request::Allow { number } => format!("allow\t{number}\n"),
+            Request::Home { uid } => format!("home\t{uid}\n"),
             Request::Account { uid } => format!("account\t{uid}\n"),
             Request::RunOf { process } => format!("run-of\t{process}\n"),
             Request::Reach { id } => format!("reach\t{id}\n"),
@@ -582,15 +659,22 @@ impl Request {
             }),
             ["watch", id] => Ok(Request::Watch { id: checked_id(id)? }),
             ["forget-person", uid] => Ok(Request::ForgetPerson { uid: checked_uid(uid)? }),
-            ["started", id, uid, how] => Ok(Request::Started {
+            ["started", id, uid, how, by] => Ok(Request::Started {
                 id: checked_id(id)?,
                 uid: checked_uid(uid)?,
                 how: Started::from_word(how)?,
+                by: if *by == "-" { None } else { Some(checked_number(by)?) },
             }),
+            ["lend", id, uid, by] => Ok(Request::Lend {
+                id: checked_id(id)?,
+                uid: checked_uid(uid)?,
+                by: checked_number(by)?,
+            }),
+            ["asked", number] => Ok(Request::Asked { number: checked_number(number)? }),
+            ["allow", number] => Ok(Request::Allow { number: checked_number(number)? }),
+            ["home", uid] => Ok(Request::Home { uid: checked_uid(uid)? }),
             ["account", uid] => Ok(Request::Account { uid: checked_uid(uid)? }),
-            ["run-of", process] => Ok(Request::RunOf {
-                process: process.parse().map_err(|_| format!("{process:?} is no process"))?,
-            }),
+            ["run-of", process] => Ok(Request::RunOf { process: checked_number(process)? }),
             ["reach", id] => Ok(Request::Reach { id: checked_id(id)? }),
             ["apps"] => Ok(Request::Apps),
             ["folders", ids @ ..] if (1..=FOLDERS_MAX).contains(&ids.len()) => {
@@ -876,6 +960,9 @@ pub enum Answer {
     Folder { id: String, name: String },
     /// The app a process is.
     Run(RunOf),
+    /// The person is asked what a run waits for, by this number, which
+    /// `actions data` takes to the service that asks them.
+    Asks(u64),
     /// An app of an `apps` request's.
     App(Offering),
     /// The last of an `apps` request's answer.
@@ -988,6 +1075,7 @@ impl Answer {
                 one_line(&run.version)
             )
             .into_bytes(),
+            Answer::Asks(number) => format!("asks\t{number}\n").into_bytes(),
             Answer::Lines(l) => format!(
                 "lines\t{}\t{}\t{}\t{}\t{}\n",
                 l.id,
@@ -1195,6 +1283,9 @@ impl Answer {
                 how: Started::from_word(how).map_err(|why| bad(&why))?,
                 version: one_line(version),
             })));
+        }
+        if let ["asks", number] = words.as_slice() {
+            return Ok(Some(Answer::Asks(checked_number(number).map_err(|why| bad(&why))?)));
         }
         if let ["folder", id, name] = words.as_slice() {
             return Ok(Some(Answer::Folder {
@@ -1536,8 +1627,22 @@ mod tests {
             Request::AutomaticForEveryone,
             Request::Folders { ids: vec!["org.example.notes".into(), "org.nodejs.node@22".into()] },
             Request::ForgetPerson { uid: 59_001 },
-            Request::Started { id: "org.nodejs.node@22".into(), uid: 1000, how: Started::Asked },
-            Request::Started { id: "org.example.a".into(), uid: 1000, how: Started::Launched },
+            Request::Started {
+                id: "org.nodejs.node@22".into(),
+                uid: 1000,
+                how: Started::Asked,
+                by: Some(310),
+            },
+            Request::Started {
+                id: "org.example.a".into(),
+                uid: 1000,
+                how: Started::Launched,
+                by: None,
+            },
+            Request::Lend { id: "org.example.a".into(), uid: 1000, by: 310 },
+            Request::Asked { number: 4 },
+            Request::Allow { number: 4 },
+            Request::Home { uid: 1000 },
             Request::Account { uid: 1000 },
             Request::RunOf { process: 71 },
             Request::Reach { id: "org.example.a".into() },
@@ -1605,8 +1710,33 @@ mod tests {
             "forget-person\tguest",
             "forget-person\t-1",
             "forget-person\t59001\t59002",
+            "home",
+            "home\tanna",
+            "started\torg.example.a\t1000\tasked",
+            "started\torg.example.a\t1000\tasked\tnobody",
+            "lend\torg.example.a\t1000",
+            "lend\torg.example.a\t1000\t-",
+            "asked",
+            "allow\t",
+            "allow\t4\t5",
         ] {
             assert!(Request::read(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_run_asks_for_the_data_of_as_many_apps_as_it_may_and_of_apps_alone() {
+        // The longest full ID there is, and as many as may be.
+        let id = format!("{}.{}@20", [&*"a".repeat(63); 3].join("."), "b".repeat(63));
+        for others in [vec![], vec!["org.example.notes".into()], vec![id; FOLDERS_MAX]] {
+            let line = data_line(&others);
+            assert!(line.len() <= DATA_LINE_MAX);
+            assert_eq!(data_others(line.trim_end_matches('\n')), Ok(others));
+        }
+        let many = data_line(&vec!["org.example.notes".to_string(); FOLDERS_MAX + 1]);
+        assert!(data_others(many.trim_end_matches('\n')).unwrap_err().contains("at most 64"));
+        for bad in ["", "started\t71", "data\tnotes", "data\t", "data\t../x"] {
+            assert!(data_others(bad).is_err(), "{bad:?}");
         }
     }
 
@@ -1781,6 +1911,7 @@ mod tests {
                 how: Started::Launched,
                 version: "1.2.0".into(),
             }),
+            Answer::Asks(4),
             Answer::App(Offering {
                 id: "org.example.notes@2".into(),
                 version: "2.0.0".into(),

@@ -17,6 +17,9 @@ use std::future::Future;
 use std::pin::Pin;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde_json::{Map, Value as Json};
+
+use crate::actions::Answer as Asked;
 
 use crate::component::{Component, Declare};
 use crate::encoding::{Out, Value, read_newtype};
@@ -50,6 +53,22 @@ pub trait Queries {
     /// Each query's schema, after declaring in `types` the app's types
     /// they use.
     fn query_schemas(types: &mut Types) -> Vec<QuerySchema>;
+
+    /// The prefix of the queries' IDs.
+    fn query_prefix() -> &'static str {
+        ""
+    }
+
+    /// Asks `owner` the query `name` with `arguments`, or none when it has
+    /// no such query.
+    fn query_ask(
+        owner: &Self,
+        name: &str,
+        arguments: &Map<String, Json>,
+    ) -> Option<Result<Asked, String>> {
+        let _ = (owner, name, arguments);
+        None
+    }
 }
 
 /// The prompts of a model or a component: what its `#[prompts]` block
@@ -64,6 +83,22 @@ pub trait Prompts {
     /// Each prompt's schema, after declaring in `types` the app's types
     /// they use.
     fn prompt_schemas(types: &mut Types) -> Vec<PromptSchema>;
+
+    /// The prefix of the prompts' IDs.
+    fn prompt_prefix() -> &'static str {
+        ""
+    }
+
+    /// Builds the prompt `name` of `owner` with `arguments`, or none when
+    /// it has no such prompt.
+    fn prompt_build(
+        owner: &Self,
+        name: &str,
+        arguments: &Map<String, Json>,
+    ) -> Option<Result<Prompt, String>> {
+        let _ = (owner, name, arguments);
+        None
+    }
 }
 
 /// The queries of a document type: what `#[queries(document)]` writes. A
@@ -127,6 +162,114 @@ impl<T> Declare<T> {
             queries: self.queries.map(|schemas| schemas(types)),
             prompts: self.prompts.map(|schemas| schemas(types)),
         }
+    }
+}
+
+/// What a type offers at run time, with the type itself hidden: the
+/// runtime holds its owners without their types.
+pub(crate) struct Offering {
+    pub(crate) names: Vec<NameOf>,
+    pub(crate) queries: Option<OfferedQueries>,
+    pub(crate) prompts: Option<OfferedPrompts>,
+}
+
+/// The names an owner gives the IDs of one type.
+#[derive(Clone)]
+pub(crate) struct NameOf {
+    /// The ID type's name in the commands folder.
+    pub(crate) kind: String,
+    /// The name of the ID that `id` writes, as `owner` knows it.
+    pub(crate) name: fn(&dyn Any, &Json) -> Option<Text>,
+}
+
+/// A `#[queries]` block of an owner.
+#[derive(Clone, Copy)]
+pub(crate) struct OfferedQueries {
+    pub(crate) prefix: &'static str,
+    pub(crate) schemas: fn(&mut Types) -> Vec<QuerySchema>,
+    pub(crate) ask: Ask,
+}
+
+/// A `#[prompts]` block of an owner.
+#[derive(Clone, Copy)]
+pub(crate) struct OfferedPrompts {
+    pub(crate) prefix: &'static str,
+    pub(crate) schemas: fn(&mut Types) -> Vec<PromptSchema>,
+    pub(crate) build: Build,
+}
+
+/// [`Queries::query_ask`] of a type that is not named.
+pub(crate) type Ask = fn(&dyn Any, &str, &Map<String, Json>) -> Option<Result<Asked, String>>;
+
+/// [`Prompts::prompt_build`] of a type that is not named.
+pub(crate) type Build = fn(&dyn Any, &str, &Map<String, Json>) -> Option<Result<Prompt, String>>;
+
+/// Refuses an argument that is none of `names`, so that a client that
+/// misspells one hears of it.
+///
+/// # Errors
+///
+/// Naming the argument.
+#[doc(hidden)]
+pub fn only_arguments(arguments: &Map<String, Json>, names: &[&str]) -> Result<(), String> {
+    match arguments.keys().find(|given| !names.contains(&given.as_str())) {
+        Some(unknown) => Err(format!("`{unknown}` is not an argument of this query or prompt")),
+        None => Ok(()),
+    }
+}
+
+/// The argument `name` as its type reads it; a missing one is null, which
+/// only an `Option` takes.
+///
+/// # Errors
+///
+/// Naming the argument.
+#[doc(hidden)]
+pub fn read_argument<T: Value>(arguments: &Map<String, Json>, name: &str) -> Result<T, String> {
+    let given = arguments.get(name);
+    T::read(given.cloned().unwrap_or(Json::Null)).map_err(|why| match given {
+        Some(_) => format!("`{name}` is not right: {why}"),
+        None => format!("the argument `{name}` is missing"),
+    })
+}
+
+fn to_json<T: Value>(value: &T) -> Result<Json, String> {
+    serde_json::to_value(Out(value)).map_err(|why| format!("the answer cannot be written: {why}"))
+}
+
+/// The answer of a query as JSON.
+#[doc(hidden)]
+pub fn answer<T: Value + Send + 'static>(later: Later<T>) -> Asked {
+    later.into_asked(|value| to_json(&value))
+}
+
+/// The answer of a query that may fail, whose error a client reads in
+/// English.
+#[doc(hidden)]
+pub fn answer_result<T: Value + Send + 'static>(later: Later<Result<T, Text>>) -> Asked {
+    later.into_asked(|value| match value {
+        Ok(value) => to_json(&value),
+        Err(why) => Err(why.in_english()),
+    })
+}
+
+/// What a prompt's `.query(..)` takes as arguments: one value, a tuple for
+/// several, `()` for none.
+#[doc(hidden)]
+pub trait PromptArgs: Send + 'static {
+    /// The arguments as JSON: null for none, an array for a tuple.
+    fn to_arguments(&self) -> Result<Json, String>;
+}
+
+impl PromptArgs for () {
+    fn to_arguments(&self) -> Result<Json, String> {
+        Ok(Json::Null)
+    }
+}
+
+impl<T: Value + Send + 'static> PromptArgs for T {
+    fn to_arguments(&self) -> Result<Json, String> {
+        to_json(self)
     }
 }
 
@@ -209,10 +352,7 @@ pub struct Later<T>(Answer<T>);
 
 enum Answer<T> {
     Ready(T),
-    Spawned(
-        #[expect(dead_code, reason = "the runtime polls it once it serves queries to clients")]
-        Pin<Box<dyn Future<Output = T> + Send>>,
-    ),
+    Spawned(Pin<Box<dyn Future<Output = T> + Send>>),
 }
 
 impl<T> Later<T> {
@@ -228,6 +368,17 @@ impl<T> Later<T> {
     #[must_use]
     pub fn spawn(task: impl Future<Output = T> + Send + 'static) -> Later<T> {
         Later(Answer::Spawned(Box::pin(task)))
+    }
+
+    /// The answer as JSON, which `write` makes of the value.
+    fn into_asked(self, write: impl FnOnce(T) -> Result<Json, String> + Send + 'static) -> Asked
+    where
+        T: 'static,
+    {
+        match self.0 {
+            Answer::Ready(value) => Asked::Now(write(value)),
+            Answer::Spawned(task) => Asked::Later(Box::pin(async move { write(task.await) })),
+        }
     }
 
     /// The value, when it was given with [`Later::ready`].
@@ -266,6 +417,8 @@ pub(crate) enum PromptPart {
         id: String,
         /// The arguments it is asked with, of the handle's type `A`.
         arguments: Box<dyn Any + Send>,
+        /// Writes `arguments` as JSON.
+        write: fn(&dyn Any) -> Result<Json, String>,
     },
     /// A message of the app's own, from the person.
     User(Text),
@@ -283,8 +436,15 @@ impl Prompt {
     /// Embeds the answer of `query` asked with `arguments`: one value, a
     /// tuple for several, `()` for none.
     #[must_use]
-    pub fn query<A: Send + 'static, R>(mut self, query: Query<A, R>, arguments: A) -> Prompt {
-        self.parts.push(PromptPart::Query { id: query.id(), arguments: Box::new(arguments) });
+    pub fn query<A: PromptArgs, R>(mut self, query: Query<A, R>, arguments: A) -> Prompt {
+        let write: fn(&dyn Any) -> Result<Json, String> = |arguments| {
+            arguments
+                .downcast_ref::<A>()
+                .ok_or_else(|| "the arguments are of another type".to_owned())?
+                .to_arguments()
+        };
+        let part = PromptPart::Query { id: query.id(), arguments: Box::new(arguments), write };
+        self.parts.push(part);
         self
     }
 
@@ -574,7 +734,7 @@ mod tests {
         let parts = prompt.parts();
         assert_eq!(parts.len(), 3);
         match &parts[0] {
-            PromptPart::Query { id, arguments } => {
+            PromptPart::Query { id, arguments, .. } => {
                 assert_eq!(id, "note.text");
                 assert_eq!(arguments.downcast_ref::<u64>(), Some(&7));
             }

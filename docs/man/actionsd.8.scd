@@ -21,11 +21,12 @@ It offers three tools of its own: *apps* lists what the client may use,
 *request_access* asks for an app, and *call* runs an action by name.
 
 Each screen session has its own. *windowd*(1) starts it when a client
-first connects and no actionsd runs, at most three times a minute, and it
-ends with the desktop. A desktop that *desktop*(1) starts has none. Nobody
-runs it by hand: its one argument is the numbers of four descriptors, with
-commas between them: the socket, its store, a connection to *bundled*(8)
-made for the person, and its connection to the desktop.
+first connects, or an app asks for it (*APPS*), and no actionsd runs, at
+most three times a minute, and it ends with the desktop. A desktop that
+*desktop*(1) starts has none. Nobody runs it by hand: its one argument is
+the numbers of four descriptors, with commas between them: the socket, its
+store, a connection to *bundled*(8) made for the person, and its connection
+to the desktop.
 
 # THE SOCKET AND WHO MAY CONNECT
 
@@ -38,7 +39,8 @@ what it is for. One more is told that there are too many, and closed.
 
 A client outside the desktop's login session, such as a program of a
 sign-in over SSH or of a job, is refused until the person turns such
-clients on with *actions remote on*, which shows a card on the screen.
+clients on with *actions remote on*, which shows a card on the screen. It
+is always refused an app's data (*APPS' DATA*).
 
 # HOW A CLIENT IS NAMED
 
@@ -74,12 +76,13 @@ started again.
 # CARDS
 
 The person is asked on a card that *windowd*(1) draws and only their own
-input answers (*CARDS*). There are three kinds:
+input answers (*CARDS*). There are four kinds:
 
 - whether a client may use the person's apps at all, at its first call;
 - whether it may use one app, which the person picks where several match
   what it asked for;
-- whether a change, or a read of the person's content, may run.
+- whether a change, or a read of the person's content, may run;
+- whether a command may reach what an app keeps (*APPS' DATA*).
 
 What shows or reads nothing of the person's content needs no card once the
 app is granted. A change and a sensitive query are asked about, and the
@@ -94,12 +97,70 @@ of another that the same app or terminal answers for, may still change the
 app's items, each of its IDs counts as carrying data. The same holds for 30
 days after one that ended without the app saying what it changed.
 
+An app has the person asked about two more things that a client led to. One
+is what a call sets going in the app beyond itself: a command that is asked
+about more strictly than the call, or an address to open. The other is what
+the app would send, open or copy by itself of an item that a client changed,
+and that card names each such item. A card about an address shows the
+address, and a yes is to that one alone and never for good. An app refuses a
+command that a card has no room to say.
+
 On a managed account, the account's *ai-actions* rule (*user*(8)) says what
 the first card offers: with *ask*, a manager is asked in place of the
 person's yes, and with *never*, nothing is offered. A manager is asked about
 the client by its name and the ID of its app, or of the app or terminal it
 came from, such as _Mail (org.example.mail)_. A client from outside the
 desktop has _(remote)_ in its place.
+
+# APPS
+
+actionsd connects to an app for the first call that may go to it. One that
+does not run is started: with its windows behind the one in front for an
+action that takes a window, and otherwise with none, until the person opens
+it or such an action is called, which opens its first window behind too. An
+app that was started for clients and has no window ends a minute after the
+last there was to do in it.
+
+An app that holds work which came from a client, and has no connection, asks
+*windowd*(1) for the service. actionsd asks *bundled*(8) which app the
+process is, connects to it if it offers actions, and shows the cards its
+work needs. The connection stays while the app has a window or something to
+ask. When it ends, the app refuses what the calls of its clients wait for,
+and has the person asked about its own work again over the next one. A
+program that is no app is passed over.
+
+# APPS' DATA
+
+What an app keeps is in a folder that no program of the person's opens
+(*bundle*(1)). Two things reach it from outside the app: a command that
+*bundle data* runs, and the app itself run with arguments, when its manifest
+says *arguments_reach_data*. *bundled*(8) holds each such run until
+actionsd says that the person allowed it, and a run that nobody answered
+for has nothing.
+
+*bundle*(1) asks with *actions data* and the number of the run, on a
+connection of its own. actionsd takes it only from *actions* run by
+*bundle*, both known by their files in the sealed image, and only for the
+run that this very *bundle* process asked for. The client is the program
+that ran *bundle*, named as any client is. What the card shows comes from
+*bundled*: the command as a shell reads it, whole, the folder it runs in,
+and whether it reads, changes, reads a snapshot or passes arguments. A
+command too long for the card is refused.
+
+- A yes to *bundle data* is for that one run. A line that the person typed
+  is asked about too.
+- A yes to an app's arguments holds for that app and that client's process
+  until it ends, and is kept only for a client that ran *bundle* as a child
+  of its own. A program that became *bundle* is asked about each time. A
+  line that the person typed needs no card.
+- A client that the person refuses every app, or whose cards pause, gets no
+  card (*NOES AND PAUSES*).
+
+One such card of a client is out at a time, and eight in all; the rest wait
+for them. A card goes when *bundle* or the client ends. A client that is
+not of the desktop's login session is refused, also where *actions remote* is
+on, as is one that no card can show for. It is told that an administrator
+reaches the data with *elevate*(8).
 
 # GRANTS
 
@@ -136,7 +197,8 @@ the app takes back after it showed for three seconds. The refusals and
 pauses of a program or a plug-in are also those of whoever answers for it.
 What the person types, and an app that is a client itself, count for
 themselves alone. One app's or terminal's clients get three first cards an
-hour; this does not bind what the person types.
+hour, and a card for an app's data counts as one; this does not bind what
+the person types.
 A client may call each app 50 times a second, and 100 times at once after
 a rest; one that keeps on past that for 10 seconds is paused for a minute.
 
@@ -155,8 +217,8 @@ unread is let go.
 
 actionsd ends when its connection to the desktop or to *bundled*(8) does. It
 first writes what is not written yet, and *windowd*(1) starts it again when
-a client next connects. What is kept only in memory ends with it, such as
-the pauses of a client's cards.
+a client next connects or an app asks for it. What is kept only in memory
+ends with it, such as the pauses of a client's cards.
 
 Why it ended, when that is not the end of the desktop, and what else went
 wrong is in the system's log, which *log actionsd windowd* shows (*log*(1)).
@@ -178,7 +240,11 @@ The log is a folder of one file for each day of UTC, such as
 _2026-12-22.jsonl_, with one JSON object on each line: _at_, seconds since
 1970; _by_, whose doing it was (_client_, _app_, _person_ or _service_);
 _app_, the app it was about, if any; and _what_, whose _did_ is _call_,
-_read_, _access_, _card_, _chain_, _taken-back_ or _lost_. A _call_ whose
+_read_, _access_, _card_, _data_, _chain_, _taken-back_ or _lost_. A _data_
+is a run that reaches an app's data: its _reach_, its _command_ and _folder_
+as the card had them, the _answer_, which is left out where no card was
+needed, and its _end_. It is written before the run goes on, and while
+it cannot be written the run is refused. A _call_ whose
 app did not say what it changed has _said_, which is _nothing_. If the app
 says it later, a second record of the call follows, in which it is _later_.
 

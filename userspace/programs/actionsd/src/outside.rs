@@ -58,6 +58,9 @@ const LOOKS_AFTER: Duration = Duration::from_secs(1);
 /// process has no descriptor left.
 const RESTS_FOR: Duration = Duration::from_secs(1);
 
+/// Why a run is not asked about while bundled(8) is asked too much else.
+const NO_ROOM: &str = "too much is asked of bundled at once: run it again";
+
 /// What the service was started with.
 #[derive(Debug)]
 pub struct Given {
@@ -324,6 +327,16 @@ impl Outside {
                     self.heard.push_back(Heard::Reached { app, link, process: None });
                 }
             }
+            Does::Asked { run } => {
+                if !self.ask(Ask::Asked(run))? {
+                    self.heard.push_back(Heard::Asked { run, waits: Err(NO_ROOM.into()) });
+                }
+            }
+            Does::Allow { run } => {
+                if !self.ask(Ask::Allow(run))? {
+                    self.heard.push_back(Heard::Allowed { run, goes: Err(NO_ROOM.into()) });
+                }
+            }
             Does::Tell { link, message } => {
                 if let Some(app) = self.apps.get_mut(&link)
                     && let Err(gone) = app.send(&message)
@@ -471,6 +484,8 @@ impl Outside {
                 self.apps.insert(link, App::new(stream));
                 Heard::Reached { app, link: Ok(link), process }
             }
+            FromBundled::Asked { run, waits } => Heard::Asked { run, waits },
+            FromBundled::Allowed { run, goes } => Heard::Allowed { run, goes },
             FromBundled::Installed(listed) => {
                 let sources = listed.into_iter().filter_map(source).collect();
                 Heard::Installed(Catalog::read(sources, &self.languages, READ))

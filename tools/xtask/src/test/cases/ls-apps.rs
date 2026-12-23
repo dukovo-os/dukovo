@@ -13,6 +13,7 @@
 //! Without the flags, the listing is GNU's. The power button ends it.
 
 use super::super::*;
+use super::help_session::as_root;
 
 /// Dukovo's root on a copy of the test image, so that /users and
 /// /system are its subvolumes.
@@ -22,7 +23,7 @@ const DISKS: &[Disk] =
 /// The test.
 pub const CASE: Case = Case {
     name: "ls-apps",
-    about: "ls -l --app names the app each file belongs to (ADR 0442): sealed for an installed bundle's files, data for its app-data, temp for its /tmp folder, - for a file of no app, not sealed once an administrator unseals it; --subvolumes marks /users a subvolume and /system a read-only one, unasked at the console and not into a pipe",
+    about: "ls -l --app names the app each file belongs to (ADR 0442): sealed for an installed bundle's files, data for the folder it keeps its data in and temp for its /tmp, which only an administrator lists, - for a file of no app, not sealed once an administrator unseals it; --subvolumes marks /users a subvolume and /system a read-only one, unasked at the console and not into a pipe",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     // As a normal boot: Spark starts the services, bundled among them.
@@ -64,20 +65,26 @@ fn ls_apps(vm: &mut Vm, case: &Case) -> Result<(), String> {
         "Notes sealed bin",
         "Notes sealed manifest.json",
     ])?;
-    // Its data, and a file of no app beside it.
+    // A file of no app beside one of its files.
     answer_prompt(
         vm,
         "$",
-        "clear; echo mine > mine.txt; ls -ld --app mine.txt app-data/notes | tr -s ' '",
+        "clear; echo mine > mine.txt; ls -ld --app mine.txt applications/notes/bin | tr -s ' '",
     )?;
-    vm.expect_screen(&[" - mine.txt", "Notes data app-data/notes"])?;
-    // Its own /tmp, which her other programs do not reach (ADR 1098).
+    vm.expect_screen(&[" - mine.txt", "Notes sealed applications/notes/bin"])?;
+    // Its data (ADR 1099) and its own /tmp (ADR 1098), which her other
+    // programs do not reach.
     answer_prompt(
         vm,
         "$",
-        "clear; ls /system/live/bundled/tmp/1000 /tmp/.app-notes 2>&1 | cut -d: -f3 | sort",
+        "clear; echo \"denied $(ls /users/.app-data /system/live/bundled/tmp/1000 2>&1 | grep -c \
+         'Permission denied')\"; test -e app-data -o -e /tmp/.app-notes; echo \"beside hers $?\"",
     )?;
-    vm.expect_screen(&["No such file or directory", "Permission denied"])?;
+    vm.expect_screen(&["denied 2", "beside hers 1"])?;
+    // The pane is locked again, for the password that is asked for later.
+    let data = as_root("sh -c 'cd /users/.app-data/1000; ls -ld --app notes'");
+    answer_prompt(vm, "$", &format!("clear; {data} | tr -s ' '; elevate -k"))?;
+    vm.expect_screen(&["Notes data notes"])?;
     // A listing with nothing of an app has no column.
     answer_prompt(vm, "$", "clear; ls -l --app --header . | head -2 | tail -1 | tr -s ' '")?;
     vm.expect_screen(&["Permissions Links Owner Group Size Modified Name"])?;

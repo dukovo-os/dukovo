@@ -29,7 +29,7 @@
 //!
 //! All of them say in the system's log what the system told them, where
 //! the host reads it. A sandbox has no way to the log, so the app says it
-//! in a file of its own data, and `relays FILE`, which the person runs,
+//! in a file of its own data, and `relays FILE`, which runs as root,
 //! passes that on ([`relays`]).
 
 use std::fs::File;

@@ -225,6 +225,7 @@ mod tests {
     #[test]
     fn answers_only_once_opened() {
         use std::time::Duration;
+        use sysapi::deadline::Deadline;
         let folder = std::env::temp_dir().join(format!("keyring-test-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         let served = serve(folder.to_str().unwrap().into(), "org.example.notes", false).unwrap();
@@ -232,11 +233,11 @@ mod tests {
         // Not a request: refused without asking authd.
         stream.write_all(b"not a request\n").unwrap();
         stream.shutdown(std::net::Shutdown::Write).unwrap();
-        stream.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
         let mut told = Vec::new();
-        assert!(stream.read_to_end(&mut told).is_err(), "answered before it was opened");
+        let mut early = Deadline::new(&stream, Duration::from_millis(300)).unwrap();
+        assert!(early.read_to_end(&mut told).is_err(), "answered before it was opened");
         served.open();
-        stream.set_read_timeout(None).unwrap();
+        stream.set_nonblocking(false).unwrap();
         stream.read_to_end(&mut told).unwrap();
         let line = String::from_utf8(told).unwrap();
         assert!(matches!(Answer::decode(&line), Answer::Refused(_)), "{line}");

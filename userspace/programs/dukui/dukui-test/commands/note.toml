@@ -1,0 +1,80 @@
+format = 1
+prefix = "note"
+owner = "model"
+
+[commands.set-pinned]
+flags = ["local"]
+description = "Pins or unpins a note."
+args = [{ name = "note", type = "note-id", description = "The note." }, { name = "pinned", type = "bool", description = "Whether it is pinned." }]
+
+[commands.archive]
+flags = ["local"]
+description = "Archives a note, or takes it back."
+args = [{ name = "note", type = "note-id", description = "The note." }, { name = "archived", type = "bool", description = "Whether it is archived." }]
+
+[commands.new]
+flags = ["local"]
+description = "Makes a note, and answers with its ID."
+args = [{ name = "title", type = "string", description = "The note's title." }]
+returns = "u32"
+
+[commands.send]
+description = "Sends a message to someone."
+args = [{ name = "to", type = "string", description = "Whom it is for." }, { name = "text", type = "string", description = "What it says." }]
+uses = ["network.outbound"]
+
+[commands.export]
+flags = ["local", "long"]
+description = "Exports the notes, which takes until it is canceled."
+
+[commands.publish]
+flags = ["always-ask", "local"]
+description = "Publishes a note, which the person is asked about each time."
+args = [{ name = "note", type = "note-id", description = "The note." }]
+
+[commands.delete]
+flags = ["destructive", "local"]
+description = "Deletes a note."
+args = [{ name = "note", type = "note-id", description = "The note." }]
+
+[commands.wipe]
+flags = ["confirm", "local"]
+description = "Removes every note."
+
+[commands.backup]
+description = "Backs the notes up. It declares nothing that it uses, so what it has sent is refused."
+
+[commands.lock]
+flags = ["local", "not-scriptable"]
+description = "Locks the notes, which only the person may do."
+
+[internal.loaded]
+
+[internal.exported]
+
+[queries.list]
+flags = ["local"]
+description = "The notes, by ID and title."
+returns = { type = "list", of = "listed" }
+
+[queries.title]
+flags = ["local"]
+description = "The title of a note."
+args = [{ name = "note", type = "note-id" }]
+returns = "string"
+
+[queries.read]
+flags = ["sensitive", "local"]
+description = "What a note says."
+args = [{ name = "note", type = "note-id" }]
+returns = "read"
+
+[prompts.summarize]
+description = "Asks for a summary of a note."
+args = [{ name = "note", type = "note-id" }]
+
+[types.listed]
+fields = [{ name = "id", type = "note-id" }, { name = "title", type = "string" }, { name = "pinned", type = "bool" }]
+
+[types.read]
+fields = [{ name = "title", type = "string" }, { name = "text", type = "string" }]

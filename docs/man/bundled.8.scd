@@ -59,11 +59,12 @@ the key an ID is bound to stays after a purge.
 
 The name is in these folders: _/applications/NAME_ and
 _~/applications/NAME_, _.previous-NAME_ beside each,
-_applications/add-ons/NAME@LINE_, the app's data _~/app-data/NAME_, which
-is its *HOME* when it runs, its copies _~/app-data/.snapshots/NAME_, what a
-person's *--purge* sets aside, _~/app-data/.set-aside/NAME-YYYY-MM-DD_, and
-the app's temporary folder _/system/live/bundled/tmp/NUMBER/NAME_, with
-NUMBER the person's. The ID is still the name of
+_applications/add-ons/NAME@LINE_, the app's data
+_/users/.app-data/NUMBER/NAME_, with NUMBER the person's, which the app
+finds at _~/app-data/NAME_ as its *HOME* (APPS' DATA), the copies of that
+data _.snapshots/NAME_ beside it, what is set aside of it,
+_.set-aside/NAME-YYYY-MM-DD_, and the app's temporary folder
+_/system/live/bundled/tmp/NUMBER/NAME_. The ID is still the name of
 everything else: the records in _/system/state/bundled_, the grants, the
 history, the holds, the keyring, the catalogs, a service bundle's data
 _/shared/services/ID/ACCOUNT_ (which the service files bundled writes name),
@@ -84,7 +85,8 @@ before it answers anything, bundled renames what is still by ID: in each
 place the bundles, the versions kept and the add-ons, each leaving a link
 from the old name to the new (so a path written down elsewhere, such as a
 Python environment, a script's *#!* line or an Ansible inventory, still
-leads there); then each person's data and its copies, with no links. A
+leads there); then the data still in each person's home and its copies,
+with no links. A
 bundle's services are stopped for the move, their service files written
 again with the new folder, and those enabled started. A folder whose name
 another has stays by its ID, where it is still found, and the next start
@@ -140,6 +142,11 @@ profile. bundled makes each folder again from what it recorded after
 each install and removal, and at its start; a _commands_ there that is
 not a folder of root's is not bundled's, and it links nothing in it.
 
+Beside the links, _.arguments-reach-data_ lists the commands of the apps
+whose manifest says *arguments_reach_data*, a name a line. *nukesh*(1) reads
+it to know which lines it tells *actionsd*(8) of as typed (APPS' DATA), and
+nothing else goes by it. There is no such file when no app says so.
+
 # RUNNING
 
 Asked which bundle to run, by its ID or by a command it adds, bundled
@@ -178,12 +185,109 @@ that name of the asker's lines, their own before everyone's, and the
 add-ons' path; a link to one that went goes then. Removing a line
 with *--purge* removes its add-ons with its data.
 
+# APPS' DATA
+
+What an app keeps for a person is in _/users/.app-data/NUMBER/NAME_, with
+NUMBER the person's and NAME the app's folder name (ADR 1099). That folder
+is the person's, mode 0700. _/users/.app-data_ and _NUMBER_ are root's, mode
+0700, so no program of the person's finds the way to it, whatever view it
+runs in or makes: an app's data is reached by that app, by those the person
+lets read it (*files.app-data*, *bundle*(1)), by a command that the person
+allows on a card (*bundle data*), and by an administrator through
+*elevate*(8). It is in the filesystem of the homes, so whatever
+copies _/users_ whole, as *snap*(1) and *backup*(8) do, copies it with the
+same modes.
+
+An app's runner asks for the app's folder on the connection *authd*(8)
+opened for the run (*started*), and once bundled has said which bundle to
+run. authd sends the file tree as the person sees it with that connection,
+since only it may open anything for an account. bundled makes the folder
+when it is missing, keeps the copy a new version calls for or brings one
+back, opens the folder through that tree and sends it on the
+connection, with the folders of other apps the person allows, those to read
+only. The runner puts the first at _~/app-data/NAME_ in the app's view and
+each other beside it, so an app sees no difference between a folder it was
+handed and one of the home. An app does not start when bundled cannot give
+it its folder, and says why. A connection any program opened, rather than
+authd, is given no folder.
+
+Before an app runs in another version than ran last, a copy is kept of the
+data as that one left it, for 30 days (*bundle*(1)). Before an older
+version runs whose copy is there, the two change places. bundled notes that
+exchange on the disk, in _.exchange_ beside the copies, before it renames
+anything, so whenever the machine stops the data of both versions is whole,
+and the next run of the app finishes the exchange, or takes it back when it
+is of the version that ran last. An app does not start when the data its
+version left cannot be brought back, as on a full disk, since it would
+change the newer version's: make room and run it again, or go back to the
+newer version. When there is no room for a copy alone, the app starts, and
+its runner says that none was kept.
+
+*bundle data* has a runner too, which authd starts for one command (*lend*
+_ID_ _NUMBER_ _PROCESS_, tab-separated, with the process that asked). That
+runner says first what the command is: whether it reads the data, changes it
+or reads a snapshot, the folder it runs in, the program and its arguments.
+An app whose manifest says *arguments_reach_data* has its runner say the
+same of its arguments, when anyone but root runs it with some. bundled then
+gives the run a number, says *asks* _N_, and holds it. The service that
+shows the cards, on the connection that authd opened for the account, has
+the words and the process that asked by that number (*asked* _N_), and says
+the person's yes (*allow* _N_). Then bundled sends the folder on the run's
+own connection, and to nobody else. Without a yes a run has nothing: bundled
+forgets it when its runner ends, as it does once the program that asked
+hears a no. At most 32 runs of an account wait at once.
+
+What a command may do with the folder is in the descriptor that bundled
+sends. One to read, or of a snapshot, is without the right to write, which
+nobody who has it can add. The audit log says which app's data a command was
+let read or change, and which app was let run with arguments; *actions log*
+has the command (*actionsd*(8)).
+
+An app of root's, or of a system account, runs without authd, and keeps its
+data in _app-data/NAME_ in that account's home. So does a Linux program that
+*linux*(1) runs, which no app is: its data is in _~/app-data/linux/NAME_.
+
+Data that is in _~/app-data_ is moved: every person's as bundled starts,
+an account's as its person signs in, whose home may be there only then, and
+an app's as it runs, when it has no data out of the home. bundled moves the
+folders that are an app's by their name, their copies and what was set
+aside, and leaves the rest. It opens each one part at a time, never through
+a link, and takes only folders of the person's own. It renames a folder to
+_.arriving-NAME_, where no program of the person's reaches it. If none of
+them runs then, which may have a file of it open since before, and no file
+of it has another name elsewhere, the folder gets its name. Otherwise a copy
+gets it, and the folder goes. A home on another disk has its folder copied,
+and removed once the whole copy is on the disk. A copy has the owners, modes
+and times of what it is of, its links as they are, its access lists and its
+other extended attributes, but not *security.capability*. A machine that
+stops meanwhile loses nothing, and the app's next run goes on with the move.
+
+When the app has data out of its home already, that is kept, and what the
+home had is set aside in _.set-aside/NAME-YYYY-MM-DD_. The audit log has a
+line for each move, "moved HOME/app-data/NAME to
+/users/.app-data/NUMBER/NAME". What cannot be moved stays, the log says why,
+and the next start tries again. The sign-in waits for none of this, and an
+app only for its own folder.
+
+bundled moves data only once the machine cannot start a release that would
+look for it in the homes, as it does with folders' names (FOLDER NAMES): the
+mark is _/system/resources/bundled/app-data_. Until then it hands each app
+its folder in the home, which the person's other programs reach. The first
+bundled of each start of the machine decides which it is, and writes it to
+_/system/live/bundled/app-data_: an app that runs keeps the folder it was
+given while bundled is started again, so none may move then. An update that
+ships the mark has the data move at the next start of the machine. When the
+answer cannot be read or could not be written, nothing moves until then
+either, and the log says so. Once an account's data is out of its home it
+stays so.
+
 # APPS THAT OFFER ACTIONS
 
 The service that answers AI clients on a person's desktop speaks to bundled
 on a connection that *authd*(8) opens for the account, on which it asks
-which app a process is (*run-of*) and for a connection to an app that runs
-(*reach*). Asked *apps*, bundled answers with a line for each bundle the
+which app a process is (*run-of*), for a connection to an app that runs
+(*reach*), and what a run that reaches an app's data asks (*asked* and
+*allow*, APPS' DATA). Asked *apps*, bundled answers with a line for each bundle the
 account can run, the person's own of an ID before everyone's, then the
 line *end*. Those whose manifest has no _actions_ (*manifest.json*(5)) are
 listed too, since a client can be a program in one:
@@ -598,9 +702,9 @@ account.
 # REMOVING
 
 bundled removes the sealed folder, the version kept to go back to, and
-the record, and with *--purge* the asker's _app-data/NAME_, its copies in
-_app-data/.snapshots/NAME_ and what they said of its permissions too, and
-unlinks its commands. The ID stays bound
+the record, and with *--purge* the asker's data of the app
+(_/users/.app-data/NUMBER/NAME_), its copies and what they said of its
+permissions too, and unlinks its commands. The ID stays bound
 to its key, so a later version from the same publisher picks kept data
 up and one from anyone else is refused. At its start it forgets a
 recorded bundle whose folder is gone, and removes the working folders
@@ -714,13 +818,35 @@ _/system/live/services/ACCOUNT_
 _/system/live/bundled/socket_
 	Where it answers.
 
+_/system/live/bundled/app-data_
+	Where people's apps' data is until the machine starts again: *out*,
+	in _/users/.app-data_, or *homes* (APPS' DATA).
+
 _/applications_, _~/applications_
 	The bundles for everyone and each person's own, in folders by their
 	names, the versions kept to go back to, _.previous-NAME_, and their
-	_commands_ folders.
+	_commands_ folders, each with its _.arguments-reach-data_ (COMMANDS).
 
-_~/app-data/NAME_, _~/app-data/.snapshots/NAME_
-	An app's data, its home when it runs, and its copies.
+_/users/.app-data/NUMBER/NAME_
+	What an app keeps for the person of that number: its home when it
+	runs, where it finds it at _~/app-data/NAME_ (APPS' DATA).
+
+_/users/.app-data/NUMBER/.snapshots/NAME_
+	The copies of it, _VERSION_ for each version that left one,
+	_.ran_, the version that last ran, and _.exchange_, the version whose
+	copy is being brought back, while it is.
+
+_/users/.app-data/NUMBER/.arriving-NAME_, _/users/.app-data/NUMBER/.coming-NAME_
+	What came out of the home and does not have its name yet, and a copy
+	of it that is not whole yet. So in _.snapshots_ and _.set-aside_.
+
+_/users/.app-data/NUMBER/.set-aside/NAME-YYYY-MM-DD_
+	The data of an app whose ID another publisher took, or that was in
+	the home when the app had data here, as _data_ and _snapshots_.
+
+_/system/resources/bundled/app-data_, _/system/resources/bundled/folder-names_
+	The marks of a release that finds apps' data and apps' folders where
+	this one puts them.
 
 # SEE ALSO
 

@@ -223,6 +223,31 @@ pub fn ssh_language(setting: &str) -> bool {
     named && value.len() <= SSH_SETTING_MAX && value.bytes().all(|b| b.is_ascii_graphic())
 }
 
+/// How an app opens that a desktop starts (ADR 1098).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Opens {
+    /// Its first window comes to the front.
+    InFront,
+    /// Its first window waits behind the one in front.
+    Behind,
+    /// It opens no window until the person asks for one.
+    Nothing,
+}
+
+impl Opens {
+    fn word(self) -> &'static [u8] {
+        match self {
+            Opens::InFront => b"shown",
+            Opens::Behind => b"quiet",
+            Opens::Nothing => b"windowless",
+        }
+    }
+
+    fn of(word: &[u8]) -> Option<Opens> {
+        [Opens::InFront, Opens::Behind, Opens::Nothing].into_iter().find(|how| how.word() == word)
+    }
+}
+
 /// A request. Its `Debug` leaves out the passwords.
 #[derive(PartialEq, Eq)]
 pub enum Request {
@@ -499,6 +524,15 @@ pub enum Request {
         /// The path of the socket of the desktop the asker is in; empty
         /// for none.
         display: Vec<u8>,
+    },
+    /// Runs one command of the asker's that finds the data of the app `id`
+    /// (ADR 1099), beside the asker as [`Request::RunApp`] runs the app:
+    /// from a runner of authd's, which nothing of the person's makes, so
+    /// that the folder reaches that command alone. Comes with the same
+    /// four descriptors.
+    RunData {
+        /// The bundle's full ID.
+        id: String,
     },
     /// The runner that asks, which authd started for an app in a screen
     /// session, wants the window server of that session: `ok`, with one
@@ -947,15 +981,15 @@ pub enum Request {
     },
     /// The desktop of screen session `number` starts the app `id` in it,
     /// as it starts a terminal: with no program of the person's between
-    /// (ADR 1098). A `quiet` one was started for a call an AI client made:
-    /// its first window opens behind the one in front.
+    /// (ADR 1098). One started for a call an AI client made does not open
+    /// in front.
     ScreenApp {
         /// The session.
         number: u64,
         /// The bundle's full ID.
         id: String,
-        /// Whether its windows wait behind.
-        quiet: bool,
+        /// How it opens.
+        opens: Opens,
     },
     /// The window server of screen session `number` starts actionsd(8), the
     /// service that answers AI clients for the session's person, and asks
@@ -2111,6 +2145,7 @@ impl Request {
                 fields
             }
             Request::RunApp { id, display } => vec![b"run-app", id.as_bytes(), display],
+            Request::RunData { id } => vec![b"run-data", id.as_bytes()],
             Request::AppDesktop => vec![b"app-desktop"],
             Request::AppAgain => vec![b"app-again"],
             Request::Unlock { password, ask } => {
@@ -2344,10 +2379,9 @@ impl Request {
                 number = session.to_string();
                 vec![b"screen-ai-service", number.as_bytes()]
             }
-            Request::ScreenApp { number: session, id, quiet } => {
+            Request::ScreenApp { number: session, id, opens } => {
                 number = session.to_string();
-                let how: &[u8] = if *quiet { b"quiet" } else { b"shown" };
-                vec![b"screen-app", number.as_bytes(), id.as_bytes(), how]
+                vec![b"screen-app", number.as_bytes(), id.as_bytes(), opens.word()]
             }
             Request::ScreenUnlock { number: session, password } => {
                 number = session.to_string();
@@ -2611,6 +2645,7 @@ impl Request {
             [b"run-app", id, display] => {
                 Ok(Request::RunApp { id: text(id)?, display: display.to_vec() })
             }
+            [b"run-data", id] => Ok(Request::RunData { id: text(id)? }),
             [b"unlock", kind, password] => {
                 let (password, ask) = password_of(kind, password).ok_or_else(malformed)?;
                 Ok(Request::Unlock { password, ask })
@@ -2895,10 +2930,10 @@ impl Request {
             [b"screen-ai-service", number] => Ok(Request::ScreenAiService {
                 number: text(number)?.parse().map_err(|_| malformed())?,
             }),
-            [b"screen-app", number, id, how @ (b"quiet" | b"shown")] => Ok(Request::ScreenApp {
+            [b"screen-app", number, id, how] => Ok(Request::ScreenApp {
                 number: text(number)?.parse().map_err(|_| malformed())?,
                 id: text(id)?,
-                quiet: how == b"quiet",
+                opens: Opens::of(how).ok_or_else(malformed)?,
             }),
             [b"screen-unlock", number, password] => Ok(Request::ScreenUnlock {
                 number: text(number)?.parse().map_err(|_| malformed())?,
@@ -3076,6 +3111,7 @@ impl Request {
             | Request::ScreenApp { .. }
             | Request::ScreenAiService { .. }
             | Request::RunApp { .. }
+            | Request::RunData { .. }
             | Request::AppDesktop
             | Request::AppAgain
             | Request::EndScreenSession { .. }
@@ -3298,8 +3334,8 @@ impl std::fmt::Debug for Request {
             Request::ScreenAiService { number } => {
                 write!(f, "ScreenAiService {{ number: {number} }}")
             }
-            Request::ScreenApp { number, id, quiet } => {
-                write!(f, "ScreenApp {{ number: {number}, id: {id:?}, quiet: {quiet} }}")
+            Request::ScreenApp { number, id, opens } => {
+                write!(f, "ScreenApp {{ number: {number}, id: {id:?}, opens: {opens:?} }}")
             }
             Request::AppDesktop => f.write_str("AppDesktop"),
             Request::AppAgain => f.write_str("AppAgain"),
@@ -3307,6 +3343,7 @@ impl std::fmt::Debug for Request {
                 let display = String::from_utf8_lossy(display);
                 write!(f, "RunApp {{ id: {id:?}, display: {display:?} }}")
             }
+            Request::RunData { id } => write!(f, "RunData {{ id: {id:?} }}"),
             Request::ScreenUnlock { number, .. } => {
                 write!(f, "ScreenUnlock {{ number: {number} }}")
             }

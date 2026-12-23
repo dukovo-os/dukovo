@@ -63,6 +63,12 @@ not running with, so reach may say an app reaches more than it does,
 and never less. An app that is not sealed does not run, and is left
 out.
 
+What an app keeps for a person, in _/users/.app-data/NUMBER_, is in a
+folder that no account passes, so *Accounts* shows no one but
+administrators. A line says which app keeps it and for whom: *bundled*(8)
+gives it to that app, and to the apps and commands the person lets reach
+it. Only an administrator may ask about it, with *elevate*(8).
+
 A note follows when nothing can change the file because its filesystem
 or subvolume is read-only, and when the file has more than one name,
 since another may be in a folder open to more.

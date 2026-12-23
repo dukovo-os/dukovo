@@ -13,7 +13,7 @@ use std::hash::Hash;
 use std::rc::Rc;
 
 use crate::drag::{DataKind, DragData, DropData, DropOffer, DropOperation};
-use crate::element::{Act, Element, ElementKind, IntoElement, Kind, MadeAt};
+use crate::element::{Act, Element, ElementKind, IntoElement, Kind, MadeAt, Node};
 use crate::layout::{Edge, ScrollOptions, ScrollPosition, Snap};
 use crate::style::Outline;
 use crate::widget::{AnyWidget, BuildCx};
@@ -29,7 +29,7 @@ use super::source::{
     SectionsSource, Snapshot, Source,
 };
 use super::visible::Visible;
-use super::widget::ListWidget;
+use super::widget::{EntryKey, ListWidget};
 
 /// A list being described: `T` is the component whose methods it calls,
 /// `I` its items, `K` their keys (the items themselves, unless
@@ -555,6 +555,36 @@ pub(crate) struct Filled {
     /// list that renames its rows (`.edit_row`): a click there after a
     /// pause renames the row.
     pub(crate) texts: Vec<Option<Vec<usize>>>,
+}
+
+impl ListKind {
+    /// What `children`, the list's rows, show: each item's key, or its
+    /// section's of a header, and where the element that shows it is below
+    /// the list. A grid's row shows an item in each of its cells.
+    pub(crate) fn items_in(&self, children: &[Rc<Node>]) -> Vec<(Vec<usize>, EntryKey)> {
+        let Some(Filled { snapshot, entries, .. }) = &self.filled else { return Vec::new() };
+        let source = &self.source;
+        let mut items = Vec::new();
+        for (child, (entry, row)) in entries.iter().zip(children).enumerate() {
+            let at = match *entry {
+                Entry::Item(at) => at,
+                Entry::Header(section) => {
+                    let key = source.section_key(snapshot, section);
+                    items.extend(key.map(|key| (vec![child], EntryKey::Header(key))));
+                    continue;
+                }
+            };
+            let key_of = |cell| {
+                EntryKey::Item(source.item_key(snapshot, source.item_of(snapshot, at, cell)))
+            };
+            match row.children.first() {
+                Some(cells) if source.columns() > 1 => items
+                    .extend((0..cells.children.len()).map(|at| (vec![child, 0, at], key_of(at)))),
+                _ => items.push((vec![child], key_of(0))),
+            }
+        }
+        items
+    }
 }
 
 impl ElementKind for ListKind {

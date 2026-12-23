@@ -1,0 +1,39 @@
+format = 1
+prefix = "list"
+owner = "component"
+
+[commands.sort]
+flags = ["view", "local"]
+description = "Sorts the list."
+
+[commands.show]
+flags = ["view", "local"]
+description = "Shows a note."
+args = [{ name = "note", type = "note-id", description = "The note." }]
+
+[commands.pin-shown]
+flags = ["view", "local"]
+description = "Pins the note that is shown, though it says it only changes the view."
+
+[commands.publish-shown]
+flags = ["local"]
+description = "Publishes the note that is shown."
+
+[commands.delete-shown]
+flags = ["local"]
+description = "Deletes the note that is shown."
+
+[commands.wipe-shown]
+flags = ["local"]
+description = "Removes every note."
+
+[commands.lock-shown]
+flags = ["local"]
+description = "Locks the notes."
+
+[internal.opened]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[types.note-id]
+type = "u32"

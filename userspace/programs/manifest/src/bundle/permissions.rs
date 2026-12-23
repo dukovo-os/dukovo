@@ -17,7 +17,8 @@ pub enum Tier {
     AtInstall,
     /// Asked the first time the app uses it.
     FirstUse,
-    /// Asked with a warning, as it reaches what other apps keep.
+    /// Asked with a warning, as it reaches much of what a person has: all
+    /// of their files, or what other apps keep.
     Warning,
     /// An administrator's to give, through elevate.
     Admin,

@@ -34,6 +34,16 @@ fn change() -> Change {
     }
 }
 
+fn data(reach: Reach) -> Data {
+    Data {
+        app: app("Mail"),
+        reach,
+        program: "grep".into(),
+        args: "-r Ada app-data/mail".into(),
+        folder: "/users/ada".into(),
+    }
+}
+
 fn asks(asks: Asks) -> Card {
     Card { client: program(), name: "Assistant".into(), asks }
 }
@@ -70,10 +80,14 @@ fn a_card_reads_as_it_was_written() {
         Asks::Marked(Marked {
             app: app("Mail"),
             wants: Wants::Send,
+            address: None,
             items: vec![item],
             always: true,
         }),
-        Asks::Data { app: app("Mail"), change: false },
+        Asks::Data(data(Reach::Read)),
+        Asks::Data(data(Reach::Change)),
+        Asks::Data(data(Reach::Snapshot("hourly-1".into()))),
+        Asks::Data(data(Reach::Arguments { once: true })),
         Asks::Remotes,
     ];
     for ask in every {
@@ -132,6 +146,23 @@ fn a_card_that_says_nothing_or_too_much_is_refused() {
         asks(Asks::Grant { query: "x".to_owned(), apps: Vec::new() }).write(),
         Err(Fault::Count("apps"))
     );
+}
+
+#[test]
+fn a_card_about_an_app_s_data_needs_the_whole_of_its_command() {
+    let of = |edit: fn(&mut Data)| {
+        let mut data = data(Reach::Snapshot("daily-2".into()));
+        edit(&mut data);
+        asks(Asks::Data(data)).write()
+    };
+    assert!(of(|data| data.args.clear()).is_ok(), "a program may have no arguments");
+    assert_eq!(of(|data| data.program.clear()), Err(Fault::Empty("a command's program")));
+    assert_eq!(of(|data| data.folder.clear()), Err(Fault::Empty("a command's folder")));
+    assert_eq!(of(|data| data.app.name.clear()), Err(Fault::Empty("an app's name")));
+    let unnamed = of(|data| data.reach = Reach::Snapshot(" ".into()));
+    assert_eq!(unnamed, Err(Fault::Empty("a snapshot's name")));
+    let long = of(|data| data.args = "a".repeat(VALUE_MOST + 1));
+    assert_eq!(long, Err(Fault::Long("a command's arguments")));
 }
 
 #[test]
@@ -261,4 +292,24 @@ fn nothing_has_a_use_in_an_address() {
     let shown = plain_address("a b\tc\nd\u{a0}e\u{3000}f❤\u{fe0f}👩\u{200d}👧ی\u{200c}خ");
     let expected = "a b\\u{9}c\\u{a}d\\u{a0}e\\u{3000}f❤\\u{fe0f}👩\\u{200d}👧ی\\u{200c}خ";
     assert_eq!(shown, expected);
+}
+
+#[test]
+fn a_card_about_marks_has_the_address_of_what_opens_one() {
+    let of = |wants, address: Option<&str>| {
+        let item = Item {
+            name: "Draft 3".into(),
+            client: "Terminal's client".into(),
+            through: "Set Recipients".into(),
+            ago: 60,
+        };
+        let (app, address) = (app("Mail"), address.map(str::to_owned));
+        let marked = Marked { app, wants, address, items: vec![item], always: false };
+        asks(Asks::Marked(marked)).write().err()
+    };
+    assert_eq!(of(Wants::Open, Some("https://example.org/")), None);
+    assert_eq!(of(Wants::Open, None), Some(Fault::Empty("an address")));
+    assert_eq!(of(Wants::Send, Some("https://example.org/")), Some(Fault::Count("addresses")));
+    let long = "a".repeat(VALUE_MOST + 1);
+    assert_eq!(of(Wants::Open, Some(&long)), Some(Fault::Long("an address")));
 }

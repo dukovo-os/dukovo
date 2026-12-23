@@ -513,6 +513,64 @@ fn a_window_comes_back_with_the_marks_it_had() {
     assert_eq!(window_marks(&mut app), [terminal()]);
 }
 
+/// The numbers of the marks on the drafts and on the window.
+fn numbers(app: &mut TestApp) -> Vec<Option<u64>> {
+    app.settle();
+    let host = &mut app.engine_mut().host;
+    let window = Address::Instance(host.shown().root());
+    let runtime = host.runtime_mut();
+    let drafts = Address::Model(Shared::<Drafts>::of_app().id());
+    let mut marks = runtime.marks_on(drafts);
+    marks.append(&mut runtime.marks_on(window));
+    marks.iter().map(|(_, mark)| mark.known_by()).collect()
+}
+
+#[test]
+fn a_mark_has_the_same_number_in_every_run_of_the_app() {
+    let mut app = TestApp::new(mail_app());
+    app.send_as(DraftCommand::Write(3), terminal());
+    app.send_as(MailCommand::Note(5), terminal());
+    let given = numbers(&mut app);
+    assert_eq!(given.len(), 2);
+    assert!(given.iter().all(Option::is_some) && given[0] != given[1]);
+    let mut app = app.restarted(Ending::SignOut, mail_app());
+    assert_eq!(numbers(&mut app), given);
+}
+
+#[test]
+fn a_mark_without_a_number_in_a_file_is_given_one_that_the_file_keeps() {
+    let mut app = TestApp::new(mail_app());
+    app.send_as(DraftCommand::Write(3), terminal());
+    let file = app.data_folder().join("drafts.toml");
+    let mut app = app.restarted(Ending::Quit, mail_app());
+    let has = |line: &&str| line.contains("number = ");
+    let ours = fs::read_to_string(&file).unwrap();
+    assert_eq!(ours.lines().filter(has).count(), 1);
+    let kept: Vec<&str> = ours.lines().filter(|line| !has(line)).collect();
+    fs::write(&file, kept.join("\n")).unwrap();
+    // One more tells that another program wrote it.
+    let given = numbers(&mut app);
+    assert_eq!(given.len(), 2);
+    let mut app = app.restarted(Ending::Quit, mail_app());
+    let ours = fs::read_to_string(&file).unwrap();
+    assert_eq!(ours.lines().filter(has).count(), 2);
+    assert_eq!(numbers(&mut app), given);
+}
+
+#[test]
+fn a_mark_that_the_person_ended_leaves_the_files_too() {
+    let mut app = TestApp::new(mail_app());
+    app.send_as(DraftCommand::Write(3), terminal());
+    app.send_as(MailCommand::Note(5), terminal());
+    let ends: Vec<u64> = numbers(&mut app).into_iter().flatten().collect();
+    app.engine_mut().host.runtime_mut().end_marks(&ends);
+    assert_eq!(numbers(&mut app), []);
+    let mut app = app.restarted(Ending::SignOut, mail_app());
+    app.expect(Role::Label, "Note 5");
+    assert_eq!(numbers(&mut app), []);
+    app.send_as(MailCommand::Retry(3), Origin::App);
+}
+
 #[test]
 fn a_window_another_program_put_in_the_list_is_marked() {
     let mut app = TestApp::new(mail_app());

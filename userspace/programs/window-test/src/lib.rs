@@ -321,6 +321,8 @@ struct Told {
     /// The global actionsd asks the person through, which the window
     /// server offers to none but the one it started.
     consent: Option<client::Global>,
+    /// The global an app asks for actionsd through.
+    app_actions: Option<client::Global>,
     /// The global an app proposes shortcuts through.
     shortcuts: Option<client::Global>,
     /// The global through which a program says what its windows hold,
@@ -1863,6 +1865,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Told {
             wl_registry::Event::Global { name, interface, version } => match interface.as_str() {
                 "dukovo_typed_v1" => told.typed = Some((name, version)),
                 "dukovo_consent_v1" => told.consent = Some((name, version)),
+                "dukovo_app_actions_v1" => told.app_actions = Some((name, version)),
                 "dukovo_global_shortcuts_v1" => told.shortcuts = Some((name, version)),
                 "wl_compositor" => {
                     told.compositor = Some(registry.bind(name, version.min(6), handle, ()));

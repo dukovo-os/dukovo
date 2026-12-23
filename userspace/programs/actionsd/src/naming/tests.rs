@@ -101,7 +101,7 @@ fn asked(lineage: &Lineage, told: &Told) -> (Result<Named, Refused>, Vec<u64>) {
     let mut questions = Vec::new();
     loop {
         let facts = Facts {
-            actions: ACTIONS,
+            command: ACTIONS,
             shell: SHELL,
             account: ME,
             account_name: "ops",
@@ -286,10 +286,10 @@ fn a_client_whose_starter_left_it_has_no_owner() {
 #[test]
 fn only_actions_connects_and_only_for_its_own_account() {
     let theirs = Process { file: Some(OTHER), ..actions() };
-    assert_eq!(refused([theirs, shell(), terminal(TERMINAL)], &typed()), Refused::NotActions);
+    assert_eq!(refused([theirs, shell(), terminal(TERMINAL)], &typed()), Refused::NotCommand);
     let restored = Process { file: None, ..actions() };
-    assert_eq!(refused([restored, shell()], &typed()), Refused::NotActions);
-    assert_eq!(refused([], &typed()), Refused::NotActions);
+    assert_eq!(refused([restored, shell()], &typed()), Refused::NotCommand);
+    assert_eq!(refused([], &typed()), Refused::NotCommand);
     assert_eq!(refused([actions()], &typed()), Refused::NoOwner);
     let root = Process { user: 0, ..shell() };
     assert_eq!(refused([actions(), root, terminal(TERMINAL)], &typed()), Refused::OtherAccount);
@@ -324,7 +324,7 @@ fn nobody_is_local_when_the_desktop_s_session_is_unknown() {
     let lineage = report([actions(), shell(), terminal(TERMINAL)]);
     let terminal = App { id: "org.dukovo.terminal".into(), name: "Terminal".into() };
     let facts = Facts {
-        actions: ACTIONS,
+        command: ACTIONS,
         shell: SHELL,
         account: ME,
         account_name: "ops",

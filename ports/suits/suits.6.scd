@@ -157,7 +157,10 @@ once on its standard error, and it starts afresh.
 	bundle that has the permission to show windows (*desktop*(1)).
 
 *HOME*
-	Where the bundle's own folder, _~/app-data/suits_, is.
+	The bundle's own folder, which suits finds at _~/app-data/suits_.
+	The system keeps it at _/users/.app-data/NUMBER/suits_, for the
+	person of that number, out of other programs' reach
+	(*radix-files*(7)).
 
 # EXIT STATUS
 

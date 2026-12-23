@@ -5,7 +5,8 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 0224. Grants and the trusted permission prompt
 
-- Status: Accepted
+- Status: Accepted; `files.home`
+  gives no app's data, which `files.app-data` alone does, since [1099](1099-app-data-leaves-the-home-and-bundled-hands-it-to-each-app.md)
 - Date: 2026-11-01
 
 ## Context

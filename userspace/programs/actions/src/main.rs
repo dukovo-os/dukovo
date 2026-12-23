@@ -7,13 +7,15 @@
 //! It holds no rule of its own. actionsd names whoever runs it from the
 //! kernel's report of the connection (ADR 1045), so what a request may do
 //! is decided there. `actions mcp` passes bytes both ways without reading
-//! them ([`relay`]), `actions call` makes one call ([`call`]), and the rest
-//! are the person's own requests ([`person`]).
+//! them ([`relay`]), `actions call` makes one call ([`call`]), `actions data`
+//! asks for a run of bundle(1)'s ([`data`]), and the rest are the person's
+//! own requests ([`person`]).
 
 #![forbid(unsafe_code)]
 
 mod args;
 mod call;
+mod data;
 mod desktop;
 mod person;
 mod relay;
@@ -58,6 +60,12 @@ fn run(asked: Asked) -> Result<ExitCode, String> {
                 Ok(said) => write_out(&said),
                 Err(why) => Err(why),
             }
+        }
+        Asked::Data { run } => {
+            // The reason goes to whoever asked, who has no use for where
+            // the desktop would be.
+            let stream = greeted(&Greeting::Data(run)).map_err(|_| actions::NO_CARD)?;
+            data::answer(stream, io::stdin()).map(|()| ExitCode::SUCCESS)
         }
         Asked::Person { request, json, wait } => {
             let asked = greeted(&Greeting::Manage).and_then(|stream| {

@@ -753,7 +753,7 @@ impl WindowHost {
             }
             Undone::Gone { lead, edit, reason } => {
                 let step = lead.as_deref().map_or_else(String::new, |lead| {
-                    step_name(self.tree.env(), StepName { lead, edit })
+                    step_name(self.tree.env(), StepName { lead, edit, by: None })
                 });
                 let told = Text::message("dukui-undo-gone").arg("step", step).arg("reason", reason);
                 let words = self.tree.env().text(&told);
@@ -866,14 +866,21 @@ impl WindowHost {
 
 /// The name of `step` (section 9.10): for a step a text control's
 /// internal command began, the kind of its first edit ("Typing"); else
-/// its command's `.undo` attribute, or its label.
+/// its command's `.undo` attribute, or its label. One that a client's call
+/// left names the client too ("Delete, by Terminal's client").
 pub(super) fn step_name(env: &crate::window_tree::env::Env, step: StepName<'_>) -> String {
-    let StepName { lead, edit } = step;
-    match edit {
+    let StepName { lead, edit, by } = step;
+    let name = match edit {
         Some(kind) if lead.attributes().internal => {
             env.text(&Text::message(format!("dukui-undo-edit-{}", edit_key(kind))))
         }
         _ => env.command_attribute(lead, "undo").unwrap_or_else(|| env.label(lead)),
+    };
+    match by {
+        Some(client) => {
+            env.text(&Text::message("dukui-undo-by-client").arg("step", name).arg("client", client))
+        }
+        None => name,
     }
 }
 
@@ -946,7 +953,7 @@ fn written(keys: &[&'static str]) -> Vec<Vec<Shortcut>> {
 
 /// The commands `node`, at `path`, holds: a control's own, then those it
 /// offers.
-fn held_by(node: &Node, path: &[usize], into: &mut Vec<(Vec<usize>, Act)>) {
+pub(super) fn held_by(node: &Node, path: &[usize], into: &mut Vec<(Vec<usize>, Act)>) {
     let own = match &node.kind {
         Kind::Widget(kind) => kind.command(),
         Kind::Empty | Kind::Part(_) => None,

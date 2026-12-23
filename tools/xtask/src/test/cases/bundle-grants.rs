@@ -36,10 +36,11 @@ pub const CASE: Case = Case {
 };
 
 /// The bundle's command: a script that writes in alice's documents and
-/// downloads, and lists her documents; with `wait`, says it started and
-/// waits.
-const NOTES: &str = "#!/bin/sh\\nif [ \"$1\" = wait ]; then touch $HOME/started; sleep 60; echo woke; \
-                     exit 0; fi\\ntouch /users/alice/documents/note\\necho documents $?\\ntouch \
+/// downloads, and lists her documents; with `wait`, says it started in a
+/// file of her documents, where her shell sees it, and waits.
+const NOTES: &str = "#!/bin/sh\\nif [ \"$1\" = wait ]; then touch \
+                     /users/alice/documents/started; sleep 60; echo woke; exit 0; fi\\ntouch \
+                     /users/alice/documents/note\\necho documents $?\\ntouch \
                      /users/alice/downloads/note\\necho downloads $?\\nls /users/alice/documents\\n";
 
 /// Its permissions, as its manifest writes them.
@@ -88,7 +89,7 @@ fn bundle_grants(vm: &mut Vm, case: &Case) -> Result<(), String> {
     answer_prompt(
         vm,
         "$",
-        "clear; sh -c 'notes wait & until [ -e app-data/notes/started ]; do sleep 1; \
+        "clear; sh -c 'notes wait & until [ -e documents/started ]; do sleep 1; \
          done; bundle revoke org.example.notes files.folder; wait $!; echo \"status $?\"'",
     )?;
     vm.expect_screen(&[

@@ -279,6 +279,56 @@ fn seed_lock(ctx: &Ctx, app: &App) -> Result<()> {
     process::copy(&ctx.root.join(userspace::HOST_LOCK), &lock)
 }
 
+/// A program of the tree that a boot test installs as an app of its own.
+pub(crate) struct OfTheTree<'a> {
+    /// The crate's folder, whose `commands/`, `skills/` and `i18n/` say
+    /// what the app offers.
+    pub(crate) folder: &'a Path,
+    /// The bundle's ID.
+    pub(crate) id: &'a str,
+    /// What people call the app.
+    pub(crate) name: &'a str,
+    /// The name of an icon of the system's set.
+    pub(crate) icon: &'a str,
+    /// What the app is to AI clients, as a `bundle.toml`'s `[actions]`.
+    pub(crate) actions: Declared,
+}
+
+/// Packs `of` as [`bundle`] packs an app's folder, and gives the bundle's
+/// file. Its command is the script `entry`, which runs `program`, copied
+/// beside it under the program's own file name.
+///
+/// # Errors
+///
+/// If the app breaks a rule of the bundle build, or the packing fails.
+pub(crate) fn bundle_of_the_tree(
+    ctx: &Ctx,
+    of: OfTheTree<'_>,
+    entry: &Path,
+    program: &Path,
+) -> Result<PathBuf> {
+    let package = program.file_name().map(|name| name.to_string_lossy().into_owned());
+    let app = App {
+        folder: of.folder.to_path_buf(),
+        id: of.id.to_owned(),
+        name: of.name.to_owned(),
+        icon: of.icon.to_owned(),
+        package: package.unwrap_or_default(),
+        version: "0.1.0".to_owned(),
+        short_name: None,
+        arguments_reach_data: false,
+        actions: of.actions,
+    };
+    let folder = ctx.target.join("apps").join(&app.package).join("bundle");
+    stage(ctx, &app, entry, &folder)?;
+    let held = folder.join("bin").join(&app.package);
+    process::copy(program, &held)?;
+    std::fs::set_permissions(&held, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+        .context(|| format!("writing {}", held.display()))?;
+    step(&format!("Packing {} {}", app.id, app.version));
+    bundles::pack_app(ctx, &folder, &app.id, &app.version)
+}
+
 /// Makes the bundle's folder from the built `program` and packs it.
 fn pack(ctx: &Ctx, app: &App, program: &Path) -> Result<PathBuf> {
     let folder = ctx.target.join("apps").join(&app.package).join("bundle");
@@ -572,6 +622,30 @@ mod tests {
         assert_eq!(actions.skills[0].files.len(), 1);
         assert!(folder.join("skills/counter-tally/SKILL.md").is_file());
         assert!(!folder.join("commands").exists(), "the manifest has what it says");
+        let _ = std::fs::remove_dir_all(&ctx.root);
+    }
+
+    #[test]
+    fn an_app_of_the_tree_runs_its_script_with_the_program_beside_it() {
+        let ctx = scratch("tree");
+        tree_with_icon(&ctx);
+        let folder = counter(&ctx).folder;
+        let (entry, program) = (ctx.root.join("entry"), ctx.root.join("dukui-test"));
+        std::fs::write(&entry, "#!/bin/sh\n").unwrap();
+        std::fs::write(&program, "program").unwrap();
+        let of = OfTheTree {
+            folder: &folder,
+            id: "org.example.notes",
+            name: "Notes",
+            icon: "accessories-calculator",
+            actions: Declared::default(),
+        };
+        let file = bundle_of_the_tree(&ctx, of, &entry, &program).unwrap();
+        assert_eq!(file, ctx.out.join("apps/org.example.notes-0.1.0.dkv"));
+        let bundle = ctx.target.join("apps/dukui-test/bundle");
+        dkv::signed::check_folder(&bundle).unwrap();
+        assert_eq!(std::fs::read_to_string(bundle.join("bin/notes")).unwrap(), "#!/bin/sh\n");
+        assert_eq!(std::fs::read_to_string(bundle.join("bin/dukui-test")).unwrap(), "program");
         let _ = std::fs::remove_dir_all(&ctx.root);
     }
 

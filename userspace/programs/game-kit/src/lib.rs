@@ -12,8 +12,9 @@
 //! and saves records so two copies of a game lose nothing, and [`keys`]
 //! names the evdev key codes the window server sends. [`window`] opens the game's window on the
 //! desktop and tells the game what happens to it. When a record goes
-//! missing, look for the `.bad` file beside it in
-//! `~/app-data/<the game's name>`, such as `~/app-data/meander`.
+//! missing, look for the `.bad` file beside it in the game's own folder,
+//! `/users/.app-data/<the person's number>/<the game's name>`, which only
+//! the game and an administrator reach (ADR 1099).
 
 #![forbid(unsafe_code)]
 

@@ -56,10 +56,13 @@ impl Shared {
     pub(crate) fn new(shaper: Shaper, catalog: Catalog) -> Shared {
         i18n::carry(&catalog);
         let icons = IconSet::system().unwrap_or_else(|_| IconSet::empty(SYSTEM_ICONS));
+        let catalog = Rc::new(catalog);
+        let translations = Rc::new(Translations::english());
+        i18n::pieces::set_current(Rc::clone(&translations), Rc::clone(&catalog));
         Shared {
             shaper,
-            catalog: Rc::new(catalog),
-            translations: Rc::new(Translations::english()),
+            catalog,
+            translations,
             icons: Rc::new(icons),
             pictures: Rc::new(Pictures::new(None, DEFAULT_BUDGET)),
         }
@@ -120,6 +123,7 @@ impl Shared {
         let translations = Translations::formatted_in(&tags, formats, &self.catalog);
         i18n::set_person(translations.languages());
         self.translations = Rc::new(translations);
+        i18n::pieces::set_current(Rc::clone(&self.translations), Rc::clone(&self.catalog));
     }
 }
 

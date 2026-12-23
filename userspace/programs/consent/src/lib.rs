@@ -179,14 +179,10 @@ pub enum Asks {
     /// Not the client but an app: its own work is about to use something
     /// the client changed.
     Marked(Marked),
-    /// That a program outside its sandbox reads or changes an app's own
-    /// data (bundle(1)'s `data`).
-    Data {
-        /// The app whose data it is.
-        app: App,
-        /// Whether the program may change it, and not only read it.
-        change: bool,
-    },
+    /// To reach an app's own data from outside the app's sandbox, with one
+    /// command (bundle(1)'s `data`), or by the arguments the app is run
+    /// with.
+    Data(Data),
     /// That programs outside the person's desktop may ask as well.
     Remotes,
 }
@@ -350,6 +346,10 @@ pub struct Marked {
     pub app: App,
     /// What it would do with it.
     pub wants: Wants,
+    /// The whole address it would open, for [`Wants::Open`] and nothing
+    /// else.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<String>,
     /// The items, one at least.
     pub items: Vec<Item>,
     /// Whether the person may choose always, which is offered only for
@@ -398,6 +398,42 @@ pub struct Item {
     pub through: String,
     /// How long ago, in seconds.
     pub ago: u64,
+}
+
+/// One command that would reach an app's own data. The card shows the whole
+/// of it, as it is all that a yes is for.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Data {
+    /// The app whose data it is.
+    pub app: App,
+    /// What the command does with it.
+    pub reach: Reach,
+    /// The program that runs, written as a shell reads it.
+    pub program: String,
+    /// Its arguments, all of them, each as a shell reads it back.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub args: String,
+    /// The folder it runs in.
+    pub folder: String,
+}
+
+/// What a command does with an app's own data.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Reach {
+    /// It reads it.
+    Read,
+    /// It reads and changes it.
+    Change,
+    /// It reads it as it was in the snapshot of this name.
+    Snapshot(String),
+    /// It is the app itself, whose arguments have it read its data, give it
+    /// out or change it.
+    Arguments {
+        /// Whether the same program is not asked about again while it runs.
+        once: bool,
+    },
 }
 
 /// What is wrong with a card's file.
@@ -516,6 +552,25 @@ fn below(lines: &[Line], notes: &[Note]) -> Result<(), Fault> {
     Ok(())
 }
 
+impl Marked {
+    fn check(&self) -> Result<(), Fault> {
+        self.app.check()?;
+        let address = self.address.as_deref();
+        if self.wants == Wants::Open {
+            needed("an address", address.unwrap_or_default(), VALUE_MOST)?;
+        } else if address.is_some() {
+            return Err(Fault::Count("addresses"));
+        }
+        counted("items", &self.items, true, PARTS_MOST)?;
+        for item in &self.items {
+            fits("an item's name", &item.name, VALUE_MOST)?;
+            needed("a client's name", &item.client, NAME_MOST)?;
+            needed("a command's title", &item.through, NAME_MOST)?;
+        }
+        Ok(())
+    }
+}
+
 impl Asks {
     fn check(&self) -> Result<(), Fault> {
         match self {
@@ -553,17 +608,16 @@ impl Asks {
                 below(&read.lines, &read.notes)
             }
             Asks::Link { address } => needed("an address", address, VALUE_MOST),
-            Asks::Marked(marked) => {
-                marked.app.check()?;
-                counted("items", &marked.items, true, PARTS_MOST)?;
-                for item in &marked.items {
-                    fits("an item's name", &item.name, VALUE_MOST)?;
-                    needed("a client's name", &item.client, NAME_MOST)?;
-                    needed("a command's title", &item.through, NAME_MOST)?;
+            Asks::Marked(marked) => marked.check(),
+            Asks::Data(data) => {
+                data.app.check()?;
+                if let Reach::Snapshot(name) = &data.reach {
+                    needed("a snapshot's name", name, NAME_MOST)?;
                 }
-                Ok(())
+                needed("a command's program", &data.program, VALUE_MOST)?;
+                fits("a command's arguments", &data.args, VALUE_MOST)?;
+                needed("a command's folder", &data.folder, VALUE_MOST)
             }
-            Asks::Data { app, .. } => app.check(),
         }
     }
 }

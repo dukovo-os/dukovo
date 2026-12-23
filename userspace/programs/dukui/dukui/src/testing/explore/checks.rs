@@ -95,8 +95,9 @@ pub(super) fn watch(app: &mut TestApp) {
 }
 
 /// The window as the screen reader reads it.
-fn read(app: &TestApp) -> String {
-    let mut out = String::new();
+fn read(app: &mut TestApp) -> String {
+    // What the app answers about itself, and then what the reader is told.
+    let mut out = app.plain_answers();
     for (_, depth, node) in nodes(app) {
         let states: Vec<&State> =
             node.states.iter().filter(|state| !matches!(state, State::Selected)).collect();

@@ -470,6 +470,9 @@ macro_rules! permission_calls {
                          is answered with its present state",
                         chain.origin()
                     ));
+                    if state == PermissionState::NotAsked {
+                        chain.note_unopened("permission");
+                    }
                 }
                 if chain.is_outside() || state != PermissionState::NotAsked {
                     self.run_next(make(state));

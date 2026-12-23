@@ -223,6 +223,7 @@ fn told(told: ConsentTold) -> Heard {
         ConsentTold::WasTyped { serial, typed } => Heard::WasTyped { serial, typed },
         ConsentTold::Rule { serial, rule } => Heard::Ruled { serial, rule },
         ConsentTold::WhoAsks { serial, app } => Heard::WhoAsks { serial, app },
+        ConsentTold::AppWants(process) => Heard::AppWants { process },
     }
 }
 

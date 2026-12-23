@@ -80,6 +80,13 @@ program, and is out of reach of the person's programs in a screen session
   windowd that a program is actionsd but having started it. The same
   connection carries to the secure screen's prompt (ADR 1123) the name of
   the client that may be behind an app's ask for an administrator's rights.
+- **An app may ask for the service, and get nothing else by it.** An app
+  keeps work that came from a client until the person said yes, and only
+  actionsd asks them. *dukovo_app_actions_v1*, offered to every program of
+  the desktop's, has one request, for actionsd to connect to the app. windowd
+  starts actionsd if need be and says which process asked, and actionsd asks
+  bundled which app that is. A program that is none is passed over, and one
+  request of a connection counts in ten seconds.
 - **The service is the session's.** authd binds *actions-0*, the socket AI
   clients connect to, beside the desktop's own, where no program of the
   person's can replace it, and asks the kernel to keep who connects (ADR
