@@ -12,7 +12,8 @@
 //!   starts with that kernel, and a reinstall puts the folder back.
 //! - `system`: the boot archive of every other file of the release under
 //!   `system/`, as the install stick's is, which the kernel loads whole
-//!   and Spark runs from memory with no disk as the root (`live`).
+//!   and Spark runs from memory with no disk as the root (`live`). Its
+//!   files are packed (ADR 0939), so that a release fits on the partition.
 //! - `release/`: the repository's signed metadata and the release's list,
 //!   but not its store: the files are those of `system` and `startup/`;
 //!   and `version`, which names the release among those the metadata
@@ -31,10 +32,14 @@
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
+use radix_bootfs::Packed;
 use radix_bootfs::write::{END, Headers, padding};
 
+use self::pack::{Packing, Unpacking};
 use crate::list::{Entry, Kind, Release, hex};
 use crate::repo::{self, Published};
+
+mod pack;
 
 /// Rescue's folder on the EFI system partition.
 pub const DIR: &str = "boot/rescue";
@@ -60,6 +65,11 @@ pub const VERSION: &str = repo::VERSION_FILE;
 /// The folders of a repository Rescue keeps: not `files`, its store.
 const KEPT: [&str; 2] = ["metadata", "targets"];
 
+/// The program the kernel starts first, which stays as it is in the boot
+/// archive: the kernel runs it from there, before it has a file system
+/// to unpack a file with.
+const FIRST: &str = "commands/spark";
+
 /// What a FAT cluster can take beyond a file's bytes: up to 64 KiB.
 const CLUSTER: u64 = 64 * 1024;
 
@@ -73,6 +83,15 @@ pub struct Written {
     /// How many of the release's files are in Rescue.
     pub files: usize,
     /// Rescue's size in bytes: the archive and the startup folder.
+    pub bytes: u64,
+}
+
+/// The boot archive of a release, as [`archive`] made it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Archived {
+    /// Its SHA-256, which the release's `startup/live.efi` names.
+    pub sha256: [u8; 32],
+    /// Its size in bytes.
     pub bytes: u64,
 }
 
@@ -126,7 +145,8 @@ pub fn write(
 /// partition without room for both: the copy there goes first, so that
 /// until the new one is written and read back the partition holds no
 /// Rescue. The caller reads `file`'s files back against the signed list
-/// first, so that only a write to the partition can fail on the way.
+/// first ([`needed`] does), so that only a write to the partition can fail
+/// on the way.
 ///
 /// # Errors
 ///
@@ -172,37 +192,33 @@ fn write_new(
     }
     let path = new.join(ARCHIVE);
     let mut out = create(&path)?;
-    archive(release, file, &mut out)?;
+    let made = archive(release, file, &mut out)?;
     out.sync_all().map_err(|err| format!("{}: {err}", path.display()))?;
     drop(out);
-    let (files, bytes) = archived(release);
-    written.files += files;
-    written.bytes += bytes;
+    written.files += archived(release).filter(|e| e.file().is_some()).count();
+    written.bytes += made.bytes;
     check(new, release)?;
-    check_image(new)?;
+    check_named(&new.join(STARTUP).join("live.efi"), &file_hash(&path)?)?;
     Ok(written)
 }
 
-/// How many files the boot archive of `release` holds, and their bytes.
-fn archived(release: &Release) -> (usize, u64) {
-    release
-        .files
-        .iter()
-        .filter(|e| e.path != STARTUP && !e.path.starts_with("startup/"))
-        .filter_map(|e| e.file())
-        .fold((0, 0), |(files, bytes), (_, size)| (files + 1, bytes + size))
+/// The entries of `release` that its boot archive holds.
+fn archived(release: &Release) -> impl Iterator<Item = &Entry> {
+    release.files.iter().filter(|e| e.path != STARTUP && !e.path.starts_with("startup/"))
 }
 
-/// A writer that hashes what passes through it.
+/// A writer that hashes and counts what passes through it.
 struct Hashing<'a> {
     out: &'a mut dyn std::io::Write,
     digest: ring::digest::Context,
+    bytes: u64,
 }
 
 impl std::io::Write for Hashing<'_> {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
         let written = self.out.write(bytes)?;
         self.digest.update(&bytes[..written]);
+        self.bytes += written as u64;
         Ok(written)
     }
 
@@ -214,11 +230,11 @@ impl std::io::Write for Hashing<'_> {
 /// Writes the boot archive of `release` to `out`: `system/`, then each
 /// entry but the startup folder's beneath it, in the order of their
 /// paths, each file's bytes from `file` checked against the signed list
-/// as they pass. The archive is a pure function of the list and the
-/// files' bytes: modes come from the list, and the one time in it is
-/// the list's own build time. Returns its SHA-256, which the release's
-/// `startup/live.efi` names, so that `ob` and a running system make the
-/// same archive.
+/// as they pass and packed if that makes them fewer, all but [`FIRST`]'s.
+/// The archive is a pure function of the list and the files' bytes: modes
+/// come from the list, and the one time in it is the list's own build
+/// time. So `ob` and a running system make the same archive, the one the
+/// release's `startup/live.efi` names.
 ///
 /// # Errors
 ///
@@ -228,18 +244,16 @@ pub fn archive(
     release: &Release,
     file: &dyn Fn(&Entry) -> PathBuf,
     out: &mut dyn std::io::Write,
-) -> Result<[u8; 32], String> {
+) -> Result<Archived, String> {
     let built = tuf::time::parse(&release.built)
         .and_then(|seconds| u64::try_from(seconds).ok())
         .ok_or("the release has no build time")?;
-    let mut entries: Vec<&Entry> = release
-        .files
-        .iter()
-        .filter(|e| e.path != STARTUP && !e.path.starts_with("startup/"))
-        .collect();
+    let mut entries: Vec<&Entry> = archived(release).collect();
     // A directory before what is in it, as the archive's reader wants.
     entries.sort_by(|a, b| a.path.split('/').cmp(b.path.split('/')));
-    let mut out = Hashing { out, digest: ring::digest::Context::new(&ring::digest::SHA256) };
+    let digest = ring::digest::Context::new(&ring::digest::SHA256);
+    let mut out = Hashing { out, digest, bytes: 0 };
+    let mut packing = Packing::new()?;
     let mut headers = Headers::new();
     let named = |path: &str| format!("system/{path}");
     let put = |out: &mut Hashing<'_>, bytes: &[u8]| {
@@ -263,28 +277,42 @@ pub fn archive(
             Kind::File => {
                 let (sha256, size) =
                     entry.file().ok_or_else(|| format!("/system/{}: no hash", entry.path))?;
-                let block =
-                    header(headers.file(&path, entry.mode_bits(), built, size), &entry.path);
+                let (from, mode) = (file(entry), entry.mode_bits());
+                if entry.path == FIRST {
+                    let block = header(headers.file(&path, mode, built, size), &entry.path);
+                    put(&mut out, &block?)?;
+                    copy_checked(&from, &mut out, sha256, size, &entry.path)?;
+                    put(&mut out, &END[..padding(size)])?;
+                    continue;
+                }
+                let packer = packing.file(&from, sha256, size, &entry.path)?;
+                let block = header(headers.packed(&path, mode, built, packer), &entry.path);
                 put(&mut out, &block?)?;
-                copy_checked(&file(entry), &mut out, sha256, size, &entry.path)?;
-                put(&mut out, &END[..padding(size)])?;
+                for part in packer.stored() {
+                    put(&mut out, part)?;
+                }
+                put(&mut out, &END[..padding(packer.stored_len())])?;
             }
         }
     }
     put(&mut out, &END)?;
-    let mut hash = [0u8; 32];
-    hash.copy_from_slice(out.digest.finish().as_ref());
-    Ok(hash)
+    let mut sha256 = [0u8; 32];
+    sha256.copy_from_slice(out.digest.finish().as_ref());
+    Ok(Archived { sha256, bytes: out.bytes })
 }
 
-/// Refuses a new copy at `dir` whose boot archive is not the one its
-/// `startup/live.efi` names: the boot manager would load an archive whose
-/// hash the image does not hold, and Rescue would not start. A release
-/// with no `startup/live.efi` is one from before the boot manager, which
-/// names nothing.
-fn check_image(dir: &Path) -> Result<(), String> {
-    let image = dir.join(STARTUP).join("live.efi");
-    let Ok(bytes) = std::fs::read(&image) else { return Ok(()) };
+/// The SHA-256 of the file at `path`, in lowercase hex.
+fn file_hash(path: &Path) -> Result<String, String> {
+    crate::list::sha256_file(path).map_err(|why| format!("{}: {why}", path.display()))
+}
+
+/// Refuses a boot archive of SHA-256 `sha256` that is not the one `image`,
+/// a release's `startup/live.efi`, names: the boot manager would load an
+/// archive whose hash the image does not hold, and Rescue would not start.
+/// A release with no `startup/live.efi` is one from before the boot
+/// manager, which names nothing.
+fn check_named(image: &Path, sha256: &str) -> Result<(), String> {
+    let Ok(bytes) = std::fs::read(image) else { return Ok(()) };
     let shown = image.display();
     let read = crate::image::read(&bytes).map_err(|why| format!("{shown}: {why}"))?;
     let named = read
@@ -293,17 +321,18 @@ fn check_image(dir: &Path) -> Result<(), String> {
         .iter()
         .find(|module| module.word == "bootfs")
         .ok_or_else(|| format!("{shown} names no bootfs archive"))?;
-    let path = dir.join(ARCHIVE);
-    let held =
-        crate::list::sha256_file(&path).map_err(|why| format!("{}: {why}", path.display()))?;
-    if held != startup_image::hash::to_hex(&named.file.sha256) {
+    if sha256 != startup_image::hash::to_hex(&named.file.sha256) {
         return Err(format!(
-            "the boot archive written at {} is not the one {shown} names (its SHA-256 is {held}); \
-             the copy is not switched in",
-            path.display()
+            "Rescue's boot archive is not the one {shown} names (its SHA-256 is {sha256}), so \
+             Rescue would not start from it"
         ));
     }
     Ok(())
+}
+
+/// That `from` is not the file the release lists for `path`.
+fn not_listed(from: &Path, path: &str) -> String {
+    format!("/system/{path}, from {}, is not the file the release lists", from.display())
 }
 
 /// Copies the file at `from` to `out`, checking as it goes that it is
@@ -333,10 +362,7 @@ fn copy_checked(
         }
     }
     if copied != size || hex(digest.finish().as_ref()) != sha256 {
-        return Err(format!(
-            "/system/{path}, from {}, is not the file the release lists",
-            from.display()
-        ));
+        return Err(not_listed(from, path));
     }
     Ok(())
 }
@@ -344,8 +370,8 @@ fn copy_checked(
 /// Reads the new copy at `dir` back: its archive holds every entry of
 /// `release` but the startup folder's, and nothing else, each file the
 /// bytes listed, and its startup folder the rest. The archive is read a
-/// block at a time, never whole, as the stage that writes Rescue again on
-/// a running system has little memory (ADR 0543).
+/// file at a time, packed as it is, and never whole, as the stage that
+/// writes Rescue again on a running system has little memory (ADR 0543).
 fn check(dir: &Path, release: &Release) -> Result<(), String> {
     for entry in release.files.iter().filter(|e| e.path.starts_with("startup/")) {
         let name = &entry.path["startup/".len()..];
@@ -356,35 +382,33 @@ fn check(dir: &Path, release: &Release) -> Result<(), String> {
             return Err(format!("{} does not read back as written", path.display()));
         }
     }
-    let mut wanted: std::collections::BTreeMap<String, &Entry> = release
-        .files
-        .iter()
-        .filter(|e| e.path != STARTUP && !e.path.starts_with("startup/"))
-        .map(|e| (format!("{ARCHIVE}/{}", e.path), e))
-        .collect();
+    let mut wanted: std::collections::BTreeMap<String, &Entry> =
+        archived(release).map(|e| (format!("{ARCHIVE}/{}", e.path), e)).collect();
     let archive = dir.join(ARCHIVE);
     let unread = |why: &str| format!("{} does not read back: {why}", archive.display());
     let file =
         std::fs::File::open(&archive).map_err(|err| format!("{}: {err}", archive.display()))?;
     let mut input = std::io::BufReader::with_capacity(1 << 20, file);
     let mut block = [0u8; radix_bootfs::BLOCK];
-    let mut buffer = vec![0u8; 1 << 20];
+    let mut stored = Vec::new();
+    let mut unpacking = Unpacking::new()?;
     loop {
         input.read_exact(&mut block).map_err(|err| unread(&err.to_string()))?;
         if block.iter().all(|&b| b == 0) {
             break;
         }
         let header = Header::read(&block).ok_or_else(|| unread("a header does not check"))?;
-        let mut digest = ring::digest::Context::new(&ring::digest::SHA256);
-        let mut left = header.size;
-        while left > 0 {
-            let take = usize::try_from(left.min(buffer.len() as u64)).unwrap_or(buffer.len());
-            input.read_exact(&mut buffer[..take]).map_err(|err| unread(&err.to_string()))?;
-            digest.update(&buffer[..take]);
-            left -= take as u64;
+        stored.clear();
+        input
+            .by_ref()
+            .take(header.size)
+            .read_to_end(&mut stored)
+            .map_err(|err| unread(&err.to_string()))?;
+        if stored.len() as u64 != header.size {
+            return Err(unread("it is cut short"));
         }
         input
-            .read_exact(&mut buffer[..padding(header.size)])
+            .read_exact(&mut block[..padding(header.size)])
             .map_err(|err| unread(&err.to_string()))?;
         if header.path == ARCHIVE && header.kind == b'5' {
             continue;
@@ -402,7 +426,14 @@ fn check(dir: &Path, release: &Release) -> Result<(), String> {
             }
             Kind::File => {
                 let (sha256, _) = entry.file().unwrap_or_default();
-                header.kind == b'0' && hex(digest.finish().as_ref()) == sha256
+                match header.kind {
+                    b'0' => sha256_of(&stored) == sha256,
+                    b'Z' => Packed::new(header.unpacked, &stored)
+                        .map_err(|err| err.to_string())
+                        .and_then(|packed| unpacking.sha256(&packed))
+                        .is_ok_and(|held| held == sha256),
+                    _ => false,
+                }
             }
         };
         if !same {
@@ -420,10 +451,12 @@ fn check(dir: &Path, release: &Release) -> Result<(), String> {
 struct Header {
     /// Its path, the prefix and the name joined.
     path: String,
-    /// `0` a file, `5` a folder, `2` a link.
+    /// `0` a file, `Z` a packed one, `5` a folder, `2` a link.
     kind: u8,
-    /// The bytes of a file.
+    /// The bytes that follow it.
     size: u64,
+    /// A packed file's own bytes; 0 of any other kind.
+    unpacked: u64,
     /// A link's target.
     link: String,
 }
@@ -448,10 +481,12 @@ impl Header {
         }
         let (name, prefix) = (field(0, 100)?, field(345, 155)?);
         let path = if prefix.is_empty() { name.to_string() } else { format!("{prefix}/{name}") };
+        let kind = block[156];
         Some(Header {
             path,
-            kind: block[156],
+            kind,
             size: octal(124, 12)?,
+            unpacked: if kind == b'Z' { octal(500, 12)? } else { 0 },
             link: field(157, 100)?.into(),
         })
     }
@@ -489,21 +524,29 @@ pub fn open(rescue: &Path, root: &[u8]) -> Result<Published, String> {
 }
 
 /// The bytes Rescue of `release` takes on a FAT partition, with room to
-/// spare: each startup file in whole clusters, the boot archive's
-/// headers and files in its blocks, and the signed metadata.
-#[must_use]
-pub fn needed(release: &Release) -> u64 {
-    let block = radix_bootfs::BLOCK as u64;
-    let mut bytes = METADATA_ROOM + 2 * block + CLUSTER;
-    for entry in &release.files {
-        let size = entry.file().map_or(0, |(_, size)| size);
-        bytes += if entry.path.starts_with("startup/") {
-            size.div_ceil(CLUSTER) * CLUSTER
-        } else {
-            block + size.div_ceil(block) * block
-        };
+/// spare: each startup file in whole clusters, the boot archive, and the
+/// signed metadata. How far the archive's files pack is known only once
+/// they are packed, so this makes the archive and keeps nothing of it: it
+/// reads every file `file` finds against the signed list, and finds
+/// whether the archive is the one the release's `startup/live.efi` names,
+/// all before anything on a partition is touched.
+///
+/// # Errors
+///
+/// If a file cannot be read or is not what the list says, or the archive
+/// is not the one the release names.
+pub fn needed(release: &Release, file: &dyn Fn(&Entry) -> PathBuf) -> Result<u64, String> {
+    let mut bytes = METADATA_ROOM + CLUSTER;
+    for entry in release.files.iter().filter(|e| e.path.starts_with("startup/")) {
+        let (sha256, size) = entry.file().unwrap_or_default();
+        copy_checked(&file(entry), &mut std::io::sink(), sha256, size, &entry.path)?;
+        bytes += size.next_multiple_of(CLUSTER);
     }
-    bytes
+    let made = archive(release, file, &mut std::io::sink())?;
+    if let Some(image) = release.files.iter().find(|e| e.path == "startup/live.efi") {
+        check_named(&file(image), &startup_image::hash::to_hex(&made.sha256))?;
+    }
+    Ok(bytes + made.bytes.next_multiple_of(CLUSTER))
 }
 
 /// Lays out in `out`, made afresh, the repository of the release whose
@@ -670,6 +713,7 @@ mod tests {
         assert_eq!(opened.release, release);
 
         let bytes = std::fs::read(rescue.join(ARCHIVE)).unwrap();
+        assert!(written.bytes > bytes.len() as u64);
         let archive = radix_bootfs::open(&bytes).unwrap();
         let paths: Vec<String> = archive.entries().map(|e| e.path().to_string()).collect();
         assert_eq!(
@@ -762,7 +806,7 @@ mod tests {
         let esp = dir.join("esp");
         let from_slot = |entry: &Entry| slot.join(&entry.path);
         let written = write(&esp, &laid, &release, &from_slot).unwrap();
-        assert!(needed(&release) >= written.bytes);
+        assert!(needed(&release, &from_slot).unwrap() >= written.bytes);
         let rescue = esp.join(DIR);
         assert_eq!(open(&rescue, &first).unwrap().release, release);
 
@@ -877,10 +921,10 @@ mod tests {
         let slot = dir.join("slot");
         let from_slot = |entry: &Entry| slot.join(&entry.path);
         let (mut first, mut second) = (Vec::new(), Vec::new());
-        let hash = archive(&release, &from_slot, &mut first).unwrap();
-        assert_eq!(archive(&release, &from_slot, &mut second).unwrap(), hash);
+        let made = archive(&release, &from_slot, &mut first).unwrap();
+        assert_eq!(archive(&release, &from_slot, &mut second).unwrap(), made);
         assert_eq!(first, second);
-        assert_eq!(hex(&hash), hex(ring::digest::digest(&ring::digest::SHA256, &first).as_ref()));
+        assert_eq!((hex(&made.sha256), made.bytes), (sha256_of(&first), first.len() as u64));
         let damaged = |entry: &Entry| {
             if entry.path == "commands/spark" { slot.join("empty") } else { slot.join(&entry.path) }
         };
@@ -895,18 +939,182 @@ mod tests {
         let (keys, release) = published(&dir);
         let slot = dir.join("slot");
         let from_slot = |entry: &Entry| slot.join(&entry.path);
-        let hash = archive(&release, &from_slot, &mut std::io::sink()).unwrap();
+        let made = archive(&release, &from_slot, &mut std::io::sink()).unwrap();
         let esp = dir.join("esp");
 
-        let release = with_live_image(&dir, &keys, &live_image(&hash));
+        let release = with_live_image(&dir, &keys, &live_image(&made.sha256));
+        needed(&release, &from_slot).unwrap();
         write(&esp, &dir.join("repo"), &release, &from_slot).unwrap();
         let held = std::fs::read(esp.join(DIR).join(ARCHIVE)).unwrap();
 
         let release = with_live_image(&dir, &keys, &live_image(&[7; 32]));
         let why = write(&esp, &dir.join("repo"), &release, &from_slot).unwrap_err();
         assert!(why.contains("is not the one") && why.contains("live.efi"), "{why}");
+        // And before anything is written.
+        let why = needed(&release, &from_slot).unwrap_err();
+        assert!(why.contains("is not the one") && why.contains("slot/startup/live.efi"), "{why}");
         assert!(!esp.join(NEW).exists());
         assert_eq!(std::fs::read(esp.join(DIR).join(ARCHIVE)).unwrap(), held);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A slot of files that pack and files that do not, `files` with
+    /// their bytes, and its release.
+    fn slot_of(dir: &Path, files: &[(&str, Vec<u8>)]) -> (PathBuf, Release) {
+        let slot = dir.join("slot");
+        for (path, bytes) in files {
+            let path = slot.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, bytes).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+            let parent = path.parent().unwrap();
+            std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let about = About {
+            version: "0.15.0".into(),
+            commit: "01d66b7".into(),
+            toolchain: "nightly-2026-10-15".into(),
+            built: 1_793_923_200,
+            updates_from: "0.14.0".into(),
+        };
+        let release = Release::of_tree(&slot, about).unwrap();
+        (slot, release)
+    }
+
+    /// `len` bytes that do not pack: a generator's, the same each time.
+    fn noise(len: usize) -> Vec<u8> {
+        let mut state = 0x2545_f491_4f6c_dd1d_u64;
+        let next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 32) as u8
+        };
+        std::iter::repeat_with(next).take(len).collect()
+    }
+
+    /// `len` bytes that do, as a program's do: words of a small language,
+    /// chosen by the same generator.
+    fn words(len: usize) -> Vec<u8> {
+        let word =
+            |byte: u8| [&b"mov "[..], b"add ", b"rax, ", b"[rsp+8]\n"][usize::from(byte % 4)];
+        let mut bytes: Vec<u8> = noise(len).into_iter().flat_map(word).copied().collect();
+        bytes.truncate(len);
+        bytes
+    }
+
+    /// Files of each kind the archive has: Spark, which stays as it is, a
+    /// large file that packs, one that does not, one that packs in part,
+    /// and small ones.
+    fn files() -> Vec<(&'static str, Vec<u8>)> {
+        use radix_bootfs::PIECE;
+        vec![
+            ("commands/spark", words(3 * PIECE)),
+            ("commands/systools", words(3 * PIECE + 7)),
+            ("resources/empty", Vec::new()),
+            ("resources/mixed", [noise(PIECE), words(PIECE), noise(100)].concat()),
+            ("resources/noise", noise(PIECE + 9)),
+            ("resources/note", b"a few words".to_vec()),
+        ]
+    }
+
+    #[test]
+    fn the_archive_packs_the_files_that_get_smaller_and_leaves_the_first_program() {
+        let dir = scratch("rescue-packed");
+        let files = files();
+        let (slot, release) = slot_of(&dir, &files);
+        let from_slot = |entry: &Entry| slot.join(&entry.path);
+        let mut bytes = Vec::new();
+        archive(&release, &from_slot, &mut bytes).unwrap();
+        let opened = radix_bootfs::open(&bytes).unwrap();
+        let mut unpacking = Unpacking::new().unwrap();
+        for (path, plain) in &files {
+            let entry = opened.find(&format!("system/{path}")).unwrap();
+            assert_eq!(entry.size(), plain.len() as u64, "{path}");
+            let packs = ["commands/systools", "resources/mixed"].contains(path);
+            match entry.kind {
+                radix_bootfs::Kind::File => assert!(!packs && entry.data == plain, "{path}"),
+                radix_bootfs::Kind::Packed(packed) => {
+                    assert!(packs, "{path}");
+                    assert_eq!(unpacking.sha256(&packed).unwrap(), sha256_of(plain), "{path}");
+                }
+                other => panic!("{path}: {other:?}"),
+            }
+        }
+        // A file longer or shorter than the list has it is refused.
+        for (path, len) in [("resources/mixed", 5), ("resources/note", 12)] {
+            std::fs::write(slot.join(path), words(len)).unwrap();
+            let why = archive(&release, &from_slot, &mut std::io::sink()).unwrap_err();
+            assert!(why.contains(path) && why.contains("is not the file"), "{why}");
+            let (_, plain) = files.iter().find(|(name, _)| name == &path).unwrap();
+            std::fs::write(slot.join(path), plain).unwrap();
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The archive's hash is in a release's startup image, so every
+    /// machine must make the same archive of the same files. This one
+    /// changes with zstd's version, its level and the format, all of which
+    /// a release's `ob` and its programs have from one tree. With none of
+    /// them changed, another hash is a fault.
+    #[test]
+    fn the_archive_has_not_changed() {
+        let dir = scratch("rescue-golden");
+        let (slot, release) = slot_of(&dir, &files());
+        let from_slot = |entry: &Entry| slot.join(&entry.path);
+        let made = archive(&release, &from_slot, &mut std::io::sink()).unwrap();
+        let sha256 = "6de3ad0986beb803884ae95ae113a6f0e6f54302c6a86652ba31141e6c0edd0f";
+        assert_eq!((hex(&made.sha256).as_str(), made.bytes), (sha256, 706_048));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// What a file packs to does not depend on the files packed before it.
+    #[test]
+    fn a_file_packs_the_same_whatever_was_packed_before() {
+        let dir = scratch("rescue-history");
+        let files = files();
+        let (slot, release) = slot_of(&dir, &files);
+        let packed = |packing: &mut Packing, path: &str| {
+            let entry = release.files.iter().find(|e| e.path == path).unwrap();
+            let (sha256, size) = entry.file().unwrap();
+            packing.file(&slot.join(path), sha256, size, path).unwrap().stored().concat()
+        };
+        let mut used = Packing::new().unwrap();
+        for _ in 0..3 {
+            for (path, _) in &files {
+                let fresh = packed(&mut Packing::new().unwrap(), path);
+                assert!(packed(&mut used, path) == fresh, "{path}");
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_packed_file_that_changed_does_not_read_back() {
+        let dir = scratch("rescue-check-packed");
+        let (slot, release) = slot_of(&dir, &files());
+        let from_slot = |entry: &Entry| slot.join(&entry.path);
+        let rescue = dir.join("rescue");
+        std::fs::create_dir_all(&rescue).unwrap();
+        let mut bytes = Vec::new();
+        archive(&release, &from_slot, &mut bytes).unwrap();
+        let checked = |bytes: &[u8]| {
+            std::fs::write(rescue.join(ARCHIVE), bytes).unwrap();
+            check(&rescue, &release)
+        };
+        checked(&bytes).unwrap();
+        let header = bytes
+            .chunks(radix_bootfs::BLOCK)
+            .position(|block| block.starts_with(b"system/commands/systools\0"))
+            .unwrap()
+            * radix_bootfs::BLOCK;
+        // In its table, in its first frame's head and in its middle.
+        for at in [0, 16 + 1, 16 + 5000] {
+            let mut changed = bytes.clone();
+            changed[header + radix_bootfs::BLOCK + at] ^= 0x10;
+            let why = checked(&changed).unwrap_err();
+            assert!(why.contains("differs at /system/commands/systools"), "{at}: {why}");
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

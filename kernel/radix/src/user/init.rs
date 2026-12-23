@@ -111,16 +111,23 @@ pub fn start(path: &str, args: impl Iterator<Item = &'static str>) -> bool {
             return false;
         }
     };
-    let Some(image) = archive.find(path).filter(|e| e.kind == radix_bootfs::Kind::File) else {
-        error!("Init: {path} is not in the boot archive");
-        return false;
+    let image = match archive.find(path).map(|entry| (entry.kind, entry.data)) {
+        Some((radix_bootfs::Kind::File, image)) => image,
+        Some((radix_bootfs::Kind::Packed(_), _)) => {
+            error!("Init: {path} is packed in the boot archive, which the first program cannot be");
+            return false;
+        }
+        _ => {
+            error!("Init: {path} is not in the boot archive");
+            return false;
+        }
     };
     info!(
         "Init: the boot archive is {} KiB with {} entries; starting {path}",
         bytes.len().div_ceil(1024),
         archive.len()
     );
-    match start_spark(path, image.data, args) {
+    match start_spark(path, image, args) {
         Ok(number) => {
             info!("Init: {path} is process {number}");
             true

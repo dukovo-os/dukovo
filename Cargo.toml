@@ -91,3 +91,8 @@ opt-level = 3
 # kernel's FAT crate (ADR 0306).
 [profile.dev.package.radix-fat]
 opt-level = 3
+
+# And it names Rescue's boot archive, whose files are packed with zstd
+# (ADR 0939), in the startup image it makes.
+[profile.dev.package.zstd-sys]
+opt-level = 3

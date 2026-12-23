@@ -22,7 +22,9 @@ enabled = false
 restart = "never"
 
 # Downloads and hashes go through a buffer of 256 KiB, whatever a file's
-# size; the signed list of a release's files is the most it holds at once.
+# size. The most it holds at once is one file of Rescue's as it is packed,
+# some 25 MiB for the largest (ADR 0939), beside the signed list of a
+# release's files.
 [limits]
 memory = "256M"
 

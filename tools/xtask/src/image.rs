@@ -885,6 +885,33 @@ const ESP_LABEL: &str = "DUKOVO";
 /// installer's (`EFI_BYTES`, installer/src/plan.rs).
 const INSTALLED_ESP_BYTES: u64 = 512 << 20;
 
+/// The most Rescue may take of an EFI system partition of
+/// [`INSTALLED_ESP_BYTES`], the size every machine was installed with
+/// (ADR 0939): beside it are the startup files of two slots, the boot
+/// managers and what those grow by from release to release.
+const RESCUE_MAX_BYTES: u64 = 400 << 20;
+
+/// Refuses a Rescue, staged in `esp`, that would not fit on an installed
+/// system's EFI system partition: a machine that updates itself could not
+/// write it, and would keep an older release's (UPD-102).
+fn check_rescue_fits(esp: &Path) -> Result<()> {
+    let bytes = tree_bytes(&esp.join(system_release::rescue::DIR))?;
+    step(&format!(
+        "Rescue takes {} MiB of the {} MiB it may",
+        bytes.div_ceil(1 << 20),
+        RESCUE_MAX_BYTES >> 20
+    ));
+    if bytes > RESCUE_MAX_BYTES {
+        return Err(Error::new(format!(
+            "Rescue is {} MiB, more than the {} MiB an installed system's EFI system partition \
+             has room for, so no machine could update its own: make the release smaller (ADR 0939)",
+            bytes.div_ceil(1 << 20),
+            RESCUE_MAX_BYTES >> 20
+        )));
+    }
+    Ok(())
+}
+
 /// Makes the disk image `spec.output` from the staging directory (ADR
 /// 0306): a GPT with GRUB's `core.img` in its first partition, a BIOS
 /// boot partition, and an EFI system partition second, FAT32, holding
@@ -1293,6 +1320,7 @@ pub fn make_root(
         let repo = dir.join("repo");
         release::make(ctx, &system, &repo)?;
         release::rescue(ctx, &repo, &dir.join("esp"))?;
+        check_rescue_fits(&dir.join("esp"))?;
         std::fs::remove_dir_all(&repo).context(|| format!("removing {}", repo.display()))?;
     }
     let subvolume = |name: &str| staging.join(name);
@@ -1472,6 +1500,10 @@ pub fn stage_system(
             std::os::unix::fs::symlink(target, &path)
                 .context(|| format!("linking {}", path.display()))?;
             continue;
+        }
+        // Only Rescue's archive has packed files, and no slot is made of it.
+        if entry.kind != radix_bootfs::Kind::File {
+            return Err(Error::new(format!("{} is packed in the boot archive", entry.path())));
         }
         let mut file =
             std::fs::File::create(&path).context(|| format!("writing {}", path.display()))?;

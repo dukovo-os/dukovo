@@ -92,6 +92,11 @@ usvg = { path = "patched/usvg-0.50.0" }
 vello_common = { path = "patched/vello_common-0.5.0" }
 vello_cpu = { path = "patched/vello_cpu-0.5.0" }
 
+# `ob image` packs Rescue's files with zstd (ADR 0939): minutes in a debug
+# build, which the host's system-release is.
+[profile.dev.package.zstd-sys]
+opt-level = 3
+
 [profile.release]
 # Symbols stay, so that backtraces name functions; debug info goes.
 strip = "debuginfo"

@@ -1443,7 +1443,7 @@ fn boot_system() -> radix_vfs::Result<FsRef> {
         return Ok(fs.clone());
     }
     let bytes = crate::user::init::archive().ok_or(Error::NotFound)?;
-    let archive = radix_vfs::bootfs::BootFs::new(bytes)?;
+    let archive = radix_vfs::bootfs::BootFs::new(bytes, unpack_piece)?;
     let root = archive.root().lookup("system")?;
     let fs: FsRef = mem::arc(Subtree { inner: fs_ref(archive)?, root })?;
     // Another thread may have mounted it meanwhile: either one will do,
@@ -1452,6 +1452,13 @@ fn boot_system() -> radix_vfs::Result<FsRef> {
         Ok(fs) => fs.clone(),
         Err(fs) => fs,
     })
+}
+
+/// Unpacks a piece of one of the boot archive's packed files (ADR 0939),
+/// with Btrfs's decoder.
+fn unpack_piece(frame: &[u8], out: &mut [u8]) -> radix_vfs::Result<()> {
+    let made = radix_btrfs::zstd::Zstd::new()?.decompress(frame, out)?;
+    if made == out.len() { Ok(()) } else { Err(Error::Corrupt) }
 }
 
 /// A directory of a filesystem as a filesystem of its own.

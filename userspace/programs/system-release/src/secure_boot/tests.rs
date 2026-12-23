@@ -228,7 +228,8 @@ fn put(at: &Path, path: &str, bytes: &[u8]) {
 
 /// The archive Rescue is made of for `list`, of the files of `tree`.
 fn archive_of(tree: &Path, list: &Release) -> [u8; 32] {
-    crate::rescue::archive(list, &|entry| tree.join(&entry.path), &mut std::io::sink()).unwrap()
+    let file = |entry: &crate::list::Entry| tree.join(&entry.path);
+    crate::rescue::archive(list, &file, &mut std::io::sink()).unwrap().sha256
 }
 
 /// The archive `live.efi` of `tree` names.

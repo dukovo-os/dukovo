@@ -89,7 +89,7 @@ pub fn sign_tree(
     // not the tree's and the archive made below would not be the release's.
     let built =
         rescue::archive(list, &|entry: &Entry| tree.join(&entry.path), &mut std::io::sink())?;
-    if named_archive(&live)? != built {
+    if named_archive(&live)? != built.sha256 {
         return Err(format!(
             "{LIVE} does not name Rescue's archive of the tree as the list has it, so the list is \
              not this tree's build; nothing was signed"
@@ -177,7 +177,7 @@ fn archive_with(
     let file = |entry: &Entry| {
         if entry.path == MANAGER { manager_file.to_path_buf() } else { tree.join(&entry.path) }
     };
-    rescue::archive(&list, &file, &mut std::io::sink())
+    Ok(rescue::archive(&list, &file, &mut std::io::sink())?.sha256)
 }
 
 /// [`archive_with`] for the boot manager `manager` held in memory: it
