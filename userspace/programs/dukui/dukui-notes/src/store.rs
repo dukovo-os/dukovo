@@ -24,10 +24,15 @@ const PREVIEW_CHARACTERS: usize = 300;
 /// One note.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Note {
+    /// Which note it is.
     pub id: NoteId,
+    /// What the note is called, which may be empty.
     pub title: String,
+    /// The whole text.
     pub text: String,
+    /// Whether it stays at the top of the list.
     pub pinned: bool,
+    /// When it last changed.
     pub changed: DateTime,
     /// What the note's file holds that this version of the app does not
     /// know, which goes back into the file with the note.
@@ -95,11 +100,9 @@ pub struct Held {
 /// Where the notes are kept. Clones share one store.
 #[derive(Clone)]
 pub enum NoteStore {
+    /// One file a note in this folder.
     Folder(Arc<PathBuf>),
-    #[cfg_attr(
-        not(all(test, feature = "testing")),
-        expect(dead_code, reason = "only the tests keep notes in memory")
-    )]
+    /// Notes held in memory, in no file.
     Memory(Arc<Mutex<Held>>),
 }
 
@@ -109,15 +112,14 @@ impl NoteStore {
         NoteStore::Folder(Arc::new(folder))
     }
 
-    /// A store that holds `notes` in memory.
-    #[cfg(all(test, feature = "testing"))]
+    /// A store that holds `notes` in memory, which touches no file.
     pub fn in_memory(notes: Vec<Note>) -> NoteStore {
         NoteStore::Memory(Arc::new(Mutex::new(Held { notes, failing: None })))
     }
 
     /// Makes every later read and write of a store in memory fail with
     /// `error`, or work again with `None`.
-    #[cfg(all(test, feature = "testing"))]
+    #[cfg(test)]
     pub fn fail_with(&self, error: Option<StoreError>) {
         if let NoteStore::Memory(held) = self {
             lock(held).failing = error;
@@ -125,7 +127,7 @@ impl NoteStore {
     }
 
     /// The notes a store in memory holds now, in the order saved.
-    #[cfg(all(test, feature = "testing"))]
+    #[cfg(test)]
     pub fn saved(&self) -> Vec<Note> {
         match self {
             NoteStore::Memory(held) => lock(held).notes.clone(),
@@ -133,6 +135,11 @@ impl NoteStore {
         }
     }
 
+    /// Every note the store holds.
+    ///
+    /// # Errors
+    ///
+    /// If the folder cannot be read.
     // ANCHOR: background-task
     pub async fn load_all(&self) -> Result<Found, StoreError> {
         match self {
@@ -148,6 +155,11 @@ impl NoteStore {
         }
     }
 
+    /// Keeps `note` in place of the note with its ID, or as a new one.
+    ///
+    /// # Errors
+    ///
+    /// If the note cannot be written.
     pub async fn save(&self, note: Note) -> Result<(), StoreError> {
         match self {
             NoteStore::Memory(held) => {
@@ -172,6 +184,11 @@ impl NoteStore {
     }
     // ANCHOR_END: background-task
 
+    /// Forgets `note`. A note the store does not hold is no error.
+    ///
+    /// # Errors
+    ///
+    /// If its file cannot be removed.
     pub async fn remove(&self, note: NoteId) -> Result<(), StoreError> {
         match self {
             NoteStore::Memory(held) => {
@@ -263,7 +280,7 @@ fn parse(id: NoteId, text: &str) -> Option<Note> {
 
 /// Groceries, Plans and Recipes as files in `folder`, for the tests of the
 /// store that keeps them there.
-#[cfg(all(test, feature = "testing"))]
+#[cfg(test)]
 pub fn write_samples(folder: &Path) {
     for note in crate::tests::sample_notes() {
         write(folder, &note).expect("the test's folder can be written");

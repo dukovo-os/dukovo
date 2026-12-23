@@ -717,6 +717,7 @@ pub const HOST_TESTED: &[&str] = &[
     "dukui-driver",
     "dukui-gallery",
     "dukui-macros",
+    "dukui-notes",
     "dukui-platform",
     "dukui-render",
     "dukui-test",

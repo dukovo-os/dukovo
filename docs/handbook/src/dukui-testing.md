@@ -41,7 +41,7 @@ A test of a model alone needs no window. `testing::run(&mut model,
 command)` returns the effects the command asked for:
 
 ```rust
-{{#include ../../../userspace/programs/dukui/dukui/examples/notes/tests.rs:test}}
+{{#include ../../../userspace/programs/dukui/dukui-notes/src/tests.rs:test}}
 ```
 
 ## Files, power, network and memory

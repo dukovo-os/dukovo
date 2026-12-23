@@ -136,14 +136,10 @@ name = "properties"
 path = "tests/properties.rs"
 required-features = ["testing"]
 
-# The sample apps, which build as programs without the `testing` feature and
+# The sample app, which builds as a program without the `testing` feature and
 # whose tests need it.
 [[example]]
 name = "clock"
-test = true
-
-[[example]]
-name = "notes"
 test = true
 
 [lints]

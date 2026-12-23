@@ -20,7 +20,7 @@ use crate::library::Library;
 use crate::order::{NoteOrder, NoteSection, NoteSortKey};
 use crate::store::{Note, NoteId};
 
-#[cfg(all(test, feature = "testing"))]
+#[cfg(test)]
 thread_local! {
     /// How many notes `place` has placed on this thread.
     static PLACED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -28,7 +28,7 @@ thread_local! {
 
 /// How many notes the list has placed on this thread since it started: the
 /// count the budget test reads, since a placement is what a change costs.
-#[cfg(all(test, feature = "testing"))]
+#[cfg(test)]
 pub fn placed() -> usize {
     PLACED.with(std::cell::Cell::get)
 }
@@ -68,7 +68,7 @@ impl NoteList {
     }
 
     /// How many notes match.
-    #[cfg(all(test, feature = "testing"))]
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.visible.len()
     }
@@ -131,14 +131,14 @@ fn place(
     search: &str,
     order: NoteOrder,
 ) -> Option<NoteSortKey> {
-    #[cfg(all(test, feature = "testing"))]
+    #[cfg(test)]
     PLACED.with(|placed| placed.set(placed.get() + 1));
     let note = notes.get(&id)?;
     let matches = contains(&note.title, search) || contains(&note.text, search);
     matches.then(|| order.sort_key(note))
 }
 
-#[cfg(all(test, feature = "testing"))]
+#[cfg(test)]
 mod tests {
     use dukui::testing;
 

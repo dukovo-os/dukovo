@@ -1,8 +1,8 @@
 # SPDX-FileCopyrightText: 2026 The Dukovo contributors
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 
-# These messages serve DukUI's sample app, appendix A.1's Notes app
-# in examples/notes.
+# These messages serve DukUI's sample app, appendix A.1's Notes app,
+# in the dukui-notes crate.
 
 note-new = New note
 note-delete = Delete

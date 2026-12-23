@@ -21,7 +21,7 @@ use crate::order::NoteSection;
 use crate::prefs::{NotesPrefs, NotesPrefsCommand, PrefsWindow};
 use crate::store::{Note, NoteId, NoteStore};
 
-#[cfg(all(test, feature = "testing"))]
+#[cfg(test)]
 thread_local! {
     /// How many rows `note_row` has described on this thread.
     static DESCRIBED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -30,7 +30,7 @@ thread_local! {
 /// How many rows the windows' lists have described on this thread since it
 /// started: what a frame of a long list costs the app, which the budget
 /// tests count.
-#[cfg(all(test, feature = "testing"))]
+#[cfg(test)]
 pub fn described() -> usize {
     DESCRIBED.with(std::cell::Cell::get)
 }
@@ -153,7 +153,7 @@ impl NotesWindow {
     }
 
     fn note_row(&self, id: NoteId) -> Element<NotesCommand> {
-        #[cfg(all(test, feature = "testing"))]
+        #[cfg(test)]
         DESCRIBED.with(|described| described.set(described.get() + 1));
         let library = self.library.get();
         let note = &library.notes[&id]; // the list follows the library (section 18.2)
@@ -364,7 +364,7 @@ fn editor(note: &Note) -> Element<NotesCommand> {
 // ANCHOR_END: component
 
 /// The app over `store`, as the tests build it.
-#[cfg(all(test, feature = "testing"))]
+#[cfg(test)]
 pub fn notes_app(store: NoteStore) -> App {
     notes_app_with(move || store)
 }
