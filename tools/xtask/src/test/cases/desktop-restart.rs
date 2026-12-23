@@ -14,10 +14,12 @@
 //!
 //! The script ends the first desktopd: the window server says so and starts
 //! another, and the window is there with the keyboard. It stops the second
-//! one without ending it. That one answers no more, so the window server
-//! ends it and starts a third, which it asks to do without the pictures that
-//! may have ended the two before it. The third has the Super key: once its
-//! menu shows, what is typed is not the window's, until Escape.
+//! one without ending it, and presses the Super key. That one does not
+//! answer, so the window server shows its own list of windows, ends it and
+//! starts a third, which it asks to do without the pictures that may have
+//! ended the two before it. Escape puts the list away. The third has the
+//! Super key: once its menu shows, what is typed is not the window's, until
+//! Escape.
 //!
 //! What a person sees and can do in the time between, and what becomes of
 //! a desktopd that ends again and again, is the window server's own tests'.
@@ -59,7 +61,9 @@ $D/dukui-driver keys b >$L 2>&1
 heard 'key one b'
 echo 'desktop-restart: stops the second' >$L
 kill -STOP $(desktopd)
+$D/dukui-driver keys super >$L 2>&1
 drew 3
+$D/dukui-driver keys escape >$L 2>&1
 keyboard 1
 $D/dukui-driver keys c >$L 2>&1
 heard 'key one c'
