@@ -1,0 +1,176 @@
+desktop.json(5) "Dukovo" "Dukovo Manual"
+
+; SPDX-FileCopyrightText: 2026 The Dukovo contributors
+; SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# NAME
+
+desktop.json - how the desktop's taskbar, Super menu and wallpaper are set
+
+# SYNOPSIS
+
+_/system/settings/desktop.json_
+
+_~/.config/desktop.json_
+
+# DESCRIPTION
+
+What the desktop shows around its windows is set in these two files: the
+system's, for everyone who uses the machine, and then the person's own,
+which is laid over it key by key (ADR 1207). A key the person's file does
+not have keeps what the system's says, and a key neither has is as built.
+Neither file has to be there. How the windows look, and what helps a person
+see and type, is in *windowd.json*(5).
+
+Each is one JSON object, which has no comments:
+
+```
+{
+  "taskbar": {
+    "pinned": ["terminal"]
+  },
+  "main_screen": "DEL U2720Q",
+  "super_menu": {
+    "pinned": ["terminal", "help"],
+    "show_pinned": true,
+    "show_recent": true,
+    "show_all": true,
+    "power_button": "shut-down"
+  },
+  "wallpaper": {
+    "picture": "twilight",
+    "fit": "fill",
+    "span": false,
+    "match_theme": true,
+    "screens": {
+      "virtio0/1": {"picture": "/users/ada/Pictures/hills.png", "fit": "fit"}
+    }
+  }
+}
+```
+
+The example has each key with the value it has as built, but for
+*main_screen* and *wallpaper.screens*, which have none.
+
+A launcher is named by its ID: the ID of the bundle and the launcher's own,
+as _org.dukovo.mosaic/main_, or a word alone for a program of the system, as
+_terminal_. A launcher that is not installed is not shown. When an app is
+removed, its pins keep their place for 30 days, in case it is installed
+again, and *desktopd*(8) then takes them out. A screen is named as in *windowd.json*(5), *SCREENS*: by its
+monitor's maker and model, or by its name.
+
+# TASKBAR
+
+*taskbar.pinned*
+	The launchers that are always on the taskbar, in their order, 256 at
+	the most, each ID of 256 bytes at the most. A launcher written twice
+	counts once. *["terminal"]* as built.
+
+*main_screen*
+	The screen whose taskbar has the network, volume and battery, and on
+	which the desktop's own notice shows, by a name of 128 bytes at the
+	most. Without the key, or while that screen is not there, it is the
+	largest one.
+
+# SUPER MENU
+
+The menu that the Super button and the Super key open.
+
+*super_menu.pinned*
+	The launchers pinned in it, in their order, with the same bounds as
+	*taskbar.pinned*. *["terminal", "help"]* as built.
+
+*super_menu.show_pinned*, *super_menu.show_recent*, *super_menu.show_all*
+	Whether it shows what is pinned, what was used last, and the list
+	of all apps: each *true* or *false*. *true* as built.
+
+*super_menu.power_button*
+	What the power button in it does: *"shut-down"*, *"restart"*,
+	*"sleep"*, *"sign-out"* or *"lock"*. *"shut-down"* as built.
+
+# WALLPAPER
+
+*wallpaper.picture*
+	The picture behind the windows: the name of one of the system's, of
+	at most 64 lowercase letters, digits and *-*, or the whole path of a
+	file of the person's, at most 4096 bytes. *"twilight"* as built. A
+	picture that cannot be read gives way to *twilight*, and that to a
+	plain color. While the theme is *high-contrast* the screens are
+	black, whatever is here.
+
+*wallpaper.fit*
+	How a picture that has not the screen's shape is laid on it.
+	*"fill"* as built.
+
+	*"fill"*: it covers the screen, and what reaches past an edge is cut.
+
+	*"fit"*: the whole of it shows, with the ground beside it.
+
+	*"stretch"*: it is made the screen's shape.
+
+	*"center"*: it is in the middle at its own size.
+
+	*"tile"*: it is repeated at its own size.
+
+*wallpaper.span*
+	Whether one picture goes over all the screens together. *false* as
+	built.
+
+*wallpaper.match_theme*
+	Whether a picture that has a light and a dark side shows the side of
+	the theme that shows. *true* as built. Only pictures of the system's
+	have two sides.
+
+*wallpaper.screens*
+	An object from a screen to what it has of its own: a *picture*, a
+	*fit* or both, 64 screens at the most. It has none as built. While
+	*wallpaper.span* is *true* it is not looked at.
+
+# KEYS THE SYSTEM FIXES
+
+*fixed*
+	A list of keys that the person's file does not change, for a machine
+	whose administrator decides them, as
+	*["wallpaper.picture", "taskbar.pinned"]*. It counts in the
+	system's file alone. Such a key in the person's file is said and
+	passed over, and the desktop offers no change of it.
+
+# CHANGING THE SETTINGS
+
+*desktopd*(8) follows both files while it runs, and writes to the person's
+what the person does in the menus and by dragging: the pins and what the
+Super menu shows.
+
+A program that changes a key writes the whole file beside the old one, which
+the new one then replaces, under a lock on _.desktop.json.lock_ in the same
+folder, as *windowd.json*(5) is changed. Everything but the key stays as it
+was written, a key that no program of this version knows among it.
+
+# MISTAKES
+
+A value of the wrong kind, a key the desktop does not know and a key the
+system fixes are each said by the file and the key, and the key keeps what it
+had from before:
+
+```
+/users/ada/.config/desktop.json: `wallpaper.fit` is "zoom", not "fill", "fit", "stretch", "center" or "tile"
+/users/ada/.config/desktop.json: `taskbar.edge` is not a setting the desktop knows
+/users/ada/.config/desktop.json: `wallpaper.picture` is fixed in /system/settings/desktop.json, and stays as it is there
+```
+
+A launcher or a screen of a list that is written wrongly is left out, and the
+others stay. A file that is not JSON is said so and is as if it were not
+there, and no program writes into it.
+
+# FILES
+
+_/system/settings/desktop.json_
+	The system's settings, an administrator's to write.
+
+_~/.config/desktop.json_
+	The person's own.
+
+# SEE ALSO
+
+*desktop*(1), *desktopd*(8), *launchers*(5), *windowd*(1),
+*windowd.json*(5), *windowd-theme*(5)

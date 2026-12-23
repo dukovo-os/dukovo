@@ -28,13 +28,17 @@
 
 pub mod desks;
 mod dialogs;
-mod glaze;
+pub mod glaze;
 mod known;
 mod shape;
 pub use known::Known;
 pub mod resize;
+mod told;
 mod unseen;
+pub mod work;
 pub mod zones;
+
+use std::collections::BTreeMap;
 
 use smithay::backend::renderer::element::Id;
 use smithay::desktop::utils::with_surfaces_surface_tree;
@@ -58,6 +62,7 @@ use window_frame::{
 use desks::{Desks, Row};
 use resize::Resize;
 use shape::Lead;
+use work::Reserved;
 use zones::{Fills, Outer, Side, Splits, Zone};
 
 use crate::clients::{self, Kind, Peer};
@@ -100,13 +105,23 @@ pub enum Under {
         /// The part.
         part: Part,
     },
+    /// A surface of a panel of the desktop's own, or of a popup of one,
+    /// which hears the pointer ([`crate::shell_protocol::surfaces`]).
+    Panel {
+        /// The panel's own surface.
+        panel: WlSurface,
+        /// The surface.
+        surface: WlSurface,
+        /// Where the surface's top left corner is on the desktop.
+        at: Point<f64, Logical>,
+    },
 }
 
 impl Under {
     /// The window, if any.
     pub fn window(&self) -> Option<&Window> {
         match self {
-            Under::Nothing => None,
+            Under::Nothing | Under::Panel { .. } => None,
             Under::Surface { window, .. } | Under::Part { window, .. } => Some(window),
         }
     }
@@ -227,7 +242,7 @@ fn zoom_of(screen: &Output) -> Zoom {
 
 /// Tells the program of `surface` the zoom and the turn of `screen`,
 /// for it to draw the surface and those under it so.
-fn tell(surface: &WlSurface, screen: &Output) {
+pub fn tell(surface: &WlSurface, screen: &Output) {
     with_surfaces_surface_tree(surface, |surface, states| told(surface, states, screen));
 }
 
@@ -848,6 +863,9 @@ pub struct Windows {
     uses: u64,
     /// Each screen's desktops, and where the zones of each meet.
     desks: Desks,
+    /// What the desktop's panels keep of each screen, by the screen's
+    /// name ([`work`]): a screen they keep nothing of has no entry.
+    reserved: BTreeMap<String, Reserved>,
     /// The screen that shows larger than it is, by its name, and the
     /// zoom that what is windowd's own is drawn for on it meanwhile.
     enlarged: Option<(String, Zoom)>,
@@ -955,7 +973,7 @@ impl Windows {
 
     /// Whether the desktop `framed` is on is the one its screen shows.
     fn on_shown_desk(&self, framed: &Framed) -> bool {
-        self.row(&framed.screen).shown() == framed.desk
+        framed.everywhere() || self.row(&framed.screen).shown() == framed.desk
     }
 
     /// The name of the screen the place `at` is on, or of the first.
@@ -986,7 +1004,8 @@ impl Windows {
         let Some(screen) = self.screen_name_at(at) else { return false };
         // A window goes along with the windows fastened to it, or the
         // window it is fastened to, and their dialogs.
-        let along = along.map_or_default(|window| self.family_of(&self.holder(window)));
+        let mut along = along.map_or_default(|window| self.family_of(&self.holder(window)));
+        along.extend(self.everywhere_on(&screen));
         let mut row = self.row(&screen);
         let moved: fn(usize, usize) -> usize = match change {
             Desk::New => desks::after_add,
@@ -1125,6 +1144,19 @@ impl Windows {
         }
     }
 
+    /// The desktop that shows of the screen named `screen`, by its place.
+    pub fn shown_desk(&self, screen: &str) -> usize {
+        self.row(screen).shown()
+    }
+
+    /// How many of the windows that show, from the front, lie over the
+    /// panels of the screen named `screen`: the first that fills it with
+    /// no frame, and those in front of that one.
+    pub fn over_panels(&self, screen: &str) -> usize {
+        let fills = |framed: &Framed| framed.layout.shape == Shape::Full && framed.screen == screen;
+        self.stacked().position(fills).map_or(0, |at| at + 1)
+    }
+
     /// The window in front.
     pub fn front(&self) -> Option<Window> {
         self.space.elements().next_back().cloned()
@@ -1134,6 +1166,11 @@ impl Windows {
     pub fn screens(&self) -> Vec<Screen> {
         let named = |screen: &Output| Some((screen.name(), self.space.output_geometry(screen)?));
         self.space.outputs().filter_map(named).collect()
+    }
+
+    /// The screen whose area of the desktop is `area`.
+    pub fn output_of(&self, area: Rectangle<i32, Logical>) -> Option<&Output> {
+        self.space.outputs().find(|screen| self.space.output_geometry(screen) == Some(area))
     }
 
     /// The magnifier shows the screen of the name `enlarged.0` so
@@ -1165,18 +1202,19 @@ impl Windows {
         self.space.outputs().map(|screen| (screen.name(), self.drawn_for(screen))).collect()
     }
 
-    /// The area and the zoom of the screen the place `at` is on, or
-    /// of the first: what a box windowd shows there is placed in and
+    /// The work area and the zoom of the screen the place `at` is on,
+    /// or of the first: what a box windowd shows there is placed in and
     /// drawn for.
     pub fn on_at(&self, at: Point<f64, Logical>) -> On {
         let under = self.space.output_under(at).next();
         let screen = under.or_else(|| self.space.outputs().next());
-        (self.screen_at(at), screen.map_or(Zoom::ONE, |screen| self.drawn_for(screen)))
+        (self.work_at(at), screen.map_or(Zoom::ONE, |screen| self.drawn_for(screen)))
     }
 
-    /// The screen most of `area` is on, or the first.
-    fn screen_of(&self, area: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
-        most_of(&self.screens(), area).map_or_default(|(_, area)| *area)
+    /// The work area of the screen most of `area` is on, or of the
+    /// first.
+    fn work_under(&self, area: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
+        most_of(&self.screens(), area).map_or_default(|screen| self.work_of(screen))
     }
 
     /// The screen most of `window` is on: the one whose zoom it is
@@ -1293,8 +1331,6 @@ impl Windows {
         if from == to {
             return;
         }
-        let theme = self.dress.theme;
-        let zone = self.framed[index].zone.map(|zone| self.zone_area(index, to, zone));
         let framed = &mut self.framed[index];
         if framed.fills() == Fills::Nothing {
             // From where it was before the changes that put it here,
@@ -1302,7 +1338,7 @@ impl Windows {
             let here = Came { area: from, at: framed.at, put: framed.at };
             let came = framed.came.filter(|came| came.put == framed.at).unwrap_or(here);
             let at = layout::across(came.area, to, came.at);
-            let at = self.reachable_on(to, at, self.framed[index].layout.frame.w);
+            let at = self.reachable_on(self.work_in(to), at, self.framed[index].layout.frame.w);
             self.place(index, Some(at));
             let framed = &mut self.framed[index];
             framed.came = (to != came.area).then_some(Came { put: framed.at, ..came });
@@ -1311,22 +1347,7 @@ impl Windows {
             if let Some(back) = &mut framed.back {
                 back.at = layout::across(from, to, back.at);
             }
-            let (fills, shape) = match zone {
-                _ if framed.full => (to, Shape::Full),
-                Some(area) => (area, Shape::Normal),
-                None => (to, Shape::Maximized),
-            };
-            let resized = framed.fills.size != fills.size;
-            framed.fills = fills;
-            if framed.layout.shape == shape {
-                framed.at = framed.filled_at();
-            }
-            if resized && let Some(toplevel) = framed.window.toplevel() {
-                let bar = TitleBar::of(&framed.window).told();
-                let size = framed.size_in(&theme, shape, bar, fills.size);
-                toplevel.with_pending_state(|state| state.size = Some(size));
-                toplevel.send_pending_configure();
-            }
+            self.refit(index, to);
         }
         self.put(index);
     }
@@ -1337,8 +1358,8 @@ impl Windows {
         self.desks.splits.get(&(screen.to_owned(), desk)).copied().unwrap_or_default()
     }
 
-    /// The area of `zone` on the screen whose area is `screen`, for
-    /// the window at `index`: by the splits of the desktop it is on if
+    /// The area of `zone` in the work area of the screen whose area is
+    /// `screen`, for the window at `index`: by the splits of the desktop it is on if
     /// that is its screen, and of the one that shows there otherwise.
     fn zone_area(
         &self,
@@ -1354,7 +1375,7 @@ impl Windows {
             Some(name) => self.splits_of(name, self.row(name).shown()),
             None => Splits::default(),
         };
-        splits.area(screen, zone)
+        splits.area(self.work_in(screen), zone)
     }
 
     /// Has `window` fill `fills` of the screen most of it is on: the
@@ -1380,7 +1401,7 @@ impl Windows {
         }
         match fills {
             Fills::Screen => self.full_on(index, screen),
-            Fills::All => self.maximize_on(index, screen.1),
+            Fills::All => self.maximize_on(index, self.work_of(screen)),
             Fills::Zone(zone) => self.snap_on(index, screen, zone),
             Fills::Nothing => {
                 let window = self.framed[index].window.clone();
@@ -1392,13 +1413,14 @@ impl Windows {
     /// Snaps the window at `index` to `zone` of `screen`: its frame is
     /// at the zone's corner, and its program is asked to draw it at the
     /// zone's size (ADR 0727).
-    fn snap_on(&mut self, index: usize, (name, area): &Screen, zone: Zone) {
+    fn snap_on(&mut self, index: usize, screen: &Screen, zone: Zone) {
         let theme = self.dress.theme;
+        let (name, work) = (&screen.0, self.work_of(screen));
         // On another screen than its own, it is on the desktop that
         // shows there.
         let framed = &self.framed[index];
         let desk = if framed.screen == *name { framed.desk } else { self.row(name).shown() };
-        let fills = self.splits_of(name, desk).area(*area, zone);
+        let fills = self.splits_of(name, desk).area(work, zone);
         let framed = &mut self.framed[index];
         let Some(toplevel) = framed.window.toplevel() else { return };
         if framed.fills() == Fills::Nothing {
@@ -1444,11 +1466,15 @@ impl Windows {
         let screen = self.space.output_under(at).next()?;
         let area = self.space.output_geometry(screen)?;
         let fills = zones::dragged_to(area, at, self.outer(area, at));
-        let name = screen.name();
+        // The edges are the screen's own, and what fills it is in the
+        // work area.
+        let on = (screen.name(), area);
+        let (name, work) = (&on.0, self.work_of(&on));
         let filled = match fills {
             Fills::Nothing => return None,
-            Fills::All | Fills::Screen => area,
-            Fills::Zone(zone) => self.splits_of(&name, self.row(&name).shown()).area(area, zone),
+            Fills::Screen => area,
+            Fills::All => work,
+            Fills::Zone(zone) => self.splits_of(name, self.row(name).shown()).area(work, zone),
         };
         Some((fills, filled))
     }
@@ -1464,7 +1490,8 @@ impl Windows {
     ) -> Option<(Zone, Rectangle<i32, Logical>, Vec<&Framed>)> {
         let snapped = self.framed(window)?;
         let (name, desk) = (&snapped.screen, snapped.desk);
-        let area = self.screens().into_iter().find(|(other, _)| other == name)?.1;
+        let area =
+            self.screens().iter().find(|(other, _)| other == name).map(|on| self.work_of(on))?;
         let here = |framed: &&Framed| framed.screen == *name && framed.desk == desk;
         let taken = |framed: &Framed| framed.zone.filter(|_| !framed.minimized && !framed.full);
         let zones: Vec<Zone> = self.framed.iter().filter(here).filter_map(taken).collect();
@@ -1517,7 +1544,8 @@ impl Windows {
         let framed = self.framed(window).filter(|framed| !framed.full)?;
         let zone = framed.zone.filter(|zone| zone.meets_at(edge))?;
         let (screen, desk) = (framed.screen.clone(), framed.desk);
-        let area = self.screens().into_iter().find(|(name, _)| *name == screen)?.1;
+        let area =
+            self.screens().iter().find(|(name, _)| *name == screen).map(|on| self.work_of(on))?;
         let split = Split {
             across: edge.left() || edge.right(),
             down: (edge.top() || edge.bottom()).then_some(zone.side()),
@@ -1559,12 +1587,11 @@ impl Windows {
     /// each window along them is asked for the size of its zone.
     pub fn split_to(&mut self, split: &Split, by: Point<i32, Logical>) {
         let theme = self.dress.theme;
-        let Some((_, area)) = self.screens().into_iter().find(|(name, _)| *name == split.screen)
-        else {
-            return;
-        };
+        let screens = self.screens();
+        let Some(on) = screens.iter().find(|(name, _)| *name == split.screen) else { return };
+        let area = self.work_of(on);
         let along = self.along(split);
-        // How near each edge of the screen the splits may come.
+        // How near each edge of the work area the splits may come.
         let (mut left, mut top) = (area.loc.x, area.loc.y);
         let (mut right, mut bottom) = (area.loc.x + area.size.w, area.loc.y + area.size.h);
         for index in &along {
@@ -1650,13 +1677,14 @@ impl Windows {
     /// title bar is `bar`'s, has room for on the screen the pointer, at
     /// `pointer`, is on.
     pub fn room(&self, pointer: Point<f64, Logical>, bar: Bar) -> Size<i32, Logical> {
-        inside(&self.dress.theme, Shape::Normal, bar, self.screen_at(pointer).size)
+        inside(&self.dress.theme, Shape::Normal, bar, self.work_at(pointer).size)
     }
 
     /// The size of the surface of a window, whose title bar is `bar`'s,
-    /// that fills the screen the pointer, at `pointer`, is on.
+    /// that fills the work area of the screen the pointer, at `pointer`,
+    /// is on.
     pub fn filling(&self, pointer: Point<f64, Logical>, bar: Bar) -> Size<i32, Logical> {
-        inside(&self.dress.theme, Shape::Maximized, bar, self.screen_at(pointer).size)
+        inside(&self.dress.theme, Shape::Maximized, bar, self.work_at(pointer).size)
     }
 
     /// Puts the surface of the window at `index` where its frame has
@@ -1753,35 +1781,39 @@ impl Windows {
         let (on, screen) = named.or(was_on).or(beside).unwrap_or_else(|| {
             (self.screen_name_at(pointer).unwrap_or_default(), self.screen_at(pointer))
         });
+        let screen = (on, screen);
+        let work = self.work_of(&screen);
         let at = match shape {
             // An attached dialog is placed once it is in the list.
-            Shape::Maximized | Shape::Full | Shape::Attached => screen.loc,
+            Shape::Maximized | Shape::Attached => work.loc,
+            Shape::Full => screen.1.loc,
             Shape::Normal => {
-                let before = place.and_then(|place| self.corner_for(place, screen, layout.frame.w));
+                let before =
+                    place.and_then(|place| self.corner_for(place, &screen, layout.frame.w));
                 let over = || self.over_parent(parent.as_ref()?, (layout.frame.w, layout.frame.h));
                 before.or_else(over).unwrap_or_else(|| {
-                    self.first_place(screen, (layout.frame.w, layout.frame.h).into())
+                    self.first_place(work, (layout.frame.w, layout.frame.h).into())
                 })
             }
         };
         let title = title_of(&window);
         let desk = match home {
-            Some((name, desk)) if name == on => desk,
-            _ => self.desk_for(known, &on),
+            Some((name, desk)) if name == screen.0 => desk,
+            _ => self.desk_for(known, &screen.0),
         };
         self.framed.push(Framed {
             window: window.clone(),
             at,
             layout,
             minimized: known.is_some_and(|known| known.back && known.place.minimized),
-            screen: on.clone(),
+            screen: screen.0.clone(),
             desk,
             title,
             acting: None,
             mark: None,
             elevated: elevated(&window),
             restore: Restore::default(),
-            fills: screen,
+            fills: if shape == Shape::Full { screen.1 } else { work },
             zone: None,
             full: shape == Shape::Full,
             back: None,
@@ -1825,7 +1857,7 @@ impl Windows {
             self.put(last);
         }
         if let Some(known) = known {
-            self.settle_known(last, known, &(on, screen));
+            self.settle_known(last, known, &screen);
         }
     }
 
@@ -1902,7 +1934,8 @@ impl Windows {
             (_, Shape::Normal) if framed.zone.is_some() => framed.at = framed.filled_at(),
             (Shape::Full, Shape::Normal) => {
                 let fills = framed.fills;
-                let at = back.map_or_else(|| self.first_place(fills, frame), |back| back.at);
+                let work = self.work_in(fills);
+                let at = back.map_or_else(|| self.first_place(work, frame), |back| back.at);
                 self.framed[index].at = at;
             }
             (Shape::Maximized, Shape::Normal) => {
@@ -1982,7 +2015,17 @@ impl Windows {
 
     /// What is under the place `at` of the desktop.
     pub fn under(&self, at: Point<f64, Logical>) -> Under {
-        for framed in self.stacked() {
+        self.under_among(self.stacked(), at)
+    }
+
+    /// What of `among`, some of the windows from the front to the back,
+    /// is under the place `at` of the desktop.
+    pub fn under_among<'a>(
+        &self,
+        among: impl Iterator<Item = &'a Framed>,
+        at: Point<f64, Logical>,
+    ) -> Under {
+        for framed in among {
             let window = &framed.window;
             // The content of a window that has a modal dialog showing,
             // and its popups, hear no pointer: it is windowd's there.
@@ -2063,7 +2106,7 @@ impl Windows {
     /// that leaves some of its title bar on a screen.
     pub fn reachable(&self, at: Point<i32, Logical>, width: i32) -> Point<i32, Logical> {
         let bar = Rectangle::new(at, (width, self.dress.theme.bar).into());
-        self.reachable_on(self.screen_of(bar), at, width)
+        self.reachable_on(self.work_under(bar), at, width)
     }
 
     /// The place nearest to `at` for the corner of a frame `width` wide
@@ -2096,12 +2139,12 @@ impl Windows {
         let Some(index) = self.framed.iter().position(|framed| framed.window == *window) else {
             return;
         };
-        let fills = self.screen_of(self.framed[index].frame());
+        let fills = self.work_under(self.framed[index].frame());
         self.maximize_on(index, fills);
     }
 
     /// Asks the program of the window at `index` to draw it maximized,
-    /// to fill the screen whose area is `fills`.
+    /// to fill `fills`, the work area of a screen.
     fn maximize_on(&mut self, index: usize, fills: Rectangle<i32, Logical>) {
         let theme = self.dress.theme;
         let framed = &mut self.framed[index];
@@ -2267,14 +2310,17 @@ impl Windows {
         };
         let framed = &self.framed[index];
         let Some(toplevel) = framed.window.toplevel().filter(|_| framed.full) else { return };
-        let screen = framed.fills;
+        let (screen, work) = (framed.fills, self.work_in(framed.fills));
         let zone = framed.zone.map(|zone| self.zone_area(index, screen, zone));
         let maximized =
             toplevel.with_pending_state(|state| state.states.contains(State::Maximized));
         let bar = TitleBar::of(window).told();
         let framed = &mut self.framed[index];
         let size = match (maximized, zone, framed.back) {
-            (true, _, _) => Some(framed.size_in(&theme, Shape::Maximized, bar, screen.size)),
+            (true, _, _) => {
+                framed.fills = work;
+                Some(framed.size_in(&theme, Shape::Maximized, bar, work.size))
+            }
             (false, Some(area), _) => {
                 framed.fills = area;
                 Some(framed.size_in(&theme, Shape::Normal, bar, area.size))

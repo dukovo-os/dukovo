@@ -139,6 +139,7 @@ macro_rules! audit {
 // After `audit`, which app_data says its moves with.
 mod app_data;
 mod asks;
+mod menus;
 mod runs;
 
 use self::app_data::{Store, Tree};
@@ -192,6 +193,8 @@ struct Shared {
     /// The connections that speak for an account, told when its apps
     /// change.
     accounts: Mutex<Vec<Arc<Account>>>,
+    /// The connections that follow a person's launchers (ADR 1203).
+    followers: Mutex<Vec<Arc<menus::Follower>>>,
     connections: AtomicUsize,
     /// Held while a catalog's client reads or fetches, one at a time.
     catalogs: Mutex<()>,
@@ -2470,14 +2473,7 @@ fn list(shared: &Shared, connection: &mut Connection, asker: u32) -> Result<Stri
         });
         // As the catalog was when bundled last read it: `list` reaches
         // for no network, and `bundle update --check` reads it anew.
-        let update = bound.clone().and_then(|catalog| {
-            let index = indexes
-                .entry(catalog)
-                .or_insert_with_key(|catalog| catalogs::read_index(state, catalog));
-            let newest = index.as_ref()?.newest(&i.id)?;
-            (catalogs::compare_versions(&newest.version, &i.version) == std::cmp::Ordering::Greater)
-                .then(|| newest.version.clone())
-        });
+        let update = newer_listed(&mut indexes, bound.as_deref(), i);
         let listed = Listed {
             place: i.place,
             id: i.id.clone(),
@@ -2508,6 +2504,21 @@ fn list(shared: &Shared, connection: &mut Connection, asker: u32) -> Result<Stri
         connection.send(&Answer::Listed(listed)).map_err(|e| format!("{e}"))?;
     }
     Ok(format!("{} bundles", installed.len()))
+}
+
+/// The version that the catalog `bound` lists of `installed`, newer than
+/// it, by the index bundled read last, each kept in `indexes` once read.
+fn newer_listed(
+    indexes: &mut std::collections::HashMap<String, Option<catalogs::Index>>,
+    bound: Option<&str>,
+    installed: &Installed,
+) -> Option<String> {
+    let index = indexes
+        .entry(bound?.into())
+        .or_insert_with_key(|catalog| catalogs::read_index(Path::new(catalogs::STATE), catalog));
+    let newest = index.as_ref()?.newest(&installed.id)?;
+    let newer = catalogs::compare_versions(&newest.version, &installed.version);
+    (newer == std::cmp::Ordering::Greater).then(|| newest.version.clone())
 }
 
 /// The withdrawal that applies to the installed `version` of `id` in
@@ -3506,6 +3517,8 @@ fn open_catalogs(shared: &Shared, only: Option<&str>) -> Result<Opened, String> 
             Err(why) => failed.push(Unread { catalog: catalog.name, why }),
         }
     }
+    // What a read lists says which updates wait.
+    menus::changed(shared, Place::Everyone);
     Ok((open, failed))
 }
 
@@ -4100,6 +4113,7 @@ fn check_flaws(shared: &Shared) -> Vec<String> {
             crate::notifyd::Urgency::Normal,
         );
     }
+    menus::changed(shared, Place::Everyone);
     read_names
 }
 
@@ -4123,6 +4137,7 @@ fn refresh_python_indexes(shared: &Shared, read: &[String]) {
     }
     let _reading = shared.catalogs();
     catalogs::drop_expired(kept, public, tuf::time::now());
+    menus::changed(shared, Place::Everyone);
 }
 
 /// The daily read of the feed of each installed bundle from no catalog
@@ -4200,7 +4215,10 @@ fn act_on_withdrawals(shared: &Shared) {
         let mut note = format!("{}, by {}: {}", w.kind.word(), w.source.words(), w.reason);
         if w.kind == catalogs::Kind::Malicious {
             match stop_withdrawn(shared, place, &id, &version, &w) {
-                Ok(_) => note.push_str("; it is stopped"),
+                Ok(_) => {
+                    menus::changed(shared, place);
+                    note.push_str("; it is stopped");
+                }
                 Err(why) => {
                     eprintln!("bundled: {id} {version} for {} is not stopped: {why}", whom(place));
                     let _ = write!(note, "; it could not be stopped: {why}");
@@ -5672,6 +5690,7 @@ fn catalog_remove(shared: &Shared, asker: u32, name: &str) -> Result<String, Str
         fs::remove_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
     catalogs::forget(Path::new(catalogs::STATE), Path::new(python_index::PUBLIC), name);
+    menus::changed(shared, Place::Everyone);
     audit!("root removed catalog {name}");
     Ok(if catalog.default {
         format!("turned catalog {name} off; `bundle catalog add` with its root turns it on again")
@@ -5681,25 +5700,26 @@ fn catalog_remove(shared: &Shared, asker: u32, name: &str) -> Result<String, Str
 }
 
 /// Answers the request that comes on `stream` from a program of the account
-/// `asker`.
-fn serve(shared: &Shared, stream: UnixStream, asker: u32) {
+/// `asker`. A connection that follows the launchers is handed back, to be
+/// run once it is not counted among the requests.
+fn serve(shared: &Shared, stream: UnixStream, asker: u32) -> Option<menus::Following> {
     let deadline = Instant::now() + REQUEST_TIME;
     let mut fds = Vec::new();
     let mut bytes = Vec::new();
     let mut buffer = [0u8; 512];
     while !bytes.contains(&b'\n') && bytes.len() <= LINE_MAX {
         if readable(&stream, deadline).is_err() {
-            return;
+            return None;
         }
         match signin::receive(&stream, &mut buffer, &mut fds) {
-            Ok(0) | Err(_) => return,
+            Ok(0) | Err(_) => return None,
             Ok(n) => bytes.extend_from_slice(&buffer[..n]),
         }
     }
-    let Some(end) = bytes.iter().position(|&b| b == b'\n') else { return };
+    let end = bytes.iter().position(|&b| b == b'\n')?;
     let rest = bytes.split_off(end + 1);
     bytes.pop();
-    let Ok(input) = stream.try_clone() else { return };
+    let Ok(input) = stream.try_clone() else { return None };
     let input = Timed { stream: input, deadline };
     let mut connection = Connection { stream, input: BufReader::new(input) };
     let request = String::from_utf8(bytes).map_err(|_| "not text".to_string());
@@ -5713,7 +5733,7 @@ fn serve(shared: &Shared, stream: UnixStream, asker: u32) {
         // what the service of an account asks on its connection, or what
         // the runner that authd gives its connection to says.
         let _ = connection.send(&Answer::Error("one request at a time".into()));
-        return;
+        return None;
     }
     let request = request.and_then(|request| by_full_id(&shared.lock(), asker, request));
     let result = match request {
@@ -5733,7 +5753,7 @@ fn serve(shared: &Shared, stream: UnixStream, asker: u32) {
             let stream = (&connection.stream, &rest[..]);
             let run = |tree| runs::started(shared, asker, (uid, &id, how, by), &tree, stream);
             match the_tree(&mut fds).and_then(run) {
-                Ok(()) => return,
+                Ok(()) => return None,
                 Err(why) => Err(why),
             }
         }
@@ -5741,7 +5761,7 @@ fn serve(shared: &Shared, stream: UnixStream, asker: u32) {
             let stream = (&connection.stream, &rest[..]);
             let run = |tree| runs::lend(shared, asker, (uid, &id, by), &tree, stream);
             match the_tree(&mut fds).and_then(run) {
-                Ok(()) => return,
+                Ok(()) => return None,
                 Err(why) => Err(why),
             }
         }
@@ -5814,17 +5834,39 @@ fn serve(shared: &Shared, stream: UnixStream, asker: u32) {
             {
                 runs::watch(shared, asker, id, connection.stream);
             }
-            return;
+            return None;
+        }
+        Ok(Request::Launchers { uid, follow: true }) => {
+            match menus::follow(shared, asker, uid, &connection.stream) {
+                Ok(following) => return Some(following),
+                Err(why) => Err(why),
+            }
+        }
+        Ok(Request::Launchers { uid, follow: false }) => {
+            match menus::list(shared, asker, uid, &connection.stream) {
+                Ok(()) => return None,
+                Err(why) => Err(why),
+            }
+        }
+        Ok(Request::LauncherIcon { id, file }) => {
+            let sent = menus::icon(shared, asker, &id, &file)
+                .and_then(|icon| menus::send_icon(&connection.stream, &id, icon));
+            match sent {
+                Ok(()) => return None,
+                Err(why) => Err(why),
+            }
         }
         Ok(Request::Home { uid }) if asker == 0 => {
             // authd waits for no answer.
-            return bring_home(shared, uid);
+            bring_home(shared, uid);
+            return None;
         }
         Ok(Request::Home { .. }) => {
             Err("only authd, which runs as root, says that a home is there".into())
         }
         Ok(Request::Account { uid }) if asker == 0 => {
-            return runs::serve_account(shared, uid, connection.stream, rest);
+            runs::serve_account(shared, uid, connection.stream, rest);
+            return None;
         }
         Ok(
             Request::Account { .. }
@@ -5845,6 +5887,7 @@ fn serve(shared: &Shared, stream: UnixStream, asker: u32) {
         Err(why) => Answer::Error(why),
     };
     let _ = connection.send(&answer);
+    None
 }
 
 /// The tree that comes with a run, the one descriptor of `fds`.
@@ -6128,6 +6171,7 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         grants: Mutex::new(grants),
         watchers: Mutex::new(Vec::new()),
         accounts: Mutex::new(Vec::new()),
+        followers: Mutex::new(Vec::new()),
         connections: AtomicUsize::new(0),
         catalogs: Mutex::new(()),
         // What a withdrawal stops or leaves is acted on as it starts.
@@ -6168,8 +6212,13 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         }
         let answering = Arc::clone(&shared);
         let started = std::thread::Builder::new().name("answer".into()).spawn(move || {
-            serve(&answering, stream, asker);
+            let following = serve(&answering, stream, asker);
             answering.connections.fetch_sub(counted, Ordering::SeqCst);
+            // It lasts as long as its reader, so it holds no request's
+            // place, and has a bound of its own.
+            if let Some(following) = following {
+                following.run(&answering);
+            }
         });
         if started.is_err() {
             shared.connections.fetch_sub(counted, Ordering::SeqCst);
@@ -6795,6 +6844,7 @@ mod tests {
             grants: Mutex::new(Grants::default()),
             watchers: Mutex::new(Vec::new()),
             accounts: Mutex::new(Vec::new()),
+            followers: Mutex::new(Vec::new()),
             connections: AtomicUsize::new(0),
             catalogs: Mutex::new(()),
             wake: (Mutex::new(Wake::default()), Condvar::new()),
@@ -6842,6 +6892,7 @@ mod tests {
             grants: Mutex::new(Grants::default()),
             watchers: Mutex::new(Vec::new()),
             accounts: Mutex::new(Vec::new()),
+            followers: Mutex::new(Vec::new()),
             connections: AtomicUsize::new(0),
             catalogs: Mutex::new(()),
             wake: (Mutex::new(Wake::default()), Condvar::new()),

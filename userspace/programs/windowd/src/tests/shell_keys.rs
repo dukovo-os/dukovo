@@ -1,0 +1,344 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The keys that are the desktop's own (`dukovo_shell_keys_v1`): which go
+//! to desktopd, and which are windowd's at every point at which desktopd
+//! is not there or hangs.
+
+use input::abi::{
+    KEY_1, KEY_9, KEY_A, KEY_B, KEY_D, KEY_ESC, KEY_F4, KEY_LEFT, KEY_LEFTALT, KEY_LEFTMETA,
+    KEY_LEFTSHIFT, KEY_S, KEY_T, KEY_X,
+};
+use window_frame::consent::Spot;
+use window_protocols::client::ShellTold as Told;
+use window_protocols::shell::{Key, ScreenId};
+use window_test::Heard;
+
+use super::desks::{active, chord};
+use super::desktopd::{Desktopd, started, titled};
+use super::shell_windows::told;
+use super::shortcuts::proposes;
+use super::{Program, World};
+use crate::shell_protocol::HANGS_NS;
+
+const SUPER: &[u16] = &[KEY_LEFTMETA];
+
+/// The keys desktopd was sent since this was last asked, each with its
+/// number.
+fn sent(world: &mut World, desktopd: &Desktopd) -> Vec<(Key, u32)> {
+    desktopd.pressed(world).iter().map(|pressed| (pressed.key, pressed.number)).collect()
+}
+
+/// Presses and lets go of Super alone.
+fn tap_super(world: &mut World) {
+    world.tap(KEY_LEFTMETA);
+}
+
+/// Whether windowd's own list of the windows shows.
+fn lists(world: &World) -> bool {
+    world.desktop.shows_a_panel()
+}
+
+/// Puts the list away.
+fn put_away(world: &mut World) {
+    assert!(lists(world));
+    world.tap(KEY_ESC);
+    assert!(!lists(world));
+}
+
+/// Has `ns` pass on the desktop's clock, and does what is due then.
+fn pass(world: &mut World, ns: u64) {
+    world.kernel.borrow_mut().pass(ns);
+    world.turn();
+}
+
+#[test]
+fn each_key_of_the_desktop_s_goes_to_desktopd_and_to_no_program() {
+    let mut world = World::one_screen();
+    let program = titled(&mut world, "Letter");
+    let desktopd = Desktopd::on(&mut world);
+    told(&mut world, &program);
+    tap_super(&mut world);
+    for key in [KEY_S, KEY_X, KEY_1, KEY_9, KEY_T, KEY_B] {
+        chord(&mut world, SUPER, key);
+    }
+    chord(&mut world, &[KEY_LEFTMETA, KEY_LEFTSHIFT], KEY_1 + 1);
+    let sent = sent(&mut world, &desktopd);
+    let expected = [
+        (Key::Menu, 0),
+        (Key::Menu, 0),
+        (Key::OrbMenu, 0),
+        (Key::App, 1),
+        (Key::App, 9),
+        (Key::Taskbar, 0),
+        (Key::Area, 0),
+        (Key::NewWindow, 2),
+    ];
+    assert_eq!(sent, expected);
+    assert!(!lists(&world));
+    // The program hears the keys that change others, and none of these.
+    let codes = told(&mut world, &program).into_iter().filter_map(|heard| match heard {
+        Heard::Key { code, .. } => Some(code as u16),
+        _ => None,
+    });
+    let codes: Vec<u16> = codes.collect();
+    assert!(!codes.is_empty());
+    assert!(codes.iter().all(|code| [KEY_LEFTMETA, KEY_LEFTSHIFT].contains(code)), "{codes:?}");
+}
+
+#[test]
+fn without_desktopd_super_shows_the_list_and_the_other_keys_are_the_program_s() {
+    let mut world = World::one_screen();
+    let program = titled(&mut world, "Letter");
+    // One that has asked for no keys takes none.
+    let desktopd = started(&mut world);
+    let _shell = world.ask(&desktopd, |client| client.is_the_desktop().unwrap());
+    told(&mut world, &program);
+    for key in [KEY_S, KEY_X, KEY_1, KEY_T, KEY_B] {
+        chord(&mut world, SUPER, key);
+        let pressed = Heard::Key { code: key.into(), pressed: true };
+        assert!(told(&mut world, &program).contains(&pressed), "{key}");
+        assert!(!lists(&world));
+    }
+    tap_super(&mut world);
+    put_away(&mut world);
+}
+
+#[test]
+fn alt_and_f4_closes_a_window_and_is_the_desktop_s_while_none_has_the_keyboard() {
+    let mut world = World::one_screen();
+    let program = titled(&mut world, "Letter");
+    let desktopd = Desktopd::on(&mut world);
+    told(&mut world, &program);
+    chord(&mut world, &[KEY_LEFTALT], KEY_F4);
+    assert!(told(&mut world, &program).contains(&Heard::Close));
+    assert_eq!(sent(&mut world, &desktopd), []);
+    chord(&mut world, SUPER, KEY_D);
+    chord(&mut world, &[KEY_LEFTALT], KEY_F4);
+    assert_eq!(sent(&mut world, &desktopd), [(Key::Leave, 0)]);
+    assert!(!told(&mut world, &program).contains(&Heard::Close));
+}
+
+#[test]
+fn a_key_comes_with_the_screen_of_the_window_that_has_the_keyboard_or_of_the_pointer() {
+    let mut world = World::new(&[Some((1024, 768)), Some((800, 600))], false);
+    let desktopd = Desktopd::on(&mut world);
+    let outputs = world.ask(&desktopd.program, |client| client.outputs());
+    let on = |world: &mut World| {
+        chord(world, SUPER, KEY_S);
+        let screen = desktopd.pressed(world).remove(0).screen;
+        outputs.iter().position(|output| ScreenId::from(output) == screen)
+    };
+    assert_eq!(on(&mut world), Some(0));
+    super::screens::to_second(&mut world);
+    assert_eq!(on(&mut world), Some(1));
+    let _program = titled(&mut world, "Letter");
+    assert_eq!(on(&mut world), Some(1));
+    chord(&mut world, &[KEY_LEFTMETA, KEY_LEFTSHIFT], KEY_LEFT);
+    assert_eq!(on(&mut world), Some(0));
+}
+
+#[test]
+fn a_key_that_desktopd_answers_in_time_is_its_alone() {
+    let mut world = World::one_screen();
+    let _program = titled(&mut world, "Letter");
+    let desktopd = Desktopd::on(&mut world);
+    tap_super(&mut world);
+    assert_eq!(sent(&mut world, &desktopd), [(Key::Menu, 0)]);
+    pass(&mut world, 3 * HANGS_NS);
+    assert!(!lists(&world));
+    assert_eq!(world.desktop.desktopd_owes_since(), None);
+}
+
+#[test]
+fn a_key_that_desktopd_does_not_answer_within_a_second_shows_the_list_once() {
+    let mut world = World::one_screen();
+    let _program = titled(&mut world, "Letter");
+    let desktopd = Desktopd::on(&mut world);
+    world.settle();
+    let at = world.now();
+    tap_super(&mut world);
+    assert_eq!(world.desktop.desktopd_owes_since(), Some(at));
+    let due = world.desktop.due(at).unwrap();
+    assert!(due <= at + HANGS_NS);
+    world.settle();
+    assert!(!lists(&world), "a second has not passed");
+    let left = at + HANGS_NS - world.now();
+    pass(&mut world, left);
+    put_away(&mut world);
+    pass(&mut world, 2 * HANGS_NS);
+    assert!(!lists(&world), "the key did what it does once");
+    // It is as gone until it answers: Super is windowd's, and the others
+    // are the program's.
+    tap_super(&mut world);
+    put_away(&mut world);
+    chord(&mut world, SUPER, KEY_S);
+    assert!(!lists(&world));
+    // It answers, and the keys are its own again.
+    assert_eq!(sent(&mut world, &desktopd), [(Key::Menu, 0)]);
+    tap_super(&mut world);
+    assert_eq!(sent(&mut world, &desktopd), [(Key::Menu, 0)]);
+    pass(&mut world, 2 * HANGS_NS);
+    assert!(!lists(&world));
+}
+
+#[test]
+fn an_answer_to_a_ping_from_before_the_key_does_not_speak_for_the_key() {
+    let mut world = World::one_screen();
+    let _program = titled(&mut world, "Letter");
+    let desktopd = Desktopd::on(&mut world);
+    // The first key's ping is under way as Super is tapped.
+    chord(&mut world, SUPER, KEY_X);
+    let at = world.now();
+    tap_super(&mut world);
+    desktopd.catches_up(&mut world);
+    let pings = desktopd.shell.told();
+    let [.., Told::Ping(serial)] = &pings[..] else { panic!("{pings:?}") };
+    desktopd.shell.pong(*serial).unwrap();
+    desktopd.catches_up(&mut world);
+    assert_eq!(world.desktop.desktopd_owes_since(), Some(at), "it is asked again for the key");
+    let left = at + HANGS_NS - world.now();
+    pass(&mut world, left);
+    put_away(&mut world);
+}
+
+/// A desktopd that was sent Super and has not answered.
+fn that_owes_a_key(world: &mut World) -> Desktopd {
+    let desktopd = Desktopd::on(world);
+    tap_super(world);
+    desktopd.catches_up(world);
+    assert!(!lists(world));
+    desktopd
+}
+
+#[test]
+fn a_key_that_waits_as_desktopd_ends_shows_the_list_at_once() {
+    let mut world = World::one_screen();
+    let _program = titled(&mut world, "Letter");
+    let desktopd = that_owes_a_key(&mut world);
+    drop(desktopd);
+    world.settle();
+    put_away(&mut world);
+    pass(&mut world, 2 * HANGS_NS);
+    assert!(!lists(&world));
+}
+
+#[test]
+fn super_is_windowd_s_at_each_point_until_a_desktopd_that_started_again_takes_the_keys() {
+    let mut world = World::one_screen();
+    let _program = titled(&mut world, "Letter");
+    drop(Desktopd::on(&mut world));
+    world.settle();
+    let own = |world: &mut World, when: &str| {
+        tap_super(world);
+        assert!(lists(world), "{when}");
+        put_away(world);
+    };
+    own(&mut world, "it is gone");
+    let program = started(&mut world);
+    world.settle();
+    own(&mut world, "it is connected");
+    let shell = world.ask(&program, |client| client.is_the_desktop().unwrap());
+    own(&mut world, "it has bound its object");
+    let windows = shell.windows().unwrap();
+    world.settle();
+    own(&mut world, "it is told of the windows");
+    let keys = shell.keys().unwrap();
+    let desktopd = Desktopd { program, shell, windows, keys };
+    desktopd.catches_up(&mut world);
+    tap_super(&mut world);
+    assert!(!lists(&world));
+    assert_eq!(sent(&mut world, &desktopd), [(Key::Menu, 0)]);
+    // It gives them back.
+    let Desktopd { program, shell: _shell, keys, .. } = desktopd;
+    drop(keys);
+    world.ask(&program, |client| client.caught_up().unwrap());
+    own(&mut world, "it has let the keys go");
+}
+
+#[test]
+fn a_desktopd_that_starts_while_a_key_waits_does_not_take_it_with_it() {
+    let mut world = World::one_screen();
+    let _program = titled(&mut world, "Letter");
+    let _before = that_owes_a_key(&mut world);
+    let desktopd = Desktopd::on(&mut world);
+    put_away(&mut world);
+    assert_eq!(sent(&mut world, &desktopd), []);
+    tap_super(&mut world);
+    assert_eq!(sent(&mut world, &desktopd), [(Key::Menu, 0)]);
+}
+
+#[test]
+fn super_puts_away_the_list_that_shows_and_a_key_that_is_no_super_alone_is_none() {
+    let mut world = World::one_screen();
+    let program = titled(&mut world, "Letter");
+    tap_super(&mut world);
+    assert!(lists(&world));
+    let desktopd = Desktopd::on(&mut world);
+    assert!(lists(&world));
+    tap_super(&mut world);
+    assert!(!lists(&world));
+    assert_eq!(sent(&mut world, &desktopd), []);
+    chord(&mut world, SUPER, KEY_A);
+    assert_eq!(sent(&mut world, &desktopd), []);
+    assert!(active(&mut world, &program));
+}
+
+#[test]
+fn a_key_that_the_person_chooses_for_an_app_is_not_desktopd_s() {
+    let mut world = World::one_screen();
+    let desktopd = Desktopd::on(&mut world);
+    let (_notes, _shortcuts) = proposes(&mut world);
+    chord(&mut world, SUPER, KEY_1);
+    assert_eq!(sent(&mut world, &desktopd), [(Key::App, 1)], "the card asks for no key yet");
+    world.answers(Spot::Button(1));
+    chord(&mut world, SUPER, KEY_1);
+    chord(&mut world, SUPER, KEY_S);
+    assert_eq!(sent(&mut world, &desktopd), []);
+}
+
+#[test]
+fn a_key_that_waits_as_the_screen_locks_shows_no_list() {
+    let mut world = World::one_screen();
+    let _program = titled(&mut world, "Letter");
+    let desktopd = that_owes_a_key(&mut world);
+    let now = world.now();
+    world.desktop.lock(true, now);
+    drop(desktopd);
+    world.settle();
+    world.desktop.lock(false, now);
+    assert!(!lists(&world));
+}
+
+#[test]
+fn a_locked_session_s_keys_are_not_desktopd_s() {
+    let mut world = World::one_screen();
+    let _program: Program = titled(&mut world, "Letter");
+    let desktopd = Desktopd::on(&mut world);
+    let now = world.now();
+    world.desktop.lock(true, now);
+    chord(&mut world, SUPER, KEY_S);
+    assert_eq!(sent(&mut world, &desktopd), []);
+}
+
+#[test]
+fn what_is_typed_after_a_button_s_key_is_the_window_s_that_comes_forward() {
+    let mut world = World::one_screen();
+    let [letter, notes] = ["Letter", "Notes"].map(|title| titled(&mut world, title));
+    let desktopd = Desktopd::on(&mut world);
+    let first = desktopd.window(&mut world, 0).id;
+    chord(&mut world, SUPER, KEY_1);
+    world.tap(KEY_A);
+    let typed = |world: &mut World, program| {
+        let heard = told(world, program);
+        heard
+            .iter()
+            .filter(|heard| matches!(heard, Heard::Key { code, .. } if *code == u32::from(KEY_A)))
+            .count()
+    };
+    assert_eq!(typed(&mut world, &notes), 0);
+    let serial = desktopd.pressed(&mut world)[0].serial;
+    desktopd.windows.activate(first, serial).unwrap();
+    desktopd.catches_up(&mut world);
+    assert_eq!([&letter, &notes].map(|program| typed(&mut world, program)), [2, 0]);
+}

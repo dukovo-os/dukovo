@@ -107,10 +107,12 @@ impl<P: Platform> AppHost<P> {
     }
 
     /// Begins to leave once the last window has closed, and goes on with
-    /// it at `now`.
+    /// it at `now`. The desktop has no panel while there is no screen, and
+    /// leaves only as its window server ends.
     pub(super) fn turn_leaving(&mut self, now: u64) {
         if self.leaving.is_none() {
-            if self.open_count() > 0 || self.is_quiet_start() || self.behind() {
+            let stays = self.is_desktop() || self.is_quiet_start() || self.behind();
+            if stays || self.open_count() > 0 {
                 return;
             }
             self.save_at_quit();

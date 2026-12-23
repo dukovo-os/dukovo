@@ -10,11 +10,10 @@
 //! sign-in shell on a console runs, reads it. The system's file sets
 //! it for nobody: whether a desktop starts is each person's to say.
 
-use std::fs;
-use std::io;
 use std::path::Path;
 
-use serde_json::{Map, Value};
+use serde_json::Value;
+use settings_file::{change, read, with, without};
 
 /// The key.
 pub const KEY: &str = "at_sign_in";
@@ -59,10 +58,10 @@ pub fn command_in(text: &str) -> Result<Vec<String>, String> {
 ///
 /// Why the file keeps none that can be told, for the person to read.
 pub fn kept(file: &Path) -> Result<Vec<String>, String> {
-    match fs::read_to_string(file) {
-        Ok(text) => command_in(&text).map_err(|why| format!("{}: {why}", file.display())),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
-        Err(error) => Err(format!("{}: {error}", file.display())),
+    let said = |why: String| format!("{}: {why}", file.display());
+    match read(file).map_err(|err| said(err.to_string()))? {
+        Some(text) => command_in(&text).map_err(said),
+        None => Ok(Vec::new()),
     }
 }
 
@@ -72,7 +71,7 @@ pub fn kept(file: &Path) -> Result<Vec<String>, String> {
 /// says as it starts the terminal (login(1)). An empty list is the wish
 /// to start nothing.
 pub fn is_the_terminal(file: &Path) -> bool {
-    let Ok(text) = fs::read_to_string(file) else { return true };
+    let Ok(Some(text)) = read(file) else { return true };
     let root = serde_json::from_str::<Value>(&text).ok();
     let kept = root.as_ref().and_then(|root| root.as_object()?.get(KEY));
     kept.is_none_or(|value| words(value).map_or(true, |words| words == [crate::terminal::PROGRAM]))
@@ -80,47 +79,37 @@ pub fn is_the_terminal(file: &Path) -> bool {
 
 /// The text of a settings file that had `text`, or was not there, once
 /// it keeps `command`, or keeps none if that is empty. Everything else
-/// in the file stays; its keys are written in the alphabet's order.
+/// in the file stays as it was written.
 ///
 /// # Errors
 ///
 /// Why the command cannot be put into the text: the text is not what a
 /// settings file is, and is not to be written over.
 pub fn with_command(text: Option<&str>, command: &[String]) -> Result<String, String> {
-    let mut root = match text {
-        Some(text) => {
-            serde_json::from_str::<Value>(text).map_err(|err| format!("not JSON: {err}"))?
-        }
-        None => Value::Object(Map::new()),
-    };
-    let object = root.as_object_mut().ok_or("not a JSON object")?;
     if command.is_empty() {
-        object.remove(KEY);
-    } else {
-        let words = command.iter().cloned().map(Value::String).collect();
-        object.insert(KEY.to_owned(), Value::Array(words));
+        return without(text.unwrap_or("{}\n"), &[], KEY);
     }
-    let mut text = serde_json::to_string_pretty(&root).map_err(|err| err.to_string())?;
-    text.push('\n');
-    Ok(text)
+    with(text, &[], KEY, &Value::from(command))
 }
 
 /// Keeps `command` in the settings file `file`, as [`with_command`]
 /// does, or keeps none if it is empty. No file is begun to keep none
-/// in.
+/// in, and no folder for it.
 ///
 /// # Errors
 ///
 /// Why the file was not written, for the person to read.
 pub fn keep(file: &Path, command: &[String]) -> Result<(), String> {
-    super::rewrite(file, |before| match before {
-        None if command.is_empty() => Ok(None),
-        before => with_command(before, command).map(Some),
-    })
+    if command.is_empty() && read(file).is_ok_and(|text| text.is_none()) {
+        return Ok(());
+    }
+    change(file, |before| with_command(before, command).map(Some)).map(drop)
 }
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::super::Settings;
     use super::*;
 

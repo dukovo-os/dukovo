@@ -15,6 +15,9 @@ mod window;
 
 use std::ops::Range;
 
+/// What [`Painter::transform`] draws through. An element as a whole moves
+/// with [`layout::Transform`](crate::layout::Transform).
+pub use dukui_render::geometry::Transform;
 pub use dukui_render::painter::{Mask, Paint, Painter, Shadow};
 pub use dukui_render::scene::BlendMode;
 pub use dukui_render::stroke::{Cap, Join, StrokeStyle};

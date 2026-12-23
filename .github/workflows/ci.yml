@@ -734,8 +734,8 @@ jobs:
 
   # A pull request runs the boot tests its changes reach (ADR 0421), on
   # as many machines as they need; main and the nightly run run them all
-  # on twenty. --shard gives each the same amount of work by the times in
-  # tools/xtask/src/test/times.txt.
+  # on twenty-four. --shard gives each the same amount of work by the
+  # times in tools/xtask/src/test/times.txt.
   boot:
     name: Boot tests (${{ matrix.shard }}/${{ needs.scope.outputs.boot-parts }})
     # After the wheels job, whose cache the python-wheels test restores; it
@@ -929,8 +929,8 @@ jobs:
       - name: ./ob test boot --shard ${{ matrix.shard }}/${{ needs.scope.outputs.boot-parts }}
         # A save that fails fails the job, but the shard's tests still run.
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        # A shard's tests take at most a twentieth of all the boot tests
-        # by times.txt (MOST_PARTS in test/affected.rs), some 34 minutes,
+        # A shard's tests take at most a twenty-fourth of all the boot tests
+        # by times.txt (MOST_PARTS in test/affected.rs), some 30 minutes,
         # which leaves room for a failed test to run once more (--retry,
         # ADR 0560). One that hangs fails here, with its logs, instead of
         # running until the job's six hours.
@@ -1249,8 +1249,9 @@ jobs:
       # A pull request's boot tests are those its changes reach, compared
       # with main's commit under the merge commit, and the number of
       # machines they need; ob lists each changed file and what it adds.
-      # Everything else runs all of them on twenty, and a pull request of
-      # documentation alone runs none.
+      # Everything else runs all of them on twenty-four (MOST_PARTS in
+      # test/affected.rs, whose unit test reads the number here), and a
+      # pull request of documentation alone runs none.
       - name: Choose the boot tests
         id: boot
         env:
@@ -1261,7 +1262,7 @@ jobs:
           elif [ "$GITHUB_EVENT_NAME" = pull_request ]; then
             ./ob test boot --affected HEAD^1 --plan | tee -a "$GITHUB_OUTPUT"
           else
-            printf 'parts=20\nshards=[%s]\n' "$(seq -s, 1 20)" | tee -a "$GITHUB_OUTPUT"
+            printf 'parts=24\nshards=[%s]\n' "$(seq -s, 1 24)" | tee -a "$GITHUB_OUTPUT"
           fi
 
       # A pull request runs the benchmarks when its changes reach what

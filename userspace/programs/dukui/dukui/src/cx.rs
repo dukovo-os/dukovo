@@ -21,6 +21,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
+use dukui_platform::shell::ShellRequest;
 use futures_core::Stream;
 use serde::Serialize;
 
@@ -87,6 +88,8 @@ pub(crate) struct CxCore {
     pub(crate) shortcuts: Vec<Proposal>,
     /// The addresses to open outside the app.
     pub(crate) links: Vec<Url>,
+    /// What the desktop asks of the window server.
+    pub(crate) shell_asks: Vec<ShellRequest>,
     /// What was asked of the permissions and of Settings.
     pub(crate) permission_calls: Vec<PermissionCall>,
     /// The kinds of permission asked for, those answered at once included,
@@ -145,6 +148,7 @@ impl CxCore {
             clipboard: Calls::default(),
             shortcuts: Vec::new(),
             links: Vec::new(),
+            shell_asks: Vec::new(),
             permission_calls: Vec::new(),
             #[cfg(feature = "testing")]
             permissions_asked: Vec::new(),
@@ -237,9 +241,21 @@ pub(crate) type MakeAnswer = Box<dyn FnOnce(Result<Box<dyn Any>, Text>) -> Box<d
 #[derive(Debug)]
 pub(crate) enum UiCall {
     Focus(ElementKey),
-    Reveal { list: ElementKey, key: ElementKey },
-    ScrollTo { name: ElementKey, edge: Edge },
-    EditRow { list: ElementKey, key: ElementKey },
+    Reveal {
+        list: ElementKey,
+        key: ElementKey,
+    },
+    /// To the edge of the scroll itself, or with none so far that the
+    /// element shows in what scrolls around it.
+    ScrollTo {
+        name: ElementKey,
+        edge: Option<Edge>,
+    },
+    EditRow {
+        list: ElementKey,
+        key: ElementKey,
+    },
+    ShowMenu(ElementKey),
     Announce(Text),
     PickEmoji(Pick),
     Choose(Box<Ask>),
@@ -256,7 +272,8 @@ impl UiCall {
             UiCall::Focus(name)
             | UiCall::Reveal { list: name, .. }
             | UiCall::ScrollTo { name, .. }
-            | UiCall::EditRow { list: name, .. } => Some(name),
+            | UiCall::EditRow { list: name, .. }
+            | UiCall::ShowMenu(name) => Some(name),
             UiCall::Announce(_)
             | UiCall::Choose(_)
             | UiCall::Chosen(..)
@@ -271,12 +288,15 @@ impl UiCall {
     pub(crate) fn is_replaced_by(&self, newer: &UiCall) -> bool {
         match (self, newer) {
             (UiCall::Focus(_), UiCall::Focus(_))
+            | (UiCall::ShowMenu(_), UiCall::ShowMenu(_))
             | (UiCall::Announce(_), UiCall::Announce(_))
             | (UiCall::Bar(_), UiCall::Bar(_)) => true,
             (UiCall::Reveal { list: of, .. }, UiCall::Reveal { list, .. })
-            | (UiCall::EditRow { list: of, .. }, UiCall::EditRow { list, .. })
-            | (UiCall::ScrollTo { name: of, .. }, UiCall::ScrollTo { name: list, .. }) => {
-                of == list
+            | (UiCall::EditRow { list: of, .. }, UiCall::EditRow { list, .. }) => of == list,
+            // An element is brought into sight in what is around it, and
+            // to an edge of its own.
+            (UiCall::ScrollTo { name: of, edge: to }, UiCall::ScrollTo { name, edge }) => {
+                of == name && to.is_some() == edge.is_some()
             }
             _ => false,
         }
@@ -686,6 +706,20 @@ macro_rules! shared_calls {
                 self.core.links.push(url.clone());
             }
 
+            /// Asks the window server for `request`, which it takes from
+            /// desktopd(8) alone, once the batch is done.
+            ///
+            /// Only in a chain the person began does it raise or close a
+            /// window, clear the desk, go to another desktop or start an
+            /// app, and only at once: in the batch of what they pressed.
+            /// One press buys one of these, or the closing of as many
+            /// windows as they asked to close. Else it is refused, and the
+            /// app's log says so.
+            #[cfg(any(test, feature = "shell"))]
+            pub fn ask_shell(&mut self, request: ShellRequest) {
+                self.core.shell_asks.push(request);
+            }
+
             /// A sender of commands to this component or model, from any
             /// thread. Made in a client's or a page's chain, or in one that
             /// such a chain set going apart, it carries that chain;
@@ -802,6 +836,24 @@ impl<T: Component> Cx<T> {
         self.core.ui.push(UiCall::Window(WindowCall::Focus { id, origin }));
     }
 
+    /// Has the window server give the keyboard to the panel this component
+    /// is in, as for the desktop's own key that goes to the taskbar: what
+    /// `cx.focus` names then has it. It is the person's to ask for, so a
+    /// command no person began asks for nothing.
+    #[cfg(any(test, feature = "shell"))]
+    pub fn take_keyboard(&mut self) {
+        let origin = self.core.chain.origin().clone();
+        self.core.ui.push(UiCall::Window(WindowCall::TakeKeyboard { origin }));
+    }
+
+    /// Opens the context menu of the element named `name` with `.id`, or of
+    /// the one around it, in the rebuilt view, as the Menu key does with the
+    /// focus on it: for the desktop's own key that opens a menu of a panel's.
+    #[cfg(any(test, feature = "shell"))]
+    pub fn show_menu<N: Hash + Eq + fmt::Debug + 'static>(&mut self, name: N) {
+        self.core.ui.push(UiCall::ShowMenu(ElementKey::new(name)));
+    }
+
     /// Closes the window this component is in, once the batch is done and
     /// with nothing asked: the window's Close command, which may ask about
     /// changes not saved, calls it when the window may go.
@@ -916,7 +968,15 @@ impl<T: Component> Cx<T> {
     /// command's new view makes, or a deferred view builds for the room
     /// that layout gives it.
     pub fn scroll_to<N: Hash + Eq + fmt::Debug + 'static>(&mut self, name: N, edge: Edge) {
-        self.core.ui.push(UiCall::ScrollTo { name: ElementKey::new(name), edge });
+        self.core.ui.push(UiCall::ScrollTo { name: ElementKey::new(name), edge: Some(edge) });
+    }
+
+    /// Scrolls what is around the element named `name` until it shows, in
+    /// the rebuilt view, as the focus does that moves onto it: for an item
+    /// that is chosen while the focus stays in a field. The row of a list
+    /// is named by its list, with [`Cx::reveal`].
+    pub fn scroll_into_sight<N: Hash + Eq + fmt::Debug + 'static>(&mut self, name: N) {
+        self.core.ui.push(UiCall::ScrollTo { name: ElementKey::new(name), edge: None });
     }
 
     /// Starts renaming the row of `key` in the list named `list`, in the

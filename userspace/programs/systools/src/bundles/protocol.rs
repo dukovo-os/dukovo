@@ -180,6 +180,14 @@ pub enum Request {
     /// Which apps the account can run: a
     /// line for each ([`Answer::App`]), then [`Answer::End`].
     Apps,
+    /// The launchers of the account `uid`, its own bundles' and
+    /// everyone's, as the launchers crate writes them (ADR 1203); with
+    /// `follow`, again each time they change. An account's are its own
+    /// and root's to ask for.
+    Launchers { uid: u32, follow: bool },
+    /// A read-only descriptor to the icon `file` of the launcher `id`,
+    /// sent with the answer.
+    LauncherIcon { id: String, file: String },
     /// What the run that waits as `number` for the person's answer asks of
     /// an app's data ([`Asker::line`]).
     ///
@@ -529,6 +537,8 @@ impl Request {
             Request::RunOf { process } => format!("run-of\t{process}\n"),
             Request::Reach { id } => format!("reach\t{id}\n"),
             Request::Apps => "apps\n".into(),
+            Request::Launchers { uid, follow } => launchers::request(*uid, *follow),
+            Request::LauncherIcon { id, file } => launchers::icon_request(id, file),
         }
     }
 
@@ -677,6 +687,15 @@ impl Request {
             ["run-of", process] => Ok(Request::RunOf { process: checked_number(process)? }),
             ["reach", id] => Ok(Request::Reach { id: checked_id(id)? }),
             ["apps"] => Ok(Request::Apps),
+            ["launchers", uid] => Ok(Request::Launchers { uid: checked_uid(uid)?, follow: false }),
+            ["launchers", uid, "follow"] => {
+                Ok(Request::Launchers { uid: checked_uid(uid)?, follow: true })
+            }
+            ["launcher-icon", id, file] => {
+                launchers::check_id(id)?;
+                manifest::bundle::check_bundle_path(file)?;
+                Ok(Request::LauncherIcon { id: (*id).into(), file: (*file).into() })
+            }
             ["folders", ids @ ..] if (1..=FOLDERS_MAX).contains(&ids.len()) => {
                 Ok(Request::Folders {
                     ids: ids.iter().map(|id| checked_id(id)).collect::<Result<_, _>>()?,
@@ -1647,6 +1666,12 @@ mod tests {
             Request::RunOf { process: 71 },
             Request::Reach { id: "org.example.a".into() },
             Request::Apps,
+            Request::Launchers { uid: 1000, follow: false },
+            Request::Launchers { uid: 1000, follow: true },
+            Request::LauncherIcon {
+                id: "org.example.a@3.12/main".into(),
+                file: "icons/a.svg".into(),
+            },
         ] {
             let line = request.line();
             assert!(line.ends_with('\n') && line.matches('\n').count() == 1);

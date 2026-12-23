@@ -89,15 +89,13 @@ impl ListWidget {
     /// ring: but the pinned header, and in a scroll layer (`layered`) every
     /// header, which have layers or are drawn over the rows.
     fn paint_rows(&self, cx: &PaintCx<'_>, painter: &mut Painter<'_>, layered: bool) {
-        if let Some(snapshot) = &self.snapshot {
-            for (child, entry) in self.shown.iter().enumerate() {
-                if let Entry::Item(index) = entry
-                    && child < cx.len()
-                    && self.source.selected(snapshot, *index)
-                    && let Some(place) = cx.child_place(child)
-                {
-                    painter.fill(&place, cx.color_named("selection"));
-                }
+        let selected = |child: usize| match (&self.snapshot, self.shown.get(child)) {
+            (Some(snapshot), Some(Entry::Item(index))) => self.source.selected(snapshot, *index),
+            _ => false,
+        };
+        for child in (0..self.shown.len().min(cx.len())).filter(|child| selected(*child)) {
+            if let Some(place) = cx.child_place(child) {
+                painter.fill(&place, cx.color_named("selection"));
             }
         }
         let apart = |child: usize| {
@@ -105,7 +103,7 @@ impl ListWidget {
                 || (layered && matches!(self.shown.get(child), Some(Entry::Header(_))))
         };
         for child in (0..self.row_children(cx)).filter(|child| !apart(*child)) {
-            cx.paint_child(child, painter);
+            cx.paint_child_of_item(child, selected(child), painter);
         }
         if let Some(entry) = self.keyboard_entry()
             && let Some(child) = self.child_of(entry)

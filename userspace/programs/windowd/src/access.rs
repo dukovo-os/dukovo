@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! What a window holds, as its program says it
+//! What a window, or a panel of desktopd's, holds, as its program says it
 //! (`dukovo_accessibility_v1`, ADRs 0880 and 1020).
 //!
 //! A program describes a window as a tree of nodes, in updates it
@@ -29,6 +29,7 @@ use std::cell::{RefCell, RefMut};
 use std::collections::VecDeque;
 use std::ffi::CStr;
 use std::os::fd::OwnedFd;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use smithay::desktop::Window;
@@ -40,6 +41,8 @@ use smithay::reexports::wayland_server::backend::{
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::{DisplayHandle, Resource};
 use smithay::utils::{Logical, Rectangle, SERIAL_COUNTER};
+use smithay::wayland::compositor::get_role;
+use smithay::wayland::seat::WaylandFocus;
 use window_protocols::accessibility::{
     Action, MANAGER, PIECES_MOST, Spot, UPDATE_MOST, accessible, manager, wanted,
 };
@@ -47,6 +50,7 @@ use window_protocols::accessibility::{
 use crate::reader::FAR;
 
 use crate::shell::Shell;
+use crate::shell_protocol::surfaces;
 #[cfg(feature = "test-input")]
 use crate::tree_kept::Kept;
 
@@ -94,6 +98,54 @@ pub struct Accessible {
     /// sent no update since: the first it sends holds the whole tree.
     #[cfg(feature = "test-input")]
     coming: bool,
+}
+
+/// What the program of a panel says it holds: the panel's own, however
+/// many hold it.
+#[derive(Clone, Debug, Default)]
+pub struct PanelSays(Rc<RefCell<Accessible>>);
+
+/// What a program describes: a window of its, or a panel of desktopd's.
+#[derive(Clone, Debug)]
+pub enum Described {
+    /// The window.
+    Window(Window),
+    /// The panel with this surface of its own, and what is kept of how it
+    /// is described.
+    Panel(WlSurface, PanelSays),
+}
+
+impl PartialEq for Described {
+    fn eq(&self, other: &Described) -> bool {
+        match (self, other) {
+            (Described::Window(one), Described::Window(other)) => one == other,
+            // A surface may be another panel's after the first is gone.
+            (Described::Panel(_, one), Described::Panel(_, other)) => Rc::ptr_eq(&one.0, &other.0),
+            _ => false,
+        }
+    }
+}
+
+impl Described {
+    /// What windowd keeps of how it is described.
+    ///
+    /// # Panics
+    ///
+    /// As [`Accessible::of`].
+    pub fn accessible(&self) -> RefMut<'_, Accessible> {
+        match self {
+            Described::Window(window) => Accessible::of(window),
+            Described::Panel(_, says) => says.0.borrow_mut(),
+        }
+    }
+
+    /// Its own surface.
+    pub fn surface(&self) -> Option<WlSurface> {
+        match self {
+            Described::Window(window) => window.wl_surface().map(std::borrow::Cow::into_owned),
+            Described::Panel(surface, _) => Some(surface.clone()),
+        }
+    }
 }
 
 impl Accessible {
@@ -324,22 +376,25 @@ enum Piece {
 #[derive(Debug)]
 struct Manager;
 
-/// A program's accessible object for the window whose own surface is
-/// `surface`, or for none: the window was gone when it was made.
+/// A program's accessible object for the window or the panel whose own
+/// surface is `surface`, or for none: it was gone when the object was
+/// made.
 #[derive(Debug)]
 struct Object {
     surface: Option<WlSurface>,
 }
 
 impl Object {
-    /// The window `object`, which this is the data of, is the
-    /// accessible object of. A surface may have become another
+    /// The window or the panel `object`, which this is the data of, is
+    /// the accessible object of. A surface may have become another
     /// window's since the object was made; the object then does
     /// nothing more.
-    fn window(&self, shell: &Shell, object: &ObjectId) -> Option<Window> {
-        let window = shell.window_with(self.surface.as_ref()?)?;
-        let its = Accessible::of(&window).object.as_ref() == Some(object);
-        its.then_some(window)
+    fn described(&self, shell: &Shell, object: &ObjectId) -> Option<Described> {
+        let surface = self.surface.as_ref()?;
+        let window = shell.window_with(surface).map(Described::Window);
+        let what = window.or_else(|| shell.desktopd.surfaces.described(surface))?;
+        let its = what.accessible().object.as_ref() == Some(object);
+        its.then_some(what)
     }
 }
 
@@ -372,39 +427,50 @@ impl ObjectData<Shell> for Manager {
     ) -> Option<Arc<dyn ObjectData<Shell>>> {
         // The backend has held the arguments to the table: the other
         // request, `destroy`, has none and makes nothing.
-        let [Argument::NewId(object), Argument::Object(toplevel)] = &request.args[..] else {
+        let [Argument::NewId(object), Argument::Object(of)] = &request.args[..] else {
             return None;
         };
-        debug_assert_eq!(request.opcode, manager::GET_ACCESSIBLE);
         let display = DisplayHandle::from(handle.clone());
-        let window = XdgToplevel::from_id(&display, toplevel.clone())
-            .ok()
-            .and_then(|toplevel| shell.window_of_toplevel(&toplevel));
-        let Some(window) = window else { return Some(Arc::new(Object { surface: None })) };
-        if Accessible::of(&window).object.is_some() {
+        let what = if request.opcode == manager::GET_SHELL_ACCESSIBLE {
+            let surface = WlSurface::from_id(&display, of.clone()).ok();
+            if surface.as_ref().and_then(get_role) != Some(surfaces::ROLE) {
+                let said = c"the surface is no shell surface".to_owned();
+                handle.post_error(request.sender_id, manager::ROLE, said);
+                return None;
+            }
+            surface.and_then(|surface| shell.desktopd.surfaces.described(&surface))
+        } else {
+            let toplevel = XdgToplevel::from_id(&display, of.clone()).ok();
+            let window = toplevel.and_then(|toplevel| shell.window_of_toplevel(&toplevel));
+            window.map(Described::Window)
+        };
+        let Some(what) = what else { return Some(Arc::new(Object { surface: None })) };
+        if what.accessible().object.is_some() {
             let said = c"the toplevel has an accessible object already".to_owned();
             handle.post_error(request.sender_id, manager::ALREADY, said);
             return None;
         }
+        // Later versions describe a window as version 2 does.
         let version = handle.object_info(object.clone()).map_or(1, |info| info.version);
-        *Accessible::of(&window) = Accessible {
+        let version = version.min(accessible::PARTS_SINCE);
+        *what.accessible() = Accessible {
             object: Some(object.clone()),
             version,
             #[cfg(feature = "test-input")]
-            tests: shell.test_input.bound(),
+            // A test asks for the trees of windows.
+            tests: matches!(what, Described::Window(_)) && shell.test_input.bound(),
             ..Accessible::default()
         };
         // The program is answered at once, with what is wanted of a
         // window the reader knows, and with nothing for one it has yet
         // to be told of ([`crate::reader::settle`]). The reader hears
         // which version the window is described in first.
-        if let Some(number) = shell.reader.number_of(&window) {
+        if let Some(number) = shell.reader.number_of(&what) {
             shell.reader.speaks(number, version);
         }
-        let listens = shell.reader.listens_to(&window);
-        Accessible::of(&window).want(&display, listens);
-        let surface = window.toplevel().map(|toplevel| toplevel.wl_surface().clone());
-        Some(Arc::new(Object { surface }))
+        let listens = shell.reader.listens_to(&what);
+        what.accessible().want(&display, listens);
+        Some(Arc::new(Object { surface: what.surface() }))
     }
 
     fn destroyed(
@@ -437,11 +503,11 @@ impl ObjectData<Shell> for Object {
                 return None;
             };
             let spot = Spot::of(kind)?;
-            let window = self.window(shell, &request.sender_id)?;
+            let what = self.described(shell, &request.sender_id)?;
             let near = |value: i32| value.clamp(-FAR, FAR);
             let area =
                 Rectangle::new((near(x), near(y)).into(), (near(width), near(height)).into());
-            Accessible::of(&window).spotted(spot, area);
+            what.accessible().spotted(spot, area);
             return None;
         }
         // `destroy` is told of in `destroyed`.
@@ -462,10 +528,10 @@ impl ObjectData<Shell> for Object {
         _client: ClientId,
         object: ObjectId,
     ) {
-        let Some(window) = self.window(shell, &object) else { return };
-        *Accessible::of(&window) = Accessible::default();
+        let Some(what) = self.described(shell, &object) else { return };
+        *what.accessible() = Accessible::default();
         // The reader forgets what the window held.
-        shell.reader.undescribed(&window);
+        shell.reader.undescribed(&what);
     }
 }
 
@@ -493,9 +559,9 @@ impl Object {
         let Argument::Fd(file) = request.args.swap_remove(0) else { return None };
         // A piece whose window is gone is dropped, and its file
         // closed, as is one nothing asked for.
-        let window = self.window(shell, &request.sender_id)?;
+        let what = self.described(shell, &request.sender_id)?;
         let display = DisplayHandle::from(handle.clone());
-        let mut accessible = Accessible::of(&window);
+        let mut accessible = what.accessible();
         #[cfg(feature = "test-input")]
         accessible.keep(&file, size, last);
         if !last {
@@ -504,7 +570,7 @@ impl Object {
                 Piece::Passed => {
                     // The tree is wanted only of a window the reader
                     // knows.
-                    let number = shell.reader.number_of(&window)?;
+                    let number = shell.reader.number_of(&what)?;
                     shell.reader.pass_part(number, &file, size);
                 }
                 Piece::Dropped => {}
@@ -512,11 +578,11 @@ impl Object {
             return None;
         }
         let pieces = accessible.last()?;
-        let number = shell.reader.number_of(&window)?;
+        let number = shell.reader.number_of(&what)?;
         let (serial, stop) = accessible.passed(pieces);
         shell.reader.pass(number, &file, size, serial);
         if stop {
-            let listens = shell.reader.listens_to(&window);
+            let listens = shell.reader.listens_to(&what);
             accessible.want(&display, listens);
         }
         Some(())

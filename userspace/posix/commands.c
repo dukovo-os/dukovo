@@ -190,6 +190,7 @@ static const char *const ELSEWHERE[][2] = {
 		{"admin", "the admin-actions boot test's: it lists and shows actions and makes API tokens through authd"},
 		{"admind", "the admin boot test's service: it serves the web console over HTTPS and signs people in through authd"},
 		{"actions", "the dukui-actions boot test's: it joins AI clients to the apps of a desktop session and shows what they did"},
+		{"desktopd", "the desktop-start boot test's: the desktop itself, which the window server of a graphical session starts and no one else"},
 		{"actionsd", "the dukui-actions boot test's service: it answers AI clients, one for each desktop session"},
 		{"tune", "the tune boot test's service and command: it sets the kernel's settings through a capability only that service holds"},
 		{"database", "the admin-websites boot test's: it adds websites to nginx and databases to PostgreSQL, which this test's system in memory has neither of"},

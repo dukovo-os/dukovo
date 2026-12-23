@@ -45,6 +45,7 @@ fn signs_out_to_the_sheet(world: &mut World) {
     world.desktop.sign_out_step(now);
     assert!(world.desktop.sheet_rows().is_none());
     world.desktop.sign_out_step(now + 6 * SECOND);
+    assert_eq!(world.desktop.take_says(), [Says::SignOutHeld]);
 }
 
 /// The place of the row of the sheet that says `words`.
@@ -156,7 +157,7 @@ fn a_program_with_no_session_object_is_asked_to_close_and_a_window_left_open_sho
             ("Cancel", ""),
         ]
     );
-    assert!(world.desktop.take_says().is_empty());
+    assert_eq!(world.desktop.take_says(), [Says::SignOutHeld]);
 }
 
 #[test]

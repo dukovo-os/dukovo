@@ -21,6 +21,8 @@ use std::marker::PhantomData;
 use std::panic::Location;
 use std::rc::Rc;
 
+#[cfg(any(test, feature = "shell"))]
+use dukui_platform::shell::PanelPlace;
 use dukui_text::edit::Changes;
 
 use crate::command::{AnyCommand, Route};
@@ -859,6 +861,26 @@ pub trait IntoElement<C>: Sized {
         self.into_element().modified(|m| m.taskbar_progress = Some(fraction))
     }
 
+    /// Where the panel of the desktop's that shows this lies on its screen,
+    /// in place of where it opened. One of a width of its own that lies at
+    /// the top or the bottom, or at neither, is as high as its view where
+    /// its height is 0. A window modifier, as `.window_title` is (section
+    /// 7.3).
+    #[cfg(any(test, feature = "shell"))]
+    #[track_caller]
+    fn panel_place(self, place: PanelPlace) -> Element<C> {
+        self.into_element().modified(|m| m.panel_place = Some(place))
+    }
+
+    /// Draws no focus ring around the element, which shows by itself that
+    /// it has the keyboard: one at the edge of the screen, where the ring
+    /// would be cut off, or a search field whose keys choose among what it
+    /// found.
+    #[cfg(any(test, feature = "shell"))]
+    fn own_focus_ring(self) -> Element<C> {
+        self.into_element().modified(|m| m.own_ring = true)
+    }
+
     /// Draws the element as a placeholder while `loading` is true, as Mail
     /// or a store page shows its layout before its data: its text becomes
     /// soft bars of the text's line height and width, and its other
@@ -931,7 +953,8 @@ pub trait IntoElement<C>: Sized {
     /// Opens a menu as this element's context menu: with the pointer's
     /// secondary button, the Menu key or Shift+F10 (section 16.6). `menu`
     /// is a method of the component that builds it from the state at that
-    /// moment, or a [`Menu`](crate::menu::Menu) the view built.
+    /// moment, or a [`Menu`](crate::menu::Menu) the view built; one with no
+    /// entries opens nothing, and the press opens the menu around it.
     #[track_caller]
     fn context_menu<M>(self, menu: impl controls::menu::IntoMenuSource<C, M>) -> Element<C> {
         controls::menu::context_menu_of(self.into_element(), &menu.into_source())

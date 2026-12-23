@@ -41,7 +41,7 @@ use radix_abi::process::LoginKind;
 use radix_abi::{Status, names, network, process, resource_domain, startup};
 
 use accounts::User;
-use accounts::request::Opens;
+use accounts::request::{Launched, Opens};
 
 use crate::proc;
 use crate::sys::{self, SYS};
@@ -1074,7 +1074,7 @@ pub enum Starts<'a> {
     /// This command, in place of the person's own.
     Command(&'a [String]),
     /// Nothing: authd starts the system's terminal itself
-    /// ([`start_terminal`]).
+    /// ([`start_in_screen`]).
     Nothing,
 }
 
@@ -1122,37 +1122,38 @@ pub fn start_screen(
 /// with unless its person set another command, and Ctrl+Alt+T starts.
 pub const TERMINAL: &str = "/system/commands/terminal";
 
-/// The terminal's arguments when it starts with the person's shell.
-const SHELL_TERMINAL: &[&[u8]] = &[b"terminal"];
+/// What the terminal runs in the shell's place to show the actions log:
+/// actions(1), which waits for a key so that the window stays. actionsd
+/// takes what a system terminal runs itself for the person's own.
+pub const ACTIONS_LOG: &[&str] = &["/system/commands/actions", "log", "--wait"];
 
-/// The terminal's arguments when it shows the actions log: actions(1) in
-/// the shell's place, which waits for a key so that the window stays.
-/// actionsd takes what a system terminal runs itself for the person's own.
-const LOG_TERMINAL: &[&[u8]] = &[b"terminal", b"/system/commands/actions", b"log", b"--wait"];
-
-/// Starts [`TERMINAL`] in `user`'s screen session `number`, for
-/// Ctrl+Alt+T or as what the session starts with, as [`start_screen`]
-/// starts its first program: acting for
-/// them and the groups `groups`, joined to that login session, in the
-/// domain in slot `domain` if there is one, with `null` as its 0, 1 and
-/// 2. It is started itself, with no `login` waiting for it: a first
-/// program's end signs the session out, and one that waits for each
-/// terminal would stay until then. Returns the number of its process, a
-/// child of authd's, which the session's end hangs up with the rest. With
-/// `log` its first program shows the actions log.
-pub fn start_terminal(
+/// Starts a program of the system's in `user`'s screen session `number`:
+/// `command`, its path and its arguments. It starts as [`start_screen`]
+/// starts the session's first program: acting for them and the groups
+/// `groups`, joined to that login session, in the domain in slot `domain`
+/// if there is one, with `null` as its 0, 1 and 2. It is started itself,
+/// with no `login` waiting for it: a first program's end signs the session
+/// out, and one that waits for each terminal would stay until then. Returns
+/// the number of its process, a child of authd's, which the session's end
+/// hangs up with the rest.
+pub fn start_in_screen(
     names: u32,
     user: &User,
     groups: &[u32],
     number: u64,
     null: BorrowedFd<'_>,
     domain: Option<u32>,
-    log: bool,
+    command: &[&str],
 ) -> Result<u64, String> {
+    let (path, arguments) = command.split_first().ok_or("there is no command to start")?;
+    // It is run by its file name, as a shell runs a command.
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let args = [&[name], arguments].concat();
+    let args: Vec<&[u8]> = args.iter().map(|argument| argument.as_bytes()).collect();
     let program = Program {
-        what: "the terminal",
-        path: TERMINAL,
-        args: if log { LOG_TERMINAL } else { SHELL_TERMINAL },
+        what: "the program",
+        path,
+        args: &args,
         folder: b"/",
         env: screen_environment(user, number),
         descriptors: &[(null, 0), (null, 1), (null, 2)],
@@ -1244,6 +1245,8 @@ pub struct Runner<'a> {
     /// Where the app shows its windows, and how it opens.
     pub shows: Shows,
     pub opens: Opens,
+    /// The launcher whose program runs, for an app nobody waits for.
+    pub launched: Option<&'a Launched>,
     /// The program that asked, beside which the runner starts.
     pub beside: Option<u64>,
     /// The number of the login session it joins, 0 for none.
@@ -1287,9 +1290,13 @@ pub fn start_runner(
         Shows::Refused(why) => args.extend([b"--no-windows".as_slice(), why.as_bytes()]),
     }
     match runner.opens {
-        Opens::InFront => {}
+        Opens::InFront | Opens::InTerminal => {}
         Opens::Behind => args.push(b"--quiet"),
         Opens::Nothing => args.push(b"--windowless"),
+    }
+    if let Some(Launched { launcher, task }) = runner.launched {
+        args.extend([b"--launcher".as_slice(), launcher.as_bytes()]);
+        args.extend(task.iter().flat_map(|task| [b"--task".as_slice(), task.as_bytes()]));
     }
     args.push(runner.id.as_bytes());
     let [input, output, error] = runner.descriptors;

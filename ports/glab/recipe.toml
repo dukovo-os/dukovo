@@ -13,7 +13,7 @@
 # opening it. Its command runs with the access of whoever runs it, as
 # command-line tools do.
 name = "glab"
-version = "1.140.0"
+version = "1.141.0"
 summary = "GitLab on the command line"
 license = "MIT"
 homepage = "https://gitlab.com/gitlab-org/cli"
@@ -21,8 +21,8 @@ depends = ["go", "go-modules"]
 
 [source]
 git = "https://gitlab.com/gitlab-org/cli.git"
-commit = "4f7fcdcd05f877a586ed541e6e19a3395c7d5c1c"
-tag = "v1.140.0"
+commit = "891223a45848a277aa6baec87b1dfaa1a336a5c3"
+tag = "v1.141.0"
 
 [bundle]
 id = "com.gitlab.cli.glab"

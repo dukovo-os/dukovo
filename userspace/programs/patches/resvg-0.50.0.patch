@@ -1,0 +1,352 @@
+SPDX-FileCopyrightText: the Resvg Authors
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+
+resvg blurs a picture by a large radius in five steps down each column and
+along each row. It went down one column after another, which touches a new
+cache line for every pixel, and rounded each channel by itself: a picture
+as large as a screen took more than a second for each thing it blurs.
+
+This goes over the image row by row in both steps, keeps the sums of a
+pixel's four channels together and rounds them with the same steps for all
+four, which compile to vector instructions. Every pixel stays the same.
+
+diff -ruN a/src/filter/box_blur.rs b/src/filter/box_blur.rs
+--- a/src/filter/box_blur.rs
++++ b/src/filter/box_blur.rs
+@@ -81,6 +81,14 @@
+     box_blur_horz(blur_radius_horz, backbuf, frontbuf);
+ }
+ 
++// Pixels past an edge of the image are transparent black, so they add nothing
++// to the sum of the pixels under the box.
++
++/// Blurs every column.
++///
++/// It goes over the image row by row and keeps a sum for each column. Going
++/// down one column after another touches a new cache line for every pixel,
++/// which takes several times as long on a large image.
+ #[inline]
+ fn box_blur_vert(blur_radius: usize, backbuf: &ImageRefMut, frontbuf: &mut ImageRefMut) {
+     if blur_radius == 0 {
+@@ -92,112 +100,31 @@
+     let height = backbuf.height as usize;
+ 
+     let iarr = 1.0 / (blur_radius + blur_radius + 1) as f32;
+-    let blur_radius_prev = blur_radius as isize - height as isize;
+-    let blur_radius_next = blur_radius as isize + 1;
+-
+-    for i in 0..width {
+-        let col_start = i; //inclusive
+-        let col_end = i + width * (height - 1); //inclusive
+-        let mut ti = i;
+-        let mut li = ti;
+-        let mut ri = ti + blur_radius * width;
+-
+-        let fv = RGBA8::default();
+-        let lv = RGBA8::default();
+-
+-        let mut val_r = blur_radius_next * (fv.r as isize);
+-        let mut val_g = blur_radius_next * (fv.g as isize);
+-        let mut val_b = blur_radius_next * (fv.b as isize);
+-        let mut val_a = blur_radius_next * (fv.a as isize);
+-
+-        // Get the pixel at the specified index, or the first pixel of the column
+-        // if the index is beyond the top edge of the image
+-        let get_top = |i| {
+-            if i < col_start { fv } else { backbuf.data[i] }
+-        };
+-
+-        // Get the pixel at the specified index, or the last pixel of the column
+-        // if the index is beyond the bottom edge of the image
+-        let get_bottom = |i| {
+-            if i > col_end { lv } else { backbuf.data[i] }
+-        };
+-
+-        for j in 0..cmp::min(blur_radius, height) {
+-            let bb = backbuf.data[ti + j * width];
+-            val_r += bb.r as isize;
+-            val_g += bb.g as isize;
+-            val_b += bb.b as isize;
+-            val_a += bb.a as isize;
+-        }
+-        if blur_radius > height {
+-            val_r += blur_radius_prev * (lv.r as isize);
+-            val_g += blur_radius_prev * (lv.g as isize);
+-            val_b += blur_radius_prev * (lv.b as isize);
+-            val_a += blur_radius_prev * (lv.a as isize);
+-        }
+-
+-        for _ in 0..cmp::min(height, blur_radius + 1) {
+-            let bb = get_bottom(ri);
+-            ri += width;
+-            val_r += sub(bb.r, fv.r);
+-            val_g += sub(bb.g, fv.g);
+-            val_b += sub(bb.b, fv.b);
+-            val_a += sub(bb.a, fv.a);
+-
+-            frontbuf.data[ti] = RGBA8 {
+-                r: round(val_r as f32 * iarr) as u8,
+-                g: round(val_g as f32 * iarr) as u8,
+-                b: round(val_b as f32 * iarr) as u8,
+-                a: round(val_a as f32 * iarr) as u8,
+-            };
+-            ti += width;
+-        }
+-
+-        if height <= blur_radius {
+-            // otherwise `(height - blur_radius)` will underflow
+-            continue;
+-        }
+-
+-        for _ in (blur_radius + 1)..(height - blur_radius) {
+-            let bb1 = backbuf.data[ri];
+-            ri += width;
+-            let bb2 = backbuf.data[li];
+-            li += width;
+-
+-            val_r += sub(bb1.r, bb2.r);
+-            val_g += sub(bb1.g, bb2.g);
+-            val_b += sub(bb1.b, bb2.b);
+-            val_a += sub(bb1.a, bb2.a);
+-
+-            frontbuf.data[ti] = RGBA8 {
+-                r: round(val_r as f32 * iarr) as u8,
+-                g: round(val_g as f32 * iarr) as u8,
+-                b: round(val_b as f32 * iarr) as u8,
+-                a: round(val_a as f32 * iarr) as u8,
+-            };
+-            ti += width;
++    let blank = vec![RGBA8::default(); width];
++    let row = |i: Option<usize>| match i {
++        Some(i) if i < height => &backbuf.data[i * width..(i + 1) * width],
++        _ => &blank,
++    };
++
++    let mut sums = vec![Sum::default(); width];
++    for i in 0..cmp::min(blur_radius, height) {
++        for (sum, p) in sums.iter_mut().zip(row(Some(i))) {
++            sum.add(*p);
+         }
++    }
+ 
+-        for _ in 0..cmp::min(height - blur_radius - 1, blur_radius) {
+-            let bb = get_top(li);
+-            li += width;
+-
+-            val_r += sub(lv.r, bb.r);
+-            val_g += sub(lv.g, bb.g);
+-            val_b += sub(lv.b, bb.b);
+-            val_a += sub(lv.a, bb.a);
+-
+-            frontbuf.data[ti] = RGBA8 {
+-                r: round(val_r as f32 * iarr) as u8,
+-                g: round(val_g as f32 * iarr) as u8,
+-                b: round(val_b as f32 * iarr) as u8,
+-                a: round(val_a as f32 * iarr) as u8,
+-            };
+-            ti += width;
++    for (i, out) in frontbuf.data.chunks_exact_mut(width).enumerate() {
++        let next = row(Some(i + blur_radius));
++        let last = row(i.checked_sub(blur_radius + 1));
++        for (((out, sum), next), last) in out.iter_mut().zip(&mut sums).zip(next).zip(last) {
++            sum.add(*next);
++            sum.sub(*last);
++            *out = sum.scaled(iarr);
+         }
+     }
+ }
+ 
++/// Blurs every row.
+ #[inline]
+ fn box_blur_horz(blur_radius: usize, backbuf: &ImageRefMut, frontbuf: &mut ImageRefMut) {
+     if blur_radius == 0 {
+@@ -206,131 +133,70 @@
+     }
+ 
+     let width = backbuf.width as usize;
+-    let height = backbuf.height as usize;
+-
+     let iarr = 1.0 / (blur_radius + blur_radius + 1) as f32;
+-    let blur_radius_prev = blur_radius as isize - width as isize;
+-    let blur_radius_next = blur_radius as isize + 1;
+ 
+-    for i in 0..height {
+-        let row_start = i * width; // inclusive
+-        let row_end = (i + 1) * width - 1; // inclusive
+-        let mut ti = i * width; // VERTICAL: $i;
+-        let mut li = ti;
+-        let mut ri = ti + blur_radius;
+-
+-        let fv = RGBA8::default();
+-        let lv = RGBA8::default();
+-
+-        let mut val_r = blur_radius_next * (fv.r as isize);
+-        let mut val_g = blur_radius_next * (fv.g as isize);
+-        let mut val_b = blur_radius_next * (fv.b as isize);
+-        let mut val_a = blur_radius_next * (fv.a as isize);
+-
+-        // Get the pixel at the specified index, or the first pixel of the row
+-        // if the index is beyond the left edge of the image
+-        let get_left = |i| {
+-            if i < row_start { fv } else { backbuf.data[i] }
+-        };
+-
+-        // Get the pixel at the specified index, or the last pixel of the row
+-        // if the index is beyond the right edge of the image
+-        let get_right = |i| {
+-            if i > row_end { lv } else { backbuf.data[i] }
+-        };
+-
+-        for j in 0..cmp::min(blur_radius, width) {
+-            let bb = backbuf.data[ti + j]; // VERTICAL: ti + j * width
+-            val_r += bb.r as isize;
+-            val_g += bb.g as isize;
+-            val_b += bb.b as isize;
+-            val_a += bb.a as isize;
+-        }
+-        if blur_radius > width {
+-            val_r += blur_radius_prev * (lv.r as isize);
+-            val_g += blur_radius_prev * (lv.g as isize);
+-            val_b += blur_radius_prev * (lv.b as isize);
+-            val_a += blur_radius_prev * (lv.a as isize);
+-        }
+-
+-        // Process the left side where we need pixels from beyond the left edge
+-        for _ in 0..cmp::min(width, blur_radius + 1) {
+-            let bb = get_right(ri);
+-            ri += 1;
+-            val_r += sub(bb.r, fv.r);
+-            val_g += sub(bb.g, fv.g);
+-            val_b += sub(bb.b, fv.b);
+-            val_a += sub(bb.a, fv.a);
+-
+-            frontbuf.data[ti] = RGBA8 {
+-                r: round(val_r as f32 * iarr) as u8,
+-                g: round(val_g as f32 * iarr) as u8,
+-                b: round(val_b as f32 * iarr) as u8,
+-                a: round(val_a as f32 * iarr) as u8,
+-            };
+-            ti += 1; // VERTICAL : ti += width, same with the other areas
+-        }
+-
+-        if width <= blur_radius {
+-            // otherwise `(width - blur_radius)` will underflow
+-            continue;
++    let rows = backbuf.data.chunks_exact(width);
++    for (row, out) in rows.zip(frontbuf.data.chunks_exact_mut(width)) {
++        let mut sum = Sum::default();
++        for p in &row[..cmp::min(blur_radius, width)] {
++            sum.add(*p);
++        }
++
++        // Where the box reaches past the left edge.
++        let left = cmp::min(blur_radius + 1, width);
++        for (i, out) in out[..left].iter_mut().enumerate() {
++            if let Some(p) = row.get(i + blur_radius) {
++                sum.add(*p);
++            }
++            *out = sum.scaled(iarr);
++        }
++
++        // Where it is inside the image.
++        let right = cmp::max(left, width.saturating_sub(blur_radius));
++        let next = row.get(left + blur_radius..).unwrap_or_default();
++        for ((out, next), last) in out[left..right].iter_mut().zip(next).zip(row) {
++            sum.add(*next);
++            sum.sub(*last);
++            *out = sum.scaled(iarr);
++        }
++
++        // Where it reaches past the right edge.
++        for (out, last) in out[right..].iter_mut().zip(&row[right - left..]) {
++            sum.sub(*last);
++            *out = sum.scaled(iarr);
+         }
++    }
++}
+ 
+-        // Process the middle where we know we won't bump into borders
+-        // without the extra indirection of get_left/get_right. This is faster.
+-        for _ in (blur_radius + 1)..(width - blur_radius) {
+-            let bb1 = backbuf.data[ri];
+-            ri += 1;
+-            let bb2 = backbuf.data[li];
+-            li += 1;
+-
+-            val_r += sub(bb1.r, bb2.r);
+-            val_g += sub(bb1.g, bb2.g);
+-            val_b += sub(bb1.b, bb2.b);
+-            val_a += sub(bb1.a, bb2.a);
+-
+-            frontbuf.data[ti] = RGBA8 {
+-                r: round(val_r as f32 * iarr) as u8,
+-                g: round(val_g as f32 * iarr) as u8,
+-                b: round(val_b as f32 * iarr) as u8,
+-                a: round(val_a as f32 * iarr) as u8,
+-            };
+-            ti += 1;
++/// The sum of the pixels under the box, for each channel.
++///
++/// Its methods have the same steps for all four channels and no branches, so
++/// that they compile to vector instructions.
++#[derive(Clone, Copy, Default)]
++struct Sum([i32; 4]);
++
++impl Sum {
++    #[inline(always)]
++    fn add(&mut self, p: RGBA8) {
++        for (sum, p) in self.0.iter_mut().zip([p.r, p.g, p.b, p.a]) {
++            *sum += i32::from(p);
+         }
++    }
+ 
+-        // Process the right side where we need pixels from beyond the right edge
+-        for _ in 0..cmp::min(width - blur_radius - 1, blur_radius) {
+-            let bb = get_left(li);
+-            li += 1;
+-
+-            val_r += sub(lv.r, bb.r);
+-            val_g += sub(lv.g, bb.g);
+-            val_b += sub(lv.b, bb.b);
+-            val_a += sub(lv.a, bb.a);
+-
+-            frontbuf.data[ti] = RGBA8 {
+-                r: round(val_r as f32 * iarr) as u8,
+-                g: round(val_g as f32 * iarr) as u8,
+-                b: round(val_b as f32 * iarr) as u8,
+-                a: round(val_a as f32 * iarr) as u8,
+-            };
+-            ti += 1;
++    #[inline(always)]
++    fn sub(&mut self, p: RGBA8) {
++        for (sum, p) in self.0.iter_mut().zip([p.r, p.g, p.b, p.a]) {
++            *sum -= i32::from(p);
+         }
+     }
+-}
+ 
+-/// Fast rounding for x <= 2^23.
+-/// This is orders of magnitude faster than built-in rounding intrinsic.
+-///
+-/// Source: https://stackoverflow.com/a/42386149/585725
+-#[inline]
+-fn round(mut x: f32) -> f32 {
+-    x += 12582912.0;
+-    x -= 12582912.0;
+-    x
+-}
+-
+-#[inline]
+-fn sub(c1: u8, c2: u8) -> isize {
+-    c1 as isize - c2 as isize
++    /// The sum times `by`, which gives at most 255, rounded to whole numbers.
++    #[inline(always)]
++    fn scaled(&self, by: f32) -> RGBA8 {
++        // 1.5 * 2^23: a float this large has no fraction, and the lowest
++        // bits of its mantissa are the number that was added to it.
++        const WHOLE: f32 = 12582912.0;
++        let [r, g, b, a] = self.0.map(|sum| (sum as f32 * by + WHOLE).to_bits() as u8);
++        RGBA8 { r, g, b, a }
++    }
+ }

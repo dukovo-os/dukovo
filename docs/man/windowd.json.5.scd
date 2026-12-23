@@ -19,10 +19,12 @@ The desktop (*desktop*(1), *windowd*(1)) reads these two files when it
 starts: the system's, for everyone who uses the machine, and then the
 person's own, which is laid over it key by key (ADR 0722). A key the
 person's file does not have keeps what the system's says, and a key
-neither has is as built. Neither file has to be there.
+neither has is as built. Neither file has to be there. What a file holds
+while the desktop runs holds from the moment it is written (*CHANGING THE
+SETTINGS*).
 
-Each is one JSON object of fourteen groups, and in the person's own file a
-command (*AT SIGN-IN*):
+Each is one JSON object of fifteen groups, and in the person's own file a
+command (*AT SIGN-IN*). It is JSON alone, which has no comments:
 
 ```
 {
@@ -103,7 +105,8 @@ command (*AT SIGN-IN*):
   },
   "session": {
     "lock_after": 300,
-    "lock_on_lid": true
+    "lock_on_lid": true,
+    "shell": true
   }
 }
 ```
@@ -112,7 +115,8 @@ The example names every key of the last eleven groups with the value
 it has as built, but for the one application in *full* and for the
 three keys of *keyboard* that follow the consoles' settings unless
 they are written (*KEYBOARD*). As built no screen has an entry and
-there is no layout.
+there is no layout. *region* is left out, as its keys follow the time zone
+until they are written (*TIME AND DATES*).
 
 # SCREENS
 
@@ -198,8 +202,8 @@ application asks for a part of the bar (*Alt+Space*, or the right
 button on the title bar) has the line *Full title bar for this app*.
 Choosing it puts the application in *title_bars.full* of the person's
 file and takes it out of *title_bars.shared*; choosing it again does
-the reverse. Every other key of the file stays as it was. A file the
-desktop wrote into has its keys in the order of the alphabet.
+the reverse. Everything else in the file stays as it was written, in its
+order and with its white space.
 
 # LOOK
 
@@ -290,10 +294,10 @@ units (*dukovo-look*(7)).
 	*["en-US"]* as built.
 
 *locale.formats*
-	The BCP 47 tag whose dates, times and numbers the person has.
-	Without the key it is made from the sign-in's *LC_ALL*, *LC_TIME*,
-	*LC_NUMERIC* and *LANG* in the same way, or is the first of
-	*locale.languages*.
+	The BCP 47 tag whose dates, times and numbers the person has, if
+	*region.formats* does not say (*TIME AND DATES*). Without either it
+	is made from the sign-in's *LC_ALL*, *LC_TIME*, *LC_NUMERIC* and
+	*LANG* in the same way, where *C* and *POSIX* name none.
 
 *locale.measurement*
 	*"metric"*, *"us"* or *"uk"*. *"metric"* as built.
@@ -304,6 +308,47 @@ units (*dukovo-look*(7)).
 *locale.apps*
 	An object from an app's ID to the language the person chose for it.
 	That language is the first one the app is told.
+
+# TIME AND DATES
+
+How the person writes a time and a date, which every program is told
+(*dukovo-look*(7)) and every DukUI app follows, a sandboxed one too. Until
+the person chooses they have the habits of a country (ADR 1212): that of
+the locale *region.formats*, *locale.formats* or the sign-in names, or else
+that of the computer's time zone (*timedatectl*(1)), as the time zone
+database's _zone1970.tab_ names it. A computer on UTC is in no country and
+has the formats of ISO 8601: 21:41, the week from Monday, and 2026-12-09.
+
+*region.formats*
+	The locale whose formats the person has, as a BCP 47 tag such as
+	*"en-US"*: its words, its signs and the order of its dates. Without
+	the key, and with none from *locale.formats* or the sign-in, it is the
+	person's first language in the country of the time zone, as *en-DE*.
+
+*region.hours*
+	*"12"* for a clock with AM and PM, or *"24"*.
+
+*region.date*
+	The order of a date in digits: *"month-first"* (12/9/2026),
+	*"day-first"* (9/12/2026) or *"year-first"* (2026-12-09). A date with
+	the month's name is in the order of its language.
+
+*region.first_day*
+	The day a week begins on: *"monday"* and so on to *"sunday"*.
+
+```
+"region": {
+  "formats": "en-US",
+  "hours": "24",
+  "date": "year-first",
+  "first_day": "monday"
+}
+```
+
+A time zone that spans countries has the one of its largest city:
+_Europe/Berlin_ is Germany's, _Europe/Stockholm_, a name of the same zone,
+Sweden's. When the computer's time zone changes, the desktop says so and
+the formats follow at once.
 
 # POINTER
 
@@ -612,10 +657,10 @@ it better so (*desktop*(1), *MAGNIFIER*, ADRs 0886 and 0894):
 
 # SESSION
 
-For a graphical session that *authd*(8) opens at the sign-in screen
-(*windowd*(1), *A SCREEN SESSION*, ADR 1120). The window server tells
-*sessiond* these two when it is up and when they change; a desktop that
-*desktop*(1) starts does not use them.
+The first two are for a graphical session that *authd*(8) opens at the
+sign-in screen (*windowd*(1), *A SCREEN SESSION*, ADR 1120). The window
+server tells *sessiond* them when it is up and when they change; a desktop
+that *desktop*(1) starts does not use them.
 
 *session.lock_after*
 	How long the person may leave the screen without a key, a button or
@@ -625,6 +670,11 @@ For a graphical session that *authd*(8) opens at the sign-in screen
 *session.lock_on_lid*
 	Whether the session locks when the lid closes and whenever the
 	machine goes to sleep: *true* or *false*. *true* as built.
+
+*session.shell*
+	Whether the desktop has its shell, the program that shows the
+	taskbar, the Super menu and the wallpaper (*desktop.json*(5)): *true*
+	or *false*. *true* as built.
 
 A value that is not a whole number of seconds from 0 to 86400, or that is
 not *true* or *false*, is said as a mistake (*MISTAKES*) and the key is as
@@ -677,8 +727,19 @@ nothing.
 
 # CHANGING THE SETTINGS
 
-The desktop reads both files again when it is sent SIGUSR1, and what
-they say holds from then on, for the windows that are open as well:
+The desktop watches both files (ADR 1207). A moment after one is written
+or another file takes its place, what it says holds, for the windows that
+are open as well: whether an editor wrote it, the Settings program or a
+script. A file that is written as it was changes nothing.
+
+A program that changes a key writes the whole file beside the old one, which
+the new one then replaces, and holds a lock on _.windowd.json.lock_ in the
+same folder while it does, so that two programs lose nothing of each other's.
+Everything but the key stays as it was written. A symbolic link in the file's
+place stays one, and the file it leads to is changed.
+
+The desktop also reads both files again, and the themes and pointers they
+name, when it is sent SIGUSR1:
 
 ```
 pkill -USR1 desktop
@@ -689,7 +750,8 @@ pkill -USR1 desktop
 A mistake never keeps the desktop from starting. A value of the wrong
 kind or out of its range, and a key the desktop does not know, are said
 on the desktop's standard error, by the file and the key, and the key
-keeps what it had from before:
+keeps what it had from before. A mistake that stays in the file is said
+once, not at each change of another key:
 
 ```
 desktop: /users/ada/.config/windowd.json: `pointer.speed` is 3, not a number from -1 to 1
@@ -723,6 +785,13 @@ _~/.config/windowd.json_
 	off with a key of the desktop's, or keeps a command with
 	*desktop --at-sign-in*.
 
+_/system/settings/localtime_
+	The link that names the computer's time zone, which the desktop
+	watches too.
+
+_/system/resources/zoneinfo/zone1970.tab_, _zone.tab_
+	The countries of the time zones.
+
 _~/.config/windowd/themes/_, _/system/resources/themes/_
 	The person's themes and the system's (*windowd-theme*(5)).
 
@@ -732,7 +801,8 @@ _~/.config/windowd/pointers/_, _/system/resources/pointers/_
 
 # SEE ALSO
 
-*desktop*(1), *windowd*(1), *windowd-theme*(5), *windowd-pointers*(5),
+*desktop*(1), *windowd*(1), *desktop.json*(5), *windowd-theme*(5),
+*windowd-pointers*(5), *timedatectl*(1),
 *notify-send*(1), *reader*(1),
 *notifyd*(8), *desktop-reader*(8), *dukovo-look*(7),
 *dukovo-global-shortcuts*(7)

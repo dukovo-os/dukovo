@@ -7,7 +7,7 @@
 # file, installed into the sysroot for the ports built on it. Only what
 # they link of it reaches the image.
 name = "rustls-ffi"
-version = "0.15.7"
+version = "0.15.8"
 summary = "rustls's C interface, which curl does TLS with"
 license = "Apache-2.0 OR ISC OR MIT"
 homepage = "https://github.com/rustls/rustls-ffi"
@@ -15,5 +15,5 @@ depends = ["rust-crates"]
 
 [source]
 git = "https://github.com/rustls/rustls-ffi.git"
-commit = "8f0eadf96fa21ade96d867c7ea06f8f5fddda856"
-tag = "v0.15.7"
+commit = "a761e14d8e19cf3721f497ad313dc9cc8021f285"
+tag = "v0.15.8"

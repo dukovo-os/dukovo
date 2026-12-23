@@ -12,10 +12,10 @@ settings file starts with is false, and so is the answer when no setting
 or variable says.
 
 diff --git a/cmd/glab/main.go b/cmd/glab/main.go
-index 41d6c17..59394a8 100644
+index 92cb16d..f1405fe 100644
 --- a/cmd/glab/main.go
 +++ b/cmd/glab/main.go
-@@ -273,10 +273,8 @@ func isUpdateCheckEnabled(f cmdutils.Factory) bool {
+@@ -298,10 +298,8 @@ func isUpdateCheckEnabled(f cmdutils.Factory) bool {
  	}
  
  	val, err := f.Config().Get("", "check_update")

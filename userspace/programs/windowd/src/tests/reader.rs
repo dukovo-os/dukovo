@@ -160,6 +160,17 @@ impl World {
         told.into_iter().map(|told| Told::of(told, &mut pieces)).collect()
     }
 
+    /// What windowd had `reader` say of itself, or for desktopd, since
+    /// the reader was last asked.
+    pub(super) fn own_words(&mut self, reader: &Program) -> Vec<String> {
+        let of_own = |told| match told {
+            Told::Tree(0, _, update) => update.say,
+            _ => Vec::new(),
+        };
+        let say = self.reader_told(reader).into_iter().flat_map(of_own);
+        say.map(|say| say.text).collect()
+    }
+
     /// Has the reader ask the desktop with `ask`, and waits until the
     /// desktop has done it.
     fn reader_asks(

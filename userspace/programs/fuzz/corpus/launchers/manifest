@@ -1,0 +1,5 @@
+[{"id": "main", "name": "Mine Mosaic", "summary": "Clear the board",
+  "program": "app", "arguments": ["--window"], "icon": "icons/mosaic.svg",
+  "keywords": ["mines", "puzzle"],
+  "tasks": [{"id": "daily", "name": "Today's board", "arguments": ["--daily"]}]},
+ {"id": "log", "program": "app", "terminal": true}]

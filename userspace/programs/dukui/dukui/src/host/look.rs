@@ -17,6 +17,7 @@ use dukui_tokens::Resolved;
 
 use crate::log;
 use crate::style::Scheme;
+use crate::time::settings;
 use crate::window_tree::env::{Env, Shared};
 
 /// The environment of a window at `scale` device pixels a point, in
@@ -31,19 +32,26 @@ pub(crate) fn env(look: &Look, scale: f64, shared: &mut Shared) -> Env {
         }
     }
     env.scale = scale;
-    // A look the window server has yet to give has no text size.
-    env.text_size = if look.text_size == 0 { 1.0 } else { f64::from(look.text_size) / 100.0 };
+    env.window_color = look.window_color;
+    env.text_size = text_size(look);
     env.reduce_motion = look.reduce_motion;
     env.reduce_transparency = look.reduce_transparency;
     env
 }
 
-/// Puts in place for the whole thread what `look` says of the languages
-/// and the formats, and what the person asks of motion and transparency.
+/// Puts in place what `look` says of the languages, the formats and the
+/// units, and what the person asks of motion and transparency.
 pub(super) fn hold(look: &Look, shared: &mut Shared) {
     shared.set_languages(&look.languages);
     shared.set_formats(&look.formats);
-    crate::system::set_accessibility(look.reduce_motion, look.reduce_transparency);
+    settings::report(&look.formats, look.measurement, look.temperature);
+    crate::system::set_accessibility(look.reduce_motion, look.reduce_transparency, text_size(look));
+}
+
+/// How many times its own size text is in `look`, which has no size before
+/// the window server gives one.
+fn text_size(look: &Look) -> f64 {
+    if look.text_size == 0 { 1.0 } else { f64::from(look.text_size) / 100.0 }
 }
 
 /// The tokens of the scheme that shows.

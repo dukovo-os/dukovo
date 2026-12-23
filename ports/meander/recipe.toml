@@ -52,6 +52,7 @@ description = "A snake game in a window of the desktop. Classic has a speed, wal
 commands = ["meander"]
 runs_with = "sandbox"
 links = ["mlibc", "rust-std"]
+icon = "icons/meander.svg"
 
 [bundle.permissions."display"]
 need = "required"
@@ -59,3 +60,8 @@ why = "Opens its own window on the desktop"
 
 [bundle.data]
 data = true
+
+[[bundle.launchers]]
+id = "main"
+program = "meander"
+keywords = ["snake", "maze", "game"]

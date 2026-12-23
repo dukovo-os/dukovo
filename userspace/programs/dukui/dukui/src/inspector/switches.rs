@@ -20,6 +20,7 @@ use crate::network::Network;
 use crate::power::{Power, PowerSource};
 use crate::style::Scheme;
 use crate::system::{Feature, Idiom, SizeClass};
+use crate::time::settings::locale_and_extensions;
 use crate::window_tree::env::Direction;
 
 /// One switch.
@@ -208,7 +209,8 @@ impl Switches {
         }
         if let Some(tag) = self.chosen(Switch::Languages).and_then(|at| LANGUAGES.get(at)) {
             look.languages = vec![(*tag).to_owned()];
-            (*tag).clone_into(&mut look.formats);
+            // The clock and the week stay the person's.
+            look.formats = format!("{tag}{}", locale_and_extensions(&look.formats).1);
         }
         look.reduce_motion = self.on(Switch::Motion).unwrap_or(look.reduce_motion);
         look.reduce_transparency =
@@ -266,7 +268,7 @@ mod tests {
             scheme: Scheme::Dark,
             text_size: 125,
             languages: vec!["de-DE".into()],
-            formats: "de-DE".into(),
+            formats: "de-DE-u-hc-h12".into(),
             reduce_motion: true,
             ..Look::default()
         };
@@ -281,6 +283,7 @@ mod tests {
         let look = switches.look(&real);
         assert_eq!((look.scheme, look.text_size, look.reduce_motion), (Scheme::Light, 200, false));
         assert_eq!(look.languages, ["ar-XB"]);
+        assert_eq!(look.formats, "ar-XB-u-hc-h12", "the clock is the person's still");
         assert!(look.tokens.is_empty(), "the tokens were another scheme's");
         for switch in [Switch::Scheme, Switch::TextSize, Switch::Languages, Switch::Motion] {
             switches.turn(switch, 0);

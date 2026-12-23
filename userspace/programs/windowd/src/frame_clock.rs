@@ -25,6 +25,9 @@
 //! ([`show_canceled`]), which the window manager sends from its own
 //! timers ([`crate::hints`]).
 //!
+//! A panel of the desktop's own has a clock as a window has, of the
+//! screen it is on ([`crate::shell_protocol::surfaces`]).
+//!
 //! The protocol is spoken from the tables of `window-protocols`, with
 //! no code written by a tool.
 //!
@@ -48,11 +51,12 @@ use smithay::wayland::shell::xdg::XDG_TOPLEVEL_ROLE;
 use window_protocols::frame_clock::{MANAGER, Timing, clock, manager};
 
 use crate::shell::Shell;
+use crate::shell_protocol::surfaces::{ROLE, Surfaces};
 use crate::windows::Windows;
 
-/// What windowd keeps of one window's frame clock.
+/// What windowd keeps of the frame clock of one window, or of one panel.
 #[derive(Debug, Default)]
-struct Clock {
+pub struct Clock {
     /// The program's object, while it has one.
     object: Option<ObjectId>,
     /// The screen the program was last told the window follows.
@@ -70,6 +74,11 @@ impl Clock {
     /// The clock of `window`, if a program ever asked for it.
     fn of(window: &Window) -> Option<&RefCell<Clock>> {
         window.user_data().get::<RefCell<Clock>>()
+    }
+
+    /// Whether a program has an object for it.
+    pub fn is_kept(&self) -> bool {
+        self.object.is_some()
     }
 
     /// Sends the event `opcode` with `args` to the program, which, if
@@ -135,16 +144,35 @@ pub type Beat = (Output, Timing, (u32, u32));
 /// Tells each window's program what changed of its frame clock: the
 /// screen most of the window is on, and that screen's timing and size
 /// from `beats`. A window on no screen is told nothing until it is on
-/// one.
-pub fn settle(windows: &Windows, display: &DisplayHandle, beats: &[Beat]) {
+/// one. desktopd is told so of each of its `panels`.
+pub fn settle(windows: &Windows, panels: &mut Surfaces, display: &DisplayHandle, beats: &[Beat]) {
+    let beat = |screen: &Output| beats.iter().find(|(output, ..)| output == screen);
     for framed in windows.stacked() {
         let Some(clock) = Clock::of(&framed.window) else { continue };
         let Some(screen) = windows.main_screen(&framed.window) else { continue };
-        let Some((_, timing, size)) = beats.iter().find(|(output, ..)| output == screen) else {
-            continue;
-        };
+        let Some((_, timing, size)) = beat(screen) else { continue };
         clock.borrow_mut().settle(display, screen, *timing, *size);
     }
+    for panel in panels.all_mut() {
+        let screen = panel.screen().clone();
+        let Some((_, timing, size)) = beat(&screen) else { continue };
+        panel.clock.settle(display, &screen, *timing, *size);
+    }
+}
+
+/// Has `with` do something with the clock of the window or of the panel
+/// whose own surface is `surface`, and returns what it does: nothing if
+/// neither is there. A window has a clock from when `with` first sees it.
+fn with_clock<T>(
+    shell: &mut Shell,
+    surface: &WlSurface,
+    with: impl FnOnce(&mut Clock) -> T,
+) -> Option<T> {
+    if let Some(window) = shell.window_with(surface) {
+        let clock = window.user_data().get_or_insert(|| RefCell::new(Clock::default()));
+        return Some(with(&mut clock.borrow_mut()));
+    }
+    Some(with(&mut shell.desktopd.surfaces.of_mut(surface)?.clock))
 }
 
 /// Tells the program of `window` that the window will likely be shown
@@ -178,8 +206,8 @@ pub fn show_canceled(display: &DisplayHandle, window: &Window) {
 #[derive(Debug)]
 struct Manager;
 
-/// A program's frame clock for the window whose own surface is
-/// `surface`, or for none: the window was gone when it was made.
+/// A program's frame clock for the window or the panel whose own surface
+/// is `surface`, or for none: the window was gone when it was made.
 #[derive(Debug)]
 struct Object {
     surface: Option<WlSurface>,
@@ -220,27 +248,30 @@ impl ObjectData<Shell> for Manager {
         debug_assert_eq!(request.opcode, manager::GET_FRAME_CLOCK);
         let display = DisplayHandle::from(handle.clone());
         let surface = WlSurface::from_id(&display, surface.clone()).ok()?;
-        if get_role(&surface) != Some(XDG_TOPLEVEL_ROLE) {
+        if !matches!(get_role(&surface), Some(XDG_TOPLEVEL_ROLE | ROLE)) {
             let said = c"the surface is not an xdg_toplevel's".to_owned();
             handle.post_error(request.sender_id, manager::ROLE, said);
             return None;
         }
         // A surface keeps its role after its toplevel is destroyed: a
         // clock asked for then has no window, and does nothing.
-        let Some(window) = shell.window_with(&surface) else {
-            return Some(Arc::new(Object { surface: None }));
-        };
-        let clock = window.user_data().get_or_insert(|| RefCell::new(Clock::default()));
-        let mut clock = clock.borrow_mut();
-        if clock.object.is_some() {
+        let version = handle.object_info(request.sender_id.clone()).map_or(1, |info| info.version);
+        let taken = with_clock(shell, &surface, |clock| {
+            if clock.is_kept() {
+                return false;
+            }
+            // Told at the next settle, once the window is on a screen.
+            *clock = Clock { object: Some(object.clone()), version, ..Clock::default() };
+            true
+        });
+        if taken == Some(false) {
             let said = c"the surface has a frame clock already".to_owned();
             handle.post_error(request.sender_id, manager::ALREADY, said);
             return None;
         }
-        // Told at the next settle, once the window is on a screen.
-        let version = handle.object_info(request.sender_id).map_or(1, |info| info.version);
-        *clock = Clock { object: Some(object.clone()), version, ..Clock::default() };
-        Some(Arc::new(Object { surface: Some(surface) }))
+        // A panel that nobody sees is told so once it animates.
+        shell.settle_unseen_panels();
+        Some(Arc::new(Object { surface: taken.map(|_| surface) }))
     }
 
     fn destroyed(
@@ -272,13 +303,14 @@ impl ObjectData<Shell> for Object {
         _client: ClientId,
         object: ObjectId,
     ) {
-        let window = self.surface.as_ref().and_then(|surface| shell.window_with(surface));
-        let Some(clock) = window.as_ref().and_then(Clock::of) else { return };
-        let mut clock = clock.borrow_mut();
+        let Some(surface) = &self.surface else { return };
         // A surface may have become another window's since; that
-        // window's clock is not this one.
-        if clock.object.as_ref() == Some(&object) {
-            *clock = Clock::default();
-        }
+        // window's clock is not this one. With neither window nor panel
+        // there is no clock to let go of.
+        let _ = with_clock(shell, surface, |clock| {
+            if clock.object.as_ref() == Some(&object) {
+                *clock = Clock::default();
+            }
+        });
     }
 }

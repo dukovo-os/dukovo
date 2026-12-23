@@ -2,15 +2,16 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! `cx.scroll_to` on a scroll and on a list in an app's window: it moves
-//! them to an edge after the views the command rebuilds, and the wheel moves
-//! a scroll by lines.
+//! them to an edge after the views the command rebuilds, as
+//! `cx.scroll_into_sight` moves the scroll around what it names, and the
+//! wheel moves a scroll by lines.
 
-use crate::access::Role;
+use crate::access::{Action, Role};
 use crate::collection::list;
 use crate::element::{Element, IntoElement};
 use crate::layout::{Arrangement, Edge, arrange, scroll};
 use crate::testing::TestApp;
-use crate::{Attributes, Commands, Component, Cx, Keys, Text, text};
+use crate::{Attributes, Commands, Component, Cx, Keys, Text, button, text};
 
 /// How many lines the pane holds.
 const LINES: usize = 100;
@@ -19,6 +20,7 @@ const LINES: usize = 100;
 enum Pane {
     ScrollTo(Edge),
     ScrollToMissing,
+    Sight(usize),
     Open,
 }
 
@@ -27,6 +29,7 @@ impl Commands for Pane {
         match self {
             Pane::ScrollTo(_) => "pane.scroll-to",
             Pane::ScrollToMissing => "pane.scroll-to-missing",
+            Pane::Sight(_) => "pane.sight",
             Pane::Open => "pane.open",
         }
     }
@@ -52,7 +55,7 @@ impl Component for Lines {
         if !self.opened {
             return text(Text::verbatim("Closed")).into_element();
         }
-        let lines = (0..LINES).map(|line| text(format!("Line {line}")).into_element());
+        let lines = (0..LINES).map(|line| text(format!("Line {line}")).into_element().id(line));
         scroll(arrange(Arrangement::Col, lines)).id("pane")
     }
 
@@ -60,6 +63,7 @@ impl Component for Lines {
         match command {
             Pane::ScrollTo(edge) => cx.scroll_to("pane", edge),
             Pane::ScrollToMissing => cx.scroll_to("nothing", Edge::Top),
+            Pane::Sight(line) => cx.scroll_into_sight(line),
             Pane::Open => {
                 self.opened = true;
                 cx.scroll_to("pane", Edge::Bottom);
@@ -120,6 +124,21 @@ fn cx_scroll_to_moves_a_scroll_to_the_end_it_names() {
 }
 
 #[test]
+fn cx_scroll_into_sight_moves_a_scroll_no_farther_than_what_it_names_needs() {
+    let mut app = pane(true);
+    let first = line_top(&mut app, 0);
+    app.run(Pane::Sight(50));
+    let shown = line_top(&mut app, 50);
+    assert!((100..200).contains(&shown), "it shows at the view's bottom: {shown}");
+    app.run(Pane::Sight(48));
+    assert_eq!(line_top(&mut app, 50), shown, "what shows already moves nothing");
+    app.run(Pane::Sight(LINES));
+    assert_eq!(line_top(&mut app, 50), shown, "nothing is called that");
+    app.run(Pane::Sight(0));
+    assert_eq!(line_top(&mut app, 0), first);
+}
+
+#[test]
 fn cx_scroll_to_may_name_a_scroll_the_same_command_s_new_view_makes() {
     let mut app = pane(false);
     app.expect(Role::Label, "Closed");
@@ -155,4 +174,135 @@ fn cx_scroll_to_moves_a_list_to_its_end_and_back() {
     app.run(Pane::ScrollTo(Edge::Top));
     app.expect(Role::ListItem, "Row 1");
     app.expect_none(Role::ListItem, "Row 1000");
+}
+
+/// Which of the boards [`Board`] shows.
+#[derive(Clone, Copy, PartialEq)]
+enum Boards {
+    /// One scroll that goes both ways.
+    Both,
+    /// A scroll across, inside a scroll down.
+    Nested,
+}
+
+/// Thirty rows of thirty cells, or of one row that lies far down.
+struct Board(Boards);
+
+impl Component for Board {
+    type Command = Pane;
+
+    fn view(&self) -> Element<Pane> {
+        let cell = |number: usize| text(format!("Cell {number}")).id(number).key(number);
+        let row = |row: usize| crate::row((row * 30..row * 30 + 30).map(cell)).key(row);
+        match self.0 {
+            Boards::Both => scroll(crate::col((0..30).map(row))).both().into_element(),
+            Boards::Nested => {
+                let above = (0..30).map(|line| text(format!("Line {line}")).key(line));
+                scroll(crate::col![crate::col(above), scroll(row(0)).horizontal()]).into_element()
+            }
+        }
+    }
+
+    fn run(&mut self, command: Pane, cx: &mut Cx<Board>) {
+        if let Pane::Sight(cell) = command {
+            cx.scroll_into_sight(cell);
+        }
+    }
+}
+
+/// Whether the cell `number` lies wholly in a window of 300 by 200.
+fn in_sight(app: &mut TestApp, number: usize) -> bool {
+    let cell = app.find(Role::Label, &format!("Cell {number}")).place();
+    cell.is_some_and(|[x, y, width, height]| {
+        x >= 0 && y >= 0 && x + width <= 300 && y + height <= 200
+    })
+}
+
+#[test]
+fn cx_scroll_into_sight_moves_both_ways_and_through_the_scrolls_around_it() {
+    // The last cell of the last row, and one far along the row under the
+    // lines.
+    for (boards, cell) in [(Boards::Both, 899), (Boards::Nested, 29)] {
+        let mut app = TestApp::showing(Board(boards));
+        app.resize(300, 200);
+        app.run(Pane::Sight(cell));
+        assert!(in_sight(&mut app, cell), "cell {cell}");
+        app.run(Pane::Sight(0));
+        assert!(in_sight(&mut app, 0), "back from cell {cell}");
+    }
+}
+
+/// A scroll of a button, a list as long as its hundred rows, and another
+/// button.
+struct Page {
+    ids: Keys<u32>,
+}
+
+impl Page {
+    fn ids(&self) -> Keys<u32> {
+        self.ids.clone()
+    }
+}
+
+impl Component for Page {
+    type Command = Pane;
+
+    fn view(&self) -> Element<Pane> {
+        let rows = list(Page::ids, |_: &Page, id: &u32| text(format!("Row {id}")).into_element());
+        let named = |name: &str| button(Pane::Open).content(text(name.to_owned()));
+        let rows = rows.accessible_name(Text::verbatim("Rows")).id("rows");
+        scroll(crate::col![named("Above"), rows, named("Below")]).id("page")
+    }
+
+    fn run(&mut self, command: Pane, cx: &mut Cx<Page>) {
+        match command {
+            Pane::ScrollTo(edge) => cx.scroll_to("page", edge),
+            Pane::Sight(_) => cx.scroll_into_sight("rows"),
+            _ => {}
+        }
+    }
+}
+
+/// Where the row `number` of [`Page`] is in the window, from its top.
+fn row_top(app: &mut TestApp, number: u32) -> i32 {
+    app.find(Role::ListItem, &format!("Row {number}")).place().expect("the row has a place")[1]
+}
+
+fn page() -> TestApp {
+    let mut app = TestApp::showing(Page { ids: (1..=100).collect() });
+    app.resize(300, 200);
+    app
+}
+
+#[test]
+fn a_press_on_a_list_in_a_scroll_moves_nothing_under_the_pointer() {
+    let mut app = page();
+    app.run(Pane::ScrollTo(Edge::Bottom));
+    let there = row_top(&mut app, 99);
+    assert!((0..200).contains(&there), "{there}");
+    app.click(Role::ListItem, "Row 99");
+    assert_eq!(app.focused().map(|found| found.text()).as_deref(), Some("Row 99"));
+    assert_eq!(row_top(&mut app, 99), there);
+}
+
+#[test]
+fn what_tab_gives_the_focus_to_scrolls_into_sight() {
+    let mut app = page();
+    app.press("Shift+Tab");
+    let button = app.focused().expect("the button after the list has the focus");
+    assert_eq!(button.value(), "Below");
+    let there = button.place().expect("it has a place")[1];
+    assert!((0..200).contains(&there), "{there}");
+}
+
+#[test]
+fn what_fills_the_view_is_in_sight_wherever_it_starts() {
+    let mut app = page();
+    app.press("Shift+Tab");
+    app.run(Pane::ScrollTo(Edge::Bottom));
+    app.find(Role::ListItem, "Row 50").perform(Action::Focus);
+    let there = row_top(&mut app, 50);
+    assert!((0..200).contains(&there), "the row the reader went to shows: {there}");
+    app.run(Pane::Sight(0));
+    assert_eq!(row_top(&mut app, 50), there);
 }

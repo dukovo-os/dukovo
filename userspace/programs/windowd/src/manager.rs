@@ -520,7 +520,7 @@ impl Manager {
             (Hold::None, Under::Part { part: Part::Edge(edge), .. }) => Some(pointer::of(*edge)),
             // A window that follows the pointer.
             (Hold::Move { grip: Some(_), .. }, _) => Some(Shape::Move),
-            (Hold::None, Under::Surface { .. }) => None,
+            (Hold::None, Under::Surface { .. } | Under::Panel { .. }) => None,
             _ => Some(Shape::Default),
         }
     }
@@ -956,12 +956,17 @@ impl Manager {
         }
     }
 
-    /// A key of windowd's asked `ask`, with the pointer at `at`.
-    pub fn ask(&mut self, shell: &mut Shell, ask: Ask, at: Point<f64, Logical>) {
-        let dress = shell.windows.dress().clone();
+    /// Takes the windows that are offered for a zone away, if they are.
+    pub fn put_away_offer(&mut self, shell: &mut Shell) {
         if self.offers() {
             self.let_go(shell);
         }
+    }
+
+    /// A key of windowd's asked `ask`, with the pointer at `at`.
+    pub fn ask(&mut self, shell: &mut Shell, ask: Ask, at: Point<f64, Logical>) {
+        let dress = shell.windows.dress().clone();
+        self.put_away_offer(shell);
         match (ask, &mut self.hold) {
             (Ask::Next | Ask::Previous, Hold::List { panel, .. }) => {
                 panel.step(&dress, ask == Ask::Previous);
@@ -975,6 +980,10 @@ impl Manager {
             (Ask::DeskNew, Hold::None) => shell.desk(Desk::New, false),
             (Ask::DeskClose, Hold::None) => shell.desk(Desk::Close, false),
             (Ask::DeskStep { back, along }, Hold::None) => shell.desk(Desk::Step { back }, along),
+            (Ask::Clear, Hold::None) => shell.clear_desk(),
+            // What Alt+F4 closes is what the person looks at: a menu, and
+            // not the window behind it.
+            (Ask::Close, Hold::None) if shell.menu_has_keys() => shell.close_menu(),
             (Ask::Close | Ask::Menu | Ask::Arrow(_) | Ask::ToScreen { .. }, Hold::None) => {
                 let Some(window) = shell.active().cloned() else { return };
                 let Some(framed) = shell.windows.framed(&window) else { return };
@@ -1257,9 +1266,9 @@ fn toggle(shell: &mut Shell, window: &Window) {
 
 /// Asks the program of `window` to close it, as the person wants: what it
 /// asks them first comes forward.
-fn close(shell: &mut Shell, window: &Window) {
+pub fn close(shell: &mut Shell, window: &Window) {
     if let Some(toplevel) = window.toplevel() {
         toplevel.send_close();
-        shell.brought_to(window);
+        shell.brought_to(toplevel.wl_surface());
     }
 }

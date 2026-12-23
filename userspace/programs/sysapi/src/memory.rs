@@ -21,7 +21,7 @@ pub mod rows;
 use std::cell::Cell;
 use std::fs::File;
 use std::io;
-use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, BorrowedFd, OwnedFd};
 use std::ptr::NonNull;
 #[cfg(not(target_os = "radix"))]
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -418,6 +418,21 @@ impl MemoryFile {
 /// passes it on, though its header has no name for it.
 const SEAL_FUTURE_WRITE: libc::c_int = 0x10;
 
+/// Whether `file` is a memory file that is sealed against another length
+/// and against writes, as one is that [`MemoryFile::seal_and_give`] gave: a
+/// program that is handed it can count on its length, and its bytes change
+/// only through a mapping that was made before the seals. A file of another
+/// kind takes no seals and is not.
+#[must_use]
+pub fn is_sealed(file: BorrowedFd<'_>) -> bool {
+    // SAFETY: F_GET_SEALS takes no third argument and touches no memory of
+    // the process; the descriptor is open while it is borrowed.
+    let seals = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GET_SEALS) };
+    let length = libc::F_SEAL_SHRINK | libc::F_SEAL_GROW;
+    // -1, which a file without seals fails with, has every bit.
+    seals != -1 && seals & length == length && seals & (libc::F_SEAL_WRITE | SEAL_FUTURE_WRITE) != 0
+}
+
 /// The pages of a [`MemoryFile`], mapped to read and write and unmapped
 /// when it is dropped. What is written is in the file at once, for
 /// whatever else shows or reads it.
@@ -604,6 +619,8 @@ pub fn copy_bytes(to: &mut [u8], from: &[u8]) {
 
 #[cfg(test)]
 mod tests {
+    use std::os::fd::AsFd;
+
     use super::*;
 
     #[test]
@@ -710,6 +727,33 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    fn a_file_is_sealed_once_neither_its_length_nor_its_bytes_can_change() {
+        let sealed_with = |seals: libc::c_int| {
+            let mut memory = MemoryFile::new().unwrap();
+            memory.set_len(4096).unwrap();
+            // SAFETY: F_ADD_SEALS reads its third argument as an int and
+            // touches no memory of the process.
+            let added = unsafe { libc::fcntl(memory.file.as_raw_fd(), libc::F_ADD_SEALS, seals) };
+            assert_eq!(added, 0);
+            is_sealed(memory.file.as_fd())
+        };
+        let length = libc::F_SEAL_SHRINK | libc::F_SEAL_GROW;
+        for (seals, sealed) in [
+            (0, false),
+            (length, false),
+            (libc::F_SEAL_WRITE | libc::F_SEAL_GROW, false),
+            (libc::F_SEAL_WRITE | libc::F_SEAL_SHRINK, false),
+            (libc::F_SEAL_WRITE | length, true),
+            (SEAL_FUTURE_WRITE | length, true),
+        ] {
+            assert_eq!(sealed_with(seals), sealed, "{seals:#x}");
+        }
+        let (reads, _writes) = io::pipe().unwrap();
+        assert!(!is_sealed(reads.as_fd()), "a pipe takes no seals");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn a_sealed_file_is_written_through_its_own_mapping_alone() {
         use std::os::unix::fs::FileExt;
         const LEN: usize = 8192;
@@ -737,6 +781,7 @@ mod tests {
         let seals = unsafe { libc::fcntl(other.as_raw_fd(), libc::F_GET_SEALS) };
         let all = SEAL_FUTURE_WRITE | libc::F_SEAL_SHRINK | libc::F_SEAL_GROW | libc::F_SEAL_SEAL;
         assert_eq!(seals, all);
+        assert!(is_sealed(other.as_fd()));
 
         // It maps the pages to read, and can never make that writable.
         let at = map_shared(&other, libc::PROT_READ).unwrap();

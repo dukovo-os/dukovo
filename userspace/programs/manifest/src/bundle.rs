@@ -9,17 +9,18 @@
 //! programs, commands and services, the permissions it asks for, the data
 //! it keeps, the interfaces it provides and uses, and its update feed.
 //! Version 2 adds `runtime`, which says that the bundle holds Linux
-//! programs (ADR 0625), and `actions`, `short_name` and
+//! programs (ADR 0625), `actions`, `short_name` and
 //! `arguments_reach_data`, what an app offers AI clients and what reaches
-//! its data (ADR 1044, [`actions`]); a version 1 manifest reads as a
-//! version 2 one without them. Each is a preview until 1.0.0, when it
+//! its data (ADR 1044, [`actions`]), and `entries.launchers`, how its apps
+//! show on the desktop (ADR 1203, [`launchers`]); a version 1 manifest
+//! reads as a version 2 one without them. Each is a preview until 1.0.0, when it
 //! freezes, and then only grows: a later version adds fields and never
 //! changes what one means.
 //!
 //! The reading is strict. An unknown field is an error, but for `x-`
 //! fields, which are a vendor's own and which Dukovo ignores, and
 //! `$schema`, which editors read. The names of what later versions bring
-//! (`entries`, `display`, `plugins`) are reserved,
+//! (`display`, `plugins`, `entries.opens` and `entries.types`) are reserved,
 //! and so are the permissions later releases define. A manifest for a
 //! later version is refused with a message to update Dukovo. Each error
 //! says its line and what is wrong, in plain words.
@@ -45,6 +46,7 @@ use serde::Deserialize;
 use serde::de::{self, DeserializeOwned, Deserializer, IgnoredAny, MapAccess, Visitor};
 
 use self::actions::{ACTIONS_VERSION, Actions, ShortName};
+use self::launchers::Entries;
 use self::locate::{Step, locate};
 use self::permissions::{PERSONAL_FOLDERS, Takes};
 pub use self::version::{BUILD_MAX, compare_versions, split_build, with_build};
@@ -103,6 +105,7 @@ pub const KEYS: &[&str] = &[
     "provides",
     "uses",
     "actions",
+    "entries",
     "update",
     "translations",
 ];
@@ -121,9 +124,9 @@ const REQUIRED: &[&str] = &[
     "programs",
 ];
 
-/// The names later manifest versions define: what the desktop's menus
-/// (`entries`), windows (`display`) and plugins bring.
-pub const RESERVED: &[&str] = &["entries", "display", "plugins"];
+/// The names later manifest versions define: what windows (`display`) and
+/// plugins bring.
+pub const RESERVED: &[&str] = &["display", "plugins"];
 
 /// The architectures a bundle may carry programs for.
 pub const ARCHITECTURES: &[&str] = &["x86_64", "aarch64", "riscv64", "wasm"];
@@ -196,6 +199,8 @@ pub struct Manifest {
     pub uses: Vec<Use>,
     /// What it offers AI clients (ADR 1044).
     pub actions: Option<Actions>,
+    /// What it adds to the desktop (ADR 1203, a preview until 1.0.0).
+    pub entries: Option<Entries>,
     /// Its own update feed, for a bundle outside a catalog.
     pub update: Option<Update>,
     /// Its texts in other languages, by language.
@@ -325,7 +330,7 @@ impl Manifest {
                 ),
             );
         }
-        for field in ["short_name", "actions", "arguments_reach_data"] {
+        for field in ["short_name", "actions", "arguments_reach_data", "entries"] {
             if self.manifest_version < ACTIONS_VERSION && locate(text, &[Key(field)]).is_some() {
                 fail(
                     &[Key(field)],
@@ -339,6 +344,7 @@ impl Manifest {
         if let Some(actions) = &self.actions {
             actions.problems(self, &mut fail);
         }
+        self.launcher_problems(&mut fail);
         if self.runtime == Runtime::Linux && !self.services.is_empty() {
             fail(
                 &[Key("services")],
@@ -666,7 +672,7 @@ impl Manifest {
             );
         }
         if let Some(icon) = &self.icon
-            && !icon.0.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("svg"))
+            && !launchers::is_svg(&icon.0)
         {
             fail(&[Key("icon")], format!("icon is an SVG file in the bundle, not {}", icon.0));
         }
@@ -756,6 +762,7 @@ impl<'de> Deserialize<'de> for Top {
                 let mut provides = None;
                 let mut uses = None;
                 let mut actions = None;
+                let mut entries = None;
                 let mut update = None;
                 let mut translations = None;
                 while let Some(key) = map.next_key::<String>()? {
@@ -797,6 +804,7 @@ impl<'de> Deserialize<'de> for Top {
                         "arguments_reach_data" => arguments_reach_data = map.next_value()?,
                         "uses" => uses = Some(map.next_value()?),
                         "actions" => actions = Some(map.next_value()?),
+                        "entries" => entries = Some(map.next_value()?),
                         "update" => update = Some(map.next_value()?),
                         "translations" => translations = Some(map.next_value()?),
                         reserved if RESERVED.contains(&reserved) => {
@@ -865,6 +873,7 @@ impl<'de> Deserialize<'de> for Top {
                         provides: provides.unwrap_or_default(),
                         uses: uses.unwrap_or_default(),
                         actions,
+                        entries,
                         update,
                         translations: translations.unwrap_or_default(),
                     }),
@@ -1687,6 +1696,7 @@ macro_rules! words {
 
 // After the two macros above, which it defines its fields' types with.
 pub mod actions;
+pub mod launchers;
 pub mod skill;
 pub mod tested;
 
@@ -2808,6 +2818,7 @@ struct Shape {
     provides: Option<Vec<Provide>>,
     uses: Option<Vec<Use>>,
     actions: Option<Actions>,
+    entries: Option<Entries>,
     update: Option<Update>,
     translations: Option<Map<Language, Translation>>,
 }

@@ -52,6 +52,7 @@ description = "A mine-finding puzzle in a window of the desktop. Uncover every t
 commands = ["mosaic"]
 runs_with = "sandbox"
 links = ["mlibc", "rust-std"]
+icon = "icons/mosaic.svg"
 
 [bundle.permissions."display"]
 need = "required"
@@ -59,3 +60,8 @@ why = "Mine Mosaic is played in its own window on the desktop."
 
 [bundle.data]
 data = true
+
+[[bundle.launchers]]
+id = "main"
+program = "mosaic"
+keywords = ["mines", "minefield", "puzzle", "game"]

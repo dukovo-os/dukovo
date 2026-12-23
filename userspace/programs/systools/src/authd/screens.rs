@@ -54,6 +54,7 @@ use accounts::request::Answer;
 use accounts::screens::{Ended, KeptScreen, LoginReport, ScreenEvent, ScreenRefusal, Tile};
 use accounts::signins::{self, Event, Seat};
 use accounts::{FIRST_SERVICE, LAST_SERVICE, SESSION, User, shown};
+use launchers::System;
 use radix_abi::process::LoginKind;
 use ring::rand::{SecureRandom, SystemRandom};
 
@@ -62,7 +63,7 @@ use super::{Authd, Checked, Files, Peer, Session, disabled_words, guest, lifecyc
 use super::{console, note_first_sign_in, password_changed, password_policy, read_text, record};
 use super::{run_notes, runs};
 use crate::signin::{self, Keeper, Spares, Starts};
-use crate::{proc, sessions, sys};
+use crate::{elevate, proc, sessions, sys};
 
 /// The most screen sessions at once (SES-101).
 pub(super) const SCREENS_MAX: usize = 8;
@@ -298,6 +299,28 @@ fn asker_in(
     }
     behind.bundle = bundle.unwrap_or_default();
     behind
+}
+
+/// The command that starts the system's `launcher`, or its task `task`: in a
+/// terminal, if its program needs one, and as the `administrator` through
+/// elevate(8).
+///
+/// # Errors
+///
+/// When the launcher has no such task.
+fn command_of(
+    launcher: &System,
+    task: Option<&str>,
+    administrator: bool,
+) -> Result<Vec<String>, String> {
+    let none = || {
+        let task = accounts::shown(task.unwrap_or_default());
+        format!("{} has no task {task}", launcher.launcher.id)
+    };
+    let command = launcher.command(task).ok_or_else(none)?;
+    let terminal = launcher.launcher.terminal.then(|| signin::TERMINAL.to_owned());
+    let elevate = administrator.then(|| elevate::HELPER.to_owned());
+    Ok(terminal.into_iter().chain(elevate).chain(command).collect())
 }
 
 /// The refusal of a screen request from anyone but sessiond.
@@ -971,17 +994,75 @@ impl Authd {
         user: &User,
         log: bool,
     ) -> Result<u64, String> {
+        let shows = if log { signin::ACTIONS_LOG } else { &[] };
+        let command = [&[signin::TERMINAL], shows].concat();
+        let process = self.start_in_screen(files, number, user, &command)?;
+        audit!("{} started a terminal in screen session {number}: process {process}", user.name);
+        Ok(process)
+    }
+
+    /// `screen-program`: the person in screen session `number` chose the
+    /// launcher `name` of the system's own on the desktop, or its task
+    /// `task`: its program starts as a terminal does. The file in the
+    /// sealed image says what that is, so whoever asks chooses one of a few
+    /// commands and gives none (ADR 1203). As the `administrator` it runs
+    /// through elevate(8), which asks on the secure screen as for a command
+    /// typed in a terminal.
+    pub(super) fn screen_program(
+        &mut self,
+        files: &Files,
+        number: u64,
+        (name, task): (&str, Option<&str>),
+        administrator: bool,
+        peer: Peer,
+    ) -> Answer {
+        let user = match self.running_screen(files, number, peer) {
+            Ok(user) => user,
+            Err(refusal) => return refusal,
+        };
+        let command = launchers::system_launcher(Path::new(launchers::DIR), name)
+            .and_then(|launcher| command_of(&launcher, task, administrator));
+        let command = match command {
+            Ok(command) => command,
+            Err(why) => return failed(&why),
+        };
+        let command: Vec<&str> = command.iter().map(String::as_str).collect();
+        match self.start_in_screen(files, number, &user, &command) {
+            Ok(process) => {
+                let whose = if administrator { " as the administrator" } else { "" };
+                audit!(
+                    "{} started the system's {name}{whose} in screen session {number}: process \
+                     {process}",
+                    user.name
+                );
+                let terminal = if command[0] == signin::TERMINAL { " terminal" } else { "" };
+                Answer::Done(format!("{process}{terminal}"))
+            }
+            Err(why) => failed(&why),
+        }
+    }
+
+    /// Starts `command`, a path of the system's and its arguments, in
+    /// `user`'s screen session `number`: its process number.
+    pub(super) fn start_in_screen(
+        &mut self,
+        files: &Files,
+        number: u64,
+        user: &User,
+        command: &[&str],
+    ) -> Result<u64, String> {
         let names = self.names.ok_or("authd holds no names capability to start programs with")?;
         let null = fs::File::open("/devices/null")
             .map_err(|err| format!("cannot open /devices/null: {err}"))?;
         let groups = guest::other_groups(files, user);
         let domain = self.people.of(user);
-        let process =
-            signin::start_terminal(names, user, &groups, number, null.as_fd(), domain, log)?;
-        if let Some(screen) = self.screens.by_number(number) {
+        let null = null.as_fd();
+        let process = signin::start_in_screen(names, user, &groups, number, null, domain, command)?;
+        if command.first() == Some(&signin::TERMINAL)
+            && let Some(screen) = self.screens.by_number(number)
+        {
             screen.terminals.push(process);
         }
-        audit!("{} started a terminal in screen session {number}: process {process}", user.name);
         Ok(process)
     }
 
@@ -1408,6 +1489,23 @@ mod tests {
             home: format!("/users/{name}"),
             shell: String::new(),
         }
+    }
+
+    #[test]
+    fn a_launcher_s_program_runs_in_a_terminal_and_through_elevate_where_it_should() {
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../launchers");
+        let command = |name: &str, task, administrator| {
+            let launcher = launchers::system_launcher(&folder, name).unwrap();
+            command_of(&launcher, task, administrator).map(|command| command.join(" "))
+        };
+        let terminal = "/system/commands/terminal";
+        let elevate = "/system/commands/elevate";
+        let log = "/system/commands/log -f";
+        assert_eq!(command("terminal", None, false).unwrap(), terminal);
+        assert_eq!(command("terminal", None, true).unwrap(), format!("{elevate} {terminal}"));
+        assert_eq!(command("logs", None, false).unwrap(), format!("{terminal} {log}"));
+        assert_eq!(command("logs", None, true).unwrap(), format!("{terminal} {elevate} {log}"));
+        assert_eq!(command("logs", Some("week"), false).unwrap_err(), "logs has no task week");
     }
 
     #[test]

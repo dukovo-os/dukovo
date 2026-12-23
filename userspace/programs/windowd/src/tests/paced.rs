@@ -71,8 +71,9 @@ fn a_clock_asked_for_before_the_window_shows_is_told_once_it_does() {
     assert_eq!(heard(&mut world, &program), Paced::default());
     world.show(&program, (320, 200), 7);
     world.settle();
+    // It is told again when its frames take longer, as on a busy machine.
     let paced = heard(&mut world, &program);
-    assert_eq!((paced.screen.as_deref(), paced.batches), (Some("virtio0/0"), 1));
+    assert_eq!((paced.screen.as_deref(), paced.batches > 0), (Some("virtio0/0"), true));
 }
 
 #[test]

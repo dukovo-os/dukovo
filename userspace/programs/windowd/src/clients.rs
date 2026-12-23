@@ -138,6 +138,9 @@ pub enum Serves {
     /// It is actionsd(8), which AI clients ask ([`crate::consent`], ADR
     /// 1048).
     Actions,
+    /// It is desktopd(8), which draws the taskbar and the Super menu
+    /// ([`crate::shell_protocol`], ADR 1202).
+    Desktop,
 }
 
 /// What windowd keeps for a program.
@@ -259,6 +262,12 @@ impl Clients {
         let client = display.handle().insert_client(stream, peer.clone())?;
         self.connections.push(Connection { waited_on, client, peer });
         Ok(())
+    }
+
+    /// Whether the program windowd started that `serves` as this is
+    /// connected.
+    pub fn serves(&self, serves: Serves) -> bool {
+        self.connections.iter().any(|connection| connection.peer.serves == Some(serves))
     }
 
     /// Has the program windowd started that `serves` as this read the end

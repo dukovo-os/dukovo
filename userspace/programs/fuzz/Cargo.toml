@@ -5,11 +5,11 @@
 # netlink request parser (ADR 0621) and of the kernel's classic BPF
 # (radix-bpf: packet filters and seccomp filters, ADRs 0346 and 0623), of
 # Hull's seccomp profiles (ADR 0637), of the MCP server's messages (ADR
-# 0692), and of what actionsd(8) reads from apps and clients and writes for
-# the window server (ADRs 1048 and 1098), run by `./ob test fuzz` with
-# cargo-fuzz on the pinned nightly. They build on the host, in a workspace
-# and with a Cargo.lock of their own, apart from the programs' for Radix
-# and from their host builds.
+# 0692), of what actionsd(8) reads from apps and clients and writes for
+# the window server (ADRs 1048 and 1098), and of the desktop's settings
+# file (ADR 1207) and launchers (ADR 1203), run by `./ob test fuzz` with cargo-fuzz on the pinned
+# nightly. They build on the host, in a workspace and with a Cargo.lock of
+# their own, apart from the programs' for Radix and from their host builds.
 
 [package]
 name = "update-fuzz"
@@ -37,6 +37,7 @@ font-index = { path = "../font-index" }
 # writes neither.
 gif = { version = "0.14.2", default-features = false, features = ["std"] }
 libfuzzer-sys = "0.4.13"
+launchers = { path = "../launchers" }
 linuxd = { path = "../linuxd" }
 manifest = { path = "../manifest", features = ["bundle"] }
 mcp = { path = "../mcp" }
@@ -49,6 +50,7 @@ serde = { version = "1.0.229", features = ["derive"] }
 # So that a number reads back as the one that was written, which the
 # targets hold what they read to.
 serde_json = { version = "1.0.140", features = ["float_roundtrip"] }
+settings-file = { path = "../settings-file" }
 slots = { path = "../slots" }
 startup-image = { path = "../../../boot/startup-image", features = ["test-stub"] }
 system-release = { path = "../system-release" }
@@ -250,6 +252,20 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "desktop-json"
+path = "fuzz_targets/desktop-json.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "launchers"
+path = "fuzz_targets/launchers.rs"
+test = false
+doc = false
+bench = false
+
 # Writes the seed corpus from the fixtures (`cargo run --bin seeds`).
 [[bin]]
 name = "seeds"
@@ -261,6 +277,7 @@ bench = false
 # dukui-render builds against the programs' patched copies of these, which
 # `./ob crates` unpacks.
 [patch.crates-io]
+resvg = { path = "../patched/resvg-0.50.0" }
 simplecss = { path = "../patched/simplecss-0.2.2" }
 tiny-skia = { path = "../patched/tiny-skia-0.12.0" }
 usvg = { path = "../patched/usvg-0.50.0" }

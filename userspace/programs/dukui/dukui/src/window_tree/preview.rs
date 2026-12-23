@@ -48,20 +48,36 @@ impl WindowTree {
     ) -> Size {
         let mut tree = WindowTree::new(self.env.clone());
         tree.show(view);
-        let size = size.unwrap_or_else(|| tree.natural_size(self.size));
+        let size = size.unwrap_or_else(|| tree.natural_size(Constraints::loose(self.size)));
         tree.layout(size);
         self.preview = Some(Box::new(Preview { tree, at }));
         self.repaint_over();
         size
     }
 
-    /// The size the view this shows takes when it may take up to `most`.
-    fn natural_size(&mut self, most: Size) -> Size {
+    /// How high `view` is where it is `width` wide, with this window's look.
+    /// It is measured once for as long as none of the three changes.
+    pub(crate) fn height_of(&mut self, view: &Rc<Node>, width: f64) -> f64 {
+        if let Some((of, at, height)) = &self.measured
+            && Rc::ptr_eq(of, view)
+            && *at == width
+        {
+            return *height;
+        }
+        let mut tree = WindowTree::new(self.env.clone());
+        tree.show(view);
+        let height = tree.natural_size(Constraints::width(width)).height;
+        self.measured = Some((Rc::clone(view), width, height));
+        height
+    }
+
+    /// The size the view this shows takes within `limits`.
+    fn natural_size(&mut self, limits: Constraints) -> Size {
         let Some(root) = &mut self.root else { return Size::new(0.0, 0.0) };
         self.pass += 1;
         let pass = Pass { env: &self.env, number: self.pass, motion: &self.motion };
         let around = Inherited::root(&self.env);
-        pass::measure(&pass, root, Constraints::loose(most), around).size
+        pass::measure(&pass, root, limits, around).size
     }
 
     /// Moves the preview's corner to `at`, if one shows.

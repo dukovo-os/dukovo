@@ -51,9 +51,10 @@ window are drawn (ADR 1038 for menus).
   shows on its parent's desktop. When the parent goes first, its dialogs
   become dialogs of the parent's own parent, as xdg-shell has it; with none,
   a modal dialog is a window with a frame of windowd's.
-- **A popup is placed against the whole screen.** windowd has no work
-  area apart from the screen, so a popup that is flipped or slid lies
-  within the screen its window is mostly on, whatever panels cover.
+- **A popup is placed against the work area.** A popup that is flipped or
+  slid lies within what the desktop's panels leave of the screen its
+  window is mostly on (ADR 1202), and one of a window that fills the
+  screen within all of it.
 - **Focus follows the dialog.** DukUI puts the keyboard in the dialog's
   first text field, else its default button, and gives it back to where
   it was when the dialog closes. Where that was is the focus as the
@@ -90,5 +91,3 @@ window are drawn (ADR 1038 for menus).
 - A parent that is veiled shows no change in its content until the dialog
   goes, so it must not be the only place that shows progress of what the
   dialog asked for.
-- A popup is not kept out of a panel that covers part of the screen
-  until windowd has a work area (docs/deferred.md).
