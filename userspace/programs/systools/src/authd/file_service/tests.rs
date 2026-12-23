@@ -22,9 +22,10 @@ use file_work::plan::{
 use file_work::said::{Report, Why};
 use radix_abi::process::LoginKind;
 
+use super::super::Peer;
 use super::check::{self, Person};
 use super::words::{Names, Thing, words};
-use super::{Docd, SOON, Service, Telling, sessions_among};
+use super::{Docd, FileServices, SOON, Service, Telling, sessions_among};
 use crate::proc::Process;
 
 const HOME: &str = "/users/ana";
@@ -697,6 +698,30 @@ fn a_docd_that_keeps_ending_is_started_less_and_less_often() {
     service.ended(SOON, now);
     assert!(service.waits(now) && service.running.is_none());
     assert!(service.listener.as_ref().unwrap().accept().is_ok());
+}
+
+#[test]
+fn nobody_is_heard_as_docd_but_the_process_that_authd_started() {
+    let now = Instant::now();
+    let mut services = FileServices::default();
+    for (uid, name, docd) in
+        [(1000, "ana", Some(412)), (1001, "ben", Some(413)), (1002, "cy", None)]
+    {
+        let mut service = Service::new(name, None);
+        service.docd = docd.map(|process| Docd::new(process, true, now));
+        services.of.insert(uid, service);
+    }
+    let mut heard = |process, user| {
+        let service = services.of_docd(Peer { process, user, login: 0 });
+        service.map(|service| service.name.clone())
+    };
+    assert_eq!(heard(412, 1000).as_deref(), Some("ana"));
+    assert_eq!(heard(413, 1001).as_deref(), Some("ben"));
+    // Another program of hers, the docd of another account, one of root's
+    // and of somebody whose docd does not run.
+    for (process, user) in [(500, 1000), (413, 1000), (412, 1001), (412, 0), (0, 1002)] {
+        assert_eq!(heard(process, user), None, "{process} of {user}");
+    }
 }
 
 #[test]
