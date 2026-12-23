@@ -47,3 +47,4 @@ pub mod painter;
 pub mod scene;
 pub mod stroke;
 pub mod tiles;
+pub mod tuning;

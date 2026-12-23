@@ -22,6 +22,7 @@ use crate::geometry::{Point, Transform, Vector};
 use crate::layer::{Change, Layer, LayerId, Pool, Property, Ring, Stir, rows_within, wanted};
 use crate::scene::Scene;
 use crate::tiles::{Content, Piece, PixelRect, Pixels, Renderer, TileWorkers};
+use crate::tuning::tuned;
 
 /// The most layers deep one sits in others; one deeper is not drawn.
 const MOST_DEPTH: usize = 16;
@@ -52,7 +53,8 @@ const ROUNDING: i64 = 4;
 /// recorded and drawn ahead of need, on each side: the view's own height,
 /// which is what the UI thread records, and at most `reach`.
 fn ahead(reach: u32, view: u16) -> u32 {
-    reach.min(u32::from(view))
+    let share = tuned("ahead", 100).min(100) * u64::from(view) / 100;
+    reach.min(u32::try_from(share).unwrap_or(reach))
 }
 
 /// How a frame draws its layers.

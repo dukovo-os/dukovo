@@ -119,6 +119,9 @@ pub struct Stage {
     wire: Option<Watch>,
     /// Whether this program calls the row's apps as AI clients do.
     called: bool,
+    /// The sizes the apps are told in place of their own, as `DUKUI_TUNE`
+    /// has them, for a sweep.
+    pub tune: Option<String>,
     /// The buttons that are down.
     held: Vec<Button>,
     /// Whether two fingers are on the touchpad.
@@ -159,6 +162,7 @@ impl Stage {
             home,
             wire: None,
             called: false,
+            tune: None,
             held: Vec::new(),
             scrolling: false,
             apps,
@@ -305,6 +309,9 @@ impl Stage {
         }
         if self.called {
             command.env(CALLED_BY_OWN, "1");
+        }
+        if let Some(sizes) = &self.tune {
+            command.env("DUKUI_TUNE", sizes);
         }
         if self.wire.is_some() {
             // A connection handed down would go around the relay.

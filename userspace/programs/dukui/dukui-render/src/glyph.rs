@@ -49,13 +49,13 @@ use vello_common::pixmap::Pixmap;
 use vello_cpu::{RenderContext, RenderSettings, Resources};
 
 use crate::scene::Bounds;
+use crate::tuning::tuned;
 
 mod strike;
 
-/// Bytes of coverage the cache keeps at scale 1; at scale `s` it keeps
-/// `s²` times as many, since each glyph has that many more pixels. The
-/// speed gate tunes it.
-const BYTES_AT_SCALE_1: usize = 8 << 20;
+/// How many MiB of coverage the cache keeps at scale 1; at scale `s` it keeps
+/// `s²` times as many, since each glyph has that many more pixels.
+const MIB_AT_SCALE_1: u64 = 8;
 
 /// The scale past which the cache's budget grows no more.
 const LARGEST_SCALE: f32 = 4.0;
@@ -527,7 +527,8 @@ impl Drop for PendingGuard<'_> {
 impl GlyphCache {
     /// A cache that rasterizes at the SIMD `level`.
     pub(crate) fn new(level: Level) -> Self {
-        Self::with_budget(level, BYTES_AT_SCALE_1)
+        let budget = tuned("glyphs", MIB_AT_SCALE_1) << 20;
+        Self::with_budget(level, usize::try_from(budget).unwrap_or(usize::MAX))
     }
 
     /// A cache that keeps `budget` bytes of coverage at scale 1.

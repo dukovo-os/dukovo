@@ -14,6 +14,7 @@ use dukui_render::compose::{Composer, Mode};
 use dukui_render::damage::Damage;
 use dukui_render::scene::Scene;
 use dukui_render::tiles::{CallingThread, Order, PixelRect, Pixels, Renderer, TileWorkers};
+use dukui_render::tuning::tuned;
 use sysapi::memory::rows::RowWriter;
 
 use super::handover::Frame;
@@ -623,6 +624,16 @@ fn platform_rect(rect: PixelRect) -> Rect {
     }
 }
 
+/// The row write for a copy of `bytes` in all. A measuring build may be told
+/// from how many KiB on it is to write past the cache.
+fn writer(bytes: usize) -> RowWriter {
+    match tuned("past", u64::MAX) {
+        u64::MAX => RowWriter::for_pass(bytes),
+        least if bytes as u64 >= least << 10 => RowWriter::for_pass(usize::MAX),
+        _ => RowWriter::for_pass(0),
+    }
+}
+
 /// Copies every row of the shown frame into `canvas` with the row write,
 /// in pieces over `workers`.
 fn copy_shown(canvas: &mut Canvas<'_>, workers: &dyn TileWorkers) {
@@ -642,7 +653,7 @@ fn copy_shown(canvas: &mut Canvas<'_>, workers: &dyn TileWorkers) {
         let (to, from) = &mut *piece;
         // One writer for each piece's thread, sized by the whole copy, so a
         // copy past the cache streams on every thread alike.
-        RowWriter::for_pass(bytes).write(to, from);
+        writer(bytes).write(to, from);
     });
     canvas.behind = 0..0;
     measure!(crate::measure::copied(bytes));

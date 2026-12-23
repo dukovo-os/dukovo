@@ -1,0 +1,53 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# The sizes DukUI's code has chosen, each tried at several values on the
+# machine's own screen (`dukui-speed desktop sweep`): how many threads draw a
+# frame, from how many pixels on, how far a list is drawn ahead, how many
+# letters' pictures are kept, and from what size a copy goes past the cache.
+# It is run by name when a size is chosen again, on the office desktop and on
+# a machine whose CPUs run two threads each (ADR 1028, ADR 1079). A report.
+about = "DukUI's rows of redrawing, resizing, scrolling and typing at several values of each size its code has chosen, for whoever chooses them again; a report only"
+time = "60m"
+only_by_name = true
+stall = "off"
+host_needs = ["scp", "ssh"]
+
+[[step]]
+run = "hardware screens --json"
+expect = '"plugged":true'
+or_skip = "needs a machine with a screen plugged in"
+[[step]]
+run = "rm -rf dukui-speed"
+[[step]]
+host = "sh {here}/../services/copy-program.sh dukui-speed {machine} {machine-port:22}"
+expect = "copied: dukui-speed"
+[[step]]
+run = "hardware show"
+[[step]]
+run = "tune"
+
+[[step]]
+screen = "Name:"
+[[step]]
+type = "lab\n"
+[[step]]
+screen = "Password:"
+[[step]]
+type = "{password}\n"
+[[step]]
+serial = "authd: lab signed in on pts/"
+[[step]]
+type = "dukui-speed/dukui-speed desktop sweep >sweep.report 2>&1; echo \"sweep ended\"\": $?\"\n"
+[[step]]
+screen = "sweep ended: "
+[[step]]
+type = "exit\n"
+[[step]]
+serial = "authd: lab signed out on pts/"
+
+[[step]]
+run = "cat sweep.report"
+expect = "SPEED-DONE"
+[[step]]
+run = "rm -rf dukui-speed sweep.report"

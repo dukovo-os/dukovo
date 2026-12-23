@@ -8,6 +8,7 @@
 //! dukui-speed list
 //! dukui-speed desktop [scale=N] [for=SECONDS] [timed | frames] [ROW..]
 //! dukui-speed run [for=SECONDS] [timed | frames] [ROW..]
+//! dukui-speed (desktop [scale=N] | run) sweep [SIZE..]
 //! dukui-speed copy
 //! ```
 //!
@@ -35,8 +36,10 @@
 //!
 //! With `scale=N` the desktop's screens draw at that scale. With
 //! `for=SECONDS` the rows are played round after round until that time is
-//! up, and the last round is held to the second (`soak.rs`). `copy` says
-//! how fast one CPU copies memory (`copy.rs`).
+//! up, and the last round is held to the second (`soak.rs`). `sweep` times
+//! rows at several values of each of the sizes DukUI's code has chosen, or
+//! of those named, to find the best for the machine (`sweep.rs`). `copy`
+//! says how fast one CPU copies memory (`copy.rs`).
 
 #![forbid(unsafe_code)]
 
@@ -50,6 +53,7 @@ mod report;
 mod rows;
 mod soak;
 mod stage;
+mod sweep;
 
 use std::process::ExitCode;
 
@@ -57,7 +61,7 @@ use report::Report;
 use rows::{Row, Way};
 use stage::Stage;
 
-const USAGE: &str = "usage: dukui-speed list | copy | (desktop [scale=N] | run) [for=SECONDS] [timed | frames] [ROW..]";
+const USAGE: &str = "usage: dukui-speed list | copy | (desktop [scale=N] | run) ([for=SECONDS] [timed | frames] [ROW..] | sweep [SIZE..])";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -75,10 +79,16 @@ fn main() -> ExitCode {
         }
         ["desktop", ref rest @ ..] => desktop::scale(rest).and_then(|(scale, rest)| {
             // A mistake is told before the desktop takes the screen.
-            asked(soak::span(rest)?.1)?;
+            match rest.split_first() {
+                Some((&"sweep", sizes)) => drop(sweep::asked(sizes)?),
+                _ => drop(asked(soak::span(rest)?.1)?),
+            }
             let inside: Vec<&str> = ["run"].into_iter().chain(rest.iter().copied()).collect();
             desktop::run(&inside, scale).map(|status| status.success())
         }),
+        ["run", "sweep", ref sizes @ ..] => {
+            sweep::asked(sizes).and_then(|sizes| Ok(sweep::run(&mut stage(Way::Timed)?, &sizes)))
+        }
         ["run", ref rest @ ..] => soak::span(rest).and_then(|(span, rest)| {
             let (way, rows) = asked(rest)?;
             match span {

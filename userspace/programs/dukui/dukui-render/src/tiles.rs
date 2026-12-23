@@ -36,6 +36,7 @@ use vello_cpu::{RenderContext, RenderMode, RenderSettings, Resources};
 use crate::effects;
 use crate::glyph::{GlyphCache, Placed};
 use crate::scene::{Bounds, Brush, Fill, Geometry, GroupKind, Item, Scene, Shadow};
+use crate::tuning::tuned;
 
 mod lay;
 mod stack;
@@ -53,10 +54,9 @@ pub const TILE: u16 = 256;
 /// composites whole: a part of a tile is drawn from and to their edges.
 const BLOCK: u16 = 4;
 
-/// Damage of at most this many pixels, four tiles, is drawn on the calling
-/// thread alone, where handing it out would cost more than it saves. The
-/// speed gate tunes it.
-const CALLING_THREAD_PIXELS: u64 = 4 * (TILE as u64) * (TILE as u64);
+/// Damage of at most as many pixels as this many tiles have is drawn on the
+/// calling thread alone, where handing it out would cost more than it saves.
+const CALLING_THREAD_TILES: u64 = 4;
 
 /// Threads that draw a frame's tiles: DukUI's CPU pool, or the calling
 /// thread alone.
@@ -293,8 +293,8 @@ impl Renderer {
         }
         measure!(count_drawn(&parts, stack));
         let pixels: u64 = parts.iter().map(|part| part.area.area()).sum();
-        let workers: &dyn TileWorkers =
-            if pixels <= CALLING_THREAD_PIXELS { &CallingThread } else { workers };
+        let alone = tuned("alone", CALLING_THREAD_TILES) * u64::from(TILE) * u64::from(TILE);
+        let workers: &dyn TileWorkers = if pixels <= alone { &CallingThread } else { workers };
         let area = parts.iter().fold(Bounds::EMPTY, |all, part| all.union(part.bounds()));
         let canvas = Bounds { x0: 0, y0: 0, x1: i32::from(width), y1: i32::from(height) };
         let prepared: Vec<Prepared> = stack

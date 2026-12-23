@@ -20,6 +20,8 @@ use std::sync::{Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use super::{CpuRules, Engine, JobId, Role};
+use dukui_render::tuning::tuned;
+
 use crate::{Priority, context, log};
 
 /// A loop on the UI thread longer than this holds up the frame.
@@ -185,7 +187,9 @@ fn shared_out<T: Send>(
 /// (section 38.2). The caller asks for this only for the activated
 /// window; the others draw on their thread alone.
 pub(crate) fn frame<T: Send>(pieces: usize, piece: impl Fn(usize) -> T + Sync) -> Vec<T> {
-    let helpers = super::workers().saturating_sub(3);
+    let threads = super::workers().saturating_sub(2);
+    let threads = usize::try_from(tuned("threads", threads as u64)).unwrap_or(threads);
+    let helpers = threads.saturating_sub(1);
     run_loop(Priority::Interactive, pieces, helpers, &piece)
 }
 
