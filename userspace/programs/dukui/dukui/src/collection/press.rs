@@ -64,6 +64,9 @@ impl ListWidget {
             Some(PointerButton::Primary) => self.pressed(cx, pointer),
             Some(PointerButton::Middle) => self.pressed_middle(cx, pointer),
             Some(PointerButton::Secondary) => {
+                if let Some(on_nothing) = &self.on_nothing {
+                    on_nothing.set(self.item_under(pointer.position()).is_none());
+                }
                 self.select_pointed_for_menu(cx, pointer);
                 Handled::No
             }
@@ -234,7 +237,7 @@ impl ListWidget {
     fn pressed_header(&mut self, cx: &mut EventCx<'_>, pointer: &PointerEvent, section: usize) {
         let selects = self.source.selecting().headers && self.source.selects() == Selects::Many;
         let folds = !matches!(self.source.folds(), Folds::Never);
-        let across = self.from_start(pointer.position()).x - self.inset;
+        let across = self.read_from_start(pointer.position()).x - self.inset;
         if !selects || (folds && across < HEADER_ARROW) {
             self.toggle_fold(cx, section);
             return;

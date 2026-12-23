@@ -202,7 +202,7 @@ fn rename(app: &mut TestApp, shape: Shape, name: &str) {
 
 /// What the field that renames a file holds.
 fn draft(app: &mut TestApp) -> String {
-    app.find(Role::TextField, "Rename").value().to_owned()
+    app.find(Role::TextField, "Rename").value().clone()
 }
 
 #[test]

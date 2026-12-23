@@ -283,6 +283,18 @@ impl<P: Platform> AppHost<P> {
         self.windows.iter().any(|window| window.open && wants(window))
     }
 
+    /// How long until a drag in hand has something to do by itself: a ring
+    /// to fill, a folder to open, or a list to scroll.
+    #[cfg(feature = "testing")]
+    pub(crate) fn drag_wakes_in(&mut self) -> Option<Duration> {
+        let app = &mut self.app;
+        let wakes = self.windows.iter_mut().filter_map(|window| {
+            let now = window.tip_now(app);
+            window.drag_due().map(|due| Duration::from_nanos(due.saturating_sub(now)))
+        });
+        wakes.min()
+    }
+
     /// Has those components draw the frame shown at the `frame`th refresh
     /// of a test's animation clock, 60 of them a second and `refresh`
     /// nanoseconds each, unless they show fewer frames than that.
@@ -638,11 +650,16 @@ impl<P: Platform> AppHost<P> {
     /// unless `keeps` says that one keeps it: it is over none of the
     /// app's windows until windowd says so.
     fn recall_drag(&mut self, keeps: impl Fn(&WindowHost) -> bool) {
-        let Some(drag) = &mut self.app.drag else { return };
+        if self.app.drag.is_none() {
+            return;
+        }
         for window in self.windows.iter_mut().filter(|window| !keeps(window)) {
             window.enter();
-            if let Some(given) = window.give_drag() {
-                drag.session = Some(given);
+            let given = window.give_drag(&mut self.app);
+            if let Some(drag) = self.app.drag.as_mut()
+                && given.is_some()
+            {
+                drag.session = given;
             }
         }
     }

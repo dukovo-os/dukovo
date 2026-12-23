@@ -34,7 +34,8 @@ use crate::drag::{
     AcceptSource, DragData, DragSource, DropData, DropOffer, DropOperation, DropPlace, DropSpec,
     PreviewSource, WordsSource, accept_source, words_source,
 };
-use crate::element::{Element, Node};
+use crate::element::{Act, Element, Node};
+use crate::key::ElementKey;
 use crate::layout::{Point, Rect, Size};
 use crate::window_tree::DROP_LINE;
 use crate::window_tree::env::Direction;
@@ -57,10 +58,24 @@ pub(crate) enum Spot {
     End,
 }
 
+/// What a drag opened of a collection as it rested on its items.
+#[derive(Default)]
+pub(super) struct Sprung {
+    /// The branches of a tree that it expanded.
+    branches: Vec<ElementKey>,
+    /// Whether the app was sent a command that opens an item.
+    app: bool,
+}
+
 /// A collection's drag and drop options, as its builder was given them.
 #[derive(Clone, Default)]
 pub(crate) struct Dragger {
     source: Option<Rc<dyn DragSource>>,
+    /// What a drag that only puts the rows in another order carries, where
+    /// the person may do that.
+    reorder: Option<Rc<dyn DragSource>>,
+    /// Whether the secondary button drags as well.
+    secondary: bool,
     drop: Option<DropSpec>,
     accepts: Option<Rc<dyn AcceptSource>>,
     /// The operations the collection supports as a target; all three
@@ -80,6 +95,27 @@ impl Dragger {
         K: Clone + 'static,
     {
         self.source = Some(Rc::new(Rows { method, owner: PhantomData::<fn(&T, &K)> }));
+    }
+
+    /// Lets the rows be dragged to another place in their list, with
+    /// nothing for any other target.
+    pub(crate) fn reorder<T, K>(&mut self)
+    where
+        T: Component,
+        K: Clone + 'static,
+    {
+        let nothing = |_: &T, _: &Keys<K>| DragData::nothing();
+        self.reorder = Some(Rc::new(Rows { method: nothing, owner: PhantomData::<fn(&T, &K)> }));
+    }
+
+    /// Takes back what [`Dragger::reorder`] gave.
+    pub(crate) fn keep_order(&mut self) {
+        self.reorder = None;
+    }
+
+    /// Lets the secondary button drag the rows as well.
+    pub(crate) fn with_secondary(&mut self) {
+        self.secondary = true;
     }
 
     /// Takes drops of `kinds`, which `make` turns into the command.
@@ -126,7 +162,7 @@ impl Dragger {
 
     /// Whether the rows are dragged.
     pub(crate) fn drags(&self) -> bool {
-        self.source.is_some()
+        self.source.is_some() || self.reorder.is_some()
     }
 
     /// Whether `.accepts` decides where a drop goes, so a list offers it
@@ -137,11 +173,14 @@ impl Dragger {
 
     /// `element` with the options as its drag modifiers.
     pub(crate) fn apply<C>(self, element: Element<C>) -> Element<C> {
-        if self.source.is_none() && self.drop.is_none() && self.accepts.is_none() {
+        let drags = self.source.is_some() || self.reorder.is_some();
+        if !drags && self.drop.is_none() && self.accepts.is_none() {
             return element;
         }
         crate::drag::dragging(element, |dragging| {
+            dragging.secondary = self.secondary && self.source.is_some();
             dragging.source = self.source;
+            dragging.reorder = self.reorder;
             dragging.drop = self.drop;
             dragging.accepts = self.accepts;
             dragging.operations = self.operations;
@@ -277,14 +316,16 @@ impl ListWidget {
         let (spot, highlight) = self.drop_spot(point, on_rows)?;
         let place = self.source.place_of(snapshot, spot)?;
         let Spot::On(item) = spot else {
-            return Some(DropPlace { place, highlight, spring: false, onto: None, between: None });
+            return Some(DropPlace { place, highlight, spring: None, onto: None, between: None });
         };
         let between = (self.source.grid().is_none())
             .then(|| self.drop_spot(point, false))
             .flatten()
             .filter(|(between, _)| *between != spot)
             .and_then(|(spot, line)| Some((self.source.place_of(snapshot, spot)?, line)));
-        let (spring, onto) = (self.opens(item), self.part_of(item));
+        let springs = self.source.springs() || self.opens(item);
+        let spring = springs.then(|| self.source.item_key(snapshot, item));
+        let onto = self.part_of(item);
         Some(DropPlace { place, highlight, spring, onto, between })
     }
 
@@ -297,21 +338,63 @@ impl ListWidget {
         tree.place(snapshot, item).and_then(|place| place.expanded) == Some(false)
     }
 
-    /// Opens the item a drag rests on at `point`, if it is a collapsed
-    /// branch.
-    pub(super) fn open_dropped_on(&mut self, point: Point) -> bool {
-        let on_rows = self.source.drops_on_rows();
-        let Some((Spot::On(item), _)) = self.drop_spot(point, on_rows) else { return false };
-        if !self.opens(item) {
-            return false;
+    /// The command of the app's that opens the item of the key `item` for
+    /// a drag that rests on it, as `owner`, whose list it is, gives it.
+    pub(crate) fn spring_act(&self, owner: &dyn Any, item: &ElementKey) -> Option<Act> {
+        let snapshot = self.snapshot.as_ref()?;
+        self.source.spring(owner, snapshot, self.source.item_position(snapshot, item)?)
+    }
+
+    /// Whether a rest on the item of the key `item` opens it with no
+    /// command.
+    pub(crate) fn opens_itself(&self, item: &ElementKey) -> bool {
+        let found = self.snapshot.as_ref().and_then(|held| self.source.item_position(held, item));
+        found.is_some_and(|item| self.opens(item))
+    }
+
+    /// A drag rested on the item of the key `item`: opens it, or notes
+    /// that the app was `sent` the command that does. Returns whether it is
+    /// to be closed again.
+    pub(super) fn open_rested(&mut self, item: &ElementKey, sent: bool) -> bool {
+        if sent {
+            self.sprung.app = true;
+            return true;
         }
         let (Some(snapshot), Some(tree)) = (&self.snapshot, self.source.tree()) else {
             return false;
         };
-        let expansion = tree.expand(snapshot, item, true);
+        let Some(at) = self.source.item_position(snapshot, item) else { return false };
+        if !self.opens(at) {
+            return false;
+        }
+        let expansion = tree.expand(snapshot, at, true);
         self.outbox.extend(expansion.acts);
         self.reread |= expansion.reread;
+        self.sprung.branches.push(item.clone());
         true
+    }
+
+    /// The drag that opened items as it rested on them is over: they close
+    /// again, unless something was `dropped` here. Returns whether that
+    /// changed anything.
+    pub(super) fn close_rested(&mut self, dropped: bool) -> bool {
+        let Sprung { branches, app } = std::mem::take(&mut self.sprung);
+        if dropped {
+            return false;
+        }
+        if app {
+            self.outbox.extend(self.source.spring_back());
+        }
+        if let (Some(snapshot), Some(tree)) = (&self.snapshot, self.source.tree()) {
+            let open: Vec<usize> = branches
+                .iter()
+                .filter_map(|item| self.source.item_position(snapshot, item))
+                .collect();
+            let expansion = tree.collapse(snapshot, &open);
+            self.outbox.extend(expansion.acts);
+            self.reread |= expansion.reread;
+        }
+        app || !branches.is_empty()
     }
 
     /// The spot a drop at `point` goes to and the rectangle drawn for it,
@@ -337,9 +420,12 @@ impl ListWidget {
         let height = self.entries.height(at);
         let Entry::Item(row) = entry else {
             let Entry::Header(section) = entry else { return None };
-            let items = self.entries.section_items(section);
-            let spot =
-                if items.is_empty() { Spot::EndOf(section) } else { Spot::Before(items.start) };
+            let rows = self.entries.section_items(section);
+            let spot = if rows.is_empty() {
+                Spot::EndOf(section)
+            } else {
+                Spot::Before(self.source.item_of(snapshot, rows.start, 0))
+            };
             return Some((spot, line(top + height)));
         };
         if self.source.grid().is_some() {
@@ -368,13 +454,7 @@ impl ListWidget {
         {
             return Spot::On(folder);
         }
-        match self.entries.section_of(row) {
-            Some(section) if row + 1 >= self.entries.section_items(section).end => {
-                Spot::EndOf(section)
-            }
-            None if row + 1 >= self.entries.items() => Spot::End,
-            _ => Spot::Before(row + 1),
-        }
+        self.after_item(row)
     }
 
     /// The spot past the last row: the end of the last section, or of the

@@ -9,6 +9,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use crate::access::Role;
+use crate::controls::menu::MenuArg;
 use crate::drag::PlaceAny;
 use crate::element::{Act, Node};
 use crate::key::ElementKey;
@@ -140,6 +141,30 @@ impl ListSource for Rows {
 
     fn place_of(&self, snapshot: &Snapshot, spot: Spot) -> Option<PlaceAny> {
         self.list.place_of(snapshot, spot)
+    }
+
+    fn empty_menu(&self) -> Option<MenuArg> {
+        self.list.empty_menu()
+    }
+
+    fn put(&self, snapshot: &Snapshot, moved: &[usize], spot: Spot) -> Option<Act> {
+        self.list.put(snapshot, moved, spot)
+    }
+
+    fn indices_of_keys(&self, snapshot: &Snapshot, keys: &dyn Any) -> Vec<usize> {
+        self.list.indices_of_keys(snapshot, keys)
+    }
+
+    fn springs(&self) -> bool {
+        self.list.springs()
+    }
+
+    fn spring(&self, owner: &dyn Any, snapshot: &Snapshot, item: usize) -> Option<Act> {
+        self.list.spring(owner, snapshot, item)
+    }
+
+    fn spring_back(&self) -> Option<Act> {
+        self.list.spring_back()
     }
 
     fn drops_on_rows(&self) -> bool {

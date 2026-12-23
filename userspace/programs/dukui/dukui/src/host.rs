@@ -899,10 +899,11 @@ impl WindowHost {
     fn close<P: Platform>(&mut self, app: &mut Common<P>) {
         self.close_surfaces(app);
         // A drag windowd has over the window goes on without it.
+        let given = self.give_drag(app);
         if let Some(drag) = &mut app.drag
-            && let Some(given) = self.give_drag()
+            && given.is_some()
         {
-            drag.session = Some(given);
+            drag.session = given;
         }
         app.runtime.close_root(self.root);
         app.platform.close(self.id);

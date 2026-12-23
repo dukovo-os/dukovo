@@ -32,6 +32,7 @@ mod options;
 mod paint;
 mod press;
 mod rename;
+mod reorder;
 mod reveal;
 mod row;
 mod row_edit;
@@ -83,3 +84,5 @@ pub use table::{
 pub use tree::{ChildrenMethod, IntoTreeChildren, Tree, TreeAnswer, TreeChildren, tree};
 pub use visible::Visible;
 pub(crate) use widget::{EntryKey, ListWidget};
+#[cfg(test)]
+mod arranged_drag_tests;

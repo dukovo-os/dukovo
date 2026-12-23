@@ -12,6 +12,7 @@
 //! it has, it asks the host for them ([`ListWidget::wanted`]).
 
 use std::any::Any;
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::ops::Range;
 use std::rc::Rc;
@@ -26,6 +27,7 @@ use crate::keep::{Kept, RowPlace};
 use crate::key::ElementKey;
 use crate::layout::{
     Bar, Coasting, Edge, Point, Rect, ScrollOptions, ScrollPosition, Size, TRACK, Told, Vector,
+    edge_speed,
 };
 use crate::render::Painter;
 use crate::standard::Standard;
@@ -151,6 +153,10 @@ pub(crate) struct ListWidget {
     pub(super) last_press: Option<(u64, ElementKey)>,
     /// The commands it sends once the host next asks.
     pub(super) outbox: Vec<Act>,
+    /// Where `.empty_menu` reads whether a press was on no item.
+    pub(super) on_nothing: Option<Rc<Cell<bool>>>,
+    /// What a drag opened as it rested here, until it leaves.
+    pub(super) sprung: super::drag::Sprung,
     /// Whether a tree's own state changed, so the host reads its items
     /// again with the component.
     pub(super) reread: bool,
@@ -222,6 +228,8 @@ impl ListWidget {
             position_told: Told::default(),
             last_press: None,
             outbox: Vec::new(),
+            on_nothing: None,
+            sprung: super::drag::Sprung::default(),
             reread: false,
             marks: Marks::default(),
             index: Index::default(),
@@ -248,6 +256,7 @@ impl ListWidget {
         self.source = Rc::clone(&kind.source);
         self.scrolling = kind.scrolling.clone();
         self.look = kind.look;
+        self.on_nothing.clone_from(&kind.on_nothing);
         let fresh =
             self.snapshot.as_ref().is_none_or(|last| !Rc::ptr_eq(&last.held, &snapshot.held));
         if fresh {
@@ -326,6 +335,7 @@ impl ListWidget {
         self.source = Rc::clone(&kind.source);
         self.scrolling = kind.scrolling.clone();
         self.look = kind.look;
+        self.on_nothing.clone_from(&kind.on_nothing);
         let Some(filled) = &kind.filled else {
             // An element the host did not fill has no rows.
             self.shown.clear();
@@ -987,8 +997,30 @@ impl AnyWidget for ListWidget {
         self.dragged_part(point)
     }
 
-    fn spring_open(&mut self, point: Point) -> bool {
-        self.open_dropped_on(point)
+    fn spring_open(&mut self, item: &ElementKey, sent: bool) -> bool {
+        self.open_rested(item, sent)
+    }
+
+    fn spring_end(&mut self, dropped: bool) -> bool {
+        self.close_rested(dropped)
+    }
+
+    fn reorder_place(&self, point: Point, keys: &dyn Any) -> Option<crate::drag::OwnDrop> {
+        self.own_drop(point, keys)
+    }
+
+    fn reorder_dropped(&mut self, point: Point, keys: &dyn Any) -> bool {
+        self.dropped_own(point, keys)
+    }
+
+    fn drag_scrolls(&self, point: Point) -> Option<Vector> {
+        let speed = edge_speed(point.y, self.viewport.height, (self.offset, self.limit))?;
+        Some(Vector::new(0.0, speed))
+    }
+
+    fn drag_scroll(&mut self, by: Vector) {
+        self.coasting.rested();
+        self.offset = (self.offset + by.y).clamp(0.0, self.limit);
     }
 
     fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {

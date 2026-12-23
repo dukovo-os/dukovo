@@ -146,6 +146,23 @@ impl TestApp {
         self.settle();
     }
 
+    /// What is said under what is dragged, if anything is: the words of the
+    /// target's `.drop_words`, and after them the key that would have the
+    /// drop do another thing, as "Move to Receipts" and "Ctrl to copy".
+    #[must_use]
+    pub fn drag_caption(&mut self) -> Option<(String, Option<String>)> {
+        let caption = self.engine().host.shown().tree().drag_caption()?;
+        let read = |words: &String| super::found::as_read(words);
+        Some((read(&caption.does), caption.hint.as_ref().map(read)))
+    }
+
+    /// How full the ring at the pointer is, from 0 to 1, while the drag
+    /// rests on something that is about to open.
+    #[cfg(test)]
+    pub(crate) fn drag_ring(&mut self) -> Option<f64> {
+        self.engine().host.shown().tree().drag_ring()
+    }
+
     /// Where the drag's preview is and its size, if one shows, in the
     /// window's points, as the reader's places are.
     #[cfg(test)]

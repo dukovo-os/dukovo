@@ -1036,7 +1036,7 @@ pub trait IntoElement<C>: Sized {
     }
 
     /// Sends `make`'s command when a drag rests over the element for the
-    /// system's spring time (700 ms, longer where the person's
+    /// system's spring time (600 ms, longer where the person's
     /// accessibility settings lengthen timeouts), as a folder row or a tab
     /// opens under a drag: a rest that ends sends nothing, and the command
     /// is sent once for a rest.

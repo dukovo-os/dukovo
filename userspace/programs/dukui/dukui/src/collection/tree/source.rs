@@ -21,6 +21,7 @@ use std::rc::Rc;
 
 use crate::access::Role;
 use crate::command::{Commands, Route};
+use crate::controls::menu::MenuArg;
 use crate::drag::PlaceAny;
 use crate::element::{Act, Node as Described};
 use crate::key::ElementKey;
@@ -388,16 +389,48 @@ where
     }
 
     fn place_of(&self, snapshot: &Snapshot, spot: Spot) -> Option<PlaceAny> {
+        Some(PlaceAny::of(Self::place(&Self::held(snapshot)?.rows, spot)?))
+    }
+
+    fn empty_menu(&self) -> Option<MenuArg> {
+        self.inner.empty_menu()
+    }
+
+    fn put(&self, snapshot: &Snapshot, moved: &[usize], spot: Spot) -> Option<Act> {
+        let make = self.reorder.as_ref()?;
         let rows = &Self::held(snapshot)?.rows;
-        let key = |index: usize| rows.get(index).map(|row| row.key.clone());
-        let place: Place<K> = match spot {
-            Spot::Before(index) => Place::Before(key(index)?),
-            Spot::On(index) => Place::On(key(index)?),
-            Spot::End => Place::End,
-            // A tree has no sections to end.
-            Spot::EndOf(_) => return None,
+        // An item takes its descendants along, and does not go under itself.
+        let under = |at: usize| {
+            moved.iter().any(|index| (*index..end_of_subtree(rows, *index)).contains(&at))
         };
-        Some(PlaceAny::of(place))
+        let into = match spot {
+            Spot::Before(at) => flatten::parent(rows, at),
+            Spot::On(at) => Some(at),
+            Spot::End | Spot::EndOf(_) => None,
+        };
+        if into.is_some_and(under) {
+            return None;
+        }
+        let to = Self::place(rows, spot)?;
+        let keys = moved.iter().filter_map(|index| rows.get(*index)).map(|row| row.key.clone());
+        Some(Self::act(make(Move { keys: keys.collect(), to })))
+    }
+
+    fn indices_of_keys(&self, snapshot: &Snapshot, keys: &dyn Any) -> Vec<usize> {
+        Self::held(snapshot)
+            .map_or_else(Vec::new, |held| self.inner.indices_of_keys(&held.inner, keys))
+    }
+
+    fn springs(&self) -> bool {
+        self.inner.springs()
+    }
+
+    fn spring(&self, owner: &dyn Any, snapshot: &Snapshot, item: usize) -> Option<Act> {
+        self.inner.spring(owner, &Self::held(snapshot)?.inner, item)
+    }
+
+    fn spring_back(&self) -> Option<Act> {
+        self.inner.spring_back()
     }
 
     fn drops_on_rows(&self) -> bool {
@@ -477,6 +510,18 @@ where
     C: Commands,
     K: Hash + Eq + Clone + Debug + Send + Sync + 'static,
 {
+    /// The place `spot` is among `rows`, by their keys.
+    fn place(rows: &Keys<Node<K>>, spot: Spot) -> Option<Place<K>> {
+        let key = |index: usize| rows.get(index).map(|row| row.key.clone());
+        Some(match spot {
+            Spot::Before(index) => Place::Before(key(index)?),
+            Spot::On(index) => Place::On(key(index)?),
+            Spot::End => Place::End,
+            // A tree has no sections to end.
+            Spot::EndOf(_) => return None,
+        })
+    }
+
     /// Where rows moved down go: past the row below them, which is the one
     /// after the last row of the moved subtrees, since an item takes its
     /// descendants along. Below an expanded item with children they go
