@@ -118,7 +118,7 @@ fn the_previews_stay_while_the_pointer_is_on_a_card() {
     let mut stage = open_web();
     // The way there is over what is no card, for less than 300 ms.
     stage.app.window(0);
-    stage.app.hover(Role::Image, "Volume 60%");
+    stage.app.hover(Role::Button, "Volume 60%");
     stage.app.window(2);
     stage.app.hover(Role::ListItem, "Projects, Web");
     wait(&mut stage, 1000);
