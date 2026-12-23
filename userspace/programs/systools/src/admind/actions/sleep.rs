@@ -9,7 +9,8 @@
 //!
 //! `power.sleep` is answered once the machine is awake again: admind stands
 //! still with every other program meanwhile, its clock too, so that no time
-//! limit runs out. Nothing wakes the machine over the network, which the
+//! limit runs out. A browser whose connection ends meanwhile sends the
+//! request again by itself, which `--once` keeps from being a second sleep. Nothing wakes the machine over the network, which the
 //! page says before it asks.
 //!
 //! Reading the settings is an administrator's, as the command is root's;
@@ -92,8 +93,8 @@ impl Args for Asleep {
     }
 }
 
-/// `power sleep [--for MINUTESm]`: puts the machine to sleep now. Whoever
-/// uses it at its screens finds their session locked.
+/// `power sleep --once [--for MINUTESm]`: puts the machine to sleep now.
+/// Whoever uses it at its screens finds their session locked.
 pub struct Sleep;
 
 impl Action for Sleep {
@@ -107,7 +108,7 @@ impl Action for Sleep {
     type Args = Asleep;
 
     fn argv(args: &Asleep) -> Vec<String> {
-        let mut argv = ["power", "sleep"].map(String::from).to_vec();
+        let mut argv = ["power", "sleep", "--once"].map(String::from).to_vec();
         if let Some(minutes) = args.minutes {
             argv.extend(["--for".into(), format!("{minutes}m")]);
         }
@@ -336,10 +337,10 @@ mod tests {
 
     #[test]
     fn a_sleep_is_until_somebody_wakes_the_machine_or_for_some_minutes() {
-        assert_eq!(argv("power.sleep", json!({})), ["power", "sleep"]);
-        assert_eq!(argv("power.sleep", json!({ "minutes": null })), ["power", "sleep"]);
+        assert_eq!(argv("power.sleep", json!({})), ["power", "sleep", "--once"]);
+        assert_eq!(argv("power.sleep", json!({ "minutes": null })), ["power", "sleep", "--once"]);
         let timed = action("power.sleep").prepare(json!({ "minutes": 90 })).unwrap();
-        assert_eq!(timed.argv, ["power", "sleep", "--for", "90m"]);
+        assert_eq!(timed.argv, ["power", "sleep", "--once", "--for", "90m"]);
         assert_eq!(timed.ansible.name, "Put this machine to sleep: for 90 min");
         assert!(timed.ansible.become_root);
         for wrong in [0, -5, MINUTES_MOST + 1] {

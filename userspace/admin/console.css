@@ -169,7 +169,7 @@ html, body { margin: 0; }
 .radio-card input { margin-top: .214rem; accent-color: var(--accent); }
 .card h2 { font: 600 1rem var(--font-ui); display: flex; align-items: center; gap: .571rem; }
 .card h2 .more { margin-left: auto; font-weight: 400; font-size: .857rem; }
-.rows { display: grid; grid-template-columns: max-content 1fr; gap: .429rem 1.143rem; }
+.rows { margin: 0; display: grid; grid-template-columns: max-content 1fr; gap: .429rem 1.143rem; }
 .rows dt { color: var(--muted); }
 .rows dd { margin: 0; min-width: 0; }
 .tbl-box { overflow-x: auto; border: 1px solid var(--border); border-radius: .429rem; background: var(--bg); }
@@ -210,7 +210,8 @@ html, body { margin: 0; }
 .hc .log { border: 1px solid #FFF; }
 .cmd { display: flex; flex-direction: column; gap: .429rem; padding: .714rem .857rem; border: 1px dashed var(--sel-b); border-radius: .357rem; background: var(--sunken); }
 .cmd pre { margin: 0; font: .893rem/1.55 var(--font-mono); white-space: pre-wrap; color: var(--text); }
-.inline-cmd { display: block; margin-top: .286rem; font: .893rem var(--font-mono); color: var(--muted); }
+.inline-cmd { display: block; margin-top: .286rem; color: var(--muted); }
+.dk .inline-cmd { font: .893rem var(--font-mono); }
 .dialog { width: 100%; max-width: 44.286rem; border: 1px solid var(--btn-b); border-radius: .5rem; background: var(--bg); box-shadow: var(--shadow); display: flex; flex-direction: column; }
 .dk .mark-dark { display: none; }
 .dk.dark .mark-dark, .dk.hc .mark-dark { display: block; }
@@ -360,7 +361,7 @@ dialog.dialog::backdrop { background: var(--scrim); }
 .raw { margin: 0; font: .893rem/1.5 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text); }
 .err-foot { display: flex; flex-wrap: wrap; gap: .429rem 1.143rem; align-items: center; font-size: .929rem; border-top: 1px solid var(--border); padding-top: .714rem; }
 .note { color: var(--muted); }
-details summary { cursor: pointer; font-weight: 600; font-size: .929rem; }
+details summary { cursor: pointer; padding: .286rem 0; font-weight: 600; font-size: .929rem; }
 details[open] summary { margin-bottom: .429rem; }
 .showcmd { background: none; border: 0; padding: 0; font: inherit; font-size: .929rem; cursor: pointer; min-height: 2rem; }
 .cmd-holder { display: flex; flex-direction: column; gap: .429rem; min-width: 0; }
@@ -391,8 +392,10 @@ fieldset.choices legend { font-weight: 600; padding: 0; margin-bottom: .286rem; 
 dialog.sheet { margin: 0; max-width: none; width: 100%; height: 100%; max-height: none; border-radius: 0; border: 0; overflow-y: auto; }
 .sheet .nav { min-height: 3.143rem; width: 100%; background: none; font: inherit; cursor: pointer; text-align: left; }
 .sheet-nav, .sheet-account { display: flex; flex-direction: column; padding: .571rem .857rem; }
-/* A table that becomes a list of cards on a phone (its rules are in the narrow block below) */
-/* Under 78.5rem (1100 px at 100% text) the navigation and a drawer lie over the page. */
+/* A table that becomes a list of cards on a phone (rules in the narrow block below) */
+/* 1540 px: the chip's words would break the header in two. */
+@container (max-width: 110rem) { .trial-chip .words { display: none; } }
+/* 1100 px: the navigation and a drawer lie over the page. */
 @container (max-width: 78.55rem) {
   .frame, .frame.with-drawer { grid-template-columns: minmax(0, 1fr); grid-template-areas: "top" "content"; }
   .frame > .side { grid-area: content; justify-self: start; z-index: 20; width: 16.571rem; max-width: 85%; display: none; box-shadow: var(--shadow); border-right: 1px solid var(--btn-b); }
@@ -400,14 +403,13 @@ dialog.sheet { margin: 0; max-width: none; width: 100%; height: 100%; max-height
   .frame > .drawer { grid-area: content; justify-self: end; z-index: 15; width: 28.571rem; max-width: 100%; box-shadow: var(--shadow); }
   .pages-btn { display: inline-flex; }
 }
-/* Under 51.4rem (720 px at 100% text) is the phone layout (4.7): a tab bar, full-screen drawers, 44 px targets. */
+/* 720 px: the phone layout (4.7): a tab bar, full-screen drawers, 44 px targets. */
 @container (max-width: 51.4rem) {
   .frame, .frame.with-drawer { grid-template-rows: auto minmax(0, 1fr) auto; grid-template-areas: "top" "content" "tabbar"; }
-  .frame > .side { display: none; }
   .frame.nav-open > .side { display: none; }
   .frame > .tabbar { display: flex; grid-area: tabbar; }
   .frame > .drawer { position: fixed; inset: 0; z-index: 30; width: auto; max-width: none; border-left: 0; }
-  .pages-btn, .brand-name, .help-wide, .account-wide, .access-wide, .find, .tasks-btn .label, .trial-chip .words { display: none; }
+  .pages-btn, .brand-name, .help-wide, .account-wide, .access-wide, .find, .tasks-btn .label { display: none; }
   .find-icon, .access-icon { display: inline-grid; }
   .tasks-btn.quiet { display: none; }
   .top { padding: .571rem .857rem; gap: .571rem; }
@@ -419,7 +421,7 @@ dialog.sheet { margin: 0; max-width: none; width: 100%; height: 100%; max-height
   .notices { left: .857rem; right: .857rem; bottom: 5.143rem; width: auto; max-width: none; }
   .btn, .menu-item, .radio-card, .tab, .showcmd { min-height: 3.143rem; }
   .btn.link, .btn.small { min-height: 3.143rem; }
-  /* The command under a button, which opens the drawer: a target too. */
+  /* The command under a button: a target too. */
   button.inline-cmd { display: flex; align-items: center; min-height: 3.143rem; }
   .crumb a { display: inline-flex; align-items: center; min-height: 3.143rem; }
   .tbl.stack thead { display: none; }

@@ -420,11 +420,11 @@ and the *bmc*, *power* and *population* lines where they do not apply.
 *--progress*
 	Print a line as each check ends that says how far the run is:
 	_step N of M: area check result_, as _step 4 of 11: disks sda
-	self-test passed_. _M_ is the number of checks the run counts on,
-	which a run that gives more says as the number it is at. The lines
-	come on standard output, with the lines of the checks; with
-	*--json* they come on standard error, which leaves standard output
-	to the JSON.
+	self-test passed_, without the area for a check that is named after
+	it. _M_ is the number of checks the run counts on, which a run that
+	gives more says as the number it is at. The lines come on standard
+	output, with the lines of the checks; with *--json* they come on
+	standard error, which leaves standard output to the JSON.
 
 *--json*
 	With *check*, print the result when the check ends, as the JSON

@@ -1022,7 +1022,7 @@ console to answer again.
 	itself, and how it last slept (*power*(8)). Anyone signed in.
 
 *POST /api/1/power/sleep/now* (*power.sleep*, area *power*)
-	*power sleep*: puts the machine to sleep, with optional *minutes* (1
+	*power sleep --once*: puts the machine to sleep, with optional *minutes* (1
 	to 43200) after which it wakes by itself. Without them only someone at
 	the machine wakes it. The answer comes when it is awake again, as
 	admind sleeps too, so a client whose connection ends sooner asks

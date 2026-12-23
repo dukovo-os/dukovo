@@ -170,7 +170,7 @@ test('no more than five earlier checks are listed, and one with nothing to count
 
 test('the disks that need a look are named with a link to each, and none reporting health says nothing', () => {
   assert.deepEqual(diskNotes(storage()), {
-    lead: 'diskhealth reads each disk\'s health every 10 minutes, but a sleeping one', notes: [{ words: 'sdb has a warning', href: '/storage/sdb' }],
+    lead: 'Every 10 minutes diskhealth reads the health of each disk that is awake', notes: [{ words: 'sdb has a warning', href: '/storage/sdb' }],
   });
   const failing = storage();
   failing.disks[0].health = { verdict: 'failing', rose: null };

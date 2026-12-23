@@ -177,11 +177,11 @@ export async function show(view) {
   const machine = makeMachine(ctx);
   const check = makeCheck(ctx);
   // The temperatures' own module comes with their first answer, which is read apart from the rest.
-  const tempsCard = makeCard('temps', 'Temperatures and fans');
+  const tempsCard = makeCard('temps', 'Temperatures and fans', { side: h('div', { class: 'hw-unit' }) });
   fill(tempsCard.body, h('p', { class: 'muted' }, 'Reading the temperatures…'));
   let temps = null;
   // The errors' own module comes with their first answer too; a machine with none draws one line.
-  const errorsCard = makeCard('errors', 'Hardware errors', h('div', { class: 'btns', hidden: true }));
+  const errorsCard = makeCard('errors', 'Hardware errors', { side: h('div', { class: 'btns', hidden: true }) });
   fill(errorsCard.body, h('p', { class: 'muted' }, 'Reading the hardware errors…'));
   const devicesCard = makeCard('devices', 'Devices');
   fill(devicesCard.body,
@@ -223,6 +223,7 @@ export async function show(view) {
     order.splice(order.indexOf(devicesCard.element) + 1, 0, ctx.share.sent);
   }
   let cards = order;
+  errorsCard.element.classList.add('hw-wide');
   tempsCard.element.classList.add('hw-wide');
   devicesCard.element.classList.add('hw-wide');
   screensCard.element.classList.add('hw-wide');

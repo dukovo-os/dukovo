@@ -30,11 +30,10 @@
 .step.done .dot { background: var(--ok); border-color: var(--ok); color: var(--bg); }
 .step.cur { border-color: var(--sel-b); background: linear-gradient(var(--sel-1), var(--sel-2)); font-weight: 600; }
 .step.cur .dot { border-color: var(--accent); color: var(--accent); }
-.todo { display: flex; flex-direction: column; }
+.todo { margin: 0; padding: 0; display: flex; flex-direction: column; }
 .todo li { list-style: none; display: flex; align-items: center; gap: .714rem; padding: .571rem 0; border-bottom: 1px solid var(--border); }
 .todo li:last-child { border-bottom: 0; }
-.todo ul { margin: 0; padding: 0; }
-.todo li .btn { margin-left: auto; }
+.todo li .btn { flex: none; margin-left: auto; }
 .tl { display: flex; flex-direction: column; }
 .tl-item { display: grid; grid-template-columns: 5.286rem 1.286rem 1fr; gap: 0 .714rem; }
 .tl-item time { font-size: .857rem; color: var(--muted); text-align: right; padding-top: .071rem; font-variant-numeric: tabular-nums; }

@@ -5,7 +5,7 @@
 // no hardware error since this start, else a line for the worst of them, the
 // newest ten in a table under the group they belong to (the firmware's record
 // from before this start, and the rest), and the memory devices that have
-// errors. Two buttons sit under the heading: Show all, which lists every error
+// errors. Two buttons sit on the heading's line: Show all, which lists every error
 // the record keeps in place and then reads Show the last ten, and Save as a
 // file. It is read when the page opens and again when the page reads the rest,
 // and this file with it, which a machine with no error never needs more of.
@@ -91,7 +91,7 @@ const devicesOf = (rows) => h('dl', { class: 'rows' }, rows.flatMap((row) => [
   h('dd', {}, row.words),
 ]));
 
-/** The buttons under the heading, made once for `card` (cards.js, with a `.btns` row) and kept in `card.errorsView`. */
+/** The buttons on the heading's line, made once for `card` (cards.js, with a `.btns` row at its side) and kept in `card.errorsView`. */
 function viewOf(card, redraw) {
   const view = { all: false, answer: null, opened: new Set() };
   view.toggle = button('Show all', () => {
@@ -99,7 +99,7 @@ function viewOf(card, redraw) {
     redraw();
   });
   view.save = button('Save as a file', () => saveText(FILE, `${JSON.stringify(view.answer, null, 2)}\n`));
-  // The place for them is the card's, which page.js made with the card, between the place for a refusal and the body.
+  // The place for them is the card's, which page.js made with the card.
   view.row = card.element.querySelector('.btns');
   view.set = stable(card.body);
   fill(view.row, view.toggle, view.save);
@@ -125,8 +125,6 @@ export function drawErrors(ctx, card, answer) {
   mine.row.hidden = false;
   mine.toggle.hidden = !more;
   mine.toggle.textContent = mine.all ? 'Show the last ten' : `Show all ${kept}`;
-  // A server's part names are links with a card's name, which a half-width card cannot hold.
-  card.element.classList.toggle('hw-wide', answer.errors.some((error) => error.place));
   const summary = summaryOf(answer);
   card.head(summary.pill);
   const groups = errorGroups(answer, { started: data.started, now: Math.floor(Date.now() / 1000), time: view.time }, mine.all);

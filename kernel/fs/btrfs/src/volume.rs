@@ -18,7 +18,7 @@ use radix_sync::{Mutex, Once};
 use radix_vfs::mem::{self, Alloc, KBox, KVec};
 use radix_vfs::{Error, Result};
 
-use crate::chunk::{Chunk, ChunkMap, Place, Site};
+use crate::chunk::{Chunk, ChunkMap, Place, Site, kind};
 use crate::format::{Key, RootItem, item, tree, u64_at, uuid_at};
 use crate::superblock::{self, Superblock};
 use crate::tree::{Blocks, Cursor, Root};
@@ -543,6 +543,12 @@ impl Volume {
     /// added and removed while mounted change it (ADR 0159).
     pub fn total_bytes(&self) -> u64 {
         u64_at(&self.current.lock().superblock, 0x70)
+    }
+
+    /// The flags of its first chunk of data, or `None` if there is none.
+    pub(crate) fn data_flags(&self) -> Option<u64> {
+        let data = |c: &&Chunk| c.kind & kind::DATA != 0;
+        self.with_chunks(|map| map.chunks().iter().find(data).map(|c| c.kind))
     }
 
     /// The chunk tree's root block.

@@ -11,19 +11,19 @@
 .hw > p { margin: 0; }
 .hw-lead { font-weight: 600; }
 .hw-lead:empty, .hw-errors:empty, .hw-pending:empty { display: none; }
+.hw-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .571rem 1rem; }
 .hw-body, .hw-action { display: flex; flex-direction: column; gap: .714rem; }
 .hw-body p { margin: 0; }
 .hw-checks { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: .714rem; }
 .hw-check p { margin: 0 0 .143rem; overflow-wrap: anywhere; }
 .hw-earlier { padding-top: .714rem; border-top: 1px solid var(--border); }
 .hw-earlier ul, .hw-modules ul { margin: .429rem 0 0; padding-left: 1.5rem; display: flex; flex-direction: column; gap: .286rem; }
-.hw summary { cursor: pointer; }
 .hw-at { display: flex; gap: .714rem; align-items: flex-end; flex-wrap: wrap; }
 .hw-at .field { margin: 0; }
 .hw input[type="time"] { width: 9rem; }
 .hw .cmdtext { margin: 0; overflow-x: auto; }
 .hw .tbl caption { text-align: left; font-weight: 600; padding: .5rem .857rem; border-bottom: 1px solid var(--border); }
-.hw-unit { display: flex; align-items: center; justify-content: flex-end; gap: .571rem; }
+.hw-unit { display: flex; align-items: center; gap: .571rem; }
 .hw-start.bad { color: var(--bad); }
 .hw-supply { display: flex; flex-direction: column; gap: .571rem; }
 .hw-charge { height: .571rem; border-radius: .286rem; background: var(--sunken); border: 1px solid var(--border); overflow: hidden; }

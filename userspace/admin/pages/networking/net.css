@@ -68,12 +68,13 @@
 .net-fixed { display: flex; flex-direction: column; gap: 1rem; }
 .net-fixed[hidden] { display: none; }
 .net-label { font-weight: 600; font-size: .929rem; }
+.net-fixed .field > .btn { align-self: flex-start; }
 .net-addresses { display: flex; flex-direction: column; gap: .714rem; }
 .net-address-row { display: flex; gap: .571rem; align-items: center; }
 .net-address-row .input { flex: 1; min-width: 0; }
 .net-two { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); }
 .net-window { max-width: 14rem; }
-.net-cut:empty, .net-runs[hidden], .net-confirm[hidden], .net-problems:empty { display: none; }
+.net-errors:empty, .net-cut:empty, .net-runs[hidden], .net-confirm[hidden], .net-problems:empty { display: none; }
 .net-runs { display: flex; flex-direction: column; gap: .429rem; }
 .net-runs h3 { font: 600 .929rem var(--font-ui); margin: 0; }
 .net-form .field .msg { margin-top: .143rem; }

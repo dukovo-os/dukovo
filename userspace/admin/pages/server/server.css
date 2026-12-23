@@ -16,7 +16,7 @@
 .sv-more { margin-left: auto; font-size: .857rem; font-weight: 400; }
 .sv h2:has(.sv-more) { display: flex; align-items: center; gap: .571rem; flex-wrap: wrap; }
 .sv-pad { padding: .857rem; margin: 0; }
-.sv-details summary { cursor: pointer; font-size: .857rem; color: var(--link); }
+.sv-details summary { font-size: .857rem; color: var(--link); }
 .sv-details dl { margin: .429rem 0 0; }
 .sv .tbl caption { text-align: left; font-weight: 600; padding: .5rem .857rem; border-bottom: 1px solid var(--border); }
 .sv-factrow { display: flex; flex-wrap: wrap; gap: .571rem 2rem; margin: 0; }

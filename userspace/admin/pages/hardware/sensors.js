@@ -63,9 +63,11 @@ export function makeTemps(ctx, card) {
     all = !all;
     draw();
   });
-  fill(card.body, h('div', { class: 'hw-unit' },
+  // The place for the unit's choice is the card's, which page.js made with the card.
+  fill(card.element.querySelector('.hw-unit'),
     h('span', { id: 'temps-unit', class: 'muted' }, 'Show in'),
-    h('span', { class: 'seg', role: 'group', 'aria-labelledby': 'temps-unit' }, buttons)), rows);
+    h('span', { class: 'seg', role: 'group', 'aria-labelledby': 'temps-unit' }, buttons));
+  fill(card.body, rows);
 
   function draw() {
     const { data, view } = ctx;

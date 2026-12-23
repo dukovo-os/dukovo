@@ -48,8 +48,8 @@ export function makePorts(view) {
   const pill = h('span', { class: 'pill warn', hidden: true });
   const body = h('tbody');
   // What a read says and what Blink says have places of their own, so that a good read takes no refusal away.
-  const unread = h('div', {});
-  const errors = h('div', {});
+  const unread = h('div', { class: 'net-errors' });
+  const errors = h('div', { class: 'net-errors' });
   const table = h('table', { class: 'tbl stack net-ports' },
     h('caption', { class: 'sr-only' }, 'Physical network ports'),
     h('thead', {}, h('tr', {},

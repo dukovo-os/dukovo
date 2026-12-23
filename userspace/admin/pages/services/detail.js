@@ -13,6 +13,7 @@
 import { ApiError } from '../../api.js';
 import { fill, h, icon } from '../../dom.js';
 import { stable } from '../../lib/redraw.js';
+import { withCode } from '../../lib/with-code.js';
 import { atMostEvery } from '../overview/refresh.js';
 import {
   copyBox, frameOf, makeCard, quiet, rowsList,
@@ -47,10 +48,10 @@ function nameOf(rest) {
 /** The banner above the cards: the explanation of why the service is not running. */
 function bannerNode(banner) {
   return h('div', { class: `banner ${banner.kind}` },
-    icon('warn'),
+    icon(banner.kind === 'info' ? 'info' : 'warn'),
     h('div', {},
-      h('p', {}, banner.sentence),
-      banner.fix && h('p', {}, banner.fix),
+      h('p', {}, withCode(banner.sentence)),
+      banner.fix && h('p', {}, withCode(banner.fix)),
       banner.root && h('p', {}, 'Look at ', h('a', { href: serviceHref(banner.root) }, banner.root), ', which it depends on.')));
 }
 

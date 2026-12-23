@@ -141,7 +141,9 @@ pub(crate) fn health_verdict(disk: &Disk, record: &Record, early: Option<String>
                 detail.push_str(&format!(", {celsius} °C"));
             }
             if let Some(hours) = report.hours {
-                detail.push_str(&format!(", {} hours on", diskhealth::grouped(u128::from(hours))));
+                let unit = if hours == 1 { "hour" } else { "hours" };
+                let hours = diskhealth::grouped(u128::from(hours));
+                detail.push_str(&format!(", {hours} {unit} on"));
             }
             Check::passed(Area::Disks, &name, detail)
         }
@@ -322,6 +324,9 @@ mod tests {
         assert_eq!(check.outcome, Outcome::Passed);
         assert_eq!(check.name, "nvme0n1 health");
         assert_eq!(check.detail, "QEMU NVMe Ctrl: PASSED, 50 °C, 1,234 hours on");
+        let new = NvmeLog { hours: 1, ..healthy() };
+        let check = health_verdict(&disk(), &Record::Nvme(new), None);
+        assert_eq!(check.detail, "QEMU NVMe Ctrl: PASSED, 50 °C, 1 hour on");
     }
 
     #[test]

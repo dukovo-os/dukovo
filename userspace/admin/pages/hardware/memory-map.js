@@ -27,10 +27,10 @@ function svg(tag, attributes, ...children) {
 export function makeMemoryMap(ctx) {
   sheet('/boards.css');
   sheet('/pages/hardware/parts.css');
-  const card = makeCard('memorymap', 'Memory');
+  const total = h('p', { class: 'small muted' });
+  const card = makeCard('memorymap', 'Memory', { side: total });
   card.element.classList.add('hw-wide');
   const about = h('p', { class: 'small muted' });
-  const total = h('p', { class: 'small muted' });
   const maps = h('div', { class: 'hw-maps' });
   const panel = h('div', { class: 'hw-slot', hidden: true });
   const advice = h('ul', { class: 'hw-advice' });
@@ -153,7 +153,7 @@ export function makeMemoryMap(ctx) {
       icon(one.tone === 'ok' ? 'check' : 'warn'),
       h('p', {}, h('span', { class: 'sr-only' }, one.tone === 'ok' ? 'Fine: ' : 'Advice: '), one.words,
         one.problem && [' ', h('a', { class: 'mono small', href: `/help/errors/${encodeURIComponent(one.problem)}`, 'data-focus': `advice:${one.problem}` }, one.problem)]))));
-    return [total, about, maps, panel, advice];
+    return [about, maps, panel, advice];
   }
 
   function draw() {

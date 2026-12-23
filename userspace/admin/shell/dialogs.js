@@ -40,7 +40,8 @@ export async function ask({ title, words, choices, iconName = 'info' }) {
   const buttons = choices.map((choice) => h('button', {
     class: `btn ${choice.kind ?? ''}`.trim(), type: 'submit', value: choice.value, autofocus: choice.safe === true,
   }, choice.label));
-  const dialog = h('dialog', { class: 'dialog medium', 'aria-labelledby': id },
+  // Three choices are wider than a medium dialog.
+  const dialog = h('dialog', { class: `dialog${choices.length > 2 ? '' : ' medium'}`, 'aria-labelledby': id },
     h('form', { method: 'dialog' },
       head(id, iconName, title),
       h('div', { class: 'dialog-body' }, ...[].concat(words).map((line) => h('p', {}, line))),

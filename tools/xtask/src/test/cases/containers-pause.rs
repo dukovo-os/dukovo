@@ -134,7 +134,7 @@ int main(int argc, char **argv) {
 
 /// The program that reads a FIFO: `fifo-reader PATH` opens it for reading and
 /// writing, so that the open does not wait, and says each line it reads with
-/// the machine's clock in milliseconds.
+/// the milliseconds since the machine started, as the script's `millis` does.
 const FIFO_C: &str = r#"// Says when each line of a FIFO was read.
 #define _GNU_SOURCE
 #include <fcntl.h>
@@ -143,10 +143,10 @@ const FIFO_C: &str = r#"// Says when each line of a FIFO was read.
 #include <time.h>
 #include <unistd.h>
 
-// The real-time clock in milliseconds.
+// The milliseconds since the machine started.
 static long now_ms(void) {
 	struct timespec now;
-	clock_gettime(CLOCK_REALTIME, &now);
+	clock_gettime(CLOCK_BOOTTIME, &now);
 	return now.tv_sec * 1000 + now.tv_nsec / 1000000;
 }
 
@@ -559,6 +559,8 @@ mod tests {
         // The lines the programs say are those the script reads.
         assert!(EINTR_C.contains("\"eintr %ld rounds %ld\\n\""));
         assert!(FIFO_C.contains("\"line %s at %ld\\n\"") && FIFO_C.contains("fifo-reader: ready"));
+        // The script compares that time with its own `millis`.
+        assert!(FIFO_C.contains("CLOCK_BOOTTIME") && HULL_HELPERS.contains("uptime_ns"));
         for line in ["parent: ready", "parent: stopped", "parent: continued", "child: continued"] {
             assert!(WATCH_C.contains(line), "{line}");
         }

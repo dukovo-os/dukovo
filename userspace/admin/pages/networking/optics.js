@@ -105,7 +105,7 @@ function detail(module, history, ports, time) {
 export function makeOptics(view) {
   const pill = h('span', { class: 'pill warn', hidden: true });
   const content = h('div', { class: 'net-optics' });
-  const errors = h('div', {});
+  const errors = h('div', { class: 'net-errors' });
   const element = h('section', { class: 'card', 'aria-labelledby': 'optics-h', hidden: true },
     h('h2', { id: 'optics-h' }, 'Optics', pill), errors, content);
   let data = null;
