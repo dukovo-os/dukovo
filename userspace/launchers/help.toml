@@ -1,0 +1,14 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# The manual (launchers(5), man(1)): man's own page, which says how to
+# find the others.
+id = "help"
+name = "Help"
+summary = "Read the manual pages"
+program = "/system/commands/man"
+arguments = ["man"]
+icon = "icons/help.svg"
+keywords = ["manual", "documentation", "support"]
+tasks = [{ id = "desktop", name = "Keys of the desktop", arguments = ["desktop"] }]
+terminal = true

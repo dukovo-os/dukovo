@@ -28,6 +28,7 @@ use std::io::Write;
 use std::os::fd::AsFd;
 
 use wayland_client::Proxy;
+use wayland_client::backend::{Backend, ObjectId};
 use window_protocols::accessibility::Spot;
 use window_protocols::client::{Accessible, NotSent};
 
@@ -56,6 +57,11 @@ pub(super) struct Access {
 }
 
 impl Access {
+    /// What describes a window through `object`: nothing yet.
+    fn new(object: Accessible) -> Access {
+        Access { object, listener: Listener::default(), spots: [None, None], spots_wanted: false }
+    }
+
     /// Sends each spot that differs from `before`: all of them when
     /// `before` is nowhere, since windowd forgets none when it stops
     /// asking but may have moved its view since.
@@ -122,26 +128,23 @@ fn length(bytes: &[u8]) -> u32 {
 impl Told {
     /// Makes the accessible object of the toplevel `toplevel`, where
     /// windowd offers the protocol.
-    pub(super) fn describe_window(
-        &self,
-        toplevel: &impl Proxy,
-        backend: &wayland_client::backend::Backend,
-    ) -> Option<Access> {
+    pub(super) fn describe(&self, backend: &Backend, toplevel: &ObjectId) -> Option<Access> {
         let (registry, global) = self.registry.as_ref().zip(self.accessibility)?;
         // A connection that is gone is found when it is read: an object
         // that could not be asked for is not a failure of its own.
-        let object = Accessible::of(backend, &registry.id(), global, &toplevel.id()).ok()?;
-        Some(Access {
-            object,
-            listener: Listener::default(),
-            spots: [None, None],
-            spots_wanted: false,
-        })
+        Accessible::of(backend, &registry.id(), global, toplevel).ok().map(Access::new)
+    }
+
+    /// As [`Told::describe`], of the panel of `surface`.
+    pub(super) fn describe_panel(&self, backend: &Backend, surface: &ObjectId) -> Option<Access> {
+        let (registry, global) = self.registry.as_ref().zip(self.accessibility)?;
+        Accessible::of_shell_surface(backend, &registry.id(), global, surface).ok().map(Access::new)
     }
 
     /// Tells the app whether a reader listens to each window, where that
     /// changed, and what the reader asked of its nodes.
     pub(super) fn hear_readers(&mut self) {
+        let mut acted = false;
         for (window, shown) in &mut self.windows {
             let Some(access) = &mut shown.access else { continue };
             let window = *window;
@@ -162,8 +165,12 @@ impl Told {
                 let request = access.listener.request(asked.node, asked.action, &asked.argument);
                 if let Some(request) = request {
                     self.events.push_back(Event::Act { window, request });
+                    acted = true;
                 }
             }
+        }
+        if acted {
+            self.reader_did();
         }
     }
 

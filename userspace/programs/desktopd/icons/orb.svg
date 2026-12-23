@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+-->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 34 34" width="34" height="34">
+<defs>
+<radialGradient id="ball" gradientUnits="userSpaceOnUse" cx="17" cy="31.4" r="34.4">
+<stop offset="0" stop-color="#8fd0ff"/><stop offset=".45" stop-color="#2c7dd3"/><stop offset=".85" stop-color="#0b3e83"/>
+</radialGradient>
+<radialGradient id="light" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate(17 7.4) scale(19.2 13.4)">
+<stop offset="0" stop-color="#fff" stop-opacity=".95"/><stop offset=".75" stop-color="#fff" stop-opacity=".08"/>
+</radialGradient>
+</defs>
+<circle cx="17" cy="17" r="16.5" fill="url(#ball)"/>
+<circle cx="17" cy="17" r="16.5" fill="url(#light)"/>
+<circle cx="17" cy="17" r="15.5" fill="none" stroke="#fff" stroke-opacity=".55"/>
+<circle cx="17" cy="17" r="16.5" fill="none" stroke="#051428" stroke-opacity=".85"/>
+<g transform="translate(8.855 9.8) scale(.12727) translate(-44 -56)">
+<path d="M44 56h56c48 0 72 32 72 66 0 36-26 66-72 66H44zM72 84v76h28c30 0 44-16 44-38 0-20-14-38-44-38z" transform="translate(0 7)" fill="#000" fill-opacity=".45" fill-rule="evenodd"/>
+<path d="M44 56h56c48 0 72 32 72 66 0 36-26 66-72 66H44zM72 84v76h28c30 0 44-16 44-38 0-20-14-38-44-38z" fill="#fff" stroke="#000f28" stroke-opacity=".55" stroke-width="7" fill-rule="evenodd" paint-order="stroke"/>
+<path d="M98 100l30 10-2 6-30-10z" fill="#fff"/>
+<path d="M102 112l24 6q-4 12-14 10-9-3-10-16z" fill="#fff"/>
+<ellipse cx="135" cy="138" rx="9" ry="7" fill="#fff"/>
+<path d="M134 146q-6 8-18 3" fill="none" stroke="#fff" stroke-width="4" stroke-linecap="round"/>
+</g>
+</svg>

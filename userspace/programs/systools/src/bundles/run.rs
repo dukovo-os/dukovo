@@ -72,8 +72,9 @@ use super::signed::{self, LIST_MAX, MANIFEST_MAX, SIGNATURE_MAX};
 use super::started::{self, Said as Says};
 use super::sums::{self, Entry, LIST, SIGNATURE};
 use super::{MANIFEST, answer, ask};
+use crate::args::Args;
 use crate::bundled;
-use crate::util::{self, Fail, fail};
+use crate::util::{self, Fail, fail, usage};
 
 /// A command of a bundle installed for everyone, for a program of the
 /// system's to run as its own ([`system_program`]).
@@ -156,20 +157,112 @@ const STARTED_FOR_CLIENT: &str = "DUKUI_STARTED_FOR=client";
 /// The most characters of an activation token that is passed on.
 const TOKEN_MOST: usize = 256;
 
-/// `bundle run [--command NAME] WORD [ARGUMENT...]`: WORD is the
-/// bundle's ID, its folder's name, or one of its commands, which runs
-/// unless `--command` names another (ADR 0931).
-pub fn run(word: &str, command: Option<&str>, args: Vec<OsString>) -> Result<i32, Fail> {
-    super::protocol::check_bundle_word(word).map_err(util::usage)?;
+/// What of a bundle a run starts.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Choice {
+    /// Its first command, or with no command its only program.
+    #[default]
+    First,
+    /// Its command of this name.
+    Command(String),
+    /// What a launcher of its names (ADR 1203).
+    Launcher {
+        /// The launcher's ID.
+        id: String,
+        /// The ID of the launcher's task, whose arguments the program gets
+        /// in place of the launcher's.
+        task: Option<String>,
+    },
+}
+
+impl Choice {
+    /// It in words, which [`Choice::from_words`] reads.
+    pub(super) fn words(&self) -> String {
+        match self {
+            Choice::First => "first".into(),
+            Choice::Command(name) => format!("command {name}"),
+            Choice::Launcher { id, task: None } => format!("launcher {id}"),
+            Choice::Launcher { id, task: Some(task) } => format!("launcher {id} {task}"),
+        }
+    }
+
+    pub(super) fn from_words(words: &str) -> Option<Choice> {
+        let words: Vec<&str> = words.split(' ').collect();
+        Some(match words[..] {
+            ["first"] => Choice::First,
+            ["command", name] => Choice::Command(name.into()),
+            ["launcher", id] => Choice::Launcher { id: id.into(), task: None },
+            ["launcher", id, task] => Choice::Launcher { id: id.into(), task: Some(task.into()) },
+            _ => return None,
+        })
+    }
+
+    /// What starts when the app is started again after an update: a task was
+    /// done once, and is not done again.
+    pub(super) fn again(self) -> Choice {
+        match self {
+            Choice::Launcher { id, .. } => Choice::Launcher { id, task: None },
+            same => same,
+        }
+    }
+}
+
+/// The options that say which of a bundle's programs runs, as they are read.
+#[derive(Default)]
+pub(super) struct ChoiceOptions {
+    command: Option<String>,
+    launcher: Option<String>,
+    task: Option<String>,
+}
+
+impl ChoiceOptions {
+    /// Takes the value of the option `name` from `args`, if it is one of
+    /// these and was not given before. Returns whether it is.
+    pub(super) fn takes(&mut self, name: &str, args: &mut Args) -> Result<bool, Fail> {
+        let option = match name {
+            "command" => &mut self.command,
+            "launcher" => &mut self.launcher,
+            "task" => &mut self.task,
+            _ => return Ok(false),
+        };
+        if option.is_some() {
+            return Ok(false);
+        }
+        *option = Some(args.text()?);
+        Ok(true)
+    }
+
+    pub(super) fn choice(self) -> Result<Choice, Fail> {
+        match (self.command, self.launcher, self.task) {
+            (None, None, None) => Ok(Choice::First),
+            (Some(name), None, None) => Ok(Choice::Command(name)),
+            (None, Some(id), task) => Ok(Choice::Launcher { id, task }),
+            (_, None, Some(_)) => Err(usage("--task names a task of --launcher's".into())),
+            (Some(_), Some(_), _) => {
+                Err(usage("--command and --launcher each say what runs: give one".into()))
+            }
+        }
+    }
+}
+
+/// `bundle run [--command NAME | --launcher ID [--task ID]] WORD
+/// [ARGUMENT...]`: WORD is the bundle's ID, its folder's name, or one of its
+/// commands, which runs unless `choice` names what does (ADR 0931).
+pub fn run(word: &str, choice: Choice, args: Vec<OsString>) -> Result<i32, Fail> {
+    super::protocol::check_bundle_word(word).map_err(usage)?;
     match locate(&Find::Id(word.into()))? {
         Target::Bundle(found, said) => {
             let named = word == found.id || word == found.folder || word == found.name;
-            let command = command.or((!named).then_some(word));
-            start(&found, &said, command, args)
+            let choice = match choice {
+                Choice::First if !named => Choice::Command(word.into()),
+                choice => choice,
+            };
+            start(&found, &said, choice, args)
         }
-        Target::AddOn(add_on) if command.is_none() => run_add_on(&add_on, word, args),
+        Target::AddOn(add_on) if choice == Choice::First => run_add_on(&add_on, word, args),
         Target::AddOn(_) => Err(fail(format!(
-            "{word} is an add-on's command, which runs only as itself: leave out --command"
+            "{word} is an add-on's command, which runs only as itself: leave out --command and \
+             --launcher"
         ))),
     }
 }
@@ -188,7 +281,7 @@ pub fn command(name: &str, args: Vec<OsString>) -> i32 {
         .map_err(fail)
         .and_then(|()| locate(&Find::Command(name.into())))
         .and_then(|target| match target {
-            Target::Bundle(found, said) => start(&found, &said, Some(name), args),
+            Target::Bundle(found, said) => start(&found, &said, Choice::Command(name.into()), args),
             Target::AddOn(add_on) => run_add_on(&add_on, name, args),
         });
     match result {
@@ -603,25 +696,44 @@ pub struct Chosen {
     pub runs_with: RunsWith,
     /// The name it is run by: its command's, or its own.
     pub arg0: String,
+    /// The arguments a launcher gives it, before those of who runs it.
+    pub arguments: Vec<OsString>,
 }
 
-/// The program `command` runs: that command's; or with none, the
-/// bundle's first command's, or its only program.
-pub fn choose(manifest: &Manifest, command: Option<&str>) -> Result<Chosen, String> {
+/// The program that `choice` of the bundle of `manifest` runs. What a
+/// launcher names runs in the sandbox, whatever a command runs the same
+/// program with: no person typed it.
+pub fn choose(manifest: &Manifest, choice: &Choice) -> Result<Chosen, String> {
     let id = &manifest.id;
-    let (arg0, program, runs_with) = match command {
-        Some(name) => {
+    let mut arguments = Vec::new();
+    let (arg0, program, runs_with) = match choice {
+        Choice::Command(name) => {
             // A line's command runs as NAME-LINE too (ADR 0387).
             let lined = || {
                 let line = manifest.line.as_ref()?;
                 let base = name.strip_suffix(line.0.as_str())?.strip_suffix('-')?;
                 manifest.commands.iter().find(|c| c.name == *base)
             };
-            let found = manifest.commands.iter().find(|c| c.name == *name).or_else(lined);
+            let found = manifest.commands.iter().find(|c| c.name == **name).or_else(lined);
             let c = found.ok_or_else(|| format!("{id} adds no command {name}"))?;
             (c.name.to_string(), c.program.to_string(), c.runs_with)
         }
-        None => match manifest.commands.first() {
+        Choice::Launcher { id: launcher, task } => {
+            let launchers = manifest.launchers();
+            let found = launchers.into_iter().find(|l| l.id.0 == *launcher);
+            let mut found = found.ok_or_else(|| format!("{id} has no launcher {launcher}"))?;
+            let its = match task {
+                Some(task) => {
+                    let of_task = found.tasks.into_iter().find(|t| t.id.0 == *task);
+                    let none = || format!("the launcher {launcher} of {id} has no task {task}");
+                    of_task.ok_or_else(none)?.arguments
+                }
+                None => std::mem::take(&mut found.arguments),
+            };
+            arguments.extend(its.into_iter().map(|argument| OsString::from(argument.0)));
+            (found.program.clone(), found.program, RunsWith::Sandbox)
+        }
+        Choice::First => match manifest.commands.first() {
             Some(c) => (c.name.to_string(), c.program.to_string(), c.runs_with),
             None if manifest.programs.len() == 1 => {
                 let (name, _) = manifest.programs.iter().next().expect("one program");
@@ -636,7 +748,7 @@ pub fn choose(manifest: &Manifest, command: Option<&str>) -> Result<Chosen, Stri
         .path
         .get(&ARCH)
         .ok_or_else(|| format!("{id} has no {program} for {} computers", ARCH.word()))?;
-    Ok(Chosen { program, path: path.0.clone(), runs_with, arg0 })
+    Ok(Chosen { program, path: path.0.clone(), runs_with, arg0, arguments })
 }
 
 /// What a sandboxed program is given of the permissions its bundle asks
@@ -885,7 +997,7 @@ pub fn system_program(id: &str, name: &str) -> Result<SystemProgram, String> {
         Target::AddOn(_) => return Err("bundled answered out of turn".into()),
     };
     let sealed = open_sealed(&found)?;
-    let chosen = choose(&sealed.manifest, Some(name))?;
+    let chosen = choose(&sealed.manifest, &Choice::Command(name.into()))?;
     if chosen.runs_with != RunsWith::YourAccess {
         return Err(format!("{name} of {id} runs in its sandbox, which only a person's run makes"));
     }
@@ -1112,7 +1224,7 @@ pub(super) enum Ended {
     ToStartAgain,
 }
 
-/// Runs what `command` names of the bundle `found` names, with `args`,
+/// Runs what `choice` names of the bundle `found` names, with `args`,
 /// given what the person allows of what `said` says, as this program does it
 /// or through authd: its exit status. An app that was updated while it ran
 /// asks to start again. Its sandbox holds the version it ran as, so the new
@@ -1120,15 +1232,11 @@ pub(super) enum Ended {
 /// with the options of `args`: the windows that showed the files and links in
 /// `args` open again by themselves. The runner of an app that authd started
 /// does the same (`started::main`).
-fn start(
-    found: &Found,
-    said: &[Grant],
-    command: Option<&str>,
-    args: Vec<OsString>,
-) -> Result<i32, Fail> {
+fn start(found: &Found, said: &[Grant], choice: Choice, args: Vec<OsString>) -> Result<i32, Fail> {
     let options: Vec<OsString> = options(&args);
     let mut caller = caller_environment();
-    let mut ended = start_once(found, said, command, args, &caller)?;
+    let mut ended = start_once(found, said, &choice, args, &caller)?;
+    let again = choice.again();
     caller.retain(|(name, _)| name != ACTIVATION_TOKEN);
     loop {
         match ended {
@@ -1137,7 +1245,7 @@ fn start(
                 let Target::Bundle(now, said) = locate(&Find::Id(found.id.clone()))? else {
                     return Err(fail("bundled answered out of turn".into()));
                 };
-                ended = start_once(&now, &said, command, options.clone(), &caller)?;
+                ended = start_once(&now, &said, &again, options.clone(), &caller)?;
             }
         }
     }
@@ -1155,19 +1263,19 @@ pub(super) fn options(args: &[OsString]) -> Vec<OsString> {
 fn start_once(
     found: &Found,
     said: &[Grant],
-    command: Option<&str>,
+    choice: &Choice,
     args: Vec<OsString>,
     caller: &[(String, String)],
 ) -> Result<Ended, Fail> {
     let sealed = open_sealed(found).map_err(fail)?;
-    let chosen = choose(&sealed.manifest, command).map_err(fail)?;
+    let chosen = choose(&sealed.manifest, choice).map_err(fail)?;
     if chosen.runs_with != RunsWith::YourAccess && started_by_authd(sysapi::process::uid()) {
-        return started::ask(found, command, args, caller).map(Ended::With);
+        return started::ask(found, choice, args, caller).map(Ended::With);
     }
-    start_chosen(found, said, (&sealed, &chosen), args, By::itself(caller.to_vec()))
+    start_chosen(found, said, (&sealed, &chosen), &args, By::itself(caller.to_vec()))
 }
 
-/// Runs what `command` names of the bundle `found` names, with `args`, in
+/// Runs what `choice` names of the bundle `found` names, with `args`, in
 /// its sandbox, as `by` says: a runner's.
 ///
 /// # Errors
@@ -1177,30 +1285,32 @@ fn start_once(
 pub(super) fn start_here(
     found: &Found,
     said: &[Grant],
-    command: Option<&str>,
-    args: Vec<OsString>,
+    choice: &Choice,
+    args: &[OsString],
     mut by: By<'_>,
 ) -> Result<Ended, Fail> {
     let sealed = open_sealed(found).map_err(fail)?;
-    let chosen = choose(&sealed.manifest, command).map_err(fail)?;
+    let chosen = choose(&sealed.manifest, choice).map_err(fail)?;
     if chosen.runs_with == RunsWith::YourAccess {
         return Err(fail(format!("{} runs with your access, not as an app", chosen.arg0)));
     }
-    by.ask_of_arguments(&sealed.manifest, &chosen.arg0, &args).map_err(fail)?;
+    by.ask_of_arguments(&sealed.manifest, &chosen.arg0, args).map_err(fail)?;
     start_chosen(found, said, (&sealed, &chosen), args, by)
 }
 
 /// Runs the program `chosen` of `sealed`, the bundle `found` names, with
-/// `args`, given what the person allows of what `said` says.
+/// its launcher's arguments and `args`, given what the person allows of
+/// what `said` says.
 fn start_chosen(
     found: &Found,
     said: &[Grant],
     (sealed, chosen): (&Sealed, &Chosen),
-    args: Vec<OsString>,
+    args: &[OsString],
     mut by: By<'_>,
 ) -> Result<Ended, Fail> {
     let program = open_program(sealed, &chosen.path).map_err(fail)?;
     let path = format!("{}/{}", sealed.path, chosen.path);
+    let args = [&chosen.arguments[..], args].concat();
     if sealed.manifest.runtime == Runtime::Linux {
         let linux = Linux {
             found,
@@ -2031,7 +2141,7 @@ mod tests {
     #[test]
     fn the_command_chooses_the_program() {
         let m = manifest("", "{}");
-        let chosen = choose(&m, None).unwrap();
+        let chosen = choose(&m, &Choice::First).unwrap();
         assert_eq!(
             chosen,
             Chosen {
@@ -2039,10 +2149,56 @@ mod tests {
                 path: "bin/notes".into(),
                 runs_with: RunsWith::Sandbox,
                 arg0: "notes".into(),
+                arguments: Vec::new(),
             }
         );
-        assert_eq!(choose(&m, Some("notes")).unwrap(), chosen);
-        assert_eq!(choose(&m, Some("ls")).unwrap_err(), "org.example.notes adds no command ls");
+        let command = |name: &str| choose(&m, &Choice::Command(name.into()));
+        assert_eq!(command("notes").unwrap(), chosen);
+        assert_eq!(command("ls").unwrap_err(), "org.example.notes adds no command ls");
+    }
+
+    #[test]
+    fn a_launcher_chooses_the_program_with_its_arguments_or_a_task_s() {
+        let launchers = r#""entries": {"launchers": [{
+            "id": "list", "program": "notes", "arguments": ["--list"],
+            "tasks": [{"id": "new", "name": "New note", "arguments": ["--new", "A note"]}]
+        }]},"#;
+        let m = manifest(launchers, "{}");
+        let launcher = |id: &str, task: Option<&str>| {
+            choose(&m, &Choice::Launcher { id: id.into(), task: task.map(str::to_owned) })
+        };
+        let list = launcher("list", None).unwrap();
+        assert_eq!((&*list.program, &*list.arg0), ("notes", "notes"));
+        assert_eq!(list.arguments, ["--list"]);
+        assert_eq!(list.runs_with, RunsWith::Sandbox);
+        assert_eq!(launcher("list", Some("new")).unwrap().arguments, ["--new", "A note"]);
+        let none = launcher("main", None).unwrap_err();
+        assert_eq!(none, "org.example.notes has no launcher main");
+        let none = launcher("list", Some("print")).unwrap_err();
+        assert_eq!(none, "the launcher list of org.example.notes has no task print");
+        // A bundle that shows windows and names no launcher has one made.
+        let made = manifest("", r#"{"display": {"need": "required"}}"#);
+        let main = choose(&made, &Choice::Launcher { id: "main".into(), task: None }).unwrap();
+        assert_eq!((&*main.program, main.arguments.len()), ("notes", 0));
+    }
+
+    #[test]
+    fn a_choice_reads_back_from_its_words_and_does_no_task_twice() {
+        let task = Some("new".to_owned());
+        let choices = [
+            Choice::First,
+            Choice::Command("notes".into()),
+            Choice::Launcher { id: "list".into(), task: None },
+            Choice::Launcher { id: "list".into(), task },
+        ];
+        for choice in &choices {
+            assert_eq!(Choice::from_words(&choice.words()).as_ref(), Some(choice));
+        }
+        for bad in ["", "command", "launcher", "launcher a b c", "first notes"] {
+            assert_eq!(Choice::from_words(bad), None, "{bad:?}");
+        }
+        let again = choices.clone().map(Choice::again);
+        assert_eq!((&again[..3], &again[3]), (&choices[..3], &choices[2]));
     }
 
     /// Asks nobody: a test that asks fails.

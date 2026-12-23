@@ -39,6 +39,7 @@ mod chooser;
 mod clock;
 mod connection;
 mod deferred;
+mod desktop;
 mod dock;
 mod drag;
 mod effects;
@@ -105,7 +106,6 @@ use dukui_render::scene::Scene;
 use dukui_render::tiles::PixelRect;
 
 use self::guard::{By, Guard};
-use crate::access::Politeness;
 use crate::app;
 #[cfg(feature = "testing")]
 use crate::chain::DialogKind;
@@ -139,11 +139,14 @@ use sizes::Sizes;
 
 #[cfg(test)]
 pub(crate) use deferred::REBUILDS;
+pub(crate) use desktop::MakePanel;
 #[cfg(feature = "testing")]
 pub(crate) use drag::START as DRAG_START;
 #[cfg(feature = "testing")]
 pub(crate) use input::LONG_PRESS;
 pub(crate) use notices::Answer as NoticeAnswer;
+#[cfg(any(test, feature = "shell"))]
+pub(crate) use opening::MadeWindow;
 pub(crate) use opening::{Opens, OwnWindow, OwnWindows};
 
 /// What every window of an app shares: the connection to the window
@@ -213,6 +216,8 @@ pub(crate) struct AppHost<P: Platform> {
     /// The windows the app described in `main`, which its own commands
     /// open.
     own: Option<OwnWindows>,
+    /// What the desktop has beside other apps, for desktopd(8).
+    desktop: Option<desktop::Desktop>,
     /// What it keeps to save its windows.
     saving: saving::Saving,
     /// While there is no window server: since when, and when to look for
@@ -243,6 +248,10 @@ pub(crate) struct AppHost<P: Platform> {
     /// The window a test drives: the first open until it names another.
     #[cfg(feature = "testing")]
     selected: Option<PublicId>,
+    /// The animation clock of a test's first window. Those after it have
+    /// that window's.
+    #[cfg(feature = "testing")]
+    motion_clock: Option<u64>,
     /// The windows that closed, the last closed last, which a test still
     /// reads.
     #[cfg(feature = "testing")]
@@ -265,6 +274,8 @@ pub(crate) struct WindowHost {
     hints: Hints,
     /// The sizes its options ask for.
     sizes: Sizes,
+    /// What it is on its screen, for a panel of the desktop's.
+    panel: Option<desktop::Placed>,
     /// Whether windowd was last asked to show the window full screen.
     full_screen: bool,
     /// Whether it had the keyboard as the last connection ended.
@@ -421,16 +432,24 @@ impl WindowHost {
         (base, spec): (&WindowOptions, &WindowSpec),
     ) -> Result<WindowHost, PlatformError> {
         let started = app.runtime.time();
-        let tree = WindowTree::new(look::env(&app.look, 1.0, &mut app.shared));
+        let mut tree = WindowTree::new(look::env(&app.look, 1.0, &mut app.shared));
+        if spec.panel.is_some() {
+            tree.clear_ground();
+        }
         let sizes = Sizes::of(spec, base.size);
         let text_size = tree.env().text_size;
         let size = sizes.first(text_size, app.platform.screen());
         let title = base.title.clone();
         let hints = windows::hints_of(spec);
+        let panel = spec.panel.as_deref().copied().map(desktop::Placed::opening);
         let id = app.platform.open(&WindowOptions {
             size,
             limits: sizes.limits(text_size),
-            role: owner.map_or(base.role, |(_, parent)| Role::Dialog { parent, modal: false }),
+            role: match (panel, owner) {
+                (Some(panel), _) => Role::Panel(panel.first()),
+                (None, Some((_, parent))) => Role::Dialog { parent, modal: false },
+                (None, None) => base.role,
+            },
             above: spec.keep_above,
             hints,
             ..base.clone()
@@ -450,6 +469,7 @@ impl WindowHost {
             mods: WindowMods::default(),
             hints,
             sizes,
+            panel,
             full_screen,
             had_keyboard: false,
             class: (SizeClass::Regular, Idiom::Desk),
@@ -688,7 +708,9 @@ impl WindowHost {
             Event::Configure { size, state, scale, serial, .. } => {
                 self.configured(app, size, state, scale, serial);
             }
-            Event::Close(_) => {
+            // A panel's screen is gone, whatever its Close command does.
+            Event::Close(_) if self.panel.is_some() => self.close(app),
+            Event::Close(_) | Event::Dismissed { .. } => {
                 app.runtime.arrives_by(Via::Window);
                 self.ask_close(app);
             }
@@ -752,15 +774,15 @@ impl WindowHost {
             | Event::Updated { .. }
             | Event::Power { .. }
             | Event::Sleep
-            | Event::Wake => {}
+            | Event::Wake
+            | Event::Shell(_) => {}
             // The frames' presentation and buffers go to the render
             // thread, which took the presenter.
             Event::Focus { focused: true, .. }
             | Event::Presented { .. }
             | Event::Discarded { .. }
             | Event::Free(_)
-            | Event::Placed { .. }
-            | Event::Dismissed { .. } => {}
+            | Event::Placed { .. } => {}
         }
     }
 
@@ -890,6 +912,15 @@ impl WindowHost {
         self.open_emoji_asks(app);
     }
 
+    /// Has the screen reader say what `cx.announce` was given for the
+    /// window.
+    fn say_announced<P: Platform>(&mut self, app: &mut Common<P>) {
+        for text in app.runtime.take_announcements(self.root) {
+            let words = self.tree.env().text(&text);
+            self.say_for_app(app, words);
+        }
+    }
+
     /// Shows the views the batch rebuilt, if any, with what they ask
     /// of the window.
     fn show_rebuilt<P: Platform>(&mut self, app: &mut Common<P>) {
@@ -909,10 +940,7 @@ impl WindowHost {
                 app.runtime.show_note(self.root, text);
             }
         }
-        for text in app.runtime.take_announcements(self.root) {
-            let words = self.tree.env().text(&text);
-            self.tree.say(words, Politeness::Polite);
-        }
+        self.say_announced(app);
         let by_client = app.client_ran > had;
         let bar_changed = self.take_bar(app);
         if bar_changed && by_client {
@@ -1008,6 +1036,9 @@ impl WindowHost {
         }
         // A row whose renaming began has its field once it is filled.
         self.focus_fields();
+        if self.show_named_menus(app) {
+            relaid |= self.tree.layout(size);
+        }
         // Menus that wait for the window's answer to their standard
         // commands, or for a component's method, get it.
         if self.answer_menus(app) {
@@ -1263,14 +1294,24 @@ impl<P: Platform> AppHost<P> {
         self.windows.iter().filter(|window| window.open).filter_map(|window| window.due).min()
     }
 
-    /// Whether a window of the app is open.
+    /// Whether the app goes on: a window of it is open, or it is the
+    /// desktop.
     pub(crate) fn is_running(&self) -> bool {
-        self.windows.iter().any(|window| window.open)
+        self.is_desktop() || self.windows.iter().any(|window| window.open)
     }
 
     /// The open windows, in the order they opened.
     pub(crate) fn windows(&self) -> &[WindowHost] {
         &self.windows
+    }
+
+    /// Has the elements' motions run on a test's animation clock, which
+    /// reads 0, in the open windows and in those that open from now on.
+    pub(crate) fn start_motion_clock(&mut self) {
+        self.motion_clock = Some(0);
+        for window in &mut self.windows {
+            window.set_motion_clock(0);
+        }
     }
 
     /// Has the test drive the window at `index` among the open windows.

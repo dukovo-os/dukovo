@@ -1,0 +1,5 @@
+launcher	org.dukovo.mosaic/main	me	listed	window	update	1.0.0	Dukovo catalog	icons/mosaic.svg	Mine Mosaic	Clear the board without a guess
+keyword	mines
+task	daily	Today's board
+end
+end

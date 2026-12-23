@@ -1,0 +1,10 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# The terminal, with your shell in it (launchers(5), terminal(1)).
+id = "terminal"
+name = "Terminal"
+summary = "Run commands in a shell"
+program = "/system/commands/terminal"
+icon = "icons/terminal.svg"
+keywords = ["shell", "command", "console"]

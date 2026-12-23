@@ -24,8 +24,8 @@ use std::marker::PhantomData;
 use std::rc::Rc;
 
 use super::{
-    AccessCx, AnyWidget, BuildCx, Constraints, Event, EventCx, Focus, Handled, LayoutCx, PaintCx,
-    UpdateCx,
+    AccessCx, AnyWidget, BuildCx, Constraints, Event, EventCx, Focus, Handled, KeyEvent, LayoutCx,
+    PaintCx, UpdateCx,
 };
 use crate::access::Node;
 use crate::command::{Commands, Route, Uses};
@@ -193,6 +193,14 @@ pub trait Widget<C: Commands>: Send + Sized + 'static {
     /// `cx`. An event it does not handle goes on to its parent.
     fn event(&mut self, cx: &mut EventCx<'_, C>, event: &Event) -> Handled;
 
+    /// Whether [`Widget::event`] is given `key` before the focused widget
+    /// within this one: what moves through a list of results while the
+    /// field above it keeps the focus takes the arrows so. The default is
+    /// not, and a key goes from the focused widget outward.
+    fn wants_first(&self, _key: &KeyEvent) -> bool {
+        false
+    }
+
     /// Writes its node for the screen reader: its role, its name (the
     /// label of its command, `cx.label`), its value and the actions it
     /// takes. There is no default, so a widget without one does not
@@ -276,7 +284,148 @@ impl<C: Commands, W: Widget<C>> AnyWidget for Custom<C, W> {
         self.widget.event(&mut cx.sending(self.route), event)
     }
 
+    fn wants_first(&self, key: &KeyEvent) -> bool {
+        self.widget.wants_first(key)
+    }
+
     fn accessibility(&self, cx: &AccessCx, node: &mut Node) {
         self.widget.accessibility(cx, node);
+    }
+}
+
+// Without the feature, what only a custom widget calls is expected to have
+// no caller.
+#[cfg(all(test, feature = "unstable-widget-api"))]
+mod tests {
+    use super::*;
+    use crate::access::Role;
+    use crate::layout::{Point, Size};
+    use crate::testing::TestApp;
+    use crate::widget::KeyPhase;
+    use crate::{Attributes, Component, Cx, IntoElement, SetsValue, Text, format, text_field};
+    use dukui_platform::{Key, Named};
+
+    #[derive(Clone, Debug, PartialEq)]
+    enum Pick {
+        Typed(String),
+        Arrow(KeyPhase),
+    }
+
+    impl Commands for Pick {
+        fn id(&self) -> &'static str {
+            match self {
+                Pick::Typed(_) => "pick.typed",
+                Pick::Arrow(_) => "pick.arrow",
+            }
+        }
+
+        fn attributes(&self) -> Attributes {
+            Attributes::new()
+        }
+    }
+
+    impl SetsValue<String> for Pick {
+        fn with_value(self, typed: String) -> Pick {
+            Pick::Typed(typed)
+        }
+    }
+
+    /// A field with results under it, which the Down arrow moves through.
+    struct Results;
+
+    #[derive(Default)]
+    struct ResultsWidget {
+        said: String,
+    }
+
+    impl Widget<Pick> for ResultsWidget {
+        type Element = Results;
+
+        fn build(_element: &Results, _cx: &mut BuildCx<'_>) -> Self {
+            ResultsWidget::default()
+        }
+
+        fn update(&mut self, _element: &Results, cx: &mut UpdateCx<'_>) {
+            cx.relayout();
+        }
+
+        fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
+            self.said = cx.words(&format::number(1234.5));
+            let size = cx.layout_child(0, room);
+            cx.place_child(0, Point::new(0.0, 0.0));
+            room.fit(size)
+        }
+
+        fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
+            cx.paint_child(0, painter);
+        }
+
+        fn wants_first(&self, key: &KeyEvent) -> bool {
+            *key.key() == Key::Named(Named::Down)
+        }
+
+        fn event(&mut self, cx: &mut EventCx<'_, Pick>, event: &Event) -> Handled {
+            match event {
+                Event::Key(key) if self.wants_first(key) => {
+                    cx.send(Pick::Arrow(key.phase()));
+                    Handled::Yes
+                }
+                _ => Handled::No,
+            }
+        }
+
+        fn accessibility(&self, _cx: &AccessCx, node: &mut Node) {
+            node.set_role(Role::Group);
+            node.set_name(self.said.clone());
+        }
+    }
+
+    #[derive(Default)]
+    struct Page {
+        typed: String,
+        arrows: Vec<KeyPhase>,
+    }
+
+    impl Component for Page {
+        type Command = Pick;
+
+        fn view(&self) -> Element<Pick> {
+            let field = text_field(&self.typed, Pick::Typed)
+                .accessible_name(Text::verbatim("Search"))
+                .key(0);
+            crate::col![
+                ResultsWidget::element_with(Results, [field]),
+                crate::text(format!("{:?}", self.arrows)),
+            ]
+        }
+
+        fn run(&mut self, command: Pick, _cx: &mut Cx<Page>) {
+            match command {
+                Pick::Typed(typed) => self.typed = typed,
+                Pick::Arrow(phase) => self.arrows.push(phase),
+            }
+        }
+    }
+
+    #[test]
+    fn a_widget_that_wants_a_key_first_takes_it_and_its_release_and_no_other() {
+        let mut app = TestApp::showing(Page::default());
+        app.click(Role::TextField, "Search");
+        app.type_text("ab");
+        app.press("Down");
+        app.expect(Role::Label, "[Down, Up]");
+        // The field has the other arrows: the cursor goes left of "b".
+        app.press("Left");
+        app.type_text("c");
+        assert_eq!(app.find(Role::TextField, "Search").value(), "acb");
+        app.expect(Role::Label, "[Down, Up]");
+    }
+
+    #[test]
+    fn a_widget_reads_a_text_in_the_persons_language_and_again_when_it_changes() {
+        let mut app = TestApp::showing(Page::default());
+        app.expect(Role::Group, "1,234.5");
+        app.set_languages(&["de-DE"], "");
+        app.expect(Role::Group, "1.234,5");
     }
 }

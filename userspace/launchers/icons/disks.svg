@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+-->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="48" height="48">
+<ellipse cx="24" cy="12" rx="17" ry="6.5" fill="#C9D2DC" stroke="#7C8896"/>
+<path d="M7 12v24c0 3.6 7.6 6.5 17 6.5s17-2.9 17-6.5V12c0 3.6-7.6 6.5-17 6.5S7 15.600 7 12z" fill="#9AA6B3" stroke="#66717D"/>
+<path d="M7 24c0 3.600 7.600 6.500 17 6.500s17-2.900 17-6.500" fill="none" stroke="#66717D"/>
+<circle cx="33" cy="35" r="2.2" fill="#7CF08A"/>
+</svg>

@@ -7,6 +7,8 @@
 //! (manifest.json(5)). It is here, the lower of the two crates, so that
 //! there is one rule.
 
+use alloc::string::String;
+
 /// The character that has the pictograph before it drawn in color.
 const IN_COLOR: char = '\u{fe0f}';
 /// The same, drawn as a letter is.
@@ -56,6 +58,31 @@ pub fn shown_as_is(character: char) -> bool {
             | 0xE0000..=0xE0FFF
     );
     !character.is_control() && !unseen
+}
+
+/// Whether `text` holds a character that a person would not see in it where
+/// it stands: a control character, a line's end among them, one that turns
+/// the direction of the text, one of no width, a variation selector or a
+/// tag.
+#[must_use]
+pub fn hides_characters(text: &str) -> bool {
+    hidden(text).next().is_some()
+}
+
+/// `text` without the characters that a person would not see in it.
+#[must_use]
+pub fn seen(text: &str) -> String {
+    let mut hidden = hidden(text).peekable();
+    let seen = text.char_indices().filter(|(at, _)| hidden.next_if_eq(at).is_none());
+    seen.map(|(_, c)| c).collect()
+}
+
+/// Where in `text` the characters are that a person would not see in it.
+fn hidden(text: &str) -> impl Iterator<Item = usize> + '_ {
+    let hides = |&(at, c): &(usize, char)| {
+        !shown_as_is(c) && !has_use(&text[..at], c, &text[at + c.len_utf8()..])
+    };
+    text.char_indices().filter(hides).map(|(at, _)| at)
 }
 
 /// Whether `character`, which has no picture of its own, does between

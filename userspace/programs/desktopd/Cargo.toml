@@ -1,0 +1,49 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+[package]
+name = "desktopd"
+description = "Dukovo's desktop: the taskbar, the Super menu, their menus and dialogs, and the picture behind the windows (desktopd(8))"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The line sessiond answers with, which is authd's.
+accounts = { path = "../accounts" }
+# The volume and mute, as audio.toml(5) keeps them.
+audio = { path = "../audio" }
+# The panels, their widgets and the glass they are drawn on.
+dukui = { path = "../dukui/dukui", features = ["shell", "unstable-widget-api"] }
+# Pictures' files, decoded as DukUI's programs decode them.
+dukui-render = { path = "../dukui/dukui-render" }
+# Case folding, decomposition and the person's language's order, the same
+# crates and data that DukUI's collation uses.
+icu_casemap = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
+icu_collator = { version = "2.4.1", default-features = false, features = ["compiled_data"] }
+icu_locale_core = { version = "2.4.0", default-features = false, features = ["alloc"] }
+icu_normalizer = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
+icu_properties = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
+# Opening a file a person names without waiting for one that is a pipe.
+libc = "0.2.191"
+# bundled(8)'s lists and the system's own launchers.
+launchers = { path = "../launchers" }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.140"
+# The wallpaper's settings (desktop.json(5)).
+settings-file = { path = "../settings-file" }
+# The batteries and the words said of them.
+supplies = { path = "../supplies" }
+# The descriptor of an icon, which comes over bundled's socket.
+sysapi = { path = "../sysapi" }
+# The window server's list of the windows and how a program is started.
+window-protocols = { path = "../window-protocols" }
+
+[dev-dependencies]
+# Apps driven without a window server, with golden pictures of the panels.
+dukui = { path = "../dukui/dukui", features = ["shell", "testing", "unstable-widget-api"] }
+
+[lints]
+workspace = true

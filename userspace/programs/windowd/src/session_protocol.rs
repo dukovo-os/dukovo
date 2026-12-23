@@ -44,15 +44,19 @@ use std::ffi::CString;
 use std::os::fd::{OwnedFd, RawFd};
 use std::sync::Arc;
 
-use display::screen_link::{Behind, Opens, Says, Verdict, WITHIN_MOST_MS, WORDS_MAX, is_id};
+use display::screen_link::{
+    Behind, Launches, Opens, Says, Verdict, WITHIN_MOST_MS, WORDS_MAX, is_id,
+};
 use smithay::reexports::wayland_server::backend::protocol::{Argument, Message};
 use smithay::reexports::wayland_server::backend::{ClientId, Handle, ObjectData, ObjectId};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::{DisplayHandle, Resource};
 use window_protocols::session::object as session;
+use window_protocols::shell::How;
 
 use crate::clients::{Kind, Peer};
 use crate::shell::Shell;
+use crate::shell_protocol::launch::Start;
 
 /// How long a sign-out that nothing forces waits for the programs to
 /// say they are done and to close their windows, in nanoseconds.
@@ -316,6 +320,21 @@ impl Sessions {
         })
     }
 
+    /// Has what desktopd asked for with `start` started. Returns the number
+    /// sessiond answers with.
+    pub fn launch(&mut self, start: &Start) -> u32 {
+        let how = match start.how {
+            How::Administrator => Launches::Administrator,
+            How::Person if start.terminal => Launches::InTerminal,
+            How::Person if start.by_person => Launches::InFront,
+            How::Person => Launches::Behind,
+        };
+        let serial = self.next_number();
+        let (launcher, task) = (start.launcher.clone(), start.task.clone());
+        self.says.push(Says::Launch { serial, launcher, task, how });
+        serial
+    }
+
     /// Asks what the account's managers allow AI clients, or, with its
     /// name, the client `client`. Returns the number sessiond answers
     /// with.
@@ -433,6 +452,7 @@ impl Sessions {
             app: window.app.clone(),
             title: window.title.clone(),
         };
+        self.says.push(Says::SignOutHeld);
         Some(Step::Sheet(held.iter().chain(&others).map(listed).collect()))
     }
 
@@ -929,7 +949,7 @@ mod tests {
         };
         assert_eq!(listed.len(), 1);
         assert_eq!((&listed[0].surface, listed[0].title.as_str()), (&draft, "Letter"));
-        assert!(rig.sessions.take_says().is_empty());
+        assert_eq!(rig.sessions.take_says(), [Says::SignOutHeld]);
         // Sign out anyway lets the session end, and tells no program.
         rig.sessions.sign_out_anyway();
         assert_eq!(rig.sessions.take_says(), [Says::SignOutReady]);

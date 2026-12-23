@@ -12,7 +12,7 @@ keys; the console is back when the desktop's program ends. You snap
 windows side by side, sort them into several desktops, say where your
 monitors stand, and choose how it all looks. The full references are
 desktop(1), windowd(1), windowd.json(5), windowd-theme(5),
-windowd-pointers(5), consoled(8),
+windowd-pointers(5), desktopd(8), desktop.json(5), launchers(5), consoled(8),
 inputd(8), prompt.toml(5), ADRs 0712 to 0729, for apps, elevated
 windows and the clipboard ADRs 0840 to 0844, for notifications,
 passwords, restarts and the desktop at sign-in ADRs 0845 to 0850, and
@@ -159,7 +159,8 @@ These keys belong to the desktop, and no program in it reads them:
 | Keys | What they do |
 | --- | --- |
 | Alt+Tab, Alt+Shift+Tab | Show the list of windows, the one you last worked in first, and step forwards or backwards through it while Alt is held. Let go of Alt for the window chosen; a minimized one comes back. |
-| Super | Tapped by itself, shows the list of windows to stay. Choose with the arrow keys and Enter; Esc puts it away. |
+| Super | Tapped by itself, opens the Super menu in a graphical session. In a desktop started with `desktop`, shows the list of windows to stay: choose with the arrow keys and Enter; Esc puts it away. |
+| Super+S, Super+X, Super+1 to 9 | With the taskbar, open the Super menu and the Super button's menu, and press the taskbar's buttons (desktop(1), KEYS). |
 | Alt+F4 | Asks the window you work in to close. |
 | Alt+Space | Shows that window's menu. |
 | Super with an arrow | Snaps the window to a half or a quarter of its screen ([Side by side](#side-by-side)). A window that is not snapped is maximized by Super+Up and minimized by Super+Down; a maximized or a full-screen one is as it was at Super+Down. |
@@ -211,8 +212,8 @@ keys that repeat more slowly:
 }
 ```
 
-A running desktop reads the files again when you tell it to, with
-`pkill -USR1 desktop`. A mistake in a file never keeps the desktop from
+A running desktop follows the files: what you save holds a moment
+later. A mistake in a file never keeps the desktop from
 starting: it says which key is wrong and goes on with the rest.
 windowd.json(5) lists every key.
 
@@ -279,10 +280,31 @@ ground = "#E6DCE6"
 }
 ```
 
-Tell the desktop to read the files again (`pkill -USR1 desktop`) and
-every window is drawn the new way at once. A mistake in a theme is
+Every window is drawn the new way as soon as you save the settings.
+When you change the theme's own file later, tell the desktop to read it
+again with `pkill -USR1 desktop`. A mistake in a theme is
 said by the file and the key, and that key stays as the built-in theme
 has it. windowd-theme(5) lists every key.
+
+## The time and the date
+
+Clocks, dates and calendars follow the country of the machine's time
+zone: 9:41 PM and a week from Sunday in Chicago, 21:41 and a week from
+Monday in Berlin. A machine on UTC shows 21:41, a week from Monday and
+2026-12-09. `timedatectl set-timezone America/Chicago` sets the zone.
+
+Where you are used to something else, say so in `~/.config/windowd.json`,
+each key by itself:
+
+```
+{
+  "region": { "hours": "24", "date": "day-first", "first_day": "monday" }
+}
+```
+
+`formats` in the same group takes a whole locale, such as `"en-GB"`. The
+programs that are open show the change at once. windowd.json(5) has the
+rest under TIME AND DATES.
 
 ## Colors and the magnifier
 
@@ -407,8 +429,8 @@ gestures off:
 
 `speed` and `scroll_speed` go from -1 to 1. `tap` and `tap_drag_lock`
 are true or false, and `palm` is `"off"`, `"normal"` or `"strict"`.
-Tell a running desktop with `pkill -USR1 desktop`. windowd.json(5) lists
-every key, and windowd(1) says what each gesture does.
+windowd.json(5) lists every key, and windowd(1) says what each gesture
+does.
 
 ## Screens
 

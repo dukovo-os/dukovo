@@ -21,6 +21,8 @@ use wayland_client::{Connection, Dispatch, Proxy, QueueHandle};
 use wayland_protocols::xdg::shell::client::{xdg_popup, xdg_positioner, xdg_surface};
 
 use super::Told;
+use super::access::not_sent;
+use super::present::Configures;
 use super::window::{Shell, refused, signed};
 use crate::{Area, Edge, Event, Placement, PlatformError, Size, WindowId, WindowState};
 
@@ -118,8 +120,15 @@ impl Told {
             return Err(refused("a popup that grabs is placed against one that does not"));
         }
         let positioner = self.positioner(placement, handle)?;
-        let popup = role.get_popup(Some(&parent.role), &positioner, handle, id);
+        let xdg_parent = match &parent.role {
+            Configures::Xdg(role) => Some(role),
+            Configures::Panel(_) => None,
+        };
+        let popup = role.get_popup(xdg_parent, &positioner, handle, id);
         positioner.destroy();
+        if let Some(panel) = parent.panel() {
+            panel.get_popup(&popup.id()).map_err(not_sent)?;
+        }
         match (grab, self.seat.as_ref(), self.pressed) {
             (true, Some(seat), Some(serial)) => popup.grab(seat, serial),
             (true, ..) => {}

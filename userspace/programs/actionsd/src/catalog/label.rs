@@ -14,7 +14,8 @@ use std::fmt;
 use fluent_bundle::{FluentBundle, FluentResource};
 use fluent_langneg::{NegotiationStrategy, negotiate_languages};
 use manifest::bundle::Manifest;
-use manifest::bundle::actions::{STANDARD_LABEL, hides_characters};
+use manifest::bundle::actions::STANDARD_LABEL;
+use manifest::unseen::hides_characters;
 pub(super) use unic_langid::LanguageIdentifier as Language;
 
 use super::find::folded;

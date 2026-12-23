@@ -1,0 +1,384 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+use std::collections::BTreeMap;
+
+use launchers::{Launcher, System};
+
+use super::*;
+use crate::search::Index;
+
+const NOW: u64 = 1_800_000_000;
+
+fn launcher(id: &str, name: &str) -> Launcher {
+    Launcher { id: id.into(), name: name.into(), listed: true, ..Launcher::default() }
+}
+
+/// `help`, and bundles' apps of these names, each with the ID `NAME/x` in
+/// lower case.
+fn apps(names: &[&str]) -> Apps {
+    apps_in("en", names)
+}
+
+/// As [`apps`], in the order of `language`.
+fn apps_in(language: &str, names: &[&str]) -> Apps {
+    let help = System {
+        launcher: launcher("help", "Help"),
+        program: "/system/commands/man".into(),
+        arguments: vec![],
+        task_arguments: BTreeMap::new(),
+    };
+    let bundles: Vec<Launcher> =
+        names.iter().enumerate().map(|(at, name)| launcher(&format!("b{at}/x"), name)).collect();
+    Apps::join(&bundles, &[help], &Language::new(language))
+}
+
+fn settings(pinned: &[&str]) -> Settings {
+    Settings {
+        pinned: pinned.iter().map(|&id| id.to_owned()).collect(),
+        show_pinned: true,
+        show_recent: true,
+        show_all: true,
+        power_button: settings_file::desktop::PowerButton::ShutDown,
+    }
+}
+
+fn usage() -> Usage {
+    Usage::load(crate::scratch::folder("menu").join("usage.json")).0
+}
+
+fn made(apps: &Apps, usage: &Usage, settings: &Settings, language: &str) -> Model {
+    let person = Person { name: "Ana".into(), picture: None };
+    let language = Language::new(language);
+    model(&Inputs {
+        apps,
+        usage,
+        settings,
+        person: &person,
+        language: &language,
+        administrator: true,
+        now: NOW,
+    })
+}
+
+/// Seven pins in a row of five and one of two, two recent apps and "All
+/// apps".
+fn menu(width: u32) -> Menu {
+    let apps = apps(&["A", "B", "C", "D", "E", "F", "G"]);
+    let mut usage = usage();
+    usage.opened("b0/x", "", NOW);
+    usage.opened("b1/x", "", NOW);
+    let pins = ["b0/x", "b1/x", "b2/x", "b3/x", "b4/x", "b5/x", "b6/x"];
+    Menu::open(made(&apps, &usage, &settings(&pins), "en"), size(width, 1040))
+}
+
+fn app(id: &str) -> Item {
+    Item::App(id.into())
+}
+
+fn recent(id: &str) -> Item {
+    Item::Recent(id.into())
+}
+
+#[test]
+fn the_menu_shows_the_person_the_places_that_open_and_what_is_pinned_and_recent() {
+    let shown = menu(1920);
+    let model = shown.model();
+    assert_eq!((model.person.name.as_str(), model.places.clone()), ("Ana", vec![Place::Help]));
+    assert_eq!(model.pinned.as_ref().unwrap().len(), 7);
+    let recent: Vec<&str> = model.recent.as_ref().unwrap().iter().map(|t| t.app.as_str()).collect();
+    assert_eq!(recent, ["b1/x", "b0/x"]);
+    assert_eq!(model.power, Some(Ask::ShutDown));
+    let none = made(&Apps::default(), &usage(), &settings(&["gone/x"]), "en");
+    assert_eq!((none.places, none.pinned, none.recent), (vec![], Some(vec![]), Some(vec![])));
+}
+
+#[test]
+fn all_apps_go_under_their_folded_first_letter_and_digits_under_a_sign() {
+    for (language, names, sections) in [
+        ("en", &["7-Zip", "éclair", "Edit", "!x"][..], "#:!x,7-Zip E:éclair,Edit H:Help"),
+        ("sv", &["Öl", "Orm", "Zoo"][..], "H:Help O:Orm,Öl Z:Zoo"),
+        ("tr", &["ip", "Ip"][..], "H:Help I:Ip İ:ip"),
+        ("ru", &["Яндекс"][..], "Я:Яндекс H:Help"),
+    ] {
+        let model = made(&apps_in(language, names), &usage(), &settings(&[]), language);
+        let got: Vec<String> = model
+            .all
+            .iter()
+            .map(|s| {
+                let names: Vec<&str> = s.apps.iter().map(|t| t.name.as_str()).collect();
+                format!("{}:{}", s.letter, names.join(","))
+            })
+            .collect();
+        assert_eq!(got.join(" "), sections, "{language}");
+    }
+}
+
+#[test]
+fn an_app_that_came_is_marked_new() {
+    let mut usage = usage();
+    usage.list(["help"], NOW);
+    usage.list(["help", "b0/x"], NOW);
+    let model = made(&apps(&["A"]), &usage, &settings(&[]), "en");
+    let new: Vec<bool> = model.all.iter().flat_map(|s| &s.apps).map(|t| t.new).collect();
+    assert_eq!(new, [true, false]);
+}
+
+#[test]
+fn a_hidden_part_leaves_no_space_and_with_both_hidden_the_panel_is_the_app_list() {
+    for (pinned, recent, all, rows) in [
+        (true, true, true, 3),
+        (false, true, true, 2),
+        (true, false, false, 1),
+        (false, false, true, 1),
+        (false, false, false, 1),
+    ] {
+        let mut settings = settings(&["b0/x"]);
+        (settings.show_pinned, settings.show_recent, settings.show_all) = (pinned, recent, all);
+        let apps = apps(&["A"]);
+        let mut usage = usage();
+        usage.opened("b0/x", "", NOW);
+        let shown = Menu::open(made(&apps, &usage, &settings, "en"), size(1920, 1040));
+        let panel = shown.rows(Area::Panel);
+        // With both hidden, one row per letter: "A" and "H".
+        let want = if !pinned && !recent { 2 } else { rows };
+        assert_eq!(panel.len(), want, "{pinned} {recent} {all}");
+    }
+}
+
+#[test]
+fn the_menu_is_whole_narrow_or_low_and_never_larger_than_the_work_area() {
+    for (area, width, height, narrow, columns, list_columns, large) in [
+        ((1920, 1040), 718, 478, false, 5, 2, true),
+        ((734, 500), 718, 478, false, 5, 2, true),
+        ((733, 500), 718, 478, true, 5, 2, true),
+        ((734, 499), 718, 487, false, 5, 2, true),
+        ((640, 440), 628, 428, true, 5, 2, true),
+        // Words twice as large on the smallest screen.
+        ((320, 220), 308, 208, true, 2, 1, false),
+        ((0, 0), 0, 0, true, 1, 1, false),
+    ] {
+        let want = Size { width, height, narrow, columns, list_columns, large };
+        assert_eq!(size(area.0, area.1), want, "{area:?}");
+    }
+}
+
+#[test]
+fn the_places_are_a_column_or_in_a_narrow_menu_a_row() {
+    let leave = vec![Item::Lock, Item::Power, Item::PowerMenu];
+    let help = Item::Place(Place::Help);
+    assert_eq!(
+        menu(1920).rows(Area::Places),
+        [vec![Item::Name], vec![help.clone()], leave.clone()]
+    );
+    assert_eq!(menu(640).rows(Area::Places), [vec![Item::Name, help], leave]);
+}
+
+#[test]
+fn keys_move_the_chosen_item_keeping_to_its_column() {
+    use Key::{Down, End, Home, Left, PageDown, PageUp, Right, ShiftTab, Tab, Up};
+    let mut shown = menu(1920);
+    // The panel's rows: the button, five pins, two pins, two recent.
+    let cases: [(Key, Area, Option<Item>); 20] = [
+        (Down, Area::Panel, Some(Item::AllApps)),
+        (Down, Area::Panel, Some(app("b0/x"))),
+        (Right, Area::Panel, Some(app("b1/x"))),
+        (Right, Area::Panel, Some(app("b2/x"))),
+        (Right, Area::Panel, Some(app("b3/x"))),
+        (Down, Area::Panel, Some(app("b6/x"))),
+        (Down, Area::Panel, Some(recent("b0/x"))),
+        (Up, Area::Panel, Some(app("b6/x"))),
+        (Up, Area::Panel, Some(app("b3/x"))),
+        (End, Area::Panel, Some(recent("b0/x"))),
+        (Home, Area::Panel, Some(Item::AllApps)),
+        (PageDown, Area::Panel, Some(recent("b1/x"))),
+        (PageUp, Area::Panel, Some(Item::AllApps)),
+        (Left, Area::Panel, Some(Item::AllApps)),
+        (Up, Area::Field, None),
+        (Tab, Area::Panel, Some(Item::AllApps)),
+        (Tab, Area::Places, Some(Item::Name)),
+        (Down, Area::Places, Some(Item::Place(Place::Help))),
+        (Tab, Area::Field, None),
+        (ShiftTab, Area::Places, Some(Item::Name)),
+    ];
+    for (step, (key, area, chosen)) in cases.into_iter().enumerate() {
+        assert_eq!(shown.key(key), Outcome::Moved, "step {step}");
+        assert_eq!((shown.area(), shown.chosen()), (area, chosen), "step {step} {key:?}");
+    }
+}
+
+#[test]
+fn keys_that_edit_text_are_the_fields() {
+    let mut shown = menu(1920);
+    for key in [Key::Left, Key::Right, Key::Home, Key::End, Key::Up, Key::Enter] {
+        assert_eq!(shown.key(key), Outcome::Pass, "{key:?}");
+    }
+}
+
+fn open_of(app: &str, how: How) -> Outcome {
+    Outcome::Open { app: app.into(), task: None, how }
+}
+
+#[test]
+fn enter_and_ctrl_enter_open_and_with_shift_as_administrator() {
+    let cases = [
+        (Key::Enter, open_of("b0/x", How::Person)),
+        (Key::CtrlEnter, open_of("b0/x", How::Person)),
+        // A bundle's app does not run as the administrator.
+        (Key::CtrlShiftEnter, Outcome::Moved),
+    ];
+    for (key, want) in cases {
+        let mut shown = menu(1920);
+        shown.key(Key::Down);
+        shown.key(Key::Down);
+        assert_eq!(shown.key(key), want);
+    }
+}
+
+#[test]
+fn a_systems_app_opens_as_administrator() {
+    let mut shown = menu(1920);
+    let got = shown.activate(&Item::Place(Place::Help), Key::CtrlShiftEnter);
+    assert_eq!(got, open_of("help", How::Administrator));
+}
+
+#[test]
+fn each_item_of_the_places_does_its_own() {
+    let mut shown = menu(1920);
+    for (item, want) in [
+        (Item::Name, Outcome::AccountMenu),
+        (Item::Place(Place::Help), open_of("help", How::Person)),
+        (Item::Lock, Outcome::Session(Ask::Lock)),
+        (Item::Power, Outcome::Session(Ask::ShutDown)),
+        (Item::PowerMenu, Outcome::PowerMenu),
+    ] {
+        assert_eq!(shown.press(&item, Key::Enter), want, "{item:?}");
+    }
+}
+
+fn found(query: &str) -> Results {
+    let apps = apps(&["Lockpick", "Dark room"]);
+    let window = crate::search::Window { id: 7, title: "Lock notes".into(), app: "Pad".into() };
+    Index::new(&apps, &Language::new("en")).search(query, &[window], &usage(), NOW, '.')
+}
+
+#[test]
+fn typing_shows_rows_that_enter_opens_with_the_first_chosen() {
+    let mut shown = menu(1920);
+    shown.typed("lock", &found("lock"));
+    assert_eq!((shown.view(), shown.area()), (&View::Search, Area::Field));
+    let headings: Vec<_> = shown.results().iter().map(|r| r.heading).collect();
+    assert_eq!(headings, [Heading::Best, Heading::Windows, Heading::Actions].map(Some));
+    assert_eq!(shown.chosen(), Some(Item::Result(0)));
+    assert_eq!(shown.key(Key::Enter), open_of("b0/x", How::Person));
+    assert_eq!(shown.key(Key::Down), Outcome::Moved);
+    assert_eq!((shown.area(), shown.key(Key::Enter)), (Area::Field, Outcome::Show(7)));
+    shown.key(Key::Down);
+    assert_eq!(shown.key(Key::Enter), Outcome::Session(Ask::Lock));
+    assert_eq!(shown.key(Key::Left), Outcome::Pass);
+    shown.typed("18*24", &found("18*24"));
+    assert_eq!(shown.key(Key::Enter), Outcome::Copy("432".into()));
+    shown.typed("dark theme", &found("dark theme"));
+    assert_eq!(shown.key(Key::Enter), Outcome::DarkTheme);
+    shown.typed("qqqq", &found("qqqq"));
+    assert_eq!((shown.results().len(), shown.key(Key::Enter)), (0, Outcome::Moved));
+}
+
+#[test]
+fn tab_goes_from_the_results_to_what_can_be_done_with_the_chosen_one_and_back_to_it() {
+    let mut shown = menu(1920);
+    shown.typed("lock", &found("lock"));
+    shown.key(Key::Down);
+    assert_eq!(shown.result(), Some(1));
+    // A window has nothing to do beside opening it.
+    shown.key(Key::Tab);
+    assert_eq!((shown.area(), shown.result()), (Area::Places, Some(1)));
+    shown.key(Key::ShiftTab);
+    shown.set_actions(3);
+    for (key, area, chosen) in [
+        (Key::Tab, Area::Actions, Item::Act(0)),
+        (Key::Down, Area::Actions, Item::Act(1)),
+        (Key::Down, Area::Actions, Item::Act(2)),
+    ] {
+        shown.key(key);
+        assert_eq!((shown.area(), shown.chosen()), (area, Some(chosen)));
+    }
+    assert_eq!((shown.key(Key::Enter), shown.result()), (Outcome::Act(2), Some(1)));
+    shown.set_actions(1);
+    assert_eq!((shown.area(), shown.chosen()), (Area::Field, Some(Item::Result(1))));
+}
+
+#[test]
+fn a_group_of_the_results_shows_alone_and_the_groups_show_only_with_two() {
+    let mut shown = menu(1920);
+    shown.typed("lock", &found("lock"));
+    assert_eq!(shown.groups(), [Group::Apps, Group::Windows, Group::Actions]);
+    shown.key(Key::ShiftTab);
+    assert_eq!((shown.area(), shown.chosen()), (Area::Groups, Some(Item::Group(None))));
+    shown.key(Key::Right);
+    shown.key(Key::Right);
+    shown.key(Key::Enter);
+    assert_eq!((shown.only(), shown.area()), (Some(Group::Windows), Area::Groups));
+    assert_eq!(shown.results().len(), 1);
+    assert_eq!(shown.press(&Item::Group(None), Key::Enter), Outcome::Moved);
+    assert_eq!((shown.only(), shown.results().len()), (None, 3));
+    shown.press(&Item::Group(Some(Group::Actions)), Key::Enter);
+    shown.typed("dark theme", &found("dark theme"));
+    assert_eq!((shown.only(), shown.groups()), (None, Vec::new()));
+}
+
+#[test]
+fn escape_goes_one_step_back_and_then_closes() {
+    let mut shown = menu(1920);
+    shown.typed("lock", &found("lock"));
+    shown.details("b0/x");
+    shown.details("b1/x");
+    assert_eq!(shown.view(), &View::Details("b1/x".into()));
+    assert_eq!(shown.rows(Area::Panel), [[Item::Back]]);
+    assert_eq!((shown.key(Key::Escape), shown.view().clone()), (Outcome::Moved, View::Search));
+    assert_eq!((shown.key(Key::Escape), shown.query()), (Outcome::Moved, ""));
+    shown.show_all();
+    assert_eq!((shown.key(Key::Escape), shown.view().clone()), (Outcome::Moved, View::Home));
+    assert_eq!(shown.key(Key::Escape), Outcome::Close);
+    shown.typed("a", &found("a"));
+    shown.typed("", &Results::default());
+    assert_eq!(shown.view(), &View::Home);
+}
+
+#[test]
+fn a_letter_goes_to_its_first_app_in_all_apps() {
+    let mut shown = menu(1920);
+    shown.jump('C');
+    assert_eq!((shown.view(), shown.chosen()), (&View::All, Some(app("b2/x"))));
+    shown.jump('Q');
+    assert_eq!(shown.chosen(), Some(app("b2/x")));
+}
+
+#[test]
+fn a_model_made_anew_keeps_what_is_chosen() {
+    let mut shown = menu(1920);
+    shown.show_all();
+    shown.jump('C');
+    let model = made(&apps(&["D", "E", "C", "A"]), &usage(), &settings(&[]), "en");
+    let (whole, none) = (size(1920, 1040), Results::default());
+    shown.refresh(model, whole, &none);
+    assert_eq!(shown.chosen(), Some(app("b2/x")));
+    shown.refresh(Model::default(), whole, &none);
+    assert_eq!(shown.chosen(), Some(Item::Back));
+}
+
+#[test]
+fn a_result_stays_chosen_while_windows_come_and_go() {
+    let mut shown = menu(1920);
+    let before = found("lock");
+    shown.typed("lock", &before);
+    shown.key(Key::Down);
+    let window = |menu: &Menu| menu.result().map(|at| menu.results()[at].hit.target.clone());
+    assert_eq!(window(&shown), Some(Target::Window(7)));
+    let more = Results { apps: before.best.clone().into_iter().collect(), ..before.clone() };
+    shown.refresh(Model::default(), size(1920, 1040), &more);
+    assert_eq!((shown.result(), window(&shown)), (Some(2), Some(Target::Window(7))));
+    let gone = Results { windows: Vec::new(), ..before };
+    shown.refresh(Model::default(), size(1920, 1040), &gone);
+    assert_eq!(shown.result(), Some(0), "the best match, now that the window is closed");
+}

@@ -13,6 +13,8 @@ use std::any::Any;
 use std::fmt;
 use std::rc::Rc;
 
+use dukui_platform::shell::PanelPlace;
+
 use crate::Text;
 use crate::element::{Act, Node};
 use crate::layout::{Align, Gap, Length, Point, Transform, Vector};
@@ -101,6 +103,10 @@ pub(crate) struct Modifiers {
     pub(crate) title_bar: Option<TitleBar>,
     /// What `.taskbar_progress(..)` says, from 0 to 1.
     pub(crate) taskbar_progress: Option<Option<f64>>,
+    /// What `.panel_place(..)` says.
+    pub(crate) panel_place: Option<PanelPlace>,
+    /// Whether `.own_focus_ring()` keeps the focus ring from it.
+    pub(crate) own_ring: bool,
 }
 
 impl Modifiers {

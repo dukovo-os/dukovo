@@ -219,6 +219,18 @@ impl LayoutCx<'_> {
         icon::side(self.inherited.control_size)
     }
 
+    /// `text` in the person's language, for
+    /// [`layout_text`](LayoutCx::layout_text): a widget is laid out again
+    /// when the language or the formats change.
+    #[cfg_attr(
+        not(feature = "unstable-widget-api"),
+        expect(dead_code, reason = "a custom widget reads its words through it")
+    )]
+    #[must_use]
+    pub fn words(&self, text: &Text) -> String {
+        self.pass.env.translations.format(text)
+    }
+
     /// `text` laid out in `style` for this region's direction and the
     /// person's language, wrapped at `width` when there is one: what a
     /// widget measures its text with, and draws with
@@ -455,16 +467,25 @@ impl PaintCx<'_> {
         self.walk.layers
     }
 
-    /// Whether the focus ring is drawn around the widget: it has the
-    /// keyboard's focus, and the person uses the keyboard.
-    pub(crate) fn ringed(&self) -> bool {
+    /// Whether the focus ring is drawn around the widget, which the widget
+    /// does with [`PaintCx::focus_ring`]: it has the keyboard's focus, and
+    /// the person uses the keyboard.
+    #[must_use]
+    pub fn ringed(&self) -> bool {
         self.ringed
     }
 
     /// Whether the person reduces transparency: a translucent ground is
     /// drawn solid.
-    pub(crate) fn reduce_transparency(&self) -> bool {
+    #[must_use]
+    pub fn reduce_transparency(&self) -> bool {
         self.walk.env.reduce_transparency
+    }
+
+    /// The window color, for the desktop's panels.
+    #[cfg(any(test, feature = "shell"))]
+    pub(crate) fn window_color(&self) -> dukui_platform::WindowColor {
+        self.walk.env.window_color
     }
 
     /// The color of `token` in this region's scheme, which follows the

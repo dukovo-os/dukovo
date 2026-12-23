@@ -1,0 +1,161 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The desktop's own pictures, which lie in the program: the Super button's
+//! ball and the marks of the notification area.
+
+use std::path::Path;
+
+use accounts::picture::MAX_BYTES;
+use dukui::image::Image;
+
+use crate::store;
+
+/// One of them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Own {
+    /// The ball of the Super button.
+    Orb,
+    /// What lies over it while it is lit.
+    OrbLit,
+    /// The ball, as the picture of the desktop's own notices.
+    OrbSmall,
+    /// The network, connected.
+    Network,
+    /// The network, not connected.
+    NetworkOff,
+    /// The volume.
+    Volume,
+    /// The volume, muted.
+    VolumeMuted,
+    /// A person with no picture.
+    Person,
+    /// The rim of a person's own picture, as that one has.
+    Rim,
+    /// Lock, whose drawing is for glass: the system's own has a dark bow.
+    Lock,
+}
+
+impl Own {
+    const ALL: [Own; 10] = [
+        Own::Orb,
+        Own::OrbLit,
+        Own::OrbSmall,
+        Own::Network,
+        Own::NetworkOff,
+        Own::Volume,
+        Own::VolumeMuted,
+        Own::Person,
+        Own::Rim,
+        Own::Lock,
+    ];
+
+    fn drawing(self) -> &'static [u8] {
+        match self {
+            Own::Orb | Own::OrbSmall => include_bytes!("../icons/orb.svg"),
+            Own::OrbLit => include_bytes!("../icons/orb-lit.svg"),
+            Own::Network => include_bytes!("../icons/network.svg"),
+            Own::NetworkOff => include_bytes!("../icons/network-off.svg"),
+            Own::Volume => include_bytes!("../icons/volume.svg"),
+            Own::VolumeMuted => include_bytes!("../icons/volume-muted.svg"),
+            Own::Person => include_bytes!("../icons/person.svg"),
+            Own::Rim => include_bytes!("../icons/rim.svg"),
+            Own::Lock => include_bytes!("../icons/lock.svg"),
+        }
+    }
+
+    /// The side it shows at, in logical pixels.
+    #[must_use]
+    pub const fn points(self) -> f64 {
+        match self {
+            Own::Orb | Own::OrbLit => 34.0,
+            Own::Person | Own::Rim => 32.0,
+            Own::OrbSmall => 20.0,
+            _ => 16.0,
+        }
+    }
+}
+
+/// All of them, drawn for screens of one scale.
+#[derive(Debug, Default)]
+pub struct Pictures {
+    scale: f64,
+    drawn: Vec<Image>,
+}
+
+impl Pictures {
+    /// Draws them anew if a point has another number of pixels, `scale`.
+    ///
+    /// # Panics
+    ///
+    /// When a drawing of the program's own cannot be read, which its tests
+    /// rule out.
+    pub fn draw_at(&mut self, scale: f64) {
+        if self.scale == scale {
+            return;
+        }
+        self.scale = scale;
+        self.drawn = Own::ALL
+            .map(|own| {
+                let pixels = (own.points() * scale).ceil().clamp(1.0, 1024.0) as u16;
+                Image::decode_within(own.drawing(), pixels, pixels)
+                    .expect("a test draws each of them")
+            })
+            .into();
+    }
+
+    /// The picture `own`; none before there is a screen to draw it for.
+    #[must_use]
+    pub fn get(&self, own: Own) -> Option<&Image> {
+        self.drawn.get(own as usize)
+    }
+}
+
+/// The most pixels across that a person's picture is kept at: what it shows
+/// at on a screen of the largest scale.
+const PORTRAIT_MOST: u16 = 256;
+
+/// The picture of the person's own.
+#[derive(Clone, Debug)]
+pub struct Portrait(pub Image);
+
+impl PartialEq for Portrait {
+    fn eq(&self, other: &Portrait) -> bool {
+        self.0.is_clone_of(&other.0)
+    }
+}
+
+impl Portrait {
+    /// Reads the file `path`, which is a PNG or a JPEG. It is not for the
+    /// thread that draws.
+    ///
+    /// # Errors
+    ///
+    /// Why there is no picture, in words for the system log.
+    pub fn read(path: &Path) -> Result<Portrait, String> {
+        let bytes = store::read(path, MAX_BYTES as u64);
+        let bytes = bytes.map_err(|why| format!("{}: {why}", path.display()))?;
+        let image = Image::decode_within(&bytes, PORTRAIT_MOST, PORTRAIT_MOST);
+        image.map(Portrait).map_err(|why| format!("{}: {why}", path.display()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_is_drawn_as_large_as_the_screen_needs_it() {
+        let mut pictures = Pictures::default();
+        assert!(pictures.get(Own::Orb).is_none());
+        for scale in [1.0, 1.5, 4.0] {
+            pictures.draw_at(scale);
+            for own in Own::ALL {
+                let image = pictures.get(own).unwrap();
+                let side = (own.points() * scale) as u16;
+                assert_eq!((image.width(), image.height()), (side, side), "{own:?} at {scale}");
+                assert!(image.drawn_pixels().iter().any(|&part| part != 0), "{own:?} is empty");
+            }
+        }
+    }
+}

@@ -89,8 +89,11 @@ impl PaintCx<'_> {
         self.inherited.scheme == Scheme::HighContrast
     }
 
-    /// The scheme the control is drawn in.
-    pub(crate) fn scheme(&self) -> Scheme {
+    /// The scheme the widget is drawn in, for one that has a picture of its
+    /// own for each: most widgets draw in [`PaintCx::color`]'s colors and
+    /// need not know.
+    #[must_use]
+    pub fn scheme(&self) -> Scheme {
         self.inherited.scheme
     }
 }

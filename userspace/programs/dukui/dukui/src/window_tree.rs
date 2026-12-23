@@ -77,8 +77,8 @@ use crate::reconcile::{Retained, StashKey, path_in, reconcile_keeping};
 use crate::render::{ElementLayer, Lift, Painter};
 use crate::style::{ControlSize, Scheme};
 use crate::widget::{
-    AnyWidget, BuildCx, Constraints, Dirty, Effect, Event, EventCx, Handled, Loop, TextInputState,
-    UpdateCx,
+    AnyWidget, BuildCx, Constraints, Dirty, Effect, Event, EventCx, Handled, KeyEvent, Loop,
+    TextInputState, UpdateCx,
 };
 use access::{AccessNode, Numbers};
 use adapter::Adapter;
@@ -120,6 +120,9 @@ pub(crate) struct WindowTree {
     time: Duration,
     /// Whether lists draw their rows into layers of their own.
     layered: bool,
+    /// Whether what lies behind the window shows where its view draws
+    /// nothing, as in a panel of the desktop's.
+    clear: bool,
     /// The layers the last paint's lists drew into.
     scroll_layers: Vec<crate::render::ScrollLayer>,
     /// The layers the last paint lifted moving elements into.
@@ -150,6 +153,9 @@ pub(crate) struct WindowTree {
     drop_highlight: Option<Rect>,
     /// What a drag under way shows at the pointer.
     preview: Option<Box<preview::Preview>>,
+    /// The view last measured by itself, at which width, and how high it is
+    /// there.
+    measured: Option<(Rc<Node>, f64, f64)>,
     /// What the inspector shows over the window.
     marks: inspected::Marks,
     /// The marks changed since the last paint.
@@ -250,6 +256,7 @@ impl WindowTree {
             effects: Vec::new(),
             time: Duration::ZERO,
             layered: false,
+            clear: false,
             scroll_layers: Vec::new(),
             element_layers: Vec::new(),
             surfaces_from: None,
@@ -261,6 +268,7 @@ impl WindowTree {
             stashed_focus: HashMap::new(),
             drop_highlight: None,
             preview: None,
+            measured: None,
             marks: inspected::Marks::default(),
             marked: false,
             announced: 0,
@@ -281,6 +289,7 @@ impl WindowTree {
         // layout that follows shows them where they go at once.
         self.motion.instant = true;
         self.env = env;
+        self.measured = None;
         self.damage = Damage::All;
         let Some(root) = &mut self.root else { return };
         mark_all(root);
@@ -315,6 +324,11 @@ impl WindowTree {
             self.env.set_access_keys_shown(shown);
             paths.iter().for_each(|path| self.damage_path(path.clone()));
         }
+    }
+
+    /// Has the window draw no ground of its own, before its first paint.
+    pub(crate) fn clear_ground(&mut self) {
+        self.clear = true;
     }
 
     /// Has the window's lists draw their rows into layers of their own,
@@ -512,13 +526,15 @@ impl WindowTree {
         scene
     }
 
-    /// Records the window's ground and its widgets: the scene, the scroll
+    /// Records the window's ground, unless it has none, and its widgets: the scene, the scroll
     /// layers and the elements lifted into layers of their own.
     fn paint_walk(&self) -> (Scene, Vec<crate::render::ScrollLayer>, paint::Lifting) {
         let mut scene = Scene::new(self.env.device_scale());
         let window = Rect::new(Point::new(0.0, 0.0), self.size);
         let mut painter = Painter::new(&mut scene, window);
-        painter.fill(&window, paint::color(self.env.tokens().color(Token::Background)));
+        if !self.clear {
+            painter.fill(&window, paint::color(self.env.tokens().color(Token::Background)));
+        }
         let ring = match (&self.root, self.focus()) {
             (Some(root), Some(path)) if self.ring_shown() => {
                 focus::node_at(root, path).map(|node| node.serial)
@@ -613,6 +629,14 @@ impl WindowTree {
             Some(point) => self.hit(point),
             None => self.focus.path.as_deref().map_or_else(Vec::new, above),
         };
+        if let Event::Key(key) = event
+            && let Some(first) = self.wanted_first(key)
+        {
+            let dispatched = self.deliver(&[first], event);
+            if dispatched.handled {
+                return dispatched;
+            }
+        }
         let mut left = Dispatched::default();
         if matches!(event, Event::Pointer(_)) {
             let over = if event.is_leave() { Vec::new() } else { chain.clone() };
@@ -634,6 +658,20 @@ impl WindowTree {
         left.sent.append(&mut dispatched.sent);
         dispatched.sent = left.sent;
         dispatched
+    }
+
+    /// The path of the widget furthest around the focused one that wants
+    /// `key` before it ([`AnyWidget::wants_first`]).
+    fn wanted_first(&self, key: &KeyEvent) -> Option<Vec<usize>> {
+        let path = self.focus.path.as_deref()?;
+        let mut node = self.root.as_ref()?;
+        for (depth, &index) in path.iter().enumerate() {
+            if node.state.as_ref().is_some_and(|widget| widget.wants_first(key)) {
+                return Some(path[..depth].to_vec());
+            }
+            node = node.children.get(index)?;
+        }
+        None
     }
 
     /// Sends the screen reader's `action` to the widget whose node is
@@ -659,6 +697,12 @@ impl WindowTree {
         }
         let chain = above(&path);
         self.deliver_to_part(&chain, part, &Event::Action(action))
+    }
+
+    /// Opens the menu of the widget at `path`, or of the nearest one around
+    /// it that has one, as the Menu key does.
+    pub(crate) fn show_menu(&mut self, path: &[usize]) -> Dispatched {
+        self.deliver(&above(path), &Event::Action(Action::ShowMenu))
     }
 
     /// The path of the widget whose node is `node`, as the tree holds it:
@@ -961,9 +1005,16 @@ impl WindowTree {
     /// or what an app announced.
     pub(crate) fn say(&mut self, words: String, politeness: Politeness) {
         #[cfg(feature = "testing")]
-        self.said.push((words.clone(), politeness));
+        self.note_said(words.clone(), politeness);
         self.adapter.say(words, politeness);
         self.announced += 1;
+    }
+
+    /// Keeps `words` for a test among what the window had the screen reader
+    /// say.
+    #[cfg(feature = "testing")]
+    pub(crate) fn note_said(&mut self, words: String, politeness: Politeness) {
+        self.said.push((words, politeness));
     }
 
     /// How many announcements the window has made.

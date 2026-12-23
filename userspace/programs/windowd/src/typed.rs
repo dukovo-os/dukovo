@@ -93,7 +93,7 @@ fn fresh(at_ns: u64, now_ns: u64) -> bool {
 
 /// Whether the process `process` still runs, as far as the kernel says: one
 /// that windowd may not signal does.
-fn runs(process: u64) -> bool {
+pub fn runs(process: u64) -> bool {
     let Ok(pid) = sysapi::Pid::try_from(process) else { return true };
     !kill(pid, 0).is_err_and(|error| error.raw_os_error() == Some(libc::ESRCH))
 }

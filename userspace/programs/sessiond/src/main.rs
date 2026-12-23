@@ -32,6 +32,7 @@ mod display;
 mod follow;
 mod idle;
 mod input;
+mod launch;
 mod link;
 mod pictures;
 mod power;
@@ -87,7 +88,7 @@ use crate::idle::{Screens, Showing, Step};
 use crate::input::{Heard as Input, Input as Devices};
 use crate::link::Link;
 use crate::pictures::Pictures;
-use crate::power::{Asked, Open};
+use crate::power::{Asked, Going, Open};
 use crate::prompts::{Asked as Prompt, Key, Named, Naming, Prompts, Step as NamingStep, What};
 use crate::saving::Saving;
 use crate::sessions::{Do, Layer, Locks, Number, Phase, Session, Sessions};
@@ -113,10 +114,6 @@ const INPUT_CONTROL: &str = "/devices/input/control";
 /// whether an account is an administrator's.
 const PASSWD: &str = accounts::PASSWD;
 const GROUP: &str = accounts::GROUP;
-
-/// How long the session at the secure screen has to sign out before the
-/// machine powers off or restarts anyway.
-const SIGN_OUT_BEFORE_POWER: u64 = 10 * SECOND;
 
 /// The side of the pointer's picture, in pixels.
 const POINTER_SIDE: u32 = 32;
@@ -232,17 +229,6 @@ enum Needs {
     Own(String),
     /// An administrator's.
     Administrator,
-}
-
-/// The machine is about to power off or restart.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Going {
-    /// Off or restart.
-    item: PowerItem,
-    /// The session signing out first.
-    signing_out: Number,
-    /// When it goes even if that session has not ended.
-    until: u64,
 }
 
 /// Which descriptors poll(2) found ready.
@@ -534,7 +520,7 @@ impl Sessiond {
             self.naming.due(),
             self.idle(now).map(|(at, _)| at),
             self.dimmed_watch(now),
-            self.going.map(|going| going.until),
+            self.going.and_then(|going| going.due()),
             // Only a picture left for the next draw leaves it dirty.
             (self.dirty && !self.sessions.dark()).then_some(now),
             clock,
@@ -691,8 +677,16 @@ impl Sessiond {
                         Opens::Behind => request::Opens::Behind,
                         Opens::Nothing => request::Opens::Nothing,
                     };
-                    let request = Request::ScreenApp { number, id, opens };
+                    let request = Request::ScreenApp { number, id, opens, launched: None };
                     self.authd.ask(request, &[], For::App(number, serial), now);
+                }
+                Do::Launch { number, serial, launcher, task, how } => {
+                    match launch::request(number, &launcher, task, how) {
+                        Ok(request) => {
+                            self.authd.ask(request, &[], For::App(number, serial), now);
+                        }
+                        Err(why) => self.app_started(number, serial, Err(why.to_owned())),
+                    }
                 }
                 Do::AiService(number) => {
                     let request = Request::ScreenAiService { number };
@@ -722,11 +716,11 @@ impl Sessiond {
         users.entries().find(|user| user.name == *name).map(|user| user.uid)
     }
 
-    /// authd started a terminal in session `number`, at `now`, as the
-    /// process whose number it answered as `text`.
-    fn has_terminal(&mut self, number: Number, text: &str, now: u64) {
-        let Ok(process) = text.trim().parse::<u64>() else {
-            eprintln!("sessiond: authd answered `{text}` for a terminal's process");
+    /// authd started a terminal in session `number`, at `now`, and
+    /// answered `answer`.
+    fn has_terminal(&mut self, number: Number, answer: &str, now: u64) {
+        let Some((process, _)) = launch::started(answer) else {
+            eprintln!("sessiond: authd answered `{answer}` for a terminal's process");
             return;
         };
         eprintln!("sessiond: session {number} has a new terminal: process {process}");
@@ -737,8 +731,9 @@ impl Sessiond {
     /// Tells the window server of session `number` what became of the
     /// app it asked for in `serial`.
     fn app_started(&mut self, number: Number, serial: u32, process: Result<u64, String>) {
-        if let Err(why) = &process {
-            eprintln!("sessiond: session {number}'s app did not start: {why}");
+        match &process {
+            Ok(process) => eprintln!("sessiond: session {number} has a new app: process {process}"),
+            Err(why) => eprintln!("sessiond: session {number}'s app did not start: {why}"),
         }
         if let Some(link) = self.links.get_mut(&number) {
             link.say(&Said::Started { serial, process });
@@ -1056,15 +1051,19 @@ impl Sessiond {
                     }
                 }
             }
-            (For::Terminal(number), Answer::Done(process)) => {
-                self.has_terminal(number, &process, now);
+            (For::Terminal(number), Answer::Done(answer)) => {
+                self.has_terminal(number, &answer, now);
             }
             (For::Terminal(number), Answer::Refused(words)) => {
                 eprintln!("sessiond: session {number}'s terminal did not start: {words}");
             }
-            (For::App(number, serial), Answer::Done(process)) => {
-                let process = process.trim().parse();
-                let process = process.map_err(|_| "authd did not say its process".to_owned());
+            (For::App(number, serial), Answer::Done(answer)) => {
+                let started = launch::started(&answer);
+                if matches!(started, Some((_, true))) {
+                    self.has_terminal(number, &answer, now);
+                }
+                let process = started.map(|(process, _)| process);
+                let process = process.ok_or_else(|| "authd did not say its process".to_owned());
                 self.app_started(number, serial, process);
             }
             (For::App(number, serial), Answer::Refused(words)) => {
@@ -1309,6 +1308,17 @@ impl Sessiond {
                 self.perform(done, now);
                 Answer::Done(String::new())
             }
+            Asking::Sleep | Asking::Power(_) if own.is_none() || own != self.sessions.front() => {
+                refused("only the person in front may ask that")
+            }
+            Asking::Sleep => {
+                self.sleep("the desktop", now);
+                Answer::Done(String::new())
+            }
+            Asking::Power(item) => match own {
+                Some(number) => self.power_from_desktop(item, number, now),
+                None => refused("only the person in front may ask that"),
+            },
             Asking::Brightness(_)
                 if !peer.is_root() && (own.is_none() || own != self.sessions.front()) =>
             {
@@ -1505,6 +1515,7 @@ impl Sessiond {
                     if matches!(says, Says::Up { .. }) {
                         self.tell_battery(number, now);
                     }
+                    self.going = self.going.and_then(|going| going.heard(number, &says, now));
                     match self.sessions.said(number, says, now) {
                         Ok(done) => self.perform(done, now),
                         Err(why) => {
@@ -2027,21 +2038,44 @@ impl Sessiond {
         each.chain(front).collect()
     }
 
-    /// The person asked to shut down or restart, at `now`: what that
-    /// asks first, if anything.
-    fn ask_power(&mut self, item: PowerItem, now: u64) {
+    /// Everyone who is signed in at the screen.
+    fn signed_in(&self) -> Vec<Open> {
         let shown = |name: &str| {
             self.tiles
                 .iter()
                 .find(|tile| tile.name == name && !tile.full_name.is_empty())
                 .map_or_else(|| name.to_owned(), |tile| tile.full_name.clone())
         };
-        let open: Vec<Open> = self
-            .sessions
+        self.sessions
             .all()
             .filter(|session| session.phase != Phase::Ending)
             .map(|session| Open { name: session.name.clone(), shown: shown(&session.name) })
-            .collect();
+            .collect()
+    }
+
+    /// The person chose `item` on the desktop of session `number`, which is
+    /// in front, at `now`: their session signs out first, and its sheet may
+    /// hold the machine. With other people signed in the answer says where
+    /// an administrator does it.
+    fn power_from_desktop(&mut self, item: PowerItem, number: Number, now: u64) -> Answer {
+        let name = self.sessions.get(number).map(|session| session.name.clone());
+        let policy = self.settings.power_at_sign_in;
+        match power::asked(item, policy, &self.signed_in(), name.as_deref(), false) {
+            Asked::Now => {
+                eprintln!("sessiond: session {number} asked to {}", item.words().to_lowercase());
+                self.power(item, Some(number), now);
+                Answer::Done(String::new())
+            }
+            Asked::Seen { heading, words } | Asked::Password { heading, words, .. } => {
+                Answer::Refused(power::elsewhere(item, &heading, &words))
+            }
+        }
+    }
+
+    /// The person asked to shut down or restart, at `now`: what that
+    /// asks first, if anything.
+    fn ask_power(&mut self, item: PowerItem, now: u64) {
+        let open = self.signed_in();
         let secure = self
             .sessions
             .lent()
@@ -2106,8 +2140,7 @@ impl Sessiond {
             let mut done = self.sessions.secure_done(false, false);
             done.extend(self.sessions.sign_out(number, false));
             self.perform(done, now);
-            self.going =
-                Some(Going { item, signing_out: number, until: now + SIGN_OUT_BEFORE_POWER });
+            self.going = Some(Going::after(number, item, now));
             return;
         }
         let power = match item {
@@ -2207,7 +2240,7 @@ impl Sessiond {
         }
         self.rest_if_critical(now);
         if let Some(going) = self.going
-            && (going.until <= now || self.sessions.get(going.signing_out).is_none())
+            && going.goes(now, |number| self.sessions.get(number).is_some())
         {
             self.going = None;
             self.power(going.item, None, now);

@@ -17,6 +17,7 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use dukui_platform::WindowColor;
 use dukui_render::icon::{IconSet, SYSTEM_ICONS};
 use dukui_text::Shaper;
 use dukui_tokens::Resolved;
@@ -28,6 +29,7 @@ use crate::command::{AnyCommand, label_message};
 use crate::i18n::{self, Catalog, Translations};
 use crate::image::{DEFAULT_BUDGET, Pictures};
 use crate::style::{ControlSize, Scheme};
+use crate::time::settings::locale_and_extensions;
 
 /// Answers whether a command can run now, as the component holding it
 /// does (`command_state`).
@@ -102,9 +104,10 @@ impl Shared {
 
     /// Writes numbers and dates in the locale `formats` names, the person's
     /// choice in Settings; an empty or unreadable tag leaves them to the
-    /// first language.
+    /// first language. Its extensions, which are no part of the locale's
+    /// name, are for [`report`](crate::time::settings::report).
     pub(crate) fn set_formats(&mut self, formats: &str) {
-        let wanted = formats.parse().ok();
+        let wanted = locale_and_extensions(formats).0.parse().ok();
         if wanted.as_ref() != self.translations.formats() {
             let languages: Vec<String> =
                 self.translations.languages().iter().map(ToString::to_string).collect();
@@ -180,6 +183,8 @@ pub(crate) struct Env {
     access_keys: Rc<HashMap<&'static str, AccessKey>>,
     /// Whether Alt is held, so buttons underline their access keys.
     access_keys_shown: bool,
+    /// The window color, which the desktop's panels take.
+    pub(crate) window_color: WindowColor,
     /// Whether the person reduces motion (section 19).
     pub(crate) reduce_motion: bool,
     /// Translucent surfaces draw solid.
@@ -206,6 +211,7 @@ impl Env {
             states: None,
             access_keys: Rc::new(HashMap::new()),
             access_keys_shown: false,
+            window_color: WindowColor::default(),
             reduce_motion: false,
             reduce_transparency: false,
         }

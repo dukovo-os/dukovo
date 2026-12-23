@@ -39,6 +39,7 @@ use std::rc::Rc;
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
+use dukui_platform::shell::Screen;
 use dukui_platform::{
     Event, Headless, Look, Role as ShellRole, Size, WindowId, WindowOptions, WindowState,
 };
@@ -173,6 +174,8 @@ pub struct TestApp {
     pub(super) seed: u64,
     /// The stand-in for the service AI clients use the app through.
     pub(super) stand: Stand,
+    /// The screens the desktop's app starts with.
+    pub(super) screens: Vec<Screen>,
 }
 
 impl Engine {
@@ -225,6 +228,7 @@ impl TestApp {
             layout: KeyboardLayout::default(),
             seed: SEED,
             stand: Stand::default(),
+            screens: vec![super::shell::screen(1)],
         }
     }
 
@@ -393,7 +397,9 @@ impl TestApp {
     /// Sets the person's languages (BCP 47 tags, the first preferred), and
     /// the locale numbers and dates are written in, which is the first
     /// language's unless `formats` names another; every view is built again
-    /// as it is on any change of language. The app reads in the first of
+    /// as it is on any change of language. The extensions of `formats` say
+    /// what the person has of the clock, the week and the order of a date,
+    /// as in `en-US-u-hc-h12-fw-sun` (dukovo-look(7)). The app reads in the first of
     /// them it is translated into, by the files of the crate's own `i18n`
     /// folder, else in English.
     pub fn set_languages(&mut self, languages: &[&str], formats: &str) {
@@ -768,14 +774,16 @@ impl TestApp {
     /// Starts the app, if it has not started: its runtime, its window, the
     /// look the test set, and the screen reader listening.
     pub(super) fn start(&mut self) {
-        let Some(app) = self.waiting.take() else { return };
+        let Some(mut app) = self.waiting.take() else { return };
+        let panels = std::mem::take(&mut app.panels);
         let clock = Rc::clone(&self.clock);
         let folders = Folders::in_data(self.data_folder());
         let (id, mut runtime, windows) =
             app.start_with_window(Box::new(move || clock.get()), Rng::seeded(self.seed), folders);
-        let Some(windows) = windows else {
-            panic!("{id} has no window to show: `App::window` names the function that makes it");
-        };
+        assert!(
+            windows.is_some() || !panels.is_empty(),
+            "{id} has no window to show: `App::window` names the function that makes it"
+        );
         let (width, height) = self.size;
         let options = WindowOptions {
             title: id.clone(),
@@ -789,21 +797,36 @@ impl TestApp {
             runtime.stand_in(key);
         }
         AHEAD.set(0);
+        let platform = if panels.is_empty() {
+            Headless::default()
+        } else {
+            Headless::desktop(self.screens.clone())
+        };
         let mut host = AppHost::start(
-            Headless::default(),
+            platform,
             runtime,
             Shared::for_tests_of(messages()),
             options,
             frames_clock,
         )
         .unwrap_or_else(|error| panic!("the test's app could not start: {error}"));
-        host.open_first(windows, self.asked.take().unwrap_or_default())
-            .unwrap_or_else(|error| panic!("the test's window could not be opened: {error}"));
-        let window = host.shown().window();
         // Element motions run on the test's animation clock, flat on the
         // UI thread, so a snapshot draws them where that clock has them.
-        host.shown_mut().set_motion_clock(0);
         host.platform_mut().push(Event::Look(self.look.clone()));
+        let opened = match windows {
+            Some(windows) if panels.is_empty() => {
+                host.open_first(windows, self.asked.take().unwrap_or_default())
+            }
+            _ => {
+                host.start_motion_clock();
+                host.be_desktop(panels);
+                // It hears of its screens, and puts its panels on them.
+                host.turn()
+            }
+        };
+        opened.unwrap_or_else(|error| panic!("the test's window could not be opened: {error}"));
+        let window = host.shown().window();
+        host.start_motion_clock();
         host.platform_mut().listen(window, true);
         // Middle-click paste is off on a new desktop.
         host.platform_mut().set_middle_click_paste(false);
@@ -971,7 +994,8 @@ impl TestApp {
         engine.host.platform_mut().push(Event::Look(look));
         engine.host.set_direction(direction);
         let size = Size { width, height };
-        if engine.host.shown().size() != size {
+        // A panel has the size its place gives it.
+        if !engine.host.is_desktop() && engine.host.shown().size() != size {
             let state = WindowState { active: true, ..WindowState::default() };
             let configure =
                 Event::Configure { window, size: Some(size), state, scale: 1.0, serial: None };

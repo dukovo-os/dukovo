@@ -1,0 +1,14 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# The network cards and their addresses, looked at again every few
+# seconds, so that the window stays (launchers(5), network(8)).
+id = "network"
+name = "Network"
+summary = "See the network cards and their addresses"
+program = "/system/commands/watch"
+arguments = ["-n", "5", "/system/commands/network", "show"]
+icon = "icons/network.svg"
+keywords = ["internet", "address", "card"]
+terminal = true
+listed = false

@@ -1590,6 +1590,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "desktopd"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "accounts",
+ "audio",
+ "dukui",
+ "dukui-render",
+ "icu_casemap",
+ "icu_collator",
+ "icu_locale_core",
+ "icu_normalizer",
+ "icu_properties",
+ "launchers",
+ "libc",
+ "serde",
+ "serde_json",
+ "settings-file",
+ "supplies",
+ "sysapi",
+ "window-protocols",
+]
+
+[[package]]
 name = "digest"
 version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3774,6 +3797,14 @@ dependencies = [
  "libm",
  "polycool",
  "smallvec",
+]
+
+[[package]]
+name = "launchers"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "manifest",
+ "toml 0.9.12+spec-1.1.0",
 ]
 
 [[package]]
@@ -6312,6 +6343,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "settings-file"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "libc",
+ "serde_json",
+ "sysapi",
+]
+
+[[package]]
 name = "sha1"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6981,6 +7021,7 @@ dependencies = [
  "jiff",
  "kerberos",
  "keymap",
+ "launchers",
  "libc",
  "manifest",
  "mcp",
@@ -7930,6 +7971,7 @@ dependencies = [
  "dukui-tokens",
  "input",
  "keymap",
+ "launchers",
  "libc",
  "radix-abi",
  "radix-display",
@@ -7938,6 +7980,7 @@ dependencies = [
  "screen-colors",
  "screen-loan",
  "serde_json",
+ "settings-file",
  "smithay",
  "supplies",
  "sysapi",

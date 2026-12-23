@@ -1,0 +1,614 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+-->
+<protocol name="dukovo_shell_v1">
+  <copyright>
+    Copyright 2026 The Dukovo contributors.
+
+    Licensed under the Apache License, Version 2.0, or the MIT license,
+    at your option.
+  </copyright>
+
+  <description summary="the desktop and the window server">
+    The desktop, desktopd(8), draws the taskbar, the Super menu and the
+    other panels of a session. Dukovo's window server starts it and gives
+    it one end of a pair of sockets as its connection. This protocol's
+    global shows on that connection and on no other: no program that
+    connects to the desktop's socket is offered it.
+
+    Through it the desktop puts its panels on the screens, is told of the
+    windows and of the keys that are its own, gives the pictures behind
+    the windows and has programs started. It is never given what is in
+    another program's window, and what it asks of a window or a program
+    is done only for a person: such a request names, by its serial, the
+    input event that led to it.
+
+    A serial is good for one request, within one second of its event, and
+    only when the event came from the person: from a keyboard, a pointer
+    or a touch. What the screen reader does in the desktop for a key of
+    the person's has no event of its own: its serial is 0, which is good
+    for one request in the same way. One that closed a window stays good
+    for closing others, and for nothing else, so that the person closes
+    several at once. A program that starts without a
+    serial that is good opens its window behind the others, and a request
+    to raise or close a window without one is passed over.
+
+    The desktop and the window server ship in one image and neither
+    speaks with an older one of the other, so a version of this protocol
+    may change in any way from the last. All lengths are in logical
+    pixels.
+  </description>
+
+  <interface name="dukovo_shell_manager_v1" version="1">
+    <description summary="the desktop's side of the window server">
+      The desktop binds the global once.
+    </description>
+
+    <enum name="error">
+      <entry name="role" value="0"
+             summary="the surface has a role already"/>
+      <entry name="already" value="1"
+             summary="the desktop has bound this or asked for it before"/>
+      <entry name="bad_layer" value="2" summary="there is no such layer"/>
+      <entry name="bad_text" value="3"
+             summary="a text is too long or holds a control character"/>
+      <entry name="bad_picture" value="4"
+             summary="the file does not hold the picture it is said to"/>
+    </enum>
+
+    <enum name="layer">
+      <description summary="what a surface lies over">
+        From the back: the pictures, `background`, the windows, `panel`,
+        a window that fills the screen, `top`, and the window server's
+        own cards and prompts.
+      </description>
+      <entry name="background" value="0"
+             summary="over the picture and under the windows"/>
+      <entry name="panel" value="1" summary="over the windows"/>
+      <entry name="top" value="2"
+             summary="over the panels and a window that fills the screen"/>
+    </enum>
+
+    <enum name="session" bitfield="true">
+      <entry name="locked" value="1" summary="the screen is locked"/>
+      <entry name="front" value="2"
+             summary="the session has the machine's screens"/>
+      <entry name="new" value="4"
+             summary="the person signed in, and the window server did not
+                      start again in a session that went on"/>
+    </enum>
+
+    <enum name="how">
+      <entry name="person" value="0" summary="as the person"/>
+      <entry name="administrator" value="1"
+             summary="as the administrator, which asks for a password"/>
+    </enum>
+
+    <request name="destroy" type="destructor">
+      <description summary="let the manager go">
+        The objects made from it stay.
+      </description>
+    </request>
+
+    <request name="get_shell_surface">
+      <description summary="make a surface one of the desktop's own">
+        Gives the surface the role of a shell surface on the screen, in
+        the layer. The name says what it is, such as `taskbar`, for the
+        log and the screen reader; it has at most 64 bytes. The surface
+        may have no buffer and no other role. The desktop sets the
+        surface's place, commits it with no buffer, and draws it once it
+        was told a size by `configure`.
+      </description>
+      <arg name="id" type="new_id" interface="dukovo_shell_surface_v1"/>
+      <arg name="surface" type="object" interface="wl_surface"/>
+      <arg name="output" type="object" interface="wl_output"/>
+      <arg name="layer" type="uint" enum="layer"/>
+      <arg name="name" type="string"/>
+    </request>
+
+    <request name="get_windows">
+      <description summary="be told of the windows">
+        A second one while the first lives is the error `already`.
+      </description>
+      <arg name="id" type="new_id" interface="dukovo_shell_windows_v1"/>
+    </request>
+
+    <request name="get_keys">
+      <description summary="be told of the desktop's own keys">
+        Until it is made, and after it is destroyed, the window server
+        does itself what it can do for these keys. A second one while
+        the first lives is the error `already`.
+      </description>
+      <arg name="id" type="new_id" interface="dukovo_shell_keys_v1"/>
+    </request>
+
+    <request name="set_wallpaper">
+      <description summary="give the picture behind the windows">
+        The picture of one desktop of a screen, by the desktop's number
+        from 0, or of all of them for 0xffffffff. The file is a memory
+        file sealed against growing, shrinking and writing, with
+        `height` rows of `stride` bytes, each of `width` pixels of 32
+        bits, 0xXXRRGGBB in the machine's byte order. The size is the
+        screen's in the pixels it is drawn in; a picture of another size
+        is passed over, as the screen may have changed meanwhile, and
+        the desktop sends another when it hears of that. The window
+        server keeps a copy of its own, and the picture stays when the
+        desktop ends.
+
+        The new picture shows in the place of the old one over
+        `fade_ms` milliseconds, at most 1000.
+      </description>
+      <arg name="output" type="object" interface="wl_output"/>
+      <arg name="desktop" type="uint"/>
+      <arg name="picture" type="fd"/>
+      <arg name="width" type="uint"/>
+      <arg name="height" type="uint"/>
+      <arg name="stride" type="uint"/>
+      <arg name="fade_ms" type="uint"/>
+    </request>
+
+    <request name="launch">
+      <description summary="start an app">
+        Has the launcher started, by its ID as launchers(5) has it, or
+        its task of the ID `task`, which is empty for none. An ID has at
+        most 256 bytes. The answer is `launched` or `not_launched` with
+        the same token, which is the desktop's to choose. Without a
+        person's serial an app starts behind the windows, and nothing is
+        started as the administrator.
+      </description>
+      <arg name="token" type="uint"/>
+      <arg name="launcher" type="string"/>
+      <arg name="task" type="string"/>
+      <arg name="how" type="uint" enum="how"/>
+      <arg name="serial" type="uint"/>
+    </request>
+
+    <request name="pong">
+      <description summary="say that the desktop runs">
+        The answer to `ping`, with its serial.
+      </description>
+      <arg name="serial" type="uint"/>
+    </request>
+
+    <request name="say">
+      <description summary="have the screen reader say something">
+        The reader reads the window with the keyboard, which most of the
+        desktop's surfaces do not have when something in them changes. It
+        says these words whatever has the keyboard, after what it is
+        saying. They have at most 512 bytes, and go nowhere while no
+        reader listens.
+      </description>
+      <arg name="words" type="string"/>
+    </request>
+
+    <event name="ping">
+      <description summary="ask whether the desktop runs">
+        The desktop answers with `pong` at once. One that has not
+        answered within a second loses the key that is under way to the
+        window server, and one that has not within five is ended and
+        started again. So is one that has not bound this object fifteen
+        seconds after it was started.
+      </description>
+      <arg name="serial" type="uint"/>
+    </event>
+
+    <event name="session">
+      <description summary="how the session is">
+        Sent once the global is bound and at each change.
+      </description>
+      <arg name="state" type="uint" enum="session"/>
+    </event>
+
+    <event name="launched">
+      <description summary="an app was started">
+        Its window, if it opens one, comes in the list of the windows
+        with the launcher's ID.
+      </description>
+      <arg name="token" type="uint"/>
+    </event>
+
+    <event name="not_launched">
+      <description summary="an app was not started">
+        The words say why, for the person.
+      </description>
+      <arg name="token" type="uint"/>
+      <arg name="words" type="string"/>
+    </event>
+  </interface>
+
+  <interface name="dukovo_shell_surface_v1" version="1">
+    <description summary="a surface of the desktop's own on a screen">
+      What the requests below set takes effect at the surface's next
+      commit.
+
+      A surface has a size and lies at the edges of its screen that it is
+      anchored to, or in the middle between them. It lies on the whole
+      screen when it reserves rows of its own, and otherwise within what
+      the others leave free.
+    </description>
+
+    <enum name="error">
+      <entry name="bad_size" value="0"
+             summary="a length of 0 between edges it is not anchored to, or
+                      one longer than 16384"/>
+      <entry name="bad_value" value="1"
+             summary="an argument is not one of its enum's"/>
+      <entry name="bad_serial" value="2"
+             summary="the configure event acknowledged was never sent"/>
+      <entry name="unconfigured" value="3"
+             summary="a buffer was committed before the first configure
+                      event was acknowledged"/>
+      <entry name="bad_popup" value="4"
+             summary="the popup has a parent, or has been mapped"/>
+    </enum>
+
+    <enum name="edge" bitfield="true">
+      <entry name="top" value="1" summary="the top edge"/>
+      <entry name="bottom" value="2" summary="the bottom edge"/>
+      <entry name="left" value="4" summary="the left edge"/>
+      <entry name="right" value="8" summary="the right edge"/>
+    </enum>
+
+    <enum name="keyboard">
+      <entry name="none" value="0" summary="it never has the keyboard"/>
+      <entry name="on_demand" value="1"
+             summary="it has the keyboard when it is pressed or asks"/>
+    </enum>
+
+    <enum name="backdrop">
+      <entry name="none" value="0"
+             summary="what lies behind shows as it is"/>
+      <entry name="glass" value="1"
+             summary="what lies behind shows blurred"/>
+    </enum>
+
+    <request name="destroy" type="destructor">
+      <description summary="take the surface away">
+        The wl_surface keeps the role and can be given it again.
+      </description>
+    </request>
+
+    <request name="set_size">
+      <description summary="ask for a size">
+        A length of 0 has the surface reach from one edge to the other,
+        less its margins, and needs both of those edges anchored.
+      </description>
+      <arg name="width" type="uint"/>
+      <arg name="height" type="uint"/>
+    </request>
+
+    <request name="set_anchor">
+      <description summary="say which edges it lies at"/>
+      <arg name="edges" type="uint" enum="edge"/>
+    </request>
+
+    <request name="set_margin">
+      <description summary="keep off the edges it lies at"/>
+      <arg name="top" type="int"/>
+      <arg name="right" type="int"/>
+      <arg name="bottom" type="int"/>
+      <arg name="left" type="int"/>
+    </request>
+
+    <request name="set_reserve">
+      <description summary="keep windows off an edge">
+        So many rows or columns at the edge the surface lies along are
+        kept free of windows: maximized and snapped ones, new ones, menus
+        and dialogs. The windows it changes follow in the same frame. Of
+        a surface that lies along no one edge nothing is reserved. At
+        most a third of the screen is.
+      </description>
+      <arg name="length" type="uint"/>
+    </request>
+
+    <request name="set_keyboard">
+      <description summary="say whether it can have the keyboard"/>
+      <arg name="keyboard" type="uint" enum="keyboard"/>
+    </request>
+
+    <request name="set_backdrop">
+      <description summary="say how what lies behind it shows">
+        The window server shows glass only while the person has
+        transparency on, which the desktop knows from dukovo_look_v1.
+      </description>
+      <arg name="backdrop" type="uint" enum="backdrop"/>
+    </request>
+
+    <request name="set_dismiss">
+      <description summary="be told to close">
+        With 1, `dismissed` is sent once when the person presses
+        anywhere but on the surface and its popups, presses Alt+F4 while
+        the surface has the keyboard, or gives a window the keyboard. The
+        press reaches what it was made on as well. Escape is a key like
+        any other: it reaches the surface, which closes itself if it has
+        nothing else to do with it.
+      </description>
+      <arg name="dismiss" type="uint"/>
+    </request>
+
+    <request name="take_keyboard">
+      <description summary="have the keyboard">
+        Gives the surface the keyboard once it is mapped, if it can have
+        it and the serial is a person's. What the person types between
+        that event and then is kept for the surface, for a quarter of a
+        second at the most, so that nothing typed early is lost or goes
+        to a window. A surface that is mapped more than two seconds later
+        does not have it. Takes effect at once and not at a commit.
+      </description>
+      <arg name="serial" type="uint"/>
+    </request>
+
+    <request name="leave_keyboard">
+      <description summary="have the keyboard no more">
+        Gives the keyboard back to the window the person works in, if the
+        surface has it, as for an Escape in a surface that stays. Takes
+        effect at once and not at a commit.
+      </description>
+    </request>
+
+    <request name="get_popup">
+      <description summary="give a popup this surface as its parent">
+        The popup was made with no parent of its own, by
+        xdg_surface.get_popup, and has not been committed.
+      </description>
+      <arg name="popup" type="object" interface="xdg_popup"/>
+    </request>
+
+    <request name="ack_configure">
+      <description summary="answer a configure event">
+        Says that the next commit is drawn for the event of the serial.
+      </description>
+      <arg name="serial" type="uint"/>
+    </request>
+
+    <event name="configure">
+      <description summary="the size it has now">
+        Sent after the surface's first commit and whenever its size
+        changes. The desktop answers with `ack_configure` and draws the
+        surface at that size.
+      </description>
+      <arg name="serial" type="uint"/>
+      <arg name="width" type="uint"/>
+      <arg name="height" type="uint"/>
+    </event>
+
+    <event name="suspended">
+      <description summary="nobody sees it">
+        With 1, the screen is off or locked or a window covers the whole
+        surface, and frames are not asked for.
+      </description>
+      <arg name="suspended" type="uint"/>
+    </event>
+
+    <event name="dismissed">
+      <description summary="the person is done with it">
+        The surface stays until the desktop takes it away.
+      </description>
+    </event>
+
+    <event name="closed">
+      <description summary="its screen is gone">
+        The surface shows no more. The desktop destroys the object.
+      </description>
+    </event>
+  </interface>
+
+  <interface name="dukovo_shell_windows_v1" version="1">
+    <description summary="the windows of the session">
+      Every window that is no dialog, no menu and no utility window has an
+      object. What changes together, of one window or of several, comes
+      before one `done`.
+    </description>
+
+    <request name="destroy" type="destructor">
+      <description summary="be told of no more windows">
+        The objects of the windows stay until they are destroyed, and
+        hear nothing more.
+      </description>
+    </request>
+
+    <request name="clear">
+      <description summary="clear the desk, and back">
+        Has every window that shows minimized, or brings back those that
+        the last one minimized if nothing was opened since. Passed over
+        without a person's serial.
+      </description>
+      <arg name="serial" type="uint"/>
+    </request>
+
+    <request name="show_desktop">
+      <description summary="go to a desktop of a screen">
+        Passed over without a person's serial.
+      </description>
+      <arg name="output" type="object" interface="wl_output"/>
+      <arg name="desktop" type="uint"/>
+      <arg name="serial" type="uint"/>
+    </request>
+
+    <event name="window">
+      <description summary="a window opened">
+        Followed by every event of the window that has something to say.
+      </description>
+      <arg name="id" type="new_id" interface="dukovo_shell_window_v1"/>
+    </event>
+
+    <event name="desktops">
+      <description summary="the desktops of a screen">
+        How many there are, and the number of the one that shows, from 0.
+      </description>
+      <arg name="output" type="object" interface="wl_output"/>
+      <arg name="count" type="uint"/>
+      <arg name="shown" type="uint"/>
+    </event>
+
+    <event name="done">
+      <description summary="what was said is whole"/>
+    </event>
+  </interface>
+
+  <interface name="dukovo_shell_window_v1" version="1">
+    <description summary="a window of a program">
+      A request that names a serial is passed over without a person's.
+      One that does what the window server's own menu does to a window
+      needs none.
+    </description>
+
+    <enum name="kind">
+      <description summary="who a window belongs to">
+        It comes from who started the program, never from what the
+        program says of itself.
+      </description>
+      <entry name="program" value="0"
+             summary="a program, by the application ID it gave itself,
+                      which proves nothing"/>
+      <entry name="launcher" value="1"
+             summary="an app, by its launcher's ID"/>
+    </enum>
+
+    <enum name="state" bitfield="true">
+      <entry name="active" value="1" summary="it has the keyboard"/>
+      <entry name="minimized" value="2" summary="it is minimized"/>
+      <entry name="maximized" value="4" summary="it is maximized"/>
+      <entry name="fullscreen" value="8" summary="it fills its screen"/>
+      <entry name="snapped" value="16" summary="it lies in a zone"/>
+      <entry name="private" value="32"
+             summary="its contents are not to be shown"/>
+      <entry name="attention" value="64" summary="it asks to be looked at"/>
+      <entry name="edited" value="128" summary="it has unsaved work"/>
+      <entry name="stuck" value="256" summary="it does not answer"/>
+      <entry name="everywhere" value="512"
+             summary="it is on all desktops of its screen"/>
+      <entry name="fixed" value="1024"
+             summary="its size is not to be changed"/>
+    </enum>
+
+    <request name="destroy" type="destructor">
+      <description summary="hear of the window no more"/>
+    </request>
+
+    <request name="activate">
+      <description summary="show the window and give it the keyboard">
+        On its own desktop, which comes to show, out of the minimized
+        ones, and over the others.
+      </description>
+      <arg name="serial" type="uint"/>
+    </request>
+
+    <request name="minimize">
+      <description summary="minimize the window"/>
+    </request>
+
+    <request name="maximize">
+      <description summary="maximize the window, or put it back">
+        With 0, a maximized or snapped window gets back the place it had.
+      </description>
+      <arg name="maximized" type="uint"/>
+    </request>
+
+    <request name="close">
+      <description summary="ask the window to close">
+        The serial stays good for closing more windows.
+      </description>
+      <arg name="serial" type="uint"/>
+    </request>
+
+    <request name="move_to">
+      <description summary="move the window to a desktop of a screen"/>
+      <arg name="output" type="object" interface="wl_output"/>
+      <arg name="desktop" type="uint"/>
+    </request>
+
+    <request name="show_everywhere">
+      <description summary="have it on all desktops of its screen, or not"/>
+      <arg name="everywhere" type="uint"/>
+    </request>
+
+    <event name="identity">
+      <description summary="who the window belongs to">
+        The app is a launcher's ID or an application ID, by the kind, and
+        has at most 256 bytes. An elevated window is a program's that
+        runs as the administrator.
+      </description>
+      <arg name="kind" type="uint" enum="kind"/>
+      <arg name="app" type="string"/>
+      <arg name="elevated" type="uint"/>
+    </event>
+
+    <event name="title">
+      <description summary="the window's title, of at most 1024 bytes"/>
+      <arg name="title" type="string"/>
+    </event>
+
+    <event name="state">
+      <description summary="how the window is"/>
+      <arg name="state" type="uint" enum="state"/>
+    </event>
+
+    <event name="place">
+      <description summary="where the window is">
+        The screen, the number of the desktop, and the window's place
+        and size with its frame, from the screen's corner.
+      </description>
+      <arg name="output" type="object" interface="wl_output"/>
+      <arg name="desktop" type="uint"/>
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
+      <arg name="width" type="uint"/>
+      <arg name="height" type="uint"/>
+    </event>
+
+    <event name="used">
+      <description summary="when the window last had the keyboard">
+        A number that is larger the later it was.
+      </description>
+      <arg name="order" type="uint"/>
+    </event>
+
+    <event name="closed">
+      <description summary="the window is gone">
+        The desktop destroys the object.
+      </description>
+    </event>
+  </interface>
+
+  <interface name="dukovo_shell_keys_v1" version="1">
+    <description summary="the keys that are the desktop's own"/>
+
+    <enum name="kind">
+      <entry name="menu" value="0"
+             summary="the Super menu: Super alone, and Super+S"/>
+      <entry name="orb_menu" value="1"
+             summary="the menu of the Super button: Super+X"/>
+      <entry name="app" value="2"
+             summary="a button of the taskbar by its number, from 1 to 9:
+                      Super and the digit"/>
+      <entry name="new_window" value="3"
+             summary="a new window of a button's app by its number, from 1
+                      to 9: Super, Shift and the digit"/>
+      <entry name="taskbar" value="4"
+             summary="the keyboard to the taskbar's buttons: Super+T"/>
+      <entry name="area" value="5"
+             summary="the keyboard to the notification area: Super+B"/>
+      <entry name="leave" value="6"
+             summary="Alt+F4 while no window has the keyboard"/>
+    </enum>
+
+    <request name="destroy" type="destructor">
+      <description summary="have the keys be the window server's again"/>
+    </request>
+
+    <event name="key">
+      <description summary="a key of the desktop's was pressed">
+        The number is a button's, or 0 for a kind that has none. The
+        screen is the one with the window that has the keyboard, or with
+        the pointer when none has. The serial is a person's.
+      </description>
+      <arg name="kind" type="uint" enum="kind"/>
+      <arg name="number" type="uint"/>
+      <arg name="serial" type="uint"/>
+      <arg name="output" type="object" interface="wl_output"/>
+    </event>
+  </interface>
+</protocol>

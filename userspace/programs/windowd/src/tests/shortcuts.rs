@@ -19,7 +19,7 @@ use crate::keys::Chord;
 const NOTES: &str = "org.example.notes";
 
 /// Starts the app, which proposes a key for a command.
-fn proposes(world: &mut World) -> (Program, GlobalShortcuts) {
+pub(super) fn proposes(world: &mut World) -> (Program, GlobalShortcuts) {
     let program = world.program_as(app(NOTES));
     let shortcuts = world.ask(&program, |client| {
         let shortcuts = client.proposes_shortcuts().unwrap();

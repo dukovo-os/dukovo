@@ -1,0 +1,97 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The dialogs: panels in the middle of a screen that ask the person
+//! something, in a frame like a window's. Each is as high as what it says,
+//! which scrolls on a screen too low for it, over buttons that stay.
+
+use dukui::Weight;
+
+use super::*;
+use crate::look::{Face, Ground, cross, ground, plate, words};
+
+/// How wide a dialog is where the screen has the room.
+const WIDE: f64 = 430.0;
+
+/// How high the title is.
+const TITLE: f64 = 26.0;
+
+/// The room around what it says, and between its parts.
+const AROUND: f64 = 14.0;
+const BETWEEN: f64 = 8.0;
+
+/// How large its picture is.
+const PICTURE: f64 = 40.0;
+
+/// What a dialog shows.
+pub(super) struct Dialog<C> {
+    /// What its frame calls it.
+    pub title: Text,
+    /// The picture beside its heading.
+    pub picture: Element<C>,
+    /// What it asks.
+    pub heading: Text,
+    /// What it says under that.
+    pub says: Vec<Element<C>>,
+    /// Its buttons, the one that does it last.
+    pub buttons: Vec<Element<C>>,
+    /// What closes it with nothing done.
+    pub close: C,
+}
+
+/// The panel of a dialog on `screen`. One that has `dismiss` closes when
+/// the person presses elsewhere.
+pub(super) fn panel(desk: &Desk, screen: ScreenId, name: &'static str, dismiss: bool) -> Panel {
+    Panel { dismiss, ..over(screen, name, place(desk, screen)) }
+}
+
+/// In the middle of its screen, as high as its view.
+fn place(desk: &Desk, screen: ScreenId) -> PanelPlace {
+    let widest = desk.screen(screen).map_or(u32::MAX, |screen| screen.size.width);
+    let width = points(WIDE).min(widest.saturating_sub(2 * EDGE as u32));
+    PanelPlace { size: (width.max(1), 0), edges: 0, margin: [0; 4], reserve: 0 }
+}
+
+/// The view of `dialog`, a panel that [`panel`] made.
+pub(super) fn dialog<C: Commands>(desk: &Desk, dialog: Dialog<C>) -> Element<C> {
+    let title = words(dialog.title.clone()).style(TextStyle::body().weight(Weight::Semibold));
+    let close = plate(Face::Close, t!("close"), dialog.close)
+        .holds([cross()])
+        .width(Length::Fixed(44.0))
+        .height(Length::Fixed(18.0))
+        .align_self(Align::Start);
+    let bar = row![beside(4.0), title.halo().into_element().width(Length::Fill), close]
+        .spacing(0.0)
+        .align(Align::Center)
+        .width(Length::Fill)
+        .height(Length::Fixed(TITLE))
+        .scheme(desk.on_glass());
+    let says = dialog.says.into_iter().enumerate().map(|(at, part)| part.key(at));
+    let says = col![text(dialog.heading).heading(), dukui::col(says).spacing(BETWEEN)]
+        .spacing(BETWEEN)
+        .width(Length::Fill);
+    let body = row![dialog.picture, says].spacing(AROUND).padding(AROUND).width(Length::Fill);
+    let buttons = dialog.buttons.into_iter().enumerate().map(|(at, button)| button.key(at));
+    let foot = row![spacer().width(Length::Fill), dukui::row(buttons).spacing(BETWEEN)]
+        .padding(BETWEEN + 2.0)
+        .width(Length::Fill);
+    let sheet = col![
+        scroll(body).into_element().width(Length::Fill).height(Length::Fill),
+        ground(Ground::Foot, foot).width(Length::Fill),
+    ];
+    let sheet = ground(Ground::Sheet, sheet.spacing(0.0)).width(Length::Fill).height(Length::Fill);
+    let inside = col![bar, sheet].spacing(0.0).width(Length::Fill).height(Length::Fill);
+    // The title is as near the frame's top as the close button.
+    let inside = col![inside].padding(EDGE).width(Length::Fill).height(Length::Fill);
+    ground(Ground::Frame, inside).width(Length::Fill).height(Length::Fill)
+}
+
+/// `icon` as the picture of a dialog.
+pub(super) fn picture<C>(icon: &'static str) -> Element<C> {
+    dukui::icon::decorative(icon).width(Length::Fixed(PICTURE)).height(Length::Fixed(PICTURE))
+}
+
+/// The icon of the app `id` as the picture of a dialog.
+pub(super) fn picture_of<C>(desk: &Desk, id: &str) -> Element<C> {
+    app_icon(desk, Some(id), Side::Tile, PICTURE)
+}

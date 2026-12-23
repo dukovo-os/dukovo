@@ -1,0 +1,474 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The desktop's settings, desktop.json(5): the system's file with the
+//! person's over it, watched, and changed as the person one key at a time.
+//!
+//! The program waits on [`Preferences::waited_on`] and until
+//! [`Preferences::due`], and asks [`Preferences::changed`] at either. A key
+//! that the system's file fixes is not changed.
+//!
+//! What the person changes shows at once. It is written by a [`Write`],
+//! which waits for the disk and so is not for the thread that draws:
+//! [`Preferences::next_write`] gives one after another, and
+//! [`Preferences::wrote`] takes what became of each. What a file has wrong
+//! is returned as words for the system log, which `log` shows.
+
+use std::collections::VecDeque;
+use std::fmt;
+use std::os::fd::BorrowedFd;
+use std::path::{Path, PathBuf};
+
+use dukui::{Text, t};
+use serde_json::{Value, json};
+use settings_file::desktop::{Desktop, PINS_MOST, Whose, names_a_launcher};
+use settings_file::{Change, Watched, change, read, with};
+
+/// Which list of pins.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pins {
+    /// `taskbar.pinned`.
+    Taskbar,
+    /// `super_menu.pinned`.
+    SuperMenu,
+}
+
+impl Pins {
+    fn key(self) -> (&'static str, &'static str) {
+        match self {
+            Pins::Taskbar => ("taskbar", "pinned"),
+            Pins::SuperMenu => ("super_menu", "pinned"),
+        }
+    }
+
+    /// The list in `desktop`.
+    #[must_use]
+    pub fn of(self, desktop: &Desktop) -> &[String] {
+        match self {
+            Pins::Taskbar => &desktop.taskbar.pinned,
+            Pins::SuperMenu => &desktop.super_menu.pinned,
+        }
+    }
+}
+
+/// A part of the Super menu that can be hidden.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    /// `super_menu.show_pinned`.
+    Pinned,
+    /// `super_menu.show_recent`.
+    Recent,
+    /// `super_menu.show_all`.
+    All,
+}
+
+impl Part {
+    /// Its key within `super_menu`.
+    #[must_use]
+    pub fn key(self) -> &'static str {
+        match self {
+            Part::Pinned => "show_pinned",
+            Part::Recent => "show_recent",
+            Part::All => "show_all",
+        }
+    }
+}
+
+/// The person's settings of the window server (windowd.json(5)), below
+/// their home folder. It watches the file.
+const WINDOWS: &str = ".config/windowd.json";
+
+/// Has the window server at the home folder `home` draw in the `dark`
+/// scheme, or in the light one. It waits for a moment if another program
+/// is writing the file.
+///
+/// # Errors
+///
+/// Why the file was not written, in words for the person.
+pub fn set_dark(home: &Path, dark: bool) -> Result<(), String> {
+    let theme = if dark { "dark" } else { "light" };
+    change(&home.join(WINDOWS), |before| with(before, &["look"], "theme", &theme.into()).map(Some))
+        .map(|_| ())
+}
+
+/// A change of the person's file that is to be written.
+pub struct Write {
+    system: PathBuf,
+    person: PathBuf,
+    within: &'static str,
+    key: &'static str,
+    value: Box<dyn Fn(&Desktop) -> Value + Send>,
+}
+
+impl fmt::Debug for Write {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Write({}.{})", self.within, self.key)
+    }
+}
+
+impl Write {
+    /// Writes it as it is to be of the settings that the files have by now,
+    /// under the lock of the person's. It waits for the disk, and for a
+    /// moment if another program is writing the file.
+    ///
+    /// # Errors
+    ///
+    /// Why the file was not written, in words for the person.
+    pub fn write(self) -> Result<Option<Change>, String> {
+        let mut under = Desktop::default();
+        if let Some(text) =
+            read(&self.system).map_err(|e| format!("{}: {e}", self.system.display()))?
+        {
+            // What is wrong in it is said when it is read for the desktop.
+            let _ = under.lay("the system's", &text, Whose::System);
+        }
+        change(&self.person, |before| {
+            if let Some(text) = before {
+                let _ = under.lay("the person's", text, Whose::Person);
+            }
+            with(before, &[self.within], self.key, &(self.value)(&under)).map(Some)
+        })
+    }
+}
+
+/// The settings as they are, and the files they come from.
+#[derive(Debug)]
+pub struct Preferences {
+    system: PathBuf,
+    person: PathBuf,
+    desktop: Desktop,
+    watched: Watched,
+    /// What was wrong in the files when they were read last.
+    wrong: Vec<String>,
+    /// What is to be written, and whether a [`Write`] is under way.
+    waiting: VecDeque<Write>,
+    writing: bool,
+}
+
+impl Preferences {
+    /// Reads and watches `system`, which is
+    /// [`SYSTEM`](settings_file::desktop::SYSTEM) but in tests, and `person`,
+    /// [`PERSONAL`](settings_file::desktop::PERSONAL) below the home folder.
+    /// The words say what is wrong in them. The files `beside` are watched
+    /// with them, for the caller to read when a look is due.
+    #[must_use]
+    pub fn new(system: PathBuf, person: PathBuf, beside: &[&Path]) -> (Preferences, Vec<String>) {
+        // Watched first, so that a change between the two is heard.
+        let own = [system.as_path(), person.as_path()];
+        let watched = Watched::new(own.into_iter().chain(beside.iter().copied()), []);
+        let (desktop, wrong) = Desktop::read(&system, Some(&person));
+        let preferences = Preferences {
+            system,
+            person,
+            desktop,
+            watched,
+            wrong: wrong.clone(),
+            waiting: VecDeque::new(),
+            writing: false,
+        };
+        (preferences, wrong)
+    }
+
+    /// The settings.
+    #[must_use]
+    pub fn desktop(&self) -> &Desktop {
+        &self.desktop
+    }
+
+    /// The descriptor to wait on, as [`Watched::waited_on`].
+    #[must_use]
+    pub fn waited_on(&self) -> Option<BorrowedFd<'_>> {
+        self.watched.waited_on()
+    }
+
+    /// When to look, as [`Watched::due`].
+    #[must_use]
+    pub fn due(&self) -> Option<u64> {
+        self.watched.due()
+    }
+
+    /// Why the files are not watched, as [`Watched::trouble`].
+    pub fn trouble(&mut self) -> Option<String> {
+        self.watched.trouble()
+    }
+
+    /// Reads the files again if they changed, at `now_ns` of a clock that
+    /// only goes on. Says whether the settings are other than before, and
+    /// what else is wrong in the files. While something of the person's is
+    /// still to be written they are read after it.
+    pub fn changed(&mut self, now_ns: u64) -> (bool, Vec<String>) {
+        if self.watched.changed(now_ns).is_empty() || self.writes() {
+            return (false, Vec::new());
+        }
+        self.again()
+    }
+
+    fn again(&mut self) -> (bool, Vec<String>) {
+        let (desktop, wrong) = Desktop::read(&self.system, Some(&self.person));
+        let other = desktop != self.desktop;
+        self.desktop = desktop;
+        let told = wrong == self.wrong;
+        self.wrong.clone_from(&wrong);
+        (other, if told { Vec::new() } else { wrong })
+    }
+
+    /// Whether something is still to be written.
+    fn writes(&self) -> bool {
+        self.writing || !self.waiting.is_empty()
+    }
+
+    /// What is to be written next, once what went before it is.
+    pub fn next_write(&mut self) -> Option<Write> {
+        let next = if self.writing { None } else { self.waiting.pop_front() };
+        self.writing |= next.is_some();
+        next
+    }
+
+    /// The last [`Write`] ended, with `change` if it was done. After the
+    /// last one the settings are as the files have them, so that what could
+    /// not be written shows no longer. Says what else is wrong in them.
+    pub fn wrote(&mut self, change: Option<&Change>) -> Vec<String> {
+        self.writing = false;
+        if let Some(change) = change {
+            // It is no news.
+            self.watched.wrote(&self.person, change);
+        }
+        if self.writes() { Vec::new() } else { self.again().1 }
+    }
+
+    /// Has the key `within`.`key` be as `value` makes it of the settings,
+    /// here at once and in the person's file by a [`Write`].
+    fn set(
+        &mut self,
+        within: &'static str,
+        key: &'static str,
+        value: impl Fn(&Desktop) -> Value + Send + 'static,
+    ) -> Result<(), Text> {
+        let name = format!("{within}.{key}");
+        if self.desktop.is_fixed(&name) {
+            return Err(t!("setting-fixed", name = name, file = self.system.display().to_string()));
+        }
+        let shown = json!({ within: { key: value(&self.desktop) } }).to_string();
+        let _ = self.desktop.lay("what was changed", &shown, Whose::Person);
+        let (system, person) = (self.system.clone(), self.person.clone());
+        self.waiting.push_back(Write { system, person, within, key, value: Box::new(value) });
+        Ok(())
+    }
+
+    /// Has the list of pins `pins` be as `edit` leaves it.
+    fn pins(
+        &mut self,
+        pins: Pins,
+        edit: impl Fn(&mut Vec<String>) + Send + 'static,
+    ) -> Result<(), Text> {
+        let (within, key) = pins.key();
+        self.set(within, key, move |desktop| {
+            let mut list = pins.of(desktop).to_vec();
+            edit(&mut list);
+            Value::from(list)
+        })
+    }
+
+    /// Pins the launcher `id` at the end of `pins`. One that is pinned has
+    /// nothing written.
+    ///
+    /// # Errors
+    ///
+    /// Why it cannot be, in words for the person.
+    pub fn pin(&mut self, pins: Pins, id: &str) -> Result<(), Text> {
+        let there = pins.of(&self.desktop);
+        if there.iter().any(|pin| pin == id) {
+            return Ok(());
+        }
+        if !names_a_launcher(id) {
+            return Err(t!("no-pin"));
+        }
+        if there.len() >= PINS_MOST {
+            return Err(t!("pins-full", most = PINS_MOST));
+        }
+        let id = id.to_owned();
+        self.pins(pins, move |list| {
+            if !list.contains(&id) {
+                list.push(id.clone());
+            }
+        })
+    }
+
+    /// Has `list` be the pins, as a drag leaves them.
+    ///
+    /// # Errors
+    ///
+    /// As [`Preferences::pin`].
+    pub fn set_pins(&mut self, pins: Pins, list: Vec<String>) -> Result<(), Text> {
+        if list.len() > PINS_MOST {
+            return Err(t!("pins-full", most = PINS_MOST));
+        }
+        self.pins(pins, move |old| old.clone_from(&list))
+    }
+
+    /// Takes the launchers `ids` out of `pins`. A list that has none of
+    /// them is not written.
+    ///
+    /// # Errors
+    ///
+    /// As [`Preferences::pin`].
+    pub fn unpin(&mut self, pins: Pins, ids: &[String]) -> Result<(), Text> {
+        if !pins.of(&self.desktop).iter().any(|pin| ids.contains(pin)) {
+            return Ok(());
+        }
+        let ids = ids.to_vec();
+        self.pins(pins, move |list| list.retain(|pin| !ids.contains(pin)))
+    }
+
+    /// Shows or hides a part of the Super menu.
+    ///
+    /// # Errors
+    ///
+    /// As [`Preferences::pin`].
+    pub fn show(&mut self, part: Part, shown: bool) -> Result<(), Text> {
+        self.set("super_menu", part.key(), move |_| Value::from(shown))
+    }
+
+    /// The person's file.
+    #[must_use]
+    pub fn file(&self) -> &Path {
+        &self.person
+    }
+}
+
+impl Drop for Preferences {
+    fn drop(&mut self) {
+        for write in self.waiting.drain(..) {
+            // Nothing is left to tell of a failure at the end.
+            let _ = write.write();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::time::Duration;
+
+    use super::*;
+    use crate::text::english;
+
+    fn files(name: &str, system: &str, person: &str) -> (Preferences, Vec<String>) {
+        let folder = crate::scratch::folder(name);
+        let (s, p) = (folder.join("system.json"), folder.join("home/desktop.json"));
+        fs::write(&s, system).unwrap();
+        if !person.is_empty() {
+            fs::create_dir_all(folder.join("home")).unwrap();
+            fs::write(&p, person).unwrap();
+        }
+        Preferences::new(s, p, &[])
+    }
+
+    /// Has all that was changed written, as the desk does.
+    fn write(set: &mut Preferences) {
+        let shown = set.desktop().clone();
+        while let Some(write) = set.next_write() {
+            assert!(set.next_write().is_none(), "one after another");
+            let change = write.write().unwrap();
+            set.wrote(change.as_ref());
+            assert_eq!(*set.desktop(), shown, "it showed so before it was written");
+        }
+    }
+
+    #[test]
+    fn a_pin_changes_one_key_of_the_persons_file_and_nothing_else() {
+        let (mut set, wrong) =
+            files("pin", "{}", "{\"wallpaper\": {\"fit\": \"tile\"}, \"later\": 1}\n");
+        assert_eq!(wrong.len(), 1);
+        set.pin(Pins::Taskbar, "a/x").unwrap();
+        write(&mut set);
+        set.pin(Pins::Taskbar, "a/x").unwrap();
+        assert!(set.next_write().is_none(), "it is pinned");
+        assert_eq!(set.desktop().taskbar.pinned, ["terminal", "a/x"]);
+        let text = fs::read_to_string(set.file()).unwrap();
+        assert!(text.contains("\"fit\": \"tile\"") && text.contains("\"later\": 1"), "{text}");
+        set.unpin(Pins::Taskbar, &["terminal".into()]).unwrap();
+        write(&mut set);
+        assert_eq!(set.desktop().taskbar.pinned, ["a/x"]);
+        set.set_pins(Pins::SuperMenu, vec!["b/x".into()]).unwrap();
+        write(&mut set);
+        set.show(Part::Recent, false).unwrap();
+        write(&mut set);
+        assert_eq!(set.desktop().super_menu.pinned, ["b/x"]);
+        assert!(!set.desktop().super_menu.show_recent);
+    }
+
+    #[test]
+    fn a_fixed_key_is_not_changed_and_says_so() {
+        let (mut set, _) = files("fixed", r#"{"fixed": ["taskbar.pinned"]}"#, "");
+        let why = english(&set.pin(Pins::Taskbar, "a/x").unwrap_err());
+        assert!(why.starts_with("taskbar.pinned is set for everyone in /"), "{why}");
+        assert_eq!(set.desktop().taskbar.pinned, ["terminal"]);
+        assert!(!set.file().exists());
+        set.pin(Pins::SuperMenu, "a/x").unwrap();
+        write(&mut set);
+    }
+
+    #[test]
+    fn taking_out_what_is_not_pinned_writes_nothing() {
+        let (mut set, _) = files("none", "{}", "");
+        set.unpin(Pins::Taskbar, &["a/x".into()]).unwrap();
+        assert!(set.next_write().is_none());
+    }
+
+    #[test]
+    fn what_cannot_be_pinned_is_refused_before_anything_is_written() {
+        let (mut set, _) = files("refused", "{}", "");
+        for id in ["", "a b/x", "a/x/y", "@3/x"] {
+            assert!(set.pin(Pins::Taskbar, id).is_err(), "{id:?}");
+        }
+        let full: Vec<String> = (0..PINS_MOST).map(|at| format!("a.b@3.{at}/x")).collect();
+        set.set_pins(Pins::Taskbar, full.clone()).unwrap();
+        write(&mut set);
+        assert_eq!(set.desktop().taskbar.pinned, full);
+        let why = set.pin(Pins::Taskbar, "a/x").unwrap_err();
+        assert_eq!(english(&why), "No more than 256 apps can be pinned there.");
+        set.pin(Pins::Taskbar, "a.b@3.7/x").unwrap();
+        assert!(set.next_write().is_none(), "it is pinned");
+    }
+
+    #[test]
+    fn a_change_that_cannot_be_written_shows_until_the_last_write_ended() {
+        let (mut set, _) = files("unwritten", "{}", "");
+        set.pin(Pins::Taskbar, "a/x").unwrap();
+        set.pin(Pins::Taskbar, "b/x").unwrap();
+        fs::create_dir_all(set.file()).unwrap();
+        for pinned in [vec!["terminal", "a/x", "b/x"], vec!["terminal"]] {
+            assert!(set.next_write().unwrap().write().is_err());
+            set.wrote(None);
+            assert_eq!(set.desktop().taskbar.pinned, pinned);
+        }
+    }
+
+    #[test]
+    fn what_was_not_written_yet_is_at_the_end() {
+        let (mut set, _) = files("end", "{}", "");
+        let file = set.file().to_owned();
+        set.pin(Pins::Taskbar, "a/x").unwrap();
+        set.show(Part::All, false).unwrap();
+        drop(set);
+        let text = fs::read_to_string(file).unwrap();
+        assert!(text.contains("a/x") && text.contains("\"show_all\": false"), "{text}");
+    }
+
+    #[test]
+    fn a_change_by_another_is_handed_on_once_it_is_quiet() {
+        let (mut set, _) = files("watch", "{}", "{}");
+        assert_eq!(set.changed(0), (false, vec![]));
+        fs::write(set.file(), r#"{"super_menu": {"show_all": false}}"#).unwrap();
+        // inotify has the write at once; the look waits for the quiet.
+        let second = Duration::from_secs(1).as_nanos() as u64;
+        set.changed(second);
+        assert_eq!(set.changed(3 * second), (true, vec![]));
+        assert!(!set.desktop().super_menu.show_all);
+        set.show(Part::All, true).unwrap();
+        write(&mut set);
+        set.changed(4 * second);
+        assert!(!set.changed(9 * second).0, "its own write is not news");
+    }
+}

@@ -17,7 +17,8 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use super::actions::{DESCRIPTION_MAX, check_description, hides_characters, is_kebab};
+use super::actions::{DESCRIPTION_MAX, check_description, is_kebab};
+use crate::unseen::hides_characters;
 
 /// The keys of a skill's head.
 const KEYS: [&str; 6] =

@@ -1,0 +1,263 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The system's own launchers, a file `NAME.toml` each in [`DIR`]
+//! (launchers(5)): the keys of a launcher in a manifest, with `program` a
+//! command of the system's, and `listed`.
+
+use std::collections::BTreeMap;
+use std::fs::{self, File};
+use std::io::Read;
+use std::path::Path;
+
+use manifest::bundle::check_command_name;
+use manifest::bundle::launchers::Launcher as Keys;
+
+use crate::{Launcher, Task, check_launcher_id};
+
+/// Where the system's launchers are, in the sealed image.
+pub const DIR: &str = "/system/resources/launchers";
+
+/// Where the programs they start are.
+const COMMANDS: &str = "/system/commands/";
+
+/// The most files read: the system has a handful of launchers.
+pub const FILES_MAX: usize = 64;
+
+/// The most bytes of a file, which every key at its longest fits in.
+pub const FILE_MAX: u64 = 32 * 1024;
+
+/// A launcher of the system's and what it starts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct System {
+    /// What menus show of it. Its ID is the file's name.
+    pub launcher: Launcher,
+    /// The command it starts, a path in `/system/commands`.
+    pub program: String,
+    /// The command's arguments.
+    pub arguments: Vec<String>,
+    /// The arguments of each of the launcher's tasks, by the task's ID.
+    pub task_arguments: BTreeMap<String, Vec<String>>,
+}
+
+impl System {
+    /// The command that starts it, a path and its arguments: with those of
+    /// its task `task`, if one is named. Nothing when it has no such task.
+    #[must_use]
+    pub fn command(&self, task: Option<&str>) -> Option<Vec<String>> {
+        let arguments = match task {
+            Some(task) => self.task_arguments.get(task)?,
+            None => &self.arguments,
+        };
+        Some([std::slice::from_ref(&self.program), arguments].concat())
+    }
+}
+
+/// Reads the launcher `id` in `folder`, which is [`DIR`] but in tests.
+///
+/// # Errors
+///
+/// When `id` is no launcher's ID, or its file is not there or does not
+/// read, saying why.
+pub fn system_launcher(folder: &Path, id: &str) -> Result<System, String> {
+    check_launcher_id(id)?;
+    let path = folder.join(format!("{id}.toml"));
+    let read = read_text(&path).and_then(|text| parse(id, &text, folder));
+    read.map_err(|why| format!("{}: {why}", path.display()))
+}
+
+/// Reads the launchers in `folder`, which is [`DIR`] but in tests, in the
+/// order of their names, and says each file it passes over and why. A
+/// folder that is not there holds none.
+#[must_use]
+pub fn system(folder: &Path) -> (Vec<System>, Vec<String>) {
+    let mut passed = Vec::new();
+    let entries = match fs::read_dir(folder) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (Vec::new(), passed),
+        Err(e) => return (Vec::new(), vec![format!("{}: {e}", folder.display())]),
+    };
+    let mut names: Vec<String> = entries
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .filter_map(|file| Some(file.strip_suffix(".toml")?.to_string()))
+        .collect();
+    names.sort();
+    if names.len() > FILES_MAX {
+        passed.push(format!(
+            "{}: {} files after the first {FILES_MAX}",
+            folder.display(),
+            names.len() - FILES_MAX
+        ));
+        names.truncate(FILES_MAX);
+    }
+    let mut launchers = Vec::new();
+    for name in names {
+        let path = folder.join(format!("{name}.toml"));
+        match read_text(&path).and_then(|text| parse(&name, &text, folder)) {
+            Ok(launcher) => launchers.push(launcher),
+            Err(why) => passed.push(format!("{}: {why}", path.display())),
+        }
+    }
+    (launchers, passed)
+}
+
+fn read_text(path: &Path) -> Result<String, String> {
+    let mut text = String::new();
+    File::open(path)
+        .and_then(|file| file.take(FILE_MAX + 1).read_to_string(&mut text))
+        .map_err(|e| e.to_string())?;
+    if text.len() as u64 > FILE_MAX {
+        return Err(format!("it is longer than {FILE_MAX} bytes"));
+    }
+    Ok(text)
+}
+
+/// The launcher that `text`, the file `name.toml` of `folder`, describes.
+fn parse(name: &str, text: &str, folder: &Path) -> Result<System, String> {
+    let mut table: toml::Table = text.parse().map_err(|e| format!("{e}"))?;
+    let listed = match table.remove("listed") {
+        None => true,
+        Some(toml::Value::Boolean(listed)) => listed,
+        Some(_) => return Err("listed is true or false".into()),
+    };
+    let keys: Keys = toml::Value::Table(table).try_into().map_err(|e| format!("{e}"))?;
+    keys.check()?;
+    if keys.id.0 != name {
+        return Err(format!("its id is {name}, the file's name, not {}", keys.id));
+    }
+    let command = keys.program.strip_prefix(COMMANDS);
+    if command.is_none_or(|command| check_command_name(command).is_err()) {
+        return Err(format!("its program is a command in {COMMANDS}, not {}", keys.program));
+    }
+    let (Some(title), Some(summary)) = (keys.name, keys.summary) else {
+        return Err("it needs a name and a summary".into());
+    };
+    let icon = keys.icon.map(|icon| folder.join(icon.0).display().to_string());
+    let words = |arguments: Vec<manifest::bundle::launchers::Argument>| {
+        arguments.into_iter().map(|a| a.0).collect::<Vec<_>>()
+    };
+    let mut task_arguments = BTreeMap::new();
+    let mut tasks = Vec::new();
+    for task in keys.tasks {
+        task_arguments.insert(task.id.0.clone(), words(task.arguments));
+        tasks.push(Task { id: task.id.0, name: task.name.0 });
+    }
+    Ok(System {
+        launcher: Launcher {
+            id: keys.id.0,
+            name: title.0,
+            summary: summary.0,
+            keywords: keys.keywords.into_iter().map(|k| k.0).collect(),
+            icon: icon.unwrap_or_default(),
+            terminal: keys.terminal,
+            tasks,
+            listed,
+            update_waits: false,
+            everyones: true,
+            publisher: String::new(),
+            version: String::new(),
+        },
+        program: keys.program,
+        arguments: words(keys.arguments),
+        task_arguments,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LOGS: &str = r#"id = "logs"
+name = "Logs"
+summary = "The log, followed live"
+program = "/system/commands/log"
+arguments = ["-f"]
+icon = "icons/logs.svg"
+terminal = true
+listed = false
+tasks = [{ id = "boot", name = "This start", arguments = ["-b"] }]
+"#;
+
+    #[test]
+    fn the_image_s_own_files_read_with_their_icons_and_three_are_unlisted() {
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../launchers");
+        let (read, passed) = system(&folder);
+        assert!(passed.is_empty(), "{passed:?}");
+        let shown: Vec<_> =
+            read.iter().map(|s| (s.launcher.id.as_str(), s.launcher.listed)).collect();
+        assert_eq!(
+            shown,
+            [
+                ("disks", false),
+                ("help", true),
+                ("logs", false),
+                ("network", false),
+                ("terminal", true)
+            ]
+        );
+        for s in &read {
+            assert!(Path::new(&s.launcher.icon).is_file(), "{}", s.launcher.icon);
+        }
+    }
+
+    #[test]
+    fn a_file_reads_with_what_it_starts() {
+        let logs = parse("logs", LOGS, Path::new(DIR)).unwrap();
+        assert!(!logs.launcher.listed && logs.launcher.terminal && logs.launcher.everyones);
+        assert_eq!(logs.launcher.icon, "/system/resources/launchers/icons/logs.svg");
+        assert_eq!(
+            (logs.program.as_str(), logs.arguments),
+            ("/system/commands/log", vec!["-f".into()])
+        );
+        assert_eq!(logs.task_arguments["boot"], ["-b"]);
+    }
+
+    #[test]
+    fn a_launcher_s_command_is_its_own_or_one_of_its_tasks() {
+        let logs = parse("logs", LOGS, Path::new(DIR)).unwrap();
+        assert_eq!(logs.command(None).unwrap(), ["/system/commands/log", "-f"]);
+        assert_eq!(logs.command(Some("boot")).unwrap(), ["/system/commands/log", "-b"]);
+        assert_eq!(logs.command(Some("week")), None);
+    }
+
+    #[test]
+    fn one_launcher_reads_by_its_id_and_no_other_file_does() {
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../launchers");
+        assert_eq!(system_launcher(&folder, "terminal").unwrap().launcher.id, "terminal");
+        assert!(system_launcher(&folder, "editor").unwrap_err().contains("editor.toml"));
+        for no_id in ["", "../launchers/terminal", "/etc/passwd", "Terminal"] {
+            assert!(system_launcher(&folder, no_id).is_err(), "{no_id}");
+        }
+    }
+
+    #[test]
+    fn a_file_that_does_not_read_is_passed_over_and_named() {
+        let folder = std::env::temp_dir().join(format!("launchers-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("logs.toml"), LOGS).unwrap();
+        let wrong = [
+            ("other", LOGS.to_string()),
+            ("menu", "id = \"menu\"\nmenu = 1\n".into()),
+            (
+                "shell",
+                LOGS.replace("\"logs\"", "\"shell\"").replace("/system/commands/log", "/bin/sh"),
+            ),
+            ("up", LOGS.replace("\"logs\"", "\"up\"").replace("commands/log", "commands/../x")),
+            ("bare", "id = \"bare\"\nprogram = \"/system/commands/log\"\n".into()),
+            ("big", "#".repeat(usize::try_from(FILE_MAX).unwrap() + 1)),
+        ];
+        for (name, text) in &wrong {
+            fs::write(folder.join(format!("{name}.toml")), text).unwrap();
+        }
+        fs::write(folder.join("note.txt"), "not a launcher").unwrap();
+        let (read, passed) = system(&folder);
+        assert_eq!(read.iter().map(|s| s.launcher.id.as_str()).collect::<Vec<_>>(), ["logs"]);
+        assert_eq!(passed.len(), wrong.len(), "{passed:?}");
+        for (name, _) in &wrong {
+            assert!(passed.iter().any(|why| why.contains(&format!("{name}.toml: "))), "{name}");
+        }
+        fs::remove_dir_all(&folder).unwrap();
+        assert_eq!(system(&folder), (Vec::new(), Vec::new()));
+    }
+}

@@ -34,6 +34,7 @@
 
 mod access;
 mod activation;
+mod app_list;
 mod appearance;
 mod apps;
 mod banners;
@@ -45,6 +46,7 @@ mod consent;
 mod constraints;
 mod curve;
 mod desktop;
+mod desktop_program;
 mod devices;
 mod frame_clock;
 mod global_shortcuts;
@@ -78,6 +80,7 @@ mod session;
 mod session_protocol;
 mod settings;
 mod shell;
+mod shell_protocol;
 mod shm;
 mod sign_out;
 mod socket;
@@ -112,15 +115,16 @@ use sysapi::{fd, process, signal, time};
 
 use consent::service::{self, Service};
 use desktop::Desktop;
+use desktop_program::Program;
 use devices::Devices;
 use keeper::SCREEN_HANDED;
 use link::Card;
 use look::Places;
 use notices::Notices;
 use reader::child::Child;
-use screen_link::{Says, ScreenLink};
+use screen_link::ScreenLink;
 use screen_loan::{Borrowed, Unlent};
-use session::{AGAIN, CHILD, END, Ended, RELOAD, Screen, Session};
+use session::{AGAIN, CHILD, END, Ended, RELOAD, Screen, Session, Up};
 use socket::Listening;
 
 const USAGE: &str = "\
@@ -372,35 +376,38 @@ fn serve_on(
     }
     if screen.is_some() {
         desktop.serve_a_screen_session();
+        desktop.session_is_new(!again);
         match session::login() {
             Ok(login) => desktop.set_login(login),
             // No client is then taken for one of this session's.
             Err(err) => eprintln!("desktop: the kernel does not say its login session: {err}"),
         }
     }
+    let up = screen.as_ref().map(|_| {
+        let file = settings::personal();
+        Up::new(file.is_none_or(|file| settings::at_sign_in::is_the_terminal(&file)))
+    });
     let mut session = Session {
         desktop,
         devices,
         borrowed,
         listening,
         woken,
-        personal: settings::personal(),
+        files: settings::Files::new(settings::personal()),
         places: Places::installed(),
         notices: Notices::new(process::euid(), time::monotonic_ns()),
         reading: Child::new(reader::child::PROGRAM.into()),
         service,
+        desktopd: screen.is_some().then(|| Program::new(desktop_program::PROGRAM.into())),
+        app_list: None,
         says_shown: None,
+        up,
         screen,
     };
-    // The desktop is up: `desktop` starts the person's command in it,
-    // and sessiond lends the screens. A `desktop` that is gone is not
-    // there to be told. The pipe is kept for the word that the first
-    // frame shows.
-    if let Some(screen) = &mut session.screen {
-        let file = settings::personal();
-        let terminal = file.is_none_or(|file| settings::at_sign_in::is_the_terminal(&file));
-        screen.link.say(&Says::Up { terminal });
-    }
+    // The desktop is up: `desktop` starts the person's command in it, and
+    // sessiond lends the screens, which it is told once desktopd has drawn
+    // its own ([`Session::up`]). A `desktop` that is gone is not there to
+    // be told. The pipe is kept for the word that the first frame shows.
     if let Some(says_up) = says_up {
         let _ = fd::write(&says_up, keeper::UP);
         session.says_shown = Some(says_up);

@@ -30,12 +30,17 @@ display = { path = "../display" }
 dukui-tokens = { path = "../dukui/dukui-tokens" }
 input = { path = "../input" }
 keymap = { path = "../keymap" }
+# The launchers a window belongs to one of, and that the desktop has
+# started (ADR 1203).
+launchers = { path = "../launchers" }
 libc = "0.2.191"
 radix-abi = { path = "../../../kernel/abi" }
-# The settings files (windowd.json(5)), read key by key, so that a
-# mistake in one costs that key alone and what windowd does not know is
-# kept when it writes the file.
+# The values of the settings files (windowd.json(5)).
 serde_json = "1.0.140"
+# The settings files themselves: read key by key, so that a mistake in
+# one costs that key alone, changed one key at a time, and watched (ADR
+# 1207); and the formats of a person's country (ADR 1212).
+settings-file = { path = "../settings-file" }
 # The Wayland protocols, the windows' model and the pixman renderer (ADR
 # 0712). No backend of Smithay's is built: windowd's own reach the
 # display layer and inputd.

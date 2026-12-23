@@ -1,0 +1,118 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! Popups of a panel, as the menu of a taskbar's button: where one is,
+//! what it is drawn over, and who has the keyboard while it is open.
+
+use display_pattern::pattern;
+use input::abi::{BTN_LEFT, KEY_A};
+use window_protocols::shell::edge::TOP;
+use window_test::Heard;
+use window_test::panels::{Backdrop, Ink, Keyboard, Layer, Lies, PanelTold};
+
+use super::{Desk, SURFACE, TASKBAR, corner, is_error, wrong};
+use crate::tests::{World, middle};
+
+/// The size of the popups.
+const SIZE: (u32, u32) = (120, 200);
+
+#[test]
+fn a_popup_of_a_panel_is_kept_to_what_the_panels_leave_and_shows_right_over_its_panel() {
+    let mut world = World::one_screen();
+    let window = world.program();
+    world.show(&window, (320, 200), 5);
+    let desk = Desk::on(&mut world);
+    let bar = desk.shows(&mut world, Layer::Panel, TASKBAR, Ink::Pattern(2));
+    let popup =
+        move |client: &mut window_test::Client| client.panel_popup(bar, SIZE, (1000, 5), 8, false);
+    // It slides up over the taskbar and in from the screen's right.
+    assert_eq!(desk.does(&mut world, popup), (904, -200, 120, 200));
+    assert_eq!(world.colour(904, 520), pattern::colour(8, 0, 0));
+    assert_eq!(world.colour(1023, 719), pattern::colour(8, 119, 199));
+    assert_eq!(world.colour(1023, 720), pattern::colour(2, 1023, 0));
+    // A panel made later is over the panel and its popup.
+    let over = Lies { size: (100, 700), edges: 8, margin: [0; 4], reserve: 0 };
+    desk.shows(&mut world, Layer::Panel, over, Ink::Pattern(3));
+    assert_eq!(world.colour(1023, 600), pattern::colour(3, 99, 590));
+    world.ask(&desk.program, window_test::Client::end_popup).unwrap();
+    world.settle();
+    assert_eq!(world.colour(904, 520), crate::screens::BACKGROUND);
+}
+
+#[test]
+fn a_popup_of_a_panel_that_reserves_nothing_stays_off_the_taskbar_too() {
+    let mut world = World::one_screen();
+    let desk = Desk::on(&mut world);
+    desk.shows(&mut world, Layer::Panel, TASKBAR, Ink::Pattern(2));
+    let menu = desk.shows(&mut world, Layer::Panel, corner((300, 700)), Ink::Pattern(3));
+    let popup =
+        desk.does(&mut world, move |client| client.panel_popup(menu, SIZE, (10, 600), 8, false));
+    assert_eq!(popup, (10, 520, 120, 200));
+}
+
+#[test]
+fn a_popup_that_grabs_has_the_keyboard_and_ends_with_a_press_elsewhere() {
+    let mut world = World::one_screen();
+    let window = world.program();
+    world.show(&window, (320, 200), 5);
+    let desk = Desk::on(&mut world);
+    let bar = desk.shows(&mut world, Layer::Panel, TASKBAR, Ink::Pattern(2));
+    world.click(20, 740);
+    desk.does(&mut world, move |client| client.panel_popup(bar, SIZE, (10, 5), 8, true));
+    world.ask(&window, |client| client.caught_up().unwrap());
+    world.tap(KEY_A);
+    let said = desk.does(&mut world, |client| {
+        client.caught_up()?;
+        Ok(client.take_heard())
+    });
+    assert!(said.contains(&Heard::Key { code: u32::from(KEY_A), pressed: true }), "{said:?}");
+    let (left, top) = middle((320, 200));
+    world.click(left as i32 + 9, top as i32 + 9);
+    let said = desk.does(&mut world, |client| {
+        client.caught_up()?;
+        Ok(client.take_heard())
+    });
+    assert!(said.contains(&Heard::PopupDone), "{said:?}");
+    // The window has the keyboard, and not the taskbar, which cannot.
+    world.tap(KEY_A);
+    let said = world.ask(&window, |client| {
+        client.caught_up().unwrap();
+        client.take_heard()
+    });
+    assert_eq!(said.iter().filter(|heard| matches!(heard, Heard::Key { .. })).count(), 2);
+}
+
+#[test]
+fn a_press_on_a_popup_of_a_menu_is_not_outside_the_menu() {
+    let mut world = World::one_screen();
+    let desk = Desk::on(&mut world);
+    let menu = desk.does(&mut world, |client| {
+        let lies = Lies { size: (200, 100), edges: TOP, margin: [0; 4], reserve: 0 };
+        let menu = client.make_panel(0, Layer::Panel, lies)?;
+        client.behave_panel(menu, Keyboard::OnDemand, Backdrop::None, true)?;
+        client.commit_panel(menu)?;
+        client.draw_panel(menu, Ink::Pattern(3))?;
+        client.panel_told(menu)?;
+        Ok(menu)
+    });
+    // The menu is in the middle of the top, and its popup beside it.
+    desk.does(&mut world, move |client| client.panel_popup(menu, SIZE, (210, 10), 8, false));
+    assert_eq!(world.colour(622, 10), pattern::colour(8, 0, 0));
+    world.click(630, 150);
+    assert_eq!(desk.told(&mut world, menu), []);
+    let press = Heard::Button { code: u32::from(BTN_LEFT), pressed: true };
+    assert!(desk.does(&mut world, |client| Ok(client.take_heard())).contains(&press));
+    world.click(900, 600);
+    assert_eq!(desk.told(&mut world, menu), [PanelTold::Dismissed]);
+}
+
+#[test]
+fn a_popup_that_was_committed_or_has_a_parent_is_made_no_panel_s() {
+    let mut world = World::one_screen();
+    let why = wrong(&mut world, |client| {
+        let panel = client.show_panel(0, Layer::Panel, TASKBAR, Ink::Pattern(2))?;
+        client.panel_popup(panel, SIZE, (10, 5), 8, false)?;
+        client.panel_adopts_the_popup(panel)
+    });
+    is_error(&why, SURFACE, 4);
+}

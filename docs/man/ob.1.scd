@@ -708,9 +708,9 @@ _target/userspace/_).
 	(ADR 0621), of Hull's seccomp profiles (ADR 0637), of DukUI's
 	pictures (ADR 1051) and of what its commands carry (ADR 1023), of the
 	system's font index, of DukUI's message formatting, of its shortcuts,
-	of what it pastes, of the MCP server's messages (ADR 0692) and of what
-	the service for AI clients reads and writes (ADRs 1048 and 1098), in
-	_userspace/programs/fuzz_: *release-list*, *tuf-root*, *tuf-targets*,
+	of what it pastes, of the MCP server's messages (ADR 0692), of what
+	the service for AI clients reads and writes (ADRs 1048 and 1098) and of
+	the desktop's settings file (ADR 1207), in _userspace/programs/fuzz_: *release-list*, *tuf-root*, *tuf-targets*,
 	*tuf-snapshot*, *tuf-timestamp*, *rollout*, *advisories*,
 	*canary-report*, *slot-state*, *fatmap-locate* (a FAT volume of 512-byte
 	sectors, searched for the three files of the slot state),
@@ -732,8 +732,11 @@ _target/userspace/_).
 	*mcp-messages* (what an AI client sends an MCP server, on a pipe
 	and as it comes over HTTPS), *actions-protocol* (the frames an app and
 	*actionsd*(8) read from each other), *actions-arguments* (a tool
-	call's arguments against an action's schema) and *consent-card* (the
-	file of a card that asks the person).
+	call's arguments against an action's schema), *consent-card* (the
+	file of a card that asks the person), *desktop-json* (the desktop's
+	settings file, read and changed one key at a time) and *launchers* (the
+	apps in the desktop's menus, as bundles name them and as
+	*bundled*(8) lists them).
 	The TUF targets feed mutated metadata through the trusted-metadata
 	update with a fixed root, so that its signature checks run; a target
 	with an encoder checks that what it reads, it writes back and reads

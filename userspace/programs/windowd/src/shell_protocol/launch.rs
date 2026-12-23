@@ -1,0 +1,274 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The apps desktopd asks to have started (ADR 1203).
+//!
+//! windowd starts none itself in a screen session: it holds what is asked
+//! for to what there is, and gives it to the session as a [`Start`], which
+//! the session has started and answers with the process or with why there
+//! is none. desktopd hears that with its own number for the start; the
+//! session's is windowd's, so that the answer to one that a desktopd of
+//! before asked for is not taken for another's.
+//!
+//! The process tells whose the windows are that open ([`super::started`]).
+//! What a person's input led to opens in front, and what came without one
+//! opens behind ([`crate::activation`]).
+
+use std::ffi::CString;
+
+use smithay::reexports::wayland_server::backend::protocol::Argument;
+use sysapi::time::monotonic_ns;
+use window_protocols::shell::{How, ID_MOST, manager, session};
+
+use super::serials::Use;
+use super::started::First;
+use super::{Desktopd, Fault, cleaned, text_of};
+use crate::shell::Shell;
+
+/// The most starts that wait for their answer at a time: more than a
+/// person can ask for before the first is answered.
+const WAITS_MOST: usize = 16;
+
+/// How long a start waits for its answer, which says that the program
+/// runs: longer than one takes to come from a slow disk.
+const WAITS_NS: u64 = 30_000_000_000;
+
+/// The most bytes of the words that say why an app was not started.
+const WORDS_MOST: usize = 1024;
+
+/// A start that the session is to have done.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Start {
+    /// The number it is answered by.
+    pub token: u32,
+    /// The launcher's ID.
+    pub launcher: String,
+    /// The task's ID, if one of the launcher's was asked for.
+    pub task: Option<String>,
+    /// Whose it is to be.
+    pub how: How,
+    /// Whether its program runs in a terminal's window.
+    pub terminal: bool,
+    /// Whether the person's input led to it.
+    pub by_person: bool,
+}
+
+/// A start that waits for its answer.
+#[derive(Debug)]
+struct Waiting {
+    token: u32,
+    /// The number desktopd gave it, until that desktopd is gone.
+    asked: Option<u32>,
+    /// The number sessiond answers with, once it is asked.
+    serial: Option<u32>,
+    launcher: String,
+    first: First,
+}
+
+/// Those that are being started.
+#[derive(Debug, Default)]
+pub struct Launches {
+    last: u32,
+    /// What the session has not taken yet. Each waits as well.
+    queue: Vec<Start>,
+    waiting: Vec<Waiting>,
+}
+
+/// What desktopd asked for with `launch`.
+#[derive(Clone, Copy, Debug)]
+pub struct Asked<'a> {
+    /// desktopd's number for it, which the answer carries.
+    pub token: u32,
+    /// The launcher's ID.
+    pub launcher: &'a CString,
+    /// The task's ID, or nothing.
+    pub task: &'a CString,
+    /// The number of whose it is to be.
+    pub how: u32,
+    /// The serial of the input event that led to it.
+    pub serial: u32,
+}
+
+impl Launches {
+    /// What the session is to have started, since this was last asked.
+    pub fn take(&mut self) -> Vec<Start> {
+        core::mem::take(&mut self.queue)
+    }
+
+    /// sessiond was asked for the start `token`, and answers with `serial`.
+    pub fn sessiond_has(&mut self, token: u32, serial: u32) {
+        if let Some(waiting) = self.waiting.iter_mut().find(|waiting| waiting.token == token) {
+            waiting.serial = Some(serial);
+        }
+    }
+
+    /// The start that sessiond answers with `serial`, if one is.
+    pub fn of_serial(&self, serial: u32) -> Option<u32> {
+        let its = self.waiting.iter().find(|waiting| waiting.serial == Some(serial));
+        its.map(|waiting| waiting.token)
+    }
+
+    /// The starts that sessiond was asked for and has not answered.
+    pub fn with_sessiond(&self) -> Vec<u32> {
+        let asked = self.waiting.iter().filter(|waiting| waiting.serial.is_some());
+        asked.map(|waiting| waiting.token).collect()
+    }
+
+    /// desktopd is gone: what it asked for is started all the same, and
+    /// answered to nobody.
+    pub(super) fn let_go(&mut self) {
+        for waiting in &mut self.waiting {
+            waiting.asked = None;
+        }
+    }
+
+    /// The start `token`, which is answered.
+    fn answered(&mut self, token: u32) -> Option<Waiting> {
+        let at = self.waiting.iter().position(|waiting| waiting.token == token)?;
+        Some(self.waiting.swap_remove(at))
+    }
+
+    /// Those that waited for longer than [`WAITS_NS`] at `now_ns`, which
+    /// wait no more.
+    fn expired(&mut self, now_ns: u64) -> Vec<Waiting> {
+        let late = |waiting: &mut Waiting| now_ns.saturating_sub(waiting.first.at_ns) > WAITS_NS;
+        let late: Vec<Waiting> = self.waiting.extract_if(.., late).collect();
+        self.queue.retain(|start| late.iter().all(|late| late.token != start.token));
+        late
+    }
+}
+
+impl Desktopd {
+    /// Tells desktopd that the start it gave the number `token` was not
+    /// done, and `why`, in words for the person.
+    fn say_not_launched(&self, token: u32, why: &str) {
+        let words = CString::new(&*cleaned(why, WORDS_MOST)).unwrap_or_default();
+        let args = [Argument::Uint(token), Argument::Str(Some(Box::new(words)))];
+        self.tell(manager::NOT_LAUNCHED, args);
+    }
+
+    /// The start `token` was done: its program is the process `process`.
+    pub fn launched(&mut self, token: u32, process: u64) {
+        let Some(waiting) = self.launches.answered(token) else { return };
+        self.owners.started.add(process, &waiting.launcher, Some(waiting.first));
+        self.windows.owners_changed();
+        if let Some(asked) = waiting.asked {
+            self.tell(manager::LAUNCHED, [Argument::Uint(asked)]);
+        }
+    }
+
+    /// The start `token` was not done, and `why`, in words for the person.
+    pub fn not_launched(&mut self, token: u32, why: &str) {
+        let waiting = self.launches.answered(token);
+        if let Some(asked) = waiting.and_then(|waiting| waiting.asked) {
+            self.say_not_launched(asked, why);
+        }
+    }
+
+    /// Why the start of `launcher`, with its `task` if that is not empty,
+    /// cannot be asked for, if it cannot; or whose it is to be, and whether
+    /// it runs in a terminal.
+    fn may_launch(
+        &self,
+        launcher: &str,
+        task: &str,
+        how: u32,
+    ) -> Result<(How, bool), &'static str> {
+        if self.session & session::LOCKED != 0 {
+            return Err("The screen is locked.");
+        }
+        if self.session & session::FRONT == 0 {
+            return Err("Another screen session shows.");
+        }
+        let known = launchers::check_id(launcher).ok();
+        let known = known.and_then(|()| self.owners.launchers.get(launcher));
+        let known = known.ok_or("There is no app of that name.")?;
+        if !task.is_empty() && !known.tasks.iter().any(|its| its.id == task) {
+            return Err("The app has no such task.");
+        }
+        let how = How::of(how).ok_or("An app cannot be started that way.")?;
+        // An app in its sandbox has no rights but its own.
+        if how == How::Administrator && self.owners.launchers.of_system(launcher).is_none() {
+            return Err("Only the system's own programs run as the administrator.");
+        }
+        if self.launches.waiting.len() == WAITS_MOST {
+            return Err("Too many apps are being started.");
+        }
+        Ok((how, known.terminal))
+    }
+}
+
+/// Has the app `asked` for started.
+pub fn ask(shell: &mut Shell, asked: Asked<'_>) -> Result<(), Fault> {
+    let id = |text| text_of(text, ID_MOST);
+    let (launcher, task) = (id(asked.launcher)?, id(asked.task)?);
+    let now_ns = monotonic_ns();
+    let desktopd = &mut shell.desktopd;
+    for late in desktopd.launches.expired(now_ns) {
+        if let Some(token) = late.asked {
+            desktopd.say_not_launched(token, "The app did not start in time.");
+        }
+    }
+    let (how, terminal) = match desktopd.may_launch(launcher, task, asked.how) {
+        Ok(may) => may,
+        Err(why) => {
+            desktopd.say_not_launched(asked.token, why);
+            return Ok(());
+        }
+    };
+    let by_person = shell.person_asked(asked.serial, Use::Request);
+    if how == How::Administrator && !by_person {
+        // The question for a password never comes up by itself.
+        let why = "Only the person can start something as the administrator.";
+        shell.desktopd.say_not_launched(asked.token, why);
+        return Ok(());
+    }
+    let launches = &mut shell.desktopd.launches;
+    launches.last = launches.last.wrapping_add(1);
+    let token = launches.last;
+    let launcher = launcher.to_owned();
+    launches.waiting.push(Waiting {
+        token,
+        asked: Some(asked.token),
+        serial: None,
+        launcher: launcher.clone(),
+        first: First { by_person, at_ns: now_ns },
+    });
+    let task = Some(task.to_owned()).filter(|task| !task.is_empty());
+    launches.queue.push(Start { token, launcher, task, how, terminal, by_person });
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_start_that_is_not_answered_in_time_waits_no_more_and_is_not_done_late() {
+        let mut launches = Launches::default();
+        for (token, at_ns) in [(1, 5), (2, 6)] {
+            let launcher = "terminal".to_owned();
+            let first = First { by_person: true, at_ns };
+            launches.waiting.push(Waiting {
+                token,
+                asked: Some(token),
+                serial: None,
+                launcher: launcher.clone(),
+                first,
+            });
+            launches.queue.push(Start {
+                token,
+                launcher,
+                task: None,
+                how: How::Person,
+                terminal: false,
+                by_person: true,
+            });
+        }
+        assert!(launches.expired(5 + WAITS_NS).is_empty());
+        let late = launches.expired(6 + WAITS_NS);
+        assert_eq!(late.iter().map(|late| late.token).collect::<Vec<_>>(), [1]);
+        assert_eq!(launches.take().iter().map(|start| start.token).collect::<Vec<_>>(), [2]);
+        assert!(launches.answered(1).is_none() && launches.answered(2).is_some());
+    }
+}

@@ -1,0 +1,124 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The panels: the taskbar of each screen, and what opens over it. Each is
+//! a component that reads the one [`Desk`], and sends it what was pressed.
+//!
+//! What opens another panel is [`acts::act`]'s to do, and the menus of a
+//! right press are drawn from their lines by [`lines::menu`], so that a
+//! thing has the same menu wherever it stands.
+
+mod acts;
+mod dialog;
+mod leave;
+mod lines;
+mod notice;
+mod remove;
+mod super_menu;
+mod taskbar;
+
+use dukui::drag::{DataKind, DragData};
+use dukui::prelude::*;
+use dukui::shell::{Backdrop, Layer, Panel, PanelKeyboard, PanelPlace, ScreenId};
+use dukui::{icon, image};
+
+use crate::desk::Desk;
+use crate::icons::Side;
+use crate::pictures::Own;
+
+/// How tall the taskbar is, in the points of the screen.
+const BAR: f64 = 40.0;
+
+/// The room between a panel's frame and what is in it.
+const EDGE: f64 = 8.0;
+
+/// The ID of the desktop as an app.
+const ID: &str = "org.dukovo.desktop";
+
+/// The desktop whose state `desk` holds, for the window server that starts
+/// it.
+#[must_use]
+pub fn desktop(desk: Desk) -> App {
+    App::new(ID).model(desk).shell(|screen| taskbar::on(screen.id))
+}
+
+/// `length` in the points of a screen, which the person's text size does
+/// not change as it does what is in a panel.
+fn points(length: f64) -> u32 {
+    (length * system::accessibility().text_size()).ceil() as u32
+}
+
+/// A panel of glass on `screen` that opens over the windows, at `place`,
+/// and stays until it is closed.
+fn over(screen: ScreenId, name: &'static str, place: PanelPlace) -> Panel {
+    Panel {
+        screen,
+        layer: Layer::Top,
+        name,
+        place,
+        keyboard: PanelKeyboard::OnDemand,
+        backdrop: Backdrop::Glass,
+        dismiss: false,
+    }
+}
+
+/// `width` of room beside what comes next.
+fn beside<C>(width: f64) -> Element<C> {
+    spacer().width(Length::Fixed(width))
+}
+
+/// The desktop's own picture `own`, at its size.
+fn own_picture<C>(desk: &Desk, own: Own) -> Element<C> {
+    let side = Length::Fixed(own.points());
+    match desk.picture(own) {
+        Some(picture) => image::decorative(picture.clone()).width(side).height(side),
+        None => spacer().width(side).height(side),
+    }
+}
+
+/// The person's own picture, or the one for who has none, round.
+fn portrait<C>(desk: &Desk) -> Element<C> {
+    let Some(portrait) = desk.portrait() else { return own_picture(desk, Own::Person) };
+    let side = Length::Fixed(Own::Person.points());
+    let picture = image::decorative(portrait.clone()).fit(Fit::Cover);
+    stack![picture.width(side).height(side).clip(Outline::Circle), own_picture(desk, Own::Rim)]
+}
+
+/// The icon of the app `id`, `size` across, or the plain program's.
+fn app_icon<C>(desk: &Desk, id: Option<&str>, side: Side, size: f64) -> Element<C> {
+    let square = Length::Fixed(size);
+    match id.and_then(|id| desk.icons().get(id, side)) {
+        Some(icon) => image::decorative(icon.image.clone()).width(square).height(square),
+        None => icon::decorative("application-x-executable").width(square).height(square),
+    }
+}
+
+/// An app on its way to a place among the pins, from a button of the
+/// taskbar or from the Super menu.
+#[derive(Clone, Debug, PartialEq, CommandArg)]
+struct Dragged {
+    /// Its launcher's ID.
+    launcher: String,
+    /// Whether the button is that of its administrator's windows, which is
+    /// not pinned.
+    elevated: bool,
+    /// Whether it comes from a taskbar.
+    from_bar: bool,
+}
+
+/// `element` of the panel `T`, which the person drags as `dragged`.
+fn drags<T: Component>(element: Element<T::Command>, dragged: Dragged) -> Element<T::Command> {
+    element.drag(move |_: &T| DragData::own(dragged.clone()))
+}
+
+/// `element`, on which what [`drags`] is dropped, for `make` to make a
+/// command of. It gets nothing when another panel took it meanwhile.
+fn takes<C: Commands>(
+    element: Element<C>,
+    make: impl Fn(Option<Dragged>) -> C + 'static,
+) -> Element<C> {
+    element.drop(&[DataKind::own::<Dragged>()], move |data| make(data.own()))
+}
+
+#[cfg(test)]
+mod tests;

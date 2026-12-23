@@ -21,7 +21,7 @@ const TERMINAL: u64 = 40;
 const SHELL: u64 = 0x1_0000_0009;
 
 /// Starts a program of `kind` that is the process `process`.
-fn program(world: &mut World, process: u64, kind: Kind) -> Program {
+pub(super) fn program(world: &mut World, process: u64, kind: Kind) -> Program {
     let (ours, theirs) = UnixStream::pair().unwrap();
     let user = if kind.elevated() { 0 } else { PERSON };
     world.desktop.take_in(ours, Who { user, process, kind }).unwrap();

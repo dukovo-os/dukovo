@@ -54,12 +54,18 @@ GRAPHICAL SIGN-IN*). *--here* stands in the console as described here.
 A person may have their desktop start whenever they sign in at a
 console (*AT SIGN-IN*).
 
+In a graphical session the desktop also has a taskbar on every screen
+and the Super menu, which *desktopd*(8) draws (*THE TASKBAR*, *THE
+SUPER MENU*). A desktop that *desktop* started in a console has neither,
+and neither has one where *session.shell* is *false*
+(*windowd.json*(5)).
+
 # WINDOWS
 
 Every window has a frame the desktop draws: a title bar with an icon,
 the window's title and three buttons, and a border. A new window shows
-in the middle of the screen the pointer is on, a step down and to the
-right of the one before, in front and with the keyboard. A click on a
+in the middle of what the taskbar leaves of the screen the pointer is
+on, a step down and to the right of the one before, in front and with the keyboard. A click on a
 window brings it to the front and gives it the keyboard.
 
 The pointer works a window by its frame:
@@ -150,6 +156,159 @@ list of windows has the windows that show. The keys act on the screen
 the pointer is on (*KEYS*). A row has at most 16 desktops, and its
 last one does not close.
 
+# THE TASKBAR
+
+The taskbar lies along the bottom of every screen. Windows keep above
+it, except one that fills the screen. It has, from the left, the Super
+button, the buttons of apps, the notification area, the clock and, at
+the very end, a strip that shows the desktop.
+
+The buttons of the apps the person pinned come first, in the person's
+order, and then those of the apps that run, in the order they opened.
+All windows of an app on that screen, on the desktop it shows, share one
+button. The windows of a program that runs as the administrator have a
+button of their own, and a program that is no app has the plain program's
+icon.
+
+A button says how its app is:
+
+- A pinned app with no window there is its icon alone.
+- An app with a window has a plate. Two windows show one more edge
+  behind it, three or more show two.
+- The button of the window that has the keyboard is brighter, with a
+  line in ember color.
+- A window that asks to be looked at makes the plate amber until it has
+  been.
+- While an app starts its button fills from the left, until a window of
+  it shows, for 5 seconds at the most.
+- Under the pointer the button glows in the color of its icon.
+
+A press on a button, or *Enter* or *Space* on it, starts an app that has
+no window there. It minimizes the only window when that one has the
+keyboard, and otherwise shows it. With several windows it shows the one
+used last, and when one of them has the keyboard, the next of them in
+the order they opened. The middle button, or a press with *Shift*, opens
+a new window of the app. A press with *Ctrl+Shift* starts it as the
+administrator, for an app of the system's, when the person is an
+administrator. *Super+1* to *Super+9* press the first nine buttons
+(*KEYS*).
+
+A button is dragged to another place among the pins. A running app
+dropped among the pins is pinned. A pinned app that runs, dropped past
+the pins, is unpinned. An app is dragged from the Super menu onto the
+taskbar to pin it there. When the buttons have no room, they become
+smaller, and then a button with an arrow lists those that do not show.
+
+The notification area is on one screen, the main one (*desktop.json*(5),
+_main_screen_). It shows a mark for the network, one for the volume on a
+machine with a sound output, and one for the battery on a machine that
+has one. The clock is on every screen,
+the time over the date in the person's formats. A pointer resting on a
+button, a mark or the clock, or the keyboard staying on it, shows a tip
+that says it in words: a pinned app's name and keys, "Connected by
+cable, 192.168.1.20", "Volume 60%", or the whole date and the week.
+
+The strip at the end does what *Super+D* does (*KEYS*).
+
+# THE SUPER MENU
+
+The Super button at the start of the taskbar, or the *Super* key alone,
+opens the Super menu over it, and closes it again. So does a press
+anywhere else. It opens at the top, with an empty search field.
+
+At the left are the person's picture and name, which open a menu of
+*Lock*, *Switch user* and *Sign out*; the places, of which there is
+*Help*, the manual; and at the foot *Lock* and the power button with an
+arrow. The power button does what *super_menu.power_button* says
+(*desktop.json*(5)), *Shut down* as built, and the arrow lists *Lock*,
+*Switch user*, *Sign out*, *Sleep*, *Restart* and *Shut down*.
+
+At the right are the search field and:
+
+- *Pinned*: the apps the person pinned here, as tiles.
+- *Recent*: the four apps started last.
+- *All apps*: a button to the list of every app, by name, with the letters
+  to jump by. An app that came in the last 3 days and was not opened is
+  marked *New*. *Back* returns.
+
+The person may hide each of these (*desktop.json*(5)). With *Pinned*
+and *Recent* hidden, the panel is the list of all apps. An app is
+dragged to a place among the pins, from *Pinned* itself, from *Recent*,
+from *All apps* or from the results of a search, or onto *Back*, which
+pins it at the end.
+
+On a narrow screen the places are a row of icons over the search field,
+and on a low one the menu takes the whole height and its panel scrolls.
+
+# SEARCH
+
+Typing anywhere in the Super menu searches. It looks at this computer
+only (ADR 1204): at apps and their tasks, at the titles of the open
+windows, and at what the session does, which is *Lock*, *Switch user*,
+*Sign out*, *Sleep*, *Restart*, *Shut down* and *Dark theme*. A text such
+as _18\*24_ is also worked out, with _+_, _-_, _\*_, _/_, _%_, _^_ and
+parentheses, and *Enter* copies the result.
+
+Every word typed must match, in any order: at the start of a word of the
+name or of a keyword, or as initials, as _sm_ for _System monitor_;
+failing that, anywhere in a word; and failing that, for a word of four
+letters or more, with one letter wrong, missing or swapped with the next.
+Case and accents do not matter. Results come by how they match, then by
+what the person opened after typing the same text, then by what they
+open often and lately.
+
+The best match comes first and larger, and the others stand under *Apps*,
+*Open windows* and *Actions*. Buttons over the results show one group
+alone when there is more than one. Where there is room, the chosen app is
+shown large beside the list, with what its right press offers. When
+nothing matches, the menu says *Nothing here is called that.*
+
+# MENUS
+
+A right press, or the *Menu* key or *Shift+F10* on what has the
+keyboard, shows a menu. A line that cannot be done is left out.
+
+- The Super button, as *Super+X*: *All apps*, *Logs*, *Network*, *Disks*;
+  *Terminal*, *Terminal as administrator*; *Search*, *Shut down or sign
+  out*; *Desktop*.
+- A button of the taskbar: the app's tasks; its name, for a new window;
+  *Run as administrator*; *Pin to the taskbar* or *Unpin from the
+  taskbar*; *App details*; *Close window*, or *Close all* _N_ *windows*.
+- An empty part of the taskbar: *Show the desktop*.
+- An app in the Super menu: *Open*; *Run as administrator*; its tasks;
+  *Pin to* or *Unpin from* the Super menu and the taskbar; *App
+  details*; *Uninstall...*.
+- An app in *Recent*: *Open*, *Pin to Super menu*, *Remove from this
+  list*, *Clear the list*.
+- A place: *Open*.
+- An empty part of the Super menu: whether to show *Pinned*, *Recent* and
+  *All apps*.
+
+*App details* shows the app's publisher and version, whom it is installed
+for, what it takes on disk and what it may do.
+
+# DIALOGS AND NOTICES
+
+*Restart* and *Shut down* ask first, wherever they are chosen: *Restart
+this computer?* or *Shut down this computer?*, with *Cancel*. The other
+lines of the power menu act at once. When *sessiond*(8) refuses one, as
+while others are signed in, a notice says why.
+
+*Uninstall...* asks before it removes an app. For an app of the person's
+own it asks whether to keep the app's settings and data or delete them.
+An app that everyone has goes for all of them, takes an administrator,
+whose password is asked for at the system's own prompt (*PASSWORDS AND
+QUESTIONS*), and leaves each person's settings and data. An app that is
+open is asked to close first, and is removed once it has. A guest
+removes no apps.
+
+The desktop's own notice shows over the Super button, on the main screen.
+The first time it says how to begin, or, to a person who used the
+desktop before it had a taskbar, what moved, with *See every key*, which
+opens this page. It goes when it is closed or the Super menu opens. When
+something asked for was not done, it says *That did not work* and why,
+for 15 seconds. It never takes the keyboard by itself.
+
 # APPS
 
 The desktop has who a program is from the kernel, by the program's
@@ -236,8 +395,8 @@ of the data passes through the desktop. When the program that copied
 ends, the clipboard is empty.
 
 There is one clipboard: what is selected is not pasted with the middle
-button. A drag out of a window ends as it starts, and carries nothing
-to another window.
+button. A program drags between its own windows. A drag carries nothing
+to another program's window, which hears nothing of it.
 
 # NOTIFICATIONS
 
@@ -615,12 +774,40 @@ These keys are the desktop's own and reach no program:
 	Alt brings the chosen window to the front, a minimized one too.
 
 *Super*
-	Pressed and let go by itself, shows the list of windows to stay:
-	the arrow keys choose, *Enter* takes the choice, and *Esc* or
-	Super again puts the list away.
+	Pressed and let go by itself, shows the Super menu in a graphical
+	session. In one without its shell (*windowd.json*(5),
+	*session.shell*), in a desktop started at a console, and while the
+	shell does not answer, shows the list of windows to stay: the arrow
+	keys choose, *Enter* takes the choice, and *Esc* or Super again puts
+	the list away.
+
+*Super+S*
+	Shows the Super menu, or closes it.
+
+*Super+X*
+	Shows the menu of the Super button.
+
+*Super+1* to *Super+9*
+	Does what a press on the button of that number in the taskbar does.
+	With Shift held too, opens a new window of its app. The keys are the
+	digits' by their place in the row, whatever the layout types with
+	them; the number pad's are not.
+
+*Super+T*, *Super+B*
+	Gives the keyboard to the taskbar's buttons; to the desktop's own
+	notice, while one shows, and else to the notification area. These, *Super+S*, *Super+X* and the digits are the program's
+	that has the keyboard while no shell takes them.
+
+*Super+D*
+	Minimizes the windows that show, on every screen. Pressed again,
+	brings back exactly those, in the order they were and with the
+	keyboard where it was, unless a window was opened or brought forward
+	since.
 
 *Alt+F4*
-	Asks the window worked in to close.
+	Asks the window worked in to close. In a graphical session with its
+	taskbar, while no window has the keyboard, asks whether to shut the
+	computer down.
 
 *Alt+Space*
 	Shows that window's menu. The arrow keys choose a line, *Enter*
@@ -652,6 +839,22 @@ These keys are the desktop's own and reach no program:
 *Super+Ctrl+F4*
 	Closes the desktop that shows: its windows go to the one before it,
 	or to the one after for the first.
+
+*Super+L*
+	Asks for the screen to lock. Only a graphical session acts on it
+	(*sessiond*(8)).
+
+*Ctrl+Alt+T*
+	Starts a terminal in the desktop.
+
+The brightness keys
+	Ask *sessiond*(8) for a step brighter or darker.
+
+The sleep key
+	Asks *sessiond*(8) to put the machine to sleep.
+
+The touchpad key, *Super+Ctrl+F24*
+	Turns the touchpads off, or on again (*windowd*(1), *TOUCHPADS*).
 
 *Super+Ctrl+C*
 	Turns the chosen color filter on, or off if it is on (*COLOR
@@ -706,6 +909,32 @@ These keys are the desktop's own and reach no program:
 	prompt shows over the desktop, and the desktop shows again once it
 	is answered or closed (*PASSWORDS AND QUESTIONS*). Otherwise
 	consoled's menu shows, and *Esc* there shows the desktop again.
+
+While the Super menu is open, these are its own:
+
+*Up*, *Down*, *Page Up*, *Page Down*
+	Move through what the menu shows or what a search found.
+
+*Left*, *Right*, *Home*, *End*
+	Move within a row, where the keyboard is not in the search field.
+
+*Tab*, *Shift+Tab*
+	Go to the next part of the menu, or the one before: the search
+	field, the apps, what can be done with the app shown large, the
+	places and, in a search, the groups.
+
+*Enter*
+	Opens what is chosen, or copies the result of a sum.
+
+*Ctrl+Enter*
+	Opens a new window of the app.
+
+*Ctrl+Shift+Enter*
+	Starts the app as the administrator, where it can be.
+
+*Esc*
+	Goes one step back, from a search, *All apps* or *App details*, and
+	at the top closes the menu.
 
 The keys type in the layout of the consoles (*keymap*(1)).
 
@@ -769,7 +998,9 @@ _~/.local/state/windowd/did-not-come-up_
 Sent to desktop, as by *pkill*(1) with its name:
 
 *SIGUSR1*
-	The desktop reads its settings again (*windowd.json*(5)).
+	The desktop reads its settings again (*windowd.json*(5)), which it
+	does by itself when a settings file changes, and the theme and the
+	pointers they name.
 
 *SIGUSR2*
 	The window server ends and another is started in its place, which
@@ -827,7 +1058,8 @@ desktop terminal
 
 # SEE ALSO
 
-*windowd*(1), *windowd.json*(5), *windowd-theme*(5), *terminal*(1),
+*windowd*(1), *windowd.json*(5), *windowd-theme*(5), *desktopd*(8),
+*desktop.json*(5), *launchers*(5), *session*(1), *terminal*(1),
 *bundle*(1), *manifest.json*(5), *reader*(1), *braille*(1),
 *desktop-reader*(8), *dukovo-accessibility*(7),
 *notify-send*(1), *notifications*(1), *nukesh*(1), *elevate*(8),

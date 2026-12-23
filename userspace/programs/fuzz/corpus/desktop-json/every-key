@@ -1,0 +1,9 @@
+{
+  "taskbar": { "pinned": ["terminal", "org.dukovo.mosaic/main"] },
+  "main_screen": "DEL U2720Q",
+  "super_menu": { "pinned": ["help"], "show_pinned": true, "show_recent": false,
+    "show_all": true, "power_button": "sleep" },
+  "wallpaper": { "picture": "/home/me/hills.png", "fit": "fill", "span": true,
+    "match_theme": false, "screens": { "DEL U2720Q": { "picture": "twilight", "fit": "tile" } } },
+  "fixed": ["wallpaper.picture", "main_screen"]
+}

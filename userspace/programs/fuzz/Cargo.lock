@@ -296,6 +296,8 @@ name = "dukui"
 version = "1.0.0-alpha.1"
 dependencies = [
  "accesskit",
+ "consent",
+ "dukui-actions-protocol",
  "dukui-macros",
  "dukui-platform",
  "dukui-render",
@@ -323,6 +325,7 @@ dependencies = [
  "reading",
  "ropey",
  "serde",
+ "serde_json",
  "sha2",
  "supplies",
  "sysapi",
@@ -1174,6 +1177,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "launchers"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "manifest",
+ "toml",
+]
+
+[[package]]
 name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1783,6 +1794,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "settings-file"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "libc",
+ "serde_json",
+ "sysapi",
+]
+
+[[package]]
 name = "sha2"
 version = "0.10.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2147,6 +2167,7 @@ dependencies = [
  "fatmap",
  "font-index",
  "gif",
+ "launchers",
  "libfuzzer-sys",
  "linuxd",
  "manifest",
@@ -2158,6 +2179,7 @@ dependencies = [
  "ring",
  "serde",
  "serde_json",
+ "settings-file",
  "slots",
  "startup-image",
  "system-release",

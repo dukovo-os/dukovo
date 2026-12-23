@@ -263,6 +263,19 @@ impl WindowHost {
             self.toggle_full_screen(app);
             return;
         }
+        // Nor one that a menu of the desktop's own left: it closes, as when
+        // the person presses elsewhere.
+        if escape && self.panel.is_some_and(|placed| placed.panel.dismiss) {
+            self.take_sent_key(app, code);
+            self.ask_close(app);
+            return;
+        }
+        // And one that a panel that stays left gives the keyboard back.
+        if escape && self.panel.is_some() {
+            self.take_sent_key(app, code);
+            self.leave_keyboard(app);
+            return;
+        }
         if !begins {
             return;
         }
@@ -657,6 +670,11 @@ impl WindowHost {
             // is the app's first kind, which a single-window app has one
             // of at most, and not every app has a Preferences window.
             let reaches = match own {
+                // A panel of the desktop's is no window to work in: it has
+                // no palette and no full screen, and the app it is of is
+                // not one that the person quits.
+                Own::Undo | Own::Redo | Own::Close if self.panel.is_some() => scope.is_none(),
+                _ if self.panel.is_some() => false,
                 Own::Palette | Own::ShowShortcuts => scope.is_none() || dialog,
                 Own::NewWindow => scope.is_none() && app.new_window,
                 Own::Preferences => scope.is_none() && app.preferences,

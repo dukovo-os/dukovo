@@ -1,0 +1,352 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! Launchers (launchers(5), ADR 1203): the apps the desktop's menus show,
+//! as bundled(8) writes them and the window server and desktopd read
+//! them.
+//!
+//! A bundle's come from bundled. The request [`request`] gives is
+//! answered with a list that [`read`] reads: with `follow`, the whole
+//! list again each time it changes. A list is lines of tab-separated
+//! fields, a `launcher` line for each, its `keyword` and `task` lines
+//! after it, and `end`. An `error` line says why there is no list.
+//!
+//! The answer to [`icon_request`] is one `ok` line with a read-only
+//! descriptor to the icon. A reader takes it with recvmsg(2), as
+//! `sysapi::net::receive_with_fds` does: a plain read(2) takes the line
+//! and drops the descriptor.
+//!
+//! The system's own launchers are files in [`DIR`], which [`system`]
+//! reads and nothing else here touches.
+//!
+//! What goes wrong shows in the system log, which `log` shows: a reader
+//! names each file it passes over, and bundled each bundle.
+
+#![forbid(unsafe_code)]
+
+mod system;
+
+use std::io::{self, BufRead, Read};
+
+use manifest::bundle::launchers::{
+    ID_MAX, KEYWORD_MAX, KEYWORDS_MAX, NAME_MAX, SUMMARY_MAX, TASKS_MAX, check_launcher_id,
+};
+
+pub use crate::system::{DIR, FILE_MAX, FILES_MAX, System, system, system_launcher};
+
+/// The most launchers a list holds: 32 bundles with every launcher a
+/// bundle may have, and far more than a menu is of use with.
+pub const LIST_MAX: usize = 512;
+
+/// The longest line of a list, which the longest launcher line fits in.
+pub const LINE_MAX: usize = 4096;
+
+/// The most characters of a version and of a publisher's name, as long as
+/// a bundle's own are shown.
+const VERSION_MAX: usize = 64;
+const PUBLISHER_MAX: usize = 200;
+
+/// The most bytes of an icon's path.
+const ICON_MAX: usize = 512;
+
+/// An app as a menu shows it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Launcher {
+    /// `BUNDLE/LAUNCHER` for a bundle's, such as
+    /// `org.dukovo.mosaic/main`, and a bare word for the system's own.
+    pub id: String,
+    /// What people call it.
+    pub name: String,
+    /// What it does, in one line.
+    pub summary: String,
+    /// The words it is found by besides its name.
+    pub keywords: Vec<String>,
+    /// Its icon, an SVG file, or empty when it has none: for a bundle's,
+    /// the path in the bundle that `launcher-icon` takes, and for the
+    /// system's, the file's own path.
+    pub icon: String,
+    /// Whether it runs in a terminal window.
+    pub terminal: bool,
+    /// Other ways to start it.
+    pub tasks: Vec<Task>,
+    /// Whether menus list it: an unlisted one is started only by what
+    /// names it.
+    pub listed: bool,
+    /// Whether an update of its bundle is listed and not installed.
+    pub update_waits: bool,
+    /// Whether it is everyone's, the system's own included, and not the
+    /// person's alone.
+    pub everyones: bool,
+    /// Who publishes its bundle, for "App details"; empty for the
+    /// system's.
+    pub publisher: String,
+    /// Its bundle's version; empty for the system's.
+    pub version: String,
+}
+
+/// Another way to start a launcher.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Task {
+    /// Its ID, unique in its launcher.
+    pub id: String,
+    /// Its name.
+    pub name: String,
+}
+
+/// The request for the launchers of the account `uid`, with its newline;
+/// with `follow`, for the list again each time it changes.
+#[must_use]
+pub fn request(uid: u32, follow: bool) -> String {
+    let follow = if follow { "\tfollow" } else { "" };
+    format!("launchers\t{uid}{follow}\n")
+}
+
+/// The request for the icon `file` of the launcher `id`, with its
+/// newline. Both are as a list has them.
+#[must_use]
+pub fn icon_request(id: &str, file: &str) -> String {
+    format!("launcher-icon\t{id}\t{file}\n")
+}
+
+/// Checks a launcher's full ID: `BUNDLE/LAUNCHER`, or one word.
+///
+/// # Errors
+///
+/// When `id` is neither, saying what is wrong.
+pub fn check_id(id: &str) -> Result<(), String> {
+    match id.split_once('/') {
+        Some((bundle, launcher)) => {
+            manifest::bundle::check_full_id(bundle)?;
+            check_launcher_id(launcher)
+        }
+        None => check_launcher_id(id),
+    }
+}
+
+/// `text` as a field of a line: its control characters left out, cut to
+/// `max` characters.
+fn field(text: &str, max: usize) -> String {
+    text.chars().filter(|c| !c.is_control()).take(max).collect()
+}
+
+/// The list's lines: at most [`LIST_MAX`] launchers, and `end`.
+#[must_use]
+pub fn write(launchers: &[Launcher]) -> Vec<u8> {
+    let mut out = String::new();
+    for l in launchers.iter().take(LIST_MAX) {
+        let fields = [
+            "launcher".into(),
+            l.id.clone(),
+            if l.everyones { "everyone" } else { "me" }.into(),
+            if l.listed { "listed" } else { "unlisted" }.into(),
+            if l.terminal { "terminal" } else { "window" }.into(),
+            if l.update_waits { "update" } else { "current" }.into(),
+            field(&l.version, VERSION_MAX),
+            field(&l.publisher, PUBLISHER_MAX),
+            // A path cut short would name another file.
+            if l.icon.len() > ICON_MAX { String::new() } else { field(&l.icon, ICON_MAX) },
+            field(&l.name, NAME_MAX),
+            field(&l.summary, SUMMARY_MAX),
+        ];
+        out += &fields.join("\t");
+        out.push('\n');
+        for word in l.keywords.iter().take(KEYWORDS_MAX) {
+            out += &format!("keyword\t{}\n", field(word, KEYWORD_MAX));
+        }
+        for task in l.tasks.iter().take(TASKS_MAX) {
+            out += &format!("task\t{}\t{}\n", field(&task.id, ID_MAX), field(&task.name, NAME_MAX));
+        }
+    }
+    out += "end\n";
+    out.into_bytes()
+}
+
+fn bad(why: impl Into<String>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, why.into())
+}
+
+/// The next line of `input` without its newline, or none at its end.
+fn line(input: &mut impl BufRead) -> io::Result<Option<String>> {
+    let mut line = Vec::new();
+    if input.by_ref().take(LINE_MAX as u64 + 1).read_until(b'\n', &mut line)? == 0 {
+        return Ok(None);
+    }
+    if line.pop() != Some(b'\n') {
+        return Err(bad("a line of the launchers is cut short or too long"));
+    }
+    String::from_utf8(line).map(Some).map_err(|_| bad("a line of the launchers is not text"))
+}
+
+/// `text`, which is at most `max` characters without a control character.
+fn text(text: &str, max: usize) -> io::Result<String> {
+    if text.chars().count() > max || text.chars().any(char::is_control) {
+        return Err(bad("a launcher's text is too long or holds a control character"));
+    }
+    Ok(text.into())
+}
+
+/// Which of `yes` and `no` the word is.
+fn either(word: &str, yes: &str, no: &str) -> io::Result<bool> {
+    match word {
+        _ if word == yes => Ok(true),
+        _ if word == no => Ok(false),
+        _ => Err(bad(format!("a launcher says neither {yes} nor {no}"))),
+    }
+}
+
+/// Reads the next list from `input`; none when it ends before one starts.
+///
+/// # Errors
+///
+/// When `input` fails, when the answer is an `error` line, with what it
+/// says, and when a line is not of a list.
+pub fn read(input: &mut impl BufRead) -> io::Result<Option<Vec<Launcher>>> {
+    let mut launchers: Vec<Launcher> = Vec::new();
+    let mut started = false;
+    while let Some(line) = line(input)? {
+        started = true;
+        if let Some(why) = line.strip_prefix("error ") {
+            return Err(io::Error::other(field(why, LINE_MAX)));
+        }
+        let fields: Vec<&str> = line.split('\t').collect();
+        match fields.as_slice() {
+            ["end"] => return Ok(Some(launchers)),
+            ["launcher", rest @ ..] => {
+                if launchers.len() == LIST_MAX {
+                    return Err(bad("the list holds too many launchers"));
+                }
+                launchers.push(launcher(rest)?);
+            }
+            ["keyword", word] => {
+                let last = launchers.last_mut().filter(|l| l.keywords.len() < KEYWORDS_MAX);
+                let last = last.ok_or_else(|| bad("a keyword no launcher takes"))?;
+                last.keywords.push(text(word, KEYWORD_MAX)?);
+            }
+            ["task", id, name] => {
+                let last = launchers.last_mut().filter(|l| l.tasks.len() < TASKS_MAX);
+                let last = last.ok_or_else(|| bad("a task no launcher takes"))?;
+                check_launcher_id(id).map_err(bad)?;
+                last.tasks.push(Task { id: (*id).into(), name: text(name, NAME_MAX)? });
+            }
+            _ => return Err(bad("a line that is not of a list of launchers")),
+        }
+    }
+    if started {
+        return Err(bad("the list of launchers ends before its end"));
+    }
+    Ok(None)
+}
+
+/// The launcher that the fields after `launcher` say.
+fn launcher(fields: &[&str]) -> io::Result<Launcher> {
+    let &[id, whose, listed, place, update, version, publisher, icon, name, summary] = fields
+    else {
+        return Err(bad("a launcher line with another number of fields"));
+    };
+    check_id(id).map_err(bad)?;
+    if icon.len() > ICON_MAX {
+        return Err(bad("a launcher's icon has too long a path"));
+    }
+    Ok(Launcher {
+        id: id.into(),
+        name: text(name, NAME_MAX)?,
+        summary: text(summary, SUMMARY_MAX)?,
+        keywords: Vec::new(),
+        icon: text(icon, ICON_MAX)?,
+        terminal: either(place, "terminal", "window")?,
+        tasks: Vec::new(),
+        listed: either(listed, "listed", "unlisted")?,
+        update_waits: either(update, "update", "current")?,
+        everyones: either(whose, "everyone", "me")?,
+        publisher: text(publisher, PUBLISHER_MAX)?,
+        version: text(version, VERSION_MAX)?,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mosaic() -> Launcher {
+        Launcher {
+            id: "org.dukovo.mosaic/main".into(),
+            name: "Mine Mosaic".into(),
+            summary: "Clear the board without a guess".into(),
+            keywords: vec!["mines".into(), "puzzle".into()],
+            icon: "icons/mosaic.svg".into(),
+            terminal: false,
+            tasks: vec![Task { id: "daily".into(), name: "Today's board".into() }],
+            listed: true,
+            update_waits: true,
+            everyones: false,
+            publisher: "Dukovo catalog".into(),
+            version: "1.0.0".into(),
+        }
+    }
+
+    fn logs() -> Launcher {
+        Launcher {
+            id: "logs".into(),
+            name: "Logs".into(),
+            terminal: true,
+            everyones: true,
+            ..Launcher::default()
+        }
+    }
+
+    #[test]
+    fn a_list_reads_as_it_was_written() {
+        let lists = [vec![mosaic(), logs()], Vec::new()];
+        let bytes: Vec<u8> = lists.iter().flat_map(|list| write(list)).collect();
+        let mut input = bytes.as_slice();
+        for list in &lists {
+            assert_eq!(read(&mut input).unwrap().as_ref(), Some(list));
+        }
+        assert_eq!(read(&mut input).unwrap(), None);
+    }
+
+    #[test]
+    fn a_written_field_holds_no_control_character_and_no_more_than_its_length() {
+        let odd = Launcher {
+            name: format!("a\tb\n{}", "c".repeat(60)),
+            icon: "i".repeat(ICON_MAX + 1),
+            ..mosaic()
+        };
+        let read = read(&mut write(&[odd]).as_slice()).unwrap().unwrap();
+        assert_eq!(read[0].name, format!("ab{}", "c".repeat(NAME_MAX - 2)));
+        assert_eq!(read[0].icon, "");
+    }
+
+    #[test]
+    fn bad_lines_are_refused() {
+        let good = String::from_utf8(write(&[mosaic()])).unwrap();
+        let first = good.lines().next().unwrap();
+        let long = "x".repeat(LINE_MAX);
+        let bad = [
+            "end".to_string(),
+            "nonsense\nend\n".into(),
+            "keyword\tmines\nend\n".into(),
+            "task\tdaily\tToday\nend\n".into(),
+            format!("{first}\n"),
+            format!("{first}\textra\nend\n"),
+            good.replace("\tme\t", "\tthem\t"),
+            good.replace("org.dukovo.mosaic/main", "Mosaic"),
+            good.replace("org.dukovo.mosaic/main", "org.dukovo.mosaic/a b"),
+            good.replace("Mine Mosaic", "Mine\u{1b}Mosaic"),
+            good.replace("Mine Mosaic", &"n".repeat(NAME_MAX + 1)),
+            format!("{first}\n{}end\n", "keyword\tw\n".repeat(KEYWORDS_MAX + 1)),
+            format!("{first}\n{}end\n", "task\ta\tA\n".repeat(TASKS_MAX + 1)),
+            format!("{long}\nend\n"),
+            format!("{}end\n", format!("{first}\n").repeat(LIST_MAX + 1)),
+        ];
+        for text in bad {
+            assert!(read(&mut text.as_bytes()).is_err(), "{}", &text[..text.len().min(120)]);
+        }
+    }
+
+    #[test]
+    fn an_error_line_says_why_there_is_no_list() {
+        let why = read(&mut b"error bundled is busy: try again\n".as_slice()).unwrap_err();
+        assert_eq!(why.to_string(), "bundled is busy: try again");
+    }
+}

@@ -1,0 +1,286 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The Super menu: its pictures, its keyboard, its pointer and what the
+//! reader hears of it.
+
+use super::*;
+
+/// Pins of the Super menu, two rows of them.
+const PINNED: &str = r#"{"super_menu": {"pinned":
+    ["terminal", "web", "mail", "photos", "calculator", "music", "notes"]}}"#;
+
+/// A desktop with the menu open over [`PINNED`].
+fn opened() -> Stage {
+    let mut stage = Stage::with(PINNED);
+    stage.menu();
+    stage
+}
+
+/// Whether the tile or result `name` is the chosen one.
+fn chosen(stage: &mut Stage, name: &str) -> bool {
+    stage.app.find(Role::ListItem, name).is_selected()
+}
+
+/// What the search field holds.
+fn typed(stage: &mut Stage) -> String {
+    stage.app.find(Role::SearchField, "Search").value()
+}
+
+#[test]
+fn the_menu_shows_what_is_pinned_then_what_was_open() {
+    pictures("super-menu", || Stage::with(PINNED), Stage::menu);
+}
+
+#[test]
+fn all_apps_are_listed_by_their_letters() {
+    let mut stage = opened();
+    stage.app.click(Role::Button, "All apps");
+    stage.app.settle();
+    stage.app.snapshot("super-menu-all");
+}
+
+#[test]
+fn typing_finds_apps_windows_and_actions() {
+    let mut stage = Stage::with(PINNED);
+    stage.windows(vec![window(1, "notes")]);
+    stage.menu();
+    stage.app.type_text("no");
+    stage.app.settle();
+    stage.app.snapshot("search");
+}
+
+#[test]
+fn app_details_say_what_is_known_of_the_app() {
+    let mut stage = opened();
+    stage.app.type_text("notes");
+    stage.app.click(Role::Button, "App details");
+    stage.app.settle();
+    stage.app.snapshot("super-menu-details");
+}
+
+#[test]
+fn a_small_screen_holds_the_whole_menu() {
+    let mut stage = Stage::with(PINNED);
+    let small = dukui::shell::Screen {
+        size: dukui::shell::Size { width: 640, height: 480 },
+        pixels: dukui::shell::Size { width: 640, height: 480 },
+        ..screen(1)
+    };
+    stage.app.set_screens(vec![small]);
+    stage.menu();
+    stage.app.settle();
+    stage.app.snapshot("super-menu-small");
+}
+
+#[test]
+fn typing_searches_from_anywhere_in_the_menu() {
+    let mut stage = opened();
+    // To the places, past the pins.
+    stage.app.press("Tab Tab");
+    stage.app.type_text("mus");
+    assert_eq!(typed(&mut stage), "mus");
+    assert!(chosen(&mut stage, "Music, App"));
+    assert_eq!(stage.said(), "Music, App");
+}
+
+#[test]
+fn arrows_move_through_the_tiles_and_the_reader_is_told() {
+    let mut stage = opened();
+    stage.app.press("Down");
+    assert_eq!(stage.said(), "All apps");
+    stage.app.press("Down");
+    assert_eq!(stage.said(), "Terminal");
+    stage.app.press("Right");
+    assert_eq!(stage.said(), "Web");
+    assert!(chosen(&mut stage, "Web") && !chosen(&mut stage, "Terminal"));
+    stage.app.press("Down");
+    assert_eq!(stage.said(), "Notes");
+    stage.app.press("Up");
+    assert_eq!(stage.said(), "Web");
+}
+
+#[test]
+fn arrows_are_mirrored_in_a_language_read_from_right_to_left() {
+    let mut stage = Stage::with(PINNED);
+    stage.app.set_direction(Direction::RightToLeft);
+    stage.menu();
+    stage.app.press("Down Down Left");
+    assert_eq!(stage.said(), "Web");
+    stage.app.press("Right");
+    assert_eq!(stage.said(), "Terminal");
+}
+
+#[test]
+fn enter_opens_what_is_chosen_and_closes_the_menu() {
+    let mut stage = opened();
+    stage.asked();
+    stage.app.press("Down Down Right Enter");
+    assert_eq!(stage.launched(), [launch("web")]);
+    assert_eq!(stage.open(), 1);
+}
+
+#[test]
+fn ctrl_enter_asks_for_another_window() {
+    let mut stage = Stage::with(PINNED);
+    stage.windows(vec![with(window(1, "terminal"), state::ACTIVE)]);
+    stage.menu();
+    stage.asked();
+    stage.app.press("Down Down Ctrl+Enter");
+    assert_eq!(stage.launched(), [launch("terminal")]);
+}
+
+#[test]
+fn ctrl_shift_enter_opens_a_program_of_the_systems_as_administrator() {
+    let mut stage = opened();
+    stage.asked();
+    stage.app.press("Down Down Ctrl+Shift+Enter");
+    assert_eq!(stage.launched(), [("terminal".to_owned(), How::Administrator)]);
+}
+
+#[test]
+fn tab_goes_through_the_areas_and_back() {
+    let mut stage = opened();
+    stage.app.press("Tab");
+    assert_eq!(stage.said(), "All apps");
+    stage.app.press("Tab");
+    assert_eq!(stage.said(), "Dana Reyes, account");
+    // The field, where nothing is chosen.
+    stage.app.press("Tab");
+    assert!(!stage.app.find(Role::PopupButton, "Dana Reyes, account").is_selected());
+    stage.app.press("Shift+Tab");
+    assert_eq!(stage.said(), "Dana Reyes, account");
+    stage.app.press("Shift+Tab");
+    assert_eq!(stage.said(), "All apps");
+}
+
+#[test]
+fn escape_clears_the_search_first_and_closes_second() {
+    let mut stage = opened();
+    stage.app.type_text("no");
+    stage.app.press("Escape");
+    assert_eq!(typed(&mut stage), "");
+    stage.app.expect(Role::ListItem, "Terminal");
+    stage.app.press("Escape");
+    assert_eq!(stage.open(), 1);
+}
+
+#[test]
+fn shift_f10_opens_the_menu_of_what_is_chosen() {
+    let mut stage = opened();
+    stage.app.press("Down Down Shift+F10");
+    stage.app.expect(Role::MenuItem, "Unpin from Super menu");
+}
+
+#[test]
+fn shift_f10_with_nothing_chosen_opens_the_menu_of_the_empty_part() {
+    let mut stage = opened();
+    stage.app.press("Shift+F10");
+    stage.app.expect(Role::CheckMenuItem, "Show recent");
+}
+
+#[test]
+fn a_letter_of_all_apps_jumps_to_its_apps() {
+    let mut stage = opened();
+    stage.app.click(Role::Button, "All apps");
+    stage.app.click(Role::Button, "Apps under N");
+    assert_eq!(stage.said(), "Notes");
+    assert!(chosen(&mut stage, "Notes") && !chosen(&mut stage, "Calculator"));
+}
+
+#[test]
+fn a_tile_dragged_to_another_takes_its_place() {
+    let mut stage = opened();
+    stage.app.drag((Role::ListItem, "Mail"), (Role::ListItem, "Web"));
+    let pins = &stage.settings()["super_menu"]["pinned"];
+    let order = ["terminal", "mail", "web", "photos", "calculator", "music", "notes"];
+    assert_eq!(*pins, serde_json::json!(order));
+}
+
+#[test]
+fn the_reader_hears_that_nothing_was_found() {
+    let mut stage = opened();
+    stage.app.type_text("zzzz");
+    stage.app.expect(Role::Label, "Nothing here is called that.");
+    assert_eq!(stage.said(), "Nothing here is called that.");
+}
+
+#[test]
+fn the_reader_hears_which_part_of_the_menu_came_to_show() {
+    let mut stage = opened();
+    stage.app.click(Role::Button, "All apps");
+    assert_eq!(stage.said(), "All apps");
+    stage.app.right_click(Role::ListItem, "Notes");
+    stage.app.click(Role::MenuItem, "App details");
+    assert_eq!(stage.said(), "Notes, app details");
+}
+
+#[test]
+fn a_new_app_is_said_to_be_new_and_a_recent_one_when_it_was_open() {
+    let mut stage = Stage::with(PINNED);
+    stage.app.run(DeskCommand::Open {
+        app: "web".into(),
+        task: None,
+        how: How::Person,
+        typed: String::new(),
+    });
+    let zed = Launcher {
+        id: "org.example.zed/main".into(),
+        name: "Zed".into(),
+        listed: true,
+        ..Launcher::default()
+    };
+    stage.apps(Vec::new());
+    stage.apps(vec![zed]);
+    stage.menu();
+    stage.app.expect(Role::ListItem, "Web, now");
+    stage.app.click(Role::Button, "All apps");
+    stage.app.expect(Role::ListItem, "Zed, new");
+}
+
+#[test]
+fn a_found_window_has_its_menu_and_an_action_has_that_of_the_empty_part() {
+    let mut stage = Stage::with(PINNED);
+    stage.windows(vec![window(3, "photos")]);
+    stage.menu();
+    stage.asked();
+    stage.app.type_text("photos 3");
+    stage.app.press("Shift+F10");
+    stage.app.click(Role::MenuItem, "Close window");
+    assert!(matches!(stage.asked()[..], [ShellRequest::Close(3)]));
+    stage.app.press("Escape");
+    stage.app.type_text("lock");
+    stage.app.press("Shift+F10");
+    stage.app.expect(Role::CheckMenuItem, "Show recent");
+}
+
+#[test]
+fn page_down_goes_as_many_rows_as_show() {
+    let apps = |at: u32| Launcher {
+        id: format!("org.example.app{at:02}/main"),
+        name: format!("App {at:02}"),
+        listed: true,
+        ..Launcher::default()
+    };
+    let mut stage = Stage::with(r#"{"super_menu": {"show_pinned": false, "show_recent": false}}"#);
+    stage.apps((0..60).map(apps).collect());
+    stage.menu();
+    stage.app.press("Down PageDown");
+    // Eleven rows of two show under the head, over the foot.
+    assert_eq!(stage.said(), "App 22");
+}
+
+#[test]
+fn the_persons_own_picture_shows_by_their_name() {
+    let picture = crate::scratch::folder("portrait").join("picture");
+    let of = Path::new(env!("CARGO_MANIFEST_DIR")).join("../session-screens/tests/picture.jpg");
+    fs::copy(of, &picture).unwrap();
+    let shown =
+        crate::super_menu::Person { picture: Some(picture.clone()), ..Stage::person().shown };
+    let person = Person { shown, ..Stage::person() };
+    let mut stage = Stage::seated(person, PINNED, |home| crate::first_time::shown(home).unwrap());
+    stage.menu();
+    stage.app.settle();
+    stage.app.snapshot("super-menu-portrait");
+    fs::remove_dir_all(picture.parent().unwrap()).unwrap();
+}

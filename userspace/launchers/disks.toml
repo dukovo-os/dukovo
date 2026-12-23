@@ -1,0 +1,14 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# The disks and their partitions, looked at again every few seconds, so
+# that the window stays (launchers(5), lsblk(8)).
+id = "disks"
+name = "Disks"
+summary = "See the disks and their partitions"
+program = "/system/commands/watch"
+arguments = ["-n", "5", "/system/commands/lsblk"]
+icon = "icons/disks.svg"
+keywords = ["drives", "partitions", "storage"]
+terminal = true
+listed = false

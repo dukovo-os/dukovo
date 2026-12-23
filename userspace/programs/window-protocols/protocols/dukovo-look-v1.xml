@@ -194,7 +194,11 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
     <event name="formats">
       <description summary="the locale of numbers and dates">
         The locale, as a BCP 47 tag, whose number, date and time
-        formats the person chose. It may differ from the languages.
+        formats the person has. It may differ from the languages. Its
+        extensions say the hours of the clock and the first day of the
+        week, as in en-US-u-hc-h12-fw-sun, and for private use an order
+        of dates in digits that is not the locale's own: x-mdy, x-dmy
+        or x-ymd.
       </description>
       <arg name="locale" type="string"/>
     </event>

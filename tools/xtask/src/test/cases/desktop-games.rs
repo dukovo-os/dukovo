@@ -184,7 +184,7 @@ fn meander_board(image: &Image) -> bool {
 }
 
 /// Whether the screen shows Rubble Rebound's menu.
-fn rubble_menu(image: &Image) -> bool {
+pub(super) fn rubble_menu(image: &Image) -> bool {
     pixels_of(image, RUBBLE_GROUND) >= RUBBLE_MENU_PIXELS
 }
 
