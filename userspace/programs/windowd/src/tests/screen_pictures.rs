@@ -271,7 +271,9 @@ fn the_glass_of_a_frame_over_a_window_that_is_left_out_shows_nothing_of_it() {
         world.chord(KEY_LEFTALT, KEY_SYSRQ);
         [screen.pixels.bytes, world.picture().pixels.bytes]
     });
-    assert!(pictures[0] == pictures[1]);
+    // Compared apart, as a failure would print every pixel of four.
+    let same = pictures[0] == pictures[1];
+    assert!(same, "the pictures tell what the private window shows");
 }
 
 #[test]
