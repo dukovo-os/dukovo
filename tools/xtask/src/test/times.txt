@@ -17,7 +17,13 @@
 # with Go's build cache or the wheels' cache cold, they take longer.
 # Lines that later runs outgrew by 20 seconds and 15 percent, and those of
 # tests that had none, are the middle of main's runs of b02baeca,
-# 9f3bc804, c74d7dbf, b602a1f6 and 35aefc32 (2026-12-22).
+# 9f3bc804, c74d7dbf, b602a1f6 and 35aefc32 (2026-12-22), then of
+# e22e2989, 84145c9e, d80eae51, da71ca20 and d0f56d21 (2026-12-23).
+#
+# What a run makes once for several tests, the catalog's bundles and the
+# programs of DukUI's windows, is in no test's line: test.rs counts it
+# once a shard (`PREPARATIONS`). A log gives it to the first of the tests
+# that need it: take what cargo says it took off that test's time.
 #
 # A test's line also sets how long its boot may take before a wait gives
 # up: three times the line, when that is more than `--timeout` (300
@@ -27,13 +33,13 @@ acpi-power 144
 acpi-thermal 32
 admin 161
 admin-accounts 254
-admin-actions 1400
+admin-actions 1718
 admin-alerts 350
 admin-backups 179
 admin-certificates 249
 admin-commands 145
 admin-containers 500
-admin-hardware 143
+admin-hardware 248
 admin-journal 134
 admin-logs 77
 admin-mcp 100
@@ -43,13 +49,13 @@ admin-security 392
 admin-server 113
 admin-storage 141
 admin-terminal 152
-admin-trials 266
+admin-trials 359
 admin-updates 325
 admin-websites 430
 aer 112
 aml-off 30
 ansible 121
-app-data 430
+app-data 559
 audio-cd 60
 audio-usb 66
 audio-virtio 64
@@ -61,7 +67,7 @@ bitlocker 39
 blocking 82
 boot-manager-fallback 65
 boot-manager-move 175
-boot-manager-move-refused 156
+boot-manager-move-refused 187
 boot-manager-speech 75
 boot-manager-speech-kept 79
 btrfs 32
@@ -90,7 +96,7 @@ catalog-install 145
 catalog-waves 104
 catalog-withdraw 101
 certificates 146
-consent-cards 260
+consent-cards 300
 console-access 67
 consoles 56
 containers-compose 146
@@ -125,6 +131,7 @@ crontab 480
 desktop-apps 76
 desktop-games 88
 desktop-more-games 100
+desktop-reader 69
 desktop-restart 45
 desktop-session 109
 desktop-start 300
@@ -143,15 +150,15 @@ disk-raw 17
 disk-raw-4k 29
 disk-readers 139
 dukovo-check 240
-dukui-actions 430
-dukui-frames 264
-dukui-gallery 330
-dukui-input 296
-dukui-reconnect 300
-dukui-text 242
-dukui-time 340
-dukui-widgets 332
-dukui-window 394
+dukui-actions 700
+dukui-frames 82
+dukui-gallery 110
+dukui-input 37
+dukui-reconnect 42
+dukui-text 46
+dukui-time 62
+dukui-widgets 108
+dukui-window 215
 efi-boot-entries 87
 elevate 103
 essentials 94
@@ -173,7 +180,9 @@ go-runtime 240
 go-toolchain 300
 gpio 22
 hardware-check 150
-hardware-profile 135
+hardware-profile 233
+hardware-screens 65
+hardware-topology 100
 held-sockets 74
 help-session 61
 hollama 110
@@ -186,7 +195,7 @@ install-dvd 198
 install-free 184
 install-iso-usb 186
 install-manual 178
-install-mirror 180
+install-mirror 210
 install-screens 118
 install-serial 100
 install-speech 80
@@ -201,7 +210,7 @@ iommu-amd 25
 ipc 12
 ipmi 141
 ipmi-watchdog 75
-kdb 10
+kdb 35
 kerberos 74
 keyring 84
 limits 79
@@ -209,6 +218,7 @@ linux-node 161
 linux-programs 75
 linux-view 56
 live-bios 56
+live-dvd 74
 live-uefi 62
 lockdep 12
 log-forward 79
@@ -222,10 +232,11 @@ machine-check 45
 machine-check-program 20
 machine-restore 190
 managed-accounts 190
+megaraid 94
 memory-test 34
 memory-test-bios 32
 memory-test-start 143
-microcode 10
+microcode 32
 mm-stress 31
 monitoring 181
 msr 15
@@ -264,7 +275,7 @@ posix 205
 postgresql 86
 postgresql-service 150
 power-button 17
-power-sleep 120
+power-sleep 142
 principals 23
 problem-report 158
 problem-report-access 135
@@ -303,9 +314,9 @@ session-guest 260
 session-laptop 288
 session-prompts 320
 session-sign-in 332
-session-sleep 330
+session-sleep 389
 session-switching 330
-signin 115
+signin 146
 smap 11
 smb 21
 smbd 32
@@ -328,14 +339,14 @@ startup-trouble 39
 storage 54
 storage-4k 57
 storage-ide 59
-storage-nvme 55
+storage-nvme 40
 storage-sata 44
 storage-scsi 48
 storage-sd 55
 storage-tools 54
 storage-uas 57
 storage-usb 34
-swap 47
+swap 70
 timers 240
 tlb 15
 tls 22

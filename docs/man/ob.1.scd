@@ -1824,8 +1824,10 @@ _target/userspace/_).
 		times come from _tools/xtask/src/test/times.txt_, how long each
 		test takes on CI; a test it does not name counts as 40 seconds.
 		Tests that install the catalog's bundles tend to land together,
-		as the first of them in a run packs the bundles. CI runs the boot
-		tests in up to twenty jobs this way. It needs *boot*.
+		as the first of them in a run packs the bundles, and so do those
+		of DukUI's windows, whose programs the first of them builds. CI
+		runs the boot tests in up to twenty-four jobs this way. It needs
+		*boot*.
 
 	*--affected* _commit_
 		Run only the boot tests that the changes since _commit_ reach, as
@@ -1845,8 +1847,8 @@ _target/userspace/_).
 	*--plan*
 		With *--affected*, run nothing: print how many of CI's machines
 		the chosen tests need, one for each ten minutes of them by
-		_times.txt_ and at most ten, as _parts=_ and _shards=_ lines
-		for _$GITHUB_OUTPUT_.
+		_times.txt_ and at most twenty-four, as _parts=_ and _shards=_
+		lines for _$GITHUB_OUTPUT_.
 
 	*--list*
 		Name every boot test and what it checks, and run none; with
