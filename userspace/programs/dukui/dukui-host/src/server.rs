@@ -195,8 +195,12 @@ pub(crate) struct Server {
     stale: bool,
     app: Option<Waker>,
     frames: Option<Waker>,
-    /// The desk was told that there is something, and has not looked.
-    desk_told: bool,
+    /// The desk was told that there is news, and has not taken it, and that
+    /// the picture is another, and has not painted it. Each is told once by
+    /// itself: whoever takes the news and paints a moment later, at their
+    /// screen's next refresh, is not told of the picture again.
+    news_told: bool,
+    stale_told: bool,
     /// What the desk was last told of what it is told of once it differs.
     said_main: Option<News>,
     said_windows: Vec<Placed>,
@@ -232,7 +236,8 @@ impl Server {
             stale: true,
             app: None,
             frames: None,
-            desk_told: false,
+            news_told: false,
+            stale_told: false,
             said_main: None,
             said_windows: Vec::new(),
             said_field: None,
@@ -252,14 +257,16 @@ impl Server {
     /// Who is to be woken for what came since this was last asked.
     pub fn rings(&mut self) -> Rings {
         self.say_what_changed();
-        let desk = (self.stale || !self.news.is_empty()) && !self.desk_told;
-        self.desk_told |= desk;
+        let news = !self.news.is_empty() && !self.news_told;
+        let stale = self.stale && !self.stale_told;
+        self.news_told |= news;
+        self.stale_told |= stale;
         Rings {
             wakers: [
                 self.app.clone().filter(|_| !self.events.is_empty()),
                 self.frames.clone().filter(|_| !self.presented.is_empty()),
             ],
-            desk,
+            desk: news || stale,
         }
     }
 
@@ -281,14 +288,14 @@ impl Server {
 
     pub fn take_news(&mut self) -> Vec<News> {
         self.say_what_changed();
-        self.desk_told = false;
+        self.news_told = false;
         mem::take(&mut self.news)
     }
 
     /// Whether the picture is another than was last painted. The painter
     /// asks, and paints it.
     pub fn take_stale(&mut self) -> bool {
-        self.desk_told = false;
+        self.stale_told = false;
         mem::take(&mut self.stale)
     }
 

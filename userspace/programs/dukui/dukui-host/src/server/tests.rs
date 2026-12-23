@@ -573,8 +573,12 @@ fn whoever_shows_the_stage_is_told_once_until_it_looks() {
     rig.draw(window);
     assert!(!rig.0.rings().desk, "it was told, and has not looked");
     rig.news();
-    assert!(rig.0.rings().desk, "the picture is still to be painted");
+    assert!(!rig.0.rings().desk, "it knows that the picture is still to be painted");
+    rig.0.set_title(window, "Shopping").unwrap();
+    assert!(rig.0.rings().desk, "that is news");
     rig.0.take_stale();
     rig.news();
     assert!(!rig.0.rings().desk);
+    rig.draw(window);
+    assert!(rig.0.rings().desk, "the picture is another");
 }

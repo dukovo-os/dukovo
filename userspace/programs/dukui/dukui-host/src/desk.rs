@@ -238,8 +238,8 @@ impl fmt::Debug for Desk {
 
 impl Desk {
     /// Has `tell` called, on any thread, when there is news or the picture
-    /// is another: once, and again only after [`Desk::news`] or
-    /// [`Painter::paint`](crate::Painter::paint) was called.
+    /// is another: once for news, until [`Desk::news`] is called, and once
+    /// for the picture, until [`Painter::paint`](crate::Painter::paint) is.
     pub fn on_change(&self, tell: impl Fn() + Send + Sync + 'static) {
         let tell: Arc<Tell> = Arc::new(Box::new(tell));
         *self.shared.tell.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&tell));
