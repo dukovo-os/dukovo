@@ -49,7 +49,12 @@ moment, the program's frame is in it.
   beat is asked for, and nothing wakes windowd for it. Due: its content
   changed, and its frame is drawn at the deadline the last beat's event
   gave, less the longest of the last four frames' drawing times and
-  half a millisecond; at once, if no beat has given a deadline.
+  half a millisecond; at once, if no beat has given a deadline. After
+  a still moment of up to a second, the deadlines are counted on from
+  the last beat's, and the frame is drawn at least a quarter of a period
+  before the next one: what one input changes in two windows, or under
+  the pointer and in a program, comes a millisecond apart, and shows
+  together (amended 2026-12-23).
   Waiting: a change was asked for, and nothing more is drawn until the
   layer says it shows.
 - **A change does not wait** (NO_WAIT). When the layer's event says the

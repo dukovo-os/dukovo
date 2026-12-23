@@ -333,6 +333,32 @@ fn the_buttons_show_the_pointer_and_minimize_maximize_and_close() {
 }
 
 #[test]
+fn what_changes_a_moment_apart_after_a_still_one_shows_in_one_frame() {
+    let mut world = World::one_screen();
+    let program = world.program();
+    world.show(&program, SIZE, 7);
+    let (layout, (left, top)) = framed(SIZE);
+    world.settle();
+    // The test card's beats are at the ends of its periods. The pointer
+    // crosses the buttons early in one.
+    while world.now() % 16_666_667 > 4_000_000 {
+        world.turn();
+    }
+    let before = world.showed();
+    for button in [Button::Minimize, Button::Maximize, Button::Close] {
+        let at = on(&layout, button);
+        world.point(left + at.0, top + at.1);
+        world.turn();
+    }
+    world.settle();
+    // The pointer has a plane of its own, whose moves draw nothing.
+    let showed = world.showed_since(before);
+    assert_eq!(showed.iter().filter(|showed| !showed.damage.is_empty()).count(), 1, "{showed:?}");
+    let hot = Look { lit: Lit::on(Some(Button::Close)), ..look(true) };
+    world.shows_frame(&layout, (left, top), &hot);
+}
+
+#[test]
 fn a_buttons_fill_fades_in_and_out_with_the_screens_frames() {
     let mut world = World::one_screen();
     world.motion(true);

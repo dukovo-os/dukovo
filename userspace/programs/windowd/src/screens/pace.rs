@@ -17,6 +17,13 @@
 //! says it shows, since the card may still read the picture before
 //! that.
 //!
+//! A screen that was still for a moment has beats all the same, which
+//! nobody was told of. Its next deadline is counted from the last beat's
+//! event, so that what one input changes shows at once: the pointer and
+//! the button under it, or a note's text in two windows, whose programs
+//! commit a millisecond apart. Drawn at the first of them, the screen
+//! would show the others a whole period later.
+//!
 //! A program's frame shows at a beat only if it was committed before
 //! windowd starts drawing for that beat. How long before the beat that
 //! is, the screen's lead ([`Pace::lead_ns`]), is what the frame clock
@@ -30,6 +37,16 @@ const REMEMBERED: usize = 4;
 /// Added to the longest of them: the way from the timer to the first
 /// pixel and from the last to the layer.
 const SLACK_NS: u64 = 500_000;
+
+/// How long after the last beat's event the next beats are counted from
+/// it. A refresh is known to some parts in ten thousand, so the count is
+/// then still off by less than [`SLACK_NS`].
+const COUNTED_NS: u64 = 1_000_000_000;
+
+/// The part of a period, at least, that the first frame after a still
+/// moment is drawn before its deadline: what changes then may be much
+/// more than the last frames drew, as when a window opens.
+const EARLY: u64 = 4;
 
 /// The nanoseconds from one beat to the next of a screen that
 /// refreshes `refresh_mhz` times in 1000 seconds, to the nearest, as
@@ -66,6 +83,8 @@ pub struct Pace {
     /// beat's event and the screen's refresh gave it: unknown before a
     /// beat of a screen with a known refresh came.
     latch_ns: Option<u64>,
+    /// From one beat to the next, if the screen's refresh is known.
+    period_ns: Option<u64>,
 }
 
 impl Pace {
@@ -82,14 +101,28 @@ impl Pace {
 
     /// When the next frame is to be drawn, if one is due and none is on
     /// its way: at the deadline less the drawing time, or at `now_ns` if
-    /// that has passed or no beat has said a deadline, as for a screen
-    /// that was still.
+    /// that has passed or no deadline is known, as for a screen that was
+    /// still for long.
     pub fn due(&self, now_ns: u64) -> Option<u64> {
         if !self.stale || self.waits == Waits::Beat {
             return None;
         }
-        let late = self.deadline_ns.map_or(0, |deadline| deadline.saturating_sub(self.budget()));
+        let late = match self.deadline_ns {
+            Some(deadline) if now_ns > deadline => self.after_still(deadline, now_ns),
+            Some(deadline) => deadline.saturating_sub(self.budget()),
+            None => 0,
+        };
         Some(late.max(now_ns))
+    }
+
+    /// When to draw a screen that has been still since `deadline_ns`, its
+    /// last beat's: some time before the next deadline, counted on from
+    /// that one, or 0 if the count can't be relied on.
+    fn after_still(&self, deadline_ns: u64, now_ns: u64) -> u64 {
+        let still = now_ns.saturating_sub(deadline_ns);
+        let Some(period) = self.period_ns.filter(|_| still <= COUNTED_NS) else { return 0 };
+        let next = deadline_ns.saturating_add(still.div_ceil(period).saturating_mul(period));
+        next.saturating_sub(self.budget().max(period / EARLY))
     }
 
     /// What drawing a frame is planned to take: the longest of the last
@@ -114,13 +147,14 @@ impl Pace {
         self.stale = false;
     }
 
-    /// The beat's event came: the frame shows, and the next change is
-    /// due by `deadline_ns`, for the beat at `next_ns` if the screen's
-    /// refresh says when that is.
-    pub fn shown(&mut self, deadline_ns: u64, next_ns: Option<u64>) {
+    /// The event of the beat at `beat_ns` came: the frame shows, and the
+    /// next change is due by `deadline_ns`, for the beat `period_ns`
+    /// later if the screen's refresh says how long that is.
+    pub fn shown(&mut self, beat_ns: u64, deadline_ns: u64, period_ns: Option<u64>) {
         (self.waits, self.deadline_ns) = (Waits::Nothing, Some(deadline_ns));
-        if let Some(next) = next_ns {
-            self.latch_ns = Some(next.saturating_sub(deadline_ns));
+        self.period_ns = period_ns;
+        if let Some(period) = period_ns {
+            self.latch_ns = Some(beat_ns.saturating_add(period).saturating_sub(deadline_ns));
         }
     }
 
@@ -182,31 +216,58 @@ mod tests {
         assert!(pace.waits());
         assert_eq!(pace.due(6 * MS), None);
         // It shows at 16 ms, and the next change is due by 32 ms.
-        pace.shown(32 * MS, None);
+        pace.shown(16 * MS, 32 * MS, None);
         assert_eq!(pace.due(17 * MS), Some(32 * MS - 2 * MS - SLACK_NS));
         // The longest of the last frames is planned for, and one that
         // has left the memory is not.
         pace.drawn(MS);
-        pace.shown(48 * MS, None);
+        pace.shown(32 * MS, 48 * MS, None);
         pace.stale();
         assert_eq!(pace.due(33 * MS), Some(48 * MS - 2 * MS - SLACK_NS));
         for _ in 0..REMEMBERED {
             pace.drawn(MS);
-            pace.shown(64 * MS, None);
+            pace.shown(48 * MS, 64 * MS, None);
         }
         pace.stale();
         assert_eq!(pace.due(49 * MS), Some(64 * MS - MS - SLACK_NS));
     }
 
     #[test]
-    fn a_frame_whose_deadline_has_passed_is_drawn_at_once() {
+    fn a_screen_whose_beats_cannot_be_counted_is_drawn_at_once() {
         let mut pace = Pace::default();
         pace.stale();
         pace.drawn(MS);
-        pace.shown(32 * MS, None);
-        // The screen was still for a second.
+        // Its refresh isn't known.
+        pace.shown(16 * MS, 32 * MS, None);
         pace.stale();
-        assert_eq!(pace.due(1000 * MS), Some(1000 * MS));
+        assert_eq!(pace.due(40 * MS), Some(40 * MS));
+        // It was still for more than a second.
+        pace.shown(16 * MS, 32 * MS, Some(16 * MS));
+        assert_eq!(pace.due(1033 * MS), Some(1033 * MS));
+    }
+
+    #[test]
+    fn a_screen_that_was_still_for_a_moment_is_drawn_before_its_next_deadline() {
+        let mut pace = Pace::default();
+        pace.stale();
+        pace.drawn(MS);
+        // Deadlines are at 30, 46, 62 ms, for the beats at 32, 48, 64.
+        pace.shown(16 * MS, 30 * MS, Some(16 * MS));
+        pace.stale();
+        // A quarter of a period before the deadline, and what comes until
+        // then is in the frame too.
+        assert_eq!(pace.due(31 * MS), Some(42 * MS));
+        assert_eq!(pace.due(41 * MS), Some(42 * MS));
+        assert_eq!(pace.due(42 * MS), Some(42 * MS));
+        // A change after that has no moment to wait.
+        assert_eq!(pace.due(44 * MS), Some(44 * MS));
+        assert_eq!(pace.due(46 * MS), Some(46 * MS));
+        assert_eq!(pace.due(47 * MS), Some(58 * MS));
+        // Frames that take longer than a quarter are begun earlier.
+        pace.drawn(6 * MS);
+        pace.shown(48 * MS, 62 * MS, Some(16 * MS));
+        pace.stale();
+        assert_eq!(pace.due(63 * MS), Some(78 * MS - 6 * MS - SLACK_NS));
     }
 
     #[test]
@@ -218,17 +279,17 @@ mod tests {
         pace.drawn(2 * MS);
         // A beat at 16 ms says the next change is due by 30 ms, for the
         // beat at 32 ms: the card needs 2 ms before a beat.
-        pace.shown(30 * MS, Some(32 * MS));
+        pace.shown(16 * MS, 30 * MS, Some(16 * MS));
         assert_eq!(pace.lead_ns(), 2 * MS + 2 * MS + SLACK_NS);
         // A beat whose time is not known leaves the latch as it was,
         // and so does a reset.
-        pace.shown(46 * MS, None);
+        pace.shown(30 * MS, 46 * MS, None);
         pace.reset();
         assert_eq!(pace.lead_ns(), 4 * MS + SLACK_NS);
         // The slowest of the last frames counts.
         pace.stale();
         pace.drawn(5 * MS);
-        pace.shown(62 * MS, Some(64 * MS));
+        pace.shown(48 * MS, 62 * MS, Some(16 * MS));
         assert_eq!(pace.lead_ns(), 2 * MS + 5 * MS + SLACK_NS);
     }
 

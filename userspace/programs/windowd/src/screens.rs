@@ -861,9 +861,8 @@ where
                     // The next frame waits for no beat either.
                     screen.pace.reset();
                 } else {
-                    let next = period_ns(screen.on.mode.refresh_mhz)
-                        .map(|period| event.time_ns.saturating_add(period));
-                    screen.pace.shown(event.deadline_ns, next);
+                    let period = period_ns(screen.on.mode.refresh_mhz);
+                    screen.pace.shown(event.time_ns, event.deadline_ns, period);
                 }
                 Told::Shown(screen.output.clone(), event.time_ns)
             }

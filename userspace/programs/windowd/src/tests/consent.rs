@@ -59,6 +59,8 @@ impl Actionsd {
     pub(super) fn catches_up(&self, world: &mut World) {
         world.settle();
         world.ask(&self.program, |client| client.caught_up().unwrap());
+        // What it changed is drawn in the screen's next frame.
+        world.settle();
     }
 
     /// Whether the desktop ended its connection.
