@@ -802,7 +802,10 @@ pub trait IntoElement<C>: Sized {
     }
 
     /// Has the element's ground be the window's glass: translucent, and
-    /// solid when the person reduces transparency.
+    /// solid when the person reduces transparency. One that begins at the
+    /// window's top and is as wide as the window, as a header under the
+    /// title bar, lies on the window's own frame: the bar, the header and
+    /// the window's sides are one piece (section 7.2).
     #[track_caller]
     fn extend_glass(self) -> Element<C> {
         self.into_element().modified(|m| m.glass = true)
@@ -842,8 +845,11 @@ pub trait IntoElement<C>: Sized {
 
     /// Draws `content` in the window's own region of the title bar, such as
     /// tabs or a search box, or in a strip under the title bar when the
-    /// person has turned shared title bars off. A window modifier, as
-    /// `.window_title` is (section 7.3).
+    /// person has turned shared title bars off or the content is higher than
+    /// the bar, as at a large text size. The room no control of it takes
+    /// is the title bar still: a drag there moves the window, a double click
+    /// maximizes it and the secondary button opens the window's menu. A window
+    /// modifier, as `.window_title` is (section 7.3).
     #[track_caller]
     fn title_bar(self, content: impl IntoElement<C>) -> Element<C> {
         let title_bar = TitleBar(content.into_element().node);
