@@ -199,6 +199,9 @@ fn keep(watchers: &mut Vec<Watcher>, run: Watcher) {
 /// between: a permission taken away or a version stopped meanwhile waits
 /// for the locks held here, and is then told to this run too.
 ///
+/// `early` is what came on `stream` with authd's line: the runner has the
+/// connection from then on, and may say its first line at once.
+///
 /// # Errors
 ///
 /// When root does not ask, and as `run` fails.
@@ -207,7 +210,7 @@ pub(super) fn started(
     asker: u32,
     (uid, id, how, by): (u32, &str, Started, Option<u64>),
     tree: &Tree,
-    stream: &UnixStream,
+    (stream, early): (&UnixStream, &[u8]),
 ) -> Result<(), String> {
     if asker != 0 {
         return Err("only authd, which runs as root, starts apps for people".into());
@@ -215,7 +218,7 @@ pub(super) fn started(
     let run = follow(shared, (uid, id, how), stream)?;
     // Whatever came of it, the connection is read as every other's then:
     // one that ended, or that is ended here, is a run that is over.
-    let of = Of { uid, id, key: run.installed.key, by };
+    let of = Of { uid, id, key: run.installed.key, by, early };
     let give = |others: &[String]| give(shared, uid, &run.installed, others, tree);
     if let Err(why) = hand_over(shared, stream, &of, give) {
         ends(shared, stream, why);
@@ -240,12 +243,15 @@ struct Of<'a> {
     id: &'a str,
     key: PublicKey,
     by: Option<u64>,
+    /// What its runner said already, before what is still to be read.
+    early: &'a [u8],
 }
 
 /// `lend`: authd starts a runner that gives the data of app `id` to one
 /// command of the account `uid`'s, for the process `by`. Waits until the
 /// runner said what the command is and the person allowed that, and gives
 /// it the folder, opened through `tree`, for what they allowed and no more.
+/// `early` is as in [`started`].
 ///
 /// # Errors
 ///
@@ -255,7 +261,7 @@ pub(super) fn lend(
     asker: u32,
     (uid, id, by): (u32, &str, u64),
     tree: &Tree,
-    stream: &UnixStream,
+    (stream, early): (&UnixStream, &[u8]),
 ) -> Result<(), String> {
     if asker != 0 {
         return Err("only authd, which runs as root, starts commands for people".into());
@@ -266,7 +272,7 @@ pub(super) fn lend(
         (key, data_name(shared, &registry, uid, id))
     };
     stream.set_nonblocking(true).map_err(|e| format!("{e}"))?;
-    let of = Of { uid, id, key, by: Some(by) };
+    let of = Of { uid, id, key, by: Some(by), early };
     if let Err(why) = lend_over(shared, stream, &of, |reach| {
         let folder = shared.data.lend(tree, &account(uid)?, (id, &name), reach)?;
         let does = if *reach == Reach::Change { "read and change" } else { "read" };
@@ -290,7 +296,7 @@ fn lend_over(
     of: &Of<'_>,
     lend: impl FnOnce(&Reach) -> Result<(String, OwnedFd), String>,
 ) -> Result<(), Option<String>> {
-    let mut lines = Lines::of(stream)?;
+    let mut lines = Lines::of(stream, of.early)?;
     let ask = DataAsk::read(&lines.next()?).filter(|ask| ask.reach != Reach::Arguments);
     let ask = ask.ok_or_else(|| Some("a command says what it asks for first".to_string()))?;
     let reach = ask.reach.clone();
@@ -324,11 +330,13 @@ fn allowed(
 
 /// The lines a runner says on its connection before it has its data, for as
 /// long as each takes.
-struct Lines(BufReader<Waits>);
+struct Lines<'a>(BufReader<io::Chain<&'a [u8], Waits>>);
 
-impl Lines {
-    fn of(stream: &UnixStream) -> Result<Lines, Option<String>> {
-        Ok(Lines(BufReader::new(Waits(stream.try_clone().map_err(|_| None)?))))
+impl<'a> Lines<'a> {
+    /// Those of `early`, and then those on `stream`.
+    fn of(stream: &UnixStream, early: &'a [u8]) -> Result<Lines<'a>, Option<String>> {
+        let stream = Waits(stream.try_clone().map_err(|_| None)?);
+        Ok(Lines(BufReader::new(early.chain(stream))))
     }
 
     /// The next, without its newline.
@@ -409,7 +417,7 @@ fn hand_over(
     of: &Of<'_>,
     give: impl FnOnce(&[String]) -> Result<Given, String>,
 ) -> Result<(), Option<String>> {
-    let mut lines = Lines::of(stream)?;
+    let mut lines = Lines::of(stream, of.early)?;
     let mut line = lines.next()?;
     if let Some(ask) = DataAsk::read(&line) {
         if ask.reach != Reach::Arguments {
@@ -732,7 +740,7 @@ mod tests {
     /// for.
     fn of(id: &str) -> Of<'_> {
         let key = SecretKey::generate(&[7; 40]).unwrap().public();
-        Of { uid: 1000, id, key, by: Some(310) }
+        Of { uid: 1000, id, key, by: Some(310), early: &[] }
     }
 
     #[test]
@@ -987,6 +995,29 @@ mod tests {
     }
 
     #[test]
+    fn what_a_runner_says_at_once_after_authd_s_line_is_read() {
+        let shared = shared();
+        let ask = asks(Reach::Read, "notes").line();
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        let line = Request::Lend { id: "org.example.mail".into(), uid: 1000, by: 310 }.line();
+        (&theirs).write_all(format!("{line}{ask}").as_bytes()).unwrap();
+        serve(&shared, ours, 0);
+        let answer = Answer::read(&mut BufReader::new(theirs)).unwrap();
+        assert!(
+            matches!(&answer, Some(Answer::Error(why)) if why.contains("the tree")),
+            "{answer:?}"
+        );
+
+        // What it asks may come in parts.
+        let (first, rest) = ask.split_at(5);
+        let nobody = Of { by: None, early: first.as_bytes(), ..of("org.example.mail") };
+        let (ours, runner) = UnixStream::pair().unwrap();
+        (&runner).write_all(rest.as_bytes()).unwrap();
+        let refused = lend_over(&shared, &ours, &nobody, |_| panic!("nothing is given"));
+        assert!(refused.unwrap_err().is_some_and(|why| why.contains("no program asked")));
+    }
+
+    #[test]
     fn only_authd_says_that_a_home_is_there() {
         let shared = shared();
         let (ours, theirs) = UnixStream::pair().unwrap();
@@ -1075,14 +1106,16 @@ mod tests {
         let (ours, _runner) = UnixStream::pair().unwrap();
         let what = (1000, "org.example.mail", Started::Launched, None);
         let tree = Tree::from(OwnedFd::from(Dir::open("/").unwrap()));
-        assert!(started(&shared, 1000, what, &tree, &ours).unwrap_err().contains("only authd"));
-        let missing = started(&shared, 0, what, &tree, &ours);
+        assert!(
+            started(&shared, 1000, what, &tree, (&ours, &[])).unwrap_err().contains("only authd")
+        );
+        let missing = started(&shared, 0, what, &tree, (&ours, &[]));
         assert_eq!(missing, Err("org.example.mail is not installed".into()));
         assert!(shared.watchers().is_empty());
         // Nor does anyone else have a command given an app's data.
         let what = (1000, "org.example.mail", 310);
-        assert!(lend(&shared, 1000, what, &tree, &ours).unwrap_err().contains("only authd"));
-        let missing = lend(&shared, 0, what, &tree, &ours);
+        assert!(lend(&shared, 1000, what, &tree, (&ours, &[])).unwrap_err().contains("only authd"));
+        let missing = lend(&shared, 0, what, &tree, (&ours, &[]));
         assert_eq!(missing, Err("org.example.mail is not installed".into()));
     }
 
