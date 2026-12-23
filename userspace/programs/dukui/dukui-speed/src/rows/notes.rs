@@ -122,10 +122,10 @@ fn typing_busy(stage: &mut Stage) -> Result<Step, String> {
 /// The query is for the text of the first note there is, whose digest and
 /// answer are short: what is measured is the calls, not the copying.
 fn typing_called(stage: &mut Stage, _way: Way, report: &mut Report) -> Result<(), String> {
-    stage.run_apps_as_a_person()?;
+    let socket = stage.take_calls(PROGRAM)?;
     let step = set_to_type(stage, &[])?;
     let note = Arguments::from_iter([("note".to_owned(), OLDEST.into())]);
-    let caller = Caller::start(&stage.app_socket(PROGRAM), "note.text", note)?;
+    let caller = Caller::start(&socket, "note.text", note)?;
     let frames = frames_of(stage, 10, Pace::timed(200), step);
     // What the client met says more than what the frames then lack.
     let tally = caller.finish()?;

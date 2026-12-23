@@ -391,6 +391,8 @@ pub(super) fn who(from: u32, own: u32) -> Option<Whose> {
 /// Finds out whose `stream` is, and reads the request of a launch.
 fn received(stream: UnixStream) -> io::Result<Heard> {
     match who(peer_user(&stream)?, sysapi::process::euid()) {
+        #[cfg(feature = "measure")]
+        Some(Whose::Launch) if crate::measure::called_by_own() => Ok(Heard::Service(stream)),
         Some(Whose::Launch) => request_of(stream).map(Heard::Launch),
         Some(Whose::Service) => Ok(Heard::Service(stream)),
         None => Err(io::Error::new(ErrorKind::InvalidData, "another user's program sent it")),

@@ -155,6 +155,14 @@ pub(crate) fn pool_cpus() -> Option<usize> {
     *CPUS.get_or_init(|| cpus_named(std::env::var("DUKUI_POOL_CPUS").ok().as_deref()))
 }
 
+/// Whether `DUKUI_CALLED_BY_OWN` is set: the app then takes a program of its
+/// own user that connects to it for the service that brings the calls of AI
+/// clients, as one that measures the calls is, and not for a second launch.
+pub(crate) fn called_by_own() -> bool {
+    static CALLED: OnceLock<bool> = OnceLock::new();
+    *CALLED.get_or_init(|| std::env::var_os("DUKUI_CALLED_BY_OWN").is_some())
+}
+
 fn cpus_named(value: Option<&str>) -> Option<usize> {
     value?.parse().ok().filter(|&cpus| cpus > 0)
 }

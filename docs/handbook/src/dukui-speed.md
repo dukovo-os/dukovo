@@ -93,8 +93,11 @@ An app built with DukUI's feature `measure` and started with
 socket at `PATH`: the frame's times, damage, buffers and layers, and the
 counters above. A line that does not fit into the socket is dropped, and
 the next says how many were lost (`lost=N`). `DUKUI_POOL_CPUS=N` makes
-the pools and the renderer behave as on `N` CPUs. Neither variable does
-anything in an app as it ships. The times come from the clock, so they
+the pools and the renderer behave as on `N` CPUs. With
+`DUKUI_CALLED_BY_OWN` set, the app takes a connection of its own user's
+programs for the service that brings the calls of AI clients, so that a
+row can call it. None of these does anything in an app as it ships. The
+times come from the clock, so they
 differ from machine to machine, and no timed row gates.
 
 ## Beside other toolkits
