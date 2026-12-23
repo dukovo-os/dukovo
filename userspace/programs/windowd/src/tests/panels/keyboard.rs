@@ -185,6 +185,27 @@ fn a_panel_that_leaves_the_keyboard_gives_it_back_and_one_without_it_takes_it_fr
 }
 
 #[test]
+fn a_taskbar_that_was_pressed_for_its_menu_has_the_keyboard_no_longer_than_it() {
+    for by_key in [false, true] {
+        let (mut world, window, desk) = with_a_window();
+        let bar = shows(&desk, &mut world, TASKBAR, Keyboard::OnDemand, false);
+        world.click(500, 740);
+        if by_key {
+            // The person goes to it by the keyboard besides.
+            desk.does(&mut world, move |client| client.panel_takes_keys(bar, None));
+        }
+        assert_eq!(keyboard_on(&desk, &mut world), Some(bar));
+        desk.does(&mut world, move |client| client.panel_popup(bar, (120, 80), (10, 5), 8, true));
+        world.ask(&desk.program, window_test::Client::end_popup).unwrap();
+        world.settle();
+        heard(&mut world, &window);
+        world.tap(KEY_A);
+        let typed = if by_key { Vec::new() } else { taps(&[KEY_A]) };
+        assert_eq!(keys(&heard(&mut world, &window)), typed);
+    }
+}
+
+#[test]
 fn a_menu_that_shows_long_after_it_was_asked_for_does_not_take_the_keyboard() {
     for late in [false, true] {
         let (mut world, _window, desk) = with_a_window();
