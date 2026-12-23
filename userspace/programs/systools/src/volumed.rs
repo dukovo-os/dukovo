@@ -309,7 +309,7 @@ fn owner_of(name: &str, number: Option<&str>, person: Option<u32>) -> Option<u32
 
 /// The number of the volume `name`, by which it is known wherever it is
 /// plugged in.
-fn number_of(name: &str) -> Option<String> {
+pub(crate) fn number_of(name: &str) -> Option<String> {
     probe::reader(name).and_then(|mut read| probe::filesystem(&mut read))?.uuid
 }
 

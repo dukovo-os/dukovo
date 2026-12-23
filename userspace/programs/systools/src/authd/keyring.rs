@@ -334,11 +334,6 @@ impl Keyring {
         self.write()
     }
 
-    /// [`remove`](Keyring::remove) and its file written.
-    pub fn forget(&mut self, name: &str) -> Result<(), String> {
-        if self.remove(name) { self.write() } else { Ok(()) }
-    }
-
     /// Writes its file, whole, in place of the one there; one that lives
     /// in memory alone is written nowhere.
     fn write(&self) -> Result<(), String> {

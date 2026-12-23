@@ -15,6 +15,7 @@ use std::process::Command;
 use disk::label::{self, Format};
 use file_work::drives::{Ask, Drive, Kind, List, MOST, PATH, Refused, State, User, Whose};
 use settings_file::files::Files;
+use sysapi::dir::Dir;
 use sysapi::mounts::EVERYONE;
 
 use crate::probe::{self, Filesystem};
@@ -30,6 +31,10 @@ pub(crate) mod ask;
 /// starts from.
 const HIDDEN: [&str; 2] =
     ["e3c9e316-0b5c-4db8-817d-f92df00215ae", "21686148-6449-6e6f-744e-656564454649"];
+
+/// The most bytes that authd reads of the list, which holds [`MOST`] drives:
+/// a name, a maker and a number take a few hundred each.
+const LIST_MOST: u64 = (MOST as u64) << 12;
 
 /// A disk, a partition or an unlocked volume that can be a drive, and what
 /// the kernel and its first sectors say of it.
@@ -257,8 +262,11 @@ pub(crate) fn is_everyones(number: &str) -> bool {
 /// The drive called `name` in volumed's list, which `person` may have
 /// something done with. authd reads no disk itself: what a stranger's holds
 /// was read by volumed, which has the disks and little else.
-fn drive(name: &str, person: u32) -> Result<Drive, Refused> {
-    let text = std::fs::read_to_string(PATH).map_err(|error| failed(&error))?;
+pub(crate) fn drive(name: &str, person: u32) -> Result<Drive, Refused> {
+    let (folder, file) = PATH.rsplit_once('/').unwrap_or_default();
+    let read = Dir::open(folder).and_then(|folder| folder.read(file, LIST_MOST));
+    let (text, _) = read.map_err(|error| failed(&error))?;
+    let text = String::from_utf8_lossy(&text);
     let list = List::read(&text).map_err(|error| Refused::Failed(format!("{PATH}: {error}")))?;
     let is_it = |drive: &Drive| drive.name.as_deref() == Some(name);
     let drive = list.drives.into_iter().find(is_it).ok_or(Refused::Gone)?;
@@ -286,43 +294,42 @@ pub(crate) fn locked(name: &str, person: u32) -> Result<Drive, Refused> {
     if drive.state == State::Locked { Ok(drive) } else { Err(Refused::Gone) }
 }
 
-/// The drive called `name`, if `person` may ask that it is everyone's, or
-/// no longer; its own number, and how it is mounted.
-pub(crate) fn shareable(name: &str, person: u32) -> Result<(Drive, String, Mount), Refused> {
-    let drive = drive(name, person)?;
-    let mount = mount_of(&drive)?;
-    let number = drive.number.clone().ok_or(Refused::NotAllowed)?;
+/// The own number of `drive` and how it is mounted, if it can be everyone's.
+pub(crate) fn shareable(drive: &Drive) -> Result<(&str, Mount), Refused> {
+    let mount = mount_of(drive)?;
+    let number = drive.number.as_deref().ok_or(Refused::NotAllowed)?;
     if !volumed::keeps_no_owners(mount.kind.as_bytes()) {
         return Err(Refused::NotAllowed);
     }
-    Ok((drive, number, mount))
+    Ok((number, mount))
 }
 
-/// Does what `person`, whose session is in front, asks of a drive. authd
-/// had an administrator allow [`Ask::Everyone`] before, and does
-/// [`Ask::Unlock`] itself. `called` gives the name of the app that a
-/// process is of, if it is one's, and whether it has a window.
+/// Does what `person`, whose session is in front, asks of `drive`, which is
+/// the one that authd found by its name and, for [`Ask::Everyone`], had an
+/// administrator allow it of. authd does [`Ask::Unlock`] itself. `called`
+/// gives the name of the app that a process is of, if it is one's, and
+/// whether it has a window.
 pub(crate) fn act(
     ask: &Ask,
+    drive: &Drive,
     person: u32,
     called: impl Fn(u64) -> Option<(String, bool)>,
 ) -> Result<(), Refused> {
     match ask {
-        Ask::Rename { name, to } => {
-            let drive = drive(name, person)?;
-            let mount = mount_of(&drive)?;
+        Ask::Rename { to, .. } => {
+            let mount = mount_of(drive)?;
             let format = Format::of(mount.kind.as_bytes());
             let format = format.filter(|_| drive.can_be_ejected()).ok_or(Refused::NotAllowed)?;
             if mount.read_only {
                 return Err(Refused::ReadOnly);
             }
             format.takes(to).map_err(of_label)?;
-            again(&mount, called, || set_label(&drive.device, to).map(|()| mount.owner))
+            again(drive, &mount, called, || set_label(&drive.device, to).map(|()| mount.owner))
         }
-        Ask::Everyone { name, everyone } => {
-            let (drive, number, mount) = shareable(name, person)?;
-            again(&mount, called, || {
-                set_everyones(&number, *everyone).map_err(Refused::Failed)?;
+        Ask::Everyone { everyone, .. } => {
+            let (number, mount) = shareable(drive)?;
+            again(drive, &mount, called, || {
+                set_everyones(number, *everyone).map_err(Refused::Failed)?;
                 let is_theirs = drive.kind == Kind::Usb;
                 Ok(if *everyone { Some(EVERYONE) } else { is_theirs.then_some(person) })
             })
@@ -345,19 +352,26 @@ fn set_label(device: &str, label: &str) -> Result<(), Refused> {
     Err(Refused::Failed(said.lines().next().unwrap_or("label(1) failed").to_owned()))
 }
 
-/// Mounts the volume `mount` again after `between`, which says whose it is
-/// to be; it stays as it was if that fails. It has the place of the name it
-/// has then.
+/// Mounts `drive`, which is mounted as `mount` says, again after `between`,
+/// which says whose it is to be; it stays as it was if that fails. It has
+/// the place of the name it has then. Another drive that has its device by
+/// now is left alone, and one that comes in the middle is nobody's.
 fn again(
+    drive: &Drive,
     mount: &Mount,
     called: impl Fn(u64) -> Option<(String, bool)>,
     between: impl FnOnce() -> Result<Option<u32>, Refused>,
 ) -> Result<(), Refused> {
+    if volumed::number_of(&drive.device) != drive.number {
+        return Err(Refused::Gone);
+    }
     let place = df::mount_path(mount);
     volumed::take_away(&place).map_err(|error| in_use(&error, &place, called))?;
     let done = between();
     let owner = *done.as_ref().unwrap_or(&mount.owner);
-    let (said, at) = volumed::mount_volume(&mount.source, |_| owner);
+    let (said, at) = volumed::mount_volume(&mount.source, |number| {
+        owner.filter(|_| number == drive.number.as_deref())
+    });
     match at {
         Some(_) => done.map(drop),
         None => Err(Refused::Failed(said)),
