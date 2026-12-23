@@ -103,7 +103,7 @@ div.sv-bay { cursor: default; }
 }
 @container (max-width: 51.4rem) {
   .sv .btn, .sv summary { min-height: 3.143rem; }
-  .sv summary { display: flex; align-items: center; }
+  .sv summary { padding: .9rem 0; }
 }
 @media (max-width: 480px) {
   .sv-bays { gap: .286rem; }

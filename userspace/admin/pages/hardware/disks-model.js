@@ -28,7 +28,7 @@ export const testArgs = (disk, full) => ({ areas: 'disks', disk, ...(full ? { fu
 
 export const DISKS_WORDS = 'A short test is the disk\'s health, its short self-test and a read of 256 places, about 3 minutes. An extended test is its long self-test and a read of all of it: hours.';
 export const LOCKED_TESTS = 'Unlock to see the disks\' own tests';
-export const READER_TESTS = 'Administrators see the disks\' own tests';
+export const READER_TESTS = 'An administrator sees the disks\' own tests.';
 export const NO_HEALTH = 'This disk does not report its health or its tests.';
 
 const TESTS = Object.freeze([['short', 'Short test'], ['extended', 'Extended test']]);

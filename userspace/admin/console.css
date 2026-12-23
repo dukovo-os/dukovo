@@ -64,7 +64,7 @@ html, body { margin: 0; }
 .dk.t112 { font-size: 98%; }
 .dk.t125 { font-size: 109.375%; }
 .dk.t150 { font-size: 131.25%; }
-/* One stroke set, in the text colour through a mask. */
+/* One stroke set, in the text color through a mask. */
 .ic { display: inline-block; width: 1.143rem; height: 1.143rem; flex: none; background: currentColor;
   -webkit-mask: var(--m) center / contain no-repeat; mask: var(--m) center / contain no-repeat; }
 .ic-overview { --m: url("/icons/overview.svg"); }
@@ -392,7 +392,7 @@ fieldset.choices legend { font-weight: 600; padding: 0; margin-bottom: .286rem; 
 dialog.sheet { margin: 0; max-width: none; width: 100%; height: 100%; max-height: none; border-radius: 0; border: 0; overflow-y: auto; }
 .sheet .nav { min-height: 3.143rem; width: 100%; background: none; font: inherit; cursor: pointer; text-align: left; }
 .sheet-nav, .sheet-account { display: flex; flex-direction: column; padding: .571rem .857rem; }
-/* A table that becomes a list of cards on a phone (rules in the narrow block below) */
+/* A table that becomes a list of cards on a phone (rules in 720 px below) */
 /* 1540 px: the chip's words would break the header in two. */
 @container (max-width: 110rem) { .trial-chip .words { display: none; } }
 /* 1100 px: the navigation and a drawer lie over the page. */
@@ -403,7 +403,7 @@ dialog.sheet { margin: 0; max-width: none; width: 100%; height: 100%; max-height
   .frame > .drawer { grid-area: content; justify-self: end; z-index: 15; width: 28.571rem; max-width: 100%; box-shadow: var(--shadow); }
   .pages-btn { display: inline-flex; }
 }
-/* 720 px: the phone layout (4.7): a tab bar, full-screen drawers, 44 px targets. */
+/* 720 px: the phone layout (4.7): tab bar, full-screen drawers, 44 px targets. */
 @container (max-width: 51.4rem) {
   .frame, .frame.with-drawer { grid-template-rows: auto minmax(0, 1fr) auto; grid-template-areas: "top" "content" "tabbar"; }
   .frame.nav-open > .side { display: none; }
@@ -428,13 +428,13 @@ dialog.sheet { margin: 0; max-width: none; width: 100%; height: 100%; max-height
   .tbl.stack, .tbl.stack tbody, .tbl.stack tr, .tbl.stack td { display: block; min-width: 0; }
   .tbl.stack tr { border: 1px solid var(--border); border-radius: .429rem; margin: .571rem; padding: .429rem .286rem; background: var(--bg); }
   .tbl.stack td { border: 0; padding: .286rem .571rem; }
-  .tbl.stack td::before { content: attr(data-label); display: block; font-size: .857rem; color: var(--muted); }
+  .tbl.stack td::before { content: attr(data-label); display: block; font: .857rem/1.45 var(--font-ui); color: var(--muted); }
   .tbl.stack td.num { text-align: left; }
   .done-list time { white-space: normal; }
   .err dl { grid-template-columns: 1fr; gap: .143rem; }
   .err dd { margin-bottom: .571rem; }
 }
-/* In forced colours borders and states use system colours, an outline marks
+/* In forced colors borders and states use system colors, an outline marks
    what a tint alone would show, and selection is `Highlight`. */
 @media (forced-colors: active) {
   .dk :focus-visible { outline-color: Highlight; }
