@@ -10,7 +10,7 @@ use dukui::{Attributes, Commands};
 use super::PLAIN;
 use crate::desk::Desk;
 use crate::icons::Side;
-use crate::menus::{Action, Entry, Icon, Line};
+use crate::menus::{Entry, Icon, Line};
 
 /// The menu of `entries`, with the icons that `desk` has of the apps. A
 /// line that is chosen is sent as the panel's own `command`, whose words
@@ -56,8 +56,7 @@ fn fill<C: Commands>(
 
 /// How `line` looks as a command.
 pub(super) fn attributes(line: &Line) -> Attributes {
-    let keys = line.action.as_ref().map_or(&[][..], Action::keys);
-    let attributes = Attributes::new().shortcuts(keys);
+    let attributes = Attributes::new().shortcuts(line.keys());
     match line.icon {
         Some(Icon::Set(icon)) => attributes.icon(icon),
         // The menu draws an app's own, and this one where it has none.

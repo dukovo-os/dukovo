@@ -72,7 +72,7 @@ use crate::notices::{Notice, Notices};
 use crate::pointer::Pointers;
 use crate::reader::child::Child;
 use crate::screen_link::{Said, Says, ScreenLink, Step};
-use crate::settings::{Files, Locking, Looks, SignIn};
+use crate::settings::{Files, Locking, Looks, OwnScreens, SignIn};
 use crate::shell_protocol::launch::Start;
 use crate::socket::Listening;
 use crate::terminal;
@@ -321,7 +321,7 @@ impl Session {
     ///
     /// Why the desktop cannot go on, for the person to read.
     pub fn run(&mut self) -> Result<Ended, String> {
-        self.lay_settings()?;
+        self.lay_settings(None)?;
         loop {
             for said in self.desktop.said() {
                 eprintln!("desktop: {said}");
@@ -383,7 +383,11 @@ impl Session {
 
     /// Reads the settings files and has the desktop be as they say.
     /// What is wrong in them is said on the standard error, once.
-    fn lay_settings(&mut self) -> Result<(), String> {
+    ///
+    /// `before` is what the person's file had of the screens, for files
+    /// that changed while the desktop runs: a change of the screens is
+    /// then tried.
+    fn lay_settings(&mut self, before: Option<OwnScreens>) -> Result<(), String> {
         let sign_in = self.screen.as_ref().and_then(|screen| screen.sign_in);
         let (settings, mut wrong) = self.files.read(sign_in, &|name| std::env::var(name).ok());
         let (dress, more) = self.desktop.dress().as_set(&settings.look, &self.places);
@@ -401,13 +405,22 @@ impl Session {
         }
         self.want_desktopd(settings.shell);
         self.devices.set(settings.pads, time::monotonic_ns(), &mut self.desktop);
-        self.desktop.set(&settings).map_err(|err| err.to_string())
+        let laid = match before {
+            Some(own) => self.desktop.set_changed(&settings, own, time::monotonic_ns()),
+            None => self.desktop.set(&settings),
+        };
+        laid.map_err(|err| err.to_string())
     }
 
     /// Keeps what the person chose, from a window's menu or by a key
     /// of the desktop's, in their settings file. A choice that cannot
     /// be kept holds until the settings are next read.
     fn keep_choices(&mut self) {
+        if let Some(own) = self.desktop.screens_put_back()
+            && let Err(why) = self.files.put_screens_back(&own)
+        {
+            eprintln!("desktop: the screens are not put back in your file: {why}");
+        }
         for (app, lets) in self.desktop.chosen() {
             if let Err(why) = self.files.keep_app(&app, lets) {
                 eprintln!("desktop: the choice for {app} is not kept: {why}");
@@ -517,10 +530,20 @@ impl Session {
         self.desktop.sessiond_is_there(linked);
         self.desktop.sign_out_step(now_ns);
         let says = self.desktop.take_says();
-        if let Some(screen) = &mut self.screen {
-            for says in says {
+        let Some(screen) = &mut self.screen else { return };
+        let mut unsaid = Vec::new();
+        for says in says {
+            let Says::Run { serial, .. } = says else {
                 screen.link.say(&says);
+                continue;
+            };
+            let command = self.desktop.take_command(serial);
+            if !command.is_some_and(|command| screen.link.say_with(&says, &[command.as_fd()])) {
+                unsaid.push(serial);
             }
+        }
+        for serial in unsaid {
+            self.desktop.app_started(serial, Err("The session is busy. Try again."));
         }
     }
 
@@ -572,12 +595,22 @@ impl Session {
         if start.how == How::Administrator {
             return Err("This desktop starts nothing as the administrator.".to_owned());
         }
-        let command = self.desktop.command_of(&start.launcher, start.task.as_deref());
-        let command = command.ok_or("This desktop starts only the system's own programs.")?;
+        let (command, folder) = match &start.command {
+            Some(own) => {
+                let terminal = [terminal::PROGRAM, "--stay", "--"].map(str::to_owned);
+                let terminal = terminal.into_iter().filter(|_| start.terminal);
+                (terminal.chain(own.words.iter().cloned()).collect(), Some(&*own.folder))
+            }
+            None => {
+                let command = self.desktop.command_of(&start.launcher, start.task.as_deref());
+                let only = "This desktop starts only the system's own programs.";
+                (command.ok_or(only)?, None)
+            }
+        };
         let socket = self.listening.listener.local_addr().ok();
         let path = socket.as_ref().and_then(|socket| socket.as_pathname());
         let path = path.ok_or("The desktop's socket has no path.")?;
-        let started = terminal::start_program(&command, path);
+        let started = terminal::start_program(&command, folder, path);
         started.map(u64::from).map_err(|why| format!("The app could not be started: {why}"))
     }
 
@@ -820,7 +853,7 @@ impl Session {
                 return Ok(());
             }
         }
-        self.lay_settings()
+        self.lay_settings(None)
     }
 
     /// Hears what `woke` says spoke. Returns how the window server is
@@ -838,7 +871,7 @@ impl Session {
             return Ok(Some(Ended::ToStartAgain));
         }
         if RELOAD.take() || self.files.changed(woke.settings, time::monotonic_ns()) {
-            self.lay_settings()?;
+            self.lay_settings(Some(self.files.own_screens()))?;
         }
         // A reader that ended is found by the next turn of the loop.
         CHILD.take();

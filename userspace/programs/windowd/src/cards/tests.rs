@@ -998,3 +998,24 @@ fn a_reader_is_told_why_a_card_that_was_not_read_cannot_be_allowed() {
     rig.reads();
     assert_eq!(yes(&rig), None);
 }
+
+#[test]
+fn a_card_for_every_screen_comes_first_and_is_answered_on_whichever_the_pointer_is() {
+    let mut rig = Rig::new();
+    let other = (Rectangle::new((1380, 50).into(), (800, 600).into()), Zoom::ONE);
+    rig.cards.set_every(vec![rig.on, other]);
+    let waiting = rig.ask(1, simple());
+    let id = rig.cards.ask_at_once(rig.now, simple());
+    rig.pass(0);
+    assert_eq!(rig.told(), [(waiting, Told::Shown), (id, Told::Shown)]);
+    assert_eq!(rig.cards.over_elsewhere().count(), 1);
+    let at = rig.cards.over_elsewhere().next().unwrap().at;
+    // The same button, on the other screen's card.
+    let first = rig.cards.area().unwrap().loc;
+    let within = rig.middle(Spot::Button(NO)) - first.to_f64();
+    rig.beside();
+    rig.cards.point(&rig.dress, at.to_f64() + within);
+    rig.presses();
+    assert_eq!(rig.told(), [(id, answered(NO)), (waiting, Told::Shown)]);
+    assert_eq!(rig.cards.over_elsewhere().count(), 0);
+}

@@ -242,13 +242,15 @@ fn places(reading: &mut Reading<'_>, key: &str, value: &Value) -> Option<Places>
 #[cfg(test)]
 mod tests {
     use super::super::Settings;
+    use settings_file::desktop::Whose;
+
     use super::*;
 
     fn laid(texts: &[&str]) -> (ScreensSet, Vec<String>) {
         let mut settings = Settings::default();
         let mut wrong = Vec::new();
         for (at, text) in texts.iter().enumerate() {
-            wrong.extend(settings.lay(&format!("file{at}"), text));
+            wrong.extend(settings.lay(&format!("file{at}"), text, Whose::Person));
         }
         (settings.screens, wrong)
     }

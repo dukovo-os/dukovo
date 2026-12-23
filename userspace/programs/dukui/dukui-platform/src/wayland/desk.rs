@@ -20,21 +20,24 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::os::fd::AsFd;
+use std::sync::Arc;
 
 use wayland_client::backend::Backend;
 use wayland_client::protocol::{wl_output, wl_registry, wl_surface};
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, WEnum, delegate_noop};
 use wayland_protocols::xdg::xdg_output::zv1::client::{zxdg_output_manager_v1, zxdg_output_v1};
 use window_protocols::client::{
-    Global, NotSent, Shell, ShellKeys, ShellSurface, ShellTold, ShellWindows, SurfaceTold,
-    Wallpaper,
+    Global, NotSent, Shell, ShellKeys, ShellRun, ShellSurface, ShellTold, ShellWindows,
+    SurfaceTold, Wallpaper,
 };
+use window_protocols::shell::How;
 
 use super::Told;
 use super::access::not_sent;
 use super::window::refused;
 use crate::shell::{
-    Panel, PanelPlace, Screen, ScreenId, ShellEvent, ShellKey, ShellRequest, check_place,
+    Panel, PanelManner, PanelPlace, Screen, ScreenId, ShellEvent, ShellKey, ShellRequest,
+    check_place,
 };
 use crate::{Claim, Event, PlatformError, PointerEvent, PointerKind, Size, WindowId, WindowState};
 
@@ -218,6 +221,20 @@ impl Told {
         Ok(())
     }
 
+    /// Has the panel `id` be as `manner` says.
+    pub(super) fn set_manner(
+        &self,
+        id: WindowId,
+        manner: PanelManner,
+    ) -> Result<(), PlatformError> {
+        let window = self.windows.get(&id).ok_or(PlatformError::NoWindow(id))?;
+        let panel = window.panel().ok_or(PlatformError::Lacks("a panel's manner for a window"))?;
+        let _turn = window.take_turn();
+        panel.manner(manner.blur, manner.hides).map_err(not_sent)?;
+        window.surface.commit();
+        Ok(())
+    }
+
     /// Has `panel` have the keyboard on behalf of whom `claim` says. It is
     /// the person's to give, so on behalf of any other nothing is asked.
     pub(super) fn give_keyboard(
@@ -284,7 +301,35 @@ impl Told {
             }
             ShellRequest::Launch { token, launcher, task, how } => {
                 let task = task.as_deref().unwrap_or_default();
+                let serial = if *how == How::Quiet { 0 } else { serial };
                 shell.launch(*token, launcher, task, *how, serial)
+            }
+            ShellRequest::Run { token, command, launcher, terminal, how } => {
+                let command = command.as_fd();
+                let run = ShellRun { command, launcher, terminal: *terminal, how: *how };
+                let serial = if *how == How::Quiet { 0 } else { serial };
+                shell.run(*token, run, serial)
+            }
+            ShellRequest::ReadCopy { number, kind, into } => {
+                shell.read_copy(*number, *kind, into.as_fd())
+            }
+            ShellRequest::OfferCopy { offer, instead } => {
+                let mut sent = Ok(());
+                self.data.offer(Arc::clone(offer), |source| {
+                    sent = shell.offer_copy(&source.id(), *instead, serial);
+                })?;
+                sent
+            }
+            ShellRequest::Paste(offer) => {
+                let mut sent = Ok(());
+                self.data.offer(Arc::clone(offer), |source| {
+                    sent = shell.paste(&source.id(), serial);
+                })?;
+                sent
+            }
+            ShellRequest::DropCopy => {
+                self.data.let_go();
+                Ok(())
             }
             ShellRequest::Say(words) => shell.say(words),
             ShellRequest::Wallpaper { screen, desktop, picture, fade_ms } => {
@@ -324,6 +369,9 @@ impl Told {
                 ShellTold::NotLaunched { token, why } => {
                     ShellEvent::Launched { token, refused: Some(why) }
                 }
+                ShellTold::Copy(copy) => ShellEvent::Copy(copy),
+                ShellTold::Pasted(outcome) => ShellEvent::Pasted(outcome),
+                ShellTold::Caret(caret) => ShellEvent::Caret(caret),
             };
             self.events.push_back(Event::Shell(event));
         }

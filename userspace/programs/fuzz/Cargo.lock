@@ -1181,6 +1181,9 @@ name = "launchers"
 version = "1.0.0-alpha.1"
 dependencies = [
  "manifest",
+ "serde_json",
+ "settings-file",
+ "sysapi",
  "toml",
 ]
 

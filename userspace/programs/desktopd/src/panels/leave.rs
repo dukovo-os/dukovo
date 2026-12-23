@@ -9,7 +9,7 @@ use dukui::shell::ScreenId;
 use dukui::{Attributes, Commands};
 
 use super::dialog::{self, Dialog, dialog};
-use crate::desk::{Desk, DeskCommand};
+use crate::desk::{Desk, DeskCommand, StartupCommand};
 use crate::menus::Action;
 use crate::session::Ask;
 
@@ -20,6 +20,19 @@ enum LeaveCommand {
     Go(Ask),
     /// Do nothing.
     Cancel,
+    /// The desktop's state changed, so that the dialog is drawn again.
+    Changed,
+    /// Have the apps that are open be opened again, or not.
+    OpenAgain(bool),
+}
+
+impl SetsValue<bool> for LeaveCommand {
+    fn with_value(self, value: bool) -> LeaveCommand {
+        match self {
+            LeaveCommand::OpenAgain(_) => LeaveCommand::OpenAgain(value),
+            other => other,
+        }
+    }
 }
 
 impl Commands for LeaveCommand {
@@ -27,6 +40,8 @@ impl Commands for LeaveCommand {
         match self {
             LeaveCommand::Go(_) => "leave.go",
             LeaveCommand::Cancel => "leave.cancel",
+            LeaveCommand::Changed => "leave.changed",
+            LeaveCommand::OpenAgain(_) => "leave.open-again",
         }
     }
 
@@ -36,8 +51,10 @@ impl Commands for LeaveCommand {
 
     fn message(&self) -> Option<Text> {
         Some(match self {
+            LeaveCommand::Changed => return None,
             LeaveCommand::Go(ask) => ask.name(),
             LeaveCommand::Cancel => t!("cancel"),
+            LeaveCommand::OpenAgain(_) => t!("open-again-switch"),
         })
     }
 }
@@ -68,13 +85,20 @@ impl Component for Leave {
             Ask::Restart => ("view-refresh", t!("restart-asks")),
             _ => ("computer", t!("shut-down-asks")),
         };
+        let desk = self.desk.get();
+        let mut says = vec![text(t!("leave-says")).caption().into_element()];
+        // Where everyone's file fixes it there is nothing to choose.
+        if !desk.settings().is_fixed("session.open_again") {
+            let on = desk.settings().session.open_again;
+            says.push(toggle(on, LeaveCommand::OpenAgain).into_element());
+        }
         dialog(
-            &self.desk.get(),
+            &desk,
             Dialog {
                 title: self.ask.name(),
                 picture: dialog::picture(icon),
                 heading,
-                says: vec![text(t!("leave-says")).caption().into_element()],
+                says,
                 buttons: vec![
                     button(LeaveCommand::Cancel).into_element(),
                     button(LeaveCommand::Go(self.ask)).primary().initial_focus(),
@@ -84,7 +108,19 @@ impl Component for Leave {
         )
     }
 
+    fn subscriptions(&self) -> Subscriptions<LeaveCommand> {
+        subscriptions![changes(&self.desk, LeaveCommand::Changed)]
+    }
+
     fn run(&mut self, command: LeaveCommand, cx: &mut Cx<Leave>) {
+        if command == LeaveCommand::Changed {
+            return;
+        }
+        if let LeaveCommand::OpenAgain(on) = command {
+            let keep = StartupCommand::Keep(on);
+            cx.send(&self.desk, DeskCommand::Startup(keep));
+            return;
+        }
         if let LeaveCommand::Go(ask) = command {
             cx.send(&self.desk, DeskCommand::Do(Action::Session(ask)));
         }

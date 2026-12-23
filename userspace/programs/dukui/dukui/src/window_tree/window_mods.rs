@@ -14,7 +14,7 @@
 
 use std::iter;
 
-use dukui_platform::shell::PanelPlace;
+use dukui_platform::shell::{PanelManner, PanelPlace};
 
 use crate::Text;
 use crate::element::{Act, Node};
@@ -37,6 +37,8 @@ pub(crate) struct WindowMods {
     pub(crate) progress: Option<f64>,
     /// Where a panel of the desktop's lies.
     pub(crate) place: Option<PanelPlace>,
+    /// How it is.
+    pub(crate) manner: Option<PanelManner>,
 }
 
 /// A node of the view, as the walk from the root met it.
@@ -106,6 +108,7 @@ pub(crate) fn window_mods(view: &Node, focus: Option<&[usize]>) -> WindowMods {
             .map(|index| path_to(&met, index)),
         progress: ranked().find_map(|index| modifiers(index).taskbar_progress.flatten()),
         place: ranked().find_map(|index| modifiers(index).panel_place),
+        manner: ranked().find_map(|index| modifiers(index).panel_manner),
     }
 }
 
@@ -118,6 +121,7 @@ pub(crate) fn watches_window(view: &Node) -> bool {
         || modifiers.edited.is_some()
         || modifiers.taskbar_progress.is_some()
         || modifiers.panel_place.is_some()
+        || modifiers.panel_manner.is_some()
         || view.children.iter().any(|child| watches_window(child))
 }
 

@@ -92,6 +92,7 @@ use accounts::request::{
 use accounts::rescue;
 use accounts::signins::{self, Event, Latest, Place, Record, Seat};
 use accounts::{DISABLED, Group, Password, Table, User, shown};
+use launchers::run::Command;
 use radix_abi::names;
 use sysapi::poll::{PollFd, poll};
 use sysapi::signal::{self, Caught};
@@ -1052,6 +1053,11 @@ impl Authd {
                 Request::ScreenProgram { number, name, task, administrator } => {
                     let launcher = (&**name, task.as_deref());
                     (self.screen_program(&files, *number, launcher, *administrator, peer), now)
+                }
+                Request::ScreenRun { number, terminal, administrator, folder, words, .. } => {
+                    let command = Command { folder: folder.clone(), words: words.clone() };
+                    let how = (*terminal, *administrator);
+                    (self.screen_run(&files, *number, &command, how, peer), now)
                 }
                 Request::ScreenAiService { number } => {
                     (self.screen_ai_service(i, &files, *number, peer), now)

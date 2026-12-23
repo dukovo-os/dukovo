@@ -10,8 +10,8 @@
 //! `released` when the key or a modifier of it is let go.
 //!
 //! **Which keys.** [`Chord::refusal`] refuses what is typed with and
-//! what windowd or the desktop keeps (`keys.rs`'s chords, the window
-//! manager's, the secure key, the screen reader's), and a key another
+//! what windowd or the desktop keeps (the desktop's table of keys as the
+//! person has it, the secure key, the screen reader's), and a key another
 //! app holds is refused too. Each is answered `refused` at once, and
 //! nothing is kept of it.
 //!
@@ -83,7 +83,7 @@ mod pauses;
 mod tests;
 mod waking;
 
-pub use chord::{Chord, Layout, Parsed, is_key};
+pub use chord::{Chord, Layout, Parsed, code_of, is_key};
 use pauses::Pauses;
 use waking::Waking;
 
@@ -282,6 +282,9 @@ fn note(reason: Reason, key: &str) -> String {
 pub struct Shortcuts {
     display: DisplayHandle,
     layout: Layout,
+    typing: Keymap,
+    /// The desktop's own keys, which go before any app's.
+    pub own: keys::Table,
     objects: Vec<Bound>,
     entries: Vec<Entry>,
     held: Vec<Held>,
@@ -307,7 +310,9 @@ impl Shortcuts {
     pub fn new(display: &DisplayHandle, typing: Keymap) -> Shortcuts {
         Shortcuts {
             display: display.clone(),
-            layout: Layout::new(typing),
+            own: keys::Table::built(&typing),
+            layout: Layout::new(typing.clone()),
+            typing,
             objects: Vec::new(),
             entries: Vec::new(),
             held: Vec::new(),
@@ -326,7 +331,15 @@ impl Shortcuts {
     /// characters a shortcut names. Told once, before a program
     /// connects.
     pub fn set_layout(&mut self, typing: Keymap) {
-        self.layout = Layout::new(typing);
+        self.own = keys::Table::built(&typing);
+        self.layout = Layout::new(typing.clone());
+        self.typing = typing;
+    }
+
+    /// The desktop's own keys are those of `table`, with the person's
+    /// changes in it.
+    pub fn set_own(&mut self, table: desktop_keys::Table) {
+        self.own = keys::Table::new(table, &self.typing);
     }
 
     /// Sends the event `opcode` with `args` from `object`. An object
@@ -400,7 +413,7 @@ impl Shortcuts {
     /// `bundle`: [`Chord::refusal`], or another app or command holds
     /// it, or the person chose it for another, running or not.
     fn why_not(&self, bundle: &str, command: &str, chord: Chord) -> Option<Reason> {
-        if let Some(reason) = chord.refusal() {
+        if let Some(reason) = chord.refusal(&self.own) {
             return Some(reason);
         }
         let other = |entry: &&Entry| entry.bundle != bundle || entry.command != command;
@@ -603,7 +616,7 @@ impl Shortcuts {
         };
         let is_this = |key: &String| {
             let read = self.layout.read(key).map(|key| key.chord);
-            read.is_ok_and(|chord| chord.is(held, code) && chord.refusal().is_none())
+            read.is_ok_and(|chord| chord.is(held, code) && chord.refusal(&self.own).is_none())
         };
         self.kept.iter().filter(|(bundle, _)| !runs(bundle)).find_map(|(bundle, commands)| {
             let (command, _) = commands.iter().find(|(_, key)| is_this(key))?;

@@ -383,6 +383,8 @@ fn unmade(unmade: Unmade) -> Failed {
 pub struct Screens<L: Link> {
     holder: Holder<L>,
     found: Found,
+    /// The name and the monitor of each screen a monitor is plugged into.
+    connected: Vec<(String, String)>,
     shown: Vec<Screen<L>>,
     /// Whether the desktop is in front: only then is a frame drawn.
     front: bool,
@@ -421,6 +423,7 @@ where
         Screens {
             holder,
             found: Found::default(),
+            connected: Vec::new(),
             shown: Vec::new(),
             front: true,
             unset: false,
@@ -611,6 +614,8 @@ where
         let mut found = Found::read(&self.holder)?;
         let named = self.choose(&mut found, set, &mut said)?;
         self.found = found;
+        self.connected =
+            named.iter().map(|(_, named)| (named.name.clone(), named.monitor.clone())).collect();
         let mut before = core::mem::take(&mut self.shown);
         for on in outputs::outputs(&self.found) {
             let Some((_, named)) = named.iter().find(|(screen, _)| *screen == on.screen) else {
@@ -655,6 +660,7 @@ where
         let banners = Banners::default();
         let scene = Scene {
             card: None,
+            card_elsewhere: &[],
             windows: &shell.windows,
             panels: &shell.desktopd.surfaces,
             wallpapers: &shell.desktopd.wallpapers,
@@ -678,6 +684,12 @@ where
             }
         }
         Ok(said)
+    }
+
+    /// The name and the monitor of every screen a monitor is plugged into,
+    /// the ones that are not in use among them.
+    pub fn connected(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.connected.iter().map(|(name, monitor)| (name.as_str(), monitor.as_str()))
     }
 
     /// What each screen with a monitor is called and how the person

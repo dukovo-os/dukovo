@@ -21,8 +21,12 @@ use std::path::{Path, PathBuf};
 
 use dukui::{Text, t};
 use serde_json::{Value, json};
-use settings_file::desktop::{Desktop, PINS_MOST, Whose, names_a_launcher};
+use settings_file::desktop::SYSTEM_PLACES;
+use settings_file::desktop::{Desktop, Edge, PINS_MOST, Whose, names_a_launcher};
 use settings_file::{Change, Watched, change, read, with};
+
+use crate::menus::MenuName;
+use crate::startup::APPS_MOST;
 
 /// Which list of pins.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,6 +53,61 @@ impl Pins {
             Pins::SuperMenu => &desktop.super_menu.pinned,
         }
     }
+}
+
+/// A setting of the taskbar that the taskbar itself changes, with what it is
+/// to be.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Bar {
+    /// `taskbar.edge`.
+    Edge(Edge),
+    /// `taskbar.size`.
+    Size(u32),
+    /// `taskbar.locked`.
+    Locked(bool),
+    /// `taskbar.hide`.
+    Hide(bool),
+    /// `taskbar.date`.
+    Date(bool),
+    /// `taskbar.seconds`.
+    Seconds(bool),
+}
+
+impl Bar {
+    /// Its key within `taskbar`.
+    #[must_use]
+    pub fn key(self) -> &'static str {
+        match self {
+            Bar::Edge(_) => "edge",
+            Bar::Size(_) => "size",
+            Bar::Locked(_) => "locked",
+            Bar::Hide(_) => "hide",
+            Bar::Date(_) => "date",
+            Bar::Seconds(_) => "seconds",
+        }
+    }
+
+    /// As the file has it.
+    fn value(self) -> Value {
+        match self {
+            Bar::Edge(edge) => {
+                Edge::WORDS.iter().find(|(_, of)| *of == edge).map(|(word, _)| *word).into()
+            }
+            Bar::Size(size) => size.into(),
+            Bar::Locked(on) | Bar::Hide(on) | Bar::Date(on) | Bar::Seconds(on) => on.into(),
+        }
+    }
+}
+
+/// `all` with `moved` at the place of `onto`, or as it is where one of the
+/// two is not in it.
+fn reordered(mut all: Vec<String>, moved: &str, onto: &str) -> Vec<String> {
+    let at = |all: &[String], place: &str| all.iter().position(|its| its == place);
+    if let (Some(from), Some(to)) = (at(&all, moved), at(&all, onto)) {
+        let place = all.remove(from);
+        all.insert(to, place);
+    }
+    all
 }
 
 /// A part of the Super menu that can be hidden.
@@ -169,6 +228,12 @@ impl Preferences {
         (preferences, wrong)
     }
 
+    /// Watches the files in `folder` as well, for the caller to read when a
+    /// look is due, as those beside the settings.
+    pub fn watch_folder(&mut self, folder: &Path) {
+        self.watched.watch_folder(folder);
+    }
+
     /// The settings.
     #[must_use]
     pub fn desktop(&self) -> &Desktop {
@@ -269,6 +334,67 @@ impl Preferences {
         })
     }
 
+    /// Takes the place `place` out of the Super menu.
+    ///
+    /// # Errors
+    ///
+    /// Why it cannot be, in words for the person.
+    pub fn remove_place(&mut self, place: String) -> Result<(), Text> {
+        self.set("super_menu", "places", move |desktop| {
+            let mut places = desktop.super_menu.places.clone();
+            let built = SYSTEM_PLACES.iter().any(|(its, built)| *its == place && *built);
+            places.show(&place, built, false);
+            places.value()
+        })
+    }
+
+    /// Has the place `moved` of the Super menu stand where `onto` does:
+    /// after it when it comes from above, and before it from below.
+    ///
+    /// # Errors
+    ///
+    /// Why it cannot be, in words for the person.
+    pub fn move_place(&mut self, moved: String, onto: String) -> Result<(), Text> {
+        self.set("super_menu", "places", move |desktop| {
+            let mut places = desktop.super_menu.places.clone();
+            let all = places.all(&SYSTEM_PLACES).into_iter().map(|(its, _)| its);
+            places.order = reordered(all.collect(), &moved, &onto);
+            places.value()
+        })
+    }
+
+    /// Takes `line` out of the menu `menu`, or with `hidden` unset puts it
+    /// back.
+    ///
+    /// # Errors
+    ///
+    /// Why it cannot be, in words for the person.
+    pub fn hide_line(&mut self, menu: MenuName, line: String, hidden: bool) -> Result<(), Text> {
+        self.set("menus", "hidden", move |desktop| {
+            let mut menus = desktop.hidden_lines.clone();
+            let lines = menus.entry(menu.word().to_owned()).or_default();
+            lines.retain(|its| *its != line);
+            if hidden {
+                lines.push(line.clone());
+            }
+            menus.retain(|_, lines| !lines.is_empty());
+            json!(menus)
+        })
+    }
+
+    /// Has every line of the menu `menu` show again.
+    ///
+    /// # Errors
+    ///
+    /// Why it cannot be, in words for the person.
+    pub fn put_back(&mut self, menu: MenuName) -> Result<(), Text> {
+        self.set("menus", "hidden", move |desktop| {
+            let mut menus = desktop.hidden_lines.clone();
+            menus.remove(menu.word());
+            json!(menus)
+        })
+    }
+
     /// Pins the launcher `id` at the end of `pins`. One that is pinned has
     /// nothing written.
     ///
@@ -320,6 +446,61 @@ impl Preferences {
         self.pins(pins, move |list| list.retain(|pin| !ids.contains(pin)))
     }
 
+    /// Turns the history of what was copied on.
+    ///
+    /// # Errors
+    ///
+    /// As [`Preferences::pin`].
+    pub fn keep_copies(&mut self) -> Result<(), Text> {
+        self.set("clipboard", "history", |_| Value::from(true))
+    }
+
+    /// Has the launcher `id` start at a sign-in, or no longer.
+    ///
+    /// # Errors
+    ///
+    /// As [`Preferences::pin`], and when as many start as are started.
+    pub fn start_at_sign_in(&mut self, id: &str, on: bool) -> Result<(), Text> {
+        let session = &self.desktop.session;
+        if on && !names_a_launcher(id) {
+            return Err(t!("no-pin"));
+        }
+        let there = session.startup.iter().any(|app| app == id);
+        if on && !there && session.startup.len() >= APPS_MOST {
+            return Err(t!("startup-full", most = APPS_MOST));
+        }
+        let turned_off = session.startup_off.iter().any(|app| app == id);
+        let its = id.to_owned();
+        if on != there {
+            self.set("session", "startup", move |desktop| {
+                let mut list = desktop.session.startup.clone();
+                list.retain(|app| *app != its);
+                if on {
+                    list.push(its.clone());
+                }
+                Value::from(list)
+            })?;
+        }
+        if turned_off {
+            let its = id.to_owned();
+            self.set("session", "startup_off", move |desktop| {
+                let mut list = desktop.session.startup_off.clone();
+                list.retain(|app| *app != its);
+                Value::from(list)
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Has the apps that are open at a sign-out open again, or not.
+    ///
+    /// # Errors
+    ///
+    /// As [`Preferences::pin`].
+    pub fn set_open_again(&mut self, on: bool) -> Result<(), Text> {
+        self.set("session", "open_again", move |_| Value::from(on))
+    }
+
     /// Shows or hides a part of the Super menu.
     ///
     /// # Errors
@@ -327,6 +508,15 @@ impl Preferences {
     /// As [`Preferences::pin`].
     pub fn show(&mut self, part: Part, shown: bool) -> Result<(), Text> {
         self.set("super_menu", part.key(), move |_| Value::from(shown))
+    }
+
+    /// Has the taskbar be as `bar` says.
+    ///
+    /// # Errors
+    ///
+    /// As [`Preferences::pin`].
+    pub fn set_bar(&mut self, bar: Bar) -> Result<(), Text> {
+        self.set("taskbar", bar.key(), move |_| bar.value())
     }
 
     /// The person's file.
@@ -352,6 +542,15 @@ mod tests {
 
     use super::*;
     use crate::text::english;
+
+    #[test]
+    fn a_place_dropped_on_another_takes_its_place_from_above_or_below() {
+        let all = || ["a", "b", "c"].map(str::to_owned).to_vec();
+        assert_eq!(reordered(all(), "a", "c"), ["b", "c", "a"]);
+        assert_eq!(reordered(all(), "c", "a"), ["c", "a", "b"]);
+        assert_eq!(reordered(all(), "b", "b"), all());
+        assert_eq!(reordered(all(), "gone", "a"), all());
+    }
 
     fn files(name: &str, system: &str, person: &str) -> (Preferences, Vec<String>) {
         let folder = crate::scratch::folder(name);
@@ -384,12 +583,12 @@ mod tests {
         write(&mut set);
         set.pin(Pins::Taskbar, "a/x").unwrap();
         assert!(set.next_write().is_none(), "it is pinned");
-        assert_eq!(set.desktop().taskbar.pinned, ["terminal", "a/x"]);
+        assert_eq!(set.desktop().taskbar.pinned, ["terminal", "settings", "a/x"]);
         let text = fs::read_to_string(set.file()).unwrap();
         assert!(text.contains("\"fit\": \"tile\"") && text.contains("\"later\": 1"), "{text}");
         set.unpin(Pins::Taskbar, &["terminal".into()]).unwrap();
         write(&mut set);
-        assert_eq!(set.desktop().taskbar.pinned, ["a/x"]);
+        assert_eq!(set.desktop().taskbar.pinned, ["settings", "a/x"]);
         set.set_pins(Pins::SuperMenu, vec!["b/x".into()]).unwrap();
         write(&mut set);
         set.show(Part::Recent, false).unwrap();
@@ -399,11 +598,30 @@ mod tests {
     }
 
     #[test]
+    fn what_the_taskbar_changes_of_itself_is_read_as_it_was_set() {
+        let (mut set, _) = files("bar", "{}", "");
+        for bar in [
+            Bar::Edge(Edge::Left),
+            Bar::Size(56),
+            Bar::Locked(false),
+            Bar::Hide(true),
+            Bar::Date(false),
+            Bar::Seconds(true),
+        ] {
+            set.set_bar(bar).unwrap();
+        }
+        write(&mut set);
+        let bar = &set.desktop().taskbar;
+        assert_eq!((bar.edge, bar.size, bar.locked, bar.hide), (Edge::Left, 56, false, true));
+        assert_eq!((bar.date, bar.seconds), (false, true));
+    }
+
+    #[test]
     fn a_fixed_key_is_not_changed_and_says_so() {
         let (mut set, _) = files("fixed", r#"{"fixed": ["taskbar.pinned"]}"#, "");
         let why = english(&set.pin(Pins::Taskbar, "a/x").unwrap_err());
         assert!(why.starts_with("taskbar.pinned is set for everyone in /"), "{why}");
-        assert_eq!(set.desktop().taskbar.pinned, ["terminal"]);
+        assert_eq!(set.desktop().taskbar.pinned, ["terminal", "settings"]);
         assert!(!set.file().exists());
         set.pin(Pins::SuperMenu, "a/x").unwrap();
         write(&mut set);
@@ -438,7 +656,8 @@ mod tests {
         set.pin(Pins::Taskbar, "a/x").unwrap();
         set.pin(Pins::Taskbar, "b/x").unwrap();
         fs::create_dir_all(set.file()).unwrap();
-        for pinned in [vec!["terminal", "a/x", "b/x"], vec!["terminal"]] {
+        let built = vec!["terminal", "settings"];
+        for pinned in [[&built[..], &["a/x", "b/x"]].concat(), built] {
             assert!(set.next_write().unwrap().write().is_err());
             set.wrote(None);
             assert_eq!(set.desktop().taskbar.pinned, pinned);

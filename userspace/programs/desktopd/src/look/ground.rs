@@ -12,8 +12,10 @@ use dukui::widget::{
     AccessCx, BuildCx, Constraints, Event, EventCx, Handled, LayoutCx, PaintCx, UpdateCx, Widget,
 };
 use dukui::{Commands, Element, IntoElement};
+use settings_file::desktop::Edge;
 
 use super::{black, down, white};
+use crate::taskbar::ink::{Cover, Glass};
 
 /// The corners of a panel's frame.
 const FRAME_CORNER: f64 = 7.0;
@@ -25,7 +27,12 @@ const SHEET_CORNER: f64 = 4.0;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ground {
     /// The taskbar's glass, from one side of the screen to the other.
-    Bar,
+    Bar {
+        /// The edge of the screen that it lies at.
+        edge: Edge,
+        /// How clear it is, of a hundred.
+        transparency: u32,
+    },
     /// A panel that opens over the windows, with round corners.
     Frame,
     /// The sheet in a frame, which text is read on. It cuts what is on it
@@ -72,7 +79,7 @@ impl<C: Commands> Widget<C> for Laid {
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
         let bounds = cx.bounds();
         match self.0 {
-            Ground::Bar => bar(cx, painter, bounds),
+            Ground::Bar { edge, transparency } => bar(cx, painter, bounds, (edge, transparency)),
             Ground::Frame => frame(cx, painter, bounds),
             Ground::Sheet => {
                 sheet(cx, painter, bounds);
@@ -98,50 +105,57 @@ impl<C: Commands> Widget<C> for Laid {
 /// The ground of a panel that lets nothing through, in the window color and
 /// as strong as the person chose it, always dark enough for white words.
 fn solid(cx: &PaintCx<'_>, rect: &Rect) -> Gradient {
-    let (color, intensity) = shell::window_color(cx);
-    let (top, bottom) = match cx.scheme() {
-        Scheme::Light => ("#527db1", "#305a8f"),
-        _ => ("#0a1424", "#08101c"),
-    };
-    let tinted =
-        |ground| shell::under_white(Color::mix(Color::hex(ground), color, intensity as f32));
-    down(rect, [(0.0, tinted(top)), (1.0, tinted(bottom))])
+    let glass = Glass::of(cx.scheme() == Scheme::Light, shell::window_color(cx));
+    let [top, bottom] = glass.solid;
+    down(rect, [(0.0, top), (1.0, bottom)])
 }
 
 fn line_across(rect: &Rect, top: f64, height: f64) -> Rect {
     Rect::new(Point::new(rect.left(), top), Size::new(rect.width(), height))
 }
 
-fn bar(cx: &PaintCx<'_>, painter: &mut Painter<'_>, rect: Rect) {
-    let top = rect.top();
+/// A line along the inner edge of the bar `rect`, which lies at `edge` of
+/// the screen: `wide`, and `within` from that edge.
+fn along(rect: &Rect, edge: Edge, within: f64, wide: f64) -> Rect {
+    let column = |left| Rect::new(Point::new(left, rect.top()), Size::new(wide, rect.height()));
+    match edge {
+        Edge::Bottom => line_across(rect, rect.top() + within, wide),
+        Edge::Top => line_across(rect, rect.bottom() - within - wide, wide),
+        Edge::Left => column(rect.right() - within - wide),
+        Edge::Right => column(rect.left() + within),
+    }
+}
+
+fn bar(cx: &PaintCx<'_>, painter: &mut Painter<'_>, rect: Rect, (edge, transparency): (Edge, u32)) {
     if cx.scheme() == Scheme::HighContrast {
         painter.fill(&rect, cx.color(Token::Background));
-        painter.fill(&line_across(&rect, top, 2.0), cx.color(Token::Text));
+        painter.fill(&along(&rect, edge, 0.0, 2.0), cx.color(Token::Text));
         return;
     }
     let light = cx.scheme() == Scheme::Light;
-    if cx.reduce_transparency() {
-        painter.fill(&rect, solid(cx, &rect));
-    } else {
-        // The shade that white words need under them, how much of the window
-        // color's intensity the glass takes, and its light.
-        let (shade, tint, [above, middle, below, bottom]) = if light {
-            (Color::rgb8(8, 16, 28).with_alpha(0.52), 0.55, [0.22, 0.06, 0.08, 0.04])
-        } else {
-            (Color::rgb8(2, 6, 14).with_alpha(0.72), 0.35, [0.12, 0.03, 0.10, 0.05])
-        };
-        let (color, intensity) = shell::window_color(cx);
-        painter.fill(&rect, shade);
-        painter.fill(&rect, color.with_alpha((intensity * tint) as f32));
+    let Glass { shade, tint, shine: [above, middle, below, bottom], solid } =
+        Glass::of(light, shell::window_color(cx));
+    let cover = Cover::of(if cx.reduce_transparency() { 0 } else { transparency });
+    let part = cover.glass;
+    if cover.solid < 1.0 {
+        for (color, share) in [shade, tint] {
+            painter.fill(&rect, color.with_alpha(share * part));
+        }
+        let (white, black) = (|share| white(share * part), |share| black(share * part));
         let shine = down(
             &rect,
             [(0.0, white(above)), (0.5, white(middle)), (0.52, black(below)), (1.0, black(bottom))],
         );
         painter.fill(&rect, shine);
     }
-    let edge = if light { white(0.35) } else { Color::rgb8(150, 200, 255).with_alpha(0.25) };
-    painter.fill(&line_across(&rect, top, 1.0), edge);
-    painter.fill(&line_across(&rect, top + 1.0, 1.0), black(0.4));
+    if cover.solid > 0.0 {
+        let [top, bottom] = solid.map(|color| color.with_alpha(cover.solid));
+        painter.fill(&rect, down(&rect, [(0.0, top), (1.0, bottom)]));
+    }
+    let line =
+        if light { white(0.35 * part) } else { Color::rgb8(150, 200, 255).with_alpha(0.25 * part) };
+    painter.fill(&along(&rect, edge, 0.0, 1.0), line);
+    painter.fill(&along(&rect, edge, 1.0, 1.0), black(0.4 * part));
 }
 
 fn frame(cx: &PaintCx<'_>, painter: &mut Painter<'_>, rect: Rect) {

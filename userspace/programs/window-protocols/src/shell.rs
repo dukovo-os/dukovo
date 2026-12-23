@@ -10,7 +10,7 @@
 use wayland_backend::protocol::ArgumentType::{Fd, Int, NewId, Object, Str, Uint};
 use wayland_backend::protocol::{AllowNull, ArgumentType, Interface, MessageDesc};
 
-use crate::{WL_OUTPUT, WL_SURFACE, XDG_POPUP};
+use crate::{WL_DATA_SOURCE, WL_OUTPUT, WL_SURFACE, XDG_POPUP};
 
 /// How many bytes the ID of a launcher or of a task, and what a window's
 /// `identity` names, have at the most.
@@ -33,6 +33,9 @@ pub const WINDOWS_MOST: usize = 4096;
 
 /// The longest side of a surface, in logical pixels.
 pub const LENGTH_MOST: u32 = 16384;
+
+/// All of a glass's blur, in the thousandths that `set_blur` counts.
+pub const BLUR_WHOLE: u32 = 1000;
 
 /// How long a picture takes at the most to come in the place of
 /// another, in milliseconds.
@@ -97,12 +100,19 @@ pub static MANAGER: Interface = Interface {
         message("launch", &[Uint, Str(AllowNull::No), Str(AllowNull::No), Uint, Uint]),
         message("pong", &[Uint]),
         message("say", &[Str(AllowNull::No)]),
+        message("run", &[Uint, Fd, Str(AllowNull::No), Uint, Uint, Uint]),
+        message("read_copy", &[Uint, Uint, Fd]),
+        about("offer_copy", &[Object(AllowNull::No), Uint, Uint], None, &[&WL_DATA_SOURCE]),
+        about("paste", &[Object(AllowNull::No), Uint], None, &[&WL_DATA_SOURCE]),
     ],
     events: &[
         message("ping", &[Uint]),
         message("session", &[Uint]),
         message("launched", &[Uint]),
         message("not_launched", &[Uint, Str(AllowNull::No)]),
+        message("copy", &[Uint, Uint, Str(AllowNull::No), Uint]),
+        message("pasted", &[Uint]),
+        message("caret", &[Int, Int, Uint, Uint]),
     ],
     c_ptr: None,
 };
@@ -124,6 +134,8 @@ pub static SURFACE: Interface = Interface {
         message("leave_keyboard", &[]),
         about("get_popup", &[Object(AllowNull::No)], None, &[&XDG_POPUP]),
         message("ack_configure", &[Uint]),
+        message("set_blur", &[Uint]),
+        message("set_auto_hide", &[Uint]),
     ],
     events: &[
         message("configure", &[Uint, Uint, Uint]),
@@ -200,6 +212,14 @@ pub mod manager {
     pub const PONG: u16 = 6;
     /// The request `say`: words.
     pub const SAY: u16 = 7;
+    /// The request `run`: token, command, launcher, terminal, how, serial.
+    pub const RUN: u16 = 8;
+    /// The request `read_copy`: copy, kind, pipe.
+    pub const READ_COPY: u16 = 9;
+    /// The request `offer_copy`: source, copy, serial.
+    pub const OFFER_COPY: u16 = 10;
+    /// The request `paste`: source, serial.
+    pub const PASTE: u16 = 11;
     /// The event `ping`: serial.
     pub const PING: u16 = 0;
     /// The event `session`: state.
@@ -208,6 +228,12 @@ pub mod manager {
     pub const LAUNCHED: u16 = 2;
     /// The event `not_launched`: token, words.
     pub const NOT_LAUNCHED: u16 = 3;
+    /// The event `copy`: state, copy, app, kinds.
+    pub const COPY: u16 = 4;
+    /// The event `pasted`: outcome.
+    pub const PASTED: u16 = 5;
+    /// The event `caret`: x, y, width, height.
+    pub const CARET: u16 = 6;
     /// The error `role`.
     pub const ROLE: u32 = 0;
     /// The error `already`.
@@ -244,6 +270,10 @@ pub mod surface {
     pub const GET_POPUP: u16 = 10;
     /// The request `ack_configure`: serial.
     pub const ACK_CONFIGURE: u16 = 11;
+    /// The request `set_blur`: permille.
+    pub const SET_BLUR: u16 = 12;
+    /// The request `set_auto_hide`: hide.
+    pub const SET_AUTO_HIDE: u16 = 13;
     /// The event `configure`: serial, width, height.
     pub const CONFIGURE: u16 = 0;
     /// The event `suspended`: suspended.
@@ -322,6 +352,19 @@ pub mod session {
     pub const NEW: u32 = 4;
 }
 
+/// What a copy can be read as, the bits of the event `copy`, of which
+/// `read_copy` names one.
+pub mod copied {
+    /// Plain text in UTF-8.
+    pub const TEXT: u32 = 1;
+    /// Text with its looks, in HTML.
+    pub const RICH: u32 = 2;
+    /// A picture, in PNG.
+    pub const PICTURE: u32 = 4;
+    /// A list of files, as URIs.
+    pub const FILES: u32 = 8;
+}
+
 /// The edges of a screen, the bits of `set_anchor`.
 pub mod edge {
     /// The top edge.
@@ -392,6 +435,9 @@ pub enum How {
     Person = 0,
     /// As the administrator, which asks for a password.
     Administrator = 1,
+    /// As the person, behind the windows and without their serial: what
+    /// starts at a sign-in.
+    Quiet = 2,
 }
 
 impl How {
@@ -400,6 +446,7 @@ impl How {
         match number {
             0 => Some(How::Person),
             1 => Some(How::Administrator),
+            2 => Some(How::Quiet),
             _ => None,
         }
     }
@@ -468,6 +515,62 @@ impl Belongs {
     }
 }
 
+/// How what a program copied last is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u32)]
+pub enum CopyState {
+    /// There is none: its program took it back.
+    #[default]
+    Cleared = 0,
+    /// Its program holds it.
+    Held = 1,
+    /// Its program holds it, and it is not to be kept.
+    Hidden = 2,
+    /// Its program ended, and nobody holds it.
+    ProgramEnded = 3,
+}
+
+impl CopyState {
+    /// What `number` stands for, if anything.
+    pub const fn of(number: u32) -> Option<CopyState> {
+        match number {
+            0 => Some(CopyState::Cleared),
+            1 => Some(CopyState::Held),
+            2 => Some(CopyState::Hidden),
+            3 => Some(CopyState::ProgramEnded),
+            _ => None,
+        }
+    }
+}
+
+/// What became of a paste.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub enum Pasted {
+    /// The window was given the press of Paste.
+    Pressed = 0,
+    /// The window is of a program that runs as the administrator: the copy
+    /// was made, and the person pastes it.
+    Elevated = 1,
+    /// No window had the keyboard: the copy was made.
+    NoWindow = 2,
+    /// The serial was not a person's: nothing was done.
+    Refused = 3,
+}
+
+impl Pasted {
+    /// What `number` stands for, if anything.
+    pub const fn of(number: u32) -> Option<Pasted> {
+        match number {
+            0 => Some(Pasted::Pressed),
+            1 => Some(Pasted::Elevated),
+            2 => Some(Pasted::NoWindow),
+            3 => Some(Pasted::Refused),
+            _ => None,
+        }
+    }
+}
+
 /// A key that is the desktop's own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]
@@ -486,6 +589,15 @@ pub enum Key {
     Area = 5,
     /// Alt+F4 while no window has the keyboard.
     Leave = 6,
+    /// The Run box: Super+R.
+    Run = 7,
+    /// One of the person's own, by its place in their list from 1 (`keys.own`
+    /// in windowd.json(5)).
+    Own = 8,
+    /// Settings: Super+I.
+    Settings = 9,
+    /// The copies: Super+V.
+    Clipboard = 10,
 }
 
 impl Key {
@@ -499,6 +611,10 @@ impl Key {
             4 => Some(Key::Taskbar),
             5 => Some(Key::Area),
             6 => Some(Key::Leave),
+            7 => Some(Key::Run),
+            8 => Some(Key::Own),
+            9 => Some(Key::Settings),
+            10 => Some(Key::Clipboard),
             _ => None,
         }
     }
@@ -527,6 +643,19 @@ mod tests {
             ("session.new", session::NEW),
             ("how.person", How::Person as u32),
             ("how.administrator", How::Administrator as u32),
+            ("how.quiet", How::Quiet as u32),
+            ("copy.cleared", CopyState::Cleared as u32),
+            ("copy.held", CopyState::Held as u32),
+            ("copy.hidden", CopyState::Hidden as u32),
+            ("copy.program_ended", CopyState::ProgramEnded as u32),
+            ("copied.text", copied::TEXT),
+            ("copied.rich", copied::RICH),
+            ("copied.picture", copied::PICTURE),
+            ("copied.files", copied::FILES),
+            ("pasted.pressed", Pasted::Pressed as u32),
+            ("pasted.elevated", Pasted::Elevated as u32),
+            ("pasted.no_window", Pasted::NoWindow as u32),
+            ("pasted.refused", Pasted::Refused as u32),
         ];
         let surface_entries = [
             ("error.bad_size", surface::BAD_SIZE),
@@ -567,6 +696,10 @@ mod tests {
             ("kind.taskbar", Key::Taskbar as u32),
             ("kind.area", Key::Area as u32),
             ("kind.leave", Key::Leave as u32),
+            ("kind.run", Key::Run as u32),
+            ("kind.own", Key::Own as u32),
+            ("kind.settings", Key::Settings as u32),
+            ("kind.clipboard", Key::Clipboard as u32),
         ];
         let tables = [
             xml::written(&MANAGER, &manager_entries),
@@ -591,10 +724,17 @@ mod tests {
         assert_eq!(MANAGER.requests[usize::from(manager::LAUNCH)].name, "launch");
         assert_eq!(MANAGER.requests[usize::from(manager::PONG)].name, "pong");
         assert_eq!(MANAGER.requests[usize::from(manager::SAY)].name, "say");
+        assert_eq!(MANAGER.requests[usize::from(manager::RUN)].name, "run");
+        assert_eq!(MANAGER.requests[usize::from(manager::READ_COPY)].name, "read_copy");
+        assert_eq!(MANAGER.requests[usize::from(manager::OFFER_COPY)].name, "offer_copy");
+        assert_eq!(MANAGER.requests[usize::from(manager::PASTE)].name, "paste");
         assert_eq!(MANAGER.events[usize::from(manager::PING)].name, "ping");
         assert_eq!(MANAGER.events[usize::from(manager::SESSION)].name, "session");
         assert_eq!(MANAGER.events[usize::from(manager::LAUNCHED)].name, "launched");
         assert_eq!(MANAGER.events[usize::from(manager::NOT_LAUNCHED)].name, "not_launched");
+        assert_eq!(MANAGER.events[usize::from(manager::COPY)].name, "copy");
+        assert_eq!(MANAGER.events[usize::from(manager::PASTED)].name, "pasted");
+        assert_eq!(MANAGER.events[usize::from(manager::CARET)].name, "caret");
         assert_eq!(SURFACE.requests[usize::from(DESTROY)].name, "destroy");
         assert_eq!(SURFACE.requests[usize::from(surface::SET_SIZE)].name, "set_size");
         assert_eq!(SURFACE.requests[usize::from(surface::SET_ANCHOR)].name, "set_anchor");
@@ -607,6 +747,8 @@ mod tests {
         assert_eq!(SURFACE.requests[usize::from(surface::LEAVE_KEYBOARD)].name, "leave_keyboard");
         assert_eq!(SURFACE.requests[usize::from(surface::GET_POPUP)].name, "get_popup");
         assert_eq!(SURFACE.requests[usize::from(surface::ACK_CONFIGURE)].name, "ack_configure");
+        assert_eq!(SURFACE.requests[usize::from(surface::SET_BLUR)].name, "set_blur");
+        assert_eq!(SURFACE.requests[usize::from(surface::SET_AUTO_HIDE)].name, "set_auto_hide");
         assert_eq!(SURFACE.events[usize::from(surface::CONFIGURE)].name, "configure");
         assert_eq!(SURFACE.events[usize::from(surface::SUSPENDED)].name, "suspended");
         assert_eq!(SURFACE.events[usize::from(surface::DISMISSED)].name, "dismissed");
@@ -646,7 +788,16 @@ mod tests {
         assert_eq!(Backdrop::of(Backdrop::Glass as u32), Some(Backdrop::Glass));
         assert_eq!(Belongs::of(Belongs::Launcher as u32), Some(Belongs::Launcher));
         assert_eq!(Key::of(Key::Leave as u32), Some(Key::Leave));
-        assert_eq!(Key::of(7), None);
+        assert_eq!(Key::of(Key::Run as u32), Some(Key::Run));
+        assert_eq!(Key::of(Key::Own as u32), Some(Key::Own));
+        assert_eq!(Key::of(Key::Settings as u32), Some(Key::Settings));
+        assert_eq!(Key::of(Key::Clipboard as u32), Some(Key::Clipboard));
+        assert_eq!(Key::of(11), None);
+        for number in 0..4 {
+            assert_eq!(CopyState::of(number).map(|state| state as u32), Some(number));
+            assert_eq!(Pasted::of(number).map(|pasted| pasted as u32), Some(number));
+        }
+        assert_eq!((CopyState::of(4), Pasted::of(4)), (None, None));
     }
 
     #[test]

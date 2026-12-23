@@ -306,7 +306,7 @@ impl Dispatch<zwp_primary_selection_source_v1::ZwpPrimarySelectionSourceV1, ()> 
                 // the app's, is answered by closing the pipe, which is an
                 // empty read.
                 let offer = ours.map(|at| &held.sources[at].1);
-                let bytes = offer.and_then(|offer| offer.bytes(&mime_type).map(Arc::from));
+                let bytes = offer.and_then(|offer| offer.bytes(&mime_type));
                 if let Some(bytes) = bytes {
                     // A pipe that cannot be served is closed with `fd`.
                     let _ = clipboard::serve(fd, bytes);

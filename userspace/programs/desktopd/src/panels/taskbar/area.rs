@@ -2,39 +2,69 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! The notification area: the network, the volume and the battery as marks
-//! with a tip, on the main screen, and the clock on every one.
+//! with a tip, on the main screen, and the clock on every one. In a column
+//! the marks lie under each other, and the clock in short lines.
 
 use dukui::CanvasCx;
+use dukui::image::Image;
 use dukui::prelude::*;
 use dukui::render::{Painter, StrokeStyle};
 
-use super::super::{BAR, own_picture};
-use super::{Part, Taskbar, TaskbarCommand, fixed, gap, point};
-use crate::look::{Face, mark, words};
+use super::super::lines;
+use super::{Part, Taskbar, TaskbarCommand, fixed, gap, point, space};
+use crate::desk::Desk;
+use crate::look::{Face, Under, mark, toned, words};
 use crate::machine::{Battery, Machine};
+use crate::menus;
 use crate::pictures::Own;
+use crate::taskbar::ink::Ink;
+use crate::taskbar::measure::Clock;
 
 /// The place of a mark, and the mark in it.
 const PLACE: Size = Size::new(24.0, 30.0);
 const MARK: f64 = 16.0;
 
-/// The room between the time and the date beside it.
+/// The least of the bar that shows over a mark's place and under it,
+/// together.
+const AROUND: f64 = 4.0;
+
+/// The room between the time and the date beside it, and at the sides of
+/// the clock and of the battery's percent.
 const BESIDE: f64 = 6.0;
+const EDGE: f64 = 8.0;
+const PERCENT: f64 = 4.0;
 
-/// How large the clock's words are, how high a line of them is, and how
-/// high the clock can be.
-const CLOCK: f64 = 12.0;
-const LINE: f64 = 16.0;
-const HIGH: f64 = BAR - 4.0;
+/// How large the area's words are, and the date in a narrow column.
+const WORDS: f32 = 12.0;
+const SMALL: f32 = 10.0;
 
-/// A mark of the area, drawn as `drawing`, whose tip is `said`.
-fn state(said: Text, drawing: Element<TaskbarCommand>) -> Element<TaskbarCommand> {
-    mark(Face::Tray, said.clone())
-        .in_points(point())
-        .holds([drawing.width(fixed(MARK)).height(fixed(MARK))])
-        .width(fixed(PLACE.width))
-        .height(fixed(PLACE.height))
-        .tooltip(said)
+/// How much of a plate's height a line of them takes, whose letters are
+/// not as high as the line.
+const LINE: f64 = 15.0;
+
+/// The room under the clock of a column.
+const FOOT: f64 = 6.0;
+
+/// The time of day as the clock shows it.
+pub(super) fn time(time: Time, seconds: bool) -> Text {
+    if seconds { format::time_with_seconds(time) } else { format::time(time) }
+}
+
+/// The mark `own` of the area in `ink`.
+fn drawn(desk: &Desk, own: Own, ink: Ink) -> Element<TaskbarCommand> {
+    let picture: Option<Image> = desk.mark(own, ink).cloned();
+    match picture {
+        Some(picture) => image::decorative(picture).into_element(),
+        None => spacer(),
+    }
+}
+
+/// `text` on a line of the bar, over what `under` says.
+fn line(under: Under, text: &Text, size: f32) -> Element<TaskbarCommand> {
+    toned(under, |ink| {
+        let style = TextStyle::caption().size(size);
+        words(text.clone()).style(style).in_ink(ink).centered().into_element()
+    })
 }
 
 /// The number of the ISO week that `day` is in: the week of its Thursday,
@@ -46,27 +76,28 @@ fn week(day: Date) -> i64 {
 }
 
 /// A battery filled as far as `battery` is charged, with a bolt while it
-/// takes charge.
-fn battery(battery: Battery) -> Element<TaskbarCommand> {
-    canvas(move |painter, cx| draw_battery(painter, cx, battery)).into_element()
+/// takes charge, drawn in `ink`.
+fn battery(battery: Battery, ink: Ink) -> Element<TaskbarCommand> {
+    canvas(move |painter, cx| draw_battery(painter, cx, battery, ink)).into_element()
 }
 
-fn draw_battery(painter: &mut Painter<'_>, cx: &CanvasCx<'_, '_>, battery: Battery) {
+fn draw_battery(painter: &mut Painter<'_>, cx: &CanvasCx<'_, '_>, battery: Battery, ink: Ink) {
     let (percent, charging) = (battery.charge.percent, battery.charging());
-    let white = Color::rgb8(255, 255, 255);
-    let green = Color::rgb8(108, 210, 96);
+    let (ink, low, held) = match ink {
+        Ink::Light => (ink.color(), Color::rgb8(255, 120, 90), Color::rgb8(108, 210, 96)),
+        Ink::Dark => (ink.color(), Color::rgb8(176, 32, 16), Color::rgb8(24, 112, 32)),
+    };
     let unit = cx.size().width / MARK;
     let part = |x: f64, y: f64, width: f64, height: f64| {
         Rect::new(Point::new(x * unit, y * unit), Size::new(width * unit, height * unit))
     };
     painter.stroke(
         &RoundedRect::new(part(1.5, 4.5, 11.0, 7.0), 1.5 * unit),
-        white,
+        ink,
         &StrokeStyle::new(unit),
     );
-    painter.fill(&part(13.5, 6.5, 1.0, 3.0), white);
-    let fill =
-        if percent <= supplies::LOW && !charging { Color::rgb8(255, 120, 90) } else { green };
+    painter.fill(&part(13.5, 6.5, 1.0, 3.0), ink);
+    let fill = if percent <= supplies::LOW && !charging { low } else { held };
     painter.fill(&part(3.0, 6.0, 8.0 * f64::from(percent.min(100)) / 100.0, 4.0), fill);
     if charging {
         let bolt = [(8.2, 2.6), (4.6, 8.6), (6.8, 8.6), (5.8, 13.4), (9.6, 7.2), (7.4, 7.2)];
@@ -82,6 +113,35 @@ fn draw_battery(painter: &mut Painter<'_>, cx: &CanvasCx<'_, '_>, battery: Batte
 }
 
 impl Taskbar {
+    /// How high the place of what is on the area is, whose words have
+    /// `lines` lines.
+    fn high(&self, lines: f64) -> f64 {
+        let words = lines * LINE / point();
+        PLACE.height.max(words).min(f64::from(self.measures().thick()) - AROUND)
+    }
+
+    /// A mark of the area, whose tip is `said`, `drawn` in an ink, with
+    /// `beside` it.
+    fn state(
+        &self,
+        said: Text,
+        drawn: impl Fn(Ink) -> Element<TaskbarCommand>,
+        beside: Option<Text>,
+    ) -> Element<TaskbarCommand> {
+        let (side, under) = (fixed(MARK), self.under());
+        let mark_of = toned(under, |ink| drawn(ink).width(side).height(side));
+        let plate = mark(Face::Tray, said.clone()).in_points(point());
+        let place = match beside {
+            Some(beside) => {
+                let words = line(under, &beside, WORDS);
+                let row = row![gap(PERCENT), mark_of, gap(PERCENT), words, gap(PERCENT)];
+                plate.holds([row.spacing(0.0).align(Align::Center)])
+            }
+            None => plate.holds([mark_of]).width(fixed(PLACE.width)),
+        };
+        place.height(fixed(self.high(1.0))).tooltip(said)
+    }
+
     /// The area at the taskbar's end.
     pub(super) fn area(&self) -> Element<TaskbarCommand> {
         let desk = self.desk.get();
@@ -90,41 +150,70 @@ impl Taskbar {
             if main { desk.machine().clone() } else { Machine::default() };
         let network = network.map(|network| {
             let own = if network.connected() { Own::Network } else { Own::NetworkOff };
-            state(network.words(), own_picture(&desk, own))
+            self.state(network.words(), |ink| drawn(&desk, own, ink), None)
         });
         let volume = volume.map(|volume| {
             let own = if volume.muted { Own::VolumeMuted } else { Own::Volume };
-            state(volume.words(), own_picture(&desk, own))
+            self.state(volume.words(), |ink| drawn(&desk, own, ink), None)
         });
-        let charge = charge.map(|charge| state(charge.words(), battery(charge)));
-        row![network, volume, charge, self.clock(), gap(2.0)]
-            .spacing(2.0 * point())
-            .align(Align::Center)
-            .id(Part::Area)
+        let charge = charge.map(|charge| {
+            let percent = f64::from(charge.charge.percent) / 100.0;
+            let percent = desk.settings().taskbar.battery_percent.then(|| format::percent(percent));
+            self.state(charge.words(), move |ink| battery(charge, ink), percent)
+        });
+        let measures = self.measures();
+        let clock = self.clock();
+        let (among, foot) = (2.0 * point(), space(FOOT));
+        let area = if measures.is_wide() {
+            let marks = row![network, volume, charge].spacing(among).align(Align::Center);
+            col![marks, clock, foot].spacing(0.0)
+        } else if measures.is_side() {
+            col![network, volume, charge, clock, foot].spacing(0.0)
+        } else {
+            row![network, volume, charge, clock, gap(2.0)].spacing(among)
+        };
+        area.align(Align::Center).id(Part::Area)
     }
 
-    /// The time over the date, or beside it where the person's text size
-    /// leaves no room for two lines.
+    /// The time, and the date over or beside it as there is room.
     fn clock(&self) -> Element<TaskbarCommand> {
-        let (time, day) = (self.now.time(), self.now.date());
-        let high = HIGH * point();
-        // Words too high for the taskbar are as high as it.
-        let size = CLOCK * (high / LINE).min(1.0);
-        let line =
-            |text: Text| words(text).style(TextStyle::caption().size(size as f32)).centered();
-        let (clock, date) = (line(format::time(time)), line(format::date(day, DateStyle::Digits)));
-        let lines = if 2.0 * LINE <= high {
-            col![clock, date].spacing(0.0)
-        } else {
-            row![clock, date].spacing(BESIDE)
+        let desk = self.desk.get();
+        let bar = &desk.settings().taskbar;
+        let (now, day, under) = (time(self.now.time(), bar.seconds), self.now.date(), self.under());
+        let lies = self.measures().clock(bar.date);
+        let date = |date: Text, size| bar.date.then(|| line(under, &date, size));
+        let short = || date(format::date(day, DateStyle::Digits), WORDS);
+        let lines = match lies {
+            Clock::Lines => col![line(under, &now, WORDS), short()].spacing(0.0),
+            Clock::Row => row![line(under, &now, WORDS), short()].spacing(BESIDE),
+            Clock::Time => row![line(under, &now, WORDS)],
+            Clock::Short => {
+                // "PM" has a line of its own.
+                let words = format::in_words(&now);
+                let words =
+                    words.split_whitespace().map(|word| line(under, &Text::data(word), WORDS));
+                let day = date(format::month_day(day), SMALL);
+                let lines = words.chain(day).enumerate().map(|(at, line)| line.key(at));
+                dukui::col(lines).spacing(0.0)
+            }
         };
         let lines = lines.align(Align::Center);
         let full = format::date(day, DateStyle::Full);
-        mark(Face::Tray, t!("clock", time = format::time(time), date = full.clone()))
-            .in_points(point())
-            .holds([row![gap(8.0), lines, gap(8.0)].spacing(0.0)])
-            .height(fixed(PLACE.height))
-            .tooltip(t!("clock-tip", date = full, week = week(day)))
+        let clock =
+            mark(Face::Tray, t!("clock", time = now, date = full.clone())).in_points(point());
+        let clock = match lies {
+            // A column has the room for all of them.
+            Clock::Short => clock.holds([lines]),
+            Clock::Lines | Clock::Row | Clock::Time => {
+                let high = self.high(if lies == Clock::Lines { 2.0 } else { 1.0 });
+                clock.holds([row![gap(EDGE), lines, gap(EDGE)].spacing(0.0)]).height(fixed(high))
+            }
+        };
+        clock.tooltip(t!("clock-tip", date = full, week = week(day))).context_menu(lines::menu(
+            &desk,
+            menus::clock(desk.settings(), desk.rules(), self.measures().has_date()),
+            TaskbarCommand::Act,
+        ))
     }
 }
 

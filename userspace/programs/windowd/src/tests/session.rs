@@ -22,7 +22,7 @@ use super::{PERSON, Program, World};
 use crate::clients::{Kind, Who};
 use crate::keys::Chord;
 use crate::screens::BACKGROUND;
-use crate::tips::{HELP_CONSOLE, HELP_SESSION};
+use crate::tips::{HELP_CONSOLE, HELP_SESSION, help};
 
 const SECOND: u64 = 1_000_000_000;
 
@@ -479,4 +479,13 @@ impl Raw {
         self.bind(world, "wl_compositor", 4, 5);
         self.send(world, &message(5, 0, &words(&[6])));
     }
+}
+
+#[test]
+fn the_help_line_names_the_keys_that_open_a_terminal_now() {
+    let keys = Some("Super+E");
+    assert_eq!(help(false, keys), "Press Super+E to open a terminal.");
+    let secure = "Press Ctrl+Alt+Delete to lock, sign out or shut down.";
+    assert_eq!(help(true, keys), format!("Press Super+E to open a terminal. {secure}"));
+    assert_eq!((&*help(true, None), &*help(false, None)), (secure, ""));
 }

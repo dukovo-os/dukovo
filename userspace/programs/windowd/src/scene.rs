@@ -428,6 +428,9 @@ pub struct Scene<'a> {
     /// The card that asks the person ([`crate::cards`]), over everything
     /// but the reading mark.
     pub card: Option<Over<'a>>,
+    /// The same card on the other screens, for one that shows on every
+    /// screen.
+    pub card_elsewhere: &'a [Over<'a>],
     /// The mark of the AI clients that act ([`crate::consent`]), over
     /// everything but the card.
     pub acting: Option<Over<'a>>,
@@ -515,8 +518,8 @@ impl Scene<'_> {
         if let Some(mark) = self.mark {
             mark.pieces(theme, onto, &mut pieces);
         }
-        let own =
-            self.card.into_iter().chain(self.acting).chain(self.level).chain(self.banners.overs());
+        let own = self.card.into_iter().chain(self.card_elsewhere.iter().copied());
+        let own = own.chain(self.acting).chain(self.level).chain(self.banners.overs());
         for over in own.chain(self.over) {
             pieces.push(onto.own(renderer, over)?);
         }

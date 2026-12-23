@@ -1,0 +1,18 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+[package]
+name = "desktop-keys"
+description = "The keys of Dukovo's desktop in one table (ADR 1213): what each is called, what it is as built and which can be changed, with a person's changes laid over it"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The keys that are sent to desktopd (dukovo-shell-v1.xml).
+window-protocols = { path = "../window-protocols" }
+
+[lints]
+workspace = true

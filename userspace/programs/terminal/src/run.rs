@@ -134,6 +134,9 @@ fn start_tab(launch: &Launch, screen: tab::Size) -> io::Result<Tab> {
     let started = shell::start(launch, screen.of_terminal())?;
     let mut tab = Tab::of(started.master, started.child, started.name, screen);
     tab.set_terminal(started.terminal);
+    if launch.stays {
+        tab.stay();
+    }
     Ok(tab)
 }
 
@@ -288,7 +291,7 @@ impl Terminal {
         waited.push(PollFd::optional(self.desktop.as_ref().map(Desktop::waited), sends));
         for tab in self.windows.iter().flat_map(Window::tabs) {
             let owed = if tab.owes() { libc::POLLIN | libc::POLLOUT } else { libc::POLLIN };
-            waited.push(PollFd::new(tab.waited(), owed));
+            waited.push(PollFd::optional(tab.waited(), owed));
         }
         let tabs_end = waited.len();
         waited.extend(self.clipboard.waited().map(|(pipe, events)| PollFd::new(pipe, events)));
@@ -362,15 +365,15 @@ impl Terminal {
     /// terminal open still.
     fn reap(&mut self) {
         while fd::read(&self.children, &mut [0; 64]).is_ok_and(|count| count > 0) {}
-        while let Some((child, _)) = process::reap() {
+        while let Some((child, status)) = process::reap() {
             for window in &mut self.windows {
                 let front = window.front();
                 let Some(at) = window.tabs().iter().position(|tab| tab.child() == child) else {
                     continue;
                 };
                 let tab = &mut window.tabs_mut()[at];
-                let took = tab.take(&mut self.buffer, at == front);
-                tab.end();
+                let mut took = tab.take(&mut self.buffer, at == front);
+                took.changed |= tab.end(status);
                 window.took(at, &took);
             }
         }
@@ -527,6 +530,10 @@ impl Terminal {
         };
         match keys::pressed(&press, state) {
             keys::Pressed::Does(action) => self.does(at, action),
+            // Nothing runs in it any more: the key is what it waits for.
+            keys::Pressed::Types(bytes) if !bytes.is_empty() && window.front_tab().is_over() => {
+                window.shut(window.front());
+            }
             keys::Pressed::Types(bytes) if !bytes.is_empty() => {
                 // The window server has the word before the shell has
                 // the Enter, so it is there when the shell asks.
@@ -594,7 +601,7 @@ impl Terminal {
     /// person's shell, in the folder the shell of the tab in front is
     /// in.
     fn launch_from(&mut self, at: usize) -> Launch {
-        Launch { command: None, folder: self.windows[at].front_tab().folder() }
+        Launch { folder: self.windows[at].front_tab().folder(), ..Launch::default() }
     }
 
     /// Opens a tab in the window at the place `at`.

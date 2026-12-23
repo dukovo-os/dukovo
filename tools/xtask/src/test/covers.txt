@@ -587,7 +587,7 @@ desktop-reader tools/xtask/src/test/cases/desktop-terminal.rs tools/xtask/src/te
 desktop-reader tools/xtask/src/bundles.rs userspace/programs/dkv/ userspace/programs/manifest/ userspace/programs/nukesh/ userspace/programs/systools/src/logger.rs
 desktop-reader kernel/radix/src/audio/ ports/espeak-ng/ userspace/defaults/spark/services/readerd.toml userspace/programs/audio/
 desktop-reader userspace/programs/systools/src/reader.rs userspace/programs/systools/src/elevate.rs userspace/programs/systools/src/notifyd.rs
-desktop-restart userspace/programs/desktopd/ userspace/programs/launchers/ userspace/launchers/ userspace/wallpapers/ userspace/programs/settings-file/
+desktop-restart userspace/programs/desktopd/ userspace/programs/desktop-keys/ userspace/programs/launchers/ userspace/launchers/ userspace/wallpapers/ userspace/programs/settings-file/
 desktop-restart userspace/programs/windowd/ userspace/programs/window-protocols/ userspace/programs/dukui/ userspace/programs/consoled/
 desktop-restart userspace/programs/inputd/ userspace/programs/display/ userspace/programs/input/ userspace/programs/keymap/
 desktop-restart kernel/lib/display/ kernel/radix/src/display/ kernel/lib/input/ kernel/radix/src/input/ kernel/radix/src/fs/shm/ kernel/radix/src/fs/kmsg.rs
@@ -615,7 +615,7 @@ desktop-session tools/xtask/src/test/screens.rs tools/xtask/src/screen.rs usersp
 desktop-session userspace/programs/systools/src/elevate.rs userspace/programs/systools/src/authd.rs userspace/programs/systools/src/authd/
 desktop-session userspace/programs/accounts/ userspace/programs/systools/src/signin.rs userspace/programs/systools/src/notifyd.rs
 desktop-session userspace/programs/systools/src/signals.rs userspace/programs/nukesh/ userspace/programs/screen-loan/
-desktop-start userspace/programs/desktopd/ userspace/programs/windowd/ userspace/programs/window-protocols/ userspace/programs/window-frame/ userspace/programs/dukui/
+desktop-start userspace/programs/desktopd/ userspace/programs/desktop-keys/ userspace/programs/windowd/ userspace/programs/window-protocols/ userspace/programs/window-frame/ userspace/programs/dukui/
 desktop-start userspace/programs/launchers/ userspace/launchers/ userspace/wallpapers/ userspace/programs/settings-file/ userspace/programs/terminal/ userspace/programs/supplies/
 desktop-start userspace/programs/sessiond/ userspace/programs/session-screens/ userspace/programs/screen-loan/ userspace/programs/consoled/ userspace/programs/display/
 desktop-start userspace/programs/systools/src/authd.rs userspace/programs/systools/src/authd/ kernel/lib/posix/
@@ -1232,6 +1232,7 @@ posix ports/mlibc/patches/0156-a-reopened-stream-keeps-its-descriptor.patch
 posix ports/mlibc/patches/0157-a-stream-goes-on-when-dup2-gives-it-a-pipe.patch
 posix ports/mlibc/musl/substring.hpp
 posix userspace/posix/pipe.c userspace/posix/poll.c userspace/posix/programs.h userspace/posix/run.c
+posix userspace/programs/settings/
 posix userspace/posix/seqpacket.c kernel/radix/src/fs/pipe.rs
 posix userspace/posix/users.c kernel/radix/src/user/users.rs kernel/fs/vfs/src/owners.rs
 posix userspace/posix/numbers.c kernel/radix/src/user/numbers.rs
@@ -1448,7 +1449,7 @@ session-guest userspace/programs/consoled/ userspace/programs/windowd/ userspace
 session-guest userspace/programs/systools/src/authd.rs userspace/programs/systools/src/authd/ userspace/programs/systools/src/login.rs userspace/defaults/spark/services/sessiond.toml
 session-prompts userspace/programs/systools/src/elevate.rs
 session-guest userspace/programs/accounts/ userspace/programs/systools/src/session_settings.rs userspace/programs/systools/src/account.rs userspace/programs/systools/src/account/
-session-guest userspace/programs/desktopd/ userspace/programs/launchers/ userspace/programs/settings-file/
+session-guest userspace/programs/desktopd/ userspace/programs/desktop-keys/ userspace/programs/launchers/ userspace/programs/settings-file/
 signin ports/tmux/ userspace/defaults/group userspace/defaults/passwd userspace/posix/authd.h
 signin userspace/posix/signintest.c userspace/programs/accounts/ userspace/programs/consoled/
 signin userspace/programs/systools/src/authd.rs userspace/programs/systools/src/authd/

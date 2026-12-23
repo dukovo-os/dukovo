@@ -84,6 +84,47 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
       <entry name="person" value="0" summary="as the person"/>
       <entry name="administrator" value="1"
              summary="as the administrator, which asks for a password"/>
+      <entry name="quiet" value="2"
+             summary="as the person, behind the windows, with no serial: what
+                      starts at a sign-in"/>
+    </enum>
+
+    <enum name="copy">
+      <description summary="how what a program copied last is">
+        What a program that runs as the administrator copied, and what
+        its program marked as secret with the kind
+        `x-kde-passwordManagerHint`, is hidden: the desktop is told that
+        there is one and nothing else of it.
+      </description>
+      <entry name="cleared" value="0"
+             summary="there is none: its program took it back"/>
+      <entry name="held" value="1" summary="its program holds it"/>
+      <entry name="hidden" value="2"
+             summary="its program holds it, and it is not to be kept"/>
+      <entry name="program_ended" value="3"
+             summary="its program ended, and nobody holds it"/>
+    </enum>
+
+    <enum name="copied" bitfield="true">
+      <description summary="what a copy can be read as"/>
+      <entry name="text" value="1" summary="plain text in UTF-8"/>
+      <entry name="rich" value="2" summary="text with its looks, in HTML"/>
+      <entry name="picture" value="4" summary="a picture, in PNG"/>
+      <entry name="files" value="8" summary="a list of files, as URIs"/>
+    </enum>
+
+    <enum name="pasted">
+      <description summary="what became of a paste"/>
+      <entry name="pressed" value="0"
+             summary="the window was given the press of Paste"/>
+      <entry name="elevated" value="1"
+             summary="the window is of a program that runs as the
+                      administrator: the copy was made, and the person
+                      pastes it"/>
+      <entry name="no_window" value="2"
+             summary="no window had the keyboard: the copy was made"/>
+      <entry name="refused" value="3"
+             summary="the serial was not a person's: nothing was done"/>
     </enum>
 
     <request name="destroy" type="destructor">
@@ -183,6 +224,70 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
       <arg name="words" type="string"/>
     </request>
 
+    <request name="run">
+      <description summary="start a command of the person's own">
+        Has a program started that the person typed or that a launcher of
+        their own names (launchers(5)). `command` is a memory file sealed
+        against every change that holds the folder it starts in, empty
+        for the person's home, and then the program and its arguments,
+        each ended by a zero byte: at most 256 words and 32 KiB. No shell
+        reads them. `launcher` is the ID of the person's own launcher the
+        window belongs to, or empty for none. With `terminal` 1 it runs
+        in a terminal that stays once it ended. The answer is `launched`
+        or `not_launched` with the same token. Nothing is started without
+        a person's serial, or while the session is locked. The one
+        exception is `how` quiet, which starts only what the person's
+        launcher `launcher` itself says: the command, its folder and
+        whether it has a terminal have to be those of its file.
+      </description>
+      <arg name="token" type="uint"/>
+      <arg name="command" type="fd"/>
+      <arg name="launcher" type="string"/>
+      <arg name="terminal" type="uint"/>
+      <arg name="how" type="uint" enum="how"/>
+      <arg name="serial" type="uint"/>
+    </request>
+
+    <request name="read_copy">
+      <description summary="read what a program copied">
+        Has the program of the copy `copy` write it into `pipe` as the
+        one kind `kind`. The pipe is closed with nothing written unless
+        that copy is still the last one and `held`, has that kind, and the
+        session is not locked. How much comes and how long it takes is
+        the program's doing.
+      </description>
+      <arg name="copy" type="uint"/>
+      <arg name="kind" type="uint" enum="copied"/>
+      <arg name="pipe" type="fd"/>
+    </request>
+
+    <request name="offer_copy">
+      <description summary="hold a copy">
+        Makes `source`, which the desktop made and gave its kinds, what
+        the person copied last. With `copy` the number of the copy whose
+        program ended it takes that one's place, for no serial, as long
+        as nothing was copied since. With `copy` 0 it is what the person
+        chose, and takes their serial. In any other case the source is
+        canceled. The desktop is told of none of its own that it offers
+        so.
+      </description>
+      <arg name="source" type="object" interface="wl_data_source"/>
+      <arg name="copy" type="uint"/>
+      <arg name="serial" type="uint"/>
+    </request>
+
+    <request name="paste">
+      <description summary="paste a copy into the person's window">
+        Makes `source` what the person copied last, as `offer_copy` does
+        for their serial, and gives the window they work in one press of
+        the Paste key, once the panel that has the keyboard gave it back.
+        A window of a program that runs as the administrator is never
+        given it. The answer is `pasted`.
+      </description>
+      <arg name="source" type="object" interface="wl_data_source"/>
+      <arg name="serial" type="uint"/>
+    </request>
+
     <event name="ping">
       <description summary="ask whether the desktop runs">
         The desktop answers with `pong` at once. One that has not
@@ -215,6 +320,39 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
       </description>
       <arg name="token" type="uint"/>
       <arg name="words" type="string"/>
+    </event>
+
+    <event name="copy">
+      <description summary="what a program copied last">
+        Sent once the global is bound, unless nothing was copied, and at
+        each change, but not while the session is locked: how it is then
+        is said once it is not.
+        `copy` is the copy's number, from 1, `app` the ID of its app's
+        launcher or empty, and `kinds` what of it can be read. A `hidden`
+        copy has none of the three, and one that is `cleared` neither. The
+        bytes are read with `read_copy`.
+      </description>
+      <arg name="state" type="uint" enum="copy"/>
+      <arg name="copy" type="uint"/>
+      <arg name="app" type="string"/>
+      <arg name="kinds" type="uint" enum="copied"/>
+    </event>
+
+    <event name="pasted">
+      <description summary="the answer to paste"/>
+      <arg name="outcome" type="uint" enum="pasted"/>
+    </event>
+
+    <event name="caret">
+      <description summary="where the person types">
+        Sent before the key `clipboard`: the place of the text cursor on
+        the key's screen, in the window the person works in. All four are
+        0 when the window does not say where it is.
+      </description>
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
+      <arg name="width" type="uint"/>
+      <arg name="height" type="uint"/>
     </event>
   </interface>
 
@@ -361,6 +499,32 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
         Says that the next commit is drawn for the event of the serial.
       </description>
       <arg name="serial" type="uint"/>
+    </request>
+
+    <request name="set_blur">
+      <description summary="say how much of the glass's blur there is">
+        How far what lies behind a surface of glass is blurred, in
+        thousandths of what the look has: 1000, which a surface has until
+        it says otherwise, down to 0, with which it shows as it is. More
+        is the error `bad_value`.
+      </description>
+      <arg name="permille" type="uint"/>
+    </request>
+
+    <request name="set_auto_hide">
+      <description summary="slide away until it is needed">
+        With 1, a surface that lies along one edge slides off the screen
+        there while nobody needs it, and back. It comes when the pointer
+        rests in the two rows or columns at the edge for a tenth of a
+        second with no button held, and when it is given the keyboard. It
+        stays while it, a popup of it, or a surface of `top` on its
+        screen has the pointer or the keyboard, and while one of `top`
+        that asked for `dismissed` shows. It does not come while a window
+        fills the screen. A way takes 150 milliseconds, and none where the
+        person has motion off. It reserves nothing, whatever `set_reserve`
+        says, and while it is away it is `suspended`.
+      </description>
+      <arg name="hide" type="uint"/>
     </request>
 
     <event name="configure">
@@ -594,6 +758,12 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
              summary="the keyboard to the notification area: Super+B"/>
       <entry name="leave" value="6"
              summary="Alt+F4 while no window has the keyboard"/>
+      <entry name="run" value="7" summary="the Run box: Super+R"/>
+      <entry name="own" value="8"
+             summary="one of the person's own, by its place in their list,
+                      from 1: keys.own in windowd.json(5)"/>
+      <entry name="settings" value="9" summary="Settings: Super+I"/>
+      <entry name="clipboard" value="10" summary="the copies: Super+V"/>
     </enum>
 
     <request name="destroy" type="destructor">

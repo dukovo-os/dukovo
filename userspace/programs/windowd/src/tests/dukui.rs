@@ -226,7 +226,7 @@ fn with_window() -> (World, App, WindowId) {
 
 /// What the app selects: `text`, in the kinds a test program reads.
 fn selected(text: &str) -> Offer {
-    let kind = |mime: &str| Content { mime: mime.to_owned(), bytes: text.as_bytes().to_vec() };
+    let kind = |mime: &str| Content { mime: mime.to_owned(), bytes: text.as_bytes().into() };
     Offer { contents: KINDS.map(kind).to_vec(), sensitive: false }
 }
 
@@ -369,6 +369,11 @@ fn a_key_is_told_as_the_layout_reads_it_with_its_text_and_the_modifiers_held() {
     let shortcut = keys.iter().find(|key| key.pressed && key.code == 30).unwrap();
     assert_eq!((&shortcut.key, shortcut.text.as_deref()), (&Key::Character("a".into()), None));
     assert!(shortcut.modifiers.control);
+    // The Paste key, which the desktop presses for a copy the person picks.
+    world.tap(135);
+    let keys = keys_until_release(&mut world, &app, 135);
+    let paste = keys.iter().find(|key| key.pressed).unwrap();
+    assert!(paste.pastes() && paste.code == 135, "{paste:?}");
 }
 
 #[test]

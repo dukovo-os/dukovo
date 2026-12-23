@@ -1,0 +1,2 @@
+{"name": "Backup photos", "summary": "Copies them", "command": ["./b.sh", "a b"],
+                "folder": "/users/ana", "icon": "backup", "keywords": ["pictures"], "terminal": true}

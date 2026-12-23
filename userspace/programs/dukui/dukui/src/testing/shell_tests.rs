@@ -20,8 +20,8 @@ use crate::layout::{Length, Point, Rect, Size};
 use crate::menu::item;
 use crate::render::Painter;
 use crate::shell::{
-    self, Backdrop, Layer, Panel, PanelKeyboard, PanelPlace, ScreenId, ShellEvent, ShellKey,
-    ShellKeyKind, ShellList, ShellRequest, ShellWindow, edge,
+    self, Backdrop, Layer, Panel, PanelKeyboard, PanelManner, PanelPlace, ScreenId, ShellEvent,
+    ShellKey, ShellKeyKind, ShellList, ShellRequest, ShellWindow, edge,
 };
 use crate::style::{Color, Scheme};
 use crate::widget::{
@@ -385,6 +385,30 @@ fn a_panel_lies_where_its_view_says() {
     assert_eq!(app.panel_area(), at(0.0, 710.0, 1280.0, 90.0));
 }
 
+#[test]
+fn a_panel_is_blurred_behind_and_hides_as_its_view_says() {
+    struct Glass(PanelManner);
+
+    impl Component for Glass {
+        type Command = BarCommand;
+
+        fn view(&self) -> Element<BarCommand> {
+            button(BarCommand::Taller).panel_manner(self.0)
+        }
+
+        fn run(&mut self, _command: BarCommand, _cx: &mut Cx<Glass>) {
+            self.0 = PanelManner { blur: 400, hides: true };
+        }
+    }
+    let shown = |screen: &shell::Screen| {
+        Window::new(Glass(PanelManner::default())).panel(bar_on(screen.id))
+    };
+    let mut app = TestApp::new(App::new("org.dukovo.test").shell(shown));
+    assert_eq!(app.panel().1, PanelManner { blur: shell::BLUR_WHOLE, hides: false });
+    app.click(Role::Button, "Taller");
+    assert_eq!(app.panel().1, PanelManner { blur: 400, hides: true });
+}
+
 /// A desktop with a notice on each screen that leaves its height to its view.
 fn noticing() -> TestApp {
     let place = PanelPlace {
@@ -412,6 +436,29 @@ fn a_panel_that_leaves_its_height_is_as_high_as_its_view() {
     app.set_text_size(200);
     let large = app.panel_area().size;
     assert!(large.width == 300.0 && large.height > 1.9 * lines, "{large:?}");
+}
+
+#[test]
+fn a_menu_open_over_a_panel_leaves_it_as_high_as_its_view() {
+    struct Row;
+
+    impl Component for Row {
+        type Command = BarCommand;
+
+        fn view(&self) -> Element<BarCommand> {
+            button(BarCommand::Taller).context_menu(context_menu![item(BarCommand::Quiet)])
+        }
+
+        fn run(&mut self, _command: BarCommand, _cx: &mut Cx<Row>) {}
+    }
+    let place = PanelPlace { size: (300, 0), edges: edge::BOTTOM, margin: [0; 4], reserve: 0 };
+    let shown =
+        move |screen: &shell::Screen| Window::new(Row).panel(Panel { place, ..bar_on(screen.id) });
+    let mut app = TestApp::new(App::new("org.dukovo.desktop").shell(shown));
+    let area = app.panel_area();
+    app.right_click(Role::Button, "Taller");
+    app.expect(Role::MenuItem, "Quiet");
+    assert_eq!(app.panel_area(), area);
 }
 
 #[test]

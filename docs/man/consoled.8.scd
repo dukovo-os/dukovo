@@ -537,8 +537,8 @@ first (*RECALL*), so that an unlocked desktop is never one key away while
 menu as before.
 
 *sessiond* has the screens as any borrower does, on the connection it
-asked for them on (*LENDING THE SCREENS*), and on it consoled takes three
-more lines from it, and from the graphical borrower only:
+asked for them on (*LENDING THE SCREENS*), and on it consoled takes these
+lines more, from the graphical borrower only:
 
 *show*
 	Shows the graphical console, as the key of console _n_ does.
@@ -549,6 +549,10 @@ more lines from it, and from the graphical borrower only:
 	Runs *poweroff*(8) or *reboot*(8) as consoled's own menu does.
 	*sessiond* checks the policy and the administrator's password
 	first (*session.toml*(5), *power-at-sign-in*); consoled does not.
+
+*reader on*, *reader off*
+	Starts or stops *readerd*(8), as the person at the screen turned the
+	screen reader on or off. sessiond has checked that they are.
 
 When *sessiond* ends, its loan's hang-up tells consoled, which takes the
 screens back from whatever stands over them. If the person was at the
@@ -752,6 +756,9 @@ _/system/live/authd/socket_
 
 _/system/live/readerd/socket_
 	readerd's socket, which consoled tells what to say.
+
+_/system/live/readerd/asked_
+	What consoled makes for *reader on*, which has readerd run.
 
 _/system/live/consoled/braille_
 	The socket a braille display's BRLTTY reads the consoles on.

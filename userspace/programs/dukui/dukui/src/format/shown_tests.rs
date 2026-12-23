@@ -9,8 +9,8 @@
 use std::time::Duration;
 
 use super::{
-    DateStyle, NameStyle, PersonName, Width, bytes, date, list, month_year, number, percent,
-    person_name, relative, time, weekday,
+    DateStyle, NameStyle, PersonName, Width, bytes, date, in_words, list, month_day, month_year,
+    number, percent, person_name, relative, time, time_with_seconds, weekday,
 };
 use crate::Text;
 use crate::i18n::{self, Catalog, Translations};
@@ -266,6 +266,20 @@ fn a_weekday_is_written_in_full_or_shortened() {
     assert_eq!(LANGUAGES.map(short), ["Wed", "Mi", "mer.", "الأربعاء", "ब\u{941}ध", "水"]);
     assert_eq!(shown("en-US", &weekday(Weekday::Sunday, Width::Long)), "Sunday");
     assert_eq!(shown("en-US", &weekday(Weekday::Monday, Width::Long)), "Monday");
+}
+
+#[test]
+fn a_month_and_day_are_written_short_in_the_languages_order() {
+    let shown = in_each(&month_day(day()));
+    assert_eq!([&shown[0], &shown[1], &shown[5]], ["Dec 9", "9. Dez.", "12月9日"]);
+}
+
+#[test]
+fn a_time_has_its_seconds_where_they_are_asked_for() {
+    set_hour_cycle_for_test(HourCycle::H23);
+    let at = time_with_seconds(Time::new(15, 30).with_second(7));
+    assert_eq!(shown("en-US", &at), "15:30:07");
+    assert_eq!(in_words(&at), "15:30:07");
 }
 
 #[test]

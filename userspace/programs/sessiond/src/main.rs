@@ -65,6 +65,7 @@ use ::display::screen_link::{
 };
 use accounts::request::{self, Answer, Prompted, Request};
 use accounts::screens::{Ended, KeptScreen, ScreenEvent, ScreenRefusal, Tile};
+use launchers::run::Command;
 use radix_abi::process::LoginKind;
 use screen_loan::Borrowed;
 use session_screens::backdrop::Backdrop;
@@ -132,6 +133,8 @@ const WRONG_PASSWORD: &str = "That password is not right.";
 
 /// What a request that needs consoled answers while it is away.
 const CONSOLED_AWAY: &str = "consoled is not reachable now";
+/// No command came with a `run` line.
+const NO_COMMAND: Result<Command, &str> = Err("The command could not be read.");
 const NOT_ADMINISTRATOR: &str = "That account is not an administrator's.";
 const BUSY: &str = "Another sign-in is being checked. Try again in a moment.";
 /// Made at sessiond's first start since the boot, in its live folder.
@@ -273,6 +276,8 @@ struct Sessiond {
     screens: Listening,
     settings: Settings,
     aids: access::Aids,
+    /// The screen reader's service, which consoled starts and stops.
+    voice: access::Voice,
     letters: Box<dyn Letters>,
     pointer: window_pointers::Picture,
     /// The controls on the screen with the panel, as last drawn, and the
@@ -303,6 +308,9 @@ struct Sessiond {
     prompts: Prompts,
     /// The wait of the prompt about to show for its app's name.
     naming: Naming,
+    /// The command that came with the `run` line being acted on, or why
+    /// there is none.
+    command: Result<Command, &'static str>,
     /// The sessions told that a prompt waits for them, whose window
     /// servers show the banner of `secure-key = "required"`.
     told_waiting: BTreeSet<Number>,
@@ -379,6 +387,7 @@ impl Sessiond {
             screens,
             settings,
             aids: [false; 5],
+            voice: access::Voice::default(),
             letters,
             pointer,
             controls: Vec::new(),
@@ -394,6 +403,7 @@ impl Sessiond {
             going: None,
             prompts: Prompts::default(),
             naming: Naming::default(),
+            command: NO_COMMAND,
             told_waiting: BTreeSet::new(),
             backdrop: None,
             confirmed: BTreeMap::new(),
@@ -688,6 +698,15 @@ impl Sessiond {
                         Err(why) => self.app_started(number, serial, Err(why.to_owned())),
                     }
                 }
+                Do::Run { number, serial, terminal, administrator } => {
+                    match std::mem::replace(&mut self.command, NO_COMMAND) {
+                        Ok(command) => {
+                            let request = launch::run(number, command, terminal, administrator);
+                            self.authd.ask(request, &[], For::App(number, serial), now);
+                        }
+                        Err(why) => self.app_started(number, serial, Err(why.to_owned())),
+                    }
+                }
                 Do::AiService(number) => {
                     let request = Request::ScreenAiService { number };
                     self.authd.ask(request, &[], For::AiService(number), now);
@@ -919,8 +938,16 @@ impl Sessiond {
 
     /// What consoled told.
     fn heard_consoled(&mut self, now: u64) {
+        let spoke = self.borrowed.readers().speech;
         for told in self.borrowed.hear(now) {
             match told {
+                // readerd began to listen, as for the switch of these
+                // screens: the person hears where they are.
+                Told::Reader(readers) if readers.speech && !spoke => {
+                    if self.aids[Aid::ScreenReader.index()] && self.sessions.shows_own() {
+                        self.speak_page();
+                    }
+                }
                 Told::Console(console) if self.sessions.shows_own() && !self.sessions.raised() => {
                     self.leave_for(console, now);
                 }
@@ -1325,6 +1352,20 @@ impl Sessiond {
                 refused("only root and the person in front may ask that")
             }
             Asking::Brightness(change) => self.brightness(change, now),
+            Asking::Reader(_)
+                if !peer.is_root() && (own.is_none() || own != self.sessions.front()) =>
+            {
+                refused("only root and the person in front may ask that")
+            }
+            Asking::Reader(change) => {
+                if let Some(on) = change {
+                    eprintln!("sessiond: the screen reader is turned {}", on_or_off(on));
+                    self.turn(Aid::ScreenReader, on, true);
+                }
+                // One that runs for the whole computer reads here too.
+                let runs = self.aids[Aid::ScreenReader.index()] || self.borrowed.readers().speech;
+                Answer::Done(on_or_off(change.unwrap_or(runs)).to_owned())
+            }
             Asking::List
             | Asking::End(_)
             | Asking::Start { .. }
@@ -1514,6 +1555,12 @@ impl Sessiond {
                 says => {
                     if matches!(says, Says::Up { .. }) {
                         self.tell_battery(number, now);
+                    }
+                    if matches!(says, Says::Run { .. }) {
+                        // Taken whether or not it is to run, so that the next
+                        // such line has its own.
+                        let link = self.links.get_mut(&number);
+                        self.command = link.map_or(NO_COMMAND, Link::take_command);
                     }
                     self.going = self.going.and_then(|going| going.heard(number, &says, now));
                     match self.sessions.said(number, says, now) {
@@ -2164,8 +2211,16 @@ impl Sessiond {
         }
         match aid {
             Aid::StickyKeys => self.devices.set_sticky_keys(on),
-            Aid::ScreenReader if !on => self.borrowed.say(Speech::Stop),
-            Aid::ScreenReader => self.speak_page(),
+            // What is said while readerd starts is lost: the page is said
+            // when consoled tells that it listens.
+            Aid::ScreenReader => {
+                self.voice.ask(on);
+                if !on {
+                    self.borrowed.say(Speech::Stop);
+                } else if self.sessions.shows_own() {
+                    self.speak_page();
+                }
+            }
             Aid::Magnifier | Aid::HighContrast | Aid::LargerText => {}
         }
         self.dirty = true;
@@ -2248,8 +2303,9 @@ impl Sessiond {
         if let Some(backlight) = &mut self.backlight {
             backlight.save_if_due(Path::new(brightness::STATE), now);
         }
-        let Sessiond { borrowed, display, devices, .. } = self;
+        let Sessiond { borrowed, display, devices, voice, .. } = self;
         borrowed.stand_again(now, || display.lendable());
+        voice.settle(|ask| borrowed.tell(ask));
         devices.tick(now, display.waited_on());
         let minute = unix_seconds().div_euclid(60);
         if minute != self.minute && self.sessions.shows_own() {
@@ -2712,6 +2768,11 @@ fn again_words(until: u64, now: i64) -> String {
         },
         None => "A manager can give you more time.".to_owned(),
     }
+}
+
+/// The word for a switch that is `on`, or not.
+fn on_or_off(on: bool) -> &'static str {
+    if on { "on" } else { "off" }
 }
 
 /// The time now, in Unix seconds.

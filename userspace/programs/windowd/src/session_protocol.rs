@@ -195,6 +195,8 @@ pub struct Sessions {
     numbered: u32,
     /// What sessiond is to be told, oldest first.
     says: Vec<Says>,
+    /// The files that go with the `run` lines of those, by their numbers.
+    commands: Vec<(u32, OwnedFd)>,
     /// When a real key or button press last reached each program that
     /// had one, on the monotonic clock.
     typed: Vec<(ClientId, u64)>,
@@ -228,6 +230,7 @@ impl Sessions {
             asking: None,
             numbered: 0,
             says: Vec::new(),
+            commands: Vec::new(),
             typed: Vec::new(),
             canceled: Vec::new(),
         }
@@ -325,14 +328,31 @@ impl Sessions {
     pub fn launch(&mut self, start: &Start) -> u32 {
         let how = match start.how {
             How::Administrator => Launches::Administrator,
-            How::Person if start.terminal => Launches::InTerminal,
-            How::Person if start.by_person => Launches::InFront,
-            How::Person => Launches::Behind,
+            How::Person | How::Quiet if start.terminal => Launches::InTerminal,
+            How::Person | How::Quiet if start.by_person => Launches::InFront,
+            How::Person | How::Quiet => Launches::Behind,
         };
         let serial = self.next_number();
         let (launcher, task) = (start.launcher.clone(), start.task.clone());
         self.says.push(Says::Launch { serial, launcher, task, how });
         serial
+    }
+
+    /// Has the command of the person's own that the sealed file `command`
+    /// holds started as `start` says. Returns the number sessiond answers
+    /// with.
+    pub fn run(&mut self, start: &Start, command: OwnedFd) -> u32 {
+        let serial = self.next_number();
+        let administrator = start.how == How::Administrator;
+        self.says.push(Says::Run { serial, terminal: start.terminal, administrator });
+        self.commands.push((serial, command));
+        serial
+    }
+
+    /// The file that goes with the `run` line numbered `serial`.
+    pub fn take_command(&mut self, serial: u32) -> Option<OwnedFd> {
+        let at = self.commands.iter().position(|(of, _)| *of == serial)?;
+        Some(self.commands.swap_remove(at).1)
     }
 
     /// Asks what the account's managers allow AI clients, or, with its

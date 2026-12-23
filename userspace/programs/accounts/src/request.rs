@@ -1021,6 +1021,28 @@ pub enum Request {
         /// Whether it runs as the administrator, through elevate(8).
         administrator: bool,
     },
+    /// The person in screen session `number` chose a command of their own on
+    /// the desktop (launchers(5)): authd starts it as them, in no shell.
+    /// Answered `ok PROCESS`, or `ok PROCESS terminal` where the process is
+    /// the system's terminal. sessiond's to ask.
+    ScreenRun {
+        /// The session.
+        number: u64,
+        /// Whether its window opens in front.
+        shown: bool,
+        /// Whether it runs in the system's terminal, whose window stays once
+        /// it ended.
+        terminal: bool,
+        /// Whether it runs as the administrator, through elevate(8) in the
+        /// terminal.
+        administrator: bool,
+        /// The folder it starts in: a whole path, or empty for the person's
+        /// home.
+        folder: String,
+        /// The program, a path or a name to find on the person's `PATH`, and
+        /// its arguments.
+        words: Vec<String>,
+    },
     /// The window server of screen session `number` starts actionsd(8), the
     /// service that answers AI clients for the session's person, and asks
     /// for what it needs: `ok`, with two descriptors, the folder in which
@@ -2426,6 +2448,23 @@ impl Request {
                 fields.extend(task.as_ref().map(String::as_bytes));
                 fields
             }
+            Request::ScreenRun {
+                number: session,
+                shown,
+                terminal,
+                administrator,
+                folder,
+                words,
+            } => {
+                number = session.to_string();
+                let opens: &[u8] = if *shown { b"shown" } else { b"quiet" };
+                let place: &[u8] = if *terminal { b"terminal" } else { b"window" };
+                let whose: &[u8] = if *administrator { b"administrator" } else { b"person" };
+                let mut fields = vec![b"screen-run", number.as_bytes(), opens, place, whose];
+                fields.push(folder.as_bytes());
+                fields.extend(words.iter().map(String::as_bytes));
+                fields
+            }
             Request::ScreenUnlock { number: session, password } => {
                 number = session.to_string();
                 vec![b"screen-unlock", number.as_bytes(), password]
@@ -3002,6 +3041,22 @@ impl Request {
                     administrator: whose == b"administrator",
                 })
             }
+            [
+                b"screen-run",
+                number,
+                opens @ (b"shown" | b"quiet"),
+                place @ (b"terminal" | b"window"),
+                whose @ (b"person" | b"administrator"),
+                folder,
+                ref words @ ..,
+            ] => Ok(Request::ScreenRun {
+                number: text(number)?.parse().map_err(|_| malformed())?,
+                shown: opens == b"shown",
+                terminal: place == b"terminal",
+                administrator: whose == b"administrator",
+                folder: text(folder)?,
+                words: words.iter().map(|word| text(word)).collect::<Result<_, _>>()?,
+            }),
             [b"screen-unlock", number, password] => Ok(Request::ScreenUnlock {
                 number: text(number)?.parse().map_err(|_| malformed())?,
                 password: password.to_vec(),
@@ -3177,6 +3232,7 @@ impl Request {
             | Request::ScreenTerminal { .. }
             | Request::ScreenApp { .. }
             | Request::ScreenProgram { .. }
+            | Request::ScreenRun { .. }
             | Request::ScreenAiService { .. }
             | Request::RunApp { .. }
             | Request::RunData { .. }
@@ -3411,6 +3467,14 @@ impl std::fmt::Debug for Request {
                 f,
                 "ScreenProgram {{ number: {number}, name: {name:?}, task: {task:?}, \
                  administrator: {administrator} }}"
+            ),
+            // The arguments may hold a secret, so only their number shows.
+            Request::ScreenRun { number, shown, terminal, administrator, folder, words } => write!(
+                f,
+                "ScreenRun {{ number: {number}, shown: {shown}, terminal: {terminal}, \
+                 administrator: {administrator}, folder: {folder:?}, program: {:?}, words: {} }}",
+                words.first(),
+                words.len()
             ),
             Request::AppDesktop => f.write_str("AppDesktop"),
             Request::AppAgain => f.write_str("AppAgain"),

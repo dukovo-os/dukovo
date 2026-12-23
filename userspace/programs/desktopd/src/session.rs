@@ -91,7 +91,7 @@ impl Ask {
             Action::Sleep => Some(Ask::Sleep),
             Action::Restart => Some(Ask::Restart),
             Action::ShutDown => Some(Ask::ShutDown),
-            Action::DarkTheme => None,
+            Action::DarkTheme | Action::Run => None,
         }
     }
 }

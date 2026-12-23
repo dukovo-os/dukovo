@@ -16,6 +16,7 @@
 //! are the desktop's own, and [`launch`] has apps started. What a person
 //! has to have asked for is held to that by [`serials`]. Whose a window is
 //! comes from [`belongs`], and [`cleared`] is the desk that is cleared.
+//! [`copies`] is what the person copied, which desktopd keeps.
 //!
 //! **When desktopd is gone or hangs,** windowd goes on: it keeps the
 //! pictures, forgets the panels, and does itself what it can for the
@@ -43,6 +44,7 @@ use crate::starts::MINUTE_NS;
 
 pub mod belongs;
 mod cleared;
+pub mod copies;
 pub mod keys;
 pub mod launch;
 mod serials;
@@ -136,10 +138,15 @@ pub struct Desktopd {
     pub keys: keys::Taken,
     /// The apps it asked to have started.
     pub launches: launch::Launches,
+    /// The folder of the person's own launchers where it is not below the
+    /// home folder that the environment names, for a test.
+    pub own_launchers: Option<std::path::PathBuf>,
     /// What windows are told apart by.
     pub owners: belongs::Owners,
     /// What clearing the desk minimized, until it is put back.
     cleared: Option<cleared::Cleared>,
+    /// What it is told of the copies.
+    pub copies: copies::Copies,
 }
 
 /// Sends the event `opcode` of `object` with `args`. An object whose
@@ -171,8 +178,10 @@ impl Desktopd {
             windows: windows::Told::default(),
             keys: keys::Taken::default(),
             launches: launch::Launches::default(),
+            own_launchers: None,
             owners: belongs::Owners::default(),
             cleared: None,
+            copies: copies::Copies::default(),
         }
     }
 
@@ -272,6 +281,7 @@ impl Desktopd {
         // What the desktopd of before was told is not what this one was.
         self.unbound();
         self.windows = windows::Told::default();
+        self.copies = copies::Copies::default();
         self.object = Some(object);
         self.program = Some(program);
         // It reads its files first, and is asked in a while.
@@ -406,6 +416,21 @@ impl ObjectData<Shell> for Offer {
                 let asked = launch::Asked { token, launcher: &launcher, task: &task, how, serial };
                 launch::ask(shell, asked).map(|()| None)
             }
+            (manager::RUN, Some(Argument::Uint(token))) => {
+                let (
+                    Some(Argument::Fd(command)),
+                    Some(Argument::Str(Some(launcher))),
+                    Some(Argument::Uint(terminal)),
+                    Some(Argument::Uint(how)),
+                    Some(Argument::Uint(serial)),
+                ) = (args.next(), args.next(), args.next(), args.next(), args.next())
+                else {
+                    return None;
+                };
+                let (launcher, terminal) = (&launcher, terminal != 0);
+                let asked = launch::AskedRun { token, command, launcher, terminal, how, serial };
+                launch::ask_run(shell, &asked).map(|()| None)
+            }
             (manager::PONG, Some(Argument::Uint(serial))) => {
                 if shell.desktopd.object.as_ref() == Some(&sender) {
                     shell.desktopd.answered(serial);
@@ -417,6 +442,29 @@ impl ObjectData<Shell> for Offer {
                     shell.reader.did(words);
                     None
                 })
+            }
+            (manager::READ_COPY, Some(Argument::Uint(copy))) => {
+                let (Some(Argument::Uint(kind)), Some(Argument::Fd(pipe))) =
+                    (args.next(), args.next())
+                else {
+                    return None;
+                };
+                shell.read_copy(&sender, copy, kind, &pipe);
+                Ok(None)
+            }
+            (manager::OFFER_COPY, Some(Argument::Object(source))) => {
+                let (Some(Argument::Uint(instead)), Some(Argument::Uint(serial))) =
+                    (args.next(), args.next())
+                else {
+                    return None;
+                };
+                shell.offer_copy(handle, &sender, source, (instead, serial));
+                Ok(None)
+            }
+            (manager::PASTE, Some(Argument::Object(source))) => {
+                let Some(Argument::Uint(serial)) = args.next() else { return None };
+                shell.paste_copy(handle, &sender, source, serial);
+                Ok(None)
             }
             // `destroy` is told of in `destroyed`.
             _ => Ok(None),

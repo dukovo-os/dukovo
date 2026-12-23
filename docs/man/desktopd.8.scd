@@ -44,7 +44,8 @@ _connection_
 Of *windowd*(1): surfaces for its panels; the list of the windows and the
 desktop's own keys; to show, minimize or close a window, and to clear the
 desk; to start a launcher by its ID, with a task, a new window or as the
-administrator (ADR 1203); and to show a picture behind the windows.
+administrator (ADR 1203); to run a command of the person's own, given in a
+sealed memory file; and to show a picture behind the windows.
 
 Of *sessiond*(8), on _/system/live/sessiond/socket_, one line each:
 *lock*, *switch*, *sign-out*, *sleep*, *restart* or *shut-down*. It waits
@@ -58,6 +59,41 @@ and to remove an app of the person's own. An app that is everyone's is
 removed by running *bundle remove* through *elevate*(8), which keeps each
 person's settings and data.
 
+# THE RUN BOX
+
+*Super+R*, *Run...* in the menu of the Super button and _run_ typed in the
+Super menu open a box for one command. It is split into words as
+*nukesh*(1) splits it, with quotes and backslashes, and nothing in it is
+expanded: a line with *|*, *>*, *$* or like, which only a shell can do, is
+refused in words. What only prints, which is every command of the system
+that opens no window by a launcher, runs in a terminal that stays
+(*terminal*(1)).
+
+Under the field are the last 20 commands, and with something typed those
+that go on from it, the apps with a word that starts so, the programs on
+the _PATH_ and the folders and programs of a path.
+
+*Enter*
+	Start what is chosen, or what is typed. A name that is no program but
+	that of an app opens the app.
+
+*Shift+Enter*
+	In a terminal that stays.
+
+*Ctrl+Shift+Enter*
+	As the administrator, for an administrator.
+
+*Up*, *Down*
+	Choose one of what is offered.
+
+*Tab*
+	Complete what is typed; with nothing to complete, go to the buttons.
+
+The box closes once the command started. A command that is not there is
+said in the box, which stays. *Add to Super menu* makes a launcher of the
+command (*launchers*(5), *YOUR OWN*) and pins it there. A command typed with
+a space before it is not kept.
+
 # WHAT IT READS AND WRITES
 
 It reads:
@@ -67,6 +103,19 @@ _/system/settings/desktop.json_, _~/.config/desktop.json_
 
 _/system/resources/launchers/_
 	The system's launchers and their icons (*launchers*(5)).
+
+_/system/resources/settings/search.json_
+	The pages of *settings*(1), which the Super menu's search finds. Read
+	once at the start; without it the search finds no page, which the
+	system log says.
+
+_~/.local/share/launchers/_
+	The launchers of the person's own (*launchers*(5)), followed while it
+	runs.
+
+The folders of _PATH_
+	The names of the programs in them, at most 8192, each time the Run box
+	opens; and the folder of a path that is being typed there.
 
 _/system/resources/wallpapers/_
 	The system's pictures, and any picture of the person's that the
@@ -102,6 +151,27 @@ _~/.local/state/desktopd/usage.json_
 	search (ADR 1204). At most 2048 apps and 200 texts of 64
 	characters, for the person alone. A file that cannot be read is set
 	aside as _usage.json.bad_.
+
+_~/.local/state/desktopd/run.json_
+	The last 20 commands started from the Run box, as they were typed and
+	with when, for the person alone. *Remove from this list* and *Clear the
+	list* in the menu of one take them out.
+
+_~/.local/share/launchers/_
+	A launcher that the person makes in the Run box, or removes.
+
+_~/.local/state/desktopd/session.json_
+	The apps that have windows, at most 32, and whether you signed out,
+	for *Open my apps again* (*desktop*(1)).
+
+_~/.local/state/desktopd/startup.json_
+	How long each startup app took to show its first window, in
+	milliseconds.
+
+_$XDG_RUNTIME_DIR/desktopd-session_
+	The number of the window server's process. A desktopd that finds its
+	window server's there was started again within a session, and starts
+	nothing.
 
 _~/.local/state/desktopd/first-time_
 	That the first notice has shown.

@@ -1,0 +1,119 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! What holds every page to the table, the settings files, the words, the
+//! manual and the list for the desktop's search.
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::Path;
+
+use settings_file::desktop::Whose;
+use settings_file::{windows, with};
+
+use super::*;
+use crate::key::Held;
+use crate::search;
+
+/// Whether `key` takes `value`: laid over the settings, it is there.
+fn takes(key: Key, value: &Value) -> bool {
+    if let Key::Windows(name) = key {
+        return windows::takes(name).is_some_and(|takes| takes.takes(value));
+    }
+    let (group, name) = key.path();
+    let text = with(None, group.as_slice(), name, value).unwrap();
+    let mut held = Held::default();
+    held.lay(key.file(), &text, Whose::Person);
+    held.value(key) == *value
+}
+
+#[test]
+fn every_key_of_a_page_is_one_of_its_file_s() {
+    for page in PAGES {
+        for key in page.keys().iter().chain(page.pins) {
+            assert!(key.exists(), "{}: {key:?}", page.id);
+        }
+    }
+}
+
+#[test]
+fn no_key_is_on_two_pages() {
+    let mut seen = BTreeSet::new();
+    for page in PAGES {
+        for key in page.keys().iter().chain(page.pins) {
+            // People look for the look's keys on Accessibility too, which
+            // has them besides the page that is their home.
+            let also = page.id == "accessibility" && seen.contains(key);
+            assert!(seen.insert(*key) || also, "{}: {key:?} is on another page or twice", page.id);
+        }
+    }
+}
+
+#[test]
+fn every_answer_of_a_row_is_one_that_its_key_takes() {
+    for page in PAGES {
+        for row in (page.rows)() {
+            assert!(row.is_whole(), "{}: a slider without its values", page.id);
+            for (key, answer) in row.answers() {
+                assert!(takes(key, &answer), "{}: {key:?} is not {answer}", page.id);
+            }
+        }
+    }
+}
+
+#[test]
+fn every_page_has_an_id_a_title_and_words() {
+    let mut ids = BTreeSet::new();
+    for page in PAGES {
+        let plain = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-';
+        assert!(!page.id.is_empty() && page.id.bytes().all(plain), "{:?}", page.id);
+        assert!(ids.insert(page.id), "{} is there twice", page.id);
+        for text in [(page.title)(), (page.words)()] {
+            assert!(!text.in_english().trim().is_empty(), "{}", page.id);
+        }
+        for row in (page.rows)().iter().filter(|row| !row.keys().is_empty()) {
+            assert!(row.title().is_some(), "{}: a row that no search can show", page.id);
+        }
+    }
+}
+
+#[test]
+fn the_pages_are_in_the_order_of_the_tree() {
+    let place = |page: &Page| Group::ALL.iter().position(|group| *group == page.group);
+    assert!(PAGES.iter().map(place).is_sorted());
+}
+
+#[test]
+fn a_search_finds_every_page_by_its_title_and_a_row_by_its_words() {
+    for page in PAGES {
+        let title = (page.title)().in_english();
+        assert_eq!(search::found(&title)[0].page, page.id, "{title}");
+    }
+    let found = search::found("date show");
+    assert_eq!((found[0].page, found[0].row), ("taskbar", Some("taskbar.date")));
+    assert!(search::found("  ").is_empty() && search::found("no such thing").is_empty());
+}
+
+/// The file `name` of the repository.
+fn text_of(name: &str) -> String {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(name);
+    fs::read_to_string(&path).unwrap_or_else(|why| panic!("{}: {why}", path.display()))
+}
+
+#[test]
+fn the_list_for_the_desktop_s_search_is_what_the_program_prints() {
+    let list = text_of("search.json");
+    assert!(list == search::list(), "write `settings --search-list` to search.json");
+}
+
+#[test]
+fn the_manual_lists_every_page() {
+    let manual = text_of("../../../docs/man/settings.1.scd");
+    let pages = manual.split("# PAGES").nth(1).and_then(|rest| rest.split("\n# ").next());
+    let listed: Vec<&str> = pages
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| line.strip_prefix('*')?.strip_suffix('*'))
+        .collect();
+    assert_eq!(listed, PAGES.iter().map(|page| page.id).collect::<Vec<_>>());
+}

@@ -11,11 +11,13 @@ pub struct Containers {
     tab: Side,
     path: Vec<u32>,
     open: bool,
+    /// The page that the pane of groups has chosen.
+    place: Side,
 }
 
 impl Default for Containers {
     fn default() -> Containers {
-        Containers { tab: Side::First, path: vec![1], open: false }
+        Containers { tab: Side::First, path: vec![1], open: false, place: Side::First }
     }
 }
 
@@ -29,6 +31,8 @@ pub enum ContainersCommand {
     Crumbs(Vec<Folder>),
     /// Shows or hides the details.
     Open(bool),
+    /// Goes to a page of the pane of groups.
+    Place(Side),
     /// Shows an unavailable disclosure.
     LockedOpen(bool),
     /// Shows unavailable tabs.
@@ -96,6 +100,24 @@ impl Component for Containers {
                 .height(Length::Fixed(100.0)),
             ),
             shown(
+                t!("caption-groups"),
+                nav_pane_within(
+                    120.0,
+                    &self.place,
+                    ContainersCommand::Place,
+                    [nav_group(
+                        "preferences-system",
+                        t!("containers-form"),
+                        [
+                            nav_item("folder", t!("side-first"), Side::First),
+                            nav_item("folder", t!("side-second"), Side::Second),
+                        ],
+                    )],
+                )
+                .width(Length::Fixed(210.0))
+                .height(Length::Fixed(120.0)),
+            ),
+            shown(
                 t!("caption-split"),
                 split![
                     text(t!("side-first")).min_width(100.0),
@@ -150,6 +172,7 @@ impl Component for Containers {
             ContainersCommand::Tab(tab) => self.tab = tab,
             ContainersCommand::Path(path) => self.path = path,
             ContainersCommand::Open(open) => self.open = open,
+            ContainersCommand::Place(place) => self.place = place,
             ContainersCommand::Crumbs(_)
             | ContainersCommand::LockedOpen(_)
             | ContainersCommand::LockedTab(_)

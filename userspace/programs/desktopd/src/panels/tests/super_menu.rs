@@ -296,3 +296,80 @@ fn the_persons_own_picture_shows_by_their_name() {
     stage.app.snapshot("super-menu-portrait");
     fs::remove_dir_all(picture.parent().unwrap()).unwrap();
 }
+
+/// Run is on, which is off as built, and the person is hidden.
+const PLACED: &str = r#"{"super_menu": {"show_person": false,
+    "places": {"added": ["run"]}}}"#;
+
+#[test]
+fn the_places_column_has_what_the_person_chose() {
+    pictures("super-menu-places", || Stage::with(PLACED), Stage::menu);
+}
+
+#[test]
+fn a_place_can_be_taken_out_and_the_menu_stays() {
+    let mut stage = opened();
+    stage.app.right_click(Role::ListItem, "Help");
+    stage.app.click(Role::MenuItem, "Remove from Super menu");
+    assert_eq!(stage.settings()["super_menu"]["places"]["hidden"], serde_json::json!(["help"]));
+    stage.app.expect_none(Role::ListItem, "Help");
+    stage.app.expect(Role::ListItem, "Settings");
+}
+
+#[test]
+fn a_place_dragged_onto_another_takes_its_place() {
+    let mut stage = opened();
+    stage.app.drag((Role::ListItem, "Help"), (Role::ListItem, "Settings"));
+    let order = stage.settings()["super_menu"]["places"]["order"].clone();
+    assert_eq!(order, serde_json::json!(["help", "settings", "run"]));
+}
+
+#[test]
+fn a_search_finds_a_page_of_settings_and_a_press_opens_it() {
+    pictures(
+        "search-settings",
+        || Stage::with(PINNED),
+        |stage| {
+            stage.menu();
+            stage.app.type_text("taskbar");
+        },
+    );
+    let mut stage = opened();
+    stage.app.type_text("taskbar");
+    stage.asked();
+    stage.app.press("Enter");
+    let asked = stage.asked();
+    assert!(
+        matches!(
+            &asked[..],
+            [ShellRequest::Launch { launcher, task, .. }]
+                if launcher == "settings" && task.as_deref() == Some("taskbar")
+        ),
+        "{asked:?}"
+    );
+}
+
+/// The list that "Edit this menu" makes of the menu of the taskbar.
+fn edit_taskbar_menu(stage: &mut Stage) {
+    stage.app.set_screen(0, 760, 1280, 760);
+    stage.app.right_click(Role::Image, "Connected by cable, 192.168.1.20");
+    stage.app.click(Role::MenuItem, "Edit this menu");
+    stage.app.settle();
+    stage.app.window(1);
+}
+
+#[test]
+fn edit_this_menu_lists_every_line_and_a_box_takes_one_out() {
+    pictures("edit-menu", || Stage::new(&[]), edit_taskbar_menu);
+    let mut stage = Stage::new(&[]);
+    edit_taskbar_menu(&mut stage);
+    stage.app.click(Role::CheckBox, "Show the desktop");
+    let hidden = stage.settings()["menus"]["hidden"].clone();
+    assert_eq!(hidden, serde_json::json!({ "taskbar": ["desktop"] }));
+    assert_eq!(stage.app.find(Role::CheckBox, "Show the desktop").description(), "hidden");
+    stage.app.click(Role::Button, "Put back");
+    assert_eq!(stage.settings()["menus"]["hidden"], serde_json::json!({}));
+    assert_eq!(stage.app.find(Role::CheckBox, "Show the desktop").description(), "shown");
+    stage.app.press("Enter");
+    assert_eq!(stage.open(), 1);
+}

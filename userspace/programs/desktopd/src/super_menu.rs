@@ -13,11 +13,11 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use dukui::{Text, t};
-use settings_file::desktop::SuperMenu as Settings;
+use settings_file::desktop::{SYSTEM_PLACES, SuperMenu as Settings};
 use window_protocols::shell::How;
 
 use crate::apps::Apps;
-use crate::search::{Hit, Results, Target};
+use crate::search::{Action, Hit, Results, Target};
 use crate::session::Ask;
 use crate::text::Language;
 use crate::usage::Usage;
@@ -106,27 +106,51 @@ pub struct Person {
     pub picture: Option<PathBuf>,
 }
 
-/// A place of the left column.
+/// A place of the left column. A folder is not one yet, as nothing opens
+/// it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Place {
+    /// Settings.
+    Settings,
     /// The manual.
     Help,
+    /// The Run box.
+    Run,
 }
 
 impl Place {
+    /// The place that `super_menu.places` names `word`.
+    fn of(word: &str) -> Option<Place> {
+        [Place::Settings, Place::Help, Place::Run].into_iter().find(|place| place.word() == word)
+    }
+
+    /// The word for it in `super_menu.places`.
+    #[must_use]
+    pub fn word(self) -> &'static str {
+        match self {
+            Place::Settings => "settings",
+            Place::Help => "help",
+            Place::Run => "run",
+        }
+    }
+
     /// What it is called.
     #[must_use]
     pub fn name(self) -> Text {
         match self {
+            Place::Settings => t!("settings"),
             Place::Help => t!("help"),
+            Place::Run => t!("run"),
         }
     }
 
-    /// The launcher that opens it.
+    /// The launcher that opens it, for one that a launcher opens.
     #[must_use]
-    pub fn launcher(self) -> &'static str {
+    pub fn launcher(self) -> Option<&'static str> {
         match self {
-            Place::Help => "help",
+            Place::Settings => Some("settings"),
+            Place::Help => Some("help"),
+            Place::Run => None,
         }
     }
 }
@@ -156,8 +180,8 @@ pub struct Section {
 /// What the menu shows.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Model {
-    /// The person.
-    pub person: Person,
+    /// The person, unless their name and picture are hidden.
+    pub person: Option<Person>,
     /// The places that something can open.
     pub places: Vec<Place>,
     /// "Pinned", unless the person hides it.
@@ -232,10 +256,13 @@ pub fn model(inputs: &Inputs<'_>) -> Model {
     }
     let list_only = !settings.show_pinned && !settings.show_recent;
     Model {
-        person: person.clone(),
-        places: [Place::Help]
-            .into_iter()
-            .filter(|place| apps.get(place.launcher()).is_some())
+        person: settings.show_person.then(|| person.clone()),
+        places: settings
+            .places
+            .shown(&SYSTEM_PLACES)
+            .iter()
+            .filter_map(|word| Place::of(word))
+            .filter(|place| place.launcher().is_none_or(|id| apps.get(id).is_some()))
             .collect(),
         pinned: settings.show_pinned.then_some(pinned),
         recent: settings.show_recent.then_some(recent),
@@ -261,6 +288,8 @@ pub enum Heading {
     Apps,
     /// Open windows.
     Windows,
+    /// Pages of Settings.
+    Settings,
     /// What the session does.
     Actions,
 }
@@ -273,6 +302,7 @@ impl Heading {
             Heading::Best => t!("best-match"),
             Heading::Apps => t!("apps"),
             Heading::Windows => t!("open-windows"),
+            Heading::Settings => t!("settings"),
             Heading::Actions => t!("actions"),
         }
     }
@@ -284,6 +314,7 @@ impl Heading {
             Heading::Best => t!("best-match-heading"),
             Heading::Apps => t!("apps-heading"),
             Heading::Windows => t!("open-windows-heading"),
+            Heading::Settings => t!("settings-heading"),
             Heading::Actions => t!("actions-heading"),
         }
     }
@@ -307,12 +338,14 @@ pub enum Group {
     Apps,
     /// Open windows.
     Windows,
+    /// Pages of Settings.
+    Settings,
     /// What the session does.
     Actions,
 }
 
 impl Group {
-    const ALL: [Group; 3] = [Group::Apps, Group::Windows, Group::Actions];
+    const ALL: [Group; 4] = [Group::Apps, Group::Windows, Group::Settings, Group::Actions];
 
     /// The group `hit` is in; a sum is in none.
     fn of(hit: &Hit) -> Option<Group> {
@@ -320,6 +353,7 @@ impl Group {
             Target::App(_) | Target::Task { .. } => Some(Group::Apps),
             Target::Window(_) => Some(Group::Windows),
             Target::Action(_) => Some(Group::Actions),
+            Target::Setting(_) => Some(Group::Settings),
             Target::Sum(_) => None,
         }
     }
@@ -330,6 +364,7 @@ impl Group {
         match self {
             Group::Apps => t!("apps"),
             Group::Windows => t!("windows"),
+            Group::Settings => t!("settings"),
             Group::Actions => t!("actions"),
         }
     }
@@ -343,6 +378,7 @@ fn result_rows(results: &Results, only: Option<Group>) -> Vec<Row> {
         (Some(Heading::Best), results.best.as_slice()),
         (Some(Heading::Apps), results.apps.as_slice()),
         (Some(Heading::Windows), results.windows.as_slice()),
+        (Some(Heading::Settings), results.settings.as_slice()),
         (Some(Heading::Actions), results.actions.as_slice()),
     ];
     let shown = |hit: &&Hit| only.is_none() || Group::of(hit) == only;
@@ -475,6 +511,10 @@ pub enum Outcome {
     Act(usize),
     /// Turn the dark theme on or off.
     DarkTheme,
+    /// Open the Run box.
+    Run,
+    /// Open this page of Settings.
+    Settings(String),
     /// Copy a sum's result.
     Copy(String),
     /// Ask the session.
@@ -556,8 +596,9 @@ impl Menu {
     /// The groups that have results, if there is more than one.
     #[must_use]
     pub fn groups(&self) -> Vec<Group> {
-        let Results { best, apps, windows, actions, .. } = &self.found;
-        let hits: Vec<&Hit> = best.iter().chain(apps).chain(windows).chain(actions).collect();
+        let Results { best, apps, windows, actions, settings, .. } = &self.found;
+        let listed = apps.iter().chain(windows).chain(settings).chain(actions);
+        let hits: Vec<&Hit> = best.iter().chain(listed).collect();
         let has = |group: &Group| hits.iter().any(|hit| Group::of(hit) == Some(*group));
         let groups: Vec<Group> = Group::ALL.into_iter().filter(has).collect();
         if groups.len() > 1 { groups } else { Vec::new() }
@@ -639,12 +680,13 @@ impl Menu {
         let places = self.model.places.iter().map(|&place| Item::Place(place));
         let power = self.model.power.map(|_| [Item::Power, Item::PowerMenu]);
         let leave = [Item::Lock].into_iter().chain(power.into_iter().flatten()).collect();
-        let mut rows = vec![vec![Item::Name]];
-        if self.size.narrow {
-            rows[0].extend(places);
+        let name = self.model.person.as_ref().map(|_| Item::Name);
+        let mut rows: Vec<Vec<Item>> = if self.size.narrow {
+            vec![name.into_iter().chain(places).collect()]
         } else {
-            rows.extend(places.map(|place| vec![place]));
-        }
+            name.into_iter().chain(places).map(|item| vec![item]).collect()
+        };
+        rows.retain(|row| !row.is_empty());
         rows.push(leave);
         rows
     }
@@ -787,7 +829,9 @@ impl Menu {
             Item::Name => return Outcome::AccountMenu,
             Item::Act(at) => return Outcome::Act(*at),
             Item::Group(group) => self.show_only(*group),
-            Item::Place(place) => return open(place.launcher(), None, key),
+            Item::Place(place) => {
+                return place.launcher().map_or(Outcome::Run, |app| open(app, None, key));
+            }
             Item::Lock => return Outcome::Session(Ask::Lock),
             Item::Power => return self.model.power.map_or(Outcome::Moved, Outcome::Session),
             Item::PowerMenu => return Outcome::PowerMenu,
@@ -951,7 +995,9 @@ fn hit(hit: &Hit, key: Key) -> Outcome {
         Target::Task { app, task } => open(app, Some(task), key),
         Target::Window(window) => Outcome::Show(*window),
         Target::Sum(value) => Outcome::Copy(value.clone()),
-        // The one action that is not the session's is the dark theme.
+        Target::Setting(page) => Outcome::Settings(page.clone()),
+        Target::Action(Action::Run) => Outcome::Run,
+        // The one action more that is not the session's is the dark theme.
         Target::Action(action) => Ask::of(*action).map_or(Outcome::DarkTheme, Outcome::Session),
     }
 }

@@ -10,13 +10,19 @@
 //! once. What windowd would tell of the session, the windows and the keys, a
 //! test pushes ([`Headless::tell_desktop`]); what the app asks for is kept
 //! ([`Headless::take_asked`]) and nothing comes of it, so a test answers as
-//! it likes. What only the person may ask for is refused as on windowd when
+//! it likes. Only what it reads of a copy comes to it, from what the test
+//! gave ([`Headless::set_copied`]). What only the person may ask for is refused as on windowd when
 //! the app does not say that it is asked for them, and when what they last
 //! did was asked something for already.
 
+use std::os::fd::OwnedFd;
+use std::sync::Arc;
+
 use super::{Headless, refused};
+use crate::clipboard::serve;
 use crate::shell::{
-    Panel, PanelKeyboard, PanelPlace, Screen, ScreenId, ShellEvent, ShellRequest, check_place, edge,
+    Panel, PanelKeyboard, PanelManner, PanelPlace, Screen, ScreenId, ShellEvent, ShellRequest,
+    check_place, edge,
 };
 use crate::{
     Area, Event, PlatformError, PointerEvent, PointerKind, Role, Size, WindowId, WindowState,
@@ -42,9 +48,21 @@ pub(super) struct Desk {
     asked: Vec<(ShellRequest, bool)>,
     /// What the last that the person did was asked for.
     bought: Option<Bought>,
+    /// What the last copy is written as, by the bits of
+    /// [`copied`](crate::shell::copied).
+    copied: Vec<(u32, Arc<[u8]>)>,
 }
 
 impl Desk {
+    /// Writes what the last copy is as `kind` into `pipe`, or nothing, and
+    /// closes it.
+    fn write_copy(&self, kind: u32, pipe: &OwnedFd) -> Result<(), PlatformError> {
+        let bytes = self.copied.iter().find(|(of, _)| *of == kind);
+        let bytes = bytes.map_or_else(Arc::default, |(_, bytes)| Arc::clone(bytes));
+        serve(pipe.try_clone()?, bytes)?;
+        Ok(())
+    }
+
     /// Refuses a second request of one act of the person's, as windowd
     /// does.
     fn buy(&mut self, request: &ShellRequest) -> Result<(), PlatformError> {
@@ -112,6 +130,14 @@ impl Headless {
     /// Tells the app `event`, as the window server tells the desktop.
     pub fn tell_desktop(&mut self, event: ShellEvent) {
         self.push(Event::Shell(event));
+    }
+
+    /// Has the last copy be written as each of `parts` when the app reads
+    /// it, by the bits of [`copied`](crate::shell::copied).
+    pub fn set_copied(&mut self, parts: Vec<(u32, Arc<[u8]>)>) {
+        if let Some(desk) = &mut self.desk {
+            desk.copied = parts;
+        }
     }
 
     /// Notes that the app is told `event`.
@@ -211,7 +237,32 @@ impl Headless {
         Ok(())
     }
 
-    /// Keeps `request`, which is for the person if `by_person`.
+    /// Has the panel `window` be as `manner` says.
+    pub(super) fn manner_is(
+        &mut self,
+        window: WindowId,
+        manner: PanelManner,
+    ) -> Result<(), PlatformError> {
+        let screenless = self.windows.get_mut(&window).ok_or(PlatformError::NoWindow(window))?;
+        if !matches!(screenless.role, Role::Panel(_)) {
+            return Err(PlatformError::Lacks("a panel's manner for a window"));
+        }
+        screenless.manner = manner;
+        Ok(())
+    }
+
+    /// Where the panel `window` was last told to lie, and how it is.
+    #[must_use]
+    pub fn panel(&self, window: WindowId) -> Option<(PanelPlace, PanelManner)> {
+        let screenless = self.windows.get(&window)?;
+        match &screenless.role {
+            Role::Panel(panel) => Some((panel.place, screenless.manner)),
+            _ => None,
+        }
+    }
+
+    /// Keeps `request`, which is for the person if `by_person`. The read of a
+    /// copy is answered instead: a pipe that was kept would never end.
     pub(super) fn asked(
         &mut self,
         request: &ShellRequest,
@@ -220,6 +271,9 @@ impl Headless {
         let desk = self.desk.as_mut().ok_or(PlatformError::Lacks("dukovo_shell_manager_v1"))?;
         request.check(by_person)?;
         desk.buy(request)?;
+        if let ShellRequest::ReadCopy { kind, into, .. } = request {
+            return desk.write_copy(*kind, into);
+        }
         desk.asked.push((request.clone(), by_person));
         Ok(())
     }

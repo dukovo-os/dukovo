@@ -513,6 +513,11 @@ impl WindowHost {
         let Some(view) = self.view.clone() else { return false };
         let reachable = self.reachable(app, &view);
         let Some(begun) = self.keys.pending.take() else {
+            // The Paste key is every key that pastes, whatever the person
+            // bound to that.
+            let paste = Standard::Paste.id();
+            let pasting =
+                if key.pastes() { self.keys.keymap.style_keys(paste) } else { Vec::new() };
             // The nearest command the key runs, or whose sequence it
             // begins, has it.
             let nearest = reachable.into_iter().find_map(|found| {
@@ -520,6 +525,7 @@ impl WindowHost {
                     .keys
                     .iter()
                     .find_map(|sequence| match sequence.as_slice() {
+                        _ if pasting.contains(sequence) => Some(Ok(())),
                         [only] if keymap::matches(only, key) => Some(Ok(())),
                         [first, _] if keymap::matches(first, key) => Some(Err(*first)),
                         _ => None,

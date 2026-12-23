@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use launchers::{Launcher, Task};
 
 use super::*;
+use crate::settings_pages::Page;
 
 const NOW: u64 = 1_800_000_000;
 
@@ -103,9 +104,10 @@ fn index(apps: &[Launcher]) -> Index {
             program: "/system/commands/log".into(),
             arguments: Vec::new(),
             task_arguments: std::collections::BTreeMap::new(),
+            pages: Vec::new(),
         })
         .collect();
-    Index::new(&Apps::join(apps, &system, &language), &language)
+    Index::new(&Apps::join(apps, &system, &[], &language), &language)
 }
 
 fn made_up() -> Index {
@@ -132,6 +134,7 @@ fn key(target: &Target) -> String {
         Target::Window(id) => format!("window:{id}"),
         Target::Action(action) => action.id().into(),
         Target::Sum(value) => format!("={value}"),
+        Target::Setting(page) => format!("setting:{page}"),
     }
 }
 
@@ -342,4 +345,49 @@ fn a_letter_over_500_launchers_costs_little() {
     println!("the slowest letter over 500 launchers: {slowest:?}");
     let most = if cfg!(debug_assertions) { 10 } else { 1 };
     assert!(slowest < Duration::from_millis(most), "{slowest:?}");
+}
+
+fn pages(of: &[(&str, &str, &str)]) -> Vec<Page> {
+    let page = |&(id, title, words): &(&str, &str, &str)| Page {
+        id: id.into(),
+        title: title.into(),
+        group: "Personalize".into(),
+        words: words.split_whitespace().map(str::to_owned).collect(),
+    };
+    of.iter().map(page).collect()
+}
+
+#[test]
+fn a_page_of_settings_is_found_by_its_title_and_its_words_in_its_own_group() {
+    let listed = pages(&[("taskbar", "Taskbar", "size edge"), ("colors", "Colors", "theme")]);
+    let index = index(&[]).with_pages(&listed);
+    let search = |query: &str| index.search(query, &[], &usage("pages"), NOW, '.');
+    let target = |results: Results| results.best.map(|hit| hit.target);
+    assert_eq!(target(search("task")), Some(Target::Setting("taskbar".into())));
+    assert_eq!(target(search("edge")), Some(Target::Setting("taskbar".into())));
+    // Words that happen to stand in a row are no initials.
+    assert_eq!(search("se").best.filter(|hit| matches!(hit.target, Target::Setting(_))), None);
+}
+
+#[test]
+fn a_page_ranks_below_an_app_that_matches_as_well() {
+    let apps = [launcher(("a/x", "Zed colors", ""))];
+    let index = index(&apps).with_pages(&pages(&[("colors", "Colors", "")]));
+    let mut used = usage("pages-rank");
+    let results = index.search("colors", &[], &used, NOW, '.');
+    assert_eq!(results.best.unwrap().target, Target::App("a/x".into()));
+    assert_eq!(results.settings[0].target, Target::Setting("colors".into()));
+    // Not even the use of the page lifts it over the app.
+    used.opened("setting:colors", "colors", NOW);
+    let results = index.search("colors", &[], &used, NOW, '.');
+    assert_eq!(results.best.unwrap().target, Target::App("a/x".into()));
+}
+
+#[test]
+fn a_page_that_matches_better_than_every_app_is_the_best() {
+    let apps = [launcher(("a/x", "Subdisplayer", ""))];
+    let index = index(&apps).with_pages(&pages(&[("display", "Display", "")]));
+    let results = index.search("display", &[], &usage("pages-best"), NOW, '.');
+    assert_eq!(results.best.unwrap().target, Target::Setting("display".into()));
+    assert!(results.settings.is_empty());
 }

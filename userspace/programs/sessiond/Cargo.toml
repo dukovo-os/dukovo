@@ -17,6 +17,9 @@ aids = { path = "../aids" }
 display = { path = "../display" }
 input = { path = "../input" }
 keymap = { path = "../keymap" }
+# The person's own command as the window server gives it, in a sealed memory
+# file (launchers(5)).
+launchers = { path = "../launchers" }
 libc = "0.2.191"
 radix-abi = { path = "../../../kernel/abi" }
 screen-loan = { path = "../screen-loan" }

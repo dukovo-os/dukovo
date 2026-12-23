@@ -23,8 +23,9 @@ neither has is as built. Neither file has to be there. What a file holds
 while the desktop runs holds from the moment it is written (*CHANGING THE
 SETTINGS*).
 
-Each is one JSON object of fifteen groups, and in the person's own file a
-command (*AT SIGN-IN*). It is JSON alone, which has no comments:
+Each is one JSON object of sixteen groups, in the person's own file with a
+command (*AT SIGN-IN*) and in the system's with a list of what it *fixed*
+(*KEYS THE SYSTEM FIXES*). It is JSON alone, which has no comments:
 
 ```
 {
@@ -51,6 +52,7 @@ command (*AT SIGN-IN*). It is JSON alone, which has no comments:
   },
   "pointer": {
     "speed": 0,
+    "main_button": "left",
     "double_click_ms": 500,
     "set": "dukovo",
     "size": 32,
@@ -153,6 +155,18 @@ by key (ADR 0725).
 *screens.*_key_*.use*
 	*false* leaves the screen dark, with no desktop on it. If that
 	leaves no screen at all, the desktop shows on every one.
+
+A change of a screen's *mode*, *use* or *turn* that a file comes to hold
+while the desktop runs is tried: a card on every screen asks whether to
+keep it, and after 15 seconds without *Keep them* the screens go back.
+*Put them back* and *Esc* do that at once. What goes back is *screens* and
+*layouts*, on the screens and in the person's file, and no other key. A
+further change while the card shows starts the 15 seconds again, and what
+goes back is what was before the first. A change of a *scale*, of
+*layouts* or of the main screen is not tried, nor is what the files hold
+when the desktop starts. *Ctrl+Alt+Shift+R* puts the screens back as they
+were before the last change of *screens* or *layouts* at any time in the
+session.
 
 *layouts* is a list of layouts, each for one set of screens: an object
 whose *screens* has, for each screen by one of its keys, the column
@@ -356,6 +370,14 @@ the formats follow at once.
 	How fast the pointer moves, from -1 to 1: every motion of a mouse is
 	2 to this power times as far as built, so half as far at -1 and
 	twice as far at 1. 0 as built. A fraction is allowed, as 0.5.
+
+*pointer.main_button*
+	Which button of a mouse is the main one, that chooses and drags:
+	*"left"* or *"right"*, for a mouse in the left hand. With *"right"*
+	the two are exchanged for the desktop and for every program. The
+	buttons and the taps of a touchpad, and the buttons of a pointing
+	stick, stay as they are. A button that is held is let go as the one
+	it was pressed as. *"left"* as built.
 
 *pointer.double_click_ms*
 	The longest time between two presses that are a double click, in
@@ -706,6 +728,116 @@ A value that is not a string, or that is not a key a shortcut can be
 (one chord with Ctrl, Alt or Super), is said as a mistake (*MISTAKES*)
 and the command is asked of the person again.
 
+# THE DESKTOP'S KEYS
+
+Other keys for what the desktop does, and keys of the person's own
+(*desktop*(1), *KEYS*; ADR 1213). They are not in the example above, as
+nothing is changed as built:
+
+```
+{
+  "keys": {
+    "changed": {"clear": "Super+E", "notices_close": ""},
+    "own": [
+      {"keys": "Super+F2", "launcher": "terminal"},
+      {"keys": "Print", "launcher": "org.example.notes/main", "task": "new"}
+    ]
+  }
+}
+```
+
+Keys are written as a global shortcut's are (*dukovo-global-shortcuts*(7)):
+*Ctrl*, *Alt*, *Shift* and *Super*, then a letter, a digit or the name of a
+key, with *+* between them. They have Ctrl, Alt or Super among them, or are
+*Print*, a function key or a media key, so that no key that types is lost.
+
+*keys.changed*
+	An object from the ID of what a key does to the keys that do it
+	instead, or to *""* for none. The IDs are those of the table below.
+	The keys it had before are then a program's. A row of nine keys, as
+	*app* has, is changed by its first, that of the digit 1. *super_menu*
+	can only be turned off. The keys that a person gets out of trouble
+	with cannot be changed: *secure*, *console*, *magnify_off* and
+	*screens_back*.
+
+*keys.own*
+	A list of at most 64 keys that open an app: *keys*, the ID of a
+	*launcher* (*launchers*(5)), and the ID of one of its tasks, *task*,
+	if it is to start that. *desktopd*(8) starts it, as a button of the
+	taskbar does. While that does not run the keys do nothing.
+
+The IDs, with the keys as built; *desktop*(1) says what each does:
+
+```
+switch            Alt+Tab
+switch_back       Alt+Shift+Tab
+close             Alt+F4
+window_menu       Alt+Space
+snap_left         Super+Left
+snap_right        Super+Right
+snap_up           Super+Up
+snap_down         Super+Down
+screen_before     Super+Shift+Left
+screen_after      Super+Shift+Right
+clear             Super+D
+desktop_new       Super+Ctrl+D
+desktop_close     Super+Ctrl+F4
+desktop_before    Super+Ctrl+Left
+desktop_after     Super+Ctrl+Right
+carry_before      Super+Ctrl+Shift+Left
+carry_after       Super+Ctrl+Shift+Right
+super_menu        Super
+search            Super+S
+orb_menu          Super+X
+run               Super+R
+settings          Super+I
+clipboard         Super+V
+app               Super+1 to Super+9
+new_window        Super+Shift+1 to Super+Shift+9
+taskbar           Super+T
+area              Super+B
+notices           Super+N
+notices_close     Super+Shift+N
+card              Super+A
+terminal          Ctrl+Alt+T
+lock              Super+L
+sleep             Sleep
+end               Ctrl+Alt+Backspace
+secure            Ctrl+Alt+Delete
+console           Ctrl+Alt+F1 to Ctrl+Alt+F12
+magnify           Super++
+magnify_less      Super+-
+magnify_off       Super+Escape
+screens_back      Ctrl+Alt+Shift+R
+lens              Super+Ctrl+M
+colors            Super+Ctrl+C
+larger            Ctrl+Alt++
+smaller           Ctrl+Alt+-
+mouse_keys        Alt+Shift+NumLock
+touchpad          Touchpad or Super+Ctrl+F24
+brighter          BrightnessUp
+darker            BrightnessDown
+brightness_next   BrightnessCycle
+darkest           BrightnessZero
+```
+
+If two are to have the same keys, the first has them: the keys that cannot be
+changed before all others, then the order below, then *keys.own* in its order.
+The other has none, which is said as a mistake. An app's global shortcut cannot
+have keys that are the desktop's by these two settings, and can have those that
+a change freed.
+
+# KEYS THE SYSTEM FIXES
+
+*fixed*
+	A list of keys that the person's file does not change, for a machine
+	whose administrator decides them, as *["look.theme", "screens"]*. A
+	group's name fixes every key of the group. It counts in the system's
+	file alone. Such a key in the person's file is said and passed over.
+	What a key or a menu of the desktop's turns on for a fixed key holds
+	until the person signs out and is not kept. *at_sign_in* cannot be
+	fixed: it is the person's file's alone.
+
 # AT SIGN-IN
 
 *at_sign_in*
@@ -758,6 +890,8 @@ desktop: /users/ada/.config/windowd.json: `pointer.speed` is 3, not a number fro
 desktop: /users/ada/.config/windowd.json: `screens.virtio0/1.scale` is 1.1, not a number from 1 to 4 in quarters
 desktop: /users/ada/.config/windowd.json: `look.theme` is "dusk", not "dark", "light" or "high-contrast"
 desktop: /users/ada/.config/windowd.json: `look.frame` is "ice", not "basic" or "glass"
+desktop: /users/ada/.config/windowd.json: `look.size` is fixed in /system/settings/windowd.json, and stays as it is there
+desktop: /users/ada/.config/windowd.json: `keys.changed.lock` is "Super+D", which `clear` has
 ```
 
 What is wrong in a theme's file is said the same way, by the file and

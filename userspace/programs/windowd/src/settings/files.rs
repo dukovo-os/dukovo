@@ -12,12 +12,31 @@
 
 use std::collections::BTreeSet;
 use std::os::fd::BorrowedFd;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
+use serde_json::Value;
 use settings_file::region::{self, Formats};
-use settings_file::{Change, Watched, change, read};
+use settings_file::windows::fixes;
+use settings_file::{Change, Watched, change, read, with, without};
 
 use super::{Choice, SYSTEM, Settings, SignIn, with_app, with_choice};
+
+/// What the person's own file holds of the screens: `screens` and
+/// `layouts`, each if it has it. What a trial of a change puts back.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct OwnScreens {
+    screens: Option<Value>,
+    layouts: Option<Value>,
+}
+
+impl OwnScreens {
+    fn of(file: Option<&Path>) -> OwnScreens {
+        let text = file.and_then(|file| read(file).ok().flatten());
+        let root: Option<Value> = text.and_then(|text| serde_json::from_str(&text).ok());
+        let has = |name| root.as_ref().and_then(|root| root.get(name)).cloned();
+        OwnScreens { screens: has("screens"), layouts: has("layouts") }
+    }
+}
 
 /// The settings files, and what they were last found to hold.
 #[derive(Debug)]
@@ -32,6 +51,10 @@ pub struct Files {
     /// What was wrong when the settings were last laid, which is said
     /// once and not at every change of another key.
     wrong: BTreeSet<String>,
+    /// The keys and the groups that the system's file alone sets.
+    fixed: BTreeSet<String>,
+    /// The screens of the person's file, as it was last read or written.
+    own_screens: OwnScreens,
 }
 
 impl Files {
@@ -47,7 +70,9 @@ impl Files {
     fn at(system: PathBuf, personal: Option<PathBuf>, localtime: PathBuf, zones: PathBuf) -> Files {
         let watched =
             Watched::new([&*system].into_iter().chain(personal.as_deref()), [&*localtime]);
-        Files { system, personal, localtime, zones, watched, wrong: BTreeSet::new() }
+        let (wrong, fixed) = (BTreeSet::new(), BTreeSet::new());
+        let own_screens = OwnScreens::default();
+        Files { system, personal, localtime, zones, watched, wrong, fixed, own_screens }
     }
 
     /// The descriptor to wait on until it can be read, for a change of the
@@ -91,8 +116,9 @@ impl Files {
     ) -> (Settings, Vec<String>) {
         // What is written from here on is a change again.
         self.watched.look();
-        let files = [Some(&*self.system), self.personal.as_deref()];
-        let (mut settings, mut wrong) = Settings::read(files.into_iter().flatten());
+        let (mut settings, mut wrong) = Settings::read(&self.system, self.personal.as_deref());
+        self.fixed.clone_from(&settings.fixed);
+        self.own_screens = OwnScreens::of(self.personal.as_deref());
         wrong.extend(self.watched.trouble().map(|why| format!("not watched for changes: {why}")));
         if let Some(sign_in) = sign_in {
             let own = self.personal.as_deref().and_then(|file| read(file).ok().flatten());
@@ -123,6 +149,9 @@ impl Files {
     ///
     /// Why the file was not written, for the person to read.
     pub fn keep_app(&mut self, app: &str, lets: bool) -> Result<(), String> {
+        for list in ["title_bars.full", "title_bars.shared"] {
+            self.is_the_persons(list)?;
+        }
         self.keep(|before| with_app(before, app, lets))
     }
 
@@ -132,7 +161,43 @@ impl Files {
     ///
     /// As [`Files::keep_app`].
     pub fn keep_choice(&mut self, choice: &Choice) -> Result<(), String> {
+        self.is_the_persons(&choice.name())?;
         self.keep(|before| with_choice(before, choice))
+    }
+
+    /// What the person's file held of the screens when it was last read or
+    /// written.
+    pub fn own_screens(&self) -> OwnScreens {
+        self.own_screens.clone()
+    }
+
+    /// Has `screens` and `layouts` of the person's file be as `own` has
+    /// them, and everything else of the file stay as it is.
+    ///
+    /// # Errors
+    ///
+    /// Why the file was not written, for the person to read.
+    pub fn put_screens_back(&mut self, own: &OwnScreens) -> Result<(), String> {
+        self.keep(|before| {
+            let mut text = before.map(str::to_owned);
+            for (name, value) in [("screens", &own.screens), ("layouts", &own.layouts)] {
+                text = match (value, text) {
+                    (Some(value), text) => Some(with(text.as_deref(), &[], name, value)?),
+                    (None, Some(text)) => Some(without(&text, &[], name)?),
+                    (None, None) => None,
+                };
+            }
+            Ok(text.unwrap_or_else(|| "{}".to_owned()))
+        })
+    }
+
+    /// Whether the person's file may set `key`: one that the system's
+    /// fixes would be passed over there.
+    fn is_the_persons(&self, key: &str) -> Result<(), String> {
+        if fixes(&self.fixed, key) {
+            return Err(format!("{} fixes `{key}`", self.system.display()));
+        }
+        Ok(())
     }
 
     /// Has the person's file be what `edit` makes of its text. The desktop
@@ -146,6 +211,7 @@ impl Files {
         if let Some(made) = made {
             self.watched.wrote(file, &made);
         }
+        self.own_screens = OwnScreens::of(Some(file));
         Ok(())
     }
 }
@@ -250,6 +316,47 @@ mod tests {
         assert_eq!(refused, format!("{}: not a JSON object", place.own().display()));
         let nobody = Files::new(None).keep_app("a.b", true);
         assert_eq!(nobody, Err("HOME is not set".to_owned()));
+    }
+
+    #[test]
+    fn putting_the_screens_back_writes_the_two_sections_of_them_and_no_other() {
+        let place = Place::new("back");
+        let mut files = place.files();
+        fs::create_dir(place.0.join("home/.config")).unwrap();
+        let before = r#"{"pointer": {"speed": 0.5}, "screens": {"a": {"turn": 90}}}"#;
+        fs::write(place.own(), before).unwrap();
+        files.read(None, &plain);
+        let own = files.own_screens();
+        let after = r#"{"pointer": {"speed": 1}, "screens": {"a": {"turn": 180}},
+            "layouts": [{"screens": {"a": [0, 0]}}]}"#;
+        fs::write(place.own(), after).unwrap();
+        files.put_screens_back(&own).unwrap();
+        let written: Value =
+            serde_json::from_str(&fs::read_to_string(place.own()).unwrap()).unwrap();
+        let want = serde_json::json!({"pointer": {"speed": 1}, "screens": {"a": {"turn": 90}}});
+        assert_eq!(written, want);
+        assert_eq!(files.own_screens(), own);
+    }
+
+    #[test]
+    fn what_a_key_or_a_menu_turns_on_is_not_kept_where_the_system_fixes_it() {
+        let place = Place::new("fixed");
+        let system = r#"{"fixed": ["colors.on", "screens", "title_bars.full"],
+            "colors": {"on": false}}"#;
+        fs::write(place.0.join("system/windowd.json"), system).unwrap();
+        let mut files = place.files();
+        assert!(!files.read(None, &plain).0.colors.on);
+        let named = place.0.join("system/windowd.json");
+        let refused = files.keep_choice(&Choice::of("colors", "on", true)).unwrap_err();
+        assert_eq!(refused, format!("{} fixes `colors.on`", named.display()));
+        let scale = Choice { entry: Some("DP-1".into()), ..Choice::of("screens", "scale", 2) };
+        assert!(files.keep_choice(&scale).unwrap_err().contains("fixes `screens.DP-1.scale`"));
+        assert!(files.keep_app("a.b", true).is_err());
+        assert!(!place.own().exists());
+        // A key beside a fixed one is the person's.
+        files.keep_choice(&Choice::of("colors", "strength", 50)).unwrap();
+        let settings = files.read(None, &plain).0;
+        assert_eq!((settings.colors.on, settings.colors.strength), (false, 50));
     }
 
     #[test]

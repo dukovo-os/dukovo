@@ -191,6 +191,53 @@ impl Data {
     }
 }
 
+impl Data {
+    /// Makes the source that offers `offer` and gives it to `give`, which
+    /// has the window server take it, in place of the one before.
+    pub(super) fn offer(
+        &self,
+        offer: Arc<Offer>,
+        give: impl FnOnce(&wl_data_source::WlDataSource),
+    ) -> Result<(), PlatformError> {
+        locked(&self.shared).offer(offer, give)
+    }
+
+    /// Lets go of what the app offers, if it does.
+    pub(super) fn let_go(&self) {
+        locked(&self.shared).let_go();
+    }
+}
+
+impl Held {
+    /// Lets go of what the app offers. Returns whether there was any.
+    fn let_go(&mut self) -> bool {
+        let Some((source, _)) = self.source.take() else { return false };
+        // A source that is no longer the selection leaves the one that is.
+        source.destroy();
+        true
+    }
+
+    /// As [`Data::offer`].
+    fn offer(
+        &mut self,
+        offer: Arc<Offer>,
+        give: impl FnOnce(&wl_data_source::WlDataSource),
+    ) -> Result<(), PlatformError> {
+        let (Some(manager), Some(queue)) = (&self.manager, &self.queue) else {
+            return Err(PlatformError::Lacks("wl_data_device_manager"));
+        };
+        let source = manager.create_data_source(queue, ());
+        for kind in offer.kinds() {
+            source.offer(kind);
+        }
+        give(&source);
+        if let Some((before, _)) = self.source.replace((source, offer)) {
+            before.destroy();
+        }
+        Ok(())
+    }
+}
+
 impl Told {
     /// The app's windows were sent the event of `serial`: `input` went
     /// down if `pressed`, else up. A copy answers to the last press, a
@@ -229,33 +276,22 @@ pub(super) fn flush(connection: &Connection) -> Result<(), PlatformError> {
 impl Clipboard for WaylandClipboard {
     fn set(&self, offer: Offer) -> Result<(), PlatformError> {
         let mut held = locked(&self.held);
-        let (Some(manager), Some(device), Some(queue)) =
-            (held.manager.clone(), held.device.clone(), held.queue.clone())
-        else {
-            return Err(PlatformError::Lacks("wl_data_device_manager"));
-        };
+        let device = held.device.clone().ok_or(PlatformError::Lacks("wl_data_device_manager"))?;
         let serial = held.serial.ok_or_else(|| {
             PlatformError::Io(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "no key or button was pressed in the app's windows to copy after",
             ))
         })?;
-        let source = manager.create_data_source(&queue, ());
-        for kind in offer.kinds() {
-            source.offer(kind);
-        }
-        device.set_selection(Some(&source), serial);
-        if let Some((before, _)) = held.source.replace((source, Arc::new(offer))) {
-            before.destroy();
-        }
+        held.offer(Arc::new(offer), |source| device.set_selection(Some(source), serial))?;
         drop(held);
         flush(&self.connection)
     }
 
     fn clear(&self) {
-        let Some((source, _)) = locked(&self.held).source.take() else { return };
-        // A source that is no longer the selection leaves the one that is.
-        source.destroy();
+        if !locked(&self.held).let_go() {
+            return;
+        }
         // A connection that is gone is found by the loop's next read.
         let _ = flush(&self.connection);
     }
@@ -412,7 +448,7 @@ impl Dispatch<wl_data_source::WlDataSource, ()> for Told {
                 // A kind that is not held, or a source that is no longer
                 // the app's, is answered by closing the pipe, which is an
                 // empty read.
-                let bytes = ours.and_then(|(_, offer)| offer.bytes(&mime_type).map(Arc::from));
+                let bytes = ours.and_then(|(_, offer)| offer.bytes(&mime_type));
                 if let Some(bytes) = bytes {
                     // A pipe that cannot be served is closed with `fd`.
                     let _ = clipboard::serve(fd, bytes);

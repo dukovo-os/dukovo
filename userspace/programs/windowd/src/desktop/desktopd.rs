@@ -5,11 +5,14 @@
 //! is told of the windows, and what the session asks of it
 //! ([`crate::shell_protocol`]).
 
+use std::os::fd::OwnedFd;
+
+use launchers::run::Command;
 use smithay::backend::renderer::Bind;
 use smithay::backend::renderer::pixman::PixmanRenderer;
 use smithay::output::Output;
 use smithay::reexports::wayland_server::backend::{ClientId, ObjectId};
-use smithay::utils::SERIAL_COUNTER;
+use smithay::utils::{Logical, Rectangle, SERIAL_COUNTER};
 use sysapi::time::monotonic_ns;
 use window_protocols::shell::Key;
 
@@ -32,6 +35,21 @@ where
         let works_on = self.shell.active().and_then(|window| windows.main_screen(window));
         let pointed = || windows.space.output_under(self.shell.pointer_at()).next();
         works_on.or_else(pointed).or_else(|| windows.space.outputs().next())
+    }
+
+    /// Where the person types on the screen a key is for, if the window they
+    /// work in says so.
+    fn caret(&self) -> Option<Rectangle<i32, Logical>> {
+        let (surface, caret) = self.shell.text_input.caret()?;
+        let windows = &self.shell.windows;
+        // A popup's place would be its own, and nobody types long in one.
+        let framed = windows.framed(windows.of_surface(surface)?)?;
+        let screen = windows.space.output_geometry(self.key_screen()?)?;
+        let at = framed.surface_at() + caret.loc - screen.loc;
+        // A program may say anything: what is off the window's own frame is
+        // no place to open beside.
+        let shown = Rectangle::new(framed.frame().loc - screen.loc, framed.frame().size);
+        shown.contains(at).then_some(Rectangle::new(at, caret.size))
     }
 
     /// desktopd's object of the screen a key pressed at `now_ns` is for, if
@@ -59,6 +77,9 @@ where
         self.manager.put_away_offer(&mut self.shell);
         let serial = SERIAL_COUNTER.next_serial().into();
         self.shell.clipboard.inputs.sent(&program, serial, true, monotonic_ns());
+        if key == Key::Clipboard {
+            self.shell.desktopd.caret_is(self.caret());
+        }
         let own = (key == Key::Menu).then_some(Ask::List);
         self.shell.desktopd.send_key((key, number), (serial, output), own, now_ns);
         self.shell.hold_keys(now_ns);
@@ -92,6 +113,7 @@ where
     pub(super) fn tell_desktop(&mut self, changed: bool) {
         let (locked, front) = (self.locked, self.screens.front());
         self.shell.desktopd.session_is(locked, front);
+        self.shell.tell_copy();
         windows::settle(&mut self.shell, changed);
     }
 
@@ -154,8 +176,18 @@ where
 
     /// Tells the person at `now_ns` that desktopd ended again and again.
     pub fn desktopd_stopped(&mut self, now_ns: u64) {
-        let body = "Ctrl+Alt+T opens a terminal; signing out starts it again.";
-        self.notified(now_ns, own_notice("The desktop stopped.", body));
+        let body = match self.shell.shortcuts.own.words("terminal", "Ctrl+Alt+T") {
+            Some(keys) => format!("{keys} opens a terminal; signing out starts it again."),
+            None => "Signing out starts it again.".to_owned(),
+        };
+        self.notified(now_ns, own_notice("The desktop stopped.", &body));
+    }
+
+    /// The folder of the person's own launchers is `folder` rather than the
+    /// one below the home folder.
+    #[cfg(test)]
+    pub(crate) fn set_own_launchers(&mut self, folder: std::path::PathBuf) {
+        self.shell.desktopd.own_launchers = Some(folder);
     }
 
     /// The system's own launchers are `system`.
@@ -187,9 +219,21 @@ where
     /// asked.
     pub fn launch_by_sessiond(&mut self) {
         for start in self.take_launches() {
-            let serial = self.shell.sessions.launch(&start);
+            let serial = match start.command.as_ref().map(Command::seal) {
+                None => self.shell.sessions.launch(&start),
+                Some(Ok(file)) => self.shell.sessions.run(&start, file),
+                Some(Err(_)) => {
+                    self.launched(start.token, Err("There is no memory to start it with."));
+                    continue;
+                }
+            };
             self.shell.desktopd.launches.sessiond_has(start.token, serial);
         }
+    }
+
+    /// The file that goes with the `run` line to sessiond numbered `serial`.
+    pub fn take_command(&mut self, serial: u32) -> Option<OwnedFd> {
+        self.shell.sessions.take_command(serial)
     }
 
     /// sessiond answered what windowd numbered `serial`. Returns whether

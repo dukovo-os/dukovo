@@ -67,14 +67,27 @@ pub struct Places {
     pub home: PathBuf,
     /// The system's desktop.json.
     pub settings: PathBuf,
+    /// The system's windowd.json.
+    pub windows: PathBuf,
     /// The system's launchers.
     pub launchers: PathBuf,
+    /// The list of the pages of Settings, for the search.
+    pub pages: PathBuf,
     /// The system's wallpapers.
     pub wallpapers: PathBuf,
     /// bundled's socket.
     pub bundled: PathBuf,
     /// sessiond's socket.
     pub sessiond: PathBuf,
+    /// The folders of the programs that a name alone starts, in the order
+    /// they are looked in.
+    pub programs: Vec<PathBuf>,
+    /// The one of them that has the system's commands.
+    pub commands: PathBuf,
+    /// The person's runtime folder, if the session has one.
+    pub runtime: Option<PathBuf>,
+    /// The number of the window server's process, which started the desktop.
+    pub server: u32,
 }
 
 impl Places {
@@ -84,10 +97,18 @@ impl Places {
         Places {
             home,
             settings: settings_file::desktop::SYSTEM.into(),
+            windows: settings_file::windows::SYSTEM.into(),
             launchers: launchers::DIR.into(),
+            pages: crate::settings_pages::FILE.into(),
             wallpapers: crate::wallpaper::DIR.into(),
             bundled: crate::apps::SOCKET.into(),
             sessiond: crate::session::SOCKET.into(),
+            // The session's own, as the programs that it starts have it.
+            programs: std::env::var_os("PATH")
+                .map_or_else(Vec::new, |path| std::env::split_paths(&path).collect()),
+            commands: "/system/commands".into(),
+            runtime: std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from),
+            server: std::os::unix::process::parent_id(),
         }
     }
 }

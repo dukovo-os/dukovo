@@ -32,9 +32,10 @@
 //! the speech stops at once. After a second with nothing to say readerd
 //! closes the speech file, which gives the output back.
 //!
-//! readerd runs when reader.toml says `on = true` or the kernel has the
-//! flag `speech` (the install stick's "Install with speech"), and ends
-//! with 0 otherwise, which leaves its service stopped. With the kernel
+//! readerd runs when reader.toml says `on = true`, when the kernel has the
+//! flag `speech` (the install stick's "Install with speech"), or when the
+//! person at the screen turned the reader on ([`ASKED`]), and ends with 0
+//! otherwise, which leaves its service stopped. With the kernel
 //! flag `reader-log`, for the boot tests, it writes each thing it says to
 //! its log; otherwise it never does, since the screen's text is nobody
 //! else's business.
@@ -65,6 +66,11 @@ pub const SOCKET: &str = "/system/live/readerd/socket";
 /// Where the settings are: state, as audio.toml(5) is, so that readerd
 /// may keep what the keys change.
 pub const PATH: &str = "/system/state/reader/reader.toml";
+
+/// The file that has readerd run though reader.toml has it off: consoled(8)
+/// makes it when the person at the graphical sign-in or in a session turns
+/// the reader on, and a start of the computer empties its folder.
+const ASKED: &str = "/system/live/readerd/asked";
 
 /// What a new settings file starts with.
 const HEADER: &str = "# The screen reader (reader.toml(5)): whether it starts with the system,\n\
@@ -643,7 +649,8 @@ pub fn daemon(args: &mut Args) -> Result<i32, Fail> {
     }
     let settings = load();
     let speech_flag = util::kernel_flag("speech");
-    if !settings.on && !speech_flag {
+    let asked = std::path::Path::new(ASKED).exists();
+    if !settings.on && !speech_flag && !asked {
         println!("the screen reader is off (reader.toml(5)); `reader on` turns it on");
         return Ok(0);
     }
@@ -676,7 +683,11 @@ pub fn daemon(args: &mut Args) -> Result<i32, Fail> {
         "speaking with eSpeak NG's {} voice at {} words a minute{}",
         settings.voice,
         settings.rate,
-        if settings.on { "" } else { ", for the kernel flag speech" }
+        match (settings.on, speech_flag) {
+            (true, _) => "",
+            (false, true) => ", for the kernel flag speech",
+            (false, false) => ", for the person at the screen",
+        }
     );
 
     let mut clients: Vec<Client> = Vec::new();
@@ -749,12 +760,40 @@ fn service(command: &str) -> Result<(), Fail> {
     if status.success() { Ok(()) } else { Err(fail(format!("`service readerd {command}` failed"))) }
 }
 
+/// Sets what `words` name, each followed by its value: `voice de rate 200`.
+///
+/// # Errors
+///
+/// Which word is wrong. What stands before it is set in `settings` then,
+/// which is not to be saved.
+fn set(settings: &mut Settings, words: &[&str]) -> Result<(), String> {
+    for pair in words.chunks(2) {
+        match *pair {
+            ["voice", voice] if is_voice(voice) => settings.voice = voice.to_string(),
+            ["voice", voice] => return Err(format!("not a voice's name: {voice}")),
+            ["rate", rate] => {
+                let rate_of = rate.parse().ok().filter(|rate| RATES.contains(rate));
+                settings.rate = rate_of
+                    .ok_or_else(|| format!("the rate is 80 to 450 words a minute, not {rate}"))?;
+            }
+            ["pitch", pitch] => {
+                let pitch_of = pitch.parse().ok().filter(|pitch| PITCHES.contains(pitch));
+                settings.pitch =
+                    pitch_of.ok_or_else(|| format!("the pitch is 0 to 99, not {pitch}"))?;
+            }
+            [what @ ("voice" | "rate" | "pitch")] => return Err(format!("{what} needs a value")),
+            [other, ..] => return Err(format!("unexpected argument '{other}'")),
+            [] => {}
+        }
+    }
+    Ok(())
+}
+
 const USAGE: &str = "\
 Usage: reader [status]
        reader on | off
-       reader voice [NAME]
-       reader rate [WORDS]
-       reader pitch [PITCH]
+       reader voice | rate | pitch
+       reader [voice NAME] [rate WORDS] [pitch PITCH]
        reader say TEXT...
        reader stop
 
@@ -770,9 +809,10 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         println!("{USAGE}");
         return Ok(0);
     }
-    let first = rest.first().map(String::as_str);
-    if rest.len() > 1 && command.as_deref() != Some("say") {
-        return Err(usage(format!("unexpected argument '{}'", rest[1])));
+    if let Some(word) = rest.first()
+        && !matches!(command.as_deref(), Some("say" | "voice" | "rate" | "pitch"))
+    {
+        return Err(usage(format!("unexpected argument '{word}'")));
     }
     let mut settings = load();
     let saved = |settings: &Settings| -> Result<(), Fail> {
@@ -808,43 +848,22 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         Some("off") => {
             settings.on = false;
             saved(&settings)?;
+            // Off is off for a person at the screen too.
+            let _ = std::fs::remove_file(ASKED);
             service("stop")?;
             println!("off");
         }
-        Some("voice") => match first {
-            None => println!("{}", settings.voice),
-            Some(voice) if is_voice(voice) => {
-                settings.voice = voice.to_string();
-                saved(&settings)?;
-                println!("{voice}");
-            }
-            Some(voice) => return Err(usage(format!("not a voice's name: {voice}"))),
-        },
-        Some("rate") => match first {
-            None => println!("{}", settings.rate),
-            Some(rate) => {
-                let rate =
-                    rate.parse::<u16>().ok().filter(|r| RATES.contains(r)).ok_or_else(|| {
-                        usage(format!("the rate is 80 to 450 words a minute, not {rate}"))
-                    })?;
-                settings.rate = rate;
-                saved(&settings)?;
-                println!("{rate}");
-            }
-        },
-        Some("pitch") => match first {
-            None => println!("{}", settings.pitch),
-            Some(pitch) => {
-                let pitch = pitch
-                    .parse::<u8>()
-                    .ok()
-                    .filter(|p| PITCHES.contains(p))
-                    .ok_or_else(|| usage(format!("the pitch is 0 to 99, not {pitch}")))?;
-                settings.pitch = pitch;
-                saved(&settings)?;
-                println!("{pitch}");
-            }
-        },
+        Some("voice") if rest.is_empty() => println!("{}", settings.voice),
+        Some("rate") if rest.is_empty() => println!("{}", settings.rate),
+        Some("pitch") if rest.is_empty() => println!("{}", settings.pitch),
+        Some(what @ ("voice" | "rate" | "pitch")) => {
+            let words: Vec<&str> =
+                [what].into_iter().chain(rest.iter().map(String::as_str)).collect();
+            set(&mut settings, &words).map_err(usage)?;
+            saved(&settings)?;
+            let values = words.iter().skip(1).step_by(2);
+            values.for_each(|value| println!("{value}"));
+        }
         Some("say") => {
             let text = clean(&rest.join(" "));
             if text.is_empty() {
@@ -863,6 +882,23 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_voice_a_rate_and_a_pitch_are_set_together_or_not_at_all() {
+        let mut settings = Settings::default();
+        set(&mut settings, &["voice", "de", "rate", "200", "pitch", "40"]).unwrap();
+        assert_eq!((&*settings.voice, settings.rate, settings.pitch), ("de", 200, 40));
+        for wrong in [
+            &["voice", "../x"][..],
+            &["rate", "9"],
+            &["pitch", "100"],
+            &["voice", "de", "rate"],
+            &["voice", "de", "on"],
+            &["voice", "de", "volume", "3"],
+        ] {
+            assert!(set(&mut settings.clone(), wrong).is_err(), "{wrong:?}");
+        }
+    }
 
     #[test]
     fn a_flood_keeps_what_was_said_last_and_every_trusted_line() {

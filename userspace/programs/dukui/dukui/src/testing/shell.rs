@@ -10,9 +10,9 @@
 //! window server would.
 
 use dukui_platform::Size;
-use dukui_platform::shell::{Screen, ScreenId};
 #[cfg(any(test, feature = "shell"))]
-use dukui_platform::shell::{ShellEvent, ShellRequest};
+use dukui_platform::shell::{PanelManner, PanelPlace, ShellEvent, ShellRequest};
+use dukui_platform::shell::{Screen, ScreenId};
 
 #[cfg(any(test, feature = "shell"))]
 use super::TestApp;
@@ -57,6 +57,16 @@ impl TestApp {
         self.settle_work();
     }
 
+    /// Has the program that copied something last write it as each of
+    /// `parts` when the app reads that copy, by the bits of
+    /// [`copied`](crate::shell::copied): a read is answered, and is not
+    /// among what [`TestApp::shell_asked`] gives.
+    pub fn set_copied(&mut self, parts: impl IntoIterator<Item = (u32, Vec<u8>)>) {
+        self.start();
+        let parts = parts.into_iter().map(|(kind, bytes)| (kind, bytes.into())).collect();
+        self.engine_mut().host.platform_mut().set_copied(parts);
+    }
+
     /// What the app asked of the window server since the test last looked,
     /// in order, and whether each was for the person. What only the person
     /// may ask for is not there when it was for no one: it was refused.
@@ -77,6 +87,18 @@ impl TestApp {
         let area = engine.host.platform().place(engine.window()).expect("a panel is driven");
         let size = Extent::new(f64::from(area.width), f64::from(area.height));
         Rect::new(Point::new(f64::from(area.x), f64::from(area.y)), size)
+    }
+
+    /// Where the panel that the test drives asked to lie, and how it asked
+    /// to be.
+    ///
+    /// # Panics
+    ///
+    /// When it is no panel.
+    pub fn panel(&mut self) -> (PanelPlace, PanelManner) {
+        self.show();
+        let engine = self.engine();
+        engine.host.platform().panel(engine.window()).expect("a panel is driven")
     }
 
     /// Has the person be done with the panel that the test drives, as when

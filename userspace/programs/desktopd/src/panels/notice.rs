@@ -1,20 +1,21 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The one notice of the desktop's own, over the Super button: how to begin
+//! The one notice of the desktop's own, beside the Super button: how to begin
 //! the first time, or why something that was asked for was not done. It
 //! never takes the keyboard by itself: the reader says it, and Super+B goes
 //! to it.
 
 use dukui::prelude::*;
 use dukui::render::StrokeStyle;
-use dukui::shell::{self, How, PanelPlace, ScreenId, ShellEvent, ShellKeyKind, edge};
+use dukui::shell::{self, How, PanelPlace, ScreenId, ShellEvent, ShellKeyKind};
 use dukui::style::{Border, Corner, Token};
 use dukui::widget::KeyCode;
 use dukui::{Attributes, Commands, Weight, keys_label};
 
+use super::lay::{self, Over};
 use super::{EDGE, beside, over, own_picture, points};
-use crate::desk::{Desk, DeskCommand, Said};
+use crate::desk::{Desk, DeskCommand, Gone, OwnCommand, Said, StartupCommand};
 use crate::first_time::Notice as First;
 use crate::look::{Face, Ground, Stroke, cross, ground, mark, plate, strokes};
 use crate::pictures::Own;
@@ -24,6 +25,9 @@ const WIDE: f64 = 440.0;
 
 /// How long it says why something was not done.
 const SHOWN: Duration = Duration::from_secs(15);
+
+/// How long what was removed can be put back.
+const UNDO: Duration = Duration::from_secs(10);
 
 /// How wide the names of the keys are, before what they do.
 const KEYS: f64 = 84.0;
@@ -42,6 +46,12 @@ enum NoticeCommand {
     Late,
     /// Show the manual's page of the desktop's keys.
     Keys,
+    /// Put back what was removed.
+    Undo,
+    /// Open the apps that were open again.
+    OpenThem,
+    /// Leave them closed.
+    NotNow,
     /// It was read.
     Close,
 }
@@ -53,6 +63,9 @@ impl Commands for NoticeCommand {
             NoticeCommand::Told(_) => "notice.told",
             NoticeCommand::Late => "notice.late",
             NoticeCommand::Keys => "notice.keys",
+            NoticeCommand::Undo => "notice.undo",
+            NoticeCommand::OpenThem => "notice.open-them",
+            NoticeCommand::NotNow => "notice.not-now",
             NoticeCommand::Close => "notice.close",
         }
     }
@@ -62,7 +75,13 @@ impl Commands for NoticeCommand {
     }
 
     fn message(&self) -> Option<Text> {
-        (*self == NoticeCommand::Keys).then(|| t!("see-keys"))
+        match self {
+            NoticeCommand::Keys => Some(t!("see-keys")),
+            NoticeCommand::Undo => Some(t!("undo")),
+            NoticeCommand::OpenThem => Some(t!("open-them")),
+            NoticeCommand::NotNow => Some(t!("not-now")),
+            _ => None,
+        }
     }
 }
 
@@ -87,17 +106,16 @@ pub(super) fn open<T: Component>(
     cx.open_window(Window::new(notice).panel(panel).unique(()));
 }
 
-/// In the corner over the Super button, as high as its view. The window
-/// server lays it in what the taskbar leaves.
+/// Beside the Super button, as high as its view.
 fn place(desk: &Desk, screen: ScreenId) -> PanelPlace {
     let widest = desk.screen(screen).map_or(u32::MAX, |screen| screen.size.width);
     let width = points(WIDE).min(widest.saturating_sub(2 * EDGE as u32));
-    PanelPlace {
-        size: (width.max(1), 0),
-        edges: edge::LEFT | edge::BOTTOM,
-        margin: [0, 0, EDGE as i32, EDGE as i32],
-        reserve: 0,
-    }
+    lay::place(desk, screen, Over::Orb, (width.max(1), 0), EDGE as u32)
+}
+
+/// That the launcher `gone` was removed.
+fn removed(gone: &Gone) -> Text {
+    t!("removed", app = Text::data(&gone.own.name))
 }
 
 /// `line` in the weight of a title.
@@ -166,10 +184,29 @@ impl Notice {
             Said::First(First::New) => (t!("begin"), t!("begin-says")),
             Said::First(First::Moved) => (t!("moved"), t!("moved-rest")),
             Said::Refused(why) => (t!("not-done"), why.clone()),
+            Said::Removed(gone) => (removed(gone), t!("own-removed")),
+            Said::OpenAgain(open) => (t!("open-again-asks"), self.were_open(open)),
         };
         cx.announce(title);
         cx.announce(why);
-        cx.announce(t!("notice-key"));
+        if let Some(keys) = self.desk.get().keys().shown("area") {
+            cx.announce(t!("notice-key", keys = keys));
+        }
+    }
+
+    /// Which apps were open, by their names, at most a handful of them.
+    fn were_open(&self, open: &[String]) -> Text {
+        /// What the notice has room for.
+        const NAMED_MOST: usize = 6;
+        let desk = self.desk.get();
+        let names: Vec<&str> = open
+            .iter()
+            .filter_map(|id| desk.apps().get(id))
+            .map(|app| app.launcher.name.as_str())
+            .take(NAMED_MOST)
+            .collect();
+        let more = if open.len() > NAMED_MOST { ", ..." } else { "" };
+        t!("open-again-says", apps = Text::data(&format!("{}{more}", names.join(", "))))
     }
 
     fn says(&self) -> Element<NoticeCommand> {
@@ -188,6 +225,19 @@ impl Notice {
             .spacing(8.0)
             .align(Align::Start),
             Said::Refused(why) => col![title(t!("not-done")), text(why.clone())].spacing(4.0),
+            Said::Removed(gone) => {
+                col![title(removed(gone)), text(t!("own-removed")), button(NoticeCommand::Undo)]
+                    .spacing(8.0)
+                    .align(Align::Start)
+            }
+            Said::OpenAgain(open) => col![
+                title(t!("open-again-asks")),
+                text(self.were_open(open)),
+                row![button(NoticeCommand::OpenThem).primary(), button(NoticeCommand::NotNow)]
+                    .spacing(8.0),
+            ]
+            .spacing(8.0)
+            .align(Align::Start),
         }
     }
 }
@@ -249,6 +299,23 @@ impl Component for Notice {
             NoticeCommand::Late | NoticeCommand::Close => {
                 cx.send(&self.desk, DeskCommand::Read);
             }
+            NoticeCommand::Undo => {
+                if let Said::Removed(gone) = &self.said {
+                    let back = OwnCommand::Back(gone.clone());
+                    cx.send(&self.desk, DeskCommand::Own(back));
+                }
+                cx.send(&self.desk, DeskCommand::Read);
+            }
+            NoticeCommand::OpenThem => {
+                if let Said::OpenAgain(open) = &self.said {
+                    let again = StartupCommand::OpenAgain(open.clone());
+                    cx.send(&self.desk, DeskCommand::Startup(again));
+                }
+                cx.send(&self.desk, DeskCommand::Read);
+            }
+            NoticeCommand::NotNow => {
+                cx.send(&self.desk, DeskCommand::Read);
+            }
             NoticeCommand::Keys => {
                 let (app, task) = ("help".to_owned(), Some("desktop".to_owned()));
                 let open = DeskCommand::Open { app, task, how: How::Person, typed: String::new() };
@@ -263,12 +330,17 @@ impl Component for Notice {
     }
 
     fn subscriptions(&self) -> Subscriptions<NoticeCommand> {
-        let refused = matches!(self.said, Said::Refused(_));
-        let shown = system::accessibility().timeout(SHOWN);
+        let shown = match self.said {
+            // A question waits for its answer.
+            Said::First(_) | Said::OpenAgain(_) => None,
+            Said::Refused(_) => Some(SHOWN),
+            Said::Removed(_) => Some(UNDO),
+        };
+        let until = |shown| self.since.plus(system::accessibility().timeout(shown));
         subscriptions![
             changes(&self.desk, NoticeCommand::Look),
             shell::events(NoticeCommand::Told),
-            refused.then(|| at(self.since.plus(shown), |_| NoticeCommand::Late)),
+            shown.map(|shown| at(until(shown), |_| NoticeCommand::Late)),
         ]
     }
 }

@@ -10,6 +10,7 @@ use accounts::picture::MAX_BYTES;
 use dukui::image::Image;
 
 use crate::store;
+use crate::taskbar::ink::Ink;
 
 /// One of them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -18,6 +19,10 @@ pub enum Own {
     Orb,
     /// What lies over it while it is lit.
     OrbLit,
+    /// The ball and its light, for a taskbar larger than the usual one.
+    OrbLarge,
+    /// As [`Own::OrbLarge`].
+    OrbLitLarge,
     /// The ball, as the picture of the desktop's own notices.
     OrbSmall,
     /// The network, connected.
@@ -37,9 +42,11 @@ pub enum Own {
 }
 
 impl Own {
-    const ALL: [Own; 10] = [
+    const ALL: [Own; 12] = [
         Own::Orb,
         Own::OrbLit,
+        Own::OrbLarge,
+        Own::OrbLitLarge,
         Own::OrbSmall,
         Own::Network,
         Own::NetworkOff,
@@ -52,8 +59,8 @@ impl Own {
 
     fn drawing(self) -> &'static [u8] {
         match self {
-            Own::Orb | Own::OrbSmall => include_bytes!("../icons/orb.svg"),
-            Own::OrbLit => include_bytes!("../icons/orb-lit.svg"),
+            Own::Orb | Own::OrbLarge | Own::OrbSmall => include_bytes!("../icons/orb.svg"),
+            Own::OrbLit | Own::OrbLitLarge => include_bytes!("../icons/orb-lit.svg"),
             Own::Network => include_bytes!("../icons/network.svg"),
             Own::NetworkOff => include_bytes!("../icons/network-off.svg"),
             Own::Volume => include_bytes!("../icons/volume.svg"),
@@ -64,11 +71,22 @@ impl Own {
         }
     }
 
+    /// Its drawing in dark ink, for a mark of the notification area over a
+    /// light picture, whose white it is drawn in.
+    fn dark(self) -> Vec<u8> {
+        let [red, green, blue] =
+            Ink::Dark.color().srgb_channels().map(|c| (c * 255.0).round() as u8);
+        let ink = format!("#{red:02x}{green:02x}{blue:02x}");
+        String::from_utf8_lossy(self.drawing()).replace("#fff", &ink).into_bytes()
+    }
+
     /// The side it shows at, in logical pixels.
     #[must_use]
     pub const fn points(self) -> f64 {
         match self {
             Own::Orb | Own::OrbLit => 34.0,
+            // On the largest taskbar.
+            Own::OrbLarge | Own::OrbLitLarge => 62.0,
             Own::Person | Own::Rim => 32.0,
             Own::OrbSmall => 20.0,
             _ => 16.0,
@@ -81,7 +99,12 @@ impl Own {
 pub struct Pictures {
     scale: f64,
     drawn: Vec<Image>,
+    /// The [`MARKS`] in dark ink.
+    dark: Vec<Image>,
 }
+
+/// The marks of the notification area, which are of one color.
+const MARKS: [Own; 4] = [Own::Network, Own::NetworkOff, Own::Volume, Own::VolumeMuted];
 
 impl Pictures {
     /// Draws them anew if a point has another number of pixels, `scale`.
@@ -95,13 +118,21 @@ impl Pictures {
             return;
         }
         self.scale = scale;
-        self.drawn = Own::ALL
-            .map(|own| {
-                let pixels = (own.points() * scale).ceil().clamp(1.0, 1024.0) as u16;
-                Image::decode_within(own.drawing(), pixels, pixels)
-                    .expect("a test draws each of them")
-            })
-            .into();
+        let draw = |own: Own, drawing: &[u8]| {
+            let pixels = (own.points() * scale).ceil().clamp(1.0, 1024.0) as u16;
+            Image::decode_within(drawing, pixels, pixels).expect("a test draws each of them")
+        };
+        self.drawn = Own::ALL.map(|own| draw(own, own.drawing())).into();
+        self.dark = MARKS.map(|own| draw(own, &own.dark())).into();
+    }
+
+    /// The mark `own` in `ink`, as [`Pictures::get`].
+    #[must_use]
+    pub fn in_ink(&self, own: Own, ink: Ink) -> Option<&Image> {
+        match ink {
+            Ink::Light => self.get(own),
+            Ink::Dark => self.dark.get(MARKS.iter().position(|mark| *mark == own)?),
+        }
     }
 
     /// The picture `own`; none before there is a screen to draw it for.

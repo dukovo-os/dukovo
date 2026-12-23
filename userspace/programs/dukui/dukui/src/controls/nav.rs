@@ -19,6 +19,20 @@
 //! state, kept while the pane stays in the view. The whole pane is a
 //! `Navigation` landmark.
 //!
+//! A pane with a `nav_group(icon, title, [..])` is a tree that shows what
+//! belongs to what, as the list of pages in Settings does. A group is a
+//! heading with its icon, its name in bold and an arrow, which a press, or
+//! Right and Left, opens and closes. Its rows stand under it on a thin
+//! line, with no icons, and the row shown is a plate with an ember line at
+//! its start. The group of that row is always open, and every group is
+//! while the whole tree fits the height of the pane; when it does not,
+//! the others are closed until the person opens them. What the person
+//! opened or closed stays so. A `nav_item` beside the groups looks as they
+//! do, and is a group that is its own page. The reader says a row with its
+//! place in its group: "Taskbar, page 3 of 5 in Personalize". Such a pane
+//! may be taller than its room, so it stands in a `scroll`, which gives it
+//! no height: `nav_pane_within` tells it.
+//!
 //! When a row reads or draws wrong, compare the nodes of the accessibility
 //! tree with the tests of this module; when a row is not where the keys
 //! say, read `Meta`, which the view made of the items.
@@ -30,8 +44,10 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use dukui_platform::{Key, Named};
-use dukui_render::geometry::{Path, Point, Rect, Size};
+use dukui_render::color::Color;
+use dukui_render::geometry::{Path, Point, Rect, RoundedRect, Size};
 use dukui_render::glyph::Antialias;
+use dukui_render::gradient::Gradient;
 use dukui_render::stroke::{Cap, Join, StrokeStyle};
 use dukui_text::{Laid, TextStyle, Weight};
 use dukui_tokens::Token;
@@ -42,6 +58,7 @@ use crate::command::{Commands, SetsValue, Uses};
 use crate::element::{Act, Element, ElementKind, IntoElement, Kind};
 use crate::log;
 use crate::render::Painter;
+use crate::style::Scheme;
 use crate::text::Text;
 use crate::widget::{
     AccessCx, AnyWidget, BuildCx, Constraints, Event, EventCx, Focus, Handled, KeyPhase, LayoutCx,
@@ -64,6 +81,29 @@ const CHEVRON: f64 = 14.0;
 /// Room above a header that follows other rows.
 const SECTION_GAP: f64 = 7.0;
 
+/// In a pane with groups: the room between its edge and its rows, how far
+/// the line under a group and the rows on it are set in, the least height
+/// of a row, the room above a group, and the size of its arrow's place.
+const GROUPED_PADDING: Size = Size::new(10.0, 12.0);
+const LINE_AT: f64 = 14.0;
+const ON_LINE: f64 = 25.0;
+const GROUPED_ROW: f64 = 26.0;
+const GROUP_GAP: f64 = 7.0;
+const ARROW: f64 = 9.0;
+
+/// The room between an icon and a name in such a pane, and between a
+/// row's edge and the name in it.
+const GROUPED_GAP: f64 = 8.0;
+const GROUPED_INSET: f64 = 10.0;
+
+/// The width of the line at the start of the row shown, and its color,
+/// which is that of the active window's line on the taskbar.
+const EMBER_WIDTH: f64 = 3.0;
+const EMBER: &str = "#ffb866";
+
+/// How round the corners of a row's plate are.
+const PLATE_CORNER: f64 = 3.0;
+
 /// How deep rows nest and how many a pane holds: a pane of a person's
 /// folders has a handful of levels, and the limit keeps a runaway tree
 /// from allocating without end.
@@ -75,13 +115,21 @@ pub struct NavItem<V> {
     icon: Option<&'static str>,
     label: Text,
     value: Option<V>,
+    /// It is a heading that opens and closes, which `nav_group` makes.
+    group: bool,
     children: Vec<NavItem<V>>,
 }
 
 /// A row that shows `label` after the icon `icon` of the system's set and
 /// is chosen when the pane's value is `value`.
 pub fn nav_item<V>(icon: &'static str, label: impl Into<Text>, value: V) -> NavItem<V> {
-    NavItem { icon: Some(icon), label: label.into(), value: Some(value), children: Vec::new() }
+    NavItem {
+        icon: Some(icon),
+        label: label.into(),
+        value: Some(value),
+        group: false,
+        children: Vec::new(),
+    }
 }
 
 /// A header named `title` over the rows `items`, which are indented under
@@ -90,7 +138,29 @@ pub fn nav_section<V>(
     title: impl Into<Text>,
     items: impl IntoIterator<Item = NavItem<V>>,
 ) -> NavItem<V> {
-    NavItem { icon: None, label: title.into(), value: None, children: items.into_iter().collect() }
+    NavItem {
+        icon: None,
+        label: title.into(),
+        value: None,
+        group: false,
+        children: items.into_iter().collect(),
+    }
+}
+
+/// A group named `title` with the icon `icon`, whose rows `items` stand
+/// under it, without icons of their own. The person opens and closes it.
+pub fn nav_group<V>(
+    icon: &'static str,
+    title: impl Into<Text>,
+    items: impl IntoIterator<Item = NavItem<V>>,
+) -> NavItem<V> {
+    NavItem {
+        icon: Some(icon),
+        label: title.into(),
+        value: None,
+        group: true,
+        children: items.into_iter().collect(),
+    }
 }
 
 impl<V> NavItem<V> {
@@ -112,6 +182,44 @@ impl<V> NavItem<V> {
 /// command's value field, naming the command.
 #[track_caller]
 pub fn nav_pane<C, G, V>(
+    value: &V,
+    make: impl Fn(V) -> G,
+    items: impl IntoIterator<Item = NavItem<V>>,
+) -> Element<C>
+where
+    C: Uses<G>,
+    G: Commands + SetsValue<V>,
+    V: Clone + PartialEq,
+{
+    pane(None, value, make, items)
+}
+
+/// [`nav_pane`] in a `scroll` that is `height` high, which `responsive`
+/// gives: the pane is at least as high, and closes its groups when they do
+/// not all fit in it.
+///
+/// # Panics
+///
+/// As [`nav_pane`].
+#[track_caller]
+pub fn nav_pane_within<C, G, V>(
+    height: f64,
+    value: &V,
+    make: impl Fn(V) -> G,
+    items: impl IntoIterator<Item = NavItem<V>>,
+) -> Element<C>
+where
+    C: Uses<G>,
+    G: Commands + SetsValue<V>,
+    V: Clone + PartialEq,
+{
+    pane(Some(height), value, make, items)
+}
+
+/// A pane that knows its height as `within`, if its parent does not say it.
+#[track_caller]
+fn pane<C, G, V>(
+    within: Option<f64>,
     value: &V,
     make: impl Fn(V) -> G,
     items: impl IntoIterator<Item = NavItem<V>>,
@@ -144,16 +252,17 @@ where
         ));
     }
     let tree = metas.iter().any(|meta| meta.opens);
+    let grouped = metas.iter().any(|meta| meta.group);
     // A tree's row is counted among its siblings, as a reader says "2 of
     // 3" at its level; a flat pane's among every row that can be chosen.
     let group_of = |meta: &Meta| if tree { meta.parent } else { None };
     let mut counts: HashMap<Option<usize>, usize> = HashMap::new();
-    for meta in metas.iter().filter(|meta| meta.act.is_some()) {
+    for meta in metas.iter().filter(|meta| meta.takes_keys()) {
         *counts.entry(group_of(meta)).or_default() += 1;
     }
     let mut places: HashMap<Option<usize>, usize> = HashMap::new();
     for meta in &mut metas {
-        if meta.act.is_some() {
+        if meta.takes_keys() {
             let group = group_of(meta);
             let place = places.entry(group).or_default();
             *place += 1;
@@ -169,7 +278,9 @@ where
         .map(|meta| {
             let kind = RowKind {
                 meta: meta.clone(),
+                group: meta.parent.map(|at| metas[at].label.clone()).filter(|_| grouped),
                 tree,
+                grouped,
                 gate: gate.clone(),
                 expansion: Rc::clone(&expansion),
             };
@@ -179,9 +290,10 @@ where
                 .key((meta.key.clone(), *namesake))
         })
         .collect();
-    let pane = PaneKind { tree, gate, metas: Rc::new(metas), expansion };
+    let pane = PaneKind { tree, grouped, within, gate, metas: Rc::new(metas), expansion };
     let list = Element::new(Kind::Widget(Rc::new(pane)), rows, false);
-    Element::new(Kind::Widget(Rc::new(RegionKind)), vec![list], false)
+    let region = RegionKind { grouped, within };
+    Element::new(Kind::Widget(Rc::new(region)), vec![list], false)
 }
 
 /// Adds `item` and the rows inside it to `out`, in the order they show,
@@ -211,12 +323,15 @@ fn flatten<V: PartialEq>(
         label: item.label,
         act: item.value.as_ref().map(act_of),
         selected: item.value.as_ref().is_some_and(|own| own == current),
-        opens: !item.children.is_empty() && item.value.is_some(),
+        opens: !item.children.is_empty() && (item.value.is_some() || item.group),
+        group: item.group,
+        holds_shown: false,
         position: (0, 0),
     });
     for child in item.children {
         flatten(child, Some(at), depth + 1, current, act_of, out, cut);
     }
+    out[at].holds_shown = out[at + 1..].iter().any(|within| within.selected);
 }
 
 /// What a pane knows of one row: its place in the nesting, what it shows
@@ -234,9 +349,26 @@ struct Meta {
     selected: bool,
     /// The row has rows inside it that the person opens and closes.
     opens: bool,
+    /// It is a group's heading.
+    group: bool,
+    /// A row inside it is the one shown.
+    holds_shown: bool,
     /// Its place among the rows that can be chosen, from 1, and their
     /// number.
     position: (usize, usize),
+}
+
+impl Meta {
+    /// Whether the keys stop at it: it is no header.
+    fn takes_keys(&self) -> bool {
+        self.act.is_some() || self.group
+    }
+
+    /// Whether the person opens and closes it: the group of the row shown
+    /// stays open.
+    fn may_close(&self) -> bool {
+        self.opens && !(self.group && self.holds_shown)
+    }
 }
 
 /// Which rows are closed, which the pane keeps and its rows read.
@@ -263,7 +395,10 @@ impl Expansion {
 
 /// The landmark around a pane: its ground, and the line along its end.
 #[derive(Clone, Copy)]
-struct RegionKind;
+struct RegionKind {
+    grouped: bool,
+    within: Option<f64>,
+}
 
 impl ElementKind for RegionKind {
     fn name(&self) -> &'static str {
@@ -271,41 +406,55 @@ impl ElementKind for RegionKind {
     }
 
     fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
-        Box::new(RegionWidget)
+        Box::new(RegionWidget { kind: *self })
     }
 }
 
-struct RegionWidget;
+struct RegionWidget {
+    kind: RegionKind,
+}
 
 impl AnyWidget for RegionWidget {
-    fn update(&mut self, _element: &dyn ElementKind, _cx: &mut UpdateCx<'_>) {}
+    fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
+        let element: &dyn Any = element;
+        let Some(kind) = element.downcast_ref::<RegionKind>() else { return };
+        if (kind.grouped, kind.within) != (self.kind.grouped, self.kind.within) {
+            self.kind = *kind;
+            cx.relayout();
+        }
+    }
 
     fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
+        let padding = if self.kind.grouped { GROUPED_PADDING } else { PADDING };
         let inside = Constraints {
             min: Size::new(0.0, 0.0),
             max: Size::new(
-                (room.max.width - 2.0 * PADDING.width - 1.0).max(0.0),
-                (room.max.height - 2.0 * PADDING.height).max(0.0),
+                (room.max.width - 2.0 * padding.width - 1.0).max(0.0),
+                (room.max.height - 2.0 * padding.height).max(0.0),
             ),
         };
         let list = cx.measure(0, inside);
-        cx.place(0, Point::new(PADDING.width, PADDING.height), list);
+        cx.place(0, Point::new(padding.width, padding.height), list);
         let width = if room.max.width.is_finite() {
             room.max.width
         } else {
-            list.width + 2.0 * PADDING.width + 1.0
+            list.width + 2.0 * padding.width + 1.0
         };
         let height = if room.max.height.is_finite() {
             room.max.height
         } else {
-            list.height + 2.0 * PADDING.height
+            (list.height + 2.0 * padding.height).max(self.kind.within.unwrap_or(0.0))
         };
         room.fit(Size::new(width, height))
     }
 
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
         let bounds = cx.bounds();
-        painter.fill(&bounds, cx.color(Token::Background));
+        if self.kind.grouped {
+            paint_ground(cx, painter, bounds);
+        } else {
+            painter.fill(&bounds, cx.color(Token::Background));
+        }
         let left = from_start(bounds, cx.direction(), bounds.width() - 1.0, 1.0);
         let line = Rect::new(Point::new(left, bounds.top()), Size::new(1.0, bounds.height()));
         painter.fill(&line, cx.color(Token::Border));
@@ -327,6 +476,10 @@ impl AnyWidget for RegionWidget {
 #[derive(Clone)]
 struct PaneKind {
     tree: bool,
+    /// It has groups.
+    grouped: bool,
+    /// The height of the pane, when its parent does not give it.
+    within: Option<f64>,
     /// The command made for the value shown, whose state the rows share.
     gate: Act,
     metas: Rc<Vec<Meta>>,
@@ -347,6 +500,8 @@ impl ElementKind for PaneKind {
             kind: self.clone(),
             shown: Shown::of(cx.env, &self.gate),
             closed: HashSet::new(),
+            groups: HashMap::new(),
+            fits: true,
             places: Vec::new(),
         })
     }
@@ -358,19 +513,56 @@ struct PaneWidget {
     /// The rows that are closed, by key: the pane's own state, which the
     /// rows of each view read through the view's `Expansion`.
     closed: HashSet<String>,
+    /// The groups that the person opened or closed, by key, and whether
+    /// each is open since.
+    groups: HashMap<String, bool>,
+    /// Whether the whole tree fits the pane's height.
+    fits: bool,
     /// Where the last layout put each row; none for one that is hidden.
     places: Vec<Option<Rect>>,
 }
 
 impl PaneWidget {
+    /// Whether the row at `at` is closed.
+    fn is_closed(&self, at: usize) -> bool {
+        let meta = &self.kind.metas[at];
+        if !meta.group {
+            return self.closed.contains(&meta.key);
+        }
+        !meta.holds_shown && !self.groups.get(&meta.key).copied().unwrap_or(self.fits)
+    }
+
     fn publish(&self) {
-        self.kind.expansion.closed.replace(self.closed.clone());
+        let metas = &self.kind.metas;
+        let closed = (0..metas.len()).filter(|at| metas[*at].opens && self.is_closed(*at));
+        let closed = closed.map(|at| metas[at].key.clone()).collect();
+        self.kind.expansion.closed.replace(closed);
+    }
+
+    /// Whether every row fits in `height` with every group open, once each
+    /// row is measured in `room`.
+    fn all_fit(&self, cx: &mut LayoutCx<'_>, room: Constraints, height: f64) -> bool {
+        let mut down = 0.0;
+        for at in 0..cx.len() {
+            down += cx.measure(at, room).height;
+            if at > 0 && self.kind.metas[at].parent.is_none() {
+                down += GROUP_GAP;
+            }
+        }
+        down <= height
     }
 
     /// Opens or closes the row at `at`.
     fn flip(&mut self, at: usize, cx: &mut EventCx<'_>) {
-        let key = self.kind.metas[at].key.clone();
-        if !self.closed.remove(&key) {
+        let meta = &self.kind.metas[at];
+        if !meta.may_close() {
+            return;
+        }
+        let key = meta.key.clone();
+        if meta.group {
+            let open = self.is_closed(at);
+            self.groups.insert(key, open);
+        } else if !self.closed.remove(&key) {
             self.closed.insert(key);
         }
         self.publish();
@@ -382,7 +574,7 @@ impl PaneWidget {
     fn reachable(&self) -> Vec<usize> {
         (0..self.kind.metas.len())
             .filter(|at| self.places.get(*at).is_some_and(Option::is_some))
-            .filter(|at| self.kind.metas[*at].act.is_some())
+            .filter(|at| self.kind.metas[*at].takes_keys())
             .collect()
     }
 }
@@ -397,6 +589,7 @@ impl AnyWidget for PaneWidget {
         // A row that the new view no longer has is no longer closed.
         let keys: HashSet<&String> = self.kind.metas.iter().map(|meta| &meta.key).collect();
         self.closed.retain(|key| keys.contains(key));
+        self.groups.retain(|key, _| keys.contains(key));
         self.publish();
         cx.relayout();
         if available != self.shown.available || reason != self.shown.reason {
@@ -410,6 +603,14 @@ impl AnyWidget for PaneWidget {
             min: Size::new(width, 0.0),
             max: Size::new(room.max.width, f64::INFINITY),
         };
+        if self.kind.grouped {
+            let height = self
+                .kind
+                .within
+                .map_or(room.max.height, |height| (height - 2.0 * GROUPED_PADDING.height).max(0.0));
+            self.fits = self.all_fit(cx, row, height);
+            self.publish();
+        }
         self.places = vec![None; cx.len()];
         let mut down = 0.0;
         let mut widest: f64 = 0.0;
@@ -418,7 +619,11 @@ impl AnyWidget for PaneWidget {
                 continue;
             }
             let size = cx.measure(at, row);
-            if self.kind.metas[at].act.is_none() && down > 0.0 {
+            if self.kind.grouped {
+                if self.kind.metas[at].parent.is_none() && down > 0.0 {
+                    down += GROUP_GAP;
+                }
+            } else if self.kind.metas[at].act.is_none() && down > 0.0 {
                 down += SECTION_GAP;
             }
             cx.place(at, Point::new(0.0, down), size);
@@ -430,6 +635,9 @@ impl AnyWidget for PaneWidget {
     }
 
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
+        if self.kind.grouped {
+            self.paint_lines(cx, painter);
+        }
         cx.paint_children(painter);
     }
 
@@ -445,9 +653,12 @@ impl AnyWidget for PaneWidget {
             {
                 let at = pointer.position();
                 let hit = (0..self.places.len()).find(|row| {
-                    self.kind.metas[*row].opens
+                    let meta = &self.kind.metas[*row];
+                    let pressed =
+                        |place: Rect| meta.group || chevron_of(place, cx.direction()).contains(at);
+                    meta.opens
                         && self.places[*row]
-                            .is_some_and(|place| chevron_of(place, cx.direction()).contains(at))
+                            .is_some_and(|place| place.contains(at) && pressed(place))
                 });
                 let Some(hit) = hit else { return Handled::No };
                 self.flip(hit, cx);
@@ -463,10 +674,16 @@ impl AnyWidget for PaneWidget {
             Event::Action(action @ (Action::Expand | Action::Collapse)) => {
                 let Some(row) = cx.via_child() else { return Handled::No };
                 let opens = *action == Action::Expand;
-                let meta = &self.kind.metas[row];
-                if meta.opens && opens == self.closed.contains(&meta.key) {
+                if self.kind.metas[row].opens && opens == self.is_closed(row) {
                     self.flip(row, cx);
                 }
+                Handled::Yes
+            }
+            Event::Action(Action::Default) => {
+                let Some(row) = cx.via_child().filter(|row| self.kind.metas[*row].group) else {
+                    return Handled::No;
+                };
+                self.flip(row, cx);
                 Handled::Yes
             }
             _ => Handled::No,
@@ -481,6 +698,41 @@ impl AnyWidget for PaneWidget {
             node.set_disabled(reason.clone());
         }
     }
+}
+
+impl PaneWidget {
+    /// Draws the line that the rows of each open group stand on.
+    fn paint_lines(&self, cx: &PaintCx<'_>, painter: &mut Painter<'_>) {
+        let metas = &self.kind.metas;
+        let ink = cx.color_named("link").with_alpha(if cx.high_contrast() { 1.0 } else { 0.32 });
+        for (at, meta) in metas.iter().enumerate().filter(|(_, meta)| meta.group) {
+            let own = (at + 1..metas.len()).take_while(|row| metas[*row].depth > meta.depth);
+            let places: Vec<Rect> = own.filter_map(|row| self.places[row]).collect();
+            let (Some(first), Some(last)) = (places.first(), places.last()) else { continue };
+            let left = from_start(cx.bounds(), cx.direction(), LINE_AT, 1.0);
+            let line = Rect::new(
+                Point::new(left, cx.bounds().top() + first.top()),
+                Size::new(1.0, last.bottom() - first.top()),
+            );
+            painter.fill(&line, ink);
+        }
+    }
+}
+
+/// Draws the ground of a pane with groups: the blue of the window's frame
+/// that falls off toward the page, in the dark scheme.
+fn paint_ground(cx: &PaintCx<'_>, painter: &mut Painter<'_>, bounds: Rect) {
+    if cx.scheme() != Scheme::Dark {
+        painter.fill(&bounds, cx.color(Token::Pane));
+        return;
+    }
+    let (near, far) = match cx.direction() {
+        Direction::LeftToRight => (bounds.left(), bounds.right()),
+        Direction::RightToLeft => (bounds.right(), bounds.left()),
+    };
+    let across = |x: f64| Point::new(x, bounds.center().y);
+    let stops = [(0.0, Color::hex("#2c5b92")), (1.0, Color::hex("#1c314f"))];
+    painter.fill(&bounds, Gradient::linear(across(near), across(far), stops));
 }
 
 /// The place of a row's chevron, in the pane's own space.
@@ -505,6 +757,10 @@ impl PaneWidget {
             (Named::Right, Named::Left)
         };
         match *name {
+            Named::Enter | Named::Space if self.kind.metas[from].group => {
+                self.flip(from, cx);
+                Handled::Yes
+            }
             Named::Home => {
                 let Some(first) = reachable.first() else { return Handled::No };
                 cx.focus_child(*first);
@@ -520,7 +776,7 @@ impl PaneWidget {
                 if !meta.opens {
                     return Handled::No;
                 }
-                if self.closed.contains(&meta.key) {
+                if self.is_closed(from) {
                     self.flip(from, cx);
                 } else if let Some(child) =
                     reachable.iter().find(|at| self.kind.metas[**at].parent == Some(from))
@@ -531,12 +787,12 @@ impl PaneWidget {
             }
             name if self.kind.tree && name == closes => {
                 let meta = &self.kind.metas[from];
-                if meta.opens && !self.closed.contains(&meta.key) {
+                if meta.may_close() && !self.is_closed(from) {
                     self.flip(from, cx);
                     return Handled::Yes;
                 }
                 let Some(parent) =
-                    meta.parent.filter(|parent| self.kind.metas[*parent].act.is_some())
+                    meta.parent.filter(|parent| self.kind.metas[*parent].takes_keys())
                 else {
                     return Handled::No;
                 };
@@ -552,8 +808,12 @@ impl PaneWidget {
 #[derive(Clone)]
 struct RowKind {
     meta: Meta,
+    /// The name of the group it is in, in a pane with groups.
+    group: Option<Text>,
     /// The pane has rows to open, so every row leaves room for a chevron.
     tree: bool,
+    /// The pane has groups.
+    grouped: bool,
     gate: Act,
     expansion: Rc<Expansion>,
 }
@@ -598,11 +858,19 @@ impl RowWidget {
     fn read(&mut self, env: &Env) {
         self.words = env.text(&self.kind.meta.label);
         self.shown = Shown::of(env, &self.kind.gate);
-        self.icon = self.kind.meta.icon.filter(|name| env.icons.get(name).is_some());
+        // A row on a group's line has no icon.
+        let bare = self.kind.grouped && self.kind.meta.parent.is_some();
+        let icon = self.kind.meta.icon.filter(|_| !bare);
+        self.icon = icon.filter(|name| env.icons.get(name).is_some());
     }
 
     fn is_header(&self) -> bool {
-        self.kind.meta.act.is_none()
+        !self.kind.meta.takes_keys()
+    }
+
+    /// Whether it stands beside the groups, in a pane that has any.
+    fn is_heading(&self) -> bool {
+        self.kind.grouped && self.kind.meta.parent.is_none()
     }
 
     /// Whether the row is closed.
@@ -616,6 +884,12 @@ impl RowWidget {
 
     /// How far from the start the row's icon is.
     fn indent(&self) -> f64 {
+        if self.is_heading() {
+            return GROUPED_GAP - 1.0;
+        }
+        if self.kind.grouped {
+            return ON_LINE + GROUPED_INSET + INDENT * (self.kind.meta.depth - 1) as f64;
+        }
         let chevron = if self.kind.tree { CHEVRON } else { 0.0 };
         INSET + INDENT * self.kind.meta.depth as f64 + chevron
     }
@@ -647,20 +921,30 @@ impl AnyWidget for RowWidget {
     }
 
     fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
-        self.icon_side = cx.icon_size();
-        let height =
+        self.icon_side = cx.icon_size() + if self.kind.grouped { 2.0 } else { 0.0 };
+        let mut height =
             cx.token_size("control-size.row").max(self.icon.map_or(0.0, |_| self.icon_side));
-        let icon = self.icon.map_or(0.0, |_| self.icon_side + INSET);
+        if self.kind.grouped {
+            height = height.max(GROUPED_ROW);
+        }
+        let icon = self.icon.map_or(0.0, |_| self.icon_side + self.icon_gap());
         let start = self.indent() + icon;
-        let available =
-            room.max.width.is_finite().then(|| (room.max.width - start - INSET).max(0.0));
-        let style = if self.is_header() {
+        let end = if self.kind.meta.group { ARROW + 2.0 * INSET } else { INSET };
+        let available = room.max.width.is_finite().then(|| (room.max.width - start - end).max(0.0));
+        let marked = self.kind.grouped && self.kind.meta.selected;
+        let style = if self.is_heading() {
+            TextStyle::body().weight(Weight::Bold)
+        } else if self.is_header() || marked {
             TextStyle::body().weight(Weight::Semibold)
         } else {
             TextStyle::body()
         };
         let laid = cx.line(&self.words, &style, available);
-        let width = start + laid.size().width + INSET;
+        let width = start + laid.size().width + end;
+        if self.kind.grouped {
+            // Large text is higher than the least a row has.
+            height = height.max(laid.size().height);
+        }
         self.text = Some(laid);
         room.fit(Size::new(width, height))
     }
@@ -676,16 +960,22 @@ impl AnyWidget for RowWidget {
                 ..LookState::default()
             };
             if !self.is_header() {
-                cx.item(painter, state, bounds);
+                let plate = self.plate(bounds, direction);
+                cx.item(painter, state, plate);
+                if self.kind.grouped && self.kind.meta.selected {
+                    paint_ember(cx, painter, plate);
+                }
             }
             let ink = cx.item_ink(state);
-            if self.kind.meta.opens {
+            if self.kind.meta.group {
+                paint_arrow(painter, bounds, direction, self.expansion_closed(), ink);
+            } else if self.kind.meta.opens {
                 paint_chevron(painter, bounds, direction, self.expansion_closed(), ink);
             }
             let mut start = self.indent();
             if let Some(icon) = self.icon {
                 paint_icon(cx, painter, icon, at_start(bounds, direction, start, self.icon_side));
-                start += self.icon_side + INSET;
+                start += self.icon_side + self.icon_gap();
             }
             let Some(laid) = &self.text else { return };
             let x = from_start(bounds, direction, start, laid.size().width);
@@ -704,6 +994,13 @@ impl AnyWidget for RowWidget {
 
     fn event(&mut self, cx: &mut EventCx<'_>, event: &Event) -> Handled {
         if self.is_header() {
+            return Handled::No;
+        }
+        // The pane opens and closes a group.
+        if self.kind.meta.group {
+            if self.touch.event(event, cx.size()).is_some_and(|touched| touched.changed) {
+                cx.repaint();
+            }
             return Handled::No;
         }
         // A press on the chevron belongs to the pane, which opens the row.
@@ -737,7 +1034,17 @@ impl AnyWidget for RowWidget {
         }
         node.set_role(if self.kind.tree { Role::TreeItem } else { Role::ListItem });
         node.set_name(meta.label.clone());
-        node.set_position(meta.position.0, meta.position.1);
+        match &self.kind.group {
+            Some(group) => {
+                let (place, count) = meta.position;
+                let words = Text::message("dukui-nav-page")
+                    .arg("place", place)
+                    .arg("count", count)
+                    .arg("group", group.clone());
+                node.set_description(words);
+            }
+            None => node.set_position(meta.position.0, meta.position.1),
+        }
         if self.kind.tree {
             node.set_level(meta.depth + 1);
         }
@@ -746,13 +1053,57 @@ impl AnyWidget for RowWidget {
         }
         if meta.opens {
             node.set_state(if self.closed() { State::Collapsed } else { State::Expanded });
-            node.add_action(if self.closed() { Action::Expand } else { Action::Collapse });
+            if meta.may_close() {
+                node.add_action(if self.closed() { Action::Expand } else { Action::Collapse });
+            }
         }
         match &self.shown.reason {
             Some(reason) if !self.shown.available => node.set_disabled(reason.clone()),
+            _ if meta.group && !meta.may_close() => {}
             _ => node.add_action(Action::Default),
         }
     }
+}
+
+impl RowWidget {
+    /// The room between its icon and its name.
+    fn icon_gap(&self) -> f64 {
+        if self.kind.grouped { GROUPED_GAP } else { INSET }
+    }
+
+    /// Where its plate is: a row on a group's line leaves the line free.
+    fn plate(&self, bounds: Rect, direction: Direction) -> Rect {
+        if !self.kind.grouped || self.is_heading() {
+            return bounds;
+        }
+        let width = (bounds.width() - ON_LINE).max(0.0);
+        let left = from_start(bounds, direction, ON_LINE, width);
+        Rect::new(Point::new(left, bounds.top()), Size::new(width, bounds.height()))
+    }
+}
+
+/// Draws the line at the start of the plate `plate` of the row shown.
+fn paint_ember(cx: &PaintCx<'_>, painter: &mut Painter<'_>, plate: Rect) {
+    let left = from_start(plate, cx.direction(), 0.0, EMBER_WIDTH);
+    let line = Rect::new(Point::new(left, plate.top()), Size::new(EMBER_WIDTH, plate.height()));
+    let color = if cx.high_contrast() { cx.color(Token::OnAccent) } else { Color::hex(EMBER) };
+    let outline = RoundedRect::new(plate, PLATE_CORNER);
+    painter.clip(&outline, |painter| painter.fill(&line, color));
+}
+
+/// Draws a group's arrow at the end of its row: down while it is open, and
+/// along the reading direction while it is closed.
+fn paint_arrow(
+    painter: &mut Painter<'_>,
+    bounds: Rect,
+    direction: Direction,
+    closed: bool,
+    ink: Color,
+) {
+    let left = from_start(bounds, direction, bounds.width() - INSET - ARROW, ARROW);
+    let middle = Point::new(left + ARROW / 2.0, bounds.center().y);
+    let ink = ink.with_alpha(0.75);
+    paint_chevron_at(painter, middle, direction, closed, ink);
 }
 
 /// Draws a chevron that points at the row's contents while they show
@@ -762,12 +1113,22 @@ fn paint_chevron(
     bounds: Rect,
     direction: Direction,
     closed: bool,
-    ink: dukui_render::color::Color,
+    ink: Color,
 ) {
     let middle = Point::new(
         from_start(bounds, direction, INSET, CHEVRON - INSET) + (CHEVRON - INSET) / 2.0,
         bounds.center().y,
     );
+    paint_chevron_at(painter, middle, direction, closed, ink);
+}
+
+fn paint_chevron_at(
+    painter: &mut Painter<'_>,
+    middle: Point,
+    direction: Direction,
+    closed: bool,
+    ink: Color,
+) {
     let mut chevron = Path::new();
     if closed {
         let (near, far) = match direction {

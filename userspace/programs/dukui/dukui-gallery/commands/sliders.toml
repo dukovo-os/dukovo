@@ -6,6 +6,11 @@ description = "Sets the level the slider, meter and bar show."
 args = [{ name = "value", type = "u32" }]
 value = "value"
 
+[commands.size]
+description = "Sets the size, which has a mark where it is built."
+args = [{ name = "value", type = "u32" }]
+value = "value"
+
 [commands.locked]
 description = "Shows an unavailable slider."
 args = [{ name = "value", type = "u32" }]

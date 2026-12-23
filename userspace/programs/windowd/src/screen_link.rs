@@ -95,6 +95,12 @@ impl ScreenLink {
         self.0.say(&says.line());
     }
 
+    /// Says `says` to sessiond with `fds`, if the link takes it now. Returns
+    /// whether it was said.
+    pub fn say_with(&mut self, says: &Says, fds: &[BorrowedFd<'_>]) -> bool {
+        self.0.say_with(&says.line(), fds)
+    }
+
     /// Writes as much of what waits as the link takes now.
     pub fn write(&mut self) {
         self.0.write();

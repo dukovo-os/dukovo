@@ -18,9 +18,6 @@ use dukui::{Commands, Element, IntoElement, Text};
 
 use super::{black, shine, white};
 
-/// The Super button's ball, across.
-const ORB: f64 = 34.0;
-
 /// The corners of a button on the taskbar, and of a place in the Super menu.
 const CORNER: f64 = 4.0;
 
@@ -43,12 +40,30 @@ pub struct AppFace {
     pub glow: Color,
 }
 
+impl AppFace {
+    /// The white of its plate, from the top to the middle and from there to
+    /// the bottom, for the words on it: none for an app that has no window.
+    #[must_use]
+    pub fn white(&self) -> [f32; 4] {
+        match self {
+            // As light as its amber is.
+            AppFace { attention: true, .. } => [0.75, 0.57, 0.57, 0.4],
+            AppFace { edges: 0, .. } => [0.0; 4],
+            AppFace { active: true, .. } => [0.45, 0.18, 0.10, 0.28],
+            _ => [0.28, 0.08, 0.02, 0.12],
+        }
+    }
+}
+
 /// What a plate looks like.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Face {
     /// The Super button. It is lit while the pointer or the keyboard is on
     /// it, and while its menu is open.
-    Orb,
+    Orb {
+        /// How large its ball is, across.
+        across: f64,
+    },
     /// An app's button on the taskbar.
     App(AppFace),
     /// An icon of the notification area, or the clock.
@@ -294,7 +309,7 @@ impl<C: Commands> Widget<C> for Pressed<C> {
         let size = Size::new(bounds.width() / point, bounds.height() / point);
         let bounds = Rect::new(corner, size);
         painter.transform(Transform::scale(point), |painter| match face {
-            Face::Orb => orb(cx, painter, bounds, state),
+            Face::Orb { across } => orb(cx, painter, (bounds, across), state),
             Face::App(face) => app(cx, painter, bounds, &face, self.hovered),
             Face::Tray => tray(cx, painter, bounds, state),
             Face::Clear => clear(cx, painter, bounds, state),
@@ -310,7 +325,7 @@ impl<C: Commands> Widget<C> for Pressed<C> {
         let shown = match face {
             // Nothing is on it.
             Face::Clear => 0,
-            Face::Orb if state.lit || cx.ringed() => 2,
+            Face::Orb { .. } if state.lit || cx.ringed() => 2,
             _ => 1,
         };
         for child in 0..shown {
@@ -320,8 +335,8 @@ impl<C: Commands> Widget<C> for Pressed<C> {
             let mut edge = RoundedRect::new(bounds.inset(1.0), CORNER - 1.0);
             match face {
                 Face::App(AppFace { active: true, .. }) => ember(cx, painter, bounds),
-                Face::Orb => {
-                    edge = RoundedRect::new(ball(bounds, 0.0), ORB / 2.0);
+                Face::Orb { across } => {
+                    edge = RoundedRect::new(ball(bounds, across, 0.0), across / 2.0);
                     if state.down {
                         painter.fill(&edge, black(0.18));
                     }
@@ -388,26 +403,27 @@ struct Look {
     down: bool,
 }
 
-/// The square around the Super button's ball, `more` larger to each side.
-fn ball(bounds: Rect, more: f64) -> Rect {
-    let half = ORB / 2.0 + more;
+/// The square around the Super button's ball, `across` it and `more` larger
+/// to each side.
+fn ball(bounds: Rect, across: f64, more: f64) -> Rect {
+    let half = across / 2.0 + more;
     let corner = Point::new(bounds.center().x - half, bounds.center().y - half);
     Rect::new(corner, Size::new(2.0 * half, 2.0 * half))
 }
 
 /// What lies around the Super button's ball, which is a picture.
-fn orb(cx: &PaintCx<'_>, painter: &mut Painter<'_>, bounds: Rect, state: Look) {
+fn orb(cx: &PaintCx<'_>, painter: &mut Painter<'_>, (bounds, across): (Rect, f64), state: Look) {
     let lit = state.lit || cx.ringed();
-    let ball = Circle::new(bounds.center(), ORB / 2.0);
+    let ball = Circle::new(bounds.center(), across / 2.0);
     if cx.scheme() == Scheme::HighContrast {
         if lit {
-            let edge = Circle::new(bounds.center(), ORB / 2.0 + 2.0);
+            let edge = Circle::new(bounds.center(), across / 2.0 + 2.0);
             painter.stroke(&edge, cx.color(Token::Text), &StrokeStyle::new(2.0));
         }
     } else {
         let light = Vector::new(0.0, 0.0);
         let shadow = if lit {
-            let around = Circle::new(bounds.center(), ORB / 2.0 + 1.0);
+            let around = Circle::new(bounds.center(), across / 2.0 + 1.0);
             let glow = Color::rgb8(140, 210, 255).with_alpha(0.9);
             painter.shadow(&around, &Shadow::new(light, 12.0, glow));
             Shadow::new(light, 4.0, glow)
@@ -447,10 +463,8 @@ fn app(cx: &PaintCx<'_>, painter: &mut Painter<'_>, bounds: Rect, face: &AppFace
             let from = Color::rgb8(255, 190, 110).with_alpha(0.75);
             let to = Color::rgb8(255, 140, 40).with_alpha(0.4);
             super::down(&bounds, [(0.0, from), (1.0, to)])
-        } else if face.active {
-            shine(&bounds, [0.45, 0.18, 0.10, 0.28])
         } else {
-            shine(&bounds, [0.28, 0.08, 0.02, 0.12])
+            shine(&bounds, face.white())
         };
         painter.fill(&shape, fill);
         painter.stroke(&RoundedRect::new(bounds.inset(1.5), CORNER - 1.5), white(0.35), &line);
@@ -516,7 +530,14 @@ fn tray(cx: &PaintCx<'_>, painter: &mut Painter<'_>, bounds: Rect, state: Look) 
 }
 
 fn clear(cx: &PaintCx<'_>, painter: &mut Painter<'_>, bounds: Rect, state: Look) {
-    let edge = Rect::new(bounds.origin, Size::new(1.0, bounds.height()));
+    // It begins with a line, at its left or, at the foot of a column, its top.
+    let lies = bounds.width() > bounds.height();
+    let (line, after) = if lies {
+        (Size::new(bounds.width(), 1.0), Vector::new(0.0, 1.0))
+    } else {
+        (Size::new(1.0, bounds.height()), Vector::new(1.0, 0.0))
+    };
+    let edge = Rect::new(bounds.origin, line);
     if cx.scheme() == Scheme::HighContrast {
         painter.fill(&edge, cx.color(Token::Text));
         if state.lit {
@@ -527,7 +548,7 @@ fn clear(cx: &PaintCx<'_>, painter: &mut Painter<'_>, bounds: Rect, state: Look)
     let [top, bottom] = if state.lit { [0.45, 0.15] } else { [0.2, 0.04] };
     painter.fill(&bounds, super::down(&bounds, [(0.0, white(top)), (1.0, white(bottom))]));
     painter.fill(&edge, white(0.3));
-    let shade = Rect::new(Point::new(edge.right(), edge.top()), edge.size);
+    let shade = Rect::new(edge.origin + after, edge.size);
     painter.fill(&shade, black(0.35));
 }
 

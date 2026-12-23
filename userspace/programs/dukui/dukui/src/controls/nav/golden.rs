@@ -33,3 +33,10 @@ fn a_pane_with_a_closed_row_and_the_keys_on_a_row_in_its_variants() {
     app.expect(Role::TreeItem, "Documents");
     app.snapshot_in("nav-pane-closed", Variants::DEFAULT | Variants::SIZE_CLASSES);
 }
+
+#[test]
+fn a_pane_of_groups_in_its_variants() {
+    let mut app = app_of(Kind::Groups, Spot::Projects);
+    app.resize(320, 260);
+    app.snapshot_in("nav-pane-groups", Variants::ALL);
+}
