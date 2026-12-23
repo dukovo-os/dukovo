@@ -45,6 +45,10 @@
 //! the window ends, the address is gone, the file is as before, and the
 //! journal has Spark's row for it.
 //!
+//! A tried VLAN. `POST /api/1/network/vlans` makes VLAN 7 on net0, which
+//! the kernel says; the window ends, the VLAN is gone, and the file is as
+//! before.
+//!
 //! A start cut short. A firewall change tried for ten minutes, then a
 //! reset of the machine (QEMU's `system_reset`) with the disk synced: Spark
 //! undoes the trial at the start, before any service starts, so its line
@@ -123,7 +127,7 @@ const FIREWALL_STARTED: &str = "spark: started firewall (/system/commands/firewa
 /// The test.
 pub const CASE: Case = Case {
     name: "admin-trials",
-    about: "The web console's tried changes: a firewall rule added with a window is in the file, in the kernel's rules and in Spark's document as the trial firewall, with a row in the journal, and when the window ends Spark undoes it, the file is as it was and the journal has a row by Spark, undone, with Spark's words and no row by hand; kept in time it stays, and firewall.remove takes it away; a second change while one is tried is NET-177 and ADM-122 for bob; the route fresh answers 409 ADM-133 on a connection opened before the change, which the console ends after the answer, as a close on HTTP/1.1 and a GOAWAY on HTTP/2 that curl reports with no error of its own, and 200 with where the request came from and by which port and card on a new one; a card given a second address for a minute loses it and has its file back; a firewall change tried for ten minutes and a reset of the machine are undone by Spark at the start, before the firewall service starts, and the journal tells it once the console is up (ADR 0518)",
+    about: "The web console's tried changes: a firewall rule added with a window is in the file, in the kernel's rules and in Spark's document as the trial firewall, with a row in the journal, and when the window ends Spark undoes it, the file is as it was and the journal has a row by Spark, undone, with Spark's words and no row by hand; kept in time it stays, and firewall.remove takes it away; a second change while one is tried is NET-177 and ADM-122 for bob; the route fresh answers 409 ADM-133 on a connection opened before the change, which the console ends after the answer, as a close on HTTP/1.1 and a GOAWAY on HTTP/2 that curl reports with no error of its own, and 200 with where the request came from and by which port and card on a new one; a card given a second address for a minute loses it and has its file back; a VLAN made for a minute is gone after it; a firewall change tried for ten minutes and a reset of the machine are undone by Spark at the start, before the firewall service starts, and the journal tells it once the console is up (ADR 0518)",
     firmware: Firmware::Uefi,
     // The reset needs a disk that keeps Spark's copy of the file and the
     // record of the trial, and a machine that QEMU resets.
@@ -178,6 +182,7 @@ fn admin_trials(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     is_fresh(&mut test, Http::One)?;
     is_fresh(&mut test, Http::Two)?;
     a_tried_card(vm, &mut test, &machine, first)?;
+    a_tried_vlan(vm, &mut test, &machine, first)?;
     cut_short(vm, &mut test, &machine, first)?;
 
     vm.press_power_button()?;
@@ -717,6 +722,28 @@ fn a_tried_card(vm: &mut Vm, test: &mut Test, machine: &Machine, first: i64) -> 
     if said.contains(EXTRA_ADDRESS) {
         return Err(format!("ip addr shows {EXTRA_ADDRESS} after the undo: {said:?}"));
     }
+    let file = test.file(vm, NETWORK)?;
+    if file != machine.network {
+        return Err(format!("{NETWORK} is {file:?} after the undo, not {:?}", machine.network));
+    }
+    test.undone_row(after, NETWORK, TIME_UP, ROW_SECONDS)?;
+    test.no_hand_edit(first, NETWORK)
+}
+
+/// A VLAN tried from the console, which the end of the window takes away.
+fn a_tried_vlan(vm: &mut Vm, test: &mut Test, machine: &Machine, first: i64) -> Result<(), String> {
+    elevated(vm)?;
+    let after = test.newest()?;
+    let vlan = json!({ "parent": CARD, "number": 7, "try": WINDOW });
+    test.change("/api/1/network/vlans", &vlan)?;
+    vm.expect_anywhere(&format!("Net: {CARD}.7 is VLAN 7 on {CARD}"))?;
+    test.console_row(after, "network.vlan-add", NETWORK)?;
+    // The card's trial before this one was undone too.
+    let undone = test.undone_entry("network", machine.undone_network + 1, UNDO_SECONDS)?;
+    if undone["why"] != json!(TIME_UP) || undone["files"] != json!([NETWORK]) {
+        return Err(format!("Spark undid the VLAN as {undone}, not {TIME_UP:?} of {NETWORK}"));
+    }
+    vm.expect_anywhere(&format!("Net: {CARD}.7 was taken away"))?;
     let file = test.file(vm, NETWORK)?;
     if file != machine.network {
         return Err(format!("{NETWORK} is {file:?} after the undo, not {:?}", machine.network));

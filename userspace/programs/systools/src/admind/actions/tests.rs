@@ -596,6 +596,13 @@ fn the_list_says_which_changes_compare_a_probe_and_which_always_changed() {
             "console.export",
             "network.set",
             "network.undo",
+            "network.bond-add",
+            "network.bond-set",
+            "network.bond-remove",
+            "network.vlan-add",
+            "network.vlan-remove",
+            "network.mtu",
+            "network.lldp",
             "firewall.add",
             "firewall.replace",
             "firewall.remove",
@@ -1454,6 +1461,22 @@ const CODE_DECIDES: &[(&str, &str)] = &[
     ("network.set", "addresses"),
     ("network.set", "router"),
     ("network.set", "dns"),
+    // network(8)'s own rules: a name no card's, a port given once, a primary
+    // port only in some modes and one of the ports, and a card's name or MAC.
+    ("network.bond-add", "name"),
+    ("network.bond-add", "ports"),
+    ("network.bond-add", "mode"),
+    ("network.bond-add", "primary"),
+    ("network.bond-set", "name"),
+    ("network.bond-set", "ports"),
+    ("network.bond-set", "mode"),
+    ("network.bond-set", "primary"),
+    ("network.bond-remove", "name"),
+    ("network.vlan-add", "parent"),
+    ("network.vlan-remove", "name"),
+    ("network.mtu", "card"),
+    ("network.lldp", "card"),
+    ("network.blink", "port"),
     // Force is for over only, which the schema cannot say of one field.
     ("databases.restore", "force"),
     // A patrol read's schedule does not go with its start or stop.
@@ -1598,6 +1621,16 @@ const CODE_DECIDES: &[(&str, &str)] = &[
 /// compile, and a value that the clock, a parser or the other fields rule
 /// out.
 const BEYOND_THE_SCHEMA: &[(&str, &str)] = &[
+    // A card's name is no bond's, a port is given once, only some modes have
+    // a primary port, a change needs something to change, and a VLAN's
+    // number is in its name.
+    ("network.bond-add", r#"{"name":"net9","ports":"net1"}"#),
+    ("network.bond-add", r#"{"name":"bond0","ports":"net1 net1"}"#),
+    ("network.bond-add", r#"{"mode":"802.3ad","name":"bond0","ports":"net1","primary":"net1"}"#),
+    ("network.bond-set", r#"{"name":"bond0"}"#),
+    ("network.bond-set", r#"{"name":"bond0","ports":"net1 net1"}"#),
+    ("network.bond-remove", r#"{"name":"net0"}"#),
+    ("network.vlan-remove", r#"{"name":"net1.5000"}"#),
     // What a request's text says, and an image's name without its registry.
     ("service.plan-container", r#"{"name":"web","spec":"{\"image\":\"nginx\"}"}"#),
     ("service.add-container", r#"{"name":"web","spec":"{\"image\":\"nginx\"}"}"#),

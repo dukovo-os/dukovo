@@ -14,12 +14,12 @@
 //! more bit. FreeBSD's igc driver (BSD-2-Clause, with Intel's shared code
 //! under BSD-3-Clause) was the reference for these.
 
-use radix_hw::{Dma, Mmio};
+use radix_hw::Mmio;
 use radix_nic::{Error, Link};
 
 use crate::igb::{self, Family};
 use crate::shared::{self, reg};
-use crate::{Card, Interrupt, Ops};
+use crate::{Card, Interrupt, Ops, Resources};
 
 /// The interrupt registers, where igc has them.
 const ICR: usize = 0x1500;
@@ -60,6 +60,9 @@ pub fn identify(device: u16) -> Option<(&'static str, Mac)> {
     })
 }
 
+/// How many receive queues each has.
+pub(crate) const LANES: usize = 4;
+
 static IGC: Family = Family {
     icr: ICR,
     ims: IMS,
@@ -68,23 +71,35 @@ static IGC: Family = Family {
     phy: 0,
     firmware_ports: false,
     ops: &OPS,
+    lanes: &igb::LANES,
 };
 
-static OPS: Ops = Ops { icr: ICR, link, halt };
+static OPS: Ops = Ops {
+    icr: ICR,
+    link,
+    halt,
+    set_longest: Some(igb::set_longest),
+    ledctl: None,
+    fastest: 2_500,
+    missed: igb::missed,
+};
 
 /// Resets the card, a `model`, and sets it running: see [`crate::start`].
+#[inline(never)]
 pub fn start(
     model: &'static str,
     regs: Mmio,
     interrupt: Interrupt,
     fallback_mac: [u8; 6],
-    alloc: &mut dyn FnMut(usize) -> Option<Dma>,
-    delay: &mut dyn FnMut(u32),
+    resources: Resources<'_>,
 ) -> Result<Card, Error> {
-    let mut card =
-        igb::start_family(&IGC, model, true, regs, interrupt, fallback_mac, alloc, delay)?;
-    card.filters = Some(&igb::IGC_FILTERS);
-    Ok(card)
+    let mut started =
+        igb::start_family(&IGC, model, true, regs, interrupt, fallback_mac, resources);
+    // Where it is, as in [`igb::start`].
+    if let Ok(card) = &mut started {
+        card.filters = Some(&igb::IGC_FILTERS);
+    }
+    started
 }
 
 fn halt(regs: &Mmio) {

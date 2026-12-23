@@ -5,11 +5,12 @@
 //! its Intel IOMMU, each on a user network of its own (ADR 0197): an
 //! e1000 (82540EM, as QEMU's and VirtualBox's) and an 82545EM (VMware's),
 //! which have no MSI and are polled, an e1000e (82574L), an igb (82576)
-//! and VMware's paravirtual VMXNET3, with an MSI each. The kernel must
-//! name each card, its MAC address and its interrupt; netd must set each
-//! up by DHCP, from the network behind it; and userspace/posix/nics.c
-//! must send 2 MiB through each to QEMU's `cat` and get every byte back
-//! in order.
+//! and VMware's paravirtual VMXNET3, with an MSI each, but for the igb,
+//! which has a receive queue and an MSI-X vector for each of the two CPUs
+//! (ADR 0675). The kernel must name each card, its MAC address and its
+//! interrupt; netd must set each up by DHCP, from the network behind it;
+//! and userspace/posix/nics.c must send 2 MiB through each to QEMU's `cat`
+//! and get every byte back in order.
 
 use super::super::*;
 
@@ -56,11 +57,41 @@ pub const CASE: Case = Case {
 /// Each card: its interface, what the kernel says it is, its MAC address
 /// and slots, how it interrupts, and its network.
 const CARDS: &[(&str, &str, &str, &str, &str)] = &[
-    ("net0", "an Intel 82540EM", "52:54:00:12:34:60, 255 receive and 255 transmit", "polled", "10.0.2"),
-    ("net1", "an Intel 82545EM", "52:54:00:12:34:61, 255 receive and 255 transmit", "polled", "10.0.3"),
-    ("net2", "an Intel 82574L", "52:54:00:12:34:62, 255 receive and 255 transmit", "MSI vector ", "10.0.4"),
-    ("net3", "an Intel 82576", "52:54:00:12:34:63, 255 receive and 255 transmit", "MSI vector ", "10.0.5"),
-    ("net4", "a VMware VMXNET3", "52:54:00:12:34:64, 256 receive and 255 transmit", "MSI vector ", "10.0.6"),
+    (
+        "net0",
+        "an Intel 82540EM",
+        "52:54:00:12:34:60, 255 receive and 255 transmit",
+        "polled",
+        "10.0.2",
+    ),
+    (
+        "net1",
+        "an Intel 82545EM",
+        "52:54:00:12:34:61, 255 receive and 255 transmit",
+        "polled",
+        "10.0.3",
+    ),
+    (
+        "net2",
+        "an Intel 82574L",
+        "52:54:00:12:34:62, 255 receive and 255 transmit",
+        "MSI vector ",
+        "10.0.4",
+    ),
+    (
+        "net3",
+        "an Intel 82576",
+        "52:54:00:12:34:63, 511 receive and 255 transmit",
+        "MSI-X, 2 receive queues",
+        "10.0.5",
+    ),
+    (
+        "net4",
+        "a VMware VMXNET3",
+        "52:54:00:12:34:64, 256 receive and 255 transmit",
+        "MSI vector ",
+        "10.0.6",
+    ),
 ];
 
 fn network_cards(vm: &mut Vm, case: &Case) -> Result<(), String> {

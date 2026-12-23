@@ -15,7 +15,8 @@ _/system/settings/network_
 
 *netd*(8) gives every network card its address, router and DNS servers
 by DHCP, unless this file names the card (ADR 0191). The default file
-says nothing but comments, so every card asks DHCP. *service netd
+says nothing but comments, so every card asks DHCP. netd also makes the
+bonds and VLANs the file has (ADR 0677). *service netd
 reload* has netd read the file again and set each card up anew.
 
 A card with an address of its own can in turn give the other computers
@@ -24,9 +25,10 @@ below (ADR 0486).
 
 A section starts with the card's name in brackets, *[net0]*, or its MAC
 address, *[52:54:00:12:34:56]*, which stays the card's when cards come
-in another order; a bridge or VLAN that *ip*(8) makes is named by its
-name, *[br0]* or *[net0.7]* (ADR 0333); upper and lower case are the same. The first section
-that names a card is the one it takes. The settings after it, one a
+in another order; a bond, a bridge or a VLAN is named by its name alone,
+*[bond0]*, *[br0]* or *[bond0.20]* (ADR 0333), as it has a card's MAC
+address; upper and lower case are the same. The first section that names
+a card is the one it takes. The settings after it, one a
 line, are _setting_ *=* _value_. A line that starts with *#* is a
 comment.
 
@@ -82,6 +84,21 @@ comment.
 	hotspot does) and *no* otherwise. A card with addresses of its own
 	and no lease is *no* unless this says *yes*.
 
+*mtu =* _bytes_ | *default*
+	The longest packet the interface sends (ADR 0676), from 1280 to what
+	it takes, which _max_mtu_ in _/kernel/class/net_ says; 9000 is the
+	usual length of jumbo frames. *default* takes back what was set. An
+	interface above others never has more than they do, and a bond's
+	ports have the bond's. An MTU longer than the switch takes loses
+	frames without a word.
+
+*lldp =* *yes* | *no*
+	Whether the card says who the machine is to what it is plugged into,
+	with LLDP: the machine's name, the port's name and that it runs
+	Dukovo, every half a minute (ADR 0678). The default is *no*. In a
+	bond's section it is for each port of the bond. The machine hears
+	what the other end says either way, which *network ports* shows.
+
 *dhcp-server =* _first_*-*_last_
 	Turns the card's DHCP server on: it gives the clients on the card's
 	network the addresses from _first_ to _last_, both IPv4 ones. The
@@ -135,11 +152,60 @@ comment.
 	*.*. A MAC address and an address are in at most one *reserve*,
 	and a card has up to 1024. The line may come any number of times.
 
+# BONDS AND VLANS
+
+A section that has *ports* is a bond: the cards named are used as one
+interface, which has the addresses; the ports have none, so any
+*address*, *router*, *dns* or *dhcp* of a port's own section is left out.
+The section is named by the bond's name, small letters, digits, *-* and
+*\_*, as *bond0*. A bond asks DHCP unless it is given addresses, as a card
+does.
+
+*ports =* _port_[ _port_...]
+	The cards, by their names or MAC addresses, up to eight. A card is in
+	one bond.
+
+*mode =* _mode_
+	How the ports are used, by Linux's names: *active-backup*, the
+	default, one port and another when its link goes down, which works
+	with any switch; *802.3ad*, the ports LACP agrees on with the switch,
+	each connection on one; *balance-xor* and *balance-rr*, which the
+	switch must be set up for; *broadcast*, every packet on every port;
+	*balance-tlb* and *balance-alb*, which work with any switch.
+
+*hash =* *layer2* | *layer2+3* | *layer3+4*
+	What picks a connection's port in *802.3ad* and *balance-xor*: the
+	MAC addresses (the default), the MAC and IP addresses, or the IP
+	addresses and TCP's and UDP's ports.
+
+*lacp-rate =* *slow* | *fast*
+	How often the switch is asked to send LACP's frames in *802.3ad*:
+	every 30 seconds (the default), or every second, so that a port that
+	carries nothing is left after 3 seconds.
+
+*primary =* _port_
+	The port used whenever its link is up, in *active-backup*,
+	*balance-tlb* and *balance-alb*.
+
+A section named as _parent_*.*_number_ with *vlan = yes* is a VLAN that
+netd makes on the bond or card _parent_, numbered 1 to 4094.
+
+*vlan =* *yes* | *no*
+	Whether netd makes the VLAN the section's name says.
+
+netd makes the bonds first, then the VLANs, when it starts and when it
+reads the file again, and changes what differs. It takes away a bond or
+VLAN it made once the file has it no more, and leaves alone one that
+*ip*(8) made. A bond whose *ports* line does not read stays as it is.
+
 netd says what is wrong in the file in the system's log, with the line's
 number, and leaves out that line: a setting it does not know, an
 address that is not a unicast one, a fifth address or a fourth DNS
 server, a second router of a version, or a second *dhcp*, *ipv6*,
-*temporary-addresses*, *dhcpv6*, *metered* or *dhcp-server* setting, a
+*temporary-addresses*, *dhcpv6*, *metered*, *mtu*, *lldp*, *vlan*,
+*ports*, *mode*, *hash*, *lacp-rate*, *primary* or *dhcp-server*
+setting, a setting of a bond in a section with no *ports*, a port in two
+bonds, a
 router on none of the card's networks, a value that is not what the
 setting takes, a reservation that is not a client's address on the
 card's network, or a card named twice.
@@ -181,6 +247,23 @@ dhcp-server-domain = office.example
 reserve = 52:54:00:12:34:58 192.168.10.20 printer
 ```
 
+A server's two ports as one link, with jumbo frames for storage on a
+VLAN:
+
+```
+[bond0]
+ports = net0 net1
+mode = 802.3ad
+hash = layer3+4
+lacp-rate = fast
+mtu = 9000
+
+[bond0.20]
+vlan = yes
+dhcp = no
+address = 10.0.20.15/24
+```
+
 # FILES
 
 _/system/settings/network_
@@ -189,4 +272,5 @@ _/system/settings/network_
 
 # SEE ALSO
 
-*netd*(8), *timed*(5), *updates.toml*(5), *ip*(8), *spark*(8)
+*netd*(8), *network*(8), *timed*(5), *updates.toml*(5), *ip*(8),
+*spark*(8)

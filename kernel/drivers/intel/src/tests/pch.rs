@@ -16,7 +16,7 @@ use radix_hw::pci::{Address, CONFIG_SIZE, Function};
 use radix_hw::{Mmio, Registers};
 use radix_nic::{Error, Filtered, Nic, Receive};
 
-use super::{alloc, no_delay, read_mem, u64_at, write_mem};
+use super::{alloc, no_delay, read_mem, u64_at, with_resources, write_mem};
 use crate::pch::{self, Mac, Platform};
 use crate::{Card as Running, Interrupt, Kind, Model};
 
@@ -746,8 +746,9 @@ fn the_chips_are_known_by_their_device_ids() {
 fn the_crate_wide_start_leaves_them_to_their_own() {
     let fake = Fake::new(Setup::new(Mac::Spt));
     let regs = Mmio::fake(fake.clone(), SIZE);
-    let started =
-        crate::start(model(Mac::Spt), regs, Interrupt::Polled, FALLBACK, &mut alloc, &mut no_delay);
+    let started = with_resources(&mut |_| false, |resources| {
+        crate::start(model(Mac::Spt), regs, Interrupt::Polled, FALLBACK, resources)
+    });
     assert!(matches!(started, Err(Error::Unsupported(_))));
 }
 

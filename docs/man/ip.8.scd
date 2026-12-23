@@ -15,9 +15,14 @@ ip - show and set the network interfaces, their addresses and routes
 
 *ip link add* _name_ *type bridge*
 
+*ip link add* _name_ *type bond* [*mode* _mode_] [*xmit_hash_policy* _hash_] [*lacp_rate*
+_rate_] [*primary* _port_]
+
+*ip link set* [*dev*] _name_ *type bond* ...
+
 *ip link add link* _parent_ *name* _name_ *type vlan id* _number_
 
-*ip link set* [*dev*] _name_ {*master* _bridge_ | *nomaster*}
+*ip link set* [*dev*] _name_ {*master* _master_ | *nomaster* | *mtu* _bytes_}
 
 *ip link del* [*dev*] _name_
 
@@ -45,7 +50,8 @@ first letters, as iproute2 takes them: *ip a* is *ip address show*, and
 
 The interfaces are *lo*, numbered 1, and the network cards, *net0*,
 *net1*... from 2, in the order the kernel found them, then the bridges
-and VLANs made with *link add* and the tunnels *wgd*(8) made. ip reads them from
+bonds and VLANs made with *link add* or by *netd*(8), and the tunnels
+*wgd*(8) made. ip reads them from
 _/kernel/class/net_ (*radix-sysfs*(5)) and the routes from
 _/processes/net/route_ (*radix-proc*(5)), which anyone may.
 
@@ -90,18 +96,32 @@ by its service (*spark*(8)) may; root's shells at the console are
 	_parent_ receives tagged for it comes to it. *ip link* shows it as
 	_name_*@*_parent_.
 
-*link set* [*dev*] _name_ *master* _bridge_
-	Makes _name_ a port of _bridge_; it has no addresses of its own
-	while it is one, as on Linux, and *ip link* shows *master* _bridge_
-	on it. *nomaster* takes it out again. *ip link show master* _bridge_
-	shows the bridge's ports.
+*link add* _name_ *type bond* [*mode* _mode_] ...
+	Makes the bond _name_, several cards used as one (ADR 0677). The
+	words are iproute2's: _mode_ is *active-backup* (the default),
+	*802.3ad*, *balance-xor*, *balance-rr*, *balance-tlb*, *balance-alb*
+	or *broadcast*, or Linux's number; *xmit_hash_policy* is *layer2*,
+	*layer2+3* or *layer3+4*; *lacp_rate* *slow* or *fast*; *primary*
+	a port. *link set* _name_ *type bond* changes them. One made with ip
+	lasts until the machine restarts; *network*(8) makes one that stays.
+
+*link set* [*dev*] _name_ *master* _master_
+	Makes _name_ a port of the bridge or bond _master_; it has no
+	addresses of its own while it is one, as on Linux, and *ip link*
+	shows *master* _master_ on it. *nomaster* takes it out again. *ip
+	link show master* _master_ shows its ports.
+
+*link set* [*dev*] _name_ *mtu* _bytes_
+	Has _name_ send and receive packets of up to _bytes_ (ADR 0676). A
+	bond's port has the bond's.
 
 *link add* _name_ *type wireguard*
 	Says to write _name_'s file for *wgd*(8) instead, which makes
 	WireGuard's interfaces from their files (*wireguard.conf*(5)).
 
 *link del* [*dev*] _name_
-	Takes the bridge, VLAN or tunnel _name_ away; a bridge's ports
+	Takes the bridge, bond, VLAN or tunnel _name_ away; a bridge's or
+	bond's ports
 	become cards of their own again. A card cannot be taken away.
 
 *address* [*show* [[*dev*] _name_]]
@@ -185,15 +205,16 @@ default via 10.0.2.2 dev net0
 	routes.
 
 *-d*, *-details*
-	With *link*, what each interface is: *bridge*, or *vlan protocol
-	802.1Q id* _number_.
+	With *link*, what each interface is: *bridge*, *vlan protocol
+	802.1Q id* _number_, or a *bond*'s settings and each of its ports'
+	state (*bond_slave*), as iproute2 writes them.
 
 *-h*, *-help*
 	The commands, briefly.
 
 Not yet: the other objects (*neigh*, *rule*, *netns*...), *-j*,
-routes to networks of their own, *ip route get*, *ip link set* _mtu_ or
-_down_, and links of other types (*bond*, *veth*, *wireguard*...).
+routes to networks of their own, *ip route get*, *ip link set* _down_,
+and links of other types (*veth*, *wireguard*...).
 
 # EXIT STATUS
 
@@ -220,5 +241,5 @@ net0             UP             192.168.1.20/24 fe80::4c1e:9a2:d07:113b/64
 
 # SEE ALSO
 
-*ss*(8), *wgd*(8), *colors.toml*(5), *radix-network*(2), *radix-proc*(5),
+*ss*(8), *network*(8), *wgd*(8), *colors.toml*(5), *radix-network*(2), *radix-proc*(5),
 *radix-sysfs*(5), *spark*(8), *systools*(1)

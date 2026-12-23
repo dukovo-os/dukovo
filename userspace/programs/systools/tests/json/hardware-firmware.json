@@ -33,6 +33,12 @@
     },
     {
       "date": null,
+      "from": "card",
+      "part": "Network ports net6 and net7, Intel X710 SFP+",
+      "version": "9.53"
+    },
+    {
+      "date": null,
       "from": "kernel",
       "part": "Processor microcode",
       "version": "0x2007006"

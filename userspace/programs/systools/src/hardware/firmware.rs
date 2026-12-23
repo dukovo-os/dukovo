@@ -4,16 +4,17 @@
 //! `hardware firmware`: the versions of the firmware the machine runs,
 //! each with where it was read: the BIOS from the firmware's own tables,
 //! the BMC from metricsd's snapshot, each RAID controller and the disks
-//! behind it from the controller, the other disks from themselves, and the
-//! processors' microcode from the kernel.
+//! behind it from the controller, the other disks from themselves, the
+//! network cards from their drivers, and the processors' microcode from the
+//! kernel.
 //!
 //! Disks that are alike (the same model and the same firmware) are one
-//! row: `Bays 2 to 7, SEAGATE ST1200MM0099`. A network card's firmware is
-//! told by no driver yet, so it has no row.
+//! row: `Bays 2 to 7, SEAGATE ST1200MM0099`. So are network cards' ports. A
+//! card whose driver does not say what it runs has no row.
 //!
 //! Where to look when it is wrong: `cat /kernel/class/dmi/id/bios_version`,
-//! `cat /kernel/raid/0/controller`, `cat /kernel/block/sda/device/firmware_rev`
-//! and `cat /kernel/firmware/microcode`.
+//! `cat /kernel/raid/0/controller`, `cat /kernel/block/sda/device/firmware_rev`,
+//! `cat /kernel/class/net/net0/card` and `cat /kernel/firmware/microcode`.
 
 use std::fmt::Write as _;
 use std::fs;
@@ -25,11 +26,14 @@ use super::server::{SNAPSHOT, snapshot};
 use crate::admin_about::{Sources, dmi};
 use crate::args::{Arg, Args};
 use crate::json;
+use crate::nic;
 use crate::raid::{self, Controller};
 use crate::util::Fail;
 
-/// Where the kernel lists the disks and shows the microcode.
+/// Where the kernel lists the disks and the network interfaces, and shows
+/// the microcode.
 const BLOCKS: &str = "/kernel/block";
+const NET: &str = "/kernel/class/net";
 const MICROCODE: &str = "/kernel/firmware/microcode";
 
 /// What `hardware firmware --json` says.
@@ -47,8 +51,8 @@ pub(crate) struct Row {
     pub(crate) version: Option<String>,
     /// `2023-06-12`, when it says.
     pub(crate) date: Option<String>,
-    /// Who said it: `firmware-tables`, `bmc`, `controller`, `disk` or
-    /// `kernel`.
+    /// Who said it: `firmware-tables`, `bmc`, `controller`, `disk`, `card`
+    /// or `kernel`.
     pub(crate) from: &'static str,
 }
 
@@ -176,7 +180,7 @@ fn block_rows(sources: &Sources, behind: &[String], rows: &mut Vec<Row>) {
         .filter(|name| !behind.contains(name))
         .collect();
     names.sort();
-    let mut sets: Vec<(String, String, Vec<String>)> = Vec::new();
+    let mut sets = Sets::default();
     for name in names {
         let file = |file: &str| {
             let text = fs::read_to_string(sources.at(BLOCKS).join(&name).join("device").join(file));
@@ -185,15 +189,42 @@ fn block_rows(sources: &Sources, behind: &[String], rows: &mut Vec<Row>) {
         let (Some(revision), Some(model)) = (file("firmware_rev"), file("model")) else {
             continue;
         };
-        match sets.iter_mut().find(|(m, r, _)| *m == model && *r == revision) {
-            Some((_, _, disks)) => disks.push(name),
-            None => sets.push((model, revision, vec![name])),
+        sets.add(&model, &revision, name);
+    }
+    rows.extend(sets.rows(["Disk", "Disks"], "disk"));
+}
+
+/// The network cards whose drivers say which firmware they run.
+fn card_rows(sources: &Sources, rows: &mut Vec<Row>) {
+    let Ok(interfaces) = nic::all(&sources.at(NET)) else { return };
+    let mut sets = Sets::default();
+    for interface in &interfaces {
+        if let Some((model, version)) = interface.firmware() {
+            sets.add(model, version, interface.name.clone());
         }
     }
-    for (model, revision, disks) in sets {
-        let noun = if disks.len() == 1 { "Disk" } else { "Disks" };
-        let part = format!("{noun} {}, {model}", list_words(&disks));
-        rows.push(row(part, Some(revision), "disk"));
+    rows.extend(sets.rows(["Network port", "Network ports"], "card"));
+}
+
+/// The names of the parts of each model that run the same version, by both.
+#[derive(Default)]
+struct Sets(Vec<(String, String, Vec<String>)>);
+
+impl Sets {
+    fn add(&mut self, model: &str, version: &str, name: String) {
+        match self.0.iter_mut().find(|(m, v, _)| m == model && v == version) {
+            Some((_, _, names)) => names.push(name),
+            None => self.0.push((model.to_string(), version.to_string(), vec![name])),
+        }
+    }
+
+    /// A row for each, whose parts are called the first of `nouns`, or the
+    /// second if there are several.
+    fn rows(self, [one, several]: [&str; 2], from: &'static str) -> impl Iterator<Item = Row> {
+        self.0.into_iter().map(move |(model, version, names)| {
+            let noun = if names.len() == 1 { one } else { several };
+            row(format!("{noun} {}, {model}", list_words(&names)), Some(version), from)
+        })
     }
 }
 
@@ -218,6 +249,7 @@ pub(crate) fn gather(sources: &Sources) -> Firmware {
         .flat_map(|controller| controller.disks.iter().filter_map(|disk| disk.os.clone()))
         .collect();
     block_rows(sources, &behind, &mut rows);
+    card_rows(sources, &mut rows);
     rows.extend(microcode(sources));
     Firmware { firmware: rows }
 }
@@ -312,8 +344,12 @@ mod tests {
         );
         assert_eq!(found[3], row_of("Bays 0 and 1, INTEL SSDSC2KB48", "XCV10132", "disk"));
         assert_eq!(found[4], row_of("Bays 2 to 7, SEAGATE ST1200MM0099", "ST31", "disk"));
-        assert_eq!(found[5], row_of("Processor microcode", "0x2007006", "kernel"));
-        assert_eq!(found.len(), 6);
+        assert_eq!(
+            found[5],
+            row_of("Network ports net6 and net7, Intel X710 SFP+", "9.53", "card")
+        );
+        assert_eq!(found[6], row_of("Processor microcode", "0x2007006", "kernel"));
+        assert_eq!(found.len(), 7);
     }
 
     #[test]
@@ -448,12 +484,13 @@ mod tests {
         let text = gather(&fixture::r740().sources()).text();
         assert_eq!(
             text,
-            "BIOS                               2.19.1, 2023-06-12  (firmware-tables)\n\
-             BMC, Dell                          3.40  (bmc)\n\
-             RAID controller, PERC H740P Mini   51.16.0-5150  (controller)\n\
-             Bays 0 and 1, INTEL SSDSC2KB48     XCV10132  (disk)\n\
-             Bays 2 to 7, SEAGATE ST1200MM0099  ST31  (disk)\n\
-             Processor microcode                0x2007006  (kernel)\n"
+            "BIOS                                          2.19.1, 2023-06-12  (firmware-tables)\n\
+             BMC, Dell                                     3.40  (bmc)\n\
+             RAID controller, PERC H740P Mini              51.16.0-5150  (controller)\n\
+             Bays 0 and 1, INTEL SSDSC2KB48                XCV10132  (disk)\n\
+             Bays 2 to 7, SEAGATE ST1200MM0099             ST31  (disk)\n\
+             Network ports net6 and net7, Intel X710 SFP+  9.53  (card)\n\
+             Processor microcode                           0x2007006  (kernel)\n"
         );
     }
 

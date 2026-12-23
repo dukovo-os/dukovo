@@ -1,0 +1,113 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# Two ports of 10 Gb/s and more, cabled straight to two of the lab PC's,
+# where Linux makes a bond of them (fast-ports.sh beside this file sets that
+# up and puts it back). network(8) makes a bond of the machine's two with
+# LACP (ADR 0677), and both ends agree on both ports. Sixteen streams go over
+# both cables; the lab PC then takes one of its ports down for ten seconds
+# while pings go ten times a second, of which no more than five may be lost
+# each time, and the bond has both ports again after it.
+#
+# A machine without two such ports, or a lab PC without, skips it. The
+# machine's network settings are put back at the end.
+about = "Two ports of 10 Gb/s make a bond with LACP against Linux's: both carry, one goes and comes back with at most half a second of pings lost, and the bond goes as it came"
+time = "10m"
+host_needs = ["ip", "iperf3"]
+
+[[step]]
+run = "sh"
+input = '''
+network ports --json | jq -r '
+    [.ports[] | select(.up and .mbps >= 10000 and .bond == null and .bridge == null)]
+    | select(length > 1) | .[:2][] | .name' > ~/lab-bond-ports
+[ -s ~/lab-bond-ports ] && echo "the ports are $(tr '\n' ' ' < ~/lab-bond-ports)"
+'''
+expect = "the ports are "
+or_skip = "needs two ports of 10 Gb/s or more with cables to the lab PC"
+[[step]]
+host = "sh {here}/fast-ports.sh look 2"
+[[step]]
+host = "sh {here}/fast-ports.sh bond {port:iperf}"
+root = true
+background = true
+ready = "fast ports ready"
+
+[[step]]
+run = "sh"
+root = true
+input = '''
+rm -rf /tmp/lab-bond && mkdir /tmp/lab-bond && cp /system/settings/network /tmp/lab-bond || exit 1
+network bond add labbond $(cat /users/lab/lab-bond-ports) mode 802.3ad hash layer3+4 lacp-rate fast &&
+    network set labbond fixed 198.18.0.2/24 && network mtu labbond 9000 || exit 1
+for second in $(seq 1 60); do
+    agreed=$(network bonds --json |
+        jq '[.bonds[] | select(.name == "labbond") | .ports[] | select(.lacp == "agreed" and .carries)] | length')
+    [ "$agreed" = 2 ] && { echo "both ports agree"; break; }
+    sleep 1
+done
+network bonds
+ping -c 3 -M do -s 8972 198.18.0.1
+'''
+exit = 0
+expect = ["both ports agree", "3 packets transmitted, 3 received"]
+
+# Which port a stream takes is up to its hash, so both are only held to a
+# fair part.
+[[step]]
+run = "sh"
+input = '''
+sent() { cat "/kernel/class/net/$1/statistics/tx_bytes"; }
+{ read -r one; read -r two; } < ~/lab-bond-ports
+before_one=$(sent "$one"); before_two=$(sent "$two")
+iperf3 --client 198.18.0.1 --port {port:iperf} --time 10 --parallel 16 --json |
+    jq '"\(.end.sum_received.bits_per_second / 100000000 | floor) tenths of a Gb/s"'
+[ $(($(sent "$one") - before_one)) -gt 1000000000 ] &&
+    [ $(($(sent "$two") - before_two)) -gt 1000000000 ] && echo "both ports sent"
+'''
+exit = 0
+expect = ["tenths of a Gb/s", "both ports sent"]
+
+# The pings go on in a shell of their own while the lab PC takes its port
+# down and up.
+[[step]]
+run = "sh -c 'ping -i 0.1 -c 400 198.18.0.1 > ~/lab-bond-pings 2>&1 & echo pinging'"
+expect = "pinging"
+[[step]]
+host = '''sh -c 'port=$(head -n 1 ports); sleep 3; ip link set "$port" down; sleep 10; ip link set "$port" up; echo "$port went and came back"' '''
+root = true
+expect = "went and came back"
+[[step]]
+run = "sh"
+input = '''
+for second in $(seq 1 60); do
+    grep -q 'packets transmitted' ~/lab-bond-pings && break
+    sleep 1
+done
+grep 'packets transmitted' ~/lab-bond-pings
+came=$(grep -c 'bytes from' ~/lab-bond-pings)
+echo "$((400 - came)) of 400 were lost"
+[ "$came" -ge 390 ] && echo "the bond went on"
+for second in $(seq 1 60); do
+    network bonds --json | jq -e '.bonds[] | select(.name == "labbond")
+        | .problem == null and ([.ports[].failures] | add) > 0 and all(.ports[]; .carries)' \
+        > /dev/null && { echo "both ports carry again"; exit 0; }
+    sleep 1
+done
+network bonds
+exit 1
+'''
+exit = 0
+expect = ["the bond went on", "both ports carry again"]
+
+[[step]]
+run = "sh"
+root = true
+input = '''
+network bond remove labbond
+cp /tmp/lab-bond/network /system/settings/network && service netd reload && sleep 2
+[ ! -e /kernel/class/net/labbond ] && rm -r /tmp/lab-bond /users/lab/lab-bond-ports /users/lab/lab-bond-pings &&
+    echo "the ports are cards again"
+'''
+exit = 0
+expect = "the ports are cards again"

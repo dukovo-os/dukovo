@@ -25,16 +25,26 @@
 
 use core::sync::atomic::{AtomicU32, Ordering};
 
+use radix_net::mtu::Beneath;
+use radix_net::queue::Packet;
+use radix_net::{Note, Taken};
 use radix_sync::Mutex;
 
-use super::links::Queue;
-use super::{MAX_INTERFACES, numbered};
+use super::links::{Queue, queue};
+use super::{MAX_INTERFACES, SEGMENT_MTU, numbered};
 use crate::sched::wait;
 
 /// The longest packet a tunnel sends: WireGuard's 1420, which leaves room
 /// in a 1500-byte Ethernet frame for its own header, a UDP header and an
 /// IPv6 header, as Linux's and wg-quick's default does.
 pub const MTU: usize = 1420;
+/// That MTU, and the most a tunnel can be told: a packet as long as an
+/// Ethernet frame's, which its program reads and writes one of at a time.
+pub const MTUS: Beneath = Beneath::Own { most: SEGMENT_MTU as u32, usual: MTU as u32 };
+
+/// The bytes of packets each of its queues holds: a TCP window each way,
+/// and the acknowledgments of another.
+const QUEUE: usize = 128 * 1024;
 
 /// A tunnel's two queues, and whether a program has it.
 pub struct Pipe {
@@ -51,7 +61,7 @@ pub struct Pipe {
 impl Pipe {
     /// A tunnel's pipe, with nothing in it: `None` without the memory.
     pub fn new() -> Option<Pipe> {
-        Some(Pipe { out: Queue::new()?, inbox: Queue::new()?, open: false, lost: 0 })
+        Some(Pipe { out: queue(QUEUE)?, inbox: queue(QUEUE)?, open: false, lost: 0 })
     }
 }
 
@@ -69,9 +79,8 @@ pub struct Tunnel {
 }
 
 impl Tunnel {
-    /// The next packet its program wrote, copied into `packet`: its
-    /// length.
-    pub fn receive(&self, packet: &mut [u8]) -> Option<usize> {
+    /// The next packet its program wrote, copied into `packet`.
+    pub fn receive(&self, packet: &mut [u8]) -> Option<Taken> {
         PIPES.get(self.number)?.lock().as_mut()?.inbox.pop(packet)
     }
 
@@ -81,10 +90,7 @@ impl Tunnel {
         let Some(pipe) = PIPES.get(self.number) else { return false };
         let mut pipe = pipe.lock();
         let Some(pipe) = pipe.as_mut().filter(|pipe| pipe.open) else { return false };
-        let given = pipe.out.push(|room| {
-            room.get_mut(..packet.len())?.copy_from_slice(packet);
-            Some(packet.len())
-        });
+        let given = pipe.out.push(&Packet::new(packet, Note::MADE));
         if given {
             GIVEN.fetch_or(1 << self.number, Ordering::Relaxed);
         } else {
@@ -205,16 +211,10 @@ pub fn give(
         let slot = PIPES.get(number).ok_or(PipeError::Gone)?;
         let mut pipe = slot.lock();
         let pipe = pipe.as_mut().ok_or(PipeError::Gone)?;
-        if pipe.inbox.is_full() {
+        let Some(written) = pipe.inbox.push_with(len, write) else {
             pipe.lost += 1;
             return Ok(true);
-        }
-        let mut written = false;
-        pipe.inbox.push(|room| {
-            let room = room.get_mut(..len)?;
-            written = write(room);
-            written.then_some(len)
-        });
+        };
         written
     };
     if written && let Some(interface) = numbered(number) {

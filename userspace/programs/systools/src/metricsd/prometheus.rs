@@ -29,6 +29,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use super::links::{Ledger, Light};
 use super::sample::{Disk, Filesystem, Network as Card, Service, Snapshot, Volume};
 use super::settings::Network;
 use crate::alerts::protocol::{Active, End, Refusal, Request, Severity};
@@ -689,6 +690,61 @@ fn dukovo_metrics(out: &mut String, snapshot: &Snapshot, alerts: Option<(u64, u6
         ];
         family(out, "dukovo_alerts_active", GAUGE, "Alerts that are active, by severity.", &active);
     }
+}
+
+/// Adds what the history keeps of the network links to the scrape `text`
+/// at `now`, in seconds: each module's newest light and temperature, if it
+/// is of the last two hours, and each bond's failovers of 30 days.
+pub fn links(text: &mut String, ledger: &Ledger, now: i64) {
+    let fresh: Vec<(&str, &Light)> = ledger
+        .ports
+        .iter()
+        .filter_map(|(name, port)| Some((name.as_str(), port.light.last()?)))
+        .filter(|(_, light)| now - light.0 < 2 * 3600)
+        .collect();
+    let mut gauge = |name: &str, help: &str, label: &str, values: &[(&str, f64)]| {
+        if values.is_empty() {
+            return;
+        }
+        // Writing to a string cannot fail.
+        let _ = writeln!(text, "# HELP {name} {help}\n# TYPE {name} gauge");
+        for (of, value) in values {
+            // An interface's name has no character a label's value escapes.
+            let _ = writeln!(text, "{name}{{{label}=\"{of}\"}} {value}");
+        }
+    };
+    let pick = |of: fn(&Light) -> Option<f64>| -> Vec<(&str, f64)> {
+        fresh.iter().filter_map(|&(name, light)| Some((name, of(light)?))).collect()
+    };
+    gauge(
+        "dukovo_optics_receive_dbm",
+        "Light a module receives, its weakest lane.",
+        "device",
+        &pick(|light| Some(light.1)),
+    );
+    gauge(
+        "dukovo_optics_transmit_dbm",
+        "Light a module sends, its weakest lane.",
+        "device",
+        &pick(|light| Some(light.2)),
+    );
+    gauge(
+        "dukovo_optics_temperature_celsius",
+        "Temperature of a module.",
+        "device",
+        &pick(|light| light.3),
+    );
+    let failovers: Vec<(&str, f64)> = ledger
+        .bonds
+        .iter()
+        .map(|(name, bond)| (name.as_str(), bond.failovers.len() as f64))
+        .collect();
+    gauge(
+        "dukovo_bond_failovers_30d",
+        "How often a bond changed its active port in 30 days.",
+        "master",
+        &failovers,
+    );
 }
 
 #[cfg(test)]

@@ -1,11 +1,12 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! A receive and a transmit ring of 16-byte descriptors, each with a
-//! [`Slots`] buffer for every descriptor: the legacy descriptors every
-//! e1000 and e1000e controller has (8254x Software Developer's Manual,
-//! sections 3.2.3 and 3.3.3), or the advanced ones of igb's (82576
-//! datasheet, sections 7.1.5 and 7.2.2), whose fields sit elsewhere.
+//! Receive and transmit rings of 16-byte descriptors ([`Receiver`] and
+//! [`Transmitter`]), each with a [`Slots`] buffer for every descriptor: the
+//! legacy descriptors every e1000 and e1000e controller has (8254x Software
+//! Developer's Manual, sections 3.2.3 and 3.3.3), the advanced ones of
+//! igb's (82576 datasheet, sections 7.1.5 and 7.2.2), whose fields sit
+//! elsewhere, or the X710's. [`Format`] is what tells them apart.
 //!
 //! A receive descriptor is handed to the card with its slot's address;
 //! the card writes a frame there and the descriptor's length and status
@@ -16,113 +17,54 @@
 //! descriptor carries its slot's address and the frame's length, with
 //! the commands to add the frame check sequence and to report status
 //! (RS), so the card writes DD back once it has sent it and its slot can
-//! be used again. Tails are written once per poll, in [`Rings::flush`].
+//! be used again. A frame longer than a slot takes several descriptors one
+//! after another, the last with EOP. Tails are written once per poll, in
+//! `flush`.
+//!
+//! With all but the legacy ones the card makes the checksums of TCP and
+//! UDP, and cuts a long TCP packet into frames (ADR 0674): a descriptor of
+//! its own, the context, says before the packet how that is to be done. The
+//! card is given the sum of the pseudo-header in the checksum's field,
+//! without the length for a packet it cuts, whose frames each have their
+//! own.
+
+mod format;
 
 use radix_hw::{Dma, Mmio, device_barrier};
-use radix_nic::{Error, MAX_FRAME, MIN_FRAME, PAGE, SLOT, Slots, next};
+use radix_nic::{
+    Error, LARGE, MAX_FRAME, MIN_FRAME, Note, Offloads, PAGE, SLOT, Slots, Taken, Work, next,
+};
+
+pub use self::format::Format;
+use self::format::{Context, Received};
 
 /// The bytes of a descriptor.
 pub const DESCRIPTOR: usize = 16;
+/// The most descriptors a packet takes: one for each slot of its bytes, and
+/// its context.
+const DESCRIPTORS_MOST: usize = LARGE.div_ceil(SLOT) + 1;
 
-/// A receive descriptor's status: the card is done with it.
-const RX_DD: u32 = 0x01;
-/// A receive descriptor's status: its buffer ends the frame.
-const RX_EOP: u32 = 0x02;
-/// A legacy receive descriptor's errors, in the byte after its status,
-/// that make its frame worth nothing: a CRC or alignment error, a symbol
-/// error, a sequence error, a carrier extension error and an RX data
-/// error. The checksum errors are about offloads, which are off.
-const LEGACY_RX_ERRORS: u32 = (0x01 | 0x02 | 0x04 | 0x10 | 0x80) << 8;
-/// The same errors of an advanced receive descriptor, in the top bits of
-/// its status word (`E1000_RXDEXT_ERR_FRAME_ERR_MASK`).
-const ADVANCED_RX_ERRORS: u32 = 0x0100_0000 | 0x0200_0000 | 0x0400_0000 | 0x1000_0000 | 0x8000_0000;
-/// ixgbe's, in other bits of the same word: a CRC, length, packet,
-/// oversize or undersize error, the last the 82599's any MAC error
-/// (`IXGBE_RXDADV_ERR_FRAME_ERR_MASK`).
-const IXGBE_RX_ERRORS: u32 = 0x0100_0000 | 0x0200_0000 | 0x0800_0000 | 0x1000_0000 | 0x2000_0000;
-
-/// A transmit descriptor's command: end of packet.
-const TX_EOP: u64 = 0x01;
-/// A transmit descriptor's command: insert the frame check sequence.
-const TX_IFCS: u64 = 0x02;
-/// A transmit descriptor's command: report its status.
-const TX_RS: u64 = 0x08;
-/// An advanced transmit descriptor's command: it is an advanced one.
-const TX_DEXT: u64 = 0x20;
-/// An advanced transmit descriptor's type: data.
-const TX_DTYP_DATA: u64 = 0x3 << 20;
-/// Where an advanced transmit descriptor holds the frame's length again,
-/// as its payload's.
-const TX_PAYLEN_SHIFT: u32 = 46;
-/// A transmit descriptor's status: the card is done with it.
-const TX_DD: u8 = 0x01;
-
-/// Which descriptors a card's rings hold.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Format {
-    /// The e1000's and e1000e's: a receive descriptor's length at byte
-    /// 8, its status at 12 and its errors at 13.
-    Legacy,
-    /// igb's advanced descriptors, one buffer each: a receive
-    /// descriptor's status and errors in the word at byte 8, its length
-    /// at 12; a transmit descriptor of type data with its length twice.
-    Advanced,
-    /// ixgbe's, igb's but for the bits of a receive descriptor's errors.
-    Ixgbe,
-}
-
-impl Format {
-    /// Where a receive descriptor's status word is, and where its length.
-    fn receive_fields(self) -> (usize, usize, u32) {
-        match self {
-            Format::Legacy => (12, 8, LEGACY_RX_ERRORS),
-            Format::Advanced => (8, 12, ADVANCED_RX_ERRORS),
-            Format::Ixgbe => (8, 12, IXGBE_RX_ERRORS),
-        }
-    }
-
-    /// The second half of a transmit descriptor that sends `len` bytes.
-    fn transmit_word(self, len: usize) -> u64 {
-        let len = len as u64;
-        match self {
-            Format::Legacy => len | ((TX_EOP | TX_IFCS | TX_RS) << 24),
-            Format::Advanced | Format::Ixgbe => {
-                len | TX_DTYP_DATA
-                    | ((TX_EOP | TX_IFCS | TX_RS | TX_DEXT) << 24)
-                    | (len << TX_PAYLEN_SHIFT)
-            }
-        }
-    }
-}
-
-/// Where a card keeps its first queue pair's registers.
+/// Where the registers of a card's first receive queue and of its first
+/// transmit queue start.
 #[derive(Clone, Copy, Debug)]
-pub struct Offsets {
-    pub rdbal: usize,
-    pub rdbah: usize,
-    pub rdlen: usize,
-    pub rdh: usize,
-    pub rdt: usize,
-    pub tdbal: usize,
-    pub tdbah: usize,
-    pub tdlen: usize,
-    pub tdh: usize,
-    pub tdt: usize,
+pub struct Queues {
+    pub receive: usize,
+    pub transmit: usize,
 }
 
-/// The e1000 family's: queue 0's registers at 0x2800 and 0x3800.
-pub const EM: Offsets = Offsets {
-    rdbal: 0x2800,
-    rdbah: 0x2804,
-    rdlen: 0x2808,
-    rdh: 0x2810,
-    rdt: 0x2818,
-    tdbal: 0x3800,
-    tdbah: 0x3804,
-    tdlen: 0x3808,
-    tdh: 0x3810,
-    tdt: 0x3818,
-};
+/// The e1000 family's, and igb's.
+pub const EM: Queues = Queues { receive: 0x2800, transmit: 0x3800 };
+
+/// A queue's registers, from where they start, the same on every family:
+/// where its ring is, in two halves, its length in bytes, its head and its
+/// tail.
+mod queue {
+    pub const BASE_LOW: usize = 0x00;
+    pub const BASE_HIGH: usize = 0x04;
+    pub const LEN: usize = 0x08;
+    pub const HEAD: usize = 0x10;
+    pub const TAIL: usize = 0x18;
+}
 
 struct Ring {
     descriptors: Dma,
@@ -138,6 +80,23 @@ impl Ring {
         }
         let slots = Slots::new(count, alloc).ok_or(Error::NoMemory)?;
         Ok(Ring { descriptors, slots, count })
+    }
+
+    /// The second half of descriptor `index`, where every format has what
+    /// the card writes back.
+    fn word(&self, index: usize) -> u64 {
+        self.descriptors.read64(Ring::at(index) + 8)
+    }
+
+    /// Tells the card where the ring is, by the registers of the queue that
+    /// start at `queue`: empty, its head and its tail at the start.
+    fn tell(&self, queue: usize, write: impl Fn(usize, u32)) {
+        let phys = self.descriptors.phys();
+        write(queue + queue::BASE_LOW, phys as u32);
+        write(queue + queue::BASE_HIGH, (phys >> 32) as u32);
+        write(queue + queue::LEN, (self.count * DESCRIPTOR) as u32);
+        write(queue + queue::HEAD, 0);
+        write(queue + queue::TAIL, 0);
     }
 
     fn at(index: usize) -> usize {
@@ -188,104 +147,117 @@ impl Interlock {
     }
 }
 
-/// The two rings, as the card and the driver share them.
-pub struct Rings {
-    regs: Mmio,
-    offsets: Offsets,
+/// Writes a register, through `interlock` if there is one.
+fn write(regs: &Mmio, interlock: Option<&Interlock>, at: usize, value: u32) {
+    match interlock {
+        Some(interlock) => interlock.write(regs, at, value),
+        None => regs.write32(at, value),
+    }
+}
+
+/// The rings of a card with one queue each way, at `queues`, of so many
+/// descriptors: see [`Receiver::new`] and [`Transmitter::new`].
+pub fn pair(
+    regs: &Mmio,
+    queues: Queues,
     format: Format,
-    receive: Ring,
-    /// The next receive descriptor the card fills.
-    received: usize,
-    /// The receive tail as the card has it, and as it should be.
-    receive_tail: (usize, usize),
-    /// Whether a frame's later buffers are being skipped, after one
-    /// without EOP: none should come, with buffers longer than any frame.
-    skipping: bool,
-    transmit: Ring,
-    /// The next transmit descriptor to fill.
-    transmit_tail: usize,
-    /// The transmit tail as the card has it.
-    transmit_told: usize,
-    /// The oldest transmit descriptor the card may still be sending.
-    unsent: usize,
+    (receive, transmit): (usize, usize),
+    interlock: Option<Interlock>,
+    alloc: &mut dyn FnMut(usize) -> Option<Dma>,
+) -> Result<(Receiver, Transmitter), Error> {
+    let receiver = Receiver::new(regs, queues.receive, format, receive, interlock, alloc)?;
+    let transmitter = Transmitter::new(regs, queues.transmit, format, transmit, interlock, alloc)?;
+    Ok((receiver, transmitter))
+}
+
+/// A receive queue's ring, as the card and the driver share it.
+pub struct Receiver {
+    regs: Mmio,
+    /// Where its tail register is.
+    tail_at: usize,
+    format: Format,
+    ring: Ring,
+    /// The next descriptor the card fills.
+    next: usize,
+    /// The tail as the card has it, and as it should be.
+    tail: (usize, usize),
+    /// The longest frame to take.
+    longest: usize,
     dropped: u64,
     interlock: Option<Interlock>,
-    /// Whether a tail did not take, and the rings stopped.
+    /// Whether a tail did not take, and the card's receiver stopped.
     broken: bool,
 }
 
-impl Rings {
-    /// Allocates rings of `receive` and `transmit` descriptors of
-    /// `format` (each a multiple of 8, so that a ring is a multiple of 128
-    /// bytes) and tells the card where they are, both empty: once its
-    /// queues are on, [`Rings::hand_over`] gives it the receive
-    /// descriptors. The card's receiver and transmitter must be off.
-    pub fn new(
-        regs: Mmio,
-        offsets: Offsets,
-        format: Format,
-        receive: usize,
-        transmit: usize,
-        alloc: &mut dyn FnMut(usize) -> Option<Dma>,
-    ) -> Result<Rings, Error> {
-        Rings::interlocked(regs, offsets, format, (receive, transmit), None, alloc)
-    }
+/// A frame the card wrote: in how many descriptors, how long it is, and what
+/// its last one says. No frame is as long as one whose end the card never
+/// said.
+struct Whole {
+    descriptors: usize,
+    len: usize,
+    last: Received,
+}
 
-    /// As [`Rings::new`], with every register written through
-    /// `interlock`, if there is one, from the first.
-    pub fn interlocked(
-        regs: Mmio,
-        offsets: Offsets,
+impl Receiver {
+    /// Allocates a ring of `count` descriptors of `format`, a multiple of 8
+    /// (a ring is a multiple of 128 bytes), and tells the card where it is,
+    /// by the registers that start at `queue`, each written through
+    /// `interlock`, if there is one. It is empty: once the queue is on,
+    /// [`Receiver::flush`] hands the card every descriptor but one. The
+    /// queue must be off.
+    pub fn new(
+        regs: &Mmio,
+        queue: usize,
         format: Format,
-        (receive, transmit): (usize, usize),
+        count: usize,
         interlock: Option<Interlock>,
         alloc: &mut dyn FnMut(usize) -> Option<Dma>,
-    ) -> Result<Rings, Error> {
-        debug_assert!(
-            receive.is_multiple_of(8)
-                && transmit.is_multiple_of(8)
-                && receive >= 8
-                && transmit >= 8
-        );
-        let receive = Ring::new(receive, alloc)?;
-        let transmit = Ring::new(transmit, alloc)?;
-        for index in 0..receive.count {
-            receive.descriptors.write64(Ring::at(index), receive.slots.phys(index));
+    ) -> Result<Receiver, Error> {
+        let mut receiver = Receiver::with_tail(regs, queue + queue::TAIL, format, count, alloc)?;
+        receiver.interlock = interlock;
+        receiver.ring.tell(queue, |at, value| write(regs, interlock.as_ref(), at, value));
+        Ok(receiver)
+    }
+
+    /// As [`Receiver::new`], for a card that is told where the ring is in
+    /// another way ([`Receiver::address`]), and has a register for its tail,
+    /// at `tail_at`, alone.
+    // Out of line, so that its caller's stack has one copy of it.
+    #[inline(never)]
+    pub fn with_tail(
+        regs: &Mmio,
+        tail_at: usize,
+        format: Format,
+        count: usize,
+        alloc: &mut dyn FnMut(usize) -> Option<Dma>,
+    ) -> Result<Receiver, Error> {
+        debug_assert!(count.is_multiple_of(8) && count >= 8);
+        let ring = Ring::new(count, alloc)?;
+        for index in 0..count {
+            ring.descriptors.write64(Ring::at(index), ring.slots.phys(index));
         }
-        let write = |at: usize, value: u32| match &interlock {
-            Some(interlock) => interlock.write(&regs, at, value),
-            None => regs.write32(at, value),
-        };
-        let o = offsets;
-        let phys = receive.descriptors.phys();
-        write(o.rdbal, phys as u32);
-        write(o.rdbah, (phys >> 32) as u32);
-        write(o.rdlen, (receive.count * DESCRIPTOR) as u32);
-        write(o.rdh, 0);
-        write(o.rdt, 0);
-        let tail = receive.count - 1;
-        let phys = transmit.descriptors.phys();
-        write(o.tdbal, phys as u32);
-        write(o.tdbah, (phys >> 32) as u32);
-        write(o.tdlen, (transmit.count * DESCRIPTOR) as u32);
-        write(o.tdh, 0);
-        write(o.tdt, 0);
-        Ok(Rings {
-            regs,
-            offsets,
+        Ok(Receiver {
+            regs: regs.clone(),
+            tail_at,
             format,
-            receive,
-            received: 0,
-            receive_tail: (0, tail),
-            skipping: false,
-            transmit,
-            transmit_tail: 0,
-            transmit_told: 0,
-            unsent: 0,
+            ring,
+            next: 0,
+            tail: (0, count - 1),
+            longest: format.longest(),
             dropped: 0,
-            interlock,
+            interlock: None,
             broken: false,
         })
+    }
+
+    /// How many descriptors it has.
+    pub fn count(&self) -> usize {
+        self.ring.count
+    }
+
+    /// Where its descriptors are, for the card.
+    pub fn address(&self) -> u64 {
+        self.ring.descriptors.phys()
     }
 
     /// Whether a tail write was lost, so that the card stopped.
@@ -293,136 +265,312 @@ impl Rings {
         self.broken
     }
 
-    /// Hands the card every receive descriptor but one, by its tail.
-    pub fn hand_over(&mut self) {
-        self.flush();
+    /// How many received frames were dropped.
+    pub fn dropped(&self) -> u64 {
+        self.dropped
     }
 
-    /// How many descriptors each ring has: receive, transmit.
-    pub fn sizes(&self) -> (usize, usize) {
-        (self.receive.count, self.transmit.count)
+    /// Whether a received frame waits.
+    pub fn is_waiting(&self) -> bool {
+        self.whole().is_some()
+    }
+
+    /// What descriptor `index` says, if the card is done with it.
+    fn received(&self, index: usize) -> Option<Received> {
+        self.format.received(self.ring.word(index))?;
+        device_barrier();
+        // Read again after the barrier: the rest of it may have been written
+        // after what says that it is done was seen.
+        self.format.received(self.ring.word(index))
+    }
+
+    /// The next frame, if the card has written the whole of it.
+    fn whole(&self) -> Option<Whole> {
+        let (mut index, mut len) = (self.next, 0);
+        // The card never has the descriptor its tail is at.
+        let most = self.ring.count - 1;
+        for descriptors in 1..=most {
+            let last = self.received(index)?;
+            len += last.len;
+            if last.ends {
+                return Some(Whole { descriptors, len, last });
+            }
+            index = next(index, self.ring.count);
+        }
+        Some(Whole { descriptors: most, len: usize::MAX, last: Received::default() })
     }
 
     /// Copies the next received frame into `frame`, as
-    /// [`radix_nic::Nic::receive`] says, giving its descriptor back.
-    pub fn receive(&mut self, frame: &mut [u8]) -> Option<usize> {
-        let (status_at, len_at, errors) = self.format.receive_fields();
-        for _ in 0..self.receive.count {
-            let at = Ring::at(self.received);
-            let ring = &self.receive.descriptors;
-            let status = ring.read32(at + status_at);
-            if status & RX_DD == 0 {
-                return None;
+    /// [`radix_nic::Nic::take`] says, giving its descriptors back.
+    pub fn take(&mut self, frame: &mut [u8]) -> Option<Taken> {
+        // No more than the ring holds, so that a card that fills one bad
+        // frame after another does not keep its caller here.
+        for _ in 0..self.ring.count {
+            let Whole { descriptors, len, last } = self.whole()?;
+            let good = !last.damaged && (MIN_FRAME..=self.longest).contains(&len);
+            let len = len.min(frame.len());
+            for descriptor in 0..descriptors {
+                let (index, at) = (self.next, Ring::at(self.next));
+                if good {
+                    // Every slot of a frame but its last is full.
+                    let end = len.min((descriptor + 1) * SLOT);
+                    let start = end.min(descriptor * SLOT);
+                    self.ring.slots.read(index, &mut frame[start..end]);
+                }
+                // Handed back: its address again, its status cleared (in
+                // the advanced format, the header buffer's address, none).
+                self.ring.descriptors.write64(at, self.ring.slots.phys(index));
+                self.ring.descriptors.write64(at + 8, 0);
+                self.tail.1 = index;
+                self.next = next(index, self.ring.count);
             }
-            device_barrier();
-            // Read again after the barrier: the rest of the word may have
-            // been written after DD was seen.
-            let status = ring.read32(at + status_at);
-            let len = usize::from(ring.read16(at + len_at));
-            let whole = status & RX_EOP != 0;
-            let taken = if !whole || self.skipping || status & errors != 0 {
-                None
-            } else if (MIN_FRAME..=MAX_FRAME.min(SLOT)).contains(&len) {
-                let len = len.min(frame.len());
-                self.receive.slots.read(self.received, &mut frame[..len]);
-                Some(len)
-            } else {
-                None
-            };
-            if taken.is_none() {
-                self.dropped += 1;
+            if good {
+                let note = Note { checked: last.checked, work: None };
+                return Some(Taken { len, note });
             }
-            // A buffer without EOP starts a frame too long for its slot,
-            // whose rest is skipped up to the buffer with EOP.
-            self.skipping = !whole;
-            // Hand it back: its address again, its status cleared (in the
-            // advanced format, the header buffer's address, none).
-            ring.write64(at, self.receive.slots.phys(self.received));
-            ring.write64(at + 8, 0);
-            self.receive_tail.1 = self.received;
-            self.received = next(self.received, self.receive.count);
-            if taken.is_some() {
-                return taken;
-            }
+            self.dropped += 1;
         }
         None
     }
 
-    /// Takes back the slots of frames the card has sent.
+    /// Gives the card the descriptors handed back since the last time.
+    pub fn flush(&mut self) {
+        let (told, tail) = self.tail;
+        if told == tail {
+            return;
+        }
+        device_barrier();
+        let at = self.tail_at;
+        match &self.interlock {
+            None => self.regs.write32(at, tail as u32),
+            Some(interlock) => {
+                let enable = interlock.receive_enable;
+                self.broken |= !interlock.write_tail(&self.regs, at, tail as u32, enable);
+            }
+        }
+        self.tail.0 = tail;
+    }
+}
+
+/// A transmit queue's ring, as the card and the driver share it.
+pub struct Transmitter {
+    regs: Mmio,
+    /// Where its tail register is.
+    tail_at: usize,
+    format: Format,
+    ring: Ring,
+    /// The next descriptor to fill.
+    next: usize,
+    /// The tail as the card has it.
+    told: usize,
+    /// The oldest descriptor the card may still be sending.
+    unsent: usize,
+    /// The context the card has, from the last packet that needed one, if
+    /// it keeps it.
+    context: Option<Context>,
+    /// The longest frame to send.
+    longest: usize,
+    interlock: Option<Interlock>,
+    /// Whether a tail did not take, and the card's transmitter stopped.
+    broken: bool,
+}
+
+impl Transmitter {
+    /// As [`Receiver::new`], for a transmit queue: nothing is handed over
+    /// until there is a frame to send.
+    pub fn new(
+        regs: &Mmio,
+        queue: usize,
+        format: Format,
+        count: usize,
+        interlock: Option<Interlock>,
+        alloc: &mut dyn FnMut(usize) -> Option<Dma>,
+    ) -> Result<Transmitter, Error> {
+        let mut transmitter =
+            Transmitter::with_tail(regs, queue + queue::TAIL, format, count, alloc)?;
+        transmitter.interlock = interlock;
+        transmitter.ring.tell(queue, |at, value| write(regs, interlock.as_ref(), at, value));
+        Ok(transmitter)
+    }
+
+    /// As [`Transmitter::new`], for a card that is told where the ring is in
+    /// another way, as [`Receiver::with_tail`] says.
+    // Out of line, so that its caller's stack has one copy of it.
+    #[inline(never)]
+    pub fn with_tail(
+        regs: &Mmio,
+        tail_at: usize,
+        format: Format,
+        count: usize,
+        alloc: &mut dyn FnMut(usize) -> Option<Dma>,
+    ) -> Result<Transmitter, Error> {
+        debug_assert!(count.is_multiple_of(8) && count >= 8);
+        let ring = Ring::new(count, alloc)?;
+        Ok(Transmitter {
+            regs: regs.clone(),
+            tail_at,
+            format,
+            ring,
+            next: 0,
+            told: 0,
+            unsent: 0,
+            context: None,
+            longest: MAX_FRAME,
+            interlock: None,
+            broken: false,
+        })
+    }
+
+    /// How many descriptors it has.
+    pub fn count(&self) -> usize {
+        self.ring.count
+    }
+
+    /// Where its descriptors are, for the card.
+    pub fn address(&self) -> u64 {
+        self.ring.descriptors.phys()
+    }
+
+    /// Whether a tail write was lost, so that the card stopped.
+    pub fn broken(&self) -> bool {
+        self.broken
+    }
+
+    /// What the card does to a packet it sends.
+    pub fn offloads(&self) -> Offloads {
+        self.format.offloads()
+    }
+
+    /// The longest frame the card can be told to send.
+    pub fn longest(&self) -> usize {
+        self.format.longest()
+    }
+
+    /// Sends frames of up to `bytes` from now on, at most
+    /// [`Transmitter::longest`].
+    pub fn set_longest(&mut self, bytes: usize) {
+        self.longest = bytes.min(self.longest());
+    }
+
+    /// Takes back the descriptors of packets the card has sent. It reports
+    /// the last of each packet only, after which it needs none before it.
     fn reclaim(&mut self) {
-        while self.unsent != self.transmit_tail {
-            let status = self.transmit.descriptors.read8(Ring::at(self.unsent) + 12);
-            if status & TX_DD == 0 {
+        let mut index = self.unsent;
+        while index != self.next {
+            let word = self.ring.word(index);
+            index = next(index, self.ring.count);
+            if self.format.is_sent(word) {
+                self.unsent = index;
+            } else if self.format.reports(word) {
                 break;
             }
-            self.unsent = next(self.unsent, self.transmit.count);
         }
     }
 
-    /// Whether a frame can be sent now.
+    /// How many descriptors are free, but the one that tells a full ring
+    /// from an empty one.
+    fn free(&self) -> usize {
+        let count = self.ring.count;
+        (self.unsent + count - self.next - 1) % count
+    }
+
+    /// Whether a frame can be sent now, or a packet as long as any the card
+    /// cuts.
     pub fn can_send(&mut self) -> bool {
         self.reclaim();
-        next(self.transmit_tail, self.transmit.count) != self.unsent
+        let needed = if self.offloads().cut > 0 { DESCRIPTORS_MOST } else { 1 };
+        self.free() >= needed
     }
 
-    /// Copies `frame` into the next transmit slot and fills in its
-    /// descriptor, as [`radix_nic::Nic::send`] says.
-    pub fn send(&mut self, frame: &[u8]) -> bool {
-        if !(MIN_FRAME..=MAX_FRAME).contains(&frame.len()) || !self.can_send() {
+    /// Copies `packet` into slots and fills in their descriptors, as
+    /// [`radix_nic::Nic::send`] says, for the card to do `work` to it if
+    /// there is some.
+    pub fn send(&mut self, packet: &[u8], work: Option<Work>) -> bool {
+        let len = packet.len();
+        // The payload of a packet that is more than one frame.
+        let payload = work.and_then(|work| {
+            let payload = len.checked_sub(usize::from(work.headers.payload))?;
+            (work.cut > 0 && payload > usize::from(work.cut)).then_some(payload)
+        });
+        let work = work.map(|work| if payload.is_some() { work } else { Work { cut: 0, ..work } });
+        let can = self.offloads();
+        let most = if payload.is_some() { can.cut } else { self.longest };
+        if work.is_some() && !can.checksums || !(MIN_FRAME..=most).contains(&len) {
             return false;
         }
-        let index = self.transmit_tail;
-        self.transmit.slots.write(index, frame);
-        let at = Ring::at(index);
-        let ring = &self.transmit.descriptors;
-        ring.write64(at, self.transmit.slots.phys(index));
-        // Legacy: length, checksum offset, command; then status, checksum
-        // start and special, all zero. Advanced: length, type, command,
-        // then status and the length again.
-        ring.write64(at + 8, self.format.transmit_word(frame.len()));
-        self.transmit_tail = next(index, self.transmit.count);
+        let context = work
+            .as_ref()
+            .and_then(|work| self.format.context(work, payload.unwrap_or(0)))
+            .filter(|new| !self.format.keeps_context() || self.context.as_ref() != Some(new));
+        self.reclaim();
+        if self.free() < len.div_ceil(SLOT) + usize::from(context.is_some()) {
+            return false;
+        }
+        if let Some([low, high]) = context {
+            let at = Ring::at(self.next);
+            self.ring.descriptors.write64(at, low);
+            self.ring.descriptors.write64(at + 8, high);
+            self.next = next(self.next, self.ring.count);
+            self.context = context;
+        }
+        let first = self.next;
+        // One too short for the card, which has a single slot, is longer by
+        // these zeros.
+        let more = self.format.shortest().saturating_sub(len);
+        let told = payload.unwrap_or(len + more);
+        let last = len.div_ceil(SLOT) - 1;
+        for (number, piece) in packet.chunks(SLOT).enumerate() {
+            let (index, at) = (self.next, Ring::at(self.next));
+            self.ring.slots.write(index, piece);
+            let bytes = piece.len() + more;
+            let word = self.format.transmit_word(bytes, told, number == last, work.as_ref());
+            self.ring.descriptors.write64(at, self.ring.slots.phys(index));
+            self.ring.descriptors.write64(at + 8, word);
+            self.next = next(index, self.ring.count);
+        }
+        if more > 0 {
+            self.ring.slots.write_at(first, len, &[0; MIN_FRAME][..more]);
+        }
+        if let Some(work) = &work {
+            self.prepare(first, packet, work);
+        }
         true
     }
 
-    /// Writes the tails that changed since the last time.
-    pub fn flush(&mut self) {
-        let (told, tail) = self.receive_tail;
-        let changed = (told != tail, self.transmit_told != self.transmit_tail);
-        if changed.0 || changed.1 {
-            device_barrier();
-        }
-        if changed.0 {
-            self.write_tail(self.offsets.rdt, tail as u32, true);
-            self.receive_tail.0 = tail;
-        }
-        if changed.1 {
-            self.write_tail(self.offsets.tdt, self.transmit_tail as u32, false);
-            self.transmit_told = self.transmit_tail;
-        }
-    }
-
-    /// Writes a tail, through the interlock if there is one.
-    fn write_tail(&mut self, at: usize, value: u32, receive: bool) {
-        match self.interlock {
-            None => self.regs.write32(at, value),
-            Some(interlock) => {
-                let enable =
-                    if receive { interlock.receive_enable } else { interlock.transmit_enable };
-                if !interlock.write_tail(&self.regs, at, value, enable) {
-                    self.broken = true;
-                }
+    /// Makes the headers of `packet`, in slot `first`, as the card wants to
+    /// find them: the pseudo-header's sum in the checksum's place, and, in a
+    /// packet to cut, no length and no IPv4 checksum, which it fills in.
+    fn prepare(&self, first: usize, packet: &[u8], work: &Work) {
+        let headers = &work.headers;
+        let (ip, transport) = (usize::from(headers.ip), usize::from(headers.transport));
+        let covered = if work.cut > 0 { 0 } else { packet.len() - transport };
+        let sum = headers.pseudo(packet, covered);
+        let slots = &self.ring.slots;
+        slots.write_at(first, headers.sum_at(), &sum.to_be_bytes());
+        match (work.cut, headers.v6) {
+            (0, _) => {}
+            (_, true) => slots.write_at(first, ip + 4, &[0; 2]),
+            (_, false) => {
+                slots.write_at(first, ip + 2, &[0; 2]);
+                slots.write_at(first, ip + 10, &[0; 2]);
             }
         }
     }
 
-    /// Whether a received frame waits.
-    pub fn received(&self) -> bool {
-        let (status_at, ..) = self.format.receive_fields();
-        self.receive.descriptors.read32(Ring::at(self.received) + status_at) & RX_DD != 0
-    }
-
-    /// How many received frames were dropped.
-    pub fn dropped(&self) -> u64 {
-        self.dropped
+    /// Tells the card of the packets handed to it since the last time.
+    pub fn flush(&mut self) {
+        if self.told == self.next {
+            return;
+        }
+        device_barrier();
+        let (at, tail) = (self.tail_at, self.next as u32);
+        match &self.interlock {
+            None => self.regs.write32(at, tail),
+            Some(interlock) => {
+                let enable = interlock.transmit_enable;
+                self.broken |= !interlock.write_tail(&self.regs, at, tail, enable);
+            }
+        }
+        self.told = self.next;
     }
 }

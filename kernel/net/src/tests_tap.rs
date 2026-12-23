@@ -8,14 +8,17 @@
 
 use std::boxed::Box;
 use std::cell::RefCell;
+use std::sync::Arc;
+use std::task::Wake;
 use std::vec::Vec;
 
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use core::task::Waker;
 
 use smoltcp::socket::{tcp, udp};
 use smoltcp::wire::{IpAddress, IpEndpoint};
 
-use crate::tests::{loopback, pair, tcp_memory, udp_memory};
+use crate::tests::{connected, loopback, pair, tcp_memory, udp_memory};
 use crate::{Across, Ipv4Address, Medium, OtherEnd, Tap};
 
 /// A frame a tap saw: its interface's number, its bytes, its medium, and
@@ -141,4 +144,41 @@ fn a_watched_loopback_connection_sends_packets() {
     watched.store(false, Ordering::Relaxed);
     lo.poll(50_000_000);
     assert_eq!(lo.send_across(client, &mut other, 50_000_000, write), Across::Passed((), 5));
+}
+
+/// Counts how often it is woken.
+#[derive(Default)]
+struct Woken(AtomicUsize);
+
+impl Wake for Woken {
+    fn wake(self: Arc<Self>) {
+        self.0.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+#[test]
+fn a_sender_that_waits_for_room_is_woken_when_a_capture_begins_meanwhile() {
+    let (mut lo, client, server) = connected();
+    let (mut client_end, mut server_end) = (OtherEnd::default(), OtherEnd::default());
+    let woken = Arc::new(Woken::default());
+    lo.set_wakers(client, Waker::noop(), &Waker::from(Arc::clone(&woken)));
+    let fill = |room: &mut [u8]| (room.len(), ());
+    assert_eq!(lo.send_across(client, &mut client_end, 2_000_000, fill), Across::Passed((), 4096));
+    assert_eq!(lo.send_across(client, &mut client_end, 2_000_000, fill), Across::Full);
+    let (tap, _) = tap(0);
+    lo.set_tap(Some(tap));
+    woken.0.store(0, Ordering::Relaxed);
+    let mut got = [0u8; 4096];
+    let socket = lo.socket_mut::<tcp::Socket<'static>>(server).unwrap();
+    assert_eq!(socket.recv_slice(&mut got), Ok(4096));
+    // The window goes in a packet now, which acknowledges nothing: the
+    // client has nothing unacknowledged.
+    assert_eq!(lo.window_across(server, &mut server_end, 3_000_000), None);
+    lo.poll(3_000_000);
+    assert!(woken.0.load(Ordering::Relaxed) > 0);
+    let socket = lo.socket_mut::<tcp::Socket<'static>>(client).unwrap();
+    assert_eq!(socket.send_slice(b"more"), Ok(4));
+    lo.poll(4_000_000);
+    let socket = lo.socket_mut::<tcp::Socket<'static>>(server).unwrap();
+    assert_eq!(socket.recv_slice(&mut got), Ok(4));
 }

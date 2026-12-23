@@ -204,6 +204,28 @@ A warning, key `service:NAME`. The service runs, but the check its file
 names (`health` in service.toml(5)) fails. `service NAME status` shows the
 last failure.
 
+## The network
+
+### The optical module in PORT is past its limit, or its light is falling
+
+`net-optics:PORT`. A module says of itself how much light it sends and
+receives, how warm it is and where its limits are. A receive level that
+is 2 dB under what it was weeks ago usually means a dirty or bent fiber,
+long before the link drops. Clean the connectors at both ends or change
+the patch cable; `network optics` shows the module (MET-117).
+
+### Bond NAME has no spare, or its ports answer to two switches
+
+`net-bond:NAME`. A port of the bond has no link, so another failure takes
+the bond down, or its LACP ports are on two switches that are not stacked
+and only some carry traffic. `network bonds` shows which port (MET-118).
+
+### PORT runs at less than it did
+
+`net-slow:PORT`. The link came up slower than it has been and slower than
+both the card and the module can go. Check the cable, the module and the
+switch port (MET-119).
+
 ## The machine's history
 
 The alerts that metricsd raises from the history it keeps are described in

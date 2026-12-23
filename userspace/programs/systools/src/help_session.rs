@@ -1074,6 +1074,7 @@ mod tests {
             },
             kind: Kind::Card,
             master: None,
+            bonding: Vec::new(),
             received: [0; 4],
             sent: [0; 4],
         }

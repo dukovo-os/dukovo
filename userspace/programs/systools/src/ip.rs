@@ -33,6 +33,7 @@
 //! 1, and what the kernel refuses with 2, said as `RTNETLINK answers:`
 //! and the C library's text, which scripts look for.
 
+use std::fmt::Write as _;
 use std::fs;
 use std::io::{self, Write};
 use std::net::{Ipv4Addr, Ipv6Addr};
@@ -41,11 +42,13 @@ use std::path::Path;
 use radix_abi::Status;
 use radix_abi::errors::{File as FileError, Kernel};
 use radix_abi::network::{
-    self, InterfaceAddress, InterfaceAddressIpv6, Ipv6Flags, Ipv6Settings, LinkKind,
+    self, BondSettings, InterfaceAddress, InterfaceAddressIpv6, Ipv6Flags, Ipv6Settings, LinkKind,
 };
 use radix_abi::startup::{NETWORK_SLOTS, SLOT_NETWORK};
 
 use crate::args::Args;
+use crate::netd;
+use crate::network::link;
 use crate::sys::SYS;
 use crate::util::{Fail, fail_with, usage};
 
@@ -256,6 +259,10 @@ pub enum Kind {
     Bridge {
         ports: Vec<String>,
     },
+    /// A bond (ADR 0677), and its ports.
+    Bond {
+        ports: Vec<String>,
+    },
     /// A VLAN, its number, on the interface named `parent`.
     Vlan {
         id: u16,
@@ -276,6 +283,7 @@ pub fn parse_link(text: &str) -> (Kind, Option<String>) {
         match words[..] {
             ["loopback"] => kind = Kind::Loopback,
             ["bridge"] => kind = Kind::Bridge { ports: Vec::new() },
+            ["bond"] => kind = Kind::Bond { ports: Vec::new() },
             ["tunnel"] => kind = Kind::Tunnel,
             ["vlan", id, "on", parent] => {
                 if let Ok(id) = id.parse() {
@@ -283,7 +291,7 @@ pub fn parse_link(text: &str) -> (Kind, Option<String>) {
                 }
             }
             ["port", port] => {
-                if let Kind::Bridge { ports } = &mut kind {
+                if let Kind::Bridge { ports } | Kind::Bond { ports } = &mut kind {
                     ports.push(port.to_string());
                 }
             }
@@ -295,7 +303,7 @@ pub fn parse_link(text: &str) -> (Kind, Option<String>) {
 }
 
 /// An interface, as `/kernel/class/net` shows it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Interface {
     pub name: String,
     pub index: u32,
@@ -311,11 +319,23 @@ pub struct Interface {
     pub ipv6: Ipv6,
     /// What it is: a card, a bridge or a VLAN.
     pub kind: Kind,
-    /// The bridge it is a port of.
+    /// The bridge or bond it is a port of.
     pub master: Option<String>,
+    /// What a bond's `bonding` files say, or a bond's port's
+    /// `bonding_slave` ones: the first word of each, by the file's name.
+    pub bonding: Vec<(&'static str, String)>,
     /// Bytes, packets, errors and dropped, received then sent.
     pub received: [u64; 4],
     pub sent: [u64; 4],
+}
+
+impl Interface {
+    /// Its own MAC address, in lower case: a bond gives its ports one that
+    /// is not theirs while it has them.
+    pub fn own_mac(&self) -> String {
+        let own = self.bonding.iter().find(|(file, _)| *file == "perm_hwaddr");
+        own.map_or(&self.mac, |(_, mac)| mac).to_ascii_lowercase()
+    }
 }
 
 /// What a file of a directory says, without its newline.
@@ -347,6 +367,50 @@ fn read_routers(routes: &Path) -> Vec<(String, Ipv4Addr)> {
                 .then(|| ((*name).to_string(), gateway))
         })
         .collect()
+}
+
+/// A bond's files, in the order ip(8) shows them.
+const BOND_FILES: [&str; 8] = [
+    "mode",
+    "active_slave",
+    "primary",
+    "xmit_hash_policy",
+    "lacp_rate",
+    "failovers",
+    "ad_partner_key",
+    "ad_partner_mac",
+];
+
+/// A bond's port's.
+const PORT_FILES: [&str; 9] = [
+    "state",
+    "mii_status",
+    "link_failure_count",
+    "perm_hwaddr",
+    "ad_aggregator_id",
+    "ad_actor_oper_port_state",
+    "ad_partner_oper_port_state",
+    "ad_partner_system",
+    // Last, as ip(8) does not show it: `network bonds` does.
+    "ad_partner_key",
+];
+
+/// What the files of the bond or the bond's port at `path` say, without
+/// those that say nothing.
+fn read_bonding(path: &Path) -> Vec<(&'static str, String)> {
+    let of = |folder: &str, files: &[&'static str]| {
+        let folder = path.join(folder);
+        files
+            .iter()
+            .filter_map(move |&file| {
+                let word = read(&folder, file)?.split_whitespace().next()?.to_string();
+                (word != "N/A").then_some((file, word))
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut bonding = of("bonding", &BOND_FILES);
+    bonding.extend(of("bonding_slave", &PORT_FILES));
+    bonding
 }
 
 /// The interfaces under `dir`, in the order of their numbers, with the
@@ -383,6 +447,7 @@ pub fn read_interfaces(dir: &Path, routes: &Path) -> io::Result<Vec<Interface>> 
             ipv6: Ipv6::parse(&read(&path, "ipv6").unwrap_or_default()),
             kind,
             master,
+            bonding: read_bonding(&path),
             received: ["rx_bytes", "rx_packets", "rx_errors", "rx_dropped"].map(statistic),
             sent: ["tx_bytes", "tx_packets", "tx_errors", "tx_dropped"].map(statistic),
             name,
@@ -415,15 +480,30 @@ pub trait Network {
         router: Option<Ipv6Addr>,
     ) -> Result<(), Status>;
 
-    /// Makes a bridge, or a VLAN numbered `vlan` on interface `parent`,
-    /// named `name`: its number.
+    /// Makes a bridge, a bond, or a VLAN numbered `vlan` on interface
+    /// `parent`, named `name`: its number.
     fn add_link(&self, kind: LinkKind, parent: u32, vlan: u16, name: &str) -> Result<u32, Status>;
 
-    /// Makes interface `index` a port of bridge `bridge`, or of none.
+    /// Makes interface `index` a port of the bridge or bond `bridge`, or
+    /// of none.
     fn set_master(&self, index: u32, bridge: Option<u32>) -> Result<(), Status>;
 
-    /// Takes bridge or VLAN `index` away.
+    /// Takes bridge, bond or VLAN `index` away.
     fn remove_link(&self, index: u32) -> Result<(), Status>;
+
+    /// Has interface `index` send packets of up to `mtu` bytes, or as it
+    /// would untold for 0 (ADR 0676).
+    fn set_mtu(&self, index: u32, mtu: u32) -> Result<(), Status>;
+
+    /// Has bond `index` use its ports as `settings` say (ADR 0677).
+    fn set_bond(&self, index: u32, settings: &BondSettings) -> Result<(), Status>;
+
+    /// Has card `index` send `unit`, an LLDP data unit, from now on, or
+    /// nothing if it is empty (ADR 0678).
+    fn announce(&self, index: u32, unit: &[u8]) -> Result<(), Status>;
+
+    /// Has the lights of card `index` blink for `seconds`, or stop for 0.
+    fn blink(&self, index: u32, seconds: u32) -> Result<(), Status>;
 }
 
 /// Calls `call` with each network capability's slot in turn until one
@@ -503,6 +583,31 @@ impl Network for Slots {
 
     fn remove_link(&self, index: u32) -> Result<(), Status> {
         through_slots(|slot| network::remove_link(&SYS, slot, index))
+    }
+
+    fn set_mtu(&self, index: u32, mtu: u32) -> Result<(), Status> {
+        through_slots(|slot| network::set_mtu(&SYS, slot, index, mtu))
+    }
+
+    fn set_bond(&self, index: u32, settings: &BondSettings) -> Result<(), Status> {
+        let mut bytes = [0u8; BondSettings::SIZE];
+        for (at, value) in [
+            (BondSettings::OFFSET_MODE, settings.mode),
+            (BondSettings::OFFSET_HASH, settings.hash),
+            (BondSettings::OFFSET_FAST, settings.fast),
+            (BondSettings::OFFSET_PRIMARY, settings.primary),
+        ] {
+            bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        through_slots(|slot| network::set_bond(&SYS, slot, index, &bytes))
+    }
+
+    fn announce(&self, index: u32, unit: &[u8]) -> Result<(), Status> {
+        through_slots(|slot| network::announce(&SYS, slot, index, unit))
+    }
+
+    fn blink(&self, index: u32, seconds: u32) -> Result<(), Status> {
+        through_slots(|slot| network::blink(&SYS, slot, index, seconds))
     }
 }
 
@@ -628,7 +733,11 @@ where  OBJECT := { link | address | route }
        ip link [ show [ [ dev ] NAME | master BRIDGE ] ]
        ip link add [ name ] NAME type bridge
        ip link add link DEVICE [ name ] NAME type vlan id ID
-       ip link set [ dev ] NAME { up | master BRIDGE | nomaster }
+       ip link add [ name ] NAME type bond [ BOND-SETTINGS ]
+       ip link set [ dev ] NAME { up | mtu BYTES | master BRIDGE|BOND |
+                                  nomaster | type bond BOND-SETTINGS }
+where  BOND-SETTINGS := { mode MODE | xmit_hash_policy HASH |
+                          lacp_rate RATE | primary PORT } ...
        ip link del [ dev ] NAME
        ip address [ show [ [ dev ] NAME ] ]
        ip address { add | del } IFADDR dev NAME
@@ -794,11 +903,39 @@ fn flags(interface: &Interface) -> String {
         Kind::Tunnel => flags.extend(["POINTOPOINT", "NOARP"]),
         _ => flags.push(if interface.loopback { "LOOPBACK" } else { "BROADCAST" }),
     }
+    if matches!(interface.kind, Kind::Bond { .. }) {
+        flags.push("MASTER");
+    }
+    if is_bond_port(interface) {
+        flags.push("SLAVE");
+    }
     flags.push("UP");
     if interface.carrier {
         flags.push("LOWER_UP");
     }
     format!("<{}>", flags.join(","))
+}
+
+/// Whether the interface is a bond's port.
+fn is_bond_port(interface: &Interface) -> bool {
+    interface.bonding.iter().any(|(file, _)| *file == "perm_hwaddr")
+}
+
+/// A line of `ip -d link` about a bond: `what`, then each of its files that
+/// is among `files`, by name and value.
+fn bond_line(interface: &Interface, what: &str, files: &[&str]) -> String {
+    let mut line = format!("    {what} ");
+    for (file, value) in &interface.bonding {
+        if files.contains(file) {
+            // iproute2 writes a port's state in capitals.
+            let value = match *file {
+                "state" | "mii_status" => value.to_ascii_uppercase(),
+                _ => value.clone(),
+            };
+            let _ = write!(line, "{file} {value} ");
+        }
+    }
+    line
 }
 
 /// `state UP`, as ip(8) says it.
@@ -845,10 +982,13 @@ fn heading(
     if command.details {
         match &interface.kind {
             Kind::Bridge { .. } => writeln!(out, "    bridge ")?,
+            Kind::Bond { .. } => writeln!(out, "{}", bond_line(interface, "bond", &BOND_FILES))?,
             Kind::Vlan { id, .. } => writeln!(out, "    vlan protocol 802.1Q id {id} ")?,
             Kind::Card | Kind::Loopback | Kind::Tunnel => {}
         }
-        if interface.master.is_some() {
+        if is_bond_port(interface) {
+            writeln!(out, "{}", bond_line(interface, "bond_slave", &PORT_FILES[..8]))?;
+        } else if interface.master.is_some() {
             writeln!(out, "    bridge_slave ")?;
         }
     }
@@ -1109,30 +1249,120 @@ fn route6(interfaces: &[&Interface], out: &mut dyn Write) -> Result<(), Fail> {
 /// `ip link set [dev] NAME up`: the interfaces are always up, and taking
 /// one down is not there yet.
 fn set_link(interfaces: &[Interface], words: &[&str], network: &dyn Network) -> Result<i32, Fail> {
-    let (name, rest) = match words {
+    let (name, mut rest) = match words {
         ["dev", name, rest @ ..] | [name, rest @ ..] => (*name, rest),
         [] => return Err(usage("Not enough information: \"dev\" argument is required.".into())),
     };
     let interface = named(interfaces, name)?;
-    match rest {
-        ["up"] => Ok(0),
-        ["down"] => Err(answers("Operation not supported (interfaces are always up)")),
-        ["master", bridge] | ["up", "master", bridge] | ["master", bridge, "up"] => {
-            let bridge = named(interfaces, bridge)?;
-            network.set_master(interface.index, Some(bridge.index)).map_err(refused)?;
-            Ok(0)
-        }
-        ["nomaster"] => {
-            network.set_master(interface.index, None).map_err(refused)?;
-            Ok(0)
-        }
-        _ => Err(usage(
-            "ip link set takes \"up\", \"master BRIDGE\" or \"nomaster\" here; see ip(8).".into(),
-        )),
+    let wrong = || {
+        usage(
+            "ip link set takes \"up\", \"mtu BYTES\", \"master BRIDGE|BOND\", \"nomaster\" or \
+             \"type bond ...\" here; see ip(8)."
+                .into(),
+        )
+    };
+    let (mut master, mut mtu, mut bond) = (None, None, None);
+    while !rest.is_empty() {
+        rest = match rest {
+            ["up", after @ ..] => after,
+            ["down", ..] => {
+                return Err(answers("Operation not supported (interfaces are always up)"));
+            }
+            ["master", of, after @ ..] => {
+                master = Some(Some(named(interfaces, of)?.index));
+                after
+            }
+            ["nomaster", after @ ..] => {
+                master = Some(None);
+                after
+            }
+            ["mtu", bytes, after @ ..] => {
+                let bytes: u32 = bytes
+                    .parse()
+                    .map_err(|_| usage(format!("Error: \"{bytes}\" is not an MTU.")))?;
+                mtu = Some(bytes);
+                after
+            }
+            ["type", "bond", settings @ ..] => {
+                bond = Some(bond_words(interfaces, interface, settings)?);
+                &[]
+            }
+            _ => return Err(wrong()),
+        };
     }
+    if let Some(settings) = bond {
+        network.set_bond(interface.index, &settings).map_err(refused)?;
+    }
+    if let Some(master) = master {
+        network.set_master(interface.index, master).map_err(refused)?;
+    }
+    if let Some(mtu) = mtu {
+        network.set_mtu(interface.index, mtu).map_err(refused)?;
+    }
+    Ok(0)
 }
 
-/// `ip link add`: a bridge, or a VLAN on an interface.
+/// The settings `words` give the bond `interface`, over those it has:
+/// iproute2's `mode`, `xmit_hash_policy`, `lacp_rate` and `primary`, by
+/// name or by Linux's number.
+fn bond_words(
+    interfaces: &[Interface],
+    interface: &Interface,
+    words: &[&str],
+) -> Result<BondSettings, Fail> {
+    let has = |file: &str| {
+        interface.bonding.iter().find(|(name, _)| *name == file).map(|(_, value)| value.clone())
+    };
+    let mut bond = link::Bond {
+        name: interface.name.clone(),
+        ports: Vec::new(),
+        mode: has("mode").unwrap_or_else(|| link::MODES[0].to_string()),
+        hash: has("xmit_hash_policy"),
+        rate: has("lacp_rate"),
+        primary: has("primary"),
+    };
+    let (values, plain) = pairs(words, &["mode", "xmit_hash_policy", "lacp_rate", "primary"])?;
+    if let Some(word) = plain {
+        return Err(usage(format!(
+            "Error: a bond takes mode, xmit_hash_policy, lacp_rate and primary, not \"{word}\"."
+        )));
+    }
+    // Linux numbers the modes and hashes in an order of its own.
+    let one = |value: &str, what: &str, names: &[&str]| {
+        let number = value.parse::<usize>().ok().and_then(|number| names.get(number));
+        let name = names.iter().find(|&&name| name == value).or(number);
+        name.map(|name| (*name).to_string())
+            .ok_or_else(|| usage(format!("Error: \"{value}\" is not a {what}.")))
+    };
+    if let Some(mode) = values[0] {
+        let numbered = [
+            "balance-rr",
+            "active-backup",
+            "balance-xor",
+            "broadcast",
+            "802.3ad",
+            "balance-tlb",
+            "balance-alb",
+        ];
+        bond.mode = one(mode, "bonding mode", &numbered)?;
+    }
+    if let Some(hash) = values[1] {
+        bond.hash = Some(one(hash, "xmit_hash_policy", &["layer2", "layer3+4", "layer2+3"])?);
+    }
+    if let Some(rate) = values[2] {
+        bond.rate = Some(one(rate, "lacp_rate", &link::RATES)?);
+    }
+    if let Some(primary) = values[3] {
+        bond.primary = Some(primary.to_string());
+    }
+    let primary = match bond.primary.as_deref() {
+        Some(port) if !port.is_empty() => named(interfaces, port)?.index,
+        _ => 0,
+    };
+    Ok(netd::bond_settings(&bond, primary))
+}
+
+/// `ip link add`: a bridge, a bond, or a VLAN on an interface.
 fn add_link(interfaces: &[Interface], words: &[&str], network: &dyn Network) -> Result<i32, Fail> {
     let mut parent = None;
     let mut name = None;
@@ -1149,7 +1379,14 @@ fn add_link(interfaces: &[Interface], words: &[&str], network: &dyn Network) -> 
         match words[at] {
             "link" => parent = Some(value()?),
             "name" | "dev" => name = Some(value()?),
-            "type" => kind = Some(value()?),
+            "type" => {
+                kind = Some(value()?);
+                // What follows a bond's type is its settings.
+                if kind == Some("bond") {
+                    at += 2;
+                    break;
+                }
+            }
             "id" if kind == Some("vlan") => id = Some(value()?),
             word if name.is_none() && kind.is_none() => {
                 name = Some(word);
@@ -1174,6 +1411,18 @@ fn add_link(interfaces: &[Interface], words: &[&str], network: &dyn Network) -> 
             }
             network.add_link(LinkKind::Bridge, 0, 0, name).map_err(refused)?;
         }
+        Some("bond") => {
+            if parent.is_some() {
+                return Err(usage("Error: a bond is on no link.".into()));
+            }
+            // What the words say is read before the bond is made.
+            let new = Interface { name: name.to_string(), ..Interface::default() };
+            let settings = bond_words(interfaces, &new, &words[at..])?;
+            let index = network.add_link(LinkKind::Bond, 0, 0, name).map_err(refused)?;
+            if words.len() > at {
+                network.set_bond(index, &settings).map_err(refused)?;
+            }
+        }
         Some("vlan") => {
             let parent =
                 parent.ok_or_else(|| usage("Error: VLAN needs \"link\" (its parent).".into()))?;
@@ -1195,7 +1444,7 @@ fn add_link(interfaces: &[Interface], words: &[&str], network: &dyn Network) -> 
         }
         Some(other) => {
             return Err(usage(format!(
-                "Error: Unknown device type \"{other}\": bridge and vlan are."
+                "Error: Unknown device type \"{other}\": bridge, bond and vlan are."
             )));
         }
         None => return Err(usage("Not enough information: \"type\" argument is required.".into())),
@@ -1203,7 +1452,7 @@ fn add_link(interfaces: &[Interface], words: &[&str], network: &dyn Network) -> 
     Ok(0)
 }
 
-/// `ip link del`: a bridge, VLAN or tunnel.
+/// `ip link del`: a bridge, bond, VLAN or tunnel.
 fn remove_link(
     interfaces: &[Interface],
     words: &[&str],
@@ -1674,6 +1923,27 @@ mod tests {
             self.2.borrow_mut().push(format!("remove {index}"));
             Ok(())
         }
+
+        fn set_mtu(&self, index: u32, mtu: u32) -> Result<(), Status> {
+            self.2.borrow_mut().push(format!("mtu {index} {mtu}"));
+            Ok(())
+        }
+
+        fn set_bond(&self, index: u32, settings: &BondSettings) -> Result<(), Status> {
+            let BondSettings { mode, hash, fast, primary } = *settings;
+            self.2.borrow_mut().push(format!("bond {index} {mode} {hash} {fast} {primary}"));
+            Ok(())
+        }
+
+        fn announce(&self, index: u32, unit: &[u8]) -> Result<(), Status> {
+            self.2.borrow_mut().push(format!("announce {index} {}", unit.len()));
+            Ok(())
+        }
+
+        fn blink(&self, index: u32, seconds: u32) -> Result<(), Status> {
+            self.2.borrow_mut().push(format!("blink {index} {seconds}"));
+            Ok(())
+        }
     }
 
     fn command(words: &str) -> Command {
@@ -1755,6 +2025,68 @@ mod tests {
             assert!(result.is_err(), "{words}");
             assert!(asked.is_empty(), "{words}");
         }
+    }
+
+    #[test]
+    fn a_bond_is_made_and_set_with_iproute2s_words() {
+        let (result, asked) = ip_links("link add bond0 type bond");
+        assert!(result.is_ok());
+        assert_eq!(asked, ["add Bond 0 0 bond0"]);
+        let (result, asked) = ip_links(
+            "link add bond0 type bond mode 802.3ad xmit_hash_policy layer3+4 lacp_rate fast \
+             primary net0",
+        );
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(asked, ["add Bond 0 0 bond0", "bond 9 4 1 1 2"]);
+        let (result, asked) = ip_links("link set net0 type bond mode 6 xmit_hash_policy 2");
+        assert!(result.is_ok());
+        assert_eq!(asked, ["bond 2 6 2 0 0"]);
+        let (result, asked) = ip_links("link set net0 mtu 9000 up nomaster");
+        assert!(result.is_ok());
+        assert_eq!(asked, ["master 2 None", "mtu 2 9000"]);
+        for words in [
+            "link add bond0 type bond mode fast",
+            "link add bond0 type bond miimon 100",
+            "link add bond0 type bond primary net9",
+            "link set net0 mtu big",
+            "link set net0 mtu",
+        ] {
+            let (result, asked) = ip_links(words);
+            assert!(result.is_err(), "{words}");
+            assert!(asked.is_empty(), "{words}");
+        }
+    }
+
+    #[test]
+    fn a_bond_and_its_port_are_shown_as_iproute2_shows_them() {
+        let (dir, routes) = sysfs();
+        let write = |name: &str, text: &str| {
+            let path = dir.join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, format!("{text}\n")).unwrap();
+        };
+        write("net0/link", "card\nmaster bond0");
+        write("net0/bonding_slave/state", "active");
+        write("net0/bonding_slave/perm_hwaddr", "52:54:00:12:34:56");
+        write("net0/bonding_slave/ad_aggregator_id", "N/A");
+        write("bond0/ifindex", "3");
+        write("bond0/link", "bond\nport net0");
+        write("bond0/bonding/mode", "802.3ad 4");
+        write("bond0/bonding/active_slave", "");
+        write("bond0/bonding/lacp_rate", "fast 1");
+        let interfaces = read_interfaces(&dir, &routes).unwrap();
+        assert_eq!(interfaces[2].kind, Kind::Bond { ports: vec!["net0".into()] });
+        let mut out = Vec::new();
+        let shown: Vec<&Interface> = interfaces.iter().skip(1).collect();
+        link(&command("-d link"), &shown, &mut out).unwrap();
+        let out = String::from_utf8(out).unwrap();
+        assert!(out.contains("<BROADCAST,SLAVE,UP,LOWER_UP>"), "{out}");
+        assert!(out.contains("MASTER,UP"), "{out}");
+        assert!(out.contains("    bond mode 802.3ad lacp_rate fast \n"), "{out}");
+        assert!(
+            out.contains("    bond_slave state ACTIVE perm_hwaddr 52:54:00:12:34:56 \n"),
+            "{out}"
+        );
     }
 
     #[test]

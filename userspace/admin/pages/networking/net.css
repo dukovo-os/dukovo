@@ -78,6 +78,54 @@
 .net-runs h3 { font: 600 .929rem var(--font-ui); margin: 0; }
 .net-form .field .msg { margin-top: .143rem; }
 
+/* Ports, Optics and Bonds */
+.spark { width: 6rem; height: 1.571rem; display: block; }
+.spark polyline { fill: none; stroke: var(--accent); stroke-width: 1.5; vector-effect: non-scaling-stroke; }
+.net-pick { min-width: 0; padding: 0; font-weight: 600; text-align: left; }
+.net-optics, .net-bonds { display: flex; flex-direction: column; gap: .714rem; min-width: 0; }
+.net-panel-head { display: flex; flex-wrap: wrap; align-items: center; gap: .429rem .857rem; }
+.net-panel-head h3 { margin: 0; font: 600 1.071rem var(--font-ui); }
+.net-detail { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 26rem), 1fr)); gap: 1rem 2.286rem; align-items: start; }
+.net-gauges, .net-chart-box { display: flex; flex-direction: column; gap: .857rem; min-width: 0; }
+.net-chart-box { gap: .357rem; }
+.net-reading { display: flex; flex-direction: column; gap: .143rem; }
+.net-reading-head { display: flex; justify-content: space-between; gap: .571rem; }
+.net-gauge { width: 100%; height: 1.429rem; display: block; }
+.net-gauge .zone-ok, .net-legend .band.ok { fill: var(--ok-soft); background: var(--ok-soft); }
+.net-gauge .zone-warning, .net-legend .band.warning { fill: #F5DFAE; background: #F5DFAE; }
+.net-gauge .zone-alarm, .net-legend .band.alarm { fill: #F3C4BE; background: repeating-linear-gradient(135deg, #F3C4BE 0 3px, var(--bad-soft) 3px 6px); }
+.net-gauge rect { stroke: var(--control); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.net-gauge rect.mark { fill: var(--text); stroke: var(--text); }
+.net-legend { display: flex; flex-wrap: wrap; gap: .286rem .857rem; list-style: none; margin: 0; padding: 0; font-size: .857rem; color: var(--muted); }
+.net-legend li { display: flex; align-items: center; gap: .357rem; }
+.net-legend .band { display: inline-block; width: 1rem; height: .714rem; border: 1px solid var(--control); }
+.net-light { width: 100%; height: 8.571rem; display: block; }
+.net-light .line { fill: none; stroke: var(--accent); stroke-width: 1.6; vector-effect: non-scaling-stroke; }
+.net-light .limit { stroke: var(--bad); stroke-width: 1.5; stroke-dasharray: 3 3; vector-effect: non-scaling-stroke; }
+.net-light .limit.warn { stroke: #C98A1B; stroke-dasharray: 6 3; }
+.net-axis { display: flex; justify-content: space-between; font-size: .857rem; color: var(--muted); }
+.net-legend .key { display: inline-block; width: 1.5rem; border-top: 2px solid var(--accent); }
+.net-legend .key.warn { border-top: 2px dashed #C98A1B; }
+.net-legend .key.alarm { border-top: 2px dashed var(--bad); }
+.net-shares { width: 100%; height: 5.143rem; display: block; }
+.net-shares .port-0, .net-shares .port-2 { fill: var(--accent); fill-opacity: .55; }
+.net-shares .port-1, .net-shares .port-3 { fill: var(--chart-2); fill-opacity: .22; stroke: var(--chart-2); stroke-width: 1.5; stroke-dasharray: 5 3; vector-effect: non-scaling-stroke; }
+.net-shares .port-2 { fill-opacity: .25; }
+.net-shares .port-3 { fill-opacity: .5; }
+.net-legend .swatch { display: inline-block; width: 1rem; height: .714rem; background: var(--accent); opacity: .55; }
+.net-legend .swatch.port-1, .net-legend .swatch.port-3 { background: var(--chart-2); opacity: .3; border-top: 2px dashed var(--chart-2); }
+.net-legend .swatch.port-2 { opacity: .25; }
+.net-legend .swatch.port-3 { opacity: .5; }
+
+/* The dialogs of bonds and VLANs */
+.net-choices { border: 0; padding: 0; margin: 0; min-width: 0; }
+.net-choice { display: flex; flex-direction: column; gap: .071rem; }
+.check.boxed { padding: .571rem .714rem; border: 1px solid var(--border); border-radius: .357rem; background: var(--bg); }
+.check.boxed.on { border-color: var(--sel-b); background: linear-gradient(var(--sel-1), var(--sel-2)); }
+.net-inline { display: inline-flex; gap: .571rem; align-items: center; min-height: 2rem; }
+.net-name { max-width: 18.571rem; }
+.net-primary { max-width: 24.286rem; }
+
 /* The phone (9.6): the cards stack, the editor is one column, and the buttons fill the width. */
 @container (max-width: 51.4rem) {
   .net-cards, .net-charts, .net-two { grid-template-columns: minmax(0, 1fr); }
@@ -97,4 +145,10 @@
   .dk .net-traffic .key, .dk .net-traffic .key.second { border-top-color: CanvasText; }
   .dk .net-traffic .tbl-box { border: 1px solid CanvasText; }
   .dk .net-bar { background: GrayText; forced-color-adjust: none; }
+  .dk .spark polyline, .dk .net-light .line, .dk .net-light .limit { stroke: CanvasText; forced-color-adjust: none; }
+  .dk .net-gauge rect { fill: Canvas; stroke: CanvasText; forced-color-adjust: none; }
+  .dk .net-gauge .zone-warning, .dk .net-gauge .zone-alarm { fill: GrayText; }
+  .dk .net-gauge rect.mark { fill: CanvasText; }
+  .dk .net-shares polygon { fill: CanvasText; stroke: CanvasText; forced-color-adjust: none; }
+  .dk .net-legend .band, .dk .net-legend .swatch { border: 1px solid CanvasText; }
 }
