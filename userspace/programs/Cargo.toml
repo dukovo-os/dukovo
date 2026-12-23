@@ -84,6 +84,7 @@ used_underscore_binding = "warn"
 # patch there, before any Cargo command it runs on the programs; run
 # `./ob crates` before Cargo commands of your own.
 [patch.crates-io]
+resvg = { path = "patched/resvg-0.50.0" }
 simplecss = { path = "patched/simplecss-0.2.2" }
 smithay = { path = "patched/smithay-0.7.0" }
 tiny-skia = { path = "patched/tiny-skia-0.12.0" }

@@ -672,6 +672,10 @@ const DUKUI_GALLERY_FILES: u8 = 73;
 /// test ([`cases::dukui_actions::make_disk`]).
 const DUKUI_ACTIONS_FILES: u8 = 74;
 
+/// [`Disk::fat`] for the programs of [`DUKUI_FILES`] with the script of the
+/// `desktop-restart` test ([`cases::desktop_restart::make_disk`]).
+const DESKTOP_RESTART_FILES: u8 = 75;
+
 /// [`Disk::fat`] for a [`BUNDLE_FILES`] disk that holds the bundles of the
 /// catalog's developer tools built with Go, for the `developer-tools` test
 /// ([`cases::developer_tools::make_disk`]).
@@ -6249,6 +6253,11 @@ fn make_disks(
         }
         if disk.fat == DUKUI_RECONNECT_FILES {
             cases::dukui_reconnect::make_disk(ctx, disk, &image.path)?;
+            made.push(image);
+            continue;
+        }
+        if disk.fat == DESKTOP_RESTART_FILES {
+            cases::desktop_restart::make_disk(ctx, disk, &image.path)?;
             made.push(image);
             continue;
         }

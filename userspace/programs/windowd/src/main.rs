@@ -398,7 +398,8 @@ fn serve_on(
         notices: Notices::new(process::euid(), time::monotonic_ns()),
         reading: Child::new(reader::child::PROGRAM.into()),
         service,
-        desktopd: screen.is_some().then(|| Program::new(desktop_program::PROGRAM.into())),
+        desktopd: (screen.is_some() || tests_desktopd())
+            .then(|| Program::new(desktop_program::PROGRAM.into())),
         app_list: None,
         says_shown: None,
         up,
@@ -418,6 +419,14 @@ fn serve_on(
         Ended::ByPerson => ExitCode::SUCCESS,
         Ended::ToStartAgain => ExitCode::from(keeper::AGAIN),
     })
+}
+
+/// Whether a desktop started at a console has desktopd all the same, which
+/// a test image's window server is told by `WINDOWD_TEST_DESKTOPD`: the
+/// desktop-restart test ends desktopd, and nothing outside a screen session
+/// can send a signal into it.
+fn tests_desktopd() -> bool {
+    cfg!(feature = "test-input") && std::env::var_os("WINDOWD_TEST_DESKTOPD").is_some()
 }
 
 /// A command's words on one line, for the person to read.

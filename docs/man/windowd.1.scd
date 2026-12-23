@@ -1307,7 +1307,9 @@ buttons, turn the wheels, and hear which windows are mapped and which
 has the keyboard. The input goes through the calls a keyboard's and a
 mouse's do, so the desktop's chords and its rules for the pointer apply
 to it. The protocol's file is _dukovo-test-input-v1.xml_ of the window
-protocols; _dukui-driver_, a program a test carries, speaks it.
+protocols; _dukui-driver_, a program a test carries, speaks it. With
+*WINDOWD_TEST_DESKTOPD* in its environment such a windowd starts
+*desktopd*(8) in a desktop at a console as well.
 
 Version 2 adds the window's accessibility tree. The request *tree* names
 a window by the number the test input gave it, and windowd answers with

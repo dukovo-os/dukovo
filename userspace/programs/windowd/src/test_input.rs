@@ -501,7 +501,8 @@ pub fn offer(display: &DisplayHandle) -> GlobalId {
 
 /// Tells the tests what the windows are like now.
 pub fn settle(shell: &mut Shell) {
-    let active = shell.active().cloned();
+    // While a panel of desktopd's has the keyboard no window does.
+    let active = shell.active().filter(|_| shell.panel_with_keys().is_none()).cloned();
     let Shell { test_input, windows, text_input, .. } = shell;
     test_input.settle(windows, active.as_ref(), text_input);
 }

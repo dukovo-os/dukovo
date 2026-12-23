@@ -104,6 +104,27 @@ fn a_press_gives_a_panel_that_can_have_it_the_keyboard_and_the_window_stays_the_
     assert_eq!(heard(&mut world, &window), [Heard::Keyboard(true)]);
 }
 
+#[cfg(feature = "test-input")]
+#[test]
+fn a_test_is_told_that_no_window_has_the_keyboard_while_a_panel_does() {
+    use crate::tests::test_input::{drive, start};
+
+    let (mut world, _window, desk) = with_a_window();
+    let tester = start(&mut world);
+    let goes_to = |world: &mut World, number: u32| {
+        drive(world, &tester, move |driver| {
+            driver.wait_for(crate::tests::PATIENCE, |said| (said.active == number).then_some(()))
+        })
+        .unwrap()
+    };
+    let panel = shows(&desk, &mut world, TASKBAR, Keyboard::OnDemand, false);
+    assert_eq!(goes_to(&mut world, 1), Some(()));
+    world.click(500, 740);
+    assert_eq!(goes_to(&mut world, 0), Some(()));
+    desk.does(&mut world, move |client| client.unmap_panel(panel));
+    assert_eq!(goes_to(&mut world, 1), Some(()));
+}
+
 #[test]
 fn a_panel_that_goes_or_cannot_have_the_keyboard_any_more_gives_it_back() {
     let (mut world, window, desk) = with_a_window();

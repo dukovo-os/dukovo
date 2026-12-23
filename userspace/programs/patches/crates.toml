@@ -49,6 +49,15 @@ version = "0.50.0"
 sha256 = "bdb896f04730b97805bbc3191fc57e4bf03face0f14577dd42e783c4d8c98802"
 license = "Apache-2.0 OR MIT"
 
+# The SVG renderer, which draws what usvg read. The patch has a blur by a
+# large radius go over a picture row by row, which draws a picture as large
+# as a screen several times as fast and each pixel the same.
+[[crate]]
+name = "resvg"
+version = "0.50.0"
+sha256 = "77bb4b284cf8a5c8ae721594af53387fb755d2196fddb32b2acfb4fa9251fa0c"
+license = "Apache-2.0 OR MIT"
+
 # The CSS reader of usvg. The patch has it read a style sheet in time that
 # grows with the sheet and not with its square, compare a selector with an
 # element in as many steps as it has parts and the element has ancestors,
