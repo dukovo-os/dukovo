@@ -8,19 +8,35 @@
 //! The table's widget decides the cells' widths, since the list's scroll
 //! bar takes room from them, and hands them over in [`Shared`] before it
 //! measures the row; the row lays its cells out side by side by them.
+//!
+//! While the person drags a header, the row draws it under the pointer,
+//! over the others, and a line where its column would land.
 
 use std::any::Any;
 use std::rc::Rc;
 
+use dukui_render::geometry::{Transform, Vector};
+use dukui_tokens::Token;
+
 use crate::access::{self, Role};
+use crate::controls::look::{self, LookState};
 use crate::element::{Element, ElementKind, Kind};
-use crate::layout::{Point, Size};
+use crate::layout::{Point, Rect, Size};
 use crate::render::Painter;
 use crate::widget::{
     AccessCx, AnyWidget, BuildCx, Constraints, Event, EventCx, Handled, LayoutCx, PaintCx, UpdateCx,
 };
 
-use super::shared::Shared;
+use crate::window_tree::env::Direction;
+
+use super::fit::landing;
+use super::shared::{Dragged, Shared};
+
+/// How wide the line is that shows where a dragged header lands.
+const LANDING: f64 = 2.0;
+
+/// How much of a dragged header shows over those it passes.
+const CARRIED: f32 = 0.85;
 
 /// The header row, which holds the header's cells.
 pub(super) struct HeadKind {
@@ -48,6 +64,39 @@ struct HeadWidget {
     shared: Rc<Shared>,
 }
 
+impl HeadWidget {
+    /// Paints the header `dragged` where the pointer has it, and the line
+    /// between the two headers it would land between.
+    fn paint_dragged(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>, dragged: Dragged) {
+        let shown = self.shared.arrange();
+        let Some(cell) = shown.iter().position(|column| *column == dragged.column) else { return };
+        let widths = self.shared.measured().widths;
+        let Some(place) = (cell < cx.len()).then(|| cx.child_place(cell)).flatten() else { return };
+        let (bounds, direction) = (cx.bounds(), cx.direction());
+        let others = widths.iter().enumerate().filter(|(at, _)| *at != cell);
+        let was = widths[..cell].iter().flatten().count();
+        let lands = landing(&widths, cell, dragged.by);
+        if lands != was {
+            let before: f64 = others.filter_map(|(_, width)| *width).take(lands).sum();
+            // The header's own room is still there, before the line when
+            // the header moves toward the end.
+            let line = before + if lands > was { place.width() } else { 0.0 };
+            let left = look::from_start(bounds, direction, line - LANDING / 2.0, LANDING);
+            let mark =
+                Rect::new(Point::new(left, bounds.top()), Size::new(LANDING, bounds.height()));
+            painter.fill(&mark, cx.color(Token::Accent));
+        }
+        let by = if direction == Direction::RightToLeft { -dragged.by } else { dragged.by };
+        painter.transform(Transform::translate(Vector::new(by, 0.0)), |painter| {
+            painter.opacity(CARRIED, |painter| {
+                painter.fill(&place, cx.color(Token::Area));
+                cx.item(painter, LookState { hovered: true, ..LookState::default() }, place);
+                cx.paint_child(cell, painter);
+            });
+        });
+    }
+}
+
 impl AnyWidget for HeadWidget {
     fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
         let element: &dyn Any = element;
@@ -57,20 +106,23 @@ impl AnyWidget for HeadWidget {
     }
 
     fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
-        let widths = self.shared.widths();
-        let cells: Vec<Size> =
-            (0..cx.len()).map(|cell| cx.measure(cell, Constraints::width(widths[cell]))).collect();
-        let mut left = 0.0;
-        for (cell, size) in cells.iter().enumerate() {
-            cx.place(cell, Point::new(left, 0.0), *size);
-            left += widths[cell];
+        let widths = self.shared.measured().widths;
+        let (mut left, mut height) = (0.0, 0.0_f64);
+        for (cell, width) in widths.into_iter().enumerate().take(cx.len()) {
+            let Some(width) = width else { continue };
+            let size = cx.measure(cell, Constraints::width(width));
+            cx.place(cell, Point::new(left, 0.0), size);
+            left += width;
+            height = height.max(size.height);
         }
-        let height = cells.iter().map(|size| size.height).fold(0.0, f64::max);
         room.fit(Size::new(left, height))
     }
 
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
         cx.paint_children(painter);
+        if let Some(dragged) = self.shared.dragged() {
+            self.paint_dragged(cx, painter, dragged);
+        }
     }
 
     fn event(&mut self, _cx: &mut EventCx<'_>, _event: &Event) -> Handled {

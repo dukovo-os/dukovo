@@ -11,7 +11,7 @@
 
 use dukui::{Text, t};
 
-use crate::list::Item;
+use crate::list::{Item, What};
 
 /// The most marks an icon has.
 pub const MOST: usize = 2;
@@ -58,18 +58,19 @@ impl Mark {
     }
 }
 
-/// The marks of a row, the one that matters most first. A row whose facts
-/// are not there yet has none.
+/// The marks of a row, the one that matters most first. All but that of a
+/// link are there once the row was on the screen.
 pub fn of(item: &Item) -> impl Iterator<Item = Mark> + use<> {
-    let marks = item.facts.as_ref().map(|facts| {
+    let link = (item.what == What::Link).then_some(Mark::Link);
+    let others = item.access().map(|access| {
+        let may = access.may;
         [
-            facts.leads.is_some().then_some(Mark::Link),
-            (!facts.may.open).then_some(Mark::Closed),
-            facts.downloaded.then_some(Mark::Downloaded),
+            (!may.open).then_some(Mark::Closed),
+            access.downloaded.then_some(Mark::Downloaded),
             // What cannot be opened needs no lock beside it.
-            (facts.may.open && !facts.may.change).then_some(Mark::Locked),
-            facts.shared.then_some(Mark::Shared),
+            (may.open && !may.change).then_some(Mark::Locked),
+            access.shared.then_some(Mark::Shared),
         ]
     });
-    marks.into_iter().flatten().flatten().take(MOST)
+    link.into_iter().chain(others.into_iter().flatten().flatten()).take(MOST)
 }

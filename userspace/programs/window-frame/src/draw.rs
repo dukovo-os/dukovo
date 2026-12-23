@@ -642,8 +642,8 @@ fn furnish(
 ) {
     let tone = theme.tone(look.active, look.elevated);
     let line = theme.hairline;
-    canvas.fill(layout.content.grown(2 * line), theme.content_ring_of(look.elevated));
-    canvas.fill(layout.content.grown(line), theme.content_line);
+    canvas.fill(layout.page().grown(2 * line), theme.content_ring_of(look.elevated));
+    canvas.fill(layout.page().grown(line), theme.content_line);
 
     let icon_at = (layout.icon.x, layout.icon.y);
     if look.elevated {
@@ -759,15 +759,17 @@ pub fn halo(theme: &Theme, layout: &Layout, look: &Look<'_>, canvas: &mut Canvas
     }
 }
 
-/// Draws what lies under the region of a shared title bar, where it
-/// lies in `canvas`: the bar as it is beside the region, which is its
-/// fill and, in a region that reaches the bar's last rows, the ring and
-/// the line around the window's content. A program's pixels lie over
-/// it, so what a program leaves see-through between its tabs shows the
-/// bar, in the window's colour, and never what is behind the window
-/// (ADR 0862). What the canvas held is gone, and a layout with no
-/// region leaves it empty. A frame of glass is drawn as over the
-/// desktop where no window is ([`under_region_over`]).
+/// Draws the frame that lies under the window's own surface, where it
+/// lies in `canvas`: under the region of a shared title bar, and under
+/// the rows below the bar that the frame goes on under
+/// ([`Layout::extended`]). It is the frame as it is beside them, which is
+/// its fill and, in the rows next to the window's page, the ring and the
+/// line around that. A program's pixels lie over it, so what a program
+/// leaves see-through between its tabs shows the bar, in the window's
+/// colour, and never what is behind the window (ADRs 0862 and 1238).
+/// What the canvas held is gone, and a layout with neither leaves it
+/// empty. A frame of glass is drawn as over the desktop where no window
+/// is ([`under_region_over`]).
 pub fn under_region(theme: &Theme, layout: &Layout, look: &Look<'_>, canvas: &mut Canvas<'_>) {
     under(theme, layout, look, None, canvas);
 }
@@ -792,19 +794,22 @@ fn under(
     canvas: &mut Canvas<'_>,
 ) {
     canvas.clear();
-    let Some(region) = layout.region else { return };
-    let tone = theme.tone(look.active, look.elevated);
-    match &theme.pane {
-        Some(pane) => glass_box(canvas, theme, pane, layout, look, beneath),
-        None => {
-            let height = layout.frame.h;
-            canvas.fill_rows(region, |y| tone.fill.at(y, height));
-        }
+    if layout.over_frame().next().is_none() {
+        return;
     }
-    let line = theme.hairline;
-    let ring = layout.content.grown(2 * line).shared(&region);
-    canvas.fill(ring, theme.content_ring_of(look.elevated));
-    canvas.fill(layout.content.grown(line).shared(&region), theme.content_line);
+    let tone = theme.tone(look.active, look.elevated);
+    if let Some(pane) = &theme.pane {
+        glass_box(canvas, theme, pane, layout, look, beneath);
+    }
+    let (line, page) = (theme.hairline, layout.page());
+    for part in layout.over_frame() {
+        if theme.pane.is_none() {
+            let height = layout.frame.h;
+            canvas.fill_rows(part, |y| tone.fill.at(y, height));
+        }
+        canvas.fill(page.grown(2 * line).shared(&part), theme.content_ring_of(look.elevated));
+        canvas.fill(page.grown(line).shared(&part), theme.content_line);
+    }
 }
 
 #[cfg(test)]
@@ -1362,6 +1367,43 @@ pub(crate) mod tests {
                 let mut none = vec![0xaa; Canvas::bytes_of(&bounds)];
                 under_region(&theme, &whole, &look, &mut Canvas::over(bounds, &mut none));
                 assert!(none.iter().all(|byte| *byte == 0));
+            }
+        }
+    }
+
+    #[test]
+    fn the_frame_under_a_header_is_one_piece_with_the_bar_and_the_sides() {
+        let theme = Theme::basic();
+        let region = Some(Rect::new(40, 0, 200, theme.bar));
+        for shape in [Shape::Normal, Shape::Maximized] {
+            let layout = Layout::of(&theme, (320, 276), shape, Bar::Shared, region).extended(34);
+            let bounds = layout.bounds();
+            let mut under = vec![0xaa; Canvas::bytes_of(&bounds)];
+            under_region(&theme, &layout, &PLAIN, &mut Canvas::over(bounds, &mut under));
+            let frame = drawn(&layout, &PLAIN, bounds);
+            let (glass, page) = (layout.glass.unwrap(), layout.page());
+            let fill = theme.tone(true, false).fill;
+            for y in bounds.y..bounds.bottom() {
+                for x in bounds.x..bounds.right() {
+                    let here = at(&under, bounds, x, y);
+                    if !layout.over_frame().any(|part| part.contains(x, y)) {
+                        assert_eq!(here, [0; 4], "({x}, {y}) of {shape:?}");
+                    } else if y < page.y - 2 {
+                        // The bar's fill goes on: no line is between.
+                        let colour = fill.at(y, layout.frame.h);
+                        let there = [colour.red, colour.green, colour.blue, colour.cover];
+                        assert_eq!(here, there, "({x}, {y}) of {shape:?}");
+                    }
+                }
+            }
+            // The line around the page is above it, on the header's last
+            // rows, and goes on down its sides in the frame.
+            let line = theme.content_line;
+            let line = [line.red, line.green, line.blue, line.cover];
+            assert_eq!(at(&under, bounds, glass.x + 9, page.y - 1), line);
+            if shape == Shape::Normal {
+                assert_eq!(at(&frame, bounds, page.x - 1, page.y), line);
+                assert_ne!(at(&frame, bounds, page.x - 1, glass.y), line);
             }
         }
     }

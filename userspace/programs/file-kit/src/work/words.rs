@@ -8,11 +8,13 @@
 //! copied. 2 could not be read".
 
 use dukui::{Text, t};
+use file_work::allow::Refused;
 use file_work::ask::{Doing, End, Refusal, Row, State};
 use file_work::places::Keeper;
 use file_work::plan::Act;
 use file_work::said::{Checked, How, Limits, Why};
 
+use super::Failure;
 use crate::names::{self, Units};
 use crate::places::Places;
 
@@ -247,7 +249,11 @@ pub fn why(why: &Why) -> Text {
 
 /// Why docd did not do what was asked.
 #[must_use]
-pub fn refused(refusal: &Refusal, places: &Places) -> Text {
+pub fn refused(failure: &Failure, places: &Places) -> Text {
+    let refusal = match failure {
+        Failure::NoService => return t!("file-kit-refused-no-service"),
+        Failure::Refused(refusal) => refusal,
+    };
     match refusal {
         Refusal::Kept(path) => match file_work::places::keeper(path, places.home()) {
             Some(keeper) => kept(keeper),
@@ -255,10 +261,24 @@ pub fn refused(refusal: &Refusal, places: &Places) -> Text {
             None => t!("file-kit-kept-system"),
         },
         Refusal::NotLast => t!("file-kit-refused-not-last"),
-        Refusal::NotAllowed => t!("file-kit-refused-not-allowed"),
+        Refusal::NotAllowed(refused) => not_allowed(refused),
         Refusal::NoJob => t!("file-kit-refused-no-job"),
         Refusal::TooLong | Refusal::TooMany => t!("file-kit-refused-too-much"),
-        Refusal::NoService | Refusal::Words => t!("file-kit-refused-no-service"),
+        Refusal::Words => t!("file-kit-refused-unclear"),
+    }
+}
+
+/// Why no administrator allowed it.
+fn not_allowed(refused: &Refused) -> Text {
+    match refused {
+        Refused::Canceled => t!("file-kit-refused-not-allowed"),
+        Refused::NotAdministrator => t!("file-kit-refused-no-administrator"),
+        Refused::NoScreen => t!("file-kit-refused-no-screen"),
+        Refused::Busy => t!("file-kit-refused-busy"),
+        Refused::Kept { keeper, .. } => kept(*keeper),
+        Refused::TooLong => t!("file-kit-refused-too-much"),
+        Refused::Unclear(_) => t!("file-kit-refused-unclear"),
+        Refused::Failed(words) => t!("file-kit-why-other", words = words.clone()),
     }
 }
 

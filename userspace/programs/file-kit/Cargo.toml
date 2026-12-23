@@ -11,7 +11,11 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+acl = { path = "../acl" }
 dukui = { path = "../dukui/dukui" }
+# What an error of the system means to a person: the same whether a job or
+# a window met it.
+file-job = { path = "../file-job" }
 file-work = { path = "../file-work" }
 futures-core = "0.3.34"
 icu_casemap = { version = "2.4.0", default-features = false, features = ["compiled_data"] }

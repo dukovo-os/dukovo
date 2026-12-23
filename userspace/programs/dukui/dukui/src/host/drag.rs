@@ -589,7 +589,9 @@ impl WindowHost {
         let made = dragging_at(view, source)
             .and_then(|dragging| dragging.preview.clone())
             .and_then(|preview| {
-                app.runtime.with_component(owner, |component| preview.build(component)).flatten()
+                app.runtime
+                    .with_component(owner, |component| preview.build(component, None))
+                    .flatten()
             });
         let shown = part.unwrap_or(source);
         let Some(place) = self.tree.window_place(shown) else { return (None, grab) };

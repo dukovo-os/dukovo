@@ -32,13 +32,13 @@ use crate::Keys;
 use crate::Uses;
 use crate::drag::{
     AcceptSource, DragData, DragSource, DropData, DropOffer, DropOperation, DropPlace, DropSpec,
-    accept_source,
+    PreviewSource, WordsSource, accept_source, words_source,
 };
-use crate::element::Element;
+use crate::element::{Element, Node};
 use crate::layout::{Point, Rect, Size};
 use crate::window_tree::DROP_LINE;
 use crate::window_tree::env::Direction;
-use crate::{Commands, Component};
+use crate::{Commands, Component, Text};
 
 use super::entries::Entry;
 use super::widget::ListWidget;
@@ -66,6 +66,10 @@ pub(crate) struct Dragger {
     /// The operations the collection supports as a target; all three
     /// when not given.
     operations: Option<Vec<DropOperation>>,
+    /// What is drawn at the pointer in place of the row a drag began on.
+    preview: Option<Rc<dyn PreviewSource>>,
+    /// What is said under the preview of a drop here.
+    words: Option<Rc<dyn WordsSource>>,
 }
 
 impl Dragger {
@@ -104,6 +108,22 @@ impl Dragger {
         self.operations = Some(operations.to_vec());
     }
 
+    /// Draws `picture`'s element for the keys of the rows dragged.
+    pub(crate) fn preview<T, K>(
+        &mut self,
+        picture: impl Fn(&T, &Keys<K>) -> Element<T::Command> + 'static,
+    ) where
+        T: Component,
+        K: Clone + 'static,
+    {
+        self.preview = Some(Rc::new(Rows { method: picture, owner: PhantomData::<fn(&T, &K)> }));
+    }
+
+    /// Says `words` of a drop at the place an offer names.
+    pub(crate) fn words<T: Component>(&mut self, words: impl Fn(&T, &DropOffer) -> Text + 'static) {
+        self.words = Some(words_source(words));
+    }
+
     /// Whether the rows are dragged.
     pub(crate) fn drags(&self) -> bool {
         self.source.is_some()
@@ -125,11 +145,14 @@ impl Dragger {
             dragging.drop = self.drop;
             dragging.accepts = self.accepts;
             dragging.operations = self.operations;
+            dragging.preview = self.preview;
+            dragging.words = self.words;
         })
     }
 }
 
-/// `.drag`'s method of the component `T`, given the keys of type `K`.
+/// A method of the component `T` that is given the keys of type `K` of the
+/// rows dragged: `.drag`'s, or `.drag_preview`'s.
 struct Rows<T, K, F> {
     method: F,
     owner: PhantomData<fn(&T, &K)>,
@@ -157,6 +180,18 @@ where
     }
 }
 
+impl<T, K, F> PreviewSource for Rows<T, K, F>
+where
+    T: Component,
+    K: Clone + 'static,
+    F: Fn(&T, &Keys<K>) -> Element<T::Command>,
+{
+    fn build(&self, owner: &dyn Any, keys: Option<&dyn Any>) -> Option<Rc<Node>> {
+        let (owner, keys) = (owner.downcast_ref::<T>()?, keys?.downcast_ref::<Keys<K>>()?);
+        Some(Rc::clone(&(self.method)(owner, keys).node))
+    }
+}
+
 /// Where in a row a drop's pointer is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Band {
@@ -180,33 +215,18 @@ fn band(y: f64, height: f64, on_rows: bool) -> Band {
 }
 
 impl ListWidget {
-    /// The width the rows take, which the scroll bar and the index leave.
-    fn rows_width(&self) -> f64 {
-        (self.viewport.width - self.track - self.index_room()).max(0.0)
+    /// The width the rows take, which the scroll bar, the index and the
+    /// room around them leave.
+    pub(super) fn rows_width(&self) -> f64 {
+        self.rows_in(self.viewport.width, self.track)
     }
 
-    /// Whether `x`, across the widget, is over its rows rather than the
+    /// The item under `point`, if one is there rather than a header, the
     /// scroll bar or the index.
-    fn over_rows(&self, x: f64) -> bool {
-        let room = self.rows_width();
-        match self.direction {
-            Direction::LeftToRight => (0.0..room).contains(&x),
-            Direction::RightToLeft => {
-                (self.viewport.width - room..self.viewport.width).contains(&x)
-            }
-        }
-    }
-
-    /// The item under `point`, and the row it is in, if a row is there
-    /// rather than a header, the scroll bar or the index.
-    fn item_under(&self, point: Point) -> Option<(usize, usize)> {
+    pub(super) fn item_under(&self, point: Point) -> Option<usize> {
         let snapshot = self.snapshot.as_ref()?;
-        if !self.over_rows(point.x) {
-            return None;
-        }
-        let Some(Entry::Item(row)) = self.entry_at(point.y) else { return None };
-        let cell = self.cell_at(point.x, self.viewport.width, self.direction);
-        Some((self.source.item_of(snapshot, row, cell), row))
+        let (Entry::Item(row), cell) = self.under(point)? else { return None };
+        Some(self.source.item_of(snapshot, row, cell))
     }
 
     /// The keys of the rows a drag of `part`, a row's or a cell's path as
@@ -217,7 +237,7 @@ impl ListWidget {
     pub(super) fn dragged_keys(&self, part: &[usize]) -> Option<Rc<dyn Any>> {
         let snapshot = self.snapshot.as_ref()?;
         let Entry::Item(row) = *self.shown.get(*part.first()?)? else { return None };
-        let cell = if self.source.columns() <= 1 { 0 } else { *part.get(2)? };
+        let cell = if self.source.grid().is_some() { *part.get(2)? } else { 0 };
         let item = self.source.item_of(snapshot, row, cell);
         let mut indices = self.source.selected_indices(snapshot);
         if indices.binary_search(&item).is_err() {
@@ -230,8 +250,7 @@ impl ListWidget {
     /// under the pointer: the row's, or in a grid the cell's within its
     /// row.
     pub(super) fn dragged_part(&self, point: Point) -> Option<Vec<usize>> {
-        let (item, _) = self.item_under(point)?;
-        self.part_of(item)
+        self.part_of(self.item_under(point)?)
     }
 
     /// The path, from the widget, of the row of the item `item`, or in a
@@ -240,13 +259,12 @@ impl ListWidget {
         let snapshot = self.snapshot.as_ref()?;
         let row = self.source.row_of(snapshot, item)?;
         let child = self.child_of(Entry::Item(row))?;
-        if self.source.columns() <= 1 {
-            return Some(vec![child]);
-        }
         // A row's wrapper holds the row the source described, which holds
         // a grid's cells.
-        let cell = item - self.source.item_of(snapshot, row, 0);
-        Some(vec![child, 0, cell])
+        Some(match self.source.grid() {
+            Some(grid) => vec![child, 0, grid.cell_of(snapshot, item)],
+            None => vec![child],
+        })
     }
 
     /// Where a drop at `point` goes, and the spot of the row it is on.
@@ -258,7 +276,7 @@ impl ListWidget {
         let Spot::On(item) = spot else {
             return Some(DropPlace { place, highlight, spring: false, onto: None, between: None });
         };
-        let between = (self.source.columns() <= 1)
+        let between = (self.source.grid().is_none())
             .then(|| self.drop_spot(point, false))
             .flatten()
             .filter(|(between, _)| *between != spot)
@@ -300,15 +318,15 @@ impl ListWidget {
         let snapshot = self.snapshot.as_ref()?;
         let width = self.rows_width();
         let start = match self.direction {
-            Direction::LeftToRight => 0.0,
-            Direction::RightToLeft => self.viewport.width - width,
+            Direction::LeftToRight => self.inset,
+            Direction::RightToLeft => self.viewport.width - self.inset - width,
         };
         let line = |y: f64| {
             let y = (y - DROP_LINE / 2.0).clamp(0.0, (self.viewport.height - DROP_LINE).max(0.0));
             Rect::new(Point::new(start, y), Size::new(width, DROP_LINE))
         };
         let Some(entry) = self.entry_at(point.y) else {
-            let end = self.entries.total() - self.offset;
+            let end = self.entries.bottom() - self.offset;
             return Some((self.end_spot(), line(end.min(self.viewport.height))));
         };
         let at = self.entries.index_of(entry)?;
@@ -321,9 +339,11 @@ impl ListWidget {
                 if items.is_empty() { Spot::EndOf(section) } else { Spot::Before(items.start) };
             return Some((spot, line(top + height)));
         };
-        if self.source.columns() > 1 {
-            let cell = self.cell_at(point.x, self.viewport.width, self.direction);
-            return self.cell_spot(snapshot, (row, cell), (top, height), start, width);
+        if self.source.grid().is_some() {
+            let (_, cell) = self.under(point)?;
+            let place = Rect::new(Point::new(start, top), Size::new(width, height));
+            let item = self.source.item_of(snapshot, row, cell);
+            return Some((Spot::On(item), self.cell_place(place, cell)));
         }
         match band(point.y - top, height, on_rows) {
             Band::Above => Some((Spot::Before(row), line(top))),
@@ -333,29 +353,6 @@ impl ListWidget {
                 Some((Spot::On(row), place))
             }
         }
-    }
-
-    /// The spot of the cell `cell` of the grid's row `row`, the one the
-    /// pointer is over, which the cell's outline is drawn around.
-    fn cell_spot(
-        &self,
-        snapshot: &super::source::Snapshot,
-        (row, cell): (usize, usize),
-        (top, height): (f64, f64),
-        start: f64,
-        width: f64,
-    ) -> Option<(Spot, Rect)> {
-        let columns = self.source.columns();
-        let first = self.source.item_of(snapshot, row, 0);
-        let item = self.source.item_of(snapshot, row, cell);
-        let cell = item - first;
-        let across = width / columns as f64;
-        let left = match self.direction {
-            Direction::LeftToRight => start + across * cell as f64,
-            Direction::RightToLeft => start + width - across * (cell + 1) as f64,
-        };
-        let place = Rect::new(Point::new(left, top), Size::new(across, height));
-        Some((Spot::On(item), place))
     }
 
     /// The spot just after the item `row`: before the next one in its

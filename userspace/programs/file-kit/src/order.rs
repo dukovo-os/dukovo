@@ -34,10 +34,6 @@ pub enum Column {
     Kind,
     /// The size, of folders what they hold once that was counted.
     Size,
-    /// When it was made.
-    Made,
-    /// When it was opened last.
-    Opened,
     /// Whose it is.
     Owner,
     /// Who may do what with it.
@@ -61,8 +57,6 @@ impl Column {
             Column::Changed => t!("file-kit-column-changed"),
             Column::Kind => t!("file-kit-column-kind"),
             Column::Size => t!("file-kit-column-size"),
-            Column::Made => t!("file-kit-column-made"),
-            Column::Opened => t!("file-kit-column-opened"),
             Column::Owner => t!("file-kit-column-owner"),
             Column::Rights => t!("file-kit-column-rights"),
             Column::Ending => t!("file-kit-column-ending"),
@@ -74,24 +68,13 @@ impl Column {
 
     /// Whether what one looks for in it is at its end: the newest and the
     /// largest.
-    fn from_the_end(self) -> bool {
-        matches!(
-            self,
-            Column::Changed | Column::Made | Column::Opened | Column::Size | Column::Deleted
-        )
+    fn is_from_the_end(self) -> bool {
+        matches!(self, Column::Changed | Column::Size | Column::Deleted)
     }
 
     /// Whether it says something that takes a call for each file.
     fn needs_facts(self) -> bool {
-        matches!(
-            self,
-            Column::Changed
-                | Column::Size
-                | Column::Made
-                | Column::Opened
-                | Column::Owner
-                | Column::Rights
-        )
+        matches!(self, Column::Changed | Column::Size | Column::Owner | Column::Rights)
     }
 }
 
@@ -137,7 +120,7 @@ impl Order {
     /// from A, dates from the newest, sizes from the largest.
     #[must_use]
     pub fn sorted_by(self, column: Column) -> Order {
-        Order { by: column, down: column.from_the_end(), ..self }
+        Order { by: column, down: column.is_from_the_end(), ..self }
     }
 
     /// Whether the order can only be made once the facts of every file are
@@ -449,10 +432,7 @@ impl Ranking {
 
 /// Whether `column` holds a time.
 fn is_time(column: Column) -> bool {
-    matches!(
-        column,
-        Column::Changed | Column::Made | Column::Opened | Column::Deleted | Column::Goes
-    )
+    matches!(column, Column::Changed | Column::Deleted | Column::Goes)
 }
 
 /// The time that `item` has in `column`.
@@ -461,8 +441,6 @@ fn time(item: &Item, column: Column) -> Option<Moment> {
     let trashed = item.trashed.as_ref();
     match column {
         Column::Changed => facts.map(|facts| facts.modified),
-        Column::Made => facts.and_then(|facts| facts.made),
-        Column::Opened => facts.and_then(|facts| facts.opened),
         Column::Deleted => trashed.and_then(|trashed| trashed.deleted),
         Column::Goes => trashed.and_then(|trashed| trashed.goes),
         _ => None,

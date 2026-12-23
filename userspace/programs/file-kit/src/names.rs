@@ -9,7 +9,7 @@
 
 use std::borrow::Cow;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use dukui::format;
 use dukui::format::DateStyle;
@@ -159,12 +159,22 @@ pub fn size_and_bytes(bytes: u64, units: Units) -> Text {
 #[must_use]
 pub fn instant(moment: Moment) -> DateTime {
     let Moment(seconds, nanoseconds) = moment;
-    let epoch = std::time::SystemTime::UNIX_EPOCH;
+    let epoch = SystemTime::UNIX_EPOCH;
     let whole = Duration::from_secs(seconds.unsigned_abs());
     let time = if seconds < 0 { epoch.checked_sub(whole) } else { epoch.checked_add(whole) };
     let time = time.and_then(|time| time.checked_add(Duration::from_nanos(nanoseconds.into())));
     // No clock of Dukovo gives a time that far out: a drive's garbage.
     DateTime::from(time.unwrap_or(epoch))
+}
+
+/// The moment of `instant` as a file's time.
+pub(crate) fn moment(instant: DateTime) -> Moment {
+    let time = SystemTime::from(instant);
+    let seconds = |time: Duration| i64::try_from(time.as_secs()).unwrap_or(i64::MAX);
+    match time.duration_since(SystemTime::UNIX_EPOCH) {
+        Ok(after) => Moment(seconds(after), after.subsec_nanos()),
+        Err(before) => Moment(-seconds(before.duration()), 0),
+    }
 }
 
 /// When something was, as a row says it: "Today, 4:12 PM", "Yesterday, 9:14

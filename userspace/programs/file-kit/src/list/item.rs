@@ -4,8 +4,9 @@
 //! One thing in a folder, and what is known of it.
 //!
 //! The folder itself gives the names and what each is; that is there at
-//! once, for 100,000 files too. The size, the dates and who may use it take
-//! a call for each file and come after, as [`Facts`].
+//! once, for 100,000 files too. The size and the date take a call for each
+//! file and come after, as [`Facts`]; what the person may do with it takes
+//! a few more, and is asked only of what is on the screen, as [`Access`].
 
 use std::sync::Arc;
 
@@ -37,6 +38,20 @@ pub struct May {
     pub change: bool,
 }
 
+/// What takes more calls to find out, and is there for rows that have been on
+/// the screen.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Access {
+    /// What the person may do with it.
+    pub may: May,
+    /// Whether an access list lets others at it whom its rights do not
+    /// name.
+    pub shared: bool,
+    /// Whether it came from the network and is a program or a script, which
+    /// nobody allowed to run yet.
+    pub downloaded: bool,
+}
+
 /// What is where a link leads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum There {
@@ -44,8 +59,8 @@ pub enum There {
     Is(What),
     /// Nothing.
     Nothing,
-    /// It was not asked, so as not to wait for it: it is on another drive or
-    /// another computer.
+    /// It was not asked, so as not to wait for it, since it is on another
+    /// computer; or the person may not look there.
     NotAsked,
 }
 
@@ -61,16 +76,13 @@ pub struct Leads {
 /// What is known of a file once it was asked for.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Facts {
-    /// The size of a file. What a folder holds is [`Item::inside`].
+    /// The size of a file, and 0 of anything else. What a folder holds is
+    /// [`Item::inside`].
     pub size: u64,
     /// What it takes on the drive.
     pub on_drive: u64,
     /// When its content was changed last.
     pub modified: Moment,
-    /// When it was opened last, where the drive keeps that.
-    pub opened: Option<Moment>,
-    /// When it was made, where the drive keeps that.
-    pub made: Option<Moment>,
     /// The type and the rights, as stat(2) gives them.
     pub mode: u32,
     /// The numbers of its owner and its group.
@@ -78,20 +90,14 @@ pub struct Facts {
     /// What its owner is called, or the number of one who has no account
     /// here.
     pub owner_name: Arc<str>,
-    /// What the person may do with it.
-    pub may: May,
-    /// Whether an access list lets others at it whom its rights do not
-    /// name.
-    pub shared: bool,
-    /// Whether it was downloaded and is a program that nobody allowed to run
-    /// yet.
-    pub downloaded: bool,
     /// Where a link leads.
     pub leads: Option<Leads>,
     /// What tells it from another file with its name, for work on it to
     /// find the one that was meant. None in a folder that an administrator
     /// let the person look at.
     pub seen: Option<Seen>,
+    /// What the person may do with it, once the row was on the screen.
+    pub access: Option<Access>,
 }
 
 /// What a folder holds, with everything beneath it.
@@ -203,6 +209,12 @@ impl Item {
             What::File => self.facts.as_ref().map(|facts| facts.size),
             What::Link | What::Special => None,
         }
+    }
+
+    /// What the person may do with it, once that is known.
+    #[must_use]
+    pub fn access(&self) -> Option<Access> {
+        self.facts.as_ref()?.access
     }
 
     /// The same with `facts`, and the kind that goes with them.
