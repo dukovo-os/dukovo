@@ -1,15 +1,15 @@
 [
   {
     "group": "System",
-    "id": "clipboard",
-    "title": "Clipboard",
-    "words": "copy paste history copied History Keep what you copy, to paste it again with Super+V Hours a copy stays"
-  },
-  {
-    "group": "System",
     "id": "display",
     "title": "Display",
     "words": "monitor screen resolution scale zoom rotate brightness night light Your screens resolution size of everything scale turn rotate main screen arrange Brightness Night light warm blue light evening tint Warmth"
+  },
+  {
+    "group": "System",
+    "id": "clipboard",
+    "title": "Clipboard",
+    "words": "copy paste history copied History Keep what you copy, to paste it again with Super+V Hours a copy stays"
   },
   {
     "group": "System",

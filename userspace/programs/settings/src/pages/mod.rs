@@ -18,7 +18,9 @@ use serde_json::Value;
 use crate::key::Key;
 use crate::rows::Row;
 
-pub(crate) mod accessibility;
+pub(crate) 
+
+mod accessibility;
 mod added;
 mod clipboard;
 mod colors;
@@ -35,8 +37,8 @@ mod wallpaper;
 
 /// Every page, in the order of the tree: those of a group together.
 pub const PAGES: &[Page] = &[
-    clipboard::PAGE,
     display::PAGE,
+    clipboard::PAGE,
     power::PAGE,
     wallpaper::PAGE,
     colors::PAGE,

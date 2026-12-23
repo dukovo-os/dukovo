@@ -99,10 +99,6 @@ with no row.
 
 # PAGES
 
-*clipboard*
-	Whether the desktop keeps what was copied, to be pasted again, and for
-	how many hours.
-
 *display*
 	The screens, as pictures that are dragged to where they stand on the
 	desk, or moved with the arrow keys; which is the main one; and for
@@ -111,6 +107,10 @@ with no row.
 	seconds unless it is kept (*windowd.json*(5), *SCREENS*). With a
 	backlight, the panel's brightness (*brightness*(1)). The night light,
 	its hours and its warmth.
+
+*clipboard*
+	Whether the desktop keeps what was copied, to be pasted again, and for
+	how many hours.
 
 *power*
 	When the screen locks and, for everyone who uses the computer, when

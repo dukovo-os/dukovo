@@ -172,13 +172,7 @@ impl Component for Icons {
             let tick = toggle(shown, move |on| IconsCommand::Show(icon, on));
             tick.id(icon.word()).key(icon.word()).min_height(TARGET)
         });
-        let boxes = wrap(boxes).spacing(Space::Unrelated);
-        // What is fixed says so under its boxes, as the other rows do.
-        if store.is_fixed(HIDDEN) {
-            col![boxes, text(t!("fixed")).caption()].spacing(Space::Tight)
-        } else {
-            boxes
-        }
+        wrap(boxes).spacing(Space::Unrelated)
     }
 
     fn command_state(&self, _: &IconsCommand) -> CommandState {
