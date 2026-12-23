@@ -5,7 +5,6 @@
 //! held key repeats with a field to try it in, and the keys worth knowing
 //! as the desktop has them now.
 
-use desktop_keys::Table;
 use dukui::Attributes;
 use dukui::icon::decorative;
 use dukui::prelude::*;
@@ -237,9 +236,7 @@ impl Component for Try {
 
 /// Each of the keys worth knowing that does something, with its keys.
 fn known(store: &Store) -> Vec<(Text, String)> {
-    let changes = store.windows().changed_keys();
-    let changes = changes.iter().map(|(id, keys)| (&id[..], &keys[..]));
-    let (table, _) = Table::new(changes);
+    let table = store.windows().key_table();
     let known = WORTH_KNOWING.iter();
     known.filter_map(|(id, does)| Some((does(), table.shown(id)?))).collect()
 }

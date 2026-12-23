@@ -37,7 +37,7 @@
 //! [`Headless::press_elsewhere`] (`popups`). The desktop's own platform,
 //! with its panels, is [`Headless::desktop`] (`panels`).
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io;
 use std::mem;
 use std::ops::Range;
@@ -241,6 +241,8 @@ pub struct Headless {
     /// What the app last told the input method of each window's focused
     /// field, for the windows that have one.
     text_inputs: BTreeMap<WindowId, TextInputState>,
+    /// The windows that hold the desktop's keys.
+    every_key: BTreeSet<WindowId>,
     /// Where the app last said each window's focus and text cursor are,
     /// for the windows that said.
     spots: BTreeMap<WindowId, Spots>,
@@ -316,6 +318,7 @@ impl Headless {
             clipboard: Arc::default(),
             primary: Arc::new(Memory::serving_later()),
             text_inputs: BTreeMap::new(),
+            every_key: BTreeSet::new(),
             spots: BTreeMap::new(),
             spots_told: 0,
             shortcuts: BTreeMap::new(),
@@ -409,6 +412,11 @@ impl Headless {
     /// open.
     pub fn text_input(&self, window: WindowId) -> Option<&TextInputState> {
         self.text_inputs.get(&window)
+    }
+
+    /// Whether `window` asks for the desktop's keys too now.
+    pub fn holds_keys(&self, window: WindowId) -> bool {
+        self.every_key.contains(&window)
     }
 
     /// Where the app last said the focus and the text cursor of `window`
@@ -767,6 +775,7 @@ impl Platform for Headless {
         self.drag_window_closed(window);
         self.windows.remove(&window);
         self.text_inputs.remove(&window);
+        self.every_key.remove(&window);
         self.spots.remove(&window);
         self.claims.remove(&window);
         locked(&self.screen).windows.remove(&window);
@@ -920,6 +929,16 @@ impl Platform for Headless {
             Some(state) => self.text_inputs.insert(window, state.clone()),
             None => self.text_inputs.remove(&window),
         };
+        Ok(())
+    }
+
+    fn hold_keys(&mut self, window: WindowId, holds: bool) -> Result<(), PlatformError> {
+        self.window_mut(window)?;
+        if holds {
+            self.every_key.insert(window);
+        } else {
+            self.every_key.remove(&window);
+        }
         Ok(())
     }
 
@@ -1490,6 +1509,20 @@ mod tests {
         assert_eq!(platform.text_input(second), Some(&field("two")));
         platform.close(second);
         assert_eq!(platform.text_input(second), None);
+    }
+
+    #[test]
+    fn a_window_holds_the_keys_until_it_gives_them_back_or_closes() {
+        let mut platform = Headless::default();
+        let (first, second) =
+            (platform.open(&options()).unwrap(), platform.open(&options()).unwrap());
+        platform.hold_keys(first, true).unwrap();
+        platform.hold_keys(second, true).unwrap();
+        platform.hold_keys(first, false).unwrap();
+        assert!(!platform.holds_keys(first) && platform.holds_keys(second));
+        platform.close(second);
+        assert!(!platform.holds_keys(second));
+        assert!(platform.hold_keys(second, true).is_err());
     }
 
     #[test]

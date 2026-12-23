@@ -97,6 +97,38 @@ impl BarWindows {
         [("this-screen", BarWindows::ThisScreen), ("every", BarWindows::Every)];
 }
 
+/// An icon of the notification area that the person can hide behind its
+/// arrow. The clock is none: it cannot be hidden.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AreaIcon {
+    /// How the machine is connected.
+    Network,
+    /// The sound's volume.
+    Volume,
+    /// The battery.
+    Battery,
+}
+
+impl AreaIcon {
+    /// The word for each, as the file has them, in the order that the area
+    /// shows them.
+    pub const WORDS: [(&str, AreaIcon); 3] = [
+        ("network", AreaIcon::Network),
+        ("volume", AreaIcon::Volume),
+        ("battery", AreaIcon::Battery),
+    ];
+
+    /// The word for it.
+    #[must_use]
+    pub fn word(self) -> &'static str {
+        match self {
+            AreaIcon::Network => "network",
+            AreaIcon::Volume => "volume",
+            AreaIcon::Battery => "battery",
+        }
+    }
+}
+
 /// `taskbar`: the bar with the windows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[allow(clippy::struct_excessive_bools, reason = "each is a switch of its own in Settings")]
@@ -124,8 +156,20 @@ pub struct Taskbar {
     pub seconds: bool,
     /// Whether what the battery holds stands beside its icon.
     pub battery_percent: bool,
+    /// The words of the icons of the notification area that stand behind
+    /// its arrow. One that this version has no [`AreaIcon`] for is passed
+    /// over, and kept for a version that has.
+    pub hidden_icons: Vec<String>,
     /// The launchers that are always on it, by their IDs, in order.
     pub pinned: Vec<String>,
+}
+
+impl Taskbar {
+    /// Whether `icon` stands behind the arrow of the notification area.
+    #[must_use]
+    pub fn hides(&self, icon: AreaIcon) -> bool {
+        self.hidden_icons.iter().any(|word| word == icon.word())
+    }
 }
 
 impl Default for Taskbar {
@@ -142,6 +186,7 @@ impl Default for Taskbar {
             date: true,
             seconds: false,
             battery_percent: false,
+            hidden_icons: Vec::new(),
             pinned: vec!["terminal".to_owned(), "settings".to_owned()],
         }
     }

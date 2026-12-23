@@ -118,6 +118,16 @@ fn a_tip_names_the_keys_as_the_person_changed_them_and_none_that_there_are_not()
     assert_eq!(tip(r#"{"keys": {"changed": {"clear": ""}}}"#), "Show the desktop");
 }
 
+#[test]
+fn a_menu_shows_the_keys_as_the_person_changed_them_and_none_that_there_are_not() {
+    let changed = r#"{"keys": {"changed": {"search": "Super+Shift+E", "clear": ""}}}"#;
+    let mut stage = windows("{}", changed);
+    stage.app.set_screen(0, 760, 1280, 760);
+    stage.app.right_click(Role::PopupButton, "Super menu");
+    stage.app.settle();
+    stage.app.snapshot("menu-changed-keys");
+}
+
 /// A desktop whose window server's settings are `person`, over the system's
 /// `system`.
 fn windows(system: &str, person: &str) -> Stage {

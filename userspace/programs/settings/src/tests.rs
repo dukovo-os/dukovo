@@ -176,14 +176,14 @@ fn the_pages_of_the_look_as_they_are_drawn() {
 fn a_picture_a_color_and_a_screen_s_own_are_chosen_for_the_wallpaper() {
     let mut stage = Stage::on_machine("Wallpaper", "");
     let picture = Key::Desktop("wallpaper.picture");
-    stage.app.click(Role::Button, "Aurora");
+    stage.app.click(Role::RadioButton, "Aurora");
     stage.app.settle();
     assert_eq!(stage.folder.has(picture), Some(json!("aurora")));
     stage.app.click(Role::Button, "Choose a picture...");
     stage.app.answer_file_chooser(["/users/dana/sea.jpg"]);
     stage.app.settle();
     assert_eq!(stage.folder.has(picture), Some(json!("/users/dana/sea.jpg")));
-    stage.app.expect(Role::Button, "Your picture");
+    stage.app.expect(Role::RadioButton, "Your picture");
     stage.app.click(Role::Button, "Choose a color...");
     stage.app.click(Role::TextField, "Color as #rrggbb");
     stage.app.type_text("#123456");
@@ -195,7 +195,7 @@ fn a_picture_a_color_and_a_screen_s_own_are_chosen_for_the_wallpaper() {
     stage.app.click(Role::ListItem, "Ember");
     stage.app.settle();
     let screens = Key::Desktop("wallpaper.screens");
-    assert_eq!(stage.folder.has(screens), Some(json!({"virtio0/2": {"picture": "ember"}})));
+    assert_eq!(stage.folder.has(screens), Some(json!({"virtio0/1": {"picture": "ember"}})));
     stage.app.click(Role::CheckBox, "One picture across all screens");
     stage.app.settle();
     stage.app.expect_none(Role::ComboBox, "Screen 2");
@@ -648,6 +648,24 @@ fn added_by_you_as_the_drawing_has_it_and_with_nothing_added() {
 }
 
 #[test]
+fn a_new_program_leaves_a_file_that_did_not_read_where_it_is() {
+    let mut stage = Stage::new();
+    let folder = stage.folder.path().join(launchers::own::PERSONAL);
+    fs::create_dir_all(&folder).unwrap();
+    let broken = folder.join("my-shell.json");
+    fs::write(&broken, "{").unwrap();
+    stage.go("Added by you");
+    stage.app.click(Role::Button, "Add a program...");
+    stage.typed("Name", "My shell");
+    stage.typed("Command", "sh");
+    stage.typed("Name", "Shell");
+    let (own, _) = launchers::own::read(&folder);
+    let own: Vec<_> = own.iter().map(|own| (own.file.as_str(), own.name.as_str())).collect();
+    assert_eq!(own, [("my-shell-2", "Shell")]);
+    assert_eq!(fs::read_to_string(broken).unwrap(), "{");
+}
+
+#[test]
 fn a_program_is_added_once_it_has_a_name_and_a_command_that_is_there() {
     let mut stage = Stage::new();
     stage.go("Added by you");
@@ -997,4 +1015,587 @@ fn a_key_that_is_not_taken_says_why_where_its_password_is_typed() {
     stage.app.click(Role::Button, "Cancel");
     stage.app.settle();
     assert!(stage.app.find(Role::Button, "Use another...").is_enabled());
+}
+
+/// The page Shortcuts on the settings `windows`, with a terminal and the
+/// programs of the person's own.
+fn shortcuts(windows: &str) -> Stage {
+    let folder = Folder::with("", "");
+    own_programs(&folder);
+    let files = folder.files();
+    fs::write(&files.windows.1, windows).unwrap();
+    fs::create_dir_all(&files.launchers.1).unwrap();
+    for (id, name) in [("terminal", "Terminal"), ("settings", "Settings")] {
+        let text = format!(
+            "id = \"{id}\"\nname = \"{name}\"\nsummary = \"It\"\n\
+             program = \"/system/commands/{id}\"\nicon = \"icons/{id}.svg\"\n"
+        );
+        fs::write(files.launchers.1.join(format!("{id}.toml")), text).unwrap();
+    }
+    let mut stage = Stage::opened(folder);
+    stage.go("Shortcuts");
+    stage
+}
+
+const CHANGED: Key = Key::Windows("keys.changed");
+const GIVEN: Key = Key::Windows("keys.own");
+const OF_APPS: Key = Key::Windows("global_shortcuts");
+
+const SHORTCUTS: &str = r#"{
+    "keys": {
+        "changed": {"clear": "Super+E", "notices_close": ""},
+        "own": [{"keys": "Ctrl+Alt+A", "launcher": "terminal"},
+            {"keys": "Super+F9", "launcher": "own/backup-photos"}]
+    },
+    "global_shortcuts": {"org.example.meander": {"pause": "Ctrl+Alt+P"}}
+}"#;
+
+#[test]
+fn the_page_of_the_shortcuts_as_the_drawing_has_it() {
+    let mut stage = shortcuts(SHORTCUTS);
+    stage.app.click(Role::Button, "Switch windows, the other way");
+    stage.app.expect(Role::Button, "Switch windows, the other way");
+    assert!(stage.app.holds_keys());
+    stage.app.snapshot("shortcuts");
+    stage.app.press("Super+E");
+    stage.app.settle();
+    assert!(!stage.app.holds_keys());
+    stage.app.expect(Role::Label, "Super+E is taken: Show the desktop, and the windows again.");
+    stage.app.snapshot("shortcuts-taken");
+    stage.app.resize(1040, 2200);
+    stage.app.snapshot("shortcuts-all");
+    stage.app.check_accessibility();
+}
+
+#[test]
+fn a_shortcut_is_added_in_a_pane_with_what_it_opens_and_its_keys() {
+    let mut stage = shortcuts(SHORTCUTS);
+    stage.app.click(Role::Button, "Add a shortcut...");
+    stage.app.click(Role::SearchField, "Search apps, tasks and pages of Settings");
+    stage.app.type_text("keyboard");
+    stage.app.settle();
+    stage.app.expect_none(Role::Button, "Free space");
+    stage.app.snapshot("shortcuts-add");
+    stage.app.resize(1040, 2400);
+    stage.app.check_accessibility();
+    assert!(!stage.app.find(Role::Button, "Add").is_enabled());
+    stage.app.click(Role::Button, "Settings: Keyboard");
+    stage.app.click(Role::Button, "Its keys");
+    stage.app.press("Super+K");
+    stage.app.settle();
+    stage.app.click(Role::Button, "Add");
+    stage.app.settle();
+    let own = stage.folder.has(GIVEN).unwrap();
+    assert_eq!(
+        own[2],
+        json!({"keys": "Super+K", "launcher": "settings", "task": "keyboard"}),
+        "{own}"
+    );
+    assert_eq!(stage.app.find(Role::Button, "Settings: Keyboard").description(), "Super+K");
+
+    // Keys that something has are taken from it as the shortcut is added.
+    stage.app.click(Role::Button, "Add a shortcut...");
+    stage.app.click(Role::Button, "Its keys");
+    stage.app.press("Super+E");
+    stage.app.settle();
+    assert!(!stage.app.find(Role::Button, "Use it here instead").is_enabled());
+    stage.app.click(Role::Button, "Free space");
+    stage.app.click(Role::Button, "Use it here instead");
+    stage.app.settle();
+    let own = stage.folder.has(GIVEN).unwrap();
+    assert_eq!(own[3], json!({"keys": "Super+E", "launcher": "own/free-space"}));
+    assert_eq!(stage.folder.has(CHANGED), Some(json!({"clear": "", "notices_close": ""})));
+}
+
+#[test]
+fn the_keys_pressed_take_the_place_of_a_shortcut_s_and_backspace_leaves_none() {
+    let mut stage = shortcuts("{}");
+    let mut press = |name: &str, keys: &str| {
+        stage.app.click(Role::Button, name);
+        stage.app.press(keys);
+        stage.app.settle();
+        (stage.app.find(Role::Button, name).description(), stage.folder.has(CHANGED))
+    };
+    let changed = |keys: &str| Some(json!({ "close": keys }));
+    let built = "Close the window";
+    assert_eq!(press(built, "Escape"), ("Alt+F4".to_owned(), None));
+    assert_eq!(press(built, "Super+K"), ("Super+K".to_owned(), changed("Super+K")));
+    assert_eq!(press(built, "Escape"), ("Super+K".to_owned(), changed("Super+K")));
+    assert_eq!(press(built, "Backspace"), ("No key".to_owned(), changed("")));
+    // What types, and what is the reader's or the secure key's, is not had.
+    for (keys, why) in [
+        ("K", "K types. Hold Ctrl, Alt or Super with it."),
+        ("Super+Insert", "Super+Insert is the screen reader's, as is every key with Insert."),
+        (
+            "Ctrl+Alt+Delete",
+            "Ctrl+Alt+Delete cannot be changed: The computer's own menu and passwords.",
+        ),
+    ] {
+        stage.app.click(Role::Button, built);
+        stage.app.press(keys);
+        stage.app.settle();
+        stage.app.expect(Role::Label, why);
+        assert_eq!(stage.folder.has(CHANGED), changed(""), "{keys}");
+    }
+    stage.app.click(Role::Link, "As built: Close the window");
+    stage.app.settle();
+    assert_eq!(stage.app.find(Role::Button, built).description(), "Alt+F4");
+    assert_eq!(stage.folder.has(CHANGED), Some(json!({})));
+    stage.app.expect_none(Role::Link, "As built: Close the window");
+}
+
+#[test]
+fn keys_that_are_taken_go_over_in_one_change_once_the_person_says_so() {
+    let mut stage = shortcuts(SHORTCUTS);
+    stage.app.click(Role::Button, "Close the window");
+    stage.app.press("Ctrl+Alt+P");
+    stage.app.settle();
+    let pause = |keys: &str| Some(json!({"org.example.meander": {"pause": keys}}));
+    assert_eq!(stage.folder.has(OF_APPS), pause("Ctrl+Alt+P"), "it is not taken unasked");
+    stage.app.click(Role::Button, "Use it here instead");
+    stage.app.settle();
+    assert_eq!(stage.folder.has(OF_APPS), pause(""));
+    assert_eq!(stage.folder.has(CHANGED).unwrap()["close"], "Ctrl+Alt+P");
+    // The app's command is there still, to be given keys again.
+    assert_eq!(stage.app.find(Role::Button, "org.example.meander: pause").description(), "No key");
+    stage.app.expect_none(Role::Link, "Remove: org.example.meander: pause");
+}
+
+#[test]
+fn what_was_added_is_removed_and_stays_when_the_page_is_put_back() {
+    let mut stage = shortcuts(SHORTCUTS);
+    stage.app.resize(1040, 2100);
+    stage.app.click(Role::Link, "Remove: Terminal");
+    stage.app.settle();
+    let left = json!([{"keys": "Super+F9", "launcher": "own/backup-photos"}]);
+    assert_eq!(stage.folder.has(GIVEN), Some(left.clone()));
+    stage.app.click(Role::Link, "Put this page back as it was built");
+    stage.app.settle();
+    assert_eq!((stage.folder.has(CHANGED), stage.folder.has(GIVEN)), (None, Some(left)));
+}
+
+#[test]
+fn what_cannot_be_changed_has_no_button_and_super_alone_is_turned_off_and_on() {
+    let mut stage = shortcuts("{}");
+    stage.app.resize(1040, 2100);
+    for never in ["The consoles", "Turn the magnifier off", "The screen reader, while it is on"] {
+        stage.app.expect(Role::Label, never);
+        stage.app.expect_none(Role::Button, never);
+    }
+    stage.app.click(Role::Link, "Turn off: Super menu");
+    stage.app.settle();
+    assert_eq!(stage.folder.has(CHANGED), Some(json!({"super_menu": ""})));
+    stage.app.click(Role::Link, "As built: Super menu");
+    stage.app.settle();
+    assert_eq!(stage.folder.has(CHANGED), Some(json!({})));
+}
+
+#[test]
+fn a_search_among_the_shortcuts_looks_at_words_and_at_keys() {
+    let mut stage = shortcuts(SHORTCUTS);
+    stage.app.resize(1040, 2100);
+    let mut finds = |asked: &str, there: &[&str], not: &[&str]| {
+        stage.app.click(Role::SearchField, "Find a shortcut");
+        stage.app.press("Ctrl+A");
+        stage.app.type_text(asked);
+        stage.app.settle();
+        there.iter().for_each(|name| stage.app.expect(Role::Button, name));
+        not.iter().for_each(|name| stage.app.expect_none(Role::Button, name));
+    };
+    let desktop = "Show the desktop, and the windows again";
+    finds("super+e", &[desktop], &["Close the window", "Terminal"]);
+    finds("close f4", &["Close the window", "Close this desktop"], &[desktop, "Terminal"]);
+    finds("photos", &["Back up photos"], &[desktop, "Close the window"]);
+    finds("no such thing", &[], &["Close the window"]);
+    stage.app.expect(Role::Label, "No shortcut has these words or keys.");
+}
+
+impl Stage {
+    fn said(&mut self) -> Vec<String> {
+        self.app.announcements().into_iter().map(|said| said.text).collect()
+    }
+
+    fn focused(&mut self) -> String {
+        self.app.focused().map_or_else(String::new, |found| found.text())
+    }
+
+    fn search(&mut self, words: &str) {
+        self.app.press("Ctrl+F");
+        self.app.type_text(words);
+        self.app.settle();
+        self.app.press("Enter");
+        self.app.settle();
+    }
+}
+
+#[test]
+fn a_search_takes_the_keyboard_to_the_row_it_finds() {
+    let mut stage = Stage::new();
+    stage.search("sign out");
+    assert_eq!(stage.focused(), "Power button");
+    // A row that the page draws itself too.
+    stage.search("places");
+    assert_eq!(stage.focused(), "Places");
+    // A row of pictures lands on the one chosen.
+    stage.search("screen edge");
+    assert_eq!(stage.focused(), "Bottom");
+}
+
+#[test]
+fn a_way_to_a_page_that_leaves_the_keyboard_where_it_was_says_the_page() {
+    let mut stage = Stage::new();
+    stage.go("Super menu");
+    stage.app.press("Alt+Left");
+    stage.app.settle();
+    assert_eq!(stage.said().last().map(String::as_str), Some("Taskbar"));
+    stage.app.press("Alt+Right");
+    stage.app.settle();
+    assert_eq!(stage.said().last().map(String::as_str), Some("Super menu"));
+    let page = stage.app.test_folder().file("taskbar", "");
+    stage.app.open_files([&page]);
+    stage.app.settle();
+    assert_eq!(stage.said().last().map(String::as_str), Some("Taskbar"));
+}
+
+#[test]
+fn put_back_is_said_once_it_is_written_and_not_when_it_cannot_be() {
+    for (desktop, said) in [(r#"{"taskbar": {"size": 60}}"#, true), ("{ no settings", false)] {
+        let mut stage = Stage::new();
+        fs::write(stage.folder.files().desktop.1, desktop).unwrap();
+        stage.app.click(Role::Link, "Put this page back as it was built");
+        stage.app.settle();
+        stage.app.click(Role::Button, "Put back");
+        stage.app.settle();
+        assert_eq!(stage.said().contains(&"Put back.".to_owned()), said, "{desktop}");
+        if said {
+            stage.app.expect(Role::Link, "Undo");
+        } else {
+            stage.app.expect_none(Role::Link, "Undo");
+        }
+    }
+}
+
+#[test]
+fn the_edges_are_one_radio_group_whose_arrows_choose() {
+    let mut stage = Stage::new();
+    stage.app.expect(Role::RadioGroup, "Screen edge");
+    stage.search("screen edge");
+    stage.app.press("Right");
+    stage.app.settle();
+    assert_eq!(stage.focused(), "Left");
+    assert_eq!(stage.folder.has(Key::Desktop("taskbar.edge")), Some(json!("left")));
+    // One stop: the next is past the other pictures.
+    stage.app.press("Tab");
+    assert_eq!(stage.focused(), "Size");
+}
+
+#[test]
+fn a_color_to_choose_has_a_name_that_the_reader_says() {
+    let mut stage = Stage::new();
+    stage.go("Mouse and touchpad");
+    stage.app.expect(Role::RadioGroup, "Color");
+    for color in ["White", "Black", "Yellow"] {
+        stage.app.expect(Role::RadioButton, color);
+    }
+}
+
+#[test]
+fn transparency_is_dimmed_where_the_bar_is_solid_and_says_why() {
+    for (key, value, why) in [
+        ("theme", "high-contrast", "In high contrast the taskbar is solid"),
+        ("transparency", "reduced", "With reduced transparency the taskbar is solid"),
+    ] {
+        let look = format!(r#"{{"look": {{"{key}": "{value}"}}}}"#);
+        let folder = Folder::with("", "");
+        fs::write(folder.files().windows.1, look).unwrap();
+        let mut stage = Stage::opened(folder);
+        let slider = stage.app.find(Role::Slider, "Transparency");
+        assert_eq!((slider.is_enabled(), slider.reason()), (false, why.to_owned()));
+    }
+}
+
+#[test]
+fn a_fixed_list_of_the_person_s_own_says_who_set_it() {
+    let system = r#"{"fixed": ["super_menu.places"]}"#;
+    let mut stage = Stage::with("", system);
+    stage.go("Super menu");
+    stage.app.expect(Role::Label, "Set by this computer's administrator");
+}
+
+#[test]
+fn a_page_put_back_keeps_the_folders_over_the_system_s_places_unless_ticked() {
+    let system = r#"{"super_menu": {"places": {"hidden": ["help"]}}}"#;
+    let own = r#"{"super_menu": {"places": {"added": ["/data"], "hidden": ["run"]}}}"#;
+    let places = Key::Desktop("super_menu.places");
+    for ticked in [false, true] {
+        let mut stage = Stage::with(own, system);
+        stage.go("Super menu");
+        stage.app.click(Role::Link, "Put this page back as it was built");
+        stage.app.settle();
+        if ticked {
+            stage.app.click(Role::CheckBox, "And the pins too");
+        }
+        stage.app.click(Role::Button, "Put back");
+        stage.app.settle();
+        let has = stage.folder.has(places);
+        if ticked {
+            assert_eq!(has, None);
+        } else {
+            let has = has.unwrap();
+            assert_eq!((&has["added"], &has["hidden"]), (&json!(["/data"]), &json!(["help"])));
+        }
+    }
+}
+
+/// The document of `hardware screens` for a built-in panel and, with
+/// `two`, a monitor of 27 inches.
+fn screens_document(two: bool) -> String {
+    let screen = |number: u32, name: &str, (w, h): (u32, u32), (mw, mh): (u32, u32)| {
+        let mode = |w: u32, h: u32, preferred: bool| json!({"width": w, "height": h, "refresh_mhz": 60000, "preferred": preferred});
+        json!({"number": number, "plugged": true, "maker": "EXM", "monitor": name,
+            "width_mm": mw, "height_mm": mh, "mode": mode(w, h, true),
+            "modes": [mode(w, h, true), mode(1280, 720, false)]})
+    };
+    let mut screens = vec![screen(1, "Panel", (1920, 1080), (345, 194))];
+    if two {
+        screens.push(screen(2, "Desk", (2560, 1440), (597, 336)));
+    }
+    json!({"cards": [{"name": "virtio0", "screens": screens}]}).to_string()
+}
+
+/// A window on Display of a machine with those screens, and, with `light`,
+/// a backlight, whose brightness(1) writes what it is asked to set.
+fn on_displays(two: bool, light: bool, desktop: &str, windows: &str) -> Stage {
+    let folder = Folder::with(desktop, "");
+    let files = folder.files();
+    if !windows.is_empty() {
+        fs::write(&files.windows.1, windows).unwrap();
+    }
+    let machine = files.computer;
+    let document = screens_document(two);
+    program(&machine.hardware, &format!("cat <<'END'\n{document}\nEND"));
+    if light {
+        fs::create_dir_all(machine.backlight.join("acpi_video0")).unwrap();
+        let level = folder.path().join("level");
+        fs::write(&level, "80").unwrap();
+        let level = level.display();
+        program(
+            &machine.brightness,
+            &format!(
+                "if [ \"$1\" != --json ]; then echo \"$1\" > '{level}'; fi\n\
+                 printf '{{\"percent\":%s}}\\n' \"$(cat '{level}')\""
+            ),
+        );
+    }
+    let mut stage = Stage::opened(folder);
+    stage.go("Display");
+    stage
+}
+
+impl Stage {
+    fn screens(&self) -> Option<Value> {
+        self.folder.has(Key::Windows("screens"))
+    }
+
+    fn layouts(&self) -> Option<Value> {
+        self.folder.has(Key::Windows("layouts"))
+    }
+}
+
+const NIGHTS: &str = r#"{"tint": {"on": true, "from": "21:30", "to": "06:00"}}"#;
+
+#[test]
+fn display_with_two_screens_as_the_drawing_has_it() {
+    let main = r#"{"main_screen": "virtio0/1"}"#;
+    let mut stage = on_displays(true, true, main, NIGHTS);
+    stage.app.expect(Role::RadioButton, "Screen 2, Desk, 27 inch, main screen");
+    stage.app.expect(Role::CheckBox, "It is my main screen");
+    stage.app.snapshot("display");
+    stage.app.check_accessibility();
+    let looks = Variants::one(Scheme::HighContrast, 100, Direction::LeftToRight)
+        .union(Variants::one(Scheme::Light, 100, Direction::LeftToRight))
+        .union(Variants::one(Scheme::Dark, 100, Direction::RightToLeft));
+    stage.app.snapshot_in("display-looks", looks);
+}
+
+#[test]
+fn display_with_one_screen_has_nothing_to_drag_and_no_brightness_without_a_backlight() {
+    let mut stage = on_displays(false, false, "", "");
+    stage.app.expect_none(Role::Label, "Drag them to match how they stand on your desk.");
+    stage.app.expect_none(Role::CheckBox, "Use this screen");
+    stage.app.expect_none(Role::CheckBox, "It is my main screen");
+    stage.app.expect_none(Role::Slider, "Brightness");
+    stage.app.expect(Role::ComboBox, "Resolution");
+    stage.app.snapshot("display-one");
+    stage.app.check_accessibility();
+}
+
+#[test]
+fn a_screen_is_moved_by_the_arrow_keys_and_the_reader_says_where_it_is() {
+    let mut stage = on_displays(true, false, "", "");
+    stage.app.click(Role::RadioButton, "Screen 2, Desk, 27 inch, main screen");
+    stage.app.press("Left");
+    stage.app.settle();
+    let layout = json!([{"screens": {"EXM Desk": [0, 0], "EXM Panel": [2560, 0]}}]);
+    assert_eq!(stage.layouts(), Some(layout));
+    let screen = stage.app.find(Role::RadioButton, "Screen 2, Desk, 27 inch, main screen");
+    assert_eq!(screen.description(), "left of Screen 1");
+    stage.app.press("Down");
+    stage.app.settle();
+    let screen = stage.app.find(Role::RadioButton, "Screen 2, Desk, 27 inch, main screen");
+    assert_eq!(screen.description(), "below Screen 1");
+}
+
+#[test]
+fn a_screen_is_dragged_to_where_it_stands_and_touches_the_other() {
+    let mut stage = on_displays(true, false, "", "");
+    let second = "Screen 2, Desk, 27 inch, main screen";
+    let [x, y, width, height] = stage.app.find(Role::RadioButton, second).place().unwrap();
+    let from = (f64::from(x + width / 2), f64::from(y + height / 2));
+    // Far to the left of the first screen, which is left of it.
+    stage.app.drag_by(from, Vector::new(-300.0, 0.0));
+    stage.app.settle();
+    let layouts = stage.layouts().expect("a layout");
+    let places = &layouts[0]["screens"];
+    assert_eq!(places["EXM Desk"][0], 0);
+    assert_eq!(places["EXM Panel"][0], 2560);
+    assert_eq!(layouts.as_array().map(Vec::len), Some(1));
+}
+
+#[test]
+fn what_is_set_of_a_screen_is_written_in_its_monitor_s_entry() {
+    let mut stage = on_displays(true, false, "", "");
+    stage.app.resize(1040, 900);
+    stage.app.click(Role::RadioButton, "Screen 1, Panel, 15.6 inch");
+    stage.app.click(Role::ComboBox, "Resolution");
+    stage.app.click(Role::ListItem, "1280 × 720, 60 Hz");
+    stage.app.settle();
+    stage.app.click(Role::ComboBox, "Turned");
+    stage.app.click(Role::ListItem, "Upside down");
+    stage.app.settle();
+    let entry = json!({"mode": "1280x720@60", "turn": 180});
+    assert_eq!(stage.screens(), Some(json!({"EXM Panel": entry})));
+    stage.app.click(Role::CheckBox, "It is my main screen");
+    stage.app.settle();
+    let main = stage.folder.has(Key::Desktop("main_screen"));
+    assert_eq!(main, Some(json!("virtio0/0")));
+    assert!(!stage.app.find(Role::CheckBox, "It is my main screen").is_enabled());
+    stage.app.click(Role::CheckBox, "Use this screen");
+    stage.app.settle();
+    assert_eq!(stage.screens().unwrap()["EXM Panel"]["use"], false);
+    stage.app.expect_none(Role::ComboBox, "Turned");
+    stage.app.click(Role::RadioButton, "Screen 2, Desk, 27 inch, main screen");
+    assert!(!stage.app.find(Role::CheckBox, "Use this screen").is_enabled());
+}
+
+#[test]
+fn a_scale_is_written_once_it_rests() {
+    let mut stage = on_displays(false, false, "", "");
+    stage.app.click(Role::Slider, "Size of everything");
+    stage.app.press("End");
+    assert_eq!(stage.screens(), None);
+    stage.app.advance(Duration::from_millis(300));
+    stage.app.settle();
+    assert_eq!(stage.screens(), Some(json!({"EXM Panel": {"scale": 4.0}})));
+}
+
+#[test]
+fn what_goes_back_in_the_file_shows_again_when_the_keyboard_comes_back() {
+    let turned = r#"{"screens": {"EXM Panel": {"turn": 90}}}"#;
+    let mut stage = on_displays(false, false, "", turned);
+    assert_eq!(stage.app.find(Role::ComboBox, "Turned").value(), "A quarter to the right");
+    // windowd puts the file back, and another monitor is plugged in.
+    fs::write(stage.folder.files().windows.1, "{}").unwrap();
+    let document = screens_document(true);
+    let hardware = stage.folder.files().computer.hardware;
+    program(&hardware, &format!("cat <<'END'\n{document}\nEND"));
+    for focused in [true, false, true] {
+        stage.app.window(0).set_focused(focused);
+    }
+    stage.app.settle();
+    stage.app.expect(Role::CheckBox, "Use this screen");
+}
+
+#[test]
+fn the_brightness_is_set_by_its_program() {
+    let mut stage = on_displays(false, true, "", "");
+    stage.app.resize(1040, 900);
+    stage.app.click(Role::Slider, "Brightness");
+    stage.app.press("Home");
+    stage.app.settle();
+    let level = fs::read_to_string(stage.folder.path().join("level")).unwrap();
+    assert_eq!(level.trim(), "1");
+}
+
+#[test]
+fn the_night_light_is_turned_on_with_the_hours_it_shows() {
+    let mut stage = on_displays(false, false, "", "");
+    stage.app.resize(1040, 900);
+    stage.app.click(Role::CheckBox, "Warmer colors from");
+    stage.app.settle();
+    let tint = |stage: &Stage, key| stage.folder.has(Key::Windows(key));
+    assert_eq!(tint(&stage, "tint.on"), Some(json!(true)));
+    assert_eq!(tint(&stage, "tint.from"), Some(json!("21:30")));
+    assert_eq!(tint(&stage, "tint.to"), Some(json!("06:00")));
+    stage.app.click(Role::ComboBox, "Warmer colors end");
+    stage.app.click(Role::ListItem, "05:30");
+    stage.app.settle();
+    assert_eq!(tint(&stage, "tint.to"), Some(json!("05:30")));
+}
+
+/// The window on the Taskbar page of a machine with a network card, a
+/// battery and a sound output.
+fn with_area(desktop: &str, system: &str) -> Stage {
+    let folder = Folder::with(desktop, system);
+    let computer = folder.files().computer;
+    let card = computer.cards.join("eth0");
+    let battery = computer.power_supply.join("BAT0");
+    for (of, name, says) in
+        [(&card, "type", "1"), (&card, "ifindex", "2"), (&battery, "type", "Battery")]
+    {
+        fs::create_dir_all(of).unwrap();
+        fs::write(of.join(name), says).unwrap();
+    }
+    Stage::opened(folder)
+}
+
+#[test]
+fn a_box_of_an_icon_is_ticked_while_the_icon_shows_and_unknown_words_stay() {
+    let hidden = r#"{"taskbar": {"hidden_icons": ["notifications", "battery"]}}"#;
+    let mut stage = with_area(hidden, "");
+    assert!(stage.app.find(Role::CheckBox, "Network").is_checked());
+    assert!(stage.app.find(Role::CheckBox, "Volume").is_checked());
+    assert!(!stage.app.find(Role::CheckBox, "Battery").is_checked());
+    let key = Key::Desktop("taskbar.hidden_icons");
+    stage.app.click(Role::CheckBox, "Network");
+    stage.app.settle();
+    assert_eq!(stage.folder.has(key), Some(json!(["notifications", "battery", "network"])));
+    stage.app.click(Role::CheckBox, "Battery");
+    stage.app.settle();
+    assert_eq!(stage.folder.has(key), Some(json!(["notifications", "network"])));
+    stage.app.check_accessibility();
+    stage.app.snapshot("taskbar-icons");
+}
+
+#[test]
+fn a_fixed_list_of_hidden_icons_is_dimmed_and_says_so() {
+    let system = r#"{"fixed": ["taskbar.hidden_icons"]}"#;
+    let mut stage = with_area("", system);
+    stage.app.click(Role::CheckBox, "Network");
+    stage.app.settle();
+    assert_eq!(stage.folder.has(Key::Desktop("taskbar.hidden_icons")), None);
+    assert!(stage.app.find(Role::CheckBox, "Network").is_checked());
+    stage.app.expect(Role::Label, "Set by this computer's administrator");
+}
+
+#[test]
+fn a_machine_with_no_icon_to_hide_has_no_row_for_them() {
+    let folder = Folder::with("", "");
+    // No card and no battery, and no output beside `default`.
+    fs::create_dir_all(folder.files().computer.outputs.join("default")).unwrap();
+    let mut stage = Stage::opened(folder);
+    stage.app.expect(Role::CheckBox, "Show the date");
+    for name in ["Network", "Volume", "Battery"] {
+        stage.app.expect_none(Role::CheckBox, name);
+    }
 }

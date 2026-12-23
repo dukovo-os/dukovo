@@ -95,6 +95,9 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
         types, as Ctrl+Alt+Space or Super+Shift+S. The window server
         answers with accepted, changed or refused, once for each
         proposal, and may answer at once or when the person has chosen.
+        A person who later gives the command another key, or none, as in
+        Settings, has changed or refused sent again, which holds from
+        then on.
 
         A proposal for a command that is waiting for the person's
         answer replaces it. A proposal for a command that has a

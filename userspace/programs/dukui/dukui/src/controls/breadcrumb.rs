@@ -117,6 +117,7 @@ where
                 label: Some(place.name()),
                 check: Check::None,
                 state: None,
+                keys: None,
             });
         }
         let kind = PlaceKind { name: place.name(), act, last };

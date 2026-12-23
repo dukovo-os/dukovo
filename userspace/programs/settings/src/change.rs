@@ -25,6 +25,12 @@ impl Edit {
     pub fn new(make: impl Fn(Value) -> Value + Send + Sync + 'static) -> Edit {
         Edit(Arc::new(make))
     }
+
+    /// What it makes of `value`.
+    #[cfg(test)]
+    pub(crate) fn of(&self, value: Value) -> Value {
+        (self.0)(value)
+    }
 }
 
 impl fmt::Debug for Edit {
@@ -45,8 +51,8 @@ pub(crate) enum Does {
     /// Each key gets this value; without one, the person's is taken out,
     /// so that the system's holds.
     Puts(Vec<(Key, Option<Value>)>),
-    /// The key gets what the edit makes of its value.
-    Edits(Key, Edit),
+    /// Each key gets what its edit makes of its value, in one write.
+    Edits(Vec<(Key, Edit)>),
 }
 
 impl Does {
@@ -70,12 +76,16 @@ impl Does {
                 }
                 Ok(text)
             }
-            Does::Edits(key, Edit(edit)) => {
+            Does::Edits(edits) => {
                 let mut held = built.clone();
                 if let Some(text) = text {
                     held.lay(file, text, Whose::Person);
                 }
-                put(text.map(str::to_owned), *key, Some(&edit(held.value(*key))))
+                let mut text = text.map(str::to_owned);
+                for (key, Edit(edit)) in edits {
+                    text = put(text, *key, Some(&edit(held.value(*key))))?;
+                }
+                Ok(text)
             }
         }
     }

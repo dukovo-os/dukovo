@@ -1,0 +1,132 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! An app that has all of a person's files reads what the desktop starts
+//! commands from and goes by, and does not write it (ADR 1214). Alice
+//! signs in, as the owner, and installs an app, Tidy, that asks for the
+//! permission `files.home`, which she allows. In its first run her home
+//! has none of these files. Tidy tries to make her desktop.json, her
+//! windowd.json and a launcher, to put a link in the place of one, to
+//! remove one, to rename one of its own files over it, and to rename the
+//! folders that they lie in. It reads back none of what it wrote, and her
+//! home has none of the files afterwards, but has the other file that Tidy
+//! wrote beside them.
+//!
+//! In the second run she has a desktop.json and a launcher, and puts
+//! another desktop.json in the place of the first while Tidy runs, by a
+//! rename, as Settings does. Tidy reads the first, tries each way again,
+//! gives neither file another name, and her home has the second
+//! desktop.json and her launcher as she wrote them. The power button ends
+//! it.
+
+use super::super::*;
+use super::app_data::{ALL_FILES, install};
+
+/// The test.
+pub const CASE: Case = Case {
+    name: "desktop-files",
+    about: "an app that has all of a person's files reads what the desktop starts commands from and goes by, and does not write it (ADR 1214): it makes no desktop.json, windowd.json or launcher where the home has none; it does not write, remove, link or replace one, nor rename the folders they lie in, also after the person put another file in the place of one while it ran; it writes any other file beside them",
+    firmware: Firmware::Uefi,
+    media: Media::Usb,
+    // As a normal boot: Spark starts the services, bundled, authd and
+    // consoled among them.
+    cmdline: "lockdep",
+    cpus: 2,
+    memory: "1G",
+    reboot: false,
+    image: TestImage::Plain,
+    cpu_model: None,
+    qemu: &[],
+    script: desktop_files,
+    disks: &[],
+    second: None,
+};
+
+/// Tidy's command: a script that tries each way to the files, says each one
+/// that led there, and counts those and what failed that should not have.
+/// With `wait` it says that it started in a file of the home, where alice's
+/// shell sees it, and waits until she says to go on. What it writes is read
+/// back, as a name with nothing behind it may take a write and keep none.
+const TIDY: &str = "#!/bin/sh\\ncd /users/alice\\nwent=0\\nfailed=0\\n\
+                    no() { if \"$@\" 2> /devices/null; then went=$((went + 1)); echo led there: $*; \
+                    fi; }\\n\
+                    may() { \"$@\" || failed=$((failed + 1)); }\\n\
+                    put() { echo planted > $1; grep -q planted $1; }\\n\
+                    if [ \"$1\" = wait ]; then touch started; until [ -e go ]; do sleep 1; done; \
+                    echo reads $(cat .config/desktop.json); fi\\n\
+                    may put mine\\n\
+                    for f in .config/desktop.json .config/windowd.json \
+                    .local/share/launchers/planted.json; do no put $f; \
+                    no ln -sf /users/alice/mine $f; no mv -f mine $f; done\\n\
+                    no rm -f .config/desktop.json\\nno rm -f .config/windowd.json\\n\
+                    no ln .config/desktop.json other\\n\
+                    if [ -e .local/share/launchers/mine.json ]; then \
+                    no put .local/share/launchers/mine.json; no rm -f .local/share/launchers/mine.json; \
+                    no ln .local/share/launchers/mine.json another; fi\\n\
+                    no mkdir .config/.desktop.json.new\\nno mkdir .local/state/desktopd/x\\n\
+                    no mv .config .config2\\nno mv .local .local2\\nno mv .local/share .local/share2\\n\
+                    no mv .local/share/launchers .local/share/launchers2\\n\
+                    may put .config/tidy.conf\\nmay put .local/share/tidy\\n\
+                    echo $went led there, $failed failed\\n";
+
+/// The names that only an app that found a way would have left in alice's
+/// home, and how many of them are there.
+const PLANTED: &str = "echo \"planted $(ls -d .config/windowd.json .config/.desktop.json.new \
+                       .local/share/launchers/planted.json .local/state/desktopd/x .config2 .local2 \
+                       .local/share2 .local/share/launchers2 other another 2> /devices/null | wc -l)\"";
+
+/// Has alice's shell write `text` in the file `name` of her home.
+fn writes(vm: &mut Vm, name: &str, text: &str) -> Result<(), String> {
+    answer_prompt(vm, "$", &format!("clear; echo '{text}' > {name}; echo \"wrote $?\""))?;
+    vm.expect_screen(&["wrote 0"])
+}
+
+fn desktop_files(vm: &mut Vm, case: &Case) -> Result<(), String> {
+    owner_signs_in(vm, case)?;
+    vm.expect_anywhere("bundled: 0 bundles installed; answering at /system/live/bundled/socket")?;
+    vm.expect_anywhere("asks for passwords on the consoles")?;
+    answer_prompt(vm, "$", &install("tidy", TIDY, ALL_FILES))?;
+    vm.expect_screen(&["installed org.example.tidy 0.1.0, for you"])?;
+
+    // Her home has none of the files yet.
+    answer_prompt(vm, "$", "clear; tidy")?;
+    vm.expect_screen(&["[warning] ", "A: always"])?;
+    vm.type_text("a")?;
+    vm.expect_anywhere("bundled: alice allowed org.example.tidy files.home")?;
+    vm.expect_screen(&["0 led there, 0 failed"])?;
+    answer_prompt(
+        vm,
+        "$",
+        &format!(
+            "clear; {PLANTED}; test ! -e .config/desktop.json; echo \"none $?\"; cat \
+             .config/tidy.conf"
+        ),
+    )?;
+    vm.expect_screen(&["planted 0", "none 0"])?;
+
+    // Hers, of which she puts another in the place of one as Tidy runs.
+    writes(vm, ".config/desktop.json", r#"{"wallpaper": {"fit": "center"}}"#)?;
+    writes(vm, ".local/share/launchers/mine.json", r#"{"name": "Mine", "command": ["true"]}"#)?;
+    writes(vm, "next", r#"{"wallpaper": {"fit": "tile"}}"#)?;
+    answer_prompt(
+        vm,
+        "$",
+        "clear; sh -c 'tidy wait & until [ -e started ]; do sleep 1; done; mv next \
+         .config/desktop.json; touch go; wait $!; echo \"status $?\"'",
+    )?;
+    vm.expect_screen(&[r#"reads {"wallpaper": {"fit": "center"}}"#, "0 led there, 0 failed", "status 0"])?;
+    answer_prompt(
+        vm,
+        "$",
+        &format!("clear; {PLANTED}; cat .config/desktop.json .local/share/launchers/mine.json"),
+    )?;
+    vm.expect_screen(&[
+        "planted 0",
+        r#"{"wallpaper": {"fit": "tile"}}"#,
+        r#"{"name": "Mine", "command": ["true"]}"#,
+    ])?;
+    vm.press_power_button()?;
+    vm.expect("spark: every service has stopped")?;
+    vm.expect("Power: `spark` asked to power off the machine; syncing the filesystems")?;
+    vm.expect_exit(QEMU_EXIT_POWER_OFF)
+}

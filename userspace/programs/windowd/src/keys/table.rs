@@ -35,6 +35,8 @@ struct Entry {
     keys: Keys,
     /// Whether the key does it whatever is held.
     whatever: bool,
+    /// Whether nobody changes the key.
+    fixed: bool,
     does: Does,
     /// The number of the key in its row, or of the person's own in their
     /// list.
@@ -110,8 +112,10 @@ impl Table {
             let written::Keys { logo, ctrl, alt, key, .. } = held.keys;
             let media = matches!(key, written::Key::Special(special) if special.is_media());
             let whatever = media && !(logo || ctrl || alt);
+            let fixed = held.row.is_some_and(|row| row.change == written::Change::Never);
             let number = held.number;
-            Some(on(typing, held.keys).map(move |keys| Entry { keys, whatever, does, number }))
+            let entry = move |keys| Entry { keys, whatever, fixed, does, number };
+            Some(on(typing, held.keys).map(entry))
         };
         let entries = written.held().iter().filter_map(entry).flatten().collect();
         let freed = written.freed().into_iter().flat_map(|keys| on(typing, keys)).collect();
@@ -185,13 +189,10 @@ impl Table {
         self.written.shown("super_menu").is_some()
     }
 
-    /// Whether the modifiers `held` still hold the list of windows that the
-    /// keys for it showed: Alt, or what else the person has them hold.
-    pub fn holds_the_list(&self, held: &ModifiersState) -> bool {
-        let next = self.entries.iter().find(|entry| entry.does == Does::Ask(Ask::Next));
-        next.map_or(held.alt, |Entry { keys, .. }| {
-            (held.ctrl || !keys.ctrl) && (held.alt || !keys.alt) && (held.logo || !keys.logo)
-        })
+    /// Whether pressing the key is what nobody changes, as a person gets out
+    /// of trouble with it: no program has it, whatever it asks for.
+    pub fn is_fixed(&self, held: &ModifiersState, code: u16) -> bool {
+        self.entries.iter().any(|entry| entry.fixed && entry.keys.is(held, code))
     }
 
     /// Whether the desktop has a use for pressing the key.
@@ -217,7 +218,8 @@ impl Table {
 #[cfg(test)]
 mod tests {
     use input::abi::{
-        KEY_2, KEY_6, KEY_A, KEY_E, KEY_EQUAL, KEY_F9, KEY_L, KEY_LEFTMETA, KEY_MINUS, KEY_Q, KEY_W,
+        KEY_2, KEY_6, KEY_A, KEY_DELETE, KEY_E, KEY_EQUAL, KEY_ESC, KEY_F1, KEY_F9, KEY_F12, KEY_L,
+        KEY_LEFTMETA, KEY_MINUS, KEY_Q, KEY_R,
     };
 
     use super::super::typing;
@@ -281,13 +283,15 @@ mod tests {
     }
 
     #[test]
-    fn the_list_is_held_by_what_the_keys_for_it_hold() {
-        let alt = ModifiersState { alt: true, ..Default::default() };
-        let built = Table::built(&typing("us"));
-        assert!(built.holds_the_list(&alt) && !built.holds_the_list(&logo()));
-        let table = changed(&[("switch", "Super+W")]);
-        assert_eq!(table.ask(&logo(), KEY_W), Some(Ask::Next));
-        assert!(table.holds_the_list(&logo()) && !table.holds_the_list(&alt));
+    fn what_a_person_gets_out_of_trouble_with_is_fixed_and_no_other_key() {
+        let table = changed(&[("lock", "Super+Q")]);
+        let ctrl_alt = ModifiersState { ctrl: true, alt: true, ..Default::default() };
+        let and_shift = ModifiersState { shift: true, ..ctrl_alt };
+        assert!(table.is_fixed(&logo(), KEY_ESC) && table.is_fixed(&and_shift, KEY_R));
+        for code in [KEY_F1, KEY_F12, KEY_DELETE] {
+            assert!(table.is_fixed(&ctrl_alt, code), "{code}");
+        }
+        assert!(!table.is_fixed(&logo(), KEY_Q) && !table.is_fixed(&ctrl_alt, KEY_R));
     }
 
     #[test]

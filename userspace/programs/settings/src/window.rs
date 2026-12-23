@@ -83,6 +83,8 @@ pub enum WindowCommand {
     Keep,
     /// The row that was found is lit no longer.
     Unlit,
+    /// The settings changed: a reset may have reached the files.
+    Changed,
     /// The program was started again, for the page with this ID and what of
     /// the page's own was named with it.
     Opened(Option<&'static str>, Option<String>),
@@ -105,6 +107,7 @@ impl Commands for WindowCommand {
             WindowCommand::PutBackSo => "settings.put-back-so",
             WindowCommand::Keep => "settings.keep",
             WindowCommand::Unlit => "settings.unlit",
+            WindowCommand::Changed => "settings.changed",
             WindowCommand::Opened(..) => "settings.opened",
         }
     }
@@ -116,7 +119,9 @@ impl Commands for WindowCommand {
             WindowCommand::Back => its.standard("navigate.back").shortcuts(&["Alt+Left"]),
             WindowCommand::Forward => its.standard("navigate.forward").shortcuts(&["Alt+Right"]),
             WindowCommand::Search => its.standard("edit.find").shortcuts(&["Ctrl+F"]),
-            WindowCommand::Opened(..) | WindowCommand::Unlit => its.internal(),
+            WindowCommand::Opened(..) | WindowCommand::Unlit | WindowCommand::Changed => {
+                its.internal()
+            }
             _ => its,
         }
     }
@@ -195,6 +200,8 @@ pub struct Frame {
     tree: bool,
     /// While it asks how to put the page back, whether the pins go too.
     asks: Option<bool>,
+    /// How many resets the reader was told of.
+    said: u64,
     owns: Owns,
 }
 
@@ -247,6 +254,7 @@ impl Frame {
             lit: None,
             tree: false,
             asks: None,
+            said: 0,
             owns,
         };
         Window::new(frame).size(SIZE.0, SIZE.1).min_size(LEAST.0, LEAST.1)
@@ -281,28 +289,41 @@ impl Frame {
         }
     }
 
-    /// Goes to the row `row` of the page `id`, which is lit for a moment.
+    /// Has the screen reader say which page shows, after a way there that
+    /// leaves the keyboard where it was.
+    fn say_page(&self, cx: &mut Cx<Frame>) {
+        cx.announce((self.page.title)());
+    }
+
+    /// Goes to the row `row` of the page `id`: the keyboard goes to the
+    /// row's first control, and the row is lit for a moment.
     fn find(&mut self, id: &'static str, row: Option<&'static str>, cx: &mut Cx<Frame>) {
         self.asked.clear();
         self.go(id, cx);
         if let Some(row) = row {
             self.lit = Some((row, cx.now().plus(LIT)));
             cx.scroll_into_sight(RowOf(row));
+            cx.focus(RowOf(row));
+        } else {
+            self.say_page(cx);
         }
     }
 
-    /// Puts the page back, and its pins if `pins`.
+    /// Puts the page back. With `pins` also what the person made
+    /// themselves.
     fn put_back(&mut self, pins: bool, cx: &mut Cx<Frame>) {
         self.asks = None;
         let page = self.page;
         let store = self.store.get();
-        let stays = |key: Key| store.personal(key).and_then(|value| (page.stays)(key, &value));
+        let stays = |key: Key| {
+            let own = store.personal(key).filter(|_| !pins)?;
+            (page.stays)(key, &store.built(key), &own)
+        };
         let keys = page.home_keys().into_iter().map(|key| (key, stays(key)));
         let too = page.pins.iter().filter(|_| pins).map(|key| (*key, None));
         let keys = keys.chain(too).collect();
         drop(store);
         cx.send(&self.store, StoreCommand::Reset(keys));
-        cx.announce(t!("put-back"));
     }
 
     fn suggestions(_: &Frame, asked: &str) -> Vec<Suggestion<WindowCommand>> {
@@ -465,7 +486,10 @@ impl Component for Frame {
     }
 
     fn subscriptions(&self) -> Subscriptions<WindowCommand> {
-        subscriptions![self.lit.map(|(_, until)| subscription::at(until, |_| WindowCommand::Unlit))]
+        subscriptions![
+            self.lit.map(|(_, until)| subscription::at(until, |_| WindowCommand::Unlit)),
+            subscription::changes(&self.store, WindowCommand::Changed),
+        ]
     }
 
     fn run(&mut self, command: WindowCommand, cx: &mut Cx<Frame>) {
@@ -479,12 +503,14 @@ impl Component for Frame {
                 if let Some(id) = self.back.pop() {
                     self.forward.push(self.page.id);
                     self.show(id, cx);
+                    self.say_page(cx);
                 }
             }
             WindowCommand::Forward => {
                 if let Some(id) = self.forward.pop() {
                     self.back.push(self.page.id);
                     self.show(id, cx);
+                    self.say_page(cx);
                 }
             }
             WindowCommand::Search => cx.focus(SEARCH_BOX),
@@ -501,9 +527,17 @@ impl Component for Frame {
             WindowCommand::PutBackSo => self.put_back(self.asks == Some(true), cx),
             WindowCommand::Keep => self.asks = None,
             WindowCommand::Unlit => self.lit = None,
+            WindowCommand::Changed => {
+                let put_backs = self.store.get().put_backs();
+                if put_backs != self.said {
+                    self.said = put_backs;
+                    cx.announce(t!("put-back"));
+                }
+            }
             WindowCommand::Opened(id, its) => {
                 if let Some(id) = id {
                     self.go(id, cx);
+                    self.say_page(cx);
                 }
                 if its.is_some() {
                     cx.send(&self.store, StoreCommand::ShowOwn(its));

@@ -252,7 +252,7 @@ impl Commands for ListCommand {
             ListCommand::Line(_) => t!("own-command"),
             ListCommand::Folder(_) => t!("own-folder"),
             ListCommand::Choose => t!("own-choose"),
-            ListCommand::Icon(icon) => icon_name(icon),
+            ListCommand::Icon(_) => t!("own-icon"),
             ListCommand::More => t!("own-more"),
             ListCommand::Terminal(_) => t!("own-terminal"),
             ListCommand::Starts(_) => t!("own-starts"),
@@ -284,6 +284,7 @@ impl SetsValue<String> for ListCommand {
             ListCommand::Name(_) => ListCommand::Name(value),
             ListCommand::Line(_) => ListCommand::Line(value),
             ListCommand::Folder(_) => ListCommand::Folder(value),
+            ListCommand::Icon(_) => ListCommand::Icon(value),
             other => other,
         }
     }
@@ -519,14 +520,20 @@ impl List {
 
     fn form(&self, draft: &Draft) -> Element<ListCommand> {
         let error = self.missing(draft);
-        let icons = ICONS.map(|icon| {
-            let chosen = draft.icon == icon || (draft.icon.is_empty() && icon == ICONS[0]);
-            let button = button(ListCommand::Icon(icon.to_owned())).content(picture(icon));
-            let button = if chosen { button.primary() } else { button };
-            button.accessible_name(icon_name(icon)).width(Length::Fixed(44.0))
-        });
-        let icons = icons.into_iter().chain([button(ListCommand::More).into_element()]);
-        let icons = icons.enumerate().map(|(at, button)| button.key(at));
+        // A program with no picture of the set's shows the first.
+        let chosen = if draft.icon.is_empty() { ICONS[0] } else { &draft.icon }.to_owned();
+        let set = chosen.clone();
+        let icons = dukui::choice(chosen, ListCommand::Icon)
+            .of(ICONS.map(str::to_owned))
+            .label(|icon: &String| icon_name(icon))
+            .drawn(|icon| {
+                let inside = col![picture(icon)]
+                    .padding(Space::Tight)
+                    .align(Align::Center)
+                    .width(Length::Fixed(44.0));
+                Ground::Picked(*icon == set).under(inside)
+            });
+        let icons = row![icons, button(ListCommand::More)].spacing(8.0).align(Align::Center);
         let saved = draft.file.as_deref();
         let id = saved.map_or_else(String::new, |file| format!("own/{file}"));
         let ticks = row![
@@ -558,7 +565,7 @@ impl List {
             field(Some(t!("own-command")), command.into_element()),
             error.map(|why| field(None, text(why).caption().into_element())),
             field(Some(t!("own-folder")), folder.into_element()),
-            field(Some(t!("own-icon")), dukui::row(icons).spacing(8.0).into_element()),
+            field(Some(t!("own-icon")), icons),
             field(None, ticks.into_element()),
             field(
                 Some(t!("own-also-on")),

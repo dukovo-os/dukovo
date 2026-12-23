@@ -59,6 +59,7 @@ use radix_abi::{directory, file};
 use self::frames::Program;
 use self::judge::{Judge, Said};
 use self::lookups::Lookups;
+use super::guarded::Guarded;
 use super::run::{Given, Plan};
 use crate::reach::Home;
 use crate::rtrace::{self, Record};
@@ -192,7 +193,8 @@ impl Following {
         followed(plan.developed)?;
         let developed = plan.developed?;
         let program = File::from(plan.program.try_clone().ok()?);
-        let home = Home { uid: sysapi::process::uid(), path: plan.home, names: &[] };
+        let (uid, guarded) = (sysapi::process::uid(), &Guarded::NONE);
+        let home = Home { uid, path: plan.home, names: &[], guarded };
         let bundle = &plan.sealed.path;
         let permissions = plan.sealed.manifest.permissions.iter();
         let judge = Judge {

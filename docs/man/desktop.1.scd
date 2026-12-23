@@ -203,7 +203,11 @@ smaller, and then a button with an arrow lists those that do not show.
 The notification area is on one screen, the main one (*desktop.json*(5),
 _main_screen_). It shows a mark for the network, one for the volume on a
 machine with a sound output, and one for the battery on a machine that
-has one. The clock is on every screen,
+has one. An icon that _taskbar.hidden_icons_ lists (*desktop.json*(5))
+stands behind an arrow at the inner end of the area, which opens a small
+panel with the hidden icons over it; the clock cannot be hidden.
+*Choose which icons show...* in the menu of an empty part of the taskbar
+opens the Taskbar page of *settings*(1). The clock is on every screen,
 the time over the date in the person's formats. A pointer resting on a
 button, a mark or the clock, or the keyboard staying on it, shows a tip
 that says it in words: a pinned app's name and keys, "Connected by
@@ -260,7 +264,7 @@ Typing anywhere in the Super menu searches. It looks at this computer
 only (ADR 1204): at apps and their tasks, at the titles of the open
 windows, at the pages of *settings*(1) by their titles and the words on
 them, and at what the session does, which is *Lock*, *Switch user*,
-*Sign out*, *Sleep*, *Restart*, *Shut down* and *Dark theme*. A text such
+*Sign out*, *Sleep*, *Restart*, *Shut down*, *Dark theme* and *Run*. A text such
 as _18\*24_ is also worked out, with _+_, _-_, _\*_, _/_, _%_, _^_ and
 parentheses, and *Enter* copies the result.
 
@@ -284,20 +288,23 @@ nothing matches, the menu says *Nothing here is called that.*
 A right press, or the *Menu* key or *Shift+F10* on what has the
 keyboard, shows a menu. A line that cannot be done is left out.
 
-- The Super button, as *Super+X*: *All apps*, *Logs*, *Network*, *Disks*;
-  *Terminal*, *Terminal as administrator*; *Search*, *Run...*; *Shut down
-  or sign out*, *Desktop*.
+- The Super button, as *Super+X*: *All apps*; *Power options*, *Logs*,
+  *Network*, *Disks*; *Terminal*, *Terminal as administrator*; *Settings*,
+  *Super menu settings*, *Search*, *Run...*; *Shut down or sign out*,
+  *Desktop*.
 - A button of the taskbar: the app's tasks; its name, for a new window;
   *Run as administrator*; *Pin to the taskbar* or *Unpin from the
   taskbar*; *App details*; *Close window*, or *Close all* _N_ *windows*.
 - An empty part of the taskbar: *Show the desktop*; whether to *Lock the
-  taskbar* and to *Hide it until I need it*.
+  taskbar* and to *Hide it until I need it*; *Choose which icons
+  show...*, *Taskbar settings*.
 - The clock: whether to *Show the date* and to *Show seconds*; *Copy the
-  date and time*.
+  date and time*, *Taskbar settings*.
 - The strip at the taskbar's end: *Show the desktop*.
 - An app in the Super menu: *Open*; *Run as administrator*; its tasks;
-  *Pin to* or *Unpin from* the Super menu and the taskbar; *App
-  details*; *Uninstall...*.
+  *Pin to* or *Unpin from* the Super menu and the taskbar, and whether to
+  *Start it when I sign in*; *App details*, *Uninstall...*, or for a
+  launcher of the person's own *Change...*, *Remove*.
 - An app that runs from its developer's folder (*APPS*), in either place:
   *Open*, and on the taskbar *New window* while it is open; its tasks;
   the pins; *Remove it...*; *Close window*.
@@ -305,7 +312,7 @@ keyboard, shows a menu. A line that cannot be done is left out.
   list*, *Clear the list*.
 - A place: *Open*, *Remove from Super menu*, *Choose places...*.
 - An empty part of the Super menu: whether to show *Pinned*, *Recent* and
-  *All apps*.
+  *All apps*; *Super menu settings*.
 
 *Edit this menu* is the last line of the menus of the Super button, of an
 app and of an empty part of the taskbar. It lists every line of the menu
@@ -340,7 +347,10 @@ The first time it says how to begin, or, to a person who used the
 desktop before it had a taskbar, what moved, with *See every key*, which
 opens this page. It goes when it is closed or the Super menu opens. When
 something asked for was not done, it says *That did not work* and why,
-for 15 seconds. It never takes the keyboard by itself.
+for 15 seconds. After a program of the person's own is removed, it says
+that the program was removed and no longer is in the Super menu or on the
+taskbar, with *Undo*, for 10 seconds. It never takes the keyboard by
+itself.
 
 # APPS
 
@@ -870,7 +880,8 @@ the same.
 
 These keys are the desktop's own and reach no program. They are as built:
 *keys.changed* in *windowd.json*(5) gives one another key or none, and
-*keys.own* gives keys to apps. *Ctrl+Alt+Delete*, *Ctrl+Alt+F1* to
+*keys.own* gives keys to apps. The page *Shortcuts* of *settings*(1)
+writes both. *Ctrl+Alt+Delete*, *Ctrl+Alt+F1* to
 *Ctrl+Alt+F12*, *Super+Esc*, *Ctrl+Alt+Shift+R* and the screen reader's
 keys stay as they are,
 and *Super* alone can only be turned off. A letter is the key that types it

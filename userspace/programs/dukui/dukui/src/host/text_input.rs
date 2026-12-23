@@ -212,6 +212,7 @@ impl WindowHost {
         if self.typing.told_in == Some(window) {
             self.typing.untold();
         }
+        self.keys.held_in.take_if(|held_in| *held_in == window);
     }
 
     /// Tells the platform what the focused control holds for the input

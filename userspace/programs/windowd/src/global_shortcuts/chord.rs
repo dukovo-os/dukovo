@@ -209,14 +209,17 @@ impl Chord {
             table.keeps(&self.held(shift), self.code) || keys::secure(self.code, down)
         });
         // The reader key is Caps Lock or Insert, and what is pressed
-        // with it is the reader's whatever it is (ADR 0884). The
-        // desktop's shell keeps every Super key that has no Ctrl or
-        // Alt with it (Super+D, Super+Tab, Super+B and the rest), and
-        // Alt with the key above Tab switches among one app's windows.
+        // with it is the reader's whatever it is (ADR 0884). The rest is
+        // the desktop's by the rule that Settings asks too.
         let reader = matches!(self.code, KEY_CAPSLOCK | KEY_INSERT);
-        let shell = self.logo && !self.ctrl && !self.alt && !table.freed(self);
-        let same_app = self.alt && !self.ctrl && !self.logo && self.code == KEY_GRAVE;
-        keyed || reader || shell || same_app
+        let held = shortcut::Modifiers {
+            control: self.ctrl,
+            alt: self.alt,
+            shift: self.shift == Some(true),
+            logo: self.logo,
+        };
+        let is_desktops = desktop_keys::is_desktops(held, self.code == KEY_GRAVE);
+        keyed || reader || (is_desktops && !table.freed(self))
     }
 
     /// Why the chord cannot be a shortcut beside the desktop's `table`, if

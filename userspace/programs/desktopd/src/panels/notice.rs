@@ -189,9 +189,14 @@ impl Notice {
         };
         cx.announce(title);
         cx.announce(why);
-        if let Some(keys) = self.desk.get().keys().shown("area") {
+        if let Some(keys) = self.shown("area") {
             cx.announce(t!("notice-key", keys = keys));
         }
+    }
+
+    /// The keys of the row `id` of the desktop's, as they are now.
+    fn shown(&self, id: &str) -> Option<String> {
+        self.desk.get().keys().shown(id)
     }
 
     /// Which apps were open, by their names, at most a handful of them.
@@ -216,8 +221,8 @@ impl Notice {
             }
             Said::First(First::Moved) => col![
                 title(t!("moved")),
-                does("Super", t!("moved-super")),
-                does("Alt+Tab", t!("moved-switch")),
+                self.shown("super_menu").map(|keys| does(&keys, t!("moved-super"))),
+                self.shown("switch").map(|keys| does(&keys, t!("moved-switch"))),
                 does("Super+W", t!("moved-overview")),
                 text(t!("moved-rest")).caption(),
                 button(NoticeCommand::Keys),

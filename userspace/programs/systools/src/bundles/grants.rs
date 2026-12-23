@@ -654,7 +654,10 @@ mod tests {
             "use your documents folder, to read and change it, and your music folder, to read it"
         );
         let home = permissions::find("files.home").unwrap();
-        assert_eq!(phrase(home, None, &[]), "use all of your files");
+        assert_eq!(
+            phrase(home, None, &[]),
+            "use all of your files, and can change what starts with your terminal"
+        );
         let serial = permissions::find("devices.serial").unwrap();
         assert_eq!(phrase(serial, None, &[]), "use a serial port or USB serial device");
         assert!(check_word(folder, "documents=read").is_ok());

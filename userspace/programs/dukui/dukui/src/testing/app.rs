@@ -1103,6 +1103,15 @@ impl TestWindow<'_> {
         self.set_hidden(false);
     }
 
+    /// Gives it the keyboard, or takes the keyboard from it, as the person
+    /// does by going to another program's window and back.
+    pub fn set_focused(&mut self, focused: bool) {
+        let engine = self.app.engine_mut();
+        let window = engine.window();
+        engine.host.platform_mut().push(Event::Focus { window, focused });
+        self.app.settle_work();
+    }
+
     fn set_hidden(&mut self, suspended: bool) {
         let engine = self.app.engine_mut();
         let window = engine.window();

@@ -187,8 +187,10 @@ pub(super) fn counted(permission: &Permission) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bundles::guarded::Guarded;
 
-    const HOME: Home<'static> = Home { uid: 1000, path: "/users/alex", names: &[] };
+    const HOME: Home<'static> =
+        Home { uid: 1000, path: "/users/alex", names: &[], guarded: &Guarded::NONE };
 
     fn row(name: &str) -> Row {
         table(&HOME).into_iter().find(|row| row.permission == name).unwrap()

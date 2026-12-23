@@ -33,7 +33,7 @@ use crate::access::{self, Action, Role, State};
 use crate::access_keys::{self, AccessKey};
 use crate::command::{AnyCommand, label_message};
 use crate::controls::look::{
-    Shown, Touch, from_start, in_the_middle, paint_icon, spoken_shortcut, underline,
+    Shown, Touch, from_start, in_the_middle, paint_icon, spoken, spoken_shortcut, underline,
 };
 use crate::element::{Element, ElementKind, IntoElement, Kind, Node};
 use crate::i18n::Translations;
@@ -108,6 +108,7 @@ pub(crate) fn content(specs: &[Spec], link: &Rc<Link>, t: &Translations, top: bo
         .enumerate()
         .map(|(index, (spec, (label, access)))| {
             let shortcut = match spec {
+                Spec::Command { keys: Some(keys), .. } => spoken(keys),
                 Spec::Command { act, .. } => spoken_shortcut(&*act.command),
                 Spec::Standard { standard, .. } => spoken_shortcut(standard),
                 _ => None,

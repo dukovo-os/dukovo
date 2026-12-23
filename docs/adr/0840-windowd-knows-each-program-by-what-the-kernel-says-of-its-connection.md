@@ -48,9 +48,11 @@ way around.
   and from nothing it says.** An app's application, for the choice of
   title bar (ADR 0720) and for its named windows' places (ADR 0729),
   is its bundle's ID, whatever application id it sets.
-- **The set of globals a program is offered depends on its kind in one
-  place**: the global for watching the clipboard (ADR 0844). A test
-  holds every other global to be offered to all three kinds.
+- **The set of globals a program is offered depends on its kind in two
+  places**: the global for watching the clipboard (ADR 0844), and the one
+  by which a program has the desktop's keys at its own window, which none in
+  a sandbox is offered (ADR 1213). A test holds every other global to be
+  offered to all three kinds.
 
 ## Alternatives
 

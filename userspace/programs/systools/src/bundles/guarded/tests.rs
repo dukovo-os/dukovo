@@ -1,0 +1,292 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! What goes on top of a folder that an app may change, on homes made here.
+
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::PathBuf;
+
+use super::*;
+
+/// A folder of a test's own that stands for `/users`, with ana's home in
+/// it; gone with the test.
+struct Users(PathBuf);
+
+impl Users {
+    fn new(name: &str) -> Users {
+        let folder = std::env::temp_dir().join(format!("guarded-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(folder.join("ana")).unwrap();
+        Users(fs::canonicalize(folder).unwrap())
+    }
+
+    fn path(&self, name: &str) -> String {
+        self.0.join(name).to_str().unwrap().into()
+    }
+
+    fn home(&self) -> String {
+        self.path("ana")
+    }
+
+    /// Makes the file `name` of her home, and the folders it is in.
+    fn file(&self, name: &str) {
+        let path = PathBuf::from(self.path(&format!("ana/{name}")));
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "{}").unwrap();
+    }
+
+    fn folder(&self, name: &str) {
+        fs::create_dir_all(self.path(&format!("ana/{name}"))).unwrap();
+    }
+
+    fn link(&self, target: &str, name: &str) {
+        symlink(target, self.path(&format!("ana/{name}"))).unwrap();
+    }
+
+    /// What goes on top of `root`, each as `NAME = WHAT` below it, with `way
+    /// WHAT` for a folder on the way and paths below her home.
+    fn within(&self, root: &str) -> Vec<String> {
+        let home = format!("{}/", self.home());
+        let short = |path: &str| path.strip_prefix(&home).unwrap_or(path).to_string();
+        let shown = Guarded::of(&self.home()).within(root);
+        let line = |shown: &Shown| {
+            let at = shown.at.strip_prefix(&format!("{root}/")).unwrap_or(&shown.at);
+            let way = if shown.way { "way " } else { "" };
+            format!("{at} = {way}{}", short(&shown.from))
+        };
+        shown.iter().map(line).collect()
+    }
+}
+
+impl Drop for Users {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// What a home has on top that has each place, and no links.
+const PLAIN: [&str; 10] = [
+    ".config = way .config",
+    ".local = way .local",
+    ".config/.desktop.json.new = /devices/null",
+    ".config/.windowd.json.new = /devices/null",
+    ".config/desktop.json = .config/desktop.json",
+    ".config/windowd.json = .config/windowd.json",
+    ".local/share = way .local/share",
+    ".local/state = way .local/state",
+    ".local/share/launchers = .local/share/launchers",
+    ".local/state/desktopd = .local/state/desktopd",
+];
+
+/// A home with every place in it.
+fn plain(name: &str) -> Users {
+    let users = Users::new(name);
+    make_folders(&users.home());
+    users.file(".config/desktop.json");
+    users.file(".config/windowd.json");
+    users
+}
+
+#[test]
+fn each_place_is_read_alone_and_each_folder_on_the_way_is_a_name_of_the_views() {
+    let users = plain("plain");
+    users.file(".config/notes.toml");
+    users.file(".local/share/launchers/backup.json");
+    assert_eq!(users.within(&users.home()), PLAIN);
+}
+
+#[test]
+fn a_file_that_is_not_there_yet_cannot_be_made_and_its_folder_is_the_persons_alone() {
+    let users = Users::new("missing");
+    make_folders(&users.home());
+    let mut shown = PLAIN.map(String::from);
+    shown[4] = ".config/desktop.json = /devices/null".into();
+    shown[5] = ".config/windowd.json = /devices/null".into();
+    assert_eq!(users.within(&users.home()), shown);
+    for folder in [".config", ".local/share/launchers", ".local/state/desktopd"] {
+        let found = fs::metadata(users.path(&format!("ana/{folder}"))).unwrap();
+        assert_eq!(found.permissions().mode() & 0o777, 0o700, "{folder}");
+    }
+}
+
+#[test]
+fn a_folder_that_cannot_be_made_cannot_be_made_by_the_app_either() {
+    let users = Users::new("no-folders");
+    assert_eq!(users.within(&users.home()), [".config = /devices/null", ".local = /devices/null"]);
+    // A file where a folder belongs stays the file it is.
+    users.file(".config");
+    make_folders(&users.home());
+    assert_eq!(users.within(&users.home())[0], ".config = .config");
+}
+
+#[test]
+fn a_file_put_in_a_places_place_while_the_app_runs_changes_nothing_that_the_view_holds() {
+    let users = plain("replaced");
+    let before = users.within(&users.home());
+    let file = users.path("ana/.config/desktop.json");
+    settings_file::change(Path::new(&file), |_| Ok(Some("{\"a\": 1}".into()))).unwrap();
+    assert_eq!(users.within(&users.home()), before);
+    // And nothing of the writing is left at a name that the view does not hold.
+    let mut names: Vec<_> = fs::read_dir(users.path("ana/.config"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(names, [".desktop.json.lock", "desktop.json", "windowd.json"]);
+}
+
+#[test]
+fn a_folder_that_is_a_link_is_held_by_both_its_names() {
+    let users = Users::new("folder-link");
+    users.file("dotfiles/config/desktop.json");
+    users.link("dotfiles/config", ".config");
+    let shown = users.within(&users.home());
+    for held in [
+        ".config = way dotfiles/config",
+        ".config/desktop.json = dotfiles/config/desktop.json",
+        ".config/.desktop.json.new = /devices/null",
+        ".config/windowd.json = /devices/null",
+        "dotfiles = way dotfiles",
+        "dotfiles/config = way dotfiles/config",
+        "dotfiles/config/desktop.json = dotfiles/config/desktop.json",
+        "dotfiles/config/.desktop.json.new = /devices/null",
+        "dotfiles/config/windowd.json = /devices/null",
+        "dotfiles/config/.windowd.json.new = /devices/null",
+    ] {
+        assert!(shown.iter().any(|line| line == held), "{held}: {shown:#?}");
+    }
+}
+
+#[test]
+fn a_file_that_is_a_link_is_held_and_so_is_what_it_leads_to() {
+    let users = plain("file-link");
+    users.file("dotfiles/mine.json");
+    fs::remove_file(users.path("ana/.config/desktop.json")).unwrap();
+    // Through a second link, by a whole path, and with a folder that the
+    // way leaves again.
+    users.folder("other");
+    users.link("../other/../first.json", ".config/desktop.json");
+    users.link(&users.path("ana/dotfiles/mine.json"), "first.json");
+    let shown = users.within(&users.home());
+    for held in [
+        ".config/desktop.json = dotfiles/mine.json",
+        "other = way other",
+        "first.json = dotfiles/mine.json",
+        "dotfiles = way dotfiles",
+        "dotfiles/mine.json = dotfiles/mine.json",
+        "dotfiles/.mine.json.new = /devices/null",
+    ] {
+        assert!(shown.iter().any(|line| line == held), "{held}: {shown:#?}");
+    }
+    // One that leads to no file yet: the file cannot be made there.
+    fs::remove_file(users.path("ana/dotfiles/mine.json")).unwrap();
+    let shown = users.within(&users.home());
+    for held in [".config/desktop.json = /devices/null", "dotfiles/mine.json = /devices/null"] {
+        assert!(shown.iter().any(|line| line == held), "{held}: {shown:#?}");
+    }
+}
+
+#[test]
+fn a_link_that_leads_round_is_held_as_it_is() {
+    let users = plain("loop");
+    fs::remove_file(users.path("ana/.config/desktop.json")).unwrap();
+    users.link("desktop.json", ".config/desktop.json");
+    let mut shown = PLAIN.map(String::from);
+    shown[4] = ".config/desktop.json = /devices/null".into();
+    assert_eq!(users.within(&users.home()), shown);
+}
+
+#[test]
+fn a_launchers_file_that_is_a_link_is_read_alone_where_it_is() {
+    let users = plain("launcher-link");
+    users.file("dotfiles/backup.json");
+    users.link("../../../dotfiles/backup.json", ".local/share/launchers/backup.json");
+    let mut shown: Vec<String> = PLAIN.map(String::from).into();
+    shown.insert(2, "dotfiles = way dotfiles".into());
+    shown.insert(9, "dotfiles/backup.json = dotfiles/backup.json".into());
+    assert_eq!(users.within(&users.home()), shown);
+}
+
+#[test]
+fn a_folder_given_alone_is_held_to_what_it_has_of_the_way() {
+    let users = plain("given");
+    users.file("documents/letter");
+    assert_eq!(users.within(&users.path("ana/documents")), [""; 0]);
+    // The person keeps their launchers and a settings file there.
+    fs::remove_dir(users.path("ana/.local/share/launchers")).unwrap();
+    users.folder("documents/kept/launchers");
+    users.link("../../documents/kept/launchers", ".local/share/launchers");
+    let documents = users.path("ana/documents");
+    let held = ["kept = way documents/kept", "kept/launchers = documents/kept/launchers"];
+    assert_eq!(users.within(&documents), held);
+    // By another path to the same folder too, as of a disk mounted twice.
+    symlink(&documents, users.path("again")).unwrap();
+    assert_eq!(users.within(&users.path("again")), held);
+    // The place itself, and a folder in it.
+    for name in ["documents/kept/launchers", "documents/kept/launchers/deeper"] {
+        users.folder(name);
+        let root = users.path(&format!("ana/{name}"));
+        assert_eq!(users.within(&root), [format!("{root} = {name}")]);
+    }
+}
+
+#[test]
+fn a_home_is_known_by_its_real_path() {
+    let users = plain("home-link");
+    symlink("ana", users.path("nickname")).unwrap();
+    let guarded = Guarded::of(&users.path("nickname"));
+    let shown = guarded.within(&users.path("nickname"));
+    assert_eq!(shown.len(), PLAIN.len());
+    assert!(shown.iter().all(|place| place.at.starts_with(&users.path("nickname/"))));
+    assert_eq!(guarded.within(&users.home()).len(), PLAIN.len());
+    assert_eq!(Guarded::of(&users.path("nobody")), Guarded::NONE);
+}
+
+#[test]
+fn a_place_that_the_person_may_not_read_is_nothing_and_stops_no_app() {
+    // Root reads every file.
+    if sysapi::process::euid() == 0 {
+        return;
+    }
+    let users = plain("unreadable");
+    for (name, mode) in [(".config/desktop.json", 0o000), (".local", 0o600)] {
+        let path = users.path(&format!("ana/{name}"));
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    }
+    let shown = users.within(&users.home());
+    fs::set_permissions(users.path("ana/.local"), fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(shown.contains(&".config/desktop.json = /devices/null".into()), "{shown:#?}");
+    assert!(shown.contains(&".local = /devices/null".into()), "{shown:#?}");
+}
+
+#[test]
+fn a_run_is_given_the_home_under_its_places_and_a_folder_given_to_read_as_it_is() {
+    let users = plain("laid");
+    users.folder("documents");
+    let home = users.home();
+    let guarded = Guarded::of(&home);
+    let mut given = Given { home: true, ..Given::default() };
+    let all = laid(&given, &home, &guarded);
+    let expected = Laid { path: home.clone(), write: true, shown: guarded.within(&home) };
+    assert_eq!(all, [expected]);
+    given.home = false;
+    given.folders = vec![("documents".into(), true), (".local/share".into(), false)];
+    let folders = laid(&given, &home, &guarded);
+    let as_it_is =
+        |name: &str, write| Laid { path: format!("{home}/{name}"), write, shown: Vec::new() };
+    assert_eq!(folders, [as_it_is("documents", true), as_it_is(".local/share", false)]);
+    // One that is a place itself is not given to change.
+    given.folders = vec![(".local/share/launchers".into(), true)];
+    assert_eq!(laid(&given, &home, &guarded), [as_it_is(".local/share/launchers", false)]);
+}
+
+#[test]
+fn what_an_app_reads_alone_is_the_places_and_what_is_in_them() {
+    let users = plain("alone");
+    let (home, guarded) = (users.home(), Guarded::of(&users.home()));
+    let alone = |path: &str| guarded.reads_alone(&home, &format!("{home}/{path}"));
+    assert!(alone(".config/windowd.json"));
+    assert!(alone(".local/share/launchers") && alone(".local/share/launchers/backup.json"));
+    assert!(!alone(".config") && !alone(".config/notes.toml") && !alone(".local/share/other"));
+    assert!(!Guarded::NONE.reads_alone(&home, &format!("{home}/.config/windowd.json")));
+}

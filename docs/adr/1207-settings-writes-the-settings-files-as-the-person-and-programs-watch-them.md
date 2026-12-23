@@ -23,9 +23,9 @@ and prints the file sorts its keys and drops the person's spacing, and a file
 beside the real one with a name that everybody knows can be opened by another
 program before it becomes the settings.
 
-The window server read the files again at SIGUSR1. Settings runs in a sandbox
-where it sees no process of the desktop's to signal, and a person who edits a
-file does not expect to have to.
+The window server read the files again at SIGUSR1. Several programs read them
+now and more may, so that a writer would have to know each of them to signal
+it, and a person who edits a file does not expect to have to.
 
 ## Decision
 
@@ -33,9 +33,9 @@ file does not expect to have to.
   person, with the rights any program of theirs has, and asks no service to do
   it. There is no settings daemon and no protocol beside the files.
 - **`desktop.json`(5)** holds the taskbar, the Super menu and the wallpaper, in
-  `/system/settings` and in `~/.config`, read as `windowd.json`(5) is. The
-  system's file has one key more, `fixed`, the keys the person's file does not
-  change. `windowd.json` keeps the look, the tint and the aids.
+  `/system/settings` and in `~/.config`, read as `windowd.json`(5) is.
+  `windowd.json` keeps the look, the tint and the aids. In both, the system's
+  file has one key more, `fixed`, the keys the person's file does not change.
 - **One crate, `settings-file`,** reads, changes and watches both, for every
   program that does. The types of `desktop.json` are in it, with one table of
   the keys, in which a key more is one line.
@@ -49,10 +49,14 @@ file does not expect to have to.
   `.NAME.lock` beside the file, held for the one change. The settings file
   itself cannot be the lock, as each change puts another file in its place.
   A writer that waits longer than a second gives up and says so.
-- **The new version is written beside the old** with O_EXCL, in a file whose
-  name has 128 random bits and which only its maker may open until it has the
-  old one's owner and mode, reaches the disk, and only then takes the old one's
-  place. A write that is cut leaves the old file whole. A symbolic link in the
+- **The new version is written in a folder of its own beside the old,**
+  `.NAME.new`, which only its maker may enter and which is gone again after the
+  change. The file has the old one's owner and mode, reaches the disk, and only
+  then takes the old one's place. A write that is cut leaves the old file
+  whole. The folder has that one name so that an app's view of the home can
+  hold it (ADR 1214): the app runs as the person, whom a file's mode does not
+  keep out, and one that it opened before the rename would stay open for
+  writing after it. A symbolic link in the
   file's place is followed first and stays a link; a folder that is missing is
   made for the person alone.
 - **Programs watch the files** with inotify (ADR 0615): the folders for the
@@ -85,6 +89,8 @@ file does not expect to have to.
 
 ## Consequences
 
+- A folder `.NAME.new` that a writer cut short left behind is removed by the
+  next change, which holds the lock.
 - `.windowd.json.lock` and `.desktop.json.lock` stay in the folder once a
   program has written there. They are empty, and removing one while a program
   holds it would give two writers a lock each.

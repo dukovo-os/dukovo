@@ -309,23 +309,27 @@ fn a_windows_menu_shows_it_or_closes_it() {
 }
 
 #[test]
-fn a_menu_names_the_keys_as_built_and_none_for_a_line_whose_keys_the_person_changed() {
-    let keys = |changes: &[(&'static str, &'static str)]| {
+fn a_menu_names_the_keys_as_they_are_and_none_for_a_line_whose_keys_were_taken_away() {
+    let keys = |changes: &[(&str, &str)]| {
         let table = Table::new(changes.iter().copied()).0;
         let menu = keyed(orb(&apps(), &Desktop::default(), rules()), &table);
-        [found(&menu, "search").keys(), found(&menu, "desktop").keys(), found(&menu, "logs").keys()]
+        ["search", "desktop", "logs"].map(|line| found(&menu, line).keys.clone())
     };
-    assert_eq!(keys(&[]), [&["Super+S"][..], &["Super+D"], &[]]);
-    assert_eq!(keys(&[("search", "Super+E"), ("clear", "")]), [&[""; 0][..], &[], &[]]);
+    let named = |keys: [&str; 3]| keys.map(|keys| (!keys.is_empty()).then(|| keys.to_owned()));
+    assert_eq!(keys(&[]), named(["Super+S", "Super+D", ""]));
+    assert_eq!(keys(&[("search", "Super+E"), ("clear", "")]), named(["Super+E", "", ""]));
     let menu = keyed(account(), &Table::default());
-    assert_eq!(found(&menu, "lock").keys(), ["Super+L"]);
+    assert_eq!(found(&menu, "lock").keys.as_deref(), Some("Super+L"));
 }
 
 #[test]
 fn the_taskbars_menu_turns_its_switches_over_and_leaves_out_what_is_fixed() {
     let mut desktop = Desktop::default();
     let menu = taskbar(&desktop, rules());
-    assert_eq!(ids(&menu), ["desktop", "-", "locked", "hide", "-", "settings", "-", "edit-menu"]);
+    assert_eq!(
+        ids(&menu),
+        ["desktop", "-", "locked", "hide", "-", "icons", "settings", "-", "edit-menu"]
+    );
     let locked = found(&menu, "locked");
     assert_eq!(
         (locked.ticked, &locked.action),
@@ -336,7 +340,7 @@ fn the_taskbars_menu_turns_its_switches_over_and_leaves_out_what_is_fixed() {
     let _ = desktop.lay("the system's", r#"{"fixed": ["taskbar.hide"]}"#, Whose::System);
     assert_eq!(
         ids(&taskbar(&desktop, rules())),
-        ["desktop", "-", "locked", "-", "settings", "-", "edit-menu"]
+        ["desktop", "-", "locked", "-", "icons", "settings", "-", "edit-menu"]
     );
 }
 
@@ -383,6 +387,54 @@ fn an_app_s_menu_ticks_whether_it_starts_at_a_sign_in_and_leaves_the_line_out_wh
     desktop.session.startup = Vec::new();
     desktop.fixed.insert("session.startup".into());
     assert_eq!(line(&desktop), None);
+}
+
+/// The pages of Settings that the lines of `menu` open, and those of its
+/// submenus.
+fn pages_of(menu: &[Entry]) -> Vec<String> {
+    let lines = menu.iter().filter_map(|entry| match entry {
+        Entry::Line(line) => Some(line),
+        Entry::Separator => None,
+    });
+    lines
+        .flat_map(|line| {
+            let its = match &line.action {
+                Some(Action::Settings(page)) => Some(page.clone()),
+                _ => None,
+            };
+            its.into_iter().chain(pages_of(&line.submenu))
+        })
+        .collect()
+}
+
+#[test]
+fn every_page_that_a_menu_opens_is_one_that_the_launcher_of_settings_names() {
+    let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../launchers");
+    let settings = launchers::system_launcher(&folder, SETTINGS).unwrap();
+    let (apps, desktop, rules) = (apps(), Desktop::default(), rules());
+    let menus = [
+        app("a/x", &apps, &desktop, rules),
+        app("own/mine", &apps, &desktop, rules),
+        recent("a/x", &apps, &desktop),
+        place(Place::Help, &places_apps(), &desktop, rules),
+        empty_part(&desktop, rules),
+        account(),
+        power(),
+        orb(&apps, &desktop, rules),
+        taskbar(&desktop, rules),
+        clock(&desktop, rules, true),
+        strip(),
+    ];
+    let mut pages: Vec<String> = menus.iter().flat_map(|menu| pages_of(menu)).collect();
+    pages.sort();
+    pages.dedup();
+    // The lines there are, so that none is missed for want of its app.
+    let own = format!("{OWN_PAGE}/mine");
+    assert_eq!(pages, [own.as_str(), "power", "super-menu", "taskbar"]);
+    // The Run box opens the page of the person's own launchers as well.
+    for page in pages.iter().map(String::as_str).chain([OWN_PAGE]) {
+        assert!(settings.command(Some(page)).is_some(), "{page} is no page of Settings");
+    }
 }
 
 /// Settings and the manual, which the places open.
@@ -465,7 +517,10 @@ fn an_apps_tasks_are_one_line_of_the_list() {
 #[test]
 fn a_group_whose_lines_are_all_taken_out_leaves_no_separator() {
     let hidden = hiding(MenuName::Taskbar, &["locked", "hide", "edit-menu", "gone"]);
-    assert_eq!(ids(&taskbar(&hidden, rules())), ["desktop", "-", "settings", "-", "edit-menu"]);
+    assert_eq!(
+        ids(&taskbar(&hidden, rules())),
+        ["desktop", "-", "icons", "settings", "-", "edit-menu"]
+    );
     let all = hiding(MenuName::Taskbar, MenuName::Taskbar.lines());
     assert_eq!(ids(&taskbar(&all, rules())), ["edit-menu"]);
 }

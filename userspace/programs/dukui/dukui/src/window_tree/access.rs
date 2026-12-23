@@ -205,6 +205,9 @@ pub(crate) fn describe(
         written.set_value_parts(parts);
         children.clear();
     }
+    if written.leaves_content_out() {
+        children.clear();
+    }
     if written.role().is_none() {
         out.append(&mut children);
         return;

@@ -11,7 +11,8 @@
 //! then by how often the person opened them after typing that text, by how
 //! often and how lately at all, apps before windows before actions, by name
 //! and by ID, so that the order is the same each time. A page of Settings is
-//! never the best match while an app matches as well as it does.
+//! never the best match while an app matches as well as it does, and one that
+//! has the words in its title comes before one that has them on it.
 //!
 //! [`Index`] folds each app's words once, when the list of apps changes, so
 //! that a typed letter costs little.
@@ -386,10 +387,17 @@ struct Found<'a> {
 }
 
 impl Found<'_> {
+    /// Whether it is a page of Settings that has the words on it and not in
+    /// its title. A page that names what others are for has many of theirs.
+    fn is_on_a_page(&self) -> bool {
+        matches!(self.entry.target, Target::Setting(_)) && self.letters.is_empty()
+    }
+
     fn order(&self, other: &Self) -> Ordering {
         self.kind
             .cmp(&other.kind)
             .then_with(|| other.score.typed.cmp(&self.score.typed))
+            .then_with(|| self.is_on_a_page().cmp(&other.is_on_a_page()))
             .then_with(|| other.score.weight.total_cmp(&self.score.weight))
             // A window is often found by its app's name alone, where the
             // app is what was asked for.

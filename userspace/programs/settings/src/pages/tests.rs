@@ -62,6 +62,15 @@ fn every_answer_of_a_row_is_one_that_its_key_takes() {
 }
 
 #[test]
+fn the_launcher_of_settings_names_every_page_in_their_order() {
+    // The desktop opens no page that the launcher does not name.
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../launchers");
+    let launcher = launchers::system_launcher(&folder, "settings").unwrap();
+    let pages: Vec<&str> = PAGES.iter().map(|page| page.id).collect();
+    assert_eq!(launcher.pages, pages);
+}
+
+#[test]
 fn every_page_has_an_id_a_title_and_words() {
     let mut ids = BTreeSet::new();
     for page in PAGES {

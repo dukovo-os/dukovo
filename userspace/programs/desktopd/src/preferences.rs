@@ -202,6 +202,10 @@ pub struct Preferences {
     /// What is to be written, and whether a [`Write`] is under way.
     waiting: VecDeque<Write>,
     writing: bool,
+    /// The folder that is watched beside the files, and whether it was found
+    /// to have others since that was last asked.
+    folder: Option<PathBuf>,
+    own_changed: bool,
 }
 
 impl Preferences {
@@ -224,6 +228,8 @@ impl Preferences {
             wrong: wrong.clone(),
             waiting: VecDeque::new(),
             writing: false,
+            folder: None,
+            own_changed: false,
         };
         (preferences, wrong)
     }
@@ -232,6 +238,13 @@ impl Preferences {
     /// look is due, as those beside the settings.
     pub fn watch_folder(&mut self, folder: &Path) {
         self.watched.watch_folder(folder);
+        self.folder = Some(folder.to_owned());
+    }
+
+    /// Whether a look found other files in the folder that is watched, since
+    /// this was last asked.
+    pub fn own_changed(&mut self) -> bool {
+        std::mem::take(&mut self.own_changed)
     }
 
     /// The settings.
@@ -262,7 +275,9 @@ impl Preferences {
     /// what else is wrong in the files. While something of the person's is
     /// still to be written they are read after it.
     pub fn changed(&mut self, now_ns: u64) -> (bool, Vec<String>) {
-        if self.watched.changed(now_ns).is_empty() || self.writes() {
+        let changed = self.watched.changed(now_ns);
+        self.own_changed |= changed.iter().any(|path| Some(path) == self.folder.as_ref());
+        if changed.is_empty() || self.writes() {
             return (false, Vec::new());
         }
         self.again()

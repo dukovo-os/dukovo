@@ -1,6 +1,12 @@
 [
   {
     "group": "System",
+    "id": "display",
+    "title": "Display",
+    "words": "monitor screen resolution scale zoom rotate brightness night light Your screens resolution size of everything scale turn rotate main screen arrange Brightness Night light warm blue light evening tint Warmth"
+  },
+  {
+    "group": "System",
     "id": "clipboard",
     "title": "Clipboard",
     "words": "copy paste history copied History Keep what you copy, to paste it again with Super+V Hours a copy stays"
@@ -33,7 +39,7 @@
     "group": "Personalize",
     "id": "taskbar",
     "title": "Taskbar",
-    "words": "panel dock bar bottom of the screen Screen edge Bottom Left Right Top Size Transparency Lock the taskbar Hide it until I need it Show it on Every screen The main screen On other screens That screen's windows Every screen's windows Titles Never, one button for each app While there is room Always Clock Show the date Show seconds Battery Show how full it is"
+    "words": "panel dock bar bottom of the screen Screen edge Bottom Left Right Top Size Transparency Lock the taskbar Hide it until I need it Show it on Every screen The main screen On other screens That screen's windows Every screen's windows Titles Never, one button for each app While there is room Always Icons tray hide show network volume battery hidden arrow Clock Show the date Show seconds Battery Show how full it is"
   },
   {
     "group": "Personalize",
@@ -51,7 +57,13 @@
     "group": "Devices",
     "id": "keyboard",
     "title": "Keyboard",
-    "words": "keys typing language repeat shortcuts Layout language keymap Wait before repeating Repeat Try it here Keys worth knowing"
+    "words": "keys typing language repeat Layout language keymap Wait before repeating Repeat Try it here Keys worth knowing"
+  },
+  {
+    "group": "Devices",
+    "id": "shortcuts",
+    "title": "Shortcuts",
+    "words": "keys hotkeys keyboard bindings chords change Shortcuts Switch windows Switch windows, the other way Close the window The window's menu Window to the left half Window to the right half Window up, then maximized Window down, then minimized Window to the screen before Window to the screen after Show the desktop, and the windows again New desktop Close this desktop The desktop before The desktop after Window to the desktop before Window to the desktop after Super menu Search in the Super menu The Super button's menu Run a command Settings What was copied before An app of the taskbar, by its place A new window of that app To the taskbar's buttons To the notification area Read the notifications aloud Close the notifications To the question that waits, and back Terminal Lock the screen Sleep End the desktop at once The computer's own menu and passwords The consoles Magnify the screen, and more Magnify it less Turn the magnifier off The screens as they were before a change Magnify in a lens, or the whole screen The color filter Everything larger Everything smaller Move the pointer with the number pad Touchpad on or off Brighter screen Darker screen The next brightness The least brightness"
   },
   {
     "group": "Apps",
@@ -75,6 +87,6 @@
     "group": "Accessibility",
     "id": "accessibility",
     "title": "Accessibility",
-    "words": "a11y vision hearing disability ease of access Bars and words Normal Larger Largest High contrast Less transparency Less motion Colors I tell apart poorly None Red and green, weak green Red and green, weak red Blue and yellow Gray only Inverted Inverted gray Filter strength Magnifier Magnify the screen Magnifier Size in percent Shape Whole screen Lens With the pointer Moves at the edge Keeps it centered Read the screen aloud Mark what is being read speech voice speak narrator Sticky keys: press one at a time Slow keys: ignore quick presses Slow keys wait, ms Move the pointer with the number pad Move the pointer with the number pad Pointer speed Time to full speed, ms"
+    "words": "a11y vision hearing disability ease of access Bars and words Normal Larger Largest High contrast Less transparency Less motion Colors I tell apart poorly None Red and green, weak green Red and green, weak red Blue and yellow Gray only Inverted Inverted gray Filter strength Magnifier Magnify the screen Magnifier Size in percent Shape Whole screen Lens With the pointer Moves at the edge Keeps it centered Read the screen aloud Mark what is being read speech voice speak narrator Sticky keys: press one at a time Slow keys: ignore quick presses Slow keys wait Move the pointer with the number pad Move the pointer with the number pad Pointer speed Time to full speed"
   }
 ]

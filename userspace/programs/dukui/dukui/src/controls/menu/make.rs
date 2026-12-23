@@ -54,6 +54,20 @@ impl<C> Entry<C> {
         }
         self
     }
+
+    /// The same item with `keys`, such as `Super+E`, where its command's
+    /// shortcut shows: for keys that do the same from anywhere, are not the
+    /// window's to take and are known only as the app runs, such as the
+    /// desktop's.
+    #[must_use]
+    pub fn keys(mut self, keys: &str) -> Entry<C> {
+        for spec in &mut self.specs {
+            if let Spec::Command { keys: shown, .. } = spec {
+                *shown = Some(keys.into());
+            }
+        }
+        self
+    }
 }
 
 /// What a menu macro takes as an entry: an [`Entry`], or an `Option` of
@@ -215,6 +229,7 @@ impl<C: Uses<G>, G: Commands> MenuCommand<C, OwnCommand> for G {
             label: None,
             check: Check::None,
             state: None,
+            keys: None,
         }])
     }
 }
@@ -243,7 +258,8 @@ where
     G: Commands,
 {
     let act = Act::new(Rc::new(make(!value)), C::route());
-    Entry::of(vec![Spec::Command { act, label: None, check: Check::Mark(value), state: None }])
+    let check = Check::Mark(value);
+    Entry::of(vec![Spec::Command { act, label: None, check, state: None, keys: None }])
 }
 
 /// An item for each choice of the enum `V`, with a dot by the one that is
@@ -266,6 +282,7 @@ where
             label: Some(choice.label()),
             check: Check::Radio(*choice == value),
             state: None,
+            keys: None,
         })
         .collect();
     Entry::of(specs)

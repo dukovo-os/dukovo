@@ -88,7 +88,9 @@ stays when the panel's program ends.
 - **An app is started by its launcher's ID, never by a command.** desktopd
   names the launcher, one of its tasks and whose the app is to be. windowd
   holds that to the launchers there are, has the session start it, and
-  answers with a word when it runs or why it does not.
+  answers with a word when it runs or why it does not. A command comes over
+  the protocol for what is the person's own alone, one they typed or one of
+  the launchers they made, and ADR 1203 says what holds it.
 - **What stays when desktopd ends** is the picture and the work area, until
   the next desktopd has a panel on that screen: no window moves for a
   desktop that is started again.

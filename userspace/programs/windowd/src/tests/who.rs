@@ -214,11 +214,11 @@ fn a_named_window_s_place_is_its_bundle_s_and_no_other_program_s() {
 }
 
 #[test]
-fn every_program_is_offered_the_same_interfaces_but_for_watching_the_clipboard() {
+fn every_program_is_offered_the_same_interfaces_but_for_the_clipboard_s_watch_and_every_key() {
     // Whatever is added here acts on a program's own windows alone, or
     // is listed with who may have it (ADR 0843): nothing a program is
     // offered shows it another program's windows or sends them input.
-    const EVERY: [&str; 31] = [
+    const EVERY: [&str; 32] = [
         "dukovo_accessibility_manager_v1",
         "dukovo_app_actions_v1",
         "dukovo_frame_clock_manager_v1",
@@ -250,22 +250,28 @@ fn every_program_is_offered_the_same_interfaces_but_for_watching_the_clipboard()
         "zxdg_decoration_manager_v1",
         "zxdg_output_manager_v1",
         WATCHING,
+        EVERY_KEY,
     ];
     const WATCHING: &str = "ext_data_control_manager_v1";
+    const EVERY_KEY: &str = "zwp_keyboard_shortcuts_inhibit_manager_v1";
     let reader = Kind::App(Arc::new(App {
         id: "org.example.b".to_owned(),
         reads_clipboard: true,
         quiet: false,
     }));
     let mut world = World::one_screen();
-    for (kind, watches) in
-        [(Kind::Own, true), (Kind::Elevated, true), (reader, true), (app("org.example.a"), false)]
-    {
+    let kinds: [(Kind, &[&str]); 4] = [
+        (Kind::Own, &[]),
+        (Kind::Elevated, &[]),
+        (reader, &[EVERY_KEY]),
+        (app("org.example.a"), &[WATCHING, EVERY_KEY]),
+    ];
+    for (kind, lacks) in kinds {
         let program = world.program_as(kind.clone());
         let mut offered = world.ask(&program, |client| client.offered());
         offered.sort();
         let mut wanted: Vec<&str> =
-            EVERY.into_iter().filter(|name| watches || *name != WATCHING).collect();
+            EVERY.into_iter().filter(|name| !lacks.contains(name)).collect();
         // The window server of a test image offers its person's own
         // programs the test input, which neither a program in a sandbox
         // nor root's has (ADR 1039).

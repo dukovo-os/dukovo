@@ -39,7 +39,7 @@ use settings_file::desktop::Edge;
 use settings_file::windows::{self, Takes};
 
 use crate::key::Key;
-use crate::look::{Face, Press, press, title};
+use crate::look::{Face, Sample, press, title};
 use crate::store::{Changes, Store, StoreCommand, hundredths, rounded};
 use crate::window::{Frame, WindowCommand};
 
@@ -56,7 +56,7 @@ const TRACK: f64 = 404.0;
 const NUMBER: f64 = 58.0;
 
 /// The least a box to tick is high, so that a finger hits it.
-const TARGET: f64 = 24.0;
+pub(crate) const TARGET: f64 = 24.0;
 
 /// One row of a page.
 pub struct Row {
@@ -86,7 +86,7 @@ enum Kind {
     /// Pictures to choose one of.
     Faces {
         key: Key,
-        of: Vec<(&'static str, Text, Face)>,
+        of: Vec<(&'static str, Text, Sample)>,
         /// The one chosen while the key has no value.
         built: Option<&'static str>,
     },
@@ -221,7 +221,7 @@ pub fn link(lead: Option<Text>, words: Text, page: &'static str) -> Row {
 /// name.
 #[must_use]
 pub fn swatches(key: Key, label: Text, of: impl IntoIterator<Item = (&'static str, Text)>) -> Row {
-    let face = |color| Face::Swatch(Color::hex(color));
+    let face = |color| Sample::Swatch(Color::hex(color));
     let of = of.into_iter().map(|(color, name)| (color, name, face(color))).collect();
     row(Kind::Faces { key, of, built: None }).label(label)
 }
@@ -235,7 +235,7 @@ pub fn named_swatches(
     of: impl IntoIterator<Item = (&'static str, Text, &'static str)>,
     built: &'static str,
 ) -> Row {
-    let face = |color| Face::Swatch(Color::hex(color));
+    let face = |color| Sample::Swatch(Color::hex(color));
     let of = of.into_iter().map(|(word, name, color)| (word, name, face(color))).collect();
     row(Kind::Faces { key, of, built: Some(built) }).label(label)
 }
@@ -254,7 +254,7 @@ pub fn screens(
     label: Text,
     of: impl IntoIterator<Item = (&'static str, Text, Edge)>,
 ) -> Row {
-    let of = of.into_iter().map(|(word, name, edge)| (word, name, Face::Screen(edge))).collect();
+    let of = of.into_iter().map(|(word, name, edge)| (word, name, Sample::Screen(edge))).collect();
     row(Kind::Faces { key, of, built: None }).label(label)
 }
 
@@ -514,6 +514,12 @@ impl Row {
             }
             Kind::Own(own) => {
                 let own = (own.show)(owns).unwrap_or_else(Element::empty);
+                // Its controls are dimmed with their reason in a tip only.
+                let own = if self.keys().iter().any(|key| store.is_fixed(*key)) {
+                    col![own, text(t!("fixed")).caption()].spacing(Space::Tight)
+                } else {
+                    own
+                };
                 return match &self.label {
                     None => own,
                     Some(label) => labeled(Some(label), own),
@@ -568,7 +574,7 @@ impl Row {
     fn shown_faces(
         &self,
         key: Key,
-        of: &[(&'static str, Text, Face)],
+        of: &[(&'static str, Text, Sample)],
         built: Option<&'static str>,
         store: &Store,
         why: Option<&Text>,
@@ -576,15 +582,21 @@ impl Row {
         let label = self.label.clone().unwrap_or_else(|| Text::verbatim(""));
         let value = store.value(key);
         let value = built.filter(|_| value.is_null()).map_or(value, Value::from);
-        let dimmed = if store.is_fixed(key) { Some(t!("fixed")) } else { why.cloned() };
-        let faces = of.iter().enumerate().map(|(at, (word, words, face))| {
-            let make = set(key, words.clone(), why, false);
-            let chosen = value == *word;
-            let one: Press<WindowCommand> = press(*face, words.clone(), make((*word).into()));
-            let one = one.dimmed(dimmed.clone()).one_of(chosen, at + 1, of.len());
-            if at == 0 { one.id(key.name()) } else { one.into_element() }
-        });
-        wrap(faces).spacing(9.0).accessible_name(label)
+        let value = value.as_str().unwrap_or_default().to_owned();
+        let its = |word: &str| of.iter().find(|(its, ..)| *its == word);
+        let words = |word: &String| {
+            its(word).map_or_else(|| Text::data(word), |(_, words, _)| words.clone())
+        };
+        let chosen = value.clone();
+        let make = set(key, label, why, false);
+        dukui::choice(value, move |value: String| make(value.into()))
+            .of(of.iter().map(|(word, ..)| (*word).to_owned()))
+            .label(words)
+            .drawn(|word| match its(word) {
+                Some((_, name, sample)) => sample.drawn(name.clone(), *word == chosen),
+                None => Element::empty(),
+            })
+            .id(key.name())
     }
 }
 

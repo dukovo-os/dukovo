@@ -14,7 +14,7 @@ use std::fs;
 use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use dukui::{Text, t};
 use launchers::System;
@@ -398,7 +398,36 @@ pub struct Asked {
     pub terminal: bool,
     /// As whom.
     pub how: How,
+    /// The box that asked for it.
+    pub asker: Asker,
 }
+
+/// The box that asked for a command, which is open for as long as it holds
+/// the other end of this.
+#[derive(Clone, Debug, Default)]
+pub struct Asker(Weak<()>);
+
+impl Asker {
+    /// The box that holds `open`.
+    #[must_use]
+    pub fn of(open: &Arc<()>) -> Asker {
+        Asker(Arc::downgrade(open))
+    }
+
+    /// Whether the box is still open.
+    #[must_use]
+    pub fn is_there(&self) -> bool {
+        self.0.strong_count() > 0
+    }
+}
+
+impl PartialEq for Asker {
+    fn eq(&self, other: &Asker) -> bool {
+        self.0.ptr_eq(&other.0)
+    }
+}
+
+impl Eq for Asker {}
 
 /// What a line asks for.
 #[derive(Clone, Debug, PartialEq)]
@@ -410,6 +439,9 @@ pub enum Wanted {
     /// These words, and whether their program only prints, so that it runs
     /// in a terminal.
     Command(Command, bool),
+    /// Nothing yet: what it asks for is told by the list of programs, which
+    /// is not there.
+    Unlisted,
     /// Nothing that can be done, and why.
     Wrong(Text),
 }
@@ -419,6 +451,8 @@ pub enum Wanted {
 pub struct Runs {
     /// The commands that ran.
     pub history: History,
+    /// The folder of the system's commands.
+    commands: PathBuf,
     /// The programs, once they are listed.
     pub programs: Option<Arc<Programs>>,
     /// The names of the system's programs that open a window.
@@ -437,10 +471,11 @@ pub struct Runs {
 impl Runs {
     /// With the history in the home folder `home`, and what is wrong in it.
     #[must_use]
-    pub fn new(home: &Path) -> (Runs, Option<String>) {
+    pub fn new(home: &Path, commands: &Path) -> (Runs, Option<String>) {
         let (history, wrong) = History::load(home.join(PERSONAL));
         let runs = Runs {
             history,
+            commands: commands.to_owned(),
             programs: None,
             windows: HashSet::new(),
             launchers: HashMap::new(),
@@ -486,15 +521,24 @@ impl Runs {
             }
             Err(NotWords::Shell) => return Wanted::Wrong(t!("run-shell")),
         };
+        let Some(programs) = known.programs else { return Wanted::Unlisted };
         let program = words[0].clone();
-        let found = known.programs.and_then(|programs| programs.0.get(&program));
-        if known.programs.is_some() && found.is_none() && !program.contains('/') {
+        let found = programs.0.get(&program);
+        if found.is_none() && !program.contains('/') {
             return known.app(line).map_or_else(
                 || Wanted::Wrong(t!("run-not-there", program = Text::data(&program))),
                 Wanted::App,
             );
         }
-        let prints = found == Some(&true) && !self.windows.contains(&program);
+        // A command of the system's by its path is the one that its name
+        // starts.
+        let by_path = Path::new(&program).strip_prefix(&self.commands).ok();
+        let by_path = by_path.and_then(Path::to_str).filter(|name| !name.contains('/'));
+        let of_system = match by_path {
+            Some(name) => programs.0.contains_key(name),
+            None => found == Some(&true),
+        };
+        let prints = of_system && !self.windows.contains(by_path.unwrap_or(&program));
         let command = Command { folder: String::new(), words };
         match command.check() {
             Ok(()) => Wanted::Command(command, prints),
@@ -506,6 +550,12 @@ impl Runs {
     pub fn starts(&mut self, token: u32, asked: Asked) {
         (self.asked, self.came) = (asked.number, None);
         self.starting.insert(token, asked);
+    }
+
+    /// Whether the request `token` is of a box that closed since it asked.
+    #[must_use]
+    pub fn is_left(&self, token: u32) -> bool {
+        self.starting.get(&token).is_some_and(|asked| !asked.asker.is_there())
     }
 
     /// The request `token` was answered at `at`, with why it was refused if

@@ -4,6 +4,8 @@
 //! Where the taskbar lies, and what opens beside it, at whatever edge of
 //! the screen the person has it.
 
+use std::cell::Cell;
+
 use dukui::shell::{PanelPlace, ScreenId, edge};
 use dukui::system;
 use settings_file::desktop::Edge;
@@ -14,16 +16,24 @@ use crate::taskbar::measure::Measures;
 /// The room between the taskbar and what stands beside it.
 const ROOM: u32 = 2;
 
+thread_local! {
+    /// Whether the panels read from right to left. DukUI tells that to a
+    /// widget and not to a component, so the taskbar's widget notes it for
+    /// what opens beside the bar, on the same thread.
+    static MIRRORED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The taskbar was laid out from right to left, or not.
+pub(super) fn reads(mirrored: bool) {
+    MIRRORED.set(mirrored);
+}
+
 /// The end of the taskbar that a panel opens over.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Over {
     /// The Super button.
     Orb,
     /// The notification area.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "what tells of the area and the clock opens there")
-    )]
     Area,
 }
 
@@ -71,17 +81,45 @@ pub(super) fn place(
 ) -> PanelPlace {
     let bar = &desk.settings().taskbar;
     let from_bar = ROOM + if bar.hide { covered(desk, screen) } else { 0 };
-    beside(bar.edge, from_bar, over, size, aside)
+    beside((bar.edge, MIRRORED.get()), from_bar, over, size, aside)
 }
 
-/// As [`place`], for a bar at `at` that this is to be `from_bar` from.
-fn beside(at: Edge, from_bar: u32, over: Over, size: (u32, u32), aside: u32) -> PanelPlace {
-    let end = match (at.is_side(), over) {
-        (true, Over::Orb) => Edge::Top,
-        (true, Over::Area) => Edge::Bottom,
-        (false, Over::Orb) => Edge::Left,
-        (false, Over::Area) => Edge::Right,
-    };
+/// The end of a bar at `at` that `over` names, on a screen read from right
+/// to left if `mirrored`: the row of a bar mirrors, and a column does not.
+fn end_of(at: Edge, mirrored: bool, over: Over) -> Edge {
+    match (at.is_side(), over, mirrored) {
+        (true, Over::Orb, _) => Edge::Top,
+        (true, Over::Area, _) => Edge::Bottom,
+        (false, Over::Orb, false) | (false, Over::Area, true) => Edge::Left,
+        (false, Over::Area, false) | (false, Over::Orb, true) => Edge::Right,
+    }
+}
+
+/// How far from the end that `over` names a panel is to stand whose middle
+/// is to be at `middle`, along a bar at `at` that is `long`, and which is
+/// `size` large itself.
+pub(super) fn over_the_point(
+    at: Edge,
+    over: Over,
+    (middle, long): (f64, f64),
+    size: (u32, u32),
+) -> u32 {
+    let half = f64::from(if at.is_side() { size.1 } else { size.0 }) / 2.0;
+    let from_start = matches!(end_of(at, MIRRORED.get(), over), Edge::Left | Edge::Top);
+    let middle = if from_start { middle } else { long - middle };
+    (middle - half).round().max(f64::from(ROOM)) as u32
+}
+
+/// As [`place`], for a bar at `at`, read from right to left if `mirrored`,
+/// that this is to be `from_bar` from.
+fn beside(
+    (at, mirrored): (Edge, bool),
+    from_bar: u32,
+    over: Over,
+    size: (u32, u32),
+    aside: u32,
+) -> PanelPlace {
+    let end = end_of(at, mirrored, over);
     let (mut edges, mut margin) = (0, [0; 4]);
     for (lies, room) in [(at, from_bar), (end, aside)] {
         let (bit, side) = match lies {
@@ -103,19 +141,25 @@ mod tests {
 
     #[test]
     fn what_opens_over_either_end_stands_beside_the_bar_at_every_edge() {
-        let stands = |at, over| {
-            let PanelPlace { edges, margin, .. } = beside(at, 2, over, (300, 200), 8);
+        let stands = |at, mirrored, over| {
+            let PanelPlace { edges, margin, .. } = beside((at, mirrored), 2, over, (300, 200), 8);
             (edges, margin)
         };
         use Edge::{Bottom, Left, Right, Top};
         use edge::{BOTTOM, LEFT, RIGHT, TOP};
-        assert_eq!(stands(Bottom, Over::Orb), (BOTTOM | LEFT, [0, 0, 2, 8]));
-        assert_eq!(stands(Bottom, Over::Area), (BOTTOM | RIGHT, [0, 8, 2, 0]));
-        assert_eq!(stands(Top, Over::Orb), (TOP | LEFT, [2, 0, 0, 8]));
-        assert_eq!(stands(Top, Over::Area), (TOP | RIGHT, [2, 8, 0, 0]));
-        assert_eq!(stands(Left, Over::Orb), (LEFT | TOP, [8, 0, 0, 2]));
-        assert_eq!(stands(Left, Over::Area), (LEFT | BOTTOM, [0, 0, 8, 2]));
-        assert_eq!(stands(Right, Over::Orb), (RIGHT | TOP, [8, 2, 0, 0]));
-        assert_eq!(stands(Right, Over::Area), (RIGHT | BOTTOM, [0, 2, 8, 0]));
+        assert_eq!(stands(Bottom, false, Over::Orb), (BOTTOM | LEFT, [0, 0, 2, 8]));
+        assert_eq!(stands(Bottom, false, Over::Area), (BOTTOM | RIGHT, [0, 8, 2, 0]));
+        assert_eq!(stands(Top, false, Over::Orb), (TOP | LEFT, [2, 0, 0, 8]));
+        assert_eq!(stands(Top, false, Over::Area), (TOP | RIGHT, [2, 8, 0, 0]));
+        assert_eq!(stands(Left, false, Over::Orb), (LEFT | TOP, [8, 0, 0, 2]));
+        assert_eq!(stands(Left, false, Over::Area), (LEFT | BOTTOM, [0, 0, 8, 2]));
+        assert_eq!(stands(Right, false, Over::Orb), (RIGHT | TOP, [8, 2, 0, 0]));
+        assert_eq!(stands(Right, false, Over::Area), (RIGHT | BOTTOM, [0, 2, 8, 0]));
+        // A row mirrors, and a column lies where it does in every language.
+        assert_eq!(stands(Bottom, true, Over::Orb), (BOTTOM | RIGHT, [0, 8, 2, 0]));
+        assert_eq!(stands(Bottom, true, Over::Area), (BOTTOM | LEFT, [0, 0, 2, 8]));
+        assert_eq!(stands(Top, true, Over::Orb), (TOP | RIGHT, [2, 8, 0, 0]));
+        assert_eq!(stands(Left, true, Over::Orb), (LEFT | TOP, [8, 0, 0, 2]));
+        assert_eq!(stands(Right, true, Over::Area), (RIGHT | BOTTOM, [0, 2, 8, 0]));
     }
 }

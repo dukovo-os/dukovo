@@ -16,6 +16,7 @@ use std::process::{Child, Command, Stdio};
 
 use dukui::prelude::Secret;
 use dukui::{Text, t};
+use settings_file::desktop::AreaIcon;
 
 /// The most bytes of a program's answer that are read. The longest is the
 /// list of the installed apps, with half a kilobyte for each.
@@ -26,6 +27,14 @@ const WHY_MOST: usize = 300;
 
 /// What elevate(8) ends with when the person closes its prompt.
 const CLOSED: &str = "no password was typed";
+
+/// The most network cards, sound outputs and power supplies that are looked
+/// through: more than any machine has.
+const DEVICES_MOST: usize = 64;
+
+/// The most bytes of a file of a network card that are read: each is a word
+/// or a number.
+const WORD_MOST: u64 = 256;
 
 /// Where the programs and the kernel's files of the computer are.
 #[derive(Clone, Debug)]
@@ -40,10 +49,18 @@ pub struct Computer {
     pub timedatectl: PathBuf,
     /// hardware(8).
     pub hardware: PathBuf,
+    /// brightness(1).
+    pub brightness: PathBuf,
+    /// The kernel's folder of the backlights.
+    pub backlight: PathBuf,
     /// The kernel's folder of the power supplies.
     pub power_supply: PathBuf,
     /// The kernel's list of the input devices.
     pub inputs: PathBuf,
+    /// The kernel's folder of the network cards.
+    pub cards: PathBuf,
+    /// The folder of the sound outputs.
+    pub outputs: PathBuf,
     /// The time zone database.
     pub zoneinfo: PathBuf,
     /// The link to the computer's time zone.
@@ -64,8 +81,12 @@ impl Computer {
             session: "/system/commands/session".into(),
             timedatectl: "/system/commands/timedatectl".into(),
             hardware: "/system/commands/hardware".into(),
+            brightness: "/system/commands/brightness".into(),
+            backlight: "/kernel/class/backlight".into(),
             power_supply: "/kernel/class/power_supply".into(),
             inputs: "/kernel/class/input/state".into(),
+            cards: "/kernel/class/net".into(),
+            outputs: "/devices/audio".into(),
             zoneinfo: "/system/resources/zoneinfo".into(),
             localtime: "/system/settings/localtime".into(),
             reader_settings: "/system/state/reader/reader.toml".into(),
@@ -83,14 +104,67 @@ impl Computer {
             session: at("session"),
             timedatectl: at("timedatectl"),
             hardware: at("hardware"),
+            brightness: at("brightness"),
+            backlight: at("backlight"),
             power_supply: at("power_supply"),
             inputs: at("inputs"),
+            cards: at("cards"),
+            outputs: at("outputs"),
             zoneinfo: at("zoneinfo"),
             localtime: at("localtime"),
             reader_settings: at("reader.toml"),
             wallpapers: at("wallpapers"),
         }
     }
+}
+
+impl Computer {
+    /// The icons that the notification area has on this machine, in the
+    /// order it shows them: those of what desktopd(8) finds in these files.
+    #[must_use]
+    pub fn area_icons(&self) -> Vec<AreaIcon> {
+        let there = |icon: &AreaIcon| match icon {
+            AreaIcon::Network => has_cable_card(&self.cards),
+            AreaIcon::Volume => has_output(&self.outputs),
+            AreaIcon::Battery => has_battery(&self.power_supply),
+        };
+        AreaIcon::WORDS.iter().map(|(_, icon)| *icon).filter(there).collect()
+    }
+}
+
+/// Whether one of the network cards in `folder` takes a cable.
+fn has_cable_card(folder: &Path) -> bool {
+    let cable = |card: &Path| {
+        let says = |name: &str| {
+            let mut said = String::new();
+            let file = std::fs::File::open(card.join(name));
+            let read = file.and_then(|file| file.take(WORD_MOST).read_to_string(&mut said));
+            read.map_or_else(|_| String::new(), |_| said.trim().to_owned())
+        };
+        // 772 is the loopback, and a tunnel is no cable.
+        says("type") != "772"
+            && !says("link").starts_with("tunnel")
+            && says("ifindex").parse::<u32>().is_ok()
+    };
+    let cards = std::fs::read_dir(folder).into_iter().flatten().flatten();
+    cards.take(DEVICES_MOST).any(|card| cable(&card.path()))
+}
+
+/// Whether the machine may have a sound output. `default` leads to one of
+/// the others, and a folder that cannot be listed says nothing.
+fn has_output(folder: &Path) -> bool {
+    let Ok(outputs) = std::fs::read_dir(folder) else { return true };
+    outputs.take(DEVICES_MOST).flatten().any(|output| output.file_name() != "default")
+}
+
+/// Whether one of the supplies in `folder` is a battery that is there.
+pub fn has_battery(folder: &Path) -> bool {
+    let is = |supply: &Path| {
+        let says = |name: &str| std::fs::read_to_string(supply.join(name)).unwrap_or_default();
+        says("type").trim() == "Battery" && says("present").trim() != "0"
+    };
+    let supplies = std::fs::read_dir(folder).into_iter().flatten().flatten();
+    supplies.take(DEVICES_MOST).any(|supply| is(&supply.path()))
 }
 
 /// What came of a change that asked an administrator.

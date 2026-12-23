@@ -3870,6 +3870,7 @@ name = "launchers"
 version = "1.0.0-alpha.1"
 dependencies = [
  "manifest",
+ "rustix",
  "serde_json",
  "settings-file",
  "sysapi",
@@ -6445,6 +6446,7 @@ dependencies = [
 name = "settings-file"
 version = "1.0.0-alpha.1"
 dependencies = [
+ "desktop-keys",
  "libc",
  "serde_json",
  "sysapi",
@@ -7152,6 +7154,7 @@ dependencies = [
  "rustls-webpki",
  "serde",
  "serde_json",
+ "settings-file",
  "slots",
  "smoltcp",
  "socket2",

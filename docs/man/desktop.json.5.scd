@@ -38,6 +38,7 @@ Each is one JSON object, which has no comments:
     "date": true,
     "seconds": false,
     "battery_percent": false,
+    "hidden_icons": [],
     "pinned": ["terminal", "settings"]
   },
   "main_screen": "DEL U2720Q",
@@ -126,6 +127,13 @@ monitor's maker and model, or by its name.
 *taskbar.battery_percent*
 	Whether what the battery holds is written beside its mark. *false* as
 	built.
+
+*taskbar.hidden_icons*
+	The icons of the notification area that do not show on the bar: a list
+	of the words *"network"*, *"volume"* and *"battery"*. They stand behind
+	an arrow at the inner end of the area, and a press on it shows them. A
+	word that is none of these is passed over, and stays in the file, 32
+	words at the most. The clock cannot be hidden. *[]* as built.
 
 *main_screen*
 	The screen whose taskbar has the network, volume and battery, and on
@@ -266,7 +274,7 @@ its program ends, whatever is here.
 	*"remove"* and *"close"*.
 
 	*"taskbar"*, the menu of an empty part of it: *"desktop"*, *"locked"*,
-	*"hide"* and *"settings"*.
+	*"hide"*, *"icons"* (*Choose which icons show...*) and *"settings"*.
 
 # KEYS THE SYSTEM FIXES
 
@@ -284,10 +292,15 @@ what the person does in the menus and by dragging: the pins, what the Super
 menu shows and the order of its places, the lines taken out of the menus,
 and the taskbar's edge, size, lock, hiding and clock.
 
-A program that changes a key writes the whole file beside the old one, which
-the new one then replaces, under a lock on _.desktop.json.lock_ in the same
-folder, as *windowd.json*(5) is changed. Everything but the key stays as it
-was written, a key that no program of this version knows among it.
+A program that changes a key writes the whole file in the folder
+_.desktop.json.new_ beside the old one, which the new one then replaces,
+under a lock on _.desktop.json.lock_ in the same folder, as
+*windowd.json*(5) is changed. Everything but the key stays as it was
+written, a key that no program of this version knows among it.
+
+An app in a sandbox does not write the person's file, with the permission
+*files.home* either: it reads the one that was there when the app started
+(ADR 1214).
 
 # MISTAKES
 

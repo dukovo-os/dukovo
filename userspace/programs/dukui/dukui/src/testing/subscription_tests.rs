@@ -247,6 +247,7 @@ impl Model for Agenda {
             SystemEvent::Network => format!("network {:?}", system::network().connectivity()),
             SystemEvent::Sleep => "sleep".to_owned(),
             SystemEvent::Wake => format!("wake at {}", cx.now()),
+            SystemEvent::Returned => "returned".to_owned(),
         });
     }
 }
@@ -311,6 +312,19 @@ fn a_change_of_zone_tells_of_the_clock_and_of_the_day_only_if_it_changed() {
     app.expect(Role::Label, "Heard clock");
     app.set_time_zone(zone("Asia/Tokyo"));
     app.expect(Role::Label, "Heard clock, clock, day 2026-12-23");
+}
+
+#[test]
+fn coming_back_to_the_app_is_heard_and_the_first_keyboard_is_not() {
+    let mut app = agenda("2026-12-22T18:00:00Z");
+    for focused in [true, true, false] {
+        app.window(0).set_focused(focused);
+        app.settle();
+    }
+    app.expect(Role::Label, "Heard ");
+    app.window(0).set_focused(true);
+    app.settle();
+    app.expect(Role::Label, "Heard returned");
 }
 
 #[test]

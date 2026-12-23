@@ -33,4 +33,6 @@ pub mod shortcut;
 mod table;
 
 pub use keys::{Key, Keys, Special};
-pub use table::{Change, Does, Group, Held, Mistake, Row, TABLE, Table, Why, row};
+pub use table::{
+    Change, Does, For, Group, Held, Mistake, Row, TABLE, Table, Why, is_desktops, row,
+};

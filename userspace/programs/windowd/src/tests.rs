@@ -22,6 +22,7 @@ mod dukui;
 mod dukui_panels;
 mod feedback;
 mod full;
+mod given;
 mod glass;
 mod held;
 mod hinted;

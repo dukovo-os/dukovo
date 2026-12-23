@@ -117,7 +117,12 @@ pub(super) fn not_found() -> Status {
 pub(super) fn judge(home: &Path) -> Judge {
     let home = home.to_str().unwrap();
     Judge {
-        table: table::table(&Home { uid: 1000, path: home, names: &[] }),
+        table: table::table(&Home {
+            uid: 1000,
+            path: home,
+            names: &[],
+            guarded: &Guarded::NONE,
+        }),
         given: Given::default(),
         asks: Vec::new(),
         home: home.into(),

@@ -27,6 +27,7 @@
 //! first: the plan's order is the order of `sandbox.rs`'s attaches.
 
 use super::etc::{DUKOVO_ZONEINFO, ZONEINFO};
+use crate::bundles::guarded::Guarded;
 
 /// The devices every program has, with whether it may write them: a
 /// write to `full` finds no room (ENOSPC), as on Linux.
@@ -101,6 +102,10 @@ pub struct Attach {
     /// Whether it goes under the view's own folder there, for what is
     /// attached in it after to show on top.
     pub under: bool,
+    /// Whether no copy of the view that the program makes lets go of it
+    /// (ADR 0639): what is there to keep something else from being seen or
+    /// changed.
+    pub locked: bool,
 }
 
 /// A symbolic link of the view.
@@ -212,6 +217,10 @@ pub struct Inputs<'a> {
     pub allow: &'a [String],
     pub allow_write: &'a [String],
     pub asked: &'a [String],
+    /// What of the home a bundle's program reads and does not change, though
+    /// it has the folder it is in (ADR 1214); none for a program that the
+    /// person runs themselves, or that has their access.
+    pub guarded: &'a Guarded,
     /// `--home`: all of the person's files, in place of the data folder
     /// and the folder it was started in.
     pub whole_home: bool,
@@ -231,7 +240,7 @@ pub struct View {
 
 impl View {
     fn attach(&mut self, at: &str, source: Source, write: bool) {
-        self.attaches.push(Attach { at: at.into(), source, write, under: false });
+        self.attaches.push(Attach { at: at.into(), source, write, under: false, locked: false });
     }
 
     fn link(&mut self, at: &str, target: &str) {
@@ -504,13 +513,30 @@ fn folders(inputs: &Inputs<'_>, view: &mut View) -> Result<(), String> {
         }
     }
     for folder in kept {
-        view.mount(&folder.path, "dukovo", folder.write);
+        let shown = if folder.write { inputs.guarded.within(&folder.path) } else { Vec::new() };
+        // One that is such a place itself is read alone, whole.
+        let whole = shown.first().is_some_and(|first| first.at == folder.path);
+        let write = folder.write && !whole;
+        view.mount(&folder.path, "dukovo", write);
         let source =
             if folder.bundle { Source::Bundle } else { Source::Person(folder.path.clone()) };
-        view.attach(&folder.path, source, folder.write);
+        view.attach(&folder.path, source, write);
         if let Some(last) = view.attaches.last_mut() {
+            last.locked = !shown.is_empty();
             let mut on_top = inputs.handed.iter().map(|(at, _)| at.as_str()).chain(apart);
-            last.under = on_top.any(|at| within(at, &folder.path));
+            last.under = (last.locked && !whole) || on_top.any(|at| within(at, &folder.path));
+        }
+        for place in shown.into_iter().filter(|_| !whole) {
+            if !place.way {
+                view.mount(&place.at, "dukovo", false);
+            }
+            view.attaches.push(Attach {
+                at: place.at,
+                source: Source::Person(place.from),
+                write: place.way,
+                under: place.way,
+                locked: true,
+            });
         }
     }
     if let Some(bundle) = apart {
@@ -625,10 +651,12 @@ mod tests {
         allow: Vec<String>,
         allow_write: Vec<String>,
         asked: Vec<String>,
+        guarded: Guarded,
         whole_home: bool,
         devices: Vec<String>,
         etc: Vec<String>,
         commands: Vec<String>,
+        home: String,
         data: String,
         handed: Vec<(String, bool)>,
     }
@@ -650,10 +678,12 @@ mod tests {
             allow: Vec::new(),
             allow_write: Vec::new(),
             asked: Vec::new(),
+            guarded: Guarded::NONE,
             whole_home: false,
             devices: strings(&["null", "zero", "random", "urandom", "tty", "ptmx", "pts"]),
             etc: ETC_FILES.iter().map(|name| (*name).to_string()).collect(),
             commands: Vec::new(),
+            home: "/users/alice".into(),
             data: "/users/alice/app-data/linux/hello".into(),
             handed: Vec::new(),
         }
@@ -667,7 +697,7 @@ mod tests {
                 started_in: self.started_in.as_deref(),
                 bundle: self.bundle.as_deref(),
                 bundle_apart: self.bundle_apart,
-                home: "/users/alice",
+                home: &self.home,
                 data: &self.data,
                 handed: &self.handed,
                 private: "/tmp/.linux-7",
@@ -683,6 +713,7 @@ mod tests {
                 allow: &self.allow,
                 allow_write: &self.allow_write,
                 asked: &self.asked,
+                guarded: &self.guarded,
                 whole_home: self.whole_home,
             })
         }
@@ -1012,6 +1043,54 @@ mod tests {
         let view = facts.plan().unwrap();
         assert_eq!(what(&view, "/volumes/stick"), person("/volumes/stick", true));
         assert_eq!(view.working, "/volumes/stick");
+    }
+
+    #[test]
+    fn a_home_given_whole_has_what_the_desktop_goes_by_on_top_to_read_alone() {
+        let folder = std::env::temp_dir().join(format!("linux-view-{}", std::process::id()));
+        std::fs::create_dir_all(folder.join(".config")).unwrap();
+        std::fs::write(folder.join(".config/desktop.json"), "{}").unwrap();
+        let folder = folder.canonicalize().unwrap();
+        let home = folder.to_str().unwrap().to_string();
+        let mut facts = Run { home: home.clone(), whole_home: true, started_in: None, ..run() };
+        let alone = facts.plan().unwrap();
+        facts.guarded = Guarded::of(&home);
+        let view = facts.plan().unwrap();
+        std::fs::remove_dir_all(&folder).unwrap();
+
+        let of = |view: &View, name: &str| {
+            let place = format!("{home}{name}");
+            let found = view.attaches.iter().position(|attach| attach.at == place)?;
+            let Attach { source, write, under, locked, .. } = &view.attaches[found];
+            Some((found, source.clone(), (*write, *under, *locked)))
+        };
+        let given = |path: String| Source::Person(path);
+        // The home and the folder on the way go under what is on top of them,
+        // and nothing that the program makes of the view lets go of it.
+        let on_the_way = (true, true, true);
+        let read_alone = (false, false, true);
+        let (first, source, how) = of(&view, "").unwrap();
+        assert_eq!((source, how), (given(home.clone()), on_the_way));
+        let (second, source, how) = of(&view, "/.config").unwrap();
+        assert_eq!((source, how), (given(format!("{home}/.config")), on_the_way));
+        let (third, source, how) = of(&view, "/.config/desktop.json").unwrap();
+        assert_eq!((source, how), (given(format!("{home}/.config/desktop.json")), read_alone));
+        assert!(first < second && second < third);
+        // One that is not there is held as well.
+        let (_, source, how) = of(&view, "/.config/windowd.json").unwrap();
+        assert_eq!((source, how), (given("/devices/null".into()), read_alone));
+        // The program finds it in /proc/mounts.
+        let mounted = |name: &str| {
+            let place = format!("{home}{name}");
+            view.mounts.iter().find(|mount| mount.at == place).map(|mount| mount.write)
+        };
+        assert_eq!(mounted(""), Some(true));
+        assert_eq!(mounted("/.config/desktop.json"), Some(false));
+
+        // A program that has the person's access is held to none of it.
+        let (_, source, how) = of(&alone, "").unwrap();
+        assert_eq!((source, how), (given(home.clone()), (true, false, false)));
+        assert_eq!(of(&alone, "/.config/desktop.json"), None);
     }
 
     /// A bundle's program in its sandbox, with its data and the data of

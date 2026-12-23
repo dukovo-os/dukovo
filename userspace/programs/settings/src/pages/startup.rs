@@ -44,7 +44,7 @@ fn rows() -> Vec<Row> {
 }
 
 /// The person chose these apps, which putting the page back leaves.
-fn stays(key: Key, value: &Value) -> Option<Value> {
+fn stays(key: Key, _built: &Value, value: &Value) -> Option<Value> {
     (key == STARTUP || key == OFF).then(|| value.clone())
 }
 
@@ -121,6 +121,17 @@ fn ids(store: &Store, key: Key) -> Vec<String> {
     serde_json::from_value(store.value(key)).unwrap_or_default()
 }
 
+/// The icon of the set that stands for the launcher `id`, one of the
+/// person's own if `own`.
+pub(super) fn icon(id: &str, own: bool) -> &'static str {
+    match id {
+        "settings" => "preferences-system",
+        "help" => "help-browser",
+        _ if own || id == "terminal" => "utilities-terminal",
+        _ => "application-x-executable",
+    }
+}
+
 /// The time `ms` as the page says it.
 fn took(ms: u64) -> Text {
     let seconds = format!("{}.{}", ms / 1000, ms % 1000 / 100);
@@ -135,12 +146,7 @@ impl List {
     fn row(store: &Store, apps: &[App], id: &str, off: bool) -> Element<ListCommand> {
         let app = apps.iter().find(|app| app.id == id);
         let name = app.map_or(id, |app| &app.name);
-        let icon = match id {
-            "settings" => "preferences-system",
-            "help" => "help-browser",
-            _ if app.is_some_and(|app| app.own) || id == "terminal" => "utilities-terminal",
-            _ => "application-x-executable",
-        };
+        let picture = icon(id, app.is_some_and(|app| app.own));
         let its = id.to_owned();
         let tick = toggle(!off, move |on| ListCommand::Starts(its.clone(), on))
             .switch()
@@ -148,7 +154,7 @@ impl List {
         let time = store.took(id).filter(|_| !off).map(|ms| text(took(ms)).caption());
         let row = row![
             tick,
-            decorative(icon).width(Length::Fixed(22.0)).height(Length::Fixed(22.0)),
+            decorative(picture).width(Length::Fixed(22.0)).height(Length::Fixed(22.0)),
             text(Text::data(name)).single_line().width(Length::Fill),
             time,
             button(ListCommand::Remove(id.to_owned()))

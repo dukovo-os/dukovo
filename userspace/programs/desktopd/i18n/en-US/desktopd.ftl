@@ -27,6 +27,8 @@ a-program = Program
 lock-taskbar = Lock the taskbar
 hide-taskbar = Hide it until I need it
 taskbar-settings = Taskbar settings
+choose-icons = Choose which icons show...
+hidden-icons = Hidden icons
 settings = Settings
 super-menu-settings = Super menu settings
 
@@ -160,6 +162,8 @@ add-to-menu = Add to Super menu
 added = Added.
 change-it = Change it
 run-not-there = There is no program called { $program }.
+run-not-elevated = { $app } cannot run as administrator.
+run-own-window = { $app } opens its own window, and does not run in a terminal.
 run-open = A { $quote } is not closed.
 run-shell = This box starts one program, and gives it the words behind its name. For |, >, $ and the like, open a terminal.
 

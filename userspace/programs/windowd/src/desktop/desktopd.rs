@@ -99,7 +99,7 @@ where
         let own = self.shell.desktopd.take_own_key(now_ns);
         // A screen that was locked or left meanwhile shows no list.
         if let Some(ask) = own.filter(|_| !self.locked && self.screens.front()) {
-            self.ask(ask, self.shell.pointer_at());
+            self.ask(ask, self.shell.pointer_at(), None);
         }
         let framed = self.screens.due(now_ns).is_some_and(|due| due <= now_ns)
             && self.shell.desktopd.windows.framed();

@@ -20,6 +20,10 @@
 //!   windowd.json for a program that shows them, and [`region`] how a
 //!   person writes the time and the date, by their country until they
 //!   choose.
+//! - [`keys`] is the one reader of what a person set of the desktop's
+//!   keys, for the window server and for whatever shows a key.
+//! - [`screens`] is where windowd.json's `screens` and `layouts` put the
+//!   screens on the desktop.
 //!
 //! The crate prints nothing: what goes wrong is returned in words for the
 //! person, with the file's name, and the program says it (`log windowd`
@@ -30,12 +34,14 @@
 pub mod desktop;
 mod edit;
 mod file;
+pub mod keys;
 mod reading;
 pub mod region;
+pub mod screens;
 mod watched;
 pub mod windows;
 
 pub use edit::{with, without};
-pub use file::{Change, FILE_MOST, bytes_within, change, read, read_within, replace};
+pub use file::{Change, FILE_MOST, bytes_within, change, read, read_within, replace, written_in};
 pub use reading::{Reading, object_of};
 pub use watched::Watched;

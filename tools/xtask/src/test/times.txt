@@ -129,6 +129,7 @@ crash-log-bios 37
 crash-log-uefi 37
 crontab 480
 desktop-apps 76
+desktop-files 110
 desktop-games 88
 desktop-more-games 100
 desktop-reader 69

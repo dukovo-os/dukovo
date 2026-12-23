@@ -15,6 +15,7 @@ mod apps;
 mod area;
 mod grip;
 mod outline;
+mod tray;
 
 use std::collections::HashSet;
 
@@ -31,13 +32,14 @@ use self::grip::{Grip, Pull, grip};
 use super::super_menu::{self, At};
 use super::{Dragged, acts, copies, lay, lines, notice, own_picture};
 use crate::desk::{Desk, DeskCommand, Said};
-use crate::look::{Face, Ground, Under, ground, plate};
+use crate::look::{Face, Ground, Place, Under, ground, plate};
 use crate::menus::{self, Action, Line};
 use crate::pictures::Own;
 use crate::preferences::Bar;
 use crate::taskbar::ink::Cover;
 use crate::taskbar::measure::{Measures, nearest};
 use crate::taskbar::{From, Key, Press, Who};
+use crate::wallpaper::behind::Behind;
 
 /// How wide the strip at the end is.
 const STRIP: f64 = 8.0;
@@ -65,6 +67,8 @@ pub(super) enum TaskbarCommand {
     ListedWindow(u64, Text),
     /// The button of the apps that have no room was pressed.
     More,
+    /// The arrow of the notification area was.
+    Hidden,
     /// An app's button was dropped on the place of another, or past them.
     Drop(Option<Dragged>, usize),
     /// The bar itself is dragged.
@@ -92,6 +96,7 @@ impl Commands for TaskbarCommand {
             TaskbarCommand::Listed(..) => "taskbar.listed",
             TaskbarCommand::ListedWindow(..) => "taskbar.listed-window",
             TaskbarCommand::More => "taskbar.more",
+            TaskbarCommand::Hidden => "taskbar.hidden",
             TaskbarCommand::Drop(..) => "taskbar.drop",
             TaskbarCommand::Pull(_) => "taskbar.pull",
             TaskbarCommand::Rested => "taskbar.rested",
@@ -128,6 +133,8 @@ enum Part {
     /// The app's button at this place.
     App(usize),
     More,
+    /// The arrow that the hidden icons stand behind.
+    Hidden,
     Area,
 }
 
@@ -156,6 +163,8 @@ pub(super) struct Taskbar {
     /// that at the time `rests`.
     reserve: u32,
     rests: Option<DateTime>,
+    /// Where the arrow of the notification area is drawn.
+    arrow: Place,
     /// The apps whose icons were asked for as large as a large bar shows
     /// them.
     enlarged: HashSet<String>,
@@ -174,6 +183,7 @@ pub(super) fn on(screen: ScreenId) -> Window<Taskbar> {
         lies: (measures.edge, measures.thick()),
         reserve: 0,
         rests: None,
+        arrow: Place::default(),
         enlarged: HashSet::new(),
     };
     let bar = Taskbar { reserve: bar.wants(), ..bar };
@@ -201,7 +211,7 @@ fn fixed(length: f64) -> Length {
 }
 
 /// `width` points of room beside what comes next.
-fn gap(width: f64) -> Element<TaskbarCommand> {
+fn gap<C>(width: f64) -> Element<C> {
     spacer().width(fixed(width))
 }
 
@@ -249,12 +259,14 @@ impl Taskbar {
         let measures = self.measures();
         let transparency = desk.settings().taskbar.transparency;
         let reach = if Cover::of(transparency).blur > 0 { BLUR_REACH } else { 0 };
-        Under {
-            behind: desk.behind(self.screen, measures.edge, measures.thick() + reach),
-            transparency,
-            light: desk.light(),
-            plate: [0.0; 4],
-        }
+        // A bar that hides lies over the windows while it shows, and is
+        // blurred over them as it is over the wallpaper.
+        let behind = if desk.settings().taskbar.hide {
+            Behind::ANYTHING
+        } else {
+            desk.behind(self.screen, measures.edge, measures.thick() + reach)
+        };
+        Under { behind, transparency, light: desk.light(), plate: [0.0; 4] }
     }
 
     /// How the window server shows it.
@@ -379,6 +391,27 @@ impl Taskbar {
         match open {
             Some(open) if open.screen == self.screen => cx.close_window_id(open.window),
             _ => super_menu::open(&At::Top, self.screen, &self.desk, cx),
+        }
+    }
+
+    /// Opens the panel of the hidden icons over its arrow, or closes it.
+    fn open_or_close_hidden(&mut self, cx: &mut Cx<Taskbar>) {
+        let (open, just_closed) = {
+            let desk = self.desk.get();
+            (desk.tray(), desk.tray_just_closed(cx.now()))
+        };
+        match open {
+            _ if just_closed => {}
+            Some(open) if open.screen == self.screen => {
+                cx.close_window_id(open.window);
+                cx.send(&self.desk, DeskCommand::Tray(Err(open.number)));
+            }
+            open => {
+                if let Some(open) = open {
+                    cx.close_window_id(open.window);
+                }
+                tray::open(self.arrow.get(), self.screen, &self.desk, cx);
+            }
         }
     }
 
@@ -535,6 +568,7 @@ impl Component for Taskbar {
                 self.press_window(window, cx);
             }
             TaskbarCommand::More => cx.show_menu(Part::More),
+            TaskbarCommand::Hidden => self.open_or_close_hidden(cx),
             TaskbarCommand::Drop(moved, place) => {
                 if let Some(moved) = moved {
                     let key = Key { who: Who::Launcher(moved.launcher), elevated: moved.elevated };

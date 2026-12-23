@@ -484,7 +484,7 @@ defines these:
 :  Use these folders of /shared (*folders*)
 :  on first use
 |  *files.home*
-:  Use all of your files
+:  Use all of your files, and can change what starts with your terminal
 :  with a warning
 |  *files.app-data*
 :  Read these other apps' private data (*apps*)

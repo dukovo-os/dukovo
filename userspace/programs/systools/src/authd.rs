@@ -244,6 +244,8 @@ struct Client {
     prompter: Option<Prompter>,
     /// Its request, while the password for it is asked on a console.
     asked: Option<Asked>,
+    /// The command it had started, until it is known whether it does.
+    starting: Option<screens::Starting>,
     /// The help session it started, while it runs: its connection stays
     /// open for the session's events (ADR 0540).
     help: Option<String>,
@@ -1057,7 +1059,7 @@ impl Authd {
                 Request::ScreenRun { number, terminal, administrator, folder, words, .. } => {
                     let command = Command { folder: folder.clone(), words: words.clone() };
                     let how = (*terminal, *administrator);
-                    (self.screen_run(&files, *number, &command, how, peer), now)
+                    (self.screen_run(i, &files, *number, &command, how, peer, now), now)
                 }
                 Request::ScreenAiService { number } => {
                     (self.screen_ai_service(i, &files, *number, peer), now)
@@ -1266,6 +1268,11 @@ impl Authd {
             return;
         }
         request.wipe();
+        // A command that starts: its asker is answered once it has.
+        if let Some(starting) = &self.clients[i].starting {
+            self.clients[i].deadline = starting.until() + REQUEST_TIME;
+            return;
+        }
         self.clients[i].answer(&answer, at, now);
     }
 
@@ -4188,6 +4195,7 @@ impl Client {
             relay: None,
             prompter: None,
             asked: None,
+            starting: None,
             help: None,
             answer_fds: Vec::new(),
             screen_events: false,
@@ -4197,12 +4205,17 @@ impl Client {
 
     /// Whether it counts as one of its program's requests at once. One
     /// that waits for the end of what it started does not: timerd keeps
-    /// one open for each job that runs. Nor do the connections a
+    /// one open for each job that runs. One that waits for a command to
+    /// start does not either, as sessiond asks for an unlock meanwhile, and
+    /// [`screens::Starting`] has a bound of its own. Nor do the connections a
     /// program keeps open to be told things, of which it has one of
     /// each: consoled's and sessiond's `prompts`, and sessiond's
     /// `screen-events`.
     fn is_one_at_once(&self) -> bool {
-        self.session.is_none() && self.prompter.is_none() && !self.screen_events
+        self.session.is_none()
+            && self.starting.is_none()
+            && self.prompter.is_none()
+            && !self.screen_events
     }
 
     /// Has it get `line` after what it is to get already, as soon as it
@@ -4284,6 +4297,7 @@ impl Authd {
                 }
             }
             let now = Instant::now();
+            self.look_at_starts(now);
             for client in &mut self.clients {
                 client.send(now);
             }
@@ -4329,6 +4343,11 @@ impl Authd {
                 let fd = self.clients[i].relay.as_ref().map(|(fd, _)| fd.as_fd());
                 fds.push(PollFd::optional(fd, libc::POLLIN));
             }
+            // Then the pipes of the commands that start, which the loop looks
+            // at as it comes round.
+            for starting in self.clients.iter().filter_map(|c| c.starting.as_ref()) {
+                fds.push(PollFd::new(starting.said(), libc::POLLIN));
+            }
             let next = self
                 .clients
                 .iter()
@@ -4338,6 +4357,7 @@ impl Authd {
                         c.waiting.as_ref().map(|w| w.1),
                         c.answer.as_ref().map(|a| a.1),
                         c.asked.as_ref().map(|a| a.until),
+                        c.starting.as_ref().map(screens::Starting::until),
                     ]
                 })
                 .flatten()

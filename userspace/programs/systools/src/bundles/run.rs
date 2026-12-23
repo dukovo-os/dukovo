@@ -24,7 +24,9 @@
 //! the app's folder name, which bundled gives it (ADR 0930). The data
 //! folder itself comes from bundled, open, as no program of the person's
 //! finds the way to it (`bundles::app_data`, ADR 1099): so all of their
-//! files (`files.home`) show an app no other's data. It
+//! files (`files.home`) show an app no other's data. What of the home the
+//! desktop runs or goes by, an app that has it reads and does not change
+//! (`bundles::guarded`, ADR 1214). It
 //! runs with the network only as its manifest asks, a clean environment,
 //! and the terminal as descriptors 0 to 2. One that was given `display` also
 //! finds the desktop it was started in, through a socket of its own
@@ -69,6 +71,7 @@ use super::desktop;
 use super::developed::opened;
 use super::folder::{Dir, fd_stat};
 use super::grants::{self, Grant, Step, YOUR_ACCESS};
+use super::guarded::{self, Guarded};
 use super::names;
 use super::protocol::{AddOn, Answer, FOLDERS_MAX, Find, Found, Lines, Request};
 use super::registry::Place;
@@ -1406,11 +1409,14 @@ fn start_chosen(
     let user = bundled::account(uid).map_err(fail)?;
     let home = user.home.trim_end_matches('/');
     // Each folder of theirs it is given, there to attach, and theirs.
-    if !given.home {
+    if given.home {
+        guarded::make_folders(home);
+    } else {
         for (folder, _) in &given.folders {
             own_folder(&format!("{home}/{folder}"), uid).map_err(fail)?;
         }
     }
+    let laid = guarded::laid(&given, home, &Guarded::of(home));
     let serial = if given.serial { serial_ports() } else { Vec::new() };
     let version = &sealed.manifest.version.0;
     let folders = by.folders(Wanted { found, version, given: &given, home }).map_err(fail)?;
@@ -1453,6 +1459,7 @@ fn start_chosen(
         env: &env,
         given: &given,
         home,
+        laid: &laid,
         data: &folders,
         tmp: &tmp,
         serial: &serial,
@@ -1587,6 +1594,9 @@ pub struct Plan<'a> {
     pub given: &'a Given,
     /// The person's home.
     pub home: &'a str,
+    /// The folders of theirs that it is given, with what goes on top of
+    /// each to read alone.
+    pub laid: &'a [guarded::Laid],
     /// Its data folder, which it may change, and those of the other apps
     /// it reads (`files.app-data`).
     pub data: &'a Folders,
@@ -1634,7 +1644,7 @@ pub(crate) mod sandbox {
     use radix_abi::directory::{self, OpenFlags};
     use radix_abi::{Status, jit, network, process, startup};
 
-    use super::{ALWAYS, DISCOVERY, Given, NETWORK, Plan, SHARED, VOLUMES, stopped_line, tree};
+    use super::{ALWAYS, DISCOVERY, Given, NETWORK, Plan, stopped_line, tree};
     use crate::bundles::advice::{self, Following};
     use crate::bundles::protocol::Answer;
     use crate::bundles::{desktop, keyring};
@@ -1825,16 +1835,27 @@ pub(crate) mod sandbox {
         links
     }
 
-    /// Puts the folder at `path` of the root under the view's folder there,
-    /// to read and change: what is attached in it after shows on top.
-    fn put_under(s: &Slots, path: &str) -> Result<(), String> {
-        let at = path.trim_start_matches('/').as_bytes();
-        let flags = OpenFlags(OpenFlags::DIRECTORY.bits() | OpenFlags::NO_FOLLOW.bits());
-        directory::open(&SYS, s.base, at, flags, GIVEN, s.scratch, 0)
-            .map_err(failed(format!("opening {path}")))?;
-        let attached = directory::attach_under(&SYS, s.view, at, s.scratch, false);
+    /// Attaches what is at `from` of the root at `at` in the view, to change
+    /// with `write` and else to read: with `under`, a folder that goes under
+    /// the view's own there, so that what is attached in it after shows on
+    /// top. It is locked, so that no copy of the view that the program makes
+    /// lets go of it and shows what lies beneath (ADR 0639).
+    fn lay(s: &Slots, at: &str, from: &str, under: bool, write: bool) -> Result<(), String> {
+        let folder = std::fs::symlink_metadata(from).is_ok_and(|found| found.is_dir());
+        let kind = if folder { OpenFlags::DIRECTORY } else { OpenFlags::NONE };
+        let flags = OpenFlags(kind.bits() | OpenFlags::NO_FOLLOW.bits());
+        let rights = if write { GIVEN } else { READ_ONLY };
+        let opened = from.trim_start_matches('/').as_bytes();
+        directory::open(&SYS, s.base, opened, flags, rights, s.scratch, 0)
+            .map_err(failed(format!("opening {from}")))?;
+        let name = at.trim_start_matches('/').as_bytes();
+        let attached = if under {
+            directory::attach_under(&SYS, s.view, name, s.scratch, true)
+        } else {
+            directory::attach(&SYS, s.view, name, s.scratch, true)
+        };
         let _ = capability::delete(&SYS, s.scratch);
-        attached.map_err(failed(format!("attaching {path}")))
+        attached.map_err(failed(format!("attaching {at}")))
     }
 
     /// Attaches `folder`, which bundled gave, at `path`, to change with
@@ -1894,27 +1915,15 @@ pub(crate) mod sandbox {
         }
         // What the person gave it: all of their files, or the folders
         // given; the drives, the folders of /shared and the serial ports
-        // given. The folders of apps' data that bundled gave go on top of
-        // the home, which is put under them (ADR 0640); others are in it.
-        // So does a developer's folder, which is not at that place in it.
-        let handed = plan.data.own.handed.is_some();
-        let developed = plan.sealed.developer.is_some();
-        if plan.given.home && (handed || developed) {
-            put_under(s, plan.home)?;
-        } else if plan.given.home {
-            attach(plan.home, true)?;
-        } else {
-            for (folder, write) in &plan.given.folders {
-                attach(&format!("{}/{folder}", plan.home), *write)?;
-            }
-        }
-        if plan.given.volumes && std::fs::symlink_metadata(VOLUMES).is_ok() {
-            attach(VOLUMES, true)?;
-        }
-        for (folder, write) in &plan.given.shared {
-            let path = format!("{SHARED}/{folder}");
-            if std::fs::symlink_metadata(&path).is_ok() {
-                attach(&path, *write)?;
+        // given. What it may only read of a folder it may change goes on
+        // top of it, and the folders of apps' data that bundled gave on top
+        // of the home, as does a developer's folder, which is not at that
+        // place in it: they go under the view's own folder (ADR 0640).
+        for folder in plan.laid {
+            let under = folder.path == plan.home || !folder.shown.is_empty();
+            lay(s, &folder.path, &folder.path, under, folder.write)?;
+            for shown in &folder.shown {
+                lay(s, &shown.at, &shown.from, shown.way, shown.way)?;
             }
         }
         // A port the person cannot open is not theirs to give.
@@ -1925,7 +1934,8 @@ pub(crate) mod sandbox {
         }
         // The bundle's folder: the very one checked, read-only; through
         // the home, if that is attached and holds it, as nothing is
-        // attached beneath what is.
+        // attached beneath what is. A developer's folder is not in it.
+        let developed = plan.sealed.developer.is_some();
         let in_home = plan.sealed.path.starts_with(&format!("{}/", plan.home));
         if !(plan.given.home && in_home) || developed {
             let folder = sysapi::kernel::slot_of(&plan.sealed.folder);

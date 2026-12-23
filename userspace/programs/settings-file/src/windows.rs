@@ -16,9 +16,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+use desktop_keys::Table;
 use serde_json::{Value, json};
 
 use crate::desktop::{Whose, names_a_launcher};
+use crate::keys::DesktopKeys;
 use crate::{Reading, object_of, read};
 
 /// The key of the person's own file that names what their desktop starts
@@ -212,7 +214,7 @@ const TASK_MOST: usize = 128;
 /// A key that the person gave to an app of their choice (`keys.own`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OwnKey {
-    /// The keys, as `Super+E`.
+    /// The keys, as `Super+E`, or no text for none.
     pub keys: String,
     /// The ID of the launcher they start.
     pub launcher: String,
@@ -223,7 +225,7 @@ pub struct OwnKey {
 /// The keys that `value`, the setting `key`, gives to apps, each at its
 /// place in the list: none for an entry that is wrong, which is said in
 /// `reading`. The place is what the window server tells desktopd(8).
-pub fn own_keys(
+pub(crate) fn own_keys(
     reading: &mut Reading<'_>,
     key: &str,
     value: &Value,
@@ -274,6 +276,7 @@ fn lay_over(under: &mut Value, value: &Value) {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Windows {
     values: BTreeMap<&'static str, Value>,
+    keys: DesktopKeys,
     fixed: BTreeSet<String>,
 }
 
@@ -309,6 +312,15 @@ impl Windows {
             };
             let Some(value) = value.filter(|value| takes.takes(value)) else { continue };
             if whose == Whose::System || !self.is_fixed(name) {
+                let reading = &mut Reading::new("");
+                let is_laid = match *name {
+                    "keys.changed" => self.keys.lay_changed(reading, name, value),
+                    "keys.own" => self.keys.lay_own(reading, name, value),
+                    _ => true,
+                };
+                if !is_laid {
+                    continue;
+                }
                 lay_over(self.values.entry(name).or_insert(Value::Null), value);
             }
         }
@@ -322,21 +334,18 @@ impl Windows {
         self.values.get(key).cloned().unwrap_or_else(built)
     }
 
-    /// The keys the person gave to apps, by their places in the list. An
-    /// entry that is wrong is none.
+    /// What the person set of the desktop's keys.
     #[must_use]
-    pub fn own_keys(&self) -> Vec<Option<OwnKey>> {
-        let own = self.values.get("keys.own");
-        own.and_then(|own| own_keys(&mut Reading::new(""), "keys.own", own)).unwrap_or_default()
+    pub fn keys(&self) -> &DesktopKeys {
+        &self.keys
     }
 
-    /// The changes of the desktop's keys, each a row of the table with its
-    /// keys (`keys.changed`). Whether they can be is the table's to say.
+    /// The desktop's keys with the person's changes and their own in them:
+    /// the table that the window server looks a press up in, which says what
+    /// is wrong in the files.
     #[must_use]
-    pub fn changed_keys(&self) -> Vec<(String, String)> {
-        let changed = self.values.get("keys.changed").and_then(Value::as_object);
-        let text = |(id, keys): (&String, &Value)| Some((id.clone(), keys.as_str()?.to_owned()));
-        changed.into_iter().flatten().filter_map(text).collect()
+    pub fn key_table(&self) -> Table {
+        self.keys.table().0
     }
 
     /// Whether the system's file fixes `key`, by its name or with its
@@ -450,7 +459,24 @@ mod tests {
         assert_eq!(reading.into_wrong(), ["f: `keys.own` has more than 64 keys"]);
         let mut windows = Windows::default();
         windows.lay(&json!({ "keys": { "own": list } }).to_string(), Whose::Person);
-        assert_eq!(windows.own_keys(), own);
+        assert_eq!(windows.keys().own(), own);
+    }
+
+    #[test]
+    fn the_keys_show_as_the_window_server_has_them() {
+        let mut windows = Windows::default();
+        let system = r#"{"keys": {"changed": {"clear": "Super+E"},
+            "own": [{"keys": "Super+F9", "launcher": "help"}]}}"#;
+        windows.lay(system, Whose::System);
+        let personal = r#"{"keys": {"changed": {"clear": "E", "lock": "Super+Y"}, "own": "none"}}"#;
+        windows.lay(personal, Whose::Person);
+        let table = windows.key_table();
+        assert_eq!(table.shown("clear").as_deref(), Some("Super+E"));
+        assert_eq!(table.shown("lock").as_deref(), Some("Super+Y"));
+        assert_eq!(
+            (windows.keys().own().len(), windows.value("keys.own")[0]["launcher"].as_str()),
+            (1, Some("help"))
+        );
     }
 
     #[test]

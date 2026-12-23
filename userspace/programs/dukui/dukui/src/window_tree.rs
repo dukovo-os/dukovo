@@ -1142,6 +1142,13 @@ impl WindowTree {
         Some((state, Point::new(node.content.left(), node.content.top())))
     }
 
+    /// Whether the widget with the focus takes every key
+    /// ([`AnyWidget::holds_keys`](crate::widget::AnyWidget::holds_keys)).
+    pub(crate) fn focus_holds_keys(&self) -> bool {
+        let focused = self.focus().and_then(|path| self.node(path));
+        focused.and_then(|node| node.state.as_ref()).is_some_and(|state| state.holds_keys())
+    }
+
     /// The serial of the widget with the focus, which stays its own while
     /// the views around it change.
     pub(crate) fn focused_serial(&self) -> Option<u64> {

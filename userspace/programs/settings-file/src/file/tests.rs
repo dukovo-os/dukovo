@@ -246,16 +246,26 @@ fn a_write_that_is_cut_leaves_a_whole_file() {
 }
 
 #[test]
-fn a_file_beside_has_a_name_of_its_own_each_time_and_is_its_makers_alone() {
+fn a_new_version_is_never_in_the_settings_files_folder_until_it_takes_its_place() {
     let folder = Folder::new("beside");
-    fs::write(folder.file(), "{}").unwrap();
     let file = folder.file();
+    fs::write(&file, "{}").unwrap();
+    // What a writer that was cut left, and what is no folder, are in no one's way.
+    fs::create_dir(folder.0.join(".windowd.json.new")).unwrap();
+    fs::write(folder.0.join(".windowd.json.new/windowd.json"), "a part").unwrap();
     let (open, name) = place_of(&file).unwrap();
     let old = open.stat_at(name).unwrap().unwrap();
-    let written = || Beside::written(&open, name, "{}", Some(&old)).unwrap();
-    let (one, other) = (written(), written());
-    assert_ne!(one.name, other.name);
-    assert_eq!(one.name.len(), ".windowd.json.".len() + 32);
+    let new = Beside::written(&open, name, "{\"a\": 1}", Some(&old)).unwrap();
+    assert_eq!(folder.names(), [".windowd.json.new", "windowd.json"]);
+    let own = folder.0.join(written_in(name));
+    assert_eq!(fs::metadata(&own).unwrap().mode() & 0o777, 0o700);
+    assert_eq!(fs::read_to_string(own.join(name)).unwrap(), "{\"a\": 1}");
+    new.place().unwrap();
+    assert_eq!(folder.names(), ["windowd.json"]);
+    assert_eq!(read(&file).unwrap().unwrap(), "{\"a\": 1}");
+    symlink("elsewhere", folder.0.join(".windowd.json.new")).unwrap();
+    put(&file, "a", &json!(2)).unwrap();
+    assert_eq!(folder.names(), ["windowd.json"]);
 }
 
 #[test]

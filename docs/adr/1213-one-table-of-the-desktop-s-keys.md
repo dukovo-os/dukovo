@@ -33,13 +33,15 @@ keys would have been one more list.
 - **Changes are the person's settings,** `keys` in windowd.json(5): `changed`,
   from a row's ID to its keys or to none, and `own`, a list of at most 64 keys
   that open an app or one of its tasks.
-- **Three rows cannot be changed:** the secure key, the consoles and
-  Super+Esc, which turns the magnifier off. A person who has lost their way,
-  or whose screen shows nothing they can read, gets out with them. The screen
-  reader's keys are the reader's and in no row, and none may be taken. Super
-  alone can be turned off and is given to nothing else.
+- **Four rows cannot be changed:** the secure key, the consoles,
+  Super+Esc, which turns the magnifier off, and Ctrl+Alt+Shift+R, which puts
+  the screens back. A person who has lost their way, or whose screen shows
+  nothing they can read, gets out with them. The screen reader's keys are the
+  reader's and in no row, and none may be taken. Super alone can be turned off
+  and is given to nothing else.
 - **Keys that type are not given away.** A shortcut has Ctrl, Alt or Super, or
-  is Print, a function key or a media key.
+  is Print, a function key or a media key. Delete with Ctrl and Alt is the
+  secure key's, whatever else is held with it.
 - **Of two that clash the first has the keys:** what cannot be changed, then
   the table's order, then the person's own in theirs. The other has none, and
   the file's mistake is said as any other.
@@ -49,6 +51,19 @@ keys would have been one more list.
   the kind `own` with the key's place in the list, so that an app opened by a
   key is one opened by its button: the same launch, the same mark on the
   taskbar, the same entry among the recent ones. Both read the same file.
+- **A program outside a sandbox may have every key at its own window.** The
+  page that asks for new keys has to hear Super+E, and so does a window that
+  shows another computer. Such a program asks with
+  `zwp_keyboard_shortcuts_inhibit_manager_v1`, and has the desktop's keys and
+  the apps' while the surface it asked for has the keyboard. The four rows
+  above, the screen reader's keys while it is on and every key on the lock
+  screen are never among them. No card asks the person, since a program outside
+  a sandbox can read what is typed at its own window anyway, and a question
+  that is always answered with yes teaches a person to say yes. The person
+  leaves by the pointer, or by Super+Esc, which gives the desktop its keys back
+  until the program asks anew. A program in a sandbox is not offered the
+  protocol: which keys of the desktop's an app has is for the person to say
+  (ADR 1087).
 
 ## Alternatives
 
@@ -67,8 +82,11 @@ keys would have been one more list.
   is where a US keyboard has Q. Before, it was the place of the `us` layout.
 - While desktopd does not run a key of the person's own does nothing, and no
   program hears it. The other keys of desktopd's are a program's then.
-- A menu of the desktop's names the keys of a line only while they are as
-  built, since DukUI has a command's keys as text the program is built with.
-  The tips name the keys as they are.
+- The desktop's menus and tips name the keys as they are, and none where the
+  person left none. DukUI's menus take the text of a line's keys as the
+  program runs for this, beside the keys a command is built with.
+- One page of Settings, Shortcuts, shows every key and changes it. It asks the
+  table whether keys may be had and what has them, so it has no rule of its
+  own.
 - windowd and desktopd each read the file when it changes. A key pressed in the
   moment between the two can open what stood at that place before.

@@ -23,7 +23,7 @@ impl Desk {
     /// Lines up what a sign-in starts, once the apps are known and the
     /// desktop shows.
     pub(super) fn sign_in(&mut self) {
-        if !(self.apps_listed && self.shows()) {
+        if !(self.apps_listed && self.own_listed && self.shows()) {
             return;
         }
         let Some(found) = self.startup.found() else { return };

@@ -723,6 +723,8 @@ writes it:
 	A command with no key here is asked of the person when its app
 	proposes it. The key the person chose in place of the proposed one
 	is written the same way, and the app is told of it as the answer.
+	The page *Shortcuts* of *settings*(1) changes a key here or leaves
+	none, and an app that runs is told of that at once.
 
 A value that is not a string, or that is not a key a shortcut can be
 (one chord with Ctrl, Alt or Super), is said as a mistake (*MISTAKES*)
@@ -750,6 +752,9 @@ Keys are written as a global shortcut's are (*dukovo-global-shortcuts*(7)):
 *Ctrl*, *Alt*, *Shift* and *Super*, then a letter, a digit or the name of a
 key, with *+* between them. They have Ctrl, Alt or Super among them, or are
 *Print*, a function key or a media key, so that no key that types is lost.
+Delete with Ctrl and Alt is the secure key's, whatever else is held with it.
+The page *Shortcuts* of *settings*(1) shows all of these keys and writes both
+settings below.
 
 *keys.changed*
 	An object from the ID of what a key does to the keys that do it
@@ -761,7 +766,8 @@ key, with *+* between them. They have Ctrl, Alt or Super among them, or are
 	*screens_back*.
 
 *keys.own*
-	A list of at most 64 keys that open an app: *keys*, the ID of a
+	A list of at most 64 keys that open an app: *keys*, which is *""* for
+	an entry that has none, the ID of a
 	*launcher* (*launchers*(5)), and the ID of one of its tasks, *task*,
 	if it is to start that. *desktopd*(8) starts it, as a button of the
 	taskbar does. While that does not run the keys do nothing.
@@ -822,7 +828,7 @@ darkest           BrightnessZero
 ```
 
 If two are to have the same keys, the first has them: the keys that cannot be
-changed before all others, then the order below, then *keys.own* in its order.
+changed before all others, then the order above, then *keys.own* in its order.
 The other has none, which is said as a mistake. An app's global shortcut cannot
 have keys that are the desktop's by these two settings, and can have those that
 a change freed.
@@ -864,11 +870,16 @@ or another file takes its place, what it says holds, for the windows that
 are open as well: whether an editor wrote it, the Settings program or a
 script. A file that is written as it was changes nothing.
 
-A program that changes a key writes the whole file beside the old one, which
-the new one then replaces, and holds a lock on _.windowd.json.lock_ in the
-same folder while it does, so that two programs lose nothing of each other's.
-Everything but the key stays as it was written. A symbolic link in the file's
-place stays one, and the file it leads to is changed.
+A program that changes a key writes the whole file in the folder
+_.windowd.json.new_ beside the old one, which the new one then replaces, and
+holds a lock on _.windowd.json.lock_ in the same folder while it does, so that
+two programs lose nothing of each other's. Everything but the key stays as it
+was written. A symbolic link in the file's place stays one, and the file it
+leads to is changed.
+
+An app in a sandbox does not write the person's file, with the permission
+*files.home* either: it reads the one that was there when the app started
+(ADR 1214).
 
 The desktop also reads both files again, and the themes and pointers they
 name, when it is sent SIGUSR1:

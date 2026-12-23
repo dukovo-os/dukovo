@@ -1047,6 +1047,19 @@ pub trait Platform {
         Ok(())
     }
 
+    /// Has the window server send the desktop's keys to `window` too while
+    /// it has the keyboard, if it `holds` them, for a person who presses the
+    /// keys that something is to have, or gives them back. Where no window
+    /// server has keys of its own, or keeps them, it does nothing.
+    ///
+    /// # Errors
+    ///
+    /// When the window is not open.
+    fn hold_keys(&mut self, window: WindowId, holds: bool) -> Result<(), PlatformError> {
+        let _ = (window, holds);
+        Ok(())
+    }
+
     /// Tells the window server where the control with the keyboard and
     /// the text cursor of `window` are, for a magnifier that follows them.
     /// The platform sends them only while the window server asks for

@@ -13,7 +13,7 @@ use super::{Group, Page};
 use crate::change::Edit;
 use crate::host::{self, Screen};
 use crate::key::Key::{self, Desktop};
-use crate::look::{Face, Ground, press};
+use crate::look::{Ground, Sample};
 use crate::rows::{Row, choice, heading, own, ticks};
 use crate::store::{Store, StoreCommand};
 
@@ -133,6 +133,8 @@ impl Commands for PictureCommand {
 
     fn message(&self) -> Option<Text> {
         match self {
+            PictureCommand::Choose(_) => Some(t!("picture")),
+            PictureCommand::Color(_) => Some(t!("ground-colors")),
             PictureCommand::File => Some(t!("choose-picture")),
             PictureCommand::Colors => Some(t!("choose-color")),
             PictureCommand::Typed(_) => Some(t!("color-code")),
@@ -144,7 +146,17 @@ impl Commands for PictureCommand {
 impl SetsValue<String> for PictureCommand {
     fn with_value(self, value: String) -> PictureCommand {
         match self {
+            PictureCommand::Choose(_) => PictureCommand::Choose(value),
             PictureCommand::Typed(_) => PictureCommand::Typed(value),
+            other => other,
+        }
+    }
+}
+
+impl SetsValue<u32> for PictureCommand {
+    fn with_value(self, value: u32) -> PictureCommand {
+        match self {
+            PictureCommand::Color(_) => PictureCommand::Color(value),
             other => other,
         }
     }
@@ -162,34 +174,70 @@ impl Pictures {
         Pictures { store, colors: false, typed: String::new() }
     }
 
-    fn tile(&self, word: &str, name: Text, path: &str) -> Element<PictureCommand> {
-        let chosen = self.store.get().desktop().wallpaper.picture.word() == word;
+    /// The picture called `name` with its name under it, lit if it is the
+    /// `chosen` one.
+    fn tile(chosen: bool, name: Text, path: &str) -> Element<PictureCommand> {
         let drawn = image::decorative(ImageSource::file(&FileRef::at(path)))
             .fit(dukui::Fit::Cover)
             .width(Length::Fixed(TILE.0))
             .height(Length::Fixed(TILE.1));
-        let its = col![drawn, text(name.clone()).caption()].spacing(4.0);
-        let tile = card(Ground::Lit(chosen).under(its))
-            .on_activate(PictureCommand::Choose(word.to_owned()))
+        let its = col![drawn, text(name).caption()].spacing(4.0);
+        card(Ground::Lit(chosen).under(its)).into_element()
+    }
+
+    /// The system's pictures and the person's own, as one choice.
+    fn tiles(&self) -> Element<PictureCommand> {
+        let folder = self.store.get().computer().wallpapers.clone();
+        let system = six().map(|(word, name)| {
+            let path = folder.join(format!("{word}.svg"));
+            (word.to_owned(), name, path.to_string_lossy().into_owned())
+        });
+        let now = self.store.get().desktop().wallpaper.picture.clone();
+        let own = match &now {
+            Picture::File(path) => {
+                let path = path.to_string_lossy().into_owned();
+                Some((path.clone(), t!("your-picture"), path))
+            }
+            _ => None,
+        };
+        let pictures: Vec<_> = system.into_iter().chain(own).collect();
+        let now = now.word();
+        let its = |word: &String| pictures.iter().find(|(its, ..)| its == word);
+        let words =
+            |word: &String| its(word).map_or_else(|| Text::data(word), |(_, name, _)| name.clone());
+        dukui::choice(now.clone(), PictureCommand::Choose)
+            .of(pictures.iter().map(|(word, ..)| word.clone()))
+            .label(words)
+            .drawn(|word| match its(word) {
+                Some((_, name, path)) => Self::tile(*word == now, name.clone(), path),
+                None => Element::empty(),
+            })
             .into_element()
-            .accessible_name(name);
-        if chosen { tile.description(t!("chosen")) } else { tile }
     }
 
     fn color_row(&self) -> Element<PictureCommand> {
-        let now = self.store.get().desktop().wallpaper.picture.clone();
+        // No color of the list is this, so none is chosen under a picture.
+        let now = match self.store.get().desktop().wallpaper.picture {
+            Picture::Color(color) => color,
+            _ => u32::MAX,
+        };
         let colors = colors();
-        let count = colors.len();
-        let swatches = colors.into_iter().enumerate().map(|(at, (color, name))| {
-            let face = Face::Swatch(dukui::style::Color::hex(&format!("#{color:06x}")));
-            let one = press(face, name, PictureCommand::Color(color));
-            one.one_of(now == Picture::Color(color), at + 1, count).into_element()
-        });
+        let words = |color: &u32| {
+            let its = colors.iter().find(|(its, _)| its == color);
+            its.map_or_else(|| Text::verbatim(""), |(_, name)| name.clone())
+        };
+        let swatches = dukui::choice(now, PictureCommand::Color)
+            .of(colors.iter().map(|(color, _)| *color))
+            .label(words)
+            .drawn(|color| {
+                let face = dukui::style::Color::hex(&format!("#{color:06x}"));
+                Sample::Swatch(face).drawn(words(color), *color == now)
+            });
         let field = text_field(&self.typed, PictureCommand::Typed)
             .placeholder(t!("color-placeholder"))
             .on_submit(PictureCommand::Entered)
             .width(Length::Fixed(100.0));
-        row![wrap(swatches).spacing(9.0), field].spacing(12.0).align(Align::Center)
+        row![swatches, field].spacing(12.0).align(Align::Center)
     }
 }
 
@@ -197,19 +245,7 @@ impl Component for Pictures {
     type Command = PictureCommand;
 
     fn view(&self) -> Element<PictureCommand> {
-        let folder = self.store.get().computer().wallpapers.clone();
-        let system = six().map(|(word, name)| {
-            let path = folder.join(format!("{word}.svg"));
-            self.tile(word, name, &path.to_string_lossy())
-        });
-        let own = match &self.store.get().desktop().wallpaper.picture {
-            Picture::File(path) => {
-                let path = path.to_string_lossy();
-                Some(self.tile(&path, t!("your-picture"), &path))
-            }
-            _ => None,
-        };
-        let tiles = wrap(system.into_iter().chain(own)).spacing(8.0);
+        let tiles = self.tiles();
         let buttons =
             wrap([button(PictureCommand::File), button(PictureCommand::Colors)]).spacing(8.0);
         col![tiles, buttons, self.colors.then(|| self.color_row())].spacing(10.0)

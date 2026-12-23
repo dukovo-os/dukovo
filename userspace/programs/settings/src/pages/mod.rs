@@ -18,15 +18,19 @@ use serde_json::Value;
 use crate::key::Key;
 use crate::rows::Row;
 
+pub(crate) 
+
 mod accessibility;
 mod added;
 mod clipboard;
 mod colors;
 mod date_time;
 mod developers;
+mod display;
 mod keyboard;
 mod mouse;
 mod power;
+mod shortcuts;
 mod startup;
 mod super_menu;
 mod taskbar;
@@ -34,6 +38,7 @@ mod wallpaper;
 
 /// Every page, in the order of the tree: those of a group together.
 pub const PAGES: &[Page] = &[
+    display::PAGE,
     clipboard::PAGE,
     power::PAGE,
     developers::PAGE,
@@ -43,6 +48,7 @@ pub const PAGES: &[Page] = &[
     super_menu::PAGE,
     mouse::PAGE,
     keyboard::PAGE,
+    shortcuts::PAGE,
     startup::PAGE,
     added::PAGE,
     date_time::PAGE,
@@ -128,9 +134,11 @@ pub struct Page {
     /// Keys that the person made something with on the desktop, such as
     /// pins. Putting the page back leaves them, unless a box is ticked.
     pub pins: &'static [Key],
-    /// What of the person's value of a key they made themselves, which
-    /// putting the page back leaves; none for nothing.
-    pub stays: fn(Key, &Value) -> Option<Value>,
+    /// What a key is to have where the person's value holds something they
+    /// made themselves, which putting the page back leaves: given the key
+    /// as built and the person's value, in that order. None where nothing
+    /// of theirs is in it.
+    pub stays: fn(Key, &Value, &Value) -> Option<Value>,
 }
 
 impl Page {
@@ -143,7 +151,7 @@ impl Page {
         words: || Text::verbatim(""),
         rows: Vec::new,
         pins: &[],
-        stays: |_, _| None,
+        stays: |_, _, _| None,
     };
 
     /// The page that `settings id` opens.

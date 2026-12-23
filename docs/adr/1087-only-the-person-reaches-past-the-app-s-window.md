@@ -75,9 +75,12 @@ person's choice, made where an app cannot fake or hide it.
   session's own way of starting an app). The press waits for the app to
   propose the command again, for 30 seconds at the most, and is told to
   it then, so an app needs no code of its own for this.
-- **Not built.** Settings' list of every app's shortcuts is Phase 27.
-  The capture half (the picker, the indicator and the composition rule)
-  is Phase 26.
+- **Settings' list of every app's shortcuts.** The page Shortcuts shows
+  the key of each command, and the person changes it there or leaves none
+  (ADR 1213). windowd tells an app that runs at once, with the *changed* or
+  *refused* that an answer on the card has.
+- **Not built.** The capture half (the picker, the indicator and the
+  composition rule) is Phase 26.
 
 ## Alternatives
 
