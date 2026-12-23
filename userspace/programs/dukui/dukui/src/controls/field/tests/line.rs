@@ -241,6 +241,14 @@ fn a_double_click_selects_a_word() {
 }
 
 #[test]
+fn a_field_made_selected_opens_with_all_of_its_value_selected() {
+    let account = Account { name: "Ada".into(), name_selected: true, ..Account::default() };
+    let mut app = showing(account);
+    app.type_text("Grace");
+    assert_eq!(name_is(&mut app), "Grace");
+}
+
+#[test]
 fn the_length_limit_stops_typing_and_pasting_and_says_so() {
     let mut app = showing(Account { max_name: Some(3), ..Account::default() });
     app.click(Role::TextField, "Name");

@@ -414,7 +414,7 @@ impl Told {
             ShellRequest::Clear => windows.clear(serial),
             ShellRequest::LookThrough(screen, on) => windows.look_through(&output(screen)?, *on),
             ShellRequest::ShowGroup(group) => windows.show_group(*group, serial),
-            ShellRequest::Arrange(screen, on) => windows.arrange(&output(screen)?, *on),
+            ShellRequest::Arrange(screen, layout) => windows.arrange(&output(screen)?, *layout),
             ShellRequest::ShowDesktop(screen, desktop) => {
                 windows.show_desktop(&output(screen)?, *desktop, serial)
             }

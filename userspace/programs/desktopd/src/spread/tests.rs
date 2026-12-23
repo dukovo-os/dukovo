@@ -159,6 +159,20 @@ fn showing_a_window_activates_it_and_then_leaves_the_scenes() {
 }
 
 #[test]
+fn a_view_that_fingers_took_back_is_over_with_the_screens_that_have_no_window() {
+    let mut windows = windows();
+    windows.truncate(3);
+    windows[2].screen = Some(ScreenId(2));
+    let screens = [screen(1), screen(2), screen(3)];
+    let mut spread = Spread::open(ScreenId(3), &screens, &read(&windows), false, (1.0, 40.0));
+    spread.begin();
+    spread.told(ScreenId(1), SceneTold::Closed);
+    assert!(!spread.over(), "the second screen's windows are on their way");
+    spread.told(ScreenId(2), SceneTold::Closed);
+    assert!(spread.over());
+}
+
+#[test]
 fn delete_closes_the_chosen_window_only_with_an_empty_field() {
     let mut spread = open(&windows(), false);
     spread.typed("a", found(&[1, 3, 4]));

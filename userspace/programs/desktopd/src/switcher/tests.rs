@@ -82,6 +82,16 @@ fn letting_go_shows_the_chosen_window_and_a_cancel_changes_nothing() {
 }
 
 #[test]
+fn a_hold_that_goes_on_chooses_by_its_steps_from_the_present_window() {
+    let mut switcher = open(&windows(4), 1);
+    switcher.key(Key::Last);
+    for (number, expected) in [(2, 3), (3, 4), (4, 1), (-1, 4)] {
+        switcher.hold(number);
+        assert_eq!(chosen(&switcher), expected, "{number}");
+    }
+}
+
+#[test]
 fn keys_step_and_go_to_the_ends() {
     let mut switcher = open(&windows(3), 1);
     for (key, expected) in

@@ -18,7 +18,7 @@ use super::views::{icon, spoken, title};
 use super::{over, points};
 use crate::desk::{Desk, DeskCommand, PreviewCommand, ViewCommand};
 use crate::look::{Face as PlateFace, Ground, cross, ground, plate, words};
-use crate::previews::{Arrangement, Card, LIST_WIDE, arrange, left_of};
+use crate::previews::{Arrangement, BESIDE, Card, LIST_WIDE, arrange, left_of};
 use crate::taskbar::{Key, Row};
 use crate::views::Entry;
 
@@ -258,11 +258,12 @@ impl PreviewsPanel {
         let whole = screen.map_or((0, 0), |screen| (screen.size.width, screen.size.height));
         let text = system::accessibility().text_size();
         let above = crate::taskbar::HEIGHT + f64::from(ABOVE);
-        let room = Size::new(f64::from(whole.0) / text, (f64::from(whole.1) - above) / text);
+        let screen_width = f64::from(whole.0);
+        let wide = (screen_width - 2.0 * BESIDE).max(0.0);
+        let room = Size::new(wide / text, (f64::from(whole.1) - above) / text);
         let arrangement = arrange(cards.len().max(1), chosen, room);
         let (width, height) = (points(arrangement.size.width), points(arrangement.size.height));
         let center = open.map_or(0.0, |open| self.center(desk, &open.key));
-        let screen_width = f64::from(whole.0);
         let center =
             if self.bar.mirrored.load(Ordering::Relaxed) { screen_width - center } else { center };
         let left = left_of(center, f64::from(width), screen_width).round() as i32;

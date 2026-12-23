@@ -125,6 +125,7 @@ impl Taskbar {
                 && (window.desktop == shown || window.is(state::EVERYWHERE))
         });
         let arranged = row.is_some_and(|row| row.arranged);
-        menus::taskbar(menus::Desk { screen: self.screen, arranged, windows })
+        let layouts = row.map_or(&[][..], |row| &row.layouts);
+        menus::taskbar(menus::Desk { screen: self.screen, arranged, layouts, windows })
     }
 }

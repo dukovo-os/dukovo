@@ -28,6 +28,8 @@ use sysapi::time::monotonic_ns;
 use window_protocols::shell::Progress;
 
 use crate::apps::{self, Apps, Follow};
+use crate::desktop_icons::edit::Change as IconChange;
+use crate::desktop_icons::light::Light;
 use crate::desktops::Names;
 use crate::first_time::{self, Notice};
 use crate::icons::{Icons, Made};
@@ -47,9 +49,11 @@ use crate::usage::Usage;
 use crate::views::View;
 use crate::wallpaper::{self, Painter, Shown};
 
+mod desktop_icons;
 mod previews;
 mod views;
 
+pub use desktop_icons::{DesktopCommand, DesktopItem};
 pub use previews::PreviewCommand;
 pub use views::{SpreadInput, SwitcherInput, ViewCommand};
 
@@ -73,6 +77,8 @@ pub struct Hung {
     shown: Shown,
     scheme: Scheme,
     picture: Result<Picture, String>,
+    /// Where the picture is bright.
+    light: Option<Light>,
 }
 
 impl PartialEq for Hung {
@@ -200,6 +206,8 @@ pub enum DeskCommand {
     View(ViewCommand),
     /// Something was done with a button's previews or the strip.
     Preview(PreviewCommand),
+    /// Something was done with the icons on the desktop.
+    Desktop(DesktopCommand),
 }
 
 impl Commands for DeskCommand {
@@ -235,6 +243,7 @@ impl Commands for DeskCommand {
             DeskCommand::Closed(_) => "desk.closed",
             DeskCommand::View(_) => "desk.view",
             DeskCommand::Preview(_) => "desk.preview",
+            DeskCommand::Desktop(_) => "desk.desktop",
         }
     }
 
@@ -306,6 +315,8 @@ pub struct Desk {
     painter: Arc<Mutex<Painter>>,
     /// What each screen has or is being given.
     hung: HashMap<ScreenId, (Shown, Scheme)>,
+    /// Where each screen's picture is bright.
+    lights: HashMap<ScreenId, Light>,
     said: Option<Said>,
     /// The bundles that the person removed and that are not there again.
     removed: Vec<String>,
@@ -322,6 +333,9 @@ pub struct Desk {
     view: Option<View>,
     /// How many views opened.
     views: u64,
+    /// How many steps on the choice of Alt+Tab is, while the window server
+    /// says that it is held.
+    held: Option<i32>,
     previews: Previews,
     strip: Strip,
     /// How often Escape left previews.
@@ -407,12 +421,14 @@ impl Desk {
             removals: HashMap::new(),
             painter: Arc::new(Mutex::new(painter)),
             hung: HashMap::new(),
+            lights: HashMap::new(),
             said,
             super_menu: Err(None),
             openings: 0,
             names: Names::default(),
             view: None,
             views: 0,
+            held: None,
             previews: Previews::default(),
             strip: Strip::default(),
             escapes: 0,
@@ -523,9 +539,11 @@ impl Desk {
     }
 
     /// What the person is to be told, such as why an app did not start.
+    /// What greets them waits while a scene covers the screen.
     #[must_use]
     pub fn said(&self) -> Option<&Said> {
-        self.said.as_ref()
+        let covered = matches!(self.view, Some(View::Spread(_) | View::Overview(_)));
+        self.said.as_ref().filter(|said| !covered || matches!(said, Said::Refused(_)))
     }
 
     /// What came of removing `bundle`, once it is known.
@@ -793,8 +811,14 @@ impl Desk {
                 Ok(())
             }
             Action::Session(ask) => self.ask(ask, cx),
-            Action::Arrange(screen, on) => {
-                cx.ask_shell(ShellRequest::Arrange(screen, on));
+            Action::Icons(act) => {
+                if let Some(command) = DesktopCommand::of(act) {
+                    self.desktop_command(command, cx);
+                }
+                Ok(())
+            }
+            Action::Arrange(screen, layout) => {
+                cx.ask_shell(ShellRequest::Arrange(screen, layout));
                 Ok(())
             }
             Action::Row(screen, act) => {
@@ -865,6 +889,14 @@ impl Desk {
                 log::say(&english(&why));
             }
         }
+        let icons = self.icon_settings().items.iter().map(|item| &item.launcher);
+        let off: Vec<String> =
+            icons.filter(|id| gone.contains(id) || removed(id)).cloned().collect();
+        if !off.is_empty()
+            && let Err(why) = self.preferences.change_icons(IconChange::Remove(off))
+        {
+            log::say(&english(&why));
+        }
         self.changed(Ok(()), cx);
     }
 
@@ -917,6 +949,7 @@ impl Desk {
         if let Some(work) = work {
             cx.spawn_blocking(|| work.draw(), DeskCommand::Icons);
         }
+        self.draw_desktop(cx);
     }
 
     /// Has the pictures behind the windows made that the screens do not
@@ -936,6 +969,7 @@ impl Desk {
             .collect();
         let there = |id: &ScreenId| self.screens.iter().any(|screen| screen.id == *id);
         self.hung.retain(|id, _| there(id));
+        self.lights.retain(|id, _| there(id));
         let built_in = Desktop::default();
         let settings = if self.plain { &built_in } else { self.settings() };
         let shown = wallpaper::assign(&settings.wallpaper, &screens);
@@ -967,10 +1001,13 @@ impl Desk {
     }
 
     fn hung(&mut self, hung: Vec<Hung>, cx: &mut ModelCx<Desk>) {
-        for Hung { screen, shown, scheme, picture } in hung {
+        for Hung { screen, shown, scheme, picture, light } in hung {
             // Another may be on its way already.
             if self.hung.get(&screen) != Some(&(shown, scheme)) {
                 continue;
+            }
+            if let Some(light) = light {
+                self.lights.insert(screen, light);
             }
             match picture {
                 Ok(picture) => cx.ask_shell(ShellRequest::Wallpaper {
@@ -1009,6 +1046,7 @@ impl Desk {
         log_all(wrong);
         log_all(self.preferences.trouble());
         if other {
+            self.draw_desktop(cx);
             self.hang(cx);
         }
         // The volume is among the files.
@@ -1177,6 +1215,7 @@ impl Model for Desk {
             DeskCommand::Closed(_) => {}
             DeskCommand::View(command) => self.view_command(command, cx),
             DeskCommand::Preview(command) => self.preview_command(command, cx),
+            DeskCommand::Desktop(command) => self.desktop_command(command, cx),
         }
     }
 
@@ -1218,7 +1257,9 @@ fn paint(painter: &mut Painter, wanted: Vec<(ScreenId, Shown, Scheme)>) -> Vec<H
         let drawn = painter.paint(&shown, scheme);
         log_all(drawn.said);
         let picture = shared(&shown, &drawn.pixels).map_err(|why| why.to_string());
-        Hung { screen, shown, scheme, picture }
+        let (width, height) = (shown.screen.width, shown.screen.height);
+        let light = picture.is_ok().then(|| Light::of(&drawn.pixels, width, height));
+        Hung { screen, shown, scheme, picture, light }
     };
     wanted.into_iter().map(paint).collect()
 }

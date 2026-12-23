@@ -6,6 +6,9 @@
 use dukui::shell::{PictureOf, SceneTold};
 
 use super::*;
+use crate::desk::ViewCommand;
+use crate::switcher::Switcher;
+use crate::views::View;
 
 /// The seven windows of the drawing: their app, title and size, the first
 /// the one the person works in.
@@ -91,7 +94,7 @@ fn requests(stage: &mut Stage) -> Vec<String> {
 fn the_switcher_s_cards_are_drawn_as_in_the_drawing() {
     pictures("switcher", open_seven, |stage| {
         alt_tab(stage, 1);
-        stage.app.window(1);
+        stage.app.window(2);
     });
 }
 
@@ -103,7 +106,7 @@ fn too_many_windows_are_drawn_as_a_list() {
     };
     let mut stage = many();
     alt_tab(&mut stage, 1);
-    stage.app.window(1);
+    stage.app.window(2);
     stage.app.snapshot("switcher-list");
 }
 
@@ -114,7 +117,7 @@ fn minimized_private_and_stuck_windows_say_so() {
     windows[2].state = state::STUCK;
     let mut stage = with_windows(windows);
     alt_tab(&mut stage, 1);
-    stage.app.window(1);
+    stage.app.window(2);
     stage.app.expect(Role::ListItem, "Mosaic: medium, Paint");
     stage.app.expect(Role::ListItem, "Suit Yourself, Notes, not answering");
     stage.app.expect(Role::ListItem, "Rubble Rebound, Photos, minimized");
@@ -127,11 +130,11 @@ fn minimized_private_and_stuck_windows_say_so() {
 fn the_switcher_opens_in_the_middle_of_the_screen_as_a_list_of_windows() {
     let mut stage = open_seven();
     alt_tab(&mut stage, 1);
-    assert_eq!(stage.open(), 2);
-    stage.app.window(1);
+    assert_eq!(stage.open(), 3);
+    stage.app.window(2);
     stage.app.expect(Role::List, "Windows");
     assert!(stage.app.find(Role::ListItem, "Mosaic: medium, Paint").is_selected());
-    stage.app.window(1);
+    stage.app.window(2);
     let area = stage.app.panel_area();
     assert_eq!(area.center().x.round(), 640.0);
     assert_eq!(area.center().y.round(), 400.0);
@@ -144,14 +147,14 @@ fn letting_go_shows_the_chosen_window_and_escape_or_a_cancel_changes_nothing() {
     alt_tab(&mut stage, 1);
     shell_key(&mut stage, ShellKeyKind::Switch, ShellKeyPhase::LetGo, 1);
     assert_eq!(requests(&mut stage), ["Activate(2)"]);
-    assert_eq!(stage.open(), 1);
+    assert_eq!(stage.open(), 2);
     alt_tab(&mut stage, 1);
     shell_key(&mut stage, ShellKeyKind::Switch, ShellKeyPhase::Canceled, 1);
-    assert_eq!(stage.open(), 1);
+    assert_eq!(stage.open(), 2);
     alt_tab(&mut stage, 1);
-    stage.app.window(1);
+    stage.app.window(2);
     stage.app.press("Escape");
-    assert_eq!(stage.open(), 1);
+    assert_eq!(stage.open(), 2);
     assert_eq!(requests(&mut stage), Vec::<String>::new());
 }
 
@@ -159,58 +162,100 @@ fn letting_go_shows_the_chosen_window_and_escape_or_a_cancel_changes_nothing() {
 fn no_window_opens_no_panel() {
     let mut stage = with_windows(Vec::new());
     alt_tab(&mut stage, 1);
-    assert_eq!(stage.open(), 1);
+    assert_eq!(stage.open(), 2);
 }
 
 #[test]
 fn keys_and_the_wheel_move_the_choice_which_is_said() {
     let mut stage = open_seven();
     alt_tab(&mut stage, 1);
-    stage.app.window(1);
+    stage.app.window(2);
     stage.app.press("Tab");
     assert!(stage.said().contains("Suit Yourself, Notes"));
-    stage.app.window(1);
+    stage.app.window(2);
     stage.app.press("Shift+Tab Shift+Tab");
     assert!(stage.said().contains("Terminal, Terminal"));
-    stage.app.window(1);
+    stage.app.window(2);
     stage.app.press("End");
     assert!(stage.said().contains("Rubble Rebound, Photos, minimized"));
-    stage.app.window(1);
+    stage.app.window(2);
     stage.app.press("Home Right Down");
     assert!(stage.said().contains("Meander, Web"), "the card under the second of the first row");
-    stage.app.window(1);
+    stage.app.window(2);
     stage.app.press("Delete");
     assert_eq!(requests(&mut stage), ["Close(5)"]);
     assert!(stage.said().contains("Administrator: Terminal"));
-    stage.app.window(1);
+    stage.app.window(2);
     stage.app.scroll(Role::List, "Windows", dukui::layout::Vector::new(0.0, 60.0));
     assert!(stage.said().contains("Rubble Rebound"), "a step of the wheel goes on");
+}
+
+#[test]
+fn the_key_above_tab_steps_as_tab_does() {
+    let mut stage = open_seven();
+    alt_tab(&mut stage, 1);
+    stage.app.window(2);
+    stage.app.press("`");
+    assert!(stage.said().contains("Suit Yourself, Notes"));
+    stage.app.window(2);
+    stage.app.press("Shift+` Shift+`");
+    assert!(stage.said().contains("Terminal, Terminal"));
+}
+
+#[test]
+fn a_hold_told_again_moves_the_choice_of_the_panel_that_is_open() {
+    let mut stage = open_seven();
+    alt_tab(&mut stage, 1);
+    alt_tab(&mut stage, 3);
+    assert_eq!(stage.open(), 3, "it is the same panel");
+    stage.app.window(2);
+    assert!(stage.said().contains("Settings, Store"));
+    shell_key(&mut stage, ShellKeyKind::Switch, ShellKeyPhase::LetGo, 0);
+    assert_eq!(requests(&mut stage), ["Activate(4)"]);
+}
+
+#[test]
+fn a_panel_that_is_made_after_its_hold_is_over_does_not_open() {
+    let mut stage = open_seven();
+    // The window server says that the key is held and then that it is not
+    // before the desk hears of the panel that the first of them made.
+    shell_key(&mut stage, ShellKeyKind::Switch, ShellKeyPhase::Canceled, 0);
+    let entries = crate::views::entries(&seven(), &[], &crate::apps::Apps::default());
+    let size = dukui::layout::Size::new(1280.0, 800.0);
+    let late = Switcher::open(ScreenId(1), size, entries, false, 1).unwrap();
+    let late = ViewCommand::Open(Box::new(View::Switcher(late)));
+    stage.app.run(DeskCommand::View(late));
+    shell_key(&mut stage, ShellKeyKind::Switch, ShellKeyPhase::LetGo, 0);
+    assert_eq!(requests(&mut stage), Vec::<String>::new());
+    // The next one is as any.
+    alt_tab(&mut stage, 1);
+    assert_eq!(stage.open(), 3);
 }
 
 #[test]
 fn a_press_shows_a_card_and_its_button_and_the_middle_button_close_it() {
     let mut stage = open_seven();
     alt_tab(&mut stage, 1);
-    stage.app.window(1);
+    stage.app.window(2);
     stage.app.click(Role::Button, "Close window");
     assert_eq!(requests(&mut stage), ["Close(2)"]);
-    stage.app.window(1);
+    stage.app.window(2);
     stage.app.middle_click(Role::ListItem, "Suit Yourself, Notes");
     assert_eq!(requests(&mut stage), ["Close(3)"]);
-    stage.app.window(1);
+    stage.app.window(2);
     stage.app.click(Role::ListItem, "Settings, Store");
     assert_eq!(requests(&mut stage), ["Activate(4)"]);
-    assert_eq!(stage.open(), 1);
+    assert_eq!(stage.open(), 2);
 }
 
 #[test]
 fn a_right_press_asks_for_the_window_s_menu_at_that_place_of_the_screen() {
     let mut stage = open_seven();
     alt_tab(&mut stage, 1);
-    stage.app.window(1);
+    stage.app.window(2);
     stage.app.right_click(Role::ListItem, "Suit Yourself, Notes");
     stage.app.settle();
-    stage.app.window(1);
+    stage.app.window(2);
     let area = stage.app.panel_area();
     let asked = stage.asked();
     let [ShellRequest::OpenMenu(3, screen, (x, y))] = asked.as_slice() else { panic!("{asked:?}") };
@@ -222,10 +267,10 @@ fn a_right_press_asks_for_the_window_s_menu_at_that_place_of_the_screen() {
 fn the_pointer_chooses_a_card_once_it_has_moved() {
     let mut stage = open_seven();
     alt_tab(&mut stage, 1);
-    stage.app.window(1);
+    stage.app.window(2);
     stage.app.hover(Role::ListItem, "Suit Yourself, Notes");
     assert!(stage.said().contains("Mosaic: medium"), "it lay there as the panel came");
-    stage.app.window(1);
+    stage.app.window(2);
     stage.app.hover(Role::ListItem, "Settings, Store");
     assert!(stage.said().contains("Settings, Store"));
 }
@@ -234,7 +279,7 @@ fn the_pointer_chooses_a_card_once_it_has_moved() {
 fn the_app_s_key_lists_the_windows_of_the_present_app() {
     let mut stage = open_seven();
     shell_key(&mut stage, ShellKeyKind::SwitchApp, ShellKeyPhase::Held, 1);
-    stage.app.window(1);
+    stage.app.window(2);
     stage.app.expect(Role::ListItem, "Administrator: Terminal, Terminal");
     stage.app.expect_none(Role::ListItem, "Suit Yourself, Notes");
 }
@@ -243,9 +288,9 @@ fn the_app_s_key_lists_the_windows_of_the_present_app() {
 fn a_switcher_that_the_person_is_done_with_closes() {
     let mut stage = open_seven();
     alt_tab(&mut stage, 1);
-    stage.app.window(1);
+    stage.app.window(2);
     assert!(stage.app.dismiss_panel());
-    assert_eq!(stage.open(), 1);
+    assert_eq!(stage.open(), 2);
 }
 
 #[test]
@@ -253,7 +298,7 @@ fn spread_s_field_and_labels_are_drawn() {
     pictures("spread", open_seven, |stage| {
         spread(stage);
         arrived(stage);
-        stage.app.window(1);
+        stage.app.window(2);
     });
 }
 
@@ -262,10 +307,10 @@ fn spread_with_a_filter_typed_is_drawn() {
     let mut stage = open_seven();
     spread(&mut stage);
     arrived(&mut stage);
-    stage.app.window(1);
+    stage.app.window(2);
     stage.app.type_text("Me");
     stage.app.settle();
-    stage.app.window(1);
+    stage.app.window(2);
     stage.app.snapshot("spread-typed");
 }
 
@@ -274,11 +319,11 @@ fn spread_with_no_window_says_so_and_any_key_closes_it() {
     let mut stage = with_windows(Vec::new());
     spread(&mut stage);
     assert!(requests(&mut stage).is_empty(), "there is no scene");
-    stage.app.window(1);
+    stage.app.window(2);
     stage.app.expect(Role::Label, "No windows are open");
     stage.app.snapshot("spread-none");
     stage.app.press("a");
-    assert_eq!(stage.open(), 1);
+    assert_eq!(stage.open(), 2);
 }
 
 #[test]
@@ -290,16 +335,16 @@ fn spread_opens_a_scene_and_a_panel_on_every_screen_and_its_key_closes_it() {
     stage.windows(windows);
     stage.app.settle();
     spread(&mut stage);
-    // A taskbar and a panel on each of the two screens.
-    assert_eq!(stage.open(), 4);
+    // A taskbar, a desktop and a panel on each of the two screens.
+    assert_eq!(stage.open(), 6);
     assert_eq!(requests(&mut stage), ["scene 1 of 5", "scene 2 of 1"]);
     spread(&mut stage);
     assert_eq!(requests(&mut stage), ["leave 1 200", "leave 2 200"]);
-    assert_eq!(stage.open(), 4, "the panels stay until the windows are back");
+    assert_eq!(stage.open(), 6, "the panels stay until the windows are back");
     for id in [1, 2] {
         stage.app.tell_shell(ShellEvent::Scene(ScreenId(id), SceneTold::Left));
     }
-    assert_eq!(stage.open(), 2);
+    assert_eq!(stage.open(), 4);
 }
 
 #[test]
@@ -309,39 +354,39 @@ fn spread_takes_keys_and_presses() {
     arrived(&mut stage);
     requests(&mut stage);
     let panel_text = "Type to find a window";
-    stage.app.window(1);
+    stage.app.window(2);
     stage.app.find(Role::SearchField, panel_text);
-    stage.app.window(1);
+    stage.app.window(2);
     stage.app.press("Delete");
     assert_eq!(requests(&mut stage), ["Close(1)"]);
-    stage.app.window(1);
+    stage.app.window(2);
     stage.app.click(Role::Button, "Close window");
     assert_eq!(requests(&mut stage).len(), 1);
-    stage.app.window(1);
+    stage.app.window(2);
     stage.app.type_text("meander");
     assert_eq!(requests(&mut stage).pop().as_deref(), Some("scene 1 of 6"));
     let heard = stage.heard();
     assert!(heard.iter().any(|said| said.contains("1 window")), "{heard:?}");
-    stage.app.window(1);
+    stage.app.window(2);
     stage.app.press("Enter");
     assert_eq!(requests(&mut stage), ["Activate(5)", "leave 1 200"]);
     stage.app.tell_shell(ShellEvent::Scene(ScreenId(1), SceneTold::Left));
-    assert_eq!(stage.open(), 1);
+    assert_eq!(stage.open(), 2);
 }
 
 #[test]
 fn escape_clears_the_field_first_and_then_closes() {
     let mut stage = open_seven();
     spread(&mut stage);
-    stage.app.window(1);
+    stage.app.window(2);
     stage.app.type_text("me");
     requests(&mut stage);
-    stage.app.window(1);
+    stage.app.window(2);
     stage.app.press("Escape");
     assert_eq!(requests(&mut stage), ["scene 1 of 6"]);
-    stage.app.window(1);
+    stage.app.window(2);
     assert_eq!(stage.app.find(Role::SearchField, "Type to find a window").value(), "");
-    stage.app.window(1);
+    stage.app.window(2);
     stage.app.press("Escape");
     assert_eq!(requests(&mut stage), ["leave 1 200"]);
 }
@@ -352,16 +397,16 @@ fn a_press_on_a_window_of_spread_shows_it_and_one_on_the_ground_closes() {
     spread(&mut stage);
     arrived(&mut stage);
     requests(&mut stage);
-    stage.app.window(1);
+    stage.app.window(2);
     stage.app.middle_click(Role::ListItem, "Meander, Web");
     assert_eq!(requests(&mut stage), ["Close(5)"]);
-    stage.app.window(1);
+    stage.app.window(2);
     stage.app.click(Role::ListItem, "Meander, Web");
     assert_eq!(requests(&mut stage), ["Activate(5)", "leave 1 200"]);
     stage.app.tell_shell(ShellEvent::Scene(ScreenId(1), SceneTold::Closed));
     spread(&mut stage);
     requests(&mut stage);
-    stage.app.window(1);
+    stage.app.window(2);
     stage.app.tap_at((4.0, 700.0));
     assert_eq!(requests(&mut stage), ["leave 1 200"]);
 }
@@ -371,7 +416,7 @@ fn a_right_press_in_spread_asks_for_the_window_s_menu() {
     let mut stage = open_seven();
     spread(&mut stage);
     requests(&mut stage);
-    stage.app.window(1);
+    stage.app.window(2);
     stage.app.right_click(Role::ListItem, "Meander, Web");
     stage.app.settle();
     let asked = stage.asked();
@@ -398,7 +443,7 @@ fn a_long_title_leaves_its_label_no_wider_than_its_window() {
     let mut stage = with_windows(windows);
     spread(&mut stage);
     arrived(&mut stage);
-    stage.app.window(1);
+    stage.app.window(2);
     let [_, _, label, _] = stage.app.find(Role::Label, &title).place().expect("a label");
     assert!(label > 120 && label <= 416, "{label}");
 }

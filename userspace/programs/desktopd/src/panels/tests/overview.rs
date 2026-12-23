@@ -4,7 +4,7 @@
 //! The desktops' overview, the taskbar's desktops button and their menus in
 //! the stand-in for the window server.
 
-use dukui::shell::{SceneKind, SceneTold, ShellDesktops};
+use dukui::shell::{SceneKind, SceneTold, ShellDesktops, WindowLayout};
 
 use super::*;
 
@@ -36,7 +36,13 @@ fn three() -> Vec<ShellWindow> {
 /// `shown` shows.
 fn listed(stage: &mut Stage, windows: Vec<ShellWindow>, count: u32, shown: u32) {
     let row = (0..count).map(|at| at + 1).collect();
-    let desktops = vec![ShellDesktops { screen: ScreenId(1), row, shown, arranged: false }];
+    let layouts = vec![
+        WindowLayout::Halves,
+        WindowLayout::TwoThirds,
+        WindowLayout::Quarters,
+        WindowLayout::Stacked,
+    ];
+    let desktops = vec![ShellDesktops { screen: ScreenId(1), row, shown, arranged: true, layouts }];
     let list = ShellList { windows, desktops };
     stage.app.tell_shell(ShellEvent::Windows(Arc::new(list)));
     stage.app.settle();
@@ -59,7 +65,7 @@ fn open(stage: &mut Stage) {
     stage.app.settle();
     stage.app.tell_shell(ShellEvent::Scene(ScreenId(1), SceneTold::Arrived));
     stage.app.settle();
-    stage.app.window(1);
+    stage.app.window(2);
 }
 
 /// What was asked of the window server since the last call, in short.
@@ -78,7 +84,7 @@ fn requests(stage: &mut Stage) -> Vec<String> {
             ShellRequest::AddDesktop(_) => "add".to_owned(),
             ShellRequest::CloseDesktop(_, at) => format!("close desktop {at}"),
             ShellRequest::MoveDesktop(_, from, to) => format!("desktop {from} to {to}"),
-            ShellRequest::Arrange(_, on) => format!("arrange {on}"),
+            ShellRequest::Arrange(_, layout) => format!("arrange {layout:?}"),
             request => format!("{request:?}"),
         })
         .collect()
@@ -112,7 +118,7 @@ fn super_tab_opens_the_overview_as_two_lists_and_closes_it_again() {
     stage.key(ShellKeyKind::Overview, 0);
     assert_eq!(requests(&mut stage), ["leave"]);
     stage.app.tell_shell(ShellEvent::Scene(ScreenId(1), SceneTold::Left));
-    assert_eq!(stage.open(), 1);
+    assert_eq!(stage.open(), 2);
 }
 
 #[test]
@@ -122,7 +128,7 @@ fn a_press_on_a_desktop_goes_there_and_closes_and_a_window_s_press_shows_it() {
     stage.asked();
     stage.app.click(Role::ListItem, "Music, 0 windows");
     assert_eq!(requests(&mut stage), ["end", "show 2"]);
-    assert_eq!(stage.open(), 1);
+    assert_eq!(stage.open(), 2);
     open(&mut stage);
     stage.asked();
     stage.app.click(Role::ListItem, "Documents - Atlas, Photos");
@@ -135,7 +141,7 @@ fn a_typed_name_is_told_to_the_window_server_and_kept() {
     open(&mut stage);
     stage.app.press("F2");
     stage.app.settle();
-    stage.app.window(1);
+    stage.app.window(2);
     stage.app.type_text("Mail");
     stage.asked();
     stage.app.press("Enter");
@@ -144,7 +150,7 @@ fn a_typed_name_is_told_to_the_window_server_and_kept() {
     assert_eq!(told, ["name 0 Mail", "name 1 Server", "name 2 Music"]);
     let names = serde_json::json!([{"name": "Mail"}, {"name": "Server"}, {"name": "Music"}]);
     assert_eq!(stage.settings()["desktops"]["DP-1"], names);
-    stage.app.window(1);
+    stage.app.window(2);
     stage.app.expect(Role::ListItem, "Mail, 3 windows, present");
 }
 
@@ -154,12 +160,12 @@ fn escape_in_the_field_leaves_the_name_and_the_overview_open() {
     open(&mut stage);
     stage.app.press("F2");
     stage.app.settle();
-    stage.app.window(1);
+    stage.app.window(2);
     stage.app.type_text("x");
     stage.asked();
     stage.app.press("Escape");
     assert_eq!(requests(&mut stage), Vec::<String>::new());
-    stage.app.window(1);
+    stage.app.window(2);
     stage.app.expect(Role::ListItem, "Work, 3 windows, present");
 }
 
@@ -179,17 +185,17 @@ fn keys_move_the_choice_which_is_said_and_the_menu_key_opens_a_desktop_s_menu() 
     open(&mut stage);
     stage.app.press("Down");
     assert_eq!(stage.said(), "Work");
-    stage.app.window(1);
+    stage.app.window(2);
     stage.app.press("Right");
     assert_eq!(stage.said(), "Server");
     stage.asked();
-    stage.app.window(1);
+    stage.app.window(2);
     stage.app.press("Delete");
     assert_eq!(requests(&mut stage), ["close desktop 1"]);
-    stage.app.window(1);
+    stage.app.window(2);
     stage.app.press("PageDown");
     assert_eq!(requests(&mut stage), ["show 1"]);
-    stage.app.window(1);
+    stage.app.window(2);
     stage.app.press("Shift+F10");
     stage.app.settle();
     stage.app.expect(Role::MenuItem, "Go to it");
@@ -230,7 +236,7 @@ fn a_press_of_the_button_opens_the_overview_and_the_wheel_steps() {
     stage.app.scroll(Role::Button, "Work, Super+Tab", dukui::layout::Vector::new(0.0, 60.0));
     assert_eq!(requests(&mut stage), ["show 1"]);
     stage.app.click(Role::Button, "Work, Super+Tab");
-    assert_eq!(stage.open(), 2);
+    assert_eq!(stage.open(), 3);
     assert_eq!(requests(&mut stage), ["overview of 3"]);
 }
 
@@ -244,8 +250,8 @@ fn the_button_s_menu_lists_the_desktops_and_name_this_one_opens_the_field() {
     stage.app.expect(Role::MenuItem, "See every desktop");
     stage.app.snapshot("menu-desktops");
     stage.app.click(Role::MenuItem, "Name this one...");
-    assert_eq!(stage.open(), 2);
-    stage.app.window(1);
+    assert_eq!(stage.open(), 3);
+    stage.app.window(2);
     stage.app.expect(Role::TextField, "Name of the desktop");
 }
 
@@ -258,7 +264,10 @@ fn the_taskbar_s_menu_arranges_the_windows() {
     stage.app.expect(Role::MenuItem, "See every window");
     stage.app.snapshot("menu-taskbar");
     stage.app.click(Role::MenuItem, "Arrange the windows");
-    assert_eq!(requests(&mut stage), ["arrange true"]);
+    stage.app.settle();
+    stage.app.snapshot("menu-layouts");
+    stage.app.click(Role::MenuItem, "Quarters");
+    assert_eq!(requests(&mut stage), ["arrange Some(Quarters)"]);
 }
 
 #[test]

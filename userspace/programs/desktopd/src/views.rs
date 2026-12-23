@@ -163,8 +163,13 @@ pub(crate) mod tests {
         windows[1].screen = Some(ScreenId(2));
         windows[2].desktop = 2;
         windows[2].state = state::EVERYWHERE;
-        let desktops =
-            [ShellDesktops { screen: ScreenId(1), row: vec![1, 2], shown: 1, arranged: false }];
+        let desktops = [ShellDesktops {
+            screen: ScreenId(1),
+            row: vec![1, 2],
+            shown: 1,
+            arranged: false,
+            layouts: vec![],
+        }];
         let listed = entries(&windows, &desktops, &Apps::default());
         assert_eq!(ids(&listed), [3, 2, 1]);
         windows[0].desktop = 0;

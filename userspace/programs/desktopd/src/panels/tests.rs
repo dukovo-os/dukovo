@@ -23,6 +23,7 @@ use crate::desk::{DeskCommand, Follows};
 use crate::machine::{Battery, Machine, Network, Volume};
 use crate::person::{Person, Places};
 
+mod desktop;
 mod dialogs;
 mod keys;
 mod notice;
@@ -120,7 +121,7 @@ impl Stage {
     /// Opens the Super menu with its key, for the test to go on with it.
     fn menu(&mut self) {
         self.key(ShellKeyKind::Menu, 0);
-        self.app.window(1);
+        self.app.window(2);
     }
 
     fn key(&mut self, kind: ShellKeyKind, number: i32) {

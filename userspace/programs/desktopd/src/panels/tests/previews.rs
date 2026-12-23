@@ -46,8 +46,8 @@ fn wait(stage: &mut Stage, millis: u64) {
 fn rest_on(stage: &mut Stage, name: &str) {
     stage.app.hover(Role::Button, name);
     wait(stage, 400);
-    assert_eq!(stage.app.windows(), 2, "the previews are open");
-    stage.app.window(1);
+    assert_eq!(stage.app.windows(), 3, "the previews are open");
+    stage.app.window(2);
 }
 
 fn open_web() -> Stage {
@@ -61,10 +61,10 @@ fn a_rest_of_400_ms_opens_a_card_for_each_window() {
     let mut stage = desktop_with(three());
     stage.app.hover(Role::Button, WEB);
     wait(&mut stage, 399);
-    assert_eq!(stage.open(), 1);
-    wait(&mut stage, 1);
     assert_eq!(stage.open(), 2);
-    stage.app.window(1);
+    wait(&mut stage, 1);
+    assert_eq!(stage.open(), 3);
+    stage.app.window(2);
     stage.app.expect(Role::ListItem, "Duke photos, Web");
     let shown: Vec<_> = stage.app.window_pictures().iter().map(|one| one.of).collect();
     assert_eq!(shown.len(), 3);
@@ -74,7 +74,7 @@ fn a_rest_of_400_ms_opens_a_card_for_each_window() {
 fn a_press_on_a_button_with_several_windows_opens_them_at_once() {
     let mut stage = desktop_with(three());
     stage.app.click(Role::Button, WEB);
-    assert_eq!(stage.open(), 2);
+    assert_eq!(stage.open(), 3);
     assert!(stage.asked().is_empty(), "no window is shown by it");
 }
 
@@ -83,7 +83,7 @@ fn a_press_on_a_card_shows_the_window_and_closes_the_previews() {
     let mut stage = open_web();
     stage.app.click(Role::ListItem, "Duke photos, Web");
     assert!(matches!(stage.asked()[..], [ShellRequest::Activate(2)]));
-    assert_eq!(stage.open(), 1);
+    assert_eq!(stage.open(), 2);
 }
 
 #[test]
@@ -122,7 +122,7 @@ fn another_button_changes_open_previews_at_once() {
     stage.app.window(0);
     stage.app.hover(Role::Button, "Notes, 1 window");
     stage.app.settle();
-    stage.app.window(1);
+    stage.app.window(2);
     stage.app.expect(Role::ListItem, "Shopping, Notes");
 }
 
@@ -133,9 +133,9 @@ fn the_previews_close_300_ms_after_the_pointer_left() {
     wait(&mut stage, 400);
     stage.app.hover(Role::Image, "Volume 60%");
     wait(&mut stage, 299);
-    assert_eq!(stage.open(), 2);
+    assert_eq!(stage.open(), 3);
     wait(&mut stage, 1);
-    assert_eq!(stage.open(), 1);
+    assert_eq!(stage.open(), 2);
 }
 
 #[test]
@@ -145,7 +145,7 @@ fn the_keyboard_opens_them_moves_shows_and_closes_windows() {
     stage.app.press("Tab");
     stage.app.press("Up");
     stage.app.settle();
-    stage.app.window(1);
+    stage.app.window(2);
     assert!(stage.app.find(Role::ListItem, "Projects, Web").is_selected());
     stage.app.press("Right");
     assert!(stage.app.find(Role::ListItem, "Duke photos, Web").is_selected());
@@ -162,7 +162,7 @@ fn the_menu_key_opens_the_menu_of_the_chosen_window() {
     stage.app.press("Tab");
     stage.app.press("Up");
     stage.app.settle();
-    stage.app.window(1);
+    stage.app.window(2);
     stage.app.press("Shift+F10");
     assert!(matches!(stage.asked()[..], [ShellRequest::OpenMenu(1, ScreenId(1), _)]));
 }
@@ -174,9 +174,9 @@ fn escape_goes_back_to_the_button() {
     stage.app.press("Tab");
     stage.app.press("Down");
     stage.app.settle();
-    stage.app.window(1);
+    stage.app.window(2);
     stage.app.press("Escape");
-    assert_eq!(stage.open(), 1);
+    assert_eq!(stage.open(), 2);
     stage.app.window(0);
     assert!(stage.app.find(Role::Button, WEB).has_focus());
 }

@@ -34,10 +34,12 @@ pub enum Own {
     Rim,
     /// Lock, whose drawing is for a dark frame: the system's own has a dark bow.
     Lock,
+    /// Two windows, for what lays them side by side.
+    Layouts,
 }
 
 impl Own {
-    const ALL: [Own; 10] = [
+    const ALL: [Own; 11] = [
         Own::Orb,
         Own::OrbLit,
         Own::OrbSmall,
@@ -48,6 +50,7 @@ impl Own {
         Own::Person,
         Own::Rim,
         Own::Lock,
+        Own::Layouts,
     ];
 
     fn drawing(self) -> &'static [u8] {
@@ -61,6 +64,7 @@ impl Own {
             Own::Person => include_bytes!("../icons/person.svg"),
             Own::Rim => include_bytes!("../icons/rim.svg"),
             Own::Lock => include_bytes!("../icons/lock.svg"),
+            Own::Layouts => include_bytes!("../icons/layouts.svg"),
         }
     }
 

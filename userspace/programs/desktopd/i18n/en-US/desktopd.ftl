@@ -199,6 +199,8 @@ spread-found = { $count ->
    *[other] { $count } windows
 }
 no-windows = No windows are open
+# Over what an app offers, in the menu of its button on the taskbar.
+tasks = Tasks
 
 ## The overview of the desktops
 
@@ -226,6 +228,12 @@ close-this-one = Close this one
 every-desktop = See every desktop
 every-window = See every window
 arrange-windows = Arrange the windows
+lay-halves = Side by side
+lay-two-thirds = Two thirds and one third
+lay-columns = Three columns
+lay-quarters = Quarters
+lay-stacked = One large, two stacked
+lay-middle = A quarter, a half and a quarter
 put-them-back = Put them back
 
 ## Why something was not done
@@ -241,3 +249,31 @@ administrator-refused = The administrator did not allow it.
 setting-fixed = { $name } is set for everyone in { $file } and cannot be changed.
 no-pin = This app cannot be pinned.
 pins-full = No more than { $most } apps can be pinned there.
+icons-full = No more than { $most } apps can be on the desktop.
+
+## The icons on the desktop and their menus.
+
+add-to-desktop = Add to the desktop
+remove-from-desktop = Remove from the desktop
+rename = Rename
+view = View
+icons-large = Large icons
+icons-medium = Medium icons
+icons-small = Small icons
+line-up = Line up on a grid
+arrange-by-itself = Arrange by itself
+show-icons = Show icons on the desktop
+sort-by = Sort by
+sort-by-name = Name
+sort-by-kind = Kind
+new-on-desktop = New
+app-or-program = App or program...
+open-in-terminal = Open in Terminal
+desktop-list = Desktop
+removed-from-desktop = Removed from the desktop
+undo = Undo
+type-to-find-an-app = Type to find an app
+on-the-desktop = On the desktop
+add = Add
+name-of-icon = Name
+app-on-the-desktop = { $app }, on the desktop

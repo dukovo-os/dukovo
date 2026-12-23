@@ -84,6 +84,14 @@ impl DragData {
         }
     }
 
+    /// Nothing: a press that would carry it never becomes a drag. A
+    /// `.drag` method gives it for a press on a part that is not to be
+    /// dragged, as the empty ground of something that has things on it.
+    #[must_use]
+    pub fn nothing() -> DragData {
+        DragData::of(None)
+    }
+
     /// Plain text.
     #[must_use]
     pub fn text(text: impl Into<String>) -> DragData {

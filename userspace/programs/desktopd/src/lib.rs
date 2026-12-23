@@ -13,7 +13,8 @@
 //! and take what was pressed: the taskbar's buttons ([`taskbar`]), the
 //! Super menu ([`super_menu`]), the right-press menus ([`menus`]), what is
 //! asked of the sign-in service ([`session`]), removing an app
-//! ([`uninstall`]), the notice of the first time ([`first_time`]) and the
+//! ([`uninstall`]), the notice of the first time ([`first_time`]), the
+//! icons on the desktop ([`desktop_icons`]) and the
 //! views over the windows ([`views`]): Alt+Tab ([`switcher`]), Spread
 //! ([`spread`]) and the desktops' overview ([`overview`]), whose names
 //! [`desktops`] keeps. None of these draws a widget or opens a window. Where a
@@ -30,6 +31,7 @@
 
 pub mod apps;
 pub mod desk;
+pub mod desktop_icons;
 pub mod desktops;
 pub mod first_time;
 pub mod icons;

@@ -21,8 +21,8 @@ pub use window_protocols::client::{
 };
 pub use window_protocols::shell::{
     Backdrop, EVERY_DESKTOP, How, Key as ShellKeyKind, Keyboard as PanelKeyboard, LENGTH_MOST,
-    Layer, MOVE_MOST_MS, PICTURES_MOST, Phase as ShellKeyPhase, Progress, SceneKind, ScreenId,
-    WHOLE, edge, state,
+    Layer, Layout as WindowLayout, MOVE_MOST_MS, PICTURES_MOST, Phase as ShellKeyPhase, Progress,
+    SceneKind, ScreenId, WHOLE, edge, state,
 };
 
 use crate::{PlatformError, Scheme, Size};
@@ -168,8 +168,9 @@ pub enum ShellRequest {
     LookThrough(ScreenId, bool),
     /// Shows the windows of a group ([`ShellWindow::group`]).
     ShowGroup(u32),
-    /// Lays the windows of a screen side by side, or puts them back.
-    Arrange(ScreenId, bool),
+    /// Lays the windows of a screen into a layout, or with none puts them
+    /// back.
+    Arrange(ScreenId, Option<WindowLayout>),
     /// Goes to a desktop of a screen.
     ShowDesktop(ScreenId, u32),
     /// Has one more desktop on a screen, behind the last one.
@@ -321,7 +322,7 @@ mod tests {
             ShellRequest::Maximize(1, true),
             ShellRequest::ShowEverywhere(1, true),
             ShellRequest::Peek(1, true),
-            ShellRequest::Arrange(ScreenId(1), true),
+            ShellRequest::Arrange(ScreenId(1), Some(WindowLayout::Halves)),
             ShellRequest::LeaveScene(ScreenId(1), 0),
         ];
         for request in &anyone {

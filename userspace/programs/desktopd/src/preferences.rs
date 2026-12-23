@@ -21,8 +21,10 @@ use std::path::{Path, PathBuf};
 
 use dukui::{Text, t};
 use serde_json::{Value, json};
-use settings_file::desktop::{Desktop, PINS_MOST, Whose, names_a_launcher};
+use settings_file::desktop::{Desktop, ICONS_MOST, Item, PINS_MOST, Whose, names_a_launcher};
 use settings_file::{Change, Watched, change, read, with};
+
+use crate::desktop_icons::edit::Change as IconChange;
 
 /// Which list of pins.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -348,6 +350,45 @@ impl Preferences {
         self.set("super_menu", part.key(), move |_| Value::from(shown))
     }
 
+    /// Sets the key `icons`.`key`, which is not the list of the icons.
+    ///
+    /// # Errors
+    ///
+    /// Why it cannot be, in words for the person.
+    pub fn set_icons(&mut self, key: &'static str, value: Value) -> Result<(), Text> {
+        self.set("icons", key, move |_| value.clone())
+    }
+
+    /// Has the icons be as `change` leaves them. A change of nothing is not
+    /// written.
+    ///
+    /// # Errors
+    ///
+    /// Why it cannot be, in words for the person.
+    pub fn change_icons(&mut self, change: IconChange) -> Result<(), Text> {
+        let there = &self.desktop.icons.items;
+        let mut after = there.clone();
+        change.apply(&mut after);
+        if let IconChange::Add { launcher, .. } = &change
+            && !there.iter().any(|item| item.launcher == *launcher)
+        {
+            if !names_a_launcher(launcher) {
+                return Err(t!("no-pin"));
+            }
+            if there.len() >= ICONS_MOST {
+                return Err(t!("icons-full", most = ICONS_MOST));
+            }
+        }
+        if after == *there {
+            return Ok(());
+        }
+        self.set("icons", "items", move |desktop| {
+            let mut items = desktop.icons.items.clone();
+            change.apply(&mut items);
+            items.iter().map(Item::value).collect()
+        })
+    }
+
     /// The person's file.
     #[must_use]
     pub fn file(&self) -> &Path {
@@ -448,6 +489,26 @@ mod tests {
         let (mut set, _) = files("none", "{}", "");
         set.unpin(Pins::Taskbar, &["a/x".into()]).unwrap();
         assert!(set.next_write().is_none());
+    }
+
+    #[test]
+    fn each_change_of_the_icons_writes_one_key_and_a_fixed_one_none() {
+        let (mut set, _) = files("icons", "{}", "{\"later\": 1}\n");
+        set.change_icons(IconChange::Remove(vec!["terminal".into()])).unwrap();
+        set.set_icons("size", Value::from(64)).unwrap();
+        write(&mut set);
+        set.change_icons(IconChange::Remove(vec!["terminal".into()])).unwrap();
+        assert!(set.next_write().is_none(), "nothing changes");
+        let file: Value = serde_json::from_str(&fs::read_to_string(set.file()).unwrap()).unwrap();
+        assert_eq!(
+            file,
+            json!({"later": 1, "icons": {"items": [{"launcher": "settings"}], "size": 64}})
+        );
+        let (mut set, _) = files("fixed-icons", r#"{"fixed": ["icons.items"]}"#, "");
+        assert!(set.change_icons(IconChange::Remove(vec!["terminal".into()])).is_err());
+        assert!(set.next_write().is_none());
+        set.set_icons("show", Value::from(false)).unwrap();
+        write(&mut set);
     }
 
     #[test]

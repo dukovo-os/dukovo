@@ -225,6 +225,41 @@ fn a_check_item_shows_its_value_and_sends_the_other_one() {
     assert!(app.find(Role::CheckMenuItem, "Pin").is_checked());
 }
 
+/// A list whose rows take Delete, and whose menu says so.
+struct Rows;
+
+impl Component for Rows {
+    type Command = NoteCommand;
+
+    fn view(&self) -> Element<NoteCommand> {
+        button(NoteCommand::Share).context_menu(crate::context_menu![
+            menu::heading(Text::verbatim("Shown")),
+            menu::radio_item(true, NoteCommand::Pin(true)),
+            menu::radio_item(false, NoteCommand::Pin(false)),
+            menu::item(NoteCommand::Archive).shows_keys("Delete"),
+        ])
+    }
+
+    fn run(&mut self, command: NoteCommand, _cx: &mut Cx<Rows>) {
+        RAN.with_borrow_mut(|ran| ran.push(command));
+    }
+}
+
+#[test]
+fn a_heading_is_read_and_passed_over_and_keys_shown_do_nothing_by_themselves() {
+    RAN.with_borrow_mut(Vec::clear);
+    let mut app = TestApp::showing(Rows);
+    app.press("Delete");
+    assert!(ran().is_empty(), "the list has the key, not the menu");
+    app.right_click(Role::Button, "Share");
+    app.expect(Role::Label, "Shown");
+    assert_eq!(focused(&mut app).as_deref(), Some("Pin"));
+    app.press("Up");
+    assert_eq!(focused(&mut app).as_deref(), Some("Archive"), "round the end, past the heading");
+    app.press("Up Enter");
+    assert_eq!(ran(), [NoteCommand::Pin(false)]);
+}
+
 /// What the view says of an element after its menu and its badge is about
 /// the element.
 struct Wrapped;
@@ -270,6 +305,38 @@ fn radio_items_show_the_choice_made_and_send_the_one_pressed() {
     app.click(Role::RadioMenuItem, "Date");
     assert_eq!(ran(), vec![NoteCommand::Sort(Order::Date)]);
     assert!(app.surfaces().is_empty(), "an item of a submenu closes every menu");
+}
+
+/// Two items of a choice of their own, and a submenu with an icon.
+struct Sized(u32);
+
+impl Component for Sized {
+    type Command = NoteCommand;
+
+    fn view(&self) -> Element<NoteCommand> {
+        let large = NoteCommand::MoveTo(1);
+        let small = NoteCommand::MoveTo(2);
+        col![text(Text::verbatim("Sizes"))].context_menu(crate::context_menu![
+            menu::radio_item(self.0 == 64, large),
+            menu::radio_item(self.0 == 32, small),
+            crate::submenu![Text::verbatim("More"), menu::separator()].icon("view-grid"),
+        ])
+    }
+
+    fn run(&mut self, command: NoteCommand, _cx: &mut Cx<Sized>) {
+        RAN.with_borrow_mut(|ran| ran.push(command));
+    }
+}
+
+#[test]
+fn a_radio_item_of_its_own_has_a_dot_while_it_is_selected_and_sends_its_command() {
+    ran();
+    let mut app = TestApp::showing(Sized(32));
+    app.right_click(Role::Label, "Sizes");
+    assert!(app.find(Role::RadioMenuItem, "Folder Two").is_checked());
+    assert!(!app.find(Role::RadioMenuItem, "Folder One").is_checked());
+    app.click(Role::RadioMenuItem, "Folder One");
+    assert_eq!(ran(), vec![NoteCommand::MoveTo(1)]);
 }
 
 #[test]

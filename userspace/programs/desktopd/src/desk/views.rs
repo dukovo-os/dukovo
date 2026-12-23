@@ -212,6 +212,16 @@ impl Desk {
     }
 
     fn open_view(&mut self, mut view: View, cx: &mut ModelCx<Desk>) {
+        if let View::Switcher(switcher) = &mut view {
+            let Some(number) = self.held else {
+                // The key was let go or canceled as the panel was made: that
+                // one has nothing to close it, and closes as it looks.
+                self.views += 1;
+                self.view = None;
+                return;
+            };
+            switcher.hold(number);
+        }
         // One scene takes the place of another by itself; Alt+Tab has none.
         if matches!(view, View::Switcher(_)) {
             match &self.view {
@@ -294,11 +304,17 @@ impl Desk {
         .collect()
     }
 
-    /// The keys of a view that the window server tells the desk: the end of
-    /// Alt+Tab's hold, and Spread's key while it is open.
+    /// The keys of a view that the window server tells the desk: how far on
+    /// the choice of Alt+Tab is while it is held, and the end of that.
     pub(super) fn view_key(&mut self, key: ShellKey, cx: &mut ModelCx<Desk>) {
         let switching = matches!(key.kind, ShellKeyKind::Switch | ShellKeyKind::SwitchApp);
+        if switching {
+            self.held = (key.phase == ShellKeyPhase::Held).then_some(key.number);
+        }
         match (&mut self.view, key.phase) {
+            (Some(View::Switcher(switcher)), ShellKeyPhase::Held) if switching => {
+                switcher.hold(key.number);
+            }
             (Some(View::Switcher(switcher)), ShellKeyPhase::LetGo) if switching => {
                 Desk::asks(switcher.let_go(), cx);
             }

@@ -25,6 +25,9 @@ const SHARE: f64 = 0.8;
 /// The room between the panel's edge and what is in it, its line included.
 const EDGE: f64 = 11.0;
 
+/// How far they are from its sides, which are wider.
+const SIDE: f64 = 35.0;
+
 /// The room between two cards, and between two rows.
 const GAP: f64 = 8.0;
 
@@ -57,7 +60,8 @@ const LIST_EDGE: f64 = 9.0;
 /// What a key asks of the panel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Key {
-    /// Tab and Shift+Tab, and the arrows to the sides: one window on or back.
+    /// Tab and the key above it, back with Shift, and the arrows to the sides:
+    /// one window on or back.
     Step(i32),
     /// Up and Down: a row on or back.
     Row(i32),
@@ -148,7 +152,7 @@ fn rows(entries: &[Entry], inner: f64) -> Option<Arrangement> {
     let widest = rows.iter().map(|row| row.0).fold(0.0, f64::max);
     let mut windows = Vec::with_capacity(entries.len());
     for (line, (used, row)) in rows.iter().enumerate() {
-        let mut left = EDGE + ((widest - used) / 2.0).floor();
+        let mut left = SIDE + ((widest - used) / 2.0).floor();
         let top = EDGE + line as f64 * (CARD + GAP);
         for &(at, width) in row {
             windows.push((at, Rect::new(Point::new(left, top), Size::new(width, CARD))));
@@ -156,7 +160,7 @@ fn rows(entries: &[Entry], inner: f64) -> Option<Arrangement> {
         }
     }
     let height = rows.len() as f64 * (CARD + GAP) - GAP + 2.0 * EDGE;
-    Some(Arrangement { size: Size::new(widest + 2.0 * EDGE, height), cards: true, windows })
+    Some(Arrangement { size: Size::new(widest + 2.0 * SIDE, height), cards: true, windows })
 }
 
 impl Switcher {
@@ -228,7 +232,7 @@ impl Switcher {
     pub fn arrangement(&self) -> Arrangement {
         let most = Size::new(self.room.width * SHARE, self.room.height * SHARE);
         if self.entries.len() <= CARDS_MOST
-            && let Some(cards) = rows(&self.entries, most.width - 2.0 * EDGE)
+            && let Some(cards) = rows(&self.entries, most.width - 2.0 * SIDE)
             && cards.size.height <= most.height
         {
             return cards;
@@ -335,6 +339,12 @@ impl Switcher {
     pub fn show(&mut self, id: u64) -> Vec<ShellRequest> {
         self.over = true;
         vec![ShellRequest::Activate(id)]
+    }
+
+    /// What holds it chose again, with fingers that went further: the choice
+    /// is `number` steps from the present window.
+    pub fn hold(&mut self, number: i32) {
+        self.choose(start(&self.entries, number));
     }
 
     /// Alt was let go: the chosen window shows.

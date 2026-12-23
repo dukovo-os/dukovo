@@ -325,7 +325,7 @@ impl<C: Commands> Widget<C> for Spotted<C> {
 
 /// The ember's edge along `rect`, `wide` thick, and its glow outside it. The
 /// edge lies `outside` of the rectangle by so much of its width.
-fn ember(
+pub(in super::super) fn ember(
     cx: &PaintCx<'_>,
     painter: &mut Painter<'_>,
     rect: Rect,

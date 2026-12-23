@@ -1,14 +1,15 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The panels: the taskbar of each screen, and what opens over it. Each is
-//! a component that reads the one [`Desk`], and sends it what was pressed.
+//! The panels: the taskbar of each screen, what opens over it, and the
+//! desktop under the windows. Each is a component that reads the one [`Desk`], and sends it what was pressed.
 //!
 //! What opens another panel is [`acts::act`]'s to do, and the menus of a
 //! right press are drawn from their lines by [`lines::menu`], so that a
 //! thing has the same menu wherever it stands.
 
 mod acts;
+mod desktop;
 mod dialog;
 mod leave;
 mod lines;
@@ -44,7 +45,8 @@ const ID: &str = "org.dukovo.desktop";
 /// it.
 #[must_use]
 pub fn desktop(desk: Desk) -> App {
-    App::new(ID).model(desk).shell(|screen| taskbar::on(screen.id))
+    let app = App::new(ID).model(desk).shell(|screen| taskbar::on(screen.id));
+    app.shell(|screen| desktop::on(screen.id))
 }
 
 /// `length` in the points of a screen, which the person's text size does

@@ -540,6 +540,7 @@ impl WindowHost {
             .with_component(owner, |component| method.build(component, keys.as_deref()))
             .flatten();
         let data = match built {
+            Some(Some(data)) if data.kinds().is_empty() => return false,
             Some(Some(data)) => data,
             // A press that carries nothing never becomes a drag.
             Some(None) => return false,

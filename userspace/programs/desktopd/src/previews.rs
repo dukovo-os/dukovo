@@ -321,11 +321,15 @@ pub fn arrange(count: usize, chosen: Option<usize>, room: Size) -> Arrangement {
     Arrangement { list: true, size, places: (0..shown).map(place).collect() }
 }
 
+/// How far the panel stays from the sides of its screen.
+pub const BESIDE: f64 = 8.0;
+
 /// How far from its screen's left edge a panel of `width` starts that is
-/// centered on `center` and whole on a screen of the width `screen`.
+/// centered on `center` and stays [`BESIDE`] the sides of a screen of the
+/// width `screen`.
 #[must_use]
 pub fn left_of(center: f64, width: f64, screen: f64) -> f64 {
-    (center - width / 2.0).clamp(0.0, (screen - width).max(0.0))
+    (center - width / 2.0).clamp(BESIDE, (screen - width - BESIDE).max(BESIDE))
 }
 
 #[cfg(test)]

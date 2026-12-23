@@ -265,6 +265,9 @@ impl SwitcherPanel {
         [
             (KeyCode::Tab, false, Key::Step(1)),
             (KeyCode::Tab, true, Key::Step(-1)),
+            // The key above Tab, whose own panel this may be.
+            (KeyCode::Backquote, false, Key::Step(1)),
+            (KeyCode::Backquote, true, Key::Step(-1)),
             (KeyCode::ArrowRight, false, Key::Step(1)),
             (KeyCode::ArrowLeft, false, Key::Step(-1)),
             (KeyCode::ArrowDown, false, Key::Row(1)),

@@ -163,8 +163,9 @@ fn a_list_longer_than_the_screen_shows_the_chosen_row() {
 }
 
 #[test]
-fn the_panel_is_centered_on_its_button_and_whole_on_the_screen() {
+fn the_panel_is_centered_on_its_button_and_keeps_from_the_sides_of_the_screen() {
     assert_eq!(left_of(600.0, 200.0, 1280.0), 500.0);
-    assert_eq!(left_of(30.0, 200.0, 1280.0), 0.0);
-    assert_eq!(left_of(1270.0, 200.0, 1280.0), 1080.0);
+    assert_eq!(left_of(30.0, 200.0, 1280.0), 8.0);
+    assert_eq!(left_of(1270.0, 200.0, 1280.0), 1072.0);
+    assert_eq!(left_of(50.0, 200.0, 100.0), 8.0);
 }

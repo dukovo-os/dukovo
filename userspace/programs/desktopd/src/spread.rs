@@ -429,6 +429,11 @@ impl Spread {
             SceneTold::Left if !self.closing => {}
             SceneTold::Left | SceneTold::Closed => {
                 self.boards.retain(|board| board.screen != screen);
+                // A screen without windows has no scene to be told of: it is
+                // done with the others, as when fingers took them back.
+                if !self.boards.iter().any(|board| board.scene) {
+                    self.boards.clear();
+                }
             }
         }
     }

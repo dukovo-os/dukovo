@@ -26,7 +26,7 @@ pub use dukui_platform::shell::{
     Backdrop, EVERY_DESKTOP, How, Layer, Panel, PanelKeyboard, PanelPlace, Picture, PictureOf,
     Pictured, Progress, SceneKind, SceneStep, SceneTarget, SceneTold, Screen, ScreenId,
     ShellDesktops, ShellEvent, ShellKey, ShellKeyKind, ShellKeyPhase, ShellList, ShellLook,
-    ShellRequest, ShellSession, ShellWindow, WHOLE, edge, state,
+    ShellRequest, ShellSession, ShellWindow, WHOLE, WindowLayout, edge, state,
 };
 
 pub use crate::subscription::shell_events as events;

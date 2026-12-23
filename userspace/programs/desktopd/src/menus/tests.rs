@@ -42,7 +42,10 @@ fn rules() -> Rules {
 fn ids(menu: &[Entry]) -> Vec<&str> {
     menu.iter()
         .filter_map(|entry| match entry {
-            Entry::Line(line) => (!line.id.starts_with("task:")).then_some(line.id.as_str()),
+            Entry::Line(line) | Entry::Choice(_, line) => {
+                (!line.id.starts_with("task:")).then_some(line.id.as_str())
+            }
+            Entry::Heading(_) => None,
             Entry::Separator => Some("-"),
         })
         .collect()
@@ -63,14 +66,33 @@ fn an_apps_menu_has_what_can_be_done_with_it() {
     let menu = app("a/x", &apps, &desktop, rules);
     assert_eq!(
         ids(&menu),
-        ["open", "-", "-", "pin-menu", "pin-taskbar", "-", "details", "uninstall"]
+        [
+            "open",
+            "-",
+            "-",
+            "pin-menu",
+            "pin-taskbar",
+            "add-to-desktop",
+            "-",
+            "details",
+            "uninstall"
+        ]
     );
     let tasks = menu.iter().filter(|e| matches!(e, Entry::Line(l) if l.id.starts_with("task:")));
     assert_eq!(tasks.count(), TASKS_MOST);
     let menu = app("terminal", &apps, &desktop, rules);
     assert_eq!(
         ids(&menu),
-        ["open", "run-as-administrator", "-", "pin-menu", "pin-taskbar", "-", "details"]
+        [
+            "open",
+            "run-as-administrator",
+            "-",
+            "pin-menu",
+            "pin-taskbar",
+            "remove-from-desktop",
+            "-",
+            "details"
+        ]
     );
     assert_eq!(found(&menu, "run-as-administrator").icon, Some(Icon::Set("shield")));
     assert_eq!(english(&found(&menu, "pin-menu").words), "Unpin from Super menu");
@@ -154,27 +176,34 @@ fn the_other_menus_have_their_lines() {
     assert!(place("help", &apps).is_empty());
 }
 
-/// The taskbar's menu on screen 1.
+/// The taskbar's menu on screen 1, which three layouts suit.
 fn bar(arranged: bool, windows: bool) -> Vec<Entry> {
-    taskbar(super::Desk { screen: ScreenId(1), arranged, windows })
+    let layouts = &[Layout::Halves, Layout::TwoThirds, Layout::Middle];
+    taskbar(super::Desk { screen: ScreenId(1), arranged, layouts, windows })
 }
 
 #[test]
-fn the_taskbar_s_menu_shows_every_window_and_arranges_them_or_puts_them_back() {
+fn the_taskbar_s_menu_shows_every_window_and_lays_them_out_or_puts_them_back() {
     let menu = bar(false, true);
-    assert_eq!(ids(&menu), ["every-window", "arrange", "-", "desktop"]);
+    assert_eq!(ids(&menu), ["every-window", "desktop", "arrange"]);
     assert_eq!(
         found(&menu, "every-window").action.as_ref().map(Action::keys),
         Some(&["Super+W"][..])
     );
     let arrange = found(&menu, "arrange");
     assert_eq!(english(&arrange.words), "Arrange the windows");
-    assert_eq!(arrange.action, Some(Action::Arrange(ScreenId(1), true)));
-    assert!(!arrange.dimmed);
+    assert_eq!(ids(&arrange.submenu), ["halves", "two-thirds", "middle"]);
+    let halves = found(&arrange.submenu, "halves");
+    assert_eq!(halves.action, Some(Action::Arrange(ScreenId(1), Some(Layout::Halves))));
+    assert!(!halves.dimmed);
     let back = bar(true, true);
-    assert_eq!(english(&found(&back, "arrange").words), "Put them back");
-    assert_eq!(found(&back, "arrange").action, Some(Action::Arrange(ScreenId(1), false)));
-    assert!(found(&bar(false, false), "arrange").dimmed, "there is no window");
+    let back = &found(&back, "arrange").submenu;
+    assert_eq!(ids(back), ["halves", "two-thirds", "middle", "-", "back"]);
+    assert_eq!(found(back, "back").action, Some(Action::Arrange(ScreenId(1), None)));
+    let none = bar(false, false);
+    assert!(found(&found(&none, "arrange").submenu, "halves").dimmed, "there is no window");
+    let unknown = super::Desk { screen: ScreenId(1), arranged: false, layouts: &[], windows: true };
+    assert_eq!(ids(&taskbar(unknown)), ["every-window", "desktop"]);
 }
 
 #[test]

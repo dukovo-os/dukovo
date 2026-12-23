@@ -6,7 +6,13 @@ use dukui::testing::screen;
 use super::*;
 
 fn row(numbers: &[u32]) -> Vec<ShellDesktops> {
-    vec![ShellDesktops { screen: ScreenId(1), row: numbers.to_vec(), shown: 0, arranged: false }]
+    vec![ShellDesktops {
+        screen: ScreenId(1),
+        row: numbers.to_vec(),
+        shown: 0,
+        arranged: false,
+        layouts: vec![],
+    }]
 }
 
 fn kept(names: &[&str]) -> Kept {
