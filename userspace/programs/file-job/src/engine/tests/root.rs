@@ -82,6 +82,30 @@ fn a_yes_is_for_the_files_as_they_were() {
     assert!(came.left.iter().all(|left| left.why == Why::Changed), "{:?}", came.left);
 }
 
+/// A link of somebody's stays theirs, and one that came after the yes, or a
+/// file in its place, is not touched.
+#[test]
+fn a_link_is_pointed_elsewhere_for_its_owner() {
+    let link = "/users/dana/link";
+    for (then, leads) in [(None, "/b"), (Some(What::Link("/c".into())), "/c")] {
+        let mut computer = computer(1);
+        computer.put(link, What::Link("/a".into()));
+        let owner = computer.facts_of(link).unwrap().owner;
+        let model = Model::new(computer);
+        let plan = as_root(&model, Act::Point("/b".into()));
+        let item = Item { seen: Some(model.now().facts_of(link).unwrap().seen), ..Item::new(link) };
+        if let Some(then) = &then {
+            let mut computer = model.now();
+            computer.take(link);
+            computer.put(link, then.clone());
+        }
+        let came = run(&model, &plan, &[item], Choice::LeaveOut);
+        assert_eq!(model.now().what(link), Some(&What::Link(leads.into())));
+        assert_eq!(model.now().facts_of(link).unwrap().owner, owner);
+        assert_eq!(came.left.len(), usize::from(then.is_some()));
+    }
+}
+
 /// The folder it goes into is the one of the yes too.
 #[test]
 fn another_folder_in_the_place_of_the_goal_gets_nothing() {

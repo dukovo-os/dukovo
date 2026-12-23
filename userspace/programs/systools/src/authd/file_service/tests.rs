@@ -120,6 +120,7 @@ fn the_prompt_says_what_goes_from_where_to_where() {
         (Act::PutBack, Some("/shared/a"), "Take “a” out of the Trash?"),
         (Act::Delete, None, "Delete “a” for good?"),
         (Act::Rights(Rights::default()), None, "Change who may use “a”?"),
+        (Act::Point("/etc/b".into()), None, "Have the link “a” lead to “/etc/b”?"),
         (Act::Look, None, "Look into “a” as administrator?"),
     ] {
         assert_eq!(heading(thing(&act, shared, to)), says);
@@ -266,7 +267,8 @@ fn four_hundred_plans_each_get_whole_and_honest_words() {
             Act::MakeFolder,
             Act::MakeFile,
             Act::Rights(Rights { may: vec![(Whom::Others, May::Change)], ..Rights::default() }),
-        ][pick(10)]
+            Act::Point("/elsewhere".into()),
+        ][pick(11)]
         .clone();
         let count = [1, 2, 3, 4, 5, 90][pick(6)];
         let into = folders[pick(folders.len())];
@@ -274,7 +276,8 @@ fn four_hundred_plans_each_get_whole_and_honest_words() {
             .map(|n| {
                 let from = folders[pick(folders.len())];
                 let made = matches!(act, Act::MakeFolder | Act::MakeFile);
-                let stays = matches!(act, Act::Trash | Act::Delete | Act::Rights(_));
+                let stays =
+                    matches!(act, Act::Trash | Act::Delete | Act::Rights(_) | Act::Point(_));
                 let folder = if act == Act::Rename { from } else { into };
                 let path = if made { String::new() } else { format!("{from}/n{n}") };
                 let to = (!stays).then(|| format!("{folder}/{}{n}", ["n", "m"][pick(2)]));
@@ -387,6 +390,8 @@ fn a_plan_says_all_that_its_act_needs_and_nothing_more() {
         one(Act::Copy, Item::going("/shared/a", format!("/shared/{}", "b".repeat(256)))),
         one(Act::Delete, Item::new("/abc".repeat(1025))),
         one(Act::Rights(Rights { may: many, ..Rights::default() }), Item::new("/shared/a")),
+        one(Act::Point(String::new()), Item::new("/shared/a")),
+        one(Act::Point("/b".into()), Item::going("/shared/a", "/shared/b")),
         one(
             Act::Rights(Rights { mode: Some(0o17777), ..Rights::default() }),
             Item::new("/shared/a"),

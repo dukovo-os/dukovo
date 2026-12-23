@@ -162,6 +162,8 @@ fn heading(act: &Act, things: &[&Thing], names: &Names) -> String {
         },
         Act::Link if one => format!("Make a link to {what}{}?", going("in")),
         Act::Link => format!("Make links to {what}{}?", going("in")),
+        Act::Point(to) if one => format!("Have the link {what} lead to {}?", quoted(to)),
+        Act::Point(to) => format!("Have {what} lead to {}?", quoted(to)),
         Act::Trash => format!("Move {what} to the Trash?"),
         Act::PutBack => format!("Take {what} out of the Trash?"),
         Act::Delete => format!("Delete {what} for good?"),
@@ -214,6 +216,7 @@ fn undone(act: &Act) -> &'static str {
         Act::Copy => "is copied back",
         Act::PutBack => "comes out of the Trash",
         Act::Rights(_) => "gets the rights back that it had",
+        Act::Point(_) => "leads back to where it led",
         _ => "goes back to where it was",
     }
 }

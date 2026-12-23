@@ -153,7 +153,7 @@ impl Steps {
                 is_in(from, path) && is_in(to, copy)
             }
             Step::Gone { path: from, .. } => is_in(from, path),
-            Step::Trashed { .. } | Step::Rights { .. } => false,
+            Step::Trashed { .. } | Step::Pointed { .. } | Step::Rights { .. } => false,
         };
         let steps: Vec<Step> = self.steps.extract_if(.., is_of).collect();
         self.bytes -= steps.iter().map(Step::size).sum::<usize>();
@@ -368,6 +368,7 @@ impl<'a, F: Files, T: Talk> Job<'a, F, T> {
             Act::Move | Act::Rename => self.move_item(item),
             Act::PutBack => self.put_back(item),
             Act::Link => self.link_item(item),
+            Act::Point(to) => self.point_item(item, to),
             Act::Trash => self.trash_item(item),
             Act::Delete | Act::Empty => self.delete_item(item),
             Act::MakeFolder => self.make_folder_item(item),
@@ -468,6 +469,7 @@ impl<'a, F: Files, T: Talk> Job<'a, F, T> {
                 | Step::Back { path, seen }
                 | Step::Trashed { at: path, seen, .. }
                 | Step::Moved { to: path, seen, .. }
+                | Step::Pointed { path, seen, .. }
                 | Step::Rights { path, seen, .. } => {
                     let now = self.facts_at(path);
                     let stands = now.as_ref().is_some_and(|now| copy::is_like(seen, &now.seen));
