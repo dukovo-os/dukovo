@@ -109,12 +109,15 @@ impl IconSet {
         IconSet::open(SYSTEM_ICONS)
     }
 
-    /// The set in this crate's `icons` folder, which tests draw from.
+    /// The set in this crate's `icons` folder, which tests draw from. The
+    /// code names the folder of the checkout, so only tests have it: a
+    /// program built with it differs by where it was built (ADR 0535).
     ///
     /// # Panics
     ///
     /// When the folder's index cannot be read, which the set's own test
     /// reports.
+    #[cfg(any(test, feature = "testing"))]
     #[must_use]
     pub fn for_tests() -> IconSet {
         let directory = FilePath::new(env!("CARGO_MANIFEST_DIR")).join("icons");
