@@ -90,6 +90,8 @@ pub struct Files {
     pub bundled: PathBuf,
     /// The person's home folder.
     pub home: PathBuf,
+    /// The kernel's account of the input devices ([`crate::machine`]).
+    pub inputs: PathBuf,
 }
 
 impl Files {
@@ -104,6 +106,7 @@ impl Files {
             times: home.join(TIMES),
             bundled: BUNDLED.into(),
             home: home.into(),
+            inputs: crate::machine::STATE.into(),
         }
     }
 
@@ -117,6 +120,7 @@ impl Files {
             times: folder.join(TIMES),
             bundled: folder.join("bundled"),
             home: folder.into(),
+            inputs: folder.join("inputs"),
         }
     }
 

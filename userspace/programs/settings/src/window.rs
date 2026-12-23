@@ -376,7 +376,7 @@ impl Frame {
     fn page(&self) -> Element<WindowCommand> {
         let store = self.store.get();
         let rows = (self.page.rows)();
-        let rows = rows.iter().enumerate();
+        let rows = rows.iter().enumerate().filter(|(_, row)| row.is_there(&store));
         let rows = rows.map(|(at, row)| self.row(row, &store).key((self.page.id, at)));
         let heading = title((self.page.title)(), TextStyle::heading().size(18.0), 1);
         let head = std::iter::once(heading.key("title"));

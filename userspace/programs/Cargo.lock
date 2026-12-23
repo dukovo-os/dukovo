@@ -6357,7 +6357,10 @@ dependencies = [
 name = "settings"
 version = "1.0.0-alpha.1"
 dependencies = [
+ "desktop-keys",
  "dukui",
+ "input",
+ "keymap",
  "launchers",
  "libc",
  "nukesh",

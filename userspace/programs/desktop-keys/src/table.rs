@@ -135,6 +135,7 @@ pub const TABLE: &[Row] = &[
     aids("magnify", &["Super++"]),
     aids("magnify_less", &["Super+-"]),
     Row { change: Change::Never, ..aids("magnify_off", &["Super+Escape"]) },
+    Row { change: Change::Never, ..aids("screens_back", &["Ctrl+Alt+Shift+R"]) },
     aids("lens", &["Super+Ctrl+M"]),
     aids("colors", &["Super+Ctrl+C"]),
     aids("larger", &["Ctrl+Alt++"]),

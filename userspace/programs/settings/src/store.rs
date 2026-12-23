@@ -37,6 +37,7 @@ use sysapi::time::monotonic_ns;
 
 use crate::change::{Does, Edit, Write};
 use crate::key::{File, Files, Held, Key};
+use crate::machine::Machine;
 
 /// How long a number stays as it is before it is written: longer than a
 /// slider that is dragged takes from one value to the next, and shorter
@@ -56,6 +57,9 @@ pub struct Changes {
     pub value: Value,
     /// Whether a number is shown as the hundredths of a whole.
     pub percent: bool,
+    /// The sum that a whole number is taken from, for a slider that has its
+    /// most at the left.
+    pub mirror: Option<u32>,
 }
 
 /// An app that can start at a sign-in.
@@ -181,13 +185,22 @@ impl SetsValue<bool> for StoreCommand {
 
 impl SetsValue<u32> for StoreCommand {
     fn with_value(self, value: u32) -> StoreCommand {
-        self.valued(|_| json!(value))
+        self.valued(|changes| json!(changes.mirror.map_or(value, |sum| sum.saturating_sub(value))))
     }
 }
 
 impl SetsValue<f64> for StoreCommand {
     fn with_value(self, value: f64) -> StoreCommand {
-        self.valued(|changes| if changes.percent { hundredths(value) } else { rounded(value) })
+        self.valued(|changes| {
+            if changes.percent {
+                hundredths(value)
+            } else if changes.key.name().ends_with("_ms") {
+                // Shown in seconds.
+                json!((value * 1000.0).round() as u32)
+            } else {
+                rounded(value)
+            }
+        })
     }
 }
 
@@ -235,6 +248,9 @@ pub struct Store {
     show: Option<String>,
     /// Lets the thread that waits on the files wait again.
     looked: Option<mpsc::Sender<Waited>>,
+    /// What the computer has to point with, as it was when the window
+    /// opened.
+    machine: Machine,
 }
 
 fn locked(doing: &Doing) -> MutexGuard<'_, Option<Write>> {
@@ -268,10 +284,17 @@ impl Store {
             times: Vec::new(),
             show: None,
             looked: None,
+            machine: Machine::of(&files.inputs),
             files,
         };
         store.read_again();
         store
+    }
+
+    /// What the computer has to point with.
+    #[must_use]
+    pub fn machine(&self) -> Machine {
+        self.machine
     }
 
     /// What `key` is.

@@ -20,6 +20,8 @@ use crate::rows::Row;
 
 mod added;
 mod clipboard;
+mod keyboard;
+mod mouse;
 mod startup;
 mod super_menu;
 mod taskbar;
@@ -29,6 +31,8 @@ pub const PAGES: &[Page] = &[
     clipboard::PAGE,
     taskbar::PAGE,
     super_menu::PAGE,
+    mouse::PAGE,
+    keyboard::PAGE,
     startup::PAGE,
     added::PAGE,
 ];

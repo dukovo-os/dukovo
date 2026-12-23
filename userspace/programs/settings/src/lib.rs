@@ -15,6 +15,7 @@
 //! - [`window`] is the frame around the pages: the tree, the path, the
 //!   search and the line at the foot.
 //! - [`search`] is what finds a page or a row.
+//! - [`machine`] says what the computer has to point with.
 
 #![forbid(unsafe_code)]
 
@@ -22,6 +23,7 @@ pub mod change;
 pub mod key;
 pub mod last;
 mod look;
+pub mod machine;
 pub mod pages;
 pub mod rows;
 pub mod search;

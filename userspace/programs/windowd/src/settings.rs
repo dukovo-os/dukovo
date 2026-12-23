@@ -50,7 +50,7 @@ mod files;
 pub mod screens;
 
 pub use desktop_keys::DesktopKeys;
-pub use files::Files;
+pub use files::{Files, OwnScreens};
 use screens::ScreensSet;
 
 /// The system's settings.

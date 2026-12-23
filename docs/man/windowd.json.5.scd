@@ -156,6 +156,18 @@ by key (ADR 0725).
 	*false* leaves the screen dark, with no desktop on it. If that
 	leaves no screen at all, the desktop shows on every one.
 
+A change of a screen's *mode*, *use* or *turn* that a file comes to hold
+while the desktop runs is tried: a card on every screen asks whether to
+keep it, and after 15 seconds without *Keep them* the screens go back.
+*Put them back* and *Esc* do that at once. What goes back is *screens* and
+*layouts*, on the screens and in the person's file, and no other key. A
+further change while the card shows starts the 15 seconds again, and what
+goes back is what was before the first. A change of a *scale*, of
+*layouts* or of the main screen is not tried, nor is what the files hold
+when the desktop starts. *Ctrl+Alt+Shift+R* puts the screens back as they
+were before the last change of *screens* or *layouts* at any time in the
+session.
+
 *layouts* is a list of layouts, each for one set of screens: an object
 whose *screens* has, for each screen by one of its keys, the column
 and the row of the desktop its top left corner is at. The layout whose
@@ -745,7 +757,8 @@ key, with *+* between them. They have Ctrl, Alt or Super among them, or are
 	The keys it had before are then a program's. A row of nine keys, as
 	*app* has, is changed by its first, that of the digit 1. *super_menu*
 	can only be turned off. The keys that a person gets out of trouble
-	with cannot be changed: *secure*, *console* and *magnify_off*.
+	with cannot be changed: *secure*, *console*, *magnify_off* and
+	*screens_back*.
 
 *keys.own*
 	A list of at most 64 keys that open an app: *keys*, the ID of a
@@ -795,6 +808,7 @@ console           Ctrl+Alt+F1 to Ctrl+Alt+F12
 magnify           Super++
 magnify_less      Super+-
 magnify_off       Super+Escape
+screens_back      Ctrl+Alt+Shift+R
 lens              Super+Ctrl+M
 colors            Super+Ctrl+C
 larger            Ctrl+Alt++

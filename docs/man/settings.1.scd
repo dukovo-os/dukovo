@@ -112,6 +112,15 @@ to the row, which is lit for a moment.
 	program has a name and a command that is there. With the ID of a
 	program, the name of its file without _.json_, its row is open.
 
+*mouse*
+	The pointer's speed, double press, size, color and main button, and
+	what the touchpad and the pointing stick do, on a computer that has
+	one.
+
+*keyboard*
+	The computer's keyboard layout, which asks for an administrator to
+	change, how a held key repeats, and the keys worth knowing.
+
 # FILES
 
 _~/.config/desktop.json_, _~/.config/windowd.json_

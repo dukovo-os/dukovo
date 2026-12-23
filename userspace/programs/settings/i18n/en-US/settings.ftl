@@ -186,3 +186,80 @@ icon-backup = Backup
 icon-pictures = Pictures
 icon-disk = Disk
 icon-server = Server
+
+## Units of a slider
+
+unit-percent = %
+unit-seconds = s
+unit-a-second = a s
+seconds = { $value } s
+times-a-second = { $value } a second
+
+## Mouse and touchpad
+
+mouse = Mouse and touchpad
+mouse-words = pointer cursor trackpad trackpoint click
+pointer = Pointer
+speed = Speed
+slow = Slow
+fast = Fast
+double-press = Double press
+pointer-size = Size
+pointer-color = Color
+color-white = White
+color-black = Black
+color-yellow = Yellow
+main-button = Main button
+button-left = Left
+button-right = Right
+locate-pointer = Show where it is when I tap Ctrl
+middle-paste = Middle press pastes what I selected
+touchpad = Touchpad
+touchpad-speed = Touchpad speed
+stick-speed = Pointing stick speed
+touchpad-use = Use it
+touchpad-on = Always
+touchpad-off-with-mouse = Not while a mouse is plugged in
+touchpad-off = Never
+scrolling = Scrolling
+tap-to-press = Tap to press
+natural-scroll = Pages follow my fingers
+swipes = Swipe with three or four fingers
+palm = Ignore my palm
+palm-normal = Normal
+palm-strict = Strictly
+palm-off = Not at all
+pressing = Pressing it
+press-both = By fingers and by side
+press-fingers = By fingers
+press-areas = By side
+pointing-stick = Pointing stick
+middle-scroll = Scroll while the middle button is held
+
+## Keyboard
+
+keyboard = Keyboard
+keyboard-words = keys typing language repeat shortcuts
+typing = Typing
+layout-label = Layout
+layout-words = language keymap
+layout-note = It is the same for everyone on this computer, so a change asks for an administrator's password.
+layout-asking = The last change waits for the password
+layout-not-asked = The layout is not changed: an administrator could not be asked ({ $why })
+layout-refused = The layout is not changed
+repeat-delay = Wait before repeating
+short = Short
+long = Long
+repeat-rate = Repeat
+try-it = Try it here
+keys-worth-knowing = Keys worth knowing
+super-key-note = Super is the key with a logo on it, between Ctrl and Alt.
+key-super-menu = Super menu
+key-switch = Switch windows
+key-half = Half of the screen
+key-notices = Notifications
+key-lock = Lock
+every-key = See and change every key...
+hard-to-press = If keys are hard to press
+hard-to-press-note = Sticky keys, slow keys and moving the pointer by keyboard are under
+

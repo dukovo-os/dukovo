@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use dukui::access::Role;
+use dukui::access::{Action, Role};
 use dukui::prelude::{Scheme, Vector};
 use dukui::testing::{Direction, Ending, TestApp, Variants};
 use launchers::own::Own;
@@ -83,6 +83,18 @@ impl Stage {
 
     fn new() -> Stage {
         Stage::with("", "")
+    }
+
+    /// As [`Stage::new`], on a machine with a touchpad if `pad` and a
+    /// pointing stick if `stick`.
+    fn with_inputs(pad: bool, stick: bool) -> Stage {
+        let folder = Folder::with("", "");
+        let account = crate::machine::tests::account(pad, stick);
+        fs::write(folder.files().inputs, account).unwrap();
+        let mut app = TestApp::new(app(folder.files(), false));
+        app.resize(1040, 690);
+        app.settle();
+        Stage { app, folder }
     }
 
     fn go(&mut self, page: &str) {
@@ -558,4 +570,37 @@ fn a_folder_and_a_picture_are_chosen_and_try_it_starts_the_command_there() {
         assert!(std::time::Instant::now() < until, "it did not run");
         std::thread::yield_now();
     }
+}
+
+/// The pictures of the drawings 17 and 18.
+#[test]
+fn the_pages_of_the_mouse_and_the_keyboard_as_the_drawings_have_them() {
+    let mut stage = Stage::new();
+    stage.go("Mouse and touchpad");
+    // No touchpad, no part of it.
+    stage.app.expect_none(Role::Heading, "Touchpad");
+    stage.app.snapshot("mouse");
+    stage.app.check_accessibility();
+    drop(stage);
+    let mut stage = Stage::with_inputs(true, true);
+    // Tall enough for every part to show whole.
+    stage.app.resize(1040, 900);
+    stage.go("Mouse and touchpad");
+    stage.app.snapshot("mouse-touchpad");
+    stage.app.check_accessibility();
+    stage.go("Keyboard");
+    stage.app.snapshot("keyboard");
+    stage.app.check_accessibility();
+}
+
+#[test]
+fn a_time_is_set_in_seconds_and_written_in_milliseconds() {
+    let mut stage = Stage::new();
+    stage.go("Keyboard");
+    stage.app.find(Role::Slider, "Wait before repeating").perform(Action::SetValue(600.0));
+    stage.app.settle();
+    stage.app.advance(Duration::from_secs(1));
+    stage.app.settle();
+    let has = stage.folder.has(Key::Windows("keyboard.repeat_delay_ms"));
+    assert_eq!(has, Some(json!(600)));
 }

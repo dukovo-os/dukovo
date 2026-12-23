@@ -27,7 +27,7 @@ const PINNED: Key = Key::Desktop("taskbar.pinned");
 
 fn set(key: Key, value: Value) -> StoreCommand {
     let label = Text::verbatim("Its row");
-    StoreCommand::Set(Changes { key, label, dimmed: None, value, percent: false })
+    StoreCommand::Set(Changes { key, label, dimmed: None, value, percent: false, mirror: None })
 }
 
 /// The window with a store on the files of `folder`.

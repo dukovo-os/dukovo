@@ -108,6 +108,9 @@ pub enum Aid {
     },
     /// The magnifier is to go off.
     MagnifyOff,
+    /// Puts the screens back as they were before the last change
+    /// (windowd.json(5), SCREENS).
+    ScreensBack,
     /// The magnifier is to be a lens, or the whole screen if it is a
     /// lens.
     Lens,
@@ -237,6 +240,7 @@ fn does(id: &str) -> Option<Does> {
         "magnify" => Does::Aid(Aid::Magnify { out: false }),
         "magnify_less" => Does::Aid(Aid::Magnify { out: true }),
         "magnify_off" => Does::Aid(Aid::MagnifyOff),
+        "screens_back" => Does::Aid(Aid::ScreensBack),
         "lens" => Does::Aid(Aid::Lens),
         "colors" => Does::Aid(Aid::Colors),
         "larger" => Does::Aid(Aid::Scale { down: false }),

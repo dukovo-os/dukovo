@@ -11,6 +11,12 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+# The keys of the desktop as they are now, for the keyboard's page.
+desktop-keys = { path = "../desktop-keys" }
+# What an input device is, by what it has (the mouse's page).
+input = { path = "../input" }
+# The computer's keyboard layouts (keymap(1)).
+keymap = { path = "../keymap" }
 # The window, its controls and the pages' own widgets.
 dukui = { path = "../dukui/dukui", features = ["unstable-widget-api"] }
 # What is waited for on the watched files.

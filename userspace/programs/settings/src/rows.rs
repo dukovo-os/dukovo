@@ -61,6 +61,7 @@ pub struct Row {
     kind: Kind,
     words: Vec<Text>,
     dimmed: Option<Why>,
+    there: Option<fn(&Store) -> bool>,
 }
 
 /// Why a row is dimmed, by the settings as they are.
@@ -86,6 +87,12 @@ enum Kind {
     },
     Slider(Slide),
     Own(Own),
+    /// Words that go to another page, after what leads to them.
+    Link {
+        lead: Option<Text>,
+        words: Text,
+        page: &'static str,
+    },
 }
 
 struct Slide {
@@ -93,7 +100,20 @@ struct Slide {
     label: Text,
     takes: Option<Span>,
     ends: Option<(Text, Text)>,
-    percent: bool,
+    shows: Shows,
+    /// Whether the most stands at the left end.
+    backwards: bool,
+}
+
+/// How a slider's number reads.
+#[derive(Clone, Copy, PartialEq)]
+enum Shows {
+    Number,
+    Percent,
+    /// Milliseconds, as seconds.
+    Seconds,
+    /// So many times a second.
+    ASecond,
 }
 
 /// The values of a slider: the least and the most, and how far apart they
@@ -117,7 +137,7 @@ struct Own {
 }
 
 fn row(kind: Kind) -> Row {
-    Row { label: None, kind, words: Vec::new(), dimmed: None }
+    Row { label: None, kind, words: Vec::new(), dimmed: None, there: None }
 }
 
 /// The words over the rows of one matter.
@@ -171,7 +191,29 @@ pub fn slider(key: Key, label: Text) -> Row {
         _ => None,
     };
     let its = label.clone();
-    row(Kind::Slider(Slide { key, label, takes, ends: None, percent: false })).label(its)
+    let shows = Shows::Number;
+    let slide = Slide { key, label, takes, ends: None, shows, backwards: false };
+    row(Kind::Slider(slide)).label(its)
+}
+
+/// A link to the page `page`, which says `words`, after `lead` if there is
+/// one.
+#[must_use]
+pub fn link(lead: Option<Text>, words: Text, page: &'static str) -> Row {
+    row(Kind::Link { lead, words, page })
+}
+
+/// Colors to choose one of, each a word of the file with its name and the
+/// color it shows (`#rrggbb`).
+#[must_use]
+pub fn named_swatches(
+    key: Key,
+    label: Text,
+    of: impl IntoIterator<Item = (&'static str, Text, &'static str)>,
+) -> Row {
+    let of = of.into_iter();
+    let of = of.map(|(word, name, color)| (word, name, Face::Swatch(Color::hex(color)))).collect();
+    row(Kind::Faces { key, of }).label(label)
 }
 
 /// Colors to choose one of, each as the file has it (`#rrggbb`) with its
@@ -274,7 +316,38 @@ impl Row {
     /// A slider whose whole numbers, 0 to 100, are said in percent.
     #[must_use]
     pub fn percent(self) -> Row {
-        self.slide(|slide| slide.percent = true)
+        self.slide(|slide| slide.shows = Shows::Percent)
+    }
+
+    /// A slider of a key in milliseconds (`_ms`), which is said in seconds.
+    #[must_use]
+    pub fn seconds(self) -> Row {
+        self.slide(|slide| slide.shows = Shows::Seconds)
+    }
+
+    /// A slider of how many times a second.
+    #[must_use]
+    pub fn a_second(self) -> Row {
+        self.slide(|slide| slide.shows = Shows::ASecond)
+    }
+
+    /// A slider of whole numbers with the most at the left, for a time that
+    /// is shorter the faster it is.
+    #[must_use]
+    pub fn backwards(self) -> Row {
+        self.slide(|slide| slide.backwards = true)
+    }
+
+    /// There only while `there` says so: a control whose thing the computer
+    /// does not have is not shown.
+    #[must_use]
+    pub fn only_with(self, there: fn(&Store) -> bool) -> Row {
+        Row { there: Some(there), ..self }
+    }
+
+    /// Whether it shows.
+    pub(crate) fn is_there(&self, store: &Store) -> bool {
+        self.there.is_none_or(|there| there(store))
     }
 }
 
@@ -307,7 +380,7 @@ impl Row {
     #[must_use]
     pub fn keys(&self) -> Vec<Key> {
         match &self.kind {
-            Kind::Heading(_) | Kind::Note(_) => Vec::new(),
+            Kind::Heading(_) | Kind::Note(_) | Kind::Link { .. } => Vec::new(),
             Kind::Flags { flags, .. } => flags.iter().map(|(key, _)| *key).collect(),
             Kind::Choice { key, .. } | Kind::Faces { key, .. } => vec![*key],
             Kind::Slider(slide) => vec![slide.key],
@@ -327,7 +400,7 @@ impl Row {
     /// The words that a search shows for it, when it finds it.
     pub(crate) fn title(&self) -> Option<Text> {
         let first = match &self.kind {
-            Kind::Heading(_) | Kind::Note(_) => return None,
+            Kind::Heading(_) | Kind::Note(_) | Kind::Link { .. } => return None,
             Kind::Flags { flags, .. } => flags.first().map(|(_, words)| words.clone()),
             _ => None,
         };
@@ -355,7 +428,7 @@ impl Row {
     #[cfg(test)]
     pub(crate) fn answers(&self) -> Vec<(Key, Value)> {
         match &self.kind {
-            Kind::Heading(_) | Kind::Note(_) | Kind::Own(_) => Vec::new(),
+            Kind::Heading(_) | Kind::Note(_) | Kind::Link { .. } | Kind::Own(_) => Vec::new(),
             Kind::Flags { flags, .. } => {
                 let both = |(key, _): &(Key, Text)| [(*key, true.into()), (*key, false.into())];
                 flags.iter().flat_map(both).collect()
@@ -390,6 +463,12 @@ impl Row {
                 return title(words.clone(), style, 2).into_element();
             }
             Kind::Note(words) => return text(words.clone()).caption().into_element(),
+            Kind::Link { lead, words, page } => {
+                let lead = lead.clone().map(|lead| text(lead).into_element());
+                let link = press(Face::Link, words.clone(), WindowCommand::Go(page));
+                let line = lead.into_iter().chain([link.into_element()]);
+                return wrap(line).spacing(Space::Tight);
+            }
             Kind::Own(own) => {
                 let own = (own.show)(owns).unwrap_or_else(Element::empty);
                 return match &self.label {
@@ -482,7 +561,18 @@ fn set(
     let dimmed = why.cloned();
     move |value| {
         let (label, dimmed) = (label.clone(), dimmed.clone());
-        WindowCommand::Store(StoreCommand::Set(Changes { key, label, dimmed, value, percent }))
+        let changes = Changes { key, label, dimmed, value, percent, mirror: None };
+        WindowCommand::Store(StoreCommand::Set(changes))
+    }
+}
+
+/// `command` for a slider whose numbers are taken from `sum`.
+fn mirrored(command: WindowCommand, sum: u32) -> WindowCommand {
+    match command {
+        WindowCommand::Store(StoreCommand::Set(changes)) => {
+            WindowCommand::Store(StoreCommand::Set(Changes { mirror: Some(sum), ..changes }))
+        }
+        other => other,
     }
 }
 
@@ -506,11 +596,10 @@ fn said(value: Text, built: bool) -> Text {
     if built { t!("as-built", value = value) } else { value }
 }
 
-/// What stands at the end of a field for a percentage, which shows the
-/// digits alone.
-fn percent_sign() -> Element<WindowCommand> {
+/// What stands at the end of a field that shows the digits alone.
+fn unit(words: Text) -> Element<WindowCommand> {
     let side = Element::empty().width(Length::Fixed(8.0));
-    row![text(Text::verbatim("%")), side].spacing(0.0)
+    row![text(words), side].spacing(0.0)
 }
 
 /// How many digits after the point tell values `step` apart.
@@ -528,7 +617,12 @@ impl Slide {
         let track = track.id(self.key.name()).width(Length::Fill);
         // The field is named as the slider is: this tells the two apart.
         let field = field.description(t!("type-number"));
-        let field = if self.percent { field.overlay(percent_sign(), Anchor::End) } else { field };
+        let field = match self.shows {
+            Shows::Number => field,
+            Shows::Percent => field.overlay(unit(t!("unit-percent")), Anchor::End),
+            Shows::Seconds => field.overlay(unit(t!("unit-seconds")), Anchor::End),
+            Shows::ASecond => field.overlay(unit(t!("unit-a-second")), Anchor::End),
+        };
         row![track, field.width(Length::Fixed(NUMBER))]
             .spacing(10.0)
             .align(Align::Center)
@@ -543,28 +637,44 @@ impl Slide {
         range: &RangeInclusive<u32>,
         step: u32,
     ) -> (Element<WindowCommand>, Element<WindowCommand>) {
-        let make = || set(self.key, self.label.clone(), why, self.percent);
+        let make = || set(self.key, self.label.clone(), why, self.shows == Shows::Percent);
         let whole = |value: &Value| {
             let value = value.as_u64().and_then(|value| u32::try_from(value).ok());
             value.unwrap_or(*range.start()).clamp(*range.start(), *range.end())
         };
         let (value, built) = (whole(&store.value(self.key)), whole(&store.built(self.key)));
-        let (set, percent) = (make(), self.percent);
-        let track = dukui::slider(value, move |value: u32| set(value.into()))
+        let (set, shows) = (make(), self.shows);
+        // The track of a slider that goes backwards holds the mirror of the
+        // value.
+        let (ends, backwards) = (range.start() + range.end(), self.backwards);
+        let turned = move |value: u32| if backwards { ends - value } else { value };
+        let make_of = move |value: u32| {
+            let command = set(turned(value).into());
+            if backwards { mirrored(command, ends) } else { command }
+        };
+        let track = dukui::slider(turned(value), make_of)
             .range(range.clone())
             .step(step)
             .page(5 * step)
-            .mark(built)
+            .mark(turned(built))
             .said(move |value| {
-                let words = if percent {
-                    t!("percent", value = f64::from(value) / 100.0)
-                } else {
-                    t!("number", value = value)
+                let value = turned(value);
+                let words = match shows {
+                    Shows::Percent => t!("percent", value = f64::from(value) / 100.0),
+                    Shows::Seconds => t!("seconds", value = f64::from(value) / 1000.0),
+                    Shows::ASecond => t!("times-a-second", value = value),
+                    Shows::Number => t!("number", value = value),
                 };
                 said(words, value == built)
             });
         let set = make();
-        let field = if percent {
+        let field = if shows == Shows::Seconds {
+            let of = |value: u32| f64::from(value) / 1000.0;
+            let range = of(*range.start())..=of(*range.end());
+            number_field(of(value), move |value: f64| set(((value * 1000.0).round() as u32).into()))
+                .format(NumberFormat::decimal(2).range(range).step(of(step)))
+                .into_element()
+        } else if shows == Shows::Percent {
             let of = |value: u32| f64::from(value) / 100.0;
             let range = of(*range.start())..=of(*range.end());
             number_field(of(value), move |value: f64| set(hundredths(value)))
@@ -586,7 +696,7 @@ impl Slide {
         range: &RangeInclusive<f64>,
         step: f64,
     ) -> (Element<WindowCommand>, Element<WindowCommand>) {
-        let make = || set(self.key, self.label.clone(), why, self.percent);
+        let make = || set(self.key, self.label.clone(), why, self.shows == Shows::Percent);
         let number = |value: &Value| {
             value.as_f64().unwrap_or(*range.start()).clamp(*range.start(), *range.end())
         };

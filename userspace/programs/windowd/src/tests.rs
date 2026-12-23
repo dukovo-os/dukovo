@@ -44,6 +44,7 @@ mod reader;
 mod requests;
 mod rig;
 mod screens;
+mod screens_trial;
 mod seeing;
 mod session;
 mod shared;

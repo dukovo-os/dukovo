@@ -844,7 +844,8 @@ the same.
 These keys are the desktop's own and reach no program. They are as built:
 *keys.changed* in *windowd.json*(5) gives one another key or none, and
 *keys.own* gives keys to apps. *Ctrl+Alt+Delete*, *Ctrl+Alt+F1* to
-*Ctrl+Alt+F12*, *Super+Esc* and the screen reader's keys stay as they are,
+*Ctrl+Alt+F12*, *Super+Esc*, *Ctrl+Alt+Shift+R* and the screen reader's
+keys stay as they are,
 and *Super* alone can only be turned off. A letter is the key that types it
 in the keyboard's layout, or in the layout *us* where the layout has no such
 letter.
@@ -967,6 +968,11 @@ The touchpad key, *Super+Ctrl+F24*
 
 *Super+Esc*
 	Turns the magnifier off.
+
+*Ctrl+Alt+Shift+R*
+	Puts the screens back as they were before the last change of the
+	session, for a screen that shows nothing (*windowd.json*(5),
+	*SCREENS*). While a change waits to be kept, *Esc* does the same.
 
 *Super+N*
 	Has the screen reader say the notifications that show.

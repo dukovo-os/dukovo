@@ -18,6 +18,7 @@ mod desktopd;
 #[cfg(feature = "test-input")]
 mod driven;
 mod panels;
+mod trial;
 
 use std::io;
 use std::os::fd::BorrowedFd;
@@ -125,6 +126,8 @@ enum Kept {
     Desktop(Key, u32),
     /// A key of the desktop's aids.
     Aid(Aid),
+    /// Escape while a change of the screens is tried.
+    PutBack,
     /// A key while the window manager has the keys, with Ctrl and Shift
     /// held or not.
     Key { ctrl: bool, shift: bool },
@@ -194,6 +197,8 @@ where
     screens: Screens<L>,
     /// What the person has set of the screens.
     screens_set: ScreensSet,
+    /// The changes of the screens that can be undone ([`trial`]).
+    trial: trial::Trial,
     /// What of the settings could not be followed, a line for each
     /// thing, until `main` says it.
     said: Vec<String>,
@@ -392,6 +397,7 @@ where
             renderer,
             screens,
             screens_set,
+            trial: trial::Trial::default(),
             said: Vec::new(),
             showed: false,
             manager: Manager::default(),
@@ -708,6 +714,8 @@ where
         let (dress, screen) = (self.shell.windows.dress().clone(), self.pointer_screen());
         self.banners.on(&dress, screen);
         let (windows, cards) = (&self.shell.windows, &mut self.shell.cards);
+        let screens = windows.screens();
+        cards.set_every(screens.iter().map(|(_, at)| windows.on_at(at.loc.to_f64())).collect());
         cards.screens(&dress, |at| windows.on_at(at));
         Ok(())
     }
@@ -887,6 +895,7 @@ where
             Aid::Notices { close: false } => self.shell.reader.key(KEY_N, false),
             Aid::Notices { close: true } => self.close_notices(now_ns),
             Aid::Touchpads => self.pads_turned = true,
+            Aid::ScreensBack => self.put_screens_back(),
             Aid::Card => {
                 let dress = self.shell.windows.dress().clone();
                 if self.shell.cards.take_keyboard(&dress) {
@@ -1883,6 +1892,7 @@ where
         let down = keyboard.pressed_keys();
         let secure = keys::secure(code, |key| down.contains(&(u32::from(key) + 8).into()));
         let locks = self.locks;
+        let tries = self.trial.runs() && !self.locked;
         let left_shift = down.contains(&(u32::from(KEY_LEFTSHIFT) + 8).into());
         let dress = self.shell.windows.dress().clone();
         let lists = self.manager.lists();
@@ -1924,6 +1934,8 @@ where
                     // The card asks for the key the person wants: it is
                     // no program's.
                     Kept::Shortcut
+                } else if code == KEY_ESC && tries && !(held.ctrl || held.alt || held.logo) {
+                    Kept::PutBack
                 } else if code == KEY_ESC && shell.clipboard.drags() {
                     Kept::Drag
                 } else if keys::modifier(code) {
@@ -1997,6 +2009,7 @@ where
                 self.shell.changed.windows = true;
             }
             Some(Kept::Drag) => self.shell.end_drag(),
+            Some(Kept::PutBack) => self.put_screens_back(),
             Some(Kept::Secure | Kept::BesideCard) | None => {}
         }
         if !self.shell.shortcuts.own.holds_the_list(&keyboard.modifier_state()) {
@@ -2029,7 +2042,13 @@ where
         let (locked, front) = (self.locked, self.screens.front());
         let (dress, on) = (self.shell.windows.dress().clone(), self.pointer_screen());
         let now_ns = monotonic_ns();
+        let windows = &self.shell.windows;
+        let every =
+            windows.screens().iter().map(|(_, at)| windows.on_at(at.loc.to_f64())).collect();
+        let trial = self.trial_card();
+        let mut tried = None;
         let Shell { cards, shortcuts, consents, sessions, changed, .. } = &mut self.shell;
+        cards.set_every(every);
         shortcuts.set_session(locked, front);
         cards.set_away(locked || !front);
         let mut told = cards.take_told();
@@ -2037,7 +2056,9 @@ where
         // the others that wait.
         loop {
             for (id, told) in told {
-                if !shortcuts.told(now_ns, &dress, cards, id, told) {
+                if trial.as_ref().is_some_and(|trial| *trial == id) {
+                    tried = Some((id, told));
+                } else if !shortcuts.told(now_ns, &dress, cards, id, told) {
                     consents.told(sessions, now_ns, id, told);
                 }
             }
@@ -2050,6 +2071,9 @@ where
         }
         self.chose.extend(shortcuts.take_chose());
         shortcuts.start_apps(|app| sessions.start_app(app, Opens::InFront));
+        if let Some((id, told)) = tried {
+            self.trial_told(id, told);
+        }
         self.show_new_card();
     }
 
@@ -2666,6 +2690,7 @@ where
             self.screens.due(now_ns),
             self.manager.due(),
             self.shell.cards.due(now_ns),
+            self.trial_due(),
             self.shell.consents.acting.due(),
             self.shell.places.due(now_ns),
             self.shell.places.awaited_until(),
@@ -2701,6 +2726,9 @@ where
         }
         self.mouse_keys_step(now_ns);
         self.desktop_step(now_ns);
+        if self.count_trial(now_ns) {
+            self.settle();
+        }
         if self.tint_due.is_some_and(|due| due <= now_ns) {
             self.color();
         }
@@ -2765,11 +2793,13 @@ where
         };
         let marked = self.shell.reader.mark(&self.shell.windows, &self.shell.desktopd.surfaces);
         let marked = marked.filter(|_| self.marks);
+        let elsewhere: Vec<_> = self.shell.cards.over_elsewhere().collect();
         let scene = Scene {
             windows: &self.shell.windows,
             panels: &self.shell.desktopd.surfaces,
             wallpapers: &self.shell.desktopd.wallpapers,
             card: self.shell.cards.over(),
+            card_elsewhere: &elsewhere,
             acting: self.status.as_ref().map(Status::over),
             over: self.manager.over(),
             help: self.help.as_ref().map(Help::over),
