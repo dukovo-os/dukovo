@@ -148,7 +148,7 @@ pub fn spread(runs: &[Said]) -> String {
 }
 
 /// How far `value` is from `budget`, with its sign.
-fn change(value: u64, budget: u64, unit: Unit) -> String {
+pub(super) fn change(value: u64, budget: u64, unit: Unit) -> String {
     let by = i128::from(value) - i128::from(budget);
     if unit == Unit::Times || budget == 0 {
         return format!("{by:+}");
