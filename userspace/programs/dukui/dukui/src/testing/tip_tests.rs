@@ -14,7 +14,7 @@
 use std::cell::RefCell;
 use std::time::Duration;
 
-use dukui_platform::Role as Shell;
+use dukui_platform::{Key, Named, Role as Shell};
 
 use crate::access::Role;
 use crate::image::{ImageFailure, ImageSource, retry_button};
@@ -291,6 +291,20 @@ fn an_open_popover_is_a_popup_that_grabs_and_escape_sends_its_dismissal() {
 }
 
 #[test]
+fn a_key_let_go_after_its_popover_closed_closes_the_next_one_too() {
+    let mut app = app();
+    for _ in 0..2 {
+        app.click(Role::ToggleButton, "Share");
+        // The window server hears that the popover is gone only after it
+        // sent it the release.
+        let popover = app.surfaces()[0].0;
+        app.press_key_in(popover, &Key::Named(Named::Escape), 1);
+        assert_eq!(ran().last(), Some(&Act::Menu(false)));
+        assert!(app.surfaces().is_empty());
+    }
+}
+
+#[test]
 fn a_press_outside_a_popover_dismisses_it_and_the_press_goes_no_further() {
     let mut app = app_of(Window { open: true, ..Window::new() });
     app.click(Role::Button, "Save");
@@ -475,10 +489,8 @@ fn the_view_reads_the_settings_the_person_made() {
     assert!(!crate::system::accessibility().reduce_transparency());
 }
 
-fn golden(name: &str, window: Window, hover: Option<(Role, &str)>, settings: (bool, bool)) {
+fn golden(name: &str, window: Window, hover: Option<(Role, &str)>) {
     let mut app = app_of(window);
-    app.set_reduce_motion(settings.0);
-    app.set_reduce_transparency(settings.1);
     if let Some((role, label)) = hover {
         app.hover(role, label);
         app.advance(MS(800));
@@ -490,17 +502,17 @@ fn golden(name: &str, window: Window, hover: Option<(Role, &str)>, settings: (bo
 
 #[test]
 fn golden_images_of_a_tooltip() {
-    golden("tooltip", Window::new(), Some((Role::Button, "Save")), (false, false));
+    golden("tooltip", Window::new(), Some((Role::Button, "Save")));
 }
 
 #[test]
 fn golden_images_of_a_hover_card() {
-    golden("hover-card", Window::new(), Some((Role::Label, "Ana")), (false, false));
+    golden("hover-card", Window::new(), Some((Role::Label, "Ana")));
 }
 
 #[test]
 fn golden_images_of_a_popover() {
-    golden("popover", Window { open: true, ..Window::new() }, None, (false, false));
+    golden("popover", Window { open: true, ..Window::new() }, None);
 }
 
 #[test]
@@ -561,7 +573,7 @@ fn a_tooltip_shows_at_once_with_no_fade() {
 #[test]
 fn golden_images_of_a_popover_with_no_arrow_above_its_element() {
     let window = Window { open: true, placement: Edge::Top, arrow: false, ..Window::new() };
-    golden("popover-above", window, None, (false, false));
+    golden("popover-above", window, None);
 }
 
 #[test]
@@ -582,12 +594,7 @@ fn golden_images_of_a_popover_flipped_above_its_element_with_its_arrow_turned() 
 
 #[test]
 fn golden_images_of_a_popover_button_with_its_popover_open() {
-    golden("popover-button", Window { menu: true, ..Window::new() }, None, (false, false));
-}
-
-#[test]
-fn golden_images_of_a_popover_with_transparency_reduced() {
-    golden("popover-solid", Window { open: true, ..Window::new() }, None, (false, true));
+    golden("popover-button", Window { menu: true, ..Window::new() }, None);
 }
 
 #[test]

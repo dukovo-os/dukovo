@@ -228,9 +228,17 @@ impl TestApp {
     #[cfg(test)]
     pub(crate) fn press_key(&mut self, key: &Key, code: u32) {
         self.start();
+        let window = self.engine_mut().window();
+        self.press_key_in(window, key, code);
+    }
+
+    /// Presses `key` as [`TestApp::press_key`] does, with both its press
+    /// and its release sent to `window`, the app's window or a popup.
+    #[cfg(test)]
+    pub(crate) fn press_key_in(&mut self, window: WindowId, key: &Key, code: u32) {
+        self.start();
         let time = self.input_time();
         let engine = self.engine_mut();
-        let window = engine.window();
         for pressed in [true, false] {
             let key = KeyEvent {
                 window,
