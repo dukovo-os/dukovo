@@ -2830,6 +2830,9 @@ pub fn fetch(ctx: &Ctx, name: &str, git: &str, commit: &str, paths: &[String]) -
         cmd.arg("-C").arg(&dir).args(args);
         cmd
     };
+    // Those that ask `git`'s host for something.
+    let from_host =
+        |args: &[&str]| process::run_patiently(ctx, &mut git_in(args), &process::DOWNLOAD_WAITS);
     // In cone mode, which takes directories, each with what is beneath it.
     let sparse = || {
         let mut cmd = git_in(&["sparse-checkout", "set", "--cone", "--"]);
@@ -2850,16 +2853,15 @@ pub fn fetch(ctx: &Ctx, name: &str, git: &str, commit: &str, paths: &[String]) -
     process::create_dir(&dir)?;
     process::run(ctx, &mut git_in(&["init", "--quiet"]))?;
     if paths.is_empty() {
-        process::run(ctx, &mut git_in(&["fetch", "--quiet", "--depth", "1", git, commit]))?;
+        from_host(&["fetch", "--quiet", "--depth", "1", git, commit])?;
     } else {
         // The commit and its trees only; git fetches the files of `paths`
         // as it checks them out, from the remote it records for that.
         process::run(ctx, &mut git_in(&["remote", "add", "origin", git]))?;
-        let fetch = ["fetch", "--quiet", "--depth", "1", "--filter=blob:none", "origin", commit];
-        process::run(ctx, &mut git_in(&fetch))?;
+        from_host(&["fetch", "--quiet", "--depth", "1", "--filter=blob:none", "origin", commit])?;
         sparse()?;
     }
-    process::run(ctx, &mut git_in(&["checkout", "--quiet", "--detach", "FETCH_HEAD"]))?;
+    from_host(&["checkout", "--quiet", "--detach", "FETCH_HEAD"])?;
     match head(&dir) {
         Some(found) if found == commit => Ok(dir),
         found => Err(Error::new(format!(
