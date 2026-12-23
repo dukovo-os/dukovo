@@ -9,6 +9,8 @@
 //! a person finds them with a screen reader. All of it is found before a row
 //! is measured: asking costs the window server and the app work of its own.
 
+use std::os::unix::fs::{PermissionsExt, chown};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -39,6 +41,11 @@ const PATIENCE: Duration = Duration::from_mins(2);
 
 /// The relay's socket in the home folder of a row's apps.
 const RELAY: &str = "wayland";
+
+/// The user a row's apps run as when an AI client calls them. An app takes
+/// the system's own user for the service that brings the calls, and this
+/// program's for a second launch, so that the two have to differ.
+const PERSON: u32 = 1000;
 
 /// Between two looks at a window for something it does not show yet.
 const LOOK_AGAIN: Duration = Duration::from_millis(250);
@@ -112,6 +119,8 @@ pub struct Stage {
     /// What passes between the row's apps and the window server, when that
     /// is what is timed.
     wire: Option<Watch>,
+    /// Whether the row's apps run as [`PERSON`].
+    as_person: bool,
     /// The buttons that are down.
     held: Vec<Button>,
     /// Whether two fingers are on the touchpad.
@@ -151,6 +160,7 @@ impl Stage {
             way,
             home,
             wire: None,
+            as_person: false,
             held: Vec::new(),
             scrolling: false,
             apps,
@@ -188,8 +198,35 @@ impl Stage {
         std::fs::create_dir(&self.home).map_err(|why| format!("{}: {why}", self.home.display()))?;
         // The last row's relay takes its socket away, which has the same path.
         self.wire = None;
+        self.as_person = false;
         self.wire = (way == Way::Wire).then(|| self.new_wire()).transpose()?;
         self.put_pointer_away()
+    }
+
+    /// Has the apps opened from here on run as a person's, with this
+    /// program as the system beside them, until the row ends.
+    ///
+    /// # Errors
+    ///
+    /// When this program is not the system's user, or its files cannot be
+    /// opened to the other.
+    pub fn run_apps_as_a_person(&mut self) -> Result<(), String> {
+        let failed = |why: std::io::Error| format!("running an app as user {PERSON}: {why}");
+        chown(&self.home, Some(PERSON), Some(PERSON)).map_err(failed)?;
+        let env = std::env::var_os;
+        let server = server_socket(env("WAYLAND_DISPLAY"), env("XDG_RUNTIME_DIR"))?;
+        let folder = server.parent().unwrap_or(&server);
+        for (path, mode) in [(folder, 0o711), (&server, 0o666)] {
+            std::fs::set_permissions(path, PermissionsExt::from_mode(mode)).map_err(failed)?;
+        }
+        self.as_person = true;
+        Ok(())
+    }
+
+    /// The socket at which `program`, run as a person's, takes launches and
+    /// the service of AI clients.
+    pub fn app_socket(&self, program: Program) -> PathBuf {
+        self.home.join("dukui").join(format!("{}.sock", program.app_id))
     }
 
     /// A relay for the row's apps to come through, at a socket in their home
@@ -280,6 +317,18 @@ impl Stage {
         let frames = if self.timed { Some(Listener::new(program.file)?) } else { None };
         if let Some(frames) = &frames {
             command.env("DUKUI_MEASURE", frames.path());
+        }
+        if self.as_person {
+            let server = server_socket(
+                std::env::var_os("WAYLAND_DISPLAY"),
+                std::env::var_os("XDG_RUNTIME_DIR"),
+            )?;
+            command.env("WAYLAND_DISPLAY", server).env("XDG_RUNTIME_DIR", &self.home);
+            command.env_remove("WAYLAND_SOCKET").uid(PERSON).gid(PERSON);
+            if let Some(frames) = &frames {
+                chown(frames.path(), Some(PERSON), Some(PERSON))
+                    .map_err(|why| format!("{}: {why}", frames.path().display()))?;
+            }
         }
         if self.wire.is_some() {
             // A connection handed down would go around the relay.

@@ -40,6 +40,7 @@
 
 #![forbid(unsafe_code)]
 
+mod caller;
 mod copy;
 mod cost;
 mod desktop;

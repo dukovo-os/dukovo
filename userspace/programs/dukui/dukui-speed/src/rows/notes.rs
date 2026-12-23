@@ -5,17 +5,24 @@
 
 use std::time::Duration;
 
+use dukui_actions_protocol::Arguments;
 use dukui_driver::command::Button;
 use dukui_speed::NOTES;
 use wire_times::Input;
 
-use super::{Asks, Pace, Play, Row, Step, Way};
+use super::{Asks, Pace, Play, Row, Step, Way, frames_of};
+use crate::caller::Caller;
+use crate::frames::Times;
+use crate::report::{Amount, Report};
 use crate::stage::{Place, Program, Stage};
 
 const PROGRAM: Program = Program { file: "speed-notes", app_id: NOTES };
 
 /// The newest note, which the list shows first once the notes are read.
 const NEWEST: &str = "Note 1000000";
+
+/// The ID of the oldest note, as an AI client writes it.
+const OLDEST: &str = "1";
 
 /// How far two fingers scroll in a step, in logical pixels: a brisk scroll
 /// at 60 steps a second.
@@ -58,6 +65,11 @@ pub(super) const ROWS: &[Row] = &[
             wire: None,
             set: typing_busy,
         },
+    },
+    Row {
+        name: "typing_called",
+        about: "the same while an AI client asks the app for a note 1,000 times a second",
+        play: Play::Own { ways: &[Way::Timed], measure: typing_called },
     },
     Row {
         name: "scroll",
@@ -105,6 +117,22 @@ fn typing(stage: &mut Stage) -> Result<Step, String> {
 
 fn typing_busy(stage: &mut Stage) -> Result<Step, String> {
     set_to_type(stage, &["--busy"])
+}
+
+/// The query is for the text of the first note there is, whose digest and
+/// answer are short: what is measured is the calls, not the copying.
+fn typing_called(stage: &mut Stage, _way: Way, report: &mut Report) -> Result<(), String> {
+    stage.run_apps_as_a_person()?;
+    let step = set_to_type(stage, &[])?;
+    let note = Arguments::from_iter([("note".to_owned(), OLDEST.into())]);
+    let caller = Caller::start(&stage.app_socket(PROGRAM), "note.text", note)?;
+    let frames = frames_of(stage, 10, Pace::timed(200), step);
+    // What the client met says more than what the frames then lack.
+    let tally = caller.finish()?;
+    report.say_times(&Times::of(&frames?));
+    report.say("calls", Amount::Times(tally.due));
+    report.say("calls_answered", Amount::Times(tally.answered));
+    Ok(())
 }
 
 /// Two windows, of which the second has a new note's title in hand. The

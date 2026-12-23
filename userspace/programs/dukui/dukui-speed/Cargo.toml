@@ -13,7 +13,7 @@ publish.workspace = true
 [features]
 # The measuring build: the apps tell each frame on a socket, and the program
 # that reads them is built. Without it the apps are what a person's would be.
-measure = ["dukui/measure", "dep:display", "dep:dukui-driver", "dep:wire-times"]
+measure = ["dukui/measure", "dep:display", "dep:dukui-actions-protocol", "dep:dukui-driver", "dep:wire-times"]
 
 [[bin]]
 name = "dukui-speed"
@@ -24,6 +24,8 @@ required-features = ["measure"]
 # Where the console lends its screen to a window server.
 display = { path = "../../display", optional = true }
 dukui = { path = "../dukui" }
+# What an app and the service that AI clients use it through tell each other.
+dukui-actions-protocol = { path = "../dukui-actions-protocol", optional = true }
 # Its library drives the windows.
 dukui-driver = { path = "../dukui-driver", optional = true }
 # The Notes app, which `speed-notes` opens over a million notes.

@@ -1879,6 +1879,7 @@ version = "1.0.0-alpha.1"
 dependencies = [
  "display",
  "dukui",
+ "dukui-actions-protocol",
  "dukui-driver",
  "dukui-notes",
  "libc",
