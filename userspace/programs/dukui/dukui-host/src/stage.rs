@@ -1,0 +1,338 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The app's side of a stage: the platform its UI thread opens windows on,
+//! and the presenter its render thread draws them through.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::io::PipeReader;
+use std::sync::Arc;
+use std::time::Instant;
+
+use dukui_platform::clipboard::Memory;
+use dukui_platform::present::{LARGEST, stride_of};
+use dukui_platform::{
+    Canvas, Claim, Clipboard, Commit, CursorShape, DropEffect, Event, Frame, Held, Hints, Interest,
+    Limits, Look, Offer, Placement, Platform, PlatformError, Presenter, Size, TextInputState, Wait,
+    Waker, WindowId, WindowOptions,
+};
+
+use crate::desk::{Desk, Dress, Shared};
+use crate::server::Server;
+
+/// A window server inside the app's process, which the app's UI thread has
+/// as its platform. Its [`Stage::desk`] is for whoever shows it.
+pub struct Stage {
+    shared: Arc<Shared>,
+    clipboard: Arc<Copies>,
+    /// The render thread has the presenter.
+    taken: bool,
+}
+
+impl fmt::Debug for Stage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Stage").field("taken", &self.taken).finish_non_exhaustive()
+    }
+}
+
+impl Stage {
+    /// A stage in `dress` with no window yet, whose apps are told `look`.
+    #[must_use]
+    pub fn new(dress: Dress, look: Look) -> Stage {
+        let shared = Shared::new(Server::new(dress, look));
+        let clipboard = Copies { memory: Memory::default(), shared: Arc::clone(&shared) };
+        Stage { shared, clipboard: Arc::new(clipboard), taken: false }
+    }
+
+    /// The handle for whoever shows the stage.
+    #[must_use]
+    pub fn desk(&self) -> Desk {
+        let clipboard = Arc::clone(&self.clipboard);
+        Desk { shared: Arc::clone(&self.shared), clipboard }
+    }
+}
+
+/// The clipboard of a stage: what the app copies goes to the desk, which
+/// puts it on the clipboard of the developer's system, and what is copied
+/// there is what the app pastes.
+#[derive(Debug)]
+pub(crate) struct Copies {
+    memory: Memory,
+    shared: Arc<Shared>,
+}
+
+impl Copies {
+    /// Another program copied `offer`.
+    pub(crate) fn put(&self, offer: Offer) {
+        self.memory.put(offer);
+    }
+}
+
+impl Clipboard for Copies {
+    fn set(&self, offer: Offer) -> Result<(), PlatformError> {
+        self.memory.set(offer.clone())?;
+        self.shared.with(|server| server.copied(offer));
+        Ok(())
+    }
+
+    fn clear(&self) {
+        let before = self.memory.contents();
+        self.memory.clear();
+        if self.memory.contents() != before {
+            self.shared.with(|server| server.copied(Offer::default()));
+        }
+    }
+
+    fn kinds(&self) -> Vec<String> {
+        self.memory.kinds()
+    }
+
+    fn receive(&self, mime: &str) -> Result<PipeReader, PlatformError> {
+        self.memory.receive(mime)
+    }
+}
+
+impl Platform for Stage {
+    fn prepare(&mut self) -> Result<Interest, PlatformError> {
+        let any = self.shared.with(|server| server.has_events());
+        Ok(if any { Interest::Nothing } else { Interest::Read })
+    }
+
+    fn wait(&self) -> Wait<'_> {
+        Wait::Waker
+    }
+
+    fn wake_with(&mut self, waker: Waker) {
+        self.shared.with(|server| server.wake_app_with(waker));
+    }
+
+    fn deadline(&self) -> Option<Instant> {
+        // The developer's system repeats a key that is held.
+        None
+    }
+
+    fn ready(&mut self, _readable: bool, _writable: bool) -> Result<(), PlatformError> {
+        Ok(())
+    }
+
+    fn events(&mut self) -> Vec<Event> {
+        self.shared.with(Server::take_events)
+    }
+
+    fn open(&mut self, options: &WindowOptions) -> Result<WindowId, PlatformError> {
+        self.shared.with(|server| server.open(options))
+    }
+
+    fn close(&mut self, window: WindowId) {
+        self.shared.with(|server| server.close(window));
+    }
+
+    fn set_title(&mut self, window: WindowId, title: &str) -> Result<(), PlatformError> {
+        self.shared.with(|server| server.set_title(window, title))
+    }
+
+    fn open_link(&mut self, url: &str) -> bool {
+        self.shared.with(|server| server.open_link(url));
+        true
+    }
+
+    fn resize(&mut self, window: WindowId, size: Size) -> Result<(), PlatformError> {
+        self.shared.with(|server| server.resize(window, size))
+    }
+
+    fn reposition(&mut self, window: WindowId, placement: &Placement) -> Result<(), PlatformError> {
+        self.shared.with(|server| server.reposition(window, placement))
+    }
+
+    fn set_cursor(&mut self, window: WindowId, shape: CursorShape) -> Result<(), PlatformError> {
+        self.shared.with(|server| server.set_cursor(window, shape))
+    }
+
+    fn screen(&self) -> Option<Size> {
+        Some(self.shared.with(|server| server.room()))
+    }
+
+    fn present(&mut self, _window: WindowId, _frame: &Frame<'_>) -> Result<bool, PlatformError> {
+        // DukUI draws on its render thread alone.
+        Err(PlatformError::PresenterTaken)
+    }
+
+    fn access(
+        &mut self,
+        window: WindowId,
+        update: accesskit::TreeUpdate,
+    ) -> Result<(), PlatformError> {
+        self.shared.with(|server| server.access(window, update))
+    }
+
+    fn clipboard(&self) -> Arc<dyn Clipboard> {
+        Arc::clone(&self.clipboard) as Arc<dyn Clipboard>
+    }
+
+    fn set_text_input(
+        &mut self,
+        window: WindowId,
+        state: Option<&TextInputState>,
+    ) -> Result<(), PlatformError> {
+        self.shared.with(|server| server.set_field(window, state))
+    }
+
+    fn set_limits(&mut self, window: WindowId, limits: Limits) -> Result<(), PlatformError> {
+        self.shared.with(|server| server.set_limits(window, limits))
+    }
+
+    fn set_above(&mut self, window: WindowId, above: bool) -> Result<(), PlatformError> {
+        self.shared.with(|server| server.set_above(window, above))
+    }
+
+    fn set_hints(&mut self, window: WindowId, hints: Hints) -> Result<(), PlatformError> {
+        self.shared.with(|server| server.set_hints(window, hints))
+    }
+
+    fn set_full_screen(&mut self, window: WindowId, full: bool) -> Result<(), PlatformError> {
+        self.shared.with(|server| server.set_full_screen(window, full))
+    }
+
+    fn activate(&mut self, window: WindowId, claim: Claim) -> Result<(), PlatformError> {
+        self.shared.with(|server| server.activate(window, &claim))
+    }
+
+    fn presenter(&mut self) -> Result<Box<dyn Presenter>, PlatformError> {
+        if std::mem::replace(&mut self.taken, true) {
+            return Err(PlatformError::PresenterTaken);
+        }
+        Ok(Box::new(Frames { shared: Arc::clone(&self.shared), drawn: BTreeMap::new() }))
+    }
+
+    fn start_drag(&mut self, window: WindowId) -> Result<(), PlatformError> {
+        self.shared.with(|server| server.start_drag(window))
+    }
+
+    fn set_drop(&mut self, effect: Option<DropEffect>) {
+        self.shared.with(|server| server.set_drop(effect));
+    }
+
+    fn end_drag(&mut self) {
+        self.shared.with(|server| server.end_drag(false));
+    }
+}
+
+/// A window's picture, which its frames are drawn into.
+struct Drawn {
+    size: (u32, u32),
+    pixels: Vec<u8>,
+    /// No frame of this size was committed yet, so all of it is drawn.
+    fresh: bool,
+}
+
+/// The render thread's side. Each window has one picture, whose changed
+/// rows a commit copies into the stage, and no frame is drawn before the
+/// last was painted.
+struct Frames {
+    shared: Arc<Shared>,
+    drawn: BTreeMap<WindowId, Drawn>,
+}
+
+impl Presenter for Frames {
+    fn wake_with(&mut self, waker: Waker) {
+        self.shared.with(|server| server.wake_frames_with(waker));
+    }
+
+    fn prepare(&mut self) -> Result<Interest, PlatformError> {
+        let any = self.shared.with(|server| server.has_presented());
+        Ok(if any { Interest::Nothing } else { Interest::Read })
+    }
+
+    fn wait(&self) -> Wait<'_> {
+        Wait::Waker
+    }
+
+    fn ready(&mut self, _readable: bool, _writable: bool) -> Result<(), PlatformError> {
+        Ok(())
+    }
+
+    fn events(&mut self) -> Vec<Event> {
+        self.shared.with(Server::take_presented)
+    }
+
+    fn canvas(
+        &mut self,
+        window: WindowId,
+        width: u32,
+        height: u32,
+    ) -> Result<Option<Canvas<'_>>, PlatformError> {
+        if !self.shared.with(|server| server.free(window))? {
+            return Ok(None);
+        }
+        let size = (width, height);
+        if width == 0 || height == 0 || width.max(height) > LARGEST {
+            return Err(PlatformError::Lacks("a window of this size"));
+        }
+        let drawn = self.drawn.entry(window).or_insert_with(|| Drawn {
+            size: (0, 0),
+            pixels: Vec::new(),
+            fresh: true,
+        });
+        let stride = stride_of(width);
+        if drawn.size != size {
+            *drawn = Drawn { size, pixels: vec![0; stride * height as usize], fresh: true };
+        }
+        Ok(Some(Canvas {
+            width,
+            height,
+            stride,
+            pixels: &mut drawn.pixels,
+            behind: if drawn.fresh { 0..height } else { 0..0 },
+            last: None,
+            direct: false,
+        }))
+    }
+
+    fn commit(&mut self, window: WindowId, commit: &Commit<'_>) -> Result<(), PlatformError> {
+        let drawn = self.drawn.get_mut(&window).ok_or(PlatformError::NoWindow(window))?;
+        // All of a new picture is another, whatever the frame says.
+        let whole = Commit { damage: &[], ..*commit };
+        let commit = if drawn.fresh { &whole } else { commit };
+        drawn.fresh = false;
+        self.shared.with(|server| server.commit(window, drawn.size, &drawn.pixels, commit))
+    }
+
+    fn commit_color(
+        &mut self,
+        _window: WindowId,
+        _argb: u32,
+        _size: (u32, u32),
+        _commit: &Commit<'_>,
+    ) -> Result<bool, PlatformError> {
+        Ok(false)
+    }
+
+    fn configured(&mut self, _window: WindowId, _serial: u32) -> Result<(), PlatformError> {
+        Ok(())
+    }
+
+    fn spare(&mut self, _window: WindowId) -> Result<Option<Canvas<'_>>, PlatformError> {
+        Ok(None)
+    }
+
+    fn caught_up(&mut self, _window: WindowId) -> Result<(), PlatformError> {
+        Ok(())
+    }
+
+    fn free_spare(&mut self, _window: WindowId) {}
+
+    fn trim(&mut self, _window: WindowId) {}
+
+    fn reserve(&mut self, _window: WindowId, _screen: Option<(u32, u32)>) {}
+
+    fn held(&self, window: WindowId) -> Held {
+        let bytes = self.drawn.get(&window).map_or(0, |drawn| drawn.pixels.len() as u64);
+        // The stage's own copy, and the picture.
+        Held { buffers: usize::from(bytes > 0), bytes: 2 * bytes, free: 0, picture: bytes }
+    }
+
+    fn forget(&mut self, window: WindowId) {
+        self.drawn.remove(&window);
+    }
+}

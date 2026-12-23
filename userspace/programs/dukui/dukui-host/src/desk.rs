@@ -1,0 +1,256 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The side of a stage that whoever shows it holds: what the person does
+//! goes in, and what changed comes out.
+
+use std::fmt;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use dukui_platform::{
+    Area, CursorShape, KeyEvent, Limits, Look, Modifiers, Offer, PointerKind, Size, TextInputEvent,
+    TextInputState, WindowId,
+};
+
+use crate::server::Server;
+use crate::stage::Copies;
+
+/// What the windows of a stage are shown in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Dress {
+    /// Dukovo's desktop: the wallpaper, and a frame around each window.
+    #[default]
+    Dukovo,
+    /// Nothing: the app's first window fills the picture, as the frame
+    /// around it is the developer's own system's. Its other windows are
+    /// framed as on Dukovo, inside.
+    Bare,
+}
+
+/// The picture a stage is composed into.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Room {
+    /// Its width in pixels.
+    pub width: u32,
+    /// Its height in pixels.
+    pub height: u32,
+    /// Pixels to a point, which counts as the nearest quarter from 1 to 4,
+    /// as Dukovo's screens have it.
+    pub scale: f64,
+}
+
+/// What the person does, or their system says. Places are in the picture's
+/// pixels.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Input {
+    /// The picture is this large now.
+    Room(Room),
+    /// The app's first window is to be this large, as a preview shown in
+    /// another size is.
+    Size(Size),
+    /// The pointer did something at (`x`, `y`). [`PointerKind::Enter`] and
+    /// [`PointerKind::Leave`] are the picture's own edges.
+    Pointer {
+        /// What.
+        kind: PointerKind,
+        /// Where, across.
+        x: f64,
+        /// Where, down.
+        y: f64,
+        /// The modifiers held.
+        modifiers: Modifiers,
+    },
+    /// A key, for whichever window has the keyboard: the event's own window
+    /// and time are not read.
+    Key(KeyEvent),
+    /// The person's input method typed.
+    Text(TextInputEvent),
+    /// The picture has the keyboard, or lost it.
+    Focus(bool),
+    /// The picture can be seen, or no longer.
+    Seen(bool),
+    /// How long the screen that shows the picture takes between two frames.
+    Refresh(Duration),
+    /// The look the app is told, and its frames are drawn in.
+    Look(Box<Look>),
+    /// What another program copied.
+    Clipboard(Offer),
+    /// The windows' trees are wanted ([`News::Tree`]), or no longer.
+    Read(bool),
+    /// The person's screen reader asks something of a node.
+    Act {
+        /// The window it is in.
+        window: WindowId,
+        /// What is asked.
+        request: accesskit::ActionRequest,
+    },
+    /// The person closes the picture: the app's first window is asked to.
+    Close,
+}
+
+/// What the pointer looks like.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cursor {
+    /// As the app or the desktop has it.
+    Shape(CursorShape),
+    /// Over an edge or a corner a window is made larger by.
+    Side(Side),
+}
+
+/// An edge or a corner of a window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    /// The left or the right edge.
+    Across,
+    /// The top or the bottom edge.
+    Down,
+    /// The top left or the bottom right corner.
+    Falling,
+    /// The top right or the bottom left corner.
+    Rising,
+}
+
+/// The field that takes what the person types.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Field {
+    /// What the app says of it.
+    pub state: TextInputState,
+    /// Its text cursor, in the picture's pixels.
+    pub caret: Area,
+}
+
+/// A window that shows, and where.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Placed {
+    /// The window.
+    pub window: WindowId,
+    /// The window it is a menu or a dialog of.
+    pub parent: Option<WindowId>,
+    /// Its title, which a menu has none of.
+    pub title: String,
+    /// What the app draws of it, in the picture's pixels.
+    pub area: Area,
+}
+
+/// What changed since it was last asked ([`Desk::news`]).
+#[derive(Clone, Debug, PartialEq)]
+pub enum News {
+    /// The app's first window opened, or is another.
+    Main {
+        /// Its title.
+        title: String,
+        /// How large it is in points, its frame and all.
+        size: Size,
+        /// The sizes it can have, without its frame.
+        limits: Limits,
+        /// Whether it has changes not saved.
+        edited: bool,
+    },
+    /// The app has no window open.
+    Empty,
+    /// The first window was minimized, or shows again. A press on the
+    /// wallpaper brings it back.
+    Minimized(bool),
+    /// The pointer looks like this now.
+    Cursor(Cursor),
+    /// This field takes what is typed now, or none does.
+    Field(Option<Field>),
+    /// These windows show, the front one last.
+    Windows(Vec<Placed>),
+    /// An update of a window's tree, while the trees are wanted
+    /// ([`Input::Read`]). The first of a window holds all of it.
+    Tree {
+        /// The window.
+        window: WindowId,
+        /// The update.
+        update: accesskit::TreeUpdate,
+    },
+    /// The person copied this in the app.
+    Copied(Offer),
+    /// The app has this address opened.
+    Link(String),
+}
+
+/// What is called when there is news or something to paint.
+type Tell = Box<dyn Fn() + Send + Sync>;
+
+/// What the threads of a stage share.
+pub(crate) struct Shared {
+    server: Mutex<Server>,
+    tell: Mutex<Option<Arc<Tell>>>,
+}
+
+impl fmt::Debug for Shared {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Shared").finish_non_exhaustive()
+    }
+}
+
+impl Shared {
+    pub(crate) fn new(server: Server) -> Arc<Shared> {
+        Arc::new(Shared { server: Mutex::new(server), tell: Mutex::new(None) })
+    }
+
+    /// Does `work` with the server, and then tells whoever it left
+    /// something for, once the lock is free again.
+    pub(crate) fn with<T>(&self, work: impl FnOnce(&mut Server) -> T) -> T {
+        let (done, rings) = {
+            // Each change to the server is whole before anything that may
+            // panic: what a thread that panicked left is read on.
+            let mut server = self.server.lock().unwrap_or_else(PoisonError::into_inner);
+            let done = work(&mut server);
+            (done, server.rings())
+        };
+        for waker in rings.wakers.into_iter().flatten() {
+            waker.wake();
+        }
+        if rings.desk {
+            let tell = self.tell.lock().unwrap_or_else(PoisonError::into_inner).clone();
+            if let Some(tell) = tell {
+                tell();
+            }
+        }
+        done
+    }
+}
+
+/// The handle on a stage that whoever shows it holds. Every clone is the
+/// same stage's.
+#[derive(Clone)]
+pub struct Desk {
+    pub(crate) shared: Arc<Shared>,
+    pub(crate) clipboard: Arc<Copies>,
+}
+
+impl fmt::Debug for Desk {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Desk").finish_non_exhaustive()
+    }
+}
+
+impl Desk {
+    /// Has `tell` called, on any thread, when there is news or the picture
+    /// is another: once, and again only after [`Desk::news`] or
+    /// [`Painter::paint`](crate::Painter::paint) was called.
+    pub fn on_change(&self, tell: impl Fn() + Send + Sync + 'static) {
+        let tell: Arc<Tell> = Arc::new(Box::new(tell));
+        *self.shared.tell.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&tell));
+        // What came before is not lost.
+        tell();
+    }
+
+    /// Says what the person did.
+    pub fn input(&self, input: Input) {
+        if let Input::Clipboard(offer) = &input {
+            self.clipboard.put(offer.clone());
+        }
+        self.shared.with(|server| server.input(input));
+    }
+
+    /// What changed since this was last asked, in its order.
+    #[must_use]
+    pub fn news(&self) -> Vec<News> {
+        self.shared.with(Server::take_news)
+    }
+}

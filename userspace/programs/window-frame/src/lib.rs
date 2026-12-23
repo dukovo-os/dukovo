@@ -56,6 +56,7 @@ pub mod picker;
 pub mod pill;
 pub mod theme;
 pub mod tip;
+pub mod veil;
 pub mod zoom;
 
 pub use backdrop::Beneath;

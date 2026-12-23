@@ -28,7 +28,7 @@
 
 use std::ops::Range;
 
-use crate::{Event, Interest, PlatformError, Rect, Wait, WindowId};
+use crate::{Event, Interest, PlatformError, Rect, Wait, Waker, WindowId};
 
 /// The bytes of a pixel: premultiplied BGRA in native-endian words
 /// (Wayland's ARGB8888).
@@ -138,6 +138,11 @@ pub struct Held {
 /// what else the thread waits for, [`Presenter::ready`], then
 /// [`Presenter::events`].
 pub trait Presenter: Send {
+    /// Gives the presenter what wakes the loop that waits for it, before
+    /// its first wait: one whose [`Presenter::wait`] is [`Wait::Waker`] says
+    /// with it that it has events.
+    fn wake_with(&mut self, _waker: Waker) {}
+
     /// Gets ready for the render thread to wait: handles what was read
     /// already, sends what waits to be sent, and says what to wait for.
     ///

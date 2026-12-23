@@ -1882,6 +1882,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "dukui-host"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "accesskit",
+ "dukui-platform",
+ "dukui-render",
+ "sysapi",
+ "window-frame",
+]
+
+[[package]]
 name = "dukui-macros"
 version = "1.0.0-alpha.1"
 dependencies = [

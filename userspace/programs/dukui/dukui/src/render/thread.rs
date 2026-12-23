@@ -47,10 +47,11 @@ impl RenderThread {
     ///
     /// When the thread or its wake-up pipe cannot be made.
     pub(crate) fn start(
-        presenter: Box<dyn Presenter>,
+        mut presenter: Box<dyn Presenter>,
         tell: Box<dyn Fn(Report) + Send>,
     ) -> io::Result<Self> {
         let event_loop = EventLoop::new()?;
+        presenter.wake_with(event_loop.waker());
         let handover = Arc::new(Handover::new(event_loop.waker()));
         let timelines = Timelines::default();
         let thread = {

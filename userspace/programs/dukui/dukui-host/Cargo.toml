@@ -1,0 +1,24 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+[package]
+name = "dukui-host"
+description = "DukUI on a developer's own computer: a small window server inside the app's process that draws its windows as Dukovo shows them, for `dukovo preview`. It is in debug builds alone and never in a bundle"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# What a window holds, for the preview's reader's view.
+accesskit = "0.25.2"
+dukui-platform = { path = "../dukui-platform" }
+# Reads the wallpapers.
+dukui-render = { path = "../dukui-render" }
+# The frames of the windows, as windowd draws them.
+window-frame = { path = "../../window-frame" }
+sysapi = { path = "../../sysapi" }
+
+[lints]
+workspace = true
