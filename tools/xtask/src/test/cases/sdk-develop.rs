@@ -238,11 +238,16 @@ fn ends_and_goes(vm: &mut Vm) -> Result<(), String> {
         vm,
         "$",
         &format!(
-            "clear; echo 'develop = false' > off.toml; {}; echo \"off $?\"",
-            as_root("cp /users/alice/off.toml /system/settings/bundled.toml")
+            "clear; bundle develop --allow off; echo \"hers $?\"; {}; echo \"off $?\"",
+            as_root("bundle develop --allow off")
         ),
     )?;
-    vm.expect_screen(&["off 0"])?;
+    vm.expect_screen(&[
+        "is an administrator's to say",
+        "hers 1",
+        "apps no longer start from folders on this computer",
+        "off 0",
+    ])?;
     is_refused(
         vm,
         "notes sealed",

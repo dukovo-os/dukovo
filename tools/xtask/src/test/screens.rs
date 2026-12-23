@@ -500,6 +500,7 @@ impl Watch {
                     title,
                     active: *active,
                     elevated: *elevated,
+                    developed: false,
                     edited: false,
                     acting: None,
                     lit,
