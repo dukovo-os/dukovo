@@ -1,10 +1,15 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! `speed-motion`: a list and a dialog in which a mark always moves.
+//! `speed-motion`: a window and a dialog in which a mark always moves, or a
+//! list's row with `--row`.
 
 #![forbid(unsafe_code)]
 
+use dukui_speed::MOTION;
+use dukui_speed::motion::{Place, app};
+
 fn main() -> dukui::Result {
-    dukui_speed::motion::app(dukui_speed::MOTION).launch()
+    let row = std::env::args().nth(1).is_some_and(|word| word == "--row");
+    app(MOTION, if row { Place::Row } else { Place::Window }).launch()
 }

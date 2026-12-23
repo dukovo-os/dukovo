@@ -1,11 +1,13 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! An app in which something always moves: a mark in the first row of a list
-//! that a spring carries to the other end of the row each second, before it
-//! has come to rest at this one. A button opens a dialog with such a mark,
-//! and another computes on the UI thread for [`COMPUTES`], which must not
-//! stop what moves. The rows of motion measure it (`rows/motion.rs`).
+//! An app in which something always moves: a mark over a list that a spring
+//! carries to the window's other end each second, before it has come to rest
+//! at this one. A button opens a dialog with such a mark, and another computes
+//! on the UI thread for [`COMPUTES`], which must not stop what moves. In a
+//! window of its own the mark is a layer that the render thread moves; in a
+//! row of the list, where [`Place::Row`] has it, it is painted with the row.
+//! The rows of motion measure both (`rows/motion.rs`).
 
 use std::time::{Duration, Instant};
 
@@ -46,23 +48,28 @@ const TURN: Duration = Duration::from_secs(1);
 /// [`TURN`], so that it never rests.
 const RESPONSE: f64 = 2.0;
 
-/// The app, with the ID `id`.
-pub fn app(id: &str) -> App {
-    App::new(id).window(|| Window::new(Moving::default()).size(SIZE.0, SIZE.1))
+/// Where the mark is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    /// Over the list.
+    Window,
+    /// In the list's first row.
+    Row,
 }
 
-/// The list, which end the mark goes to, and whether the dialog shows.
+/// The app, with the ID `id` and its mark at `place`.
+pub fn app(id: &str, place: Place) -> App {
+    App::new(id).window(move || Window::new(Moving::new(place)).size(SIZE.0, SIZE.1))
+}
+
+/// The list, where the mark is and which end it goes to, and whether the
+/// dialog shows.
 #[derive(Debug)]
 pub struct Moving {
     rows: Vec<u32>,
+    place: Place,
     far: bool,
     open: bool,
-}
-
-impl Default for Moving {
-    fn default() -> Moving {
-        Moving { rows: (0..ROWS).collect(), far: false, open: false }
-    }
 }
 
 /// What a person can do in the app.
@@ -81,12 +88,19 @@ pub enum MotionCommand {
 }
 
 impl Moving {
+    fn new(place: Place) -> Moving {
+        Moving { rows: (0..ROWS).collect(), place, far: false, open: false }
+    }
+
     fn rows(&self) -> &[u32] {
         &self.rows
     }
 
     fn row(&self, row: u32) -> Element<MotionCommand> {
-        if row == 0 { self.mark() } else { text(t!("motion-row", number = row)).into_element() }
+        if row == 0 && self.place == Place::Row {
+            return self.mark();
+        }
+        text(t!("motion-row", number = row)).into_element()
     }
 
     /// The mark, on its way to the end that `far` says.
@@ -104,6 +118,7 @@ impl Component for Moving {
     fn view(&self) -> Element<MotionCommand> {
         col![
             row![button(MotionCommand::Show), button(MotionCommand::Compute)],
+            (self.place == Place::Window).then(|| self.mark()),
             list(Self::rows, |shown: &Moving, row: &u32| shown.row(*row)),
         ]
         .padding(Space::Margin)
@@ -142,9 +157,23 @@ mod tests {
 
     use super::*;
 
+    const ID: &str = "org.dukovo.speed.motion";
+
+    #[test]
+    fn the_mark_is_over_the_list_or_in_its_first_row() {
+        let mut window = TestApp::new(app(ID, Place::Window));
+        window.expect(Role::Label, "Moving");
+        window.expect(Role::ListItem, "Row 0");
+        // One app runs on a thread at a time.
+        drop(window);
+        let mut row = TestApp::new(app(ID, Place::Row));
+        row.expect_none(Role::Label, "Moving");
+        row.expect(Role::ListItem, "Moving");
+    }
+
     #[test]
     fn the_mark_turns_each_second_before_it_rests() {
-        let mut app = TestApp::new(app("org.dukovo.speed.motion"));
+        let mut app = TestApp::new(app(ID, Place::Row));
         app.click(Role::Button, SHOW);
         let targets = [(); 3].map(|()| {
             app.advance(TURN);
@@ -158,7 +187,7 @@ mod tests {
 
     #[test]
     fn the_dialog_opens_and_closes_and_the_computing_takes_its_time() {
-        let mut app = TestApp::new(app("org.dukovo.speed.motion"));
+        let mut app = TestApp::new(app(ID, Place::Row));
         app.expect(Role::Button, COMPUTE);
         app.expect(Role::ListItem, "Moving");
         app.click(Role::Button, SHOW);

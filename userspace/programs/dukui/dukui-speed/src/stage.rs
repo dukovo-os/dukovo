@@ -434,27 +434,34 @@ impl Stage {
         read: impl Fn(&TreeSaid) -> Result<Option<T>, String>,
     ) -> Result<T, String> {
         self.send(|input| input.want_trees(true))?;
-        let found = self.read_tree(window, read);
+        let found = self.read_tree(window, missing, read);
         self.send(|input| input.want_trees(false))?;
-        found?.ok_or_else(|| missing.to_owned())
+        found
     }
 
-    /// What `read` makes of the tree of `window` within [`PATIENCE`].
+    /// What `read` makes of the tree of `window` within [`PATIENCE`], or else
+    /// `missing`.
     fn read_tree<T>(
         &mut self,
         window: u32,
+        missing: &str,
         read: impl Fn(&TreeSaid) -> Result<Option<T>, String>,
-    ) -> Result<Option<T>, String> {
+    ) -> Result<T, String> {
         let until = Instant::now() + PATIENCE;
+        let mut came = false;
         loop {
             let tree = match self.driver.tree(window, TREE_PATIENCE) {
                 // An app that is still busy with its start answers late.
                 Err(Error::Silent) => None,
                 answered => answered.map_err(|why| why.to_string())?,
             };
-            let found = tree.as_ref().map(&read).transpose()?.flatten();
-            if found.is_some() || Instant::now() >= until {
+            came |= tree.is_some();
+            if let Some(found) = tree.as_ref().map(&read).transpose()?.flatten() {
                 return Ok(found);
+            }
+            if Instant::now() >= until {
+                let missing = if came { missing } else { "the app described no window" };
+                return Err(missing.to_owned());
             }
             std::thread::sleep(LOOK_AGAIN);
         }

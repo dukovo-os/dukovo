@@ -1,9 +1,10 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The rows of motion: a mark that a spring moves, in a list and in a dialog
-//! (`dukui_speed::motion`), while the app computes, and in a window that is
-//! minimized. What moves is measured for [`SPAN`], not by steps.
+//! The rows of motion: a mark that a spring moves, in a window, in a list's row
+//! and in a dialog (`dukui_speed::motion`), while the app computes, and in a
+//! window that is minimized. What moves is measured for [`SPAN`], not by
+//! steps.
 
 use std::time::Duration;
 
@@ -38,8 +39,13 @@ const MOVING: usize = 300;
 pub(super) const ROWS: &[Row] = &[
     Row {
         name: "motion",
-        about: "a mark in a list moves for ten seconds",
-        play: Play::Own { ways: &[Way::Counted, Way::Timed], measure: in_list },
+        about: "a mark in a window moves for ten seconds",
+        play: Play::Own { ways: &[Way::Counted, Way::Timed], measure: in_window },
+    },
+    Row {
+        name: "motion_row",
+        about: "a mark in a list's row moves for ten seconds",
+        play: Play::Own { ways: &[Way::Counted, Way::Timed], measure: in_row },
     },
     Row {
         name: "motion_dialog",
@@ -48,7 +54,7 @@ pub(super) const ROWS: &[Row] = &[
     },
     Row {
         name: "motion_busy",
-        about: "a mark in a list moves while the app computes on its UI thread for 300 ms each second",
+        about: "a mark moves while the app computes on its UI thread for 300 ms each second",
         play: Play::Own { ways: &[Way::Timed], measure: while_computing },
     },
     Row {
@@ -59,19 +65,24 @@ pub(super) const ROWS: &[Row] = &[
 ];
 
 /// Opens the app and waits until it shows.
-fn open(stage: &mut Stage) -> Result<u32, String> {
-    let window = stage.open(PROGRAM, &[])?;
+fn open(stage: &mut Stage, args: &[&str]) -> Result<u32, String> {
+    let window = stage.open(PROGRAM, args)?;
     stage.find(window, "button", SHOW)?;
     Ok(window)
 }
 
-fn in_list(stage: &mut Stage, way: Way, report: &mut Report) -> Result<(), String> {
-    open(stage)?;
+fn in_window(stage: &mut Stage, way: Way, report: &mut Report) -> Result<(), String> {
+    open(stage, &[])?;
+    moving(stage, way, report)
+}
+
+fn in_row(stage: &mut Stage, way: Way, report: &mut Report) -> Result<(), String> {
+    open(stage, &["--row"])?;
     moving(stage, way, report)
 }
 
 fn in_dialog(stage: &mut Stage, way: Way, report: &mut Report) -> Result<(), String> {
-    let window = open(stage)?;
+    let window = open(stage, &[])?;
     let show = stage.find(window, "button", SHOW)?;
     stage.click(Button::Left, show)?;
     stage.find(window, "button", DONE)?;
@@ -94,7 +105,7 @@ fn moving(stage: &mut Stage, way: Way, report: &mut Report) -> Result<(), String
 }
 
 fn while_computing(stage: &mut Stage, _way: Way, report: &mut Report) -> Result<(), String> {
-    let window = open(stage)?;
+    let window = open(stage, &[])?;
     stage.wait_active(window)?;
     std::thread::sleep(SETTLE);
     let seconds = u32::try_from(SPAN.as_secs()).map_err(|why| why.to_string())?;
@@ -130,7 +141,7 @@ fn told(stage: &Stage) -> Result<Vec<Frame>, String> {
 }
 
 fn hidden(stage: &mut Stage, way: Way, report: &mut Report) -> Result<(), String> {
-    let window = open(stage)?;
+    let window = open(stage, &[])?;
     stage.minimize(window)?;
     std::thread::sleep(DROPPED);
     told(stage)?;
