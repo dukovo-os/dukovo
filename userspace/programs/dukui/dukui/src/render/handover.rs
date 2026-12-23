@@ -42,6 +42,9 @@ pub(crate) struct Frame {
     /// When the earliest input it answers came, on the monotonic clock in
     /// nanoseconds.
     pub(crate) input: Option<u64>,
+    /// When the earliest configure that gave the window another size, and
+    /// that it answers, came.
+    pub(crate) configured: Option<u64>,
     /// When the UI thread started and finished building it.
     pub(crate) built: (u64, u64),
     /// Its number among the window's frames, which the UI thread counts
@@ -60,6 +63,7 @@ impl Frame {
             changes: Vec::new(),
             configure: None,
             input: None,
+            configured: None,
             built: (start, end),
             serial: 0,
         }
@@ -83,6 +87,7 @@ impl Frame {
             (Some(older), Some(newer)) => Some(older.min(newer)),
             (older, newer) => older.or(newer),
         };
+        self.configured = self.configured.or(newer.configured);
         self.built = newer.built;
         self.serial = newer.serial;
     }

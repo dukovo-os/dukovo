@@ -234,10 +234,19 @@ pub(crate) fn reconcile_keeping(
     left: &mut Vec<Left>,
 ) -> (Retained, Kept) {
     let last = last.filter(|last| last.identity == identity(root) && last.key == root.key);
-    let mut matching = Matching { owner, focused, kept: Kept::default(), pool: None, left };
+    let mut matching = Matching {
+        owner,
+        focused,
+        kept: Kept::default(),
+        pool: None,
+        left,
+        #[cfg(feature = "measure")]
+        compared: 0,
+    };
     // The root has no parent to leave from: a root of another target is
     // dropped.
     let retained = one(last, root, 0, &mut matching);
+    measure!(crate::measure::compared(matching.compared));
     (retained, matching.kept)
 }
 
@@ -290,6 +299,9 @@ struct Matching<'a> {
     pool: Option<Vec<Left>>,
     /// The nodes that leave with their transition.
     left: &'a mut Vec<Left>,
+    /// The elements compared with the last view's.
+    #[cfg(feature = "measure")]
+    compared: u64,
 }
 
 /// What a node is found by in a deferred node's pool: its `.id`, else its
@@ -403,6 +415,7 @@ fn mark_all(node: &mut Retained) {
 /// `node` matched to `last`, in the parent numbered `parent`.
 fn one(last: Option<Retained>, node: &Node, parent: u64, matching: &mut Matching<'_>) -> Retained {
     let target = target(node);
+    measure!(matching.compared += u64::from(last.is_some()));
     let (mut retained, last_children, last_stash) = match last {
         Some(mut last) if last.target == target => {
             let children = std::mem::take(&mut last.children);

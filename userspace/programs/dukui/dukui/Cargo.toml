@@ -11,6 +11,10 @@ repository.workspace = true
 publish.workspace = true
 
 [features]
+# `dukui::measure`: tells a program outside the app about each frame, over
+# the socket `DUKUI_MEASURE` names, and counts what DukUI did for it. The
+# app does the same work as without it, and the telling.
+measure = ["dukui-render/measure", "dukui-text/measure", "dukui-platform/measure"]
 # `dukui::widget`: the custom widget API (section 22.3 of the design), whose
 # parts are public only with this feature, since it is the part of DukUI's
 # API most likely to change until the SDK preview in Phase 24. System apps

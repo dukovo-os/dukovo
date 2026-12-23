@@ -291,6 +291,9 @@ pub(crate) struct WindowHost {
     drawn: Option<u64>,
     /// The configure the next frame answers.
     configure: Option<u32>,
+    /// When the earliest configure that gave the window another size, and
+    /// that no frame answers yet, came.
+    resized_at: Option<u64>,
     /// The window's title, which its tree gives the screen reader too.
     title: String,
     /// The title the window opened with, which it keeps while the app's
@@ -442,6 +445,7 @@ impl WindowHost {
             resized: true,
             drawn: None,
             configure: None,
+            resized_at: None,
             opened_title: title.clone(),
             title,
             reader: false,
@@ -740,6 +744,7 @@ impl WindowHost {
         {
             self.size = size;
             self.resized = true;
+            self.resized_at.get_or_insert((app.clock)());
             self.sync_window_class(app);
         }
         if scale != self.scale {
@@ -759,7 +764,9 @@ impl WindowHost {
         app.render.note(Note::State(self.id, state, serial));
         // A hidden window's configure is answered by the render thread at
         // once, since no frame is drawn for it.
-        if !state.suspended {
+        if state.suspended {
+            self.resized_at = None;
+        } else {
             self.configure = serial.or(self.configure);
         }
     }
@@ -1081,6 +1088,7 @@ impl WindowHost {
         frame.changes = changes;
         frame.configure = self.configure.take();
         frame.input = self.input.take();
+        frame.configured = self.resized_at.take();
         frame.serial = self.layering.frame();
         #[cfg(test)]
         if let Some(handed) = &mut self.handed {

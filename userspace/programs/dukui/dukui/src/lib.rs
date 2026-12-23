@@ -28,6 +28,17 @@
 // an app, so DukUI's own tests can use them too.
 extern crate self as dukui;
 
+/// Runs a statement in measuring builds alone, so that no other build pays
+/// for a count.
+macro_rules! measure {
+    ($counted:expr) => {
+        #[cfg(feature = "measure")]
+        {
+            $counted;
+        }
+    };
+}
+
 mod about;
 pub mod access;
 mod access_keys;
@@ -78,6 +89,8 @@ mod keys;
 mod launch;
 pub mod layout;
 mod log;
+#[cfg(feature = "measure")]
+pub mod measure;
 mod memory;
 mod model;
 mod modifiers;

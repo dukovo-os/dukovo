@@ -512,6 +512,7 @@ impl Presenter for WaylandPresenter {
         if let (Memory::Written(file), Some((picture, _))) = (&buffer.memory, &drawing.picture) {
             let bytes = span(&drawing.ledger.to_send(slot, commit.damage), shape.stride);
             file.write_all_at(&picture[bytes.clone()], bytes.start as u64)?;
+            measure!(crate::measure::copied(bytes.len()));
         }
         // Noted only once nothing can fail: a frame that did not go leaves
         // the buffers as they were.
@@ -599,6 +600,7 @@ impl Presenter for WaylandPresenter {
         let buffer = drawing.buffers[slot].as_ref().ok_or_else(|| refused("the spare is gone"))?;
         if let (Memory::Written(file), Some((picture, _))) = (&buffer.memory, &drawing.picture) {
             file.write_all_at(&picture[..shape.bytes()], 0)?;
+            measure!(crate::measure::copied(shape.bytes()));
         }
         drawing.ledger.caught_up(slot);
         Ok(())

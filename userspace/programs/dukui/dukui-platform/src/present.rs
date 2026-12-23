@@ -90,6 +90,7 @@ impl Canvas<'_> {
         let pass: usize = parts.iter().map(|rows| bytes(rows).len()).sum();
         if pass > 0 {
             let Some(last) = self.last else { return false };
+            measure!(crate::measure::copied(pass));
             let writer = sysapi::memory::rows::RowWriter::for_pass(pass);
             for span in parts.iter().filter(|rows| !rows.is_empty()).map(bytes) {
                 writer.write(&mut self.pixels[span.clone()], &last[span]);

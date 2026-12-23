@@ -86,6 +86,9 @@ pub(crate) struct Window {
     clock: fn() -> u64,
     /// The number of the newest frame of the UI thread's it took.
     taken: u64,
+    /// The committed frames a measuring build has not told of yet.
+    #[cfg(feature = "measure")]
+    telling: crate::measure::Telling,
 }
 
 impl Window {
@@ -117,6 +120,8 @@ impl Window {
             timelines,
             clock: sysapi::time::monotonic_ns,
             taken: 0,
+            #[cfg(feature = "measure")]
+            telling: crate::measure::Telling::default(),
         }
     }
 
@@ -280,11 +285,24 @@ impl Window {
     ) {
         self.pacing.presented(time, refresh);
         self.timeline(|timeline| timeline.presented(number, time));
+        measure!(self.tell_of(number));
     }
 
     /// The frame `number` never showed.
     pub(crate) fn discarded(&mut self, number: u64) {
         self.timeline(|timeline| timeline.discarded(number));
+        measure!(self.tell_of(number));
+    }
+
+    /// Tells the measuring program what became of the frame `number`.
+    #[cfg(feature = "measure")]
+    fn tell_of(&mut self, number: u64) {
+        let record = lock(&self.timelines).get(&self.id).and_then(|timeline| {
+            timeline.records().rev().find(|record| record.number == number).copied()
+        });
+        if let Some(record) = record {
+            self.telling.told(self.id.0, &record);
+        }
     }
 
     /// When it next needs the render thread after `now`: at once to draw
@@ -529,6 +547,7 @@ impl Window {
             presented: None,
             discarded: !committed,
             damage: pixels,
+            configured: frame.as_ref().and_then(|frame| frame.configured),
             made: u32::try_from(made).unwrap_or(u32::MAX),
             layers: u32::try_from(composer.made()).unwrap_or(u32::MAX),
         });
@@ -540,6 +559,7 @@ impl Window {
         self.layers_due = !self.flat && composer.lacking();
         if let Some(record) = record {
             self.timeline(|timeline| timeline.push(record));
+            measure!(self.telling.committed(self.id.0, &record));
         }
         self.moving = !sampled.settled;
         // A scroll keeps the display's rate, since lag there is felt.
@@ -621,4 +641,5 @@ fn copy_shown(canvas: &mut Canvas<'_>, workers: &dyn TileWorkers) {
         RowWriter::for_pass(bytes).write(to, from);
     });
     canvas.behind = 0..0;
+    measure!(crate::measure::copied(bytes));
 }
