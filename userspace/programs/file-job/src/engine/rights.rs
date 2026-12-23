@@ -24,10 +24,6 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
             self.leave(&item.path, None, Why::Special);
             return Ok(());
         }
-        if self.quick && change.inside && facts.kind == Kind::Folder {
-            self.rest.push(item.clone());
-            return Ok(());
-        }
         self.change_rights(&from, &name, &facts, change, 0)
     }
 

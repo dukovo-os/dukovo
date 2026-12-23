@@ -17,10 +17,6 @@ use crate::talk::Talk;
 impl<F: Files, T: Talk> Job<'_, F, T> {
     pub(super) fn delete_item(&mut self, item: &Item) -> Done<()> {
         let Some((from, name, facts)) = self.source(item)? else { return Ok(()) };
-        if self.quick && facts.kind == Kind::Folder {
-            self.rest.push(item.clone());
-            return Ok(());
-        }
         self.thrown.insert(item.path.clone());
         if self.delete(&from, &name, &facts, 0)? {
             self.gone.insert(self.hash(&item.path));

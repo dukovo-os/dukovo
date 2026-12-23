@@ -3,7 +3,10 @@
 
 //! Each act once, where nothing goes wrong.
 
+use file_work::trash::Info;
+
 use super::*;
+use crate::files::Files;
 
 #[test]
 fn a_folder_is_copied_with_all_in_it_and_comes_back_off() {
@@ -112,13 +115,15 @@ fn files_go_from_the_trash_with_what_said_where_they_were() {
         inside.count() - 1
     };
     assert_eq!((came.steps.len(), inside("info")), (2, 2));
-    // Emptied as docd does it: files at once, and a job for the folders.
-    let items = ["a.txt", "old"].map(|name| Item::new(format!("{trash}/files/{name}")));
-    let plan = plan(Act::Delete);
-    let mut starter = Starter::new(&model, Choice::LeaveOut);
-    let rest = Job::new(&model, &mut starter, &plan).run_quick(&items);
-    assert_eq!((&rest.items[..], &rest.write_out[..]), (&items[1..], &[][..]));
-    assert_eq!(inside("info"), 1);
-    run(&model, &plan, &rest.items, Choice::LeaveOut);
-    assert_eq!((inside("files"), inside("info")), (0, 0));
+    // What says something of a file that is gone goes too, but for one of
+    // today, which may be on its way in.
+    for (name, day) in [("gone", "2020-01-01"), ("coming", &model.wall_clock()[..10])] {
+        let info = Info { path: format!("/users/dana/{name}"), when: format!("{day}T10:00:00") };
+        let text = What::File(info.to_text().into_bytes());
+        model.now().put(&format!("{trash}/info/{name}.trashinfo"), text);
+    }
+    let elsewhere = run(&model, &plan(Act::Empty), &[Item::new(STICK)], Choice::LeaveOut);
+    assert_eq!((elsewhere.ended.done, inside("files") > 0), (0, true));
+    run(&model, &plan(Act::Empty), &[], Choice::LeaveOut);
+    assert_eq!((inside("files"), inside("info")), (0, 1));
 }
