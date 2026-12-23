@@ -181,6 +181,13 @@ fn closure<'a>(
     Ok(())
 }
 
+/// The first lines of the list. The license stands alone on its line here
+/// too: `reuse` reads it in this file as well.
+const LICENSE: &str = "\
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+";
+
 /// The list's text for the packages `names` asks for from `index`.
 fn pin_list(index: &BTreeMap<String, Indexed>, names: &Names<'_>) -> Result<String> {
     let mut run = BTreeSet::new();
@@ -188,8 +195,7 @@ fn pin_list(index: &BTreeMap<String, Indexed>, names: &Names<'_>) -> Result<Stri
     let mut all = run.clone();
     closure(index, names, &names.build, &mut all)?;
     let mut text = format!(
-        "# SPDX-FileCopyrightText: 2026 The Dukovo contributors\n\
-         # SPDX-License-Identifier: Apache-2.0 OR MIT\n\
+        "{LICENSE}\
          #\n\
          # Made by `ob twins --pins` from linux_twins.names and the index of Ubuntu's\n\
          # {SUITE} release pocket: do not edit. One package a line: the SHA-256 of\n\
