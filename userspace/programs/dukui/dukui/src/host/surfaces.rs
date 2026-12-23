@@ -719,8 +719,9 @@ impl WindowHost {
                     // button of a window that has no keyboard. Else it has
                     // it once they come back to the window.
                     let claim = self.is_unattended(app).then_some(Claim::Person);
-                    let title = self.title.clone();
-                    WindowOptions { title, size, role, claim, ..WindowOptions::default() }
+                    // The window server knows by the ID whose dialog it is.
+                    let (app_id, title) = (self.app_id.clone(), self.title.clone());
+                    WindowOptions { app_id, title, size, role, claim, ..WindowOptions::default() }
                 }
             };
             match app.platform.open(&options) {

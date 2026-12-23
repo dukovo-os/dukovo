@@ -65,6 +65,17 @@ pub struct Failure {
     pub why: String,
 }
 
+/// What a thread of an app or of the window server did in a step of a row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Thread {
+    pub row: String,
+    /// Its CPU time, in nanoseconds.
+    pub value: u64,
+    /// How often it was woken.
+    pub wakes: u64,
+    pub name: String,
+}
+
 /// Everything the program said of its rows.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Said {
@@ -72,9 +83,8 @@ pub struct Said {
     pub numbers: Vec<Number>,
     /// The rows it could not measure.
     pub failures: Vec<Failure>,
-    /// The CPU time each thread had of a row, which explains the row's
-    /// numbers: the row, the nanoseconds and the thread's name.
-    pub threads: Vec<(String, u64, String)>,
+    /// What each thread had of a row, which explains the row's numbers.
+    pub threads: Vec<Thread>,
 }
 
 impl Said {
@@ -108,11 +118,17 @@ fn number(line: &str) -> Option<Number> {
     })
 }
 
-/// `ROW VALUE ns NAME`, where the name may hold spaces.
-fn thread(line: &str) -> Option<(String, u64, String)> {
+/// `ROW VALUE ns WAKES times NAME`, where the name may hold spaces.
+fn thread(line: &str) -> Option<Thread> {
     let (row, rest) = line.split_once(' ')?;
-    let (value, name) = rest.split_once(" ns ")?;
-    Some((row.into(), value.parse().ok()?, name.trim_end().into()))
+    let (value, rest) = rest.split_once(" ns ")?;
+    let (wakes, name) = rest.split_once(" times ")?;
+    Some(Thread {
+        row: row.into(),
+        value: value.parse().ok()?,
+        wakes: wakes.parse().ok()?,
+        name: name.trim_end().into(),
+    })
 }
 
 /// The frames `log` lists, a line each, and the rows that failed.
@@ -131,7 +147,7 @@ mod tests {
 [   12.345678] spark: started dukui-speed
 [   98.000001] dukui-speed[31]: SPEED typing window 4501234 ns
 [   98.000002] dukui-speed[31]: SPEED typing machine 5000000 ns
-[   98.000003] dukui-speed[31]: SPEED-THREAD typing 3100200 ns dukui render 1
+[   98.000003] dukui-speed[31]: SPEED-THREAD typing 3100200 ns 2 times dukui render 1
 [   99.000000] dukui-speed[31]: SPEED memory_counter private 9012 KiB
 [   99.000001] dukui-speed[31]: SPEED idle wakes 0 times
 [  100.000000] dukui-speed[31]: SPEED-FAILED hover no button called Increment came
@@ -156,7 +172,9 @@ mod tests {
                 number("idle", "wakes", 0, Unit::Times),
             ]
         );
-        assert_eq!(said.threads, [("typing".into(), 3_100_200, "dukui render 1".into())]);
+        let render =
+            Thread { row: "typing".into(), value: 3_100_200, wakes: 2, name: "dukui render 1".into() };
+        assert_eq!(said.threads, [render]);
         assert_eq!(
             said.failures,
             [Failure { row: "hover".into(), why: "no button called Increment came".into() }]

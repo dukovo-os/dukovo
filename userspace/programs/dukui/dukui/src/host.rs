@@ -294,6 +294,8 @@ pub(crate) struct WindowHost {
     /// When the earliest configure that gave the window another size, and
     /// that no frame answers yet, came.
     resized_at: Option<u64>,
+    /// The app's ID, which its dialogs' windows say too.
+    app_id: String,
     /// The window's title, which its tree gives the screen reader too.
     title: String,
     /// The title the window opened with, which it keeps while the app's
@@ -447,6 +449,7 @@ impl WindowHost {
             drawn: None,
             configure: None,
             resized_at: None,
+            app_id: base.app_id.clone(),
             opened_title: title.clone(),
             title,
             reader: false,

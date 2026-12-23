@@ -48,9 +48,9 @@ system's services, and part of it happens seconds later.
   That also keeps a disk's answers out of the counts.
 - **Budgets are a file in the tree**,
   `userspace/programs/dukui/dukui-speed/budgets.toml`. A count more than 2
-  percent over the one there fails, and so does a count of wake-ups that is
-  one over. A row over its limit is measured a second time and the lower
-  count taken. A count is held to the file and not to the last build, so
+  percent over the one there fails, and so does a number of wake-ups more
+  than 5 percent over: for an app at rest, which has none, that is one. A
+  row over its limit is measured a second time and the lower count taken. A count is held to the file and not to the last build, so
   ten changes of 1.9 percent cannot pass one after another. Raising a count
   takes `--bless --why`, whose reason stays in the file and is read in
   review. The file names the QEMU that counted it, and another version is
@@ -70,7 +70,9 @@ system's services, and part of it happens seconds later.
 
 - Two boots of one build differ by 0.3 percent for hovering and by 0.1
   percent or less for starting an app, scrolling and resizing, so a limit
-  of 2 percent holds without failing by chance.
+  of 2 percent holds without failing by chance. The wake-ups of two clocks
+  differ by up to 4 percent, since each boot sets anew where in a refresh a
+  second begins.
 - Counting instructions misses what costs no instructions: cache misses,
   contention between CPUs, and how long a device takes. One CPU also hides
   what splitting work over several costs. The timed rows cover these, and

@@ -81,6 +81,7 @@ pub struct Shown {
 /// A window with no screen to be on.
 #[derive(Debug)]
 struct Screenless {
+    app_id: String,
     title: String,
     name: Option<String>,
     cursor: CursorShape,
@@ -525,6 +526,11 @@ impl Headless {
         self.claims.get(&window)
     }
 
+    /// The ID of the app the window says it is of, if it is open.
+    pub fn app_id(&self, window: WindowId) -> Option<&str> {
+        self.windows.get(&window).map(|screenless| screenless.app_id.as_str())
+    }
+
     /// The window's title, if it is open.
     pub fn title(&self, window: WindowId) -> Option<&str> {
         self.windows.get(&window).map(|screenless| screenless.title.as_str())
@@ -692,6 +698,7 @@ impl Platform for Headless {
         let window = WindowId(self.next_window);
         self.next_window += 1;
         let screenless = Screenless {
+            app_id: options.app_id.clone(),
             title: options.title.clone(),
             name: options.name.clone(),
             cursor: CursorShape::default(),

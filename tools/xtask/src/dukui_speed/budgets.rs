@@ -24,6 +24,11 @@ pub const PATH: &str = "userspace/programs/dukui/dukui-speed/budgets.toml";
 /// may be, in parts of a thousand: more than two boots differ by.
 const LIMIT: u64 = 20;
 
+/// The same for a count of wake-ups. Whether two clocks' ticks are shown in
+/// one refresh or in two depends on where in a refresh the second begins,
+/// which each boot sets anew.
+const WAKES: u64 = 50;
+
 /// The share of a change's own, against main's newest counts, from which a
 /// row over its budget is the change's and not main's, in the same parts.
 const OWN: u64 = 5;
@@ -34,11 +39,11 @@ const HEAD: &str = "\
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # What each row of DukUI's speed costs (ADR 1050). `ob bench --dukui --gate`
-# fails when a count is more than 2 percent over the one here, and a count
-# of wake-ups when it is one over. `window` is what the app and the window
-# server take for a step and `machine` what the whole machine does, both in
-# instructions; memory is in KiB, `program` and `read` are in bytes and
-# `wakes` are times.
+# fails when a count is more than 2 percent over the one here, and a number
+# of wake-ups when it is more than 5 percent over, which one is where there
+# were none. `window` is what the app and the window server take for a step
+# and `machine` what the whole machine does, both in instructions; memory is
+# in KiB, `program` and `read` are in bytes and `wakes` are times.
 #
 # `ob bench --dukui --bless --why TEXT` writes this file. Do not edit it by
 # hand, and settle a conflict in it by blessing again.
@@ -181,24 +186,19 @@ impl Budgets {
 /// what main's newest build counted, where that is known.
 pub fn judge(number: &Number, budget: Option<u64>, main: Option<u64>) -> Verdict {
     let Some(budget) = budget else { return Verdict::New };
-    let over = |count: u64, parts: u64| match number.unit {
-        // One more wake-up is one too many.
-        Unit::Times => number.value > count,
-        _ => above(number.value, count, parts),
-    };
-    if over(budget, LIMIT) {
+    let over = |count: u64, parts: u64| above(number.value, count, parts);
+    let limit = if number.unit == Unit::Times { WAKES } else { LIMIT };
+    if over(budget, limit) {
         if main.is_some_and(|main| !over(main, OWN)) { Verdict::Drifted } else { Verdict::Over }
-    } else if match number.unit {
-        Unit::Times => number.value < budget,
-        _ => above(budget, number.value, LIMIT),
-    } {
+    } else if above(budget, number.value, limit) {
         Verdict::Under
     } else {
         Verdict::Kept
     }
 }
 
-/// Whether `value` is more than `parts` thousandths above `base`.
+/// Whether `value` is more than `parts` thousandths above `base`. Of a
+/// small number of wake-ups, as the none of an app at rest, that is one.
 fn above(value: u64, base: u64, parts: u64) -> bool {
     u128::from(value) * 1000 > u128::from(base) * u128::from(1000 + parts)
 }
@@ -244,12 +244,12 @@ mod tests {
     }
 
     #[test]
-    fn one_wake_up_more_is_over_whatever_the_count() {
+    fn one_wake_up_of_an_app_at_rest_is_over() {
         let wakes = |value| number("idle", "wakes", value, Unit::Times);
         assert_eq!(judge(&wakes(0), Some(0), None), Verdict::Kept);
         assert_eq!(judge(&wakes(1), Some(0), None), Verdict::Over);
-        assert_eq!(judge(&wakes(1001), Some(1000), None), Verdict::Over);
-        assert_eq!(judge(&wakes(999), Some(1000), None), Verdict::Under);
+        assert_eq!(judge(&wakes(1050), Some(1000), None), Verdict::Kept);
+        assert_eq!(judge(&wakes(1051), Some(1000), None), Verdict::Over);
         assert_eq!(judge(&wakes(1), Some(0), Some(1)), Verdict::Drifted);
         assert_eq!(judge(&wakes(2), Some(0), Some(1)), Verdict::Over);
     }
