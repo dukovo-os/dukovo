@@ -55,7 +55,8 @@ stays when the panel's program ends.
   last second, which is good for one request, and has two seconds to draw
   its first frame. The window the person works
   in stays the active one and has the keyboard again after: when the panel
-  goes, or gives it back while it stays, as the taskbar does at Escape. What
+  goes, or gives it back while it stays, as the taskbar does at Escape. A
+  taskbar that was only pressed for a menu gives it back with the menu. What
   is typed between the event and the panel's first frame is held for at most
   250 ms and given to the panel in order, or to whoever has the keyboard
   then; windowd's own keys are never held.
