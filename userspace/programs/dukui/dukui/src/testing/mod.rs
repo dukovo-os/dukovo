@@ -34,8 +34,6 @@
 //! [`Effects`]. `effects.rs` reads the recorded calls back by type, and
 //! `owner.rs` runs a component or a model. [`layout_of`] runs a layout of
 //! an app's own alone, over children of given sizes (section 11.10).
-//! `standin.rs` is the stand-in for Mail's window that the nightly speed
-//! report resizes.
 
 mod app;
 #[cfg(test)]
@@ -121,8 +119,6 @@ mod settings_tests;
 mod sign_in;
 #[cfg(test)]
 mod sign_in_tests;
-#[doc(hidden)]
-pub mod standin;
 mod stored;
 #[cfg(test)]
 mod stored_tests;

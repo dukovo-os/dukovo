@@ -3,7 +3,7 @@
 
 [package]
 name = "dukui-test"
-description = "A DukUI window for the tests of test images: it shows one color, a moving layer drawn by the render thread, the stand-in for Mail resized through a fixed sequence, two whole apps that take keys and a paste, a whole app of text fields that takes keys, an input method and a middle click, or one that tells what it hears of the clock, the network and a file; it says what it hears of the window server on its standard output, and takes lines on a socket that change the color or close it"
+description = "A DukUI window for the tests of test images: it shows one color, a moving layer drawn by the render thread, two whole apps that take keys and a paste, a whole app of text fields that takes keys, an input method and a middle click, or one that tells what it hears of the clock, the network and a file; it says what it hears of the window server on its standard output, and takes lines on a socket that change the color or close it"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -19,13 +19,9 @@ dukui-driver = { path = "../dukui-driver" }
 dukui-platform = { path = "../dukui-platform" }
 # The scenes and layers the `frames` mode hands the render thread.
 dukui-render = { path = "../dukui-render" }
-# The clock the render thread draws by, which the `resize` mode times its steps with
-# and the tests' screen is ticked with.
-sysapi = { path = "../../sysapi" }
-
 [dev-dependencies]
-# What the tests' screen hands the reader of a window's tree.
-accesskit = "0.25.2"
+# The clock the tests' screen is ticked with.
+sysapi = { path = "../../sysapi" }
 
 
 [lints]
