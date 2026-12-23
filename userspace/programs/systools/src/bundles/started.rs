@@ -40,24 +40,33 @@
 //! takes that to the service that asks them ([`Asking`]).
 //!
 //! An app a desktop starts has a runner with no link: nobody waits for it.
+//!
+//! One that runs from its developer's folder (ADR 1244) does not outlive the
+//! run that was asked to end, as the next build of it is about to start:
+//! what is left of it [`END_TIME`] later is killed.
 
 use std::ffi::OsString;
+use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::fd::{AsFd, RawFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use accounts::request::Request;
-use manifest::bundle::START_AGAIN;
+use dkv::develop::{LINE_MOST, News};
+use manifest::bundle::{Manifest, START_AGAIN};
 use sysapi::poll::{PollFd, poll};
 use sysapi::process::{self, Who};
 use sysapi::signal::{self, Caught};
 
 use super::data::{self, Asking};
 use super::data_ask::Reach;
+use super::develop::end;
+use super::developed::opened;
 use super::protocol::{self, Answer, Found};
 use super::run::{self, ACTIVATION_TOKEN, By, Ended};
 use super::{answer, grants::Grant};
@@ -73,6 +82,11 @@ const OF_KEYS: [libc::c_int; 2] = [libc::SIGINT, libc::SIGQUIT];
 /// process. They are the app's, whether who asked or the runner was sent
 /// them. A group that was sent one has the app hear it more than once.
 const TO_THE_APP: [libc::c_int; 4] = [libc::SIGTERM, libc::SIGHUP, libc::SIGUSR1, libc::SIGUSR2];
+
+/// How long an app that runs from a folder has to end once it was sent
+/// SIGTERM or SIGHUP: enough to save what is open, and little enough that
+/// its developer waits for it.
+const END_TIME: Duration = Duration::from_secs(5);
 
 /// The most an [`Order`] takes: more than the kernel lets a program be
 /// started with.
@@ -90,6 +104,9 @@ pub(super) struct Order {
     /// For a command that finds the app's data, what it does with that;
     /// its words are then `args`.
     pub(super) reach: Option<Reach>,
+    /// Whether the asker hears what happens to an app that runs from its
+    /// developer's folder ([`Said::News`]).
+    pub(super) news: bool,
     /// The folder the asker is in.
     pub(super) folder: PathBuf,
     /// The asker's niceness.
@@ -106,6 +123,7 @@ impl Order {
         let mut fields: Vec<Vec<u8>> = vec![
             self.command.clone().unwrap_or_default().into_bytes(),
             self.reach.as_ref().map_or_default(Reach::word).into_bytes(),
+            if self.news { b"news".to_vec() } else { Vec::new() },
             self.folder.as_os_str().as_bytes().to_vec(),
             self.nice.to_string().into_bytes(),
             self.env.len().to_string().into_bytes(),
@@ -129,6 +147,11 @@ impl Order {
             word if word.is_empty() => None,
             word => Some(Reach::from_word(&word)?),
         };
+        let news = match text()?.as_str() {
+            "" => false,
+            "news" => true,
+            _ => return None,
+        };
         let folder = PathBuf::from(OsString::from_vec(fields.next()?));
         let mut text = || String::from_utf8(fields.next()?).ok();
         let nice = text()?.parse().ok()?;
@@ -139,7 +162,7 @@ impl Order {
             env.push((name, value));
         }
         let args = fields.map(OsString::from_vec).collect();
-        Some(Order { command, reach, folder, nice, env, args })
+        Some(Order { command, reach, news, folder, nice, env, args })
     }
 }
 
@@ -154,6 +177,8 @@ pub(super) enum Said {
     Stopped,
     /// The app did not start.
     Failed(Fail),
+    /// Something happened to an app that runs from its developer's folder.
+    News(News),
 }
 
 impl Said {
@@ -164,6 +189,10 @@ impl Said {
             Said::Stopped => "stopped\n".into(),
             Said::Failed(why) => {
                 format!("failed {} {}\n{}", why.code, why.message.len(), why.message)
+            }
+            Said::News(news) => {
+                let line = news.line();
+                format!("news {}\n{line}", line.len())
             }
         }
         .into_bytes()
@@ -180,6 +209,11 @@ impl Said {
         }
         if let Some(code) = line.strip_prefix("done ") {
             return code.parse().ok().map(Said::Done);
+        }
+        if let Some(length) = line.strip_prefix("news ") {
+            let length = length.parse().ok().filter(|&length| length <= LINE_MOST as u64)?;
+            let line = String::from_utf8(block(input, length)?).ok()?;
+            return News::read(&line).map(Said::News);
         }
         let (code, length) = line.strip_prefix("failed ")?.split_once(' ')?;
         let words = block(input, length.parse().ok()?)?;
@@ -217,18 +251,26 @@ static ASKER_SENT: Caught = Caught::new();
 
 /// Has authd run the app `found` names for this program, with its
 /// descriptors 0 to 2 and what its environment, `caller`, has for an app,
-/// and waits for it: its exit status.
+/// and waits for it: its exit status. What happens to an app that runs from
+/// its developer's folder is written to `news`, if it is given.
 pub(super) fn ask(
     found: &Found,
     command: Option<&str>,
     args: Vec<OsString>,
     caller: &[(String, String)],
+    news: Option<&File>,
 ) -> Result<i32, Fail> {
     let token = run::activation_token(caller).map(|token| (ACTIVATION_TOKEN.into(), token.into()));
     let mut order = Order { command: command.map(String::from), args, ..Order::here(caller) };
     order.env.extend(token);
+    order.news = news.is_some();
     let request = Request::RunApp { id: found.id.clone(), display: elevate::own_display() };
-    beside(&request, &order)
+    beside(&request, &order, |said| {
+        if let Some(mut news) = news {
+            // Who reads it may have ended.
+            let _ = writeln!(news, "{}", said.line());
+        }
+    })
 }
 
 /// Has authd run the command `args`, which finds the data of the app `found`
@@ -240,7 +282,7 @@ pub(super) fn lend(
     caller: &[(String, String)],
 ) -> Result<i32, Fail> {
     let order = Order { reach: Some(reach), args, ..Order::here(caller) };
-    beside(&Request::RunData { id: found.id.clone() }, &order)
+    beside(&Request::RunData { id: found.id.clone() }, &order, |_| {})
 }
 
 impl Order {
@@ -257,8 +299,9 @@ impl Order {
 }
 
 /// Has authd start the runner `request` asks for, with this program's
-/// descriptors 0 to 2, says `order` to it, and waits: the exit status.
-fn beside(request: &Request, order: &Order) -> Result<i32, Fail> {
+/// descriptors 0 to 2, says `order` to it, and waits, giving `heard` the
+/// runner's news: the exit status.
+fn beside(request: &Request, order: &Order, heard: impl FnMut(&News)) -> Result<i32, Fail> {
     let (link, runners) = UnixStream::pair().map_err(|e| util::failed(&"a link", e))?;
     // Caught before the app starts, so that none sent to this program is
     // lost to it. One that was ignored as this program started stays so.
@@ -284,17 +327,18 @@ fn beside(request: &Request, order: &Order) -> Result<i32, Fail> {
     drop(runners);
     // A runner that takes no more of it has ended, and said why.
     let _ = (&link).write_all(&order.bytes());
-    wait(&link, &sent, Asking::begin)
+    wait(&link, &sent, Asking::begin, heard)
 }
 
 /// Waits for the app at the other end of `link`, passing on the signals
 /// that come through `sent`: its exit status. `asks` has the person asked
 /// what the run waits for, by its number, and the run is over when they do
-/// not allow it: the runner ends as the link does.
+/// not allow it: the runner ends as the link does. `heard` is given its news.
 fn wait(
     link: &UnixStream,
     sent: impl AsFd,
     asks: impl Fn(u64) -> Result<Asking, Fail>,
+    mut heard: impl FnMut(&News),
 ) -> Result<i32, Fail> {
     let mut input = BufReader::new(link);
     let mut last = None;
@@ -333,6 +377,7 @@ fn wait(
             Some(Said::Done(code)) => return Ok(code),
             Some(Said::Failed(why)) => return Err(why),
             Some(Said::Asks(number)) => asking = Some(asks(number)?),
+            Some(Said::News(news)) => heard(&news),
             Some(Said::Stopped) => {
                 // This stops too, so that the shell has its terminal back,
                 // and has the app go on when it does.
@@ -359,6 +404,10 @@ static KEYS_SENT: [Caught; OF_KEYS.len()] = [const { Caught::new() }; OF_KEYS.le
 /// number to the pipe [`listen`] waits on.
 static RUNNER_SENT: Caught = Caught::new();
 
+/// The app this runner has is one that is killed [`END_TIME`] after it was
+/// asked to end. It is so once for each time the app starts.
+static ENDS_IN_TIME: AtomicBool = AtomicBool::new(false);
+
 /// How far a run is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Stage {
@@ -379,6 +428,10 @@ pub(crate) struct Run {
     /// The link to who asked, if anyone did.
     link: Option<UnixStream>,
     stage: Arc<Mutex<Stage>>,
+    /// Whether who asked hears what happens to the app.
+    news: bool,
+    /// The process that was the app last, once it was waited for; 0 before.
+    last: AtomicU64,
 }
 
 fn locked(stage: &Mutex<Stage>) -> MutexGuard<'_, Stage> {
@@ -460,9 +513,26 @@ impl Run {
         Ok(true)
     }
 
+    /// The app of `manifest` runs, as whoever wants its news is told.
+    pub(crate) fn runs(&self, manifest: &Manifest) {
+        self.say_news(opened::started(manifest));
+    }
+
     /// The app was waited for: its number is no longer its.
     pub(crate) fn ended(&self) {
-        *locked(&self.stage) = Stage::Ended;
+        let before = std::mem::replace(&mut *locked(&self.stage), Stage::Ended);
+        if let Stage::Runs(app) = before {
+            self.last.store(app, Ordering::Relaxed);
+        }
+    }
+
+    /// Says `news` of the app to who asked, if they want it. It is for an app
+    /// that runs from its developer's folder alone: nothing is said of an
+    /// installed one.
+    pub(crate) fn say_news(&self, news: News) {
+        if self.news {
+            self.say(&Said::News(news));
+        }
     }
 
     /// The app stopped, alone: who asked is to stop too, if anyone did.
@@ -486,7 +556,7 @@ impl Run {
 /// Passes on to the app each signal that comes on the link, until who asked
 /// ends, and each that the runner itself was sent, which `sent` reads. A
 /// runner with no link has but the second.
-fn listen(link: Option<BufReader<UnixStream>>, sent: impl AsFd, stage: &Mutex<Stage>) {
+fn listen(link: Option<BufReader<UnixStream>>, sent: impl AsFd, stage: &Arc<Mutex<Stage>>) {
     let Some(mut link) = link else {
         while pass_on_read(&sent, stage) {}
         return;
@@ -517,7 +587,7 @@ fn listen(link: Option<BufReader<UnixStream>>, sent: impl AsFd, stage: &Mutex<St
 
 /// Waits for signals the runner was sent, and passes them on. Whether more
 /// may come.
-fn pass_on_read(sent: impl AsFd, stage: &Mutex<Stage>) -> bool {
+fn pass_on_read(sent: impl AsFd, stage: &Arc<Mutex<Stage>>) -> bool {
     let mut signals = [0u8; 16];
     let read = elevate::read_some(&sent, &mut signals);
     for &signal in &signals[..read] {
@@ -529,9 +599,9 @@ fn pass_on_read(sent: impl AsFd, stage: &Mutex<Stage>) -> bool {
 /// Sends the app `signal`, which the program that asked was sent, or the
 /// runner. A key's reaches all the group, so the app has one already that
 /// the runner was sent too, if it is in the group still.
-fn pass_on(signal: libc::c_int, stage: &Mutex<Stage>) {
-    let stage = locked(stage);
-    match *stage {
+fn pass_on(signal: libc::c_int, stage: &Arc<Mutex<Stage>>) {
+    let now = locked(stage);
+    match *now {
         // Its action is the default one until the app starts.
         Stage::Before => {
             let _ = signal::raise(signal);
@@ -547,14 +617,18 @@ fn pass_on(signal: libc::c_int, stage: &Mutex<Stage>) {
         }
         Stage::Ended | Stage::HungUp => {}
     }
+    drop(now);
+    if matches!(signal, libc::SIGTERM | libc::SIGHUP) {
+        ends_in_time(stage);
+    }
 }
 
 /// Who asked ended before the app, killed or not: the app and what it
 /// started hang up, as when their terminal closes, and go on if they were
 /// stopped, to end.
-fn hang_up(stage: &Mutex<Stage>) {
-    let mut stage = locked(stage);
-    match *stage {
+fn hang_up(stage: &Arc<Mutex<Stage>>) {
+    let mut now = locked(stage);
+    match *now {
         Stage::Before => process::exit_now(1),
         Stage::Runs(app) => {
             // Each one found before any is signaled: one whose parent ends
@@ -567,7 +641,42 @@ fn hang_up(stage: &Mutex<Stage>) {
             }
         }
         // An app that asked to be started again is not.
-        Stage::Ended | Stage::HungUp => *stage = Stage::HungUp,
+        Stage::Ended | Stage::HungUp => *now = Stage::HungUp,
+    }
+    drop(now);
+    ends_in_time(stage);
+}
+
+/// Has what is left of the app killed in [`END_TIME`], if it is one that
+/// ends in time and that was not begun already.
+fn ends_in_time(stage: &Arc<Mutex<Stage>>) {
+    if !ENDS_IN_TIME.swap(false, Ordering::SeqCst) {
+        return;
+    }
+    let of_run = Arc::clone(stage);
+    let started = std::thread::Builder::new()
+        .name("ends in time".into())
+        .spawn(move || kill_after(&of_run, END_TIME));
+    if started.is_err() {
+        eprintln!("bundle: cannot wait for the app to end: nothing kills it if it does not");
+    }
+}
+
+/// Kills the app that `stage` says runs, with what it started, if it runs
+/// `time` later.
+fn kill_after(stage: &Mutex<Stage>, time: Duration) {
+    let app = *locked(stage);
+    std::thread::sleep(time);
+    // Held, so that the app is not waited for and its number another's.
+    let now = locked(stage);
+    let Stage::Runs(number) = *now else { return };
+    if *now != app {
+        return;
+    }
+    for process in run::tree(number) {
+        if let Ok(process) = i32::try_from(process) {
+            let _ = process::kill(process, libc::SIGKILL);
+        }
     }
 }
 
@@ -616,6 +725,8 @@ pub(super) fn main(args: &mut Args) -> Result<i32, Fail> {
         proof: proof.into(),
         link: link.map(UnixStream::from),
         stage: Arc::new(Mutex::new(Stage::Before)),
+        news: false,
+        last: AtomicU64::new(0),
     };
     let result = started(&id, &mut run, (!lends).then_some(shows));
     if run.link.is_none() {
@@ -675,19 +786,26 @@ fn run_app(id: &str, order: Order, run: &mut Run, mut shows: Shows) -> Result<i3
     // A Linux bundle's program may be told where it was started; a folder
     // that is gone is not where it is.
     let _ = std::env::set_current_dir(&order.folder);
-    let Order { command, folder, mut env, mut args, .. } = order;
+    let Order { command, news, folder, mut env, mut args, .. } = order;
     let options = run::options(&args);
     // The person is asked of arguments that reach the app's data once: an
     // app that is started again has some of those they allowed.
     let mut asks_in = Some(folder);
     loop {
         let (found, said, proof) = found(id, &run.proof)?;
+        ENDS_IN_TIME.store(found.developed.is_some(), Ordering::SeqCst);
+        run.news = news && found.developed.is_some();
         let by = By::authd(env.clone(), shows.clone(), proof, (run, asks_in.take()));
         let given = std::mem::replace(&mut args, options.clone());
         match run::start_here(&found, &said, command.as_deref(), given, by)? {
             Ended::ToStartAgain if run.begin_again()? => {}
             Ended::ToStartAgain => return Ok(START_AGAIN),
-            Ended::With(code) => return Ok(code),
+            Ended::With(code) => {
+                if run.news {
+                    run.say_news(end::of(code, run.last.load(Ordering::Relaxed)));
+                }
+                return Ok(code);
+            }
         }
         // The person asked for it in the app, so its window comes to the
         // front, with no token for that but the first run's, which is spent.
@@ -728,9 +846,11 @@ mod tests {
         let orders = [
             Order::default(),
             Order { reach: Some(Reach::Snapshot("daily 2".into())), ..Order::default() },
+            Order { news: true, ..Order::default() },
             Order {
                 command: Some("notes".into()),
                 reach: None,
+                news: false,
                 folder: "/users/anna/a folder\nof two lines".into(),
                 nice: 5,
                 env: vec![("TERM".into(), "xterm".into()), ("TZ".into(), "a=b".into())],
@@ -772,6 +892,42 @@ mod tests {
         panic!("nobody is asked");
     }
 
+    /// For a run of an installed app.
+    fn no_news(news: &News) {
+        panic!("nobody wants {news:?}");
+    }
+
+    fn run_of(proof: UnixStream, link: UnixStream, stage: Arc<Mutex<Stage>>) -> Run {
+        Run { proof, link: Some(link), stage, news: false, last: AtomicU64::new(0) }
+    }
+
+    #[test]
+    fn the_news_of_an_app_reaches_who_asked_if_they_want_it() {
+        for wanted in [false, true] {
+            let (proof, _bundled) = UnixStream::pair().unwrap();
+            let (link, asker) = UnixStream::pair().unwrap();
+            let (sent, _wake) = sysapi::fd::pipe().unwrap();
+            let mut run = run_of(proof, link, Arc::new(Mutex::new(Stage::Runs(640))));
+            run.news = wanted;
+            let text = manifest::bundle::template("org.example.notes", "Notes", "E", "MIT");
+            run.runs(&manifest::bundle::from_json(&text).unwrap());
+            run.ended();
+            run.say_news(News::Out { text: "a\nb".into() });
+            run.say(&Said::Done(7));
+            let mut heard = Vec::new();
+            let hears = |news: &News| heard.push(news.clone());
+            assert_eq!(wait(&asker, &sent, nobody, hears).ok(), Some(7));
+            assert_eq!(heard.len(), if wanted { 2 } else { 0 }, "{heard:?}");
+            if wanted {
+                assert!(matches!(&heard[0], News::Started { id, .. } if id == "org.example.notes"));
+                assert_eq!(heard[1], News::Out { text: "a\nb".into() });
+            }
+            assert_eq!(run.last.load(Ordering::Relaxed), 640, "a crash is looked for by it");
+        }
+        let long = format!("news {}\n{{}}", LINE_MOST + 1);
+        assert!(Said::read(&mut long.as_bytes()).is_none());
+    }
+
     #[test]
     fn a_run_goes_on_after_a_yes_and_is_over_after_a_no() {
         let run = |answer: &str| {
@@ -783,10 +939,11 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(200));
                 runner.write_all(&Said::Done(5).bytes()).unwrap();
             });
-            let ended = wait(&link, &sent, |number| {
+            let asks = |number| {
                 assert_eq!(number, 4);
                 Asking::by(std::process::Command::new("sh").args(["-c", answer]))
-            });
+            };
+            let ended = wait(&link, &sent, asks, no_news);
             runner.join().unwrap();
             ended.map_err(|why| why.message)
         };
@@ -807,24 +964,24 @@ mod tests {
             runner.write_all(&Said::Done(143).bytes()).unwrap();
             passed
         });
-        assert_eq!(wait(&link, &sent, nobody).ok(), Some(143));
+        assert_eq!(wait(&link, &sent, nobody, no_news).ok(), Some(143));
         assert_eq!(app.join().unwrap().as_deref(), Some("signal 15"));
         // A runner that ends with no word, and nothing sent.
         let (link, runner) = UnixStream::pair().unwrap();
         let (sent, _wake) = sysapi::fd::pipe().unwrap();
         drop(runner);
-        assert!(wait(&link, &sent, nobody).unwrap_err().message.contains("runner"));
+        assert!(wait(&link, &sent, nobody, no_news).unwrap_err().message.contains("runner"));
     }
 
     /// An app of the test's, and how far its run is: in the runner's own
     /// group, or in one it leads.
-    fn app(leads: bool) -> (std::process::Child, Mutex<Stage>) {
+    fn app(leads: bool) -> (std::process::Child, Arc<Mutex<Stage>>) {
         let mut sleeper = std::process::Command::new("sleep");
         if leads {
             sleeper.process_group(0);
         }
         let app = sleeper.arg("60").spawn().unwrap();
-        let stage = Mutex::new(Stage::Runs(app.id().into()));
+        let stage = Arc::new(Mutex::new(Stage::Runs(app.id().into())));
         (app, stage)
     }
 
@@ -842,7 +999,7 @@ mod tests {
         RUNNER_SENT.wake_through(wake).unwrap();
         let (proof, bundled) = UnixStream::pair().unwrap();
         let (link, _asker) = UnixStream::pair().unwrap();
-        let run = Run { proof, link: Some(link), stage: Arc::new(Mutex::new(Stage::Before)) };
+        let run = run_of(proof, link, Arc::new(Mutex::new(Stage::Before)));
         drop(run.starting(640).unwrap());
         for signal in caught() {
             signal::raise(signal).unwrap();
@@ -890,7 +1047,6 @@ mod tests {
                 } else {
                     link.write_all(signal_line(signal).as_bytes()).unwrap();
                 }
-                let stage = Arc::new(stage);
                 let listening = Arc::clone(&stage);
                 let listener = std::thread::spawn(move || {
                     listen(Some(BufReader::new(runners)), sent, &listening);
@@ -931,11 +1087,31 @@ mod tests {
         let (proof, _bundled) = UnixStream::pair().unwrap();
         let input = BufReader::new(link.try_clone().unwrap());
         let stage = Arc::new(Mutex::new(Stage::Ended));
-        let mut run = Run { proof, link: Some(link), stage: Arc::clone(&stage) };
+        let mut run = run_of(proof, link, Arc::clone(&stage));
         let (sent, _wake) = sysapi::fd::pipe().unwrap();
         drop(asker);
         listen(Some(input), sent, &stage);
         assert!(!run.begin_again().unwrap());
+    }
+
+    #[test]
+    fn what_an_app_leaves_running_past_its_time_is_killed_and_nothing_else() {
+        let (mut slow, stage) = app(true);
+        kill_after(&stage, Duration::ZERO);
+        assert_eq!(slow.wait().unwrap().signal(), Some(libc::SIGKILL));
+        // One that ended in time, or that was started again meanwhile.
+        for then in [Stage::Ended, Stage::HungUp, Stage::Before, Stage::Runs(u64::MAX)] {
+            let (mut other, stage) = app(true);
+            let ending = Arc::clone(&stage);
+            let waiter =
+                std::thread::spawn(move || kill_after(&ending, Duration::from_millis(100)));
+            std::thread::sleep(Duration::from_millis(20));
+            *locked(&stage) = then;
+            waiter.join().unwrap();
+            assert_eq!(other.try_wait().unwrap(), None, "{then:?}");
+            other.kill().unwrap();
+            other.wait().unwrap();
+        }
     }
 
     #[test]

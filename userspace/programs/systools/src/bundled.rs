@@ -40,6 +40,10 @@
 //! install ID` fetches the newest version from them, and a file installed
 //! from anywhere else is trusted as a catalog's when a catalog lists its
 //! very bytes.
+//!
+//! A person's own app may run from the folder it is built in, without an
+//! install (ADR 1244): `develop` checks and keeps it, and what finds, lists
+//! or removes a bundle here asks it first.
 
 use std::fmt::Write as _;
 use std::fs::{self, File};
@@ -61,6 +65,7 @@ use spark_api::show;
 
 use crate::args::{Arg, Args};
 use crate::bundles::catalogs::{self, Catalog, Offer};
+use crate::bundles::developed::Developed;
 use crate::bundles::feeds;
 use crate::bundles::folder::{DEPTH_MAX, Dir, fd_stat, same};
 use crate::bundles::grants::{self, Grant, Grants, Said};
@@ -68,8 +73,8 @@ use crate::bundles::health::{Verdict, verdict};
 use crate::bundles::history::{self, Event, What};
 use crate::bundles::minisign::PublicKey;
 use crate::bundles::protocol::{
-    self, AddOn, Answer, Available, Find, Flags, Found, Hit, LINE_MAX, Lines, Listed, Request,
-    Shown,
+    self, AddOn, Answer, Available, DevelopedIn, Find, Flags, Found, Hit, LINE_MAX, Lines, Listed,
+    Request, Shown,
 };
 use crate::bundles::python_index;
 use crate::bundles::registry::{
@@ -139,6 +144,7 @@ macro_rules! audit {
 // After `audit`, which app_data says its moves with.
 mod app_data;
 mod asks;
+mod develop;
 mod runs;
 
 use self::app_data::{Store, Tree};
@@ -252,6 +258,25 @@ struct Wake {
 }
 
 impl Shared {
+    /// What bundled shares on a computer with no bundle, for the tests.
+    #[cfg(test)]
+    fn empty() -> Shared {
+        Shared {
+            registry: Mutex::new(Registry::default()),
+            grants: Mutex::new(Grants::default()),
+            watchers: Mutex::new(Vec::new()),
+            accounts: Mutex::new(Vec::new()),
+            connections: AtomicUsize::new(0),
+            catalogs: Mutex::new(()),
+            wake: (Mutex::new(Wake::default()), Condvar::new()),
+            tonight: Mutex::new(()),
+            sheet: Kept::default(),
+            in_force: true,
+            data: Store::new(true),
+            asks: Asks::default(),
+        }
+    }
+
     fn lock(&self) -> MutexGuard<'_, Registry> {
         self.registry.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
@@ -278,7 +303,21 @@ impl Shared {
 }
 
 fn state(name: &str) -> String {
-    format!("{}/{name}", registry::STATE)
+    #[cfg(not(test))]
+    let folder = registry::STATE;
+    // Each test keeps what it writes apart from every other's.
+    #[cfg(test)]
+    let folder = tests::state_folder();
+    format!("{folder}/{name}")
+}
+
+/// The file of what user `uid` said of their apps' permissions.
+fn grants_file(uid: u32) -> String {
+    #[cfg(not(test))]
+    let folder = grants::FOLDER;
+    #[cfg(test)]
+    let folder = tests::state_folder();
+    format!("{folder}/{uid}")
 }
 
 fn read_state(name: &str) -> io::Result<String> {
@@ -315,22 +354,24 @@ fn save(registry: &Registry) -> Result<(), String> {
 fn save_grants(grants: &Grants, uid: u32) -> Result<(), String> {
     let records = grants.0.get(&uid).map_or(&[][..], Vec::as_slice);
     if records.is_empty() {
-        let path = format!("{}/{uid}", grants::FOLDER);
+        let path = grants_file(uid);
         return match fs::remove_file(&path) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => Err(format!("{path}: {e}")),
             _ => Ok(()),
         };
     }
-    write_whole(&format!("{}/{uid}", grants::FOLDER), &Grants::text(records), 0o600)
+    write_whole(&grants_file(uid), &Grants::text(records), 0o600)
 }
 
 /// Forgets every grant held for the account `uid`, in memory and in its
-/// file: root's to ask, as authd does as it erases the guest (ADR 1126),
-/// whose next session has another number and is asked again.
+/// file, with the apps it runs from folders and the keys it added for them:
+/// root's to ask, as authd does as it erases the guest (ADR 1126), whose
+/// next session has another number and is asked again.
 fn forget_person(shared: &Shared, asker: u32, uid: u32) -> Result<String, String> {
     if asker != 0 {
         return Err("only authd, which runs as root, has bundled forget an account's grants".into());
     }
+    develop::forget_person(shared, uid)?;
     let mut grants = shared.grants();
     let forgotten = grants.0.remove(&uid).map_or(0, |records| records.len());
     save_grants(&grants, uid)?;
@@ -567,6 +608,9 @@ struct Wanted<'a> {
     /// What it asks for: everything for a first install, what is more for
     /// an update.
     asks_for: Vec<String>,
+    /// Whether it is to run from its folder (ADR 1244), and not to be
+    /// installed: the rule is the same.
+    from_folder: bool,
 }
 
 /// Asks authd whether the person `uid` may install `wanted` for
@@ -588,6 +632,11 @@ fn managed_check(uid: u32, wanted: &Wanted<'_>) -> Result<(), String> {
         }
         text[..end].to_string()
     };
+    let (not, again) = if wanted.from_folder {
+        ("not run", "run it again")
+    } else {
+        ("not installed", "install it again")
+    };
     let manifest = wanted.manifest;
     let check = InstallCheck {
         number: uid,
@@ -600,15 +649,15 @@ fn managed_check(uid: u32, wanted: &Wanted<'_>) -> Result<(), String> {
         asks_for: wanted.asks_for.iter().cloned().map(field).collect(),
     };
     let answer = crate::account::ask(&accounts::request::Request::InstallCheck(check))
-        .map_err(|fail| format!("not installed: {}", fail.message))?;
+        .map_err(|fail| format!("{not}: {}", fail.message))?;
     match answer {
         Said::Done(text) if text == request::INSTALL_ALLOWED => Ok(()),
         Said::Done(text) => match request::asked(&text) {
             // Its number is for those who answer: the person reads no ask.
-            Some(_) => Err(format!("{MANAGER_WAITS}Sent. Once it is allowed, install it again.")),
-            None => Err(format!("not installed: authd said {text}")),
+            Some(_) => Err(format!("{MANAGER_WAITS}Sent. Once it is allowed, {again}.")),
+            None => Err(format!("{not}: authd said {text}")),
         },
-        Said::Refused(why) => Err(format!("not installed: {why}")),
+        Said::Refused(why) => Err(format!("{not}: {why}")),
     }
 }
 
@@ -774,7 +823,16 @@ fn stop(how: &How<'_>, refused: &mut Option<String>, why: String) -> Result<(), 
     Ok(())
 }
 
-/// Why a bundle that needs Dukovo `needed` does not install on the release
+/// Why a bundle of the full ID `id` that needs Dukovo `needed` installs in no
+/// place of the release `running`: it is an ID of an app that runs from its
+/// developer's folder (ADR 1244), or the release is older ([`needs_newer`]).
+fn installs_nowhere(id: &str, needed: OsVersion, running: &str) -> Option<String> {
+    let of_a_folder = dkv::develop::check_id(id).err();
+    let why = of_a_folder.or_else(|| needs_newer(needed, running))?;
+    Some(format!("not installed: {why}"))
+}
+
+/// Why a bundle that needs Dukovo `needed` does not run on the release
 /// `running`, as uname(2) says it, such as `1.0.0-alpha.1`, which counts as
 /// 1.0.0. A release that does not read refuses nothing, as there is nothing
 /// to hold the bundle to.
@@ -786,7 +844,7 @@ fn needs_newer(needed: OsVersion, running: &str) -> Option<String> {
     };
     let patch = parts.next().and_then(Result::ok).unwrap_or(0);
     (needed > OsVersion(major, minor, patch))
-        .then(|| format!("not installed: it needs Dukovo {needed} or newer, and this is {running}"))
+        .then(|| format!("it needs Dukovo {needed} or newer, and this is {running}"))
 }
 
 fn install_in(
@@ -839,7 +897,8 @@ fn install_in(
     // The catalogs that vouch for the publisher of the ID (ADR 0592).
     let owners = owners(&id);
     let mut refused = None;
-    if let Some(why) = needs_newer(checked.manifest.requires_os, &crate::util::uname().1) {
+    let running = crate::util::uname().1;
+    if let Some(why) = installs_nowhere(&id, checked.manifest.requires_os, &running) {
         stop(&how, &mut refused, why)?;
     }
     // A version a catalog or feed withdrew installs nowhere (ADR 0593).
@@ -900,7 +959,8 @@ fn install_in(
     // A program that would run as another system's stops at its first
     // call (ADR 0610): a native bundle built before Dukovo's note, above
     // all, which a newer system runs as Linux.
-    let foreign = crate::bundles::foreign_programs(&checked.manifest, Path::new(&unpacked));
+    let open = |path: &str| File::open(Path::new(&unpacked).join(path));
+    let foreign = crate::bundles::foreign_programs(&checked.manifest, open);
     if let Some(why) = foreign.into_iter().next() {
         stop(&how, &mut refused, why)?;
     }
@@ -975,6 +1035,7 @@ fn install_in(
             key: &checked.key,
             update: before.is_some(),
             asks_for,
+            from_folder: false,
         };
         managed_check(uid, &wanted)?;
     }
@@ -1079,6 +1140,8 @@ fn install_in(
         Trust::Developer => "their developer key".into(),
         Trust::Bound { .. } | Trust::BoundForEveryone { .. } => "its key".into(),
         Trust::Unknown => "a key this computer did not know".into(),
+        // No install's: `Registry::trust` does not know such keys.
+        Trust::Added { from, .. } => format!("the key of {from}, for apps in folders"),
         Trust::NewKey { old, .. } => format!("a new key, which key {} moved it to", old.encoded()),
         Trust::Takes { catalog, old, .. } => format!(
             "from catalog {catalog}, which vouches for its publisher and took it from key {}",
@@ -2227,6 +2290,13 @@ fn in_reach(registry: &Registry, asker: u32) -> impl Iterator<Item = &Installed>
         .filter(move |i| i.place == Place::User(asker) || i.place == Place::Everyone)
 }
 
+/// The app whose folder's name is `word`: one `asker` runs from their folder,
+/// else a bundle of theirs or of everyone's.
+fn by_folder<'a>(registry: &'a Registry, asker: u32, word: &str) -> Option<&'a Installed> {
+    let developed = registry.developing.apps_of(asker).map(|one| &one.app);
+    developed.chain(in_reach(registry, asker)).find(|i| registry.folder_of(&i.id) == word)
+}
+
 /// The full ID that `word` names, of the bundles of `asker` and
 /// everyone's (ADR 0931): itself, when it is one; else that of the bundle
 /// whose folder it names; else that of the one bundle that adds it as a
@@ -2240,8 +2310,8 @@ fn installed_id(registry: &Registry, asker: u32, word: &str) -> Result<String, S
     if manifest::bundle::check_full_id(word).is_ok() {
         return Ok(word.into());
     }
-    if let Some(installed) = in_reach(registry, asker).find(|i| registry.folder_of(&i.id) == word) {
-        return Ok(installed.id.clone());
+    if let Some(app) = by_folder(registry, asker, word) {
+        return Ok(app.id.clone());
     }
     let adds = |i: &&Installed| {
         installed_manifest(registry, i.place, &i.id)
@@ -2279,8 +2349,8 @@ fn to_run(registry: &Registry, asker: u32, word: String) -> Find {
     if manifest::bundle::check_full_id(&word).is_ok() {
         return Find::Id(word);
     }
-    match in_reach(registry, asker).find(|i| registry.folder_of(&i.id) == word) {
-        Some(installed) => Find::Id(installed.id.clone()),
+    match by_folder(registry, asker, &word) {
+        Some(app) => Find::Id(app.id.clone()),
         None => Find::Command(word),
     }
 }
@@ -2288,13 +2358,20 @@ fn to_run(registry: &Registry, asker: u32, word: String) -> Find {
 /// The bundle to run that `find` names, the asker's own before
 /// everyone's, and what bundled recorded of it; or, when it names an ID
 /// or a command that several lines of an ID have, those lines, for the
-/// asker to choose from (ADR 0387).
+/// asker to choose from (ADR 0387). An app they run from its folder is
+/// found by its ID alone, and never by a command.
 fn find(
     shared: &Shared,
     connection: &mut Connection,
     asker: u32,
     find: &Find,
 ) -> Result<String, String> {
+    if let Find::Id(id) = find
+        && let Some(one) = develop::again(shared, asker, id, develop::Files::Listed)?
+    {
+        let found = from_folder(shared, &shared.lock(), &one);
+        return send_found(shared, connection, asker, found, &one.app);
+    }
     let found = {
         let registry = shared.lock();
         let places = [Place::User(asker), Place::Everyone];
@@ -2354,8 +2431,20 @@ fn find(
             }
         });
     };
-    let answer = Answer::Found(runnable(shared, &shared.lock(), &installed)?);
-    connection.send(&answer).map_err(|e| format!("{e}"))?;
+    let found = runnable(shared, &shared.lock(), &installed)?;
+    send_found(shared, connection, asker, found, &installed)
+}
+
+/// Sends `asker` what was `found` of `installed`, and what they said of its
+/// permissions.
+fn send_found(
+    shared: &Shared,
+    connection: &mut Connection,
+    asker: u32,
+    found: Found,
+    installed: &Installed,
+) -> Result<String, String> {
+    connection.send(&Answer::Found(found)).map_err(|e| format!("{e}"))?;
     send_grants(shared, connection, asker, &installed.id, &installed.key)?;
     Ok(format!("{} {}", installed.id, installed.version))
 }
@@ -2373,7 +2462,23 @@ fn runnable(shared: &Shared, registry: &Registry, installed: &Installed) -> Resu
         list: installed.list.clone(),
         folder,
         name: new_name(shared, registry, &installed.id),
+        developed: None,
     })
+}
+
+/// What a runner needs to know of the app `one`, whose folder was just
+/// checked.
+fn from_folder(shared: &Shared, registry: &Registry, one: &Developed) -> Found {
+    let app = &one.app;
+    Found {
+        place: app.place,
+        id: app.id.clone(),
+        key: app.key,
+        list: app.list.clone(),
+        folder: registry.folder_of(&app.id),
+        name: new_name(shared, registry, &app.id),
+        developed: Some(one.path.clone()),
+    }
 }
 
 /// Answers the folder names of the apps `ids` that are installed for
@@ -2397,11 +2502,12 @@ fn folders(
 }
 
 /// Whether the app `id` is installed for the account `uid` or for everyone,
-/// or was, and has a name.
+/// or was, or runs from a folder of theirs, and has a name.
 fn is_named(registry: &Registry, uid: u32, id: &str) -> bool {
     let places = [Place::User(uid), Place::Everyone];
-    places.iter().any(|place| registry.bound(*place, id).is_some())
-        && registry.name_of(base_id(id)).is_some()
+    let known = registry.developed(uid, id).is_some()
+        || places.iter().any(|place| registry.bound(*place, id).is_some());
+    known && registry.name_of(base_id(id)).is_some()
 }
 
 /// Sends what `asker` said of app `id`'s permissions, signed by `key`.
@@ -2522,10 +2628,16 @@ fn list(shared: &Shared, connection: &mut Connection, asker: u32) -> Result<Stri
                 }
             }),
             withdrawn: withdrawn.map(Box::new),
+            developed: None,
         };
         connection.send(&Answer::Listed(listed)).map_err(|e| format!("{e}"))?;
     }
-    Ok(format!("{} bundles", installed.len()))
+    let developed = develop::listed(shared, asker);
+    let count = installed.len() + developed.len();
+    for listed in developed {
+        connection.send(&Answer::Listed(listed)).map_err(|e| format!("{e}"))?;
+    }
+    Ok(format!("{count} bundles"))
 }
 
 /// The withdrawal that applies to the installed `version` of `id` in
@@ -2559,37 +2671,38 @@ fn hold_facts(events: &[Event], place: Place, id: &str) -> (Option<u32>, Option<
     }
 }
 
-/// `bundle info`: the bundle's sheet, what the asker said of its
-/// permissions and where it is; with `json`, those facts as one document.
-fn info(
-    shared: &Shared,
-    connection: &mut Connection,
-    asker: u32,
-    id: &str,
-    json: bool,
-) -> Result<String, String> {
-    let (installed, trust) = {
+/// What `bundle info` says of a bundle, wherever it runs from.
+struct About {
+    installed: Installed,
+    trust: Trust,
+    /// Its folder's path.
+    folder: String,
+    manifest: Manifest,
+    /// How many files its list has, and the bytes they take.
+    files: usize,
+    bytes: u64,
+    /// Why it does not start, for one that runs from a folder that is not
+    /// as it was signed.
+    refused: Option<String>,
+}
+
+/// What `info` says of the bundle `id` that `asker` runs.
+fn about(shared: &Shared, asker: u32, id: &str) -> Result<About, String> {
+    if let Some(about) = develop::about(shared, asker, id)? {
+        return Ok(about);
+    }
+    let installed = installed_for(shared, asker, id)?;
+    let (trust, folder, manifest) = {
         let registry = shared.lock();
-        let own = registry.installed(Place::User(asker), id);
-        let found = own.or_else(|| registry.installed(Place::Everyone, id)).cloned();
-        let found = found.ok_or_else(|| format!("{id} is not installed"))?;
-        let trust = match registry.catalog_bound(found.place, id) {
+        let trust = match registry.catalog_bound(installed.place, id) {
             Some(b) => Trust::Catalog { name: b.catalog.clone(), since: Some(b.since) },
             None => Trust::Bound {
-                since: registry.bound(found.place, id).map_or(found.when, |b| b.since),
+                since: registry.bound(installed.place, id).map_or(installed.when, |b| b.since),
             },
         };
-        (found, trust)
-    };
-    let (folder, manifest, name) = {
-        let registry = shared.lock();
         let (path, entry) = bundle_folder(&registry, installed.place, id)?;
         let manifest = installed_manifest(&registry, installed.place, id)?;
-        let name = match installed.place {
-            Place::Everyone => new_name(shared, &registry, id),
-            Place::User(uid) => data_name(shared, &registry, uid, id),
-        };
-        (format!("{path}/{entry}"), manifest, name)
+        (trust, format!("{path}/{entry}"), manifest)
     };
     let list =
         fs::read_to_string(format!("{folder}/{}", sums::LIST)).map_err(|e| format!("{e}"))?;
@@ -2599,13 +2712,36 @@ fn info(
         .filter_map(|e| fs::metadata(format!("{folder}/{}", e.path)).ok())
         .map(|m| m.len())
         .sum();
+    let files = listed.len();
+    Ok(About { installed, trust, folder, manifest, files, bytes, refused: None })
+}
+
+/// `bundle info`: the bundle's sheet, what the asker said of its
+/// permissions and where it is; with `json`, those facts as one document.
+fn info(
+    shared: &Shared,
+    connection: &mut Connection,
+    asker: u32,
+    id: &str,
+    json: bool,
+) -> Result<String, String> {
+    let About { installed, trust, folder, manifest, files, bytes, refused } =
+        about(shared, asker, id)?;
+    let (name, from_folder) = {
+        let registry = shared.lock();
+        let name = match installed.place {
+            Place::Everyone => new_name(shared, &registry, id),
+            Place::User(uid) => data_name(shared, &registry, uid, id),
+        };
+        (name, registry.developed(asker, id).is_some())
+    };
     let flaws = kept_flaws(&trust);
     let facts = Facts {
         manifest: &manifest,
         key: &installed.key,
         trust: &trust,
         place: installed.place,
-        files: listed.len(),
+        files,
         bytes,
         replaces: None,
         flaws: flaws.as_ref(),
@@ -2647,6 +2783,7 @@ fn info(
             withdrawn: withdrawn.clone(),
             started: &started,
             used_by: &used_by,
+            developed: from_folder.then(|| DevelopedIn { path: folder.clone(), there: true }),
         };
         let document = crate::json::line(&sheet::details(&facts, &said, &installation))
             .map_err(|fail| fail.message)?;
@@ -2657,6 +2794,10 @@ fn info(
     send_grants(shared, connection, asker, id, &installed.key)?;
     if let Some(withdrawn) = &withdrawn {
         connection.send(&Answer::Note(withdrawn.line(id))).map_err(|e| format!("{e}"))?;
+    }
+    if let Some(why) = refused {
+        let note = format!("it does not start as its folder is: {why}");
+        connection.send(&Answer::Note(note)).map_err(|e| format!("{e}"))?;
     }
     let when =
         util::time_text(i64::try_from(installed.when).unwrap_or(0), "%Y-%m-%d %H:%M UTC", true);
@@ -2675,7 +2816,8 @@ fn info(
     });
     let kept = kept.map_or_default(|v| format!("; it can go back to {v}"));
     let held = if held { "; held at its version" } else { "" };
-    Ok(format!("installed on {when}; in {folder}; its data: {data}{size}{kept}{held}"))
+    let since = if from_folder { "developing; last ran on" } else { "installed on" };
+    Ok(format!("{since} {when}; in {folder}; its data: {data}{size}{kept}{held}"))
 }
 
 /// The names of `manifest`'s services that Spark starts at each boot: the
@@ -2751,6 +2893,9 @@ fn remove(
         return Err("removing for everyone is an administrator's: run elevate bundle remove \
                     --for-everyone"
             .into());
+    }
+    if !everyone && let Some(removed) = develop::remove(shared, asker, id)? {
+        return Ok(removed);
     }
     let place = if everyone { Place::Everyone } else { Place::User(asker) };
     let mut registry = shared.lock();
@@ -3213,13 +3358,22 @@ fn rename_app_data(
     Ok(stays)
 }
 
-/// The bundle `id` that `asker` runs: their own before everyone's.
+/// The bundle `id` that `asker` runs: the one from their folder, then their
+/// own before everyone's.
 fn installed_for(shared: &Shared, asker: u32, id: &str) -> Result<Installed, String> {
     let registry = shared.lock();
-    let own = registry.installed(Place::User(asker), id);
-    own.or_else(|| registry.installed(Place::Everyone, id))
-        .cloned()
-        .ok_or_else(|| format!("{id} is not installed"))
+    registry.runs(asker, id).cloned().ok_or_else(|| format!("{id} is not installed"))
+}
+
+/// The bundle `id` that `asker` runs ([`installed_for`]) and its manifest:
+/// one that runs from a folder as that is now.
+fn with_manifest(shared: &Shared, asker: u32, id: &str) -> Result<(Installed, Manifest), String> {
+    if let Some(app) = develop::with_manifest(shared, asker, id)? {
+        return Ok(app);
+    }
+    let installed = installed_for(shared, asker, id)?;
+    let manifest = installed_manifest(&shared.lock(), installed.place, id)?;
+    Ok((installed, manifest))
 }
 
 /// What `manifest` asks of `permission`: as it names it; for
@@ -3299,9 +3453,11 @@ fn shown_words(words: &[String]) -> String {
 }
 
 /// The question an app's permission is asked with: a question's words
-/// begin with the app's name and ID, as the manifest says them.
+/// begin with the app's name and ID, as the manifest says them, and say of
+/// one that runs from a folder that it does (ADR 1244).
 fn named(manifest: &Manifest) -> String {
-    format!("{} ({})", sheet::shown(&manifest.name.0, NAME_SHOWN), manifest.id)
+    let developing = if dkv::develop::is_developed(&manifest.id.0) { " (developing)" } else { "" };
+    format!("{}{developing} ({})", sheet::shown(&manifest.name.0, NAME_SHOWN), manifest.id)
 }
 
 /// `ask`: asks the person whether app `id` may have `permission`, as its
@@ -3314,11 +3470,10 @@ fn ask(
     permission: &str,
     list: &str,
 ) -> Result<String, String> {
-    let installed = installed_for(shared, asker, id)?;
+    let (installed, manifest) = with_manifest(shared, asker, id)?;
     if installed.list != list {
         return Err(format!("{id} changed as it started: run it again"));
     }
-    let manifest = installed_manifest(&shared.lock(), installed.place, id)?;
     let found = permissions::find(permission).ok_or("no such permission")?;
     let request = asked_of(&manifest, permission)
         .ok_or_else(|| format!("{id} does not ask for {permission}"))?;
@@ -3354,6 +3509,10 @@ fn ask(
             audit!("{} allowed {id} {permission}{words} once, on {terminal}", user.name);
             return Ok(word);
         }
+        Choice::Always | Choice::Never if !develop::is_kept(id, permission) => {
+            audit!("{} said {word} of {permission}{words} for this run of {id}", user.name);
+            return Ok(word);
+        }
         Choice::Always => Said::Allow,
         Choice::Never => Said::Never,
     };
@@ -3376,10 +3535,15 @@ fn grant(
     permission: &str,
     words: Vec<String>,
 ) -> Result<String, String> {
-    let installed = installed_for(shared, asker, id)?;
-    let manifest = installed_manifest(&shared.lock(), installed.place, id)?;
+    let (installed, manifest) = with_manifest(shared, asker, id)?;
     let found = permissions::find(permission).ok_or("no such permission")?;
     grants::givable(found).map_err(|why| format!("{permission}, {why}"))?;
+    if !develop::is_kept(id, permission) {
+        return Err(format!(
+            "{permission} is asked as {id} runs: an app that runs from a folder is not given it \
+             for good"
+        ));
+    }
     let request = asked_of(&manifest, permission)
         .ok_or_else(|| format!("{id} does not ask for {permission}: there is nothing to give"))?;
     let asked = grants::words(&request);
@@ -3425,15 +3589,19 @@ fn grant(
 /// now on: each run of it that watches is told at once. Taking away needs
 /// no prompt.
 fn revoke(shared: &Shared, asker: u32, id: &str, permission: &str) -> Result<String, String> {
-    let installed = installed_for(shared, asker, id)?;
-    let manifest = installed_manifest(&shared.lock(), installed.place, id)?;
     let found = permissions::find(permission).ok_or("no such permission")?;
-    let request = asked_of(&manifest, permission)
-        .ok_or_else(|| format!("{id} does not ask for {permission}"))?;
+    let (installed, asked) = match with_manifest(shared, asker, id) {
+        Ok((installed, manifest)) => {
+            let request = asked_of(&manifest, permission)
+                .ok_or_else(|| format!("{id} does not ask for {permission}"))?;
+            (installed, grants::words(&request))
+        }
+        // An app whose folder changed since it started keeps nothing by that.
+        Err(why) => given_before(shared, asker, id, permission).ok_or(why)?,
+    };
     if found.tier == Tier::Admin {
         return Err(format!("{permission} is an administrator's, and no app has it yet"));
     }
-    let asked = grants::words(&request);
     let grant = Grant {
         permission: permission.into(),
         said: Said::Never,
@@ -3447,6 +3615,19 @@ fn revoke(shared: &Shared, asker: u32, id: &str, permission: &str) -> Result<Str
     let told = tell_watchers(shared, asker, id, permission);
     let running = if told > 0 { format!("; {told} running told at once") } else { String::new() };
     Ok(format!("took {permission} away from {id}{running}"))
+}
+
+/// The app `id` that `uid` runs from a folder, as it last ran, and what it
+/// asked of `permission` when they answered for it.
+fn given_before(
+    shared: &Shared,
+    uid: u32,
+    id: &str,
+    permission: &str,
+) -> Option<(Installed, Vec<String>)> {
+    let app = shared.lock().developed(uid, id)?.app.clone();
+    let said = shared.grants().of(uid, id, &app.key);
+    said.into_iter().find(|grant| grant.permission == permission).map(|grant| (app, grant.asked))
 }
 
 /// Tells each run of app `id` of user `uid` that watches that `permission`
@@ -5742,6 +5923,13 @@ fn serve(shared: &Shared, stream: UnixStream, asker: u32) {
             Some(fd) if fds.is_empty() => catalog_add(shared, asker, &name, &url, &File::from(fd)),
             _ => Err("adding a catalog comes with its root, and nothing else".into()),
         },
+        Ok(Request::Develop { path, release_id, fresh }) => match fds.pop() {
+            Some(fd) if fds.is_empty() => {
+                let ask = develop::Ask { path: &path, release_id, fresh };
+                develop::develop(shared, &mut connection, asker, &ask, &File::from(fd))
+            }
+            _ => Err("running an app from a folder comes with the folder, and nothing else".into()),
+        },
         Ok(Request::Started { id, uid, how, by }) => {
             let run =
                 |tree| runs::started(shared, asker, (uid, &id, how, by), &tree, &connection.stream);
@@ -5760,6 +5948,11 @@ fn serve(shared: &Shared, stream: UnixStream, asker: u32) {
         Ok(_) if !fds.is_empty() => {
             Err("only an install request, adding a catalog and a run come with a file".into())
         }
+        Ok(Request::DevelopKeys) => develop::keys(shared, &mut connection, asker),
+        Ok(Request::DevelopKeyAdd { key, from }) => {
+            develop::add_key(shared, &connection, asker, key, &from)
+        }
+        Ok(Request::DevelopKeyRemove { key }) => develop::remove_key(shared, asker, &key),
         Ok(Request::Get { id, catalog, everyone, yes, sha256 }) => {
             let ask = (everyone, yes);
             get(shared, &mut connection, asker, &id, catalog.as_deref(), ask, sha256.as_deref())
@@ -5848,8 +6041,14 @@ fn serve(shared: &Shared, stream: UnixStream, asker: u32) {
         ) => Err("only authd, which runs as root, asks for an account's apps".into()),
         Ok(Request::DeveloperKey { key }) => {
             let mut registry = shared.lock();
-            registry.set_developer_key(asker, key);
-            save(&registry).map(|()| format!("kept your developer key {}", key.encoded()))
+            let done = format!("kept your developer key {}", key.encoded());
+            // `bundle develop` says it each time.
+            if registry.developer_key(asker) == Some(key) {
+                Ok(done)
+            } else {
+                registry.set_developer_key(asker, key);
+                save(&registry).map(|()| done)
+            }
         }
     };
     let answer = match result {
@@ -6072,6 +6271,7 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         *text = read_state(name).map_err(|e| util::failed(&state(name), e))?;
     }
     let mut registry = Registry::read(&texts).map_err(util::fail)?;
+    registry.developing = develop::read_kept();
     let noticed = notice(&mut registry);
     // What a release before names installed has none yet (ADR 0930).
     let named = registry.names.len();
@@ -6193,6 +6393,29 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
 
 #[cfg(test)]
 mod tests {
+    /// The folder a test's state is in, made when it first keeps any, and
+    /// gone with the test's thread.
+    pub(super) fn state_folder() -> String {
+        struct Folder(std::path::PathBuf);
+        impl Drop for Folder {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        thread_local! {
+            static FOLDER: Folder = {
+                let thread = format!("{:?}", std::thread::current().id());
+                let thread: String = thread.chars().filter(char::is_ascii_digit).collect();
+                let name = format!("bundled-state-{}-{thread}", std::process::id());
+                let folder = std::env::temp_dir().join(name);
+                let _ = std::fs::remove_dir_all(&folder);
+                std::fs::create_dir(&folder).unwrap();
+                Folder(folder)
+            };
+        }
+        FOLDER.with(|folder| folder.0.display().to_string())
+    }
+
     use super::runs::WATCHERS_MAX;
     use super::*;
 
@@ -6253,6 +6476,17 @@ mod tests {
             assert_eq!(needs_newer(needs, running), None, "{running}");
         }
         assert!(needs_newer(OsVersion(1, 1, 1), "1.1.0").is_some());
+        let why = installs_nowhere("org.example.notes", needs, "1.0.0").unwrap();
+        assert!(why.starts_with("not installed: it needs Dukovo 1.1"), "{why}");
+        assert_eq!(installs_nowhere("org.example.notes", needs, "1.1.0"), None);
+    }
+
+    #[test]
+    fn an_id_of_an_app_that_runs_from_a_folder_does_not_install() {
+        for id in ["org.example.notes.dev", "org.example.notes.dev@3"] {
+            let why = installs_nowhere(id, OsVersion(1, 0, 0), "1.0.0").unwrap();
+            assert!(why.starts_with("not installed: ") && why.contains(".dev"), "{why}");
+        }
     }
 
     #[test]
@@ -6813,20 +7047,7 @@ mod tests {
 
     #[test]
     fn past_the_most_runs_the_oldest_of_the_same_app_is_forgotten_first() {
-        let shared = Shared {
-            registry: Mutex::new(Registry::default()),
-            grants: Mutex::new(Grants::default()),
-            watchers: Mutex::new(Vec::new()),
-            accounts: Mutex::new(Vec::new()),
-            connections: AtomicUsize::new(0),
-            catalogs: Mutex::new(()),
-            wake: (Mutex::new(Wake::default()), Condvar::new()),
-            tonight: Mutex::new(()),
-            sheet: Kept::default(),
-            in_force: true,
-            data: Store::new(true),
-            asks: Asks::default(),
-        };
+        let shared = Shared::empty();
         // The runner's ends, kept open: a run whose end closed has ended.
         let mut runners = Vec::new();
         let mut follow = |id: &str| {
@@ -6860,20 +7081,7 @@ mod tests {
 
     #[test]
     fn only_root_has_an_accounts_grants_forgotten() {
-        let shared = Shared {
-            registry: Mutex::new(Registry::default()),
-            grants: Mutex::new(Grants::default()),
-            watchers: Mutex::new(Vec::new()),
-            accounts: Mutex::new(Vec::new()),
-            connections: AtomicUsize::new(0),
-            catalogs: Mutex::new(()),
-            wake: (Mutex::new(Wake::default()), Condvar::new()),
-            tonight: Mutex::new(()),
-            sheet: Kept::default(),
-            in_force: true,
-            data: Store::new(true),
-            asks: Asks::default(),
-        };
+        let shared = Shared::empty();
         shared.grants().0.insert(59_001, Vec::new());
         let refused = forget_person(&shared, 59_001, 59_001);
         assert_eq!(

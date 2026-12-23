@@ -593,7 +593,9 @@ fn apps_reaching(way: &Way, person: &User, who: &Who) -> Result<Vec<Line>, Strin
         // One that is not sealed does not run.
         let Ok(sealed) = run::open_sealed(&found) else { continue };
         let manifest = &sealed.manifest;
-        if let Some((can, why, since)) = app_reach(way, manifest, &sealed.path, &said, &home, who) {
+        // One that runs from its developer's folder reads it there.
+        let folder = found.developed.as_deref().unwrap_or(&sealed.path);
+        if let Some((can, why, since)) = app_reach(way, manifest, folder, &said, &home, who) {
             let how = match since {
                 Some(when) => {
                     let day = util::time_text(i64::try_from(when).unwrap_or(0), "%Y-%m-%d", true);

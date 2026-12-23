@@ -48,9 +48,10 @@ use sysapi::net::FDS_MAX;
 use sysapi::poll::{self, PollFd};
 
 use super::app_data::{Given, Runs, Tree};
+use super::develop::{self, Files};
 use super::{
-    Shared, account, bundle_folder, data_name, installed_manifest, is_named, new_name, readable,
-    runnable,
+    Shared, account, bundle_folder, data_name, from_folder, is_named, new_name, readable, runnable,
+    with_manifest,
 };
 use crate::bundles::catalogs;
 use crate::bundles::data_ask::{ASK_MAX, Asker, DataAsk, Reach};
@@ -354,23 +355,35 @@ struct Run {
     handed: Arc<AtomicBool>,
 }
 
-/// The app `id` that the account `uid` runs: its own before everyone's.
+/// The app `id` that the account `uid` runs: the one from its person's
+/// folder, then its own before everyone's.
 fn installed_for<'a>(registry: &'a Registry, uid: u32, id: &str) -> Result<&'a Installed, String> {
-    let places = [Place::User(uid), Place::Everyone];
-    let installed = places.iter().find_map(|place| registry.installed(*place, id));
-    installed.ok_or_else(|| format!("{id} is not installed"))
+    registry.runs(uid, id).ok_or_else(|| format!("{id} is not installed"))
 }
 
-/// Answers a run that starts as to `run`, and follows it from then on.
+/// Answers a run that starts as to `run`, and follows it from then on. An app
+/// that runs from a folder has every file of it checked first.
 fn follow(
     shared: &Shared,
     (uid, id, how): (u32, &str, Started),
     stream: &UnixStream,
 ) -> Result<Run, String> {
+    // Before any lock, as reading a person's folder may take long.
+    let developed = develop::again(shared, uid, id, Files::Read)?;
     // The locks in the order that stopping a version takes them.
-    let registry = shared.lock();
-    let installed = installed_for(&registry, uid, id)?;
-    let mut answers = Answer::Found(runnable(shared, &registry, installed)?).bytes();
+    let mut registry = shared.lock();
+    let mut another = false;
+    let (installed, found) = match &developed {
+        Some(one) => {
+            another = develop::starts(&mut registry, one)?;
+            (one.app.clone(), from_folder(shared, &registry, one))
+        }
+        None => {
+            let installed = installed_for(&registry, uid, id)?;
+            (installed.clone(), runnable(shared, &registry, installed)?)
+        }
+    };
+    let mut answers = Answer::Found(found).bytes();
     let stream = stream.try_clone().map_err(|e| format!("{e}"))?;
     stream.set_nonblocking(true).map_err(|e| format!("{e}"))?;
     let mut watchers = shared.watchers();
@@ -389,7 +402,12 @@ fn follow(
         handed: Arc::clone(&handed),
     };
     keep(&mut watchers, Watcher { uid, id: id.into(), stream, app: Some(app) });
-    Ok(Run { installed: installed.clone(), handed })
+    drop((watchers, registry));
+    if another {
+        // What it offers may be other than the build's before.
+        changed(shared, Place::User(uid));
+    }
+    Ok(Run { installed, handed })
 }
 
 /// Reads the line on `stream` in which a runner asks for its app's data,
@@ -444,9 +462,9 @@ fn give(
     tree: &Tree,
 ) -> Result<Given, String> {
     let id = &installed.id;
+    check_others(shared, uid, installed, others)?;
     let (name, others) = {
         let registry = shared.lock();
-        check_others(shared, &registry, uid, installed, others)?;
         let named = |other: &&String| *other != id && is_named(&registry, uid, other);
         let others: Vec<(String, String)> = others
             .iter()
@@ -463,7 +481,6 @@ fn give(
 /// the apps `others` ([`may_read`]).
 fn check_others(
     shared: &Shared,
-    registry: &Registry,
     uid: u32,
     installed: &Installed,
     others: &[String],
@@ -472,11 +489,10 @@ fn check_others(
         return Ok(());
     }
     let id = &installed.id;
-    let current = registry.installed(installed.place, id);
-    if current.is_none_or(|i| i.list != installed.list) {
+    let (current, manifest) = with_manifest(shared, uid, id)?;
+    if current.list != installed.list {
         return Err(format!("{id} was updated or removed as it started: start it again"));
     }
-    let manifest = installed_manifest(registry, installed.place, id)?;
     may_read(id, &manifest, &shared.grants().of(uid, id, &installed.key), others)
 }
 
@@ -614,16 +630,21 @@ fn is_dukovos(settings: &Path, defaults: &Path) -> bool {
     root(defaults).is_some_and(|shipped| root(settings) == Some(shipped))
 }
 
-/// The apps the account `uid` can run. Those without actions are listed
-/// too: a client can be a program in one, and its card names the app.
+/// The apps the account `uid` can run, those from its person's folders
+/// first. Those without actions are listed too: a client can be a program
+/// in one, and its card names the app.
 fn apps(shared: &Shared, uid: u32) -> Vec<Offering> {
     let dukovos = is_dukovos(Path::new(catalogs::SETTINGS), Path::new(catalogs::DEFAULTS));
+    let mut apps = develop::offered(shared, uid);
     let registry = shared.lock();
-    offering(&registry, uid, dukovos, |installed| {
+    let installed = offering(&registry, uid, dukovos, |installed| {
         let (place, id) = (installed.place, &installed.id);
         let (path, entry) = bundle_folder(&registry, place, id).ok()?;
         Some(format!("{path}/{entry}"))
-    })
+    });
+    // On a test machine, one may run under the ID of its release.
+    apps.extend(installed.into_iter().filter(|one| registry.developed(uid, &one.id).is_none()));
+    apps
 }
 
 /// The apps of `registry` that the account `uid` can run: their own of an
@@ -662,6 +683,36 @@ fn offering(
     apps
 }
 
+/// The first process of each app that authd started and that runs, whoever
+/// runs it.
+pub(super) fn app_processes(shared: &Shared) -> Vec<u64> {
+    let mut watchers = shared.watchers();
+    watchers.retain_mut(Watcher::goes_on);
+    watchers.iter().filter_map(|w| w.app.as_ref()?.process).collect()
+}
+
+/// Ends the runs of `uid`'s apps from folders that `key` signed, and says
+/// `why`: how many were told.
+pub(super) fn end_signed_by(shared: &Shared, uid: u32, key: &PublicKey, why: &str) -> usize {
+    // On a test machine, one may run under the ID of its release.
+    let released: Vec<String> = {
+        let registry = shared.lock();
+        registry.developing.apps_of(uid).map(|one| one.app.id.clone()).collect()
+    };
+    let from_folder = |id: &str| dkv::develop::is_developed(id) || released.iter().any(|r| r == id);
+    let line = Answer::Withdrawn(why.into()).bytes();
+    let mut told = 0;
+    shared.watchers().retain(|w| {
+        let signed = w.app.as_ref().is_some_and(|app| app.key == *key);
+        if w.uid != uid || !signed || !from_folder(&w.id) {
+            return true;
+        }
+        told += usize::from((&w.stream).write_all(&line).is_ok());
+        false
+    });
+    told
+}
+
 /// `run-of`: the app of `uid`'s whose first process is `process`.
 fn run_of(shared: &Shared, uid: u32, process: u64) -> Result<RunOf, String> {
     let mut watchers = shared.watchers();
@@ -689,10 +740,8 @@ mod tests {
     use std::net::Shutdown;
     use std::os::fd::OwnedFd;
     use std::os::unix::fs::MetadataExt;
-    use std::sync::atomic::AtomicUsize;
-    use std::sync::{Condvar, Mutex};
 
-    use super::super::{Grants, Kept, Registry, Store, Wake, serve};
+    use super::super::serve;
     use super::*;
     use crate::bundles::app_data::{self, Wanted};
     use crate::bundles::grants::Said;
@@ -700,20 +749,7 @@ mod tests {
     use crate::bundles::protocol::{Found, started_line};
 
     fn shared() -> Shared {
-        Shared {
-            registry: Mutex::new(Registry::default()),
-            grants: Mutex::new(Grants::default()),
-            watchers: Mutex::new(Vec::new()),
-            accounts: Mutex::new(Vec::new()),
-            connections: AtomicUsize::new(0),
-            catalogs: Mutex::new(()),
-            wake: (Mutex::new(Wake::default()), Condvar::new()),
-            tonight: Mutex::new(()),
-            sheet: Kept::default(),
-            in_force: true,
-            data: Store::new(true),
-            asks: super::super::asks::Asks::default(),
-        }
+        Shared::empty()
     }
 
     /// A run of `id` by `uid` as authd starts one, which has its data, and
@@ -752,6 +788,22 @@ mod tests {
         assert!(shared.watchers().is_empty());
     }
 
+    #[test]
+    fn a_key_that_goes_ends_the_apps_from_folders_that_it_signed_and_no_others() {
+        let shared = shared();
+        let started = |uid, id: &str| run(&shared, uid, id, Started::Launched);
+        let ended = started(1000, "org.example.notes.dev");
+        let others = [started(1000, "org.example.notes"), started(1001, "org.example.notes.dev")];
+        let key = of("org.example.notes.dev").key;
+        let another = SecretKey::generate(&[8; 40]).unwrap().public();
+        assert_eq!(end_signed_by(&shared, 1000, &another, "gone"), 0);
+        assert_eq!(end_signed_by(&shared, 1000, &key, "the key is gone"), 1);
+        let mut said = String::new();
+        BufReader::new(ended).read_line(&mut said).unwrap();
+        assert_eq!(said.as_bytes(), Answer::Withdrawn("the key is gone".into()).bytes());
+        assert_eq!(shared.watchers().len(), others.len());
+    }
+
     /// Files of a test, each open and named by what it holds.
     fn folders(count: usize) -> Vec<(String, String, OwnedFd)> {
         let one = |number: usize| {
@@ -785,6 +837,7 @@ mod tests {
             list: "ab".repeat(32),
             folder: "app0".into(),
             name: "app0".into(),
+            developed: None,
         };
         let wanted: Vec<String> = (1..FDS_MAX + 3).map(|n| format!("org.example.app{n}")).collect();
         let may = crate::bundles::run::Given { app_data: wanted.clone(), ..Default::default() };

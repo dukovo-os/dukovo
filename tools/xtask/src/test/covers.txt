@@ -1344,6 +1344,10 @@ screen-reader kernel/drivers/virtio/ kernel/radix/src/audio/ ports/espeak-ng/ us
 screen-reader userspace/programs/audio/ userspace/programs/consoled/ userspace/programs/systools/src/reader.rs userspace/programs/reading/
 sd-card-change kernel/drivers/sdhci/ kernel/radix/src/fs/disk/sdhci.rs kernel/radix/src/fs/disk/removable.rs
 sd-card-change kernel/fs/fat/ userspace/programs/systools/src/eject.rs userspace/programs/systools/src/volumed.rs
+sdk-develop userspace/defaults/bundled.toml userspace/programs/dkv/ userspace/programs/manifest/
+sdk-develop userspace/programs/systools/src/authd/runs.rs userspace/programs/systools/src/bundled.rs
+sdk-develop userspace/programs/systools/src/bundled/ userspace/programs/systools/src/bundles.rs
+sdk-develop userspace/programs/systools/src/bundles/
 secure-boot boot/efiapi/ boot/manager/ boot/stub/ boot/startup-image/ tools/xtask/src/secure_boot.rs
 secure-boot kernel/hal/src/cmdline.rs kernel/hal/src/lockdown.rs kernel/radix/src/user/platform.rs
 secure-boot userspace/programs/authenticode/ userspace/programs/systools/src/boot_setup.rs

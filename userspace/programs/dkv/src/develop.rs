@@ -1,9 +1,10 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! What `bundle develop --news` writes about an app that runs from its
-//! developer's folder, for `dukovo` on the developer's computer to read
-//! (ADR 1244): one object of JSON a line, on standard output.
+//! An app that runs from its developer's folder (ADR 1244): the ID it has
+//! while it does, and what `bundle develop --news` writes about it, for
+//! `dukovo` on the developer's computer to read, one object of JSON a line
+//! on standard output.
 
 use serde::{Deserialize, Serialize};
 
@@ -16,6 +17,40 @@ pub const FRAMES_MOST: usize = 64;
 /// What the ID of an app that runs from a folder ends in, behind the ID in
 /// its manifest.
 pub const SUFFIX: &str = ".dev";
+
+/// The ID that the app of the full ID `full_id` has while it runs from a
+/// folder: [`SUFFIX`] is behind its ID, and so before the line of one that
+/// has a line. `org.example.notes.dev`, `org.example.lang.dev@3`.
+#[must_use]
+pub fn id_of(full_id: &str) -> String {
+    match full_id.split_once('@') {
+        Some((id, line)) => format!("{id}{SUFFIX}@{line}"),
+        None => format!("{full_id}{SUFFIX}"),
+    }
+}
+
+/// Whether `full_id` is the ID of an app that runs from a folder.
+#[must_use]
+pub fn is_developed(full_id: &str) -> bool {
+    full_id.split_once('@').map_or(full_id, |(id, _)| id).ends_with(SUFFIX)
+}
+
+/// Checks that a bundle may have the full ID `full_id`: not one that ends
+/// in [`SUFFIX`], as it would take the data and the permissions of the app
+/// that another bundle is while it runs from a folder.
+///
+/// # Errors
+///
+/// For an ID that ends in [`SUFFIX`], in words.
+pub fn check_id(full_id: &str) -> Result<(), String> {
+    if is_developed(full_id) {
+        return Err(format!(
+            "its ID, {full_id}, ends in {SUFFIX}, which marks an app that runs from its \
+             developer's folder: no bundle has such an ID"
+        ));
+    }
+    Ok(())
+}
 
 /// A line of news.
 ///
@@ -123,6 +158,24 @@ mod tests {
         assert_eq!(News::read(&news.line()), Some(news.clone()));
         assert!(news.line().starts_with("{\"kind\":\"refused\",\"permission\":"));
         assert!(!news.line().contains('\n'));
+    }
+
+    #[test]
+    fn the_id_of_an_app_that_runs_from_a_folder_ends_in_dev_before_its_line() {
+        assert_eq!(id_of("org.example.notes"), "org.example.notes.dev");
+        assert_eq!(id_of("org.example.lang@3"), "org.example.lang.dev@3");
+        assert!(is_developed(&id_of("org.example.lang@3")));
+        assert!(!is_developed("org.example.lang@3"));
+    }
+
+    #[test]
+    fn no_bundle_has_an_id_that_ends_in_dev() {
+        for id in ["org.example.notes", "dev.example.notes", "org.example.notes-dev", "a.b@3.dev"] {
+            assert_eq!(check_id(id), Ok(()), "{id}");
+        }
+        for id in ["org.example.notes.dev", "org.example.lang.dev@3"] {
+            assert!(check_id(id).unwrap_err().contains("ends in .dev"), "{id}");
+        }
     }
 
     #[test]

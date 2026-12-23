@@ -14,6 +14,8 @@ use std::io::{self, BufRead, Read};
 use std::path::PathBuf;
 
 use super::catalogs::Kind;
+use super::developed::check_from;
+use super::developed::folder::check_path;
 use super::grants::{self, Grant, Said};
 use super::history::Event;
 use super::minisign::PublicKey;
@@ -188,6 +190,20 @@ pub enum Request {
     /// The person allowed what the run that waits as `number` asks, which
     /// goes on: once, as no other run has that number.
     Allow { number: u64 },
+    /// Runs the app in the folder at `path`, which the asker opened and sends
+    /// with the request, from that folder (ADR 1244): bundled checks it and
+    /// answers with the ID that runs it ([`Answer::Developed`]). With
+    /// `release_id` it has the ID of its manifest, on a test machine alone;
+    /// with `fresh`, its data is removed first.
+    Develop { path: String, release_id: bool, fresh: bool },
+    /// Lists the keys that may sign the folder of an app the asker runs (ADR
+    /// 1252): a [`Answer::DevelopKey`] for each.
+    DevelopKeys,
+    /// Has `key`, of the computer `from`, sign the folders of apps that the
+    /// asker runs.
+    DevelopKeyAdd { key: PublicKey, from: String },
+    /// Forgets an added key.
+    DevelopKeyRemove { key: PublicKey },
 }
 
 /// How an app that authd starts came to be started.
@@ -223,11 +239,13 @@ const SOCKET_ID_MOST: usize = 64;
 /// other programs hand it, which it knows as
 /// `$XDG_RUNTIME_DIR/dukui/ID.sock`, as a DukUI app makes it: a long ID is
 /// there by the first 32 digits of its SHA-256. Two lines of an app name it
-/// alike, each in its own `/tmp`. Only what runs in the app's sandbox can
-/// listen there.
+/// alike, each in its own `/tmp`, and so does an app that runs from a
+/// folder, which knows itself by its manifest's ID. Only what runs in the
+/// app's sandbox can listen there.
 #[must_use]
 pub fn app_socket(id: &str) -> PathBuf {
     let base = id.split_once('@').map_or(id, |(base, _)| base);
+    let base = base.strip_suffix(dkv::develop::SUFFIX).unwrap_or(base);
     let name = match base.len() {
         ..=SOCKET_ID_MOST => base.to_owned(),
         _ => sha256(base.as_bytes())[..32].to_owned(),
@@ -355,6 +373,12 @@ fn checked_folder(name: &str) -> Result<String, String> {
     }
     super::names::check_folder(name)?;
     Ok(name.into())
+}
+
+/// The path of a folder an app runs from (ADR 1244).
+fn checked_developed(path: &str) -> Result<String, String> {
+    check_path(path)?;
+    Ok(path.into())
 }
 
 /// An ID or a command's name, as `bundle default` takes them.
@@ -529,6 +553,18 @@ impl Request {
             Request::RunOf { process } => format!("run-of\t{process}\n"),
             Request::Reach { id } => format!("reach\t{id}\n"),
             Request::Apps => "apps\n".into(),
+            Request::Develop { path, release_id, fresh } => format!(
+                "develop\t{}\t{}\t{path}\n",
+                if *release_id { "release" } else { "dev" },
+                if *fresh { "fresh" } else { "keep" }
+            ),
+            Request::DevelopKeys => "develop-keys\n".into(),
+            Request::DevelopKeyAdd { key, from } => {
+                format!("develop-key-add\t{}\t{from}\n", key.encoded())
+            }
+            Request::DevelopKeyRemove { key } => {
+                format!("develop-key-remove\t{}\n", key.encoded())
+            }
         }
     }
 
@@ -677,6 +713,27 @@ impl Request {
             ["run-of", process] => Ok(Request::RunOf { process: checked_number(process)? }),
             ["reach", id] => Ok(Request::Reach { id: checked_id(id)? }),
             ["apps"] => Ok(Request::Apps),
+            ["develop", id, data, path] => Ok(Request::Develop {
+                path: checked_developed(path)?,
+                release_id: match *id {
+                    "release" => true,
+                    "dev" => false,
+                    _ => return Err(format!("{id:?} is neither release nor dev")),
+                },
+                fresh: match *data {
+                    "fresh" => true,
+                    "keep" => false,
+                    _ => return Err(format!("{data:?} is neither fresh nor keep")),
+                },
+            }),
+            ["develop-keys"] => Ok(Request::DevelopKeys),
+            ["develop-key-add", key, from] => {
+                check_from(from)?;
+                Ok(Request::DevelopKeyAdd { key: PublicKey::decode(key)?, from: (*from).into() })
+            }
+            ["develop-key-remove", key] => {
+                Ok(Request::DevelopKeyRemove { key: PublicKey::decode(key)? })
+            }
             ["folders", ids @ ..] if (1..=FOLDERS_MAX).contains(&ids.len()) => {
                 Ok(Request::Folders {
                     ids: ids.iter().map(|id| checked_id(id)).collect::<Result<_, _>>()?,
@@ -723,6 +780,18 @@ pub struct Listed {
     /// (ADR 0593), what it says. Boxed, so that a listed bundle is not
     /// the largest answer by far.
     pub withdrawn: Option<Box<WithdrawnBy>>,
+    /// The folder of the developer's it runs from, if it is not installed
+    /// (ADR 1244).
+    pub developed: Option<DevelopedIn>,
+}
+
+/// The folder of a developer's that an app runs from, as `list` says it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DevelopedIn {
+    pub path: String,
+    /// Whether the folder is there. An app whose folder is gone does not run,
+    /// and stays in the list until it is removed.
+    pub there: bool,
 }
 
 /// A withdrawal that applies to an installed version, as `list` says it.
@@ -788,6 +857,29 @@ pub struct Found {
     /// are in force, else its full ID. A folder its ID names is found
     /// first.
     pub name: String,
+    /// The folder of the person's it runs from, if it is not an installed
+    /// one (ADR 1244): the app sees it at the place that `folder` would be.
+    pub developed: Option<String>,
+}
+
+/// The app that runs from a folder, as `develop` answers (ADR 1244).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Develops {
+    /// The ID it has while it does.
+    pub id: String,
+    pub version: String,
+    /// Its name, as its manifest says it.
+    pub name: String,
+}
+
+/// A key that may sign the folder of an app the asker runs, as
+/// `develop-keys` answers (ADR 1252).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DevelopKey {
+    pub key: PublicKey,
+    /// The computer it came from and when it did, in seconds since 1970;
+    /// none for the asker's own developer key on this computer.
+    pub added: Option<(String, u64)>,
 }
 
 /// An app that runs, as `run-of` says (ADR 1098).
@@ -963,6 +1055,10 @@ pub enum Answer {
     /// The person is asked what a run waits for, by this number, which
     /// `actions data` takes to the service that asks them.
     Asks(u64),
+    /// The app a `develop` request's folder holds.
+    Developed(Develops),
+    /// A key of a `develop-keys` request's.
+    DevelopKey(DevelopKey),
     /// An app of an `apps` request's.
     App(Offering),
     /// The last of an `apps` request's answer.
@@ -1023,7 +1119,7 @@ impl Answer {
             Answer::Changed => b"changed\n".to_vec(),
             Answer::Document(text) => format!("document {}\n{text}", text.len()).into_bytes(),
             Answer::Listed(l) => format!(
-                "listed\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+                "listed\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
                 l.place,
                 l.id,
                 l.folder,
@@ -1053,19 +1149,36 @@ impl Answer {
                 l.withdrawn.as_ref().map_or_else(|| "-".into(), |w| w.since.to_string()),
                 l.withdrawn.as_ref().map_or_else(|| "-".into(), |w| w.stopped.to_string()),
                 l.withdrawn.as_ref().map_or_else(|| "-".into(), |w| one_line(&w.reason)),
+                // Whether the folder it runs from is there, and which it is.
+                l.developed.as_ref().map_or("-", |d| if d.there { "there" } else { "gone" }),
+                l.developed.as_ref().map_or("-", |d| &d.path),
                 one_line(&l.name)
             )
             .into_bytes(),
             Answer::Found(f) => format!(
-                "found\t{}\t{}\t{}\t{}\t{}\t{}\n",
+                "found\t{}\t{}\t{}\t{}\t{}\t{}{}\n",
                 f.place,
                 f.id,
                 f.key.encoded(),
                 f.list,
                 f.folder,
-                f.name
+                f.name,
+                // A word more for the folder an app that is not installed
+                // runs from.
+                f.developed.as_ref().map_or_else(String::new, |path| format!("\t{path}"))
             )
             .into_bytes(),
+            Answer::Developed(d) => {
+                format!("developed\t{}\t{}\t{}\n", d.id, one_line(&d.version), one_line(&d.name))
+                    .into_bytes()
+            }
+            Answer::DevelopKey(k) => {
+                let (from, when) = match &k.added {
+                    Some((from, when)) => (one_line(from), when.to_string()),
+                    None => ("-".into(), "-".into()),
+                };
+                format!("develop-key\t{}\t{when}\t{from}\n", k.key.encoded()).into_bytes()
+            }
             Answer::Folder { id, name } => format!("folder\t{id}\t{name}\n").into_bytes(),
             Answer::Run(run) => format!(
                 "run\t{}\t{}\t{}\t{}\n",
@@ -1247,7 +1360,9 @@ impl Answer {
                 linux,
             })));
         }
-        if let ["found", at, id, key, list, folder, name] = words.as_slice() {
+        if let ["found", at, id, key, list, folder, name, rest @ ..] = words.as_slice()
+            && rest.len() <= 1
+        {
             return Ok(Some(Answer::Found(Found {
                 place: place(at)?,
                 id: checked_id(id).map_err(|why| bad(&why))?,
@@ -1255,6 +1370,30 @@ impl Answer {
                 list: checked_list(list).map_err(|_| bad("a found bundle's list"))?,
                 folder: checked_folder(folder).map_err(|why| bad(&why))?,
                 name: checked_folder(name).map_err(|why| bad(&why))?,
+                developed: rest
+                    .first()
+                    .map(|path| checked_developed(path).map_err(|why| bad(&why)))
+                    .transpose()?,
+            })));
+        }
+        if let ["developed", id, version, name] = words.as_slice() {
+            return Ok(Some(Answer::Developed(Develops {
+                id: checked_id(id).map_err(|why| bad(&why))?,
+                version: one_line(version),
+                name: one_line(name),
+            })));
+        }
+        if let ["develop-key", key, when, from] = words.as_slice() {
+            let added = match *when {
+                "-" => None,
+                when => {
+                    check_from(from).map_err(|why| bad(&why))?;
+                    Some(((*from).into(), when.parse().map_err(|_| bad("a key's time"))?))
+                }
+            };
+            return Ok(Some(Answer::DevelopKey(DevelopKey {
+                key: PublicKey::decode(key).map_err(|why| bad(&why))?,
+                added,
             })));
         }
         if let ["app", id, version, key, from, folder] = words.as_slice() {
@@ -1388,6 +1527,8 @@ impl Answer {
             withdrawn_since,
             withdrawn_stopped,
             withdrawn_reason,
+            developed,
+            developed_path,
             name,
         ] = words.as_slice()
         {
@@ -1457,6 +1598,14 @@ impl Answer {
                     }),
                 },
                 withdrawn: withdrawn.map(Box::new),
+                developed: match *developed {
+                    "-" => None,
+                    "there" | "gone" => Some(DevelopedIn {
+                        path: checked_developed(developed_path).map_err(|why| bad(&why))?,
+                        there: *developed == "there",
+                    }),
+                    _ => return Err(bad("neither there nor gone")),
+                },
             })));
         }
         Err(bad("not an answer bundle knows"))
@@ -1481,6 +1630,7 @@ mod tests {
         let named = PathBuf::from("runtime/dukui/org.example.notes.sock");
         assert_eq!(app_socket("org.example.notes"), named);
         assert_eq!(app_socket("org.example.notes@2"), named);
+        assert_eq!(app_socket("org.example.notes.dev"), named);
         // As DukUI's `launch::single` names it.
         let long = format!("org.example.{}", "a".repeat(60));
         let named = Path::new("runtime/dukui/b3d5501d1fe6086455ce8b86d4f2daf6.sock");
@@ -1647,6 +1797,15 @@ mod tests {
             Request::RunOf { process: 71 },
             Request::Reach { id: "org.example.a".into() },
             Request::Apps,
+            Request::Develop {
+                path: "/users/alex/a folder/notes".into(),
+                release_id: false,
+                fresh: true,
+            },
+            Request::Develop { path: "/n".into(), release_id: true, fresh: false },
+            Request::DevelopKeys,
+            Request::DevelopKeyAdd { key: key(), from: "Alex's laptop".into() },
+            Request::DevelopKeyRemove { key: key() },
         ] {
             let line = request.line();
             assert!(line.ends_with('\n') && line.matches('\n').count() == 1);
@@ -1719,8 +1878,19 @@ mod tests {
             "asked",
             "allow\t",
             "allow\t4\t5",
+            "develop\t/users/alex/notes",
+            "develop\tdev\tkeep\tnotes",
+            "develop\tdev\tkeep\t/users/../root",
+            "develop\treal\tkeep\t/n",
+            "develop\tdev\tall\t/n",
+            "develop-key-add\tRWnope\tlaptop",
+            "develop-key-remove\t",
         ] {
             assert!(Request::read(bad).is_err(), "{bad:?}");
+        }
+        for name in ["", " ", "lap\u{1b}top"] {
+            let bad = format!("develop-key-add\t{}\t{name}", key().encoded());
+            assert!(Request::read(&bad).is_err(), "{name:?}");
         }
     }
 
@@ -1820,6 +1990,7 @@ mod tests {
                 reason: "it sends your files away".into(),
                 stopped: true,
             })),
+            developed: None,
         };
         let unbound = Listed {
             catalog: None,
@@ -1849,6 +2020,12 @@ mod tests {
             ..listed.clone()
         };
         // A hold with no reason, and one whose reason is a dash.
+        // One that runs from a folder, and one whose folder is gone.
+        let developed = |there| {
+            let path = "/users/alex/a folder/notes".into();
+            Listed { developed: Some(DevelopedIn { path, there }), ..unbound.clone() }
+        };
+        let (developed, gone) = (developed(true), developed(false));
         let unsaid = Listed { held_reason: None, ..listed.clone() };
         let dash = Listed { held_reason: Some("-".into()), ..listed.clone() };
         let answers = [
@@ -1860,6 +2037,8 @@ mod tests {
             Answer::Listed(fresh),
             Answer::Listed(unsaid),
             Answer::Listed(dash),
+            Answer::Listed(developed),
+            Answer::Listed(gone),
             Answer::Document("{\"format\":1,\"id\":\"org.example.notes\"}".into()),
             Answer::Lines(Lines {
                 id: "org.nodejs.node".into(),
@@ -1894,6 +2073,7 @@ mod tests {
                 list: "cd".repeat(32),
                 folder: "notes-2@2".into(),
                 name: "notes-2@2".into(),
+                developed: None,
             }),
             // From before names, and where they are not in force.
             Answer::Found(Found {
@@ -1903,6 +2083,26 @@ mod tests {
                 list: "ab".repeat(32),
                 folder: "org.example.notes".into(),
                 name: "org.example.notes".into(),
+                developed: None,
+            }),
+            Answer::Found(Found {
+                place: Place::User(1000),
+                id: "org.example.notes.dev".into(),
+                key: key(),
+                list: "ab".repeat(32),
+                folder: "notes-dev".into(),
+                name: "notes-dev".into(),
+                developed: Some("/users/alex/a folder/notes".into()),
+            }),
+            Answer::Developed(Develops {
+                id: "org.example.notes.dev".into(),
+                version: "1.2.0".into(),
+                name: "Notes of today".into(),
+            }),
+            Answer::DevelopKey(DevelopKey { key: key(), added: None }),
+            Answer::DevelopKey(DevelopKey {
+                key: key(),
+                added: Some(("Alex's laptop".into(), 1_793_000_000)),
             }),
             Answer::Folder { id: "org.nodejs.node@22".into(), name: "node@22".into() },
             Answer::Run(RunOf {
@@ -2062,13 +2262,15 @@ mod tests {
             update: None,
             tonight: None,
             withdrawn: None,
+            developed: None,
         })
         .bytes();
         let row = String::from_utf8(row).unwrap();
         let words: Vec<&str> = row.trim_end().split('\t').collect();
-        // The word before the name is the withdrawal's reason, and four
-        // more come before that: source, kind, time and whether stopped.
-        let at = words.len() - 6;
+        // Two words before the name are the folder an app runs from, the one
+        // before them is the withdrawal's reason, and four more come before
+        // that: source, kind, time and whether stopped.
+        let at = words.len() - 8;
         let sound = ["catalog:dukovo", "broken", "5", "false"];
         let with = |change: [&str; 4]| {
             let mut changed = words.clone();
@@ -2086,6 +2288,12 @@ mod tests {
         ] {
             let line = with(bad);
             assert!(Answer::read(&mut io::Cursor::new(line.clone())).is_err(), "{line:?}");
+        }
+        for (state, path) in [("there", "notes"), ("gone", "/a/../b"), ("lost", "/a")] {
+            let mut changed = words.clone();
+            (changed[at + 5], changed[at + 6]) = (state, path);
+            let line = format!("{}\n", changed.join("\t")).into_bytes();
+            assert!(Answer::read(&mut io::Cursor::new(line)).is_err(), "{state} {path}");
         }
     }
 

@@ -96,7 +96,11 @@ pub fn parse_manifest(bytes: &[u8]) -> Result<Manifest, String> {
 /// Checks the skills the manifest lists against the bundle's own files:
 /// each has the SHA-256 that `listed` has for it and the size `size` gives.
 /// An AI client is told of a skill by the manifest, and served its files.
-fn check_skills(
+///
+/// # Errors
+///
+/// For the first skill file that is not there, or is another.
+pub fn check_skills(
     manifest: &Manifest,
     listed: &[Entry],
     size: impl Fn(&str) -> Option<u64>,

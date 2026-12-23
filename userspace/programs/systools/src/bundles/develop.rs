@@ -1,0 +1,437 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! `bundle develop`: running an app from the folder it was built in, without
+//! installing it (ADR 1244), and the keys of a person's other computers that
+//! may sign such a folder (ADR 1252).
+//!
+//! bundled(8) checks the folder and keeps it ([`super::developed`]); the app
+//! then runs by its ID, which ends in `.dev`, as `bundle run` runs any other.
+//! Without `--news` this program becomes that `bundle run`, so that the app
+//! has the terminal, its signals and its exit status. With `--news` it
+//! follows it ([`follow`]).
+//!
+//! An app that shows windows needs a desktop. Started on one, it shows there.
+//! Started over SSH, it shows on the screen its person is signed in at, which
+//! authd(8) allows for a session of the same person's alone.
+
+pub(crate) mod end;
+mod follow;
+
+use std::ffi::OsString;
+use std::fs::{self, File};
+use std::io::{self, IsTerminal, Read};
+use std::os::fd::RawFd;
+use std::os::unix::process::CommandExt;
+use std::path::PathBuf;
+use std::process::Command;
+
+use manifest::bundle::{Manifest, Need};
+use sysapi::fd::Standard;
+use sysapi::signal::{self, Caught};
+
+use super::developed::{FROM_UNNAMED, check_from};
+use super::minisign::PublicKey;
+use super::protocol::{Answer, DevelopKey, Develops, Request};
+use super::{USAGE, answer, ask, own_public_key, simple, tell_bundled};
+use crate::args::{Arg, Args};
+use crate::util::{self, Fail, fail, usage};
+use crate::{elevate, proc, sessions, signin};
+
+/// The program that runs the app: this one, from the system's own files.
+const LAUNCHER: &str = "/system/commands/bundle";
+/// The option by which `bundle run` is told where the news goes.
+pub(super) const NEWS_TO: &str = "news-to";
+/// The most bytes read of a public key: its file has two short lines.
+const KEY_MOST: u64 = 4096;
+/// How the comment begins that `bundle key` and minisign give a public key's
+/// file, which names no computer.
+const NO_NAME: &str = "minisign public key";
+
+/// What the command line asks for.
+#[derive(Debug, PartialEq, Eq)]
+enum Asked {
+    Help,
+    Run(Run),
+    /// To add the key on the standard input, from this computer.
+    AddKey(Option<String>),
+    Keys,
+    RemoveKey(String),
+}
+
+/// An app to run from its folder.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Run {
+    folder: PathBuf,
+    news: bool,
+    fresh: bool,
+    release_id: bool,
+    command: Option<String>,
+    /// The files it opens.
+    open: Vec<PathBuf>,
+    args: Vec<OsString>,
+}
+
+/// `bundle develop`.
+pub(super) fn main(args: &mut Args) -> Result<i32, Fail> {
+    match asked(args)? {
+        Asked::Help => {
+            println!("{USAGE}");
+            Ok(0)
+        }
+        Asked::Run(run) => develop(&run),
+        Asked::AddKey(from) => add_key(from),
+        Asked::Keys => list_keys(),
+        Asked::RemoveKey(key) => {
+            let key = PublicKey::decode(&key);
+            let key = key.map_err(|why| usage(format!("--remove-key: {why}")))?;
+            simple(&Request::DevelopKeyRemove { key }, "develop --remove-key")
+        }
+    }
+}
+
+/// Reads the command line: one of the things it does with keys, or a folder
+/// and what follows it, which is the app's.
+fn asked(args: &mut Args) -> Result<Asked, Fail> {
+    let wrong = || usage(USAGE.into());
+    let mut run = Run::default();
+    let (mut add, mut keys, mut remove, mut from) = (false, false, None, None);
+    let mut operands = Vec::new();
+    while let Some(arg) = args.next()? {
+        match arg {
+            Arg::Long(l) if l == "help" => return Ok(Asked::Help),
+            Arg::Long(l) if l == "news" => run.news = true,
+            Arg::Long(l) if l == "fresh" => run.fresh = true,
+            Arg::Long(l) if l == "release-id" => run.release_id = true,
+            Arg::Long(l) if l == "command" && run.command.is_none() => {
+                run.command = Some(args.text()?);
+            }
+            Arg::Long(l) if l == "open" => run.open.push(args.value()?.into()),
+            Arg::Long(l) if l == "add-key" => add = true,
+            Arg::Long(l) if l == "from" && from.is_none() => from = Some(args.text()?),
+            Arg::Long(l) if l == "keys" => keys = true,
+            Arg::Long(l) if l == "remove-key" && remove.is_none() => remove = Some(args.text()?),
+            Arg::Operand(operand) => operands.push(operand),
+            _ => return Err(wrong()),
+        }
+    }
+    let runs = run != Run::default() || !operands.is_empty();
+    match (add, keys, remove) {
+        (false, false, None) if from.is_none() && !operands.is_empty() => {
+            run.folder = operands.remove(0).into();
+            run.args = operands;
+            Ok(Asked::Run(run))
+        }
+        (true, false, None) if !runs => Ok(Asked::AddKey(from)),
+        (false, true, None) if !runs && from.is_none() => Ok(Asked::Keys),
+        (false, false, Some(key)) if !runs && from.is_none() => Ok(Asked::RemoveKey(key)),
+        _ => Err(wrong()),
+    }
+}
+
+/// Runs the app in a folder: its exit status.
+fn develop(run: &Run) -> Result<i32, Fail> {
+    // As bundled opens it, through no link and from the root.
+    let shown = run.folder.display().to_string();
+    let folder = fs::canonicalize(&run.folder).map_err(|e| util::failed(&shown, e))?;
+    let path = folder.to_str().ok_or_else(|| fail(format!("{shown}: its path is not text")))?;
+    let sent = File::open(&folder).map_err(|e| util::failed(&shown, e))?;
+    let opens = run.open.iter().map(|file| to_open(file)).collect::<Result<Vec<_>, _>>()?;
+    let desktop = own_desktop(&folder)?;
+    // So that bundled knows the key that `bundle sign` made.
+    if let Some(key) = own_public_key() {
+        tell_bundled(&key).map_err(fail)?;
+    }
+    let request =
+        Request::Develop { path: path.into(), release_id: run.release_id, fresh: run.fresh };
+    let app = kept(&request, &sent, &shown)?;
+    let start = |news: Option<RawFd>| {
+        let mut command = Command::new(LAUNCHER);
+        command.args(run_words(&app.id, run.command.as_deref(), news));
+        command.args(&run.args).args(&opens);
+        if let Some(desktop) = &desktop {
+            command.env("WAYLAND_DISPLAY", desktop);
+        }
+        command
+    };
+    if run.news {
+        return follow_run(|news| start(Some(news)));
+    }
+    Err(util::failed(&LAUNCHER, start(None).exec()))
+}
+
+/// The words of the `bundle run` that runs `command` of the app `id`, before
+/// the app's own arguments.
+fn run_words(id: &str, command: Option<&str>, news: Option<RawFd>) -> Vec<String> {
+    let mut words = vec!["run".to_string()];
+    words.extend(news.map(|number| format!("--{NEWS_TO}={number}")));
+    words.extend(command.map(|name| format!("--command={name}")));
+    words.push(id.into());
+    words
+}
+
+/// The file that the app is to open, as the desktop hands one over: by its
+/// whole path, as an argument.
+fn to_open(file: &std::path::Path) -> Result<PathBuf, Fail> {
+    let shown = file.display();
+    fs::metadata(file).map_err(|e| util::failed(&shown, e))?;
+    std::path::absolute(file).map_err(|e| util::failed(&shown, e))
+}
+
+/// Has bundled keep the app in the folder `sent`, as `request` says it: what
+/// it is. `shown` is the folder as the command line has it.
+fn kept(request: &Request, sent: &File, shown: &str) -> Result<Develops, Fail> {
+    let (_stream, mut input) = ask(request, Some(sent)).map_err(fail)?;
+    let out_of_turn = || fail("bundled answered out of turn".into());
+    let app = match answer(&mut input)? {
+        Answer::Developed(app) => app,
+        Answer::Error(why) => return Err(fail(format!("{shown}: {why}"))),
+        _ => return Err(out_of_turn()),
+    };
+    match answer(&mut input)? {
+        Answer::Ok(_) => Ok(app),
+        Answer::Error(why) => Err(fail(format!("{shown}: {why}"))),
+        _ => Err(out_of_turn()),
+    }
+}
+
+/// Follows the run that `start` makes, until it ended or this program is told
+/// to end, which ends the run first.
+fn follow_run(start: impl FnOnce(RawFd) -> Command) -> Result<i32, Fail> {
+    static SENT: Caught = Caught::new();
+    let (sent, wake) = sysapi::fd::pipe().map_err(|e| util::failed(&"a pipe", e))?;
+    // A key of the terminal reaches the run as well, which may not end by it.
+    let caught = sysapi::fd::set_nonblocking(&wake, true)
+        .and_then(|()| SENT.wake_through(wake))
+        .and_then(|()| {
+            [libc::SIGINT, libc::SIGQUIT, libc::SIGTERM, libc::SIGHUP]
+                .into_iter()
+                .filter(|&signal| !signal::ignored_at_start(signal))
+                .try_for_each(|signal| signal::catch(signal, &SENT, libc::SA_RESTART))
+        })
+        // The end of who reads the news ends the run, not this program.
+        .and_then(|()| signal::ignore(libc::SIGPIPE));
+    caught.map_err(|e| util::failed(&"its signals", e))?;
+    // Nothing but news is written there, by whatever part of this program.
+    let to = sysapi::fd::take_standard(Standard::Output)
+        .map_err(|e| util::failed(&"the standard output", e))?;
+    follow::follow(start, &sent, &File::from(to)).map_err(|e| util::failed(&LAUNCHER, e))
+}
+
+/// The desktop that the app in `folder` is to show its windows on, when it is
+/// another than the one this program was started on: `WAYLAND_DISPLAY`.
+fn own_desktop(folder: &std::path::Path) -> Result<Option<String>, Fail> {
+    // A manifest that does not read is bundled's to refuse, in its words.
+    let text = fs::read_to_string(folder.join(super::MANIFEST)).unwrap_or_default();
+    let manifest = manifest::bundle::from_json(&text).ok();
+    if !elevate::own_display().is_empty() {
+        return Ok(None);
+    }
+    let uid = sysapi::process::uid();
+    let screens = || {
+        let sessions = sessions::sessions(&proc::processes().unwrap_or_default());
+        let theirs = sessions.into_iter().filter(|session| session.leader.user == uid);
+        theirs.filter_map(|session| Some((session.leader.started_ns, session.screen?))).collect()
+    };
+    desktop_of(manifest.as_ref(), screens, &util::user_name(uid)).map_err(fail)
+}
+
+/// The desktop of the newest of `screens`, the screen sessions of `person`,
+/// each by when it began and its number, for the app of `manifest`; none for
+/// one that shows no windows.
+fn desktop_of(
+    manifest: Option<&Manifest>,
+    screens: impl Fn() -> Vec<(u64, u64)>,
+    person: &str,
+) -> Result<Option<String>, String> {
+    let Some(asked) = manifest.and_then(|manifest| manifest.permissions.get("display")) else {
+        return Ok(None);
+    };
+    match screens().into_iter().max() {
+        Some((_, number)) => Ok(Some(signin::wayland_display(number))),
+        None if asked.need == Need::Required => Err(format!(
+            "{person} is not signed in at this computer, so the app has no screen to show its \
+             windows on: sign in at the computer itself, and run this again"
+        )),
+        None => Ok(None),
+    }
+}
+
+/// `bundle develop --add-key`: the key on the standard input may sign the
+/// folders this person runs apps from. `from` names the computer it is of.
+fn add_key(from: Option<String>) -> Result<i32, Fail> {
+    if let Some(from) = &from {
+        check_from(from).map_err(|why| usage(format!("--from: {why}")))?;
+    }
+    if io::stdin().is_terminal() {
+        eprintln!("Paste the public key of the other computer, as `bundle key` shows it there:");
+    }
+    let mut text = String::new();
+    let read = if io::stdin().is_terminal() {
+        io::stdin().read_line(&mut text)
+    } else {
+        io::stdin().take(KEY_MOST).read_to_string(&mut text)
+    };
+    read.map_err(|e| util::failed(&"the key", e))?;
+    let key = PublicKey::read(&text).map_err(fail)?;
+    let from = from.unwrap_or_else(|| name_in(&text).unwrap_or(FROM_UNNAMED).into());
+    simple(&Request::DevelopKeyAdd { key, from }, "develop --add-key")
+}
+
+/// The name of a computer in the comment of `text`, a public key's file.
+fn name_in(text: &str) -> Option<&str> {
+    let comment = text.lines().next()?.strip_prefix("untrusted comment: ")?.trim();
+    (!comment.starts_with(NO_NAME) && check_from(comment).is_ok()).then_some(comment)
+}
+
+/// `bundle develop --keys`: the keys that may sign the folders this person
+/// runs apps from.
+fn list_keys() -> Result<i32, Fail> {
+    let (_stream, mut input) = ask(&Request::DevelopKeys, None).map_err(fail)?;
+    let mut keys = Vec::new();
+    loop {
+        match answer(&mut input)? {
+            Answer::DevelopKey(key) => keys.push(key),
+            Answer::Ok(_) => break,
+            Answer::Error(why) => return Err(fail(why)),
+            _ => return Err(fail("bundled answered out of turn".into())),
+        }
+    }
+    if keys.is_empty() {
+        println!("no key signs apps you run from folders: `bundle key` makes yours");
+    }
+    for key in &keys {
+        println!("{}", key_line(key));
+    }
+    Ok(0)
+}
+
+/// A key as `bundle develop --keys` lists it.
+fn key_line(DevelopKey { key, added }: &DevelopKey) -> String {
+    let whose = added.as_ref().map_or_else(
+        || "this computer's own".to_string(),
+        |(from, when)| {
+            let day = i64::try_from(*when).unwrap_or(0);
+            format!("{from}, added {}", util::time_text(day, "%Y-%m-%d", true))
+        },
+    );
+    format!("{}  {whose}", key.encoded())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bundles::developed::testing;
+
+    fn read(line: &[&str]) -> Result<Asked, String> {
+        let items = line.iter().map(OsString::from).collect();
+        asked(&mut Args::new("bundle", items)).map_err(|why| why.message)
+    }
+
+    #[test]
+    fn a_folder_comes_first_and_what_follows_it_is_the_apps() {
+        assert_eq!(
+            read(&[
+                "notes",
+                "--news",
+                "--fresh",
+                "--open",
+                "a.txt",
+                "--open=b.txt",
+                "--command",
+                "edit",
+                "--release-id",
+                "--",
+                "-x",
+                "--news",
+            ]),
+            Ok(Asked::Run(Run {
+                folder: "notes".into(),
+                news: true,
+                fresh: true,
+                release_id: true,
+                command: Some("edit".into()),
+                open: vec!["a.txt".into(), "b.txt".into()],
+                args: vec!["-x".into(), "--news".into()],
+            }))
+        );
+        let plain = Run { folder: ".".into(), ..Run::default() };
+        assert_eq!(read(&["."]), Ok(Asked::Run(plain)));
+    }
+
+    #[test]
+    fn keys_are_added_listed_and_removed_one_way_at_a_time() {
+        assert_eq!(read(&["--add-key"]), Ok(Asked::AddKey(None)));
+        let from = Some("laptop".to_string());
+        assert_eq!(read(&["--add-key", "--from", "laptop"]), Ok(Asked::AddKey(from)));
+        assert_eq!(read(&["--keys"]), Ok(Asked::Keys));
+        assert_eq!(read(&["--remove-key", "RWx"]), Ok(Asked::RemoveKey("RWx".into())));
+        assert_eq!(read(&["--help"]), Ok(Asked::Help));
+        for wrong in [
+            &[][..],
+            &["--news"],
+            &["--keys", "--add-key"],
+            &["--keys", "notes"],
+            &["--add-key", "--news"],
+            &["--keys", "--from", "laptop"],
+            &["notes", "--from", "laptop"],
+            &["notes", "--what"],
+        ] {
+            assert!(read(wrong).is_err(), "{wrong:?}");
+        }
+    }
+
+    #[test]
+    fn the_run_has_the_apps_id_last() {
+        assert_eq!(run_words("a.b.dev", None, None), ["run", "a.b.dev"]);
+        assert_eq!(
+            run_words("a.b.dev", Some("edit"), Some(7)),
+            ["run", "--news-to=7", "--command=edit", "a.b.dev"]
+        );
+    }
+
+    #[test]
+    fn an_app_shows_on_the_screen_its_person_signed_in_at_last() {
+        let read = |need: &str| {
+            let asks =
+                format!(",\n  \"permissions\": {{ \"display\": {{ \"need\": \"{need}\" }} }}");
+            manifest::bundle::from_json(&testing::manifest(&asks)).unwrap()
+        };
+        let (required, optional) = (read("required"), read("optional"));
+        let two = || vec![(40, 9), (70, 4)];
+        let display = Ok(Some("/system/live/authd/screens/4/wayland-0".to_string()));
+        assert_eq!(desktop_of(Some(&required), two, "alex"), display);
+        assert_eq!(desktop_of(Some(&optional), two, "alex"), display);
+        let why = desktop_of(Some(&required), Vec::new, "alex").unwrap_err();
+        assert!(why.starts_with("alex is not signed in at this computer"), "{why}");
+        assert!(why.contains("run this again"), "{why}");
+        // One that does without windows runs without, as does one that has none.
+        assert_eq!(desktop_of(Some(&optional), Vec::new, "alex"), Ok(None));
+        let none = manifest::bundle::from_json(&testing::manifest("")).unwrap();
+        assert_eq!(desktop_of(Some(&none), two, "alex"), Ok(None));
+        assert_eq!(desktop_of(None, two, "alex"), Ok(None));
+    }
+
+    #[test]
+    fn a_key_is_named_by_its_comment_unless_that_names_no_computer() {
+        assert_eq!(name_in("untrusted comment: laptop\nRWx\n"), Some("laptop"));
+        for text in [
+            "RWx\n",
+            "",
+            "untrusted comment: \nRWx",
+            "untrusted comment: minisign public key 0A1B\nRWx",
+            "untrusted comment: a\u{202e}b\nRWx",
+        ] {
+            assert_eq!(name_in(text), None, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_key_is_listed_with_the_computer_it_came_from() {
+        let key = testing::key(1).public();
+        let own = key_line(&DevelopKey { key, added: None });
+        assert_eq!(own, format!("{}  this computer's own", key.encoded()));
+        let added = key_line(&DevelopKey { key, added: Some(("laptop".into(), 1_793_000_000)) });
+        assert!(added.ends_with("  laptop, added 2026-10-26"), "{added}");
+    }
+}
