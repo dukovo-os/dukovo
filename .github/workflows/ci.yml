@@ -1120,6 +1120,114 @@ jobs:
           if-no-files-found: ignore
           retention-days: 90
 
+  # What each step of DukUI's apps costs (`ob bench --dukui`, ADR 1050),
+  # counted by QEMU and the same on every runner, held to the budgets in
+  # the tree. A run on main keeps its counts, against which a pull
+  # request's own share of a row over its budget is told from main's.
+  dukui-speed:
+    name: DukUI speed
+    needs: [scope, ports]
+    if: needs.scope.outputs.dukui-speed == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install host packages
+        uses: ./.github/actions/apt-install
+        with:
+          packages: >-
+            qemu-system-x86 ovmf gcc flex gawk musl-tools
+            xorriso mtools dosfstools exfatprogs gdisk fdisk sleuthkit btrfs-progs e2fsprogs ntfs-3g dislocker libbde-utils openssh-server samba smbclient scdoc mandoc
+            udftools udfclient genisoimage
+            clang-20 lld-20 llvm-20 libclang-rt-20-dev meson ninja-build cmake bison pkgconf autoconf
+            zlib1g-dev libssl-dev libffi-dev libbz2-dev liblzma-dev
+
+      # GRUB, which ./ob builds from its pinned source for the images
+      # (ADR 0306): built once for each change to its recipe.
+      - name: Cache GRUB
+        uses: actions/cache@v4
+        with:
+          path: .cache/grub
+          key: grub-${{ hashFiles('tools/xtask/src/grub.rs') }}
+
+      # memtest86+, the start menu's memory test, which ./ob builds
+      # from its pinned source (ADR 0488): once for each change to its
+      # recipe.
+      - name: Cache memtest86+
+        uses: actions/cache@v4
+        with:
+          path: .cache/memtest
+          key: memtest-${{ hashFiles('tools/xtask/src/memtest.rs') }}
+
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+          key: std-${{ needs.ports.outputs.std }}
+
+      # The ports as the ports job left them for this run.
+      - name: Restore the built ports
+        uses: ./.github/actions/restore-ports
+        with:
+          key: ${{ needs.ports.outputs.key }}
+          restore-keys: ${{ needs.ports.outputs.prefix }}
+
+      # A pull request's counts start from main's newest build of the
+      # kernel and programs (ADR 0928).
+      - name: Restore main's build of the system
+        uses: ./.github/actions/build-cache
+        with:
+          ports-key: ${{ needs.ports.outputs.key }}
+
+      # The newest counts a run on main of this repository kept; without
+      # any, the budgets alone decide.
+      - name: Fetch main's newest counts
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=dukui-counts&per_page=100" \
+            --jq '[.artifacts[] | select(.expired == false and .workflow_run.head_branch == "main" and .workflow_run.head_repository_id == .workflow_run.repository_id)][0].workflow_run.id // empty') || run=
+          if [ -z "$run" ] || ! gh run download "$run" --repo "$GITHUB_REPOSITORY" \
+              --name dukui-counts --dir "$RUNNER_TEMP/dukui-main"; then
+            echo "::warning::main's counts of DukUI's rows could not be had: the budgets alone decide"
+          fi
+
+      - name: ./ob bench --dukui
+        run: |
+          main="$RUNNER_TEMP/dukui-main/dukui-counts.toml"
+          args=(--dukui --gate --summary "$GITHUB_STEP_SUMMARY")
+          if [ -f "$main" ]; then
+            args+=(--main "$main")
+          fi
+          ./ob bench "${args[@]}"
+
+      # Also from a run whose gate failed: main is where its counts say.
+      - name: Keep main's counts
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: dukui-counts
+          path: out/bench/dukui-counts.toml
+          if-no-files-found: ignore
+          retention-days: 90
+
+      - name: Upload the report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dukui-speed
+          path: |
+            out/bench/dukui.md
+          if-no-files-found: ignore
+          retention-days: 90
+
   # Only the commits a pull request adds: history already on main is left
   # as it is (ADR 0025).
   # Which of the slower checks below a pull request needs, from the files
@@ -1141,6 +1249,7 @@ jobs:
       go: ${{ steps.scope.outputs.go }}
       linux: ${{ steps.scope.outputs.linux }}
       wheels: ${{ steps.scope.outputs.wheels }}
+      dukui-speed: ${{ steps.scope.outputs.dukui-speed }}
       boot-parts: ${{ steps.boot.outputs.parts }}
       boot-shards: ${{ steps.boot.outputs.shards }}
       bench: ${{ steps.bench.outputs.bench }}
@@ -1228,6 +1337,13 @@ jobs:
             # for a change to it, to the crates it patches or how they are
             # patched, to the host lock or to the toolchain.
             echo "render=$(needs '^(userspace/programs/dukui/dukui-render/|userspace/programs/patches/|userspace/programs/host/Cargo\.lock|tools/xtask/src/patched\.rs|rust-toolchain\.toml)')"
+            # DukUI's speed is counted for a change to what its rows run:
+            # DukUI, the window server and the crates it uses, sysapi, the
+            # kernel and its interface, the C library and Rust's standard
+            # library, the patched crates, the programs' lock file, the
+            # toolchain and the measuring itself. A test of xtask's holds
+            # this to the crates' dependencies.
+            echo "dukui-speed=$(needs '^(userspace/programs/(dukui|windowd|aids|consent|display|font-index|input|keymap|manifest|reading|screen-colors|screen-loan|supplies|sysapi|touchpad|window-frame|window-pointers|window-protocols|patches)/|userspace/programs/Cargo\.(toml|lock)$|kernel/|abi/|tools/ridlc/|ports/(mlibc|rust-std|rust-crates)/|rust-toolchain\.toml|tools/xtask/src/(dukui_speed/|patched\.rs))')"
           } | tee -a "$GITHUB_OUTPUT"
 
       # ob chooses a pull request's boot tests (ADR 0421), so this job
@@ -1586,7 +1702,7 @@ jobs:
   passed:
     name: CI passed
     if: always()
-    needs: [lint, build, docs, unit, chkdsk, smb-windows, render-crates, render-hosts, virtualbox, boot, wheels, instructions, go-suite, linux-suite, scope, ports, kani, tla, corpus, container, checks, workflows]
+    needs: [lint, build, docs, unit, chkdsk, smb-windows, render-crates, render-hosts, virtualbox, boot, wheels, instructions, dukui-speed, go-suite, linux-suite, scope, ports, kani, tla, corpus, container, checks, workflows]
     runs-on: ubuntu-24.04
     steps:
       - name: Check that every job passed or was skipped

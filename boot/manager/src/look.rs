@@ -21,6 +21,7 @@
 //! words at all, so check [`FACES`] against what `ob` drew.
 
 use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::ops::Range;
@@ -854,6 +855,14 @@ pub fn leave(leaving: Leaving, width: usize, pixels: &mut [u32]) {
             }
         }
     }
+}
+
+/// The line of the log that names the screen's mode `number`, `width` by
+/// `height` pixels, and says whether the menu is `shown` in it.
+#[must_use]
+pub fn mode_line((number, width, height): (u32, usize, usize), shown: bool) -> String {
+    let shown = if shown { ", shown" } else { "" };
+    format!("boot-manager: screen mode {number}: {width}x{height}{shown}")
 }
 
 /// The mode to switch the screen to, if any: none while `current` (its

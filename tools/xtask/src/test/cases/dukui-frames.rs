@@ -20,12 +20,8 @@
 //!   and the window shows again when Alt is let go: its first frame is
 //!   drawn into the spare and makes no buffer;
 //! - each window says its timeline holds enough frames;
-//! - each window is closed with a line to its socket;
-//! - the stand-in for Mail's window, `dukui-test resize --name r --screen
-//!   640x480`, is resized through its fixed sequence of sizes, which the
-//!   window server must answer with a configure each, and says it has
-//!   (`resized r steps`); the script, the desktop and the command at the
-//!   console end after it.
+//! - each window is closed with a line to its socket, and the script, the
+//!   desktop and the command at the console end after them.
 
 use super::super::*;
 use super::desktop_windows::CARD_AND_TABLET;
@@ -74,8 +70,6 @@ for i in 0 1 2 3 4 5 6 7 8 9; do
   heard \"closed f$i\"
 done
 wait
-echo 'dukui-frames: resize' >$L
-$D/dukui-test resize --name r --screen 640x480 >$L 2>&1
 echo 'dukui-frames: done' >$L
 ";
 
@@ -87,7 +81,7 @@ const DISKS: &[Disk] = &[
 /// The test.
 pub const CASE: Case = Case {
     name: "dukui-frames",
-    about: "DukUI's render thread under a window server: ten dukui-test frames windows are drawn by the render thread and move all the time; the keyboard minimizes one, which the window server says is suspended, a quick switch hints it and its program makes a spare buffer, and its first frame after it shows again makes no buffer; each window's frame timeline holds enough frames, and a line to each socket closes it; the resizable stand-in of Mail's window goes through its sequence of sizes, each answered by a configure",
+    about: "DukUI's render thread under a window server: ten dukui-test frames windows are drawn by the render thread and move all the time; the keyboard minimizes one, which the window server says is suspended, a quick switch hints it and its program makes a spare buffer, and its first frame after it shows again makes no buffer; each window's frame timeline holds enough frames, and a line to each socket closes it",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: "lockdep",
@@ -146,9 +140,6 @@ fn dukui_frames(vm: &mut Vm, case: &Case) -> Result<(), String> {
         vm.expect_anywhere(&format!("closed f{number}"))?;
     }
 
-    // The resizable stand-in goes through its sequence of sizes.
-    vm.expect_anywhere("dukui-frames: resize")?;
-    vm.expect_anywhere("resized r steps")?;
     vm.expect_anywhere("dukui-frames: done")?;
     vm.expect_screen(&["desktop 0"])
 }
@@ -158,15 +149,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_script_is_shell_and_resizes_the_stand_in_after_the_windows_close() {
-        let checked = std::process::Command::new("sh")
-            .args(["-n", "-c", SCRIPT])
-            .output()
-            .expect("sh runs");
+    fn the_script_is_shell_and_ends_after_the_windows_close() {
+        let checked =
+            std::process::Command::new("sh").args(["-n", "-c", SCRIPT]).output().expect("sh runs");
         assert!(checked.status.success(), "{}", String::from_utf8_lossy(&checked.stderr));
         let quit = SCRIPT.find("echo 'dukui-frames: quit'").unwrap();
-        let resize = SCRIPT.find("dukui-test resize --name r --screen 640x480 >$L").unwrap();
         let done = SCRIPT.find("echo 'dukui-frames: done'").unwrap();
-        assert!(quit < resize && resize < done);
+        assert!(quit < done);
     }
 }

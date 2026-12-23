@@ -12,10 +12,16 @@
 //! Spark starts `dukui-speed` from a disk ([`kit`]) as the only program
 //! beside the system's services. It starts the desktop itself, and prints
 //! the numbers of each row to the kernel's log, which is read here.
+//!
+//! `--timed` measures the rows by the clock under KVM instead ([`timed`]),
+//! and `--since` boots nothing: it says how the budgets moved since a
+//! release ([`since`]).
 
 mod budgets;
-mod kit;
+pub(crate) mod kit;
 mod said;
+mod since;
+mod timed;
 mod verdict;
 
 use std::path::{Path, PathBuf};
@@ -25,7 +31,7 @@ use std::time::Duration;
 use budgets::Budgets;
 use said::Said;
 
-use crate::config::{Firmware, Media};
+use crate::config::{Firmware, Media, Profile};
 use crate::process::{self, step};
 use crate::qemu::{self, Machine, Serial};
 use crate::test::{self, Built, TestImage};
@@ -65,6 +71,10 @@ struct Asked {
     runs: Option<u32>,
     /// List every frame of the rows instead.
     frames: bool,
+    /// Measure the rows by the clock instead.
+    timed: bool,
+    /// Say how the budgets moved since this release instead.
+    since: Option<String>,
     /// A file the report goes to as well.
     summary: Option<String>,
     /// The rows to measure; every row for none.
@@ -80,6 +90,8 @@ impl Asked {
             main: args.value("--main")?.map(PathBuf::from),
             runs: runs(args.value("--runs")?)?,
             frames: args.flag("--frames"),
+            timed: args.flag("--timed"),
+            since: args.value("--since")?,
             summary: args.value("--summary")?,
             rows: std::iter::from_fn(|| args.positional()).collect(),
         };
@@ -96,6 +108,17 @@ impl Asked {
         if asked.frames && (asked.gate || asked.bless || asked.runs.is_some()) {
             crate::bail!("--frames lists what a step draws, and counts nothing");
         }
+        let counting = asked.gate
+            || asked.bless
+            || asked.main.is_some()
+            || asked.runs.is_some()
+            || asked.frames;
+        if asked.timed && counting {
+            crate::bail!("--timed measures by the clock, and neither counts nor gates");
+        }
+        if asked.since.is_some() && (counting || asked.timed || !asked.rows.is_empty()) {
+            crate::bail!("--since compares the budgets files, and measures nothing");
+        }
         Ok(asked)
     }
 }
@@ -111,7 +134,8 @@ fn runs(value: Option<String>) -> Result<Option<u32>> {
 
 /// `ob bench --dukui`: counts the rows, reports them against their budgets,
 /// and holds them to these with `--gate` or writes them anew with
-/// `--bless`.
+/// `--bless`. With `--timed` or `--since` it does what [`timed`] or
+/// [`since`] says.
 ///
 /// # Errors
 ///
@@ -120,6 +144,12 @@ fn runs(value: Option<String>) -> Result<Option<u32>> {
 pub fn command(ctx: &Ctx, args: &mut Args) -> Result<()> {
     let profile = args.profile(&ctx.config)?;
     let asked = Asked::read(args)?;
+    if let Some(tag) = &asked.since {
+        return since::command(ctx, tag, asked.summary.as_deref());
+    }
+    if asked.timed {
+        return timed::command(ctx, profile, &asked.rows, asked.summary.as_deref());
+    }
     let qemu = qemu_version()?;
     let mut budgets = read_budgets(&ctx.root.join(budgets::PATH))?;
     let main = asked.main.as_deref().map(read_budgets).transpose()?;
@@ -131,19 +161,13 @@ pub fn command(ctx: &Ctx, args: &mut Args) -> Result<()> {
         );
     }
 
-    let built =
-        Built { kernel: kernel::build(ctx, profile)?, programs: userspace::build(ctx, profile)? };
-    let dir = ctx.out.join("bench");
-    process::create_dir(&dir)?;
-    let base = test::build_test_image(ctx, &built, &dir, TestImage::Plain, false)?;
-    step("Building the programs DukUI's speed is measured with");
-    let programs = dir.join("dukui-speed");
-    kit::lay_out(ctx, &programs)?;
+    let speed = Speed::build(ctx, profile)?;
+    let dir = &speed.dir;
 
     if asked.frames {
         step("Listing the frames of DukUI's rows (minutes)");
         let words = [&["frames".to_owned()], &asked.rows[..]].concat();
-        let frames = said::frames(&boot(ctx, &dir, &base, &programs, &words)?);
+        let frames = said::frames(&speed.boot(ctx, &Guest::counting(&words))?);
         let path = dir.join("dukui-frames.txt");
         std::fs::write(&path, frames).context(|| format!("writing {}", path.display()))?;
         step(&format!("The frames are in {}", ctx.display(&path)));
@@ -151,7 +175,7 @@ pub fn command(ctx: &Ctx, args: &mut Args) -> Result<()> {
     }
     step("Counting the instructions of DukUI's rows (minutes)");
     let count =
-        |rows: &[String]| boot(ctx, &dir, &base, &programs, rows).map(|log| Said::read(&log));
+        |rows: &[String]| speed.boot(ctx, &Guest::counting(rows)).map(|log| Said::read(&log));
     let mut said = count(&asked.rows)?;
     if let Some(runs) = asked.runs {
         let mut all = vec![said];
@@ -229,72 +253,130 @@ fn version_in(said: &str) -> Option<&str> {
     said.split_once("version ")?.1.split_whitespace().next()
 }
 
-/// Boots the test image `base` with the disk of `programs` to measure
-/// `rows`. Returns the kernel's log.
-fn boot(ctx: &Ctx, dir: &Path, base: &[u8], programs: &Path, rows: &[String]) -> Result<String> {
-    let name = "dukui-speed";
-    let cmdline = [&[CMDLINE.to_owned()], rows].concat().join(" ");
-    let image = dir.join("dukui-speed.img");
-    let bytes = test::with_cmdline(base, &cmdline).map_err(crate::Error::new)?;
-    std::fs::write(&image, bytes).context(|| format!("writing {}", image.display()))?;
-    let disk = dir.join("dukui-speed.disk");
-    kit::disk(ctx, programs, &disk)?;
-    let machine = Machine {
-        firmware: Firmware::Uefi,
-        media: Media::Usb,
-        ovmf: Some(qemu::prepare_ovmf(ctx, Firmware::Uefi, name)?),
-        image: image.clone(),
-        memory: "4G".into(),
-        cpus: 1,
-        kvm: false,
-        cpu_model: None,
-        serial: Serial::Pipe,
-        display: false,
-        reboot: false,
-        gdb: false,
-        qmp: Some(dir.join("dukui-speed.qmp")),
-        extra: devices(&disk),
-        write_log: None,
-        direct: None,
-    };
-    let mut vm = pin::start(ctx, &machine, dir, name, PATIENCE)?;
-    let outcome = vm.expect_first(&[DONE, FAILED]);
-    let log = vm.log();
-    drop(vm);
-    let _ = std::fs::remove_file(&image);
-    let _ = std::fs::remove_file(&disk);
-    match outcome {
-        Ok(0) => Ok(log),
-        Ok(_) => crate::bail!("dukui-speed could not begin; see {}", ctx.display(dir)),
-        Err(why) => crate::bail!("DukUI's rows did not end: {why}; see {}", ctx.display(dir)),
+/// What every boot of the rows starts from.
+struct Speed {
+    /// Where the images and the reports go.
+    dir: PathBuf,
+    /// The test image, before its command line is set.
+    image: Vec<u8>,
+    /// The folder of the programs ([`kit`]).
+    programs: PathBuf,
+}
+
+impl Speed {
+    /// Builds the system and the programs that measure it.
+    fn build(ctx: &Ctx, profile: Profile) -> Result<Speed> {
+        let built = Built {
+            kernel: kernel::build(ctx, profile)?,
+            programs: userspace::build(ctx, profile)?,
+        };
+        let dir = ctx.out.join("bench");
+        process::create_dir(&dir)?;
+        let image = test::build_test_image(ctx, &built, &dir, TestImage::Plain, false)?;
+        step("Building the programs DukUI's speed is measured with");
+        let programs = dir.join("dukui-speed");
+        kit::lay_out(ctx, &programs)?;
+        Ok(Speed { dir, image, programs })
+    }
+
+    /// Boots `guest` with the disk of programs. Returns the kernel's log.
+    fn boot(&self, ctx: &Ctx, guest: &Guest) -> Result<String> {
+        let (dir, name) = (&self.dir, guest.name);
+        let image = dir.join(format!("{name}.img"));
+        let bytes = test::with_cmdline(&self.image, &guest.cmdline).map_err(crate::Error::new)?;
+        std::fs::write(&image, bytes).context(|| format!("writing {}", image.display()))?;
+        let disk = dir.join(format!("{name}.disk"));
+        kit::disk(ctx, &self.programs, &disk)?;
+        let mut extra = guest.devices.clone();
+        extra.extend(disk_devices(&disk));
+        let machine = Machine {
+            firmware: Firmware::Uefi,
+            media: Media::Usb,
+            ovmf: Some(qemu::prepare_ovmf(ctx, Firmware::Uefi, name)?),
+            image: image.clone(),
+            memory: "4G".into(),
+            cpus: guest.cpus,
+            kvm: guest.kvm,
+            cpu_model: None,
+            serial: Serial::Pipe,
+            display: false,
+            reboot: false,
+            gdb: false,
+            qmp: Some(dir.join(format!("{name}.qmp"))),
+            extra,
+            write_log: None,
+            direct: None,
+        };
+        let mut vm = pin::start(ctx, &machine, dir, name, PATIENCE)?;
+        let outcome = vm.expect_first(&[DONE, FAILED]);
+        let log = vm.log();
+        drop(vm);
+        let _ = std::fs::remove_file(&image);
+        let _ = std::fs::remove_file(&disk);
+        match outcome {
+            Ok(0) => Ok(log),
+            Ok(_) => crate::bail!("dukui-speed could not begin; see {}", ctx.display(dir)),
+            Err(why) => crate::bail!("DukUI's rows did not end: {why}; see {}", ctx.display(dir)),
+        }
     }
 }
 
-/// The machine beyond its CPU: its clock, its random numbers, its screen
-/// and the disk of programs.
-fn devices(disk: &Path) -> Vec<String> {
+/// A virtual machine the rows run in.
+struct Guest {
+    /// Names its files.
+    name: &'static str,
+    /// The kernel's command line, which ends with the words for
+    /// `dukui-speed`.
+    cmdline: String,
+    cpus: u32,
+    kvm: bool,
+    /// QEMU's arguments beyond the CPUs and the disk of programs.
+    devices: Vec<String>,
+}
+
+impl Guest {
+    /// The machine whose clock counts instructions, which gives `words` to
+    /// `dukui-speed desktop`.
+    fn counting(words: &[String]) -> Guest {
+        Guest {
+            name: "dukui-speed",
+            cmdline: cmdline(words),
+            cpus: 1,
+            kvm: false,
+            devices: counting_devices(),
+        }
+    }
+}
+
+/// The kernel's command line that gives `words` to `dukui-speed desktop`.
+fn cmdline(words: &[String]) -> String {
+    [&[CMDLINE.to_owned()], words].concat().join(" ")
+}
+
+/// The counting machine's clock, random numbers and screen.
+fn counting_devices() -> Vec<String> {
+    let words = ["-icount", ICOUNT, "-seed", "1", "-rtc", "base=2026-01-01T12:00:00,clock=vm"];
+    let mut devices: Vec<String> = words.map(String::from).into();
+    devices.extend(screen_devices(1280, 800));
+    devices
+}
+
+/// A virtio screen of `width` by `height` pixels, and no other.
+fn screen_devices(width: u32, height: u32) -> [String; 4] {
+    let card = format!("virtio-gpu-pci,xres={width},yres={height}");
+    ["-vga".into(), "none".into(), "-device".into(), card]
+}
+
+/// The disk of programs.
+fn disk_devices(disk: &Path) -> [String; 4] {
     let drive = format!("if=none,id=speed,format=raw,file={}", disk.display());
-    let words = [
-        "-icount",
-        ICOUNT,
-        "-seed",
-        "1",
-        "-rtc",
-        "base=2026-01-01T12:00:00,clock=vm",
-        "-vga",
-        "none",
-        "-device",
-        "virtio-gpu-pci,xres=1280,yres=800",
-        "-drive",
-        &drive,
-        "-device",
-        "virtio-blk-pci,drive=speed",
-    ];
-    words.map(String::from).into()
+    ["-drive".into(), drive, "-device".into(), "virtio-blk-pci,drive=speed".into()]
 }
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use super::*;
 
     fn asked(words: &str) -> Result<Asked> {
@@ -327,10 +409,80 @@ mod tests {
     }
 
     #[test]
+    fn the_clock_and_a_release_go_with_no_counting() {
+        for words in [
+            "--timed --gate",
+            "--timed --runs 2",
+            "--timed --frames",
+            "--since v1 --bless",
+            "--since v1 --timed",
+            "--since v1 typing",
+        ] {
+            assert!(asked(words).is_err(), "{words}");
+        }
+        assert!(asked("--timed typing --summary out.md").unwrap().timed);
+        assert_eq!(asked("--since v1").unwrap().since.as_deref(), Some("v1"));
+    }
+
+    #[test]
+    fn the_words_for_the_program_end_the_command_line() {
+        let words = ["scale=2".to_owned(), "timed".to_owned()];
+        assert!(cmdline(&words).ends_with("/dukui-speed desktop scale=2 timed"));
+    }
+
+    #[test]
     fn qemus_version_is_its_number_alone() {
         let said = "QEMU emulator version 8.2.2 (Debian 1:8.2.2+ds-0ubuntu1)\nCopyright (c)\n";
         assert_eq!(version_in(said), Some("8.2.2"));
         assert_eq!(version_in("nothing"), None);
+    }
+
+    /// The folders of the crates that `crate_dir`'s program is built of,
+    /// its own among them, from the tree's root.
+    fn crates(root: &Path, crate_dir: &str, found: &mut BTreeSet<String>) {
+        if !found.insert(crate_dir.to_owned()) {
+            return;
+        }
+        let manifest = std::fs::read_to_string(root.join(crate_dir).join("Cargo.toml")).unwrap();
+        let manifest: toml::Table = manifest.parse().unwrap();
+        let dependencies = manifest.get("dependencies").and_then(toml::Value::as_table);
+        for dependency in dependencies.into_iter().flatten().map(|(_, value)| value) {
+            let Some(path) = dependency.get("path").and_then(toml::Value::as_str) else {
+                continue;
+            };
+            let mut parts: Vec<&str> = crate_dir.split('/').collect();
+            for part in path.split('/') {
+                match part {
+                    ".." => drop(parts.pop()),
+                    part => parts.push(part),
+                }
+            }
+            crates(root, &parts.join("/"), found);
+        }
+    }
+
+    #[test]
+    fn ci_counts_the_rows_for_a_change_to_any_crate_they_run() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let ci = std::fs::read_to_string(root.join(".github/workflows/ci.yml")).unwrap();
+        let scope = ci.lines().find_map(|line| {
+            line.trim().strip_prefix("echo \"dukui-speed=$(needs '")?.strip_suffix("')\"")
+        });
+        let scope = scope.expect("ci.yml says when the rows are counted");
+        let mut found = BTreeSet::new();
+        for program in ["windowd", "dukui/dukui-speed"] {
+            crates(&root, &format!("userspace/programs/{program}"), &mut found);
+        }
+        assert!(found.contains("userspace/programs/sysapi"), "{found:?}");
+        for folder in found {
+            // By grep, as the job matches it.
+            let mut grep = Command::new("grep");
+            grep.args(["-qE", scope]).stdin(std::process::Stdio::piped());
+            let mut grep = grep.spawn().expect("grep runs");
+            let file = format!("{folder}/src/lib.rs\n");
+            std::io::Write::write_all(&mut grep.stdin.take().unwrap(), file.as_bytes()).unwrap();
+            assert!(grep.wait().unwrap().success(), "no change to {folder} counts the rows");
+        }
     }
 
     #[test]

@@ -25,10 +25,10 @@ mod config;
 mod corpus;
 mod deploy;
 mod desktop_bench;
-mod dukui_speed;
 mod disc_drive;
 mod docs;
 mod doctor;
+mod dukui_speed;
 mod elf;
 mod fixture;
 mod frames;
@@ -664,6 +664,8 @@ The boot tests are:
                 [--summary <file>] [--debug | --release]
        ./ob bench --dukui [--gate [--main <file>] | --bless [--why <text>] | --runs <n> | --frames]
                 [--summary <file>] [--debug | --release] [<row>...]
+       ./ob bench --dukui --timed [--summary <file>] [--debug | --release] [<row>...]
+       ./ob bench --dukui --since <tag> [--summary <file>]
        ./ob bench --affected <commit>
 
 Boots Radix in QEMU on 2 CPUs with selftest=bench, where user programs time
@@ -715,7 +717,12 @@ and take minutes.
                       --why <text> to raise one. --runs <n> boots n times
                       and says how far each count spreads. --frames lists
                       every frame of the steps, with when each part of it
-                      was done (out/bench/dukui-frames.txt)
+                      was done (out/bench/dukui-frames.txt). --timed
+                      measures by the clock instead, under KVM on 4 CPUs, at
+                      1920 by 1080 and at 3840 by 2160 at scale 2
+                      (out/bench/dukui-timed.md), with no gate. --since <tag>
+                      measures nothing and says how each budget moved since
+                      that release, and why
   --from <file>       Measure nothing: report a real machine's numbers, from
                       the dukovo-bench.txt of the disk check's run.sh
   --affected <commit> Measure nothing: print bench=true if the changes since

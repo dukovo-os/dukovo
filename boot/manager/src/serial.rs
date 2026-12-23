@@ -305,6 +305,15 @@ impl<'fw> Ports<'fw> {
         &self.answered
     }
 
+    /// Writes `line` to the log each port keeps, those `ConOut` writes to
+    /// among them, outside any frame of the menu.
+    pub fn log(&mut self, line: &str) {
+        for port in self.ports.iter_mut().filter(|port| !port.dead) {
+            port.send(line.as_bytes());
+            port.send(b"\r\n");
+        }
+    }
+
     /// Draws the menu on the mirrored ports too, as the graphical menu
     /// must: it writes nothing to `ConOut`.
     pub fn draw_on_mirrored(&mut self) {

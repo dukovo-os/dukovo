@@ -6,8 +6,9 @@
 //!
 //! ```text
 //! dukui-speed list
-//! dukui-speed desktop [timed | frames] [ROW..]
-//! dukui-speed run [timed | frames] [ROW..]
+//! dukui-speed desktop [scale=N] [for=SECONDS] [timed | frames] [ROW..]
+//! dukui-speed run [for=SECONDS] [timed | frames] [ROW..]
+//! dukui-speed copy
 //! ```
 //!
 //! `run` measures the rows named, or every row there is, inside a desktop
@@ -31,15 +32,22 @@
 //! - `dukui-speed` and `windowd`, built with test input;
 //! - `shipped`: the apps as they ship;
 //! - `measured`: the apps of the measuring build (the feature `measure`).
+//!
+//! With `scale=N` the desktop's screens draw at that scale. With
+//! `for=SECONDS` the rows are played round after round until that time is
+//! up, and the last round is held to the second (`soak.rs`). `copy` says
+//! how fast one CPU copies memory (`copy.rs`).
 
 #![forbid(unsafe_code)]
 
+mod copy;
 mod cost;
 mod desktop;
 mod frames;
 mod machine;
 mod report;
 mod rows;
+mod soak;
 mod stage;
 
 use std::process::ExitCode;
@@ -48,7 +56,7 @@ use report::Report;
 use rows::{Row, Way};
 use stage::Stage;
 
-const USAGE: &str = "usage: dukui-speed list | (desktop | run) [timed | frames] [ROW..]";
+const USAGE: &str = "usage: dukui-speed list | copy | (desktop [scale=N] | run) [for=SECONDS] [timed | frames] [ROW..]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -60,11 +68,23 @@ fn main() -> ExitCode {
             }
             Ok(true)
         }
-        ["desktop", ref rest @ ..] => asked(rest).and_then(|_| {
+        ["copy"] => {
+            println!("{}", copy::measure());
+            Ok(true)
+        }
+        ["desktop", ref rest @ ..] => desktop::scale(rest).and_then(|(scale, rest)| {
+            // A mistake is told before the desktop takes the screen.
+            asked(soak::span(rest)?.1)?;
             let inside: Vec<&str> = ["run"].into_iter().chain(rest.iter().copied()).collect();
-            desktop::run(&inside).map(|status| status.success())
+            desktop::run(&inside, scale).map(|status| status.success())
         }),
-        ["run", ref rest @ ..] => asked(rest).and_then(|(way, rows)| run(way, &rows)),
+        ["run", ref rest @ ..] => soak::span(rest).and_then(|(span, rest)| {
+            let (way, rows) = asked(rest)?;
+            match span {
+                Some(span) => soak::run(&mut stage(way)?, way, &rows, span),
+                None => run(way, &rows),
+            }
+        }),
         _ => Err(USAGE.to_owned()),
     };
     match passed {
@@ -98,23 +118,38 @@ fn asked(words: &[&str]) -> Result<(Way, Vec<&'static Row>), String> {
 
 /// Measures `rows` one after another. Returns whether all could be.
 fn run(way: Way, rows: &[&Row]) -> Result<bool, String> {
+    let (_, passed) = play(&mut stage(way)?, way, rows);
+    println!("SPEED-DONE {} rows", rows.len());
+    Ok(passed)
+}
+
+/// The stage for rows measured the way `way`, with the apps of that build.
+fn stage(way: Way) -> Result<Stage, String> {
     let itself = std::env::current_exe().map_err(|why| format!("this program's path: {why}"))?;
     let folder = itself.parent().ok_or("this program is in no folder")?;
     let tells = way != Way::Counted;
     let apps = folder.join(if tells { "measured" } else { "shipped" });
-    let mut stage = Stage::new(&apps, tells)?;
+    Stage::new(&apps, tells)
+}
+
+/// Plays `rows` once and prints their lines. Returns the lines, and whether
+/// all could be measured.
+fn play(stage: &mut Stage, way: Way, rows: &[&Row]) -> (Vec<String>, bool) {
+    let mut lines = Vec::new();
     let mut passed = true;
     for row in rows {
-        match row.play(&mut stage, way) {
-            Ok(report) => report.lines().iter().for_each(|line| println!("{line}")),
+        match row.play(stage, way) {
+            Ok(report) => {
+                report.lines().iter().for_each(|line| println!("{line}"));
+                lines.extend_from_slice(report.lines());
+            }
             Err(why) => {
                 println!("{}", Report::failed(row.name, &why));
                 passed = false;
             }
         }
     }
-    println!("SPEED-DONE {} rows", rows.len());
-    Ok(passed)
+    (lines, passed)
 }
 
 #[cfg(test)]
