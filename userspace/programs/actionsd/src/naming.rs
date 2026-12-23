@@ -1,0 +1,306 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! Who a client is (ADR 1045), from the kernel's report of who connected,
+//! made as it connected (ADR 1097), and what the system's services say of
+//! the processes in it.
+//!
+//! **A process is trusted for who started it, never for the file it
+//! runs.** Whoever makes a process keeps every right to it, also after it
+//! ran another program: it can write that program's memory and choose its
+//! arguments. So a client has a name that lasts only where no program of
+//! the person's stands between it and the system: it is the first process
+//! of an app that authd started, or the shell of a terminal that authd
+//! started, in which the person typed the line. Every other client is one
+//! process, whatever it runs, and is known by the app or the terminal it
+//! came from, its owner.
+//!
+//! The report begins with the program `actions`, which is the only one the
+//! service takes a connection from. Its parent is the client. No program
+//! is passed over: `env` and `nice` become what they run, and a shell that
+//! runs a script is what the client is.
+//!
+//! [`name`] is a function of what it is given and nothing else, so each
+//! way to be taken for someone else is a report in its tests. What it does
+//! not know yet of a process it says ([`Unnamed::Ask`]), and is called
+//! again with the answer.
+
+use std::collections::BTreeMap;
+use std::fmt;
+
+use consent::{App, Client, Over};
+use sysapi::lineage::{FileId, Lineage, LoginKind, Process};
+
+use crate::who::{AppKey, Identity, Named, Owner};
+
+#[cfg(test)]
+mod tests;
+
+/// The longest name of a plug-in, in characters. A longer one is cut,
+/// since an app gives it.
+const PLUGIN_NAME_MAX: usize = 64;
+
+/// What the service knows when a client connects.
+#[derive(Clone, Copy, Debug)]
+pub struct Facts<'a> {
+    /// The file of `actions` in the sealed image.
+    pub actions: FileId,
+    /// The file of `nukesh` in the sealed image.
+    pub shell: FileId,
+    /// The account the service answers for.
+    pub account: u32,
+    /// The account's name.
+    pub account_name: &'a str,
+    /// The login session its desktop serves, 0 when nobody could say.
+    pub session: u64,
+    /// The terminals the system started in that session, in the order it
+    /// did.
+    pub terminals: &'a [u64],
+    /// The system's terminal, as cards name it.
+    pub terminal: &'a App,
+    /// What bundled(8) said of the processes asked about so far.
+    pub runs: &'a BTreeMap<u64, Known>,
+    /// Whether the connection said it is for a plug-in, and its name.
+    pub plugin: Option<&'a str>,
+    /// Whether nukesh and the terminal vouched that the person typed the
+    /// line whose process is the first of the report
+    /// ([`crate::typed`]).
+    pub typed: bool,
+    /// Whether the connection is for the person's own requests
+    /// (`manage`).
+    pub manage: bool,
+}
+
+/// What bundled said of a process.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Known {
+    /// It is the first process of this app's sandbox.
+    App(Run),
+    /// It is no app that authd started.
+    NoApp,
+}
+
+/// An app that runs, as bundled and its signed manifest say.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Run {
+    /// The app.
+    pub app: AppKey,
+    /// Its name.
+    pub name: String,
+    /// Whether the system launched it, with the arguments its manifest
+    /// gives and none of a program's.
+    pub launched: bool,
+    /// The programs of the version that runs which its manifest declares
+    /// clients (`actions.client`).
+    pub clients: Vec<FileId>,
+}
+
+/// Why a client has no name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Unnamed {
+    /// Not yet: bundled is to say first what it knows of this process.
+    Ask(u64),
+    /// Never: the client is refused.
+    Refused(Refused),
+}
+
+/// Why a client is refused before it says anything.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refused {
+    /// It is another program than `actions`.
+    NotActions,
+    /// It runs as another account.
+    OtherAccount,
+    /// Nothing the system started answers for it.
+    NoOwner,
+    /// It is in an app that bundled does not know, as it started after the
+    /// app did.
+    AppUnknown,
+}
+
+impl fmt::Display for Refused {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Refused::NotActions => "Connect through the command `actions mcp`.",
+            Refused::OtherAccount => "This desktop is another account's.",
+            Refused::NoOwner => {
+                "actionsd cannot tell who this client is. Run it from an app or a terminal window, \
+                 and outside tmux."
+            }
+            Refused::AppUnknown => "Start the app again.",
+        })
+    }
+}
+
+/// Names the client whose connection the kernel reported as `lineage`.
+///
+/// # Errors
+///
+/// [`Unnamed`]: what has to be asked first, or why it is refused.
+pub fn name(lineage: &Lineage, facts: &Facts<'_>) -> Result<Named, Unnamed> {
+    let refused = |why| Err(Unnamed::Refused(why));
+    let Some((command, above)) = lineage.processes.split_first() else {
+        return refused(Refused::NotActions);
+    };
+    if command.file != Some(facts.actions) {
+        return refused(Refused::NotActions);
+    }
+    let Some(client) = above.first() else { return refused(Refused::NoOwner) };
+    if command.user != facts.account || client.user != facts.account {
+        return refused(Refused::OtherAccount);
+    }
+    if facts.session == 0 || client.login != facts.session || command.login != facts.session {
+        return Ok(remote(client, facts));
+    }
+    match owner(above, facts)? {
+        Some(Above::App { run, first }) => Ok(in_app(command, client, run, first, facts)),
+        Some(Above::Terminal { window }) => Ok(in_terminal(command, client, above, window, facts)),
+        None if ends_in_a_runner(above, facts.account) => refused(Refused::AppUnknown),
+        None => refused(Refused::NoOwner),
+    }
+}
+
+/// The nearest of a client and what is above it that the system started.
+enum Above<'a> {
+    /// An app, whose first process may be the client.
+    App { run: &'a Run, first: bool },
+    /// A terminal, the one of this number in the session, from 1.
+    Terminal { window: u32 },
+}
+
+fn owner<'a>(above: &[Process], facts: &Facts<'a>) -> Result<Option<Above<'a>>, Unnamed> {
+    for (at, process) in above.iter().enumerate() {
+        if let Some(place) = facts.terminals.iter().position(|one| *one == process.number) {
+            let window = u32::try_from(place + 1).unwrap_or(u32::MAX);
+            return Ok(Some(Above::Terminal { window }));
+        }
+        match facts.runs.get(&process.number) {
+            Some(Known::App(run)) => return Ok(Some(Above::App { run, first: at == 0 })),
+            Some(Known::NoApp) => {}
+            None => return Err(Unnamed::Ask(process.number)),
+        }
+    }
+    Ok(None)
+}
+
+/// Whether the last process of the account's is an app's runner, which
+/// authd starts. It chooses between two refusals, so the path a program
+/// was run by, which the program that ran it chose, is good enough.
+fn ends_in_a_runner(above: &[Process], account: u32) -> bool {
+    let last = above.iter().take_while(|process| process.user == account).last();
+    last.is_some_and(|runner| runner.path == "/system/commands/bundle")
+}
+
+/// A client in the sandbox of `run`'s app, which is its `first` process or
+/// one that came from it.
+fn in_app(command: &Process, client: &Process, run: &Run, first: bool, facts: &Facts<'_>) -> Named {
+    let app = App { id: run.app.id.clone(), name: run.name.clone() };
+    let owner = Owner::App(run.app.clone());
+    let named =
+        |identity, shown| Named { identity, owner, local: true, shown, name: run.name.clone() };
+    let declared = run.launched && client.file.is_some_and(|file| run.clients.contains(&file));
+    if !first || !declared {
+        return Named {
+            name: clients_of(&run.name),
+            ..named(process(client), program(client, app, false))
+        };
+    }
+    let Some(plugin) = facts.plugin else {
+        return named(Identity::App(run.app.clone()), Client::App { app });
+    };
+    let plugin: String = plugin.chars().take(PLUGIN_NAME_MAX).collect();
+    // The app starts one `actions` for each plug-in, and tells them apart
+    // by nothing else that the kernel sees.
+    let identity =
+        Identity::Plugin { app: run.app.clone(), name: plugin.clone(), process: command.number };
+    Named {
+        name: format!("{plugin} in {}", run.name),
+        ..named(identity, Client::Plugin { app, name: plugin })
+    }
+}
+
+/// A client in the terminal that is the session's `window`th.
+fn in_terminal(
+    command: &Process,
+    client: &Process,
+    above: &[Process],
+    window: u32,
+    facts: &Facts<'_>,
+) -> Named {
+    let terminal = facts.terminal.clone();
+    // The terminal chose what its shell runs, and the shell has run one
+    // program since: nothing the person ran had a hand in it.
+    let own_shell = client.file == Some(facts.shell)
+        && client.programs == 1
+        && above.get(1).is_some_and(|parent| facts.terminals.contains(&parent.number));
+    // The window that shows the actions log runs `actions` itself, with no
+    // shell and no line to vouch for. Only for the person's own requests:
+    // a connection that speaks MCP from there is no line of theirs.
+    let own_command =
+        facts.manage && facts.terminals.contains(&client.number) && command.programs == 1;
+    if own_shell && facts.typed || own_command {
+        return Named {
+            identity: Identity::Typed { shell: client.number },
+            owner: Owner::Terminal,
+            local: true,
+            name: format!("What you type in {} window {window}", terminal.name),
+            shown: Client::Typed { terminal, window },
+        };
+    }
+    Named {
+        identity: process(client),
+        owner: Owner::Terminal,
+        local: true,
+        name: clients_of(&terminal.name),
+        shown: program(client, terminal, true),
+    }
+}
+
+/// A client outside the login session the desktop serves.
+fn remote(client: &Process, facts: &Facts<'_>) -> Named {
+    let over = match client.login_kind {
+        Some(LoginKind::Ssh) => Over::Ssh,
+        Some(LoginKind::Web) => Over::Web,
+        Some(LoginKind::Console) => Over::Console,
+        Some(LoginKind::Job) => Over::Job,
+        _ => Over::Other,
+    };
+    let user = facts.account_name.to_owned();
+    let how = match over {
+        Over::Ssh => "over SSH",
+        Over::Web => "in the web console",
+        Over::Console => "at a console",
+        Over::Job => "in a job",
+        Over::Other => "outside this desktop",
+    };
+    Named {
+        identity: process(client),
+        owner: Owner::Remote,
+        local: false,
+        name: format!("A client {how}"),
+        shown: Client::Remote {
+            user,
+            over,
+            from: String::new(),
+            path: path_of(client),
+            command: String::new(),
+        },
+    }
+}
+
+fn process(client: &Process) -> Identity {
+    Identity::Process { process: client.number }
+}
+
+fn program(client: &Process, owner: App, terminal: bool) -> Client {
+    Client::Program { owner, terminal, path: path_of(client), command: String::new() }
+}
+
+/// What other cards call a client that is one process of `owner`'s.
+fn clients_of(owner: &str) -> String {
+    format!("{owner}'s client")
+}
+
+fn path_of(client: &Process) -> String {
+    client.path.to_string_lossy().into_owned()
+}

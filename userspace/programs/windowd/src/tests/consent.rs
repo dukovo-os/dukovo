@@ -8,14 +8,14 @@
 use std::os::unix::net::UnixStream;
 
 use ::consent::{App, Asks, Card, Change, Client, Line, Offer, Piece, Rule as Managers};
-use display::screen_link::{AiRule, Says};
+use display::screen_link::{AiRule, Behind, Says};
 use input::abi::{
     BTN_LEFT, KEY_A, KEY_ENTER, KEY_ESC, KEY_LEFTALT, KEY_LEFTCTRL, KEY_LEFTMETA, KEY_LEFTSHIFT,
     KEY_RIGHT, KEY_SPACE, KEY_TAB, KEY_UP,
 };
 use window_frame::consent::Spot;
 use window_protocols::client::{CardTold, Consent, ConsentCard, ConsentTold as Told};
-use window_protocols::consent::{Answer, CARDS_MOST, CLIENTS_MOST, How, Rule};
+use window_protocols::consent::{Answer, CARDS_MOST, CLIENTS_MOST, How, Rule, TEXT_MOST};
 use window_test::Heard;
 
 use super::desks::chord;
@@ -72,7 +72,7 @@ impl Actionsd {
         follows: bool,
         asks: Asks,
     ) -> ConsentCard {
-        let card = Card { client: assistant(), asks };
+        let card = Card { client: assistant(), name: "Assistant".into(), asks };
         let card = self.consent.card(client, follows, &card.write().unwrap()).unwrap();
         self.catches_up(world);
         card
@@ -189,6 +189,17 @@ fn only_the_actionsd_windowd_started_is_offered_the_cards() {
         let globals = world.ask(&program, |client| client.offered());
         assert_eq!(globals.iter().any(|name| name == "dukovo_consent_v1"), offered);
     }
+}
+
+#[test]
+fn actionsd_reads_the_end_of_its_connection_as_the_desktop_ends() {
+    let mut world = World::one_screen();
+    let actionsd = Actionsd::on(&mut world);
+    let reader = started(&mut world, Serves::Reader);
+    assert!(!actionsd.is_ended(&mut world));
+    world.desktop.hang_up(Serves::Actions);
+    assert!(actionsd.is_ended(&mut world));
+    assert!(world.ask(&reader, window_test::Client::caught_up).is_ok(), "it is actionsd's alone");
 }
 
 #[test]
@@ -325,7 +336,10 @@ fn an_actionsd_that_breaks_the_protocol_s_rules_is_ended() {
     let breaks: [Breaks; 5] = [
         |consent| vec![consent.card(1, false, b"{}").unwrap()],
         |consent| {
-            let card = Card { client: assistant(), asks: change("Notes") }.write().unwrap();
+            let card =
+                Card { client: assistant(), name: "Assistant".into(), asks: change("Notes") }
+                    .write()
+                    .unwrap();
             (0..=CARDS_MOST).map(|_| consent.card(1, false, &card).unwrap()).collect()
         },
         |consent| {
@@ -360,11 +374,15 @@ fn sessiond_answers_what_actionsd_asks_of_it() {
     actionsd.told(&mut world);
     actionsd.consent.start(70, "org.example.Notes", How::Shown).unwrap();
     actionsd.consent.start(71, "org.example.None", How::Quiet).unwrap();
-    actionsd.consent.ask_rule(70).unwrap();
+    actionsd.consent.ask_rule(70, "").unwrap();
     assert_eq!(actionsd.told(&mut world), []);
     let says = world.desktop.take_says();
     let app = |serial, id: &str| Says::App { serial, id: id.to_owned(), quiet: true };
-    let expected = [app(1, "org.example.Notes"), app(2, "org.example.None"), Says::AiActions(3)];
+    let expected = [
+        app(1, "org.example.Notes"),
+        app(2, "org.example.None"),
+        Says::AiActions(3, String::new()),
+    ];
     assert_eq!(says, expected);
     world.desktop.app_started(2, Err("no such app"));
     world.desktop.app_started(1, Ok(0x1_0000_0002));
@@ -379,7 +397,7 @@ fn sessiond_answers_what_actionsd_asks_of_it() {
     assert_eq!(actionsd.told(&mut world), told);
     // What waits when sessiond goes is answered then.
     actionsd.consent.start(72, "org.example.Notes", How::Quiet).unwrap();
-    actionsd.consent.ask_rule(73).unwrap();
+    actionsd.consent.ask_rule(73, "").unwrap();
     actionsd.catches_up(&mut world);
     world.desktop.sessiond_is_there(false);
     let told = [
@@ -387,6 +405,67 @@ fn sessiond_answers_what_actionsd_asks_of_it() {
         Told::Rule { serial: 73, rule: Rule::Unknown },
     ];
     assert_eq!(actionsd.told(&mut world), told);
+}
+
+#[test]
+fn a_rule_is_asked_for_a_client_by_the_name_the_managers_were_asked_about() {
+    let mut world = World::one_screen();
+    let actionsd = Actionsd::on(&mut world);
+    actionsd.told(&mut world);
+    // A name of the most bytes the protocol carries, which is no more than
+    // the link to sessiond does.
+    let name = "é".repeat(TEXT_MOST / 2);
+    actionsd.consent.ask_rule(7, &name).unwrap();
+    actionsd.catches_up(&mut world);
+    assert_eq!(world.desktop.take_says(), [Says::AiActions(1, name)]);
+    world.desktop.ai_rule(1, AiRule::Allowed);
+    assert_eq!(actionsd.told(&mut world), [Told::Rule { serial: 7, rule: Rule::Allowed }]);
+}
+
+fn who_asked(serial: u32, app: &str, client: Option<Behind>) -> Says {
+    Says::WhoAsked { serial, app: app.to_owned(), client }
+}
+
+fn who_asks(serial: u32, app: &str) -> Told {
+    Told::WhoAsks { serial, app: app.to_owned() }
+}
+
+#[test]
+fn sessiond_hears_from_actionsd_which_client_had_an_app_ask() {
+    let mut world = World::one_screen();
+    let actionsd = Actionsd::on(&mut world);
+    actionsd.told(&mut world);
+    world.desktop.who_asks(40, "org.example.disks");
+    world.desktop.who_asks(41, "org.example.python@3.13");
+    let told = [who_asks(1, "org.example.disks"), who_asks(2, "org.example.python@3.13")];
+    assert_eq!(actionsd.told(&mut world), told);
+    assert_eq!(world.desktop.take_says(), []);
+    actionsd.consent.who_asked(2, "", "", 0).unwrap();
+    actionsd.consent.who_asked(1, "Terminal's client", "Repair Disk", 7200).unwrap();
+    // A number windowd did not ask by, and one answered already.
+    actionsd.consent.who_asked(9, "claw", "Erase", 1).unwrap();
+    actionsd.consent.who_asked(1, "claw", "Erase", 1).unwrap();
+    actionsd.catches_up(&mut world);
+    let behind =
+        Behind { name: "Terminal's client".into(), command: "Repair Disk".into(), ago: 7200 };
+    let says = [who_asked(41, "python", None), who_asked(40, "disks", Some(behind))];
+    assert_eq!(world.desktop.take_says(), says);
+}
+
+#[test]
+fn with_no_actionsd_nobody_had_an_app_ask() {
+    let mut world = World::one_screen();
+    world.desktop.who_asks(40, "org.example.disks");
+    assert_eq!(world.desktop.take_says(), [who_asked(40, "disks", None)]);
+    // One that goes leaves none either, for what it was asked already.
+    let actionsd = Actionsd::on(&mut world);
+    actionsd.told(&mut world);
+    world.desktop.who_asks(41, "org.example.disks");
+    actionsd.catches_up(&mut world);
+    assert_eq!(world.desktop.take_says(), []);
+    drop(actionsd);
+    world.settle();
+    assert_eq!(world.desktop.take_says(), [who_asked(41, "disks", None)]);
 }
 
 #[test]

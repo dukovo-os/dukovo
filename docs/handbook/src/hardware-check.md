@@ -373,12 +373,35 @@ service watches the disks' own counts all the time and raises an alert
 when they rise ("Metrics and early warnings" and "Alerts" say more); the
 check is what to run when that alert comes, or to look before it does.
 
+## Sharing a hardware profile
+
+Which drivers are written next depends on which parts people's machines
+have. An administrator can tell the Dukovo developers about one machine:
+
+```sh
+hardware share
+```
+
+This shows everything that would be sent, in the pager: the parts by
+number, what was left out, what is never sent, and then the exact text.
+Nothing is sent until you press **S**. **L** leaves a part out or puts it
+back, **P** marks a device as having problems, **W** writes the text to a
+file instead, and **Q** quits. `hardware share list` shows what you sent,
+and `hardware share delete` with its ID takes it back. The web console's
+Hardware page does the same. What a profile holds, and what it never
+holds, is in "Privacy and security reporting" ([What you send when you
+share a hardware
+profile](privacy.md#what-you-send-when-you-share-a-hardware-profile)); the
+reference is hardware(8).
+
 ## When it does not work
 
 | What you see | What to do |
 | --- | --- |
 | `hardware check needs an administrator` | Run it as `elevate hardware check` |
 | `no check has run yet` from `hardware last` | Run `elevate hardware check` first |
+| `only an administrator shares this machine's hardware profile` | Ask an administrator of the machine to run `hardware share` |
+| `hardware share` says RPT-106 or RPT-107 | The reports server takes no profiles, or `report.toml` keeps them on the machine; the page of the ID says what to do |
 | A line says `skipped` and why | It is not a fault: the machine has no such part, or the part keeps no record, or a self-test was already running; the line says which |
 | Every check says `skipped` and the status is 3 | Nothing could be checked: the lines say why |
 | It says `no area named` or `no disk named` | The areas are memory, disks, cpu, sensors, battery, network, raid and screens; `--disk` takes a name from `lsblk` |

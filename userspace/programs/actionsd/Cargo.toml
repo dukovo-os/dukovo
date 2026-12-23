@@ -1,0 +1,44 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+[package]
+name = "actionsd"
+description = "The service through which AI clients and scripts use a person's apps, as far as the person lets them"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# What a client says of itself first, and what `actions` asks, which both
+# ends read from one place.
+actions = { path = "../actions" }
+consent = { path = "../consent" }
+# The signature and the list of a bundle's files, which what is read of an
+# app's folder is held to.
+dkv = { path = "../dkv" }
+dukui-actions-protocol = { path = "../dukui/dukui-actions-protocol" }
+# The names and titles of an app's Fluent messages, as DukUI reads them.
+fluent-bundle = "0.16.0"
+fluent-langneg = "0.13"
+# Accents are folded when a client names an app.
+icu_normalizer = "2"
+# The libc crate with its Radix module, which ob patches in from the
+# rust-std port (ADR 0070): poll(2)'s events.
+libc = "0.2.191"
+manifest = { path = "../manifest", features = ["bundle"] }
+mcp = { path = "../mcp" }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.140"
+# The digest a relaxed answer is kept against, the suffix of an app's tool
+# names, and the digests of its skills' files.
+sha2 = { version = "0.10.9", default-features = false }
+sysapi = { path = "../sysapi" }
+unic-langid = "0.9"
+# The connection to the desktop and its registry.
+wayland-client = "0.31.14"
+window-protocols = { path = "../window-protocols" }
+
+[lints]
+workspace = true

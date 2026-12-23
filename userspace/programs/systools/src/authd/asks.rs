@@ -200,6 +200,13 @@ impl Asks {
             .map(|ask| ask.id)
     }
 
+    /// Where the newest ask of `account` for `what` stands, if there is
+    /// one.
+    pub(super) fn last_for(&self, account: u32, what: &What) -> Option<State> {
+        let same = |ask: &&Ask| ask.account == account && same_subject(&ask.what, what);
+        self.asks.iter().filter(same).max_by_key(|ask| ask.id).map(|ask| ask.state)
+    }
+
     /// Files `what` for `account` at `now`, and gives its number: the
     /// number of the same ask when one waits, whose minutes, for more
     /// time, become these.

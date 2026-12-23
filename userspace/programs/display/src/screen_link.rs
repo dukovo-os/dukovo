@@ -280,6 +280,15 @@ pub enum Said {
         /// The rule.
         rule: AiRule,
     },
+    /// An app asks for an administrator's rights, and the secure screen
+    /// is to say which client had it ask: [`Says::WhoAsked`] with this
+    /// number answers.
+    WhoAsks {
+        /// sessiond's number for the question.
+        serial: u32,
+        /// The bundle's full ID.
+        app: String,
+    },
     /// The answer to [`Says::AiService`]. When it `comes`, two
     /// descriptors come with the line: the folder in which the service
     /// keeps what it knows of the person, and its connection to
@@ -429,6 +438,9 @@ impl Said {
             ("ai-actions", Some(serial), Some(rule)) if words.next().is_none() => {
                 Said::AiActions { serial: number_of(serial)?, rule: AiRule::of(rule)? }
             }
+            ("who-asks", Some(serial), Some(app)) if is_full_id(app) && words.next().is_none() => {
+                Said::WhoAsks { serial: number_of(serial)?, app: app.to_owned() }
+            }
             ("ai-service", Some(how), None) => {
                 Said::AiService { comes: yes_or_no(how, "comes", "none")? }
             }
@@ -493,6 +505,7 @@ impl fmt::Display for Said {
             Said::AiActions { serial, rule } => {
                 write!(f, "ai-actions {serial} {}", rule.word())
             }
+            Said::WhoAsks { serial, app } => write!(f, "who-asks {serial} {app}"),
             Said::AiService { comes } => {
                 write!(f, "ai-service {}", if *comes { "comes" } else { "none" })
             }
@@ -579,6 +592,9 @@ pub enum Says {
     /// The person pressed Ctrl+Alt+T: authd is to start a terminal in
     /// the session, in the person's own domain.
     Terminal,
+    /// The person chose Open the actions log in the status area: authd is
+    /// to start a terminal that shows it.
+    ActionsLog,
     /// authd is to start an app in the session, as itself starts a
     /// terminal: [`Said::Started`] answers (ADR 1098).
     App {
@@ -590,10 +606,21 @@ pub enum Says {
         quiet: bool,
     },
     /// What the account's managers allow AI clients is asked:
-    /// [`Said::AiActions`] with this number answers.
-    AiActions(u32),
+    /// [`Said::AiActions`] with this number answers. With a client's
+    /// name, what they allow that client; empty, every client.
+    AiActions(u32, String),
     /// The person would have a manager allow the AI client of this name.
     AskManager(String),
+    /// The answer to [`Said::WhoAsks`].
+    WhoAsked {
+        /// The question's number.
+        serial: u32,
+        /// The app's name as the window server knows it, never one the
+        /// app chose.
+        app: String,
+        /// The client that may be behind the app's request, if one may.
+        client: Option<Behind>,
+    },
     /// The window server is to start the service that answers AI clients,
     /// for a client that waits for it, and asks what the service needs of
     /// the system: [`Said::AiService`] answers.
@@ -603,6 +630,30 @@ pub enum Says {
     Brightness(Step),
     /// The person pressed the sleep key.
     Sleep,
+}
+
+/// An AI client that had an app ask for an administrator's rights, as
+/// actionsd(8) names it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Behind {
+    /// What the client is called.
+    pub name: String,
+    /// The title of the command it called in the app.
+    pub command: String,
+    /// How many seconds ago.
+    pub ago: u32,
+}
+
+/// How long ago `seconds` is, in the words the person reads.
+#[must_use]
+pub fn ago(seconds: u64) -> String {
+    let (number, unit) = match seconds {
+        0..60 => return "a moment ago".to_owned(),
+        60..3600 => (seconds / 60, "minute"),
+        3600..86_400 => (seconds / 3600, "hour"),
+        _ => (seconds / 86_400, "day"),
+    };
+    format!("{number} {unit}{} ago", if number == 1 { "" } else { "s" })
 }
 
 /// What a brightness key asks (ADR 1135).
@@ -681,6 +732,7 @@ impl Says {
             ("sign-out", "canceled") => Says::SignOutCanceled,
             ("picture", "") => Says::Picture,
             ("terminal", "") => Says::Terminal,
+            ("actions-log", "") => Says::ActionsLog,
             ("sleep", "") => Says::Sleep,
             ("ai-service", "") => Says::AiService,
             ("brightness", step) => Says::Brightness(Step::of(step)?),
@@ -692,14 +744,12 @@ impl Says {
                 let id = Some(id).filter(|id| is_id(id))?.to_owned();
                 Says::App { serial: number_of(serial)?, id, quiet }
             }
-            ("ai-actions", serial) => Says::AiActions(number_of(serial)?),
-            ("ask-manager", client) => {
-                let fits = client.len() <= WORDS_MAX && !client.contains(char::is_control);
-                if !fits || client.trim().is_empty() {
-                    return None;
-                }
-                Says::AskManager(client.to_owned())
-            }
+            ("ai-actions", rest) => match rest.split_once(' ') {
+                Some((serial, client)) => Says::AiActions(number_of(serial)?, client_name(client)?),
+                None => Says::AiActions(number_of(rest)?, String::new()),
+            },
+            ("ask-manager", client) => Says::AskManager(client_name(client)?),
+            ("who-asked", rest) => who_asked_of(rest)?,
             _ => return None,
         };
         Some(said)
@@ -739,13 +789,27 @@ impl fmt::Display for Says {
             Says::SignOutCanceled => f.write_str("sign-out canceled"),
             Says::Picture => f.write_str("picture"),
             Says::Terminal => f.write_str("terminal"),
+            Says::ActionsLog => f.write_str("actions-log"),
             Says::Sleep => f.write_str("sleep"),
             Says::AiService => f.write_str("ai-service"),
             Says::Brightness(step) => write!(f, "brightness {}", step.word()),
             Says::App { serial, id, quiet } => {
                 write!(f, "app {serial} {} {id}", if *quiet { "quiet" } else { "shown" })
             }
-            Says::AiActions(serial) => write!(f, "ai-actions {serial}"),
+            Says::AiActions(serial, client) if client.is_empty() => {
+                write!(f, "ai-actions {serial}")
+            }
+            Says::AiActions(serial, client) => {
+                write!(f, "ai-actions {serial} {}", plain(client, WORDS_MAX, ' '))
+            }
+            Says::WhoAsked { serial, app, client: None } => {
+                write!(f, "who-asked {serial} {}", unmarked(app, APP_MAX))
+            }
+            Says::WhoAsked { serial, app, client: Some(behind) } => {
+                let (app, name) = (unmarked(app, APP_MAX), unmarked(&behind.name, WORDS_MAX));
+                let (command, ago) = (unmarked(&behind.command, WORDS_MAX), behind.ago);
+                write!(f, "who-asked {serial} {app}\t{name}\t{command}\t{ago}")
+            }
             Says::AskManager(client) => {
                 write!(f, "ask-manager {}", plain(client, WORDS_MAX, ' '))
             }
@@ -767,6 +831,65 @@ fn plain(text: &str, most: usize, with: char) -> String {
         end -= 1;
     }
     text[..end].chars().map(|c| if c.is_control() { with } else { c }).collect()
+}
+
+/// A client's name: a text there is, of at most [`WORDS_MAX`] bytes, with
+/// no control character.
+fn client_name(text: &str) -> Option<String> {
+    let fits = text.len() <= WORDS_MAX && !text.contains(char::is_control);
+    (fits && !text.trim().is_empty()).then(|| text.to_owned())
+}
+
+/// Whether `letter` turns the direction text is read in, by which a name
+/// could make the words around it read as others: the marks and the
+/// embedding, override and isolate controls of Unicode's bidirectional
+/// algorithm.
+fn turns(letter: char) -> bool {
+    matches!(
+        letter,
+        '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+    )
+}
+
+/// `text` as [`Says::WhoAsked`] carries it: cut to `most` bytes, with
+/// control characters made spaces and the marks of direction left out.
+fn unmarked(text: &str, most: usize) -> String {
+    let text: String = text.chars().filter(|&letter| !turns(letter)).collect();
+    plain(&text, most, ' ')
+}
+
+/// The `who-asked` of `SERIAL APP`, or of
+/// `SERIAL APP<TAB>NAME<TAB>COMMAND<TAB>AGO`. Each text is checked here,
+/// as the secure screen lays it out and trusts no window server with
+/// that.
+fn who_asked_of(rest: &str) -> Option<Says> {
+    let (serial, texts) = rest.split_once(' ')?;
+    let text = |text: &str, most: usize| {
+        let fits = text.len() <= most && !text.contains(|c: char| c.is_control() || turns(c));
+        (fits && !text.trim().is_empty()).then(|| text.to_owned())
+    };
+    let mut fields = texts.split('\t');
+    let app = text(fields.next()?, APP_MAX)?;
+    let client = match fields.next() {
+        None => None,
+        Some(name) => {
+            let name = text(name, WORDS_MAX)?;
+            let command = text(fields.next()?, WORDS_MAX)?;
+            Some(Behind { name, command, ago: number_of(fields.next()?)? })
+        }
+    };
+    if fields.next().is_some() {
+        return None;
+    }
+    Some(Says::WhoAsked { serial: number_of(serial)?, app, client })
+}
+
+/// A bundle's full ID: an ID, perhaps with `@` and a version line.
+fn is_full_id(text: &str) -> bool {
+    match text.split_once('@') {
+        Some((id, line)) => is_id(id) && is_id(line),
+        None => is_id(text),
+    }
 }
 
 /// A bundle's ID or a version: letters, digits, `.`, `-`, `_` and `+`,
@@ -958,6 +1081,8 @@ mod tests {
             Said::Started { serial: 6, process: Err(String::new()) },
             Said::AiActions { serial: 7, rule: AiRule::Allowed },
             Said::AiActions { serial: 8, rule: AiRule::Unknown },
+            Said::WhoAsks { serial: 9, app: "org.dukovo.disks".into() },
+            Said::WhoAsks { serial: 10, app: "org.dukovo.python@3.13".into() },
             Said::AiService { comes: true },
             Said::AiService { comes: false },
         ];
@@ -1045,6 +1170,11 @@ mod tests {
             "ai-actions 4",
             "ai-actions 4 sometimes",
             "ai-actions 4 ask me",
+            "who-asks 4",
+            "who-asks x org.dukovo.disks",
+            "who-asks 4 org/disks",
+            "who-asks 4 org.dukovo.python@",
+            "who-asks 4 org.dukovo.disks more",
         ] {
             assert_eq!(Said::parse(unknown), None, "{unknown:?}");
         }
@@ -1057,8 +1187,19 @@ mod tests {
             Says::Up { terminal: true },
             Says::App { serial: 3, id: "org.dukovo.notes".into(), quiet: true },
             Says::App { serial: 4, id: "org.dukovo.notes".into(), quiet: false },
-            Says::AiActions(5),
+            Says::AiActions(5, String::new()),
+            Says::AiActions(6, "Terminal's client".into()),
             Says::AskManager("Desk Helper".into()),
+            Says::WhoAsked { serial: 7, app: "Disk Manager".into(), client: None },
+            Says::WhoAsked {
+                serial: 8,
+                app: "Disk Manager".into(),
+                client: Some(Behind {
+                    name: "Terminal's client".into(),
+                    command: "Repair Disk".into(),
+                    ago: 7200,
+                }),
+            },
             Says::AiService,
             Says::Look(look()),
             Says::Look(Look { color: None, intensity: None, ..look() }),
@@ -1075,6 +1216,7 @@ mod tests {
             Says::SignOutCanceled,
             Says::Picture,
             Says::Terminal,
+            Says::ActionsLog,
             Says::Sleep,
             Says::Brightness(Step::Up),
             Says::Brightness(Step::Down),
@@ -1178,10 +1320,61 @@ mod tests {
             "app x quiet org.dukovo.notes",
             "ai-actions",
             "ai-actions x",
+            "ai-actions 4 ",
+            "ai-actions 4  ",
             "ask-manager",
             "ask-manager  ",
+            "who-asked 4",
+            "who-asked x Disks",
+            "who-asked 4 ",
+            "who-asked 4 Disks\t",
+            "who-asked 4 Disks\tclaw",
+            "who-asked 4 Disks\tclaw\tRepair",
+            "who-asked 4 Disks\tclaw\tRepair\tsoon",
+            "who-asked 4 Disks\tclaw\tRepair\t5\tmore",
+            "who-asked 4 Disks\t \tRepair\t5",
+            "who-asked 4 Disks\tclaw\x1b\tRepair\t5",
+            "who-asked 4 Disks\tcl\u{202e}aw\tRepair\t5",
+            "who-asked 4 Disks\tclaw\tRe\u{2067}pair\t5",
+            "who-asked 4 Di\u{200f}sks",
         ] {
             assert_eq!(Says::parse(unknown), None, "{unknown:?}");
+        }
+    }
+
+    #[test]
+    fn a_name_cannot_turn_or_split_the_line_it_is_said_in() {
+        let behind = Behind { name: "cl\u{202e}aw\tx".into(), command: "x".repeat(500), ago: 5 };
+        let says =
+            Says::WhoAsked { serial: 1, app: "Di\u{200e}sks\n".into(), client: Some(behind) };
+        let line = says.line();
+        let Some(Says::WhoAsked { app, client: Some(behind), .. }) =
+            Says::parse(line.trim_end_matches('\n'))
+        else {
+            panic!("{line:?}");
+        };
+        assert_eq!((app.as_str(), behind.name.as_str()), ("Disks ", "claw x"));
+        assert_eq!(behind.command.len(), WORDS_MAX);
+        // The longest there may be is one line still.
+        let behind = Behind { name: "n".repeat(500), command: "c".repeat(500), ago: u32::MAX };
+        let (app, client) = ("a".repeat(500), Some(behind));
+        let line = Says::WhoAsked { serial: u32::MAX, app, client }.line();
+        assert!(line.len() <= LINE_MAX);
+        assert!(Says::parse(line.trim_end_matches('\n')).is_some(), "{line:?}");
+    }
+
+    #[test]
+    fn how_long_ago_is_said_in_the_largest_unit_that_is_whole() {
+        for (seconds, words) in [
+            (0, "a moment ago"),
+            (59, "a moment ago"),
+            (60, "1 minute ago"),
+            (3599, "59 minutes ago"),
+            (7200, "2 hours ago"),
+            (86_400, "1 day ago"),
+            (200_000, "2 days ago"),
+        ] {
+            assert_eq!(ago(seconds), words, "{seconds}");
         }
     }
 

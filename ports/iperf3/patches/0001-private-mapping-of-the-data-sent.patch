@@ -1,0 +1,21 @@
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+
+The data a stream sends is a private mapping of its temporary file, as it
+was up to iperf 3.19. A shared one that is written through is refused on
+Radix, whose files' pages are each process's own copy
+(docs/design/posix.md). Only sendfile, which iperf3 has no code for on
+Radix, would read the data from the file rather than the mapping.
+---
+diff --git a/src/iperf_api.c b/src/iperf_api.c
+--- a/src/iperf_api.c
++++ b/src/iperf_api.c
+@@ -5029,7 +5029,7 @@
+         i_errno = IECREATESTREAM;
+         goto err_exit_close_buffer;
+     }
+-    sp->buffer = (char *) mmap(NULL, size, PROT_READ|PROT_WRITE, MAP_SHARED, sp->buffer_fd, 0);
++    sp->buffer = (char *) mmap(NULL, size, PROT_READ|PROT_WRITE, MAP_PRIVATE, sp->buffer_fd, 0);
+     if (sp->buffer == MAP_FAILED) {
+         i_errno = IECREATESTREAM;
+         goto err_exit_close_buffer;

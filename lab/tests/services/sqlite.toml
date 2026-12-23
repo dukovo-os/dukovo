@@ -28,7 +28,7 @@ expect = "installed org.sqlite.sqlite"
 run = "sh -c 'rm -rf /users/lab/sqlite-check && mkdir -p /users/lab/sqlite-check/rust'"
 [[step]]
 run = "/applications/sqlite/bin/sqlite3 --version"
-expect = "3.54.1 20"
+expect = "3.55.0 20"
 [[step]]
 run = '''/applications/sqlite/bin/sqlite3 :memory: "SELECT group_concat(compile_options, ' ') FROM pragma_compile_options"'''
 expect = ["ENABLE_FTS5", "OMIT_LOAD_EXTENSION", "THREADSAFE=1"]

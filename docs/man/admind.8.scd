@@ -710,15 +710,17 @@ command reads it from its standard input, and it is one line of at most
 
 *GET /api/1/accounts/{name}/rules* (*accounts.rules*, area *accounts*)
 	*user rules --json NAME*: the managers, the preset, the rules of
-	installs, places and hours, and when the person may stay or sign in.
+	installs, AI clients, places and hours, and when the person may stay or sign in.
 	ACC-101, and ACC-106 when the account is not managed.
 
 *POST /api/1/accounts/{name}/rules/set* (*accounts.rules-set*, area *accounts*)
 	*user rules* with a change: say at least one of *preset*, *installs*
-	(*allowed*, *ask* or *never*), *places* (*screen*, *ssh* and *shares*,
-	with commas between them, at least one), *hours* (windows as *mon-fri
-	07:00-20:00*, with semicolons between them, up to fourteen; empty
-	means any time) and *more* (1 to 240 minutes of more time). ACC-106.
+	(*allowed*, *ask* or *never*), *ai_actions* (whether an AI client may
+	act for the person: *allowed*, *ask* or *never*), *places* (*screen*,
+	*ssh* and *shares*, with commas between them, at least one), *hours*
+	(windows as *mon-fri 07:00-20:00*, with semicolons between them, up
+	to fourteen; empty means any time) and *more* (1 to 240 minutes of
+	more time). ACC-106.
 	*changed* is always true.
 
 *GET /api/1/asks* (*accounts.asks*, area *accounts*)
@@ -951,6 +953,45 @@ the read needs the area's full scope for a token. A device's name is 1 to
 	browser off and no trial puts a key back: admind reads the devices
 	with *wireguard show --json*, as the caller's administrator, first,
 	and refuses too when that read fails or does not say.
+
+The Hardware page shares anonymous hardware profiles (ADR 0750) with six
+actions, in the area *hardware*. They run as the person, and reportd refuses
+who is not an administrator. A profile is a list of the machine's parts, so
+a draft and a profile's text are secret answers: a *POST* each, never a
+task, not in the log and not offered to an AI client, which only lists. The
+draft and the text are kept nowhere by admind. A send and a delete are
+changes, whose *changes* journal and tasks never hold the profile:
+
+*GET /api/1/hardware/profiles* (*hardware.profiles*)
+	*hardware share list --json*: whether *report.toml* lets a profile go
+	out (*enabled*), the release (*version*), the *offer* to make, and the
+	profiles *sent* and *waiting*.
+
+*POST /api/1/hardware/profiles/drafts* (*hardware.profile-draft*)
+	*hardware share draft --json*: reportd reads the machine into a draft,
+	with its *draft* ID, *sha256*, *text* and *parts*. RPT-107 when
+	*report.toml* keeps profiles here.
+
+*POST /api/1/hardware/profiles/drafts/*_draft_*/choice* (*hardware.profile-change*)
+	*hardware share change* _draft_ *--sha256* _hash_ with *--leave-out*
+	and *--problems* from *leave_out* and *problems*, lists of part
+	numbers separated by commas, which are the whole choice. It answers
+	the draft again. RPT-101 when the draft has ended, RPT-102 when the
+	hash is not of its text.
+
+*POST /api/1/hardware/profiles/drafts/*_draft_*/send* (*hardware.profile-send*)
+	*hardware share send* _draft_ *--sha256* _hash_ *--json*, with
+	*{"sha256": "..."}*: sends exactly the text the person read, or queues
+	it. The line it prints is in *output*. RPT-101 and RPT-102 as above,
+	RPT-106 when the server takes no profiles, and RPT-107.
+
+*POST /api/1/hardware/profiles/*_profile_*/text* (*hardware.profile-text*)
+	*hardware share text* _profile_: answers *{"text": "..."}*, the bytes
+	of a profile that was sent or waits, as they are.
+
+*POST /api/1/hardware/profiles/*_profile_*/delete* (*hardware.profile-delete*)
+	*hardware share delete* _profile_: takes it off the server, or out of
+	the queue. There is no undo, as its key goes with it.
 
 *Restarting the machine*. The Hardware page, and the pages that offer
 Restart now, restart or shut down the machine with *shutdown*(8), a
@@ -1785,10 +1826,12 @@ task only when its scopes let it change the area of the task's action
 
 A person's preferences are their own, not the machine's: how the console
 looks to them, the time zone it shows times in, whether pages show the
-command an action runs, and how their terminals are.
+command an action runs, whether the Hardware page asks them to share a
+hardware profile, and how their terminals are.
 
 *GET /api/1/account/preferences*
-	Answers *{"theme", "text", "motion", "zone", "commands", "terminal"}*,
+	Answers *{"theme", "text", "motion", "zone", "commands",
+	"profile-offer", "terminal"}*,
 	where *terminal* is *{"size", "scrollback", "copy-on-select",
 	"keep-days", "announce", "shortcuts"}*.
 
@@ -1805,6 +1848,10 @@ follows the device's own. *text* is the size of the text in percent: 100
 *zone* is a time zone of the machine's own database, such as
 *Europe/Berlin*, or empty (the default) for none. *commands* is *hidden*
 (the default) or *shown*: whether pages show the command an action runs.
+*profile-offer* is empty (the default), so that the Hardware page asks a
+person who is an administrator to share a hardware profile; a release
+version, such as *1.1*, so that it does not ask again until the next release;
+or *never*.
 
 The terminal's are a *[terminal]* table in the file: *size* of the text in
 pixels, 12 to 20 (14); *scrollback*, the lines the browser keeps, 1000 to

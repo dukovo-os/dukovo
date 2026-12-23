@@ -5,17 +5,17 @@
 # database of the patterns that mark each kind, and looks inside files
 # compressed with gzip, bzip2, xz and zstd.
 name = "file"
-version = "5.47"
+version = "5.48"
 summary = "file and libmagic, which tell what kind of data a file holds"
 license = "BSD-2-Clause"
 homepage = "https://www.darwinsys.com/file/"
 depends = ["mlibc", "zlib", "bzip2", "xz", "zstd"]
 
 [source]
-url = "https://astron.com/pub/file/file-5.47.tar.gz"
-sha256 = "45672fec165cb4cc1358a2d76b5d57d22876dcb97ab169427ac385cbe1d5597a"
-mirrors = ["https://archive.ubuntu.com/ubuntu/pool/main/f/file/file_5.47.orig.tar.gz"]
+url = "https://astron.com/pub/file/file-5.48.tar.gz"
+sha256 = "ed14656883b23a364b4057c05595d93252da9bc473d30106519519d0da141283"
+mirrors = ["https://distfiles.gentoo.org/distfiles/98/file-5.48.tar.gz"]
 
 [upstream]
 git = "https://github.com/file/file.git"
-tag = "FILE5_47"
+tag = "FILE5_48"

@@ -3,11 +3,12 @@
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # Builds iperf3 for Radix (ob(1), PORTS), without OpenSSL, SCTP or
-# libiperf's shared library, and installs it and its manual page.
+# libiperf's shared library, and installs it and its manual page. `:` stands
+# in for ldconfig, which make install would run on the build machine.
 set -eu
 
 cd "$PORT_BUILD"
-x86_64-radix-configure "$PORT_SRC" --disable-shared --without-openssl --without-sctp \
+LDCONFIG=: x86_64-radix-configure "$PORT_SRC" --disable-shared --without-openssl --without-sctp \
 	--disable-profiling >configure.log 2>&1 || {
 	tail -n 40 configure.log >&2
 	exit 1

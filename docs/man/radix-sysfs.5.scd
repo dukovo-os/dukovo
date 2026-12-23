@@ -227,6 +227,14 @@ _/kernel/block/_*name*_/device/model_, _serial_, _firmware_rev_
 	particular disk should find it by its serial number, since disk names
 	follow the order the controllers are found in.
 
+_/kernel/block/_*name*_/transport_
+	For a disk or a drive: how it is attached, in the words of lsblk's
+	TRAN: *sata*, *ata*, *nvme*, *usb*, *mmc* for an SD card, *virtio*,
+	and *scsi* for a disk of a hypervisor's SCSI adapter; *raid* for a
+	volume of a RAID controller. Missing for a floppy drive, a partition
+	and an unlocked volume. Linux has it only through udev; Radix has it
+	here (ADR 0750).
+
 _/kernel/block/_*name*_/queue/logical_block_size_, _physical_block_size_
 	The sizes in bytes of the device's logical blocks, the least it
 	reads or writes (*512*, or *4096* for a disk with 4 KiB sectors),
@@ -346,9 +354,16 @@ _/kernel/bus/pci/devices/_*address*_/driver_, _/kernel/bus/pci/drivers/_*name*
 	The kernel's driver that took the function, as Linux has it: a link to
 	the driver's directory, which has a link back to each function it
 	took. A driver has its crate's name, *radix-nvme* or *radix-ahci*, as
-	in _/kernel/class/net/_*name*_/card_, and a card left to a program
-	has *program*. A function no driver took, or whose driver could not
-	set it up, has no _driver_ (ADR 0668).
+	in _/kernel/class/net/_*name*_/card_, a card left to a program has
+	*program*, and a display that shows only the screen the firmware set
+	up has *simple-framebuffer*, as on Linux. A function no driver took,
+	or whose driver could not set it up, has no _driver_ (ADR 0668).
+
+_/kernel/bus/pci/devices/_*address*_/bind_error_
+	There only where a driver knows the function and could not set it up:
+	the driver, a colon, a space and why, as _radix-ahci: its registers
+	are not in memory_. The kernel's log tells of it too. Radix's own
+	(ADR 0750).
 
 _/kernel/bus/pci/devices/_*address*_/current_link_speed_, _current_link_width_, _max_link_speed_, _max_link_width_
 	The PCIe link of the function, as Linux's files: the speed of a lane
@@ -430,6 +445,12 @@ _/kernel/bus/usb/devices/_*name*_/busnum_, _devnum_, _devpath_, _speed_, _maxchi
 _/kernel/bus/usb/devices/_*name*_/power/runtime_status_
 	*active*, or *suspended* while the kernel setting *usb.unused* has
 	the device suspended as no driver runs it (*tune*(8), ADR 1184).
+
+_/kernel/bus/usb/devices/_*name*_/removable_
+	*removable*, *fixed* (soldered or built in) or *unknown*, as Linux's
+	file: what the xHCI root port the device is on says, or its hub's
+	descriptor. A device on a root port of an EHCI, OHCI or UHCI
+	controller is *unknown*. Root hubs and interfaces have no such file.
 
 _/kernel/bus/usb/devices/_*name*_/manufacturer_, _product_, _serial_
 	Its strings, read when it was set up, for those it has.

@@ -10,7 +10,7 @@
 
 import { h } from '../../dom.js';
 import {
-  hoursWords, installsWords, mayBeManaged, moreWords, namesLine, nowWords, placesWords, presetWords,
+  aiActionsWords, hoursWords, installsWords, mayBeManaged, moreWords, namesLine, nowWords, placesWords, presetWords,
 } from '../../lib/managed-model.js';
 import { unmanageCall } from './model.js';
 import { openForm } from './open.js';
@@ -39,6 +39,8 @@ function board(ctx, rules) {
   return h('dl', { class: 'rows acc-rules-board' },
     ...row('Installs', installsWords(rules.installs), ' ',
       button('Change…', open('installs'), `Change what ${name} installs`, 'rules-installs')),
+    ...row('AI clients', aiActionsWords(rules.ai_actions), ' ',
+      button('Change…', open('ai-actions'), `Change what AI clients may do for ${name}`, 'rules-ai-actions')),
     ...row('Signs in', placesWords(rules.places), ' ',
       button('Change…', open('places'), `Change where ${name} signs in`, 'rules-places')),
     ...row('Hours', hoursWords(rules.hours), ' ',

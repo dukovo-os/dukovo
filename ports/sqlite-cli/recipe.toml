@@ -10,7 +10,7 @@
 # the two-clause BSD license. The library's and the C library's code are in
 # the bundle's SBOM through its links.
 name = "sqlite-cli"
-version = "3.54.1"
+version = "3.55.0"
 summary = "the SQLite database engine's command-line shell"
 license = "blessing AND BSD-2-Clause"
 homepage = "https://sqlite.org"

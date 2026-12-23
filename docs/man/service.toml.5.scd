@@ -590,6 +590,13 @@ override:
 		*sysupdate*(8)'s, so that the health check can move a system
 		from GRUB to the boot manager (ADR 0963).
 
+	*admin.hardware-read* = *true* | *false*
+		Whether it may read the firmware's SMBIOS tables, serial numbers
+		and all, its variables, and the fan curves, with the platform
+		capability's read right alone (*radix-platform*(2), ADR 0208),
+		so that it changes none of them; *false* unless set.
+		*admin.hardware* includes it. *reportd*(8)'s file sets it.
+
 	*admin.time* = *true* | *false*
 		Whether it may set the time of day, slew it and write the
 		machine's real-time clock, with the clock capability

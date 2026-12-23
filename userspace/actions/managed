@@ -1,0 +1,5 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+# The commands of the system's apps that an administrator can set too, one
+# a line: the app's ID, a space and the command's ID. actionsd(8) tells a
+# client at once that someone else set one, where it needs no card.

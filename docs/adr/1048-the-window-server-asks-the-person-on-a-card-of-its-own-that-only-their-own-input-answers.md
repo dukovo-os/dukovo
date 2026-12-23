@@ -77,7 +77,9 @@ program, and is out of reach of the person's programs in a screen session
   card.
 - **One protocol, for one program.** *dukovo_consent_v1* is offered on the
   one connection windowd made for the actionsd it started. Nothing tells
-  windowd that a program is actionsd but having started it.
+  windowd that a program is actionsd but having started it. The same
+  connection carries to the secure screen's prompt (ADR 1123) the name of
+  the client that may be behind an app's ask for an administrator's rights.
 - **The service is the session's.** authd binds *actions-0*, the socket AI
   clients connect to, beside the desktop's own, where no program of the
   person's can replace it, and asks the kernel to keep who connects (ADR

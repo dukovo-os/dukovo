@@ -1190,7 +1190,7 @@ impl Manager {
             }
             Hold::Clients { log, .. } => {
                 if log == Some(row) {
-                    shell.consents.open_log();
+                    shell.sessions.open_log();
                 }
             }
             Hold::Menu { window, items, .. } => match items.get(row).copied().flatten() {

@@ -11,7 +11,7 @@
 
 use std::collections::VecDeque;
 
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::content::Implementation;
 use crate::prompt::Prompt;
@@ -127,6 +127,31 @@ pub trait Server {
     /// The tools, in the order the list gives them.
     fn tools(&self) -> Vec<Tool> {
         Vec::new()
+    }
+
+    /// Whether a connection takes the request of `method` at all, which it
+    /// asks before anything of it is worked out: a server that holds its
+    /// clients to a pace counts it here.
+    ///
+    /// # Errors
+    ///
+    /// What answers the request in place of its result.
+    fn admits(&self, _method: &str, _params: &Map<String, Value>) -> Result<(), Error> {
+        Ok(())
+    }
+
+    /// Whether there is a tool `name` for a call of it. A server that can
+    /// tell without building its whole list does.
+    ///
+    /// # Errors
+    ///
+    /// The one of [`Server::unknown_tool`].
+    fn find_tool(&self, name: &str) -> Result<(), Error> {
+        let tools = self.tools();
+        if tools.iter().any(|tool| tool.name == name) {
+            return Ok(());
+        }
+        Err(self.unknown_tool(name, &tools))
     }
 
     /// The error for a call of `name`, which is none of `tools`.

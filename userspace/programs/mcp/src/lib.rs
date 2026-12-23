@@ -32,7 +32,7 @@ pub mod content;
 pub mod elicit;
 mod listed;
 mod outbox;
-mod overlong;
+pub mod overlong;
 pub mod page;
 pub mod progress;
 pub mod prompt;

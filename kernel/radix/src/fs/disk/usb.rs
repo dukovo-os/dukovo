@@ -1525,7 +1525,13 @@ fn add_named(
         }
         let empty = added.watch.as_ref().map(|watch| watch.empty.clone());
         let device = empty.ok_or("it has no device")?;
-        register(Entry { name: added.name.clone(), device, place: None, ident });
+        register(Entry {
+            name: added.name.clone(),
+            device,
+            place: None,
+            transport: Some("usb"),
+            ident,
+        });
         return Ok(added);
     };
     let found = medium.found;
@@ -1545,7 +1551,13 @@ fn add_named(
             if found.write_cache { ", write cache" } else { "" },
         );
     }
-    register(Entry { name: added.name.clone(), device: device.clone(), place: None, ident });
+    register(Entry {
+        name: added.name.clone(),
+        device: device.clone(),
+        place: None,
+        transport: Some("usb"),
+        ident,
+    });
     added.medium = Some(medium);
     // A disc has no partition table, as Linux's `sr` reads none, nor a
     // floppy disk.

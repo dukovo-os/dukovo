@@ -32,7 +32,7 @@ fn remote(over: Over, from: &str) -> Client {
 /// The card, a line for each part and one for the buttons: a default
 /// button stands in brackets.
 fn written(client: Client, asks: Asks) -> Vec<String> {
-    lines(&worded(&Card { client, asks }, false))
+    lines(&worded(&Card { client, name: "Assistant".into(), asks }, false))
 }
 
 fn lines(worded: &Worded) -> Vec<String> {
@@ -146,7 +146,14 @@ fn a_rule_of_the_managers_takes_the_yes_away() {
     let asks = written(program(), Asks::Use { rule: Rule::Ask });
     assert_eq!(asks[2], "On this account, a manager allows AI clients first.");
     assert_eq!(asks[5], "Ask a manager | [Don't allow] | Don't allow, and stop asking");
-    let never = worded(&Card { client: program(), asks: Asks::Use { rule: Rule::Never } }, false);
+    let never = worded(
+        &Card {
+            client: program(),
+            name: "Assistant".into(),
+            asks: Asks::Use { rule: Rule::Never },
+        },
+        false,
+    );
     assert!(never.sheet.locked);
     assert_eq!(never.means, [Answer::Closed]);
     let never = lines(&never);
@@ -296,6 +303,10 @@ fn a_change_is_named_with_all_that_bears_on_it() {
                 was: "Tax return 2026".to_owned(),
                 ago: 172_800,
             },
+            Note::Offers {
+                app: "Mail".to_owned(),
+                added: vec!["Export".to_owned(), "Share".to_owned()],
+            },
         ],
         through: "Send Draft".to_owned(),
         question: "Send it now?".to_owned(),
@@ -314,6 +325,7 @@ fn a_change_is_named_with_all_that_bears_on_it() {
             "! Terminal's client read from Mail 2 minutes ago; this may come from there.",
             "! Terminal's client changed Accountant 1 hour ago.",
             "! Old scratch was renamed by Terminal's client 2 days ago; was: Tax return 2026",
+            "Mail now also offers: Export, Share",
             "The client called Send Draft, which asks for this.",
             "Mail asks: “Send it now?”",
             "You can't undo this.",
@@ -324,7 +336,10 @@ fn a_change_is_named_with_all_that_bears_on_it() {
     );
     let managed = Change { managed: "Your school turned this off.".to_owned(), ..forward };
     let asks = Asks::Change(managed);
-    let worded = worded(&Card { client: Client::App { app: app("Assistant") }, asks }, false);
+    let worded = worded(
+        &Card { client: Client::App { app: app("Assistant") }, name: "Assistant".into(), asks },
+        false,
+    );
     assert!(worded.sheet.locked);
     let card = lines(&worded);
     assert_eq!(
@@ -339,7 +354,7 @@ fn a_change_is_named_with_all_that_bears_on_it() {
 
 #[test]
 fn a_card_that_follows_a_yes_says_that_the_request_changed() {
-    let card = Card { client: program(), asks: Asks::Change(trash()) };
+    let card = Card { client: program(), name: "Assistant".into(), asks: Asks::Change(trash()) };
     let says = "! What was asked for changed since your answer. This is what it is now.";
     assert_eq!(lines(&worded(&card, true))[0], says);
 }
@@ -364,7 +379,7 @@ fn a_read_names_what_it_is_of_and_that_it_stays() {
             "Assistant wants to read from Editor:",
             "the text of “Plan.md”",
             "It keeps reading this as it changes.",
-            "[ ] Don't ask again for this resource from this client",
+            "[ ] Don't ask again for this query from this client",
             "Allow | [Cancel] | Don't allow, and stop asking",
         ]
     );
@@ -543,6 +558,7 @@ fn every_card() -> Vec<Card> {
         Note::ReadFrom { app: mine("Mail"), ago: 5 },
         Note::Changed { client: mine("client"), item: long("item"), ago: 5 },
         Note::Renamed { client: mine("client"), item: long("item"), was: long("was"), ago: 5 },
+        Note::Offers { app: mine("Mail"), added: vec![mine("Export"), long("Share")] },
     ];
     let change = |managed: String| {
         Asks::Change(Change {
@@ -585,7 +601,11 @@ fn every_card() -> Vec<Card> {
         Asks::Remotes,
     ];
     let every = clients.iter().flat_map(|client| {
-        asks.iter().map(|asks| Card { client: client.clone(), asks: asks.clone() })
+        asks.iter().map(|asks| Card {
+            client: client.clone(),
+            name: "Assistant".into(),
+            asks: asks.clone(),
+        })
     });
     every.collect()
 }

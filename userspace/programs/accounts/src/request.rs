@@ -35,7 +35,8 @@
 //! install-check\01002\0first\0org.example.meander\0RWQf6...\0Meander\01.4.0\0Example Games\0network\0
 //! asks\0
 //! asks\0password\0secret\0
-//! ai-actions\01002\0
+//! ai-actions\01002\0\0
+//! ai-actions\01002\0python3 export.py\0
 //! ask-ai-actions\01002\0python3 export.py\0
 //! answer\07\0yes\0ask\0\0
 //! elevate\0command\0ask\0\0linux\0/users/alice\0\0LANG=C.UTF-8\0--\0dmesg\0-w\0
@@ -77,6 +78,7 @@
 //! screen-new-password\09f86d081...\0new secret\0
 //! screen-ready\0412\0
 //! screen-terminal\0412\0
+//! screen-terminal\0412\0log\0
 //! screen-unlock\0412\0secret\0
 //! end-screen-session\0412\0asked\0
 //! screen-events\0
@@ -865,10 +867,15 @@ pub enum Request {
     },
     /// The `ai-actions` rule of the account numbered `number` (ADR 1110),
     /// `allowed` when it is not managed: root's and the system's own
-    /// accounts' to ask.
+    /// accounts' to ask. With a client's name, what holds for that client:
+    /// `allowed` too where the rule is to ask and the last ask for it was
+    /// answered yes.
     AiActions {
         /// The person's number.
         number: u32,
+        /// The client's name, as [`Request::AskAiActions`] has it, or
+        /// empty for the rule itself.
+        client: String,
     },
     /// Files an ask for a manager's yes to the AI client `client` acting for
     /// the person numbered `number` (ADR 1111): a system account's or root's
@@ -929,10 +936,14 @@ pub enum Request {
     },
     /// The person in screen session `number` pressed Ctrl+Alt+T: authd
     /// starts a terminal in it, as their own program in their own
-    /// domain, as it starts their first (sessiond's to ask).
+    /// domain, as it starts their first (sessiond's to ask). With `log`
+    /// its first program is `actions log --wait` in place of the shell:
+    /// the person chose Open the actions log.
     ScreenTerminal {
         /// The session.
         number: u64,
+        /// Whether it shows the actions log.
+        log: bool,
     },
     /// The desktop of screen session `number` starts the app `id` in it,
     /// as it starts a terminal: with no program of the person's between
@@ -1901,6 +1912,12 @@ fn password_fields(password: &Option<Vec<u8>>, ask: bool) -> [&[u8]; 2] {
     }
 }
 
+/// Whether `name` is an AI client's as a manager reads it: a text there
+/// is, of at most [`INSTALL_FIELD_MAX`] bytes, with no control character.
+fn is_client_name(name: &str) -> bool {
+    !name.is_empty() && name.len() <= INSTALL_FIELD_MAX && !name.chars().any(char::is_control)
+}
+
 /// The optional password in `kind` and `password`, and whether the
 /// console may ask for one, as [`password_fields`] made them.
 fn password_of(kind: &[u8], password: &[u8]) -> Option<(Option<Vec<u8>>, bool)> {
@@ -2288,9 +2305,9 @@ impl Request {
                 }
                 fields
             }
-            Request::AiActions { number: person } => {
+            Request::AiActions { number: person, client } => {
                 number = person.to_string();
-                vec![b"ai-actions", number.as_bytes()]
+                vec![b"ai-actions", number.as_bytes(), client.as_bytes()]
             }
             Request::AskAiActions { number: person, client } => {
                 number = person.to_string();
@@ -2317,9 +2334,11 @@ impl Request {
                 fields.extend(terminal.then_some(&b"terminal"[..]));
                 fields
             }
-            Request::ScreenTerminal { number: session } => {
+            Request::ScreenTerminal { number: session, log } => {
                 number = session.to_string();
-                vec![b"screen-terminal", number.as_bytes()]
+                let mut fields: Vec<&[u8]> = vec![b"screen-terminal", number.as_bytes()];
+                fields.extend(log.then_some(&b"log"[..]));
+                fields
             }
             Request::ScreenAiService { number: session } => {
                 number = session.to_string();
@@ -2827,16 +2846,18 @@ impl Request {
                 let (password, ask) = password_of(kind, password).ok_or_else(malformed)?;
                 Ok(Request::Asks { password, ask })
             }
-            [b"ai-actions", number] => {
-                Ok(Request::AiActions { number: text(number)?.parse().map_err(|_| malformed())? })
+            [b"ai-actions", number, client] => {
+                let number = text(number)?.parse().map_err(|_| malformed())?;
+                let client = text(client)?;
+                if !client.is_empty() && !is_client_name(&client) {
+                    return Err(malformed());
+                }
+                Ok(Request::AiActions { number, client })
             }
             [b"ask-ai-actions", number, client] => {
                 let number = text(number)?.parse().map_err(|_| malformed())?;
                 let client = text(client)?;
-                let shown = !client.is_empty()
-                    && client.len() <= INSTALL_FIELD_MAX
-                    && !client.chars().any(char::is_control);
-                if !shown {
+                if !is_client_name(&client) {
                     return Err(malformed());
                 }
                 Ok(Request::AskAiActions { number, client })
@@ -2865,6 +2886,11 @@ impl Request {
             }),
             [b"screen-terminal", number] => Ok(Request::ScreenTerminal {
                 number: text(number)?.parse().map_err(|_| malformed())?,
+                log: false,
+            }),
+            [b"screen-terminal", number, b"log"] => Ok(Request::ScreenTerminal {
+                number: text(number)?.parse().map_err(|_| malformed())?,
+                log: true,
             }),
             [b"screen-ai-service", number] => Ok(Request::ScreenAiService {
                 number: text(number)?.parse().map_err(|_| malformed())?,
@@ -3242,7 +3268,9 @@ impl std::fmt::Debug for Request {
             Request::Asks { password, ask } => {
                 write!(f, "Asks {{ password: {}, ask: {ask} }}", password.is_some())
             }
-            Request::AiActions { number } => write!(f, "AiActions {{ number: {number} }}"),
+            Request::AiActions { number, client } => {
+                write!(f, "AiActions {{ number: {number}, client: {client:?} }}")
+            }
             Request::AskAiActions { number, client } => {
                 write!(f, "AskAiActions {{ number: {number}, client: {client:?} }}")
             }
@@ -3264,8 +3292,8 @@ impl std::fmt::Debug for Request {
             Request::ScreenReady { number, terminal } => {
                 write!(f, "ScreenReady {{ number: {number}, terminal: {terminal} }}")
             }
-            Request::ScreenTerminal { number } => {
-                write!(f, "ScreenTerminal {{ number: {number} }}")
+            Request::ScreenTerminal { number, log } => {
+                write!(f, "ScreenTerminal {{ number: {number}, log: {log} }}")
             }
             Request::ScreenAiService { number } => {
                 write!(f, "ScreenAiService {{ number: {number} }}")
@@ -3441,6 +3469,10 @@ pub enum Prompt {
         /// The same of the app it was started in: its ancestor just
         /// below the session's first program.
         app: String,
+        /// The full ID of the app in whose run the asker is, or empty:
+        /// by it the window server names the app, and the AI client that
+        /// may be behind the ask.
+        bundle: String,
         /// The command line, one line of at most [`PROMPT_SHOWN_MAX`]
         /// characters; empty for an unlock.
         shown: String,
@@ -3492,9 +3524,11 @@ impl Prompt {
                 let (terminal, name, question) = (word(terminal), word(name), question.word());
                 format!("choose {id} {terminal} {name} {question} {}\n", line(text))
             }
-            Prompt::ScreenAsk { id, session, name, asker, app, shown } => {
+            Prompt::ScreenAsk { id, session, name, asker, app, bundle, shown } => {
                 let (name, asker, app, shown) = (word(name), word(asker), word(app), line(shown));
-                format!("screen-ask {id} {session} {name} {asker} {app} {shown}\n")
+                let is_one = manifest::bundle::check_full_id(bundle).is_ok();
+                let bundle = if is_one { bundle.as_str() } else { "-" };
+                format!("screen-ask {id} {session} {name} {asker} {app} {bundle} {shown}\n")
             }
             Prompt::ScreenChoose { id, session, name, question, text } => {
                 let (name, question, text) = (word(name), question.word(), line(text));
@@ -3527,14 +3561,21 @@ impl Prompt {
                 Some(Prompt::Choose { id, terminal, name, question, text })
             }
             "screen-ask" => {
-                let mut fields = rest.splitn(6, ' ');
+                let mut fields = rest.splitn(7, ' ');
                 let id = fields.next()?.parse().ok()?;
                 let session = fields.next()?.parse().ok()?;
                 let name = fields.next().filter(|n| !n.is_empty())?.to_string();
                 let asker = fields.next().filter(|a| !a.is_empty())?.to_string();
                 let app = fields.next().filter(|a| !a.is_empty())?.to_string();
+                let bundle = match fields.next()? {
+                    "-" => String::new(),
+                    id => {
+                        manifest::bundle::check_full_id(id).ok()?;
+                        id.to_string()
+                    }
+                };
                 let shown = fields.next()?.to_string();
-                Some(Prompt::ScreenAsk { id, session, name, asker, app, shown })
+                Some(Prompt::ScreenAsk { id, session, name, asker, app, bundle, shown })
             }
             "screen-choose" => {
                 let mut fields = rest.splitn(5, ' ');

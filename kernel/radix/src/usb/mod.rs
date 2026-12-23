@@ -45,6 +45,7 @@ use radix_sync::{Once, SpinLock};
 use radix_usbhc::intel;
 
 use crate::Arch;
+use crate::fs::disk;
 use crate::ioports::IoWindow;
 use crate::sched::{self, Options, Policy, ThreadRef};
 
@@ -84,6 +85,14 @@ impl Kind {
             radix_usbhc::ohci::PCI_CLASS => Some(Kind::Ohci),
             radix_usbhc::uhci::PCI_CLASS => Some(Kind::Uhci),
             _ => None,
+        }
+    }
+
+    /// Its driver's name, its crate's.
+    fn driver(self) -> &'static str {
+        match self {
+            Kind::Xhci => "radix-xhci",
+            Kind::Ehci | Kind::Ohci | Kind::Uhci => "radix-usbhc",
         }
     }
 
@@ -239,11 +248,23 @@ pub fn found(function: &Function) {
     if function.class().0 != USB_CLASS.0 || function.class().1 != USB_CLASS.1 {
         return;
     }
-    let mut found = FOUND.lock();
-    match found.iter_mut().find(|f| f.is_none()) {
-        Some(free) => *free = Some(function.clone()),
-        None => warn!("USB: too many controllers; the one at {} is left alone", function.address()),
+    if let Some(free) = FOUND.lock().iter_mut().find(|f| f.is_none()) {
+        *free = Some(function.clone());
+        return;
     }
+    if let Some(kind) = Kind::of(function) {
+        leave(function, kind, &TOO_MANY);
+    }
+}
+
+/// Why a controller past the most the kernel drives is left alone.
+const TOO_MANY: &str = "too many USB controllers";
+
+/// Leaves the controller `function`, of `kind`, alone, and says why.
+fn leave(function: &Function, kind: Kind, why: &dyn core::fmt::Display) {
+    let (name, address) = (kind.name(), function.address());
+    warn!("USB: the {name} controller at {address} is left alone: {why}");
+    disk::set_failure(address, kind.driver(), why);
 }
 
 /// Once the PCI scan is done: moves the Intel chipset's USB 2.0 ports to
@@ -295,7 +316,7 @@ fn bind(function: &Function, kind: Kind) {
     }
     let index = COUNT.load(Ordering::Relaxed);
     if index >= MAX_CONTROLLERS {
-        warn!("USB: too many controllers; the one at {} is left alone", function.address());
+        leave(function, kind, &TOO_MANY);
         return;
     }
     let bar = match kind {
@@ -310,7 +331,7 @@ fn bind(function: &Function, kind: Kind) {
                 .ok()
                 .and_then(|size| <Arch as Devices>::map_device(address, size))
             else {
-                warn!("USB: the {name} controller at {} could not be mapped", function.address());
+                leave(function, kind, &"its registers could not be mapped");
                 return;
             };
             Window::Memory(regs)
@@ -319,7 +340,7 @@ fn bind(function: &Function, kind: Kind) {
             Window::Ports(IoWindow::new(port as u16, size.min(0x100) as u16))
         }
         _ => {
-            warn!("USB: the {name} controller at {} has no registers", function.address());
+            leave(function, kind, &"it has no registers");
             return;
         }
     };
@@ -349,10 +370,7 @@ fn bind(function: &Function, kind: Kind) {
             let _ = THREADS[index].set(thread.clone());
             sched::release(&thread);
         }
-        Err(err) => warn!(
-            "USB: could not start the thread for the controller at {}: {err}",
-            function.address()
-        ),
+        Err(err) => leave(function, kind, &err),
     }
 }
 

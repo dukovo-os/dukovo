@@ -48,8 +48,9 @@ one line of JSON, and the web console's Hardware page shows it under
 [Input devices](web-console.md#input-devices).
 
 A device that is plugged in and is not in the list has no driver
-yet. `hardware devices` shows it with **No driver**, and the web
-console's **Report it** sends its vendor and device numbers.
+yet. `hardware devices` shows it with **no driver**, and the web
+console with **No driver yet**. The console's **Report it** sends its vendor
+and device numbers.
 
 ## Who reads what you type
 

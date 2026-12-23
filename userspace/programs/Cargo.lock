@@ -18,6 +18,7 @@ dependencies = [
  "argon2 0.5.3",
  "base64ct",
  "hmac 0.13.0",
+ "manifest",
  "md-5",
  "md4",
 ]
@@ -28,6 +29,40 @@ version = "1.0.0-alpha.1"
 dependencies = [
  "libc",
  "sysapi",
+]
+
+[[package]]
+name = "actions"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "libc",
+ "mcp",
+ "serde",
+ "serde_json",
+ "sysapi",
+]
+
+[[package]]
+name = "actionsd"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "actions",
+ "consent",
+ "dkv",
+ "dukui-actions-protocol",
+ "fluent-bundle 0.16.0",
+ "fluent-langneg",
+ "icu_normalizer",
+ "libc",
+ "manifest",
+ "mcp",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "sysapi",
+ "unic-langid",
+ "wayland-client",
+ "window-protocols",
 ]
 
 [[package]]
@@ -1747,6 +1782,16 @@ dependencies = [
  "toml 0.9.12+spec-1.1.0",
  "unic-langid",
  "window-protocols",
+]
+
+[[package]]
+name = "dukui-actions-protocol"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "consent",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
 ]
 
 [[package]]
@@ -7857,9 +7902,12 @@ dependencies = [
  "consent",
  "display",
  "display-pattern",
+ "dukui-actions-protocol",
  "libc",
+ "manifest",
  "reading",
  "screen-colors",
+ "serde_json",
  "sysapi",
  "wayland-client",
  "wayland-protocols",

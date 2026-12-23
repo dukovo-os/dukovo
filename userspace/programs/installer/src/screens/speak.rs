@@ -128,7 +128,8 @@ impl Heard {
                 self.intro.extend(app.progress.secure_boot.clone().map(|outcome| match outcome {
                     Ok(text) | Err(text) => text,
                 }));
-                self.intro.extend([app.say("done-saved"), app.say("done-remove")]);
+                self.intro
+                    .extend(["done-saved", "done-remove", "done-share"].map(|id| app.say(id)));
             }
             Some(Err(why)) => self.intro.extend([
                 why.clone(),

@@ -61,6 +61,7 @@ use crate::devices::{self, Devices};
 use crate::keeper;
 use crate::keys::Chord;
 use crate::link::Card;
+use crate::log;
 use crate::look::Places;
 use crate::notices::{Notice, Notices};
 use crate::pointer::Pointers;
@@ -481,11 +482,13 @@ impl Session {
         let needs =
             if comes { (screen.link.take_fd(), screen.link.take_fd()) } else { (None, None) };
         let needs = needs.0.zip(needs.1).map(|(store, apps)| [store, apps]);
-        let Some(connection) = service.answered(needs) else { return };
+        let Some(connection) = service.answered(needs, &self.desktop.languages()) else {
+            return;
+        };
         let taken = Who::connected(&connection, process::euid(), None)
             .and_then(|who| self.desktop.take_in_started(connection, who, Serves::Actions));
         if let Err(error) = taken {
-            eprintln!("desktop: the service for AI clients was not taken in: {error}");
+            log::say(&format!("the service for AI clients was not taken in: {error}"));
         }
     }
 
@@ -728,6 +731,7 @@ impl Session {
                         .app_started(serial, process.as_ref().copied().map_err(|why| &**why));
                 }
                 Said::AiActions { serial, rule } => self.desktop.ai_rule(serial, rule),
+                Said::WhoAsks { serial, app } => self.desktop.who_asks(serial, &app),
                 Said::AiService { comes } => self.start_service(comes),
                 // The layer says when the front is here.
                 Said::Front | Said::ConsoleDone => {}
@@ -890,9 +894,7 @@ impl Session {
     /// between.
     pub fn end(&mut self, ended: Option<Ended>) {
         self.reading.end();
-        if let Some(service) = &mut self.service {
-            service.end();
-        }
+        self.desktop.hang_up(Serves::Actions);
         self.desktop.write_places();
         for said in self.desktop.said() {
             eprintln!("desktop: {said}");
@@ -900,6 +902,10 @@ impl Session {
         if ended != Some(Ended::ToStartAgain) {
             // In the back there is nothing to give back.
             let _ = self.desktop.holder().give_back();
+        }
+        // Last, as it may take a moment.
+        if let Some(service) = &mut self.service {
+            service.end();
         }
     }
 }

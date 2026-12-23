@@ -36,8 +36,7 @@ test('an administrator sees each card, and a read for each thing the page says',
   const world = await openHardware(context);
   assert.equal(world.view.headed.title, 'Hardware');
   assert.equal(world.view.headed.commands, true);
-  assert.equal(world.view.headed.buttons.length, 1);
-  assert.equal(world.view.headed.buttons[0].textContent, 'Check the hardware');
+  assert.deepEqual(world.view.headed.buttons.map((one) => one.textContent), ['Check the hardware', 'Share hardware profile']);
   for (const id of ['machine', 'check', 'memory', 'power']) assert.ok(world.card(id), id);
   assert.deepEqual(world.calls.slice(0, 7).sort(), ['/api/1/console/about', '/api/1/hardware', '/api/1/hardware/check', '/api/1/hardware/history', '/api/1/storage', '/api/1/storage/raid', '/api/1/tasks']);
   assert.ok(world.calls.includes('/api/1/hardware/inventory'), 'an unlocked administrator reads the modules at once');
@@ -604,8 +603,8 @@ test('Temperatures and fans is a table of the processor, the disks and the zones
 test('the cards come in the order of the phone, with the temperatures, the devices, the screens, the input devices, the power use, the sleep and the restart across both columns', async (context) => {
   const world = await openHardware(context);
   const cards = world.view.main.querySelector('.hw').children.filter((one) => one.tag === 'section');
-  assert.deepEqual(cards.map((one) => one.id), ['machine', 'check', 'errors', 'temps', 'supplies', 'disks', 'memory', 'devices', 'screens', 'inputs', 'use', 'sleep', 'power']);
-  assert.deepEqual(cards.filter((one) => one.classes.has('hw-wide')).map((one) => one.id), ['temps', 'devices', 'screens', 'inputs', 'use', 'sleep', 'power']);
+  assert.deepEqual(cards.map((one) => one.id), ['share', 'machine', 'check', 'errors', 'temps', 'supplies', 'disks', 'memory', 'devices', 'profiles', 'screens', 'inputs', 'use', 'sleep', 'power']);
+  assert.deepEqual(cards.filter((one) => one.classes.has('hw-wide')).map((one) => one.id), ['share', 'temps', 'devices', 'profiles', 'screens', 'inputs', 'use', 'sleep', 'power']);
 });
 
 test('the choice of Fahrenheit changes every temperature at once, is kept, and is the unit the page opens with next time', async (context) => {
@@ -830,12 +829,12 @@ test('the devices are not read until the card is asked, and then come in a table
     ['USB · 1', ['FTDI FT232R serial adapter0403:6001ftdi_sioWorkingUSB 1-2']],
     ['Display · 1', ['Intel HD Graphics 5308086:1912efifbWorkingPCI 0000:00:02.0']],
     ['Other · 2', [
-      'Intel Management Engine interface8086:a13anoneNo driverPCI 0000:00:16.0',
+      'Intel Management Engine interface8086:a13anoneNo driver yetTell the developersPCI 0000:00:16.0',
       'Unknown device1234:5678Not told—PCI 0000:04:00.0',
     ]],
     ['Hidden devices', [
       'Intel PCI bridge8086:a110pcieportWorkingPCI 0000:00:1c.0',
-      'Intel host bridge8086:1910noneWorkingPCI 0000:00:00.0',
+      'Intel host bridge8086:1910none—PCI 0000:00:00.0',
     ]],
   ]);
   const hidden = world.card('devices').querySelector('details');
@@ -849,7 +848,7 @@ test('a device with no cable has a warning state, and one no driver took is not 
   await world.press(world.card('devices'), 'Show the devices');
   const states = world.card('devices').querySelectorAll('.st');
   assert.ok(states.find((one) => one.textContent === 'No cable').classes.has('warn'));
-  assert.ok(states.find((one) => one.textContent === 'No driver').classes.has('off'));
+  assert.ok(states.find((one) => one.textContent === 'No driver yet').classes.has('off'));
   assert.ok(states.find((one) => one.textContent === 'Working').classes.has('ok'));
   assert.equal(states.filter((one) => one.textContent === 'Not told').length, 0, '"Not told" is the driver\'s, which the system could not tell');
   assert.equal(world.card('devices').querySelectorAll('td').filter((cell) => cell.textContent === 'Not told').length, 1);
@@ -919,7 +918,7 @@ test('a machine with no BMC has no BMC card, and asks for none of its reads', as
 test('a server has a BMC card after the temperatures, with the BMC, its address, what is not well, the rest to open and the last ten entries', async (context) => {
   const world = await openHardware(context, { world: server() });
   const cards = world.view.main.querySelector('.hw').children.filter((one) => one.tag === 'section').map((one) => one.id);
-  assert.deepEqual(cards, ['machine', 'check', 'errors', 'temps', 'bmc', 'supplies', 'disks', 'memory', 'devices', 'screens', 'inputs', 'use', 'sleep', 'power']);
+  assert.deepEqual(cards, ['share', 'machine', 'check', 'errors', 'temps', 'bmc', 'supplies', 'disks', 'memory', 'devices', 'profiles', 'screens', 'inputs', 'use', 'sleep', 'power']);
   const card = world.card('bmc');
   assert.match(text(card), /Maker\s*Dell/);
   assert.match(text(card), /LAN address\s*10\.1\.2\.3/);

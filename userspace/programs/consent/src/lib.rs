@@ -52,6 +52,9 @@ pub const PARTS_MOST: usize = 64;
 pub struct Card {
     /// Who the client is.
     pub client: Client,
+    /// What a manager is asked about when the person asks them to let the
+    /// client in: its name and what tells it from another of that name.
+    pub name: String,
     /// What it asks for.
     pub asks: Asks,
 }
@@ -274,6 +277,14 @@ pub enum Note {
         /// How long ago, in seconds.
         ago: u64,
     },
+    /// An update added actions to the app since the person was last told
+    /// what it offers.
+    Offers {
+        /// The app's name.
+        app: String,
+        /// The actions' titles.
+        added: Vec<String>,
+    },
 }
 
 /// Something an app is to do.
@@ -493,6 +504,13 @@ fn below(lines: &[Line], notes: &[Note]) -> Result<(), Fault> {
                 fits("an item's name", item, VALUE_MOST)?;
                 fits("an item's name", was, VALUE_MOST)?;
             }
+            Note::Offers { app, added } => {
+                needed("an app's name", app, NAME_MOST)?;
+                counted("new actions", added, true, PARTS_MOST)?;
+                for title in added {
+                    needed("a new action", title, NAME_MOST)?;
+                }
+            }
         }
     }
     Ok(())
@@ -580,6 +598,7 @@ impl Card {
 
     fn check(&self) -> Result<(), Fault> {
         self.client.check()?;
+        needed("the client's name", &self.name, NAME_MOST)?;
         self.asks.check()
     }
 }

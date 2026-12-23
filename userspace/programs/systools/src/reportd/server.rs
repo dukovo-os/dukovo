@@ -9,19 +9,25 @@
 //! | `POST /v1/reports`, the text | `Content-Type`, `Report-Key-Hash`, `Report-Box: security` for the security box | 201 `{"number": N, "status": "received"}` |
 //! | `GET /v1/reports/N` | `Report-Key` | 200 `{"number", "status", "duplicate_of", "fixed_in", "reason"}` |
 //! | `DELETE /v1/reports/N` | `Report-Key` | 204 |
+//! | `POST /v1/profiles`, a hardware profile (ADR 0750) | `Content-Type`, `Profile-Key-Hash` | 201 `{"id": "<32 hex>", "counted_from": "YYYY-MM-DD"}` |
+//! | `DELETE /v1/profiles/<id>` | `Profile-Key` | 204 |
 //!
-//! Each report has a key of its own, 32 random bytes made when it is
-//! queued: the server keeps only its SHA-256, and only the key's holder
-//! may ask after the report or delete it. Nothing else is sent: no
-//! cookie, no account, no address of the machine but the one the
-//! connection comes from, which the server does not keep.
+//! Each report and each profile has a key of its own, 32 random bytes made
+//! when it is queued: the server keeps only its SHA-256, and only the
+//! key's holder may ask after the report, or delete it or the profile.
+//! Nothing else is sent: no cookie, no account, no address of the machine
+//! but the one the connection comes from, which the server does not keep.
+//! Each request has a connection of its own whose TLS session is not taken
+//! up again, as a session taken up again would tell the server that two
+//! requests came from one machine.
 
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, ToSocketAddrs};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rustls::ClientConfig;
+use rustls::client::Resumption;
 use serde::Deserialize;
 
 use super::settings::Settings;
@@ -30,13 +36,20 @@ use crate::tls;
 /// How long a connection, or each read and write, may take.
 const TIMEOUT: Duration = Duration::from_secs(20);
 /// The most of an answer read: a status is a few hundred bytes.
-const ANSWER_MAX: u64 = 64 * 1024;
+const ANSWER_MAX: usize = 64 * 1024;
+/// How long a whole answer may take.
+const ANSWER_TIME: Duration = Duration::from_secs(60);
+/// The server's words for a profile it does not have.
+const NO_PROFILE: &str = "no such profile";
 
 /// Why the server was not reached, or what it said instead.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Failure {
-    /// The network or the server did not answer: worth trying again.
+    /// There was no connection: worth trying again.
     Unreachable(String),
+    /// The request went out, and no whole answer came: worth trying again,
+    /// and the server may have done what was asked.
+    Unanswered(String),
     /// The server answered with a status this did not ask for, and its
     /// words: a 5xx is worth trying again, a 4xx is not.
     Refused(u16, String),
@@ -46,8 +59,17 @@ impl Failure {
     /// Whether trying again later may work.
     pub fn passing(&self) -> bool {
         match self {
-            Failure::Unreachable(_) => true,
+            Failure::Unreachable(_) | Failure::Unanswered(_) => true,
             Failure::Refused(status, _) => *status >= 500 || *status == 429,
+        }
+    }
+
+    /// Whether the server may have done what was asked all the same.
+    pub fn may_be_done(&self) -> bool {
+        match self {
+            Failure::Unreachable(_) => false,
+            Failure::Unanswered(_) => true,
+            Failure::Refused(status, _) => *status < 300 || *status >= 500,
         }
     }
 }
@@ -55,7 +77,7 @@ impl Failure {
 impl std::fmt::Display for Failure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Failure::Unreachable(why) => f.write_str(why),
+            Failure::Unreachable(why) | Failure::Unanswered(why) => f.write_str(why),
             Failure::Refused(status, words) if words.is_empty() => {
                 write!(f, "the server answered {status}")
             }
@@ -75,6 +97,33 @@ pub struct Standing {
     pub reason: Option<String>,
 }
 
+/// What the server answers for a profile it took.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Taken {
+    /// Its ID, 32 lowercase hex digits.
+    pub id: String,
+    /// The first day whose totals can have it, `2026-12-02`.
+    pub counted_from: String,
+}
+
+impl Taken {
+    /// Whether it is of the form the server gives: the ID names a file and
+    /// a path here, and a person is shown both.
+    fn is_whole(&self) -> bool {
+        let day = self.counted_from.as_bytes();
+        let digits = day.iter().enumerate().all(|(at, b)| match at {
+            4 | 7 => *b == b'-',
+            _ => b.is_ascii_digit(),
+        });
+        is_profile_id(&self.id) && day.len() == 10 && digits
+    }
+}
+
+/// Whether `id` is of a profile's form, 32 lowercase hex digits.
+pub fn is_profile_id(id: &str) -> bool {
+    id.len() == 32 && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
 /// A connection's settings for the server report.toml names.
 pub struct Server {
     host: String,
@@ -89,7 +138,8 @@ impl Server {
         let url = tuf::Url::parse(&settings.server).ok();
         let host = url.as_ref().map_or_else(String::new, |url| url.host().to_string());
         let port = url.as_ref().and_then(tuf::Url::port).unwrap_or(443);
-        let config = tls::verified(tls::roots(&settings.ca, "reportd"), &[b"http/1.1"]);
+        let mut config = tls::verified(tls::roots(&settings.ca, "reportd"), &[b"http/1.1"]);
+        Arc::make_mut(&mut config).resumption = Resumption::disabled();
         Server { host, port, config, version: env!("CARGO_PKG_VERSION").into() }
     }
 
@@ -147,6 +197,42 @@ impl Server {
         }
     }
 
+    /// Sends a hardware profile's exact `bytes` with the hash of its key:
+    /// the ID the server gives it, and the first day it counts. Sent again
+    /// with the same key, it is the same profile.
+    ///
+    /// # Errors
+    ///
+    /// [`Failure`], and whether trying again may work.
+    pub fn send_profile(&self, bytes: &[u8], key_hash: &str) -> Result<Taken, Failure> {
+        let headers = [("Content-Type", "application/json"), ("Profile-Key-Hash", key_hash)];
+        let (status, body) = self.exchange("POST", "/v1/profiles", &headers, bytes)?;
+        if status != 201 {
+            return Err(Failure::Refused(status, words(&body)));
+        }
+        serde_json::from_slice::<Taken>(&body)
+            .ok()
+            .filter(Taken::is_whole)
+            .ok_or_else(|| Failure::Refused(status, "an answer that is not a profile's".into()))
+    }
+
+    /// Deletes the hardware profile `id` from the server, with its `key`.
+    ///
+    /// # Errors
+    ///
+    /// [`Failure`]; a profile the server says it does not have is deleted
+    /// already. A 404 in other words is a server that knows no profiles, as
+    /// one put back to an older release, and may have it still.
+    pub fn delete_profile(&self, id: &str, key: &str) -> Result<(), Failure> {
+        let path = format!("/v1/profiles/{id}");
+        let (status, body) = self.exchange("DELETE", &path, &[("Profile-Key", key)], &[])?;
+        match (status, words(&body)) {
+            (200 | 204 | 410, _) => Ok(()),
+            (404, said) if said == NO_PROFILE => Ok(()),
+            (_, said) => Err(Failure::Refused(status, said)),
+        }
+    }
+
     /// Sends one request and reads its whole answer: its status and body.
     fn exchange(
         &self,
@@ -155,21 +241,16 @@ impl Server {
         headers: &[(&str, &str)],
         body: &[u8],
     ) -> Result<(u16, Vec<u8>), Failure> {
-        let unreachable = |err: io::Error| Failure::Unreachable(crate::util::strip_os_error(&err));
-        let mut stream = self.connect().map_err(unreachable)?;
+        let unanswered = |err: io::Error| Failure::Unanswered(crate::util::strip_os_error(&err));
+        let mut stream = self
+            .connect()
+            .map_err(|err| Failure::Unreachable(crate::util::strip_os_error(&err)))?;
         let request = request(method, path, &self.authority(), &self.version, headers, body.len());
-        stream.write_all(request.as_bytes()).map_err(unreachable)?;
-        stream.write_all(body).map_err(unreachable)?;
-        stream.flush().map_err(unreachable)?;
-        let mut answer = Vec::new();
-        // A server that closes without TLS's close_notify still sent all of
-        // a Content-Length answer, which `parse` checks.
-        match Read::by_ref(&mut stream).take(ANSWER_MAX).read_to_end(&mut answer) {
-            Ok(_) => {}
-            Err(err) if err.kind() == io::ErrorKind::UnexpectedEof && !answer.is_empty() => {}
-            Err(err) => return Err(unreachable(err)),
-        }
-        parse(&answer).ok_or_else(|| Failure::Unreachable("the server's answer is cut off".into()))
+        stream.write_all(request.as_bytes()).map_err(unanswered)?;
+        stream.write_all(body).map_err(unanswered)?;
+        stream.flush().map_err(unanswered)?;
+        let answer = read_answer(&mut stream, ANSWER_TIME).map_err(unanswered)?;
+        parse(&answer).ok_or_else(|| Failure::Unanswered("the server's answer is cut off".into()))
     }
 
     /// The Host header: the host, and the port when it is not 443.
@@ -196,6 +277,30 @@ impl Server {
         }
         Err(last)
     }
+}
+
+/// Everything `stream` sends until it ends, up to [`ANSWER_MAX`] bytes, in
+/// `time` and one read more: a server that sends a byte now and then holds
+/// up nothing for longer.
+fn read_answer(stream: &mut impl Read, time: Duration) -> io::Result<Vec<u8>> {
+    let until = Instant::now() + time;
+    let mut answer = Vec::new();
+    let mut part = [0; 4096];
+    while answer.len() < ANSWER_MAX {
+        match stream.read(&mut part) {
+            Ok(0) => break,
+            Ok(count) => answer.extend_from_slice(&part[..count]),
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
+            // A server that closes without TLS's close_notify still sent
+            // all of a Content-Length answer, which `parse` checks.
+            Err(err) if err.kind() == io::ErrorKind::UnexpectedEof && !answer.is_empty() => break,
+            Err(err) => return Err(err),
+        }
+        if Instant::now() >= until {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "the server answers too slowly"));
+        }
+    }
+    Ok(answer)
 }
 
 /// A request's head.
@@ -332,7 +437,64 @@ mod tests {
         assert!(Failure::Unreachable("connection refused".into()).passing());
         assert!(Failure::Refused(503, String::new()).passing());
         assert!(!Failure::Refused(413, "too long".into()).passing());
+        // A request that went out may have been done, whatever came back.
+        assert!(!Failure::Unreachable("connection refused".into()).may_be_done());
+        for failure in [
+            Failure::Unanswered("the server's answer is cut off".into()),
+            Failure::Refused(201, "an answer that is not a profile's".into()),
+            Failure::Refused(502, String::new()),
+        ] {
+            assert!(failure.may_be_done(), "{failure}");
+        }
+        assert!(!Failure::Refused(422, "devices: more than 256".into()).may_be_done());
         assert_eq!(words(br#"{"error": "the report is too long"}"#), "the report is too long");
+    }
+
+    #[test]
+    fn a_profiles_answer_is_taken_only_in_its_form() {
+        let whole =
+            |id: &str, day: &str| Taken { id: id.into(), counted_from: day.into() }.is_whole();
+        let id = "4f3a9c0e4f3a9c0e4f3a9c0e4f3a9c0e";
+        assert!(whole(id, "2026-12-02"));
+        for (id, day) in [
+            ("../../../../system/state/reports", "2026-12-02"),
+            ("4F3A9C0E4F3A9C0E4F3A9C0E4F3A9C0E", "2026-12-02"),
+            (&id[..31], "2026-12-02"),
+            (id, "2 December"),
+            (id, "2026-12-021"),
+            (id, "2026/12/02"),
+        ] {
+            assert!(!whole(id, day), "{id} {day}");
+        }
+    }
+
+    /// What a server sends, a byte at a time.
+    struct Drip(&'static [u8]);
+
+    impl Read for Drip {
+        fn read(&mut self, part: &mut [u8]) -> io::Result<usize> {
+            let Some((first, rest)) = self.0.split_first() else {
+                return Err(io::ErrorKind::UnexpectedEof.into());
+            };
+            (part[0], self.0) = (*first, rest);
+            Ok(1)
+        }
+    }
+
+    #[test]
+    fn an_answer_that_drips_ends_with_its_time() {
+        let whole = read_answer(&mut Drip(b"HTTP/1.1 204"), ANSWER_TIME).unwrap();
+        assert_eq!(whole, b"HTTP/1.1 204");
+        let late = read_answer(&mut Drip(b"HTTP/1.1 204"), Duration::ZERO).unwrap_err();
+        assert_eq!(late.kind(), io::ErrorKind::TimedOut);
+        let most = read_answer(&mut io::repeat(b'a'), ANSWER_TIME).unwrap();
+        assert!((ANSWER_MAX..ANSWER_MAX + 4096).contains(&most.len()), "{}", most.len());
+    }
+
+    #[test]
+    fn no_request_takes_up_an_earlier_ones_session() {
+        let server = Server::new(&Settings::default());
+        assert!(format!("{:?}", server.config.resumption).contains("NoClientSessionStorage"));
     }
 
     #[test]

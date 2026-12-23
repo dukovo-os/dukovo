@@ -527,15 +527,17 @@ closes the connection, but for a session (below):
 	answer is *ok* and its process number. Refused for a session that
 	is ready already. Only *sessiond* may ask.
 
-*screen-terminal* _N_
+*screen-terminal* _N_ [*log*]
 	Starts _/system/commands/terminal_ (*terminal*(1)) in session _N_,
 	for Ctrl+Alt+T in the session's desktop, as the session's first
 	program starts: as the person, in their own domain, joined to login
 	session _N_, with the same environment and on _/devices/null_. The
 	window server does not start it: what it starts runs in the screen
-	domain. The answer is *ok* and the new process's number, and the
-	start is in the audit log. Refused for a session that is not ready
-	or is ending. Only *sessiond* may ask.
+	domain. With *log*, for *Open the actions log* in the desktop's
+	status area, the terminal runs _/system/commands/actions_ with the
+	arguments *log --wait* in place of the shell. The answer is *ok* and the new
+	process's number, and the start is in the audit log. Refused for a
+	session that is not ready or is ending. Only *sessiond* may ask.
 
 *screen-app* _N_ _id_ *shown*|*quiet*
 	Starts the app _id_ in session _N_, for the session's window
@@ -1732,6 +1734,20 @@ elevate goes away first, authd writes *done* _number_, and consoled
 takes the prompt off. While no program asks *prompts*, and when it
 goes away, *ask* is answered as *none* is.
 
+On the connection of *sessiond*(8), which asks *prompts* for the screen
+sessions (ADR 1123), a password is asked with
+
+```
+screen-ask 14 412 alice elevate ? org.dukovo.disks /system/commands/disk repair
+```
+
+the prompt's number, the screen session, whose password it is, the file
+name of the program that asks, that of the app it was started in (*?* for
+none), the full ID of the app in whose run it is (*-* for none) and the
+command line. authd knows that app from its own note of the runner
+nearest above the program within the session, never from a name or an
+environment.
+
 A *choose* request is passed on the same way,
 
 ```
@@ -1769,11 +1785,14 @@ too, has one refusal for each request, the same on every account.
 	password as above; the _password_ field is empty but after
 	*password*.
 
-*ai-actions* _number_
+*ai-actions* _number_ _client_
 	The *ai-actions* rule of the person _number_: *ok allowed*, *ok ask*
 	or *ok never*. A person with managers and no such rule has *ask*; one
-	with no managers, and a number of no account, has *allowed*. Root and
-	the system's own accounts may ask.
+	with no managers, and a number of no account, has *allowed*. With the
+	name of an AI client in _client_, which is empty otherwise, the answer
+	where the rule is *ask* is *ok allowed* if the last ask of that
+	person for that client was answered yes. Nothing else about their
+	asks is told. Root and the system's own accounts may ask.
 
 *ask-time* _minutes_
 	Asks the managers of the account that asks for more time (ADR 1111).

@@ -32,6 +32,9 @@ static NEXT: AtomicU8 = AtomicU8::new(4);
 /// are: what its interrupt reads.
 static FUNCTION_LINES: [AtomicUsize; LINES] = [const { AtomicUsize::new(0) }; LINES];
 
+/// The driver's name, its crate's.
+const DRIVER: &str = "radix-uart";
+
 /// The most ports a function has: QEMU's `pci-serial-4x`.
 const MOST_PORTS: usize = 4;
 
@@ -52,14 +55,24 @@ pub fn identify(function: &Function) -> Option<radix_uart::Kind> {
 #[inline(never)]
 pub fn bind(function: &Function, kind: radix_uart::Kind) {
     let address = function.address();
+    match try_bind(function, kind) {
+        Ok(()) => crate::fs::disk::set_driver(address, DRIVER),
+        Err(why) => {
+            crate::fs::disk::set_failure(address, DRIVER, &why);
+            warn!("Serial: the {} at {address} is not used: {why}", kind.name());
+        }
+    }
+}
+
+/// [`bind`], or why the board is not used.
+fn try_bind(function: &Function, kind: radix_uart::Kind) -> Result<(), &'static str> {
+    let address = function.address();
     let name = kind.name();
     let Some(Bar::Io { port, size }) = function.bar(0) else {
-        warn!("Serial: the {name} at {address} has no I/O ports in BAR 0; it is not used");
-        return;
+        return Err("it has no I/O ports in BAR 0");
     };
     let Ok(base) = u16::try_from(port) else {
-        warn!("Serial: the {name} at {address} has its ports past the end of I/O space");
-        return;
+        return Err("its ports are past the end of I/O space");
     };
     let legacy = ABOUT.lock_irq().iter().flatten().find(|about| about.base == base).copied();
     if let Some(about) = legacy {
@@ -68,7 +81,7 @@ pub fn bind(function: &Function, kind: radix_uart::Kind) {
              /devices/{} already",
             about.name()
         );
-        return;
+        return Ok(());
     }
     let window = IoWindow::new(base, u16::try_from(size).unwrap_or(u16::MAX));
     function.set_command(function.command() | command::IO);
@@ -102,10 +115,8 @@ pub fn bind(function: &Function, kind: radix_uart::Kind) {
         count += 1;
     }
     if count == 0 {
-        warn!("Serial: the {name} at {address} does not answer at I/O port {base:#x}");
-        return;
+        return Err("it does not answer at its I/O ports");
     }
-    crate::fs::disk::set_driver(address, "radix-uart");
     let lines = &lines[..count];
     take_interrupt(function, lines);
     if THREAD.get().is_some() {
@@ -116,6 +127,7 @@ pub fn bind(function: &Function, kind: radix_uart::Kind) {
             }
         }
     }
+    Ok(())
 }
 
 /// Gives `function`'s ports, `lines`, its MSI, if it has it. Their

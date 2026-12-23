@@ -1,0 +1,33 @@
+SPDX-FileCopyrightText: 2001-present Python Software Foundation
+SPDX-License-Identifier: Python-2.0
+
+Commit 712ab1d4abefde5a925d517a31453e1054cf325c of CPython's 3.12
+branch, which fixes CVE-2026-115559. IMAP4.starttls() keeps the
+responses it read before TLS, so lines that someone on the network adds
+to the plain connection count as the server's on the protected one. The
+patch drops them. The 3.12 line reads through a file object that
+starttls() makes anew, so it has no read buffer of its own to empty,
+which the other lines do. 3.12.16 does not hold the fix.
+
+From: Jelle Zijlstra <jelle.zijlstra@gmail.com>
+Date: Wed, 9 Dec 2026 06:04:14 -0800
+Subject: [3.12] gh-160369: Discard cached responses after IMAP STARTTLS
+ (GH-160370) (#161758)
+---
+ Lib/imaplib.py | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/Lib/imaplib.py b/Lib/imaplib.py
+index e337fe6..569b7ef 100644
+--- a/Lib/imaplib.py
++++ b/Lib/imaplib.py
+@@ -828,6 +828,9 @@ class IMAP4:
+             ssl_context = ssl._create_stdlib_context()
+         typ, dat = self._simple_command(name)
+         if typ == 'OK':
++            # Discard received state before TLS was established
++            # since data could have been injected by a MITM.
++            self.untagged_responses = {}
+             self.sock = ssl_context.wrap_socket(self.sock,
+                                                 server_hostname=self.host)
+             self.file = self.sock.makefile('rb')

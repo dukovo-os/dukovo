@@ -178,6 +178,31 @@ that name of the asker's lines, their own before everyone's, and the
 add-ons' path; a link to one that went goes then. Removing a line
 with *--purge* removes its add-ons with its data.
 
+# APPS THAT OFFER ACTIONS
+
+The service that answers AI clients on a person's desktop speaks to bundled
+on a connection that *authd*(8) opens for the account, on which it asks
+which app a process is (*run-of*) and for a connection to an app that runs
+(*reach*). Asked *apps*, bundled answers with a line for each bundle the
+account can run, the person's own of an ID before everyone's, then the
+line *end*. Those whose manifest has no _actions_ (*manifest.json*(5)) are
+listed too, since a client can be a program in one:
+
+```
+app\tID\tVERSION\tKEY\tdukovo|other\tFOLDER
+```
+
+The fields are tab-separated. _KEY_ is the key that signed the version
+installed, and _FOLDER_ its folder. *dukovo* says that the ID is bound to
+the catalog _dukovo_, and that the catalog of that name still starts from
+the root the system came with; the manifest has no say in it. A stopped
+version is not listed.
+
+When a bundle of the account's, or of everyone's, is installed, updated,
+rolled back, stopped or removed, or a catalog is added, the connection gets a
+line *changed*, between two answers and never inside one, and the service
+asks *apps* again. A connection that does not read is closed.
+
 # GRANTS
 
 bundled keeps what each person said of each bundle's permissions, the

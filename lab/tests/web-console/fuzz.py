@@ -148,6 +148,7 @@ SET_UP = {
     "move.plan", "move.stage", "move.cancel",
     "hardware.memtest", "hardware.memtest-cancel", "hardware.identify", "power.sleep",
     "reports.send", "reports.retry", "reports.delete",
+    "hardware.profile-send", "hardware.profile-delete",
 }
 # apps.install installs an app from the catalogs, and its example names an app that no catalog of this
 # machine lists, so each example would end as a task that failed (APP-101): the browser test web-console/add-app

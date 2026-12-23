@@ -779,6 +779,11 @@ impl Protocol {
 pub struct PortStatus(pub u32);
 
 impl PortStatus {
+    /// Whether the device on it can be removed (DR clear).
+    pub fn removable(self) -> bool {
+        self.0 & portsc::NOT_REMOVABLE == 0
+    }
+
     /// Whether something is connected.
     pub fn connected(self) -> bool {
         self.0 & portsc::CONNECTED != 0

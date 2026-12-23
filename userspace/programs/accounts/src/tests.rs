@@ -1121,7 +1121,7 @@ fn a_helper_s_typing_is_kept_a_line_for_each_however_it_ends() {
     // The line feed after a carriage return ends nothing more.
     assert_eq!(lines.take(b"\ncd /tmp\r\n"), [b"cd /tmp".to_vec()]);
     // An empty line is one too: Enter alone.
-    assert_eq!(lines.take(b"\r"), [Vec::new()]);
+    assert_eq!(lines.take(b"\r"), [Vec::<u8>::new()]);
     assert_eq!(lines.take(b"vi notes\n\x1b[A"), [b"vi notes".to_vec()]);
     assert_eq!(lines.rest(), b"\x1b[A");
     assert_eq!(lines.end(), Some(b"\x1b[A".to_vec()));
@@ -1306,31 +1306,52 @@ fn prompt_lines() {
         name: "ana".into(),
         asker: "elevate".into(),
         app: "terminal".into(),
+        bundle: String::new(),
         shown: "/system/commands/user add bob".into(),
     };
     assert_eq!(
         screen.encode(),
-        "screen-ask 10 412 ana elevate terminal /system/commands/user add bob\n"
+        "screen-ask 10 412 ana elevate terminal - /system/commands/user add bob\n"
     );
     assert_eq!(Prompt::decode(&screen.encode()), Some(screen));
+    // An app's, by its full ID, which is checked as the line is read.
+    let of_an_app = Prompt::ScreenAsk {
+        id: 10,
+        session: 412,
+        name: "ana".into(),
+        asker: "elevate".into(),
+        app: String::new(),
+        bundle: "org.dukovo.disks".into(),
+        shown: "x".into(),
+    };
+    let line = "screen-ask 10 412 ana elevate ? org.dukovo.disks x\n";
+    assert_eq!(of_an_app.encode(), line);
+    let Some(Prompt::ScreenAsk { bundle, .. }) = Prompt::decode(line) else { panic!("{line}") };
+    assert_eq!(bundle, "org.dukovo.disks");
+    for odd in ["disks", "../mail", "org.dukovo.disks@x"] {
+        let line = format!("screen-ask 10 412 ana elevate ? {odd} x\n");
+        assert_eq!(Prompt::decode(&line), None, "{odd}");
+    }
     let odd = Prompt::ScreenAsk {
         id: 11,
         session: 412,
         name: "ana".into(),
         asker: "elevate".into(),
         app: "my app\nok".into(),
+        bundle: "not one\ndone 1".into(),
         shown: String::new(),
     };
-    assert_eq!(odd.encode(), "screen-ask 11 412 ana elevate my?app?ok \n");
+    assert_eq!(odd.encode(), "screen-ask 11 412 ana elevate my?app?ok - \n");
     let nameless = Prompt::ScreenAsk {
         id: 12,
         session: 4,
         name: "ana".into(),
         asker: String::new(),
         app: String::new(),
+        bundle: String::new(),
         shown: "x".into(),
     };
-    assert_eq!(nameless.encode(), "screen-ask 12 4 ana ? ? x\n");
+    assert_eq!(nameless.encode(), "screen-ask 12 4 ana ? ? - x\n");
     let screen_choose = Prompt::ScreenChoose {
         id: 13,
         session: 412,
@@ -1583,7 +1604,8 @@ fn managed_requests() -> Vec<Request> {
             password: None,
             ask: false,
         },
-        Request::AiActions { number: 1002 },
+        Request::AiActions { number: 1002, client: String::new() },
+        Request::AiActions { number: 1002, client: "python3 export.py".into() },
         Request::AskAiActions { number: 1002, client: "python3 export.py".into() },
         Request::AnswerAsk { id: 7, yes: true, password: None, ask: true },
         Request::AnswerAsk { id: 8, yes: false, password: Some(b"s3cret".to_vec()), ask: false },
@@ -1618,7 +1640,10 @@ fn managed_requests_are_written_as_their_man_page_shows() {
         b"answer\x007\0yes\0none\0\0"
     );
     assert_eq!(Request::Asks { password: None, ask: false }.encode(), b"asks\0");
-    assert_eq!(Request::AiActions { number: 1002 }.encode(), b"ai-actions\x001002\0");
+    let rule = Request::AiActions { number: 1002, client: String::new() };
+    assert_eq!(rule.encode(), b"ai-actions\x001002\0\0");
+    let client = Request::AiActions { number: 1002, client: "claw".into() };
+    assert_eq!(client.encode(), b"ai-actions\x001002\0claw\0");
 }
 
 #[test]
@@ -1632,6 +1657,9 @@ fn malformed_managed_requests_are_refused() {
         b"rules\0dana\0none\0\0ai-actions\0sometimes\0",
         b"asks\0none\0\0",
         b"ai-actions\0dana\0",
+        b"ai-actions\x001002\0",
+        b"ai-actions\0dana\0\0",
+        b"ai-actions\x001002\0cl\x1baw\0",
         b"ask-ai-actions\x001002\0\0",
         b"ask-ai-actions\x001002\0cl\x1baw\0",
         b"rules\0dana\0none\0\0hours\0mon 20:00-07:00\0",
@@ -1766,7 +1794,11 @@ fn the_screen_sessions_requests_read_back_and_hide_their_secrets() {
             Request::ScreenReady { number: 412, terminal: true },
             b"screen-ready\x00412\0terminal\0".to_vec(),
         ),
-        (Request::ScreenTerminal { number: 412 }, b"screen-terminal\x00412\0".to_vec()),
+        (Request::ScreenTerminal { number: 412, log: false }, b"screen-terminal\x00412\0".to_vec()),
+        (
+            Request::ScreenTerminal { number: 412, log: true },
+            b"screen-terminal\x00412\0log\0".to_vec(),
+        ),
         (Request::ScreenAiService { number: 412 }, b"screen-ai-service\x00412\0".to_vec()),
         (
             Request::ScreenApp { number: 412, id: "org.example.notes".into(), quiet: true },

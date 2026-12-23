@@ -8,7 +8,7 @@
 # and libcurl.pc go into the sysroot, for the ports built on it, such as
 # git.
 name = "curl"
-version = "8.23.0"
+version = "8.24.0"
 summary = "curl, the transfer tool, and libcurl"
 license = "curl"
 homepage = "https://curl.se"
@@ -16,11 +16,11 @@ depends = ["mlibc", "rustls-ffi", "zlib", "zstd"]
 image = ["system/commands/curl", "system/resources/man/man1/curl.1"]
 
 # The release archive, which has configure: its sources match the
-# curl-8_23_0 tag's.
+# curl-8_24_0 tag's.
 [source]
-url = "https://github.com/curl/curl/releases/download/curl-8_23_0/curl-8.23.0.tar.xz"
-sha256 = "8dadd7d2536a314f982ad05a651b713f426bf7d02cc2c76cffb9796f2218e6c5"
+url = "https://github.com/curl/curl/releases/download/curl-8_24_0/curl-8.24.0.tar.xz"
+sha256 = "fc2186817a3966cc99567da5d7284bcd5ed0538d654a634f666ebeeeebe4b174"
 
 [upstream]
 git = "https://github.com/curl/curl.git"
-tag = "curl-8_23_0"
+tag = "curl-8_24_0"

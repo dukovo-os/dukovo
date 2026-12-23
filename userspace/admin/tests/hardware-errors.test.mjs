@@ -185,9 +185,9 @@ test('a machine with no error has the card with its one line, no table and no pi
   assert.equal(world.problems.length, 0);
 });
 
-test('the card is the third, after the last check, and not across both columns', async (context) => {
+test('the card is the third of what the machine says, after the last check, and not across both columns', async (context) => {
   const world = await openHardware(context);
-  const cards = world.view.main.querySelector('.hw').children.filter((one) => one.tag === 'section');
+  const cards = world.view.main.querySelector('.hw').children.filter((one) => one.tag === 'section' && !one.hidden);
   assert.deepEqual(cards.slice(0, 3).map((one) => one.id), ['machine', 'check', 'errors']);
   assert.ok(!world.card('errors').classes.has('hw-wide'));
 });

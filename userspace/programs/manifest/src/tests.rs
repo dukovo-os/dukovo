@@ -933,6 +933,23 @@ admin.hardware = yes
 ";
 
 #[test]
+fn hardware_can_be_asked_for_to_read_only() {
+    let admin = |lines: &str| {
+        let text = format!(
+            "service_version = 1\nprogram = \"/system/commands/x\"\n[permissions]\n{lines}"
+        );
+        service::from_toml(&text).unwrap().permissions.admin
+    };
+    let read = admin("admin.hardware-read = true");
+    assert!(read.hardware_read && !read.hardware);
+    let both = admin("admin.hardware = true\nadmin.hardware-read = true");
+    assert!(both.hardware && both.hardware_read);
+    let reportd = include_str!("../../../defaults/spark/services/reportd.toml");
+    let reportd = service::from_toml(reportd).unwrap().permissions.admin;
+    assert!(reportd.hardware_read && !reportd.hardware);
+}
+
+#[test]
 fn an_old_file_converts_with_its_comments() {
     let converted = legacy::convert(OLD_CONSOLED).unwrap();
     assert_eq!(

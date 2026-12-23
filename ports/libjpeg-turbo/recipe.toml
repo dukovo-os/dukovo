@@ -8,7 +8,7 @@
 # the Independent JPEG Group's license and the BSD-3-Clause license, and
 # its SIMD loops in the Zlib license.
 name = "libjpeg-turbo"
-version = "3.2.1"
+version = "3.2.2"
 summary = "JPEG codec library"
 license = "IJG AND BSD-3-Clause AND Zlib"
 homepage = "https://libjpeg-turbo.org"
@@ -17,5 +17,5 @@ notices = ["LICENSE.md", "README.ijg"]
 
 [source]
 git = "https://github.com/libjpeg-turbo/libjpeg-turbo.git"
-commit = "7b4993786d856cbccabfc0ed2f923ba000e326cc"
-tag = "3.2.1"
+commit = "1c00544ba99ec151c3f4aa3c93c099f9079950cc"
+tag = "3.2.2"

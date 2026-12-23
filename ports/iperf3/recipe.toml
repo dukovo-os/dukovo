@@ -12,7 +12,7 @@
 # portable_endian.h, in the public domain. Its LICENSE holds them all. It
 # is built without OpenSSL, which only its sign-in with a password needs.
 name = "iperf3"
-version = "3.19.1"
+version = "3.22.2"
 summary = "iperf3, which measures the network's throughput"
 license = "BSD-3-Clause AND MIT AND NCSA AND dtoa AND LicenseRef-iperf3-public-domain"
 homepage = "https://software.es.net/iperf/"
@@ -20,9 +20,9 @@ depends = ["mlibc"]
 image = ["system/commands/iperf3", "system/resources/man/man1/iperf3.1"]
 
 [source]
-url = "https://github.com/esnet/iperf/releases/download/3.19.1/iperf-3.19.1.tar.gz"
-sha256 = "dc63f89ec581ea99f8b558d8eb35109de06383010db5a1906c208a562ba0c270"
+url = "https://github.com/esnet/iperf/releases/download/3.22.2/iperf-3.22.2.tar.gz"
+sha256 = "b9c1cc6c7e16152e0fff7921bd3a88d9d242c4670edf4df6ef815e89d9b260a4"
 
 [upstream]
 git = "https://github.com/esnet/iperf.git"
-tag = "3.19.1"
+tag = "3.22.2"

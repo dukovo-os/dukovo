@@ -232,6 +232,11 @@ impl Appearance {
         }
     }
 
+    /// The person's languages, for what is of no one application.
+    pub fn languages(&self) -> Vec<String> {
+        self.locale.languages_of(None)
+    }
+
     /// What a program of the application `app` is told now.
     fn told(&self, app: Option<&str>) -> Told {
         let dress = &self.dress;

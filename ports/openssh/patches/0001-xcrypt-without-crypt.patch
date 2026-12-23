@@ -5,11 +5,10 @@ Lets openbsd-compat build where the C library has no crypt(3), as
 mlibc has none: xcrypt() then gives no hash. Only sshd checks a
 password with it, and the client is all that is built (ADR 0289).
 
-diff --git a/openbsd-compat/xcrypt.c b/openbsd-compat/xcrypt.c
-index 9cded66..2760919 100644
+diff -u a/openbsd-compat/xcrypt.c b/openbsd-compat/xcrypt.c
 --- a/openbsd-compat/xcrypt.c
 +++ b/openbsd-compat/xcrypt.c
-@@ -113,8 +113,11 @@ xcrypt(const char *password, const char *salt)
+@@ -121,8 +121,11 @@
  		crypted = crypt(password, salt);
  # elif defined(HAVE_SECUREWARE)
  	crypted = bigcrypt(password, salt);

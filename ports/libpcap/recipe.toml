@@ -12,11 +12,11 @@
 # BSD-3-Clause or GPL-2.0-only. LicenseRef-libpcap-notices keeps the
 # notice of every file the build compiles, as the files have it: some
 # are not on the SPDX License List (the Computer Systems Engineering
-# Group's, Juniper's, Carnegie Mellon's). pcap-radix.c and the patches
-# are Dukovo's. The release archive is libpcap's, from Ubuntu's pool,
-# which keeps it unchanged.
+# Group's, Carnegie Mellon's). pcap-radix.c and the patch are Dukovo's.
+# The release archive is libpcap's, from Ubuntu's pool, which keeps it
+# unchanged.
 name = "libpcap"
-version = "1.10.7"
+version = "1.11.1"
 summary = "libpcap, the packet capture library"
 license = "BSD-4-Clause-Shortened AND BSD-4-Clause-UC AND BSD-4-Clause AND BSD-3-Clause AND BSD-2-Clause AND (BSD-3-Clause OR GPL-2.0-only) AND LicenseRef-libpcap-notices AND (Apache-2.0 OR MIT)"
 homepage = "https://www.tcpdump.org/"
@@ -24,9 +24,9 @@ depends = ["mlibc"]
 notices = ["LICENSE"]
 
 [source]
-url = "https://archive.ubuntu.com/ubuntu/pool/main/libp/libpcap/libpcap_1.10.7.orig.tar.xz"
-sha256 = "68fa62cffb974f4275641ce14c2e2d75739251f30e00e6a0900903b247d76a03"
+url = "https://archive.ubuntu.com/ubuntu/pool/main/libp/libpcap/libpcap_1.11.1.orig.tar.xz"
+sha256 = "ac3b1ee6c6b3a52f77d530b4b54d08f8adcb9929c2c47ac5bfd3db70e73df6da"
 
 [upstream]
 git = "https://github.com/the-tcpdump-group/libpcap.git"
-tag = "libpcap-1.10.7"
+tag = "libpcap-1.11.1"

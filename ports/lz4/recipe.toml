@@ -5,7 +5,7 @@
 # library is BSD-2-Clause; the lz4 program is GPL-2.0-or-later, a program
 # of its own (ADR 0087).
 name = "lz4"
-version = "1.10.0"
+version = "1.11.1"
 summary = "LZ4, the fast compressor, and liblz4"
 license = "BSD-2-Clause AND GPL-2.0-or-later"
 homepage = "https://lz4.org"
@@ -14,5 +14,5 @@ notices = ["LICENSE", "lib/LICENSE", "programs/COPYING"]
 
 [source]
 git = "https://github.com/lz4/lz4.git"
-commit = "ebb370ca83af193212df4dcbadcc5d87bc0de2f0"
-tag = "v1.10.0"
+commit = "aa4647fad575d01a874aaaadcdbe8e6a40e072f5"
+tag = "v1.11.1"
