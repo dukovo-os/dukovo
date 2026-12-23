@@ -1047,12 +1047,13 @@ desktop started from a console the key does nothing.
 
 # THE HELP LINE
 
-While no window is open on a desktop that is not locked, windowd draws one
-line in the middle of the first screen. In a screen session it says
-*Press Ctrl+Alt+T to open a terminal. Press Ctrl+Alt+Delete to lock, sign
-out or shut down.* In a desktop that *desktop*(1) started it says *Press
-Ctrl+Alt+T to open a terminal.* It goes as soon as a window shows, and
-comes back when the last window is closed.
+While no window is open on a desktop that is not locked and that has no
+taskbar on its first screen, such as when *desktopd*(8) does not run,
+windowd draws one line in the middle of that screen. In a screen session it
+says *Press Ctrl+Alt+T to open a terminal. Press Ctrl+Alt+Delete to lock,
+sign out or shut down.* In a desktop that *desktop*(1) started it says
+*Press Ctrl+Alt+T to open a terminal.* It goes as soon as a window or a
+taskbar shows, and comes back when neither is there.
 
 With mouse keys the number pad's keys are the pointer's and reach no
 program (ADR 0893, *desktop*(1), *MOUSE KEYS*). The pointer goes as

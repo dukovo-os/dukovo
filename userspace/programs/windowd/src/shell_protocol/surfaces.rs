@@ -268,7 +268,7 @@ impl Surfaces {
 
     /// Whether desktopd has a panel on `screen` that does for a taskbar:
     /// one that reserves rows or columns, or is in the layer `panel`.
-    fn furnishes(&self, screen: &Output) -> bool {
+    pub fn furnishes(&self, screen: &Output) -> bool {
         let does = |panel: &Panel| {
             panel.screen == *screen
                 && panel.mapped
