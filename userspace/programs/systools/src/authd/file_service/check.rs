@@ -101,10 +101,10 @@ pub(super) fn is_fit(asked: &Asked, person: &Person) -> Result<(), Refused> {
     if plan.version != VERSION {
         return Err(unclear(format!("it is of version {}, not {VERSION}", plan.version)));
     }
-    // What was cut off half way is taken up or cleared as the person: a
-    // plan that says so may name what the prompt cannot know to be there.
-    if plan.going_on || plan.clearing {
-        return Err(unclear("it goes on with another"));
+    // What a job left half copied is cleared as its person, since a prompt
+    // could not say what it is for. A job that goes on clears its own.
+    if plan.clearing {
+        return Err(unclear("it only clears what another job left"));
     }
     match plan.act {
         Act::Empty => return Err(unclear("the Trash is emptied as its person")),

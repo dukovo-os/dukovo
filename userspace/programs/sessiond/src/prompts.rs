@@ -25,6 +25,7 @@ use display::screen_link::Behind;
 use file_work::allow::Running;
 use session_screens::view::Leaving;
 
+use crate::drive_key::Drive;
 use crate::sessions::Number;
 
 /// The most prompts that wait at once: more is a program asking without
@@ -96,6 +97,8 @@ pub enum What {
     /// The password of `name`, to have `work` done with files as root (ADR
     /// 1222); `again` when the one they typed before was wrong.
     Files { name: String, again: bool, work: FileWork },
+    /// What opens a locked drive (ADR 1223).
+    Drive(Drive),
     /// One of bundled's questions about an app's permission, for `name`.
     Choose { name: String, question: Question, text: String },
     /// `name`'s password, to confirm to the app `app` that the person
@@ -209,6 +212,10 @@ impl Prompts {
             },
             Prompt::ScreenFiles { id, session, name, again, work } => {
                 Asked { id: Key::Authd(id), session, what: What::Files { name, again, work } }
+            }
+            Prompt::ScreenDrive { id, session, name, again, lock, keeps, drive, about } => {
+                let drive = Drive { person: name, again, lock, keeps, name: drive, about };
+                Asked { id: Key::Authd(id), session, what: What::Drive(drive) }
             }
             Prompt::ScreenChoose { id, session, name, question, text } => {
                 Asked { id: Key::Authd(id), session, what: What::Choose { name, question, text } }

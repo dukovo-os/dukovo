@@ -29,6 +29,7 @@ mod battery;
 mod brightness;
 mod decode;
 mod display;
+mod drive_key;
 mod follow;
 mod front;
 mod idle;
@@ -1768,7 +1769,10 @@ impl Sessiond {
                 let then = match answer {
                     Given::Unfinished(then) => then,
                     // Escape is Stay, and nothing else has an answer here.
-                    Given::Password(_) | Given::Chose(_) | Given::Canceled => Then::Stay,
+                    Given::Password(_)
+                    | Given::DriveKey { .. }
+                    | Given::Chose(_)
+                    | Given::Canceled => Then::Stay,
                 };
                 if let Some(leaving) = self.unfinished.answered(number, then) {
                     self.leave_now(number, leaving, now);
@@ -1782,6 +1786,9 @@ impl Sessiond {
                     eprintln!("sessiond: prompt {id} of session {} answered", asked.session);
                     let typed = match answer {
                         Given::Password(password) => Prompted::Password(password.take()),
+                        Given::DriveKey { key, keep } => {
+                            Prompted::DriveKey { key: key.take(), keep }
+                        }
                         Given::Chose(choice) => Prompted::Chose(choice),
                         Given::Canceled | Given::Unfinished(_) => Prompted::Cancelled,
                     };
@@ -1839,7 +1846,7 @@ impl Sessiond {
                 let request = Request::Check { name: name.clone(), password: password.take() };
                 self.authd.ask(request, &[], For::Verify(number, id), now);
             }
-            Given::Chose(_) | Given::Unfinished(_) | Given::Canceled => {
+            Given::DriveKey { .. } | Given::Chose(_) | Given::Unfinished(_) | Given::Canceled => {
                 self.verified(number, id, Verdict::Canceled, "", now);
             }
         }

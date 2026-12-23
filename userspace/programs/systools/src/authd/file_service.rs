@@ -37,10 +37,10 @@ use crate::proc::{self, Process};
 use crate::{signin, util};
 
 mod check;
-mod words;
+pub(super) mod words;
 mod work;
 
-pub(super) use work::{CHECK_OPTION, Work, canceled, check_and_run};
+pub(super) use work::{CHECK_OPTION, Work, canceled, check_and_run, too_late};
 
 /// The folder of the folders with the sockets, [`allow::folder`].
 pub(super) const FOLDER: &str = "/system/live/authd/files";

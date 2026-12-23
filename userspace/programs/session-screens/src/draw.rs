@@ -25,11 +25,12 @@ use window_frame::level::{self, BATTERY_BOX, BatteryColors};
 use window_frame::{Theme, Zoom};
 
 use crate::backdrop::Backdrop;
+use crate::secret::{RECOVERY_KEY_GROUP, RECOVERY_KEY_GROUPS};
 use crate::view::{
-    Aid, Battery, Button, ChangePassword, Command, Control, Entry, FieldText, FieldView, Files,
-    Line as Words, Mark, NewPassword, Note, PERSON_PICTURE, POWER_MENU, Page, Panel, People,
-    Person, PowerCheck, PowerItem, Prompt, Purpose, Secure, TILE_PICTURE, TILES_SHOWN, Unfinished,
-    View,
+    Aid, Battery, Button, ChangePassword, Command, Control, DriveKey, Entry, Field, FieldText,
+    FieldView, Files, Line as Words, Mark, NewPassword, Note, PERSON_PICTURE, POWER_MENU, Page,
+    Panel, People, Person, PowerCheck, PowerItem, Prompt, Purpose, Secure, TILE_PICTURE,
+    TILES_SHOWN, Unfinished, View,
 };
 
 /// What the password panel says where the secure key has to be pressed
@@ -43,6 +44,9 @@ pub const NEW_PASSWORD_HEADING: &str = "Choose a new password";
 /// keys in caps.
 pub const PROMPT_FOOT: &str = "To be sure this is the system asking, press Ctrl+Alt+Delete.";
 
+/// What the tick box for a drive's key says.
+pub const KEEP_WORDS: &str = "Keep it in my keyring";
+
 /// A prompt's card, in points: its width, its width on a low screen, the
 /// room at its right and left edges, and where the column beside the shield
 /// starts.
@@ -54,6 +58,10 @@ const PROMPT_COLUMN: i32 = 92;
 /// How much further in than its first row the others of a file's line start,
 /// in points.
 const FILES_INDENT: i32 = 16;
+
+/// How tall each of the rows under the field for a drive's key is, in
+/// points.
+const KEY_ROW: i32 = 30;
 
 /// The colors of the box in a prompt that shows a command or files.
 const BOX_GROUND: u32 = 0x0b_121d;
@@ -562,6 +570,9 @@ impl<'a> Scene<'a> {
                     self.left(end, top, room, face, label, gray);
                 }
             }
+            FieldText::Hidden(count) if view.field == Field::RecoveryKey => {
+                end += self.key_dots(rect, *count, ink);
+            }
             FieldText::Hidden(count) => {
                 let (dot, step) = (self.p(6), self.p(12));
                 let shown = (*count).min((room / step).max(1) as usize) as i32;
@@ -586,6 +597,24 @@ impl<'a> Scene<'a> {
         if !on {
             self.dim(rect);
         }
+    }
+
+    /// A dot for each of the `count` digits of a recovery key that were
+    /// typed into the field `rect`, in its groups, so that one sees which
+    /// is next. All of it fits. How far they go.
+    fn key_dots(&mut self, rect: Rect, count: usize, ink: Colour) -> i32 {
+        let (dot, pad) = (self.p(4), self.p(14));
+        let gap = self.p(6);
+        let digits = (RECOVERY_KEY_GROUP * RECOVERY_KEY_GROUPS) as i32;
+        let room = rect.w - 2 * pad - gap * (RECOVERY_KEY_GROUPS as i32 - 1) - self.p(4);
+        let step = room / digits;
+        let left = |at: i32| at * step + at / RECOVERY_KEY_GROUP as i32 * gap;
+        let count = (count as i32).min(digits);
+        for at in 0..count {
+            let dot = Rect::new(rect.x + pad + left(at), rect.y + (rect.h - dot) / 2, dot, dot);
+            self.canvas.round(dot, all_round(dot.w / 2), |_| ink);
+        }
+        left(count - 1) + step
     }
 
     /// The arrow button at the end of a panel's last field.
@@ -1202,6 +1231,10 @@ impl<'a> Scene<'a> {
         if !prompt.lines.is_empty() {
             height += self.p(8) + self.lines_height(&prompt.lines, room);
         }
+        if let Some(key) = &prompt.key {
+            let rows = usize::from(key.keep.is_some()) + usize::from(key.instead.is_some());
+            height += self.p(8) + rows as i32 * self.p(KEY_ROW);
+        }
         height + self.p(20)
     }
 
@@ -1230,10 +1263,12 @@ impl<'a> Scene<'a> {
         let head = self.fine(210, 600);
         let (pad, column, text) = (self.p(PROMPT_PAD), self.p(PROMPT_COLUMN), self.palette.text);
         let (shield, top) = (Rect::new(0, 0, self.p(50), self.p(56)), card.y + self.p(22));
-        self.shield(
-            shield.moved(card.x + pad, top + (laid.header_rows - shield.h) / 2),
-            Colour::rgb(0x3f_86d6),
-        );
+        let picture = shield.moved(card.x + pad, top + (laid.header_rows - shield.h) / 2);
+        if prompt.key.is_some() {
+            self.drive(picture);
+        } else {
+            self.shield(picture, Colour::rgb(0x3f_86d6));
+        }
         let heading_height = laid.heading.len() as i32 * self.rows(head);
         let mut y = top + (laid.header_rows - heading_height) / 2;
         for row in &laid.heading {
@@ -1287,7 +1322,9 @@ impl<'a> Scene<'a> {
         }
         if let Some(field) = &prompt.password {
             y += self.p(10);
-            let (field_width, go_width, height) = (self.p(300), self.p(46), self.p(40));
+            let (go_width, height) = (self.p(46), self.p(40));
+            let whole = field.field == Field::RecoveryKey;
+            let field_width = if whole { room - go_width } else { self.p(300) };
             let (on, rect) = (!prompt.checking, Rect::new(left, y, field_width, height));
             let go = Rect::new(rect.right(), y, go_width, height);
             self.field(rect, field, Some(field.field.label()), true, on);
@@ -1301,6 +1338,61 @@ impl<'a> Scene<'a> {
             for line in &prompt.lines {
                 y = self.line(y, line, 0, Some(left), room);
             }
+        }
+        if let Some(key) = &prompt.key {
+            self.drive_key(*key, (left, y + self.p(8)), !prompt.checking);
+        }
+    }
+
+    /// The rows under the field for a drive's key, from `at` on: the tick
+    /// box, and what asks for the other key.
+    fn drive_key(&mut self, key: DriveKey, at: (i32, i32), on: bool) {
+        let (face, row) = (self.fine(155, 400), self.p(KEY_ROW));
+        let (left, mut y) = at;
+        if let Some(kept) = key.keep {
+            let side = self.p(18);
+            let (line, fill, ink) = self.colors(if kept { Kind::Primary } else { Kind::Plain });
+            let tick = Rect::new(left, y + (row - side) / 2, side, side);
+            self.boxed(tick, self.p(3), line, fill);
+            if kept {
+                let at = |x: f32, down: f32| {
+                    (tick.x as f32 + x * side as f32, tick.y as f32 + down * side as f32)
+                };
+                let mark = [
+                    Line { from: at(0.24, 0.52), to: at(0.43, 0.71) },
+                    Line { from: at(0.43, 0.71), to: at(0.77, 0.30) },
+                ];
+                self.canvas.stroke(&mark, self.p(2) as f32, ink);
+            }
+            let words = tick.right() + self.p(9);
+            let width = self.width(face, KEEP_WORDS);
+            self.put(
+                (words, middle(self.letters, face, y, row)),
+                face,
+                KEEP_WORDS,
+                self.palette.text,
+            );
+            let rect = Rect::new(left, y, words + width - left, row);
+            if !on {
+                self.dim(rect);
+            }
+            self.register(Control::Keep, rect, self.p(3));
+            y += row;
+        }
+        if let Some(button) = key.instead {
+            let words = button.words();
+            let rect = Rect::new(left, y, self.width(face, words), row);
+            let ink = if self.palette.high { self.palette.text } else { self.palette.ring };
+            let top = middle(self.letters, face, y, row);
+            self.put((left, top), face, words, ink);
+            if self.palette.high {
+                let under = Rect::new(left, top + self.rows(face), rect.w, self.hairline());
+                self.canvas.fill(under, ink);
+            }
+            if !on {
+                self.dim(rect);
+            }
+            self.register(Control::Button(button), rect, self.p(3));
         }
     }
 
@@ -1427,6 +1519,34 @@ impl<'a> Scene<'a> {
         };
         let share = |y: i32| ((y - full.y).max(0) * 255 / full.h.max(1)).min(255) as u8;
         self.canvas.round(full, all_round(self.p(2)), |y| top.towards(bottom, share(y)));
+    }
+
+    /// A drive as it stands on a desk, in `rect`: its lid, and its front
+    /// with a slot and a light.
+    fn drive(&mut self, rect: Rect) {
+        let (x, y, w, h) = (rect.x as f32, rect.y as f32, rect.w as f32, rect.h as f32);
+        let lid = [
+            (x + w * 0.16, y + h * 0.20),
+            (x + w * 0.84, y + h * 0.20),
+            (x + w, y + h * 0.48),
+            (x, y + h * 0.48),
+        ];
+        self.canvas.shape(&lid, Colour::rgb(0xe9_edf2));
+        let front = Rect::new(rect.x, rect.y + rect.h * 46 / 100, rect.w, rect.h * 34 / 100);
+        let (top, bottom) = (Colour::rgb(0xc9_d0d9), Colour::rgb(0x9a_a4b1));
+        let share = |y: i32| ((y - front.y).max(0) * 255 / front.h.max(1)).min(255) as u8;
+        self.canvas.round(front, all_round(self.p(3)), |y| top.towards(bottom, share(y)));
+        let slot = Rect::new(
+            front.x + front.w * 14 / 100,
+            front.y + (front.h - self.p(6)) / 2,
+            front.w * 52 / 100,
+            self.p(6),
+        );
+        self.canvas.round(slot, all_round(self.p(2)), |_| Colour::rgb(0x2a_3240));
+        let light = self.p(5);
+        let at = front.x + front.w * 82 / 100;
+        let light = Rect::new(at, front.y + (front.h - light) / 2, light, light);
+        self.canvas.round(light, all_round(light.w / 2), |_| Colour::rgb(0x3f_c45a));
     }
 
     /// A folder with an arrow over it that leads on: work with files.
@@ -1771,7 +1891,12 @@ fn answers(choices: &[Button]) -> Vec<(Control, Kind, &'static str)> {
     let answer = |&choice: &Button| {
         let primary = matches!(
             choice,
-            Button::Allow | Button::AllowOnce | Button::Confirm | Button::Yes | Button::WhenDone(_)
+            Button::Allow
+                | Button::AllowOnce
+                | Button::Confirm
+                | Button::Yes
+                | Button::Unlock
+                | Button::WhenDone(_)
         );
         let kind = if primary { Kind::Primary } else { Kind::Plain };
         (Control::Button(choice), kind, choice.words())
@@ -1904,6 +2029,7 @@ mod tests {
             words: "Type ana's password to allow it.".into(),
             warning: false,
             password: Some(hidden(Field::Password, 11)),
+            key: None,
             lines: Vec::new(),
             choices: choices.to_vec(),
             checking: false,
@@ -1919,6 +2045,23 @@ mod tests {
         prompt.files =
             Some(Files { names: lines(names), places: lines(places), warnings: lines(warnings) });
         prompt
+    }
+
+    /// The prompts for the key of a locked drive: its password, and its
+    /// recovery key with all there is to say.
+    fn drives() -> [Prompt; 2] {
+        let mut password = prompt(None, &[Button::Unlock, Button::Cancel]);
+        password.heading = "Unlock Old laptop".into();
+        password.asked_by = None;
+        password.words = "465 GB, locked with BitLocker.".into();
+        password.password = Some(hidden(Field::DrivePassword, 10));
+        password.key = Some(DriveKey { keep: Some(true), instead: Some(Button::UseRecoveryKey) });
+        let mut key = password.clone();
+        key.heading = "Unlock a-drive-with-as-long-a-name-as-any-gets-1234".into();
+        key.password = Some(hidden(Field::RecoveryKey, 40));
+        key.key = Some(DriveKey { keep: Some(false), instead: Some(Button::UsePassword) });
+        key.lines = vec![Words { mark: Mark::Wrong, words: "Group 3 is not right.".into() }];
+        [password, key]
     }
 
     /// The longest prompts for files that authd writes, the password wrong
@@ -2008,6 +2151,7 @@ mod tests {
         ]
         .into_iter()
         .chain(long_files())
+        .chain(drives())
         .map(Page::Prompt)
         .collect()
     }

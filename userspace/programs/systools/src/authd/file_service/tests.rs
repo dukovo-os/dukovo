@@ -86,6 +86,11 @@ fn thing(act: &Act, path: &str, to: Option<&str>) -> Thing {
     }
 }
 
+/// The words for a new job that is about `things`.
+fn words_of(things: &[Thing]) -> FileWork {
+    words(things, &plan((*things[0].act).clone()), &names())
+}
+
 #[test]
 fn the_prompt_says_what_goes_from_where_to_where() {
     let copied = |name: &str, size| {
@@ -94,7 +99,7 @@ fn the_prompt_says_what_goes_from_where_to_where() {
     };
     let both = [copied("fonts.conf", 3000), copied("local.conf", 1000)];
     assert_eq!(
-        words(&both, false, &names()),
+        words_of(&both),
         FileWork {
             heading: "Copy 2 files into the system's settings?".into(),
             files: vec!["fonts.conf, 3 KB".into(), "local.conf, 1 KB".into()],
@@ -102,7 +107,7 @@ fn the_prompt_says_what_goes_from_where_to_where() {
             warnings: vec!["This changes how Dukovo works for everyone here.".into()],
         }
     );
-    let heading = |thing: Thing| words(&[thing], false, &names()).heading;
+    let heading = |thing: Thing| words_of(&[thing]).heading;
     let shared = "/shared/plans/a";
     for (act, to, says) in [
         (Act::Copy, Some("/users/ben/a"), "Copy “a” into ben's home?"),
@@ -138,7 +143,7 @@ fn what_matters_most_is_listed_first_and_the_rest_is_counted() {
     things
         .push(Thing { closed: true, ..thing(&Act::Move, "/shared/k/key", Some("/shared/x/key")) });
     things.push(thing(&Act::Move, "/system/settings/hosts", Some("/shared/x/hosts")));
-    let said = words(&things, false, &names());
+    let said = words_of(&things);
     assert_eq!(
         said.files,
         ["hosts, 3 KB", "key, 3 KB", "good as bad, 3 KB", "and 20 more"].map(str::to_owned)
@@ -155,6 +160,31 @@ fn what_matters_most_is_listed_first_and_the_rest_is_counted() {
 }
 
 #[test]
+fn a_job_that_goes_on_is_told_as_such_without_what_is_done() {
+    let moved =
+        |name: &str| thing(&Act::Move, &format!("{HOME}/{name}"), Some(&format!("/shared/{name}")));
+    let gone = Thing { kind: None, taken: true, ..moved("gone") };
+    let things = [gone, Thing { taken: true, ..moved("a") }, moved("b")];
+    let mut on = plan(Act::Move);
+    on.going_on = true;
+    let said = words(&things, &on, &names());
+    assert!(said.heading.starts_with("Move 2 files "), "{said:?}");
+    assert_eq!(said.files.len(), 2);
+    assert_eq!(said.places[1], "to finish what was cut off before");
+    let same = "One name is in use there. What has it stays if it is the same, and otherwise may \
+                be replaced.";
+    assert_eq!(said.warnings, [same]);
+    // When all of it went, that is still what is asked about.
+    let said = words(&things[..1], &on, &names());
+    assert_eq!(said.files, ["gone, not there"]);
+    let mut on = plan(Act::Undo);
+    on.going_on = true;
+    let said = words(&things, &on, &names());
+    assert_eq!(said.places[1], "to finish an undo that was cut off");
+    assert!(said.warnings.is_empty(), "{said:?}");
+}
+
+#[test]
 fn no_name_passes_for_the_words_around_it() {
     let tricks = [
         "a” into your home? “b",
@@ -165,8 +195,7 @@ fn no_name_passes_for_the_words_around_it() {
     ];
     for name in tricks {
         let to = format!("/shared/x to {}/b", name.replace('/', "_"));
-        let said =
-            words(&[thing(&Act::Copy, &format!("/shared/{name}"), Some(&to))], false, &names());
+        let said = words_of(&[thing(&Act::Copy, &format!("/shared/{name}"), Some(&to))]);
         assert_eq!(said.heading.matches(['“', '”']).count(), 4, "{said:?}");
         let text = format!("{said:?}");
         assert!(!text.contains(['\u{202e}', '\u{200b}']), "{text}");
@@ -176,14 +205,13 @@ fn no_name_passes_for_the_words_around_it() {
         assert_eq!(FileWork::decode(&said.encode()), Some(said));
     }
     let long = format!("/shared/{}.conf", "n".repeat(200));
-    let said = words(&[thing(&Act::Delete, &long, None)], false, &names());
+    let said = words_of(&[thing(&Act::Delete, &long, None)]);
     assert!(said.heading.chars().count() < 60 && said.heading.ends_with("n.conf” for good?"));
 }
 
 #[test]
 fn a_change_of_rights_says_who_gets_what() {
-    let change =
-        |rights: Rights| words(&[thing(&Act::Rights(rights), "/shared/a", None)], false, &names());
+    let change = |rights: Rights| words_of(&[thing(&Act::Rights(rights), "/shared/a", None)]);
     let everyone = change(Rights {
         may: vec![(Whom::Person(1001), May::Read), (Whom::Others, May::Change)],
         out: vec![Whom::People(50)],
@@ -260,7 +288,7 @@ fn four_hundred_plans_each_get_whole_and_honest_words() {
                 }
             })
             .collect();
-        let said = words(&things, false, &names());
+        let said = words_of(&things);
         let why = format!("round {round}: {things:?}\n{said:?}");
         assert!(said.heading.ends_with('?'), "{why}");
         assert!(count == 1 || said.heading.contains(&format!(" {count} ")), "{why}");
@@ -315,7 +343,10 @@ fn a_plan_says_all_that_its_act_needs_and_nothing_more() {
     let fit = |asked: &Asked| check::is_fit(asked, &ana());
     let one = |act: Act, item: Item| asked(act, vec![item]);
     let made = || Item::going("", "/shared/new");
+    let mut on = one(Act::Move, Item::going("/shared/a", "/shared/b/a"));
+    on.plan.going_on = true;
     for good in [
+        on,
         one(Act::Copy, Item::going("/shared/a", "/shared/b/a")),
         one(Act::Rename, Item::going("/shared/a", "/shared/b")),
         one(Act::MakeFolder, made()),
@@ -330,15 +361,12 @@ fn a_plan_says_all_that_its_act_needs_and_nothing_more() {
     let many = vec![(Whom::Others, May::Read); 40];
     let mut other = one(Act::Delete, Item::new("/shared/a"));
     other.plan.version = VERSION + 1;
-    let mut on = one(Act::Delete, Item::new("/shared/a"));
-    on.plan.going_on = true;
     let mut clearing = one(Act::Delete, Item::new("/shared/a"));
     clearing.plan.clearing = true;
     let mut both = undo(vec![Step::New { path: "/shared/a".into(), seen: SEEN }]);
     both.items.push(Item::new("/shared/a"));
     for bad in [
         other,
-        on,
         clearing,
         both,
         undo(Vec::new()),
@@ -477,9 +505,11 @@ fn authd_says_itself_which_files_a_plan_means() {
         Act::Delete,
         vec![Item::new(&a), forged(&b), Item::new(&missing), Item::new(&through)],
     );
+    (plan.plan.going_on, plan.plan.mark) = (true, 77);
     let things = check::fill(&System, &mut plan, &ana(), soon());
     assert_eq!((plan.plan.person.uid, plan.plan.person.home.as_str()), (1000, HOME));
     assert!(plan.plan.as_of.is_some());
+    assert_eq!((plan.plan.going_on, plan.plan.mark), (true, 77));
     let seen: Vec<Seen> = plan.items.iter().map(|item| item.seen.unwrap()).collect();
     assert_eq!((seen[0].size, seen[0].dev != 0), (4, true));
     // One that is not as the person saw it, one that is not there and one
@@ -513,7 +543,7 @@ fn authd_says_itself_which_files_a_plan_means() {
     let things = check::fill(&System, &mut plan, &ana(), soon());
     assert!(matches!(&plan.steps[0], Step::Made { seen, .. } if seen.ino == 0));
     assert!(matches!(plan.steps[1], Step::Gone { mode: 0o755, .. }));
-    let said = words(&things, true, &names());
+    let said = words(&things, &plan.plan, &names());
     assert_eq!(said.heading, "Undo what was done with 2 items?");
     assert!(said.files.contains(&"missing, is made again, empty".to_owned()), "{said:?}");
 }

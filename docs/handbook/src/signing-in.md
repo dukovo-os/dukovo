@@ -100,6 +100,27 @@ of the sign-in, lock and secure screens shuts down or restarts the
 computer, or puts it to sleep ([Laptops](laptops.md#sleep)). If other people are signed in, the screen says so and asks for
 an administrator's password, since they may lose work that is not saved.
 
+Work with files goes on after the window that started it is closed, but
+not after you sign out. If some is left, Dukovo asks first: "Copying 214 files
+is not finished". Choose to stop it, to stay signed in, or to sign out when it is
+done; then you can lock the screen and leave. Shutting down and restarting ask the
+same.
+
+## When Dukovo asks for your password
+
+Some work needs an administrator: changing a file under `/system/settings`, or
+one that belongs to someone else. The screen dims and Dukovo itself asks for your
+password, on a screen that no program can read or draw on. It says in its own
+words what will be done, with which files and where, and what else that means,
+such as that it changes the computer for everyone. Your password allows that one
+piece of work and nothing after it. If a file changes while you read, it is left
+alone, and you are told.
+
+A drive that Windows locked with BitLocker asks for its password or its recovery
+key in the same place. Tick "Keep it in my keyring" to have it open without a
+question the next time you plug it in and open it; `keyring list` shows the keys
+you keep, and `keyring remove` takes one out.
+
 ## Accessibility at the sign-in
 
 The button at the bottom left offers the screen reader, the magnifier,

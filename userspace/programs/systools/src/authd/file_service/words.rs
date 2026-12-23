@@ -19,7 +19,7 @@ use std::rc::Rc;
 use accounts::request::{FILE_WORK_FILES, FILE_WORK_MAX, FileWork};
 use file_job::files::Kind;
 use file_work::places::HOME_FOLDERS;
-use file_work::plan::{Act, May, Rights, Whom};
+use file_work::plan::{Act, May, Plan, Rights, Whom};
 use file_work::{is_in, split};
 use manifest::unseen::shown_as_is;
 
@@ -27,7 +27,7 @@ use manifest::unseen::shown_as_is;
 const SETTINGS: &str = "/system/settings";
 
 /// The most characters of a name, and of a path, in the words.
-const NAME_MAX: usize = 40;
+pub(in super::super) const NAME_MAX: usize = 40;
 const PATH_MAX: usize = 60;
 
 /// One thing that a job is about.
@@ -112,10 +112,15 @@ pub(super) struct Names {
     pub groups: HashMap<u32, String>,
 }
 
-/// The words for a job that is about `things`; `undo` when it undoes
-/// another.
-pub(super) fn words(things: &[Thing], undo: bool, names: &Names) -> FileWork {
-    let mut things: Vec<&Thing> = things.iter().collect();
+/// The words for the job `plan`, which is about `things`.
+pub(super) fn words(things: &[Thing], plan: &Plan, names: &Names) -> FileWork {
+    // Of a job that goes on, what is no longer there went the first time.
+    let left = |thing: &&Thing| !plan.going_on || thing.kind.is_some() || thing.is_made();
+    let mut left: Vec<&Thing> = things.iter().filter(left).collect();
+    if left.is_empty() {
+        left = things.iter().collect();
+    }
+    let mut things = left;
     things.sort_by_key(|thing| {
         (!thing.changes_the_system(), !thing.gets_out(), thing.new_name().is_none())
     });
@@ -129,8 +134,8 @@ pub(super) fn words(things: &[Thing], undo: bool, names: &Names) -> FileWork {
             None => format!("Undo what was done with {}?", counted(&things)),
         },
         files: files(&things, act.is_none()),
-        places: places(act, &things, undo, names),
-        warnings: warnings(&things, undo),
+        places: places(act, &things, plan, names),
+        warnings: warnings(&things, plan),
     }
 }
 
@@ -213,9 +218,9 @@ fn undone(act: &Act) -> &'static str {
     }
 }
 
-/// The lines that say from where to where, that it is an undo, and what the
-/// rights become.
-fn places(act: Option<&Act>, things: &[&Thing], undo: bool, names: &Names) -> Vec<String> {
+/// The lines that say from where to where, how the job came about, and what
+/// the rights become.
+fn places(act: Option<&Act>, things: &[&Thing], plan: &Plan, names: &Names) -> Vec<String> {
     let from = several(things.iter().filter_map(|thing| thing.folder()), names);
     let into = several(things.iter().filter_map(|thing| thing.target()), names);
     let whole = |line: Option<String>| line.into_iter();
@@ -228,7 +233,12 @@ fn places(act: Option<&Act>, things: &[&Thing], undo: bool, names: &Names) -> Ve
             (None, None) => None,
         },
     };
-    let undo = undo.then(|| "to undo what was done before".to_owned());
+    let why = match (plan.act == Act::Undo, plan.going_on) {
+        (false, false) => None,
+        (true, false) => Some("to undo what was done before"),
+        (false, true) => Some("to finish what was cut off before"),
+        (true, true) => Some("to finish an undo that was cut off"),
+    };
     let look = matches!(act, Some(Act::Look))
         .then(|| "for 5 minutes, and only names, sizes and dates".to_owned());
     let rights = things.iter().filter_map(|thing| match &*thing.act {
@@ -240,11 +250,11 @@ fn places(act: Option<&Act>, things: &[&Thing], undo: bool, names: &Names) -> Ve
         (None, 0) => None,
         (None, _) => Some("Each gets the rights back that it had.".to_owned()),
     };
-    whole(place).chain(undo).chain(look).chain(rights).collect()
+    whole(place).chain(why.map(Into::into)).chain(look).chain(rights).collect()
 }
 
 /// What else it means.
-fn warnings(things: &[&Thing], undo: bool) -> Vec<String> {
+fn warnings(things: &[&Thing], plan: &Plan) -> Vec<String> {
     let mut lines = Vec::new();
     let count = |is: fn(&Thing) -> bool| things.iter().filter(|thing| is(thing)).count();
     let one = things.len() == 1;
@@ -264,10 +274,16 @@ fn warnings(things: &[&Thing], undo: bool) -> Vec<String> {
         let which = if out == things.len() { "This is" } else { "Some of this is" };
         lines.push(format!("{which} closed to you, and may be open to others where it goes."));
     }
+    let undo = plan.act == Act::Undo;
+    let same = if plan.going_on { " stays if it is the same, and otherwise" } else { "" };
     match count(|thing| thing.taken) {
+        // An undo leaves alone what has a name by now.
+        _ if undo => {}
         0 => {}
-        1 => lines.push("One name is in use there. What has it may be replaced.".to_owned()),
-        n => lines.push(format!("{n} names are in use there. What has them may be replaced.")),
+        1 => lines.push(format!("One name is in use there. What has it{same} may be replaced.")),
+        n => {
+            lines.push(format!("{n} names are in use there. What has them{same} may be replaced."));
+        }
     }
     if !undo && things.iter().any(|thing| matches!(*thing.act, Act::Delete)) {
         lines.push(format!("Nobody can bring {} back.", if one { "it" } else { "them" }));
@@ -426,13 +442,14 @@ fn path_shown(path: &str) -> String {
     if path.chars().all(plain) { shown } else { format!("“{shown}”") }
 }
 
-fn quoted(name: &str) -> String {
+/// A name among other words.
+pub(in super::super) fn quoted(name: &str) -> String {
     format!("“{}”", clean(name, NAME_MAX))
 }
 
 /// `text` with nothing in it that hides, and at most `max` characters: of a
 /// longer one its beginning and its end.
-fn clean(text: &str, max: usize) -> String {
+pub(in super::super) fn clean(text: &str, max: usize) -> String {
     let mut shown: Vec<char> = Vec::new();
     for c in text.chars() {
         match c {
@@ -450,7 +467,7 @@ fn clean(text: &str, max: usize) -> String {
 }
 
 /// A size as the file manager says it.
-fn size(bytes: u64) -> String {
+pub(in super::super) fn size(bytes: u64) -> String {
     const UNITS: [&str; 5] = ["KB", "MB", "GB", "TB", "PB"];
     if bytes == 1 {
         return "1 byte".into();

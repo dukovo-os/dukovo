@@ -32,17 +32,17 @@ use file_work::{is_plain, lines};
 use sysapi::fd::{self, Standard};
 use sysapi::memory::MemoryFile;
 
-use super::super::{Authd, Checked, Files, Peer, Prompting, Session, administrator};
+use super::super::helper::Helper;
+use super::super::yes::NotYet;
+use super::super::{Authd, Files, Peer, Prompting, Session, administrator};
 use super::check::{self, Person};
 use super::words::{Names, words};
 use crate::args::{Arg, Args};
+use crate::proc;
 use crate::util::{self, Fail};
-use crate::{elevate, proc};
 
 /// The option of authd that is the child's.
 pub(in super::super) const CHECK_OPTION: &str = "file-work";
-
-const AUTHD: &str = "/system/commands/authd";
 
 /// The program that does a job (file-job(8)).
 const FILE_JOB: &str = "/system/commands/file-job";
@@ -58,14 +58,8 @@ const TERMINAL: &str = "the file service";
 /// How long the child has to look at the files, once it read the plan.
 const LOOK_FOR: Duration = Duration::from_secs(20);
 
-/// The most bytes that the child says.
-const SAID_MAX: usize = 64 << 10;
-
 /// The most jobs as root that one person's file service has at once.
 const JOBS_MAX: usize = 4;
-
-/// The most wrong passwords before a prompt closes, as elevate's.
-const TRIES: u32 = 3;
 
 /// The child's yes to the plan, before the prompt's words, and its no,
 /// before the refusal.
@@ -79,59 +73,22 @@ const YES: &[u8] = b"yes\n";
 /// asks for it.
 pub(in super::super) struct Work {
     /// The child, until it is the job.
-    child: Child,
-    link: UnixStream,
-    said: Vec<u8>,
+    child: Helper,
     /// docd's question, to take up again.
     asked: String,
     /// The screen session it is asked in.
     screen: Option<u64>,
     /// The prompt's words, once the child said them.
     words: Option<FileWork>,
-    /// How many wrong passwords were typed.
-    wrong: u32,
     /// Until when the child has to have said them.
-    pub(in super::super) until: Instant,
-}
-
-/// A child that is killed when nobody waits for it any more.
-struct Child(Option<i32>);
-
-impl Drop for Child {
-    fn drop(&mut self) {
-        if let Some(process) = self.0 {
-            // It may have ended by itself. No other process gets its number.
-            let _ = sysapi::process::kill(process, libc::SIGKILL);
-        }
-    }
+    until: Instant,
 }
 
 impl Work {
-    /// The connection to the child, while it has yet to say something.
-    pub(in super::super) fn listens(&self) -> Option<BorrowedFd<'_>> {
-        self.words.is_none().then(|| self.link.as_fd())
-    }
-
-    /// Reads what the child said: its whole line, once that is there.
-    fn hear(&mut self) -> Result<Option<String>, String> {
-        let mut buffer = [0u8; 4096];
-        loop {
-            match self.link.read(&mut buffer) {
-                Ok(0) => return Err("the check of the plan ended".into()),
-                Ok(n) => self.said.extend_from_slice(&buffer[..n]),
-                Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
-                Err(err) if err.kind() == io::ErrorKind::WouldBlock => return Ok(None),
-                Err(err) => return Err(format!("the check of the plan: {err}")),
-            }
-            if let Some(end) = self.said.iter().position(|&byte| byte == b'\n') {
-                self.said.truncate(end);
-                let said = String::from_utf8(std::mem::take(&mut self.said));
-                return said.map(Some).map_err(|err| err.to_string());
-            }
-            if self.said.len() > SAID_MAX {
-                return Err("the check of the plan says too much".into());
-            }
-        }
+    /// The connection to the child, while it has yet to say something, and
+    /// until when it has to.
+    pub(in super::super) fn listens(&self) -> Option<(BorrowedFd<'_>, Instant)> {
+        self.words.is_none().then(|| (self.child.link(), self.until))
     }
 }
 
@@ -144,6 +101,11 @@ fn no(refused: &Refused) -> Answer {
 /// ended while it was open.
 pub(in super::super) fn canceled() -> Answer {
     no(&Refused::Canceled)
+}
+
+/// The answer when the child takes too long.
+pub(in super::super) fn too_late() -> Answer {
+    no(&Refused::Failed("it took too long to look at the files".into()))
 }
 
 impl Authd {
@@ -206,16 +168,12 @@ impl Authd {
         if screen.is_none() && !accounts::elevates_without_password(person, &files.groups) {
             return Err(Refused::NoScreen);
         }
-        let failed = |err: io::Error| Refused::Failed(util::strip_os_error(&err));
-        let (link, childs) = UnixStream::pair().map_err(failed)?;
-        link.set_nonblocking(true).map_err(failed)?;
         let log = io::stderr();
-        let fds = [plan.as_fd(), reports.as_fd(), log.as_fd(), words.as_fd(), childs.as_fd()];
-        let (option, uid) = (format!("--{CHECK_OPTION}"), person.uid.to_string());
-        let args = [b"authd".as_slice(), option.as_bytes(), uid.as_bytes()];
+        let given = [plan.as_fd(), reports.as_fd(), log.as_fd(), words.as_fd()];
         // In the asker's own domain, as what they elevate (ADR 0946).
         let domain = self.people.of(person);
-        let child = elevate::start_alone(AUTHD, &args, &fds, person, domain);
+        let uid = person.uid.to_string();
+        let child = Helper::start(CHECK_OPTION, &uid, &given, person, domain);
         let child = child.map_err(|why| {
             eprintln!("authd: {why}");
             Refused::Failed(why)
@@ -223,16 +181,8 @@ impl Authd {
         let until = now + Duration::from_secs(PLAN_SECONDS) + LOOK_FOR;
         let client = &mut self.clients[i];
         client.deadline = until + super::super::REQUEST_TIME;
-        client.file_work = Some(Work {
-            child: Child(i32::try_from(child).ok()),
-            link,
-            said: Vec::new(),
-            asked: asked.to_owned(),
-            screen,
-            words: None,
-            wrong: 0,
-            until,
-        });
+        client.file_work =
+            Some(Work { child, asked: asked.to_owned(), screen, words: None, until });
         Ok(())
     }
 
@@ -241,7 +191,7 @@ impl Authd {
     pub(in super::super) fn file_work_said(&mut self, i: usize, now: Instant) {
         let client = &mut self.clients[i];
         let Some(work) = &mut client.file_work else { return };
-        let answer = match work.hear() {
+        let answer = match work.child.hear() {
             Ok(None) => return,
             Ok(Some(said)) => match said.strip_prefix(ASK).map(FileWork::decode) {
                 Some(Some(words)) => {
@@ -260,17 +210,6 @@ impl Authd {
         client.answer(&answer, now, now);
     }
 
-    /// Gives up the plans that take too long to look at.
-    pub(in super::super) fn tidy_file_work(&mut self, now: Instant) {
-        for client in &mut self.clients {
-            let late = |work: &Work| work.words.is_none() && work.until <= now;
-            if client.file_work.as_ref().is_some_and(late) {
-                let why = "it took too long to look at the files".to_owned();
-                client.answer(&no(&Refused::Failed(why)), now, now);
-            }
-        }
-    }
-
     /// Asks `person` for the yes to client `i`'s job, or, with their
     /// `password`, has it done.
     fn decide(
@@ -283,29 +222,13 @@ impl Authd {
         now: Instant,
     ) -> Option<(Answer, Instant)> {
         let work = self.clients[i].file_work.as_ref()?;
-        let (words, screen, wrong) = (work.words.clone()?, work.screen, work.wrong);
-        let how = if accounts::elevates_without_password(person, &files.groups) {
-            "no password needed"
-        } else if let Some(password) = password {
-            let source = peer.source();
-            match self.check_password_why(files, &person.name, password, source, peer, now) {
-                Ok(()) => "password typed",
-                Err((_, _, Checked::Wrong)) if wrong + 1 < TRIES => {
-                    if let Some(work) = &mut self.clients[i].file_work {
-                        work.wrong += 1;
-                    }
-                    return self.ask_for_files(person, screen, true, words);
-                }
-                Err((_, _, Checked::Wrong)) => return Some((canceled(), now)),
-                Err((answer, at, _)) => {
-                    let Answer::Refused(why) = answer else { return Some((canceled(), at)) };
-                    return Some((no(&Refused::Failed(why)), at));
-                }
-            }
-        } else {
-            return self.ask_for_files(person, screen, false, words);
-        };
-        Some((self.allowed(i, person, &words, how, peer), now))
+        let (words, screen) = (work.words.clone()?, work.screen);
+        match self.yes_of(i, files, person, password, now) {
+            Ok(how) => Some((self.allowed(i, person, &words, how, peer), now)),
+            Err(NotYet::Ask { again }) => self.ask_for_files(person, screen, again, words),
+            Err(NotYet::Canceled(at)) => Some((canceled(), at)),
+            Err(NotYet::Failed(why, at)) => Some((no(&Refused::Failed(why)), at)),
+        }
     }
 
     /// Has the trusted prompt ask `person` in screen session `screen`. The
@@ -334,11 +257,10 @@ impl Authd {
         peer: Peer,
     ) -> Answer {
         let Some(mut work) = self.clients[i].file_work.take() else { return canceled() };
-        if let Err(err) = work.link.write_all(YES) {
-            let why = format!("the check of the plan ended: {}", util::strip_os_error(&err));
+        if let Err(why) = work.child.tell(YES) {
             return no(&Refused::Failed(why));
         }
-        let Some(process) = work.child.0.take() else { return canceled() };
+        let Some(process) = work.child.let_go() else { return canceled() };
         let said = [&words.files[..], &words.places, &words.warnings].concat().join("; ");
         audit!(
             "{} allowed a job with files ({how}): process {process} does \"{}\" ({said}), for \
@@ -411,8 +333,8 @@ fn looked_at(uid: u32) -> Result<(Asked, FileWork), Refused> {
     check::is_fit(&asked, &person)?;
     // From here on nothing that is changed counts.
     let things = check::fill(&System, &mut asked, &person, wall_now());
-    let undo = !asked.steps.is_empty();
-    Ok((asked, words(&things, undo, &names)))
+    let words = words(&things, &asked.plan, &names);
+    Ok((asked, words))
 }
 
 /// Whom the job is for, and the names in its words.

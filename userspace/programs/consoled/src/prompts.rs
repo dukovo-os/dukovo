@@ -419,6 +419,7 @@ impl Prompts {
                 Some(
                     Prompt::ScreenAsk { id, .. }
                     | Prompt::ScreenFiles { id, .. }
+                    | Prompt::ScreenDrive { id, .. }
                     | Prompt::ScreenChoose { id, .. },
                 ) => answer(id, Prompted::Elsewhere),
                 Some(Prompt::Done { id }) => self.asks.retain(|ask| ask.id != id),
