@@ -1,0 +1,45 @@
+SPDX-FileCopyrightText: 2013-2026 Junegunn Choi
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: MIT
+
+golang.org/x/text moved to v0.41.0, which fixes GO-2026-5970 (an endless
+loop on invalid input) and GO-2026-6629 (a panic in precis), as `go get`
+and `go mod tidy` write it. It needs Go 1.25, so the go line is raised;
+the godebug line keeps the run-time defaults of the Go fzf names.
+
+diff --git a/go.mod b/go.mod
+index e4ebc95..77453c8 100644
+--- a/go.mod
++++ b/go.mod
+@@ -8,7 +8,7 @@ require (
+ 	github.com/rivo/uniseg v0.4.7
+ 	golang.org/x/sys v0.35.0
+ 	golang.org/x/term v0.34.0
+-	golang.org/x/text v0.28.0
++	golang.org/x/text v0.41.0
+ )
+ 
+ require (
+@@ -17,4 +17,6 @@ require (
+ 	github.com/mattn/go-runewidth v0.0.16 // indirect
+ )
+ 
+-go 1.23.0
++go 1.25.0
++
++godebug default=go1.23
+diff --git a/go.sum b/go.sum
+index c878dec..56beabb 100644
+--- a/go.sum
++++ b/go.sum
+@@ -45,8 +45,8 @@ golang.org/x/text v0.3.3/go.mod h1:5Zoc/QRtKVWzQhOtBMvqHzDpF6irO9z98xDceosuGiQ=
+ golang.org/x/text v0.3.7/go.mod h1:u+2+/6zg+i71rQMx5EYifcz6MCKuco9NR6JIITiCfzQ=
+ golang.org/x/text v0.7.0/go.mod h1:mrYo+phRRbMaCq/xk9113O4dZlRixOauAjOtrjsXDZ8=
+ golang.org/x/text v0.14.0/go.mod h1:18ZOQIKpY8NJVqYksKHtTdi31H5itFRjB5/qKTNYzSU=
+-golang.org/x/text v0.28.0 h1:rhazDwis8INMIwQ4tpjLDzUhx6RlXqZNPEM0huQojng=
+-golang.org/x/text v0.28.0/go.mod h1:U8nCwOR8jO/marOQ0QbDiOngZVEBB7MAiitBuMjXiNU=
++golang.org/x/text v0.41.0 h1:vz/seA0lnX87Othu2f/0L24RcgrXD9/YFTSuGjj3rH8=
++golang.org/x/text v0.41.0/go.mod h1:jvf1O8ajNzZqhSrQBPbutR/EB83Cc0CFrezNQIwbb5M=
+ golang.org/x/tools v0.0.0-20180917221912-90fa682c2a6e/go.mod h1:n7NCudcB/nEzxVGmLbDWY5pfWTLqBcC2KZ6jyYvM4mQ=
+ golang.org/x/tools v0.0.0-20191119224855-298f0cb1881e/go.mod h1:b+2E5dAYhXwXZwtnZ6UAqBI28+e2cm9otk0dWdXHAEo=
+ golang.org/x/tools v0.1.12/go.mod h1:hNGJHUnrk76NpqgfD5Aqm5Crs+Hm0VOH/i9J2+nxYbc=

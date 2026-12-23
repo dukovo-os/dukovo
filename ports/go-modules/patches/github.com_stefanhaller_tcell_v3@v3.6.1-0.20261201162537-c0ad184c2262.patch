@@ -6,9 +6,9 @@ Radix's terminals are Linux's to tcell: TCGETS and TCSETS through
 golang.org/x/sys/unix, and non-blocking reads through VMIN and VTIME.
 gpm_linux.go, which reads /proc, stays Linux's.
 
-diff -ruN a/github.com_gdamore_tcell_v3@v3.6.0/tscreen_unix.go b/github.com_gdamore_tcell_v3@v3.6.0/tscreen_unix.go
---- a/github.com_gdamore_tcell_v3@v3.6.0/tscreen_unix.go
-+++ b/github.com_gdamore_tcell_v3@v3.6.0/tscreen_unix.go
+diff -ruN a/github.com_stefanhaller_tcell_v3@v3.6.1-0.20261201162537-c0ad184c2262/tscreen_unix.go b/github.com_stefanhaller_tcell_v3@v3.6.1-0.20261201162537-c0ad184c2262/tscreen_unix.go
+--- a/github.com_stefanhaller_tcell_v3@v3.6.1-0.20261201162537-c0ad184c2262/tscreen_unix.go
++++ b/github.com_stefanhaller_tcell_v3@v3.6.1-0.20261201162537-c0ad184c2262/tscreen_unix.go
 @@ -12,8 +12,8 @@
  // See the License for the specific language governing permissions and
  // limitations under the License.
@@ -20,9 +20,9 @@ diff -ruN a/github.com_gdamore_tcell_v3@v3.6.0/tscreen_unix.go b/github.com_gdam
  
  package tcell
  
-diff -ruN a/github.com_gdamore_tcell_v3@v3.6.0/tty/nonblock_unix.go b/github.com_gdamore_tcell_v3@v3.6.0/tty/nonblock_unix.go
---- a/github.com_gdamore_tcell_v3@v3.6.0/tty/nonblock_unix.go
-+++ b/github.com_gdamore_tcell_v3@v3.6.0/tty/nonblock_unix.go
+diff -ruN a/github.com_stefanhaller_tcell_v3@v3.6.1-0.20261201162537-c0ad184c2262/tty/nonblock_unix.go b/github.com_stefanhaller_tcell_v3@v3.6.1-0.20261201162537-c0ad184c2262/tty/nonblock_unix.go
+--- a/github.com_stefanhaller_tcell_v3@v3.6.1-0.20261201162537-c0ad184c2262/tty/nonblock_unix.go
++++ b/github.com_stefanhaller_tcell_v3@v3.6.1-0.20261201162537-c0ad184c2262/tty/nonblock_unix.go
 @@ -12,8 +12,8 @@
  // See the License for the specific language governing permissions and
  // limitations under the License.
@@ -34,9 +34,9 @@ diff -ruN a/github.com_gdamore_tcell_v3@v3.6.0/tty/nonblock_unix.go b/github.com
  
  package tty
  
-diff -ruN a/github.com_gdamore_tcell_v3@v3.6.0/tty/stdin_unix.go b/github.com_gdamore_tcell_v3@v3.6.0/tty/stdin_unix.go
---- a/github.com_gdamore_tcell_v3@v3.6.0/tty/stdin_unix.go
-+++ b/github.com_gdamore_tcell_v3@v3.6.0/tty/stdin_unix.go
+diff -ruN a/github.com_stefanhaller_tcell_v3@v3.6.1-0.20261201162537-c0ad184c2262/tty/stdin_unix.go b/github.com_stefanhaller_tcell_v3@v3.6.1-0.20261201162537-c0ad184c2262/tty/stdin_unix.go
+--- a/github.com_stefanhaller_tcell_v3@v3.6.1-0.20261201162537-c0ad184c2262/tty/stdin_unix.go
++++ b/github.com_stefanhaller_tcell_v3@v3.6.1-0.20261201162537-c0ad184c2262/tty/stdin_unix.go
 @@ -12,8 +12,8 @@
  // See the License for the specific language governing permissions and
  // limitations under the License.
@@ -48,9 +48,9 @@ diff -ruN a/github.com_gdamore_tcell_v3@v3.6.0/tty/stdin_unix.go b/github.com_gd
  
  package tty
  
-diff -ruN a/github.com_gdamore_tcell_v3@v3.6.0/tty/tty_unix.go b/github.com_gdamore_tcell_v3@v3.6.0/tty/tty_unix.go
---- a/github.com_gdamore_tcell_v3@v3.6.0/tty/tty_unix.go
-+++ b/github.com_gdamore_tcell_v3@v3.6.0/tty/tty_unix.go
+diff -ruN a/github.com_stefanhaller_tcell_v3@v3.6.1-0.20261201162537-c0ad184c2262/tty/tty_unix.go b/github.com_stefanhaller_tcell_v3@v3.6.1-0.20261201162537-c0ad184c2262/tty/tty_unix.go
+--- a/github.com_stefanhaller_tcell_v3@v3.6.1-0.20261201162537-c0ad184c2262/tty/tty_unix.go
++++ b/github.com_stefanhaller_tcell_v3@v3.6.1-0.20261201162537-c0ad184c2262/tty/tty_unix.go
 @@ -12,8 +12,8 @@
  // See the License for the specific language governing permissions and
  // limitations under the License.
