@@ -980,8 +980,10 @@ impl WindowTree {
 
     /// The names the screen reader reads for the children of the widget at
     /// `path`, in the person's language, as typing to find reads a list's
-    /// rows by them. A child the last layout did not place has none.
-    pub(crate) fn child_names(&mut self, path: &[usize]) -> Vec<Option<String>> {
+    /// rows by them: the first one a child shows, as that of a table's first
+    /// cell, or the first of each of its `cells`. A child the last layout
+    /// did not place has none.
+    pub(crate) fn child_names(&mut self, path: &[usize], cells: bool) -> Vec<Vec<Option<String>>> {
         let Some(mut node) = self.root.as_mut() else { return Vec::new() };
         for &index in path {
             let Some(child) = node.children.get_mut(index) else { return Vec::new() };
@@ -998,11 +1000,12 @@ impl WindowTree {
                 access::describe(child, window, &mut at, numbers, &mut nodes);
                 at.pop();
             }
-            let name = match nodes.as_slice() {
-                [row] => row.node.name().map(|name| env.text(name)),
-                _ => None,
-            };
-            names.push(name);
+            let name = |node| access::first_words(node, env);
+            names.push(match nodes.as_slice() {
+                [row] if cells => row.children.iter().map(name).collect(),
+                [row] => vec![name(row)],
+                _ => Vec::new(),
+            });
         }
         names
     }

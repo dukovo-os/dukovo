@@ -30,6 +30,7 @@ use super::super::drag::Spot;
 use super::super::entries::Entry;
 use super::super::marks::Aids;
 use super::super::moves::Step;
+use super::super::row_edit::Renames;
 use super::super::selecting::Selecting;
 use super::super::source::{Folds, Gesture, ListSource, Selects, Snapshot};
 use super::cells::{CellKind, RowKind};
@@ -161,7 +162,7 @@ impl ListSource for Cells {
     }
 
     fn names_rows(&self) -> bool {
-        false
+        self.list.names_rows()
     }
 
     fn key(&self, snapshot: &Snapshot, row: usize) -> ElementKey {
@@ -266,16 +267,16 @@ impl ListSource for Cells {
         self.list.activations(owner, &held.items, &items)
     }
 
-    fn renames(&self) -> bool {
+    fn renames(&self) -> Option<&dyn Renames> {
         self.list.renames()
     }
 
-    fn rename_text(&self, owner: &dyn Any, key: &ElementKey) -> Option<Text> {
-        self.list.rename_text(owner, key)
+    fn selects_several(&self) -> bool {
+        self.list.selects_several()
     }
 
-    fn rename(&self, key: &ElementKey, text: String) -> Option<Act> {
-        self.list.rename(key, text)
+    fn item_name(&self, owner: &dyn Any, snapshot: &Snapshot, item: usize) -> Option<Text> {
+        self.list.row_name(owner, &Self::grid_of(snapshot)?.items, item)
     }
 
     fn keys_of(&self, snapshot: &Snapshot, indices: &[usize]) -> Option<Rc<dyn Any>> {

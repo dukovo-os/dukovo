@@ -51,6 +51,8 @@ mod choosing_tests;
 #[cfg(all(test, feature = "testing"))]
 mod drag_tests;
 #[cfg(all(test, feature = "testing"))]
+mod rename_shapes_tests;
+#[cfg(all(test, feature = "testing"))]
 mod rename_tests;
 #[cfg(all(test, feature = "testing"))]
 mod scrolling_tests;
@@ -67,7 +69,7 @@ pub(crate) use list::{Filled, ListKind};
 pub use list::{List, list};
 pub use marks::{MarkKind, ScrollMark};
 pub use moves::{Move, Place};
-pub(crate) use rename::{first_text, with_field};
+pub(crate) use rename::{first_texts, with_field};
 pub(crate) use row::RowKind;
 pub use row_edit::{RowEdit, row_edit};
 pub use selecting::Selecting;

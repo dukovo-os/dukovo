@@ -157,7 +157,7 @@ impl Words {
     /// that is pressed as a whole.
     #[must_use]
     pub fn link(mut self) -> Words {
-        self.tone = Tone::Link;
+        self.0.tone = Tone::Link;
         self
     }
 

@@ -49,7 +49,7 @@ pub use custom::Widget;
 pub use cx::{AccessCx, BuildCx, EventCx, LayoutCx, PaintCx, TextLayout, UpdateCx};
 #[cfg(not(feature = "unstable-widget-api"))]
 pub(crate) use cx::{AccessCx, BuildCx, EventCx, LayoutCx, PaintCx, TextLayout, UpdateCx};
-pub(crate) use cx::{Dirty, Effect};
+pub(crate) use cx::{Dirty, DraftEnd, Effect};
 // Without the feature the crate's own golden images of the rating example
 // still name the trait, as `dukui::widget`'s.
 #[cfg(not(feature = "unstable-widget-api"))]
