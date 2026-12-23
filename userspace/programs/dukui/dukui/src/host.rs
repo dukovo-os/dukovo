@@ -141,7 +141,6 @@ use sizes::Sizes;
 #[cfg(test)]
 pub(crate) use deferred::REBUILDS;
 pub(crate) use desktop::MakePanel;
-#[cfg(feature = "testing")]
 pub(crate) use drag::START as DRAG_START;
 #[cfg(feature = "testing")]
 pub(crate) use input::LONG_PRESS;
