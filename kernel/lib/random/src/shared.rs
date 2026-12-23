@@ -14,7 +14,7 @@
 //! where an interrupt would come only after some numbers had been given
 //! out.
 
-use core::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 
 use radix_sync::{Once, SpinLock};
 
@@ -37,8 +37,10 @@ pub(crate) struct Shared {
     /// The sources the last seed rested on, as [`Sources`] bits.
     sources: AtomicU8,
     /// How many times the generator has been seeded: a [`crate::Local`]
-    /// generator takes a new key when this moves.
-    generation: AtomicU32,
+    /// generator takes a new key when this moves. Any program may have it
+    /// seeded ([`Shared::mix`]), so it is too wide to come round to a
+    /// number that a CPU has seen.
+    generation: AtomicU64,
     watch: Once<Watch>,
     /// The number of the host's that the generator was last seeded with.
     /// It is written under the generator's lock, after `generation`: a CPU
@@ -52,7 +54,7 @@ impl Shared {
         Shared {
             generator: SpinLock::new(Generator::new()),
             sources: AtomicU8::new(0),
-            generation: AtomicU32::new(0),
+            generation: AtomicU64::new(0),
             watch: Once::new(),
             seen: [const { AtomicU64::new(0) }; 2],
         }
@@ -97,7 +99,7 @@ impl Shared {
     }
 
     /// How many times the generator has been seeded.
-    pub fn generation(&self) -> u32 {
+    pub fn generation(&self) -> u64 {
         self.generation.load(Ordering::Acquire)
     }
 

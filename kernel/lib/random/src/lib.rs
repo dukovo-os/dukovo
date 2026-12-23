@@ -184,7 +184,7 @@ pub fn u64() -> u64 {
 pub struct Local {
     batch: Batch,
     /// The seeding of the kernel's generator that its key came from.
-    generation: Option<u32>,
+    generation: Option<u64>,
 }
 
 impl Local {

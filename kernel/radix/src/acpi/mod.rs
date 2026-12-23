@@ -23,8 +23,9 @@
 //! firmware's USB-C ports and watches what is plugged into them (ADR
 //! 0248). `pci` reads each PCI host bridge's root bus and NUMA node
 //! from the namespace. `generation` finds the number by which a virtual
-//! machine learns that it was taken up from a snapshot (ADR 1253). `hook` runs a method of the namespace by its path
-//! for boot tests, in the thread `acpi-notify`.
+//! machine learns that it was taken up from a snapshot (ADR 1253). `hook`
+//! runs a method of the namespace by its path for boot tests, in the
+//! thread `acpi-notify`.
 //!
 //! With `aml=off`, or if uACPI cannot start, no AML runs, and the kernel
 //! hears the fixed power button by itself as before (ADR 0142).

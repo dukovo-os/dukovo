@@ -59,7 +59,7 @@ or by an update, and nothing of it may find its way into one.
 | The driver | `commands/dukui-driver` | Uses that input |
 | The machine's own program and its two commands | `commands/test-machine`, `machine-ready`, `machine-awake` | See above |
 | Its service | `resources/default-settings/spark/services/test-machine.toml` | Puts the key in place, signs `developer` in, sets the clock as root |
-| The wallpaper, with the line "Test machine, SDK 1.0. Do not keep anything here." | `resources/wallpapers/test-machine.png` | Nobody takes the window for a computer of their own |
+| The wallpaper, with the line "Test machine, SDK 1.0. Do not keep anything here." | `resources/wallpapers/test-machine.svg` | Nobody takes the window for a computer of their own |
 | The person `developer`, an administrator whose password is empty and who elevates without typing it | the accounts, and a home | Nobody has to be asked anything |
 
 Paths are below `/system`. The key that lets `dukovo` in comes on a virtio
@@ -77,7 +77,8 @@ are; no file of a release is changed.
   sshd is.
 - The screen never turns off, the machine never sleeps, and the session
   never locks by itself: nobody touches it while tests run.
-- The wallpaper is named in `desktop.json`.
+- The wallpaper is named in `desktop.json`, and stretched to the screen, so
+  that its line stays at the top of a window of any shape.
 - Problem reports have no server to go to, so that crashes stay on it.
 - Ten services are off, as the next part says.
 

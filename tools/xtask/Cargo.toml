@@ -107,6 +107,8 @@ serde_json = "1"
 toml = "0.9"
 
 [dev-dependencies]
+# Reads the test machine's desktop.json(5) as desktopd does.
+settings-file = { path = "../../userspace/programs/settings-file" }
 # The tiny stub the tests sign.
 startup-image = { path = "../../boot/startup-image", features = ["test-stub"] }
 
