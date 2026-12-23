@@ -746,7 +746,7 @@ fn programs_dir(ctx: &Ctx) -> PathBuf {
 fn lab_programs(ctx: &Ctx) -> Result<PathBuf> {
     crate::userspace::install_headers(ctx)?;
     let ports = crate::ports::build_all(ctx, &[])?;
-    crate::userspace::forget_stale_std(ctx, &ports.toolchain)?;
+    crate::userspace::forget_stale_programs(ctx, &ports.toolchain)?;
     let dir = programs_dir(ctx);
     if dir.exists() {
         std::fs::remove_dir_all(&dir).context(|| format!("removing {}", dir.display()))?;

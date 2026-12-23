@@ -87,7 +87,7 @@ pub fn lay_out(ctx: &Ctx, dir: &Path) -> Result<()> {
 fn build(ctx: &Ctx, target: &str, packages: &[&str], features: &str) -> Result<PathBuf> {
     let toolchain = crate::ports::find_toolchain(ctx)?;
     let target = ctx.target.join(target);
-    userspace::forget_stale_std_in(ctx, &toolchain, &target)?;
+    userspace::forget_stale_programs_in(ctx, &toolchain, &target)?;
     let mut cmd = userspace::std_cargo(ctx, "build", &toolchain)?;
     cmd.env("CARGO_TARGET_DIR", &target).args(["--release", "--features", features]);
     for package in packages {
