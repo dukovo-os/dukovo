@@ -137,7 +137,6 @@
   .net-form .btns .btn, .net-confirm .btns .btn { width: 100%; }
   .net-address-row .btn { min-width: 0; }
   .net-window { max-width: none; width: 100%; }
-  :is(.net, .net-editor) :is(input:not([type="checkbox"], [type="radio"]), select) { min-height: 3.143rem; }
   /* A cell with nothing to say would leave its label alone. */
   .net .tbl.stack td:empty { display: none; }
 }

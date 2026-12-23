@@ -514,7 +514,7 @@ async function reader(t) {
   await t.see(page.getByText("bundle grant io.podman.podman runs-with-your-access", { exact: false }));
   ensure((await page.getByText("The machine's", { exact: true }).count()) === 0, "a reader sees the machine's group");
   mustBe(await fetchAsPage(page, "GET", OWNERS[1].base), 403, "ADM-122", "the machine's list to a reader");
-  mustBe(await fetchAsPage(page, "POST", `${OWNERS[1].base}/run`, { spec: JSON.stringify({ image: "nginx" }) }), 403, "ADM-122", "a run of the machine's by a reader");
+  mustBe(await fetchAsPage(page, "POST", `${OWNERS[1].base}/run`, { spec: JSON.stringify({ image: "docker.io/library/nginx:1.29.3" }) }), 403, "ADM-122", "a run of the machine's by a reader");
   await owned(t, page, "Images", OWNERS[0]);
   ensure((await page.getByRole("group", { name: "Whose" }).count()) === 0, "a reader is offered the machine's images");
   await lookAll(t, page, "containers-reader");

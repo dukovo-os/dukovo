@@ -251,7 +251,7 @@ html, body { margin: 0; }
 dialog.dialog { padding: 0; margin: 5rem auto 1.143rem; color: var(--text); }
 dialog.dialog:not([open]) { display: none; }
 dialog.dialog::backdrop { background: var(--scrim); }
-/* The sign-in page's frame; its dialogs and its note are in sign-in.css. */
+/* The sign-in page's frame; the rest is in sign-in.css. */
 .sign-in { flex: 1; display: flex; flex-direction: column; }
 .panel { --gap: .714rem; display: flex; flex-direction: column; gap: var(--gap); padding: .857rem; border: 1px solid var(--border); border-radius: .357rem; background: var(--bg); }
 .panel h3 { font-size: 1rem; }
@@ -384,7 +384,7 @@ fieldset.choices legend { font-weight: 600; padding: 0; margin-bottom: .286rem; 
 .radio-card { cursor: pointer; min-height: 2.143rem; align-items: center; }
 .radio-card:focus-within { outline: 2px solid var(--focus); outline-offset: 2px; }
 .lead { color: var(--muted); }
-/* The phone's tab bar and the More sheet */
+/* The phone's tab bar and More sheet */
 .tabbar { border-top: 1px solid var(--border); background: linear-gradient(var(--cmd-1), var(--cmd-2)); }
 .tabbar a, .tabbar .tab-more { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: .143rem; padding: .429rem 0 .571rem;
   font: inherit; font-size: .857rem; color: var(--muted); text-decoration: none; min-height: 3.714rem; background: none; border: 0; cursor: pointer; }
@@ -419,7 +419,7 @@ dialog.sheet { margin: 0; max-width: none; width: 100%; height: 100%; max-height
   .brand { min-height: 3.143rem; min-width: 3.143rem; justify-content: center; }
   .tasks-btn { border: 1px solid var(--field-b); border-radius: .286rem; background: var(--bg); justify-content: center; }
   .notices { left: .857rem; right: .857rem; bottom: 5.143rem; width: auto; max-width: none; }
-  .btn, .menu-item, .radio-card, .tab, .showcmd { min-height: 3.143rem; }
+  .btn, .input, .menu-item, .radio-card, .tab, .showcmd { min-height: 3.143rem; }
   .btn.link, .btn.small { min-height: 3.143rem; }
   /* The command under a button: a target too. */
   button.inline-cmd { display: flex; align-items: center; min-height: 3.143rem; }
@@ -449,5 +449,5 @@ dialog.sheet { margin: 0; max-width: none; width: 100%; height: 100%; max-height
   .dk .tick { border-color: ButtonText; }
   .dk .tick.done { forced-color-adjust: none; background: Highlight; color: HighlightText; }
 }
-/* Less motion, the console's switch or the system's: nothing moves. */
+/* Less motion, by the console's switch or the system: nothing moves. */
 .dk.calm *, .dk.calm *::before, .dk.calm *::after { transition: none !important; animation: none !important; scroll-behavior: auto !important; }
