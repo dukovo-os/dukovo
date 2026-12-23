@@ -25,6 +25,8 @@ use std::fmt;
 use std::hash::Hash;
 use std::rc::Rc;
 
+use dukui_tokens::Resolved;
+
 use crate::element::{Element, IntoElement};
 use crate::layout::Gap;
 use crate::{Component, Text};
@@ -32,9 +34,10 @@ use crate::{Component, Text};
 use super::list::{List, Parts, list};
 use super::moves::Move;
 use super::options::list_options;
-use super::source::{ItemsMethod, ListSource};
+use super::source::{ItemsMethod, ListSource, Snapshot};
 use source::Cells;
 
+pub(super) use columns::Across;
 pub use columns::{GridColumns, GridFlow};
 
 /// How many cells a row holds until `.columns` says another number.
@@ -48,11 +51,41 @@ pub struct GridList<T: Component, I, K = I, S = ()> {
 
 /// How a grid list's cells are laid out.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct Shape {
+pub(crate) struct Shape {
     pub(super) columns: GridColumns,
     pub(super) flow: GridFlow,
     /// The room between cells, across and down.
     pub(super) gap: Gap,
+}
+
+impl Shape {
+    /// The cells side by side in `room`.
+    pub(super) fn across(&self, room: f64, tokens: &Resolved) -> Across {
+        Across::of(self.columns, self.gap.px(tokens), room)
+    }
+}
+
+/// What a grid adds to a list whose rows hold several items.
+pub(crate) trait Grid {
+    /// How the cells are laid out.
+    fn shape(&self) -> Shape;
+
+    /// How many cells a full row of `snapshot` holds.
+    fn cells(&self, snapshot: &Snapshot) -> usize;
+
+    /// The items of `snapshot` in rows of `cells` cells; none when they
+    /// are so already.
+    fn split(&self, snapshot: &Snapshot, cells: usize) -> Option<Snapshot>;
+
+    /// How many items the row `row` of `snapshot` holds.
+    fn held(&self, snapshot: &Snapshot, row: usize) -> usize;
+
+    /// The cell of its row that `item` is in.
+    fn cell_of(&self, snapshot: &Snapshot, item: usize) -> usize;
+
+    /// How many items each section holds, if there are sections: the
+    /// snapshot's own count rows.
+    fn sections(&self, snapshot: &Snapshot) -> Option<Rc<[usize]>>;
 }
 
 /// A grid list of the items `items` gives, each shown as `cell` describes

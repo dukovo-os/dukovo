@@ -357,6 +357,16 @@ dukui-table-sorted =
        *[other] , key { $place } of { $keys }
     }
 
+# The menu of a table's columns, which a header opens: after the columns,
+# the ones shown under More, and what fits the columns to what they hold.
+
+dukui-table-more-columns = More
+dukui-table-fit-column = Fit this one
+dukui-table-fit-columns = Fit all
+dukui-table-reset-columns = Put the columns back
+dukui-table-column-always-shows = This column always shows.
+dukui-table-columns-are-so = The columns are already like that.
+
 # Trees (section 13.3): the row under an expanded item whose children are
 # not loaded yet, which the screen reader reads, and the one under an
 # expanded item with no children.

@@ -252,6 +252,13 @@ pub(crate) trait AnyWidget: Any {
         Vec::new()
     }
 
+    /// Whether it only holds and places its children, so that a press on
+    /// it is beside what they show rather than on it: where a frame may be
+    /// drawn around a list's rows.
+    fn blank(&self) -> bool {
+        false
+    }
+
     /// For a widget whose children the reader reads in groups, as a list's
     /// rows are by section: the children of each group, by index, which
     /// are next to each other. The first child of a group is its header,

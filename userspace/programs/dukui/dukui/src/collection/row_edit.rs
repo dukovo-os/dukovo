@@ -46,7 +46,7 @@ pub struct RowEdit<T, K, C> {
 /// # use dukui::row_edit;
 /// # #[derive(Default)]
 /// # struct Files { listed: Vec<u32> }
-/// # #[derive(Commands)]
+/// # #[derive(Clone, Debug, PartialEq, Commands)]
 /// # enum FilesCommand {
 /// #     /// Renames a file.
 /// #     Rename { file: u32, name: String },

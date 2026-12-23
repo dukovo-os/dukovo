@@ -59,6 +59,11 @@ pub(in super::super) struct Across {
 }
 
 impl Across {
+    /// One cell, `width` wide.
+    pub(in super::super) fn one(width: f64) -> Across {
+        Across { count: 1, width, step: width }
+    }
+
     /// The cells `columns` asks for in `room`, at least `gap` apart.
     pub(in super::super) fn of(columns: GridColumns, gap: f64, room: f64) -> Across {
         let room = room.max(0.0);

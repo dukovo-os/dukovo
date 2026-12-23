@@ -7,17 +7,20 @@
 //!
 //! The header's cells, the rows and the table's own widget each hold the
 //! same [`Shared`], so a column dragged wider is wider in every row at the
-//! next layout. A view makes a new one, and the table's widget carries the
-//! person's widths from one to the next (`widget.rs`).
+//! next layout. A view makes a new one, and the table's widget carries
+//! what is not the view's from one to the next (`widget.rs`): the person's
+//! widths, and a header being dragged.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use crate::element::Act;
 use crate::key::ElementKey;
+use crate::layout::Gap;
 use crate::widget::Length;
 
-use super::columns::{ColumnLayout, LEAST_WIDTH, Meta, Shown};
+use super::columns::{ColumnLayout, LEAST_SHARED, LEAST_WIDTH, Meta};
+use super::fit::{Wish, fit, landing};
 
 /// How a header shows that its column is a sort key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,6 +45,29 @@ pub(super) struct Sorting {
 /// The maker of the command that tells the app its columns' new layout.
 pub(super) type MakeLayout = Rc<dyn Fn(ColumnLayout) -> Act>;
 
+/// A header the person drags to move its column.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Dragged {
+    /// The column, as its place among those declared.
+    pub(super) column: usize,
+    /// How far from its place the header is, toward the end of the row, in
+    /// logical pixels.
+    pub(super) by: f64,
+}
+
+/// What the table's widget found at its last layout.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Measured {
+    /// The room the columns have.
+    pub(super) room: f64,
+    /// The widths of the header's cells, by the columns that show; none
+    /// for one that left as the table is too narrow.
+    pub(super) widths: Vec<Option<f64>>,
+    /// How wide each declared column would have to be to show all of what
+    /// it holds in the rows in view and its header; 0 for one not in view.
+    pub(super) natural: Vec<f64>,
+}
+
 /// What a view of a table shares.
 pub(super) struct Shared {
     pub(super) columns: Vec<Meta>,
@@ -54,9 +80,12 @@ pub(super) struct Shared {
     single_sort: Cell<bool>,
     /// Whether the headers open the menu of columns.
     menu: Cell<bool>,
-    /// The widths of the header's cells, which the table's widget sets at
-    /// each layout for the header's row to lay them out by.
-    widths: RefCell<Vec<f64>>,
+    /// The room around the rows, which the header leaves at its ends too.
+    inset: Cell<Option<Gap>>,
+    /// What the table's widget measured, which the header's row lays its
+    /// cells out by.
+    measured: RefCell<Measured>,
+    dragged: Cell<Option<Dragged>>,
 }
 
 impl Shared {
@@ -68,7 +97,9 @@ impl Shared {
             sorting: RefCell::default(),
             single_sort: Cell::new(false),
             menu: Cell::new(false),
-            widths: RefCell::default(),
+            inset: Cell::new(None),
+            measured: RefCell::default(),
+            dragged: Cell::new(None),
         })
     }
 
@@ -102,41 +133,195 @@ impl Shared {
         *self.layout.borrow_mut() = layout;
     }
 
-    pub(super) fn widths(&self) -> Vec<f64> {
-        self.widths.borrow().clone()
+    /// Whether the headers open the menu of columns. Without the app's
+    /// layout there is nothing for the menu to change.
+    pub(super) fn has_menu(&self) -> bool {
+        self.menu.get() && !self.widget_keeps_layout()
     }
 
-    pub(super) fn set_widths(&self, widths: &[f64]) {
-        self.widths.borrow_mut().clear();
-        self.widths.borrow_mut().extend_from_slice(widths);
+    pub(super) fn menu_lacks_layout(&self) -> bool {
+        self.menu.get() && self.widget_keeps_layout()
     }
 
-    /// The columns that show, in order.
-    pub(super) fn arrange(&self) -> Vec<Shown> {
+    /// Whether the person moves columns by their headers: the rows are
+    /// described in the columns' order, so only the app can change it.
+    pub(super) fn moves(&self) -> bool {
+        !self.widget_keeps_layout()
+    }
+
+    pub(super) fn leave_room(&self, inset: Option<Gap>) {
+        self.inset.set(inset);
+    }
+
+    pub(super) fn inset(&self) -> Option<Gap> {
+        self.inset.get()
+    }
+
+    pub(super) fn measured(&self) -> Measured {
+        self.measured.borrow().clone()
+    }
+
+    pub(super) fn set_measured(&self, measured: Measured) {
+        *self.measured.borrow_mut() = measured;
+    }
+
+    /// Notes that the column `column` needs `width` to show all it holds.
+    pub(super) fn note_natural(&self, column: usize, width: f64) {
+        let mut measured = self.measured.borrow_mut();
+        if measured.natural.len() < self.columns.len() {
+            measured.natural.resize(self.columns.len(), 0.0);
+        }
+        let most = &mut measured.natural[column];
+        *most = most.max(width);
+    }
+
+    pub(super) fn dragged(&self) -> Option<Dragged> {
+        self.dragged.get()
+    }
+
+    pub(super) fn set_dragged(&self, dragged: Option<Dragged>) {
+        self.dragged.set(dragged);
+    }
+
+    /// The columns that show, in order, as places among those declared.
+    pub(super) fn arrange(&self) -> Vec<usize> {
         self.layout.borrow().arrange(&self.columns)
     }
 
     /// How long the column `column` is, as the layout or its declaration
     /// says.
-    pub(super) fn length_of(&self, column: usize) -> Length {
+    fn length_of(&self, column: usize) -> Length {
         let meta = &self.columns[column];
         self.layout.borrow().width_of_key(&meta.id).unwrap_or(meta.width)
     }
 
-    /// Makes the column `column` `width` pixels wide, at least
-    /// [`LEAST_WIDTH`]. When the app keeps the layout, the layout is left
-    /// as it is and the command that asks the app for the new one comes
-    /// back.
-    pub(super) fn resize(&self, column: usize, width: f64) -> Option<Act> {
-        let id = &self.columns[column].id;
-        let wider = self.layout.borrow().widened(id, Length::Fixed(width.max(LEAST_WIDTH)));
+    /// What the column `column` asks of the table's room. One that shares
+    /// the room by its declaration gives some back when the person made it
+    /// wider than there is room for.
+    fn wish(&self, column: usize) -> Wish {
+        let (meta, length) = (&self.columns[column], self.length_of(column));
+        let shares = !matches!(meta.width, Length::Fixed(_));
+        let some_leave = || self.columns.iter().any(|column| column.leaves.is_some());
+        let shared =
+            || meta.least.unwrap_or_else(|| if some_leave() { LEAST_SHARED } else { LEAST_WIDTH });
+        let least = match length {
+            Length::Fixed(width) if shares => shared().min(width),
+            Length::Fixed(width) => width,
+            _ => shared(),
+        };
+        Wish { length, least, leaves: meta.leaves }
+    }
+
+    /// How wide each of `columns` is in a row with `room` for them; none
+    /// for one that leaves.
+    pub(super) fn widths_in(&self, columns: &[usize], room: f64) -> Vec<Option<f64>> {
+        let wishes: Vec<Wish> = columns.iter().map(|column| self.wish(*column)).collect();
+        fit(&wishes, room)
+    }
+
+    /// Gives the table the layout `next`. When the app keeps the layout,
+    /// it is left as it is and the command that asks the app for the new
+    /// one comes back.
+    fn change(&self, next: ColumnLayout) -> Option<Act> {
         match &*self.app.borrow() {
-            Some(make) => Some(make(wider)),
+            Some(make) => Some(make(next)),
             None => {
-                *self.layout.borrow_mut() = wider;
+                *self.layout.borrow_mut() = next;
                 None
             }
         }
+    }
+
+    /// The layout with `column` `width` pixels wide: at least
+    /// [`LEAST_WIDTH`], and no wider than leaves the other columns that
+    /// show the least they need.
+    fn resized(&self, layout: &ColumnLayout, column: usize, width: f64) -> ColumnLayout {
+        let measured = self.measured.borrow();
+        let others: f64 = self
+            .arrange()
+            .into_iter()
+            .zip(&measured.widths)
+            .filter(|(other, shows)| *other != column && shows.is_some())
+            .map(|(other, _)| self.wish(other).least)
+            .sum();
+        let most = (measured.room - others).max(LEAST_WIDTH);
+        let width = width.round().clamp(LEAST_WIDTH, most);
+        layout.widened(&self.columns[column].id, Length::Fixed(width))
+    }
+
+    /// Makes the column `column` `width` pixels wide, or as near to that
+    /// as the table has room for; [`Shared::change`] says what comes back.
+    pub(super) fn resize(&self, column: usize, width: f64) -> Option<Act> {
+        let next = self.resized(&self.layout.borrow(), column, width);
+        self.change(next)
+    }
+
+    /// The layout with each of `columns` as wide as what it holds; a
+    /// column that nothing in view tells the width of keeps its own.
+    pub(super) fn fitted(&self, columns: &[usize]) -> ColumnLayout {
+        let natural = self.measured.borrow().natural.clone();
+        columns.iter().fold(self.layout(), |layout, column| match natural.get(*column) {
+            Some(width) if *width > 0.0 => self.resized(&layout, *column, *width),
+            _ => layout,
+        })
+    }
+
+    /// Makes the column `column` as wide as what it holds.
+    pub(super) fn fit_column(&self, column: usize) -> Option<Act> {
+        self.change(self.fitted(&[column]))
+    }
+
+    /// The command that moves the column `column`, dragged `by` pixels
+    /// toward the end of the row, to where it lands; none when that is
+    /// where it was.
+    pub(super) fn drop_header(&self, dragged: Dragged) -> Option<Act> {
+        let shown = self.arrange();
+        let cell = shown.iter().position(|column| *column == dragged.column)?;
+        let widths = self.measured.borrow().widths.clone();
+        if widths.len() != shown.len() {
+            return None;
+        }
+        self.move_among(&shown, &widths, cell, landing(&widths, cell, dragged.by))
+    }
+
+    /// The command that moves the column `column` one place toward the end
+    /// of the row, or toward its start; none at the row's edge.
+    pub(super) fn step_header(&self, column: usize, to_end: bool) -> Option<Act> {
+        let shown = self.arrange();
+        let cell = shown.iter().position(|shown| *shown == column)?;
+        let widths = self.measured.borrow().widths.clone();
+        if widths.len() != shown.len() {
+            return None;
+        }
+        let before = widths[..cell].iter().flatten().count();
+        let to = if to_end { before + 1 } else { before.checked_sub(1)? };
+        self.move_among(&shown, &widths, cell, to)
+    }
+
+    /// The command that puts the column of the cell `cell` of `shown`
+    /// after the first `to` of the other cells in view.
+    fn move_among(
+        &self,
+        shown: &[usize],
+        widths: &[Option<f64>],
+        cell: usize,
+        to: usize,
+    ) -> Option<Act> {
+        let others: Vec<usize> =
+            (0..shown.len()).filter(|at| *at != cell && widths[*at].is_some()).collect();
+        let was = others.iter().filter(|at| **at < cell).count();
+        if to == was || to > others.len() {
+            return None;
+        }
+        let before = others.get(to).map(|at| shown[*at]);
+        let next = self.layout.borrow().moved(&self.columns, shown[cell], before);
+        self.change(next)
+    }
+
+    /// The command that gives the app the layout `next`, for the menu of
+    /// columns; none when the table's widget keeps the layout.
+    pub(super) fn act_for(&self, next: ColumnLayout) -> Option<Act> {
+        self.app.borrow().as_ref().map(|make| make(next))
     }
 
     /// Whether a click on the header of `column` sorts.

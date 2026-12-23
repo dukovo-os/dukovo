@@ -631,7 +631,7 @@ impl ListKind {
                 EntryKey::Item(source.item_key(snapshot, source.item_of(snapshot, at, cell)))
             };
             match row.children.first() {
-                Some(cells) if source.columns() > 1 => items
+                Some(cells) if source.grid().is_some() => items
                     .extend((0..cells.children.len()).map(|at| (vec![child, 0, at], key_of(at)))),
                 _ => items.push((vec![child], key_of(0))),
             }
