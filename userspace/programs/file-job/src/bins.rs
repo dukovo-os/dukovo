@@ -7,7 +7,7 @@ use std::io;
 
 use file_work::ask::Trashed;
 use file_work::join;
-use file_work::plan::Person;
+use file_work::plan::{Person, Seen};
 use file_work::trash::{ENDING, FILES, IN_HOME, INFO, INFO_MAX, Info, on_drive};
 
 use crate::files::{Facts, Files, Held, Kind, reach};
@@ -93,17 +93,17 @@ pub fn read_info<F: Files>(files: &F, info: &F::Folder, name: &str) -> io::Resul
     Ok(std::str::from_utf8(&text[..len]).ok().and_then(Info::from_text))
 }
 
-/// What is in the Trashes of `person`, given to `each` one by one. What
-/// cannot be read is left out: the drive may be gone by now.
-pub fn trashed<F: Files>(files: &F, person: &Person, mut each: impl FnMut(Trashed)) {
-    for bin in all(files, person) {
+/// What is in `bins`, given to `each` one by one, with the file as it is.
+/// What cannot be read is left out: the drive may be gone by now.
+pub fn trashed<F: Files>(files: &F, bins: &[Bin<F>], mut each: impl FnMut(Trashed, Seen)) {
+    for bin in bins {
         for name in files.names(&bin.files).unwrap_or_default() {
             // One that is not whole is on its way in, or was given up.
             if file_work::names::is_part(&name) {
                 continue;
             }
             let Ok(Some(facts)) = files.facts(&bin.files, &name) else { continue };
-            each(row(&bin, &name, &facts, bin.info_of(files, &name)));
+            each(row(bin, &name, &facts, bin.info_of(files, &name)), facts.seen);
         }
     }
 }

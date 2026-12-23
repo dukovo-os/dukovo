@@ -2210,6 +2210,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "file-kit"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "dukui",
+ "file-work",
+ "futures-core",
+ "icu_casemap",
+ "icu_collator",
+ "icu_locale_core",
+ "icu_normalizer",
+ "icu_properties",
+ "libc",
+ "serde",
+ "serde_json",
+ "settings-file",
+ "sysapi",
+ "tokio",
+]
+
+[[package]]
 name = "file-work"
 version = "1.0.0-alpha.1"
 dependencies = [

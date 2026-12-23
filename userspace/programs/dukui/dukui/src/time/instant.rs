@@ -172,6 +172,13 @@ impl fmt::Display for DateTime {
     }
 }
 
+/// A file's time, held within the instants there are.
+impl From<SystemTime> for DateTime {
+    fn from(time: SystemTime) -> DateTime {
+        DateTime::of_system(time)
+    }
+}
+
 impl FromStr for DateTime {
     type Err = DateTimeError;
 

@@ -13,9 +13,9 @@ use serde::de::DeserializeOwned;
 pub const LINE_MAX: usize = 1 << 20;
 
 /// How many bytes of rows one line is filled with, so that the line with
-/// all that is around them stays under [`LINE_MAX`]. A row is a few paths
-/// of at most 4 KiB, which JSON may write six times as long.
-pub const ROWS_BYTES: usize = LINE_MAX / 4;
+/// all that is around them stays under [`LINE_MAX`], though JSON may write
+/// a name six times as long as it is.
+pub const ROWS_BYTES: usize = LINE_MAX / 8;
 
 /// Writes `said` as a line.
 ///

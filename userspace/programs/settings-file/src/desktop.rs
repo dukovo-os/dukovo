@@ -23,7 +23,10 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use crate::{Reading, object_of, read};
+pub use crate::laid::Whose;
+
+use crate::Reading;
+use crate::laid::{self, Laid, Lay, put};
 
 /// The system's settings.
 pub const SYSTEM: &str = "/system/settings/desktop.json";
@@ -50,15 +53,6 @@ const SCREEN_MOST: usize = 128;
 /// How many bytes the path of a picture has at the most, which is the
 /// kernel's limit.
 const PATH_MOST: usize = 4096;
-
-/// Whose file is laid.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Whose {
-    /// The system's, which sets a key for everyone and may fix it.
-    System,
-    /// The person's own.
-    Person,
-}
 
 /// What the power button of the Super menu does when it is pressed. Its
 /// menu has the others.
@@ -214,11 +208,8 @@ impl Default for Desktop {
     }
 }
 
-/// Lays the value of a key over what the settings have.
-type Lay = fn(&mut Desktop, &mut Reading<'_>, &str, &Value);
-
 /// Every key but `fixed`, by its name as a mistake in it is named.
-const KEYS: &[(&str, Lay)] = &[
+const KEYS: &[(&str, Lay<Desktop>)] = &[
     ("main_screen", |set, file, key, value| {
         set.main_screen = file.screen(key, value).or(set.main_screen.take());
     }),
@@ -256,18 +247,6 @@ const KEYS: &[(&str, Lay)] = &[
         file.wallpapers(key, value, &mut set.wallpaper.screens);
     }),
 ];
-
-/// Has `set` be what was read, if it was right.
-fn put<T>(set: &mut T, read: Option<T>) {
-    if let Some(read) = read {
-        *set = read;
-    }
-}
-
-/// Whether `key` is a key of the file that can be fixed.
-fn is_key(key: &str) -> bool {
-    KEYS.iter().any(|(name, _)| *name == key)
-}
 
 /// Whether `id` can be a launcher's ID: `BUNDLE/LAUNCHER`, or a word alone
 /// for one of the system's own. A bundle of one line of versions has that
@@ -396,69 +375,24 @@ impl Reading<'_> {
     }
 }
 
+impl Laid for Desktop {
+    const SYSTEM: &'static str = SYSTEM;
+    const KEYS: &'static [(&'static str, Lay<Desktop>)] = KEYS;
+    const KNOWN_BY: &'static str = "the desktop";
+    const EXAMPLE: &'static str = "wallpaper.picture";
+
+    fn fixed(&mut self) -> &mut BTreeSet<String> {
+        &mut self.fixed
+    }
+}
+
 impl Desktop {
     /// Lays the settings of `text`, the JSON of the file `file`, over
     /// these: `whose` says if it is the system's file or the person's.
     /// Returns what is wrong in the text, a line for each thing; a key
     /// that is wrong stays as it was, and so does one that is fixed.
     pub fn lay(&mut self, file: &str, text: &str, whose: Whose) -> Vec<String> {
-        let root = match object_of(file, text) {
-            Ok(root) => root,
-            Err(why) => return vec![why],
-        };
-        let mut reading = Reading::new(file);
-        for (key, value) in &root {
-            if key == "fixed" {
-                self.lay_fixed(&mut reading, value, whose);
-                continue;
-            }
-            // A group's keys are in it; a key by itself is at the root.
-            if is_key(key) {
-                self.lay_key(&mut reading, key, value, whose);
-                continue;
-            }
-            let Some(group) = reading.object(key, value) else { continue };
-            for (within, value) in group {
-                self.lay_key(&mut reading, &format!("{key}.{within}"), value, whose);
-            }
-        }
-        reading.into_wrong()
-    }
-
-    /// Lays `value` over the key `key`.
-    fn lay_key(&mut self, reading: &mut Reading<'_>, key: &str, value: &Value, whose: Whose) {
-        let Some((_, lay)) = KEYS.iter().find(|(name, _)| *name == key) else {
-            reading.complain(key, "is not a setting the desktop knows");
-            return;
-        };
-        if whose == Whose::Person && self.is_fixed(key) {
-            reading.complain(key, format_args!("is fixed in {SYSTEM}, and stays as it is there"));
-            return;
-        }
-        lay(self, reading, key, value);
-    }
-
-    /// Lays `value`, a file's list of the keys that are fixed.
-    fn lay_fixed(&mut self, reading: &mut Reading<'_>, value: &Value, whose: Whose) {
-        if whose == Whose::Person {
-            reading.complain("fixed", format_args!("counts in {SYSTEM} alone"));
-            return;
-        }
-        let Some(list) = value.as_array() else {
-            reading.complain("fixed", format_args!("is {value}, not a list of keys"));
-            return;
-        };
-        for entry in list {
-            match entry.as_str().filter(|key| is_key(key)) {
-                Some(key) => {
-                    self.fixed.insert(key.to_owned());
-                }
-                None => reading.complain(
-                    "fixed",
-                    format_args!("has {entry}, not a key such as \"wallpaper.picture\""),
-                ),
-            }
-        }
+        laid::lay(self, file, text, whose)
     }
 
     /// Whether the system's file fixes the key `key`, such as
@@ -472,19 +406,7 @@ impl Desktop {
     /// `personal` laid over them, and what is wrong in the two. A file
     /// that is not there is not wrong.
     pub fn read(system: &Path, personal: Option<&Path>) -> (Desktop, Vec<String>) {
-        let mut desktop = Desktop::default();
-        let mut wrong = Vec::new();
-        let files = [(Some(system), Whose::System), (personal, Whose::Person)];
-        for (file, whose) in files {
-            let Some(file) = file else { continue };
-            let name = file.display().to_string();
-            match read(file) {
-                Ok(None) => {}
-                Ok(Some(text)) => wrong.extend(desktop.lay(&name, &text, whose)),
-                Err(error) => wrong.push(format!("{name}: {error}")),
-            }
-        }
-        (desktop, wrong)
+        laid::read_both(system, personal)
     }
 }
 

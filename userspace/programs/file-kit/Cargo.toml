@@ -1,0 +1,33 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+[package]
+name = "file-kit"
+description = "What Atlas, the desktop and Settings share about a person's files: a folder's rows and their order, menus, names and marks, the client of docd, and files.json (files.json(5))"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+dukui = { path = "../dukui/dukui" }
+file-work = { path = "../file-work" }
+futures-core = "0.3.34"
+icu_casemap = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
+icu_collator = { version = "2.4.1", default-features = false, features = ["compiled_data"] }
+icu_locale_core = { version = "2.4.0", default-features = false, features = ["alloc"] }
+icu_normalizer = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
+icu_properties = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
+libc = "0.2.191"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.140"
+settings-file = { path = "../settings-file" }
+sysapi = { path = "../sysapi" }
+tokio = { version = "1.54.1", default-features = false, features = ["sync", "time"] }
+
+[dev-dependencies]
+dukui = { path = "../dukui/dukui", features = ["testing"] }
+
+[lints]
+workspace = true

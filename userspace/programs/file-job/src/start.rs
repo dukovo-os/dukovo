@@ -80,8 +80,8 @@ pub fn run<F: Files>(
             talk.say(Report::Kept(kept.to_owned()));
             return Ok(());
         }
-        talk.say(Report::On(asked.disks(files).into_iter().collect()));
     }
+    talk.say(Report::On(asked.disks(files).into_iter().collect()));
     let Asked { plan, items, steps } = asked;
     Job::new(files, &mut talk, &plan).run(&items, steps);
     Ok(())

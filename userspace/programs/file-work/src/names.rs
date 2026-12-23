@@ -166,11 +166,17 @@ pub fn aside(name: &str, random: u32) -> String {
     fitted(stem, &format!(" ({})", letters(random)), ending, NAME_MAX)
 }
 
-/// What a file is called while it is not yet whole: `.report.txt.part-k3f9`,
-/// with four letters or digits of `random`.
+/// What a file is called while it is not yet whole:
+/// `.report.txt.part-k3f9ab7c2m`, with six letters or digits of the job's
+/// `mark` and four of `random`.
 #[must_use]
-pub fn part(name: &str, random: u32) -> String {
-    fitted(&format!(".{name}"), &format!("{PART}{}", letters(random)), "", NAME_MAX)
+pub fn part(name: &str, mark: u32, random: u32) -> String {
+    let letters = marked(mark) + &letters(random);
+    fitted(&format!(".{name}"), &format!("{PART}{letters}"), "", NAME_MAX)
+}
+
+fn marked(mark: u32) -> String {
+    letters(mark) + &letters(mark >> 20)[..2]
 }
 
 fn letters(random: u32) -> String {
@@ -179,29 +185,26 @@ fn letters(random: u32) -> String {
     (0..4).map(letter).collect()
 }
 
+/// The letters at the end of a name that [`part`] gives.
+fn part_letters(name: &str) -> Option<&str> {
+    let (before, letters) = name.rsplit_once(PART)?;
+    let is_part = before.len() > 1
+        && before.starts_with('.')
+        && letters.len() == 10
+        && letters.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit());
+    is_part.then_some(letters)
+}
+
 /// Whether `name` is one that [`part`] gives.
 #[must_use]
 pub fn is_part(name: &str) -> bool {
-    let Some((before, letters)) = name.rsplit_once(PART) else { return false };
-    before.len() > 1
-        && before.starts_with('.')
-        && letters.len() == 4
-        && letters.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+    part_letters(name).is_some()
 }
 
-/// Whether `part` is what [`part`] gives for `name`, or for a name that
-/// [`next`] gave in its place.
+/// Whether [`part`] gave `name` to a job with this `mark`.
 #[must_use]
-pub fn is_part_of(part: &str, name: &str) -> bool {
-    let whole = part.rsplit_once(PART).and_then(|(before, _)| before.strip_prefix('.'));
-    let Some(whole) = whole.filter(|_| is_part(part)) else { return false };
-    let plain = |name: &str| {
-        let (stem, ending) = stem_and_ending(name);
-        (numbered(stem).0.to_owned(), ending.to_owned())
-    };
-    // One of a long name has only its beginning.
-    let is_cut = part.len() + char::MAX.len_utf8() > NAME_MAX;
-    plain(whole) == plain(name) || is_cut && name.starts_with(whole)
+pub fn is_part_of(name: &str, mark: u32) -> bool {
+    part_letters(name).is_some_and(|letters| letters.starts_with(&marked(mark)))
 }
 
 /// `stem`, `middle` and `ending` as one name of at most [`NAME_MAX`]
@@ -255,7 +258,7 @@ mod tests {
         let long = format!("{}.txt", "é".repeat(125));
         let numbered = next(&long, false);
         assert!(numbered.len() <= NAME_MAX && numbered.ends_with("é (2).txt"), "{numbered}");
-        let part = part(&"€".repeat(85), 7);
+        let part = part(&"€".repeat(85), 7, 7);
         assert!(part.len() <= NAME_MAX && is_part(&part), "{part}");
         let all_ending = format!("a.{}", "b".repeat(253));
         assert!(next(&all_ending, false).len() <= NAME_MAX);
@@ -263,34 +266,30 @@ mod tests {
 
     #[test]
     fn a_part_is_told_from_other_names() {
-        assert!(is_part(&part("a", 0)));
-        assert_ne!(part("a", 1), part("a", 2));
-        for other in ["a", ".a.part-", ".a.part-ABCD", "a.part-abcd", "..part-abcde", ".part-abcd"]
-        {
+        assert_eq!(part("a", 0, 0), ".a.part-aaaaaaaaaa");
+        assert!(is_part(&part("a", 0, 0)));
+        assert_ne!(part("a", 0, 1), part("a", 0, 2));
+        for other in [
+            "a",
+            ".a.part-",
+            ".a.part-abcd",
+            ".a.part-ABCDabcdab",
+            "a.part-abcdabcdab",
+            ".part-abcdabcdab",
+        ] {
             assert!(!is_part(other), "{other}");
         }
     }
 
     #[test]
-    fn a_part_is_known_by_the_name_it_was_to_get() {
-        let long = "€".repeat(85);
-        for (whole, name) in [
-            ("a.txt", "a.txt"),
-            ("a (2).txt", "a.txt"),
-            ("a.txt", "a (3).txt"),
-            (long.as_str(), long.as_str()),
-        ] {
-            assert!(is_part_of(&part(whole, 9), name), "{whole} {name}");
+    fn a_part_is_one_jobs() {
+        for mark in [0, 1, 1 << 19, 1 << 20, 1 << 29] {
+            let name = part("a.txt", mark, 9);
+            assert!(is_part_of(&name, mark), "{name}");
+            assert!(!is_part_of(&name, mark ^ 1 << 25), "{name}");
+            assert!(!is_part_of(&name, mark ^ 1 << 3), "{name}");
         }
-        for (part, name) in [
-            (part("b.txt", 9), "a.txt"),
-            (part("a.txt", 9), "a"),
-            (part("a", 9), "a.txt"),
-            ("a.txt".into(), "a.txt"),
-            (aside("a.txt", 9), "a.txt"),
-        ] {
-            assert!(!is_part_of(&part, name), "{part} {name}");
-        }
+        assert!(!is_part_of(".a.part-aaaa", 0));
         assert_eq!(aside("a.txt", 0), "a (aaaa).txt");
     }
 

@@ -67,6 +67,14 @@ pub struct Left {
     pub why: Why,
 }
 
+impl Left {
+    /// How many bytes it takes in a line, about.
+    #[must_use]
+    pub fn size(&self) -> usize {
+        100 + self.path.len() + self.to.as_ref().map_or(0, String::len)
+    }
+}
+
 /// How far a job is.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Progress {
@@ -291,7 +299,7 @@ pub struct Entry {
 #[serde(rename_all = "kebab-case")]
 pub enum Report {
     /// The disks it works on, by names that are the same for two jobs on
-    /// one: the first line of a job for the person.
+    /// one: the first line of a job.
     On(Vec<String>),
     /// This item, the first such, belongs to the system or is an installed
     /// app ([`crate::places`]): nothing was done, and this is the last line.

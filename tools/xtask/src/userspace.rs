@@ -768,6 +768,7 @@ pub const HOST_TESTED: &[&str] = &[
     "dukui-text",
     "dukui-tokens",
     "dukui-tool",
+    "file-kit",
     "font-index",
     "game-kit",
     "git-https-test",
