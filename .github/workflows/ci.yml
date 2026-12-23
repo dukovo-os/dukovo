@@ -1343,7 +1343,7 @@ jobs:
             # library, the patched crates, the programs' lock file, the
             # toolchain and the measuring itself. A test of xtask's holds
             # this to the crates' dependencies.
-            echo "dukui-speed=$(needs '^(userspace/programs/(dukui|windowd|aids|consent|display|font-index|input|keymap|manifest|reading|screen-colors|screen-loan|supplies|sysapi|touchpad|window-frame|window-pointers|window-protocols|patches)/|userspace/programs/Cargo\.(toml|lock)$|kernel/|abi/|tools/ridlc/|ports/(mlibc|rust-std|rust-crates)/|rust-toolchain\.toml|tools/xtask/src/(dukui_speed/|patched\.rs))')"
+            echo "dukui-speed=$(needs '^(userspace/programs/(dukui|windowd|aids|consent|display|font-index|input|keymap|launchers|manifest|reading|screen-colors|screen-loan|settings-file|supplies|sysapi|touchpad|window-frame|window-pointers|window-protocols|patches)/|userspace/programs/Cargo\.(toml|lock)$|kernel/|abi/|tools/ridlc/|ports/(mlibc|rust-std|rust-crates)/|rust-toolchain\.toml|tools/xtask/src/(dukui_speed/|patched\.rs))')"
           } | tee -a "$GITHUB_OUTPUT"
 
       # ob chooses a pull request's boot tests (ADR 0421), so this job
