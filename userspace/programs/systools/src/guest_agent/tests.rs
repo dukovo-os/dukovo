@@ -58,6 +58,7 @@ impl Facts for Machine {
             },
             kind: Kind::Card,
             master: None,
+            bonding: Vec::new(),
             received: [1000, 10, 0, 1],
             sent: [2000, 20, 0, 0],
         }]

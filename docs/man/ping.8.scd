@@ -9,7 +9,7 @@ ping - ask a machine whether it answers, and how soon
 
 # SYNOPSIS
 
-*ping* [*-4* | *-6*] [*-c* _count_] [*-i* _interval_] [*-W* _timeout_] [*-w* _deadline_] [*-s* _size_] [*-t* _ttl_] [*-b*] [*-q*] [*-n*] _destination_
+*ping* [*-4* | *-6*] [*-c* _count_] [*-i* _interval_] [*-W* _timeout_] [*-w* _deadline_] [*-s* _size_] [*-t* _ttl_] [*-M* _hint_] [*-b*] [*-q*] [*-n*] _destination_
 
 # DESCRIPTION
 
@@ -87,6 +87,13 @@ beside it only with the network.local permission (*bundle*(1)).
 *-t* _ttl_
 	The time to live of the requests, or for IPv6 their hop limit, from
 	1 to 255.
+
+*-M* _hint_
+	What to do with requests longer than the way takes: *do* and *probe*,
+	which say that they are not to be split, and are what ping does without
+	*-M* too. *want* and *dont*, which would have them split, are refused.
+	*ping -M do -s 8972* asks with packets of 9000 bytes over IPv4, whether
+	jumbo frames come through.
 
 *-b*
 	Allow _destination_ to be a broadcast address.

@@ -10,7 +10,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use crate::tests::{End, ends, memory, ping_memory};
-use crate::{Ipv4Address, Ipv4Cidr, Link, Pinger, Stack};
+use crate::{Ipv4Address, Ipv4Cidr, Link, Pinger, Stack, Taken};
 
 /// One end of the wire, with a link that can go down.
 struct Plugged {
@@ -23,7 +23,7 @@ impl Link for Plugged {
         self.end.mac()
     }
 
-    fn receive(&mut self, frame: &mut [u8]) -> Option<usize> {
+    fn receive(&mut self, frame: &mut [u8]) -> Option<Taken> {
         self.end.receive(frame)
     }
 

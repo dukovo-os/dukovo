@@ -206,8 +206,8 @@ ADM-134 with *Retry-After: 30*.
 
 ## Trying a change
 
-The Networking and Firewall pages try a change (*network set* or a
-*firewall* change with *--try*): Spark undoes it unless it is kept in time
+The Networking and Firewall pages try a change (*network set*, a change of a
+bond, a VLAN or an MTU, or a *firewall* change, with *--try*): Spark undoes it unless it is kept in time
 (ADR 0472, ADR 0518). Before the page offers to keep it, it asks whether
 the browser still reaches the console over the new settings. A firewall
 rule is checked when a connection begins, and one that is open goes on, so

@@ -262,6 +262,13 @@ impl Queue {
         self.free_head
     }
 
+    /// The descriptor that comes after `desc` in the chain that the next
+    /// [`Queue::add`] makes in the queue itself, for a driver with memory for
+    /// each descriptor to fill before.
+    pub fn next_free_after(&self, desc: u16) -> u16 {
+        self.next(desc)
+    }
+
     /// How many more chains of `buffers` buffers fit in the queue: as
     /// many as there are free tables, for chains that go in one.
     pub fn room(&self, buffers: usize) -> usize {

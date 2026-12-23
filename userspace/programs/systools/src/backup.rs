@@ -2551,11 +2551,15 @@ fn stage_settings(
     replace_file(&file, cards::rewritten(&text, &pairs).as_bytes())?;
     for pair in pairs.iter().filter(|pair| pair.asked) {
         let to = pair.new.as_ref().map_or_else(String::new, |card| format!(" {}", card.name));
-        let said = match pair.choice {
-            cards::Choice::Fixed => format!("its addresses go to this machine's{to}"),
-            cards::Choice::Automatic => "it asks DHCP for an address".to_string(),
+        let said = match (pair.choice, pair.old.bond()) {
+            (cards::Choice::Fixed, None) => format!("its addresses go to this machine's{to}"),
+            (cards::Choice::Fixed, Some(bond)) => {
+                format!("its place in {bond} goes to this machine's{to}")
+            }
+            (cards::Choice::Automatic, None) => "it asks DHCP for an address".to_string(),
+            (cards::Choice::Automatic, Some(bond)) => format!("it is taken out of {bond}"),
         };
-        let shown = pair.old.name.as_deref().unwrap_or(&pair.old.section);
+        let shown = pair.old.shown();
         let _ = writeln!(out, "{}: {shown} of {}: {said}", crate::netd::SETTINGS, record.machine);
     }
     Ok(())

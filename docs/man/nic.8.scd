@@ -55,8 +55,8 @@ whether their link is up.
 
 *-i*, *--driver*
 	The driver, the kernel's release, the card's PCI address, its model
-	and how it interrupts. A bridge's driver is *bridge*, a VLAN's
-	*802.1Q VLAN Support*, a tunnel's *tun* and _lo_'s *loopback*, as
+	and how it interrupts. A bridge's driver is *bridge*, a bond's
+	*bonding*, a VLAN's *802.1Q VLAN Support*, a tunnel's *tun* and _lo_'s *loopback*, as
 	Linux names them; a card a program drives says *program*, and a USB
 	adapter *radix-usb*.
 
@@ -66,10 +66,15 @@ whether their link is up.
 	also the most they take here.
 
 *-k*, *--show-features*, *--show-offload*
-	The offloads, each *off [fixed]*: the kernel sends and receives every
-	frame whole, and checks and makes its checksums itself. _lo_'s
-	*rx-checksumming* and *tx-checksumming* are *on [fixed]*: the loopback
-	link needs none, as on Linux.
+	The offloads, each *on* or *off* and *[fixed]*, as the kernel uses all
+	it can. The card's own are *rx-checksumming* and *tx-checksumming*, if
+	it checks and makes checksums, *tcp-segmentation-offload*, if it cuts
+	large packets into frames, and *receive-hashing*, if it spreads what it
+	takes over several receive queues. *generic-segmentation-offload* and
+	*generic-receive-offload* are the kernel's: it cuts for a card that does
+	not, and joins the frames it takes. _lo_'s *rx-checksumming* and
+	*tx-checksumming* are on: the loopback link needs no checksums, as on
+	Linux.
 
 *-S*, *--statistics*
 	What the interface sent and received, as in its _statistics_ folder,
@@ -84,7 +89,7 @@ whether their link is up.
 
 *-s* and *-K*, which on Linux set the speed and duplex and turn offloads
 on and off, say why they cannot and change nothing: the drivers take the
-link the card negotiates, and use no offloads.
+link the card negotiates, and use the offloads it has.
 
 Not yet: the link modes a card supports and advertises, auto-negotiation,
 Wake-on-LAN, the cards' own counters, *-t* self-tests, register and

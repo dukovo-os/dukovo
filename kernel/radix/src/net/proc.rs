@@ -41,17 +41,7 @@ pub fn dev(text: &mut Text, space: Option<&NetworkSpace>) -> fmt::Result {
     text.write_str(DEV_HEADER)?;
     for link in space::listed(space) {
         let c = match &link {
-            Link::Stack(interface) => {
-                let c = interface.stack.lock().counters();
-                Counted {
-                    rx_bytes: c.received_bytes,
-                    rx_packets: c.received_packets,
-                    tx_bytes: c.sent_bytes,
-                    tx_packets: c.sent_packets,
-                    tx_dropped: c.send_dropped,
-                    ..Counted::default()
-                }
-            }
+            Link::Stack(interface) => Counted::from(interface.stack.lock().counters()),
             Link::Place(place) => place.counted(),
         };
         writeln!(

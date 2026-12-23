@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! The refusals of network(8), firewall(8), ssh-server(8) and wireguard(8)
-//! that have an ID of their own, NET-176 to NET-185, each as the failure a
+//! that have an ID of their own, NET-176 to NET-189, each as the failure a
 //! command exits with. The ID ends the line in parentheses, as the other
 //! tools' IDs do (`BOOT-102`): the web console reads it from the last line
 //! of the command's error output when its action names it, and the support
@@ -130,6 +130,32 @@ pub fn no_such_device(name: &str) -> Fail {
 /// NET-185: `wireguard add` for a name that a device has already.
 pub fn device_exists(name: &str) -> Fail {
     fail(format!("a device is called {name} already: choose another name (NET-185)"))
+}
+
+/// NET-186: a change that would take a card which another bond, a bridge
+/// or a VLAN has, or set what such a card does not have of its own.
+pub fn card_is_taken(card: &str, why: &str) -> Fail {
+    fail(format!("{card} {why} (NET-186)"))
+}
+
+/// NET-187: a card to become a bond's port has settings the bond cannot
+/// take over.
+pub fn port_has_settings(card: &str, why: &str) -> Fail {
+    fail(format!("{card} has {why}, in its section of /system/settings/network (NET-187)"))
+}
+
+/// NET-188: an MTU above the most the interface's card sends and receives.
+pub fn mtu_too_large(card: &str, mtu: u32, most: u32) -> Fail {
+    fail(format!("{card} takes an MTU of at most {most} bytes, not {mtu} (NET-188)"))
+}
+
+/// NET-189: a bond or a VLAN to change or remove that network(5) does not
+/// make. `what` is "bond" or "VLAN".
+pub fn not_in_settings(what: &str, name: &str) -> Fail {
+    fail(format!(
+        "/system/settings/network makes no {what} called {name}; `network bonds` and `ip -d link` \
+         show what there is (NET-189)"
+    ))
 }
 
 #[cfg(test)]

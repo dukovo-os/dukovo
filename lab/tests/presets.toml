@@ -86,6 +86,35 @@ tests = [
     "storage/trim-and-scrub",
 ]
 
+# What only a server's own hardware can show. Two of its tests need a person
+# at the machine and wipe the disks they use (their files say which), so they
+# run only here and by name. docs/handbook/src/lab.md, "The server campaign",
+# has what the machine and the lab PC need.
+[[preset]]
+name = "server-hardware"
+title = "A server's own hardware"
+about = "The BMC, the processors' NUMA nodes, the RAID controller and its disks, and the fast ports: volumes made and deleted, a disk pulled by a person and rebuilt, ports filled and bonded against the lab PC's. It wipes the free disks of the machine"
+tests = [
+    "hardware/bmc",
+    "hardware/check",
+    "hardware/cpus-and-memory",
+    "hardware/devices",
+    "hardware/numa",
+    "hardware/sensors",
+    "storage/raid",
+    "storage/raid-changes",
+    "network/card-details",
+    "network/fast-port",
+    "network/bond-lacp",
+    "web-console/hardware",
+    "web-console/server",
+    "web-console/storage",
+    "web-console/networking",
+    "stress/resets-in-a-row",
+    "storage/raid-pull",
+    "storage/hot-swap",
+]
+
 # The nightly speed report: reports, and never fails for being slow. A
 # schedule runs it on the office desktop and the reference laptop, with
 # the schedule's own `machines`.

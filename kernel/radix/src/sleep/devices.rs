@@ -37,9 +37,13 @@ pub fn resting() -> bool {
     RESTING.load(Ordering::Acquire)
 }
 
-/// Waits, in a driver's thread, for as long as the devices rest.
+/// Waits, in a driver's thread, for as long as the devices rest. While they
+/// do not, it costs one load: a network card's threads call it each time
+/// they look for frames.
 pub fn stay(reason: &'static str) {
-    wait::wait_until(key(), reason, || !resting());
+    if resting() {
+        wait::wait_until(key(), reason, || !resting());
+    }
 }
 
 /// Has the devices rest, until [`wake`].

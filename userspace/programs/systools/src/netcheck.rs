@@ -331,7 +331,7 @@ fn address(machine: &Machine) -> Outcome {
         .linked()
         .into_iter()
         .map(|card| {
-            let setup = netd::setup_of(&machine.settings, &card.name, &card.mac);
+            let setup = netd::setup_of(&machine.settings, &card.name, &netd::settings_mac(card));
             (card, setup.dhcp())
         })
         .collect();
@@ -1009,6 +1009,7 @@ mod tests {
             ipv6: Ipv6::default(),
             kind: Kind::Card,
             master: None,
+            bonding: Vec::new(),
             received: [0; 4],
             sent: [0; 4],
         }

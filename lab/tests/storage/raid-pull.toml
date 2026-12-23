@@ -1,0 +1,124 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# A disk of a RAID 1 volume is pulled from its bay by a person while the
+# machine writes to the volume, and what is put in its place is rebuilt
+# (ADRs 0664 and 0670). It needs two free disks of one kind behind a
+# MegaRAID controller, uses 20 GiB of each, and lets the person put back the
+# same disk or another free one: a disk that was in the volume before is
+# told to forget that, and then either is made a spare, onto which the
+# controller rebuilds. The volume works all along, the machine raises an
+# alert for it and clears it, and at the end the disks are free again.
+#
+# It is `only_by_name`, as a person must stand at the machine and know that
+# the free disks hold nothing they want. storage/raid-changes has what
+# needs nobody there.
+about = "A person pulls a disk of a RAID 1 volume while the machine writes to it: the volume goes on, an alert says that it is degraded, and it is rebuilt onto the disk put in its place"
+time = "90m"
+only_by_name = true
+stall = "off"
+
+# Every account may see the controller, and the lab's home keeps what the
+# steps below, which root runs, are to know.
+[[step]]
+run = "sh"
+input = '''
+storage raid --json | jq -r '
+    [.controllers[0].disks[] | select(.state == "unconfigured-good" and .foreign != true)]
+    | group_by([.interface, .media, .size]) | map(select(length > 1)) | .[0][:2][]
+    | (if .index == null then "" else "\(.index):" end) + "\(.slot)"' > ~/lab-pull-bays
+[ "$(wc -l < ~/lab-pull-bays)" = 2 ] && echo "free disks in bays $(tr '\n' ' ' < ~/lab-pull-bays)"
+'''
+expect = "free disks in bays "
+or_skip = "needs two free disks of one kind behind a MegaRAID controller"
+
+[[step]]
+run = "sh"
+root = true
+input = '''
+bays=$(tr '\n' ',' < /users/lab/lab-pull-bays)
+storage raid create -c 0 --level 1 --bays "${bays%,}" --size 20G --name LABPULL || exit 1
+storage raid --json | jq -r '.controllers[0].volumes[] | select(.name == "LABPULL") | "\(.os) \(.target)"' \
+    > /users/lab/lab-pull-volume
+read -r disk target < /users/lab/lab-pull-volume
+mkfs-btrfs -q "$disk" && mkdir -p /tmp/labpull && mount "$disk" /tmp/labpull || exit 1
+seq 1 1000000 > /tmp/labpull/numbers && sync && echo "$disk holds a million numbers"
+'''
+exit = 0
+expect = "holds a million numbers"
+
+# The second disk's light blinks until the volume says that it is gone. A
+# copy a second goes on all the while, each read back at the end.
+[[step]]
+run = "sh"
+root = true
+input = '''
+state() { storage raid --json | jq -r '.controllers[0].volumes[] | select(.name == "LABPULL") | .state'; }
+bay=$(tail -n 1 /users/lab/lab-pull-bays)
+read -r disk target < /users/lab/lab-pull-volume
+storage raid blink "$bay" -c 0 || exit 1
+echo "Pull the disk in bay $bay, whose light blinks, out of its bay now."
+for second in $(seq 1 900); do
+    head -c 4000000 /tmp/labpull/numbers > /tmp/labpull/copy && sync || exit 1
+    [ "$(state)" = degraded ] && { echo "the volume is degraded"; break; }
+    [ $((second % 60)) = 0 ] && echo "waiting for the disk to go: $((second / 60)) min"
+    sleep 1
+done
+[ "$(state)" = degraded ] || exit 1
+seq 1 1000000 | cmp - /tmp/labpull/numbers && echo "the volume goes on"
+for second in $(seq 1 120); do
+    alerts --json | grep -q "\"raid-volume:0-$target\"" && { echo "an alert tells of it"; exit 0; }
+    sleep 1
+done
+exit 1
+'''
+exit = 0
+expect = ["the volume is degraded", "the volume goes on", "an alert tells of it"]
+
+# What is put in may be rebuilt by the controller itself. One that says it
+# is of another setup forgets that; a free one becomes a spare.
+[[step]]
+run = "sh"
+root = true
+input = '''
+bay=$(tail -n 1 /users/lab/lab-pull-bays)
+disk() {
+    storage raid --json | jq -r --arg bay "$bay" '.controllers[0].disks[]
+        | select((if .index == null then "" else "\(.index):" end) + "\(.slot)" == $bay)
+        | if .foreign == true then "foreign" else .state end'
+}
+state() { storage raid --json | jq -r '.controllers[0].volumes[] | select(.name == "LABPULL") | .state'; }
+echo "Put the disk, or another of its kind that holds nothing, in bay $bay now."
+for second in $(seq 1 3600); do
+    [ "$(state)" = optimal ] && { echo "the volume is whole again"; exit 0; }
+    case $(disk) in
+        foreign) storage raid foreign clear -c 0 --yes ;;
+        unconfigured-good) storage raid spare "$bay" -c 0 ;;
+        offline | failed) storage raid rebuild "$bay" -c 0 ;;
+    esac
+    [ $((second % 60)) = 0 ] && echo "bay $bay: $(disk), the volume: $(state)"
+    sleep 1
+done
+exit 1
+'''
+exit = 0
+expect = "the volume is whole again"
+
+[[step]]
+run = "sh"
+root = true
+input = '''
+seq 1 1000000 | cmp - /tmp/labpull/numbers && head -c 4000000 /tmp/labpull/numbers |
+    cmp - /tmp/labpull/copy && echo "its files are as they were"
+read -r disk target < /users/lab/lab-pull-volume
+for second in $(seq 1 120); do
+    alerts --json | grep -q "\"raid-volume:0-$target\"" || { echo "the alert is cleared"; break; }
+    sleep 1
+done
+umount /tmp/labpull && rmdir /tmp/labpull && storage raid delete LABPULL -c 0 --yes
+bay=$(tail -n 1 /users/lab/lab-pull-bays)
+storage raid blink --off "$bay" -c 0
+rm /users/lab/lab-pull-bays /users/lab/lab-pull-volume
+'''
+exit = 0
+expect = ["its files are as they were", "the alert is cleared", "is deleted"]

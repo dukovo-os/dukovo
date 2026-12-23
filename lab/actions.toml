@@ -1619,6 +1619,150 @@ compares = true
 tests = { checks = "admind::actions::network::tests", route = "admin-trials", same_as_command = "admin-actions", browser = "web-console/networking", ansible = "web-console/ansible" }
 
 [[action]]
+id = "network.ports"
+title = "List the network ports"
+area = "network"
+changes = false
+method = "GET"
+path = "/api/1/network/ports"
+runs = "as-the-person"
+long = false
+compares = false
+tests = { checks = "admind::actions::links::tests", route = "admin-actions", same_as_command = "admin-actions", browser = "web-console/networking", ansible = "web-console/ansible" }
+
+[[action]]
+id = "network.bonds"
+title = "List the bonds"
+area = "network"
+changes = false
+method = "GET"
+path = "/api/1/network/bonds"
+runs = "as-the-person"
+long = false
+compares = false
+tests = { checks = "admind::actions::links::tests", route = "admin-actions", same_as_command = "admin-actions", browser = "web-console/networking", ansible = "web-console/ansible" }
+
+[[action]]
+id = "network.optics"
+title = "Read the optical modules"
+area = "network"
+changes = false
+method = "GET"
+path = "/api/1/network/optics"
+runs = "as-administrator"
+long = false
+compares = false
+tests = { checks = "admind::actions::links::tests", route = "admin-actions", same_as_command = "admin-actions", browser = "web-console/networking", ansible = "web-console/ansible" }
+
+[[action]]
+id = "network.optics-history"
+title = "Show the modules' history"
+area = "network"
+changes = false
+method = "GET"
+path = "/api/1/network/optics-history"
+runs = "as-the-person"
+long = false
+compares = false
+tests = { checks = "admind::actions::links::tests", route = "admin-actions", same_as_command = "admin-actions", browser = "web-console/networking", ansible = "web-console/ansible" }
+
+[[action]]
+id = "network.bond-add"
+title = "Add a bond"
+area = "network"
+changes = true
+method = "POST"
+path = "/api/1/network/bonds"
+runs = "as-administrator"
+long = false
+compares = true
+tests = { checks = "admind::actions::links::tests", route = "admin-trials", same_as_command = "admin-actions", browser = "web-console/networking", ansible = "web-console/ansible" }
+
+[[action]]
+id = "network.bond-set"
+title = "Change a bond"
+area = "network"
+changes = true
+method = "POST"
+path = "/api/1/network/bonds/{name}/set"
+runs = "as-administrator"
+long = false
+compares = true
+tests = { checks = "admind::actions::links::tests", route = "admin-trials", same_as_command = "admin-actions", browser = "web-console/networking", ansible = "web-console/ansible" }
+
+[[action]]
+id = "network.bond-remove"
+title = "Remove a bond"
+area = "network"
+changes = true
+method = "POST"
+path = "/api/1/network/bonds/{name}/remove"
+runs = "as-administrator"
+long = false
+compares = true
+tests = { checks = "admind::actions::links::tests", route = "admin-trials", same_as_command = "admin-actions", browser = "web-console/networking", ansible = "web-console/ansible" }
+
+[[action]]
+id = "network.vlan-add"
+title = "Add a VLAN"
+area = "network"
+changes = true
+method = "POST"
+path = "/api/1/network/vlans"
+runs = "as-administrator"
+long = false
+compares = true
+tests = { checks = "admind::actions::links::tests", route = "admin-trials", same_as_command = "admin-actions", browser = "web-console/networking", ansible = "web-console/ansible" }
+
+[[action]]
+id = "network.vlan-remove"
+title = "Remove a VLAN"
+area = "network"
+changes = true
+method = "POST"
+path = "/api/1/network/vlans/{name}/remove"
+runs = "as-administrator"
+long = false
+compares = true
+tests = { checks = "admind::actions::links::tests", route = "admin-trials", same_as_command = "admin-actions", browser = "web-console/networking", ansible = "web-console/ansible" }
+
+[[action]]
+id = "network.mtu"
+title = "Set a card's MTU"
+area = "network"
+changes = true
+method = "POST"
+path = "/api/1/network/cards/{card}/mtu"
+runs = "as-administrator"
+long = false
+compares = true
+tests = { checks = "admind::actions::links::tests", route = "admin-trials", same_as_command = "admin-actions", browser = "web-console/networking", ansible = "web-console/ansible" }
+
+[[action]]
+id = "network.lldp"
+title = "Say who the machine is on a card"
+area = "network"
+changes = true
+method = "POST"
+path = "/api/1/network/cards/{card}/lldp"
+runs = "as-administrator"
+long = false
+compares = true
+tests = { checks = "admind::actions::links::tests", route = "admin-trials", same_as_command = "admin-actions", browser = "web-console/networking", ansible = "web-console/ansible" }
+
+[[action]]
+id = "network.blink"
+title = "Blink a port's lights"
+area = "network"
+changes = true
+method = "POST"
+path = "/api/1/network/ports/{port}/blink"
+runs = "as-administrator"
+long = false
+compares = false
+tests = { checks = "admind::actions::links::tests", route = "admin-actions", same_as_command = "admin-actions", browser = "web-console/networking", ansible = "web-console/ansible" }
+
+[[action]]
 id = "firewall.list"
 title = "List the firewall's rules"
 area = "firewall"
