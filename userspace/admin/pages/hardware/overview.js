@@ -4,8 +4,12 @@
 // What the Hardware page gives the Overview: the checks of the last result
 // that failed or warned, each with its ID, a restart or shut down that waits,
 // and the row that says what the machine is and when it was last checked.
-// Every read is the person's own. The part imports nothing, since the
-// Overview reads it on every visit.
+// Every read is the person's own. The part imports only dom.js, which the
+// shell has, since the Overview reads it on every visit. It also gives
+// /setup the step "Share this machine's hardware", which is done on the
+// Hardware page.
+
+import { h } from '../../dom.js';
 
 const read = (cx, path) => cx.cache(path, 5000, () => cx.api.get(path).catch(() => null));
 const checksOf = (last) => (Array.isArray(last?.checks) ? last.checks : []);
@@ -58,3 +62,39 @@ export async function rows(cx) {
   const checked = Number.isFinite(last?.time) ? `checked ${cx.time.relative(last.time)}` : 'not checked yet';
   return [{ label: 'Machine', value: `${name} · ${checked}`, order: 35 }];
 }
+
+const SHARE_TITLE = 'Share this machine\'s hardware';
+const SHARE_SUMMARY = 'Optional. Tell the Dukovo developers which parts this machine has and whether each one works. Nothing in it names you or this machine.';
+
+// Read afresh each time: what the machine shared is not kept in the console.
+const profilesOf = (cx) => cx.api.get('/api/1/hardware/profiles');
+
+export const steps = [{
+  id: 'share-hardware',
+  title: SHARE_TITLE,
+  order: 100,
+  points: 0,
+  action: null,
+  // An administrator's, on a machine whose report.toml lets a profile be sent.
+  async available(cx) {
+    if (cx.session?.admin !== true) return false;
+    try {
+      return (await profilesOf(cx)).enabled === true;
+    } catch {
+      return false;
+    }
+  },
+  async done(cx) {
+    const profiles = await profilesOf(cx);
+    return profiles.sent.length + profiles.waiting.length > 0;
+  },
+  summary: async () => SHARE_SUMMARY,
+  /** There is nothing to fill in here: the profile is read and sent on the Hardware page, and `args: null` says so to /setup. */
+  form: () => ({
+    element: h('section', { class: 'card', 'aria-labelledby': 'share-step-h' },
+      h('h2', { id: 'share-step-h', tabindex: '-1' }, SHARE_TITLE),
+      h('p', { class: 'muted' }, 'You read every line before anything is sent. It is done on its own page.')),
+    args: null,
+    href: '/hardware#share',
+  }),
+}];

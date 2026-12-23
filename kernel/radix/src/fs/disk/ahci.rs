@@ -795,7 +795,13 @@ fn add_named(
         serial: super::padded(&id.serial),
         firmware: id.firmware,
     });
-    register(Entry { name: name.clone(), device: device.clone(), place: None, ident });
+    register(Entry {
+        name: name.clone(),
+        device: device.clone(),
+        place: None,
+        transport: Some("sata"),
+        ident,
+    });
     partitions(name, &device);
     Ok(())
 }

@@ -40,6 +40,7 @@ const DEFAULTS = {
   motion: "full",
   zone: "",
   commands: "hidden",
+  "profile-offer": "",
   terminal: { size: 14, scrollback: 10000, "copy-on-select": false, "keep-days": 7, announce: false, shortcuts: true },
 };
 
@@ -54,6 +55,7 @@ const CHANGES = [
   { motion: "less" },
   { zone: "Europe/Berlin" },
   { commands: "shown" },
+  { "profile-offer": "never" },
   { terminal: { size: 16, "copy-on-select": true } },
 ];
 

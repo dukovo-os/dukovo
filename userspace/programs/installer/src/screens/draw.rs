@@ -517,7 +517,12 @@ fn draw_progress(frame: &mut Frame<'_>, app: &App, area: Rect) {
                 );
                 lines.push(Line::raw(""));
             }
-            for (id, look) in [("done-saved", Look::Plain), ("done-remove", Look::Bold)] {
+            let done = [
+                ("done-saved", Look::Plain),
+                ("done-remove", Look::Bold),
+                ("done-share", Look::Plain),
+            ];
+            for (id, look) in done {
                 lines.extend(
                     wrap(&app.say(id), width)
                         .into_iter()

@@ -17,6 +17,7 @@
 //! | `status`  | `number` (all when none)      | a [`Status`] a line, then [`End`]       |
 //! | `delete`  | `number`                      | [`Done`]                                |
 //! | `forget`  | `crash`                       | [`Done`]                                |
+//! | `profile…` |                              | hardware profiles: [`super::profiles`]  |
 //!
 //! A draft asked for with `keep` is kept by reportd for the person who
 //! asked (ADR 0568), by the ID and hash its answer gives: `send` sends it
@@ -32,6 +33,8 @@
 //! saw, unchanged: nothing else makes or sends a report.
 
 use serde::{Deserialize, Serialize};
+
+use super::profiles::Choice;
 
 /// The socket reportd answers on.
 pub const SOCKET: &str = "/system/live/reports/socket";
@@ -94,7 +97,7 @@ pub struct Answers {
 #[serde(default)]
 pub struct Request {
     /// `crashes`, `draft`, `redact`, `send`, `queue`, `retry`, `status`,
-    /// `delete` or `forget`.
+    /// `delete`, `forget`, or one of [`super::profiles`]'s.
     pub ask: String,
     /// draft: what the report is about.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -137,6 +140,14 @@ pub struct Request {
     /// status and delete: the report's number.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub number: Option<u64>,
+    /// profile-change: what of a hardware profile is sent, the whole
+    /// choice each time ([`super::profiles`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub choice: Option<Choice>,
+    /// profile-text and profile-delete: a hardware profile's ID, or the
+    /// start of it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
 }
 
 /// The answer to a delete or a forget that reportd did.

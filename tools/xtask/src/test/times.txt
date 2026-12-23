@@ -169,6 +169,7 @@ go-runtime 240
 go-toolchain 300
 gpio 22
 hardware-check 150
+hardware-profile 135
 held-sockets 74
 help-session 61
 hollama 110

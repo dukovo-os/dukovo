@@ -11,8 +11,8 @@ import { setUnlockSeconds } from '../unlock.js';
 import { usePage } from './fake-dom.mjs';
 import { noErrors } from './hardware-errors-fixtures.mjs';
 import {
-  about, devices, diskHealth, highest, history, inputs, inventory, last, memtest, NOW, power, screens, sensors, show, sleepSettings, sleepStatus, storage,
-  time, updates, tuned,
+  about, devices, diskHealth, highest, history, inputs, inventory, last, memtest, NOW, power, profiles, screens, sensors, show,
+  sleepSettings, sleepStatus, storage, time, updates, tuned,
 } from './hardware-fixtures.mjs';
 
 /** Lets what waits on a promise run, as a click does. */
@@ -54,6 +54,7 @@ export const reads = () => ({
   '/api/1/hardware/screens': screens(),
   '/api/1/hardware/inputs': inputs(),
   '/api/1/hardware/memtest': memtest(),
+  '/api/1/hardware/profiles': profiles(),
   '/api/1/hardware/power': power(),
   '/api/1/updates/history': updates(),
   '/api/1/storage/disks/sda/health': diskHealth('sda'),
@@ -97,6 +98,9 @@ export async function openHardware(context, {
   const expected = [];
   const listeners = {};
   const timers = [];
+  const posts = [];
+  const prefsListeners = [];
+  const prefs = { theme: 'dark', zone: 'UTC', commands: 'hidden', 'profile-offer': '', ...world.prefs };
   const view = {
     main: page.document.createElement('main'),
     slot: page.document.createElement('div'),
@@ -107,7 +111,13 @@ export async function openHardware(context, {
     path: '/hardware',
     rest: '',
     query: new URLSearchParams(),
-    prefs: { theme: 'dark', zone: 'UTC', commands: 'hidden' },
+    prefs,
+    onPrefs: (listener) => prefsListeners.push(listener),
+    setPrefs: async (change) => {
+      if (world.setPrefsFails) throw world.setPrefsFails;
+      Object.assign(prefs, change);
+      for (const listener of prefsListeners) listener(prefs);
+    },
     head: (options) => { view.headed = options; },
     on: (event, listener) => { (listeners[event] ??= []).push(listener); },
     every: (ms, fn) => timers.push([ms, fn]),
@@ -122,6 +132,13 @@ export async function openHardware(context, {
         if (value === undefined) throw refusal('ADM-404', `no answer for ${path}`, 404);
         if (value instanceof Error) throw value;
         return typeof value === 'function' ? value(path) : value;
+      },
+      post: async (path, body) => {
+        posts.push([path, body]);
+        const value = world.posts?.[path] ?? answers[path];
+        if (value === undefined) throw refusal('ADM-404', `no answer for ${path}`, 404);
+        if (value instanceof Error) throw value;
+        return typeof value === 'function' ? value(body) : value;
       },
       run: async (action, args, options = {}) => {
         ran.push([action, args, options]);
@@ -159,6 +176,9 @@ export async function openHardware(context, {
     listeners,
     inlines,
     answers,
+    posts,
+    prefs,
+    controller,
     ran: (action) => ran.filter((call) => call[0] === action).map((call) => call[1]),
     ranWith: (action) => ran.filter((call) => call[0] === action),
     /** Lets the minute pass `ms` long, as the shell does for a page that is seen. */

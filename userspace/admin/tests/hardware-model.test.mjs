@@ -443,11 +443,23 @@ test('a device says what it is to the system and its IDs, its driver, its state 
   assert.equal(devicesOf({ devices: [{ group: 'other', ids: '1234:5678', driver: 'x' }] }).groups[0].rows[0].name, '1234:5678');
 });
 
-test('the system says "No driver" only where it knows none took the device, and "Not told" where it cannot tell', () => {
+test('the system says "No driver yet" only where it knows none took the device, and "Not told" where it cannot tell', () => {
   const [engine, unknown] = devicesOf(devices()).groups[4].rows;
-  assert.deepEqual([engine.driver, engine.state], [{ text: 'none', muted: true }, { word: 'No driver', tone: 'off' }]);
+  assert.deepEqual([engine.driver, engine.state], [{ text: 'none', muted: true }, { word: 'No driver yet', tone: 'off' }]);
   assert.deepEqual([unknown.driver, unknown.state], [{ text: 'Not told', muted: true }, null]);
+  // A bridge that had errors is listed, and still needs no driver.
+  const [bridge] = devicesOf({ devices: [{ group: 'other', driver: null, driver_told: true, state: null }] }).groups[0].rows;
+  assert.deepEqual([bridge.driver, bridge.state, bridge.bare], [{ text: 'none', muted: true }, null, undefined]);
   assert.deepEqual(devicesOf({ devices: [{ group: 'usb', driver: 'usbhid', state: 'asleep' }] }).groups[0].rows[0].state, { word: 'asleep', tone: 'off' });
+});
+
+test('a device whose driver failed says why, and a screen the firmware set up says that it is', () => {
+  const [failed, basic] = devicesOf({ devices: [
+    { name: 'SATA controller', group: 'storage', driver: 'radix-ahci', driver_told: true, state: 'failed', error: 'it did not reset', system: [] },
+    { name: 'Intel UHD Graphics 770', group: 'display', driver: 'simple-framebuffer', driver_told: true, state: 'basic', system: [] },
+  ] }).groups.map((group) => group.rows[0]);
+  assert.deepEqual([failed.driver, failed.state, failed.notes], [{ text: 'radix-ahci' }, { word: 'Failed', tone: 'bad' }, ['Could not be set up: it did not reset']]);
+  assert.deepEqual([basic.state, basic.notes], [{ word: 'Basic', tone: 'warn' }, ['The screen shows as the firmware set it up: no driver of its own yet']]);
 });
 
 const withErrors = (pcie_errors, more = {}) => devicesOf({ devices: [{ name: 'Intel e1000e', group: 'network', driver: 'e1000e', state: 'working', ids: '8086:10d3', where: 'PCI 0000:03:00.0', pcie_errors, ...more }] }).groups[0].rows[0];

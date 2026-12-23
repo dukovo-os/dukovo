@@ -412,6 +412,7 @@ done-remove = { $medium ->
     [disc] Remove the install disc, then restart.
    *[stick] Remove the install stick, then restart.
 }
+done-share = Once Dukovo is running, you can share this machine's list of parts with its developers from the web console's Hardware page or with "hardware share". Nothing is sent unless you choose to.
 failed-log = Nothing more is written. The log is { $log }: L shows it, and the shell on Alt+F2 can read it whole.
 
 ## Help

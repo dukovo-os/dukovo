@@ -781,13 +781,25 @@ fn add_slot(
                 details(card),
             );
             let device = loaded.device.clone();
-            register(Entry { name: name.clone(), device, place: None, ident: ident(card) });
+            register(Entry {
+                name: name.clone(),
+                device,
+                place: None,
+                transport: Some("mmc"),
+                ident: ident(card),
+            });
             partitions(&name, &loaded.device);
         }
         _ => {
             info!("Disk: {name} is an empty slot of the SD card reader at {place}, {about}");
             let device = empty.clone();
-            register(Entry { name: name.clone(), device, place: None, ident: None });
+            register(Entry {
+                name: name.clone(),
+                device,
+                place: None,
+                transport: Some("mmc"),
+                ident: None,
+            });
         }
     }
     if !removable {

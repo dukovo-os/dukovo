@@ -624,6 +624,10 @@ fn add(
     source: Address,
 ) -> Result<ThreadRef, &'static str> {
     let (cd, name) = take_cd_name().ok_or("too many optical drives")?;
+    let transport = match link {
+        Link::Ahci(_) => "sata",
+        Link::Ide(_) => "ata",
+    };
     let heap = HEAP.with(Flags::MAY_SLEEP);
     let made = (|| {
         let empty: DeviceRef = Arc::try_new_in(Empty, heap).map_err(|_| "out of memory")?;
@@ -647,6 +651,7 @@ fn add(
             name: name.clone(),
             device: handoff.empty.clone(),
             place: None,
+            transport: Some(transport),
             ident: Some(ident),
         });
         HANDOFFS.lock_irq()[index] = Some(handoff);

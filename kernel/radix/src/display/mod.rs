@@ -80,6 +80,7 @@ use radix_sync::{Mutex, Once};
 use radix_vfs::synthetic::FixedDir;
 use radix_vfs::{Access, In, KArc, Kind, Node, NodeRef, Out, Stat, mem, next_id};
 
+pub use self::firmware::shows_on as firmware_shows_on;
 pub use self::report::report;
 pub use self::requests::{Call, control};
 use crate::Arch;

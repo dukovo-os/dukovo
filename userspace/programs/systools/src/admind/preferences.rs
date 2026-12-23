@@ -15,6 +15,10 @@
 //!   `Europe/Berlin`, or empty (the default) while the person has none;
 //! - `commands`: `hidden` (the default) or `shown`, whether pages show the
 //!   command that an action runs;
+//! - `profile-offer`: how the person put off the Hardware page's offer to
+//!   share a hardware profile (ADR 0750): empty (the default) while they
+//!   have not, `never`, or the release they chose "Not now" on, which hides
+//!   it until another one runs;
 //! - the `[terminal]` table: `size` of the text in pixels, 12 to 20 (14);
 //!   `scrollback` in lines, 1000 to 50000 (10000); `copy-on-select`
 //!   (false); `keep-days` that a terminal that no tab is attached to is
@@ -59,6 +63,22 @@ pub const MOTIONS: [&str; 2] = ["full", "less"];
 /// Whether pages show the command an action runs, the default first.
 pub const COMMANDS: [&str; 2] = ["hidden", "shown"];
 
+/// `profile-offer` for a person who is not to be asked again.
+const NEVER: &str = "never";
+
+/// The most characters of a release's version, as a hardware profile has it.
+const VERSION_MAX: usize = 64;
+
+/// Whether `offer` is what `profile-offer` may hold: nothing, `never`, or
+/// the version of a release, which starts with a digit.
+fn is_profile_offer(offer: &str) -> bool {
+    offer.is_empty()
+        || offer == NEVER
+        || offer.len() <= VERSION_MAX
+            && offer.starts_with(|c: char| c.is_ascii_digit())
+            && offer.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'+' | b'-'))
+}
+
 /// What the terminal's text may be, in pixels, and what it is.
 pub const TERMINAL_SIZES: RangeInclusive<i64> = 12..=20;
 pub const TERMINAL_SIZE: i64 = 14;
@@ -94,6 +114,9 @@ pub struct Preferences {
     pub zone: String,
     /// One of [`COMMANDS`].
     pub commands: String,
+    /// Empty, `never` or the release the offer was put off on.
+    #[serde(rename = "profile-offer")]
+    pub profile_offer: String,
     /// The terminal's.
     pub terminal: Terminal,
 }
@@ -106,6 +129,7 @@ impl Default for Preferences {
             motion: MOTIONS[0].into(),
             zone: String::new(),
             commands: COMMANDS[0].into(),
+            profile_offer: String::new(),
             terminal: Terminal::default(),
         }
     }
@@ -202,6 +226,11 @@ impl Preferences {
             motion: word("motion", &MOTIONS, default.motion),
             zone,
             commands: word("commands", &COMMANDS, default.commands),
+            profile_offer: document
+                .get("profile-offer")
+                .and_then(Item::as_str)
+                .filter(|offer| is_profile_offer(offer))
+                .map_or(default.profile_offer, str::to_string),
             terminal: Terminal::of(document.get("terminal")),
         }
     }
@@ -226,6 +255,9 @@ pub struct Change {
     /// One of [`COMMANDS`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub commands: Option<String>,
+    /// Empty, `never` or a release's version.
+    #[serde(rename = "profile-offer", skip_serializing_if = "Option::is_none")]
+    pub profile_offer: Option<String>,
     /// Any of the terminal's.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub terminal: Option<TerminalChange>,
@@ -337,12 +369,13 @@ fn either(words: &[impl ToString]) -> String {
 impl Change {
     /// Whether it changes nothing: the page only reads.
     pub fn is_empty(&self) -> bool {
-        let Change { theme, text, motion, zone, commands, terminal } = self;
+        let Change { theme, text, motion, zone, commands, profile_offer, terminal } = self;
         theme.is_none()
             && text.is_none()
             && motion.is_none()
             && zone.is_none()
             && commands.is_none()
+            && profile_offer.is_none()
             && terminal.as_ref().is_none_or(TerminalChange::is_empty)
     }
 
@@ -384,6 +417,12 @@ impl Change {
             let why = format!("commands are {}", either(&COMMANDS));
             return Err(Failure::bad_value("commands", why));
         }
+        if let Some(offer) = &self.profile_offer
+            && !is_profile_offer(offer)
+        {
+            let why = "a hardware profile's offer is empty, never or a release's version";
+            return Err(Failure::bad_value("profile-offer", why));
+        }
         if let Some(terminal) = &self.terminal {
             terminal.check()?;
         }
@@ -404,6 +443,9 @@ impl Change {
         }
         if let Some(zone) = &self.zone {
             settings_edit::set_string(table, "zone", zone);
+        }
+        if let Some(offer) = &self.profile_offer {
+            settings_edit::set_string(table, "profile-offer", offer);
         }
         if let Some(commands) = &self.commands {
             settings_edit::set_string(table, "commands", commands);
@@ -548,6 +590,7 @@ mod tests {
             json!(found),
             json!({
                 "theme": "dark", "text": 100, "motion": "full", "zone": "", "commands": "hidden",
+                "profile-offer": "",
                 "terminal": {
                     "size": 14, "scrollback": 10000, "copy-on-select": false, "keep-days": 7,
                     "announce": false, "shortcuts": true,
@@ -691,6 +734,7 @@ mod tests {
             motion: Some("less".into()),
             zone: Some("Asia/Calcutta".into()),
             commands: Some("shown".into()),
+            profile_offer: Some("1.0.0-alpha.2".into()),
             terminal: Some(TerminalChange {
                 size: Some(20),
                 scrollback: Some(1_000),
@@ -729,6 +773,25 @@ mod tests {
         // The first that cannot work is the one told.
         let two = Change { theme: Some("x".into()), motion: Some("y".into()), ..Change::default() };
         assert_eq!(two.check(zones).unwrap_err().field, Some("theme"));
+    }
+
+    #[test]
+    fn the_offer_of_a_hardware_profile_is_put_off_for_a_release_or_for_good() {
+        for offer in ["", "never", "1.0.0-alpha.2", "0.9+build.1"] {
+            let change = Change { profile_offer: Some(offer.into()), ..Change::default() };
+            assert!(change.check(zones).is_ok(), "{offer}");
+            let home = Home::new("offer");
+            assert_eq!(after(&home.0, &change, zones).unwrap().profile_offer, offer);
+        }
+        let long = "1".repeat(VERSION_MAX + 1);
+        for offer in ["Never", "v1", "1 0", "1.0\n", "../x", long.as_str()] {
+            let change = Change { profile_offer: Some(offer.into()), ..Change::default() };
+            let failure = change.check(zones).unwrap_err();
+            assert_eq!(failure.field, Some("profile-offer"), "{offer}");
+            let home = Home::new("offer-odd");
+            home.write(&format!("profile-offer = {offer:?}\n"));
+            assert_eq!(after(&home.0, &Change::default(), zones).unwrap().profile_offer, "");
+        }
     }
 
     #[test]

@@ -59,6 +59,14 @@ pub(super) struct Hub {
     failed: u16,
     /// Errors in a row on its status endpoint.
     errors: u8,
+    pub(super) descriptor: HubDescriptor,
+}
+
+/// Whether the device at `path` can be removed, if it is on a port of the
+/// hub at `hub` and that hub's `descriptor` says.
+pub(super) fn removable_behind(descriptor: &HubDescriptor, hub: Path, path: Path) -> Option<bool> {
+    let port = (1..=descriptor.usable_ports()).find(|&port| hub.child(port) == Some(path))?;
+    descriptor.removable(port)
 }
 
 impl Controller {
@@ -112,6 +120,7 @@ impl Controller {
             report,
             failed: 0,
             errors: 0,
+            descriptor,
         });
         for port in 1..=ports {
             self.queue(slot, port);

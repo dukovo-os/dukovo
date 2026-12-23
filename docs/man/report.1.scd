@@ -93,7 +93,7 @@ the preview shows where. The marks are:
 [[ *Mark*
 :- *Replaces*
 |  *[user]*
-:  the name of an account, and the name in a home folder's path, _/users/[user]_
+:  the name of an account, the full name of its owner, and the name in a home folder's path, _/users/[user]_
 |  *[host]*
 :  the computer's name and the names in its hosts file; the default name *dukovo* stays
 |  *[IPv4]*, *[IPv6]*

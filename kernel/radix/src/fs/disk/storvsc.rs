@@ -743,6 +743,12 @@ fn publish(disk: &Arc<Disk<StorLun>, Kmalloc>, ident: super::Ident, name: &Name,
         return;
     };
     let device: DeviceRef = device;
-    register(Entry { name: name.clone(), device: device.clone(), place: None, ident: Some(ident) });
+    register(Entry {
+        name: name.clone(),
+        device: device.clone(),
+        place: None,
+        transport: Some("scsi"),
+        ident: Some(ident),
+    });
     partitions(name, &device);
 }
