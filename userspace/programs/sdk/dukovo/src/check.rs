@@ -47,9 +47,12 @@ const FINDINGS_MAX: usize = 500;
 /// The longest line of code shown beside a place.
 const SNIPPET_MAX: usize = 100;
 
-/// Where the manifest of the version last packed is, below the folder of
-/// builds for Dukovo.
-pub const PACKED: &str = "packed/manifest.json";
+/// Where in `builds`, the folder of builds for Dukovo, the manifest is of the
+/// version last packed of the app `id`: the apps of a workspace share the
+/// folder.
+pub fn packed(builds: &Path, id: &str) -> PathBuf {
+    builds.join("packed").join(format!("{id}.json"))
+}
 
 /// The publisher and the license of an app that says neither.
 const PUBLISHER: &str = "Unnamed developer";
@@ -734,11 +737,12 @@ fn check(env: &Env, given: &Given) -> Result<()> {
         }
     }
     let mut findings = read.findings.clone();
-    let buildable = read.project.as_ref().is_some_and(|p| p.bundle.kind != Kind::Files);
-    if buildable && errors(&findings) == 0 {
+    let built = read.project.as_ref().filter(|project| project.bundle.kind != Kind::Files);
+    if let Some(project) = built.filter(|_| errors(&findings) == 0) {
         let ready = work::ready(env)?;
         let program = ready.cargo().build(Profile::Run, &|news| env.say.done("moved", news))?;
-        let previous = outside::read(&ready.cargo().folder().join(PACKED), MANIFEST_MOST).ok();
+        let last = packed(&ready.cargo().folder(), &project.bundle.id);
+        let previous = outside::read(&last, MANIFEST_MOST).ok();
         findings.extend(of_program(&read, Some(&program), previous.as_deref())?);
     }
     print(env, &findings);

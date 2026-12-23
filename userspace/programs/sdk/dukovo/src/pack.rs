@@ -27,7 +27,7 @@ use dkv::minisign::SecretKey;
 use serde_json::{Value, json};
 
 use crate::Env;
-use crate::check::{self, PACKED};
+use crate::check;
 use crate::cli::{Command, Given, Group, flag};
 use crate::outside;
 use crate::packages::{self, Part};
@@ -134,7 +134,8 @@ pub fn stage_app(env: &Env, profile: Profile, purpose: For) -> Result<Staged> {
         let licenses = stage::licenses(&metadata(&mut cargo)?, &ready.package.name)?;
         (ready.cargo().folder(), ready.kit.folder.clone(), Some(program), Some(licenses))
     };
-    let previous = outside::read(&builds.join(PACKED), check::MANIFEST_MOST).ok();
+    let last = check::packed(&builds, &project.bundle.id);
+    let previous = outside::read(&last, check::MANIFEST_MOST).ok();
     let mut findings = read.findings.clone();
     findings.extend(check::of_program(&read, program.as_deref(), previous.as_deref())?);
     stop_on_errors(env, &findings, purpose)?;
@@ -197,7 +198,7 @@ fn pack(env: &Env, given: &Given) -> Result<()> {
     let time = epoch(std::env::var("SOURCE_DATE_EPOCH").ok().as_deref())?;
     sign_and_pack(&staged.folder, key.secret(), time, &out)?;
 
-    let packed = staged.builds.join(PACKED);
+    let packed = check::packed(&staged.builds, &staged.project.bundle.id);
     if let Ok(before) = outside::read(&packed, check::MANIFEST_MOST)
         && let Some(text) = asks(&stage::asks_more(&before, &staged.manifest)?)
     {

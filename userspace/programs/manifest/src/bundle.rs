@@ -678,7 +678,9 @@ impl Manifest {
             );
         }
         if let Some(icon) = &self.icon
-            && !launchers::is_svg(&icon.0)
+            && !icon.0.rsplit_once('.').is_some_and(|(_, ext)| {
+                ICON_EXTENSIONS.iter().any(|known| ext.eq_ignore_ascii_case(known))
+            })
         {
             fail(
                 &[Key("icon")],

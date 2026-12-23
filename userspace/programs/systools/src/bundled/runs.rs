@@ -78,6 +78,9 @@ const DUKOVO: &str = "dukovo";
 /// How long a `changed` line or an answer waits for a service that takes
 /// nothing, which is then let go rather than hold up an install.
 const ACCOUNT_WAIT: Duration = Duration::from_secs(2);
+/// How long the run of an app from its folder has to end before its next
+/// build starts.
+const ENDS_WITHIN: Duration = Duration::from_secs(5);
 
 /// A connection that speaks for an account.
 pub(super) struct Account {
@@ -695,6 +698,45 @@ pub(super) fn app_processes(shared: &Shared) -> Vec<u64> {
 /// Ends the runs of `uid`'s apps from folders that `key` signed, and says
 /// `why`: how many were told.
 pub(super) fn end_signed_by(shared: &Shared, uid: u32, key: &PublicKey, why: &str) -> usize {
+    end_from_folders(shared, uid, |_, app| app.key == *key, why).len()
+}
+
+/// Ends what runs of `uid`'s app `id` from its folder, and waits until it
+/// has ended: its next build starts, and an app that has one window hands
+/// what opens it to the one that runs.
+///
+/// # Errors
+///
+/// When it does not end in time.
+pub(super) fn end_before_the_next(shared: &Shared, uid: u32, id: &str) -> Result<(), String> {
+    let told = end_from_folders(shared, uid, |of, _| of == id, "its next build starts");
+    let until = Instant::now() + ENDS_WITHIN;
+    if told.iter().all(|runner| ends(runner, until)) {
+        return Ok(());
+    }
+    Err(format!("{id} still runs, and does not end: end it, and run this again"))
+}
+
+/// Whether the runner at the other end of `stream` has gone by `until`.
+fn ends(mut stream: &UnixStream, until: Instant) -> bool {
+    let mut said = [0u8; STARTED_MAX];
+    while readable(stream, until).is_ok() {
+        // What it says of a process that starts is of no use any more.
+        if !stream.read(&mut said).is_ok_and(|read| read > 0) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Has the runs of `uid`'s apps from folders end that `which` chooses by
+/// their ID, and says `why`: the connections of the runners that were told.
+fn end_from_folders(
+    shared: &Shared,
+    uid: u32,
+    which: impl Fn(&str, &App) -> bool,
+    why: &str,
+) -> Vec<UnixStream> {
     // On a test machine, one may run under the ID of its release.
     let released: Vec<String> = {
         let registry = shared.lock();
@@ -702,16 +744,13 @@ pub(super) fn end_signed_by(shared: &Shared, uid: u32, key: &PublicKey, why: &st
     };
     let from_folder = |id: &str| dkv::develop::is_developed(id) || released.iter().any(|r| r == id);
     let line = Answer::Withdrawn(why.into()).bytes();
-    let mut told = 0;
-    shared.watchers().retain(|w| {
-        let signed = w.app.as_ref().is_some_and(|app| app.key == *key);
-        if w.uid != uid || !signed || !from_folder(&w.id) {
-            return true;
-        }
-        told += usize::from((&w.stream).write_all(&line).is_ok());
-        false
+    let mut watchers = shared.watchers();
+    let chosen = watchers.extract_if(.., |w| {
+        let chosen = w.app.as_ref().is_some_and(|app| which(&w.id, app));
+        w.uid == uid && chosen && from_folder(&w.id)
     });
-    told
+    let told = chosen.filter(|w| (&w.stream).write_all(&line).is_ok());
+    told.map(|w| w.stream).collect()
 }
 
 /// `run-of`: the app of `uid`'s whose first process is `process`.
@@ -803,6 +842,29 @@ mod tests {
         BufReader::new(ended).read_line(&mut said).unwrap();
         assert_eq!(said.as_bytes(), Answer::Withdrawn("the key is gone".into()).bytes());
         assert_eq!(shared.watchers().len(), others.len());
+    }
+
+    #[test]
+    fn the_next_build_of_an_app_waits_until_the_one_before_has_ended() {
+        const NOTES: &str = "org.example.notes.dev";
+        let shared = shared();
+        assert_eq!(end_before_the_next(&shared, 1000, NOTES), Ok(()), "none runs");
+        let mut runs = run(&shared, 1000, NOTES, Started::Launched);
+        let _others = [(1000, "org.example.list.dev"), (1001, NOTES), (1000, "org.example.notes")]
+            .map(|(uid, id)| run(&shared, uid, id, Started::Launched));
+        std::thread::scope(|scope| {
+            let waits = scope.spawn(|| end_before_the_next(&shared, 1000, NOTES));
+            let mut said = String::new();
+            BufReader::new(&runs).read_line(&mut said).unwrap();
+            assert_eq!(said.as_bytes(), Answer::Withdrawn("its next build starts".into()).bytes());
+            assert!(!waits.is_finished(), "its runner is there");
+            runs.write_all(started_line(71).as_bytes()).unwrap();
+            drop(runs);
+            assert_eq!(waits.join().unwrap(), Ok(()));
+        });
+        assert_eq!(shared.watchers().len(), 3);
+        let (runner, _app) = UnixStream::pair().unwrap();
+        assert!(!ends(&runner, Instant::now()), "it goes on");
     }
 
     /// Files of a test, each open and named by what it holds.

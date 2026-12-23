@@ -208,6 +208,18 @@ fn path_at(bytes: &[u8], flags_at: usize, len_at: usize, path_at: usize) -> Opti
     String::from_utf8(bytes[path_at..path_at + len].to_vec()).ok()
 }
 
+/// A path's flags and bytes, as the kernel writes them.
+#[cfg(test)]
+fn path_of(path: Option<&str>) -> (u32, &[u8]) {
+    match path.map(str::as_bytes) {
+        Some(path) => match path.split_at_checked(PATH_MAX as usize) {
+            Some((start, rest)) if !rest.is_empty() => (PATH_CUT, start),
+            _ => (0, path),
+        },
+        None => (PATH_UNKNOWN, &[]),
+    }
+}
+
 /// A record's bytes, as the kernel lays them out, for tests here and in
 /// the unwinder's.
 #[cfg(test)]
@@ -237,14 +249,10 @@ pub fn encode(record: &Record) -> Vec<u8> {
     put(Header::OFFSET_FP, &record.fp.to_le_bytes());
     put(Header::OFFSET_STACK_ADDRESS, &record.sp.to_le_bytes());
     put(Header::OFFSET_STACK_LEN, &(record.stack.len() as u32).to_le_bytes());
-    let path_of = |path: &Option<String>| match path {
-        Some(path) => (0u32, path.as_bytes().to_vec()),
-        None => (PATH_UNKNOWN, Vec::new()),
-    };
-    let (flags, path) = path_of(&record.path);
+    let (flags, path) = path_of(record.path.as_deref());
     put(Header::OFFSET_PATH_FLAGS, &flags.to_le_bytes());
     put(Header::OFFSET_PATH_LEN, &(path.len() as u32).to_le_bytes());
-    put(Header::OFFSET_PATH, &path);
+    put(Header::OFFSET_PATH, path);
     put(Header::OFFSET_DOMAIN_LEN, &(record.domain.len() as u32).to_le_bytes());
     put(Header::OFFSET_DOMAIN, record.domain.as_bytes());
     for (i, mapping) in record.mappings.iter().enumerate() {
@@ -252,10 +260,10 @@ pub fn encode(record: &Record) -> Vec<u8> {
         put(at + Wire::OFFSET_START, &mapping.start.to_le_bytes());
         put(at + Wire::OFFSET_END, &mapping.end.to_le_bytes());
         put(at + Wire::OFFSET_OFFSET, &mapping.offset.to_le_bytes());
-        let (flags, path) = path_of(&mapping.path);
+        let (flags, path) = path_of(mapping.path.as_deref());
         put(at + Wire::OFFSET_PATH_FLAGS, &flags.to_le_bytes());
         put(at + Wire::OFFSET_PATH_LEN, &(path.len() as u32).to_le_bytes());
-        put(at + Wire::OFFSET_PATH, &path);
+        put(at + Wire::OFFSET_PATH, path);
     }
     let stack_at = Header::SIZE + record.mappings.len() * Wire::SIZE;
     put(stack_at, &record.stack);

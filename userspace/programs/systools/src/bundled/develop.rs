@@ -381,6 +381,7 @@ fn run_from(
     managed(asker, &Wanted { manifest, key, update: false, asks_for, from_folder: true })?;
     let one = app.developed(asker, now());
     let id = one.app.id.clone();
+    runs::end_before_the_next(shared, asker, &id)?;
     let (before, name) = keep_new(shared, &one)?;
     tell_history(&one, before.as_ref());
     if before.is_none_or(|b| b.app.list != one.app.list || b.path != one.path) {
