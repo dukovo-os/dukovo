@@ -86,7 +86,7 @@ fn picture() -> Result<String, String> {
     let mut picture = Pixmap::new(PICTURE.0, PICTURE.1).ok_or("a picture has a size")?;
     picture.fill(Color::from_rgba8(255, 0, 255, 255));
     let png = picture.encode_png().map_err(|err| format!("the picture: {err}"))?;
-    Ok(png.iter().map(|byte| format!("{byte:02x}")).collect())
+    Ok(png.iter().fold(String::new(), |hex, byte| format!("{hex}{byte:02x}")))
 }
 
 /// Whether the screen shows a notification of alice's.
