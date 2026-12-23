@@ -85,7 +85,6 @@ pub use anon::{
     unshare_page,
 };
 pub use program::{ProgramPages, ProgramRef};
-pub use usage::Usage;
 
 use super::device::DevicePages;
 use super::ring::RingRef;

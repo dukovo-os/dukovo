@@ -1,0 +1,320 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The desktop the rows are played on: the window server this program runs
+//! under, the speed apps it starts there, and the keys and the pointer it
+//! drives them with (`dukui-driver`'s library).
+//!
+//! A window is found by its app's ID and a control by its role and name, as
+//! a person finds them with a screen reader. All of it is found before a row
+//! is measured: asking costs the window server and the app work of its own.
+
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+use dukui_driver::command::{self, Button};
+use dukui_driver::keys::chord;
+use dukui_driver::tree::{self, Found};
+use dukui_driver::{Driver, Error};
+use window_protocols::client::{NotSent, TestInput};
+
+use crate::frames::Listener;
+use crate::machine;
+
+/// The window server's program, whose file the machine's processes are
+/// searched for.
+const WINDOW_SERVER: &str = "windowd";
+
+/// How long an app may take to open, or to show what a row waits for: a
+/// million notes are made and sorted within it, on the slowest machine.
+const PATIENCE: Duration = Duration::from_mins(2);
+
+/// Between two looks at a window for something it does not show yet.
+const LOOK_AGAIN: Duration = Duration::from_millis(250);
+
+/// How long the window server may take to give a window's tree.
+const TREE_PATIENCE: Duration = Duration::from_secs(20);
+
+/// One of the programs the rows measure.
+#[derive(Clone, Copy, Debug)]
+pub struct Program {
+    /// Its file, beside this program's.
+    pub file: &'static str,
+    /// The app ID its windows have.
+    pub app_id: &'static str,
+}
+
+/// An app that runs, and ends when this is dropped.
+#[derive(Debug)]
+struct App {
+    program: Program,
+    child: Child,
+    /// Where it tells its frames, when they are timed.
+    frames: Option<Listener>,
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        // It may have ended by itself, and there is nothing to kill then.
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// A place on the desktop, in logical pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Place {
+    /// From the desktop's left edge.
+    pub x: f64,
+    /// From its top.
+    pub y: f64,
+}
+
+/// A window's rectangle on the desktop, without the window server's frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Area {
+    /// Its top left corner.
+    pub corner: Place,
+    /// Its width.
+    pub width: f64,
+    /// Its height.
+    pub height: f64,
+}
+
+/// The desktop, and the apps open on it.
+#[derive(Debug)]
+pub struct Stage {
+    driver: Driver,
+    window_server: u32,
+    programs: PathBuf,
+    timed: bool,
+    apps: Vec<App>,
+}
+
+impl Stage {
+    /// The desktop this program runs under. The apps are started from
+    /// `programs`; with `timed` they tell their frames, which only the
+    /// measuring build does.
+    ///
+    /// # Errors
+    ///
+    /// When the program was not started by a window server with test input.
+    pub fn new(programs: &Path, timed: bool) -> Result<Stage, String> {
+        let driver = Driver::connect().map_err(|why| why.to_string())?;
+        let window_server = machine::ancestor(WINDOW_SERVER)?;
+        Ok(Stage { driver, window_server, programs: programs.into(), timed, apps: Vec::new() })
+    }
+
+    /// The window server's process.
+    pub fn window_server(&self) -> u32 {
+        self.window_server
+    }
+
+    /// The processes of the apps that run, in the order they were opened.
+    pub fn apps(&self) -> Vec<u32> {
+        self.apps.iter().map(|app| app.child.id()).collect()
+    }
+
+    /// Where the open apps tell their frames, if they do.
+    pub fn frames(&self) -> impl Iterator<Item = &Listener> {
+        self.apps.iter().filter_map(|app| app.frames.as_ref())
+    }
+
+    /// The file of `program`.
+    pub fn file(&self, program: Program) -> PathBuf {
+        self.programs.join(program.file)
+    }
+
+    /// Starts `program` with `args` and waits for its first window.
+    /// Returns the window's number.
+    ///
+    /// # Errors
+    ///
+    /// When it does not start, or shows no window in time.
+    pub fn open(&mut self, program: Program, args: &[&str]) -> Result<u32, String> {
+        let before = self.windows(program);
+        let path = self.file(program);
+        let mut command = Command::new(&path);
+        command.args(args).stdin(Stdio::null());
+        let frames = if self.timed { Some(Listener::new(program.file)?) } else { None };
+        if let Some(frames) = &frames {
+            command.env("DUKUI_MEASURE", frames.path());
+        }
+        let child = command.spawn().map_err(|why| format!("{}: {why}", path.display()))?;
+        self.apps.push(App { program, child, frames });
+        self.new_window(program, &before)
+    }
+
+    /// Ends every app, and waits for their windows to go.
+    ///
+    /// # Errors
+    ///
+    /// When the window server is gone.
+    pub fn close(&mut self) -> Result<(), String> {
+        let ids: Vec<&str> = self.apps.iter().map(|app| app.program.app_id).collect();
+        self.apps.clear();
+        let gone = self
+            .driver
+            .wait_for(PATIENCE, |said| {
+                said.windows
+                    .iter()
+                    .all(|window| !ids.contains(&window.app_id.as_str()))
+                    .then_some(())
+            })
+            .map_err(|why| why.to_string())?;
+        gone.ok_or_else(|| "an app that ended still has a window".to_owned())
+    }
+
+    /// The numbers of the windows of `program` that are mapped.
+    pub fn windows(&self, program: Program) -> Vec<u32> {
+        let said = self.driver.said();
+        let of_app = said.windows.iter().filter(|window| window.app_id == program.app_id);
+        of_app.map(|window| window.number).collect()
+    }
+
+    /// Waits for a window of `program` that is not one of `before` and has
+    /// the keyboard. Returns its number.
+    ///
+    /// # Errors
+    ///
+    /// When none comes in time.
+    pub fn new_window(&mut self, program: Program, before: &[u32]) -> Result<u32, String> {
+        self.driver
+            .wait_for(PATIENCE, |said| {
+                said.windows.iter().map(|window| (window.number, window)).find_map(
+                    |(number, window)| {
+                        let new = window.app_id == program.app_id && !before.contains(&number);
+                        (new && said.active == number).then_some(number)
+                    },
+                )
+            })
+            .map_err(|why| why.to_string())?
+            .ok_or_else(|| format!("{} showed no window in {PATIENCE:?}", program.file))
+    }
+
+    /// Waits for `window` to show a node of `role` and `name`. Returns
+    /// the middle of the first.
+    ///
+    /// # Errors
+    ///
+    /// When it shows none in time.
+    pub fn find(&mut self, window: u32, role: &str, name: &str) -> Result<Place, String> {
+        let until = Instant::now() + PATIENCE;
+        loop {
+            let tree = self.driver.tree(window, TREE_PATIENCE).map_err(|why| why.to_string())?;
+            if let Some(tree) = tree {
+                let found = tree::find(&tree.json, role, name)?;
+                if let Some((x, y)) = found.first().map(Found::center) {
+                    let (left, top) = tree.at;
+                    return Ok(Place { x: f64::from(left) + x, y: f64::from(top) + y });
+                }
+            }
+            if Instant::now() >= until {
+                return Err(format!("no {role} called {name} came in {PATIENCE:?}"));
+            }
+            std::thread::sleep(LOOK_AGAIN);
+        }
+    }
+
+    /// Where `window` is on the desktop.
+    ///
+    /// # Errors
+    ///
+    /// When its tree does not say.
+    pub fn area(&mut self, window: u32) -> Result<Area, String> {
+        let title = self
+            .driver
+            .said()
+            .windows
+            .into_iter()
+            .find_map(|said| (said.number == window).then_some(said.title))
+            .ok_or("the window is gone")?;
+        let tree = self
+            .driver
+            .tree(window, TREE_PATIENCE)
+            .map_err(|why| why.to_string())?
+            .ok_or("the window has no tree")?;
+        let root = tree::find(&tree.json, "window", &title)?;
+        let [_, _, width, height] =
+            root.first().ok_or_else(|| format!("no root called {title}"))?.at;
+        let corner = Place { x: f64::from(tree.at.0), y: f64::from(tree.at.1) };
+        Ok(Area { corner, width, height })
+    }
+
+    /// Waits for the window that has the keyboard to edit a text.
+    ///
+    /// # Errors
+    ///
+    /// When it does not in time.
+    pub fn wait_for_text_field(&mut self) -> Result<(), String> {
+        let said = self.driver.wait_for_text_input(PATIENCE).map_err(|why| why.to_string())?;
+        said.map(drop).ok_or_else(|| "no text field took the keyboard".to_owned())
+    }
+
+    /// Presses the keys `keys` names, such as `Ctrl+N`.
+    ///
+    /// # Errors
+    ///
+    /// When there are no such keys, or the window server is gone.
+    pub fn press(&mut self, keys: &str) -> Result<(), String> {
+        let events = chord(keys)?.events();
+        self.send(|input| {
+            events.into_iter().try_for_each(|(code, down)| input.key(code.into(), down))
+        })
+    }
+
+    /// Types `text`.
+    ///
+    /// # Errors
+    ///
+    /// When the window server is gone, or a character has no key.
+    pub fn type_text(&mut self, text: &str) -> Result<(), String> {
+        self.send(|input| input.type_text(text))
+    }
+
+    /// Moves the pointer to `place`.
+    ///
+    /// # Errors
+    ///
+    /// When the window server is gone.
+    pub fn point(&mut self, place: Place) -> Result<(), String> {
+        self.send(|input| input.pointer_to(place.x, place.y))
+    }
+
+    /// Presses `button`, or lets it go.
+    ///
+    /// # Errors
+    ///
+    /// When the window server is gone.
+    pub fn button(&mut self, button: Button, down: bool) -> Result<(), String> {
+        self.send(|input| input.button(button.code().into(), down))
+    }
+
+    /// Clicks `button` at `place`.
+    ///
+    /// # Errors
+    ///
+    /// When the window server is gone.
+    pub fn click(&mut self, button: Button, place: Place) -> Result<(), String> {
+        self.point(place)?;
+        self.button(button, true)?;
+        self.button(button, false)
+    }
+
+    /// Two fingers on a touchpad move `down` logical pixels; 0 lifts them.
+    ///
+    /// # Errors
+    ///
+    /// When the window server is gone.
+    pub fn fingers(&mut self, down: f64) -> Result<(), String> {
+        command::fingers(&mut self.driver, 0.0, down)
+    }
+
+    /// Sends what `how` has the test input send, and has the window server
+    /// answer for it, so that it is with the app when this returns.
+    fn send(&mut self, how: impl FnOnce(&TestInput) -> Result<(), NotSent>) -> Result<(), String> {
+        how(self.driver.input()).map_err(|why| Error::from(why).to_string())?;
+        self.driver.finish().map_err(|why| why.to_string())
+    }
+}

@@ -1,0 +1,101 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The programs the speed of DukUI's apps is measured with, built and laid
+//! out as `dukui-speed` expects them beside itself: the window server with
+//! test input, the apps as they ship, and the apps of the measuring build.
+//!
+//! The two sorts of apps are built apart, each in a folder of its own:
+//! Cargo gives every program of one build the same features, and an app
+//! that ships must not have the measuring's.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use crate::test::fat_tool;
+use crate::{Context, Ctx, Result, process, userspace};
+
+/// Below the tree's build folder: where each sort of program is built. The
+/// window server's is the one the DukUI boot tests build theirs in.
+const SHIPPED_TARGET: &str = "programs-test-input";
+const MEASURED_TARGET: &str = "programs-measured";
+
+/// The package of the program that measures, and of its apps.
+const PACKAGE: &str = "dukui-speed";
+
+/// The apps, in both sorts.
+const APPS: [&str; 2] = ["speed-counter", "speed-notes"];
+
+/// The folders the program finds its apps in.
+const SHIPPED: &str = "shipped";
+const MEASURED: &str = "measured";
+
+/// Builds the programs and lays them out anew in `dir`.
+///
+/// # Errors
+///
+/// If one does not build.
+pub fn lay_out(ctx: &Ctx, dir: &Path) -> Result<()> {
+    let shipped = build(ctx, SHIPPED_TARGET, &["windowd", PACKAGE], "windowd/test-input")?;
+    let measured = build(ctx, MEASURED_TARGET, &[PACKAGE], "dukui-speed/measure")?;
+    if dir.exists() {
+        std::fs::remove_dir_all(dir).context(|| format!("removing {}", dir.display()))?;
+    }
+    for folder in [SHIPPED, MEASURED] {
+        let folder = dir.join(folder);
+        std::fs::create_dir_all(&folder).context(|| format!("making {}", folder.display()))?;
+    }
+    copy(&shipped.join("windowd"), &dir.join("windowd"))?;
+    copy(&measured.join(PACKAGE), &dir.join(PACKAGE))?;
+    for app in APPS {
+        copy(&shipped.join(app), &dir.join(SHIPPED).join(app))?;
+        copy(&measured.join(app), &dir.join(MEASURED).join(app))?;
+    }
+    Ok(())
+}
+
+/// Builds the programs of `packages` for Radix with `features` in the folder
+/// `target` of the tree's build folder. Returns where they are.
+fn build(ctx: &Ctx, target: &str, packages: &[&str], features: &str) -> Result<PathBuf> {
+    let toolchain = crate::ports::find_toolchain(ctx)?;
+    let target = ctx.target.join(target);
+    userspace::forget_stale_std_in(ctx, &toolchain, &target)?;
+    let mut cmd = userspace::std_cargo(ctx, "build", &toolchain)?;
+    cmd.env("CARGO_TARGET_DIR", &target).args(["--release", "--features", features]);
+    for package in packages {
+        cmd.args(["-p", package]);
+    }
+    process::run(ctx, &mut cmd)?;
+    Ok(target.join(userspace::STD_TARGET_NAME).join("release"))
+}
+
+fn copy(from: &Path, to: &Path) -> Result<()> {
+    std::fs::copy(from, to)
+        .map(drop)
+        .context(|| format!("copying {} to {}", from.display(), to.display()))
+}
+
+/// Makes `image` a disk with one FAT32 filesystem that holds what the
+/// folder `dir` does.
+///
+/// # Errors
+///
+/// If a tool of dosfstools or mtools fails.
+pub fn disk(ctx: &Ctx, dir: &Path, image: &Path) -> Result<()> {
+    if image.exists() {
+        std::fs::remove_file(image).context(|| format!("removing {}", image.display()))?;
+    }
+    let mut mkfs = Command::new(fat_tool("mkfs.fat"));
+    mkfs.args(["-F", "32", "-n", "SPEED", "-i", "4f525448", "-C"]).arg(image);
+    process::run(ctx, mkfs.arg(DISK_KIB.to_string()))?;
+    let mut mcopy = Command::new("mcopy");
+    mcopy.args(["-s", "-i"]).arg(image);
+    let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
+        .and_then(|entries| entries.map(|entry| entry.map(|entry| entry.path())).collect())
+        .context(|| format!("reading {}", dir.display()))?;
+    entries.sort();
+    process::run(ctx, mcopy.args(entries).arg("::/"))
+}
+
+/// The disk's size: the programs of both sorts, with room for more.
+const DISK_KIB: u32 = 384 * 1024;

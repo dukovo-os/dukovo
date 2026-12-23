@@ -1,0 +1,37 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+[package]
+name = "dukui-speed"
+description = "Measures what DukUI's apps cost on the machine it runs on: it starts the speed apps under windowd's test input, drives them as a person would, and says what each step took of the processor, of memory and of time"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[features]
+# The measuring build: the apps tell each frame on a socket, and the program
+# that reads them is built. Without it the apps are what a person's would be.
+measure = ["dukui/measure"]
+
+[[bin]]
+name = "dukui-speed"
+path = "src/main.rs"
+required-features = ["measure"]
+
+[dependencies]
+# Where the console lends its screen to a window server.
+display = { path = "../../display" }
+dukui = { path = "../dukui" }
+# Its library drives the windows.
+dukui-driver = { path = "../dukui-driver" }
+# The Notes app, which `speed-notes` opens over a million notes.
+dukui-notes = { path = "../dukui-notes" }
+# The clock the frames' times are on.
+sysapi = { path = "../../sysapi" }
+# The test input the driver's library sends through.
+window-protocols = { path = "../../window-protocols" }
+
+[lints]
+workspace = true

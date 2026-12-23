@@ -1,0 +1,294 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! `ob bench --dukui`: what DukUI's apps cost, step by step (ADR 1050).
+//!
+//! The machine has one CPU and a clock that counts its instructions: a
+//! nanosecond an instruction, and while nothing runs it jumps to the next
+//! timer. So the CPU time a row takes is the count of its instructions, the
+//! same on any host, and the 35 seconds a row waits for late work take
+//! none. The random numbers and the wall clock begin the same way each time.
+//!
+//! Spark starts `dukui-speed` from a disk ([`kit`]) as the only program
+//! beside the system's services. It starts the desktop itself, and prints
+//! the numbers of each row to the kernel's log, which is read here.
+
+mod budgets;
+mod kit;
+mod said;
+mod verdict;
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+
+use budgets::Budgets;
+use said::Said;
+
+use crate::config::{Firmware, Media};
+use crate::process::{self, step};
+use crate::qemu::{self, Machine, Serial};
+use crate::test::{self, Built, TestImage};
+use crate::{Args, Context, Ctx, Result, kernel, pin, userspace};
+
+/// The clock: an instruction is a nanosecond, and rest takes no time.
+const ICOUNT: &str = "shift=0,align=off,sleep=off";
+
+/// The kernel's command line, before the rows: programs' memory in the same
+/// places on every run, and the program from the disk.
+const CMDLINE: &str = "norandmaps console-sign-in=off -- --services --posix \
+                       /volumes/vda/dukui-speed desktop";
+
+/// What the program says when it has measured the last row.
+const DONE: &str = "SPEED-DONE";
+
+/// What it says when it could not begin.
+const FAILED: &str = "dukui-speed: ";
+
+/// How long the whole run may take on the host.
+const PATIENCE: Duration = Duration::from_mins(90);
+
+/// What `ob bench --dukui` was asked for.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Asked {
+    /// Fail when a row costs more than its budget.
+    gate: bool,
+    /// Take what was counted as the budgets.
+    bless: bool,
+    /// What a raised budget is for.
+    why: Option<String>,
+    /// The file of main's newest counts, as a run on main left it.
+    main: Option<PathBuf>,
+    /// A file the report goes to as well.
+    summary: Option<String>,
+    /// The rows to measure; every row for none.
+    rows: Vec<String>,
+}
+
+impl Asked {
+    fn read(args: &mut Args) -> Result<Asked> {
+        let asked = Asked {
+            gate: args.flag("--gate"),
+            bless: args.flag("--bless"),
+            why: args.value("--why")?,
+            main: args.value("--main")?.map(PathBuf::from),
+            summary: args.value("--summary")?,
+            rows: std::iter::from_fn(|| args.positional()).collect(),
+        };
+        args.finish()?;
+        if asked.gate && asked.bless {
+            crate::bail!("--gate holds the counts to the budgets that --bless would write");
+        }
+        if asked.why.is_some() && !asked.bless {
+            crate::bail!("--why says what --bless raises a budget for");
+        }
+        Ok(asked)
+    }
+}
+
+/// `ob bench --dukui`: counts the rows, reports them against their budgets,
+/// and holds them to these with `--gate` or writes them anew with
+/// `--bless`.
+///
+/// # Errors
+///
+/// If the programs do not build, the machine does not finish, or the gate
+/// does not hold.
+pub fn command(ctx: &Ctx, args: &mut Args) -> Result<()> {
+    let profile = args.profile(&ctx.config)?;
+    let asked = Asked::read(args)?;
+    let qemu = qemu_version()?;
+    let mut budgets = read_budgets(&ctx.root.join(budgets::PATH))?;
+    let main = asked.main.as_deref().map(read_budgets).transpose()?;
+    if asked.gate && budgets.qemu != qemu {
+        crate::bail!(
+            "the budgets were counted by QEMU {} and this is QEMU {qemu}, whose processor may \
+             take other paths: bless them again in a change of their own",
+            budgets.qemu
+        );
+    }
+
+    let built =
+        Built { kernel: kernel::build(ctx, profile)?, programs: userspace::build(ctx, profile)? };
+    let dir = ctx.out.join("bench");
+    process::create_dir(&dir)?;
+    let base = test::build_test_image(ctx, &built, &dir, TestImage::Plain, false)?;
+    step("Building the programs DukUI's speed is measured with");
+    let programs = dir.join("dukui-speed");
+    kit::lay_out(ctx, &programs)?;
+
+    step("Counting the instructions of DukUI's rows (minutes)");
+    let count =
+        |rows: &[String]| boot(ctx, &dir, &base, &programs, rows).map(|log| Said::read(&log));
+    let mut said = count(&asked.rows)?;
+    let over = verdict::over(&said, &budgets);
+    if !over.is_empty() && !asked.bless {
+        step(&format!("Counting once more what was over its budget: {}", over.join(", ")));
+        verdict::keep_lower(&mut said, &count(&over)?);
+    }
+
+    let report = verdict::report(&said, &budgets, main.as_ref());
+    let path = dir.join("dukui.md");
+    std::fs::write(&path, &report).context(|| format!("writing {}", path.display()))?;
+    if let Some(summary) = &asked.summary {
+        crate::bench::append(summary, &report)?;
+    }
+    eprintln!("\n{report}");
+
+    // What this build costs, in the budgets' own form: a run on main keeps
+    // the file for the changes after it.
+    let whole = asked.rows.is_empty();
+    let mut counts = Budgets::default();
+    counts.bless(&said.numbers, &qemu, None, true).map_err(crate::Error::new)?;
+    let path = dir.join("dukui-counts.toml");
+    std::fs::write(&path, counts.render()).context(|| format!("writing {}", path.display()))?;
+
+    let broken = verdict::broken(&said, &budgets, main.as_ref(), whole);
+    if asked.bless {
+        if !said.failures.is_empty() {
+            crate::bail!("nothing is blessed: {}", broken.join("; "));
+        }
+        budgets
+            .bless(&said.numbers, &qemu, asked.why.as_deref(), whole)
+            .map_err(crate::Error::new)?;
+        let path = ctx.root.join(budgets::PATH);
+        std::fs::write(&path, budgets.render())
+            .context(|| format!("writing {}", path.display()))?;
+        step(&format!("Budgets written to {}", budgets::PATH));
+    } else if asked.gate && !broken.is_empty() {
+        crate::bail!("DukUI's budgets are not met: {}", broken.join("; "));
+    }
+    Ok(())
+}
+
+/// The budgets in the file at `path`; none where there is no file yet.
+fn read_budgets(path: &Path) -> Result<Budgets> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Budgets::parse(&text).map_err(crate::Error::new),
+        Err(why) if why.kind() == std::io::ErrorKind::NotFound => Ok(Budgets::default()),
+        Err(why) => Err(why).context(|| format!("reading {}", path.display())),
+    }
+}
+
+/// The version of the QEMU this machine has, such as `8.2.2`.
+fn qemu_version() -> Result<String> {
+    qemu::require_qemu()?;
+    let said = Command::new("qemu-system-x86_64")
+        .arg("--version")
+        .output()
+        .context(|| "asking QEMU for its version".to_owned())?;
+    let said = String::from_utf8_lossy(&said.stdout).into_owned();
+    version_in(&said)
+        .map(String::from)
+        .ok_or_else(|| crate::Error::new(format!("QEMU's version is not in `{}`", said.trim_end())))
+}
+
+/// The version in what `qemu-system-x86_64 --version` says.
+fn version_in(said: &str) -> Option<&str> {
+    said.split_once("version ")?.1.split_whitespace().next()
+}
+
+/// Boots the test image `base` with the disk of `programs` to measure
+/// `rows`. Returns the kernel's log.
+fn boot(ctx: &Ctx, dir: &Path, base: &[u8], programs: &Path, rows: &[String]) -> Result<String> {
+    let name = "dukui-speed";
+    let cmdline = [&[CMDLINE.to_owned()], rows].concat().join(" ");
+    let image = dir.join("dukui-speed.img");
+    let bytes = test::with_cmdline(base, &cmdline).map_err(crate::Error::new)?;
+    std::fs::write(&image, bytes).context(|| format!("writing {}", image.display()))?;
+    let disk = dir.join("dukui-speed.disk");
+    kit::disk(ctx, programs, &disk)?;
+    let machine = Machine {
+        firmware: Firmware::Uefi,
+        media: Media::Usb,
+        ovmf: Some(qemu::prepare_ovmf(ctx, Firmware::Uefi, name)?),
+        image: image.clone(),
+        memory: "4G".into(),
+        cpus: 1,
+        kvm: false,
+        cpu_model: None,
+        serial: Serial::Pipe,
+        display: false,
+        reboot: false,
+        gdb: false,
+        qmp: Some(dir.join("dukui-speed.qmp")),
+        extra: devices(&disk),
+        write_log: None,
+        direct: None,
+    };
+    let mut vm = pin::start(ctx, &machine, dir, name, PATIENCE)?;
+    let outcome = vm.expect_first(&[DONE, FAILED]);
+    let log = vm.log();
+    drop(vm);
+    let _ = std::fs::remove_file(&image);
+    let _ = std::fs::remove_file(&disk);
+    match outcome {
+        Ok(0) => Ok(log),
+        Ok(_) => crate::bail!("dukui-speed could not begin; see {}", ctx.display(dir)),
+        Err(why) => crate::bail!("DukUI's rows did not end: {why}; see {}", ctx.display(dir)),
+    }
+}
+
+/// The machine beyond its CPU: its clock, its random numbers, its screen
+/// and the disk of programs.
+fn devices(disk: &Path) -> Vec<String> {
+    let drive = format!("if=none,id=speed,format=raw,file={}", disk.display());
+    let words = [
+        "-icount",
+        ICOUNT,
+        "-seed",
+        "1",
+        "-rtc",
+        "base=2026-01-01T12:00:00,clock=vm",
+        "-vga",
+        "none",
+        "-device",
+        "virtio-gpu-pci,xres=1280,yres=800",
+        "-drive",
+        &drive,
+        "-device",
+        "virtio-blk-pci,drive=speed",
+    ];
+    words.map(String::from).into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn asked(words: &str) -> Result<Asked> {
+        let words = words.split_whitespace().map(String::from).collect();
+        Asked::read(&mut Args::new("bench", words))
+    }
+
+    #[test]
+    fn rows_and_options_are_told_apart() {
+        let read = asked("typing --gate --main counts.toml hover").unwrap();
+        assert!(read.gate && !read.bless);
+        assert_eq!(read.main, Some("counts.toml".into()));
+        assert_eq!(read.rows, ["typing", "hover"]);
+        assert_eq!(asked("").unwrap(), Asked::default());
+    }
+
+    #[test]
+    fn options_that_do_not_go_together_are_refused() {
+        for words in ["--gate --bless", "--why because", "--fast"] {
+            assert!(asked(words).is_err(), "{words}");
+        }
+        assert!(asked("--bless --why because").is_ok());
+    }
+
+    #[test]
+    fn qemus_version_is_its_number_alone() {
+        let said = "QEMU emulator version 8.2.2 (Debian 1:8.2.2+ds-0ubuntu1)\nCopyright (c)\n";
+        assert_eq!(version_in(said), Some("8.2.2"));
+        assert_eq!(version_in("nothing"), None);
+    }
+
+    #[test]
+    fn the_trees_budgets_are_as_bless_writes_them() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(budgets::PATH);
+        let text = std::fs::read_to_string(path).unwrap();
+        assert_eq!(Budgets::parse(&text).unwrap().render(), text);
+    }
+}

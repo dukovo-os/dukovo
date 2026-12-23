@@ -860,6 +860,9 @@ pub fn command(ctx: &Ctx, args: &mut Args) -> Result<()> {
     let scaling = args.flag("--scaling");
     let display_only = args.flag("--display");
     let desktop_only = args.flag("--desktop");
+    if args.flag("--dukui") {
+        return crate::dukui_speed::command(ctx, args);
+    }
     let profile = args.profile(&ctx.config)?;
     args.finish()?;
     let runs = match runs {

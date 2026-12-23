@@ -25,6 +25,7 @@ mod config;
 mod corpus;
 mod deploy;
 mod desktop_bench;
+mod dukui_speed;
 mod disc_drive;
 mod docs;
 mod doctor;

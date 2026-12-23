@@ -1,0 +1,176 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! What the program prints. A line for each number of a row, which
+//! `ob bench --dukui`, the lab and a person read:
+//!
+//! ```text
+//! SPEED typing window 4501234 ns
+//! SPEED memory_counter private 9012 KiB
+//! SPEED idle wakes 0 times
+//! ```
+//!
+//! A line for each thread that ran in a row, which explains its numbers, and
+//! one for a row that could not be measured, with the reason:
+//!
+//! ```text
+//! SPEED-THREAD typing 3100200 ns speed-notes
+//! SPEED-FAILED typing the window is gone
+//! ```
+
+use std::fmt;
+use std::time::Duration;
+
+use crate::cost::Passed;
+use crate::frames::{Spread, Times};
+
+/// A number with its unit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Amount {
+    /// A time.
+    Time(Duration),
+    /// Memory.
+    Kib(u64),
+    /// The size of a file, or what was read of them.
+    Bytes(u64),
+    /// How often something happened.
+    Times(u64),
+}
+
+impl fmt::Display for Amount {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Amount::Time(time) => write!(f, "{} ns", time.as_nanos()),
+            Amount::Kib(kib) => write!(f, "{kib} KiB"),
+            Amount::Bytes(bytes) => write!(f, "{bytes} bytes"),
+            Amount::Times(times) => write!(f, "{times} times"),
+        }
+    }
+}
+
+/// The lines of one row.
+#[derive(Debug)]
+pub struct Report {
+    row: &'static str,
+    lines: Vec<String>,
+}
+
+impl Report {
+    /// A report of the row `row` with nothing in it.
+    pub fn new(row: &'static str) -> Report {
+        Report { row, lines: Vec::new() }
+    }
+
+    /// The lines, in the order they were said.
+    pub fn lines(&self) -> &[String] {
+        &self.lines
+    }
+
+    /// The row's number `name` is `amount`.
+    pub fn say(&mut self, name: &str, amount: Amount) {
+        self.lines.push(format!("SPEED {} {name} {amount}", self.row));
+    }
+
+    /// The CPU time `passed` shows, for each of `steps` steps.
+    pub fn say_cost(&mut self, passed: &Passed, steps: u32) {
+        self.say("window", Amount::Time(passed.window / steps));
+        self.say("machine", Amount::Time(passed.machine / steps));
+        for (name, cpu) in &passed.threads {
+            let ns = (*cpu / steps).as_nanos();
+            self.lines.push(format!("SPEED-THREAD {} {ns} ns {name}", self.row));
+        }
+    }
+
+    /// The times of a row's frames.
+    pub fn say_times(&mut self, times: &Times) {
+        let count = |count: usize| Amount::Times(count.try_into().unwrap_or(u64::MAX));
+        self.say("frames", count(times.frames));
+        self.say("missed", count(times.missed));
+        self.say_spread("response", times.response);
+        self.say_spread("seen", times.seen);
+        self.say_spread("resized", times.resized);
+        self.say_spread("build", times.build);
+        self.say_spread("draw", times.draw);
+        self.say_spread("beat", times.beat);
+    }
+
+    /// The spread of the row's time `name`, if it has one.
+    pub fn say_spread(&mut self, name: &str, spread: Option<Spread>) {
+        let Some(Spread { median, p99, worst }) = spread else { return };
+        self.say(&format!("{name}_median"), Amount::Time(median));
+        self.say(&format!("{name}_p99"), Amount::Time(p99));
+        self.say(&format!("{name}_worst"), Amount::Time(worst));
+    }
+
+    /// The row could not be measured, for the reason `why`.
+    pub fn failed(row: &str, why: &str) -> String {
+        // One line, whatever the reason holds.
+        format!("SPEED-FAILED {row} {}", why.replace('\n', " "))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_rows_cost_is_said_by_step_with_the_threads_behind_it() {
+        let mut report = Report::new("typing");
+        let ns = Duration::from_nanos;
+        let passed = Passed {
+            window: ns(1_000),
+            machine: ns(3_000),
+            wakes: 9,
+            threads: vec![("speed-notes".into(), ns(700)), ("dukui render".into(), ns(300))],
+        };
+        report.say_cost(&passed, 10);
+        assert_eq!(
+            report.lines(),
+            [
+                "SPEED typing window 100 ns",
+                "SPEED typing machine 300 ns",
+                "SPEED-THREAD typing 70 ns speed-notes",
+                "SPEED-THREAD typing 30 ns dukui render",
+            ]
+        );
+    }
+
+    #[test]
+    fn each_amount_has_its_unit() {
+        let mut report = Report::new("memory");
+        report.say("private", Amount::Kib(12));
+        report.say("size", Amount::Bytes(4096));
+        report.say("wakes", Amount::Times(0));
+        assert_eq!(
+            report.lines(),
+            [
+                "SPEED memory private 12 KiB",
+                "SPEED memory size 4096 bytes",
+                "SPEED memory wakes 0 times"
+            ]
+        );
+    }
+
+    #[test]
+    fn only_the_times_a_row_has_are_said() {
+        let mut report = Report::new("hover");
+        let ms = Duration::from_millis;
+        let response = Some(Spread { median: ms(2), p99: ms(3), worst: ms(4) });
+        report.say_times(&Times { frames: 7, response, ..Times::default() });
+        assert_eq!(
+            report.lines(),
+            [
+                "SPEED hover frames 7 times",
+                "SPEED hover missed 0 times",
+                "SPEED hover response_median 2000000 ns",
+                "SPEED hover response_p99 3000000 ns",
+                "SPEED hover response_worst 4000000 ns",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_failure_is_one_line() {
+        assert_eq!(Report::failed("idle", "no\nwindow"), "SPEED-FAILED idle no window");
+    }
+}

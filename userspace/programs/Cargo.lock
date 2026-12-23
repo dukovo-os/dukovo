@@ -1827,6 +1827,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "dukui-speed"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "display",
+ "dukui",
+ "dukui-driver",
+ "dukui-notes",
+ "sysapi",
+ "window-protocols",
+]
+
+[[package]]
 name = "dukui-test"
 version = "1.0.0-alpha.1"
 dependencies = [

@@ -6552,7 +6552,7 @@ fn write_mbr(path: &Path, sectors: u64) -> Result<(), String> {
 
 /// Where a dosfstools program is: in `/usr/sbin` or `/sbin`, which a
 /// user's PATH may leave out, or else wherever PATH finds it.
-fn fat_tool(name: &str) -> PathBuf {
+pub(crate) fn fat_tool(name: &str) -> PathBuf {
     ["/usr/sbin", "/sbin"]
         .iter()
         .map(|dir| Path::new(dir).join(name))

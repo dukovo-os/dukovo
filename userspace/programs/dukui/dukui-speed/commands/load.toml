@@ -1,0 +1,7 @@
+format = 1
+prefix = "load"
+owner = "model"
+
+[internal.ended]
+args = [{ name = "value", type = "u64" }]
+value = "value"
