@@ -1,1 +1,127 @@
-fn main(){}
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! `dukovo`: Dukovo's SDK in one command (dukovo(1), ADR 1240).
+//!
+//! It writes an app's project, builds it for Dukovo, runs it on a Dukovo,
+//! tests, checks and packs it, on Linux, macOS, Windows and Dukovo. What it
+//! needs besides Rust it fetches itself, once, after asking.
+//!
+//! [`commands`] is the table of what can be typed and [`cli`] reads a line
+//! by it. A command is a function in the module of its name, which is given
+//! an [`Env`]. Two other programs are in this one, since a developer has
+//! but the one file: Cargo runs rustc through it ([`app_build::identity`]),
+//! and it compiles C for Dukovo when it is started by the name
+//! [`app_build::toolchain::compiler_name`] ([`cc`]).
+#![forbid(unsafe_code)]
+
+mod cc;
+mod cli;
+mod commands;
+mod home;
+mod say;
+mod work;
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use app_build::cargo::{MAPS, NEXT};
+use app_build::identity::{self, Maps};
+use app_build::toolchain::compiler_name;
+use app_build::{Context, Error};
+
+use crate::cli::Wrong;
+use crate::home::Home;
+use crate::say::{Form, Say};
+
+/// What every command works with.
+#[derive(Debug)]
+pub struct Env {
+    /// Says and asks.
+    pub say: Say,
+    /// Where things are kept.
+    pub home: Home,
+    /// The folder the command was typed in.
+    pub here: PathBuf,
+    /// The app `--package` names.
+    pub package: Option<String>,
+}
+
+fn main() -> ExitCode {
+    let arguments: Vec<_> = std::env::args_os().collect();
+    let started_as = arguments.first().map(PathBuf::from).unwrap_or_default();
+    if started_as.file_name().is_some_and(|name| *name == *compiler_name()) {
+        return cc::run(&arguments[1..]);
+    }
+    let line: Vec<String> =
+        arguments.iter().skip(1).map(|word| word.to_string_lossy().into_owned()).collect();
+    if let Ok(maps) = std::env::var(MAPS)
+        && let Some(code) =
+            identity::run("dukovo", &line, &Maps::decode(&maps), std::env::var_os(NEXT))
+    {
+        return code;
+    }
+    match typed(&line) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(Failed::Wrong(error)) => {
+            plain(&line).error(&error);
+            ExitCode::from(2)
+        }
+        Err(Failed::Work(error)) => {
+            plain(&line).error(&error);
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Why a command ended badly.
+enum Failed {
+    /// The line cannot be read.
+    Wrong(Error),
+    /// The work could not be done.
+    Work(Error),
+}
+
+impl From<Wrong> for Failed {
+    fn from(Wrong(error): Wrong) -> Self {
+        Failed::Wrong(error)
+    }
+}
+
+impl From<Error> for Failed {
+    fn from(error: Error) -> Self {
+        Failed::Work(error)
+    }
+}
+
+/// Does what `line` asks.
+fn typed(line: &[String]) -> Result<(), Failed> {
+    let (path, given) = cli::read(commands::COMMANDS, line)?;
+    let form = if given.has("json") {
+        Form::Json
+    } else if given.has("quiet") {
+        Form::Quiet
+    } else {
+        Form::Lines
+    };
+    let say = Say::new(form, given.has("yes"));
+    let run = match path.last() {
+        Some(command) if !given.has("help") => command.run,
+        _ => None,
+    };
+    let Some(run) = run else {
+        say.lines(&commands::help(&say, &path));
+        return Ok(());
+    };
+    let here = std::env::current_dir().context(|| "finding the folder this is".to_string())?;
+    let package = given.value("package").map(ToString::to_string);
+    let env = Env { say, home: Home::find()?, here, package };
+    Ok(run(&env, &given)?)
+}
+
+/// What says why a line failed, in the form the line asked for even when
+/// the rest of it cannot be read.
+fn plain(line: &[String]) -> Say {
+    let json = line.iter().take_while(|word| *word != "--").any(|word| word == "--json");
+    Say::new(if json { Form::Json } else { Form::Lines }, false)
+}

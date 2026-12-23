@@ -27,7 +27,7 @@ use std::process::Command;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{make_folder, output, write};
-use crate::kit::{Kit, LIBRARIES, TARGET_FILE};
+use crate::kit::{HEADERS, Kit, LIBRARIES, TARGET_FILE};
 use crate::{Context, Error, Result, TARGET};
 
 /// The file in a toolchain that says what it was made of.
@@ -97,6 +97,7 @@ pub fn make(kit: &Kit, rust: &Path, compiler: &Path, folder: &Path) -> Result<()
     make_folder(&target)?;
     links.file(&kit.folder.join(TARGET_FILE), &target.join(TARGET_FILE))?;
     links.tree(&kit.folder.join(LIBRARIES), &target.join("lib"), Path::new(""))?;
+    links.tree(&kit.folder.join(HEADERS), &target.join(HEADERS), Path::new(""))?;
     links.file(compiler, &partial.join("bin").join(compiler_name()))?;
     let made = toml::to_string(&made_of(kit, compiler))
         .context(|| format!("writing {MADE_OF} of {}", folder.display()))?;
@@ -213,6 +214,7 @@ mod tests {
             ("rust/share/man/rustc.1", "page"),
             ("kit/target.json", "{}"),
             ("kit/lib/libstd.rlib", "radix"),
+            ("kit/include/stdio.h", "header"),
             ("dukovo", "the command"),
         ] {
             write(&folder.join(file), text).unwrap();
@@ -242,6 +244,7 @@ mod tests {
             text("lib/rustlib/host/lib/libstd.rlib"),
             text(&format!("{target}/lib/libstd.rlib")),
             text(&format!("{target}/target.json")),
+            text(&format!("{target}/include/stdio.h")),
             text(&format!("bin/{}", compiler_name())),
             text("share/man/rustc.1"),
         ];
@@ -254,7 +257,7 @@ mod tests {
         let made_again = is_made(&newer, &compiler, &made);
         let untouched = std::fs::read_dir(folder.join("rust/lib/rustlib")).unwrap().count();
         let _ = std::fs::remove_dir_all(&folder);
-        let expected = ["rustc", "host", "radix", "{}", "the command", "page"];
+        let expected = ["rustc", "host", "radix", "{}", "header", "the command", "page"];
         assert_eq!(files.map(Option::unwrap), expected);
         assert_eq!(left_out, [None, None]);
         assert!(is_made_now && !still && made_again, "{again:?}");

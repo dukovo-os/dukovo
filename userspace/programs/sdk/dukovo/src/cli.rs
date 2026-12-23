@@ -1,0 +1,324 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! How the command line is read, from one table of commands.
+//!
+//! [`COMMANDS`] says what each command is called, takes and does. The
+//! reader here, `--help`, the list `dukovo` alone prints and the shells'
+//! completions are all made from it, so none of them can say otherwise
+//! than another.
+//!
+//! An option is `--name`, `--name VALUE` or `--name=VALUE`, before or
+//! after a command's words; `--` ends the options, and what follows it is
+//! for the program that `run` starts.
+
+use std::collections::BTreeMap;
+
+use app_build::Error;
+
+use crate::Env;
+
+/// Why the command line cannot be read: the command ends with 2.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Wrong(pub Error);
+
+/// The groups of the list, in its order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Group {
+    /// The first things a developer types.
+    Begin,
+    /// While the app is written.
+    Write,
+    /// What a run does not show.
+    LookCloser,
+    /// To give it to others.
+    HandItOut,
+    /// The kit itself.
+    TheKit,
+}
+
+/// An option of a command.
+#[derive(Clone, Copy, Debug)]
+pub struct Flag {
+    /// Its name, without the hyphens.
+    pub name: &'static str,
+    /// What its value is, in capitals, if it takes one.
+    pub value: Option<&'static str>,
+    /// What it does, for `--help`.
+    pub help: &'static str,
+}
+
+/// A command, or a word that follows one.
+#[derive(Clone, Copy)]
+pub struct Command {
+    /// Its name.
+    pub name: &'static str,
+    /// Where the list has it. None for one it leaves out.
+    pub group: Option<Group>,
+    /// Its operands as `--help` writes them, `NAME`.
+    pub operands: &'static str,
+    /// What it does, in the few words of the list.
+    pub brief: &'static str,
+    /// The rest of what `--help` says.
+    pub help: &'static str,
+    /// Its options, besides [`EVERYWHERE`].
+    pub flags: &'static [Flag],
+    /// The words that may follow it, each a command of its own.
+    pub words: &'static [Command],
+    /// What does it. A command that only has [`Self::words`] says which.
+    pub run: Option<Run>,
+}
+
+/// What does a command.
+pub type Run = fn(&Env, &Given) -> Result<(), Error>;
+
+/// The options every command takes.
+pub const EVERYWHERE: &[Flag] = &[
+    flag("package", Some("NAME"), "the app, in a workspace that has several"),
+    flag("yes", None, "ask nothing, and take what would have been asked as agreed"),
+    flag("json", None, "write each line of news as an object of JSON"),
+    flag("quiet", None, "write errors only"),
+    flag("help", None, "say what the command does and takes"),
+];
+
+/// An option.
+pub const fn flag(name: &'static str, value: Option<&'static str>, help: &'static str) -> Flag {
+    Flag { name, value, help }
+}
+
+/// What the command line gave a command.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Given {
+    options: BTreeMap<&'static str, Vec<String>>,
+    /// The words that are no options.
+    pub operands: Vec<String>,
+    /// What followed `--`.
+    pub rest: Vec<String>,
+}
+
+impl Given {
+    /// Whether the option `name` was given.
+    #[must_use]
+    pub fn has(&self, name: &str) -> bool {
+        self.options.contains_key(name)
+    }
+
+    /// The value of the option `name`, the last if it was given twice.
+    #[must_use]
+    pub fn value(&self, name: &str) -> Option<&str> {
+        self.options.get(name)?.last().map(String::as_str)
+    }
+
+    /// The one operand, called `what` in the message when it is missing
+    /// or there are more.
+    ///
+    /// # Errors
+    ///
+    /// If there is none or more than one.
+    pub fn only_operand(&self, what: &str) -> Result<&str, Error> {
+        match self.operands.as_slice() {
+            [one] => Ok(one),
+            [] => Err(Error::new(format!("{what} is missing"))),
+            [_, more, ..] => Err(Error::new(format!("`{more}` is one word too many"))),
+        }
+    }
+}
+
+/// The command `line` names among `commands`, by its name and those of
+/// the words after it, and what it is given.
+///
+/// # Errors
+///
+/// If there is no such command, or it does not take an option.
+pub fn read(
+    commands: &'static [Command],
+    line: &[String],
+) -> Result<(Vec<&'static Command>, Given), Wrong> {
+    let mut path: Vec<&'static Command> = Vec::new();
+    let mut given = Given::default();
+    let mut words = line.iter();
+    while let Some(word) = words.next() {
+        if word == "--" {
+            given.rest = words.cloned().collect();
+            break;
+        }
+        let known = path.last().map_or(commands, |command| command.words);
+        if let Some(option) = option_name(word) {
+            let (name, value) = option.split_once('=').map_or((option, None), |(n, v)| (n, Some(v)));
+            let flag = find_flag(&path, name).ok_or_else(|| unknown_option(&path, word))?;
+            let value = match (flag.value, value) {
+                (None, None) => String::new(),
+                (None, Some(_)) => return Err(wrong(format!("--{name} takes no value"))),
+                (Some(_), Some(value)) => value.to_string(),
+                (Some(what), None) => words
+                    .next()
+                    .cloned()
+                    .ok_or_else(|| wrong(format!("--{name} needs a value: --{name} {what}")))?,
+            };
+            given.options.entry(flag.name).or_default().push(value);
+        } else if given.operands.is_empty()
+            && let Some(command) = known.iter().find(|command| command.name == word)
+        {
+            path.push(command);
+        } else if path.is_empty() {
+            let near = nearest(word, commands.iter().map(|command| command.name));
+            let mut error = Error::new(format!("there is no command `{word}`"));
+            error.hint = Some(match near {
+                Some(name) => format!("Is it `dukovo {name}`? `dukovo` alone lists them all."),
+                None => "`dukovo` alone lists them all.".to_string(),
+            });
+            return Err(Wrong(error));
+        } else {
+            given.operands.push(word.clone());
+        }
+    }
+    Ok((path, given))
+}
+
+/// The option `word` is: `-p` is short for `--package`, `-y` for `--yes`
+/// and `-h` for `--help`.
+fn option_name(word: &str) -> Option<&str> {
+    match word {
+        "-p" => Some("package"),
+        "-y" => Some("yes"),
+        "-h" => Some("help"),
+        "-" => None,
+        _ if word.starts_with('-') => Some(word.trim_start_matches('-')),
+        _ => None,
+    }
+}
+
+fn find_flag(path: &[&'static Command], name: &str) -> Option<&'static Flag> {
+    path.iter()
+        .rev()
+        .flat_map(|command| command.flags)
+        .chain(EVERYWHERE)
+        .find(|flag| flag.name == name)
+}
+
+fn wrong(message: String) -> Wrong {
+    Wrong(Error::new(message))
+}
+
+fn unknown_option(path: &[&'static Command], word: &str) -> Wrong {
+    let names: Vec<&str> = path.iter().map(|command| command.name).collect();
+    let command = ["dukovo"].iter().chain(&names).copied().collect::<Vec<_>>().join(" ");
+    Wrong(
+        Error::new(format!("`{command}` has no option {word}"))
+            .hint(format!("`{command} --help` lists what it takes.")),
+    )
+}
+
+/// The one of `names` that `word` is one or two letters away from, if one
+/// is.
+pub fn nearest<'a>(word: &str, names: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
+    let far = |name: &str| distance(word, name);
+    names
+        .into_iter()
+        .map(|name| (far(name), name))
+        .filter(|(far, name)| *far <= 2 && *far < name.len().min(word.len()))
+        .min()
+        .map(|(_, name)| name)
+}
+
+/// How many letters must be added, taken away or changed to make `a` of
+/// `b`.
+fn distance(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, x) in a.chars().enumerate() {
+        let mut above_left = row[0];
+        row[0] = i + 1;
+        for (j, y) in b.iter().enumerate() {
+            let changed = above_left + usize::from(x != *y);
+            above_left = row[j + 1];
+            row[j + 1] = changed.min(above_left + 1).min(row[j] + 1);
+        }
+    }
+    row[b.len()]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TABLE: &[Command] = &[
+        Command {
+            name: "run",
+            group: Some(Group::Write),
+            operands: "[FILE]",
+            brief: "run it",
+            help: "",
+            flags: &[flag("on", Some("MACHINE"), "where"), flag("fresh", None, "no data")],
+            words: &[],
+            run: None,
+        },
+        Command {
+            name: "machine",
+            group: Some(Group::TheKit),
+            operands: "",
+            brief: "machines",
+            help: "",
+            flags: &[],
+            words: &[Command {
+                name: "add",
+                group: None,
+                operands: "ADDRESS",
+                brief: "one more",
+                help: "",
+                flags: &[],
+                words: &[],
+                run: None,
+            }],
+            run: None,
+        },
+    ];
+
+    fn line(text: &str) -> Vec<String> {
+        text.split_whitespace().map(ToString::to_string).collect()
+    }
+
+    fn names(path: &[&Command]) -> Vec<&'static str> {
+        path.iter().map(|command| command.name).collect()
+    }
+
+    #[test]
+    fn options_stand_before_and_after_words_and_a_line_of_two_hyphens_ends_them() {
+        let (path, given) =
+            read(TABLE, &line("--json run notes.dkv --on=desk --fresh -- --fresh a")).unwrap();
+        assert_eq!(names(&path), ["run"]);
+        assert!(given.has("json") && given.has("fresh") && !given.has("quiet"));
+        assert_eq!(given.value("on"), Some("desk"));
+        assert_eq!(given.only_operand("a file").unwrap(), "notes.dkv");
+        assert_eq!(given.rest, ["--fresh", "a"]);
+        let (path, given) = read(TABLE, &line("machine add run -p notes")).unwrap();
+        assert_eq!(names(&path), ["machine", "add"]);
+        assert_eq!(given.operands, ["run"], "a word after a command's last is no command");
+        assert_eq!(given.value("package"), Some("notes"));
+    }
+
+    #[test]
+    fn a_line_that_cannot_be_read_says_what_would_do() {
+        for (text, message, hint) in [
+            ("rnu", "there is no command `rnu`", "dukovo run"),
+            ("bake", "there is no command `bake`", "lists them all"),
+            ("run --onn desk", "`dukovo run` has no option --onn", "dukovo run --help"),
+        ] {
+            let Wrong(error) = read(TABLE, &line(text)).err().unwrap();
+            assert_eq!(error.message, message);
+            assert!(error.hint.unwrap().contains(hint), "{text}");
+        }
+        let why = |text: &str| read(TABLE, &line(text)).err().unwrap().0.message;
+        assert_eq!(why("run --on"), "--on needs a value: --on MACHINE");
+        assert_eq!(why("run --fresh=1"), "--fresh takes no value");
+    }
+
+    #[test]
+    fn a_name_is_near_when_a_letter_or_two_are_wrong() {
+        let names = ["run", "preview", "pack"];
+        assert_eq!(nearest("preveiw", names), Some("preview"));
+        assert_eq!(nearest("pakc", names), Some("pack"));
+        assert_eq!(nearest("xyz", names), None);
+        assert_eq!(nearest("a", names), None);
+    }
+}

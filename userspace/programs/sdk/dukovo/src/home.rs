@@ -1,0 +1,128 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! Where `dukovo` keeps things on a developer's computer.
+//!
+//! | | Linux and Dukovo | macOS | Windows |
+//! |---|---|---|---|
+//! | SDKs, toolchains, machines | `~/.local/share/dukovo` | `~/Library/Application Support/dukovo` | `%LOCALAPPDATA%\dukovo` |
+//! | The developer's key and choices | `~/.config/dukovo` | the same | `%APPDATA%\dukovo` |
+//!
+//! `XDG_DATA_HOME` and `XDG_CONFIG_HOME` move the two on Linux and Dukovo,
+//! and `DUKOVO_HOME` puts everything in one folder on every system.
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
+use app_build::Error;
+
+/// The folder of ours in each of the system's.
+const OURS: &str = "dukovo";
+
+/// The folders `dukovo` keeps things in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Home {
+    /// What can be fetched or made again: SDKs, toolchains, machines.
+    data: PathBuf,
+    /// The developer's own: the key, the choices.
+    config: PathBuf,
+}
+
+impl Home {
+    /// The folders of the person who runs this.
+    ///
+    /// # Errors
+    ///
+    /// If the system does not say where the person's home is.
+    pub fn find() -> Result<Home, Error> {
+        Home::of(std::env::consts::OS, std::env::home_dir(), &|name| {
+            std::env::var_os(name).filter(|value| !value.is_empty())
+        })
+        .ok_or_else(|| {
+            Error::new("this system does not say where your home folder is")
+                .hint("Set DUKOVO_HOME to a folder for the SDK.")
+        })
+    }
+
+    fn of(
+        system: &str,
+        home: Option<PathBuf>,
+        variable: &dyn Fn(&str) -> Option<OsString>,
+    ) -> Option<Home> {
+        let folder = |name: &str| variable(name).map(PathBuf::from);
+        if let Some(all) = folder("DUKOVO_HOME") {
+            return Some(Home { config: all.join("config"), data: all });
+        }
+        let (data, config) = match system {
+            "windows" => (folder("LOCALAPPDATA")?, folder("APPDATA")?),
+            "macos" => {
+                let home = home?;
+                (home.join("Library/Application Support"), home.join(".config"))
+            }
+            _ => {
+                let at = |name: &str, usual: &str| {
+                    folder(name).or_else(|| Some(home.as_ref()?.join(usual)))
+                };
+                (at("XDG_DATA_HOME", ".local/share")?, at("XDG_CONFIG_HOME", ".config")?)
+            }
+        };
+        Some(Home { data: data.join(OURS), config: config.join(OURS) })
+    }
+
+    /// The folder of the SDK `sdk`, with a folder for each of its packages.
+    #[must_use]
+    pub fn sdk(&self, sdk: &str) -> PathBuf {
+        self.sdks().join(sdk)
+    }
+
+    /// The folder of every SDK.
+    #[must_use]
+    pub fn sdks(&self) -> PathBuf {
+        self.data.join("sdk")
+    }
+
+    /// The folder of the toolchains made for the SDKs.
+    #[must_use]
+    pub fn toolchains(&self) -> PathBuf {
+        self.data.join("toolchains")
+    }
+
+    /// The folder of the test machines and the names of other machines.
+    #[must_use]
+    pub fn machines(&self) -> PathBuf {
+        self.data.join("machines")
+    }
+
+    /// The folder of the developer's key and choices.
+    #[must_use]
+    pub fn config(&self) -> &Path {
+        &self.config
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn of(system: &str, set: &[(&str, &str)]) -> Option<Home> {
+        Home::of(system, Some("/home/alex".into()), &|name| {
+            set.iter().find(|(known, _)| *known == name).map(|(_, value)| (*value).into())
+        })
+    }
+
+    #[test]
+    fn each_system_has_its_own_places() {
+        let linux = of("linux", &[]).unwrap();
+        assert_eq!(linux.sdk("1.1"), Path::new("/home/alex/.local/share/dukovo/sdk/1.1"));
+        assert_eq!(linux.config(), Path::new("/home/alex/.config/dukovo"));
+        let moved = of("radix", &[("XDG_DATA_HOME", "/big")]).unwrap();
+        assert_eq!(moved.machines(), Path::new("/big/dukovo/machines"));
+        let mac = of("macos", &[]).unwrap();
+        assert!(mac.toolchains().starts_with("/home/alex/Library/Application Support/dukovo"));
+        assert!(of("windows", &[]).is_none(), "Windows says where, or nobody does");
+        let windows = of("windows", &[("LOCALAPPDATA", "/l"), ("APPDATA", "/r")]).unwrap();
+        assert_eq!(windows.config(), Path::new("/r/dukovo"));
+        let one = of("windows", &[("DUKOVO_HOME", "/one")]).unwrap();
+        assert_eq!((one.sdks(), one.config()), ("/one/sdk".into(), Path::new("/one/config")));
+    }
+}
