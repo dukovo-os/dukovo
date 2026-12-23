@@ -23,6 +23,8 @@
 use std::fmt;
 use std::time::Duration;
 
+use dukui::measure::Frame;
+
 use crate::cost::Passed;
 use crate::frames::{Spread, Times};
 
@@ -108,6 +110,11 @@ impl Report {
         self.say(&format!("{name}_median"), Amount::Time(median));
         self.say(&format!("{name}_p99"), Amount::Time(p99));
         self.say(&format!("{name}_worst"), Amount::Time(worst));
+    }
+
+    /// One frame, as the app told it.
+    pub fn say_frame(&mut self, frame: &Frame) {
+        self.lines.push(format!("SPEED-FRAME {} {frame}", self.row));
     }
 
     /// The row could not be measured, for the reason `why`.

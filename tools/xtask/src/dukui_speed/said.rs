@@ -115,6 +115,14 @@ fn thread(line: &str) -> Option<(String, u64, String)> {
     Some((row.into(), value.parse().ok()?, name.trim_end().into()))
 }
 
+/// The frames `log` lists, a line each, and the rows that failed.
+pub fn frames(log: &str) -> String {
+    let listed =
+        |line: &&str| line.starts_with("SPEED-FRAME ") || line.starts_with("SPEED-FAILED ");
+    let lines = log.lines().filter_map(|line| line.find("SPEED-").map(|at| &line[at..]));
+    lines.filter(listed).flat_map(|line| [line.trim_end(), "\n"]).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -159,5 +167,14 @@ mod tests {
     fn a_line_that_is_cut_or_has_another_unit_is_no_number() {
         let said = Said::read("SPEED typing window 45\nSPEED a b 1 parsecs\nSPEED a b -1 ns\n");
         assert_eq!(said, Said::default());
+    }
+
+    #[test]
+    fn the_frames_are_the_lines_that_list_them() {
+        let log = "[ 1.0] spark[1]: SPEED-FRAME typing frame window=1 number=2 \r\n\
+                   [ 1.1] spark[1]: SPEED-OTHER typing 3 ns spark\r\n\
+                   [ 1.2] spark[1]: SPEED-FAILED resize no edge\r\n";
+        let listed = "SPEED-FRAME typing frame window=1 number=2\nSPEED-FAILED resize no edge\n";
+        assert_eq!(frames(log), listed);
     }
 }

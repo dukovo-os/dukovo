@@ -14,6 +14,8 @@ mod notes;
 
 use std::time::Duration;
 
+use dukui::measure::Frame;
+
 use crate::cost::{self, Reading};
 use crate::frames::Times;
 use crate::report::Report;
@@ -26,6 +28,9 @@ pub enum Way {
     Counted,
     /// By the clock, in the apps of the measuring build.
     Timed,
+    /// By every frame of the steps that are counted, in the apps of the
+    /// measuring build: what a count that grew is made of.
+    Frames,
 }
 
 /// What a row does each time, given how many times it did before.
@@ -98,7 +103,7 @@ impl Row {
     /// Whether the row is measured in the way `way`.
     pub fn is_for(&self, way: Way) -> bool {
         match (self.play, way) {
-            (Play::Steps { counted, .. }, Way::Counted) => counted.is_some(),
+            (Play::Steps { counted, .. }, Way::Counted | Way::Frames) => counted.is_some(),
             (Play::Steps { timed, .. }, Way::Timed) => timed.is_some(),
             (Play::Own { ways, .. }, way) => ways.contains(&way),
         }
@@ -115,11 +120,12 @@ impl Row {
         stage.put_pointer_away()?;
         let played = match self.play {
             Play::Steps { counted, timed, set } => {
-                let pace = if way == Way::Counted { counted } else { timed };
+                let pace = if way == Way::Timed { timed } else { counted };
                 let pace = pace.ok_or("the row has no steps for this way")?;
                 set(stage).and_then(|step| match way {
                     Way::Counted => count(stage, pace, step, &mut report),
                     Way::Timed => time(stage, pace, step, &mut report),
+                    Way::Frames => list(stage, pace, step, &mut report),
                 })
             }
             Play::Own { measure, .. } => measure(stage, way, &mut report),
@@ -151,23 +157,37 @@ const REST: Duration = Duration::from_secs(2);
 const FIRST: u32 = 10;
 
 /// Times the frames of each step.
-fn time(stage: &mut Stage, pace: Pace, mut step: Step, report: &mut Report) -> Result<(), String> {
-    cost::pace(FIRST, pace.every, |number| step(stage, number))?;
+fn time(stage: &mut Stage, pace: Pace, step: Step, report: &mut Report) -> Result<(), String> {
+    report.say_times(&Times::of(&frames_of(stage, FIRST, pace, step)?));
+    Ok(())
+}
+
+/// Lists the frames of the steps that are counted.
+fn list(stage: &mut Stage, pace: Pace, step: Step, report: &mut Report) -> Result<(), String> {
+    frames_of(stage, pace.steps, pace, step)?.iter().for_each(|frame| report.say_frame(frame));
+    Ok(())
+}
+
+/// The frames the apps drew for the steps of `pace`, after `first` steps
+/// whose frames are not told.
+fn frames_of(
+    stage: &mut Stage,
+    first: u32,
+    pace: Pace,
+    mut step: Step,
+) -> Result<Vec<Frame>, String> {
+    cost::pace(first, pace.every, |number| step(stage, number))?;
     std::thread::sleep(REST);
     for listener in stage.frames() {
         listener.take()?;
     }
-    cost::pace(pace.steps, pace.every, |number| step(stage, FIRST + number))?;
+    cost::pace(pace.steps, pace.every, |number| step(stage, first + number))?;
     std::thread::sleep(REST);
     let mut frames = Vec::new();
     for listener in stage.frames() {
         frames.extend(listener.take()?);
     }
-    if frames.is_empty() {
-        return Err("the app drew no frame".to_owned());
-    }
-    report.say_times(&Times::of(&frames));
-    Ok(())
+    if frames.is_empty() { Err("the app drew no frame".to_owned()) } else { Ok(frames) }
 }
 
 /// What the machine does in `span` with nothing asked of it.

@@ -55,10 +55,7 @@ fn start(stage: &mut Stage, way: Way, report: &mut Report) -> Result<(), String>
     // The first start reads the program from a disk, which another row is
     // for.
     stage.open(PROGRAM, &[])?;
-    match way {
-        Way::Counted => count_start(stage, report),
-        Way::Timed => time_starts(stage, report),
-    }
+    if way == Way::Counted { count_start(stage, report) } else { time_starts(stage, report) }
 }
 
 /// All the CPU time of a start and of what it leaves to do.

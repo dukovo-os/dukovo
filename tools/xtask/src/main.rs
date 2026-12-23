@@ -662,7 +662,7 @@ The boot tests are:
             "Usage: ./ob bench [--no-linux] [--gate [--defer-close]] [--linux-kernel <file>]
                 [--runs <n>] [--instructions] [--shell] [--scaling] [--desktop] [--from <file>]
                 [--summary <file>] [--debug | --release]
-       ./ob bench --dukui [--gate [--main <file>] | --bless [--why <text>] | --runs <n>]
+       ./ob bench --dukui [--gate [--main <file>] | --bless [--why <text>] | --runs <n> | --frames]
                 [--summary <file>] [--debug | --release] [<row>...]
        ./ob bench --affected <commit>
 
@@ -713,7 +713,9 @@ and take minutes.
                       on main, passes what main already is over by itself.
                       --bless writes the counts as the budgets, and needs
                       --why <text> to raise one. --runs <n> boots n times
-                      and says how far each count spreads
+                      and says how far each count spreads. --frames lists
+                      every frame of the steps, with when each part of it
+                      was done (out/bench/dukui-frames.txt)
   --from <file>       Measure nothing: report a real machine's numbers, from
                       the dukovo-bench.txt of the disk check's run.sh
   --affected <commit> Measure nothing: print bench=true if the changes since

@@ -63,6 +63,8 @@ struct Asked {
     main: Option<PathBuf>,
     /// How many times the machine boots to say how far counts spread.
     runs: Option<u32>,
+    /// List every frame of the rows instead.
+    frames: bool,
     /// A file the report goes to as well.
     summary: Option<String>,
     /// The rows to measure; every row for none.
@@ -77,6 +79,7 @@ impl Asked {
             why: args.value("--why")?,
             main: args.value("--main")?.map(PathBuf::from),
             runs: runs(args.value("--runs")?)?,
+            frames: args.flag("--frames"),
             summary: args.value("--summary")?,
             rows: std::iter::from_fn(|| args.positional()).collect(),
         };
@@ -89,6 +92,9 @@ impl Asked {
         }
         if asked.runs.is_some() && (asked.gate || asked.bless) {
             crate::bail!("--runs says how far counts spread, and neither gates nor blesses");
+        }
+        if asked.frames && (asked.gate || asked.bless || asked.runs.is_some()) {
+            crate::bail!("--frames lists what a step draws, and counts nothing");
         }
         Ok(asked)
     }
@@ -134,6 +140,15 @@ pub fn command(ctx: &Ctx, args: &mut Args) -> Result<()> {
     let programs = dir.join("dukui-speed");
     kit::lay_out(ctx, &programs)?;
 
+    if asked.frames {
+        step("Listing the frames of DukUI's rows (minutes)");
+        let words = [&["frames".to_owned()], &asked.rows[..]].concat();
+        let frames = said::frames(&boot(ctx, &dir, &base, &programs, &words)?);
+        let path = dir.join("dukui-frames.txt");
+        std::fs::write(&path, frames).context(|| format!("writing {}", path.display()))?;
+        step(&format!("The frames are in {}", ctx.display(&path)));
+        return Ok(());
+    }
     step("Counting the instructions of DukUI's rows (minutes)");
     let count =
         |rows: &[String]| boot(ctx, &dir, &base, &programs, rows).map(|log| Said::read(&log));
@@ -298,7 +313,14 @@ mod tests {
 
     #[test]
     fn options_that_do_not_go_together_are_refused() {
-        for words in ["--gate --bless", "--why because", "--fast", "--runs 1", "--runs 3 --gate"] {
+        for words in [
+            "--gate --bless",
+            "--why because",
+            "--fast",
+            "--runs 1",
+            "--runs 3 --gate",
+            "--frames --bless",
+        ] {
             assert!(asked(words).is_err(), "{words}");
         }
         assert!(asked("--bless --why because").is_ok());

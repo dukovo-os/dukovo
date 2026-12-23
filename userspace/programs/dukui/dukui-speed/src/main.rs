@@ -6,8 +6,8 @@
 //!
 //! ```text
 //! dukui-speed list
-//! dukui-speed desktop [timed] [ROW..]
-//! dukui-speed run [timed] [ROW..]
+//! dukui-speed desktop [timed | frames] [ROW..]
+//! dukui-speed run [timed | frames] [ROW..]
 //! ```
 //!
 //! `run` measures the rows named, or every row there is, inside a desktop
@@ -20,7 +20,9 @@
 //! time each step costs, in the apps as they ship: in the virtual machine
 //! of `ob bench --dukui`, whose clock counts instructions, it is the same
 //! on every run. A timed row is what a person waits for, by the clock, read
-//! from the frames the apps of the measuring build tell.
+//! from the frames the apps of the measuring build tell. With `frames` each
+//! frame of a counted row's steps is listed as the app told it, to see what
+//! a count that grew is made of.
 //!
 //! `desktop` does the same from outside a desktop, on the console or as
 //! the program a test image starts: it copies its folder to memory and
@@ -46,7 +48,7 @@ use report::Report;
 use rows::{Row, Way};
 use stage::Stage;
 
-const USAGE: &str = "usage: dukui-speed list | (desktop | run) [timed] [ROW..]";
+const USAGE: &str = "usage: dukui-speed list | (desktop | run) [timed | frames] [ROW..]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -79,6 +81,7 @@ fn main() -> ExitCode {
 fn asked(words: &[&str]) -> Result<(Way, Vec<&'static Row>), String> {
     let (way, names) = match words {
         ["timed", names @ ..] => (Way::Timed, names),
+        ["frames", names @ ..] => (Way::Frames, names),
         names => (Way::Counted, names),
     };
     if names.is_empty() {
@@ -97,8 +100,9 @@ fn asked(words: &[&str]) -> Result<(Way, Vec<&'static Row>), String> {
 fn run(way: Way, rows: &[&Row]) -> Result<bool, String> {
     let itself = std::env::current_exe().map_err(|why| format!("this program's path: {why}"))?;
     let folder = itself.parent().ok_or("this program is in no folder")?;
-    let apps = folder.join(if way == Way::Timed { "measured" } else { "shipped" });
-    let mut stage = Stage::new(&apps, way == Way::Timed)?;
+    let tells = way != Way::Counted;
+    let apps = folder.join(if tells { "measured" } else { "shipped" });
+    let mut stage = Stage::new(&apps, tells)?;
     let mut passed = true;
     for row in rows {
         match row.play(&mut stage, way) {
@@ -125,6 +129,7 @@ mod tests {
     fn rows_are_counted_unless_timed_is_asked_for() {
         assert_eq!(names(&["typing", "idle"]), Ok((Way::Counted, vec!["typing", "idle"])));
         assert_eq!(names(&["timed", "typing"]), Ok((Way::Timed, vec!["typing"])));
+        assert_eq!(names(&["frames", "typing"]), Ok((Way::Frames, vec!["typing"])));
     }
 
     #[test]
