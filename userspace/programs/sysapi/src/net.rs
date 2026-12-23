@@ -20,11 +20,12 @@ use libc::c_int;
 
 use crate::checked;
 
-/// The most descriptors one message carries, sent or received.
-pub const FDS_MAX: usize = 16;
+/// The most descriptors one message carries, sent or received: as many as
+/// libwayland puts in one, so that a relay can pass its messages on.
+pub const FDS_MAX: usize = 28;
 
 /// Room for a control message of [`FDS_MAX`] descriptors, aligned for its
-/// header: 16 bytes of header and 64 of descriptors on Linux and Radix.
+/// header: 16 bytes of header and 112 of descriptors on Linux and Radix.
 type Control = [u64; 16];
 
 /// Sends `bytes` on `stream`, with `fds` (SCM_RIGHTS) in its first
@@ -561,6 +562,16 @@ mod tests {
         let mut fds = Vec::new();
         assert_eq!(receive_with_fds(&there, &mut buffer, &mut fds, 4).unwrap(), 5);
         assert!(fds.is_empty());
+    }
+
+    #[test]
+    fn as_many_descriptors_as_one_message_carries_all_arrive() {
+        let (here, there) = UnixStream::pair().unwrap();
+        let (from, _to) = fd::pipe().unwrap();
+        send_with_fds(&here, b"x", &[from.as_fd(); FDS_MAX]).unwrap();
+        let mut fds = Vec::new();
+        receive_with_fds(&there, &mut [0; 4], &mut fds, FDS_MAX).unwrap();
+        assert_eq!(fds.len(), FDS_MAX);
     }
 
     #[test]

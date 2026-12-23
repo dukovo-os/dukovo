@@ -13,7 +13,7 @@
 //! popups and dialogs are.
 
 use std::collections::VecDeque;
-use std::os::unix::net::UnixStream;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender, TryRecvError};
@@ -34,6 +34,7 @@ use input::abi::{
 use window_frame::Look;
 use window_frame::theme::Scheme as FrameScheme;
 use window_test::{KINDS, ReaderTold};
+use wire_times::{Input, Relay, SILENCE, What, answers, first_frame};
 
 use super::clipboard::app as reader_kind;
 use super::desks::{SUPER_CTRL, chord};
@@ -161,6 +162,11 @@ fn start(world: &mut World) -> App {
 fn start_as(world: &mut World, kind: Kind) -> App {
     let (ours, theirs) = UnixStream::pair().unwrap();
     world.desktop.take_in(ours, Who { user: PERSON, process: 0, kind }).unwrap();
+    on_a_thread(theirs)
+}
+
+/// An app on the connection whose other end is `theirs`.
+fn on_a_thread(theirs: UnixStream) -> App {
     let (jobs, todo) = mpsc::channel::<Job>();
     std::thread::spawn(move || {
         let platform = Wayland::from_socket(theirs).expect("the app could not start");
@@ -1074,4 +1080,54 @@ fn an_app_is_told_of_a_newer_version_of_itself() {
         let told = pump.until(|event| matches!(event, Event::Updated { .. }));
         assert_eq!(told.last(), Some(&Event::Updated { version: "2.1.0".to_owned() }));
     });
+}
+
+#[test]
+fn a_relay_between_an_app_and_the_desktop_reads_its_input_and_its_frames() {
+    let name = format!("windowd-relayed-{}", std::process::id());
+    let folder = std::env::temp_dir().join(name);
+    std::fs::create_dir_all(&folder).unwrap();
+    let listener = UnixListener::bind(folder.join("windowd")).unwrap();
+    let relay = Relay::start(&folder.join("relay"), &folder.join("windowd")).unwrap();
+    let theirs = UnixStream::connect(folder.join("relay")).unwrap();
+    let (ours, _) = listener.accept().unwrap();
+    let mut world = World::one_screen();
+    world.desktop.take_in(ours, Who { user: PERSON, process: 0, kind: Kind::Own }).unwrap();
+    let app = on_a_thread(theirs);
+    let window = ask(&mut world, &app, |pump| {
+        let (window, _) = pump.open("Notes");
+        // The focus is told before the frame shows, or after.
+        let told = pump.show(window, SIZE, 7, 1);
+        if !told.iter().any(|event| matches!(event, Event::Focus { focused: true, .. })) {
+            pump.until(|event| matches!(event, Event::Focus { focused: true, .. }));
+        }
+        window
+    });
+    world.settle();
+    let opened = relay.take();
+    assert!(first_frame(&opened, 0).is_some(), "{opened:?}");
+
+    std::thread::sleep(SILENCE);
+    world.tap(KEY_A);
+    ask(&mut world, &app, move |pump| {
+        pump.until(|event| matches!(event, Event::Key(key) if !key.pressed));
+        pump.show(window, SIZE, 8, 2);
+    });
+    let typed = relay.take();
+    let answered = answers(&typed, Input::Key);
+    assert_eq!((answered.times.len(), answered.dropped), (1, 0), "{typed:?}");
+
+    let (left, top) = middle((SIZE.width, SIZE.height));
+    world.point(left as i32 + 10, top as i32 + 20);
+    ask(&mut world, &app, |pump| {
+        pump.until(|event| matches!(event, Event::Pointer(_)));
+    });
+    let pointed = relay.take();
+    let on = |what: &What| match *what {
+        What::Motion { x, y, .. } => Some((x.floor(), y.floor())),
+        _ => None,
+    };
+    assert_eq!(pointed.iter().find_map(|passed| on(&passed.what)), Some((10.0, 20.0)));
+    drop(relay);
+    std::fs::remove_dir_all(folder).unwrap();
 }

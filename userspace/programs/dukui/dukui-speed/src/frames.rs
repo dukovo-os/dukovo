@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use dukui::measure::Frame;
+pub use wire_times::Spread;
 
 /// What an app told so far.
 #[derive(Debug, Default)]
@@ -97,28 +98,6 @@ fn read(socket: &UnixListener, told: &Mutex<Told>) -> Result<(), String> {
         lock(told).frames.push(frame);
     }
     Ok(())
-}
-
-/// The spread of a time over a row's frames.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Spread {
-    /// The time half the frames stayed within.
-    pub median: Duration,
-    /// The time 99 of 100 stayed within.
-    pub p99: Duration,
-    /// The longest.
-    pub worst: Duration,
-}
-
-impl Spread {
-    /// The spread of `times`, or none of none.
-    pub fn of(mut times: Vec<Duration>) -> Option<Spread> {
-        times.sort_unstable();
-        let worst = *times.last()?;
-        // The nearest rank: the smallest time that so many stayed within.
-        let within = |percent: usize| times[(times.len() * percent).div_ceil(100).max(1) - 1];
-        Some(Spread { median: within(50), p99: within(99), worst })
-    }
 }
 
 /// What the frames of a row say.
@@ -225,16 +204,6 @@ mod tests {
         assert_eq!(told(&listener, 1).unwrap_err(), "2 frames were not told");
         writeln!(app, "picture").unwrap();
         assert!(told(&listener, 1).unwrap_err().starts_with("not a frame's line"));
-    }
-
-    #[test]
-    fn a_spread_takes_the_nearest_rank() {
-        let of = |count: u64| Spread::of((1..=count).rev().map(Duration::from_millis).collect());
-        let ms = Duration::from_millis;
-        assert_eq!(of(0), None);
-        assert_eq!(of(1), Some(Spread { median: ms(1), p99: ms(1), worst: ms(1) }));
-        assert_eq!(of(100), Some(Spread { median: ms(50), p99: ms(99), worst: ms(100) }));
-        assert_eq!(of(200), Some(Spread { median: ms(100), p99: ms(198), worst: ms(200) }));
     }
 
     #[test]
