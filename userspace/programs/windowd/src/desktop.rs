@@ -14,8 +14,10 @@
 //! ([`crate::manager`]): what it does not keep reaches the program
 //! whose surface is under the pointer, or which has the keyboard.
 
+mod desktopd;
 #[cfg(feature = "test-input")]
 mod driven;
+mod panels;
 
 use std::io;
 use std::os::fd::BorrowedFd;
@@ -41,7 +43,7 @@ use smithay::backend::input::{Axis, AxisSource, ButtonState, KeyState};
 use smithay::backend::renderer::Bind;
 use smithay::backend::renderer::pixman::PixmanRenderer;
 use smithay::desktop::Window;
-use smithay::input::keyboard::{FilterResult, XkbConfig};
+use smithay::input::keyboard::{FilterResult, ModifiersState, XkbConfig};
 use smithay::input::pointer::{AxisFrame, ButtonEvent, MotionEvent, RelativeMotionEvent};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::{Display, Resource};
@@ -51,6 +53,7 @@ use touchpad::{Phase, Toward};
 use window_frame::{Part, Zoom};
 use window_protocols::accessibility::Spot;
 use window_protocols::power::State;
+use window_protocols::shell::Key;
 
 use crate::access::Accessible;
 use crate::banners::Banners;
@@ -74,13 +77,16 @@ use crate::picture::On;
 use crate::places::Places;
 use crate::pointer::{Pointers, Shape, Shown};
 use crate::reader::{self, own::Own};
-use crate::scene::{Mark, MarkParts, Scene};
+use crate::scene::{Behind, Mark, MarkParts, Scene};
 use crate::screen_link::{LevelKind, Says};
 use crate::screens::{Failed, Magnifier, Pointing, Screens, Told};
 use crate::session_protocol::{self, Step};
 use crate::settings::screens::ScreensSet;
 use crate::settings::{Choice, Colors, Keys, Magnifying, Settings, Tint};
 use crate::shell::Shell;
+use crate::shell_protocol::Desktopd;
+use crate::shell_protocol::started::TERMINAL;
+use crate::shell_protocol::surfaces::keyboard::Key as TypedKey;
 #[cfg(feature = "test-input")]
 use crate::test_input;
 use crate::tinting;
@@ -115,6 +121,8 @@ enum Kept {
     Chord(Chord),
     /// A key of the window manager's.
     Ask(Ask),
+    /// A key of desktopd's, with the number of a button of the taskbar.
+    Desktop(Key, u32),
     /// A key of the desktop's aids.
     Aid(Aid),
     /// A key while the window manager has the keys, with Ctrl and Shift
@@ -216,6 +224,8 @@ where
     kept: Vec<u16>,
     /// The pointers' buttons that are held.
     held: Vec<u16>,
+    /// The keys and buttons that are down, and when each went down.
+    down: Vec<(u16, u64)>,
     /// The banners over the windows.
     banners: Banners,
     /// The notification of an almost empty battery, until the machine is
@@ -398,6 +408,7 @@ where
             alt_used: false,
             kept: Vec::new(),
             held: Vec::new(),
+            down: Vec::new(),
             banners: Banners::default(),
             almost_empty: None,
             help: None,
@@ -619,6 +630,7 @@ where
         self.shell.sessions.set_linked(linked);
         if !linked {
             self.shell.consents.unlinked();
+            self.sessiond_launches_none();
         }
     }
 
@@ -731,7 +743,7 @@ where
     fn under_at(&self, at: Point<f64, Logical>) -> Under {
         let marked = self.status.as_ref().is_some_and(|status| status.holds(at));
         let covered = marked || self.shell.cards.holds(at) || self.banners.holds(at);
-        if covered { Under::Nothing } else { self.shell.windows.under(at) }
+        if covered { Under::Nothing } else { self.shell.under(at) }
     }
 
     /// Whether `at` is on the mark of an AI client on a title bar, where a
@@ -815,8 +827,8 @@ where
         });
         self.screens.magnify(magnifier, self.shell.pointer_at());
         let spots = shows && !set.lens && (set.follow.focus || set.follow.caret);
-        let Shell { reader, windows, .. } = &mut self.shell;
-        reader.want_spots(windows, spots);
+        let Shell { reader, windows, desktopd, .. } = &mut self.shell;
+        reader.want_spots(windows, &desktopd.surfaces, spots);
     }
 
     /// Turns the magnifier on, or has it enlarge by a step more if it
@@ -1120,6 +1132,9 @@ where
     fn show_spots(&mut self, own: &Own) {
         let active = self.shell.active().cloned();
         let said = |spot: Spot| -> Option<Thing> {
+            if let Some(panel) = self.shell.panel_with_keys() {
+                return self.shell.desktopd.surfaces.spot_on(panel, spot).map(|area| (None, area));
+            }
             let window = active.as_ref()?;
             let area = Accessible::of(window).spot(spot)?;
             Some((Some(window.clone()), area))
@@ -1127,7 +1142,11 @@ where
         let now = Looked {
             focus: own.focused_at().map(|area| (None, area)).or_else(|| said(Spot::Focus)),
             caret: said(Spot::Caret).filter(|_| !own.has_keys()),
-            reader: self.shell.reader.mark(&self.shell.windows).map(|area| (None, area)),
+            reader: self
+                .shell
+                .reader
+                .mark(&self.shell.windows, &self.shell.desktopd.surfaces)
+                .map(|area| (None, area)),
         };
         let before = core::mem::replace(&mut self.looked, now.clone());
         let follow = self.magnifying.follow;
@@ -1266,6 +1285,7 @@ where
             }
         }
         self.manager.check(&mut self.shell);
+        self.settle_panels();
         self.settle_cards();
         self.settle_acting();
         #[cfg(feature = "test-input")]
@@ -1295,6 +1315,7 @@ where
             let placed = self.shell.windows.placed();
             self.shell.places.note(placed, self.shell.windows.desks());
         }
+        self.tell_desktop(changed.windows);
         let stale = self.look() | changed.windows | changed.pointer;
         if changed.pointer {
             self.pointer_picture += 1;
@@ -1315,7 +1336,8 @@ where
         // After the windows are placed, and with the lead of the frames
         // drawn so far.
         let beats = self.screens.beats();
-        frame_clock::settle(&self.shell.windows, &self.display.handle(), &beats);
+        let Shell { windows, desktopd, .. } = &mut self.shell;
+        frame_clock::settle(windows, &mut desktopd.surfaces, &self.display.handle(), &beats);
         self.constrain();
         // What the steps above sent, as the first flush.
         let _ = self.display.flush_clients();
@@ -1395,8 +1417,9 @@ where
 
     /// Settles which surface holds the pointer now, locked or confined
     /// ([`crate::constraints`]): the one under it whose program asked,
-    /// if its window is the one the person works in and the window
-    /// manager has no hold of the pointer. A lock that ended leaves the
+    /// if its window is the one the person works in, no panel of the
+    /// desktop's has the keyboard and the window manager has no hold of
+    /// the pointer. A lock that ended leaves the
     /// pointer where its program said it would have it, if that is on
     /// the surface still and nothing of the desktop's own covers it: no
     /// program puts the pointer on a card, a banner or a mark.
@@ -1406,6 +1429,7 @@ where
             Under::Surface { window, surface, at }
                 if !self.manager.takes_pointer()
                     && self.shell.active() == Some(window)
+                    && self.shell.panel_with_keys().is_none()
                     && pointer.current_focus().as_ref() == Some(surface) =>
             {
                 let within = pointer.current_location() - *at;
@@ -1475,7 +1499,9 @@ where
     /// pointer, or over a frame.
     fn focus(&self) -> Option<(WlSurface, Point<f64, Logical>)> {
         match &self.under {
-            Under::Surface { surface, at, .. } if !self.manager.takes_pointer() => {
+            Under::Surface { surface, at, .. } | Under::Panel { surface, at, .. }
+                if !self.manager.takes_pointer() =>
+            {
                 Some((surface.clone(), *at))
             }
             _ => None,
@@ -1546,6 +1572,7 @@ where
     /// `time_ns`. With slow keys it is a key for nothing until it has
     /// been held for their delay (ADR 0889).
     pub fn key(&mut self, time_ns: u64, code: u16, pressed: bool) {
+        self.went(time_ns, code, pressed);
         for (code, pressed) in self.aids.waits((code, pressed), self.at(time_ns)) {
             self.of_a_device(time_ns, code, pressed);
         }
@@ -1643,13 +1670,14 @@ where
     /// `process`.
     pub fn terminal_started(&mut self, process: u64) {
         self.shell.typed.add_terminal(process);
+        self.shell.desktopd.owners.started.add(process, TERMINAL, None);
         self.shell.consents.terminal(process);
     }
 
     /// sessiond answered the start windowd numbered `serial`: the process
     /// of the app's runner, or why there is none.
     pub fn app_started(&mut self, serial: u32, started: Result<u64, &str>) {
-        if self.shell.consents.started(serial, started) {
+        if self.shell.consents.started(serial, started) || self.sessiond_launched(serial, started) {
             return;
         }
         if let Err(why) = started {
@@ -1845,9 +1873,10 @@ where
             self.manager.hush(&mut self.shell);
         }
         let state = if pressed { KeyState::Pressed } else { KeyState::Released };
+        let desktopd = self.desktop_takes_keys(time_ns);
+        let rests = desktopd.is_some() && self.shell.active().is_none();
         let (kept, takes) = (&mut self.kept, self.manager.takes_keys());
         let offers = self.manager.offers();
-        let serial = SERIAL_COUNTER.next_serial();
         // XKB's codes are Linux's and 8.
         let xkb = (u32::from(code) + 8).into();
         let down = keyboard.pressed_keys();
@@ -1856,6 +1885,11 @@ where
         let locks = self.locks;
         let left_shift = is_down(KEY_LEFTSHIFT);
         let dress = self.shell.windows.dress().clone();
+        let own = |held: &ModifiersState, code: u16| {
+            let its = desktopd.as_ref().and_then(|_| keys::desktop(held, code, rests));
+            let ask = || keys::ask(held, code).map(Kept::Ask);
+            its.map(|(key, number)| Kept::Desktop(key, number)).or_else(ask)
+        };
         let (what, modifiers_changed) =
             keyboard.input_intercept(&mut self.shell, xkb, state, |shell, held, _| {
                 if !pressed {
@@ -1894,15 +1928,15 @@ where
                     // and Ctrl+Enter was meant for one.
                     if !(held.ctrl || held.alt || held.logo || held.iso_level3_shift) {
                         Kept::Card { shift: held.shift }
-                    } else if let Some(ask) = keys::ask(held, code).filter(|_| !takes || offers) {
-                        Kept::Ask(ask)
+                    } else if let Some(own) = own(held, code).filter(|_| !takes || offers) {
+                        own
                     } else {
                         Kept::BesideCard
                     }
-                } else if takes && !(offers && keys::ask(held, code).is_some()) {
+                } else if takes && !(offers && own(held, code).is_some()) {
                     Kept::Key { ctrl: held.ctrl, shift: held.shift }
-                } else if let Some(ask) = keys::ask(held, code) {
-                    Kept::Ask(ask)
+                } else if let Some(own) = own(held, code) {
+                    own
                 } else if let Some(fired) = shell.shortcuts.fired(held, code) {
                     // An app's global shortcut, which its program was
                     // sent; the window with the keyboard hears nothing.
@@ -1935,31 +1969,16 @@ where
             FilterResult::Intercept(what) => what,
             // The key is the program's that has the keyboard.
             FilterResult::Forward => {
-                // Of which a screen reader hears no more than what the
-                // key may have done.
-                if pressed && let Some(went) = reading::Typed::of(code) {
-                    self.shell.reader.typed(match went {
-                        reading::Typed::Stop => reader::Went::Stop,
-                        reading::Typed::Character => reader::Went::Character,
-                        reading::Typed::Line => reader::Went::Line,
-                        reading::Typed::Other => reader::Went::Other,
-                    });
-                }
-                self.shell.stamps.keys(keyboard.current_focus().as_ref(), time_ns);
-                if pressed {
-                    self.pressed_for(keyboard.current_focus().as_ref());
-                    let (held, focus) = (down.contains(&xkb), keyboard.current_focus());
-                    self.shell.typed.pressed(code, held, focus.as_ref(), serial.into());
-                }
-                self.sent_input(keyboard.current_focus().as_ref(), serial.into(), pressed);
-                let (shell, time) = (&mut self.shell, ms(time_ns));
-                keyboard.input_forward(shell, xkb, state, serial, time, modifiers_changed);
+                let modifiers = keyboard.modifier_state();
+                let (again, modifies) = (down.contains(&xkb), modifiers_changed);
+                self.typed_on(TypedKey { time_ns, code, xkb, pressed, again, modifiers, modifies });
                 None
             }
         };
         let at = self.shell.seat.get_pointer().map(|pointer| pointer.current_location());
         let at = at.unwrap_or_default();
-        // Super pressed and let go with nothing between shows the list.
+        // Super pressed and let go with nothing between shows the Super
+        // menu, or the list.
         let tapped = !pressed && keys::is_super(code) && self.super_alone;
         self.super_alone = pressed && keys::is_super(code) && keyboard.pressed_keys().len() == 1;
         let held = keyboard.modifier_state();
@@ -1969,6 +1988,11 @@ where
             Some(Kept::Ask(ask)) => self.ask(ask, at),
             Some(Kept::Aid(aid)) => self.aid(time_ns, aid),
             Some(Kept::Key { ctrl, shift }) => self.manager.key(&mut self.shell, code, ctrl, shift),
+            Some(Kept::Desktop(key, number)) => self.send_key((key, number), desktopd, time_ns),
+            // It puts away the list, or a menu of windowd's own.
+            None if tapped && (!takes || offers) && desktopd.is_some() => {
+                self.send_key((Key::Menu, 0), desktopd, time_ns);
+            }
             None if tapped => self.ask(Ask::List, at),
             Some(Kept::Shortcut) => self.shell.changed.windows = true,
             Some(Kept::Card { shift }) => {
@@ -2072,7 +2096,7 @@ where
         let left = self.banners.take_bottom_right();
         let mut on = windows.on_at(screen.loc.to_f64());
         if let Some((_, seen)) = self.screens.viewed().filter(|(of, _)| *of == screen) {
-            on.0 = seen;
+            on.0 = seen.intersection(on.0).unwrap_or(seen);
         }
         if self.status.as_ref().is_none_or(|status| !status.is_for(&who, left, on)) {
             self.status = Some(Status::new(windows.dress(), who, left, on));
@@ -2084,9 +2108,10 @@ where
     /// the program of `surface`: the program may ask to confirm the
     /// person for a moment. This is the one place that says so, and
     /// nothing a program sent comes here ([`session_protocol`]).
-    fn pressed_for(&mut self, surface: Option<&WlSurface>) {
+    fn pressed_for(&mut self, surface: Option<&WlSurface>, time_ns: u64) {
         if let Some(client) = surface.and_then(Resource::client) {
             self.shell.sessions.input(&client.id(), monotonic_ns());
+            self.desktop_pressed(&client.id(), time_ns);
         }
     }
 
@@ -2143,6 +2168,7 @@ where
     /// to the front; one on a frame is the window manager's, and one
     /// on a banner the banner's.
     pub fn button(&mut self, time_ns: u64, code: u16, pressed: bool) {
+        self.went(time_ns, code, pressed);
         let Some(pointer) = self.shell.seat.get_pointer() else { return };
         let at = pointer.current_location();
         self.super_alone = false;
@@ -2168,6 +2194,7 @@ where
         }
         let under = self.under_at(at);
         if pressed {
+            self.press_on_panels(&under);
             self.manager.press(&mut self.shell, &under, at, code, time_ns);
         } else {
             self.manager.release(&mut self.shell, &under, at, code);
@@ -2184,7 +2211,7 @@ where
         let event = ButtonEvent { serial, time: ms(time_ns), button: u32::from(code), state };
         self.shell.stamps.pointer([pointer.current_focus().as_ref(), None], time_ns);
         if pressed {
-            self.pressed_for(pointer.current_focus().as_ref());
+            self.pressed_for(pointer.current_focus().as_ref(), time_ns);
         }
         self.sent_input(pointer.current_focus().as_ref(), serial.into(), pressed);
         pointer.button(&mut self.shell, &event);
@@ -2252,7 +2279,7 @@ where
                 // region its program named.
                 let allowed = |place: Point<f64, Logical>| {
                     let on_it = matches!(
-                        self.shell.windows.under(place),
+                        self.shell.under(place),
                         Under::Surface { surface: under, .. } if under == *surface
                     );
                     on_it && constraints::lets(surface, &pointer, place - *at)
@@ -2554,36 +2581,56 @@ where
         true
     }
 
-    /// Every key and button that is held counts as let go: the desktop
-    /// went to the back, or a device's events were lost.
+    /// Notes when a key or a button went down, until it goes up.
+    fn went(&mut self, time_ns: u64, code: u16, pressed: bool) {
+        self.down.retain(|(down, _)| *down != code);
+        if pressed {
+            self.down.push((code, time_ns));
+        }
+    }
+
+    /// Every key and button that went down by `time_ns` counts as let
+    /// go: the desktop went to the back then, or a device's events were
+    /// lost.
+    ///
+    /// Each device says by itself that the desktop went to the back, and
+    /// one may be read only after another has said that it is in front
+    /// again and which keys went down since. Those stay down.
     pub fn let_go(&mut self, time_ns: u64) {
         let time = ms(time_ns);
+        self.down.retain(|(_, since)| *since > time_ns);
+        let since: Vec<u16> = self.down.iter().map(|(code, _)| *code).collect();
         if let Some(keyboard) = self.shell.seat.get_keyboard() {
             self.shell.stamps.keys(keyboard.current_focus().as_ref(), time_ns);
-            for held in keyboard.pressed_keys() {
+            let mut before = keyboard.pressed_keys();
+            before.retain(|key| !since.iter().any(|code| *key == (u32::from(*code) + 8).into()));
+            for held in before {
                 let (serial, up) = (SERIAL_COUNTER.next_serial(), KeyState::Released);
                 let shell = &mut self.shell;
                 keyboard
                     .input(shell, held, up, serial, time, |_, _, _| FilterResult::<()>::Forward);
             }
         }
-        self.kept.clear();
-        self.on_banner.clear();
-        self.shell.cards.let_go();
-        (self.pinch_ctrl, self.scrolling) = (false, [false; 2]);
-        // Nothing waits for slow keys or is held by sticky keys, and
-        // mouse keys hold no key; the button they held goes up with
-        // the others.
-        self.aids.let_go();
-        self.ctrl_tap.let_go();
-        self.pad.clear();
-        if let Some(mouse) = &mut self.mouse {
-            mouse.end();
+        self.kept.retain(|code| since.contains(code));
+        self.on_banner.retain(|code| since.contains(code));
+        if since.is_empty() {
+            self.shell.cards.let_go();
+            (self.pinch_ctrl, self.scrolling) = (false, [false; 2]);
+            // Nothing waits for slow keys or is held by sticky keys, and
+            // mouse keys hold no key; the button they held goes up with
+            // the others.
+            self.aids.let_go();
+            self.ctrl_tap.let_go();
+            self.pad.clear();
+            if let Some(mouse) = &mut self.mouse {
+                mouse.end();
+            }
         }
         if let Some(pointer) = self.shell.seat.get_pointer() {
             self.shell.stamps.pointer([pointer.current_focus().as_ref(), None], time_ns);
-            for button in self.held.drain(..).map(u32::from) {
+            for button in self.held.extract_if(.., |button| !since.contains(button)) {
                 let (serial, state) = (SERIAL_COUNTER.next_serial(), ButtonState::Released);
+                let button = u32::from(button);
                 pointer.button(&mut self.shell, &ButtonEvent { serial, time, button, state });
             }
             pointer.frame(&mut self.shell);
@@ -2620,7 +2667,8 @@ where
     /// notification's time is over, or the list of windows has rested
     /// on a window long enough to hint it, or the hours of the screen
     /// tint begin or end, or something of a card is due, or the mark of an
-    /// AI client goes, on the monotonic clock, if any is due.
+    /// AI client goes, or a key that desktopd did not read is windowd's to
+    /// do, on the monotonic clock, if any is due.
     pub fn due(&self, now_ns: u64) -> Option<u64> {
         let due = [
             self.screens.due(now_ns),
@@ -2635,6 +2683,8 @@ where
             self.aids.deadline().map(|at| self.ns_of(at)),
             self.mouse.as_ref().and_then(MouseKeys::due),
             self.tint_due,
+            self.panels_due(),
+            self.shell.desktopd.key_due(),
         ];
         due.into_iter().flatten().min()
     }
@@ -2658,6 +2708,7 @@ where
             self.of_a_device(now_ns, code, pressed);
         }
         self.mouse_keys_step(now_ns);
+        self.desktop_step(now_ns);
         if self.tint_due.is_some_and(|due| due <= now_ns) {
             self.color();
         }
@@ -2674,7 +2725,7 @@ where
         // A fade is stepped by the frames that are drawn: while one
         // goes on each screen is due its next frame, and once it is
         // over nothing is due for it (a desktop at rest draws nothing).
-        let fades = self.shell.windows.fade(now_ns);
+        let fades = self.shell.windows.fade(now_ns) | self.panels_step(now_ns);
         let dress = self.shell.windows.dress().clone();
         if self.banners.passed(&dress, now_ns) {
             self.shell.changed.windows = true;
@@ -2704,7 +2755,9 @@ where
         // The frames of glass are drawn over what lies beneath them
         // now, before any screen is drawn that shows them (ADR 0879).
         let glazed = if self.screens.due(now_ns).is_some_and(|due| due <= now_ns) {
-            self.shell.windows.glaze(&mut self.renderer, self.manager.preview())
+            let Desktopd { surfaces: panels, wallpapers, .. } = &self.shell.desktopd;
+            let behind = Behind { panels, wallpapers };
+            self.shell.windows.glaze(&mut self.renderer, self.manager.preview(), behind)
         } else {
             Ok(false)
         };
@@ -2718,9 +2771,12 @@ where
             turn,
             own: &self.pictures,
         };
-        let marked = self.shell.reader.mark(&self.shell.windows).filter(|_| self.marks);
+        let marked = self.shell.reader.mark(&self.shell.windows, &self.shell.desktopd.surfaces);
+        let marked = marked.filter(|_| self.marks);
         let scene = Scene {
             windows: &self.shell.windows,
+            panels: &self.shell.desktopd.surfaces,
+            wallpapers: &self.shell.desktopd.wallpapers,
             card: self.shell.cards.over(),
             acting: self.status.as_ref().map(Status::over),
             over: self.manager.over(),
@@ -2731,7 +2787,13 @@ where
             mark: marked.map(|area| Mark { area, parts: &self.mark }),
             locator: self.locator.as_ref().filter(|_| locating).map(Locator::over),
         };
-        let drawn = glazed.map_err(Failed::from).and_then(|_| {
+        let glazed = glazed.and_then(|_| {
+            // As the windows' frames of glass are, and after them: a panel
+            // may lie over one.
+            let due = self.screens.due(now_ns).is_some_and(|due| due <= now_ns);
+            if due { scene.glaze_panels(&mut self.renderer) } else { Ok(()) }
+        });
+        let drawn = glazed.map_err(Failed::from).and_then(|()| {
             self.screens.draw(&mut self.renderer, &self.shell, &scene, &pointing, now_ns)
         });
         let card = self.shell.cards.area();

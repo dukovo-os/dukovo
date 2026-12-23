@@ -32,10 +32,11 @@ The protocol's file is _dukovo-frame-clock-v1.xml_ of the window
 protocols. The program binds *dukovo_frame_clock_manager_v1*, version
 2 where the window server offers it, and asks with
 *get_frame_clock*(new_id, wl_surface) for the clock of a window whose
-surface has its *xdg_toplevel*. A surface of another
-role is the error *role*; a second clock of the same surface while the
-first is alive is the error *already*. The manager's *destroy* leaves
-the clocks made with it as they are.
+surface has its *xdg_toplevel*, or of a panel of the desktop's own
+(*windowd*(1), *THE DESKTOP'S SHELL*). A surface of another role is the
+error *role*; a second clock of the same surface while the first is
+alive is the error *already*. The manager's *destroy* leaves the clocks
+made with it as they are.
 
 From version 2 the window server maps every *wl_shm* pool read-only, so
 a program may seal a pool's memory file against writes

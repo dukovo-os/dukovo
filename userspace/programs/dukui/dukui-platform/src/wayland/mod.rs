@@ -29,13 +29,15 @@
 //! buffers and commits, on the render thread's own event queue once the
 //! render thread takes them), `access` (its tree for the screen reader),
 //! `seat` (the keyboard), `pointer`, `clipboard`, `primary` (the
-//! primary selection beside it) and `text_input` (the input method). When
+//! primary selection beside it), `text_input` (the input method) and `desk`
+//! (the desktop's panels, screens and windows, for desktopd alone). When
 //! a window shows nothing or the wrong thing, look at the protocol
 //! messages first: `WAYLAND_DEBUG=1` prints them.
 
 mod access;
 mod activation;
 mod clipboard;
+mod desk;
 mod pointer;
 mod popup;
 mod present;
@@ -83,10 +85,11 @@ use self::pointer::Pointer;
 use self::present::{Doors, Offered, WaylandPresenter};
 use self::seat::{Device, Keyboard};
 use self::window::Window;
+use crate::shell::{PanelPlace, ShellRequest};
 use crate::{
     Claim, Clipboard, CursorShape, DropEffect, Event, Frame, FrameTiming, Hints, Interest, Limits,
     Look, Placement, Platform, PlatformError, Presenter, Scheme, Shortcut, Size, Spots, Subpixel,
-    TextInputState, Why, WindowId, WindowOptions,
+    TextInputState, Why, WindowColor, WindowId, WindowOptions,
 };
 
 /// What `CLOCK_MONOTONIC` is called in `wp_presentation.clock_id`.
@@ -122,8 +125,8 @@ struct Link {
 enum Stage {
     /// It was asked what it offers.
     Offers,
-    /// It was asked which clock its presentation's times are of, which it
-    /// says in answer to the binding.
+    /// It was asked which clock its presentation's times are of, and what
+    /// the desktop's screens are, which it says in answer to the bindings.
     Clock,
     /// Windows can open.
     Ready,
@@ -182,6 +185,10 @@ struct Told {
     /// What the app asks for actionsd through, bound when the window server
     /// offered it.
     app_actions: Option<AppActions>,
+    /// The desktop's objects, for the program the window server started as
+    /// the desktop, and the screens, which it alone is told of.
+    desk: Option<desk::Desk>,
+    screens: desk::Screens,
     windows: BTreeMap<WindowId, Window>,
     /// Where the presenter finds the windows' surfaces.
     doors: Doors,
@@ -327,7 +334,7 @@ impl Link {
                 told.data.open(told.seat.as_ref(), &self.queue.handle());
                 told.primary.open(told.seat.as_ref(), &self.queue.handle());
                 told.text_input.open(told.seat.as_ref(), &self.queue.handle());
-                if told.presentation.is_some() {
+                if told.presentation.is_some() || told.desk.is_some() {
                     self.stage = Stage::Clock;
                     self.ask_all()?;
                     continue;
@@ -439,6 +446,7 @@ impl Link {
         }
         told.hear_above();
         told.hear_readers();
+        told.hear_desk();
         Ok(())
     }
 
@@ -557,6 +565,7 @@ fn power_event(told: PowerTold) -> Event {
 /// The look as the app has it, with the table of tokens that came with
 /// it.
 fn look_of(said: &window_protocols::client::LookSaid, tokens: Vec<u8>) -> Look {
+    let [_, red, green, blue] = said.window_color.rgb.to_be_bytes();
     Look {
         tokens,
         scheme: match said.scheme {
@@ -564,11 +573,18 @@ fn look_of(said: &window_protocols::client::LookSaid, tokens: Vec<u8>) -> Look {
             look::Scheme::Light => Scheme::Light,
             look::Scheme::HighContrast => Scheme::HighContrast,
         },
+        window_color: WindowColor {
+            rgb: [red, green, blue],
+            // From 15 to 85, as the protocol has it.
+            intensity: u8::try_from(said.window_color.intensity).unwrap_or(u8::MAX),
+        },
         text_size: said.text_size,
         reduce_motion: said.reduce & reduce::MOTION != 0,
         reduce_transparency: said.reduce & reduce::TRANSPARENCY != 0,
         languages: said.languages.clone(),
         formats: said.formats.clone(),
+        measurement: said.measurement,
+        temperature: said.temperature,
         subpixels: said
             .subpixels
             .iter()
@@ -755,6 +771,9 @@ impl Platform for Wayland {
 
     fn activate(&mut self, window: WindowId, claim: Claim) -> Result<(), PlatformError> {
         self.ask(|link| {
+            if let Some(panel) = link.told.windows.get(&window).and_then(Window::panel) {
+                return link.told.give_keyboard(panel, &claim);
+            }
             let (window_of, _) = link.told.toplevel_window(window)?;
             let handle = link.queue.handle();
             if link.told.bring_forward(window, &window_of.surface, claim, &handle) {
@@ -776,6 +795,22 @@ impl Platform for Wayland {
         key: &str,
     ) -> Result<(), PlatformError> {
         self.ask(|link| link.told.propose(command, label, key))
+    }
+
+    fn is_desktop(&self) -> bool {
+        self.link.as_ref().is_some_and(|link| link.told.desk.is_some())
+    }
+
+    fn ask_shell(&mut self, request: &ShellRequest, by_person: bool) -> Result<(), PlatformError> {
+        self.ask(|link| link.told.ask_shell(request, by_person))
+    }
+
+    fn place_panel(&mut self, window: WindowId, place: PanelPlace) -> Result<(), PlatformError> {
+        self.ask(|link| link.told.place_panel(window, place))
+    }
+
+    fn leave_keyboard(&mut self, window: WindowId) -> Result<(), PlatformError> {
+        self.ask(|link| link.told.leave_keyboard(window))
     }
 
     fn presenter(&mut self) -> Result<Box<dyn Presenter>, PlatformError> {
@@ -898,7 +933,11 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Told {
         connection: &Connection,
         handle: &QueueHandle<Told>,
     ) {
-        let wl_registry::Event::Global { name, interface, version } = event else { return };
+        let (name, interface, version) = match event {
+            wl_registry::Event::Global { name, interface, version } => (name, interface, version),
+            wl_registry::Event::GlobalRemove { name } => return told.screen_gone(name),
+            _ => return,
+        };
         match interface.as_str() {
             "wl_compositor" => {
                 told.compositor = Some(registry.bind(name, version.min(6), handle, ()));
@@ -961,6 +1000,21 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Told {
                 let global = (name, version);
                 told.app_actions =
                     AppActions::bind(&connection.backend(), &registry.id(), global).ok();
+            }
+            // On the desktop's connection alone, which is told of the
+            // screens too. Those are bound once all of the three are there.
+            "dukovo_shell_manager_v1" => {
+                let global = (name, version);
+                told.desk = desk::Desk::bind(&connection.backend(), registry, global).ok();
+                told.bind_screens(handle);
+            }
+            "zxdg_output_manager_v1" => {
+                told.screens_told_by(registry.bind(name, version.min(3), handle, ()));
+                told.bind_screens(handle);
+            }
+            "wl_output" => {
+                told.screen_offered((name, version));
+                told.bind_screens(handle);
             }
             "dukovo_look_v1" => {
                 let global = (name, version);
@@ -1095,6 +1149,20 @@ mod tests {
             tokens_or_built_in(Ok(Some(b"dukovo-tokens 1\n".to_vec()))),
             b"dukovo-tokens 1\n"
         );
+    }
+
+    #[test]
+    fn the_formats_and_the_units_reach_the_app_as_the_window_server_tells_them() {
+        let said = window_protocols::client::LookSaid {
+            formats: "en-US-u-hc-h12-fw-sun".into(),
+            measurement: look::Measurement::Us,
+            temperature: look::Temperature::Fahrenheit,
+            ..Default::default()
+        };
+        let look = look_of(&said, Vec::new());
+        assert_eq!(look.formats, "en-US-u-hc-h12-fw-sun");
+        assert_eq!(look.measurement, look::Measurement::Us);
+        assert_eq!(look.temperature, look::Temperature::Fahrenheit);
     }
 
     #[test]

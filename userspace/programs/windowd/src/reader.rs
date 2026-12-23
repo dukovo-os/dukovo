@@ -33,14 +33,14 @@ use std::io::Write;
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::sync::Arc;
 
-use crate::access::Accessible;
+use crate::access::Described;
 use crate::clients::{self, Peer, Serves};
 use crate::shell::{Shell, app_of};
+use crate::shell_protocol::surfaces::Surfaces;
 use crate::windows::zones::{Fills, Level, Side, Zone};
 use crate::windows::{Framed, Windows};
 use display::loan::reader::{Rows, Screen, Shape, Speech, TEXT_MAX};
 use reading::tree::{Say, Update};
-use smithay::desktop::Window;
 use smithay::reexports::wayland_server::DisplayHandle;
 use smithay::reexports::wayland_server::backend::protocol::{Argument, Message};
 use smithay::reexports::wayland_server::backend::{
@@ -73,7 +73,8 @@ pub const FAR: i32 = 1 << 20;
 struct Known {
     /// The number the reader knows it by.
     number: u32,
-    window: Window,
+    /// The window, or the panel of desktopd's that it is a window as.
+    what: Described,
     /// Its title and its program's name, as the reader was told them.
     title: String,
     program: String,
@@ -217,12 +218,12 @@ impl Reader {
         self.object.is_some()
     }
 
-    /// What is wanted of the program of `window` now
+    /// What is wanted of the program of `what` now
     /// (`dukovo_accessible_v1.wanted`): its tree, once a reader that
     /// listens was told of the window, and the spot while the
     /// magnifier follows it.
-    pub fn listens_to(&self, window: &Window) -> u32 {
-        let tree = if self.number_of(window).is_some() { wanted::TREE } else { 0 };
+    pub fn listens_to(&self, what: &Described) -> u32 {
+        let tree = if self.number_of(what).is_some() { wanted::TREE } else { 0 };
         tree | self.spot()
     }
 
@@ -233,22 +234,23 @@ impl Reader {
 
     /// The magnifier follows the thing with the keyboard and the text
     /// cursor from now on, if `wants`, or does not: the program of
-    /// each window of `windows` is told.
-    pub fn want_spots(&mut self, windows: &Windows, wants: bool) {
+    /// each window of `windows` and of each panel of `panels` is told.
+    pub fn want_spots(&mut self, windows: &Windows, panels: &Surfaces, wants: bool) {
         if self.spots == wants {
             return;
         }
         self.spots = wants;
-        for framed in windows.by_use() {
-            let listens = self.listens_to(&framed.window);
-            Accessible::of(&framed.window).want(&self.display, listens);
+        let windows = windows.by_use().into_iter();
+        let windows = windows.map(|framed| Described::Window(framed.window.clone()));
+        for what in windows.chain(panels.all_described()) {
+            what.accessible().want(&self.display, self.listens_to(&what));
         }
     }
 
-    /// The number the reader knows `window` by, if it was told of it.
-    pub fn number_of(&self, window: &Window) -> Option<u32> {
+    /// The number the reader knows `what` by, if it was told of it.
+    pub fn number_of(&self, what: &Described) -> Option<u32> {
         self.object.as_ref()?;
-        self.known.iter().find(|known| known.window == *window).map(|known| known.number)
+        self.known.iter().find(|known| known.what == *what).map(|known| known.number)
     }
 
     /// Sends the reader the event `opcode` with `args`, if one listens.
@@ -294,12 +296,12 @@ impl Reader {
         self.send(event::TREE, args);
     }
 
-    /// The program of `window` describes it no more: the reader is
+    /// The program of `what` describes it no more: the reader is
     /// told the window is gone, and of it again, with another number,
     /// when the desktop is next settled, so that it keeps nothing of
     /// what the window held.
-    pub fn undescribed(&mut self, window: &Window) {
-        let Some(at) = self.known.iter().position(|known| known.window == *window) else { return };
+    pub fn undescribed(&mut self, what: &Described) {
+        let Some(at) = self.known.iter().position(|known| known.what == *what) else { return };
         let gone = self.known.swap_remove(at);
         self.send(event::WINDOW_GONE, [Argument::Uint(gone.number)]);
     }
@@ -332,15 +334,20 @@ impl Reader {
     }
 
     /// Where the reader reads, on the desktop, if it marks a place of
-    /// a window that shows or of the desktop.
-    pub fn mark(&self, windows: &Windows) -> Option<Rectangle<i32, Logical>> {
+    /// a window or a panel that shows or of the desktop.
+    pub fn mark(&self, windows: &Windows, panels: &Surfaces) -> Option<Rectangle<i32, Logical>> {
         let (number, area) = self.mark?;
         if number == protocol::OWN {
             return Some(area);
         }
         let known = self.known.iter().find(|known| known.number == number)?;
-        let framed = windows.framed(&known.window).filter(|framed| !framed.minimized())?;
-        Some(Rectangle::new(framed.geometry_at() + area.loc, area.size))
+        let at = match &known.what {
+            Described::Window(window) => {
+                windows.framed(window).filter(|framed| !framed.minimized())?.geometry_at()
+            }
+            Described::Panel(surface, _) => panels.of(surface)?.at(),
+        };
+        Some(Rectangle::new(at + area.loc, area.size))
     }
 
     /// The reader's object `object` of `version` is bound: it is told
@@ -355,7 +362,7 @@ impl Reader {
     fn unbound(&mut self) {
         let spot = self.spot();
         for known in self.known.drain(..) {
-            Accessible::of(&known.window).want(&self.display, spot);
+            known.what.accessible().want(&self.display, spot);
         }
         *self = Reader { last: self.last, spots: self.spots, ..Reader::new(&self.display) };
     }
@@ -372,18 +379,18 @@ impl Reader {
     }
 
     /// Does what the reader asked with `request`. Returns whether what
-    /// the screens show changed with it, and the window whose program was
-    /// asked to do something for the person.
-    fn asked(&mut self, request: &Message<ObjectId, OwnedFd>) -> (bool, Option<Window>) {
+    /// the screens show changed with it, and the window or the panel whose
+    /// program was asked to do something for the person.
+    fn asked(&mut self, request: &Message<ObjectId, OwnedFd>) -> (bool, Option<Described>) {
         match (request.opcode, &request.args[..]) {
             (request::READ, &[Argument::Uint(number), Argument::Uint(serial)]) => {
                 let window = self.known.iter().find(|known| known.number == number);
                 if let Some(known) = window
-                    && Accessible::of(&known.window).read(serial)
+                    && known.what.accessible().read(serial)
                 {
                     // All of it is read: its program may go on.
-                    let listens = self.listens_to(&known.window);
-                    Accessible::of(&known.window).want(&self.display, listens);
+                    let listens = self.listens_to(&known.what);
+                    known.what.accessible().want(&self.display, listens);
                 }
             }
             (request::SAY, [Argument::Str(Some(said)), Argument::Uint(how)]) => {
@@ -472,28 +479,38 @@ impl Reader {
         node: u32,
         action: Option<Action>,
         argument: &CStr,
-    ) -> Option<Window> {
+    ) -> Option<Described> {
         let action = action?;
         let known = self.known.iter().find(|known| known.number == number)?;
-        Accessible::of(&known.window).act(&self.display, node, action, argument);
-        Some(known.window.clone())
+        known.what.accessible().act(&self.display, node, action, argument);
+        Some(known.what.clone())
     }
 
-    /// Tells the reader of the windows of `windows` it was not told
-    /// of, of those whose title changed, and of those that are gone;
-    /// then which has the keyboard, `active`, unless windowd's own
-    /// thing has (`own_has`). Returns what is to be said of what
-    /// changed of the window with the keyboard, and of the desktops.
-    fn windows(&mut self, windows: &Windows, active: Option<&Window>, own_has: bool) -> Vec<Say> {
+    /// Tells the reader of the windows of `windows` and the panels of
+    /// `panels` it was not told of, of the windows whose title changed,
+    /// and of those that are gone; then which has the keyboard, `keyed`,
+    /// unless windowd's own thing has (`own_has`). Returns what is to be
+    /// said of what changed of the window with the keyboard, and of the
+    /// desktops.
+    fn windows(
+        &mut self,
+        (windows, panels): (&Windows, &Surfaces),
+        keyed: Option<&Described>,
+        own_has: bool,
+    ) -> Vec<Say> {
         let mut say = Vec::new();
         let all = windows.by_use();
-        let (there, gone): (Vec<Known>, Vec<Known>) = core::mem::take(&mut self.known)
-            .into_iter()
-            .partition(|known| all.iter().any(|framed| framed.window == known.window));
+        let is_there = |known: &Known| match &known.what {
+            Described::Window(window) => all.iter().any(|framed| framed.window == *window),
+            Described::Panel(..) => panels.all_named().any(|(_, panel)| panel == known.what),
+        };
+        let (there, gone): (Vec<Known>, Vec<Known>) =
+            core::mem::take(&mut self.known).into_iter().partition(is_there);
         self.known = there;
         let had = self.keyboard;
         for known in gone {
-            if had == Some(known.number) {
+            // A menu goes with each use of it, of which nothing is said.
+            if had == Some(known.number) && matches!(known.what, Described::Window(_)) {
                 say.push(Say { text: "closed".to_owned(), now: false });
             }
             self.send(event::WINDOW_GONE, [Argument::Uint(known.number)]);
@@ -519,7 +536,8 @@ impl Reader {
                 ];
                 reader.send(event::WINDOW, args);
             };
-            match self.known.iter_mut().find(|known| known.window == framed.window) {
+            let what = Described::Window(framed.window.clone());
+            match self.known.iter_mut().find(|known| known.what == what) {
                 Some(known) => {
                     let number = known.number;
                     let before = core::mem::replace(&mut known.shape, shape);
@@ -537,20 +555,14 @@ impl Reader {
                     }
                 }
                 None => {
-                    self.last = self.last.wrapping_add(1).max(1);
-                    let number = self.last;
+                    let number = self.next();
                     tell(self, number);
-                    let window = framed.window.clone();
-                    // Before the program is asked for its tree.
-                    if let Some(version) = Accessible::of(&window).speaks() {
-                        self.speaks(number, version);
-                    }
-                    Accessible::of(&window).want(&self.display, wanted::TREE | self.spot());
-                    self.known.push(Known { number, window, title, program, shape });
+                    self.knows(Known { number, what, title, program, shape });
                 }
             }
         }
-        let has = active.filter(|_| !own_has).and_then(|window| self.number_of(window));
+        self.panels(panels);
+        let has = keyed.filter(|_| !own_has).and_then(|what| self.number_of(what));
         let has = has.unwrap_or(protocol::OWN);
         if self.keyboard != Some(has) {
             self.keyboard = Some(has);
@@ -571,6 +583,44 @@ impl Reader {
         }
         self.desks = desks;
         say
+    }
+
+    /// The number of the next window the reader is told of.
+    fn next(&mut self) -> u32 {
+        self.last = self.last.wrapping_add(1).max(1);
+        self.last
+    }
+
+    /// The reader was told of `known`: its program is asked for its tree.
+    fn knows(&mut self, known: Known) {
+        // Before the program is asked, the reader hears how it answers.
+        if let Some(version) = known.what.accessible().speaks() {
+            self.speaks(known.number, version);
+        }
+        known.what.accessible().want(&self.display, wanted::TREE | self.spot());
+        self.known.push(known);
+    }
+
+    /// Tells the reader of the panels of `panels` that show and that it was
+    /// not told of: as windows of desktopd's, with the names desktopd gave
+    /// them.
+    fn panels(&mut self, panels: &Surfaces) {
+        for (name, what) in panels.all_named() {
+            if self.known.iter().any(|known| known.what == what) {
+                continue;
+            }
+            let number = self.next();
+            let args =
+                [Argument::Uint(number), text(name), text(""), Argument::Uint(Kind::Own as u32)];
+            self.send(event::WINDOW, args);
+            self.knows(Known {
+                number,
+                what,
+                title: name.to_owned(),
+                program: String::new(),
+                shape: (Fills::Nothing, false, 0),
+            });
+        }
     }
 
     /// Sends the reader windowd's own tree, `own`, if it is another
@@ -623,13 +673,16 @@ pub fn settle(shell: &mut Shell, front: bool, own: &Own) {
     if !shell.reader.listens() {
         return;
     }
-    let active = shell.active().cloned();
-    let Shell { reader, windows, .. } = shell;
+    let panel = shell.panel_with_keys();
+    let panel = panel.and_then(|panel| shell.desktopd.surfaces.described(panel));
+    let keyed = panel.or_else(|| shell.active().cloned().map(Described::Window));
+    let Shell { reader, windows, desktopd, .. } = shell;
     if reader.front != Some(front) {
         reader.front = Some(front);
         reader.send(event::FRONT, [Argument::Uint(front.into())]);
     }
-    let mut say = reader.windows(windows, active.as_ref(), own.has_keys());
+    let all = (&*windows, &desktopd.surfaces);
+    let mut say = reader.windows(all, keyed.as_ref(), own.has_keys());
     say.extend(reader.did.drain(..).map(|text| Say { text, now: false }));
     reader.own(own, say);
 }
@@ -680,8 +733,8 @@ impl ObjectData<Shell> for Global {
         if shell.reader.object.as_ref() == Some(&request.sender_id) {
             let (shows, acted) = shell.reader.asked(&request);
             shell.changed.windows |= shows;
-            if let Some(window) = acted {
-                shell.brought_to(&window);
+            if let Some(surface) = acted.and_then(|what| what.surface()) {
+                shell.brought_to(&surface);
             }
         }
         None

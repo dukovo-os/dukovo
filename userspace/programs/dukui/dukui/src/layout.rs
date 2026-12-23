@@ -191,14 +191,38 @@ impl ElementKind for SpacerKind {
     }
 }
 
+/// Stacks the elements `children` yields down, as `col!` does for children
+/// written out. Each child of an iterator needs a key, so the state its
+/// widget keeps follows it when the items move.
+#[track_caller]
+pub fn col<C, E: IntoElement<C>>(children: impl IntoIterator<Item = E>) -> Element<C> {
+    yielded(Arrangement::Col, children)
+}
+
+/// Stacks the elements `children` yields along the reading direction, as
+/// `row!` does for children written out. Each child needs a key, as
+/// [`col`]'s do.
+#[track_caller]
+pub fn row<C, E: IntoElement<C>>(children: impl IntoIterator<Item = E>) -> Element<C> {
+    yielded(Arrangement::Row, children)
+}
+
 /// Places the elements `children` yields along the reading direction and
 /// starts a new line when the next one does not fit, as `wrap!` does for
 /// children written out. Each child of an iterator needs a key, so the
 /// state its widget keeps follows it when the items move.
 #[track_caller]
 pub fn wrap<C, E: IntoElement<C>>(children: impl IntoIterator<Item = E>) -> Element<C> {
+    yielded(Arrangement::Wrap, children)
+}
+
+#[track_caller]
+fn yielded<C, E: IntoElement<C>>(
+    arrangement: Arrangement,
+    children: impl IntoIterator<Item = E>,
+) -> Element<C> {
     let children = children.into_iter().map(IntoElement::into_element).collect();
-    Element::new(Kind::Widget(Rc::new(Arrangement::Wrap)), children, true)
+    Element::new(Kind::Widget(Rc::new(arrangement)), children, true)
 }
 
 /// Stacks its children down.

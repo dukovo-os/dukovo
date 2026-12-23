@@ -62,7 +62,7 @@ pub(crate) struct Kept {
     above: bool,
     /// Where the window server last placed the popup, and the token of
     /// the last move of it it answered.
-    placed: Option<Area>,
+    pub(crate) placed: Option<Area>,
     repositioned: Option<u32>,
     /// The surface the keyboard is on.
     pub(crate) keyboard: Option<wl_surface::WlSurface>,
@@ -131,6 +131,20 @@ impl Client {
         let frame = |heard: &Heard| matches!(heard, Heard::Frame(_)).then_some(());
         self.wait(Duration::from_secs(10), frame)?;
         Ok(number)
+    }
+
+    /// Has the dialog numbered `number` be one of the window's, or a window
+    /// of its own.
+    ///
+    /// # Errors
+    ///
+    /// When there is no window or no such dialog, or the window server is
+    /// gone.
+    pub fn fasten(&mut self, number: usize, on: bool) -> Outcome {
+        let window = self.window()?.toplevel.clone();
+        let dialog = self.dialogs.get(number).ok_or("no such dialog")?;
+        dialog.toplevel.set_parent(on.then_some(&window));
+        self.sent()
     }
 
     /// Has each dialog the program shows from here on ask to be kept

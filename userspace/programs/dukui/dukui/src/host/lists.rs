@@ -457,13 +457,18 @@ impl WindowHost {
     }
 
     /// Has each scroll and list `cx.scroll_to` named move to the edge it
-    /// named, at its next layout.
+    /// named, and what is around each element `cx.scroll_into_sight` named
+    /// move until it shows, at its next layout.
     pub(super) fn scroll_named<P: Platform>(&mut self, app: &mut Common<P>) {
         let asks = app.runtime.take_scroll_asks(self.root);
         let Some(view) = self.view.clone() else { return };
         for (instance, name, edge) in asks {
             let Some(path) = named_path(&view, self.root, instance, &name, &mut Vec::new()) else {
-                log::debug(format_args!("cx.scroll_to({name:?}, {edge:?}) names nothing shown"));
+                log::debug(format_args!("a scroll to {name:?} ({edge:?}) names nothing shown"));
+                continue;
+            };
+            let Some(edge) = edge else {
+                self.tree.reveal(&path);
                 continue;
             };
             match self.tree.scroll_to(&path, edge) {

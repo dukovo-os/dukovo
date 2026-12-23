@@ -566,6 +566,12 @@ impl MenuArg {
         }
     }
 
+    /// Whether the view built it with no entries, so that nothing of it
+    /// opens and a press that asks for it is the parent's.
+    fn is_empty(&self) -> bool {
+        matches!(&self.0, MenuInner::Items(items) if items.is_empty())
+    }
+
     /// The menu with Show Details after its entries.
     fn with_details(&self) -> MenuArg {
         let details = [Spec::Separator, Spec::Details { path: None }];
@@ -965,7 +971,7 @@ pub(crate) fn context_menu_of<C>(element: Element<C>, menu: &MenuArg) -> Element
         Kind::Widget(kind) => label_of(&element.node, &**kind),
         _ => None,
     };
-    let kind = ContextKind { menu: menu.with_details(), form_label };
+    let kind = ContextKind { menu: menu.with_details(), empty: menu.is_empty(), form_label };
     let mut wrapper = Element::new(Kind::Widget(Rc::new(kind)), vec![element], false);
     Rc::make_mut(&mut wrapper.node).offers = menu.offers();
     wrapper
@@ -974,6 +980,8 @@ pub(crate) fn context_menu_of<C>(element: Element<C>, menu: &MenuArg) -> Element
 #[derive(Clone)]
 struct ContextKind {
     menu: MenuArg,
+    /// Whether nothing opens: the view had no entries for it now.
+    empty: bool,
     /// The label of the control it wraps.
     form_label: Option<Text>,
 }
@@ -1059,7 +1067,7 @@ impl AnyWidget for ContextWidget {
     }
 
     fn opens_menu(&self) -> bool {
-        true
+        !self.kind.empty
     }
 
     fn menu_ask(&self) -> Option<Ask> {
@@ -1097,7 +1105,7 @@ impl AnyWidget for ContextWidget {
             Event::Action(Action::ShowMenu) => Some(self.keyed_at(cx)),
             _ => None,
         };
-        let Some(point) = asked else { return Handled::No };
+        let Some(point) = asked.filter(|_| !self.kind.empty) else { return Handled::No };
         self.at = Rect::new(point, Size::default());
         self.shell.open(self.kind.menu.entries(), &self.translations);
         cx.relayout();
@@ -1105,6 +1113,8 @@ impl AnyWidget for ContextWidget {
     }
 
     fn accessibility(&self, _cx: &AccessCx, node: &mut access::Node) {
-        node.add_action(Action::ShowMenu);
+        if !self.kind.empty {
+            node.add_action(Action::ShowMenu);
+        }
     }
 }

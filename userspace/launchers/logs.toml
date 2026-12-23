@@ -1,0 +1,13 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# The system's log, followed as it grows (launchers(5), log(1)).
+id = "logs"
+name = "Logs"
+summary = "Follow the system's log"
+program = "/system/commands/log"
+arguments = ["-f"]
+icon = "icons/logs.svg"
+keywords = ["journal", "errors", "messages"]
+terminal = true
+listed = false

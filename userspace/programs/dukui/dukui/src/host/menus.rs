@@ -19,11 +19,12 @@ use std::rc::Rc;
 
 use dukui_platform::Platform;
 
-use super::keys::{Reachable, Reached};
+use super::keys::{Reachable, Reached, named_path};
 use super::{Common, WindowHost, surfaces};
 use crate::controls::menu::{Ask, Group, Need, Spec};
 use crate::element::Node;
 use crate::inspector::record::Via;
+use crate::log;
 use crate::standard::Standard;
 use crate::widget::{Event, PopupEvent};
 use crate::{CommandState, Text};
@@ -271,6 +272,25 @@ impl WindowHost {
         if let Some(path) = self.details_chosen.take() {
             self.show_details(app, &path);
         }
+    }
+
+    /// Opens the menus `cx.show_menu` named, as the Menu key would. Says
+    /// whether one was asked for.
+    pub(super) fn show_named_menus<P: Platform>(&mut self, app: &mut Common<P>) -> bool {
+        let asks = app.runtime.take_menu_asks(self.root);
+        let Some(view) = self.view.clone() else { return false };
+        for (instance, name) in &asks {
+            let Some(path) = named_path(&view, self.root, *instance, name, &mut Vec::new()) else {
+                log::debug(format_args!("cx.show_menu({name:?}) names nothing shown"));
+                continue;
+            };
+            let sent = self.tree.show_menu(&path);
+            if !sent.handled {
+                log::debug(format_args!("cx.show_menu({name:?}) names nothing with a menu"));
+            }
+            self.send(app, &sent.sent);
+        }
+        !asks.is_empty()
     }
 
     /// Opens the menu bar's first menu, as F10 does.

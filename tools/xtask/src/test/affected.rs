@@ -389,10 +389,11 @@ pub fn changed_files(ctx: &Ctx, commit: &str) -> Result<Vec<String>> {
 const SHARE_SECONDS: u32 = 600;
 
 /// The most machines CI splits the boot tests between, as for all of them.
-/// On twenty, all of them, some 670 minutes by test/times.txt, leave each
-/// shard about 34 minutes of tests, within the 45 its tests may take once
-/// the system is built (ADR 0929).
-pub const MOST_PARTS: usize = 20;
+/// On twenty-four, all of them, some 710 minutes by test/times.txt, leave
+/// each shard about 30 minutes of tests, within the 45 its tests may take
+/// once the system is built (ADR 0929). CI's workflow has the number too,
+/// for main's runs, which do not ask `--plan`.
+pub const MOST_PARTS: usize = 24;
 
 /// How many of CI's machines `cases` need: none for no test, else one for
 /// each [`SHARE_SECONDS`] of tests by test/times.txt, up to [`MOST_PARTS`].
@@ -608,5 +609,9 @@ mod tests {
         let one: Vec<&Case> = all_cases().filter(|case| case.name == "spark").collect();
         assert_eq!(parts(&one), 1);
         assert_eq!(plan(&one), "parts=1\nshards=[1]\n");
+        let ci = include_str!("../../../../.github/workflows/ci.yml");
+        let main =
+            format!("printf 'parts={MOST_PARTS}\\nshards=[%s]\\n' \"$(seq -s, 1 {MOST_PARTS})\"");
+        assert!(ci.contains(&main), "ci.yml gives main's runs another number: no `{main}`");
     }
 }

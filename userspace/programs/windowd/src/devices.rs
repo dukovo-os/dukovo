@@ -651,11 +651,6 @@ impl Devices {
 
     /// The devices wrote whose places in [`Devices::waited_on`] `wrote`
     /// names: what they said is told `desktop`.
-    ///
-    /// The desktop goes to the back for all devices at once, and each file
-    /// says so in its own turn. All that was said until then is told before
-    /// anything said since: otherwise the word of a later file would let go
-    /// of a key that went down after the desktop was back in front.
     pub fn devices_wrote<L: Link>(
         &mut self,
         wrote: impl IntoIterator<Item = usize>,
@@ -664,32 +659,48 @@ impl Devices {
         PixmanRenderer: Bind<L::Pixels>,
     {
         let mut bytes = [0u8; EVENTS * InputEvent::SIZE];
+        let mut heard = Vec::new();
         let mut went = Vec::new();
+        let mut out = Out::default();
         // The keyboards first: a key that comes in the same wait as a
         // touch is known when the touch is judged.
         let mut wrote: Vec<usize> = wrote.into_iter().collect();
         wrote.sort_by_key(|&at| self.handed.get(at).is_some_and(Handed::is_pad));
-        let mut said = Vec::new();
         for at in wrote {
-            let Some(handed) = self.handed.get(at) else { continue };
-            match (&handed.device.file().0).read(&mut bytes) {
-                Ok(read) => {
-                    let events: Vec<_> = input::wire::events(&bytes[..read]).collect();
-                    said.push((at, until_paused(&events), events));
+            let built_in = self.built_in(at);
+            let Some(handed) = self.handed.get_mut(at) else { continue };
+            let read = match (&handed.device.file().0).read(&mut bytes) {
+                Ok(read) => read,
+                Err(error) if matches!(error.kind(), WouldBlock | Interrupted) => continue,
+                Err(_) => {
+                    // The device went. Its file says so at every wait
+                    // from here on, so it is not waited on until inputd
+                    // says the same.
+                    went.push(handed.number);
+                    continue;
                 }
-                Err(error) if matches!(error.kind(), WouldBlock | Interrupted) => {}
-                // The device went. Its file says so at every wait from
-                // here on, so it is not waited on until inputd says the
-                // same.
-                Err(_) => went.push(handed.number),
+            };
+            for event in input::wire::events(&bytes[..read]) {
+                handed.take(&event, self.pads_on.on, desktop, &mut heard, &mut out);
             }
-        }
-        let mut out = Out::default();
-        for (at, paused, events) in said.iter().filter(|(_, paused, _)| *paused > 0) {
-            self.said(*at, &events[..*paused], desktop, &mut out);
-        }
-        for (at, paused, events) in &said {
-            self.said(*at, &events[*paused..], desktop, &mut out);
+            let keys_let_go = std::mem::take(&mut out.keys_let_go);
+            for pad in self.handed.iter_mut().filter_map(Handed::pad).filter(|_| built_in) {
+                for &(time_ns, code, pressed) in &out.typed {
+                    pad.engine.key(time_ns, code, pressed);
+                }
+                if keys_let_go {
+                    pad.engine.keys_let_go();
+                }
+            }
+            out.typed.clear();
+            if std::mem::take(&mut out.sticks_let_go) {
+                for handed in &mut self.handed {
+                    if let Feel::Stick(stick) = &mut handed.feel {
+                        stick.let_go();
+                    }
+                }
+            }
+            self.stick_buttons(desktop, &mut out);
         }
         if !went.is_empty() {
             self.let_go_of(monotonic_ns(), desktop, |handed| went.contains(&handed.number));
@@ -701,44 +712,6 @@ impl Devices {
         }
     }
 
-    /// The device at `at` of [`Devices::waited_on`] said `events`: they are
-    /// told `desktop`, and the other devices whose rules hear of them. `out`
-    /// is room for what they come to, and empty again after.
-    fn said<L: Link>(
-        &mut self,
-        at: usize,
-        events: &[InputEvent],
-        desktop: &mut Desktop<L>,
-        out: &mut Out,
-    ) where
-        PixmanRenderer: Bind<L::Pixels>,
-    {
-        let built_in = self.built_in(at);
-        let Some(handed) = self.handed.get_mut(at) else { return };
-        let mut heard = Vec::new();
-        for event in events {
-            handed.take(event, self.pads_on.on, desktop, &mut heard, out);
-        }
-        let keys_let_go = std::mem::take(&mut out.keys_let_go);
-        for pad in self.handed.iter_mut().filter_map(Handed::pad).filter(|_| built_in) {
-            for &(time_ns, code, pressed) in &out.typed {
-                pad.engine.key(time_ns, code, pressed);
-            }
-            if keys_let_go {
-                pad.engine.keys_let_go();
-            }
-        }
-        out.typed.clear();
-        if std::mem::take(&mut out.sticks_let_go) {
-            for handed in &mut self.handed {
-                if let Feel::Stick(stick) = &mut handed.feel {
-                    stick.let_go();
-                }
-            }
-        }
-        self.stick_buttons(desktop, out);
-    }
-
     /// Lights the lock lights `lights` names, in INPUT_LIGHTS's bits, on
     /// every keyboard.
     pub fn light(&self, lights: u32) {
@@ -747,13 +720,6 @@ impl Devices {
         let keyboards = self.handed.iter().filter(|handed| handed.kinds.is(Kinds::KEYBOARD));
         let _ = keyboards.map(|handed| handed.device.light(lights)).find(Result::is_ok);
     }
-}
-
-/// How many of `events` a device said until the desktop last went to the
-/// back, that word among them: none if they do not say that it did.
-fn until_paused(events: &[InputEvent]) -> usize {
-    let pause = |event: &InputEvent| (event.kind, event.code) == (EV_SYN, SYN_PAUSED);
-    events.iter().rposition(pause).map_or(0, |at| at + 1)
 }
 
 /// A copy of the description `holder` of the desktop's holder of the

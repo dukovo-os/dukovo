@@ -296,7 +296,11 @@ macro_rules! menu {
 #[macro_export]
 macro_rules! context_menu {
     ($($entry:expr),* $(,)?) => {
-        $crate::menu::Menu::untitled(|entries| { $(entries.push($entry);)* })
+        $crate::menu::Menu::untitled(|entries| {
+            // Of a menu with no entries, too.
+            let _ = &entries;
+            $(entries.push($entry);)*
+        })
     };
 }
 

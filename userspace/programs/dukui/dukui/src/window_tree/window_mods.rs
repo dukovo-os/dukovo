@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! What a window's view says about the window (section 7.3 of the design):
-//! its title, its unsaved-changes dot, full screen, its title bar's content
-//! and its taskbar bar.
+//! its title, its unsaved-changes dot, full screen, its title bar's content,
+//! its taskbar bar, and where it lies if it is a panel of the desktop's.
 //!
 //! The modifiers may be on any element. When several set the same thing,
 //! the one nearest the keyboard's focus on the focus path wins; when none
@@ -13,6 +13,8 @@
 //! title, print its view: each modifier is on the node that has it.
 
 use std::iter;
+
+use dukui_platform::shell::PanelPlace;
 
 use crate::Text;
 use crate::element::{Act, Node};
@@ -33,6 +35,8 @@ pub(crate) struct WindowMods {
     /// content, and which says where that content's commands go.
     pub(crate) title_bar: Option<Vec<usize>>,
     pub(crate) progress: Option<f64>,
+    /// Where a panel of the desktop's lies.
+    pub(crate) place: Option<PanelPlace>,
 }
 
 /// A node of the view, as the walk from the root met it.
@@ -101,17 +105,19 @@ pub(crate) fn window_mods(view: &Node, focus: Option<&[usize]>) -> WindowMods {
             .find(|&index| modifiers(index).title_bar.is_some())
             .map(|index| path_to(&met, index)),
         progress: ranked().find_map(|index| modifiers(index).taskbar_progress.flatten()),
+        place: ranked().find_map(|index| modifiers(index).panel_place),
     }
 }
 
-/// Whether `view`, one component's own view, writes a title, the dot or the
-/// taskbar's bar, `None` and `false` included: DukUI keeps reading such a
-/// view while its window is hidden (section 7.3).
+/// Whether `view`, one component's own view, writes a title, the dot, the
+/// taskbar's bar or a panel's place, `None` and `false` included: DukUI
+/// keeps reading such a view while its window is hidden (section 7.3).
 pub(crate) fn watches_window(view: &Node) -> bool {
     let modifiers = &view.modifiers;
     modifiers.window_title.is_some()
         || modifiers.edited.is_some()
         || modifiers.taskbar_progress.is_some()
+        || modifiers.panel_place.is_some()
         || view.children.iter().any(|child| watches_window(child))
 }
 

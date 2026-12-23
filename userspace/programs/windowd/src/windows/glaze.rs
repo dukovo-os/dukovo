@@ -37,7 +37,7 @@ use window_frame::theme::Pane;
 use window_frame::{Beneath, Colour, Layout, Rect, Shape, Zoom, backdrop};
 
 use super::{Framed, Windows, most_of};
-use crate::scene::{self, Onto, Piece, Preview};
+use crate::scene::{self, Behind, Onto, Piece, Preview};
 
 /// What the pictures of what lies beneath a frame were made from.
 #[derive(Debug, Clone, PartialEq)]
@@ -79,19 +79,24 @@ impl Framed {
 }
 
 /// `colour`, which covers all, as the renderer takes one.
-fn solid(colour: Colour) -> Color32F {
+pub fn solid(colour: Colour) -> Color32F {
     let part = |part: u8| f32::from(part) / 255.0;
     Color32F::new(part(colour.red), part(colour.green), part(colour.blue), 1.0)
 }
 
 /// The pixels `seen` of the frame of a screen whose zoom is `zoom`,
 /// as `lower` draws them over `ground`: `lower` is from the front to
-/// the back. Each pixel has its red in the third byte from the top,
-/// its green in the second and its blue in the lowest.
-fn pixels_of(
+/// the back. Each pixel has how much it covers in the highest byte, its
+/// red in the next, its green in the one after and its blue in the
+/// lowest.
+///
+/// # Errors
+///
+/// What the renderer fails with.
+pub fn pixels_of(
     renderer: &mut PixmanRenderer,
     lower: &[Piece],
-    (zoom, ground): (f64, Colour),
+    (zoom, ground): (f64, Color32F),
     seen: Rectangle<i32, Physical>,
 ) -> Result<Vec<u32>, PixmanError> {
     let size: Size<i32, Physical> = seen.size;
@@ -100,7 +105,7 @@ fn pixels_of(
     let mut target = renderer.bind(&mut image)?;
     {
         let mut frame = renderer.render(&mut target, size, Transform::Normal)?;
-        frame.clear(solid(ground), &[Rectangle::from_size(size)])?;
+        frame.clear(ground, &[Rectangle::from_size(size)])?;
         for piece in lower.iter().rev() {
             piece.draw_within(&mut frame, zoom, seen)?;
         }
@@ -117,8 +122,8 @@ impl Windows {
     /// Looks at what lies beneath each frame of glass that shows, and
     /// draws anew, over what is there now, each frame under which
     /// something changed since it was last looked at. `preview` is
-    /// what shows under a window that is dragged. Returns whether any
-    /// frame was drawn.
+    /// what shows under a window that is dragged, and `behind_all` what
+    /// lies behind every window. Returns whether any frame was drawn.
     ///
     /// # Errors
     ///
@@ -128,6 +133,7 @@ impl Windows {
         &mut self,
         renderer: &mut PixmanRenderer,
         preview: Option<Preview<'_>>,
+        behind_all: Behind<'_>,
     ) -> Result<bool, PixmanError> {
         let dress = self.dress.clone();
         if dress.theme.pane.is_none() {
@@ -163,6 +169,7 @@ impl Windows {
             renderer.upscale_filter(filter)?;
             let onto = Onto::new(*area, zoom.number());
             let mut lower: Vec<Piece> = Vec::new();
+            behind_all.pieces(renderer, self, *area, onto, &mut lower)?;
             for (place, (index, on)) in stack.iter().enumerate().take(last + 1) {
                 let mut behind = Vec::new();
                 if let Some(preview) = preview.filter(|it| *it.window == self.framed[*index].window)
@@ -220,7 +227,7 @@ impl Windows {
         let which = usize::from(!shown.active);
         let mut beneath = Vec::with_capacity(bands.len());
         for band in &bands {
-            let pixels = pixels_of(renderer, lower, (zoom, under.ground), on_screen(band))?;
+            let pixels = pixels_of(renderer, lower, (zoom, solid(under.ground)), on_screen(band))?;
             let (strong, light) = (pane.saturate[which], pane.brighten[which]);
             beneath.push(Beneath::of(*band, &pixels, pane.blur, strong, light));
         }

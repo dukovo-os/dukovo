@@ -49,6 +49,8 @@ use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use dukui_platform::shell::ShellRequest;
+
 #[cfg(feature = "testing")]
 use crate::ActsOn;
 use crate::app::Folders;
@@ -143,7 +145,10 @@ pub(crate) struct Runtime {
     /// The `cx.scroll_to` calls, by the root of the window they are for,
     /// with the scroll's name and the edge, which its host takes after the
     /// views show.
-    scroll_asks: Vec<(InstanceId, InstanceId, ElementKey, Edge)>,
+    scroll_asks: Vec<(InstanceId, InstanceId, ElementKey, Option<Edge>)>,
+    /// The menus `cx.show_menu` asked for, each as the window's root, the
+    /// component that asked and the name of the element.
+    menu_asks: Vec<(InstanceId, InstanceId, ElementKey)>,
     /// The `cx.announce` calls, by the root of the window they are for,
     /// which its host takes after the views show.
     announcements: Vec<(InstanceId, Text)>,
@@ -212,6 +217,9 @@ pub(crate) struct Runtime {
     /// The addresses to open outside the app, each with the window that
     /// tells the person when nothing opens it, if one was open.
     links: Vec<(Option<InstanceId>, Url)>,
+    /// What the desktop asks of the window server, and whether it is for
+    /// the person.
+    shell_asks: Vec<(ShellRequest, bool)>,
     /// The notifications the app has posted.
     pub(crate) notifications: notifications::Notifications,
     /// The sign-in that waits for its answer.
@@ -667,6 +675,7 @@ impl Runtime {
             reveal_asks: Vec::new(),
             edit_asks: Vec::new(),
             scroll_asks: Vec::new(),
+            menu_asks: Vec::new(),
             announcements: Vec::new(),
             bars: Vec::new(),
             recorded: Vec::new(),
@@ -697,6 +706,7 @@ impl Runtime {
             batch_age: age_now(),
             permissions: Permissions::new(Box::new(NoService)),
             links: Vec::new(),
+            shell_asks: Vec::new(),
             notifications: notifications::Notifications::default(),
             signing_in: None,
             recorder: None,
@@ -947,6 +957,12 @@ impl Runtime {
         self.used.retain(|used| *used != root);
         let last = self.used.last().copied();
         drop(self.roots.remove(&root));
+        // What it announced as it closed, such as that its work is done, is
+        // said in a window that is still there.
+        if let Some(there) = last.or_else(|| self.roots.keys().next().copied()) {
+            let said = self.announcements.iter_mut().filter(|(window, _)| *window == root);
+            said.for_each(|(window, _)| *window = there);
+        }
         drop(self.end_chooser(root));
         // Ending its components purges their inverses first, so a step
         // that changed a model and a component keeps the model's part.
@@ -1388,20 +1404,32 @@ impl Runtime {
         self.type_name(Address::Instance(instance))
     }
 
-    /// Whether a `cx.reveal` or a `cx.scroll_to` waits for the next layout
-    /// of the window whose root is `root`.
+    /// Whether a `cx.reveal`, a `cx.scroll_to` or a `cx.show_menu` waits
+    /// for the next layout of the window whose root is `root`.
     pub(crate) fn scrolls_asked(&self, root: InstanceId) -> bool {
         self.reveal_asks.iter().any(|(window, ..)| *window == root)
             || self.scroll_asks.iter().any(|(window, ..)| *window == root)
+            || self.menu_asks.iter().any(|(window, ..)| *window == root)
+    }
+
+    /// The elements whose menus `cx.show_menu` asked for in the window whose
+    /// root is `root`: each by the component whose view names it.
+    pub(crate) fn take_menu_asks(&mut self, root: InstanceId) -> Vec<(InstanceId, ElementKey)> {
+        let (asked, kept) = std::mem::take(&mut self.menu_asks)
+            .into_iter()
+            .partition(|(window, ..)| *window == root);
+        self.menu_asks = kept;
+        asked.into_iter().map(|(_, instance, name)| (instance, name)).collect()
     }
 
     /// The scrolls and lists `cx.scroll_to` named in the window whose root
-    /// is `root`, each with the edge to scroll to, the last ask last: each
-    /// by the component whose view names it.
+    /// is `root`, each with the edge to scroll to, and with none what is to
+    /// be scrolled into sight, the last ask last: each by the component
+    /// whose view names it.
     pub(crate) fn take_scroll_asks(
         &mut self,
         root: InstanceId,
-    ) -> Vec<(InstanceId, ElementKey, Edge)> {
+    ) -> Vec<(InstanceId, ElementKey, Option<Edge>)> {
         let (asked, kept) = std::mem::take(&mut self.scroll_asks)
             .into_iter()
             .partition(|(window, ..)| *window == root);
@@ -1418,6 +1446,18 @@ impl Runtime {
             std::mem::take(&mut self.links).into_iter().partition(|(window, _)| *window == root);
         self.links = kept;
         asked.into_iter().map(|(_, url)| url).collect()
+    }
+
+    /// Keeps what a `run` in `chain` asked of the window server.
+    fn take_shell_asks(&mut self, chain: &Chain, asks: Vec<ShellRequest>) {
+        let by_person = chain.origin().is_person();
+        self.shell_asks.extend(asks.into_iter().map(|request| (request, by_person)));
+    }
+
+    /// What the desktop asks of the window server, in the order asked, and
+    /// whether each is for the person.
+    pub(crate) fn shell_asked(&mut self) -> Vec<(ShellRequest, bool)> {
+        std::mem::take(&mut self.shell_asks)
     }
 
     /// Shows `text` at the foot of the window whose root is `root`, as
@@ -1492,8 +1532,15 @@ impl Runtime {
     }
 
     /// What `cx.announce` was given for the window whose root is `root`, in
-    /// order.
+    /// order. One that is about to close would say it to no one: it is left
+    /// for [`Runtime::close_root`].
     pub(crate) fn take_announcements(&mut self, root: InstanceId) -> Vec<Text> {
+        let closes = |(of, call): &(InstanceId, WindowCall)| {
+            *of == root && matches!(call, WindowCall::Close(None))
+        };
+        if self.window_calls.iter().any(closes) {
+            return Vec::new();
+        }
         let (asked, kept) = std::mem::take(&mut self.announcements)
             .into_iter()
             .partition(|(window, _)| *window == root);
@@ -2510,6 +2557,7 @@ impl Runtime {
             clipboard: calls,
             shortcuts: proposals,
             links,
+            shell_asks,
             permission_calls,
             notices,
             sign_ins,
@@ -2523,6 +2571,7 @@ impl Runtime {
         self.feedback.extend(feedback);
         self.clipboard.serve(calls, self.now);
         self.shortcuts.propose(proposals);
+        self.take_shell_asks(&chain, shell_asks);
         chain.note_reads(&reads);
         chain.note_target(to);
         self.hand_on(&chain, handing);
@@ -2989,6 +3038,7 @@ impl Runtime {
             shortcuts,
             feedback,
             links,
+            shell_asks,
             permission_calls,
             notices,
             sign_ins,
@@ -3001,6 +3051,7 @@ impl Runtime {
         self.hand_on(&chain, handing);
         self.rng = rng;
         self.shortcuts.propose(shortcuts);
+        self.take_shell_asks(&chain, shell_asks);
         self.feedback.extend(feedback);
         for link in links {
             self.open_link(me, &chain, WorkOf::start(), link);
@@ -3456,6 +3507,9 @@ impl Runtime {
                     UiCall::EditRow { list, key } => {
                         self.edit_asks.push((found.window, instance, list, key));
                     }
+                    UiCall::ShowMenu(name) => {
+                        self.menu_asks.push((found.window, instance, name));
+                    }
                     UiCall::Announce(_)
                     | UiCall::Choose(_)
                     | UiCall::Chosen(..)
@@ -3468,8 +3522,12 @@ impl Runtime {
             let what = match &call {
                 UiCall::Focus(name) => format!("focus({name:?})"),
                 UiCall::Reveal { list, key } => format!("reveal({list:?}, {key:?})"),
-                UiCall::ScrollTo { name, edge } => format!("scroll_to({name:?}, {edge:?})"),
+                UiCall::ScrollTo { name, edge: Some(edge) } => {
+                    format!("scroll_to({name:?}, {edge:?})")
+                }
+                UiCall::ScrollTo { name, edge: None } => format!("scroll_into_sight({name:?})"),
                 UiCall::EditRow { list, key } => format!("edit_row({list:?}, {key:?})"),
+                UiCall::ShowMenu(name) => format!("show_menu({name:?})"),
                 UiCall::Announce(_)
                 | UiCall::Choose(_)
                 | UiCall::Chosen(..)

@@ -127,12 +127,14 @@ pub(super) fn write_script(vm: &mut Vm, file: &str, lines: &[&str]) -> Result<()
 
 /// Writes the files a person's screen session needs, at the person's
 /// shell: the program it runs first, and the windowd.json(5) that names
-/// it and sets `session.lock_after`.
+/// it, sets `session.lock_after` and has the session go without the desktop,
+/// whose tests are desktop-start and desktop-restart: the others look at the
+/// screen and at what has the keyboard.
 fn person_files(vm: &mut Vm, name: &str, lock_after: u32) -> Result<(), String> {
     answer_prompt(vm, "$", "clear; mkdir -p ~/.config")?;
     write_script(vm, "~/ask.sh", ASK_LINES)?;
     let settings = format!(
-        r#"{{"at_sign_in": ["sh", "/users/{name}/ask.sh"], "session": {{"lock_after": {lock_after}}}}}"#
+        r#"{{"at_sign_in": ["sh", "/users/{name}/ask.sh"], "session": {{"lock_after": {lock_after}, "shell": false}}}}"#
     );
     answer_prompt(vm, "$", &format!("clear; echo '{settings}' > ~/.config/windowd.json"))?;
     answer_prompt(vm, "$", "clear; echo \"settings $(wc -c < ~/.config/windowd.json)\"")?;
@@ -150,6 +152,11 @@ pub(super) fn set_up(
     session_toml: &[&str],
 ) -> Result<(), String> {
     prepare(vm, case, lock_after, session_toml)?;
+    powers_off(vm)
+}
+
+/// The machine's power button turns it off, with every service stopped.
+pub(super) fn powers_off(vm: &mut Vm) -> Result<(), String> {
     vm.press_power_button()?;
     vm.expect("spark: every service has stopped")?;
     vm.expect_exit(QEMU_EXIT_POWER_OFF)
@@ -276,9 +283,7 @@ fn signs_in(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     vm.type_text(&format!("{ALICE_PASSWORD}\n"))?;
     vm.expect(&format!("sessiond: session {alice} is unlocked"))?;
 
-    vm.press_power_button()?;
-    vm.expect("spark: every service has stopped")?;
-    vm.expect_exit(QEMU_EXIT_POWER_OFF)
+    powers_off(vm)
 }
 
 /// Ctrl+Alt+F1 shows console 1, where bob signs in, typing his name at

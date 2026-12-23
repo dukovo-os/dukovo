@@ -29,6 +29,7 @@ pub mod look;
 pub mod power;
 pub mod reader;
 pub mod session;
+pub mod shell;
 pub mod test_input;
 pub mod title_bar;
 pub mod typed;
@@ -41,6 +42,11 @@ mod xml;
 /// protocol's.
 pub static XDG_TOPLEVEL: Interface =
     Interface { name: "xdg_toplevel", version: 1, requests: &[], events: &[], c_ptr: None };
+
+/// The interface a request names a popup by, as [`XDG_TOPLEVEL`] is held
+/// to its name alone.
+pub static XDG_POPUP: Interface =
+    Interface { name: "xdg_popup", version: 1, requests: &[], events: &[], c_ptr: None };
 
 /// The interface a request names a surface by, as [`XDG_TOPLEVEL`] is
 /// held to its name alone.

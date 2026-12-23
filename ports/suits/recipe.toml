@@ -52,6 +52,7 @@ description = "Five solitaire games in a window of the desktop: Klondike, with o
 commands = ["suits"]
 runs_with = "sandbox"
 links = ["mlibc", "rust-std"]
+icon = "icons/suits.svg"
 
 [bundle.permissions."display"]
 need = "required"
@@ -59,3 +60,8 @@ why = "Suit Yourself is played in its own window on the desktop."
 
 [bundle.data]
 data = true
+
+[[bundle.launchers]]
+id = "main"
+program = "suits"
+keywords = ["solitaire", "cards", "klondike", "spider", "freecell", "game"]

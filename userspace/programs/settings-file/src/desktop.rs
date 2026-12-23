@@ -1,0 +1,673 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! What desktop.json(5) holds: the taskbar, the Super menu and the
+//! wallpaper, as the person has them.
+//!
+//! Two files hold it, as windowd.json(5) is held: the system's,
+//! [`SYSTEM`], for everyone, and the person's own, [`PERSONAL`] in their
+//! home folder, which is laid over it key by key. Neither has to be
+//! there. A mistake in one key costs that key alone, which stays as it
+//! was before the file. A key this version does not know is said and
+//! stays in the file, as a later version's may.
+//!
+//! The system's file has one key of its own, `fixed`: the keys it alone
+//! sets, for a machine whose administrator decides them. In the person's
+//! file such a key is said and passed over.
+//!
+//! [`KEYS`] is the one table of the keys. A key more is a field with its
+//! default, and a line there.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+use serde_json::Value;
+
+use crate::{Reading, object_of, read};
+
+/// The system's settings.
+pub const SYSTEM: &str = "/system/settings/desktop.json";
+
+/// The person's own, below their home folder.
+pub const PERSONAL: &str = ".config/desktop.json";
+
+/// How many launchers a list of pins holds: more than the widest screen
+/// has room for on its taskbar, at 40 points each.
+pub const PINS_MOST: usize = 256;
+
+/// How many bytes a launcher's ID has at the most: a bundle's ID and a
+/// launcher's, each of which is a word.
+const LAUNCHER_MOST: usize = 256;
+
+/// How many screens have a picture of their own at the most. The person's
+/// file keeps those of every monitor they ever plugged in.
+const SCREENS_MOST: usize = 64;
+
+/// How many bytes the key of a screen has at the most: a monitor says its
+/// maker and model in far fewer.
+const SCREEN_MOST: usize = 128;
+
+/// How many bytes the path of a picture has at the most, which is the
+/// kernel's limit.
+const PATH_MOST: usize = 4096;
+
+/// Whose file is laid.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Whose {
+    /// The system's, which sets a key for everyone and may fix it.
+    System,
+    /// The person's own.
+    Person,
+}
+
+/// What the power button of the Super menu does when it is pressed. Its
+/// menu has the others.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PowerButton {
+    /// Shuts the machine down.
+    #[default]
+    ShutDown,
+    /// Starts it again.
+    Restart,
+    /// Puts it to sleep.
+    Sleep,
+    /// Signs the person out.
+    SignOut,
+    /// Locks the screen.
+    Lock,
+}
+
+impl PowerButton {
+    /// The word for each, as the file has them.
+    pub const WORDS: [(&str, PowerButton); 5] = [
+        ("shut-down", PowerButton::ShutDown),
+        ("restart", PowerButton::Restart),
+        ("sleep", PowerButton::Sleep),
+        ("sign-out", PowerButton::SignOut),
+        ("lock", PowerButton::Lock),
+    ];
+}
+
+/// How a picture that has not the screen's shape is laid on it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Fit {
+    /// It covers the screen, and what reaches past an edge is cut.
+    #[default]
+    Fill,
+    /// The whole of it shows, with the ground beside it.
+    Fit,
+    /// It is made the screen's shape.
+    Stretch,
+    /// It is in the middle at its own size.
+    Center,
+    /// It is repeated at its own size.
+    Tile,
+}
+
+impl Fit {
+    /// The word for each, as the file has them.
+    pub const WORDS: [(&str, Fit); 5] = [
+        ("fill", Fit::Fill),
+        ("fit", Fit::Fit),
+        ("stretch", Fit::Stretch),
+        ("center", Fit::Center),
+        ("tile", Fit::Tile),
+    ];
+}
+
+/// The picture of a wallpaper.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Picture {
+    /// One of the system's own, by its name.
+    Named(String),
+    /// A file of the person's, by its whole path.
+    File(PathBuf),
+}
+
+/// `taskbar`: the bar with the windows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Taskbar {
+    /// The launchers that are always on it, by their IDs, in order.
+    pub pinned: Vec<String>,
+}
+
+/// `super_menu`: the menu of the Super button.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SuperMenu {
+    /// The launchers pinned in it, by their IDs, in order.
+    pub pinned: Vec<String>,
+    /// Whether it shows them.
+    pub show_pinned: bool,
+    /// Whether it shows what was used last.
+    pub show_recent: bool,
+    /// Whether it shows the list of all apps.
+    pub show_all: bool,
+    /// What its power button does.
+    pub power_button: PowerButton,
+}
+
+/// The wallpaper of one screen, where it is not every screen's.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ScreenWallpaper {
+    /// Its picture, if it has its own.
+    pub picture: Option<Picture>,
+    /// How that is laid, if in a way of its own.
+    pub fit: Option<Fit>,
+}
+
+/// `wallpaper`: what is behind the windows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Wallpaper {
+    /// The picture.
+    pub picture: Picture,
+    /// How it is laid on a screen of another shape.
+    pub fit: Fit,
+    /// Whether one picture goes over all the screens together.
+    pub span: bool,
+    /// Whether a picture that has a light and a dark side shows the one
+    /// the theme has.
+    pub match_theme: bool,
+    /// What a screen has of its own, by the screen's key, as windowd.json
+    /// names it: its name or its monitor's maker and model.
+    pub screens: BTreeMap<String, ScreenWallpaper>,
+}
+
+/// What desktop.json sets.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Desktop {
+    /// The bar with the windows.
+    pub taskbar: Taskbar,
+    /// The screen whose taskbar has the notification area and on which the
+    /// desktop's own notices show, by its key; the largest one without it.
+    pub main_screen: Option<String>,
+    /// The menu of the Super button.
+    pub super_menu: SuperMenu,
+    /// What is behind the windows.
+    pub wallpaper: Wallpaper,
+    /// The keys that the person's file does not change, such as
+    /// `wallpaper.picture`.
+    pub fixed: BTreeSet<String>,
+}
+
+impl Default for Desktop {
+    fn default() -> Desktop {
+        let pins = |ids: &[&str]| ids.iter().map(|&id| id.to_owned()).collect();
+        Desktop {
+            taskbar: Taskbar { pinned: pins(&["terminal"]) },
+            main_screen: None,
+            super_menu: SuperMenu {
+                pinned: pins(&["terminal", "help"]),
+                show_pinned: true,
+                show_recent: true,
+                show_all: true,
+                power_button: PowerButton::ShutDown,
+            },
+            wallpaper: Wallpaper {
+                picture: Picture::Named("twilight".to_owned()),
+                fit: Fit::Fill,
+                span: false,
+                match_theme: true,
+                screens: BTreeMap::new(),
+            },
+            fixed: BTreeSet::new(),
+        }
+    }
+}
+
+/// Lays the value of a key over what the settings have.
+type Lay = fn(&mut Desktop, &mut Reading<'_>, &str, &Value);
+
+/// Every key but `fixed`, by its name as a mistake in it is named.
+const KEYS: &[(&str, Lay)] = &[
+    ("main_screen", |set, file, key, value| {
+        set.main_screen = file.screen(key, value).or(set.main_screen.take());
+    }),
+    ("taskbar.pinned", |set, file, key, value| {
+        put(&mut set.taskbar.pinned, file.pins(key, value));
+    }),
+    ("super_menu.pinned", |set, file, key, value| {
+        put(&mut set.super_menu.pinned, file.pins(key, value));
+    }),
+    ("super_menu.show_pinned", |set, file, key, value| {
+        put(&mut set.super_menu.show_pinned, file.flag(key, value));
+    }),
+    ("super_menu.show_recent", |set, file, key, value| {
+        put(&mut set.super_menu.show_recent, file.flag(key, value));
+    }),
+    ("super_menu.show_all", |set, file, key, value| {
+        put(&mut set.super_menu.show_all, file.flag(key, value));
+    }),
+    ("super_menu.power_button", |set, file, key, value| {
+        put(&mut set.super_menu.power_button, file.word(key, value, &PowerButton::WORDS));
+    }),
+    ("wallpaper.picture", |set, file, key, value| {
+        put(&mut set.wallpaper.picture, file.picture(key, value));
+    }),
+    ("wallpaper.fit", |set, file, key, value| {
+        put(&mut set.wallpaper.fit, file.word(key, value, &Fit::WORDS));
+    }),
+    ("wallpaper.span", |set, file, key, value| {
+        put(&mut set.wallpaper.span, file.flag(key, value));
+    }),
+    ("wallpaper.match_theme", |set, file, key, value| {
+        put(&mut set.wallpaper.match_theme, file.flag(key, value));
+    }),
+    ("wallpaper.screens", |set, file, key, value| {
+        file.wallpapers(key, value, &mut set.wallpaper.screens);
+    }),
+];
+
+/// Has `set` be what was read, if it was right.
+fn put<T>(set: &mut T, read: Option<T>) {
+    if let Some(read) = read {
+        *set = read;
+    }
+}
+
+/// Whether `key` is a key of the file that can be fixed.
+fn is_key(key: &str) -> bool {
+    KEYS.iter().any(|(name, _)| *name == key)
+}
+
+/// Whether `id` can be a launcher's ID: `BUNDLE/LAUNCHER`, or a word alone
+/// for one of the system's own. A bundle of one line of versions has that
+/// line in its ID, as `org.python.python@3.13`.
+#[must_use]
+pub fn names_a_launcher(id: &str) -> bool {
+    let word = |part: &str| {
+        !part.is_empty()
+            && part.bytes().all(|byte| byte.is_ascii_alphanumeric() || b".-_".contains(&byte))
+    };
+    let bundle = |full: &str| {
+        let (id, line) = full.split_once('@').map_or((full, None), |(id, line)| (id, Some(line)));
+        word(id) && line.is_none_or(word)
+    };
+    id.len() <= LAUNCHER_MOST
+        && id.split_once('/').map_or_else(|| word(id), |(its, own)| bundle(its) && word(own))
+}
+
+/// Whether `key` can be a screen's.
+fn names_a_screen(key: &str) -> bool {
+    !key.is_empty() && key.len() <= SCREEN_MOST && !key.chars().any(char::is_control)
+}
+
+/// The picture `text` names.
+fn picture_of(text: &str) -> Option<Picture> {
+    let plain = |letter: char| letter.is_ascii_lowercase() || letter.is_ascii_digit();
+    if text.starts_with('/') {
+        let right = text.len() <= PATH_MOST && !text.chars().any(char::is_control);
+        return right.then(|| Picture::File(PathBuf::from(text)));
+    }
+    let name = text.len() <= 64
+        && text.starts_with(plain)
+        && text.chars().all(|letter| plain(letter) || letter == '-');
+    name.then(|| Picture::Named(text.to_owned()))
+}
+
+/// What desktop.json has that windowd.json does not.
+impl Reading<'_> {
+    /// `value`, which is to be a list of launchers' IDs. One that is in it
+    /// twice is pinned once.
+    fn pins(&mut self, key: &str, value: &Value) -> Option<Vec<String>> {
+        let Some(list) = value.as_array() else {
+            self.complain(key, format_args!("is {value}, not a list of launchers"));
+            return None;
+        };
+        let mut pins: Vec<String> = Vec::new();
+        for entry in list {
+            let Some(id) = entry.as_str().filter(|id| names_a_launcher(id)) else {
+                self.complain(
+                    key,
+                    format_args!(
+                        "has {entry}, not a launcher such as \"org.dukovo.mosaic/main\" or \
+                         \"terminal\""
+                    ),
+                );
+                continue;
+            };
+            if pins.iter().any(|pin| pin == id) {
+                continue;
+            }
+            if pins.len() == PINS_MOST {
+                self.complain(key, format_args!("has more than {PINS_MOST} launchers"));
+                break;
+            }
+            pins.push(id.to_owned());
+        }
+        Some(pins)
+    }
+
+    /// `value`, which is to be a screen's key.
+    fn screen(&mut self, key: &str, value: &Value) -> Option<String> {
+        let screen = value.as_str().filter(|screen| names_a_screen(screen));
+        if screen.is_none() {
+            self.complain(
+                key,
+                format_args!("is {value}, not a screen such as \"DEL U2720Q\" or \"virtio0/0\""),
+            );
+        }
+        screen.map(str::to_owned)
+    }
+
+    /// `value`, which is to be the name of a picture or a file's path.
+    fn picture(&mut self, key: &str, value: &Value) -> Option<Picture> {
+        let picture = value.as_str().and_then(picture_of);
+        if picture.is_none() {
+            self.complain(
+                key,
+                format_args!(
+                    "is {value}, not a picture's name such as \"twilight\" or a file's whole path"
+                ),
+            );
+        }
+        picture
+    }
+
+    /// `value`, which is to be an object of screens' keys and what each
+    /// has of its own, which is laid over `screens`.
+    fn wallpapers(
+        &mut self,
+        key: &str,
+        value: &Value,
+        screens: &mut BTreeMap<String, ScreenWallpaper>,
+    ) {
+        let Some(entries) = self.object(key, value) else { return };
+        for (screen, value) in entries {
+            if !names_a_screen(screen) {
+                self.complain(key, "has an entry whose key cannot be a screen's");
+                continue;
+            }
+            if screens.len() == SCREENS_MOST && !screens.contains_key(screen) {
+                self.complain(key, format_args!("has more than {SCREENS_MOST} screens"));
+                break;
+            }
+            let key = format!("{key}.{screen}");
+            let Some(entry) = self.object(&key, value) else { continue };
+            let set = screens.entry(screen.clone()).or_default();
+            for (within, value) in entry {
+                let key = format!("{key}.{within}");
+                match within.as_str() {
+                    "picture" => set.picture = self.picture(&key, value).or(set.picture.take()),
+                    "fit" => set.fit = self.word(&key, value, &Fit::WORDS).or(set.fit),
+                    _ => self.complain(&key, "is not a setting the desktop knows"),
+                }
+            }
+        }
+    }
+}
+
+impl Desktop {
+    /// Lays the settings of `text`, the JSON of the file `file`, over
+    /// these: `whose` says if it is the system's file or the person's.
+    /// Returns what is wrong in the text, a line for each thing; a key
+    /// that is wrong stays as it was, and so does one that is fixed.
+    pub fn lay(&mut self, file: &str, text: &str, whose: Whose) -> Vec<String> {
+        let root = match object_of(file, text) {
+            Ok(root) => root,
+            Err(why) => return vec![why],
+        };
+        let mut reading = Reading::new(file);
+        for (key, value) in &root {
+            if key == "fixed" {
+                self.lay_fixed(&mut reading, value, whose);
+                continue;
+            }
+            // A group's keys are in it; a key by itself is at the root.
+            if is_key(key) {
+                self.lay_key(&mut reading, key, value, whose);
+                continue;
+            }
+            let Some(group) = reading.object(key, value) else { continue };
+            for (within, value) in group {
+                self.lay_key(&mut reading, &format!("{key}.{within}"), value, whose);
+            }
+        }
+        reading.into_wrong()
+    }
+
+    /// Lays `value` over the key `key`.
+    fn lay_key(&mut self, reading: &mut Reading<'_>, key: &str, value: &Value, whose: Whose) {
+        let Some((_, lay)) = KEYS.iter().find(|(name, _)| *name == key) else {
+            reading.complain(key, "is not a setting the desktop knows");
+            return;
+        };
+        if whose == Whose::Person && self.is_fixed(key) {
+            reading.complain(key, format_args!("is fixed in {SYSTEM}, and stays as it is there"));
+            return;
+        }
+        lay(self, reading, key, value);
+    }
+
+    /// Lays `value`, a file's list of the keys that are fixed.
+    fn lay_fixed(&mut self, reading: &mut Reading<'_>, value: &Value, whose: Whose) {
+        if whose == Whose::Person {
+            reading.complain("fixed", format_args!("counts in {SYSTEM} alone"));
+            return;
+        }
+        let Some(list) = value.as_array() else {
+            reading.complain("fixed", format_args!("is {value}, not a list of keys"));
+            return;
+        };
+        for entry in list {
+            match entry.as_str().filter(|key| is_key(key)) {
+                Some(key) => {
+                    self.fixed.insert(key.to_owned());
+                }
+                None => reading.complain(
+                    "fixed",
+                    format_args!("has {entry}, not a key such as \"wallpaper.picture\""),
+                ),
+            }
+        }
+    }
+
+    /// Whether the system's file fixes the key `key`, such as
+    /// `wallpaper.picture`: the person's file does not change it, so a
+    /// program offers no change of it.
+    pub fn is_fixed(&self, key: &str) -> bool {
+        self.fixed.contains(key)
+    }
+
+    /// The settings of the system's file `system` with the person's
+    /// `personal` laid over them, and what is wrong in the two. A file
+    /// that is not there is not wrong.
+    pub fn read(system: &Path, personal: Option<&Path>) -> (Desktop, Vec<String>) {
+        let mut desktop = Desktop::default();
+        let mut wrong = Vec::new();
+        let files = [(Some(system), Whose::System), (personal, Whose::Person)];
+        for (file, whose) in files {
+            let Some(file) = file else { continue };
+            let name = file.display().to_string();
+            match read(file) {
+                Ok(None) => {}
+                Ok(Some(text)) => wrong.extend(desktop.lay(&name, &text, whose)),
+                Err(error) => wrong.push(format!("{name}: {error}")),
+            }
+        }
+        (desktop, wrong)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::*;
+
+    /// The settings of the system's file with `system` and the person's
+    /// with `person`, and what is wrong in them.
+    fn laid(system: &str, person: &str) -> (Desktop, Vec<String>) {
+        let mut desktop = Desktop::default();
+        let mut wrong = desktop.lay("system", system, Whose::System);
+        wrong.extend(desktop.lay("person", person, Whose::Person));
+        (desktop, wrong)
+    }
+
+    #[test]
+    fn with_no_key_the_settings_are_as_built() {
+        let (desktop, wrong) = laid("{}", "{}");
+        assert_eq!((&desktop, wrong), (&Desktop::default(), vec![]));
+        assert_eq!(desktop.wallpaper.picture, Picture::Named("twilight".into()));
+        let menu = &desktop.super_menu;
+        assert!(menu.show_pinned && menu.show_recent && menu.show_all);
+        assert_eq!(menu.power_button, PowerButton::ShutDown);
+        assert!(desktop.wallpaper.match_theme && !desktop.wallpaper.span);
+        assert_eq!((desktop.wallpaper.fit, desktop.main_screen), (Fit::Fill, None));
+    }
+
+    #[test]
+    fn the_persons_file_is_laid_over_the_systems_key_by_key() {
+        let (desktop, wrong) = laid(
+            r#"{"taskbar": {"pinned": ["terminal", "org.dukovo.suits/main"]},
+                "main_screen": "virtio0/1",
+                "super_menu": {"pinned": [], "show_recent": false, "power_button": "sleep"},
+                "wallpaper": {"picture": "dawn", "fit": "fit", "span": true,
+                    "screens": {"DEL U2720Q": {"picture": "dusk", "fit": "tile"}}}}"#,
+            r#"{"super_menu": {"show_recent": true, "show_all": false},
+                "wallpaper": {"picture": "/users/ada/Pictures/sea.jpg", "match_theme": false,
+                    "screens": {"DEL U2720Q": {"fit": "center"}, "virtio0/0": {"picture": "fog"}}},
+                "main_screen": "DEL U2720Q"}"#,
+        );
+        assert_eq!(wrong, [""; 0]);
+        assert_eq!(desktop.taskbar.pinned, ["terminal", "org.dukovo.suits/main"]);
+        assert_eq!(desktop.main_screen.as_deref(), Some("DEL U2720Q"));
+        let menu = SuperMenu {
+            pinned: vec![],
+            show_pinned: true,
+            show_recent: true,
+            show_all: false,
+            power_button: PowerButton::Sleep,
+        };
+        assert_eq!(desktop.super_menu, menu);
+        let wallpaper = &desktop.wallpaper;
+        assert_eq!(wallpaper.picture, Picture::File("/users/ada/Pictures/sea.jpg".into()));
+        assert_eq!((wallpaper.fit, wallpaper.span, wallpaper.match_theme), (Fit::Fit, true, false));
+        let of = |screen: &str| wallpaper.screens[screen].clone();
+        let named = |name: &str| Some(Picture::Named(name.into()));
+        assert_eq!(
+            of("DEL U2720Q"),
+            ScreenWallpaper { picture: named("dusk"), fit: Some(Fit::Center) }
+        );
+        assert_eq!(of("virtio0/0"), ScreenWallpaper { picture: named("fog"), fit: None });
+    }
+
+    #[test]
+    fn a_mistake_is_said_and_costs_its_own_key_alone() {
+        let (desktop, wrong) = laid(
+            r#"{"main_screen": "virtio0/0", "wallpaper": {"fit": "fit"}}"#,
+            r#"{"main_screen": 1, "taskbar": {"pinned": ["a/b/c", "terminal", 3, "terminal"]},
+                "super_menu": {"pinned": "terminal", "show_all": "no", "power_button": "explode"},
+                "wallpaper": {"picture": "../sea.jpg", "fit": "zoom", "span": true,
+                    "screens": {"": {}, "a": 3, "b": {"fit": "no", "glow": 1}}},
+                "clock": 3}"#,
+        );
+        assert_eq!(
+            wrong,
+            [
+                "person: `clock` is not an object",
+                "person: `main_screen` is 1, not a screen such as \"DEL U2720Q\" or \"virtio0/0\"",
+                "person: `super_menu.pinned` is \"terminal\", not a list of launchers",
+                "person: `super_menu.power_button` is \"explode\", not \"shut-down\", \"restart\", \
+                 \"sleep\", \"sign-out\" or \"lock\"",
+                "person: `super_menu.show_all` is \"no\", not true or false",
+                "person: `taskbar.pinned` has \"a/b/c\", not a launcher such as \
+                 \"org.dukovo.mosaic/main\" or \"terminal\"",
+                "person: `taskbar.pinned` has 3, not a launcher such as \
+                 \"org.dukovo.mosaic/main\" or \"terminal\"",
+                "person: `wallpaper.fit` is \"zoom\", not \"fill\", \"fit\", \"stretch\", \
+                 \"center\" or \"tile\"",
+                "person: `wallpaper.picture` is \"../sea.jpg\", not a picture's name such as \
+                 \"twilight\" or a file's whole path",
+                "person: `wallpaper.screens` has an entry whose key cannot be a screen's",
+                "person: `wallpaper.screens.a` is not an object",
+                "person: `wallpaper.screens.b.fit` is \"no\", not \"fill\", \"fit\", \"stretch\", \
+                 \"center\" or \"tile\"",
+                "person: `wallpaper.screens.b.glow` is not a setting the desktop knows",
+            ]
+        );
+        assert_eq!(desktop.main_screen.as_deref(), Some("virtio0/0"));
+        assert_eq!(desktop.taskbar.pinned, ["terminal"]);
+        assert_eq!((desktop.wallpaper.fit, desktop.wallpaper.span), (Fit::Fit, true));
+        assert_eq!(desktop.super_menu, Desktop::default().super_menu);
+    }
+
+    #[test]
+    fn a_key_the_system_fixes_is_not_the_persons_to_change() {
+        let (desktop, wrong) = laid(
+            r#"{"fixed": ["wallpaper.picture", "main_screen", "wallpaper", 7],
+                "wallpaper": {"picture": "company"}}"#,
+            r#"{"wallpaper": {"picture": "fog", "span": true}, "main_screen": "a",
+                "fixed": ["taskbar.pinned"]}"#,
+        );
+        assert_eq!(
+            wrong,
+            [
+                "system: `fixed` has \"wallpaper\", not a key such as \"wallpaper.picture\"",
+                "system: `fixed` has 7, not a key such as \"wallpaper.picture\"",
+                "person: `fixed` counts in /system/settings/desktop.json alone",
+                "person: `main_screen` is fixed in /system/settings/desktop.json, and stays as it \
+                 is there",
+                "person: `wallpaper.picture` is fixed in /system/settings/desktop.json, and stays \
+                 as it is there",
+            ]
+        );
+        assert_eq!(desktop.wallpaper.picture, Picture::Named("company".into()));
+        assert!(desktop.wallpaper.span, "a key beside it is still the person's");
+        assert_eq!(desktop.main_screen, None);
+        assert!(desktop.is_fixed("wallpaper.picture") && !desktop.is_fixed("taskbar.pinned"));
+    }
+
+    #[test]
+    fn lists_and_texts_have_a_most() {
+        let ids: Vec<String> = (0..=PINS_MOST).map(|at| format!("a/{at}")).collect();
+        let text = serde_json::json!({ "taskbar": { "pinned": ids },
+            "main_screen": "x".repeat(SCREEN_MOST + 1),
+            "wallpaper": { "picture": format!("/{}", "x".repeat(PATH_MOST)) } });
+        let (desktop, wrong) = laid("{}", &text.to_string());
+        assert_eq!(desktop.taskbar.pinned.len(), PINS_MOST);
+        assert_eq!(wrong.len(), 3);
+        assert_eq!(
+            wrong[1],
+            format!("person: `taskbar.pinned` has more than {PINS_MOST} launchers")
+        );
+        let screens = (0..=SCREENS_MOST).map(|at| (format!("s{at:03}"), serde_json::json!({})));
+        let screens = serde_json::Map::from_iter(screens);
+        let text = serde_json::json!({ "wallpaper": { "screens": screens } }).to_string();
+        let (desktop, wrong) = laid("{}", &text);
+        assert_eq!((desktop.wallpaper.screens.len(), wrong.len()), (SCREENS_MOST, 1));
+        for wrong in ["", "a b", "a/", "/b", "a/b/c", "a\nb", &"a".repeat(LAUNCHER_MOST + 1)] {
+            assert!(!names_a_launcher(wrong), "{wrong:?}");
+        }
+    }
+
+    #[test]
+    fn both_files_are_read_and_one_that_cannot_be_is_named() {
+        let folder = std::env::temp_dir().join(format!("desktop-json-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir(&folder).unwrap();
+        let (system, person) = (folder.join("system.json"), folder.join("person.json"));
+        assert_eq!(Desktop::read(&system, Some(&person)), (Desktop::default(), vec![]));
+        fs::write(&system, r#"{"wallpaper": {"fit": "tile"}, "fixed": ["wallpaper.fit"]}"#)
+            .unwrap();
+        fs::write(&person, r#"{"super_menu": {"show_all": false}}"#).unwrap();
+        let (desktop, wrong) = Desktop::read(&system, Some(&person));
+        assert_eq!(wrong, [""; 0]);
+        assert_eq!((desktop.wallpaper.fit, desktop.super_menu.show_all), (Fit::Tile, false));
+        assert!(Desktop::read(&system, None).0.super_menu.show_all);
+        fs::write(&person, "[]").unwrap();
+        let (_, wrong) = Desktop::read(&system, Some(&person));
+        assert_eq!(wrong, [format!("{}: not a JSON object", person.display())]);
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_key_no_version_here_knows_stays_when_another_is_changed() {
+        let before = r#"{"taskbar": {"edge": "top"}, "wallpaper": {"fit": "fit"}}"#;
+        let fit = Value::from("tile");
+        let after = crate::with(Some(before), &["wallpaper"], "fit", &fit).unwrap();
+        assert_eq!(after.trim_end(), before.replace("\"fit\"}", "\"tile\"}"));
+        let (desktop, wrong) = laid("{}", &after);
+        assert_eq!(wrong, ["person: `taskbar.edge` is not a setting the desktop knows"]);
+        assert_eq!(desktop.wallpaper.fit, Fit::Tile);
+    }
+}

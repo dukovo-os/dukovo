@@ -130,6 +130,10 @@ windowd offers these Wayland globals:
 :  The cards that ask the person for an AI client, and the marks that
    show where one acts, offered to the *actionsd* windowd started and
    to nothing else (*CARDS*, *AI CLIENTS*).
+|  *dukovo_shell_manager_v1*
+:  The desktop's panels, the pictures behind the windows, the list of the
+   windows and the desktop's own keys, offered to the *desktopd* windowd
+   started and to nothing else (*THE DESKTOP'S SHELL*).
 
 A window shows when its program has drawn it for the first time, at
 the size the program drew, in a frame windowd draws around it
@@ -516,8 +520,9 @@ when the pointer leaves the button, with a press or a key, and when
 the window moves; after a key none comes until the pointer has left
 the button and come back.
 
-The look is read when windowd starts and again with the settings at
-SIGUSR1. Everything that shows is then drawn anew, and each program
+The look is read when windowd starts and again when the settings files
+change or at SIGUSR1; a change of a theme's own file is read at SIGUSR1.
+Everything that shows is then drawn anew, and each program
 that draws in its title bar is told the bar's new tone (*TITLE BARS*).
 Where the new look's frame is of other sizes, a taller bar or a wider
 edge, every window's frame is laid out again with its corner where it
@@ -534,7 +539,8 @@ order, unless the person's settings say otherwise: a screen's mode, its
 scale, its turn, whether it is used, and where the screens of a set lie
 (*windowd.json*(5), ADR 0725). When a monitor is plugged in or pulled
 out, or the settings are read again, the screens are laid out anew.
-Where no window is, the desktop is one dark color.
+Where no window is, the desktop is the picture *desktopd* gave, or one
+dark color.
 
 A screen's area of the desktop is its mode's size, turned, divided by
 its scale. A program is told the scale of the screen its surface is
@@ -819,6 +825,85 @@ scroll it. *Open the actions log* shows what clients did: windowd asks
 *sessiond*(8), which has *authd*(8) start *terminal*(1) as the person,
 as for Ctrl+Alt+T, with *actions log --wait* in the shell's place
 (*actions*(1)). The row is there while actionsd runs.
+
+# THE DESKTOP'S SHELL
+
+The taskbar, the Super menu and the wallpaper are drawn by *desktopd*, a
+program of the session (*desktopd*(8), ADRs 1200 to 1202). In a screen session (*A SCREEN
+SESSION*) windowd starts _/system/commands/desktopd_ as soon as it runs,
+unless *session.shell* is *false* (*windowd.json*(5)); a change of the
+setting ends it or starts it at once. A desktop that *desktop*(1) started
+has none.
+
+desktopd is started with one argument, the number of the descriptor of its
+connection to the desktop, on which alone *dukovo_shell_manager_v1* is
+offered, and with the person's languages in *LANGUAGE*. When the desktop
+ends, or the setting has it end, windowd ends its own connection to it, and
+kills one that has not ended a second later.
+
+*When it ends* by itself, windowd says so in the system's log (*log
+desktop windowd*) and starts it again, at most 3 times a minute. When the
+third ends too, a notice says *The desktop stopped. Ctrl+Alt+T opens a
+terminal; signing out starts it again.*, and windowd tries once a minute
+until one has run for a minute. From the second end within a minute on,
+desktopd is started with a second argument, *plain*, and does without what
+may have ended it.
+
+*When it hangs.* windowd asks desktopd whether it runs with each key and
+press that goes to it, and once a minute while something else wakes
+windowd. One that has not answered within a second is as gone until it
+answers: Super shows windowd's own list of windows, and the desktop's other
+keys (*desktop*(1), *KEYS*) go to the program that has the keyboard. The
+Super that waited for the answer shows the list then. One that has not
+answered within 5 seconds is killed and started again.
+
+*The panels.* The taskbar, the Super menu and the desktop's other panels
+are surfaces of desktopd's (ADR 1202). From the front, a screen shows windowd's own cards,
+prompts and notifications; the panels of the layer *top*; a window that
+fills the screen; those of the layer *panel*; the windows; those of the
+layer *background*; and the picture. There are at most 64 panels.
+
+A panel may reserve rows or columns at an edge of its screen, at most a
+third of the screen in each direction. What is left is the work area:
+maximized and snapped windows fill it or their part of it, a new window
+is in its middle, and dialogs, popups, the window menu, the list of
+windows and the notifications keep to it. When it changes, a window
+moves only if it fills a part of the screen or its title bar would be
+out of reach. A window that fills the screen has all of it.
+
+A panel that can have the keyboard has it from a press on it, or when
+desktopd asks for something the person did within the last second. The
+window the person works in stays that, and has the keyboard again when
+the panel goes. Keys typed after desktopd asked and before the panel
+shows are held for it, for 250 milliseconds and 64 presses and releases
+at the most.
+
+A picture is read from a memory file desktopd sealed, in the pixels of
+its screen, and shows over the one before within a second at the most, or
+at once where the person wants no motion. When desktopd ends, the
+picture stays, and so does the work area until the next one has a panel
+on the screen; where *session.shell* becomes *false*, the windows have the
+whole screen again at once. The pictures of a screen that is pulled out are kept for a
+minute.
+
+*What desktopd is told of the windows*: of each that is no dialog and no
+utility window its title and its application ID, both without control
+characters and cut to 1024 and 256 bytes, how and where it is, and which
+launcher it belongs to (*launchers*(5)). That comes from who started the
+program, and never from what the program says of itself: a bundle's app
+belongs to its own bundle, whose launcher the application ID chooses where
+there are several, and a program of the system to the launcher it was
+started for. Every other window, and one that runs as the administrator, is
+a program's, whose application ID proves nothing. windowd
+follows the launchers of the person's bundles as *bundled*(8) lists them.
+
+*What desktopd asks for* is held to the person. Raising a window, closing
+one and closing all of an app's each need the serial of a key or button
+event that desktopd was sent within the last second, and a serial serves
+once. A start of an app without one is done, and the app's first window
+opens behind the others; with one it opens in front, unless the person
+pressed something in another program since. No app is started while the
+session is locked or not in front.
 
 # THE PERSON'S TYPING
 
@@ -1115,6 +1200,9 @@ consoled tells windowd, which gives each key to the window with the
 keyboard as if the keyboard had typed it; a character that no key of
 the layout types is dropped.
 
+A panel of the desktop's (*THE DESKTOP'S SHELL*) is a window to the
+reader, by the name *desktopd* gave it.
+
 windowd's own lists, the window menu and the notifications are read
 as a window's, and what it does to the window with the keyboard is
 said in a word. A card (*CARDS*) is said as it appears, who asks first,
@@ -1219,7 +1307,9 @@ buttons, turn the wheels, scroll as two fingers on a touchpad do, and
 hear which windows are mapped and which has the keyboard. The input goes through the calls a keyboard's and a
 mouse's do, so the desktop's chords and its rules for the pointer apply
 to it. The protocol's file is _dukovo-test-input-v1.xml_ of the window
-protocols; _dukui-driver_, a program a test carries, speaks it.
+protocols; _dukui-driver_, a program a test carries, speaks it. With
+*WINDOWD_TEST_DESKTOPD* in its environment such a windowd starts
+*desktopd*(8) in a desktop at a console as well.
 
 Version 2 adds the window's accessibility tree. The request *tree* names
 a window by the number the test input gave it, and windowd answers with
@@ -1326,7 +1416,9 @@ absolute path of the socket, and programs of the session find the desktop
 there.
 
 This window server has no loan from *consoled*(8): *sessiond* lends it the
-screens, and it says *up* on the link, not on a pipe. It speaks to
+screens, and it says *up* on the link, not on a pipe: once the desktop's
+shell is there, or after 1.5 seconds without it (*THE DESKTOP'S SHELL*), so
+that the sign-in's picture stays until there is a desktop to show. It speaks to
 *sessiond* in lines on the link:
 
 - It gives the front back when *sessiond* asks, and says what the person
@@ -1522,7 +1614,8 @@ or to the window server itself:
 
 *SIGUSR1*
 	windowd reads its settings again (*windowd.json*(5)), and the theme
-	they name (*LOOKS*).
+	they name (*LOOKS*). It does so by itself when a settings file
+	changes, so the signal is for a theme or a set of pointers that did.
 
 *SIGUSR2*
 	The window server ends so that another is started in its place
@@ -1546,6 +1639,13 @@ _/system/live/authd/screens/_*N*_/actions-0_
 _/system/commands/actionsd_
 	The service of the person's AI clients, which windowd starts (*AI
 	CLIENTS*).
+
+_/system/commands/desktopd_
+	The desktop's shell, which windowd starts (*THE DESKTOP'S SHELL*).
+
+_/system/resources/launchers/_
+	The system's own launchers (*launchers*(5)), by which windowd knows
+	what desktopd may have started.
 
 _$XDG_RUNTIME_DIR/wayland-N_
 	The socket programs connect to, in a folder that is the person's
@@ -1604,7 +1704,8 @@ _/system/resources/xkb_
 # SEE ALSO
 
 *desktop*(1), *windowd.json*(5), *windowd-theme*(5), *windowd-pointers*(5),
-*bundle*(1), *elevate*(8), *desktop-reader*(8), *dukovo-accessibility*(7),
+*bundle*(1), *elevate*(8), *desktopd*(8), *desktop.json*(5),
+*launchers*(5), *desktop-reader*(8), *dukovo-accessibility*(7),
 *dukovo-look*(7), *dukovo-frame-clock*(7), *dukovo-global-shortcuts*(7),
 *consoled*(8), *authd*(8), *inputd*(8),
 *notifyd*(8), *keymap*(1), *reader*(1),

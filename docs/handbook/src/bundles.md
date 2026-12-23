@@ -451,6 +451,11 @@ check`, `bundle sign` and `bundle pack` check, sign and pack it into its
 `.dkv` file; bundle(1) has the steps, and manifest.json(5) the
 manifest.
 
+A bundle's manifest names how its apps show on the desktop in
+`entries.launchers`: a name, an icon, words to find it by and tasks. A
+bundle that shows windows and names none still has one, made from its
+first program. launchers(5) has the keys.
+
 A bundle no catalog lists can still update by itself: name a feed in
 its manifest's `update`, with the key it is rooted in, and sign the feed
 with `bundle feed FOLDER FILE.dkv` each time you publish, and at least

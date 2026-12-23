@@ -13,6 +13,7 @@
 //! The roles windowd would refuse with a protocol error are refused here
 //! as an error, so a test finds the app's mistake.
 
+use super::panels::area_of;
 use super::{Headless, refused};
 use crate::{Area, Event, Placement, PlatformError, Role, WindowId, WindowState};
 
@@ -34,7 +35,8 @@ impl Headless {
         self.moves_popups = moves;
     }
 
-    /// Where the popup `window` is against its parent, once placed.
+    /// Where the popup `window` is against its parent, or the panel among
+    /// the screens, once placed.
     pub fn place(&self, window: WindowId) -> Option<Area> {
         self.windows.get(&window)?.place
     }
@@ -65,12 +67,15 @@ impl Headless {
     pub(super) fn check_role(&self, role: Role) -> Result<(), PlatformError> {
         let (parent, dialog, grab) = match role {
             Role::Toplevel => return Ok(()),
+            Role::Panel(panel) => return self.check_panel(&panel),
             Role::Popup { parent, grab, .. } => (parent, false, grab),
             Role::Dialog { parent, .. } => (parent, true, false),
         };
         let parent = self.windows.get(&parent).ok_or(PlatformError::NoWindow(parent))?;
         match parent.role {
-            Role::Popup { .. } if dialog => Err(refused("a dialog's parent is a popup")),
+            Role::Popup { .. } | Role::Panel(_) if dialog => {
+                Err(refused("a dialog's parent is no window of its own"))
+            }
             Role::Popup { grab: false, .. } if grab => {
                 Err(refused("a popup that grabs is placed against one that does not"))
             }
@@ -81,11 +86,11 @@ impl Headless {
     /// Places the popup `window` as `placement` says, and tells the app
     /// where it went and, when its size changed, the size.
     pub(super) fn place_popup(&mut self, window: WindowId, placement: &Placement) {
-        let origin = self.origin(window);
+        let (origin, on) = self.origin(window);
         let screen = Area {
-            x: clamped(i64::from(self.screen_area.x) - origin.0),
-            y: clamped(i64::from(self.screen_area.y) - origin.1),
-            ..self.screen_area
+            x: clamped(i64::from(on.x) - origin.0),
+            y: clamped(i64::from(on.y) - origin.1),
+            ..on
         };
         let rect = placement.place(screen);
         let Some(screenless) = self.windows.get_mut(&window) else { return };
@@ -103,24 +108,30 @@ impl Headless {
         }
     }
 
-    /// Where the corner of the parent of `window` is on the screen, in
-    /// points: a toplevel's is the screen's origin, a popup's parent's
-    /// is its own parent's and its place added.
-    fn origin(&self, window: WindowId) -> (i64, i64) {
+    /// Where the corner of the parent of `window` is, in points, and the
+    /// area of the screen it is on: a toplevel's is the screen's origin, a
+    /// panel's is its place, and a popup's is its own parent's and its place
+    /// added.
+    fn origin(&self, window: WindowId) -> ((i64, i64), Area) {
         let mut origin = (0, 0);
         let mut at = self.windows.get(&window);
-        // A chain of popups ends at a toplevel, and is no longer than the
-        // windows there are.
+        // A chain of popups ends at a toplevel or a panel, and is no longer
+        // than the windows there are.
         for _ in 0..self.windows.len() {
-            let Some(Role::Popup { parent, .. }) = at.map(|screenless| screenless.role) else {
-                break;
+            let parent = match at.map(|screenless| screenless.role) {
+                Some(Role::Popup { parent, .. }) => parent,
+                Some(Role::Panel(panel)) => {
+                    let on = self.screen_of(panel.screen).map(area_of);
+                    return (origin, on.unwrap_or(self.screen_area));
+                }
+                _ => break,
             };
             at = self.windows.get(&parent);
             if let Some(place) = at.and_then(|parent| parent.place) {
                 origin = (origin.0 + i64::from(place.x), origin.1 + i64::from(place.y));
             }
         }
-        origin
+        (origin, self.screen_area)
     }
 }
 

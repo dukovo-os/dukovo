@@ -61,14 +61,14 @@ const APP_ID: &str = "org.example.notes";
 type Job = Box<dyn FnOnce(&mut Pump) + Send>;
 
 /// An app: a thread with a platform on its end of a connection.
-struct App {
+pub(super) struct App {
     jobs: Sender<Job>,
 }
 
 /// What an app's thread has: its platform, the loop it waits in, and
 /// the events it was told that no job has asked for yet.
-struct Pump {
-    platform: Wayland,
+pub(super) struct Pump {
+    pub(super) platform: Wayland,
     waits: EventLoop,
     told: VecDeque<Event>,
 }
@@ -85,7 +85,7 @@ impl Pump {
 
     /// Everything the app was told up to the first event `last` takes,
     /// which ends it.
-    fn until(&mut self, mut last: impl FnMut(&Event) -> bool) -> Vec<Event> {
+    pub(super) fn until(&mut self, mut last: impl FnMut(&Event) -> bool) -> Vec<Event> {
         let give_up = Instant::now() + PATIENCE;
         let mut looked_at = 0;
         loop {
@@ -106,7 +106,7 @@ impl Pump {
 
     /// Sends what the app asked, and keeps what the desktop answered at
     /// once.
-    fn send(&mut self) {
+    pub(super) fn send(&mut self) {
         self.turn(Duration::ZERO);
     }
 
@@ -128,7 +128,13 @@ impl Pump {
     /// Hands over frame `number` of `size` with the pattern of `seed`,
     /// and waits for the window's first of what the desktop tells of
     /// frames that showed.
-    fn show(&mut self, window: WindowId, size: Size, seed: u32, number: u64) -> Vec<Event> {
+    pub(super) fn show(
+        &mut self,
+        window: WindowId,
+        size: Size,
+        seed: u32,
+        number: u64,
+    ) -> Vec<Event> {
         let pixels = pattern_of(size, seed);
         assert!(self.platform.present(window, &whole(number, size, &pixels)).unwrap());
         self.until(|event| matches!(event, Event::Presented { frame, .. } if *frame == number))
@@ -164,11 +170,11 @@ fn start(world: &mut World) -> App {
 fn start_as(world: &mut World, kind: Kind) -> App {
     let (ours, theirs) = UnixStream::pair().unwrap();
     world.desktop.take_in(ours, Who { user: PERSON, process: 0, kind }).unwrap();
-    on_a_thread(theirs)
+    on(theirs)
 }
 
-/// An app on the connection whose other end is `theirs`.
-fn on_a_thread(theirs: UnixStream) -> App {
+/// An app at the other end of the connection `theirs`.
+pub(super) fn on(theirs: UnixStream) -> App {
     let (jobs, todo) = mpsc::channel::<Job>();
     std::thread::spawn(move || {
         let platform = Wayland::from_socket(theirs).expect("the app could not start");
@@ -182,7 +188,7 @@ fn on_a_thread(theirs: UnixStream) -> App {
 }
 
 /// Has `app` do `job`, and runs the desktop until it has.
-fn ask<T: Send + 'static>(
+pub(super) fn ask<T: Send + 'static>(
     world: &mut World,
     app: &App,
     job: impl FnOnce(&mut Pump) -> T + Send + 'static,
@@ -770,7 +776,7 @@ fn a_magnifier_that_follows_the_text_cursor_goes_where_the_app_said_it_is() {
 }
 
 /// Whether `event` is a press of the pointer's button on `window`.
-fn pressed_on(event: &Event, window: WindowId) -> bool {
+pub(super) fn pressed_on(event: &Event, window: WindowId) -> bool {
     matches!(event, Event::Pointer(pointer)
         if pointer.window == window
             && matches!(pointer.kind, PointerKind::Button { pressed: true, .. }))
@@ -1159,7 +1165,7 @@ fn a_relay_between_an_app_and_the_desktop_reads_its_input_and_its_frames() {
     let (ours, _) = listener.accept().unwrap();
     let mut world = World::one_screen();
     world.desktop.take_in(ours, Who { user: PERSON, process: 0, kind: Kind::Own }).unwrap();
-    let app = on_a_thread(theirs);
+    let app = on(theirs);
     let window = ask(&mut world, &app, |pump| {
         let (window, _) = pump.open("Notes");
         // The focus is told before the frame shows, or after.

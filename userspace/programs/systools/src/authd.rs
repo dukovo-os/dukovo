@@ -1046,8 +1046,12 @@ impl Authd {
                 Request::ScreenTerminal { number, log } => {
                     (self.screen_terminal(&files, *number, *log, peer), now)
                 }
-                Request::ScreenApp { number, id, opens } => {
-                    (self.screen_app(&files, *number, id, *opens, peer), now)
+                Request::ScreenApp { number, id, opens, launched } => {
+                    (self.screen_app(&files, *number, id, *opens, launched.as_ref(), peer), now)
+                }
+                Request::ScreenProgram { number, name, task, administrator } => {
+                    let launcher = (&**name, task.as_deref());
+                    (self.screen_program(&files, *number, launcher, *administrator, peer), now)
                 }
                 Request::ScreenAiService { number } => {
                     (self.screen_ai_service(i, &files, *number, peer), now)

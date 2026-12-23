@@ -34,7 +34,8 @@
 //! Popups are placed by windowd's rule against a screen a test sets
 //! ([`Headless::set_screen`]), with the app's windows at its corner; a
 //! press in another program, which dismisses every popup that grabs, is
-//! [`Headless::press_elsewhere`] (`popups`).
+//! [`Headless::press_elsewhere`] (`popups`). The desktop's own platform,
+//! with its panels, is [`Headless::desktop`] (`panels`).
 
 use std::collections::{BTreeMap, VecDeque};
 use std::io;
@@ -51,6 +52,7 @@ use crate::access::{Listener, WHOLE_MOST};
 use crate::clipboard::Memory;
 use crate::ledger::{Choice, Ledger, MOST, Shape};
 use crate::present::{Canvas, Commit, Held, LARGEST, PIXEL, Presenter};
+use crate::shell::{PanelPlace, ShellRequest};
 use crate::{
     Area, Claim, Clipboard, CursorShape, DropEffect, Event, Frame, Hints, Interest, Limits,
     Placement, Platform, PlatformError, Rect, Role, Shortcut, Size, Spots, TextInputEvent,
@@ -58,6 +60,7 @@ use crate::{
 };
 
 mod drag;
+mod panels;
 mod popups;
 
 /// A frame the platform was handed, as the screen would have it.
@@ -91,12 +94,14 @@ struct Screenless {
     /// The window's tree as a reader that listens keeps it.
     tree: Tree,
     role: Role,
-    /// Where a popup is against its parent.
+    /// Where a popup is against its parent, or a panel among the screens.
     place: Option<Area>,
     /// The size it was last configured to, and the one it had before it
     /// filled the screen.
     size: Size,
     before_full: Option<Size>,
+    /// The scale a panel was last told, its screen's.
+    scale: f64,
     limits: Limits,
     above: bool,
     hints: Hints,
@@ -274,6 +279,8 @@ pub struct Headless {
     /// The addresses the app handed to the system to open.
     links_opened: Vec<String>,
     server: Server,
+    /// The desktop's half, for an app that is the desktop.
+    desk: Option<panels::Desk>,
 }
 
 /// How the window server of a platform with no screen is.
@@ -326,6 +333,7 @@ impl Headless {
             services_wanted: 0,
             links_opened: Vec::new(),
             server: Server::Up,
+            desk: None,
         }
     }
 
@@ -345,6 +353,7 @@ impl Headless {
 
     /// Has the app be told `event`, after what it was told already.
     pub fn push(&mut self, event: Event) {
+        self.note_act(&event);
         self.events.push_back(event);
     }
 
@@ -617,8 +626,8 @@ impl Headless {
     /// The window `window`, which is a toplevel or a dialog.
     fn toplevel_mut(&mut self, window: WindowId) -> Result<&mut Screenless, PlatformError> {
         let screenless = self.window_mut(window)?;
-        if matches!(screenless.role, Role::Popup { .. }) {
-            return Err(PlatformError::Lacks("this of a popup"));
+        if matches!(screenless.role, Role::Popup { .. } | Role::Panel(_)) {
+            return Err(PlatformError::Lacks("this of what is no window of its own"));
         }
         Ok(screenless)
     }
@@ -735,6 +744,7 @@ impl Platform for Headless {
             place: None,
             size: options.size,
             before_full: None,
+            scale: self.scale,
             limits: options.limits,
             above: options.above,
             hints: options.hints,
@@ -747,6 +757,13 @@ impl Platform for Headless {
         }
         if let Some(claim) = &options.claim {
             self.claims.insert(window, claim.clone());
+        }
+        if let Role::Panel(panel) = options.role {
+            self.lay(window, &panel);
+            if options.claim == Some(Claim::Person) && self.takes_keyboard(window) {
+                self.activate(window, Claim::Person)?;
+            }
+            return Ok(window);
         }
         self.configure(window, options.size);
         Ok(window)
@@ -777,7 +794,11 @@ impl Platform for Headless {
     }
 
     fn resize(&mut self, window: WindowId, size: Size) -> Result<(), PlatformError> {
-        let limits = self.window_mut(window)?.limits;
+        let screenless = self.window_mut(window)?;
+        if matches!(screenless.role, Role::Panel(_)) {
+            return Err(PlatformError::Lacks("a size for a window but its place's"));
+        }
+        let limits = screenless.limits;
         self.configure(window, limits.fit(size));
         Ok(())
     }
@@ -939,7 +960,10 @@ impl Platform for Headless {
     }
 
     fn activate(&mut self, window: WindowId, claim: Claim) -> Result<(), PlatformError> {
-        self.toplevel_mut(window)?;
+        self.window_mut(window)?;
+        if !self.takes_keyboard(window) {
+            return Err(PlatformError::Lacks("the keyboard for this window"));
+        }
         let unasked = claim == Claim::Nobody;
         self.claims.insert(window, claim);
         if unasked {
@@ -950,6 +974,22 @@ impl Platform for Headless {
         }
         self.push(Event::Focus { window, focused: true });
         Ok(())
+    }
+
+    fn is_desktop(&self) -> bool {
+        self.desk.is_some()
+    }
+
+    fn ask_shell(&mut self, request: &ShellRequest, by_person: bool) -> Result<(), PlatformError> {
+        self.asked(request, by_person)
+    }
+
+    fn place_panel(&mut self, window: WindowId, place: PanelPlace) -> Result<(), PlatformError> {
+        self.move_panel(window, place)
+    }
+
+    fn leave_keyboard(&mut self, window: WindowId) -> Result<(), PlatformError> {
+        self.take_keyboard_from(window)
     }
 
     fn set_drop(&mut self, effect: Option<DropEffect>) {

@@ -50,7 +50,7 @@
 use std::borrow::Cow;
 use std::time::Duration;
 
-use smithay::backend::renderer::utils::on_commit_buffer_handler;
+use smithay::backend::renderer::utils::{RendererSurfaceStateUserData, on_commit_buffer_handler};
 use smithay::desktop::utils::{send_frames_surface_tree, with_surfaces_surface_tree};
 use smithay::desktop::{
     PopupGrab, PopupKeyboardGrab, PopupKind, PopupManager, PopupPointerGrab, PopupUngrabStrategy,
@@ -68,7 +68,7 @@ use smithay::reexports::wayland_server::backend::GlobalId;
 use smithay::reexports::wayland_server::protocol::wl_buffer::WlBuffer;
 use smithay::reexports::wayland_server::protocol::wl_output::WlOutput;
 use smithay::reexports::wayland_server::protocol::wl_seat::WlSeat;
-use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
+use smithay::reexports::wayland_server::protocol::wl_surface::{self, WlSurface};
 use smithay::reexports::wayland_server::{Client, DisplayHandle, Resource};
 use smithay::utils::{Logical, Point, Rectangle, SERIAL_COUNTER, Serial};
 use smithay::wayland::buffer::BufferHandler;
@@ -119,6 +119,7 @@ use crate::power::{self, Power};
 use crate::reader::{self, Reader};
 use crate::session_protocol::Sessions;
 use crate::settings::TitleBars;
+use crate::shell_protocol::{self, Desktopd};
 use crate::shm::Files;
 use crate::stamps::Stamps;
 use crate::tearing;
@@ -128,10 +129,15 @@ use crate::text_input::TextInput;
 use crate::titlebar::{self, TitleBar, Tone};
 use crate::typed::Typed;
 use crate::windows::resize::answered;
+use crate::windows::zones::Fills;
 use crate::windows::{Desk, Known, Windows, elevated};
 
 /// The version of xdg-shell that has the toplevel's suspended state.
 const SUSPENDED_SINCE: u32 = 6;
+
+/// How many points wide or high a surface can be: more than any screen has
+/// at any zoom, and few enough that places on it are always reckoned right.
+const SURFACE_MOST: i32 = 65_535;
 
 /// What the programs' requests changed since the desktop last looked.
 #[derive(Clone, Copy, Debug, Default)]
@@ -191,6 +197,8 @@ pub struct Shell {
     _global_shortcuts: GlobalId,
     /// Kept for as long as actionsd may have the person asked.
     _consent: GlobalId,
+    /// Kept for as long as desktopd may put its panels on the screens.
+    _shell: GlobalId,
     /// Kept for as long as apps may ask for actionsd.
     _app_actions: GlobalId,
     /// Kept for as long as tests may drive the desktop's input (ADR
@@ -252,6 +260,8 @@ pub struct Shell {
     pub sessions: Sessions,
     /// What actionsd has windowd do for the person's AI clients.
     pub consents: Consents,
+    /// What desktopd, which draws the desktop's panels, has windowd do.
+    pub desktopd: Desktopd,
     /// The cards the person is asked with (ADR 1048).
     pub cards: Cards,
     /// The shortcuts that work from anywhere.
@@ -303,6 +313,7 @@ impl Shell {
             _frame_clocks: frame_clock::offer(display),
             _global_shortcuts: global_shortcuts::offer(display),
             _consent: consent::offer(display),
+            _shell: shell_protocol::offer(display),
             _app_actions: consent::wanted::offer(display),
             #[cfg(feature = "test-input")]
             _test_input: test_input::offer(display),
@@ -320,6 +331,7 @@ impl Shell {
             text_input: TextInput::offer(display),
             sessions: Sessions::new(display),
             consents: Consents::new(display),
+            desktopd: Desktopd::new(display),
             cards: Cards::new(0),
             shortcuts: Shortcuts::new(display, keys::typing(keymap::DEFAULT)),
             typed: Typed::new(display),
@@ -436,6 +448,7 @@ impl Shell {
     /// else hides every window from the person.
     pub fn suspend(&mut self, on: bool) {
         self.suspended = on;
+        self.panels_locked(on);
         for toplevel in self.xdg.toplevel_surfaces() {
             toplevel.with_pending_state(|state| {
                 if on {
@@ -481,6 +494,7 @@ impl Shell {
     /// program is sent, but would still send it a configure for the
     /// change.
     pub fn settle_suspended(&mut self, in_front: bool) {
+        self.panels_in_front(in_front);
         let unseen = self.windows.unseen(in_front);
         for framed in self.windows.by_use() {
             let Some(toplevel) = framed.window.toplevel().filter(|toplevel| toplevel.alive())
@@ -543,9 +557,21 @@ impl Shell {
     /// has a modal dialog attached gives it to the dialog, which comes
     /// forward with it.
     pub fn focus(&mut self, window: Option<&Window>) {
+        self.leave_panels(window.is_some());
+        self.work_in(window);
+    }
+
+    /// Has `window` be the one the person works in, as [`Shell::focus`]
+    /// does, but leaves the keyboard with a panel of the desktop's that
+    /// has it: `window` has it once the panel does no more.
+    fn work_in(&mut self, window: Option<&Window>) {
         let keys = window.map(|window| self.windows.keys_for(window));
         let window = keys.as_ref();
-        self.end_popups(window);
+        let panel = self.panel_with_keys().cloned();
+        match &panel {
+            Some(panel) => self.end_popups_but(Some(panel)),
+            None => self.end_popups(window),
+        }
         if let Some(window) = window {
             self.windows.unminimize(window);
             self.windows.used(window);
@@ -559,7 +585,7 @@ impl Shell {
             }
         }
         let surface = window.and_then(|window| window.wl_surface().map(Cow::into_owned));
-        if let Some(keyboard) = self.seat.get_keyboard() {
+        if let Some(keyboard) = self.seat.get_keyboard().filter(|_| panel.is_none()) {
             keyboard.set_focus(self, surface, SERIAL_COUNTER.next_serial());
         }
         self.active = window.cloned();
@@ -570,11 +596,26 @@ impl Shell {
     /// unless they are of `keep`: the keyboard is to go elsewhere, or a
     /// key of windowd's was pressed.
     pub fn end_popups(&mut self, keep: Option<&Window>) {
+        let keep = keep.and_then(|window| window.wl_surface().map(Cow::into_owned));
+        self.end_popups_but(keep.as_ref());
+    }
+
+    /// As [`Shell::end_popups`], unless they are of `root`, the surface of
+    /// a panel.
+    pub fn end_popups_of(&mut self, root: &WlSurface) {
+        if self.grabbed.as_ref().is_some_and(|(of, _)| of == root) {
+            self.end_popups_but(None);
+        }
+    }
+
+    /// As [`Shell::end_popups`], where `keep` is the surface of a window
+    /// or of a panel.
+    pub fn end_popups_but(&mut self, keep: Option<&WlSurface>) {
         let Some((root, mut grab)) = self.grabbed.take() else { return };
         if grab.has_ended() {
             return;
         }
-        if keep.and_then(WaylandFocus::wl_surface).is_some_and(|its| *its == root) {
+        if keep == Some(&root) {
             self.grabbed = Some((root, grab));
             return;
         }
@@ -592,16 +633,17 @@ impl Shell {
             && (keyboard.has_grab(serial) || before.is_some_and(|before| keyboard.has_grab(before)))
         {
             keyboard.unset_grab(self);
-            keyboard.set_focus(self, Some(root), next);
+            let to = self.after_popups_of(root);
+            keyboard.set_focus(self, to, next);
         }
     }
 
     /// Gives the keyboard to the window in front, if the window that
     /// had it is off the screens.
-    fn pass_on(&mut self) {
+    pub fn pass_on(&mut self) {
         if self.active.as_ref().is_some_and(|had| !self.windows.showing(had)) {
             let next = self.windows.next_for_keys();
-            self.focus(next.as_ref());
+            self.work_in(next.as_ref());
         }
         self.changed.windows = true;
     }
@@ -611,14 +653,14 @@ impl Shell {
     fn keys_to_dialog(&mut self) {
         let Some(active) = self.active.clone() else { return };
         if self.windows.keys_for(&active) != active {
-            self.focus(Some(&active));
+            self.work_in(Some(&active));
         }
     }
 
     /// Where `popup`, which its positioner places as `positioner` has
     /// it, goes: as the positioner asks, flipped, slid or resized as
-    /// it lets, to lie on the screen most of its window is on. The
-    /// place is from its parent's corner, as the program reckons it. A
+    /// it lets, to lie in the work area of the screen most of its window
+    /// is on, or of its panel's. The place is from its parent's corner, as the program reckons it. A
     /// popup of a window that has not shown yet goes as asked.
     fn place_popup(
         &self,
@@ -627,10 +669,18 @@ impl Shell {
     ) -> Rectangle<i32, Logical> {
         let popup = PopupKind::Xdg(popup.clone());
         let held = find_popup_root_surface(&popup).ok().and_then(|root| {
+            if let Some(room) = self.room_of_panel(&root) {
+                return Some(room);
+            }
             let window = self.windows.of_surface(&root)?;
             let screen = self.windows.main_screen(window)?;
-            let area = self.windows.space.output_geometry(screen)?;
-            Some((self.windows.framed(window)?.geometry_at(), area))
+            let on = (screen.name(), self.windows.space.output_geometry(screen)?);
+            let framed = self.windows.framed(window)?;
+            // One of a full-screen window may lie over the panels, as
+            // its window does.
+            let full = framed.fills() == Fills::Screen;
+            let area = if full { on.1 } else { self.windows.work_of(&on) };
+            Some((framed.geometry_at(), area))
         });
         let Some((corner, mut area)) = held else { return positioner.get_geometry() };
         area.loc -= corner + get_popup_toplevel_coords(&popup);
@@ -734,7 +784,13 @@ impl Shell {
         } else if self.windows.showing(&window)
             && self.windows.takes_keys_as_it_shows(&window, self.active.as_ref())
         {
-            self.focus(Some(&window));
+            // A menu of the desktop's that the person types in keeps the
+            // keyboard, and the window has it after.
+            if self.menu_has_keys() {
+                self.work_in(Some(&window));
+            } else {
+                self.focus(Some(&window));
+            }
         }
         self.changed.windows = true;
     }
@@ -762,9 +818,10 @@ impl Shell {
     /// went.
     pub fn refresh(&mut self) {
         self.windows.refresh();
+        self.refresh_panels();
         self.popups.cleanup();
-        if self.grabbed.as_ref().is_some_and(|(_, grab)| grab.has_ended()) {
-            self.grabbed = None;
+        if let Some((root, _)) = self.grabbed.take_if(|(_, grab)| grab.has_ended()) {
+            self.popups_ended(root);
         }
         if self.active.as_ref().is_some_and(|active| self.windows.framed(active).is_none()) {
             self.active = None;
@@ -800,16 +857,18 @@ impl Shell {
     /// Whether a program with a window on `screen` waits to hear that a
     /// frame was shown, or when.
     pub fn owes_frame(&self, screen: &Output) -> bool {
-        self.windows_on(screen).any(|window| {
-            let mut owed = false;
-            window.with_surfaces(|_, states| {
-                let mut attributes = states.cached_state.get::<SurfaceAttributes>();
-                owed |= !attributes.current().frame_callbacks.is_empty();
-                let mut asked = states.cached_state.get::<PresentationFeedbackCachedState>();
-                owed |= !asked.current().callbacks.is_empty();
-            });
-            owed
-        })
+        let panels = self.desktopd.surfaces.owe_frame(screen);
+        panels
+            || self.windows_on(screen).any(|window| {
+                let mut owed = false;
+                window.with_surfaces(|_, states| {
+                    let mut attributes = states.cached_state.get::<SurfaceAttributes>();
+                    owed |= !attributes.current().frame_callbacks.is_empty();
+                    let mut asked = states.cached_state.get::<PresentationFeedbackCachedState>();
+                    owed |= !asked.current().callbacks.is_empty();
+                });
+                owed
+            })
     }
 
     /// Takes what the programs asked to be told of when the frame that
@@ -833,6 +892,7 @@ impl Shell {
         for window in self.windows_on(screen) {
             window.with_surfaces(&mut take);
         }
+        self.desktopd.surfaces.with_surfaces(screen, &mut take);
         if let CursorImageStatus::Surface(surface) = &self.pointer {
             with_surfaces_surface_tree(surface, &mut take);
         }
@@ -846,6 +906,7 @@ impl Shell {
         for window in self.windows_on(screen) {
             window.send_frame(screen, time, None, |_, _| Some(screen.clone()));
         }
+        self.desktopd.surfaces.frame_shown(screen, time);
         if let CursorImageStatus::Surface(surface) = &self.pointer {
             send_frames_surface_tree(surface, screen, time, None, |_, _| Some(screen.clone()));
         }
@@ -860,7 +921,7 @@ fn now_ms() -> u32 {
 
 /// The surface at the top of `surface`'s tree: a window's own, for one
 /// of its subsurfaces.
-fn root_of(surface: &WlSurface) -> WlSurface {
+pub fn root_of(surface: &WlSurface) -> WlSurface {
     let mut root = surface.clone();
     while let Some(parent) = get_parent(&root) {
         root = parent;
@@ -896,6 +957,20 @@ fn edge_of(edges: ResizeEdge) -> Option<Edge> {
     })
 }
 
+/// The first surface of the tree of `surface` that says it is larger than
+/// one can be, if any does.
+fn vast_one_of(surface: &WlSurface) -> Option<WlSurface> {
+    let mut vast = None;
+    with_surfaces_surface_tree(surface, |surface, states| {
+        let state = states.data_map.get::<RendererSurfaceStateUserData>();
+        let size = state.and_then(|state| state.lock().ok()?.surface_size());
+        if size.is_some_and(|size| size.w.max(size.h) > SURFACE_MOST) {
+            vast.get_or_insert_with(|| surface.clone());
+        }
+    });
+    vast
+}
+
 impl CompositorHandler for Shell {
     fn compositor_state(&mut self) -> &mut CompositorState {
         &mut self.compositor
@@ -912,6 +987,11 @@ impl CompositorHandler for Shell {
             // It shows with its parent's next commit.
             return;
         }
+        if let Some(vast) = vast_one_of(surface) {
+            let said = format!("a surface is more than {SURFACE_MOST} points wide or high");
+            vast.post_error(wl_surface::Error::InvalidSize, said);
+            return;
+        }
         self.popups.commit(surface);
         if let Some(PopupKind::Xdg(popup)) = self.popups.find_popup(surface)
             && !popup.is_initial_configure_sent()
@@ -919,7 +999,10 @@ impl CompositorHandler for Shell {
             let positioner = popup.with_pending_state(|state| state.positioner);
             let placed = self.place_popup(&popup, &positioner);
             popup.with_pending_state(|state| state.geometry = placed);
-            self.windows.tell_at(surface, self.pointer_at());
+            match find_popup_root_surface(&PopupKind::Xdg(popup.clone())) {
+                Ok(root) if self.tell_of_panel(surface, &root) => {}
+                _ => self.windows.tell_at(surface, self.pointer_at()),
+            }
             // A popup that was destroyed meanwhile has nobody to
             // configure.
             let _ = popup.send_configure();
@@ -936,6 +1019,7 @@ impl CompositorHandler for Shell {
             self.windows.committed(&window);
         }
         self.show(surface);
+        self.panel_committed(surface);
         if let Some((window, applied)) = applied {
             if applied.aspect {
                 self.windows.reshape(&window);
@@ -987,14 +1071,8 @@ impl XdgShellHandler for Shell {
             self.active = None;
             let to = parent.filter(|parent| self.windows.showing(parent));
             let to = to.or_else(|| self.windows.next_for_keys());
-            self.focus(to.as_ref());
+            self.work_in(to.as_ref());
         }
-        self.changed.windows = true;
-    }
-
-    /// What was under it shows again, also where its program changes
-    /// nothing else with it.
-    fn popup_destroyed(&mut self, _surface: PopupSurface) {
         self.changed.windows = true;
     }
 
@@ -1007,6 +1085,7 @@ impl XdgShellHandler for Shell {
     }
 
     fn app_id_changed(&mut self, surface: ToplevelSurface) {
+        self.desktopd.windows.owners_changed();
         if let Some(window) = self.window_with(surface.wl_surface()) {
             self.settle_bar(&window);
         }
@@ -1149,6 +1228,12 @@ impl XdgShellHandler for Shell {
         let _ = self.popups.track_popup(PopupKind::Xdg(surface));
     }
 
+    fn popup_destroyed(&mut self, _surface: PopupSurface) {
+        // What it was drawn over shows, whether or not its program takes
+        // its buffer away first.
+        self.changed.windows = true;
+    }
+
     fn grab(&mut self, surface: PopupSurface, _seat: WlSeat, serial: Serial) {
         let popup = PopupKind::Xdg(surface);
         let Ok(root) = find_popup_root_surface(&popup) else { return };
@@ -1240,6 +1325,7 @@ impl SeatHandler for Shell {
 impl OutputHandler for Shell {
     fn output_bound(&mut self, output: Output, wl_output: WlOutput) {
         self.appearance.output_bound(&output, &wl_output);
+        self.desktopd.windows.output_bound();
     }
 }
 
@@ -1290,6 +1376,7 @@ impl FractionalScaleHandler for Shell {
     fn new_fractional_scale(&mut self, surface: WlSurface) {
         match self.window_of(&surface) {
             Some(window) => self.windows.tell(&window),
+            None if self.tell_of_panel(&surface, &root_of(&surface)) => {}
             // A window to come, a popup or a pointer's picture: where
             // the pointer is is where it shows.
             None => self.windows.tell_at(&surface, self.pointer_at()),
