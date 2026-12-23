@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # What each row of DukUI's speed costs (ADR 1050). `ob bench --dukui --gate`
-# fails when a count is more than 2 percent over the one here (5 percent for
+# fails when a count is more than 2 percent over the one here (10 percent for
 # the row `clocks`), which one wake-up over none is. `window` is what the app
 # and the window server take for a step and `machine` what the whole machine
 # does, both in instructions; memory is in KiB, `program` and `read` are in
@@ -52,10 +52,10 @@ window = 37_393_468
 [rows.memory_counter.counted]
 private = 7_168
 private_idle = 7_168
-private_menu = 9_116
-program = 6_440
-program_idle = 6_440
-program_menu = 7_112
+private_menu = 7_212
+program = 6_420
+program_idle = 6_420
+program_menu = 7_056
 windows = 3_920
 windows_idle = 3_920
 windows_menu = 3_984
@@ -68,8 +68,8 @@ window = 42_873_957
 [rows.motion_dialog]
 why = "What the UI thread moves shows at every refresh of 60 a second, where it showed at every second one"
 [rows.motion_dialog.counted]
-machine = 146_766_692
-window = 145_876_206
+machine = 129_507_582
+window = 128_636_260
 
 [rows.motion_row]
 why = "What the UI thread moves shows at every refresh of 60 a second, where it showed at every second one"

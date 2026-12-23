@@ -26,8 +26,9 @@ const LIMIT: u64 = 20;
 
 /// The row of the two clocks and its limit. Whether their ticks are shown in
 /// one refresh or in two depends on where in a refresh the second begins,
-/// which each boot sets anew.
-const CLOCKS: (&str, u64) = ("clocks", 50);
+/// which each boot sets anew: builds alike in cost differ by 6 percent either
+/// way. One more wake-up of a clock at each tick is 12 percent.
+const CLOCKS: (&str, u64) = ("clocks", 100);
 
 /// The share of a change's own, against main's newest counts, from which a
 /// row over its budget is the change's and not main's, in the same parts.
@@ -39,7 +40,7 @@ const HEAD: &str = "\
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # What each row of DukUI's speed costs (ADR 1050). `ob bench --dukui --gate`
-# fails when a count is more than 2 percent over the one here (5 percent for
+# fails when a count is more than 2 percent over the one here (10 percent for
 # the row `clocks`), which one wake-up over none is. `window` is what the app
 # and the window server take for a step and `machine` what the whole machine
 # does, both in instructions; memory is in KiB, `program` and `read` are in
@@ -247,8 +248,8 @@ mod tests {
     #[test]
     fn two_clocks_may_be_further_over() {
         let wakes = |row, value| number(row, "wakes", value, Unit::Times);
-        assert_eq!(judge(&wakes("clocks", 1050), Some(1000), None), Verdict::Kept);
-        assert_eq!(judge(&wakes("clocks", 1051), Some(1000), None), Verdict::Over);
+        assert_eq!(judge(&wakes("clocks", 1100), Some(1000), None), Verdict::Kept);
+        assert_eq!(judge(&wakes("clocks", 1101), Some(1000), None), Verdict::Over);
         assert_eq!(judge(&wakes("hidden", 1021), Some(1000), None), Verdict::Over);
     }
 

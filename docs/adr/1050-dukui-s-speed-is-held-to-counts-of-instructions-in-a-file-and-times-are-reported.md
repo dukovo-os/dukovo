@@ -71,8 +71,9 @@ system's services, and part of it happens seconds later.
 - Two boots of one build differ by 0.3 percent for hovering and by 0.1
   percent or less for starting an app, scrolling and resizing, so a limit
   of 2 percent holds without failing by chance. The row of two clocks
-  differs by up to 4 percent, since each boot sets anew where in a refresh a
-  second begins, and has a limit of 5.
+  differs by up to 6 percent either way, since each boot sets anew where in a
+  refresh a second begins, and has a limit of 10: one more wake-up of a clock
+  at each tick is 12 percent.
 - Counting instructions misses what costs no instructions: cache misses,
   contention between CPUs, and how long a device takes. One CPU also hides
   what splitting work over several costs. The timed rows cover these, and

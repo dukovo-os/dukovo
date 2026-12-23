@@ -36,7 +36,7 @@ The command names each thing that broke:
 
 | What it says | What it means |
 | --- | --- |
-| `ROW NAME: N instructions, +3.0% over its budget` | The count is more than 2 percent over the budget, in both of two runs. For a row at rest, which counts none, one wake-up is over. The counts of `clocks` may be 5 percent over |
+| `ROW NAME: N instructions, +3.0% over its budget` | The count is more than 2 percent over the budget, in both of two runs. For a row at rest, which counts none, one wake-up is over. The counts of `clocks` may be 10 percent over |
 | `ROW could not be measured: WHY` | A step found no window or control, or the app or window server still ran 35 seconds after the last step. The latter is work that never ends: a timer that is armed again and again |
 | `ROW NAME has no budget` | A new row or number: bless it |
 | `ROW NAME was not measured` | A budget whose row or number is gone: bless the whole file |
