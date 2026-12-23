@@ -533,10 +533,10 @@ desktop: /users/ada/.config/windowd/themes/plum.toml: `sparkle` is refused: a th
 desktop: there is no theme plum: no /users/ada/.config/windowd/themes/plum.toml, no /system/resources/themes/plum.toml; the theme is dukovo
 ```
 
-A key is tried on its own: one that is refused leaves the file's other
-keys as they are. A key may be refused for another's sake: a line
-wider than the border it lies in is said by the line's name. A file
-that is not TOML is said so and is as if it were not there.
+A key that is refused leaves the file's other keys as they are. A
+key may be refused for another's sake: a line wider than the border
+it lies in is said by the line's name. A file that is not TOML is
+said so and is as if it were not there.
 
 # CHANGING A THEME
 
