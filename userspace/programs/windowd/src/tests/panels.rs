@@ -80,8 +80,7 @@ impl Desk {
 
     /// Ends the program, as when desktopd ended.
     fn ends(self, world: &mut World) {
-        drop(self);
-        world.settle();
+        self.program.ends(world);
     }
 }
 

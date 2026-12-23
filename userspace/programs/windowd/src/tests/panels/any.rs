@@ -75,11 +75,12 @@ fn whatever_desktopd_asks_of_its_panels_the_desktop_goes_on() {
         // Nothing is left of them: a window that opens lies in the middle
         // of the whole screen, the first, where the person pressed last, a
         // step from where the one before it opened.
-        drop(program);
-        world.settle();
+        program.ends(&mut world);
         world.click(500, 760);
         let program = world.program();
         world.show(&program, (320, 200), 6);
+        // The other screen may tell of a frame before this one shows it.
+        world.settle();
         let (left, top) = middle((320, 200));
         assert_eq!(world.colour(left + 32, top + 32), pattern::colour(6, 0, 0), "seed {seed}");
         assert_eq!(world.colour(500, 760), BACKGROUND, "seed {seed}");

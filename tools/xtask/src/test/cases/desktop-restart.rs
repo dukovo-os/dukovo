@@ -63,7 +63,7 @@ echo 'desktop-restart: stops the second' >$L
 kill -STOP $(desktopd)
 $D/dukui-driver keys super >$L 2>&1
 drew 3
-$D/dukui-driver keys escape >$L 2>&1
+$D/dukui-driver keys esc >$L 2>&1
 keyboard 1
 $D/dukui-driver keys c >$L 2>&1
 heard 'key one c'
@@ -72,8 +72,8 @@ $D/dukui-driver keys super >$L 2>&1
 keyboard 0
 $D/dukui-driver keys d >$L 2>&1
 quiet 'key one d'
-$D/dukui-driver keys escape >$L 2>&1
-$D/dukui-driver keys escape >$L 2>&1
+$D/dukui-driver keys esc >$L 2>&1
+$D/dukui-driver keys esc >$L 2>&1
 keyboard 1
 $D/dukui-driver keys e >$L 2>&1
 heard 'key one e'

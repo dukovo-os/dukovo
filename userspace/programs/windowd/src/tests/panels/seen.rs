@@ -98,6 +98,34 @@ fn a_panel_that_draws_is_told_while_the_session_is_locked_or_in_the_back() {
 }
 
 #[test]
+fn a_panel_of_a_session_in_the_back_is_suspended_only_once_it_is_drawn() {
+    let mut world = World::one_screen();
+    let desk = Desk::on(&mut world);
+    world.kernel.borrow_mut().lend(false);
+    // As DukUI does: it hears the clock from the start, and draws nothing
+    // while it is suspended.
+    let panel = desk.does(&mut world, |client| {
+        let panel = client.make_panel(0, Layer::Panel, TASKBAR)?;
+        client.hear_panel_clock(panel)?;
+        client.commit_panel(panel)?;
+        Ok(panel)
+    });
+    assert!(suspensions(&desk, &mut world, panel).is_empty());
+    desk.does(&mut world, move |client| client.draw_panel(panel, Ink::Pattern(2)));
+    assert_eq!(suspensions(&desk, &mut world, panel), [true]);
+    // It goes, and may be drawn again before it shows.
+    desk.does(&mut world, move |client| client.unmap_panel(panel));
+    assert_eq!(suspensions(&desk, &mut world, panel), [false]);
+    desk.does(&mut world, move |client| {
+        client.commit_panel(panel)?;
+        client.draw_panel(panel, Ink::Pattern(3))
+    });
+    assert_eq!(suspensions(&desk, &mut world, panel), [true]);
+    world.kernel.borrow_mut().lend(true);
+    assert_eq!(suspensions(&desk, &mut world, panel), [false]);
+}
+
+#[test]
 fn a_full_screen_window_suspends_what_it_covers_and_no_panel_that_never_asked_for_frames() {
     let mut world = World::one_screen();
     let desk = Desk::on(&mut world);

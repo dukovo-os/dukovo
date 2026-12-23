@@ -7,7 +7,10 @@
 //! A panel shows on its own screen alone, with its popups right over it.
 //! desktopd is told that nobody sees a panel only once it asked when to
 //! draw it: a panel that is drawn when something changes is drawn then
-//! whether it is seen or not, and is in place when it is seen again.
+//! whether it is seen or not, and is in place when it is seen again. Nor
+//! is it told of a panel that shows nothing yet, which it then would not
+//! draw at all: the session comes in front once the desktop is drawn, and
+//! until then nobody sees any of it.
 
 use std::time::Duration;
 
@@ -243,10 +246,10 @@ impl Shell {
         self.settle_unseen_panels();
     }
 
-    /// Tells desktopd of each panel whether nobody sees it, if it asked
-    /// when to draw the panel and that changed: while the desktop is
-    /// locked or not in front nobody sees any, and while a window fills
-    /// the screen nobody sees those under it.
+    /// Tells desktopd of each panel that it has drawn whether nobody sees
+    /// it, if it asked when to draw the panel and that changed: while the
+    /// desktop is locked or not in front nobody sees any, and while a
+    /// window fills the screen nobody sees those under it.
     pub fn settle_unseen_panels(&mut self) {
         let super::super::Desktopd { surfaces, display, .. } = &mut self.desktopd;
         let hidden = !surfaces.seen.front || surfaces.seen.locked;
@@ -255,9 +258,10 @@ impl Shell {
         for panel in &mut surfaces.panels {
             panel.unseen = hidden || (panel.layer != Layer::Top && covered(&self.windows, panel));
             let asks = panel.animates || panel.clock.is_kept();
-            if asks && panel.unseen != panel.suspended {
-                panel.suspended = panel.unseen;
-                let suspended = Argument::Uint(u32::from(panel.unseen));
+            let suspended = panel.unseen && panel.mapped;
+            if asks && suspended != panel.suspended {
+                panel.suspended = suspended;
+                let suspended = Argument::Uint(u32::from(suspended));
                 send(display, &panel.object, surface::SUSPENDED, [suspended]);
             }
         }

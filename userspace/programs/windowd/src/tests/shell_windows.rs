@@ -166,8 +166,7 @@ fn a_window_that_is_gone_is_closed_and_a_request_for_it_does_nothing() {
     let program = titled(&mut world, "Letter");
     let desktopd = Desktopd::on(&mut world);
     let window = desktopd.window(&mut world, 0).id;
-    drop(program);
-    world.settle();
+    program.ends(&mut world);
     // The request is sent before the word is read.
     desktopd.windows.maximize(window, true).unwrap();
     assert!(desktopd.list(&mut world).windows.is_empty());

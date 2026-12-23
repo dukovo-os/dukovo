@@ -376,8 +376,9 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
     <event name="suspended">
       <description summary="nobody sees it">
-        With 1, the screen is off or locked or a window covers the whole
-        surface, and frames are not asked for.
+        With 1, the screen is off or locked, the session is not in front
+        or a window covers the whole surface, and frames are not asked for.
+        A surface that shows nothing yet is not told so.
       </description>
       <arg name="suspended" type="uint"/>
     </event>

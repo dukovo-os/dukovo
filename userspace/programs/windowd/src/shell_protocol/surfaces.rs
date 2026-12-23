@@ -359,6 +359,9 @@ impl Shell {
             panel.dismissed = false;
         }
         self.desktopd.surfaces.changed |= before != (panel.now, panel.mapped, true);
+        if mapped != before.1 {
+            self.settle_unseen_panels();
+        }
         self.settle_panel_keys(&root);
     }
 

@@ -70,8 +70,7 @@ fn whatever_desktopd_asks_of_the_windows_what_it_is_told_holds_together() {
                 10 if programs.len() < 6 => programs.push(titled(&mut world, "More")),
                 _ if programs.len() > 1 => {
                     let at = any.number() as usize % programs.len();
-                    drop(programs.swap_remove(at));
-                    world.settle();
+                    programs.swap_remove(at).ends(&mut world);
                 }
                 _ => {}
             }

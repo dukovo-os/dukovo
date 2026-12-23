@@ -69,6 +69,7 @@ use std::cell::RefCell;
 use std::os::unix::net::UnixStream;
 use std::rc::Rc;
 use std::sync::mpsc::{self, Sender, TryRecvError};
+use std::thread::JoinHandle;
 use std::time::Duration;
 
 use display_pattern::pattern;
@@ -101,6 +102,7 @@ type Job = Box<dyn FnOnce(&mut Client) + Send>;
 /// A program: a thread with a connection to the desktop.
 struct Program {
     jobs: Sender<Job>,
+    thread: JoinHandle<()>,
 }
 
 impl Program {
@@ -108,13 +110,22 @@ impl Program {
     /// connection the desktop took in.
     fn on(theirs: UnixStream) -> Program {
         let (jobs, todo) = mpsc::channel::<Job>();
-        std::thread::spawn(move || {
+        let thread = std::thread::spawn(move || {
             let mut client = Client::on(theirs).expect("the program could not start");
             for job in todo {
                 job(&mut client);
             }
         });
-        Program { jobs }
+        Program { jobs, thread }
+    }
+
+    /// Ends the program and has `world` settle without it. One that is
+    /// only dropped closes its connection some time after.
+    fn ends(self, world: &mut World) {
+        drop(self.jobs);
+        // One that failed has said so.
+        let _ = self.thread.join();
+        world.settle();
     }
 }
 
