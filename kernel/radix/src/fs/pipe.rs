@@ -948,8 +948,9 @@ impl Pipe {
     }
 
     /// [`Pipe::write_files`]. With `keep`, a write longer than [`ATOMIC`]
-    /// goes in whole too, leaving `keep` bytes free after it. `files` stay where they are until they go
-    /// in with the first byte written, once `admit` has let them in.
+    /// goes in whole too, leaving `keep` bytes free after it. `files` stay
+    /// where they are until they go in with the first byte written, once
+    /// `admit` has let them in.
     fn put(
         &self,
         data: &dyn In,

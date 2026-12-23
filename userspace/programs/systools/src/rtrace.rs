@@ -67,7 +67,7 @@ struct Settings {
 /// A record, read from the trace.
 pub(crate) struct Record {
     pub(crate) event: u16,
-    flags: TraceRecordFlags,
+    pub(crate) flags: TraceRecordFlags,
     pub(crate) process: u64,
     pub(crate) thread: u64,
     pub(crate) time_ns: u64,

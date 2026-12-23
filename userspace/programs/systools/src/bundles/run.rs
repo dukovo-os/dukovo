@@ -1545,6 +1545,9 @@ impl Linux<'_> {
             given(manifest, self.program, self.said, |name| ask_person(found, name))
                 .map_err(fail)?
         };
+        if let Some(developed) = by.developed {
+            developed.not_followed(&given);
+        }
         let uid = sysapi::process::uid();
         let user = bundled::account(uid).map_err(fail)?;
         let home = user.home.trim_end_matches('/');
@@ -1682,7 +1685,7 @@ pub(crate) mod sandbox {
         ALWAYS, DISCOVERY, Given, NETWORK, Plan, SHARED, VOLUMES, left_of, say_within,
         stopped_line, tree,
     };
-    use crate::bundles::advice::{self, Following};
+    use crate::bundles::advice::{self, Following, Listening};
     use crate::bundles::protocol::Answer;
     use crate::bundles::{desktop, keyring, started};
     use crate::notifyd;
@@ -1758,8 +1761,9 @@ pub(crate) mod sandbox {
         }
         followed.ended(plan.run);
         // All that was refused is said before the app's end is.
-        if let Some(advice) = advice {
-            advice.ended();
+        let heard = advice.is_some_and(Listening::ended);
+        if let Some(developed) = plan.developed.filter(|_| !heard) {
+            developed.not_followed(plan.given);
         }
         Ok(code)
     }

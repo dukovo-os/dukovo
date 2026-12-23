@@ -50,7 +50,10 @@ program is made from one place in its C library.
   open, reads its `.eh_frame` and names as reportd does, and takes the stack
   for what it is: bytes the app wrote. The app is given nothing and does
   nothing. The result is addresses of the program's file, which mean the
-  same on the developer's computer, where the program with its lines is.
+  same on the developer's computer, where the program with its lines is. Of
+  the files that the record names it opens those of the system below
+  `/system` and no others: the app has its own view of the files, and a path
+  in it is another file to the runner.
   `dukovo` finds the file and line there, and passes over the system's and
   the crates' code to the first line below the app's own folder.
 - **The permission comes from the sandbox's own table.** Each permission of
@@ -64,7 +67,9 @@ program is made from one place in its C library.
   lack or use shows in no call, one table has the reason, and a test holds
   that every permission is in one or the other. A permission whose use does
   not show counts as used, so that nobody is told to remove what an app
-  needs.
+  needs. So does every permission the app has when its run was not seen
+  whole: one that nobody could follow, one with records that the kernel
+  lost, and one whose last calls were not judged in time.
 - **An installed app is never followed.** Its run has no `Developed`, the
   one value that everything here starts from. Neither is an app under
   development that nobody listens to.
@@ -89,7 +94,8 @@ where it stops:
 - the children the process makes have no such part in their records;
 - the process itself has none once it acts for another user than its maker;
 - one that is running cannot be given such a trace, by its maker either, as
-  others may have handed it their secrets since.
+  others may have handed it their secrets since. One that starts while it is
+  given the trace leaves it again before anybody could read it.
 
 ## Consequences
 
@@ -104,9 +110,15 @@ where it stops:
 - An app that has no permission for the network at all is refused its
   socket, before it says where it would connect. The news then has `open a
   network connection` or `look up a name on the network`, with the right
-  permission and line, and no address. It has the address and port, and the
-  name when the app looked one up just before, when the app may reach the
-  local networks but not beyond, or the other way round.
+  line and no address. It has the address and port, and the name when the app
+  looked one up just before, when the app may reach the local networks but
+  not beyond, or the other way round.
+- What such a socket was for shows only in who made it. A `TcpListener` of
+  Rust's is `network.listen`; anything else is `network.outbound`, which
+  most apps want. One that wanted the local network, or that listens
+  otherwise, hears of `network.outbound` first and of the right one at its
+  next refusal. When the person refused the app a permission of the network,
+  that explains the socket, and nothing is advised.
 - An app writes its own stack, so it can lie to its developer about where a
   call was made, and about nothing else: the permission comes from the
   call.
@@ -118,4 +130,4 @@ where it stops:
   call (ADR 0625).
 - The boot test `sdk-advice` runs an app that is refused each thing, checks
   each permission, count and place, and checks that an installed app is not
-  traced.
+  traced and that the kernel shows a stack to no other than it says here.

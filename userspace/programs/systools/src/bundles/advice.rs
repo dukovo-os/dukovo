@@ -48,12 +48,13 @@ use std::fs::File;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{ErrorKind, Read};
 use std::path::PathBuf;
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use dkv::develop::{News, Refused};
-use radix_abi::trace::{TRACE_BUFFER, TraceEvent, TraceFlags};
+use manifest::bundle::permissions::LIST;
+use radix_abi::trace::{TRACE_BUFFER, TraceEvent, TraceFlags, TraceRecordFlags};
 use radix_abi::{directory, file};
 
 use self::frames::Program;
@@ -103,6 +104,8 @@ struct Heard {
     said: Vec<(Refused, u32)>,
     /// The permissions used, and those of which nobody can tell.
     used: BTreeSet<&'static str>,
+    /// Whether the end of the run was told: nothing is said after it.
+    over: bool,
 }
 
 impl Developed {
@@ -115,9 +118,17 @@ impl Developed {
     /// refused, in the order it was said, and the permissions that were
     /// used or of which nobody can tell.
     pub(crate) fn ended(&self) -> (Vec<u32>, Vec<String>) {
-        let heard = lock(&self.heard);
+        let mut heard = lock(&self.heard);
+        heard.over = true;
         let counts = heard.said.iter().map(|(_, count)| *count).collect();
         (counts, heard.used.iter().map(|name| (*name).to_string()).collect())
+    }
+
+    /// A start of an app that was `given` this was not followed to its end,
+    /// or not at all, as a Linux bundle's never is: nobody can tell which
+    /// of its permissions it used.
+    pub(crate) fn not_followed(&self, given: &Given) {
+        lock(&self.heard).cannot_tell(&given.names);
     }
 }
 
@@ -127,27 +138,39 @@ fn lock(heard: &Mutex<Heard>) -> MutexGuard<'_, Heard> {
 }
 
 impl Heard {
-    /// Counts `refused`: its place among the things said, and it to say if
-    /// it is said for the first time. None past [`SAID_MOST`].
-    fn refused(&mut self, refused: Refused) -> Option<(usize, Option<Refused>)> {
+    /// Counts `refused`, and says it to `news` if it is the first of it:
+    /// its place among the things said. None past [`SAID_MOST`], and once
+    /// the run is over. The news is given on with this locked, as a start of
+    /// the app that is heard late and the next one say theirs in the order
+    /// their counts have.
+    fn refused(&mut self, refused: Refused, news: &Listener) -> Option<usize> {
         let same = |(said, _): &(Refused, u32)| {
             said.permission == refused.permission && said.what == refused.what
         };
         if let Some(at) = self.said.iter().position(same) {
             self.again(at);
-            return Some((at, None));
+            return Some(at);
         }
-        if self.said.len() >= SAID_MOST {
+        if self.over || self.said.len() >= SAID_MOST {
             return None;
         }
         self.said.push((refused.clone(), 1));
-        Some((self.said.len() - 1, Some(refused)))
+        // Nobody listens any more: the app runs on all the same.
+        news(News::Refused(refused));
+        Some(self.said.len() - 1)
     }
 
     /// The thing said at `at` came again.
     fn again(&mut self, at: usize) {
         let count = &mut self.said[at].1;
         *count = count.saturating_add(1);
+    }
+
+    /// Nobody can tell whether the permissions `names` were used, so they
+    /// count as used.
+    fn cannot_tell(&mut self, names: &[String]) {
+        let listed = LIST.iter().map(|permission| permission.name);
+        self.used.extend(listed.filter(|name| names.iter().any(|given| given == name)));
     }
 }
 
@@ -214,11 +237,10 @@ impl Following {
     /// program's own names are read for its first refusal.
     #[cfg_attr(not(target_os = "radix"), allow(dead_code))]
     pub(crate) fn start(mut self, trace: File, number: u64) -> Option<Listening> {
-        let given = self.judge.given.names.clone();
-        let cannot_tell = self.judge.table.iter().filter(|row| row.used.is_none());
-        let cannot_tell = cannot_tell.map(|row| row.permission);
-        let counted = cannot_tell.filter(|name| given.iter().any(|given| given == name));
-        lock(&self.heard).used.extend(counted);
+        let unseen = self.judge.table.iter().filter(|row| row.used.is_none());
+        let unseen = unseen.map(|row| row.permission);
+        let given = |name: &&str| self.judge.given.names.iter().any(|given| given == name);
+        lock(&self.heard).used.extend(unseen.filter(given));
         let (reading, read) = mpsc::sync_channel(WAITING_MOST);
         let (listening, listened) = mpsc::channel();
         let thread = |name: &str| std::thread::Builder::new().name(name.into());
@@ -226,9 +248,9 @@ impl Following {
             .spawn(move || calls(trace, number, |call| reading.send(call).is_ok()))
             .and_then(|_| {
                 thread("advice").spawn(move || {
-                    // Goes with the thread, however that ends.
-                    let _listening: Sender<()> = listening;
                     self.hear(read);
+                    // The runner may have waited long enough.
+                    let _ = listening.send(());
                 })
             });
         started.inspect_err(|err| eprintln!("bundle: cannot follow the app: {err}")).ok()?;
@@ -248,6 +270,10 @@ impl Following {
     /// there, and is judged again: where it comes from can change what it
     /// says, as a connection is refused in the way a name's lookup is.
     fn call(&mut self, call: &Record, known: &mut HashMap<u64, Option<usize>>) {
+        if call.flags.contains(TraceRecordFlags::LOST) {
+            // What is lost may have been the use of any of them.
+            lock(&self.heard).cannot_tell(&self.judge.given.names);
+        }
         let key = same(call);
         if let Some(&said) = known.get(&key).filter(|_| call.caller.is_empty()) {
             if let Some(at) = said {
@@ -260,24 +286,26 @@ impl Following {
                 lock(&self.heard).used.extend(used);
                 return;
             }
-            Some(Said::Refused(refused)) => lock(&self.heard).refused(refused),
+            Some(Said::Refused(refused)) => lock(&self.heard).refused(refused, &self.news),
             None => None,
         };
-        let (at, news) = said.unzip();
-        if let Some(refused) = news.flatten() {
-            // Nobody listens any more: the app runs on all the same.
-            (self.news)(News::Refused(refused));
-        }
         if known.len() >= KNOWN_MOST {
-            known.clear();
+            // What programs look for in vain is most of it, and is judged
+            // anew at no harm; without what was said, a call with no place
+            // in the program could be said in other words.
+            known.retain(|_, said| said.is_some());
+            if known.len() >= KNOWN_MOST {
+                known.clear();
+            }
         }
-        known.insert(key, at);
+        known.insert(key, said);
     }
 }
 
-/// Reads `trace` and gives each call in it to `hear`, until that says that
-/// it is enough, process `number` has ended, or everything the trace follows
-/// has. What the app started and left running is not waited for.
+/// Reads `trace` and gives each call in it to `hear`, and any other record
+/// that says that some before it were lost, until `hear` says that it is
+/// enough, process `number` has ended, or everything the trace follows has.
+/// What the app started and left running is not waited for.
 fn calls(mut trace: impl Read, number: u64, hear: impl Fn(Record) -> bool) {
     let mut buffer = vec![0u8; TRACE_BUFFER as usize];
     let mut pending = Vec::new();
@@ -289,10 +317,10 @@ fn calls(mut trace: impl Read, number: u64, hear: impl Fn(Record) -> bool) {
             Err(_) => return,
         }
         for record in rtrace::split_records(&mut pending) {
-            if record.event == TraceEvent::Exit.raw() && record.process == number {
-                return;
-            }
-            if record.event == TraceEvent::Call.raw() && !hear(record) {
+            let ends = record.event == TraceEvent::Exit.raw() && record.process == number;
+            let tells = record.event == TraceEvent::Call.raw()
+                || record.flags.contains(TraceRecordFlags::LOST);
+            if (tells && !hear(record)) || ends {
                 return;
             }
         }
@@ -305,10 +333,10 @@ pub(crate) struct Listening(Receiver<()>);
 impl Listening {
     /// The app has ended: waits until what it was refused is said, and no
     /// longer than [`LAST_WORDS`], as the record of its end can be lost
-    /// while something it started runs on.
+    /// while something it started runs on. Whether all of it was heard.
     #[cfg_attr(not(target_os = "radix"), allow(dead_code))]
-    pub(crate) fn ended(self) {
-        let _ = self.0.recv_timeout(LAST_WORDS);
+    pub(crate) fn ended(self) -> bool {
+        self.0.recv_timeout(LAST_WORDS).is_ok()
     }
 }
 

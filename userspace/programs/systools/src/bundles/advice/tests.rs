@@ -22,6 +22,8 @@ const APP: u64 = 40;
 /// A method's call, as the kernel records it.
 pub(super) struct Call {
     pub(super) event: TraceEvent,
+    /// Whether records before it were lost.
+    pub(super) lost: bool,
     pub(super) process: u64,
     pub(super) thread: u64,
     pub(super) time_ns: u64,
@@ -38,6 +40,7 @@ impl Call {
     pub(super) fn new(label: u32, slot: u32, words: &[u64], data: &[u8]) -> Call {
         Call {
             event: TraceEvent::Call,
+            lost: false,
             process: APP,
             thread: APP,
             time_ns: 1_000,
@@ -66,6 +69,8 @@ impl Call {
         let mut put = |at: usize, value: &[u8]| bytes[at..at + value.len()].copy_from_slice(value);
         put(TraceRecord::OFFSET_SIZE, &size.to_le_bytes());
         put(TraceRecord::OFFSET_EVENT, &self.event.raw().to_le_bytes());
+        let flags = if self.lost { TraceRecordFlags::LOST } else { TraceRecordFlags::NONE };
+        put(TraceRecord::OFFSET_FLAGS, &(flags.bits() as u16).to_le_bytes());
         put(TraceRecord::OFFSET_PROCESS, &self.process.to_le_bytes());
         put(TraceRecord::OFFSET_THREAD, &self.thread.to_le_bytes());
         put(TraceRecord::OFFSET_TIME_NS, &self.time_ns.to_le_bytes());
@@ -235,10 +240,71 @@ fn what_an_app_used_is_what_it_reached_and_what_nobody_can_tell() {
     let following = Following { judge: given, news: sender, heard: Arc::clone(&developed.heard) };
     let trace = std::env::temp_dir().join(format!("advice-used-{}", std::process::id()));
     std::fs::write(&trace, connect([192, 0, 2, 1], 443).bytes()).unwrap();
-    following.start(File::open(&trace).unwrap(), APP).unwrap().ended();
+    assert!(following.start(File::open(&trace).unwrap(), APP).unwrap().ended());
     std::fs::remove_file(&trace).unwrap();
     // It showed no notification, and the other two cannot be told.
     assert_eq!(developed.ended().1, ["clipboard.read", "files.folder", "network.outbound"]);
+}
+
+/// A judge for an app that was given `names`.
+fn judge_given(names: &[&str]) -> Judge {
+    let mut judge = judge(Path::new("/nowhere"));
+    judge.given.names = names.iter().map(ToString::to_string).collect();
+    judge
+}
+
+#[test]
+fn a_run_that_was_not_seen_whole_leaves_no_permission_unused() {
+    let names = ["network.listen", "notifications"];
+    let exit = || Call { event: TraceEvent::Exit, ..Call::new(0, 0, &[], &[]) };
+    let (_, developed) = heard(judge_given(&names), &[exit()]);
+    assert_eq!(developed.ended().1, Vec::<String>::new());
+    // The last record says that some before it were lost.
+    let (news, developed) = heard(judge_given(&names), &[Call { lost: true, ..exit() }]);
+    assert!(news.is_empty());
+    assert_eq!(developed.ended().1, names);
+    // Nobody followed it.
+    let developed = Developed::new(None);
+    developed.not_followed(&judge_given(&names).given);
+    assert_eq!(developed.ended(), (Vec::new(), names.map(String::from).to_vec()));
+}
+
+#[test]
+fn a_run_whose_calls_were_not_all_judged_was_not_heard() {
+    let (listening, listened) = mpsc::channel::<()>();
+    // As when the thread that judges panics.
+    drop(listening);
+    assert!(!Listening(listened).ended());
+}
+
+#[test]
+fn nothing_is_said_after_the_end_and_the_counts_are_of_what_was_said() {
+    let refused = |port: u16| connect([192, 0, 2, 1], port).status(Kernel::MissingRights.status(8));
+    let (sender, said) = channel();
+    let developed = Developed::new(Some(Arc::clone(&sender)));
+    let heard = Arc::clone(&developed.heard);
+    let mut late = Following { judge: judge(Path::new("/nowhere")), news: sender, heard };
+    listen(&mut late, refused(1).bytes());
+    let counts = developed.ended().0;
+    listen(&mut late, [refused(2), refused(3)].iter().flat_map(Call::bytes).collect());
+    assert_eq!((said.try_iter().count(), counts.len()), (1, 1));
+}
+
+#[test]
+fn a_program_that_looks_for_much_does_not_have_the_same_said_in_other_words() {
+    let mut following = {
+        let (news, _said) = channel();
+        Following { judge: judge(Path::new("/nowhere")), news, heard: Arc::default() }
+    };
+    let mut known = HashMap::new();
+    let refused = connect([192, 0, 2, 1], 443).status(Kernel::MissingRights.status(8)).record();
+    following.call(&refused, &mut known);
+    let at = known[&same(&refused)];
+    assert_eq!(at, Some(0));
+    known.extend((0..KNOWN_MOST as u64).map(|key| (key, None)));
+    let other = connect([192, 0, 2, 2], 443).status(Kernel::MissingRights.status(8)).record();
+    following.call(&other, &mut known);
+    assert_eq!((known.len(), known[&same(&refused)]), (2, at));
 }
 
 #[test]
