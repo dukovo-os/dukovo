@@ -556,9 +556,8 @@ impl<P: Platform> AppHost<P> {
     /// it, which would else take its next press for one still held.
     fn index_hearing(&self, key: &dukui_platform::KeyEvent) -> Option<usize> {
         let holds = |window: &WindowHost| window.open && window.holds_key(key.code);
-        self.index_showing(key.window).or_else(|| {
-            if key.pressed { None } else { self.windows.iter().position(holds) }
-        })
+        self.index_showing(key.window)
+            .or_else(|| if key.pressed { None } else { self.windows.iter().position(holds) })
     }
 
     /// The open window the person used last, else the first open: one of
