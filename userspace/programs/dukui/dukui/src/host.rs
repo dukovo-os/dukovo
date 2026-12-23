@@ -367,7 +367,7 @@ pub(crate) struct WindowHost {
     rate: Option<u32>,
     /// When the next frame starts to be built, once one is wanted.
     due: Option<u64>,
-    /// Whether that frame only goes on with a motion, at `rate`.
+    /// Whether that frame only goes on with a motion, at its beat.
     eased: bool,
     /// When the last frame was to show.
     drawn_for: Option<u64>,
@@ -654,12 +654,15 @@ impl WindowHost {
     /// Plans the next frame, from `now`, if the window wants one and none
     /// is planned.
     ///
-    /// While what moves by itself shows fewer frames, a frame that only
-    /// goes on with a motion waits for its beat, and one that answers the
-    /// person or the window server is built at once in its place.
+    /// A frame that only goes on with a motion waits for its beat: the
+    /// refresh after the last frame's, or a later one while what moves by
+    /// itself shows fewer frames. The last frame may show sooner than it was
+    /// planned for, and a second one for its refresh would draw the same.
+    /// A frame that answers the person or the window server is built at
+    /// once in its place.
     fn plan_frame<P: Platform>(&mut self, app: &mut Common<P>, now: u64) {
         let answers = self.input.is_some() || self.resized || self.configure.is_some();
-        let eases = self.rate.is_some() && !answers && self.motion_runs();
+        let eases = !answers && self.motion_runs();
         let planned = self.due.is_some() && (eases || !self.eased);
         if planned || !self.wants_frame() {
             return;

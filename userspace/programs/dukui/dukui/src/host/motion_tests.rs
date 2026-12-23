@@ -6,17 +6,19 @@
 //! built, so a change a view makes after the window was idle starts with
 //! the frame that draws it, not at the time of the last frame; and that
 //! what moves by itself, a component's own animation among it, shows no
-//! more frames than the machine's power is worth.
+//! more frames than the machine's power is worth, nor than the screen has
+//! refreshes.
 
 use std::cell::Cell;
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use dukui_platform::{
     Event, Headless, Key, KeyEvent, Modifiers, Named, Size, WindowOptions, WindowState,
 };
 
 use super::AppHost;
-use crate::motion::Transition;
+use crate::motion::{Motion, Transition};
 use crate::runtime::Runtime;
 use crate::widget::probe::probe;
 use crate::window_tree::env::Shared;
@@ -240,6 +242,79 @@ fn a_motion_shows_fewer_frames_while_power_is_saved_until_the_person_acts() {
     let (full, saved) = (fades(false), fades(true));
     assert!(full.len() >= 6, "the fade is drawn at each refresh: {full:?}");
     assert!(saved.len() <= full.len() / 2 + 2, "{saved:?} beside {full:?}");
+}
+
+/// A word on its way to the side for some seconds, once Ctrl+Down sent it.
+struct Moving {
+    far: bool,
+}
+
+impl Component for Moving {
+    type Command = FadeCommand;
+
+    fn view(&self) -> Element<FadeCommand> {
+        let send = button(FadeCommand::Hide).into_element();
+        let word = text(Text::verbatim("Going")).offset_x(if self.far { 100.0 } else { 0.0 });
+        col![send, word.animate(Motion::spring(10.0, 1.0))]
+    }
+
+    fn run(&mut self, command: FadeCommand, _cx: &mut Cx<Moving>) {
+        match command {
+            FadeCommand::Hide => self.far = true,
+        }
+    }
+}
+
+/// Has the screen show the last frame `host` built one refresh sooner than
+/// it was planned for, and the render thread tell so before the UI thread
+/// plans its next frame.
+fn show_a_refresh_sooner(host: &mut AppHost<Headless>) {
+    let window = &mut host.windows[0];
+    window.due = None;
+    let built = window.last_frame.as_ref().expect("a frame was built").1;
+    let planned = Duration::from_nanos(window.drawn_for.expect("a frame was planned"));
+    let refresh = Duration::from_nanos(window.planner.refresh());
+    let patience = Instant::now() + Duration::from_secs(10);
+    loop {
+        let timeline = host.timeline();
+        let last = timeline.iter().find(|record| record.build == Some(built));
+        if last.is_some_and(|last| last.presented.is_some() || last.discarded) {
+            return;
+        }
+        assert!(Instant::now() < patience, "the frame of {built:?} never shows");
+        host.app.platform.tick(planned - refresh);
+        host.wake_render();
+        std::thread::sleep(Duration::from_micros(100));
+    }
+}
+
+/// Turns `host`. Returns the refresh of the frame it built, if it built one.
+fn built_for(host: &mut AppHost<Headless>) -> Option<u64> {
+    let scene = |host: &AppHost<Headless>| {
+        host.windows[0].last_frame.as_ref().map(|(scene, _)| Arc::as_ptr(scene))
+    };
+    let before = scene(host);
+    host.turn().unwrap();
+    if scene(host) == before { None } else { host.windows[0].drawn_for }
+}
+
+#[test]
+fn a_motion_is_built_once_for_a_refresh_though_its_frames_show_sooner_than_planned() {
+    NOW.set(10 * MS);
+    let mut host = host_of(Moving { far: false });
+    host.windows[0].layered = false;
+    run_for(2_000, &mut host);
+    hide(&mut host);
+    host.turn().unwrap();
+    let mut shows = Vec::new();
+    for _ in 0..30 {
+        show_a_refresh_sooner(&mut host);
+        shows.extend(built_for(&mut host));
+        NOW.set(clock() + u64::try_from(host.wake_in().as_nanos()).unwrap());
+        shows.extend(built_for(&mut host));
+    }
+    assert!(shows.len() >= 30, "it goes on: {shows:?}");
+    assert!(shows.is_sorted_by(|one, next| one < next), "a refresh is drawn twice: {shows:?}");
 }
 
 #[test]
