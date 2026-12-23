@@ -8,8 +8,14 @@
 
 #![forbid(unsafe_code)]
 
+pub mod authd;
 pub mod desk;
 pub mod history;
 pub mod jobs;
+pub mod outbox;
+pub mod outside;
+pub mod process;
 pub mod records;
+pub mod report;
 pub mod service;
+pub mod trash;

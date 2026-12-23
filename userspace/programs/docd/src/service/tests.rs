@@ -596,7 +596,8 @@ fn whoever_makes_no_sense_is_refused() {
     assert_eq!(world.does(), [Does::Greet { conn: three }, Does::Close { conn: three }]);
 
     for id in 0..=OPEN_MAX as u32 {
-        world.asks(TWO, id, Ask::Trash);
+        world.asks(TWO, id, Ask::Back);
+        world.answers(TWO, id - id / OPEN_MAX as u32);
     }
     assert_eq!(world.answers(TWO, OPEN_MAX as u32), [Answer::Refused(Refusal::TooMany)]);
 }

@@ -24,7 +24,7 @@ impl Service {
         desk.greeted = true;
         self.does.push(Does::Greet { conn });
         if hello.version != VERSION {
-            self.does.push(Does::Close { conn });
+            self.let_go(conn);
         }
     }
 
@@ -33,8 +33,14 @@ impl Service {
         let sense = why != Refusal::Words;
         self.answer(conn, id, Answer::Refused(why));
         if self.desks.get_mut(&conn).is_some_and(|desk| !desk.made_sense(sense)) {
-            self.does.push(Does::Close { conn });
+            self.let_go(conn);
         }
+    }
+
+    /// Ends a connection. Whatever it still says is not heard.
+    fn let_go(&mut self, conn: Conn) {
+        self.does.push(Does::Close { conn });
+        self.left(conn);
     }
 
     pub(super) fn said(&mut self, conn: Conn, asked: Asked) {

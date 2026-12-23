@@ -1731,10 +1731,13 @@ dependencies = [
 name = "docd"
 version = "1.0.0-alpha.1"
 dependencies = [
+ "accounts",
  "file-job",
  "file-work",
+ "libc",
  "serde",
  "serde_json",
+ "settings-file",
  "sysapi",
 ]
 

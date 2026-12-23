@@ -14,6 +14,10 @@ use file_work::{is_plain, split};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Conn(pub u64);
 
+/// How many folders one connection has looked into at once: a drive that
+/// does not answer keeps a thread each.
+const LOOKS_MAX: usize = 8;
+
 /// How many lines in a row that make no sense end a connection.
 const MISTAKES_MAX: u8 = 3;
 
@@ -64,7 +68,8 @@ impl Desk {
         if self.open.contains_key(&id) {
             return Err(Refusal::Words);
         }
-        if self.open.len() >= OPEN_MAX {
+        let looks = open == Open::Looks && self.all(&open).len() >= LOOKS_MAX;
+        if looks || self.open.len() >= OPEN_MAX {
             return Err(Refusal::TooMany);
         }
         self.open.insert(id, open);
