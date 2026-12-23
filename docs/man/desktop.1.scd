@@ -55,8 +55,8 @@ A person may have their desktop start whenever they sign in at a
 console (*AT SIGN-IN*).
 
 In a graphical session the desktop also has a taskbar on every screen
-and the Super menu, which *desktopd*(8) draws (*THE TASKBAR*, *THE
-SUPER MENU*). A desktop that *desktop* started in a console has neither,
+and the Super menu, and icons on the desktop itself, which *desktopd*(8)
+draws (*THE TASKBAR*, *THE SUPER MENU*, *THE DESKTOP*). A desktop that *desktop* started in a console has neither,
 and neither has one where *session.shell* is *false*
 (*windowd.json*(5)).
 
@@ -334,6 +334,34 @@ alone when there is more than one. Where there is room, the chosen app is
 shown large beside the list, with what its right press offers. When
 nothing matches, the menu says *Nothing here is called that.*
 
+# THE DESKTOP
+
+Under the windows, icons stand on the main screen, or on every screen
+(*desktop.json*(5), _icons_). At first they are Settings and Terminal.
+An icon is a picture over its name, in a cell of a grid that fills from
+the top corner where reading starts, down and then across. A name over a
+bright part of the wallpaper has a dark shade behind it.
+
+A press chooses an icon, *Ctrl* adds or takes away one, and *Shift*
+takes those between. Two presses open it, or one where _icons.one_press_
+says so. A drag from an empty place draws a frame that chooses what it
+touches, and a press on an empty place chooses nothing. A dragged icon
+takes the other chosen ones with it, and *Esc* puts them back. An app is
+dragged from the Super menu or the taskbar to where it is to stand, and
+an icon dragged onto the taskbar is pinned there.
+
+*Super+D* gives the desktop of the screen the keyboard. The arrows move
+by the grid, *Home* and *End* go to the first and last icon, and typed
+letters go to the name that starts with them. *Space* chooses, *Ctrl+A*
+chooses all, *Enter* opens, *F2* types a new name in place, which *Enter*
+keeps and *Esc* leaves, an empty one giving the app's own back. *Delete*
+takes the chosen icons off the desktop, and the app stays installed;
+for 10 seconds a line offers *Undo*. *Alt+Enter* shows *App details*.
+
+A program is added from its menu in the Super menu, by dragging it, or
+with *New*, *App or program...* in the menu of the empty desktop, which
+lists the apps to type in.
+
 # MENUS
 
 A right press, or the *Menu* key or *Shift+F10* on what has the
@@ -342,18 +370,33 @@ keyboard, shows a menu. A line that cannot be done is left out.
 - The Super button, as *Super+X*: *All apps*, *Logs*, *Network*, *Disks*;
   *Terminal*, *Terminal as administrator*; *Search*, *Shut down or sign
   out*; *Desktop*.
-- A button of the taskbar: the app's tasks; its name, for a new window;
-  *Run as administrator*, unless a task of the app's says the same; *Pin to the taskbar* or *Unpin from the
-  taskbar*; *App details*; *Close window*, or *Close all* _N_ *windows*.
-- An empty part of the taskbar: *Show the desktop*.
+- A button of the taskbar: the app's tasks, under *Tasks*; its name, for
+  a new window; *Run as administrator*, unless a task of the app's says the
+  same; *Pin to the taskbar* or *Unpin from the taskbar*; *App details*;
+  *Close window*, or *Close all* _N_ *windows*.
+- An empty part of the taskbar: *See every window*; *Show the desktop*;
+  *Arrange the windows*, with the layouts that suit the screen
+  (*SNAPPING*). One lays the windows that show there into its zones, the
+  one used last first, and those there is no zone for stay beneath. *Put
+  them back* gives them the places they had, until one is moved by hand.
+- The taskbar's button of the desktops: the desktops by their names; *New
+  desktop*; *Name this one...*; *Close this one*; *See every desktop*.
 - An app in the Super menu: *Open*; *Run as administrator*; its tasks;
-  *Pin to* or *Unpin from* the Super menu and the taskbar; *App
-  details*; *Uninstall...*.
+  *Pin to* or *Unpin from* the Super menu and the taskbar; *Add to* or
+  *Remove from the desktop*; *App details*; *Uninstall...*.
 - An app in *Recent*: *Open*, *Pin to Super menu*, *Remove from this
   list*, *Clear the list*.
 - A place: *Open*.
 - An empty part of the Super menu: whether to show *Pinned*, *Recent* and
   *All apps*.
+- An icon on the desktop: *Open*; *Run as administrator*; its tasks;
+  *Pin to* or *Unpin from* the taskbar and the Super menu; *Rename*;
+  *Remove from the desktop*; *App details*. With several chosen: *Open*,
+  the pins, and *Remove from the desktop*.
+- The empty desktop: *View*, with *Large icons*, *Medium icons*, *Small
+  icons*, *Line up on a grid*, *Arrange by itself* and *Show icons on the
+  desktop*; *Sort by*, with *Name* and *Kind*; *New*, with *App or
+  program...*; *Open in Terminal*.
 
 *App details* shows the app's publisher and version, whom it is installed
 for, what it takes on disk and what it may do.
@@ -840,9 +883,29 @@ the same.
 These keys are the desktop's own and reach no program:
 
 *Alt+Tab*, *Alt+Shift+Tab*
-	Shows the list of windows, the one last worked in first, and goes
-	to the next in it, or with Shift to the one before. Letting go of
-	Alt brings the chosen window to the front, a minimized one too.
+	Goes to the window used before the one worked in, or with Shift to
+	the one used longest ago, a minimized one too. While Alt stays down
+	the windows show, and each further press goes to the next, or with
+	Shift to the one before. Letting go of Alt brings the chosen window to
+	the front, and *Esc* changes nothing.
+
+*Alt* with the key above Tab
+	Does the same with the windows of the app worked in alone, in a
+	graphical session with its shell. In any other the key is the
+	program's that has the keyboard, and so are *Super+W*, *Super+Tab* and
+	*Super+Space*.
+
+*Super+W*
+	Shows every window side by side to choose from, or puts them back.
+	With Shift held too, shows those of the app worked in.
+
+*Super+Tab*
+	Shows the desktops of the screen and the windows on the one that
+	shows, or puts them back.
+
+*Super+Space*
+	Held, shows every window as an outline, so that the desktop is seen
+	through them, until either key is let go.
 
 *Super*
 	Pressed and let go by itself, shows the Super menu in a graphical

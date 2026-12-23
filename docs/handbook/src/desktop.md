@@ -123,16 +123,55 @@ its bar.
 | Snap the window you work in to a half | Press Super+Left or Super+Right. |
 | Make a half a quarter, and back | Press Super+Up or Super+Down. Up from an upper quarter maximizes the window; down from a lower one has it as it was. |
 | Snap with the mouse | Drag the window by its bar to the left or the right edge of the screen for that half, to an edge near a corner for that quarter, or to the top edge to maximize it. The desktop shades what the window will fill before you let go. |
-| Pick from the layouts | Rest the pointer on the maximize button for half a second. Three small layouts show under it: click the part the window is to fill. |
+| Pick from the layouts | Rest the pointer on the maximize button for half a second. The layouts that suit the screen show under it: click the part the window is to fill. Super+Z shows them too, with a digit for each layout and then for each part of it. |
+| Pick while you drag | Drag the window to the top of the screen and hold it there for a moment. The layouts come down in a bar: let go on a part of one. |
+
+There are six layouts: two halves, two thirds and one third, three
+columns, four quarters, one large and two stacked beside it, and a
+quarter, a half and a quarter. The ones with narrow columns show on wide
+screens alone.
 
 When you have snapped a window and part of the screen is still free,
-the desktop lists your other windows in the free part. Choose one with
-the arrow keys and Enter, or click it, and it fills that part; Esc
-puts the list away. Two windows side by side are two keys and Enter.
+the desktop shows your other windows as tiles in the free part. Click
+one, or choose it with the arrow keys and Enter, and it fills that part;
+Esc puts the tiles away. Two windows side by side are two keys and Enter.
+
+Windows that lie side by side belong together: one more card in the
+previews over the taskbar's button brings all of them back at once.
 
 Drag the edge two snapped windows share and both follow: the one
 grows as the other shrinks. Each desktop of each screen keeps its own
 splits.
+
+To lay out all the windows of a screen at once, click an empty part of
+the taskbar with the right button and choose a layout under **Arrange the
+windows**. **Put them back** is there until you move one.
+
+## All windows at a glance
+
+In a graphical session, with the taskbar at the foot of the screen:
+
+| To | Do this |
+| --- | --- |
+| Go back to the window before | Tap Alt+Tab. With Alt held, a panel shows the windows as pictures, and each further Tab goes on to the next. |
+| See every window side by side | Press Super+W, or move three fingers up on the touchpad. Type to find one by its title or its app, and click it or press Enter. |
+| See the desktops | Press Super+Tab, or move four fingers up. Drag a window onto a desktop to take it there, and click a desktop's name to change it. |
+| See the windows of one app | Rest the pointer on its button on the taskbar. Rest it on one of the pictures, and the window itself shows, with the others as outlines. |
+| Get at the desktop | Press Super+D, or move three fingers down. The windows slide out past the edges of the screen, and the same again brings them back. Hold Super+Space to look through the windows without moving them. |
+
+A window whose program has it so, as one that shows a password does, has
+no picture in any of these: they show its icon and a lock. **Hide contents
+in previews** in the window's menu does the same for an app of your
+choice.
+
+## Icons on the desktop
+
+Click the desktop with the right button and choose **New**, then **App or
+program...**, to put an app there. An app in the Super menu has **Add to
+the desktop** in its menu, and can be dragged there. A double click opens
+an icon, F2 renames it, Delete takes it off the desktop, which removes no
+app, and icons are dragged to where you want them. **View** and **Sort by**
+in the desktop's menu choose their size and their order.
 
 ## Several desktops
 
@@ -158,7 +197,11 @@ These keys belong to the desktop, and no program in it reads them:
 
 | Keys | What they do |
 | --- | --- |
-| Alt+Tab, Alt+Shift+Tab | Show the list of windows, the one you last worked in first, and step forwards or backwards through it while Alt is held. Let go of Alt for the window chosen; a minimized one comes back. |
+| Alt+Tab, Alt+Shift+Tab | Show the windows, the one you last worked in first, and step forwards or backwards through them while Alt is held. Let go of Alt for the window chosen; a minimized one comes back. Alt with the key above Tab steps through the windows of one app. |
+| Super+W, Super+Tab | Show every window side by side, and the desktops of the screen ([All windows at a glance](#all-windows-at-a-glance)). |
+| Super+D | Moves the windows out of the way of the desktop, and back. |
+| Super+Space | Held, shows the windows as outlines, so that you see the desktop through them. |
+| Super+Z | Shows the layouts to snap the window into. |
 | Super | Tapped by itself, opens the Super menu in a graphical session. In a desktop started with `desktop`, shows the list of windows to stay: choose with the arrow keys and Enter; Esc puts it away. |
 | Super+S, Super+X, Super+1 to 9 | With the taskbar, open the Super menu and the Super button's menu, and press the taskbar's buttons (desktop(1), KEYS). |
 | Alt+F4 | Asks the window you work in to close. |
@@ -398,9 +441,10 @@ A laptop's touchpad works as it does on other laptops. One finger moves
 the pointer. A quick tap is a click: one finger the left button, two the
 right, three the middle. Two fingers moving together scroll. Two fingers
 pulled apart or together zoom the window under the pointer. Three
-fingers sideways go through the windows, three up show the list of
-windows, three down show the desktop, and four sideways go to another
-desktop. A palm at the edge of the pad, or a hand that rests while you
+fingers sideways go through the windows, three up show every window side
+by side, three down move the windows out of the way, four up show the
+desktops, and four sideways go to another desktop. What shows follows
+your fingers, and goes back if you do. A palm at the edge of the pad, or a hand that rests while you
 type, does not move the pointer. A TrackPoint moves the pointer, and
 scrolls while its middle button is held.
 

@@ -924,6 +924,28 @@ keys (*desktop*(1), *KEYS*) go to the program that has the keyboard. The
 Super that waited for the answer shows the list then. One that has not
 answered within 5 seconds is killed and started again.
 
+*The keys of its views.* *Super+W*, *Super+Shift+W* and *Super+Tab* go to
+desktopd. While it hangs *Super+W* shows windowd's list of windows, and the
+other two do nothing. *Super+Space* held for 300 milliseconds has every
+window show as an outline until either key is let go or another is pressed.
+A window that fills its screen and has locked the pointer to itself, as a
+game does, keeps all of these from acting, and every swipe of three or four
+fingers (*TOUCHPADS*): they reach nobody.
+
+*A switch between windows.* *Alt+Tab*, and *Alt* with the key above Tab for
+the windows of the app worked in, choose a window as they are pressed: the
+one used before the present one, or with Shift the one used longest ago, of
+those that show on every screen and then the minimized ones. Alt let go
+within 150 milliseconds shows that window, and nothing else is seen. After
+that, or as the key is pressed again, desktopd is asked for its panel, and
+every key is the panel's until Alt is let go. windowd holds the keys until
+the panel has the keyboard, 64 presses and releases at the most, and counts
+the steps itself: Alt let go before then shows the window they came to. A
+session that is locked or not in front, or a press that gives the keyboard
+to something else, ends the switch with nothing chosen. When desktopd ends
+or does not answer within a second, windowd's own list goes on at the same
+choice. A desktop without desktopd shows that list at the first press.
+
 *The panels.* The taskbar, the Super menu and the desktop's other panels
 are surfaces of desktopd's (ADR 1202). From the front, a screen shows windowd's own cards,
 prompts and notifications; the panels of the layer *top*; a window that
@@ -962,9 +984,10 @@ it has one. Meanwhile the pointer, the wheel and touches reach none of the
 screen's windows, their popups are done, and the keys go where they went.
 windowd shows the windows in their own places at once when the session is
 locked or not in front, the screen goes, or desktopd ends or does not
-answer for a second. Where three frames in a row come late, windows move as
-plates for the next 10 minutes: rectangles in the color of their frames,
-with their titles. At rest they show whole.
+answer for a second. Fingers on a touchpad may have a view follow them
+(*TOUCHPADS*), and one that they take back is over. Where three frames in a
+row come late, windows move as plates for the next 10 minutes: rectangles in
+the color of their frames, with their titles. At rest they show whole.
 
 desktopd may also have one window seen in its place, in front and minimized
 or not, or all windows of a screen seen through: the others show as
@@ -985,7 +1008,9 @@ follows the launchers of the person's bundles as *bundled*(8) lists them.
 *What desktopd asks for* is held to the person. Raising a window, closing
 one and closing all of an app's each need the serial of a key or button
 event that desktopd was sent within the last second, and a serial serves
-once. A start of an app without one is done, and the app's first window
+once. Going to another desktop needs one as well, or a step of the wheel
+over a panel of desktopd's within the last second, which lets that once and
+nothing else. A start of an app without one is done, and the app's first window
 opens behind the others; with one it opens in front, unless the person
 pressed something in another program since. No app is started while the
 session is locked or not in front.
@@ -1051,7 +1076,8 @@ no more.
 *Swipes.* Three or more fingers that move more than 8 millimeters, within
 30 degrees of an axis, swipe. A swipe is armed after 25 millimeters and
 acts when the fingers lift, or at once above 150 millimeters a second.
-Coming back under 20 millimeters cancels it.
+Coming back under 20 millimeters cancels it. In a desktop without
+*desktopd*(8), and while it does not answer:
 
 - Three fingers right or left choose a window as Alt+Tab does, right
   the next: the list shows when the swipe is armed, each further 25
@@ -1063,6 +1089,29 @@ Coming back under 20 millimeters cancels it.
   front.
 - Four fingers left go to the next desktop, and right to the previous.
 - Four fingers up and a tap of four fingers do nothing.
+
+While desktopd takes the desktop's keys (*THE DESKTOP'S SHELL*), what a
+swipe is for is settled as it begins, and what it moves follows the fingers
+one to one, from the first 8 millimeters on until 42. Fingers that lift past
+half of that way finish it, and so does a flick, at 100 millimeters a second
+or more. Others take it back, and so do one more finger that lands and a
+button.
+
+- Three fingers up open the view of every window side by side, and three
+  down close it.
+- Three fingers down with no view open clear the desk as *Super+D* does, as
+  they lift. Three up then bring the windows back, and open nothing.
+- Three fingers right or left hold the switch between windows as Alt+Tab
+  does, right the next: each further 25 millimeters steps it, lifting shows
+  the chosen window, and coming back changes nothing.
+- Four fingers up open the overview of the desktops, and four down close
+  it.
+- Four fingers left go to the next desktop, and right to the one before. At
+  an end of the row the desktop gives by 6 percent of its screen at the most
+  and comes back.
+
+Where the person wants less motion nothing follows the fingers, and what
+the swipe is for is done as they lift.
 
 *Palms.* A touch the pad calls a palm is never a finger. A touch that
 lands in the 6 percent at either edge (10 with *strict*) and does not
