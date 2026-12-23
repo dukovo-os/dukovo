@@ -3,9 +3,11 @@
 
 //! What the thread that reads a folder tells the window.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
-use super::{Inside, Item, Phase};
+use super::{Inside, Item, May, Phase};
+use crate::drives::Room;
 use crate::names::Name;
 
 /// One row that changed.
@@ -21,13 +23,22 @@ pub(super) enum Change {
 #[derive(Debug)]
 pub(super) enum Told {
     /// These rows changed, and no others.
-    Rows(Vec<Change>),
-    /// These are all the rows there are.
-    Whole(Vec<Arc<Item>>),
+    Rows {
+        /// The window's turn when the first of them was looked at
+        /// ([`Line::turn`](super::line::Line::turn)).
+        turn: u64,
+        /// The rows.
+        changes: Vec<Change>,
+    },
+    /// There are no rows but these: a thread that took the place of another
+    /// does not know what that one told.
+    Only(HashSet<Name>),
     /// What folders hold, as far as it was counted.
     Inside(Vec<(Name, Inside)>),
     /// The folder is so now.
     Phase(Phase),
+    /// What the person may do in the folder, and the room on its drive.
+    About(May, Option<Room>),
     /// How many facts are there, of how many, while the order waits for
     /// them.
     Facts(usize, usize),

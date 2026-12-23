@@ -31,6 +31,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 
+use file_work::allow::Refused;
 use file_work::ask::{Ask, Back, End, Items, Refusal, Say, Saying, Trashed, Work};
 use file_work::plan::{Act, Item};
 use file_work::said::{Clash, Entry, Left};
@@ -41,6 +42,24 @@ pub(crate) use client::NoLook;
 use client::{Client, Dropped};
 pub use jobs::{Jobs, JobsNews};
 
+/// Why docd did not do or say what it was asked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Failure {
+    /// It is not there.
+    NoService,
+    /// It says why.
+    Refused(Refusal),
+}
+
+impl Failure {
+    /// Whether the person closed the prompt themselves, and needs no notice
+    /// of it.
+    #[must_use]
+    pub fn is_canceled(&self) -> bool {
+        *self == Failure::Refused(Refusal::NotAllowed(Refused::Canceled))
+    }
+}
+
 /// One answer to work that was asked for.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Step {
@@ -50,7 +69,7 @@ pub enum Step {
     /// It ended, and this is how. Nothing follows.
     Ended(Box<End>),
     /// It was not done. Nothing follows.
-    Refused(Refusal),
+    Refused(Failure),
     /// docd ended before the work did. Nothing follows: the next docd lists
     /// a job that was cut off.
     Lost,
@@ -135,7 +154,7 @@ impl Docd {
     /// # Errors
     ///
     /// Why docd did not take it.
-    pub async fn say(&self, job: u64, say: Saying) -> Result<(), Refusal> {
+    pub async fn say(&self, job: u64, say: Saying) -> Result<(), Failure> {
         self.0.said(Say { job, say }).await
     }
 
@@ -144,7 +163,7 @@ impl Docd {
     /// # Errors
     ///
     /// Why docd did not say.
-    pub async fn clashes(&self, job: u64) -> Result<Vec<Clash>, Refusal> {
+    pub async fn clashes(&self, job: u64) -> Result<Vec<Clash>, Failure> {
         self.0.clashes(job).await
     }
 
@@ -153,7 +172,7 @@ impl Docd {
     /// # Errors
     ///
     /// Why docd did not say.
-    pub async fn left(&self, job: u64) -> Result<Vec<Left>, Refusal> {
+    pub async fn left(&self, job: u64) -> Result<Vec<Left>, Failure> {
         self.0.left(job).await
     }
 
@@ -170,7 +189,7 @@ impl Docd {
     }
 
     /// What is in the Trash of each drive.
-    pub(crate) async fn trashed(&self) -> Result<Vec<Trashed>, Refusal> {
+    pub(crate) async fn trashed(&self) -> Result<Vec<Trashed>, Failure> {
         self.0.trash().await
     }
 

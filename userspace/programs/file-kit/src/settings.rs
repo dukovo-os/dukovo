@@ -167,16 +167,16 @@ impl Change {
                 OpenAt::Recent => "recent".into(),
                 OpenAt::Folder(path) => path.clone().into(),
             },
-            Change::NewIn(_) => word_of(&NewIn::WORDS, files.new_in),
+            Change::NewIn(_) => word_of(&NewIn::WORDS, &files.new_in),
             Change::OnePress(_) => files.one_press.into(),
             Change::TabRow(_) => files.tab_row.into(),
-            Change::DefaultLook(_) => word_of(&Look::WORDS, files.view.default),
+            Change::DefaultLook(_) => word_of(&Look::WORDS, &files.view.default),
             Change::SameView(_) => files.view.same.into(),
             Change::FoldersFirst(_) => files.folders_first.into(),
             Change::Hidden(_) => files.hidden.into(),
             Change::Endings(_) => files.endings.into(),
-            Change::CheckBoxes(_) => word_of(&When::CHECK_BOXES, files.check_boxes),
-            Change::FolderSizes(_) => word_of(&When::FOLDER_SIZES, files.folder_sizes),
+            Change::CheckBoxes(_) => word_of(&When::CHECK_BOXES, &files.check_boxes),
+            Change::FolderSizes(_) => word_of(&When::FOLDER_SIZES, &files.folder_sizes),
             Change::In1024s(_) => if files.in_1024s { 1_024 } else { 1_000 }.into(),
             Change::AskTrash(_) => files.ask_trash.into(),
             Change::TrashDays(_) => files.trash.days.map_or("never".into(), Value::from),
@@ -191,8 +191,8 @@ impl Change {
 }
 
 /// The word that stands for `value` in the file. Every value has one.
-fn word_of<T: PartialEq>(words: &[(&str, T)], value: T) -> Value {
-    words.iter().find(|(_, its)| *its == value).map_or(Value::Null, |(word, _)| (*word).into())
+fn word_of<T: PartialEq>(words: &[(&str, T)], value: &T) -> Value {
+    words.iter().find(|(_, its)| its == value).map_or(Value::Null, |(word, _)| (*word).into())
 }
 
 /// Puts the favorite `path` before the one with the path `before`, or at
@@ -318,7 +318,6 @@ impl Settings {
             Followed::start(system.clone(), person.clone())
         })
         .map(make)
-        .into()
     }
 
     /// Takes what the files hold by now, and says whether it is something

@@ -7,9 +7,10 @@
 //! What the person did shows in the frame in which docd says that it is
 //! done, before the watch on the folder tells of it: [`Folder::take_out`]
 //! has rows leave at once. The thread may still tell of a file it looked at
-//! a moment earlier, so what was taken out stays out until the thread says
-//! that it is gone, or that another file has its name.
+//! a moment earlier, so each look has the window's turn it began in, and
+//! one that began before the row was taken out says nothing about it.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use dukui::{Component, Cx};
@@ -74,10 +75,13 @@ impl Folder {
         let mut gone = Vec::new();
         for key in keys {
             if self.remove(key) {
-                self.left.insert(Arc::clone(key));
                 gone.push(Arc::clone(key));
             }
         }
+        let turn = self.line.next_turn();
+        self.left.extend(gone.iter().map(|key| (Arc::clone(key), turn)));
+        // The thread says so if one is there after all.
+        self.line.look_at(gone.iter().cloned());
         self.settle(&gone, cx);
         Heard { gone, arrived: None }
     }
@@ -86,6 +90,8 @@ impl Folder {
     /// [`Heard::arrived`] gives them once all are there, which may be now.
     pub fn expect(&mut self, names: impl IntoIterator<Item = Name>) -> Heard {
         self.expected = names.into_iter().collect();
+        let missing = self.expected.iter().filter(|name| self.rows.get(name).is_none());
+        self.line.look_at(missing.cloned());
         Heard { gone: Vec::new(), arrived: self.arrived() }
     }
 
@@ -96,23 +102,31 @@ impl Folder {
         there.then(|| std::mem::take(&mut self.expected))
     }
 
-    /// Takes in the rows that changed.
+    /// Takes in the rows that changed, as they were seen from the turn
+    /// `turn` on.
     pub(super) fn change<T: Component>(
         &mut self,
+        turn: u64,
         changes: &[Change],
         heard: &mut Heard,
         cx: &mut Cx<T>,
     ) {
+        // What the thread tells from now on was seen in this turn or later.
+        self.left.retain(|_, left| *left > turn);
+        let many = changes.len() > AT_ONCE;
         let mut moved = Vec::new();
         for change in changes {
             match change {
+                Change::Here(item) if self.left.contains_key(&item.key) => {}
+                Change::Here(item) if many => drop(self.put(item)),
                 Change::Here(item) => {
-                    if self.put(item) {
+                    let old = self.put(item);
+                    let new = self.rows.get(&item.key).map(|item| self.ranked(item));
+                    if old.map(|old| self.ranked(&old)) != new {
                         moved.push(Arc::clone(&item.key));
                     }
                 }
                 Change::Gone(key) => {
-                    self.left.remove(key);
                     if self.remove(key) {
                         moved.push(Arc::clone(key));
                         heard.gone.push(Arc::clone(key));
@@ -120,28 +134,27 @@ impl Folder {
                 }
             }
         }
-        self.settle(&moved, cx);
+        if many {
+            self.sort(cx);
+        } else {
+            self.settle(&moved, cx);
+        }
         heard.arrived = self.arrived();
     }
 
-    /// Takes in `items` as all the rows there are.
-    pub(super) fn replace<T: Component>(
+    /// Takes out every row that is not one of `names`.
+    pub(super) fn leave_only<T: Component>(
         &mut self,
-        items: &[Arc<Item>],
+        names: &HashSet<Name>,
         heard: &mut Heard,
         cx: &mut Cx<T>,
     ) {
-        let old = std::mem::replace(&mut self.rows, super::Rows::new());
-        for item in items {
-            self.rows.insert(Arc::clone(item));
+        let others = self.rows.iter().filter(|item| !names.contains(&item.key));
+        heard.gone = others.map(|item| Arc::clone(&item.key)).collect();
+        for key in &heard.gone {
+            self.remove(key);
         }
-        let gone = old.into_keys().filter(|key| self.rows.get(key).is_none());
-        heard.gone = gone.collect();
-        self.left.clear();
-        self.deleting.retain(|key, _| self.rows.get(key).is_some());
-        self.count_again();
-        self.sort(cx);
-        heard.arrived = self.arrived();
+        self.settle(&heard.gone, cx);
     }
 
     /// Takes in what folders hold.
@@ -149,21 +162,18 @@ impl Folder {
         let mut moved = Vec::new();
         for (key, inside) in inside {
             let Some(item) = self.rows.get(key) else { continue };
-            let item = Item { inside: Some(*inside), ..Item::clone(item) };
-            if self.put(&Arc::new(item)) {
+            let new = Arc::new(Item { inside: Some(*inside), ..Item::clone(item) });
+            let moves = self.ranked(item) != self.ranked(&new);
+            self.put(&new);
+            if moves {
                 moved.push(Arc::clone(key));
             }
         }
         self.settle(&moved, cx);
     }
 
-    /// Puts `item` in place of the row it was, and says whether it may stand
-    /// somewhere else now.
-    fn put(&mut self, item: &Arc<Item>) -> bool {
-        if self.left.contains(&item.key) {
-            // The file that was taken out, looked at just before.
-            return false;
-        }
+    /// Puts `item` in place of the row it was, and gives that.
+    fn put(&mut self, item: &Arc<Item>) -> Option<Arc<Item>> {
         let old = self.rows.get(&item.key).cloned();
         let item = match &old {
             // What a folder holds is counted by another hand.
@@ -173,11 +183,11 @@ impl Folder {
             _ => Arc::clone(item),
         };
         self.count_in(&item);
-        let new = self.ranked(&item);
         self.rows.insert(item);
-        let Some(old) = old else { return true };
-        self.count_out(&old);
-        self.ranked(&old) != new
+        if let Some(old) = &old {
+            self.count_out(old);
+        }
+        old
     }
 
     fn remove(&mut self, key: &str) -> bool {

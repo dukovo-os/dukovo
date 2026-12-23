@@ -22,10 +22,11 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use file_work::ask::{Answered, Ask, Asked, Hello, OPEN_MAX, Refusal, VERSION};
+use file_work::ask::{Answered, Ask, Asked, Hello, OPEN_MAX, VERSION};
 use file_work::lines::{self, LINE_MAX};
 use sysapi::poll::{PollFd, poll};
 
+use super::Failure;
 use super::client::{Queue, Request, Sink, locked};
 use crate::bell::Bell;
 use crate::work::JobsNews;
@@ -167,7 +168,7 @@ impl Thread {
         let once: Vec<u32> = self.asked_once().collect();
         for id in once {
             if let Some(request) = self.requests.remove(&id) {
-                request.sink.refuse(Refusal::NoService);
+                request.sink.refuse(Failure::NoService);
             }
         }
         self.to_ask.retain(|id| self.requests.contains_key(id));

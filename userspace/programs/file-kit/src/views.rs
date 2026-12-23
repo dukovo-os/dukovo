@@ -91,7 +91,7 @@ impl View {
 const COLUMNS: [Column; 4] = [Column::Name, Column::Changed, Column::Kind, Column::Size];
 /// The columns the Trash has at first.
 const TRASH_COLUMNS: [Column; 5] =
-    [Column::Name, Column::From, Column::Deleted, Column::Goes, Column::Size];
+    [Column::Name, Column::Deleted, Column::From, Column::Size, Column::Goes];
 
 /// The view of the place `at` until the person changes it there.
 #[must_use]
@@ -169,7 +169,7 @@ impl Write {
         change(&file, |before| {
             let mut folders = Folders::default();
             if let Some(kept) = kept {
-                folders = before.map(Folders::of).unwrap_or_default();
+                folders = before.map_or_default(Folders::of);
                 folders.keep(kept);
             }
             serde_json::to_string(&folders).map(Some).map_err(|error| error.to_string())
@@ -210,7 +210,7 @@ impl Views {
     #[must_use]
     pub fn of(file: PathBuf) -> Views {
         let text = settings_file::read(&file).ok().flatten();
-        Views { file, kept: text.as_deref().map(Folders::of).unwrap_or_default() }
+        Views { file, kept: text.as_deref().map_or_default(Folders::of) }
     }
 
     /// The view of the place `at`.
@@ -251,13 +251,11 @@ fn name_of(at: &Where) -> &str {
 }
 
 /// The words of the orders and the groups in the file.
-const COLUMN_WORDS: [(&str, Column); 12] = [
+const COLUMN_WORDS: [(&str, Column); 10] = [
     ("name", Column::Name),
     ("changed", Column::Changed),
     ("kind", Column::Kind),
     ("size", Column::Size),
-    ("made", Column::Made),
-    ("opened", Column::Opened),
     ("owner", Column::Owner),
     ("rights", Column::Rights),
     ("ending", Column::Ending),
@@ -274,8 +272,8 @@ const GROUPS_WORDS: [(&str, Groups); 5] = [
 ];
 
 /// The word of `value`. Each has one.
-fn word<T: PartialEq>(words: &[(&'static str, T)], value: T) -> String {
-    words.iter().find(|(_, its)| *its == value).map_or("", |(word, _)| *word).to_owned()
+fn word<T: PartialEq>(words: &[(&'static str, T)], value: &T) -> String {
+    words.iter().find(|(_, its)| its == value).map_or("", |(word, _)| *word).to_owned()
 }
 
 /// What `word` stands for.
@@ -287,12 +285,12 @@ impl Kept {
     fn of(path: &str, view: &View) -> Kept {
         Kept {
             path: path.to_owned(),
-            look: word(&Look::WORDS, view.look),
+            look: word(&Look::WORDS, &view.look),
             points: view.points,
-            by: word(&COLUMN_WORDS, view.order.by),
+            by: word(&COLUMN_WORDS, &view.order.by),
             down: view.order.down,
-            groups: word(&GROUPS_WORDS, view.order.groups),
-            columns: view.columns.iter().map(|&column| word(&COLUMN_WORDS, column)).collect(),
+            groups: word(&GROUPS_WORDS, &view.order.groups),
+            columns: view.columns.iter().map(|column| word(&COLUMN_WORDS, column)).collect(),
         }
     }
 

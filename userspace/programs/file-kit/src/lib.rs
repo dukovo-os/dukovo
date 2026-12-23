@@ -12,6 +12,7 @@
 //! - [`names`], [`kinds`], [`places`] and [`marks`]: how a name, a size, a
 //!   date, a kind of file, a folder and what is special about a file are
 //!   said and drawn.
+//! - [`drives`]: what is attached, and the room it has.
 //! - [`menus`]: every line of every menu and the key of each.
 //! - [`work`]: the client of docd(8), which does the work on files, and the
 //!   words for work that runs, waits, met trouble or ended.
@@ -26,6 +27,7 @@
 
 mod bell;
 pub mod drag;
+pub mod drives;
 pub mod kinds;
 pub mod language;
 pub mod list;
@@ -34,6 +36,8 @@ pub mod menus;
 pub mod names;
 pub mod order;
 pub mod places;
+#[cfg(test)]
+mod scratch;
 pub mod settings;
 pub mod views;
 pub mod work;
