@@ -1379,6 +1379,7 @@ fn prompt_lines() {
         id: 14,
         session: 412,
         name: "ana".into(),
+        again: false,
         work: FileWork {
             heading: "Delete 5 files for good?".into(),
             files: vec!["a\tb\n!c, 3 KB".into(), "and 4 more".into()],
@@ -1386,7 +1387,7 @@ fn prompt_lines() {
             warnings: vec!["Think.".into()],
         },
     };
-    let line = "screen-files 14 412 ana ?Delete 5 files for good?\t-a?b?!c, 3 KB\t-and 4 more\
+    let line = "screen-files 14 412 ana first ?Delete 5 files for good?\t-a?b?!c, 3 KB\t-and 4 more\
                 \t/in /shared/plans\t!Think.\n";
     assert_eq!(files.encode(), line);
     assert_eq!(Prompt::decode(line).unwrap().encode(), line);
@@ -1395,16 +1396,19 @@ fn prompt_lines() {
         files: vec!["b".into(); FILE_WORK_FILES + 1],
         ..FileWork::default()
     };
-    let long = Prompt::ScreenFiles { id: 15, session: 412, name: "ana".into(), work: long };
+    let name = "ana".to_owned();
+    let long = Prompt::ScreenFiles { id: 15, session: 412, name, again: true, work: long };
+    assert!(long.encode().starts_with("screen-files 15 412 ana again ?a"));
     let Some(Prompt::ScreenFiles { work, .. }) = Prompt::decode(&long.encode()) else { panic!() };
     assert_eq!((work.heading.len(), work.files.len()), (FILE_WORK_MAX, FILE_WORK_FILES));
     for bad in [
         "screen-files 1 4 ana",
-        "screen-files 1 4 ana ?",
-        "screen-files 1 4 ana -a",
-        "screen-files 1 4 ana ?a\tb",
-        "screen-files 1 4 ana ?a\t",
-        "screen-files 1 4 ana ?a\t-1\t-2\t-3\t-4\t-5",
+        "screen-files 1 4 ana ?a",
+        "screen-files 1 4 ana first ?",
+        "screen-files 1 4 ana first -a",
+        "screen-files 1 4 ana first ?a\tb",
+        "screen-files 1 4 ana first ?a\t",
+        "screen-files 1 4 ana first ?a\t-1\t-2\t-3\t-4\t-5",
         "ask",
         "ask 1 pts/1",
         "ask x pts/1 a b",
