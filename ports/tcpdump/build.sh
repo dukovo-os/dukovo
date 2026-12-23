@@ -30,7 +30,7 @@ make -j"$JOBS" tcpdump >make.log 2>&1 || {
 
 # Every notice of the files it was compiled from, which the image keeps
 # as the text of LicenseRef-tcpdump-notices (ADR 0346).
-python3 -I "$PORT_DIR/../libpcap/notices.py" "$PORT_SRC" . "tcpdump 4.99.6" LICENSE \
+python3 -I "$PORT_DIR/../libpcap/notices.py" "$PORT_SRC" . "tcpdump 4.99.7" LICENSE \
 	>"$PORT_INFO/notices.txt"
 kept="$PORT_DIR/../../image/licenses/LICENSE-LicenseRef-tcpdump-notices.txt"
 cmp -s "$PORT_INFO/notices.txt" "$kept" || {

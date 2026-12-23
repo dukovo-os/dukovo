@@ -1,0 +1,142 @@
+SPDX-FileCopyrightText: 2001-present Python Software Foundation
+SPDX-License-Identifier: Python-2.0
+
+Commit 57d1e4ca9b2dcc2966a4e07dec21444c63f9f125 of CPython's 3.12
+branch, which fixes CVE-2026-115791. `python -m tarfile`, `zipfile` and
+`gzip` look for modules in the current folder first, so a file that an
+archive leaves there under the name of a standard module runs as code
+while the command is still at work. The patch takes that folder off
+sys.path before they start. 3.12.16 does not hold the fix.
+
+From: Victor Stinner <vstinner@python.org>
+Date: Wed, 9 Dec 2026 15:03:39 +0100
+Subject: [3.12] gh-161705: Prevent shadowing stdlib in gzip/tarfile/zipfile
+ CLI (GH-161719) (#161727)
+---
+ Lib/gzip.py             |  5 +++++
+ Lib/runpy.py            | 20 ++++++++++++++++++++
+ Lib/tarfile.py          |  4 ++++
+ Lib/zipfile/__init__.py |  4 ++++
+ Modules/main.c          |  4 ++++
+ Python/pathconfig.c     |  2 +-
+ Python/sysmodule.c      |  2 ++
+ 7 files changed, 40 insertions(+), 1 deletion(-)
+
+diff --git a/Lib/gzip.py b/Lib/gzip.py
+index ecfe3a9..e034c7b 100644
+--- a/Lib/gzip.py
++++ b/Lib/gzip.py
+@@ -661,6 +661,11 @@ def decompress(data):
+ 
+ def main():
+     from argparse import ArgumentParser
++    import runpy
++
++    # Prevent shadowing a stdlib module from the extracted file
++    runpy._remove_sys_path0()
++
+     parser = ArgumentParser(description=
+         "A simple command line interface for the gzip module: act like gzip, "
+         "but do not delete the input file.")
+diff --git a/Lib/runpy.py b/Lib/runpy.py
+index ef54d32..3ec0053 100644
+--- a/Lib/runpy.py
++++ b/Lib/runpy.py
+@@ -310,6 +310,26 @@ def run_path(path_name, init_globals=None, run_name=None):
+                 pass
+ 
+ 
++def _remove_sys_path0():
++    """
++    Remove sys._path0 from sys.path. Do nothing if sys._path0 is
++    sys._stdlib_dir or if it has already been removed. Similar to using -P
++    (safe path) command line option.
++    """
++    path0 = sys._path0
++    if path0 is None:
++        return
++
++    if path0 == sys._stdlib_dir:
++        return
++
++    # Remove all path0 copies, not only the first one.
++    # We are intentionally not trying to normalize & match alternate
++    # representations of path0, this is only intended to remove copies
++    # of the exact value the runtime itself may have added.
++    sys.path[:] = [path for path in sys.path if path != path0]
++
++
+ if __name__ == "__main__":
+     # Run the module specified as the next command line argument
+     if len(sys.argv) < 2:
+diff --git a/Lib/tarfile.py b/Lib/tarfile.py
+index 7a8e826..2f54a39 100644
+--- a/Lib/tarfile.py
++++ b/Lib/tarfile.py
+@@ -2981,6 +2981,10 @@ open = TarFile.open
+ 
+ def main():
+     import argparse
++    import runpy
++
++    # Prevent shadowing stdlib modules from extracted files
++    runpy._remove_sys_path0()
+ 
+     description = 'A simple command-line interface for tarfile module.'
+     parser = argparse.ArgumentParser(description=description)
+diff --git a/Lib/zipfile/__init__.py b/Lib/zipfile/__init__.py
+index 1bb836a..22c5664 100644
+--- a/Lib/zipfile/__init__.py
++++ b/Lib/zipfile/__init__.py
+@@ -2300,6 +2300,10 @@ class PyZipFile(ZipFile):
+ 
+ def main(args=None):
+     import argparse
++    import runpy
++
++    # Prevent shadowing stdlib modules from extracted files
++    runpy._remove_sys_path0()
+ 
+     description = 'A simple command-line interface for zipfile module.'
+     parser = argparse.ArgumentParser(description=description)
+diff --git a/Modules/main.c b/Modules/main.c
+index f4e4018..6b14308 100644
+--- a/Modules/main.c
++++ b/Modules/main.c
+@@ -174,6 +174,10 @@ pymain_sys_path_add_path0(PyInterpreterState *interp, PyObject *path0)
+         return -1;
+     }
+ 
++    if (PyDict_SetItemString(sysdict, "_path0", path0) < 0) {
++        return -1;
++    }
++
+     if (PyList_Insert(sys_path, 0, path0)) {
+         return -1;
+     }
+diff --git a/Python/pathconfig.c b/Python/pathconfig.c
+index be0f97c..cd725b0 100644
+--- a/Python/pathconfig.c
++++ b/Python/pathconfig.c
+@@ -380,7 +380,7 @@ Py_GetProgramName(void)
+ 
+ 
+ /* Compute module search path from argv[0] or the current working
+-   directory ("-m module" case) which will be prepended to sys.argv:
++   directory ("-m module" case) which will be prepended to sys.path:
+    sys.path[0].
+ 
+    Return 1 if the path is correctly resolved and written into *path0_p.
+diff --git a/Python/sysmodule.c b/Python/sysmodule.c
+index 6ed28ec..f7b5297 100644
+--- a/Python/sysmodule.c
++++ b/Python/sysmodule.c
+@@ -3497,6 +3497,8 @@ _PySys_InitCore(PyThreadState *tstate, PyObject *sysdict)
+     SET_SYS("path_importer_cache", PyDict_New());
+     SET_SYS("path_hooks", PyList_New(0));
+ 
++    SET_SYS("_path0", Py_None);
++
+     if (_PyErr_Occurred(tstate)) {
+         goto err_occurred;
+     }

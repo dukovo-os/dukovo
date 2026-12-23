@@ -1,0 +1,39 @@
+SPDX-FileCopyrightText: 2001-present Python Software Foundation
+SPDX-License-Identifier: Python-2.0
+
+Commit 5ae6ca4a8d4e44c6b82c95d559e80c3b52f939b6 of CPython's 3.15
+branch, which fixes CVE-2026-19552. ssl.get_server_certificate() with
+ca_certs checks who signed the certificate and not whom it names, so any
+certificate of that authority passes for the host's. The patch checks
+the name too. 3.15.3 does not hold the fix.
+
+From: "Miss Islington (bot)" <31488909+miss-islington@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 02:19:20 -0800
+Subject: [3.15] gh-161503: Check hostname in `ssl.get_server_certificate`
+ with custom `ca_certs` (GH-161507) (#161574)
+---
+ Lib/ssl.py | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/Lib/ssl.py b/Lib/ssl.py
+index b07281f..9869163 100644
+--- a/Lib/ssl.py
++++ b/Lib/ssl.py
+@@ -1566,7 +1566,8 @@ def get_server_certificate(addr, ssl_version=PROTOCOL_TLS_CLIENT,
+                            ca_certs=None, timeout=_GLOBAL_DEFAULT_TIMEOUT):
+     """Retrieve the certificate from the server at the specified address,
+     and return it as a PEM-encoded string.
+-    If 'ca_certs' is specified, validate the server cert against it.
++    If 'ca_certs' is specified, validate the server cert against it and
++    check that it matches the hostname.
+     If 'ssl_version' is specified, use it in the connection attempt.
+     If 'timeout' is specified, use it in the connection attempt.
+     """
+@@ -1578,6 +1579,7 @@ def get_server_certificate(addr, ssl_version=PROTOCOL_TLS_CLIENT,
+         cert_reqs = CERT_NONE
+     context = _create_stdlib_context(ssl_version,
+                                      cert_reqs=cert_reqs,
++                                     check_hostname=ca_certs is not None,
+                                      cafile=ca_certs)
+     with create_connection(addr, timeout=timeout) as sock:
+         with context.wrap_socket(sock, server_hostname=host) as sslsock:

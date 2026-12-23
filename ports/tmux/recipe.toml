@@ -8,16 +8,16 @@
 # allocation wrappers under Tatu Ylonen's short SSH notice, and its
 # base64 code also under IBM's notice (LicenseRef-IBM-base64).
 name = "tmux"
-version = "3.7c"
+version = "3.8a"
 summary = "the terminal multiplexer"
 license = "ISC AND BSD-2-Clause AND BSD-3-Clause AND SSH-short AND LicenseRef-IBM-base64"
 homepage = "https://github.com/tmux/tmux"
 depends = ["mlibc", "ncurses", "libevent"]
 
 [source]
-url = "https://github.com/tmux/tmux/releases/download/3.7c/tmux-3.7c.tar.gz"
-sha256 = "7c60cae9a0e25288e2e24750aafc9e8800fc7fd4555e447e1b29ee4201cfb3bf"
+url = "https://github.com/tmux/tmux/releases/download/3.8a/tmux-3.8a.tar.gz"
+sha256 = "fabf29af2d69e2760f3d07aed912f281907290a25ec4459e31e4b8cff154d0c9"
 
 [upstream]
 git = "https://github.com/tmux/tmux.git"
-tag = "3.7c"
+tag = "3.8a"

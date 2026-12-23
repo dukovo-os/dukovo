@@ -20,8 +20,7 @@ cp "$PORT_DIR/pcap-radix.c" "$PORT_SRC/pcap-radix.c"
 # -MD writes what each object was compiled from, for its notices.
 CFLAGS="$CFLAGS -MD" x86_64-radix-configure "$PORT_SRC" --disable-shared --with-pcap=null --disable-remote \
 	--disable-usb --disable-netmap --disable-bluetooth --disable-dbus --disable-rdma \
-	--without-libnl --without-dag --without-septel --without-snf --without-turbocap \
-	--without-dpdk >configure.log 2>&1 || {
+	--without-libnl --without-dag --without-snf >configure.log 2>&1 || {
 	tail -n 40 configure.log >&2
 	exit 1
 }
@@ -37,7 +36,7 @@ make "$platform" install DESTDIR="$SYSROOT" >install.log 2>&1 || {
 
 # Every notice of the files it was compiled from, which the image keeps
 # as the text of LicenseRef-libpcap-notices (ADR 0346).
-python3 -I "$PORT_DIR/notices.py" "$PORT_SRC" . "libpcap 1.10.7" LICENSE \
+python3 -I "$PORT_DIR/notices.py" "$PORT_SRC" . "libpcap 1.11.1" LICENSE \
 	grammar.y.in scanner.l \
 	>"$PORT_INFO/notices.txt"
 kept="$PORT_DIR/../../image/licenses/LICENSE-LicenseRef-libpcap-notices.txt"
