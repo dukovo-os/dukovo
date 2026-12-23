@@ -7,7 +7,7 @@ use dukui::t;
 use settings_file::desktop::{Edge, SIZE_STEP, SIZES, TRANSPARENCIES};
 
 use super::{Group, Page};
-use crate::key::Key::{self, Desktop};
+use crate::key::Key::{self, Desktop, Windows};
 use crate::rows::{Row, choice, heading, screens, slider, ticks};
 
 const WINDOWS: Key = Desktop("taskbar.windows");
@@ -42,7 +42,17 @@ fn rows() -> Vec<Row> {
         slider(Desktop("taskbar.transparency"), t!("transparency"))
             .whole(TRANSPARENCIES, 1)
             .percent()
-            .ends(t!("solid"), t!("clear")),
+            .ends(t!("solid"), t!("clear"))
+            // The bar is solid then, whatever this says.
+            .dimmed(|store| {
+                if store.value(Windows("look.theme")) == "high-contrast" {
+                    Some(t!("solid-in-contrast"))
+                } else if store.value(Windows("look.transparency")) == "reduced" {
+                    Some(t!("solid-when-reduced"))
+                } else {
+                    None
+                }
+            }),
         ticks([
             (Desktop("taskbar.locked"), t!("bar-locked")),
             (Desktop("taskbar.hide"), t!("bar-hide")),

@@ -36,25 +36,41 @@ _~/.config/desktop.json_ or _~/.config/windowd.json_. What else is in
 the file stays as it is, and another program may write it at the same
 time. What another program changes shows in the window.
 
-A slider is written once it has rested for a fifth of a second. If a
-change cannot be written, the window says why, and the row goes back to
-what the file has.
+A slider writes while it moves, so that the taskbar and whatever else
+follows the file change with it: the first value at once, then at most one
+write in a tenth of a second, and always the value it ends on. While the
+disk is slow, the write that waits takes the newest value. The files are
+read and written beside the drawing, so a slow disk does not hold the
+window. If a change cannot be written, the window says why, and the row
+goes back to what the file has.
 
 A setting that the system's file lists as fixed is dimmed: "Set by this
 computer's administrator". A setting that does nothing with the others
-as they are is dimmed as well and says why.
+as they are is dimmed as well and says why. Under a list of the page's
+own, such as the places of the Super menu, the line about the
+administrator stands as under any other row.
+
+A screen edge, a color, a picture of the wallpaper or an icon is chosen
+from a row of them, which is one stop of *Tab*; the arrows choose within
+it, and a screen reader says each by its name.
 
 *Put this page back as it was built*, at the foot of each page, takes
 the page's settings out of your file, so that the system's hold again.
 What you made yourself, such as the apps that you pinned and the folders
-that you added, stays, unless you tick *and the pins too*. *Undo* is
+that you added, stays; where a page asks, tick *And the pins too* to take
+them out as well, the folders with them. The folders that stay are written
+with the system's places, which hold as they were built. "Put back." shows,
+and a screen reader says it, once the change is written, and *Undo* is
 there until you leave the page or change something else.
 
 # SEARCH
 
 The box at the top right finds a row by its label and by other words for
 it. *Down* goes to what was found and *Enter* opens it: the page scrolls
-to the row, which is lit for a moment.
+to the row, which is lit for a moment, and the keyboard goes to the row's
+first control. A screen reader says the title of a page that Back, Forward
+or a second start of settings goes to, and of a page that a search finds
+with no row.
 
 # KEYS
 
@@ -104,7 +120,8 @@ to the row, which is lit for a moment.
 
 *taskbar*
 	Where the taskbar is, how it looks, how it shows windows and what is
-	at its end.
+	at its end. In high contrast and with reduced transparency the taskbar
+	is solid, and _Transparency_ is dimmed and says so.
 
 *super-menu*
 	What the Super menu shows, its power button, and the places on its

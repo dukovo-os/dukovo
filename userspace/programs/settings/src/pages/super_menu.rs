@@ -7,7 +7,7 @@
 use dukui::Attributes;
 use dukui::icon::decorative;
 use dukui::prelude::*;
-use serde_json::{Value, json};
+use serde_json::Value;
 use settings_file::desktop::{Places, SYSTEM_PLACES};
 
 use super::{Group, Page};
@@ -66,13 +66,23 @@ fn rows() -> Vec<Row> {
     ]
 }
 
-/// The folders that the person added, which putting the page back leaves in
-/// the file, though they are not listed until something opens a folder.
-fn stays(key: Key, value: &Value) -> Option<Value> {
-    let words = |list: &str| value.get(list).and_then(Value::as_array).cloned();
-    let mut added = (key == PLACES).then(|| words("added")).flatten()?;
-    added.retain(|place| place.as_str().is_some_and(|place| place.starts_with('/')));
-    (!added.is_empty()).then(|| json!({ "added": added }))
+/// The places as built with the folders that the person added, which putting
+/// the page back leaves in the file, though they are not listed until
+/// something opens a folder. The person's value is laid whole over the
+/// system's, so it starts from the system's.
+fn stays(key: Key, built: &Value, value: &Value) -> Option<Value> {
+    let words = |list: &Value| list.get("added").and_then(Value::as_array).cloned();
+    let mut folders = (key == PLACES).then(|| words(value)).flatten()?;
+    folders.retain(|place| place.as_str().is_some_and(|place| place.starts_with('/')));
+    if folders.is_empty() {
+        return None;
+    }
+    let mut places = built.clone();
+    let mut added = words(built).unwrap_or_default();
+    folders.retain(|folder| !added.contains(folder));
+    added.append(&mut folders);
+    places["added"] = added.into();
+    Some(places)
 }
 
 /// Whether `place` shows as built, of the system's.
@@ -341,6 +351,8 @@ impl Component for List {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     #[test]
@@ -365,8 +377,11 @@ mod tests {
     #[test]
     fn putting_the_page_back_leaves_the_folders_that_the_person_added() {
         let value = json!({ "order": ["/data", "help"], "added": ["run", "/data"] });
-        assert_eq!(stays(PLACES, &value), Some(json!({ "added": ["/data"] })));
-        assert_eq!(stays(PLACES, &json!({ "added": ["run"], "hidden": ["help"] })), None);
-        assert_eq!(stays(Desktop("super_menu.show_all"), &json!(false)), None);
+        let built = json!({ "order": [], "hidden": ["help"], "added": ["run"] });
+        let kept = json!({ "order": [], "hidden": ["help"], "added": ["run", "/data"] });
+        assert_eq!(stays(PLACES, &built, &value), Some(kept));
+        let none = json!({ "added": ["run"], "hidden": ["help"] });
+        assert_eq!(stays(PLACES, &built, &none), None);
+        assert_eq!(stays(Desktop("super_menu.show_all"), &built, &json!(false)), None);
     }
 }

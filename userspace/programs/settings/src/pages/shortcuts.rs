@@ -77,7 +77,7 @@ fn rows() -> Vec<Row> {
 
 /// What the person and their apps added are not how the page was built, so
 /// putting it back leaves them.
-fn stays(key: Key, value: &Value) -> Option<Value> {
+fn stays(key: Key, _built: &Value, value: &Value) -> Option<Value> {
     (key == OWN || key == APPS).then(|| value.clone())
 }
 

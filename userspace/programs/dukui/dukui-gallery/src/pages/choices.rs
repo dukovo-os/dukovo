@@ -3,7 +3,9 @@
 
 //! The Choices page.
 
+use dukui::layout::{Point, Rect};
 use dukui::prelude::*;
+use dukui::render::StrokeStyle;
 
 use super::beside;
 
@@ -32,6 +34,8 @@ pub enum ChoicesCommand {
     Segment(Size),
     /// Picks a size in the combo box.
     Drop(Size),
+    /// Picks a size by its drawing.
+    Draw(Size),
     /// Picks any of the days.
     Days(Vec<Day>),
     /// Shows an unavailable toggle.
@@ -85,6 +89,11 @@ impl Component for Choices {
                 choice(self.size, ChoicesCommand::LockedSize).combo(),
             ),
             beside(
+                t!("caption-drawn"),
+                drawn(self.size, ChoicesCommand::Draw),
+                drawn(self.size, ChoicesCommand::LockedSize),
+            ),
+            beside(
                 t!("caption-several"),
                 choices(self.days.clone(), ChoicesCommand::Days),
                 choices(self.days.clone(), ChoicesCommand::LockedDays),
@@ -98,7 +107,8 @@ impl Component for Choices {
             ChoicesCommand::Switch(on) => self.on = on,
             ChoicesCommand::Pick(size)
             | ChoicesCommand::Segment(size)
-            | ChoicesCommand::Drop(size) => self.size = size,
+            | ChoicesCommand::Drop(size)
+            | ChoicesCommand::Draw(size) => self.size = size,
             ChoicesCommand::Days(days) => self.days = days,
             ChoicesCommand::Locked(_)
             | ChoicesCommand::LockedSize(_)
@@ -114,4 +124,30 @@ impl Component for Choices {
             _ => CommandState::available(),
         }
     }
+}
+
+/// A choice whose items the app draws: a square of each size, with a frame
+/// around the chosen one.
+fn drawn(size: Size, make: fn(Size) -> ChoicesCommand) -> impl IntoElement<ChoicesCommand> + use<> {
+    choice(size, make).drawn(move |its: &Size| {
+        let (its, chosen) = (*its, *its == size);
+        canvas(move |painter, cx| {
+            let side = match its {
+                Size::Small => 10.0,
+                Size::Large => 20.0,
+            };
+            let size = cx.size();
+            let middle = Point::new(size.width / 2.0, size.height / 2.0);
+            let corner = Point::new(middle.x - side / 2.0, middle.y - side / 2.0);
+            let square = Rect::new(corner, dukui::layout::Size::new(side, side));
+            painter.fill(&square, cx.color(Token::Text));
+            if chosen {
+                let frame = Rect::new(Point::new(0.0, 0.0), size).inset(1.0);
+                painter.stroke(&frame, cx.color(Token::Focus), &StrokeStyle::new(2.0));
+            }
+        })
+        .into_element()
+        .width(Length::Fixed(28.0))
+        .height(Length::Fixed(28.0))
+    })
 }

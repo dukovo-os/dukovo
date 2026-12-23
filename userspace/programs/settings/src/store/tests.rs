@@ -74,7 +74,7 @@ fn a_change_is_written_to_the_file_of_its_key_and_leaves_the_rest() {
     let mut running = Running::on(&folder);
     running.run(set(HIDE, json!(true)));
     running.run(set(SPEED, json!(0.5)));
-    running.app.advance(REST);
+    running.app.advance(PACE);
     assert_eq!((folder.has(HIDE), folder.has(SPEED)), (Some(json!(true)), Some(json!(0.5))));
     assert_eq!(folder.has(Key::Desktop("taskbar.edge")), Some(json!("left")));
     assert_eq!(folder.has(Key::Desktop("taskbar.later")), Some(json!(1)));
@@ -91,23 +91,58 @@ fn a_fixed_key_is_not_changed() {
 }
 
 #[test]
-fn a_slider_s_many_values_are_one_write_of_the_last() {
+fn a_slider_writes_its_first_number_at_once_and_its_last_after_it() {
     let folder = Folder::with("", "");
     let mut running = Running::on(&folder);
-    for size in [42, 44, 46, 48] {
+    running.run(set(SIZE, json!(42)));
+    running.app.settle();
+    assert_eq!(folder.has(SIZE), Some(json!(42)), "the first is not held back");
+    for size in [44, 46, 48] {
         running.run(set(SIZE, json!(size)));
-        running.app.advance(REST / 4);
+        running.app.advance(PACE / 8);
         assert_eq!(running.value(SIZE), size, "it shows at once");
-        assert_eq!(folder.has(SIZE), None, "and is not written while it moves");
+        assert_eq!(folder.has(SIZE), Some(json!(42)), "one write in each PACE");
     }
-    running.app.advance(REST);
+    running.app.advance(PACE);
     assert_eq!(folder.has(SIZE), Some(json!(48)));
 }
 
 #[test]
-fn another_change_ends_a_slider_s_rest_and_is_written_after_it() {
+fn a_slider_that_keeps_moving_is_written_once_in_each_pace() {
+    let folder = Folder::with("", "");
+    let mut store = Store::new(folder.files(), false);
+    let start = dukui::system::now();
+    let mut writes = 0;
+    for (step, size) in (0_u32..).zip((28..=68).step_by(2)) {
+        let now = start.plus(PACE / 4 * step);
+        store.turn_came(now);
+        store.set(SIZE, json!(size), now);
+        writes += store.waiting.drain(..).count();
+    }
+    // Twenty-one numbers over five paces.
+    assert_eq!(writes, 6);
+}
+
+#[test]
+fn a_slow_disk_has_one_write_wait_and_it_takes_the_newest_number() {
+    let folder = Folder::with("", "");
+    let mut store = Store::new(folder.files(), false);
+    // A write that does not end.
+    store.writing = true;
+    let start = dukui::system::now();
+    for (step, size) in (0_u32..).zip([42, 44, 46, 48]) {
+        store.set(SIZE, json!(size), start.plus(PACE * step));
+    }
+    assert_eq!(store.waiting.len(), 1);
+    drop(store);
+    assert_eq!(folder.has(SIZE), Some(json!(48)));
+}
+
+#[test]
+fn another_change_ends_a_number_s_wait_and_is_written_after_it() {
     let folder = Folder::with("", "");
     let mut running = Running::on(&folder);
+    running.run(set(SIZE, json!(46)));
     running.run(set(SIZE, json!(48)));
     running.run(set(HIDE, json!(true)));
     running.app.settle();
@@ -199,7 +234,7 @@ fn a_reset_takes_the_person_s_keys_out_and_undo_brings_them_back() {
     assert_eq!((folder.has(SIZE), folder.has(SPEED)), (None, None));
     assert_eq!(running.value(SIZE), 32, "as the system has it");
     running.run(StoreCommand::Undo);
-    running.app.advance(REST);
+    running.app.advance(PACE);
     assert_eq!((folder.has(SIZE), folder.has(SPEED)), (Some(json!(60)), Some(json!(1.0))));
     assert_eq!(folder.has(HIDE), None, "what the person never had is not set");
     assert!(!running.store.get().was_reset());
@@ -222,4 +257,63 @@ fn a_change_that_cannot_be_written_shows_as_it_is_and_why() {
     running.run(set(HIDE, json!(true)));
     running.app.settle();
     assert!(store.get().trouble().is_none() && store.get().is_on(HIDE));
+}
+
+#[test]
+fn a_change_after_a_reset_leaves_nothing_to_undo() {
+    for change_it in [set(SIZE, json!(56)), StoreCommand::Edit(PINNED, Edit::new(|list| list))] {
+        let folder = Folder::with(r#"{"taskbar": {"size": 60}}"#, "");
+        let mut running = Running::on(&folder);
+        running.run(StoreCommand::Reset(vec![(SIZE, None)]));
+        running.app.settle();
+        assert!(running.store.get().was_reset());
+        running.run(change_it);
+        running.app.settle();
+        assert!(!running.store.get().was_reset());
+        let after = folder.has(SIZE);
+        running.run(StoreCommand::Undo);
+        running.app.settle();
+        assert_eq!(folder.has(SIZE), after);
+    }
+}
+
+#[test]
+fn a_reset_that_cannot_be_written_is_not_said_to_be_one() {
+    for text in ["{ no settings", ""] {
+        let folder = Folder::with(text, "");
+        let mut running = Running::on(&folder);
+        if text.is_empty() {
+            // A folder where the file is to be: only the write fails.
+            fs::create_dir(folder.files().personal(File::Desktop)).unwrap();
+        }
+        running.run(StoreCommand::Reset(vec![(SIZE, None)]));
+        running.app.settle();
+        let store = running.store.get();
+        assert!(store.trouble().is_some());
+        assert!(!store.was_reset());
+        assert_eq!(store.put_backs(), 0);
+    }
+}
+
+#[test]
+fn what_shows_after_a_write_is_what_the_thread_that_wrote_read() {
+    let folder = Folder::with("", "");
+    let mut store = Store::new(folder.files(), false);
+    another_sets(&folder, SIZE, &json!(60));
+    let read = OnDisk::of(&folder.files());
+    another_sets(&folder, SIZE, &json!(62));
+    store.writing = true;
+    store.wrote(File::Desktop, Ok(None), read);
+    assert_eq!(store.value(SIZE), 60);
+}
+
+#[test]
+fn a_reading_that_is_older_than_a_change_is_read_again() {
+    let folder = Folder::with("", "");
+    let mut store = Store::new(folder.files(), false);
+    let (stamp, read) = (store.stamp, OnDisk::of(&folder.files()));
+    store.set(HIDE, json!(true), dukui::system::now());
+    store.waiting.clear();
+    store.read(stamp, read);
+    assert!(store.is_on(HIDE) && store.stale);
 }

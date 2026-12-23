@@ -175,14 +175,14 @@ fn the_pages_of_the_look_as_they_are_drawn() {
 fn a_picture_a_color_and_a_screen_s_own_are_chosen_for_the_wallpaper() {
     let mut stage = Stage::on_machine("Wallpaper", "");
     let picture = Key::Desktop("wallpaper.picture");
-    stage.app.click(Role::Button, "Aurora");
+    stage.app.click(Role::RadioButton, "Aurora");
     stage.app.settle();
     assert_eq!(stage.folder.has(picture), Some(json!("aurora")));
     stage.app.click(Role::Button, "Choose a picture...");
     stage.app.answer_file_chooser(["/users/dana/sea.jpg"]);
     stage.app.settle();
     assert_eq!(stage.folder.has(picture), Some(json!("/users/dana/sea.jpg")));
-    stage.app.expect(Role::Button, "Your picture");
+    stage.app.expect(Role::RadioButton, "Your picture");
     stage.app.click(Role::Button, "Choose a color...");
     stage.app.click(Role::TextField, "Color as #rrggbb");
     stage.app.type_text("#123456");
@@ -1040,4 +1040,141 @@ fn a_search_among_the_shortcuts_looks_at_words_and_at_keys() {
     finds("photos", &["Back up photos"], &[desktop, "Close the window"]);
     finds("no such thing", &[], &["Close the window"]);
     stage.app.expect(Role::Label, "No shortcut has these words or keys.");
+}
+
+impl Stage {
+    fn said(&mut self) -> Vec<String> {
+        self.app.announcements().into_iter().map(|said| said.text).collect()
+    }
+
+    fn focused(&mut self) -> String {
+        self.app.focused().map_or_else(String::new, |found| found.text())
+    }
+
+    fn search(&mut self, words: &str) {
+        self.app.press("Ctrl+F");
+        self.app.type_text(words);
+        self.app.settle();
+        self.app.press("Enter");
+        self.app.settle();
+    }
+}
+
+#[test]
+fn a_search_takes_the_keyboard_to_the_row_it_finds() {
+    let mut stage = Stage::new();
+    stage.search("sign out");
+    assert_eq!(stage.focused(), "Power button");
+    // A row that the page draws itself too.
+    stage.search("places");
+    assert_eq!(stage.focused(), "Places");
+    // A row of pictures lands on the one chosen.
+    stage.search("screen edge");
+    assert_eq!(stage.focused(), "Bottom");
+}
+
+#[test]
+fn a_way_to_a_page_that_leaves_the_keyboard_where_it_was_says_the_page() {
+    let mut stage = Stage::new();
+    stage.go("Super menu");
+    stage.app.press("Alt+Left");
+    stage.app.settle();
+    assert_eq!(stage.said().last().map(String::as_str), Some("Taskbar"));
+    stage.app.press("Alt+Right");
+    stage.app.settle();
+    assert_eq!(stage.said().last().map(String::as_str), Some("Super menu"));
+    let page = stage.app.test_folder().file("taskbar", "");
+    stage.app.open_files([&page]);
+    stage.app.settle();
+    assert_eq!(stage.said().last().map(String::as_str), Some("Taskbar"));
+}
+
+#[test]
+fn put_back_is_said_once_it_is_written_and_not_when_it_cannot_be() {
+    for (desktop, said) in [(r#"{"taskbar": {"size": 60}}"#, true), ("{ no settings", false)] {
+        let mut stage = Stage::new();
+        fs::write(stage.folder.files().desktop.1, desktop).unwrap();
+        stage.app.click(Role::Link, "Put this page back as it was built");
+        stage.app.settle();
+        stage.app.click(Role::Button, "Put back");
+        stage.app.settle();
+        assert_eq!(stage.said().contains(&"Put back.".to_owned()), said, "{desktop}");
+        if said {
+            stage.app.expect(Role::Link, "Undo");
+        } else {
+            stage.app.expect_none(Role::Link, "Undo");
+        }
+    }
+}
+
+#[test]
+fn the_edges_are_one_radio_group_whose_arrows_choose() {
+    let mut stage = Stage::new();
+    stage.app.expect(Role::RadioGroup, "Screen edge");
+    stage.search("screen edge");
+    stage.app.press("Right");
+    stage.app.settle();
+    assert_eq!(stage.focused(), "Left");
+    assert_eq!(stage.folder.has(Key::Desktop("taskbar.edge")), Some(json!("left")));
+    // One stop: the next is past the other pictures.
+    stage.app.press("Tab");
+    assert_eq!(stage.focused(), "Size");
+}
+
+#[test]
+fn a_color_to_choose_has_a_name_that_the_reader_says() {
+    let mut stage = Stage::new();
+    stage.go("Mouse and touchpad");
+    stage.app.expect(Role::RadioGroup, "Color");
+    for color in ["White", "Black", "Yellow"] {
+        stage.app.expect(Role::RadioButton, color);
+    }
+}
+
+#[test]
+fn transparency_is_dimmed_where_the_bar_is_solid_and_says_why() {
+    for (key, value, why) in [
+        ("theme", "high-contrast", "In high contrast the taskbar is solid"),
+        ("transparency", "reduced", "With reduced transparency the taskbar is solid"),
+    ] {
+        let look = format!(r#"{{"look": {{"{key}": "{value}"}}}}"#);
+        let folder = Folder::with("", "");
+        fs::write(folder.files().windows.1, look).unwrap();
+        let mut stage = Stage::opened(folder);
+        let slider = stage.app.find(Role::Slider, "Transparency");
+        assert_eq!((slider.is_enabled(), slider.reason()), (false, why.to_owned()));
+    }
+}
+
+#[test]
+fn a_fixed_list_of_the_person_s_own_says_who_set_it() {
+    let system = r#"{"fixed": ["super_menu.places"]}"#;
+    let mut stage = Stage::with("", system);
+    stage.go("Super menu");
+    stage.app.expect(Role::Label, "Set by this computer's administrator");
+}
+
+#[test]
+fn a_page_put_back_keeps_the_folders_over_the_system_s_places_unless_ticked() {
+    let system = r#"{"super_menu": {"places": {"hidden": ["help"]}}}"#;
+    let own = r#"{"super_menu": {"places": {"added": ["/data"], "hidden": ["run"]}}}"#;
+    let places = Key::Desktop("super_menu.places");
+    for ticked in [false, true] {
+        let mut stage = Stage::with(own, system);
+        stage.go("Super menu");
+        stage.app.click(Role::Link, "Put this page back as it was built");
+        stage.app.settle();
+        if ticked {
+            stage.app.click(Role::CheckBox, "And the pins too");
+        }
+        stage.app.click(Role::Button, "Put back");
+        stage.app.settle();
+        let has = stage.folder.has(places);
+        if ticked {
+            assert_eq!(has, None);
+        } else {
+            let has = has.unwrap();
+            assert_eq!((&has["added"], &has["hidden"]), (&json!(["/data"]), &json!(["help"])));
+        }
+    }
 }

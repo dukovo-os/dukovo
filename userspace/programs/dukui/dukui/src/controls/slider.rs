@@ -711,10 +711,9 @@ impl AnyWidget for SliderWidget {
 
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
         let bounds = cx.bounds();
-        let dim = match (self.shown.available, cx.high_contrast()) {
-            (true, _) | (false, true) => 1.0,
-            (false, false) => 0.55,
-        };
+        // Also in high contrast: nothing else tells a slider that cannot be
+        // moved from one that can.
+        let dim = if self.shown.available { 1.0 } else { 0.55 };
         painter.opacity(dim, |painter| {
             let along = self.along(bounds.width());
             self.paint_ends(cx, painter, bounds);

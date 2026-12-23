@@ -4,7 +4,9 @@
 //! What Settings draws itself, as the drawings have it: the round Back and
 //! Forward, the line of words that is a link, the little screens and colors
 //! that a setting is chosen by, and the light on the row that a search
-//! found. All that is pressed is one widget, which differs in its [`Face`].
+//! found. What is pressed on its own is one widget, which differs in its
+//! [`Face`]; a screen or a color to choose is a [`Sample`], which `DukUI`'s
+//! choice presses.
 
 use dukui::access::{Action, Node, Role, State};
 use dukui::layout::{Circle, Path, Point, Rect, RoundedRect, Size, Vector};
@@ -41,10 +43,98 @@ pub(crate) enum Face {
     },
     /// Words in the color of a link.
     Link,
+}
+
+/// What one of several to choose from looks like.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Sample {
     /// A screen with the taskbar at an edge, over its name.
     Screen(Edge),
     /// A color.
     Swatch(Color),
+}
+
+impl Sample {
+    /// This as the item of a choice draws it, called `name`, marked if it is
+    /// the `chosen` one.
+    pub(crate) fn drawn<C: Commands>(self, name: Text, chosen: bool) -> Element<C> {
+        <Sampled as Widget<C>>::element(Drawn { sample: self, name, chosen })
+    }
+}
+
+/// The element of a [`Sample`].
+#[derive(Clone, Debug, PartialEq)]
+struct Drawn {
+    sample: Sample,
+    name: Text,
+    chosen: bool,
+}
+
+/// The widget half.
+struct Sampled {
+    drawn: Drawn,
+    words: Option<Words>,
+}
+
+impl<C: Commands> Widget<C> for Sampled {
+    type Element = Drawn;
+
+    fn build(element: &Drawn, _cx: &mut BuildCx<'_>) -> Self {
+        Sampled { drawn: element.clone(), words: None }
+    }
+
+    fn update(&mut self, element: &Drawn, cx: &mut UpdateCx<'_>) {
+        if self.drawn == *element {
+            return;
+        }
+        if self.drawn.name != element.name {
+            cx.relayout();
+        }
+        self.drawn = element.clone();
+        cx.repaint();
+    }
+
+    fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
+        room.fit(match self.drawn.sample {
+            Sample::Swatch(_) => Size::new(SWATCH, SWATCH),
+            Sample::Screen(_) => {
+                let words = cx.words(&self.drawn.name);
+                let laid = Words::laid(cx, &words, &TextStyle::caption(), SCREEN.width);
+                let height = self.words.insert(laid).size().height;
+                Size::new(SCREEN.width, SCREEN.height + NAMED + height)
+            }
+        })
+    }
+
+    fn baseline(&self) -> Option<f64> {
+        self.words.as_ref().map(Words::baseline)
+    }
+
+    fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
+        let bounds = cx.bounds();
+        let look = Look { lit: false, down: false, chosen: self.drawn.chosen };
+        match self.drawn.sample {
+            Sample::Screen(at) => {
+                screen(cx, painter, Rect::new(bounds.origin, SCREEN), look, at);
+                if let Some(words) = &self.words {
+                    let left = bounds.left() + (bounds.width() - words.size().width) / 2.0;
+                    let at = Point::new(left, bounds.top() + SCREEN.height + NAMED);
+                    let color = if look.chosen { Token::Text } else { Token::Muted };
+                    words.draw(cx, painter, at, cx.color(color));
+                }
+            }
+            Sample::Swatch(color) => {
+                painter.fill(&RoundedRect::new(bounds.inset(2.0), 3.0), color);
+                edge(cx, painter, bounds, look);
+            }
+        }
+    }
+
+    fn event(&mut self, _cx: &mut EventCx<'_, C>, _event: &Event) -> Handled {
+        Handled::No
+    }
+
+    fn accessibility(&self, _cx: &AccessCx, _node: &mut Node) {}
 }
 
 /// Words as a widget here lays them out: no wider than the room they were
@@ -85,25 +175,17 @@ pub(crate) struct Press<C> {
     command: C,
     /// Why it cannot be pressed, if it cannot.
     dimmed: Option<Text>,
-    /// Whether it is the one chosen, its place among the others from 1 and
-    /// how many they are, for one of several.
-    one_of: Option<(bool, usize, usize)>,
 }
 
 /// Something named `name` that sends `command`.
 pub(crate) fn press<C: Commands>(face: Face, name: Text, command: C) -> Press<C> {
-    Press { face, name, command, dimmed: None, one_of: None }
+    Press { face, name, command, dimmed: None }
 }
 
 impl<C: Commands> Press<C> {
     /// It cannot be pressed, for the reason `why`, if there is one.
     pub(crate) fn dimmed(self, why: Option<Text>) -> Press<C> {
         Press { dimmed: why, ..self }
-    }
-
-    /// It is number `at` from 1 of `of`, of which one is `chosen`.
-    pub(crate) fn one_of(self, chosen: bool, at: usize, of: usize) -> Press<C> {
-        Press { one_of: Some((chosen, at, of)), ..self }
     }
 }
 
@@ -197,12 +279,7 @@ impl<C: Commands> Widget<C> for Pressed<C> {
         };
         self.size = room.fit(match self.press.face {
             Face::Orb { .. } => Size::new(ORB, ORB),
-            Face::Swatch(_) => Size::new(SWATCH, SWATCH),
             Face::Link => lay(room.max_width()),
-            Face::Screen(_) => {
-                let words = lay(SCREEN.width);
-                Size::new(SCREEN.width, SCREEN.height + NAMED + words.height)
-            }
         });
         self.size
     }
@@ -213,9 +290,8 @@ impl<C: Commands> Widget<C> for Pressed<C> {
 
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
         let bounds = cx.bounds();
-        let chosen = self.press.one_of.is_some_and(|(chosen, ..)| chosen);
         let dim = if self.acts() { 1.0 } else { 0.45 };
-        let look = Look { lit: self.hovered && self.acts(), down: self.held, chosen };
+        let look = Look { lit: self.hovered && self.acts(), down: self.held, chosen: false };
         painter.opacity(dim, |painter| match self.press.face {
             Face::Orb { forward } => orb(cx, painter, bounds, look, forward, self.acts()),
             Face::Link => {
@@ -223,19 +299,6 @@ impl<C: Commands> Widget<C> for Pressed<C> {
                     let color = if look.lit { Token::LinkHover } else { Token::Link };
                     words.draw(cx, painter, bounds.origin, cx.color(color));
                 }
-            }
-            Face::Screen(edge) => {
-                screen(cx, painter, Rect::new(bounds.origin, SCREEN), look, edge);
-                if let Some(words) = &self.words {
-                    let left = bounds.left() + (bounds.width() - words.size().width) / 2.0;
-                    let at = Point::new(left, bounds.top() + SCREEN.height + NAMED);
-                    let color = if look.chosen { Token::Text } else { Token::Muted };
-                    words.draw(cx, painter, at, cx.color(color));
-                }
-            }
-            Face::Swatch(color) => {
-                painter.fill(&RoundedRect::new(bounds.inset(2.0), 3.0), color);
-                edge(cx, painter, bounds, look);
             }
         });
         if cx.ringed() {
@@ -270,14 +333,7 @@ impl<C: Commands> Widget<C> for Pressed<C> {
         node.set_role(match self.press.face {
             Face::Orb { .. } => Role::Button,
             Face::Link => Role::Link,
-            Face::Screen(_) | Face::Swatch(_) => Role::RadioButton,
         });
-        if let Some((chosen, at, of)) = self.press.one_of {
-            node.set_position(at, of);
-            if chosen {
-                node.set_state(State::Checked);
-            }
-        }
         if self.acts() {
             node.add_action(Action::Default);
         } else {
@@ -547,6 +603,9 @@ pub(crate) enum Ground {
     Edge,
     /// A line under a row of a list.
     Line,
+    /// The box around one of several pictures of one's own, thick around
+    /// the chosen one.
+    Picked(bool),
 }
 
 impl Ground {
@@ -597,6 +656,11 @@ impl<C: Commands> Widget<C> for Ground {
             }
             // They are drawn over what is in the list.
             Ground::Edge | Ground::Line => {}
+            Ground::Picked(chosen) => {
+                painter.fill(&RoundedRect::new(bounds, 4.0), cx.color(Token::Pane));
+                let look = Look { lit: false, down: false, chosen: *chosen };
+                edge(cx, painter, bounds, look);
+            }
             Ground::Sunken => {
                 painter.fill(&RoundedRect::new(bounds, 2.0), cx.color(Token::Sunken));
                 let edge = RoundedRect::new(bounds.inset(0.5), 2.0);

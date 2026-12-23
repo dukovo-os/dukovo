@@ -44,7 +44,7 @@ fn rows() -> Vec<Row> {
 }
 
 /// The person chose these apps, which putting the page back leaves.
-fn stays(key: Key, value: &Value) -> Option<Value> {
+fn stays(key: Key, _built: &Value, value: &Value) -> Option<Value> {
     (key == STARTUP || key == OFF).then(|| value.clone())
 }
 

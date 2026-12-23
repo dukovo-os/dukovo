@@ -6,10 +6,16 @@
 //! that a change made elsewhere shows at once.
 //!
 //! A change shows as soon as it is made. It is written on another thread,
-//! one after the other, and a slider's many values as the one it rests at.
-//! After the last write the files are read again, so that what shows is
-//! what they hold, also when one could not be written; why it could not is
-//! in [`Store::trouble`], which the window shows once.
+//! one after the other. A slider that is dragged writes its number while it
+//! moves, at most once in [`PACE`], so that whatever watches the file
+//! follows it, and the number it ends on is always written. While the disk
+//! is slow, the write that waits takes the newest number.
+//!
+//! The files are read on other threads too: the one that writes reads them
+//! after each write, so that what shows is what they hold, also when one
+//! could not be written; why it could not is in [`Store::trouble`], which
+//! the window shows once. Only the first reading, before there is anything
+//! to draw, is on the thread that draws.
 //!
 //! A page has nothing to do with any of this: a row sends
 //! [`StoreCommand::Set`], and a page's own element [`StoreCommand::Edit`].
@@ -40,10 +46,10 @@ use crate::computer::Computer;
 use crate::key::{File, Files, Held, Key};
 use crate::machine::Machine;
 
-/// How long a number stays as it is before it is written: longer than a
-/// slider that is dragged takes from one value to the next, and shorter
-/// than a person waits for.
-const REST: Duration = Duration::from_millis(200);
+/// The least time from one write of a number to the next: a drag looks
+/// smooth to whatever follows the file, and the disk has ten writes a
+/// second at the most.
+const PACE: Duration = Duration::from_millis(100);
 
 /// A row's change of a key.
 #[derive(Clone, Debug, PartialEq)]
@@ -130,10 +136,14 @@ pub enum StoreCommand {
     Begin,
     /// The files are to be looked at.
     Look,
-    /// The time at which a number has rested may have come.
-    Rested,
-    /// A change was written, or was not, and why.
-    Wrote(File, Result<Option<Change>, String>),
+    /// The time at which the next number is written may have come.
+    Paced,
+    /// A change was written, or was not, and why, and what the files hold
+    /// after it.
+    Wrote(File, Result<Option<Change>, String>, Box<OnDisk>),
+    /// The files were read, as they were when this many changes and
+    /// readings had been.
+    Read(u64, Box<OnDisk>),
 }
 
 impl Commands for StoreCommand {
@@ -153,8 +163,9 @@ impl Commands for StoreCommand {
             StoreCommand::Dismiss => "store.dismiss",
             StoreCommand::Begin => "store.begin",
             StoreCommand::Look => "store.look",
-            StoreCommand::Rested => "store.rested",
+            StoreCommand::Paced => "store.paced",
             StoreCommand::Wrote(..) => "store.wrote",
+            StoreCommand::Read(..) => "store.read",
         }
     }
 
@@ -237,6 +248,45 @@ struct Waited {
 /// meanwhile, so that the store's end waits for it.
 type Doing = Arc<Mutex<Option<Write>>>;
 
+/// What the files hold, as a thread read them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OnDisk {
+    /// The system's desktop.json and windowd.json.
+    system: [Option<String>; 2],
+    /// The person's.
+    personal: [Option<String>; 2],
+    own: Vec<Own>,
+    times: Vec<(String, u64)>,
+}
+
+impl OnDisk {
+    /// Reads every file. It waits for the disk.
+    fn of(files: &Files) -> OnDisk {
+        // What cannot be read is as if it were not there. The program that
+        // the file is for says it in the system's log, and a change of it
+        // here says why it cannot be made.
+        let text = |path| read(path).ok().flatten();
+        let times = settings_file::read_within(&files.times, TIMES_MOST).ok().flatten();
+        let times: Option<std::collections::BTreeMap<String, u64>> =
+            times.and_then(|text| serde_json::from_str(&text).ok());
+        OnDisk {
+            system: File::ALL.map(|file| text(files.system(file))),
+            personal: File::ALL.map(|file| text(files.personal(file))),
+            // What is wrong in a launcher's file the desktop logs.
+            own: own::read(&files.launchers.0).0,
+            times: times.into_iter().flatten().collect(),
+        }
+    }
+}
+
+/// What the keys of a reset were before it, which undoing it gives back.
+struct Before {
+    keys: Vec<(Key, Option<Value>)>,
+    /// Whether the reset is in the files. Until it is, nothing says that
+    /// the page was put back.
+    written: bool,
+}
+
 /// The one model of the app: every setting, and what is on its way to the
 /// files.
 pub struct Store {
@@ -247,14 +297,25 @@ pub struct Store {
     texts: [Option<String>; 2],
     /// The settings of both, as they show.
     held: Held,
-    /// The number that a slider was moved to last, until it rests.
-    resting: Option<(Write, DateTime)>,
+    /// The number that a slider was moved to last, until it is its turn to
+    /// be written.
+    paced: Option<Write>,
+    /// Before when no further number is written.
+    turn: Option<DateTime>,
     waiting: VecDeque<Write>,
     doing: Doing,
     /// Whether a write was begun whose end was not told.
     writing: bool,
-    /// What the keys of the last reset were before it.
-    before: Option<Vec<(Key, Option<Value>)>>,
+    before: Option<Before>,
+    /// How many resets reached the files.
+    put_backs: u64,
+    /// Counts the changes made here and the readings taken, so that a
+    /// reading older than what shows is not taken.
+    stamp: u64,
+    /// Whether a thread reads the files for a change made elsewhere.
+    reading: bool,
+    /// Whether such a change is still to be read.
+    stale: bool,
     trouble: Option<Text>,
     follows: bool,
     watched: Watched,
@@ -288,11 +349,16 @@ impl Store {
             built: Arc::default(),
             texts: [None, None],
             held: Held::default(),
-            resting: None,
+            paced: None,
+            turn: None,
             waiting: VecDeque::new(),
             doing: Doing::default(),
             writing: false,
             before: None,
+            put_backs: 0,
+            stamp: 0,
+            reading: false,
+            stale: false,
             trouble: None,
             follows,
             watched,
@@ -304,7 +370,7 @@ impl Store {
             machine: Machine::of(&files.computer.inputs),
             files,
         };
-        store.read_again();
+        store.take(OnDisk::of(&store.files));
         store
     }
 
@@ -367,10 +433,17 @@ impl Store {
         within.get(name).cloned()
     }
 
-    /// Whether the last thing done was a reset, which can be undone.
+    /// Whether the last thing done was a reset that is written, which can
+    /// be undone.
     #[must_use]
     pub fn was_reset(&self) -> bool {
-        self.before.is_some()
+        self.before.as_ref().is_some_and(|before| before.written)
+    }
+
+    /// How many resets were written since the app started.
+    #[must_use]
+    pub fn put_backs(&self) -> u64 {
+        self.put_backs
     }
 
     /// Why something was not written, until the person has read it.
@@ -379,27 +452,20 @@ impl Store {
         self.trouble.as_ref()
     }
 
-    /// Reads the files.
-    fn read_again(&mut self) {
+    /// Has `read` be what shows.
+    fn take(&mut self, read: OnDisk) {
         let mut built = Held::default();
-        for file in File::ALL {
-            // What cannot be read is as if it were not there. The program
-            // that the file is for says it in the system's log, and a
-            // change of it here says why it cannot be made.
-            let text = |path| read(path).ok().flatten();
-            if let Some(text) = text(self.files.system(file)) {
+        for (file, text) in File::ALL.into_iter().zip(read.system) {
+            if let Some(text) = text {
                 built.lay(file, &text, Whose::System);
             }
-            self.texts[file as usize] = text(self.files.personal(file));
         }
         self.built = Arc::new(built);
+        self.texts = read.personal;
         self.lay();
-        // What is wrong in a launcher's file the desktop logs.
-        self.own = own::read(&self.files.launchers.0).0;
-        let times = settings_file::read_within(&self.files.times, TIMES_MOST).ok().flatten();
-        let times: Option<std::collections::BTreeMap<String, u64>> =
-            times.and_then(|text| serde_json::from_str(&text).ok());
-        self.times = times.into_iter().flatten().collect();
+        self.own = read.own;
+        self.times = read.times;
+        self.stamp += 1;
     }
 
     /// Lays the person's files over the system's.
@@ -470,6 +536,7 @@ impl Store {
             self.fails(&why);
         }
         self.own = own::read(&self.files.launchers.0).0;
+        self.stamp += 1;
     }
 
     /// Asks bundled for the installed apps, once.
@@ -494,6 +561,7 @@ impl Store {
             }
         }
         self.lay();
+        self.stamp += 1;
         let (path, built) = (self.files.personal(file).to_owned(), Arc::clone(&self.built));
         Some(Write { file, path, does, built })
     }
@@ -508,56 +576,91 @@ impl Store {
         }
     }
 
-    /// Writes the number that rests, if one does.
-    fn end_rest(&mut self) {
-        if let Some((write, _)) = self.resting.take() {
+    /// Has the number that waits for its turn be written, if one does.
+    fn end_wait(&mut self) {
+        if let Some(write) = self.paced.take() {
             self.queue(write);
         }
     }
 
-    /// Does `does` to `file`, after what was done before it.
-    fn change(&mut self, file: File, does: Does) {
-        self.end_rest();
-        if let Some(write) = self.shown(file, does) {
+    /// Writes the number that waits, if its turn has come at `now`.
+    fn turn_came(&mut self, now: DateTime) {
+        if self.paced.is_some() && self.turn.is_none_or(|turn| turn <= now) {
+            self.end_wait();
+            self.turn = Some(now.plus(PACE));
+        }
+    }
+
+    /// Does `does` to `file`, after what was done before it, and says
+    /// whether it could.
+    fn change(&mut self, file: File, does: Does) -> bool {
+        self.end_wait();
+        let write = self.shown(file, does);
+        let done = write.is_some();
+        if let Some(write) = write {
             self.queue(write);
         }
+        done
     }
 
     fn set(&mut self, key: Key, value: Value, now: DateTime) {
         if self.is_fixed(key) || self.value(key) == value {
             return;
         }
-        let rests = value.is_number();
+        let number = value.is_number();
         let does = Does::Puts(vec![(key, Some(value))]);
-        if self.resting.as_ref().is_some_and(|(write, _)| !does.replaces(&write.does)) {
-            self.end_rest();
+        if self.paced.as_ref().is_some_and(|write| !does.replaces(&write.does)) {
+            self.end_wait();
         }
-        if !rests {
-            self.change(key.file(), does);
-        } else if let Some(write) = self.shown(key.file(), does) {
-            self.resting = Some((write, now.plus(REST)));
+        let Some(write) = self.shown(key.file(), does) else { return };
+        // The page is no longer as the reset left it.
+        self.before = None;
+        if number && self.turn.is_some_and(|turn| now < turn) {
+            self.paced = Some(write);
+            return;
         }
+        // What waits for its turn is this key's, and is now out of date.
+        self.paced = None;
+        if number {
+            self.turn = Some(now.plus(PACE));
+        }
+        self.queue(write);
     }
 
     /// Gives each of `keys` its value, or none of the person's, and one
-    /// file one write.
-    fn put(&mut self, keys: &[(Key, Option<Value>)]) {
+    /// file one write. Says whether it could for every file.
+    fn put(&mut self, keys: &[(Key, Option<Value>)]) -> bool {
+        let mut done = true;
         for file in File::ALL {
             let its = keys.iter().filter(|(key, _)| key.file() == file && !self.is_fixed(*key));
             let its: Vec<_> = its.cloned().collect();
             if !its.is_empty() {
-                self.change(file, Does::Puts(its));
+                done &= self.change(file, Does::Puts(its));
             }
         }
+        done
     }
 
     fn reset(&mut self, keys: &[(Key, Option<Value>)]) {
         let before = keys.iter().map(|(key, _)| (*key, self.personal(*key))).collect();
-        self.put(keys);
-        self.before = Some(before);
+        let done = self.put(keys);
+        self.before = done.then_some(Before { keys: before, written: false });
+        self.see_reset_written();
     }
 
-    /// Has the next change be written, or reads the files if none is left.
+    /// Notes that the last reset is in the files, once nothing of it is on
+    /// its way there.
+    fn see_reset_written(&mut self) {
+        if !self.is_at_rest() {
+            return;
+        }
+        if let Some(before) = self.before.as_mut().filter(|before| !before.written) {
+            before.written = true;
+            self.put_backs += 1;
+        }
+    }
+
+    /// Has the next change be written.
     fn go_on(&mut self, cx: &mut ModelCx<Store>) {
         if self.writing {
             return;
@@ -566,40 +669,68 @@ impl Store {
         self.writing = true;
         let file = write.file;
         *locked(&self.doing) = Some(write);
-        let doing = Arc::clone(&self.doing);
+        let (doing, files) = (Arc::clone(&self.doing), self.files.clone());
         let work = move || {
             let mut doing = locked(&doing);
             let done = doing.as_ref().map_or(Ok(None), Write::write);
             *doing = None;
-            done
+            drop(doing);
+            (done, Box::new(OnDisk::of(&files)))
         };
-        cx.spawn_blocking(work, move |done| StoreCommand::Wrote(file, done));
+        cx.spawn_blocking(work, move |(done, read)| StoreCommand::Wrote(file, done, read));
     }
 
-    fn wrote(&mut self, file: File, done: Result<Option<Change>, String>) {
+    fn wrote(&mut self, file: File, done: Result<Option<Change>, String>, read: OnDisk) {
         self.writing = false;
         match done {
             Ok(Some(change)) => self.watched.wrote(self.files.personal(file), &change),
             Ok(None) => {}
-            Err(why) => self.fails(&why),
+            Err(why) => {
+                self.fails(&why);
+                // A reset that is not all written is none to undo.
+                self.before.take_if(|before| !before.written);
+            }
         }
         if self.is_at_rest() {
-            self.read_again();
+            self.take(read);
         }
+        self.see_reset_written();
     }
 
     /// Whether nothing is on its way to the files.
     fn is_at_rest(&self) -> bool {
-        !self.writing && self.waiting.is_empty() && self.resting.is_none()
+        !self.writing && self.waiting.is_empty() && self.paced.is_none()
     }
 
     /// Looks at the files, and has the thread wait on them again.
     fn look(&mut self) {
-        // While something is on its way they are read after it.
-        if !self.watched.changed(monotonic_ns()).is_empty() && self.is_at_rest() {
-            self.read_again();
+        if !self.watched.changed(monotonic_ns()).is_empty() {
+            self.stale = true;
         }
         self.wait();
+    }
+
+    /// Has a thread read the files, if a change made elsewhere is still to
+    /// be read. While something is on its way, the thread that writes it
+    /// reads them.
+    fn read_if_stale(&mut self, cx: &mut ModelCx<Store>) {
+        if !self.stale || self.reading || !self.is_at_rest() {
+            return;
+        }
+        (self.stale, self.reading) = (false, true);
+        let (files, stamp) = (self.files.clone(), self.stamp);
+        let work = move || Box::new(OnDisk::of(&files));
+        cx.spawn_blocking(work, move |read| StoreCommand::Read(stamp, read));
+    }
+
+    /// Takes what a thread read when the count stood at `stamp`.
+    fn read(&mut self, stamp: u64, read: OnDisk) {
+        self.reading = false;
+        if stamp == self.stamp && self.is_at_rest() {
+            self.take(read);
+        } else {
+            self.stale = true;
+        }
     }
 
     /// Has the thread wait on the files. It ends when they cannot be waited
@@ -671,12 +802,10 @@ impl Model for Store {
     }
 
     fn subscriptions(&self) -> Subscriptions<StoreCommand> {
-        let rests = self.resting.as_ref();
+        let turn = self.paced.as_ref().and(self.turn);
         subscriptions![
             // Also behind another window: the number is written there too.
-            rests.map(|(_, until)| {
-                subscription::at(*until, |_| StoreCommand::Rested).in_background()
-            }),
+            turn.map(|turn| subscription::at(turn, |_| StoreCommand::Paced).in_background()),
         ]
     }
 
@@ -688,22 +817,24 @@ impl Model for Store {
             }
             StoreCommand::Edit(key, _) if self.is_fixed(key) => {}
             StoreCommand::Edit(key, edit) => {
-                self.change(key.file(), Does::Edits(vec![(key, edit)]));
+                if self.change(key.file(), Does::Edits(vec![(key, edit)])) {
+                    self.before = None;
+                }
             }
             StoreCommand::EditAll(edits) if edits.iter().any(|(key, _)| self.is_fixed(*key)) => {}
             StoreCommand::EditAll(edits) => {
                 for file in File::ALL {
                     let its = edits.iter().filter(|(key, _)| key.file() == file);
                     let its: Vec<_> = its.cloned().collect();
-                    if !its.is_empty() {
-                        self.change(file, Does::Edits(its));
+                    if !its.is_empty() && self.change(file, Does::Edits(its)) {
+                        self.before = None;
                     }
                 }
             }
             StoreCommand::Reset(keys) => self.reset(&keys),
             StoreCommand::Undo => {
-                if let Some(before) = self.before.take() {
-                    self.put(&before);
+                if let Some(before) = self.before.take_if(|before| before.written) {
+                    self.put(&before.keys);
                 }
             }
             StoreCommand::WriteOwn(own) => {
@@ -729,14 +860,12 @@ impl Model for Store {
                 }
             }
             StoreCommand::Look => self.look(),
-            StoreCommand::Rested => {
-                if self.resting.as_ref().is_some_and(|(_, until)| *until <= cx.now()) {
-                    self.end_rest();
-                }
-            }
-            StoreCommand::Wrote(file, done) => self.wrote(file, done),
+            StoreCommand::Paced => self.turn_came(cx.now()),
+            StoreCommand::Wrote(file, done, read) => self.wrote(file, done, *read),
+            StoreCommand::Read(stamp, read) => self.read(stamp, *read),
         }
         self.go_on(cx);
+        self.read_if_stale(cx);
     }
 }
 
@@ -744,7 +873,7 @@ impl Drop for Store {
     /// Writes what is still on its way, as the window is closed right after
     /// a change.
     fn drop(&mut self) {
-        self.end_rest();
+        self.end_wait();
         // The lock is had once the thread that writes is done.
         let begun = locked(&self.doing).take();
         for write in begun.into_iter().chain(self.waiting.drain(..)) {

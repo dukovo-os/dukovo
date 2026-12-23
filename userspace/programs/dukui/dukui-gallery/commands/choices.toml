@@ -26,6 +26,11 @@ description = "Picks a size in the combo box."
 args = [{ name = "value", type = "size" }]
 value = "value"
 
+[commands.draw]
+description = "Picks a size by its drawing."
+args = [{ name = "value", type = "size" }]
+value = "value"
+
 [commands.days]
 description = "Picks any of the days."
 args = [{ name = "value", type = "list", of = "day" }]

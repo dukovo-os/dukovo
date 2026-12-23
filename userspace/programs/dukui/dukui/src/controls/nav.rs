@@ -24,7 +24,7 @@
 //! heading with its icon, its name in bold and an arrow, which a press, or
 //! Right and Left, opens and closes. Its rows stand under it on a thin
 //! line, with no icons, and the row shown is a plate with an ember line at
-//! its start. The group of that row is always open, and every group is
+//! its start (in high contrast the lit plate alone). The group of that row is always open, and every group is
 //! while the whole tree fits the height of the pane; when it does not,
 //! the others are closed until the person opens them. What the person
 //! opened or closed stays so. A `nav_item` beside the groups looks as they
@@ -1082,11 +1082,15 @@ impl RowWidget {
     }
 }
 
-/// Draws the line at the start of the plate `plate` of the row shown.
+/// Draws the line at the start of the plate `plate` of the row shown. High
+/// contrast lights the whole row, so a line there would be a cut-off start.
 fn paint_ember(cx: &PaintCx<'_>, painter: &mut Painter<'_>, plate: Rect) {
+    if cx.high_contrast() {
+        return;
+    }
     let left = from_start(plate, cx.direction(), 0.0, EMBER_WIDTH);
     let line = Rect::new(Point::new(left, plate.top()), Size::new(EMBER_WIDTH, plate.height()));
-    let color = if cx.high_contrast() { cx.color(Token::OnAccent) } else { Color::hex(EMBER) };
+    let color = Color::hex(EMBER);
     let outline = RoundedRect::new(plate, PLATE_CORNER);
     painter.clip(&outline, |painter| painter.fill(&line, color));
 }
