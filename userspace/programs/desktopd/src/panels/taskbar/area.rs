@@ -292,6 +292,7 @@ impl Taskbar {
             .align(Align::Center);
         let mark = plate(Face::Tray, said.clone(), TaskbarCommand::Clients)
             .in_points(point())
+            .either()
             .holds([inside])
             .height(fixed(PLACE.height))
             .tooltip(said)

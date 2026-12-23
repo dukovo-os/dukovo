@@ -84,6 +84,8 @@ pub struct Plate<C> {
     chosen: bool,
     focusable: bool,
     at_once: bool,
+    /// Whether the right button presses it too, as it has no menu.
+    either: bool,
     position: Option<(usize, usize)>,
     /// How long a point of the screen is in the lengths of the panel.
     point: f64,
@@ -111,6 +113,7 @@ pub fn mark<C: Commands>(face: Face, name: Text) -> Plate<C> {
         chosen: false,
         focusable: true,
         at_once: false,
+        either: false,
         position: None,
         point: 1.0,
     }
@@ -152,6 +155,12 @@ impl<C: Commands> Plate<C> {
     #[must_use]
     pub fn unsaid(self) -> Plate<C> {
         Plate { role: Role::Group, focusable: false, ..self }
+    }
+
+    /// The right button presses it too: what it opens is its menu.
+    #[must_use]
+    pub fn either(self) -> Plate<C> {
+        Plate { either: true, ..self }
     }
 
     /// Acts as the button goes down, not up, as what opens a menu does.
@@ -235,6 +244,7 @@ impl<C: Commands> Pressed<C> {
         let pressed = match button {
             Some(PointerButton::Primary) => self.plate.press.is_some(),
             Some(PointerButton::Middle) => self.plate.another.is_some(),
+            Some(PointerButton::Secondary) => self.plate.either,
             Some(_) => false,
             None => true,
         };

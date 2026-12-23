@@ -169,13 +169,17 @@ fn the_tiles_ask_and_write_what_they_say() {
 }
 
 #[test]
-fn the_ai_mark_names_who_acts_and_a_press_opens_the_list() {
+fn the_ai_mark_names_who_acts_and_a_press_of_either_button_opens_the_list() {
     let mut stage = stage();
     stage.asked();
     stage.app.tell_shell(ShellEvent::Acting { names: vec!["Editor helper".into()], more: 1 });
     stage.app.settle();
-    stage.app.click(Role::Button, "Editor helper and others are acting, 2 in all");
+    let mark = "Editor helper and others are acting, 2 in all";
+    stage.app.click(Role::Button, mark);
     assert!(matches!(stage.asked()[..], [ShellRequest::ShowClients]));
+    stage.app.right_click(Role::Button, mark);
+    assert!(matches!(stage.asked()[..], [ShellRequest::ShowClients]));
+    stage.app.expect_none(Role::MenuItem, "Show the desktop");
 }
 
 #[test]
