@@ -39,7 +39,7 @@ const ROOT: u32 = 0;
 
 /// How long one account's notification waits for a key, as that person
 /// may never come to a console. The system's waits for whoever comes.
-const WAITS_MOST: Duration = Duration::from_secs(24 * 60 * 60);
+const WAITS_MOST: Duration = Duration::from_hours(24);
 
 /// The most bytes of a line from notifyd; a longer one is dropped.
 const LINE_MAX: usize = 64 * 1024;
