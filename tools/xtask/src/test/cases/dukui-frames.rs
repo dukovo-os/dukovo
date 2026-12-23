@@ -150,10 +150,8 @@ mod tests {
 
     #[test]
     fn the_script_is_shell_and_ends_after_the_windows_close() {
-        let checked = std::process::Command::new("sh")
-            .args(["-n", "-c", SCRIPT])
-            .output()
-            .expect("sh runs");
+        let checked =
+            std::process::Command::new("sh").args(["-n", "-c", SCRIPT]).output().expect("sh runs");
         assert!(checked.status.success(), "{}", String::from_utf8_lossy(&checked.stderr));
         let quit = SCRIPT.find("echo 'dukui-frames: quit'").unwrap();
         let done = SCRIPT.find("echo 'dukui-frames: done'").unwrap();
