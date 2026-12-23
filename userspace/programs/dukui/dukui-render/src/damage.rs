@@ -4,8 +4,8 @@
 //! Damage: the pixels a frame changes, as a short list of rectangles
 //! (section 35.4).
 //!
-//! A frame draws only the tiles its damage touches and tells the window
-//! server only those rows changed. The list stays short: past
+//! A frame draws only its damage, rounded out to whole blocks of pixels, and
+//! tells the window server only those rows changed. The list stays short: past
 //! [`MOST`] rectangles, the two whose joining adds the fewest pixels become
 //! one, so a frame that changes many small places still costs a few
 //! rectangles to draw and to send.

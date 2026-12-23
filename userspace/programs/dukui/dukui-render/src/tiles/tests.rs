@@ -9,7 +9,7 @@ use vello_common::fearless_simd::Level;
 use vello_common::kurbo::{BezPath, Circle, Point, Rect, Shape as _};
 use vello_common::peniko::{self, Fill as FillRule};
 
-use super::{PixelRect, Pixels, Renderer, TILE, TileWorkers};
+use super::{PixelRect, Pixels, Renderer, TileWorkers, parts_of};
 use crate::glyph::tests::run;
 use crate::glyph::{Antialias, Subpixel};
 use crate::scene::{BlendMode, Bounds, Brush, Fill, Geometry, GroupKind, Scene, Shadow};
@@ -107,24 +107,45 @@ fn any_number_of_workers_draws_the_same_bytes() {
 }
 
 #[test]
-fn damage_redraws_the_tiles_it_touches_and_no_other() {
+fn damage_draws_its_pixels_as_a_whole_draw_does_and_only_the_blocks_around() {
     let scene = gallery();
     let whole = draw(&scene, &Threads(1), None, 0);
-    let damage = PixelRect { x: 300, y: 200, width: 10, height: 20 };
-    let part = draw(&scene, &Threads(2), Some(damage), 7);
     let stride = 700 * 4 + 64;
-    let tile = usize::from(TILE);
-    for y in 0..530 {
-        for x in 0..700 {
+    // Within a tile, across four, of one pixel, and to the target's edges,
+    // which end amid a block.
+    let cases = [
+        ((300, 201, 10, 20), (300..312, 200..224)),
+        ((250, 250, 13, 9), (248..264, 248..260)),
+        ((130, 77, 1, 1), (128..132, 76..80)),
+        ((511, 300, 189, 230), (508..700, 300..530)),
+    ];
+    for ((x, y, width, height), (columns, rows)) in cases {
+        let damage = PixelRect { x, y, width, height };
+        let part = draw(&scene, &Threads(2), Some(damage), 7);
+        for (y, x) in (0..530).flat_map(|y| (0..700).map(move |x| (y, x))) {
             let at = y * stride + x * 4;
-            let drawn = (tile..2 * tile).contains(&x) && y < tile;
-            if drawn {
-                assert_eq!(part[at..at + 4], whole[at..at + 4], "({x}, {y})");
-            } else {
-                assert_eq!(part[at..at + 4], [7; 4], "({x}, {y})");
-            }
+            let drawn = columns.contains(&x) && rows.contains(&y);
+            let wanted = if drawn { &whole[at..at + 4] } else { &[7; 4] };
+            assert_eq!(&part[at..at + 4], wanted, "({x}, {y}) of {damage:?}");
         }
     }
+}
+
+#[test]
+fn damage_is_cut_into_the_tiles_parts() {
+    let rect = |x, y, width, height| PixelRect { x, y, width, height };
+    let areas = |damage: &[PixelRect]| -> Vec<PixelRect> {
+        parts_of(damage, 600, 300).iter().map(|part| part.area).collect()
+    };
+    assert_eq!(areas(&[rect(0, 0, 600, 300)]).len(), 6, "the tiles of the whole target");
+    assert_eq!(areas(&[rect(5, 5, 0, 9), rect(600, 0, 9, 9)]), []);
+    // Two places of a tile are two parts, and two that touch are one.
+    assert_eq!(
+        areas(&[rect(200, 200, 4, 4), rect(8, 8, 4, 4)]),
+        [rect(8, 8, 4, 4), rect(200, 200, 4, 4)]
+    );
+    assert_eq!(areas(&[rect(8, 8, 4, 4), rect(12, 8, 4, 4)]), [rect(8, 8, 8, 4)]);
+    assert_eq!(areas(&[rect(250, 0, 10, 4)]), [rect(248, 0, 8, 4), rect(256, 0, 4, 4)]);
 }
 
 #[test]

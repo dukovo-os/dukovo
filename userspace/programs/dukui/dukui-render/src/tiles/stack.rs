@@ -338,7 +338,7 @@ mod tests {
     }
 
     #[test]
-    fn only_the_tiles_a_damage_rectangle_touches_are_drawn() {
+    fn only_the_blocks_a_damage_rectangle_touches_are_drawn() {
         let scene = squares(Color::rgb8(10, 20, 30));
         let mut data = vec![7; blank().len()];
         let damage = [
@@ -346,10 +346,9 @@ mod tests {
             PixelRect { x: 300, y: 300, width: 1, height: 1 },
         ];
         draw(&[scene_at(&scene, (0, 0))], Order::Rgba, &damage, &mut data);
-        let tile_of = |x: usize, y: usize| (x / 256, y / 256);
         for (at, byte) in data.iter().enumerate() {
             let (x, y) = ((at / 4) % usize::from(SIZE.0), at / 4 / usize::from(SIZE.0));
-            let drawn = matches!(tile_of(x, y), (0, 0) | (1, 1));
+            let drawn = matches!((x, y), (8..16, 8..16) | (300..304, 300..304));
             assert_eq!(*byte == 7, !drawn, "byte {at}");
         }
     }

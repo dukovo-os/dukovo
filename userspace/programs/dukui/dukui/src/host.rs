@@ -89,9 +89,8 @@ use dukui_platform::{
     WindowId, WindowOptions, WindowState,
 };
 use dukui_render::damage::Damage;
-use dukui_render::geometry::{self, Rect};
+use dukui_render::geometry;
 use dukui_render::scene::Scene;
-use dukui_render::tiles::PixelRect;
 
 use crate::access::Politeness;
 use crate::app;
@@ -1076,14 +1075,9 @@ impl WindowHost {
         // window's scene for a layer of its own or came back to it.
         let damaged = self.tree.take_damage();
         let marked = self.tree.take_marked();
-        let scale = self.tree.env().device_scale();
         let drawn = Drawn { size: (width, height), scene: Arc::clone(&scene) };
-        let damage = match damaged.window() {
-            Some(rects) => Some(device_damage(&rects, scale)),
-            None if damaged.anew() => None,
-            None => drawn.changes_from(self.base.as_ref()),
-        };
-        self.base = Some(drawn);
+        let last = self.base.replace(drawn.clone()).filter(|_| !damaged.anew());
+        let damage = drawn.changes_from(last.as_ref());
         let changes =
             self.layering.changes(self.tree.take_scroll_layers(), self.tree.take_element_layers());
         let end = (app.clock)();
@@ -1111,7 +1105,7 @@ impl WindowHost {
         self.draw_surfaces(app, (start, end), &damaged);
         self.planner.built((start, end));
         if let Some(record) = app.runtime.recorder_mut() {
-            let marks = marked && damaged.window().is_some_and(|rects| rects.is_empty());
+            let marks = marked && !damaged.window();
             record.framed(self.root, (start, end), laid_out, marks);
         }
         if let Some(damage) = flashes {
@@ -1493,6 +1487,7 @@ fn answers(states: &Rc<Vec<(Act, CommandState)>>) -> CommandStates {
 
 /// What was last drawn of a window or of a surface, which what is drawn next
 /// is compared with.
+#[derive(Clone)]
 struct Drawn {
     /// Its device pixels.
     size: (u16, u16),
@@ -1506,29 +1501,6 @@ impl Drawn {
         let last = last.filter(|last| last.size == self.size)?;
         self.scene.changes_from(&last.scene)
     }
-}
-
-/// `rects`, in logical pixels, as the device pixels they touch at
-/// `scale`.
-fn device_damage(rects: &[Rect], scale: f64) -> Damage {
-    let mut damage = Damage::new();
-    for rect in rects {
-        damage.add(device_pixels(*rect, scale));
-    }
-    damage
-}
-
-/// The device pixels `rect`, in logical pixels at `scale` device pixels
-/// each, touches.
-fn device_pixels(rect: Rect, scale: f64) -> PixelRect {
-    // Device pixels of a window fit an i64 many times over.
-    let edge = |logical: f64, round: fn(f64) -> f64| round(logical * scale) as i64;
-    PixelRect::spanning(
-        edge(rect.left(), f64::floor),
-        edge(rect.top(), f64::floor),
-        edge(rect.right(), f64::ceil),
-        edge(rect.bottom(), f64::ceil),
-    )
 }
 
 /// Nanoseconds of `time`, as many as a `u64` holds.

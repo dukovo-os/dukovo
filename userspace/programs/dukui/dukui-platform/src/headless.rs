@@ -545,7 +545,7 @@ impl Headless {
     /// from an empty tree, as on windowd.
     pub fn listen(&mut self, window: WindowId, listening: bool) {
         let Some(screenless) = self.windows.get_mut(&window) else { return };
-        if screenless.listener.listen(listening) {
+        if screenless.listener.listen(listening, false) {
             screenless.tree = Tree::default();
             self.events.push_back(Event::TreeWanted { window, wanted: listening });
         }

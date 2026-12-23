@@ -334,6 +334,24 @@ fn a_title_the_app_sets_is_the_one_the_window_list_and_the_reader_see() {
 }
 
 #[test]
+fn an_app_that_was_busy_while_a_reader_stopped_and_began_is_told_that_one_began() {
+    let (mut world, app, _) = with_window();
+    let other = world.describing(8);
+    let began = |pump: &mut Pump| {
+        let told = pump.until(|event| matches!(event, Event::TreeWanted { wanted: true, .. }));
+        told.iter().filter(|event| matches!(event, Event::TreeWanted { .. })).count()
+    };
+    let reader = world.reads();
+    assert_eq!(ask(&mut world, &app, began), 1);
+    // The app reads nothing while the reader fails and the next begins.
+    drop(reader);
+    assert!((0..500).any(|_| !world.wants_tree(&other)), "the reader is still there");
+    let _next = world.reads();
+    assert!(world.wants_tree(&other));
+    assert_eq!(ask(&mut world, &app, began), 1, "the next reader has no tree of the window");
+}
+
+#[test]
 fn a_key_is_told_as_the_layout_reads_it_with_its_text_and_the_modifiers_held() {
     let (mut world, app, window) = with_window();
     world.tap(KEY_A);

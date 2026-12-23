@@ -441,7 +441,7 @@ impl WindowTree {
     /// Marks the focused widget's place for repainting, where its ring is.
     fn repaint_focus(&mut self) {
         if let Some(path) = self.focus.path.clone() {
-            self.damage_path(path);
+            self.damage_path(&path);
         }
     }
 

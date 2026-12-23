@@ -467,9 +467,12 @@ impl Window {
     pub(super) fn describe(&mut self, tree: impl FnOnce() -> Tree) {
         let Some(shown) = &self.shown else { return };
         let Some(accessible) = &shown.accessible else { return };
-        if !accessible.wants_tree() {
+        let wanted = accessible.wants_tree();
+        if !wanted || accessible.reader_began() {
             // Whoever listens next is told of everything.
             self.described.forget();
+        }
+        if !wanted {
             self.saying.clear();
             return;
         }

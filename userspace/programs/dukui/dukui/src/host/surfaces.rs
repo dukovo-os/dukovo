@@ -1524,15 +1524,15 @@ impl WindowHost {
         for index in 0..self.surfaces.layers.len() {
             let Some(layer) = self.surfaces.get(index) else { continue };
             let (Some(window), Some(size)) = (layer.window, layer.size) else { continue };
-            let whole = layer.whole || damaged.anew();
-            let changed = if whole { None } else { damaged.surface(FIRST + index) };
-            if changed.as_ref().is_some_and(Vec::is_empty) && !layer.due {
+            if !(layer.whole || layer.due || damaged.surface(FIRST + index)) {
                 continue;
             }
-            if whole && let Some(layer) = self.surfaces.get_mut(index) {
+            if (layer.whole || damaged.anew())
+                && let Some(layer) = self.surfaces.get_mut(index)
+            {
                 layer.drawn = None;
             }
-            let drawn = self.draw_surface(app, index, (window, size), changed, (start, end));
+            let drawn = self.draw_surface(app, index, (window, size), (start, end));
             if let Some(layer) = self.surfaces.get_mut(index) {
                 layer.whole = !drawn;
             }
@@ -1540,15 +1540,13 @@ impl WindowHost {
     }
 
     /// Hands the render thread a frame of layer `index`, whose surface is
-    /// `window` of `size`, that draws `changed` of it, in the window's
-    /// logical pixels, or with none what looks different from its last
+    /// `window` of `size`, that draws what looks different from its last
     /// frame. Returns whether it could: a popup not yet placed is not drawn.
     fn draw_surface<P: Platform>(
         &mut self,
         app: &mut Common<P>,
         index: usize,
         (window, size): (WindowId, Points),
-        changed: Option<Vec<Rect>>,
         built: (u64, u64),
     ) -> bool {
         if self.layer_place(index).is_none() {
@@ -1560,27 +1558,11 @@ impl WindowHost {
             return false;
         };
         let content = [FIRST + index, 0];
-        let (Some(scene), Some(place)) =
-            (self.tree.paint_surface(&content), self.tree.place_of(&content))
-        else {
-            return false;
-        };
-        // The surface's pixels are counted from its content's corner.
-        let scale = self.tree.env().device_scale();
-        let damage = changed.map(|rects| {
-            let from_corner: Vec<Rect> = rects
-                .iter()
-                .map(|rect| {
-                    let x = rect.origin.x - place.origin.x;
-                    Rect::new(Point::new(x, rect.origin.y - place.origin.y), rect.size)
-                })
-                .collect();
-            super::device_damage(&from_corner, scale)
-        });
+        let Some(scene) = self.tree.paint_surface(&content) else { return false };
         let Some(layer) = self.surfaces.get_mut(index) else { return false };
         let scene = Arc::new(scene);
         let drawn = Drawn { size: (width, height), scene: Arc::clone(&scene) };
-        let damage = damage.or_else(|| drawn.changes_from(layer.drawn.as_ref()));
+        let damage = drawn.changes_from(layer.drawn.as_ref());
         layer.drawn = Some(drawn);
         let mut frame = Frame::new((width, height), self.scale, built);
         frame.base = Some((scene, damage));

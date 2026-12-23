@@ -319,8 +319,8 @@ impl Composer {
         }
     }
 
-    /// Draws the frame last sampled into `target`, over the tiles `damage`
-    /// touches, its layers as `mode` says.
+    /// Draws the frame last sampled into `target`, over the pixels of
+    /// `damage`, its layers as `mode` says.
     pub fn draw(
         &mut self,
         renderer: &Renderer,

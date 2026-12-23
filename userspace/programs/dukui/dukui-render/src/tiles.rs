@@ -8,9 +8,11 @@
 //! the tile's size, translated by the tile's place, so a tile's pixels
 //! depend only on the scene and on where the tile is: whichever thread
 //! draws it, and however many draw, the bytes are the same (sections 36.3
-//! and 38.4). Damage rounds out to whole tiles. Small damage is drawn by
-//! the calling thread alone; larger damage goes to [`TileWorkers`], which
-//! DukUI implements over its CPU pool.
+//! and 38.4). Of a tile that damage touches only the damaged part is drawn,
+//! rounded out to vello_cpu's own tiles of four pixels, by the same context
+//! at the same place, so its pixels are those of the tile drawn whole. Small
+//! damage is drawn by the calling thread alone; larger damage goes to
+//! [`TileWorkers`], which DukUI implements over its CPU pool.
 //!
 //! Shadows and blurred groups need pixels beyond a tile, so they are drawn
 //! first, each apart at its own size, and composited by each tile they
@@ -28,7 +30,7 @@ use vello_common::kurbo::{Affine, Rect};
 use vello_common::mask::Mask;
 use vello_common::paint::{Image, ImageSource, PaintType};
 use vello_common::peniko::{Extend, ImageQuality, ImageSampler};
-use vello_common::pixmap::Pixmap;
+use vello_common::pixmap::{Pixmap, PixmapMut};
 use vello_cpu::{RenderContext, RenderMode, RenderSettings, Resources};
 
 use crate::effects;
@@ -46,10 +48,14 @@ use text::TextTools;
 /// tiles of four, so a tile's strips align with the target's.
 pub const TILE: u16 = 256;
 
-/// Damage covering at most this many tiles is drawn on the calling thread
-/// alone, where handing it out would cost more than it saves. The speed
-/// gate tunes it.
-const CALLING_THREAD_TILES: usize = 4;
+/// The width and height in pixels of vello_cpu's own tiles, which it
+/// composites whole: a part of a tile is drawn from and to their edges.
+const BLOCK: u16 = 4;
+
+/// Damage of at most this many pixels, four tiles, is drawn on the calling
+/// thread alone, where handing it out would cost more than it saves. The
+/// speed gate tunes it.
+const CALLING_THREAD_PIXELS: u64 = 4 * (TILE as u64) * (TILE as u64);
 
 /// Threads that draw a frame's tiles: DukUI's CPU pool, or the calling
 /// thread alone.
@@ -81,6 +87,23 @@ pub struct PixelRect {
     pub width: u16,
     /// Its height.
     pub height: u16,
+}
+
+/// What a frame draws of one tile.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Part {
+    /// The tile's top left corner.
+    tile: (u16, u16),
+    /// The target's pixels it draws, all of them in the tile.
+    area: PixelRect,
+}
+
+impl Part {
+    fn bounds(&self) -> Bounds {
+        let [x, y, width, height] =
+            [self.area.x, self.area.y, self.area.width, self.area.height].map(i32::from);
+        Bounds { x0: x, y0: y, x1: x + width, y1: y + height }
+    }
 }
 
 /// The order of a pixel's bytes in memory.
@@ -236,8 +259,9 @@ impl Renderer {
         self.spare.lock().unwrap_or_else(PoisonError::into_inner).clear();
     }
 
-    /// Draws `scene` into `target` over the tiles `damage` touches (all of
-    /// them where it is `None`), replacing those tiles' pixels.
+    /// Draws `scene` into `target` over the pixels of `damage` (all of them
+    /// where it is `None`), replacing them. Up to three pixels on each side
+    /// of the damage are drawn with it, as a whole draw would draw them.
     pub fn draw(
         &self,
         scene: &Scene,
@@ -252,8 +276,8 @@ impl Renderer {
     }
 
     /// Draws `stack`, each piece over those before it, into `target` over
-    /// the tiles the rectangles of `damage` touch, replacing those tiles'
-    /// pixels.
+    /// the pixels of the rectangles of `damage`, replacing them, and those
+    /// up to three pixels around as [`Renderer::draw`] does.
     pub fn draw_stack(
         &self,
         stack: &[Piece<'_>],
@@ -262,24 +286,22 @@ impl Renderer {
         workers: &dyn TileWorkers,
     ) {
         let (width, height) = (target.width, target.height);
-        let mut tiles: Vec<(u16, u16)> =
-            damage.iter().flat_map(|rect| tiles_in(*rect, width, height)).collect();
-        tiles.sort_unstable_by_key(|&(x, y)| (y, x));
-        tiles.dedup();
-        if tiles.is_empty() {
+        let parts = parts_of(damage, width, height);
+        if parts.is_empty() {
             return;
         }
-        measure!(count_drawn(&tiles, (width, height), stack));
+        measure!(count_drawn(&parts, stack));
+        let pixels: u64 = parts.iter().map(|part| part.area.area()).sum();
         let workers: &dyn TileWorkers =
-            if tiles.len() <= CALLING_THREAD_TILES { &CallingThread } else { workers };
-        let area = tiles.iter().fold(Bounds::EMPTY, |all, &(x, y)| all.union(tile_bounds(x, y)));
+            if pixels <= CALLING_THREAD_PIXELS { &CallingThread } else { workers };
+        let area = parts.iter().fold(Bounds::EMPTY, |all, part| all.union(part.bounds()));
         let canvas = Bounds { x0: 0, y0: 0, x1: i32::from(width), y1: i32::from(height) };
         let prepared: Vec<Prepared> = stack
             .iter()
             .map(|piece| match piece.content {
                 Content::Scene { scene, at } => {
                     let shift = |bounds: Bounds| bounds.shifted(-at.0, -at.1);
-                    self.prepare(scene, shift(area.intersect(canvas)), shift(canvas), workers)
+                    self.prepare(scene, shift(area), shift(canvas), workers)
                 }
                 Content::Picture { .. } | Content::Group { .. } => Prepared::default(),
             })
@@ -291,21 +313,18 @@ impl Renderer {
         let band_bytes = stride.saturating_mul(usize::from(TILE));
         let bands: Vec<Mutex<&mut [u8]>> =
             target.data.chunks_mut(band_bytes).map(Mutex::new).collect();
-        workers.run(tiles.len(), &|piece| {
-            let (x, y) = tiles[piece];
-            let rows = TILE.min(height - y);
-            let columns = TILE.min(width - x);
-            if !tile_bounds(x, y).meets(touched) {
-                let mut band =
-                    bands[usize::from(y / TILE)].lock().unwrap_or_else(PoisonError::into_inner);
-                clear_tile(&mut band, stride, x, columns, rows);
+        workers.run(parts.len(), &|piece| {
+            let part = &parts[piece];
+            let band = &bands[usize::from(part.tile.1 / TILE)];
+            if !part.bounds().meets(touched) {
+                clear_part(part, &mut band.lock().unwrap_or_else(PoisonError::into_inner), stride);
                 return;
             }
             let mut tools = self.take();
-            self.draw_tile((stack, &prepared, &bounds), x, y, &mut tools);
-            let mut band =
-                bands[usize::from(y / TILE)].lock().unwrap_or_else(PoisonError::into_inner);
-            copy_tile(&tools.pixmap, &mut band, stride, (x, columns, rows), order);
+            self.draw_part((stack, &prepared, &bounds), part, &mut tools);
+            let drawn = tools.pixmap.data_as_u8_slice();
+            let mut band = band.lock().unwrap_or_else(PoisonError::into_inner);
+            copy_part(part, drawn, &mut band, stride, order);
             drop(band);
             self.give_back(tools);
         });
@@ -331,20 +350,20 @@ impl Renderer {
         RenderSettings { level: self.level, num_threads: 0 }
     }
 
-    /// Draws the tile whose top left is at (`x`, `y`) into `tools.pixmap`:
-    /// each piece of `stack` that meets it, with what `prepared` holds
-    /// for it.
-    fn draw_tile(
+    /// Draws `part` into `tools.pixmap`, row after row from its start: each
+    /// piece of `stack` that meets it, with what `prepared` holds for it.
+    /// The context is the whole tile's, so that a pixel comes out the same
+    /// whatever part of the tile is drawn.
+    fn draw_part(
         &self,
         (stack, prepared, bounds): (&[Piece<'_>], &[Prepared], &[Bounds]),
-        x: u16,
-        y: u16,
+        part: &Part,
         tools: &mut Tools,
     ) {
         let Tools { context, pixmap, resources, mask, text } = tools;
-        let tile = tile_bounds(x, y);
-        let origin = (i32::from(x), i32::from(y));
-        // The groups open in the tile, each with the piece it ends before.
+        let area = part.bounds();
+        let origin = (i32::from(part.tile.0), i32::from(part.tile.1));
+        // The groups open in the part, each with the piece it ends before.
         let mut groups: Vec<(usize, stack::Opened)> = Vec::new();
         let mut at = 0;
         while at < stack.len() {
@@ -354,7 +373,7 @@ impl Renderer {
             let (piece, prepared) = (&stack[at], &prepared[at]);
             if let Content::Group { members } = piece.content {
                 let end = (at + 1 + members).min(stack.len());
-                if bounds[at].meets(tile) {
+                if bounds[at].meets(area) {
                     groups.push((end, stack::open(context, piece, origin)));
                     at += 1;
                 } else {
@@ -363,7 +382,7 @@ impl Renderer {
                 continue;
             }
             at += 1;
-            if !bounds[at - 1].meets(tile) {
+            if !bounds[at - 1].meets(area) {
                 continue;
             }
             let opened = stack::open(context, piece, origin);
@@ -374,7 +393,7 @@ impl Renderer {
                         items,
                         prepared,
                         origin: (origin.0 - at.0, origin.1 - at.1),
-                        area: tile.shifted(-at.0, -at.1),
+                        area: area.shifted(-at.0, -at.1),
                         masks: MaskTools {
                             tools: &mut *mask,
                             settings: self.settings(),
@@ -394,7 +413,12 @@ impl Renderer {
         while let Some((_, opened)) = groups.pop() {
             stack::close(context, opened);
         }
-        render(context, pixmap, resources);
+        let PixelRect { width, height, .. } = part.area;
+        let bytes = usize::from(width) * usize::from(height) * 4;
+        let pixels = PixmapMut::new(width, height, &mut pixmap.data_as_u8_slice_mut()[..bytes])
+            .expect("a part's pixels are as many as its width times its height");
+        let corner = (i32::from(part.area.x) - origin.0, i32::from(part.area.y) - origin.1);
+        render_from(context, pixels, resources, corner);
         // Reset now rather than at the next tile, so that a spare context
         // holds no picture it drew: a layer draws into its picture again,
         // and gives its memory to the pool, only while nothing else holds it.
@@ -664,11 +688,23 @@ fn draw_apart(context: &mut RenderContext, drawn: Option<&Drawn>) {
 
 /// Draws a context's scene into `pixmap`, over transparent black.
 fn render(context: &mut RenderContext, pixmap: &mut Pixmap, resources: &mut Resources) {
+    render_from(context, pixmap.as_mut(), resources, (0, 0));
+}
+
+/// Draws the context's pixels from (`x`, `y`) on into `pixels`, as many as
+/// they hold, over transparent black, with the 8-bit pipeline.
+fn render_from(
+    context: &mut RenderContext,
+    pixels: PixmapMut<'_>,
+    resources: &mut Resources,
+    (x, y): (i32, i32),
+) {
     let settings = vello_cpu::RasterizerSettings {
         render_mode: RenderMode::OptimizeSpeed,
+        offset: (-x, -y),
         ..Default::default()
     };
-    context.render_with(&mut *pixmap, resources, settings);
+    context.render_with(pixels, resources, settings);
 }
 
 /// A transform that brings the point `(x, y)` to the origin.
@@ -676,72 +712,73 @@ fn translate(x: i32, y: i32) -> Affine {
     Affine::translate((-f64::from(x), -f64::from(y)))
 }
 
-/// The pixels of the tile whose top left is at (`x`, `y`).
-fn tile_bounds(x: u16, y: u16) -> Bounds {
-    let (x, y) = (i32::from(x), i32::from(y));
-    let size = i32::from(TILE);
-    Bounds { x0: x, y0: y, x1: x + size, y1: y + size }
-}
-
-/// The top left corners of the tiles that `damage` touches, row by row.
-fn tiles_in(damage: PixelRect, width: u16, height: u16) -> Vec<(u16, u16)> {
-    let right = u32::from(damage.x) + u32::from(damage.width);
-    let bottom = u32::from(damage.y) + u32::from(damage.height);
-    let (right, bottom) = (right.min(u32::from(width)), bottom.min(u32::from(height)));
-    let tile = u32::from(TILE);
-    let first = |at: u16| u32::from(at) / tile * tile;
-    let mut tiles = Vec::new();
-    let mut y = first(damage.y);
-    while y < bottom {
-        let mut x = first(damage.x);
-        while x < right {
-            // Below `width` and `height`, which are u16s.
-            tiles.push((
-                u16::try_from(x).expect("inside the target"),
-                u16::try_from(y).expect("inside the target"),
-            ));
-            x += tile;
+/// What a draw of `damage` draws of a target of `width` by `height` pixels:
+/// each rectangle's part of each tile it touches, rounded out to whole
+/// blocks, row of tiles by row of tiles. Two parts of a tile that are one
+/// rectangle together, or that overlap by more than their joining adds, are
+/// one.
+fn parts_of(damage: &[PixelRect], width: u16, height: u16) -> Vec<Part> {
+    let mut parts: Vec<Part> = Vec::new();
+    for rect in damage.iter().filter(|rect| !rect.is_empty()) {
+        let columns = spans(rect.x, rect.right(), width);
+        for (top, bottom) in spans(rect.y, rect.bottom(), height) {
+            for &(left, right) in &columns {
+                let tile = (left / TILE * TILE, top / TILE * TILE);
+                let area = PixelRect { x: left, y: top, width: right - left, height: bottom - top };
+                let joined = parts.iter_mut().filter(|part| part.tile == tile).find_map(|part| {
+                    let both = part.area.union(&area);
+                    (both.area() <= part.area.area() + area.area()).then_some((part, both))
+                });
+                match joined {
+                    Some((part, both)) => part.area = both,
+                    None => parts.push(Part { tile, area }),
+                }
+            }
         }
-        y += tile;
     }
-    tiles
+    parts.sort_unstable_by_key(|part| (part.tile.1, part.tile.0, part.area.y, part.area.x));
+    parts
 }
 
-/// Counts the draw of `tiles` of a target of `size` pixels: each pixel of
-/// them, and the bytes of those `stack` meets, which are copied into the
-/// target.
+/// The pixels from `start` to `end`, rounded out to whole blocks and cut to
+/// `length`, along one axis: those in each tile, in turn.
+fn spans(start: u16, end: u32, length: u16) -> Vec<(u16, u16)> {
+    let end = end.next_multiple_of(BLOCK.into()).min(length.into());
+    // At most `length`.
+    let end = u16::try_from(end).unwrap_or(length);
+    let mut spans = Vec::new();
+    let mut at = start / BLOCK * BLOCK;
+    while at < end {
+        let next = (at / TILE * TILE).saturating_add(TILE).min(end);
+        spans.push((at, next));
+        at = next;
+    }
+    spans
+}
+
+/// Counts the draw of `parts`: each pixel of them, and the bytes of those
+/// `stack` meets, which are copied into the target.
 #[cfg(feature = "measure")]
-fn count_drawn(tiles: &[(u16, u16)], (width, height): (u16, u16), stack: &[Piece<'_>]) {
+fn count_drawn(parts: &[Part], stack: &[Piece<'_>]) {
     let bounds = stack::bounds_of_pieces(stack);
     let touched = bounds.iter().fold(Bounds::EMPTY, |all, piece| all.union(*piece));
     let (mut pixels, mut copied) = (0, 0);
-    for &(x, y) in tiles {
-        let area = u64::from(TILE.min(width - x)) * u64::from(TILE.min(height - y));
-        pixels += area;
-        if tile_bounds(x, y).meets(touched) {
-            copied += area * 4;
+    for part in parts {
+        pixels += part.area.area();
+        if part.bounds().meets(touched) {
+            copied += part.area.area() * 4;
         }
     }
     crate::measure::drawn(pixels, copied);
 }
 
-/// Copies `columns` by `rows` pixels of a tile into its band, which
-/// starts at the tile's top row, at column `x`, in `order`. Only here are
-/// red and blue swapped, after everything that draws in the renderer's
-/// order, LCD text's stripes included.
-fn copy_tile(
-    pixmap: &Pixmap,
-    band: &mut [u8],
-    stride: usize,
-    (x, columns, rows): (u16, u16, u16),
-    order: Order,
-) {
-    let (columns, rows) = (usize::from(columns) * 4, usize::from(rows));
-    let tile_row = usize::from(TILE) * 4;
-    let source = pixmap.data_as_u8_slice();
-    for row in 0..rows {
-        let start = row * stride + usize::from(x) * 4;
-        let (to, from) = (&mut band[start..start + columns], &source[row * tile_row..][..columns]);
+/// Copies the pixels of `part`, row after row in `drawn`, into its band,
+/// which starts at the tile's top row, in `order`. Only here are red and
+/// blue swapped, after everything that draws in the renderer's order, LCD
+/// text's stripes included.
+fn copy_part(part: &Part, drawn: &[u8], band: &mut [u8], stride: usize, order: Order) {
+    let row_bytes = usize::from(part.area.width) * 4;
+    for (to, from) in rows_in(part, band, stride).zip(drawn.chunks_exact(row_bytes)) {
         match order {
             Order::Rgba => to.copy_from_slice(from),
             Order::Bgra => {
@@ -754,14 +791,22 @@ fn copy_tile(
     }
 }
 
-/// Makes `columns` by `rows` pixels of a band transparent, from column `x`
-/// of its top row: a tile the scene does not touch.
-fn clear_tile(band: &mut [u8], stride: usize, x: u16, columns: u16, rows: u16) {
-    let columns = usize::from(columns) * 4;
-    for row in 0..usize::from(rows) {
-        let start = row * stride + usize::from(x) * 4;
-        band[start..start + columns].fill(0);
-    }
+/// Makes the pixels of `part` transparent in its band: the scene does not
+/// touch them.
+fn clear_part(part: &Part, band: &mut [u8], stride: usize) {
+    rows_in(part, band, stride).for_each(|row| row.fill(0));
+}
+
+/// The bytes of each row of `part` in its band, from the top.
+fn rows_in<'a>(
+    part: &Part,
+    band: &'a mut [u8],
+    stride: usize,
+) -> impl Iterator<Item = &'a mut [u8]> {
+    let PixelRect { x, y, width, height } = part.area;
+    let bytes = usize::from(x) * 4..(usize::from(x) + usize::from(width)) * 4;
+    let rows = band.chunks_mut(stride).skip(usize::from(y - part.tile.1));
+    rows.take(height.into()).map(move |row| &mut row[bytes.clone()])
 }
 
 /// What `area`'s pixels need made before the tiles, by index in drawing

@@ -652,12 +652,12 @@ fn a_new_title_of_the_window_and_the_same_menus_draw_nothing_again() {
     drop(window.take_damage());
     window.show(&view("Milk and eggs", "Note").node);
     assert!(!window.needs_layout());
-    assert_eq!(window.take_damage().window(), Some(Vec::new()));
+    assert!(!window.take_damage().window());
 
     window.show(&view("Milk and eggs", "Notes").node);
     assert!(window.needs_layout(), "a menu's title is longer");
     window.layout(Size::new(200.0, 100.0));
-    assert_ne!(window.take_damage().window(), Some(Vec::new()));
+    assert!(window.take_damage().window());
 }
 
 #[test]
@@ -672,7 +672,7 @@ fn a_drag_over_a_layered_window_draws_its_overlay_again_and_damages_none_of_its_
     window.set_drop_highlight(Some(Rect::new(Point::new(0.0, 40.0), Size::new(100.0, 2.0))));
     assert!(window.needs_paint(), "the overlay is made again");
     drop(window.paint());
-    assert_eq!(window.take_damage().window(), Some(Vec::new()), "the scene is as it was");
+    assert!(!window.take_damage().window(), "the scene is as it was");
     let layers = window.take_element_layers();
     assert_eq!(layers.iter().map(|layer| layer.serial).collect::<Vec<_>>(), [u64::MAX]);
 
@@ -680,7 +680,7 @@ fn a_drag_over_a_layered_window_draws_its_overlay_again_and_damages_none_of_its_
     window.set_drop_highlight(None);
     assert!(window.needs_paint(), "the overlay goes");
     drop(window.paint());
-    assert_eq!(window.take_damage().window(), Some(Vec::new()));
+    assert!(!window.take_damage().window());
     assert!(window.take_element_layers().is_empty());
 }
 
@@ -693,10 +693,10 @@ fn a_drag_over_a_flat_window_paints_all_of_its_scene_again() {
     let preview: E = probe(40.0, 20.0);
     window.set_drag_preview(&preview.node, Some(Size::new(40.0, 20.0)), Point::new(10.0, 10.0));
     drop(window.paint());
-    assert_eq!(window.take_damage().window(), None, "the preview is in the scene");
+    assert!(window.take_damage().anew(), "the preview is in the scene");
     window.move_drag_preview(Point::new(30.0, 10.0));
     drop(window.paint());
-    assert_eq!(window.take_damage().window(), None);
+    assert!(window.take_damage().anew());
     assert!(window.take_element_layers().is_empty());
 }
 

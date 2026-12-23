@@ -186,13 +186,21 @@ fn a_still_frame_changes_nothing_and_a_moving_layer_changes_where_it_was_and_is(
 
 #[test]
 fn a_change_to_a_layer_s_scene_changes_only_where_it_shows() {
+    let square = |color| {
+        let all = Rect::new(Point::new(0.0, 0.0), Size::new(100.0, 50.0));
+        let mut scene = Scene::new(1.0);
+        let mut painter = Painter::new(&mut scene, all);
+        painter.fill(&all, Color::rgb8(240, 240, 240));
+        painter.fill(&Rect::new(Point::new(5.0, 3.0), Size::new(64.0, 24.0)), color);
+        Arc::new(scene)
+    };
     let mut composer = composer();
-    set(&mut composer, CARD, spec((100, 50), squares(Color::rgb8(9, 9, 9), (100, 50))));
+    set(&mut composer, CARD, spec((100, 50), square(Color::rgb8(9, 9, 9))));
     jump(&mut composer, CARD, Property::X, 30.0);
     jump(&mut composer, CARD, Property::Y, 20.0);
     let mut buffer = blank();
     frame(&mut composer, 0, Mode::Layers, &mut buffer);
-    let new = squares(Color::rgb8(250, 200, 0), (100, 50));
+    let new = square(Color::rgb8(250, 200, 0));
     let mut changed = Damage::new();
     changed.add(PixelRect { x: 0, y: 0, width: 70, height: 30 });
     composer.apply(

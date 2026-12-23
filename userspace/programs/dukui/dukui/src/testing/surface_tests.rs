@@ -13,6 +13,7 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::time::Duration;
 
 use dukui_platform::{Area, CursorShape, Role as Shell};
 use dukui_render::geometry::{Point, Rect, Size};
@@ -527,6 +528,10 @@ fn a_popup_draws_only_what_changed_in_it_and_nothing_when_only_the_window_change
     let whole = u64::from(place.width) * u64::from(place.height);
     let opened = drawn(&mut rig, of_popup(&mut app), &mut now);
     assert_eq!(opened.first(), Some(&whole), "its first frame draws all of it: {opened:?}");
+    // It fades in, and then shows its button.
+    app.advance(Duration::from_secs(1));
+    let faded: u64 = drawn(&mut rig, of_popup(&mut app), &mut now).iter().sum();
+    assert!(faded > 0, "the popup shows nothing");
     // The pointer comes onto the window's button, which looks different.
     app.hover(Role::Button, "Done");
     let beside = drawn(&mut rig, of_popup(&mut app), &mut now);

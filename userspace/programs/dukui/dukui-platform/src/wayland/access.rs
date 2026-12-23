@@ -146,7 +146,7 @@ impl Told {
             let Some(access) = &mut shown.access else { continue };
             let window = *window;
             let wanted = access.object.wants_tree();
-            if access.listener.listen(wanted) {
+            if access.listener.listen(wanted, access.object.reader_began()) {
                 self.events.push_back(Event::TreeWanted { window, wanted });
             }
             let spots_wanted = access.object.wants_spot();

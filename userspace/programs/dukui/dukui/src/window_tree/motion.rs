@@ -38,9 +38,8 @@ use std::collections::{HashMap, HashSet};
 
 use dukui_render::geometry::{self, Point, Rect, Size};
 use dukui_render::motion::{Motion as RenderMotion, Moving};
-use dukui_tokens::Resolved;
 
-use super::{Damage, WindowTree, mark_path, node_at_mut};
+use super::{WindowTree, mark_path, node_at_mut};
 use crate::render::{ElementLayer, Lift};
 use crate::widget::Dirty;
 
@@ -622,7 +621,7 @@ impl WindowTree {
         if now <= self.motion.now {
             return;
         }
-        let was = std::mem::replace(&mut self.motion.now, now);
+        self.motion.now = now;
         let running = std::mem::take(&mut self.motion.running);
         let mut serials: HashSet<u64> = running.iter().copied().collect();
         serials.extend(self.motion.leaving.iter().map(|left| left.parent));
@@ -630,10 +629,6 @@ impl WindowTree {
         let mut kept = Vec::with_capacity(running.len());
         for serial in running {
             let Some(path) = paths.get(&serial) else { continue };
-            let before = self
-                .root
-                .as_ref()
-                .and_then(|root| drawn_at(root, self.env.tokens(), path, None, Some(was)));
             let Some(root) = &mut self.root else { return };
             let Some(node) = node_at_mut(root, path) else { continue };
             let Some(motion) = node.motion.as_deref_mut() else { continue };
@@ -649,12 +644,7 @@ impl WindowTree {
                 continue;
             }
             mark_path(root, path, Dirty { layout: sizing, paint: true, access: false });
-            if sizing {
-                // What comes after it moves too.
-                self.damage_root_child(path);
-            } else {
-                self.damage_drawn(path, None, before);
-            }
+            self.damaged.mark(path);
         }
         self.motion.running = kept;
         let leaving = std::mem::take(&mut self.motion.leaving);
@@ -662,13 +652,10 @@ impl WindowTree {
         for left in leaving {
             let lifted = self.motion.lifted.contains(&left.node.serial);
             if !lifted && let Some(path) = paths.get(&left.parent) {
-                let before = self.root.as_ref().and_then(|root| {
-                    drawn_at(root, self.env.tokens(), path, Some(&left.node), Some(was))
-                });
                 if let Some(root) = &mut self.root {
                     mark_path(root, path, Dirty { layout: false, paint: true, access: false });
                 }
-                self.damage_drawn(path, Some(&left.node), before);
+                self.damaged.mark(path);
             }
             if lifted || left.node.motion.as_ref().is_some_and(|motion| motion.runs(now)) {
                 staying.push(left);
@@ -707,26 +694,6 @@ impl WindowTree {
         found
     }
 
-    /// Counts the whole of the root's child that holds the node at `path`
-    /// as changed, as a size motion moves what comes after the node.
-    fn damage_root_child(&mut self, path: &[usize]) {
-        if let Damage::Widgets(paths) = &mut self.damage {
-            paths.push(path.first().map_or_else(Vec::new, |child| vec![*child]));
-        }
-    }
-
-    /// Counts as changed where the node at `path`, or `leaving` from it,
-    /// was drawn (`before`) and where it is drawn at the book's time: a
-    /// moving node changes only the pixels it moves over.
-    fn damage_drawn(&mut self, path: &[usize], leaving: Option<&Retained>, before: Option<Rect>) {
-        let now = self.motion.now;
-        let tokens = self.env.tokens();
-        let after =
-            self.root.as_ref().and_then(|root| drawn_at(root, tokens, path, leaving, Some(now)));
-        let child = path.first().copied();
-        self.moved.extend(before.into_iter().chain(after).map(|place| (child, place)));
-    }
-
     /// Whether an element's motion that the window paints has not arrived
     /// at the window's motion time, or an element leaving is still drawn
     /// in the window's scene: the render thread moves a lifted one alone.
@@ -750,7 +717,7 @@ impl WindowTree {
                 motion.land();
             }
             mark_path(root, &path, Dirty { layout: false, paint: true, access: false });
-            self.damage_drawn(&path, None, None);
+            self.damaged.mark(&path);
             return;
         }
         let Some(at) = self.motion.leaving.iter().position(|left| left.node.serial == serial)
@@ -766,56 +733,14 @@ impl WindowTree {
         // and the window's scene never had it.
     }
 
-    /// Counts as changed where a node lifted into a layer of its own in
-    /// one paint and not the other is, or was: its pixels leave the
-    /// window's scene, or come back to it.
+    /// Notes which nodes the paint lifted into layers of their own.
     pub(super) fn relift(&mut self) {
-        let lifted: HashSet<u64> = self
+        self.motion.lifted = self
             .element_layers
             .iter()
             .map(|layer| layer.serial)
             .filter(|serial| *serial != super::OVERLAY)
             .collect();
-        let was = std::mem::replace(&mut self.motion.lifted, lifted);
-        let changed: HashSet<u64> =
-            was.symmetric_difference(&self.motion.lifted).copied().collect();
-        if changed.is_empty() {
-            return;
-        }
-        let mut wanted = changed.clone();
-        wanted.extend(
-            self.motion
-                .leaving
-                .iter()
-                .filter(|left| changed.contains(&left.node.serial))
-                .map(|left| left.parent),
-        );
-        let paths = self.paths_of(&wanted);
-        let now = Some(self.motion.now);
-        let tokens = self.env.tokens();
-        let mut places = Vec::new();
-        if let Some(root) = &self.root {
-            for serial in &changed {
-                let leaving = self.motion.leaving.iter().find(|left| left.node.serial == *serial);
-                let (path, node) = match leaving {
-                    Some(left) => (paths.get(&left.parent), Some(&left.node)),
-                    None => (paths.get(serial), None),
-                };
-                let Some(path) = path else { continue };
-                let child = path.first().copied();
-                // Where it shows now, and where it rests.
-                places.extend(
-                    [
-                        drawn_at(root, tokens, path, node, now),
-                        drawn_at(root, tokens, path, node, None),
-                    ]
-                    .into_iter()
-                    .flatten()
-                    .map(|place| (child, place)),
-                );
-            }
-        }
-        self.moved.extend(places);
     }
 
     /// Has the window be one nobody can see, whose changes show at once,
@@ -841,7 +766,7 @@ impl WindowTree {
                 }
                 mark_path(root, path, Dirty { layout: false, paint: true, access: false });
             }
-            self.damage = Damage::All;
+            self.damaged.anew = true;
         }
     }
 
@@ -863,37 +788,6 @@ impl WindowTree {
         let leaving = self.motion.leaving.iter().map(|left| &left.node);
         in_tree.chain(leaving).filter_map(|node| node.motion.as_deref()?.arrival(now, step)).max()
     }
-}
-
-/// Where the node at `path` under `root`, or `leaving` from it, is drawn
-/// in the window: moved as the motions have it at `now`, or as layout
-/// left it when `now` is none, and as far out as its shadow and a focus
-/// ring reach.
-fn drawn_at(
-    root: &Retained,
-    tokens: &Resolved,
-    path: &[usize],
-    leaving: Option<&Retained>,
-    now: Option<u64>,
-) -> Option<Rect> {
-    let moved = |node: &Retained| match now {
-        Some(now) => transform(node, now),
-        None => node.transform,
-    };
-    let mut node = root;
-    let mut to_window = geometry::Transform::identity();
-    for &index in path {
-        let own = moved(node).map_or(to_window, |transform| transform.then(&to_window));
-        to_window = node.turn.map_or(own, |turn| turn.then(&own));
-        node = node.children.get(index)?;
-    }
-    if let Some(left) = leaving {
-        to_window = moved(node).map_or(to_window, |transform| transform.then(&to_window));
-        node = left;
-    }
-    let own = moved(node).map_or(to_window, |transform| transform.then(&to_window));
-    let reach = super::paint::reach(node, tokens).max(super::AROUND);
-    Some(super::access::bounds(own, node.place.outset(reach)))
 }
 
 /// The channels `settle` follows and their values for `modifiers`, with

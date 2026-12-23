@@ -500,16 +500,14 @@ fn a_resize_moves_an_animated_element_at_once() {
 #[test]
 fn a_flat_motion_changes_only_the_pixels_it_moves_over() {
     let mut window = changed(&shifted(0.0), &shifted(40.0));
-    drop(window.paint());
+    let before = window.paint();
     drop(window.take_damage());
     window.set_motion_time(nanos(MEDIUM) / 2);
-    let damaged = window.take_damage();
-    let places = damaged.window().expect("not the whole window");
-    let moved = places.iter().copied().reduce(|one, other| one.union(&other)).unwrap();
+    assert!(window.take_damage().window());
+    let moved = window.paint().changes_from(&before).unwrap().bounds().unwrap();
     // The row runs from 0 to 40 across the top 10 pixels; the row below
-    // stays, and a little past each edge counts for a focus ring.
-    assert!(moved.top() >= -8.0 && moved.bottom() <= 18.0, "{moved:?}");
-    assert!(moved.left() >= -8.0 && moved.right() <= 68.0, "{moved:?}");
+    // stays.
+    assert!(moved.bottom() <= 11 && moved.right() <= 61, "{moved:?}");
 }
 
 #[test]

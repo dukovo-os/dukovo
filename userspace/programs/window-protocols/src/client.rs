@@ -418,6 +418,9 @@ struct Wanted(Mutex<WantedNow>);
 #[derive(Debug, Default)]
 struct WantedNow {
     what: Option<u32>,
+    /// Whether updates of the tree came to be wanted since the program
+    /// last asked.
+    began: bool,
     asked: Vec<Asked>,
 }
 
@@ -429,7 +432,10 @@ impl ObjectData for Wanted {
     ) -> Option<Arc<dyn ObjectData>> {
         let mut heard = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         match (event.opcode, &event.args[..]) {
-            (accessible::WANTED, &[Argument::Uint(what)]) => heard.what = Some(what),
+            (accessible::WANTED, &[Argument::Uint(what)]) => {
+                let before = heard.what.replace(what).unwrap_or_default();
+                heard.began |= what & !before & wanted::TREE != 0;
+            }
             // An action this program does not know is one of a later
             // version, which it leaves alone.
             (
@@ -506,6 +512,17 @@ impl Accessible {
     pub fn wants_tree(&self) -> bool {
         let heard = self.wanted.0.lock().unwrap_or_else(PoisonError::into_inner);
         heard.what.is_some_and(|what| what & wanted::TREE != 0)
+    }
+
+    /// Whether a screen reader began to listen since the program last
+    /// asked, which is then to be sent the whole tree.
+    ///
+    /// One reader can stop and the next begin before a program with much
+    /// to do reads either event. [`Accessible::wants_tree`] says the same
+    /// before and after, and only this tells the two apart: a program
+    /// asks both each time it has read its events.
+    pub fn reader_began(&self) -> bool {
+        core::mem::take(&mut self.wanted.0.lock().unwrap_or_else(PoisonError::into_inner).began)
     }
 
     /// Whether the window server wants to be told where the thing with
@@ -1340,6 +1357,30 @@ mod tests {
             assert!(paces.clone().event(&backend, event).is_none());
         }
         paces.0.lock().unwrap().said.clone()
+    }
+
+    #[test]
+    fn a_reader_that_begins_is_told_once_though_another_stopped_before_the_program_looked() {
+        let (ours, _theirs) = UnixStream::pair().unwrap();
+        let backend = Backend::connect(ours).unwrap();
+        let object = ObjectId::null();
+        let accessible = Accessible { backend: backend.clone(), object, wanted: Arc::default() };
+        let hears = |what| {
+            let wanted = event(accessible::WANTED, [Argument::Uint(what)]);
+            assert!(accessible.wanted.clone().event(&backend, wanted).is_none());
+        };
+        assert_eq!((accessible.wants_tree(), accessible.reader_began()), (false, false));
+        hears(wanted::TREE);
+        assert_eq!((accessible.wants_tree(), accessible.reader_began()), (true, true));
+        assert!(!accessible.reader_began(), "it was told already");
+        // A magnifier that begins is no reader.
+        hears(wanted::TREE | wanted::SPOT);
+        assert!(!accessible.reader_began());
+        hears(wanted::SPOT);
+        hears(wanted::TREE | wanted::SPOT);
+        assert_eq!((accessible.wants_tree(), accessible.reader_began()), (true, true));
+        hears(0);
+        assert_eq!((accessible.wants_tree(), accessible.reader_began()), (false, false));
     }
 
     #[test]

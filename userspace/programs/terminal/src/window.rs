@@ -654,6 +654,7 @@ impl Window {
             return;
         };
         let (asked, wanted) = (accessible.asked(), accessible.wants_tree());
+        let began = accessible.reader_began();
         for client::Asked { node, action, .. } in asked {
             // A tab that is pressed, or given the keyboard, comes to
             // the front. Its screen has the keyboard then.
@@ -666,9 +667,11 @@ impl Window {
         let (title, front) = (self.title(), self.front);
         let area = [0, self.row.height, self.size.0, self.size.1 - self.row.height];
         let Some(shown) = &mut self.shown else { return };
-        if !wanted {
+        if !wanted || began {
             // Whoever listens next is told of everything.
             shown.described.forget();
+        }
+        if !wanted {
             return;
         }
         // What changes the window makes its picture stale too.
