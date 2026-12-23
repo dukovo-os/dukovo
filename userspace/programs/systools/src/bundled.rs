@@ -5724,9 +5724,14 @@ fn serve(shared: &Shared, stream: UnixStream, asker: u32) -> Option<menus::Follo
     let mut connection = Connection { stream, input: BufReader::new(input) };
     let request = String::from_utf8(bytes).map_err(|_| "not text".to_string());
     let request = request.and_then(|line| Request::read(&line));
-    if !rest.is_empty() && !matches!(request, Ok(Request::Account { .. })) {
+    let goes_on = matches!(
+        request,
+        Ok(Request::Account { .. } | Request::Started { .. } | Request::Lend { .. })
+    );
+    if !rest.is_empty() && !goes_on {
         // Nothing comes after a request but an answer to a question, or
-        // what the service of an account asks on its connection.
+        // what the service of an account asks on its connection, or what
+        // the runner that authd gives its connection to says.
         let _ = connection.send(&Answer::Error("one request at a time".into()));
         return None;
     }
@@ -5745,15 +5750,16 @@ fn serve(shared: &Shared, stream: UnixStream, asker: u32) -> Option<menus::Follo
             _ => Err("adding a catalog comes with its root, and nothing else".into()),
         },
         Ok(Request::Started { id, uid, how, by }) => {
-            let run =
-                |tree| runs::started(shared, asker, (uid, &id, how, by), &tree, &connection.stream);
+            let stream = (&connection.stream, &rest[..]);
+            let run = |tree| runs::started(shared, asker, (uid, &id, how, by), &tree, stream);
             match the_tree(&mut fds).and_then(run) {
                 Ok(()) => return None,
                 Err(why) => Err(why),
             }
         }
         Ok(Request::Lend { id, uid, by }) => {
-            let run = |tree| runs::lend(shared, asker, (uid, &id, by), &tree, &connection.stream);
+            let stream = (&connection.stream, &rest[..]);
+            let run = |tree| runs::lend(shared, asker, (uid, &id, by), &tree, stream);
             match the_tree(&mut fds).and_then(run) {
                 Ok(()) => return None,
                 Err(why) => Err(why),
