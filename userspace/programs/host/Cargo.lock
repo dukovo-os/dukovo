@@ -1841,6 +1841,7 @@ dependencies = [
  "dukui",
  "dukui-driver",
  "dukui-notes",
+ "libc",
  "sysapi",
  "window-protocols",
 ]

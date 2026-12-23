@@ -30,8 +30,14 @@ dukui-driver = { path = "../dukui-driver" }
 dukui-notes = { path = "../dukui-notes" }
 # The clock the frames' times are on.
 sysapi = { path = "../../sysapi" }
+# The signal that has the window server read its settings again.
+libc = "0.2.191"
 # The test input the driver's library sends through.
 window-protocols = { path = "../../window-protocols" }
+
+[dev-dependencies]
+# The apps are run headless and driven as their rows drive them.
+dukui = { path = "../dukui", features = ["testing"] }
 
 [lints]
 workspace = true

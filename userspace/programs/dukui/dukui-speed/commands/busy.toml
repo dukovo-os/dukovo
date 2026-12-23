@@ -1,0 +1,12 @@
+format = 1
+prefix = "busy"
+
+[commands.show]
+description = "Opens the dialog."
+
+[commands.done]
+description = "Closes it."
+
+[commands.compute]
+description = "Computes on the UI thread."
+shortcut = ["Ctrl+B"]

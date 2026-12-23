@@ -9,11 +9,59 @@
 
 #![forbid(unsafe_code)]
 
+pub mod busy;
+pub mod clock;
 pub mod counter;
+pub mod hung;
 pub mod load;
+pub mod redraw;
 
 /// The app ID of `speed-counter`.
 pub const COUNTER: &str = "org.dukovo.speed.counter";
 
 /// The app ID of `speed-notes`, which is the Notes app's own.
 pub const NOTES: &str = "org.dukovo.notes";
+
+/// The app ID of `speed-busy`.
+pub const BUSY: &str = "org.dukovo.speed.busy";
+
+/// The app ID of `speed-redraw`.
+pub const REDRAW: &str = "org.dukovo.speed.redraw";
+
+/// The app IDs of `speed-clock -1` and `-2`.
+pub const CLOCKS: [&str; 2] = ["org.dukovo.speed.clock1", "org.dukovo.speed.clock2"];
+
+/// The app IDs of `speed-counter -1` to `-10`.
+pub const COUNTERS: [&str; 10] = [
+    "org.dukovo.speed.counter1",
+    "org.dukovo.speed.counter2",
+    "org.dukovo.speed.counter3",
+    "org.dukovo.speed.counter4",
+    "org.dukovo.speed.counter5",
+    "org.dukovo.speed.counter6",
+    "org.dukovo.speed.counter7",
+    "org.dukovo.speed.counter8",
+    "org.dukovo.speed.counter9",
+    "org.dukovo.speed.counter10",
+];
+
+/// The one of `ids` that the argument `asked` names by its number from 1, as
+/// `-3`, or the first where it names none.
+#[must_use]
+pub fn numbered(ids: &[&'static str], asked: Option<&str>) -> &'static str {
+    let number = asked.and_then(|word| word.strip_prefix('-')?.parse::<usize>().ok());
+    number.and_then(|number| ids.get(number.checked_sub(1)?)).unwrap_or(&ids[0])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_number_names_one_of_the_ids() {
+        assert_eq!(numbered(&CLOCKS, Some("-2")), CLOCKS[1]);
+        for none in [None, Some("-0"), Some("-3"), Some("2"), Some("-x")] {
+            assert_eq!(numbered(&CLOCKS, none), CLOCKS[0], "{none:?}");
+        }
+    }
+}
