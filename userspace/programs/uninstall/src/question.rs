@@ -42,6 +42,7 @@ pub struct Question {
     pub data: Data,
     /// What bundled knows of it, once it said so.
     pub facts: Option<Facts>,
+    /// How far it is.
     pub stage: Stage,
 }
 
@@ -161,7 +162,7 @@ mod tests {
     }
 
     fn english(text: Option<&Text>) -> String {
-        let text = text.map(Text::in_english).unwrap_or_default();
+        let text = text.map_or_default(Text::in_english);
         text.replace(['\u{2068}', '\u{2069}'], "")
     }
 
@@ -175,7 +176,7 @@ mod tests {
         assert_eq!(english(said.as_ref()), open);
         assert_eq!(question.go_to(Stage::Closes), None);
         assert_eq!(english(question.go_to(Stage::Removes).as_ref()), "Removing it…");
-        let failed = question.go_to(Stage::Failed("it is in use".into()));
+        let failed = question.go_to(Stage::Failed(Text::data("it is in use")));
         assert_eq!(english(failed.as_ref()), "it is in use");
         assert_eq!(english(Some(&question.done())), "Meander was removed");
     }
@@ -194,7 +195,7 @@ mod tests {
             (Stage::Asks, true),
             (Stage::Closes, true),
             (Stage::Removes, false),
-            (Stage::Failed("why".into()), true),
+            (Stage::Failed(Text::data("why")), true),
         ] {
             question.go_to(stage);
             assert_eq!(question.state() == CommandState::available(), can, "{question:?}");

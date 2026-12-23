@@ -280,6 +280,7 @@ pub const STD_LINKS: &[(&str, &str)] = &[
     ("system/commands/kinit", "systools"),
     ("system/commands/klist", "systools"),
     ("system/commands/kvno", "systools"),
+    ("system/commands/label", "systools"),
     ("system/commands/last", "systools"),
     ("system/commands/lastb", "systools"),
     ("system/commands/lastlog", "systools"),
