@@ -207,6 +207,7 @@ impl Server {
                 parent: window.parent(),
                 title: if window.popup() { String::new() } else { window.title.clone() },
                 area: area(self.surface(id)),
+                keyboard: self.keys == Some(id),
             }
         };
         self.stack().into_iter().map(placed).collect()

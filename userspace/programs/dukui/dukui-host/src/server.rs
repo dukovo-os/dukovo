@@ -75,6 +75,9 @@ pub(crate) struct Window {
     pub above: bool,
     /// The size of its surface in points, as it was last configured.
     pub size: Size,
+    /// The size the app last asked for, whatever the person or the room
+    /// made of it.
+    asked: Size,
     /// The corner of its frame in points, or of a popup from its parent's
     /// surface.
     pub at: (i32, i32),
@@ -345,7 +348,8 @@ impl Server {
             () if modal || popup => Shape::Attached,
             () => Shape::Normal,
         };
-        let size = if bare { self.room } else { options.limits.fit(options.size) };
+        let asked = options.limits.fit(options.size);
+        let size = if bare { self.room } else { asked };
         let window = Window {
             role: options.role,
             title: options.title.clone(),
@@ -353,6 +357,7 @@ impl Server {
             limits: options.limits,
             above: options.above,
             size,
+            asked,
             at: (0, 0),
             shape,
             before: None,
@@ -439,6 +444,13 @@ impl Server {
     pub fn resize(&mut self, id: WindowId, size: Size) -> Result<(), PlatformError> {
         let window = self.framed_mut(id)?;
         let size = window.limits.fit(size);
+        window.asked = size;
+        self.give(id, size)
+    }
+
+    /// Makes the window `size`, which its limits allow.
+    fn give(&mut self, id: WindowId, size: Size) -> Result<(), PlatformError> {
+        let window = self.framed_mut(id)?;
         match &mut window.before {
             // A window that fills the room is that size once it does not.
             Some((_, before)) => *before = size,
@@ -466,10 +478,11 @@ impl Server {
     pub fn set_limits(&mut self, id: WindowId, limits: Limits) -> Result<(), PlatformError> {
         let window = self.framed_mut(id)?;
         window.limits = limits;
+        window.asked = limits.fit(window.asked);
         let within = limits.fit(window.size);
         let changes = window.before.is_none() && !window.bare && within != window.size;
         self.placement_changed = true;
-        if changes { self.resize(id, within) } else { Ok(()) }
+        if changes { self.give(id, within) } else { Ok(()) }
     }
 
     pub fn set_above(&mut self, id: WindowId, above: bool) -> Result<(), PlatformError> {
@@ -910,10 +923,9 @@ impl Server {
             Shape::Full => Margins::of(&self.dressing.theme, Shape::Full, Bar::Full),
             _ => Margins::of(&self.dressing.theme, Shape::Normal, Bar::Full),
         };
-        let size = window.before.map_or(window.size, |(_, size)| size);
         Some(News::Main {
             title: window.title.clone(),
-            size: size_of(margins.around(pair(size))),
+            size: size_of(margins.around(pair(window.asked))),
             limits: window.limits,
             edited: window.hints.edited,
         })

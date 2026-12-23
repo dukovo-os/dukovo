@@ -131,6 +131,9 @@ pub struct Placed {
     pub title: String,
     /// What the app draws of it, in the picture's pixels.
     pub area: Area,
+    /// Whether it has the keyboard, which one window has at most, and none
+    /// while the picture has not.
+    pub keyboard: bool,
 }
 
 /// What changed since it was last asked ([`Desk::news`]).
@@ -140,7 +143,9 @@ pub enum News {
     Main {
         /// Its title.
         title: String,
-        /// How large it is in points, its frame and all.
+        /// The size it asks for in points, its frame and all: the one it
+        /// opened with, or was last told to be ([`Input::Size`]) or made
+        /// itself. What the person or the picture made of it is not told.
         size: Size,
         /// The sizes it can have, without its frame.
         limits: Limits,
