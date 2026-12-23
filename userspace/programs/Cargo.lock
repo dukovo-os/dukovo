@@ -2213,7 +2213,9 @@ dependencies = [
 name = "file-kit"
 version = "1.0.0-alpha.1"
 dependencies = [
+ "acl",
  "dukui",
+ "file-job",
  "file-work",
  "futures-core",
  "icu_casemap",

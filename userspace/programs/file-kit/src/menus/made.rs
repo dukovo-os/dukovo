@@ -14,13 +14,11 @@ use crate::order::{Column, Groups};
 use crate::places::Where;
 
 /// The columns that a folder can be sorted by, in the order of the menus.
-const COLUMNS: [Column; 9] = [
+const COLUMNS: [Column; 7] = [
     Column::Name,
     Column::Changed,
     Column::Kind,
     Column::Size,
-    Column::Made,
-    Column::Opened,
     Column::Owner,
     Column::Rights,
     Column::Ending,
@@ -312,7 +310,7 @@ impl Around<'_> {
     pub fn quick_list(&self, pinned: &[String], recent: &[String]) -> Menu {
         let folders = |id, words, paths: &[String]| {
             let parts = self.parts(paths.iter().cloned().map(Does::Go));
-            (!parts.is_empty()).then(|| Part::More { id, words, icon: None, parts })
+            (!parts.is_empty()).then_some(Part::More { id, words, icon: None, parts })
         };
         let mut parts = Vec::new();
         parts.extend(folders("pinned", t!("file-kit-line-pinned"), pinned));
