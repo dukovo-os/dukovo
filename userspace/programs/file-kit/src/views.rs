@@ -1,0 +1,324 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! How each folder is shown: the view, the size of its icons, the order
+//! and the columns.
+//!
+//! A folder has its own view once the person changed it there, else the one
+//! that fits what it is for (Pictures and Videos large icons, Downloads the
+//! newest first by day), else the default of files.json(5). With `view.same`
+//! every folder has the default.
+//!
+//! The views the person made are the state of windows and no settings, so
+//! they are in a file of their own, [`FILE`] in the home folder, for the
+//! last [`FOLDERS_MOST`] folders. A file that cannot be read counts as none:
+//! nothing but the views is lost with it.
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use settings_file::change;
+use settings_file::files::{Files, Look};
+
+use crate::order::{Column, Groups, Order};
+use crate::places::{Place, Places, Where};
+
+/// The file with the views, in the home folder.
+pub const FILE: &str = ".local/state/files/views.json";
+
+/// How many folders keep a view of their own.
+pub const FOLDERS_MOST: usize = 2_000;
+
+/// How many bytes of the file the views take at the most, well within what
+/// a file of settings may have. Folders with very long paths reach it first.
+const BYTES_MOST: usize = 900 << 10;
+
+/// The smallest and the largest icon, in points.
+pub const POINTS: std::ops::RangeInclusive<u16> = 16..=256;
+
+/// How a folder is shown.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct View {
+    /// The view.
+    pub look: Look,
+    /// The size of the icons in points, where it is between the sizes that
+    /// the views have.
+    pub points: Option<u16>,
+    /// The order.
+    pub order: Order,
+    /// The columns of "Details", in their order.
+    pub columns: Vec<Column>,
+}
+
+impl View {
+    /// The size of its icons, in points.
+    #[must_use]
+    pub fn icon_points(&self) -> u16 {
+        self.points.unwrap_or(match self.look {
+            Look::ExtraLarge => 256,
+            Look::Large => 96,
+            Look::Medium | Look::Tiles | Look::Content => 48,
+            Look::Small | Look::List | Look::Details | Look::Columns => 16,
+        })
+    }
+
+    /// The same with the icons of `points`: a view of icons becomes the one
+    /// whose size is nearest below.
+    #[must_use]
+    pub fn sized(self, points: u16) -> View {
+        let points = points.clamp(*POINTS.start(), *POINTS.end());
+        let look = match self.look {
+            Look::ExtraLarge | Look::Large | Look::Medium | Look::Small => match points {
+                ..32 => Look::Small,
+                32..72 => Look::Medium,
+                72..176 => Look::Large,
+                _ => Look::ExtraLarge,
+            },
+            look => look,
+        };
+        let sized = View { look, points: None, ..self };
+        if sized.icon_points() == points { sized } else { View { points: Some(points), ..sized } }
+    }
+
+    /// The same as `look`, whose icons have the size that view has.
+    #[must_use]
+    pub fn looking(self, look: Look) -> View {
+        View { look, points: None, ..self }
+    }
+}
+
+/// The columns a folder has at first.
+const COLUMNS: [Column; 4] = [Column::Name, Column::Changed, Column::Kind, Column::Size];
+/// The columns the Trash has at first.
+const TRASH_COLUMNS: [Column; 5] =
+    [Column::Name, Column::From, Column::Deleted, Column::Goes, Column::Size];
+
+/// The view of the place `at` until the person changes it there.
+#[must_use]
+pub fn first(at: &Where, files: &Files, places: &Places) -> View {
+    let order = Order { folders_first: files.folders_first, ..Order::default() };
+    let view = |look, order| View { look, points: None, order, columns: COLUMNS.to_vec() };
+    let plain = view(files.view.default, order);
+    match at {
+        Where::Trash => View {
+            columns: TRASH_COLUMNS.to_vec(),
+            ..view(Look::Details, order.sorted_by(Column::Deleted))
+        },
+        Where::Folder(path) if !files.view.same => match places.place(path) {
+            Some(Place::Pictures | Place::Videos) => view(Look::Large, order),
+            Some(Place::Music) => view(Look::Details, order),
+            Some(Place::Downloads) => {
+                let newest = Order { groups: Groups::Day, ..order.sorted_by(Column::Changed) };
+                view(Look::Details, newest)
+            }
+            _ => plain,
+        },
+        _ => plain,
+    }
+}
+
+/// A folder's view as the file has it. A word that this version does not
+/// know leaves the first view's in its place.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Kept {
+    path: String,
+    look: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    points: Option<u16>,
+    by: String,
+    #[serde(default)]
+    down: bool,
+    #[serde(default)]
+    groups: String,
+    #[serde(default)]
+    columns: Vec<String>,
+}
+
+/// What the file holds.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct Folders {
+    /// The folders, the one changed last at the end.
+    folders: Vec<Kept>,
+}
+
+/// The views the person gave folders.
+#[derive(Clone, Debug)]
+pub struct Views {
+    file: PathBuf,
+    kept: Folders,
+}
+
+/// A change of the views that is still to be written.
+#[must_use = "the view is lost when the program ends"]
+#[derive(Debug)]
+pub struct Write {
+    file: PathBuf,
+    /// The view to keep, or none to forget them all.
+    kept: Option<Kept>,
+}
+
+impl Write {
+    /// Writes it. It waits for the disk.
+    ///
+    /// # Errors
+    ///
+    /// Why the file was not written, in words for the log: the view counts
+    /// in this window all the same.
+    pub fn write(self) -> Result<(), String> {
+        let Write { file, kept } = self;
+        change(&file, |before| {
+            let mut folders = Folders::default();
+            if let Some(kept) = kept {
+                folders = before.map(Folders::of).unwrap_or_default();
+                folders.keep(kept);
+            }
+            serde_json::to_string(&folders).map(Some).map_err(|error| error.to_string())
+        })
+        .map(|_| ())
+    }
+}
+
+impl Folders {
+    fn of(text: &str) -> Folders {
+        serde_json::from_str(text).unwrap_or_default()
+    }
+
+    /// Keeps `kept` as the last, and lets the first go where there are too
+    /// many.
+    fn keep(&mut self, kept: Kept) {
+        self.folders.retain(|its| its.path != kept.path);
+        self.folders.push(kept);
+        let mut bytes = 0;
+        // The words beside a path take less than this.
+        let fit = self.folders.iter().rev().take(FOLDERS_MOST).take_while(|its| {
+            bytes += 2 * its.path.len() + 256;
+            bytes <= BYTES_MOST
+        });
+        let gone = self.folders.len() - fit.count();
+        self.folders.drain(..gone);
+    }
+}
+
+impl Views {
+    /// The views of the person whose home `places` knows.
+    #[must_use]
+    pub fn read(places: &Places) -> Views {
+        Views::of(Path::new(places.home()).join(FILE))
+    }
+
+    /// The views that the file `file` holds.
+    #[must_use]
+    pub fn of(file: PathBuf) -> Views {
+        let text = settings_file::read(&file).ok().flatten();
+        Views { file, kept: text.as_deref().map(Folders::of).unwrap_or_default() }
+    }
+
+    /// The view of the place `at`.
+    #[must_use]
+    pub fn view(&self, at: &Where, files: &Files, places: &Places) -> View {
+        let first = first(at, files, places);
+        if files.view.same && *at != Where::Trash {
+            return first;
+        }
+        let name = name_of(at);
+        match self.kept.folders.iter().rfind(|kept| kept.path == name) {
+            Some(kept) => kept.view(first),
+            None => first,
+        }
+    }
+
+    /// Keeps `view` for the place `at`, and gives what writes it.
+    pub fn keep(&mut self, at: &Where, view: &View) -> Write {
+        let kept = Kept::of(name_of(at), view);
+        self.kept.keep(kept.clone());
+        Write { file: self.file.clone(), kept: Some(kept) }
+    }
+
+    /// Forgets the views of all folders, and gives what writes that.
+    pub fn forget(&mut self) -> Write {
+        self.kept = Folders::default();
+        Write { file: self.file.clone(), kept: None }
+    }
+}
+
+/// The name of a place in the file. No path is without a slash.
+fn name_of(at: &Where) -> &str {
+    match at {
+        Where::Folder(path) | Where::Administrator(path) => path,
+        Where::Computer => "computer",
+        Where::Trash => "trash",
+    }
+}
+
+/// The words of the orders and the groups in the file.
+const COLUMN_WORDS: [(&str, Column); 12] = [
+    ("name", Column::Name),
+    ("changed", Column::Changed),
+    ("kind", Column::Kind),
+    ("size", Column::Size),
+    ("made", Column::Made),
+    ("opened", Column::Opened),
+    ("owner", Column::Owner),
+    ("rights", Column::Rights),
+    ("ending", Column::Ending),
+    ("deleted", Column::Deleted),
+    ("from", Column::From),
+    ("goes", Column::Goes),
+];
+const GROUPS_WORDS: [(&str, Groups); 5] = [
+    ("no", Groups::No),
+    ("name", Groups::Name),
+    ("kind", Groups::Kind),
+    ("day", Groups::Day),
+    ("size", Groups::Size),
+];
+
+/// The word of `value`. Each has one.
+fn word<T: PartialEq>(words: &[(&'static str, T)], value: T) -> String {
+    words.iter().find(|(_, its)| *its == value).map_or("", |(word, _)| *word).to_owned()
+}
+
+/// What `word` stands for.
+fn read<T: Copy>(words: &[(&str, T)], word: &str) -> Option<T> {
+    words.iter().find(|(its, _)| *its == word).map(|(_, value)| *value)
+}
+
+impl Kept {
+    fn of(path: &str, view: &View) -> Kept {
+        Kept {
+            path: path.to_owned(),
+            look: word(&Look::WORDS, view.look),
+            points: view.points,
+            by: word(&COLUMN_WORDS, view.order.by),
+            down: view.order.down,
+            groups: word(&GROUPS_WORDS, view.order.groups),
+            columns: view.columns.iter().map(|&column| word(&COLUMN_WORDS, column)).collect(),
+        }
+    }
+
+    /// The view, with that of `first` for each part it does not say.
+    fn view(&self, first: View) -> View {
+        let mut columns: Vec<Column> = Vec::new();
+        for column in self.columns.iter().filter_map(|word| read(&COLUMN_WORDS, word)) {
+            if !columns.contains(&column) {
+                columns.push(column);
+            }
+        }
+        // A list without names is none.
+        if !columns.contains(&Column::Name) {
+            columns = first.columns;
+        }
+        let order = read(&COLUMN_WORDS, &self.by).map_or(first.order, |by| Order {
+            by,
+            down: self.down,
+            groups: read(&GROUPS_WORDS, &self.groups).unwrap_or_default(),
+            folders_first: first.order.folders_first,
+        });
+        View {
+            look: read(&Look::WORDS, &self.look).unwrap_or(first.look),
+            points: self.points.filter(|points| POINTS.contains(points)),
+            order,
+            columns,
+        }
+    }
+}

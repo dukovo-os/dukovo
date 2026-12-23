@@ -1,0 +1,247 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! How the rows change: by what the thread found, and by what the window
+//! had done itself.
+//!
+//! What the person did shows in the frame in which docd says that it is
+//! done, before the watch on the folder tells of it: [`Folder::take_out`]
+//! has rows leave at once. The thread may still tell of a file it looked at
+//! a moment earlier, so what was taken out stays out until the thread says
+//! that it is gone, or that another file has its name.
+
+use std::sync::Arc;
+
+use dukui::{Component, Cx};
+
+use super::news::Change;
+use super::{AT_ONCE, Count, Folder, Heard, Inside, Item, What};
+use crate::names::Name;
+
+impl Count {
+    pub(super) fn add(&mut self, item: &Item) {
+        self.turn(item, usize::wrapping_add, u64::wrapping_add);
+    }
+
+    pub(super) fn take(&mut self, item: &Item) {
+        self.turn(item, usize::wrapping_sub, u64::wrapping_sub);
+    }
+
+    fn turn(&mut self, item: &Item, count: fn(usize, usize) -> usize, bytes: fn(u64, u64) -> u64) {
+        let kind = if item.is_folder() { &mut self.folders } else { &mut self.files };
+        *kind = count(*kind, 1);
+        self.bytes = bytes(self.bytes, item.size().unwrap_or(0));
+    }
+}
+
+/// Whether what `item` holds is still to be found out.
+fn is_uncounted(item: &Item) -> bool {
+    matches!(item.what, What::File | What::Folder) && item.size().is_none()
+}
+
+impl Folder {
+    /// The rows `keys` are being deleted for good by the job with the number
+    /// `job`, or by one that has none yet. They stay where they are, and
+    /// [`deleting`](Folder::deleting) tells of them, until they are gone or
+    /// the job ends.
+    pub fn begin_deleting(&mut self, job: Option<u64>, keys: impl IntoIterator<Item = Name>) {
+        let there = keys.into_iter().filter(|key| self.rows.get(key).is_some());
+        self.deleting.extend(there.map(|key| (key, job)));
+    }
+
+    /// The job that deletes nothing any more: what it left is a row like
+    /// the others.
+    pub fn end_deleting(&mut self, job: u64) {
+        self.deleting.retain(|_, deleted_by| *deleted_by != Some(job));
+    }
+
+    /// Whether the row `key` is being deleted for good: it is dimmed and
+    /// says so.
+    #[must_use]
+    pub fn is_deleting(&self, key: &str) -> bool {
+        self.deleting.contains_key(key)
+    }
+
+    /// The job that deletes the row `key`, for its Stop.
+    #[must_use]
+    pub fn deleted_by(&self, key: &str) -> Option<u64> {
+        self.deleting.get(key).copied().flatten()
+    }
+
+    /// Takes the rows `keys` out: docd said that they went to the Trash or
+    /// to another folder.
+    pub fn take_out<T: Component>(&mut self, keys: &[Name], cx: &mut Cx<T>) -> Heard {
+        let mut gone = Vec::new();
+        for key in keys {
+            if self.remove(key) {
+                self.left.insert(Arc::clone(key));
+                gone.push(Arc::clone(key));
+            }
+        }
+        self.settle(&gone, cx);
+        Heard { gone, arrived: None }
+    }
+
+    /// Waits for the rows with these names, which docd made: a
+    /// [`Heard::arrived`] gives them once all are there, which may be now.
+    pub fn expect(&mut self, names: impl IntoIterator<Item = Name>) -> Heard {
+        self.expected = names.into_iter().collect();
+        Heard { gone: Vec::new(), arrived: self.arrived() }
+    }
+
+    /// What was expected, if all of it is there.
+    fn arrived(&mut self) -> Option<Vec<Name>> {
+        let there = !self.expected.is_empty()
+            && self.expected.iter().all(|name| self.rows.get(name).is_some());
+        there.then(|| std::mem::take(&mut self.expected))
+    }
+
+    /// Takes in the rows that changed.
+    pub(super) fn change<T: Component>(
+        &mut self,
+        changes: &[Change],
+        heard: &mut Heard,
+        cx: &mut Cx<T>,
+    ) {
+        let mut moved = Vec::new();
+        for change in changes {
+            match change {
+                Change::Here(item) => {
+                    if self.put(item) {
+                        moved.push(Arc::clone(&item.key));
+                    }
+                }
+                Change::Gone(key) => {
+                    self.left.remove(key);
+                    if self.remove(key) {
+                        moved.push(Arc::clone(key));
+                        heard.gone.push(Arc::clone(key));
+                    }
+                }
+            }
+        }
+        self.settle(&moved, cx);
+        heard.arrived = self.arrived();
+    }
+
+    /// Takes in `items` as all the rows there are.
+    pub(super) fn replace<T: Component>(
+        &mut self,
+        items: &[Arc<Item>],
+        heard: &mut Heard,
+        cx: &mut Cx<T>,
+    ) {
+        let old = std::mem::replace(&mut self.rows, super::Rows::new());
+        for item in items {
+            self.rows.insert(Arc::clone(item));
+        }
+        let gone = old.into_keys().filter(|key| self.rows.get(key).is_none());
+        heard.gone = gone.collect();
+        self.left.clear();
+        self.deleting.retain(|key, _| self.rows.get(key).is_some());
+        self.count_again();
+        self.sort(cx);
+        heard.arrived = self.arrived();
+    }
+
+    /// Takes in what folders hold.
+    pub(super) fn fill_in<T: Component>(&mut self, inside: &[(Name, Inside)], cx: &mut Cx<T>) {
+        let mut moved = Vec::new();
+        for (key, inside) in inside {
+            let Some(item) = self.rows.get(key) else { continue };
+            let item = Item { inside: Some(*inside), ..Item::clone(item) };
+            if self.put(&Arc::new(item)) {
+                moved.push(Arc::clone(key));
+            }
+        }
+        self.settle(&moved, cx);
+    }
+
+    /// Puts `item` in place of the row it was, and says whether it may stand
+    /// somewhere else now.
+    fn put(&mut self, item: &Arc<Item>) -> bool {
+        if self.left.contains(&item.key) {
+            // The file that was taken out, looked at just before.
+            return false;
+        }
+        let old = self.rows.get(&item.key).cloned();
+        let item = match &old {
+            // What a folder holds is counted by another hand.
+            Some(old) if item.inside.is_none() && old.inside.is_some() => {
+                Arc::new(Item { inside: old.inside, ..Item::clone(item) })
+            }
+            _ => Arc::clone(item),
+        };
+        self.count_in(&item);
+        let new = self.ranked(&item);
+        self.rows.insert(item);
+        let Some(old) = old else { return true };
+        self.count_out(&old);
+        self.ranked(&old) != new
+    }
+
+    fn remove(&mut self, key: &str) -> bool {
+        self.deleting.remove(key);
+        let Some(old) = self.rows.remove(key) else { return false };
+        self.count_out(&old);
+        true
+    }
+
+    fn count_in(&mut self, item: &Item) {
+        if item.hidden && !self.hidden {
+            self.hidden_count += 1;
+            return;
+        }
+        self.count.add(item);
+        self.uncounted += usize::from(is_uncounted(item));
+    }
+
+    fn count_out(&mut self, item: &Item) {
+        if item.hidden && !self.hidden {
+            self.hidden_count -= 1;
+            return;
+        }
+        self.count.take(item);
+        self.uncounted -= usize::from(is_uncounted(item));
+    }
+
+    pub(super) fn count_again(&mut self) {
+        (self.count, self.hidden_count, self.uncounted) = (Count::default(), 0, 0);
+        let rows = self.rows.clone();
+        rows.iter().for_each(|item| self.count_in(item));
+    }
+
+    /// What `item` is sorted by; none if it is not shown.
+    fn ranked(&self, item: &Item) -> Option<super::Rank> {
+        (self.hidden || !item.hidden).then(|| self.ranking.rank(item))
+    }
+
+    /// Brings the rows `keys` to their places.
+    fn settle<T: Component>(&mut self, keys: &[Name], cx: &mut Cx<T>) {
+        if keys.len() > AT_ONCE {
+            return self.sort(cx);
+        }
+        let (rows, ranking, hidden) = (&self.rows, &self.ranking, self.hidden);
+        self.sorted.update(keys, |key| {
+            let item = rows.get(key).filter(|item| hidden || !item.hidden)?;
+            Some(ranking.rank(item))
+        });
+    }
+
+    /// Makes the order of all rows: at once for few, and else on the pool of
+    /// threads, with the rows as they stood until it is there.
+    pub(super) fn sort<T: Component>(&mut self, cx: &mut Cx<T>) {
+        let (rows, ranking, hidden) = (self.rows.clone(), self.ranking.clone(), self.hidden);
+        let rank = move |rows: &super::Rows, key: &Name| {
+            let item = rows.get(key).filter(|item| hidden || !item.hidden)?;
+            Some(ranking.rank(item))
+        };
+        if rows.len() <= AT_ONCE {
+            return self.sorted.rebuild(rows.clone().into_keys(), |key| rank(&rows, key));
+        }
+        let keys = rows.clone().into_keys();
+        self.sorted
+            .rebuild_later(cx, keys, move |key| rank(&rows, key))
+            .latest(("file-kit.sort", self.number));
+    }
+}
