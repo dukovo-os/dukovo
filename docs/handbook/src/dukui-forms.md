@@ -26,13 +26,13 @@ heading over some rows. A control's label comes from its command, so a
 screen reader knows which label names it. The notes app's preferences:
 
 ```rust
-{{#include ../../../userspace/programs/dukui/dukui/examples/notes/prefs.rs:form}}
+{{#include ../../../userspace/programs/dukui/dukui-notes/src/prefs.rs:form}}
 ```
 
 The commands come from the settings model, one for each field:
 
 ```rust
-{{#include ../../../userspace/programs/dukui/dukui/examples/notes/prefs.rs:stored-setting}}
+{{#include ../../../userspace/programs/dukui/dukui-notes/src/prefs.rs:stored-setting}}
 ```
 
 See [Settings in DukUI apps](dukui-settings.md) for ranges, shortcuts and

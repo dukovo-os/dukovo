@@ -10,6 +10,7 @@
 //! The times are windowd's own, as the monotonic clock has them.
 
 use input::abi::{KEY_LEFTSHIFT, KEY_RIGHTALT};
+use smithay::backend::input::AxisSource;
 use smithay::backend::renderer::Bind;
 use smithay::backend::renderer::pixman::PixmanRenderer;
 use smithay::reexports::wayland_server::backend::ObjectId;
@@ -73,6 +74,12 @@ where
                     self.shell.text_input.delete_around(before, after);
                 }
                 Input::Power(state) => self.power(state),
+                Input::Fingers { dx, dy } if dx == 0.0 && dy == 0.0 => {
+                    // windowd goes on scrolling only for a touchpad,
+                    // whose motion it has; a test has none to go on from.
+                    self.scroll_stopped(now, AxisSource::Finger);
+                }
+                Input::Fingers { dx, dy } => self.scrolled(now, AxisSource::Finger, dx, dy),
             }
         }
     }

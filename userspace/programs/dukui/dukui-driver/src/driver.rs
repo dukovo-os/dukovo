@@ -33,6 +33,9 @@ pub enum Error {
     /// The window server's test input is older than version 4, which says
     /// nothing of the machine's power.
     NoPower,
+    /// The window server's test input is older than version 5, which has
+    /// no touchpad.
+    NoFingers,
     /// The window server gave no answer in time.
     Silent,
     /// The window server is gone.
@@ -63,6 +66,9 @@ impl fmt::Display for Error {
             Error::NoPower => f.write_str(
                 "the window server's test input is older than version 4, which has no power",
             ),
+            Error::NoFingers => f.write_str(
+                "the window server's test input is older than version 5, which has no fingers",
+            ),
             Error::Silent => f.write_str("the window server did not answer in time"),
             Error::Gone => f.write_str("the window server is gone"),
             Error::Refused(why) => write!(f, "the window server refused: {why}"),
@@ -88,6 +94,15 @@ impl Error {
     pub fn of_power(why: NotSent) -> Error {
         match why {
             NotSent::Older => Error::NoPower,
+            other => Error::from(other),
+        }
+    }
+
+    /// Why the fingers were not sent: a window server of a version before
+    /// them says so.
+    pub fn of_fingers(why: NotSent) -> Error {
+        match why {
+            NotSent::Older => Error::NoFingers,
             other => Error::from(other),
         }
     }

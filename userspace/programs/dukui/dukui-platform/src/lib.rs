@@ -33,6 +33,17 @@
 
 #![forbid(unsafe_code)]
 
+/// Runs a statement in measuring builds alone, so that no other build pays
+/// for a count.
+macro_rules! measure {
+    ($counted:expr) => {
+        #[cfg(feature = "measure")]
+        {
+            $counted;
+        }
+    };
+}
+
 mod access;
 pub mod clipboard;
 pub mod event_loop;
@@ -41,6 +52,8 @@ pub mod global_shortcuts;
 pub mod headless;
 pub mod keys;
 mod ledger;
+#[cfg(feature = "measure")]
+pub mod measure;
 pub mod placement;
 pub mod present;
 pub mod text_input;

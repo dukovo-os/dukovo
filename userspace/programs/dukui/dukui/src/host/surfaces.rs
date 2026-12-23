@@ -135,6 +135,9 @@ pub(super) struct Layer {
     side: Option<Edge>,
     /// The configure its next frame answers.
     configure: Option<u32>,
+    /// When the earliest configure that gave it another size, and that no
+    /// frame answers yet, came.
+    resized_at: Option<u64>,
     /// It is to be drawn.
     due: bool,
     /// The number of its last frame.
@@ -160,6 +163,7 @@ impl Layer {
         self.size = None;
         self.asked_size = None;
         self.configure = None;
+        self.resized_at = None;
         self.whole = true;
         self.reader = false;
     }
@@ -571,6 +575,7 @@ impl WindowHost {
                         asked_size: None,
                         side: None,
                         configure: None,
+                        resized_at: None,
                         due: false,
                         serial: 0,
                         whole: true,
@@ -1044,6 +1049,9 @@ impl WindowHost {
             .or(layer.size)
             .or_else(|| layer.measured.get().map(|measured| points_of(measured, text_size)));
         let resized = size != layer.size;
+        if resized {
+            layer.resized_at.get_or_insert((app.clock)());
+        }
         layer.size = size;
         layer.configure = serial.or(layer.configure);
         layer.due = true;
@@ -1565,6 +1573,7 @@ impl WindowHost {
         let mut frame = Frame::new((width, height), self.scale, built);
         frame.base = Some((Arc::new(scene), damage));
         frame.configure = layer.configure.take();
+        frame.configured = layer.resized_at.take();
         layer.serial += 1;
         frame.serial = layer.serial;
         layer.due = false;

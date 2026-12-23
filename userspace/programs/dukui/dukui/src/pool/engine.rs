@@ -141,6 +141,9 @@ impl<R: Rules> Engine<R> {
 
     fn lock(&self) -> MutexGuard<'_, State<R>> {
         // No job runs under the lock, and nothing under it panics.
+        #[cfg(feature = "measure")]
+        return crate::measure::lock(&self.state);
+        #[cfg(not(feature = "measure"))]
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -354,7 +357,10 @@ impl<R: Rules> Engine<R> {
         if first && self.watched {
             self.keeper.watch();
         }
+        #[cfg(feature = "measure")]
+        let counted = crate::measure::job(self.role, priority);
         self.run(priority, job);
+        measure!(drop(counted));
         let mut state = self.lock();
         state.running -= 1;
         if !urgent {

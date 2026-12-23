@@ -12,8 +12,6 @@
 //! whoever reads the log, and never asserted, as a loaded machine or a debug
 //! build changes it tenfold.
 
-use std::time::Duration;
-
 use dukui::Keys;
 use dukui::layout::Vector;
 use dukui::testing::{self, Role, TestApp};
@@ -21,36 +19,14 @@ use dukui::testing::{self, Role, TestApp};
 use crate::library::{Library, NoteCommand};
 use crate::listing::{NoteList, placed};
 use crate::order::NoteSection;
-use crate::store::{Note, NoteId, NoteStore};
-use crate::tests::{at, loaded};
+use crate::samples::{APART, PIN_EVERY, many_notes};
+use crate::store::{NoteId, NoteStore};
+use crate::tests::loaded;
 use crate::window::{NotesCommand, described, notes_app};
 
 /// A million, the size of the largest library the design holds to its
 /// budgets.
 const MILLION: u64 = 1_000_000;
-
-/// How often a note is pinned: every thousandth.
-const PIN_EVERY: u64 = 1_000;
-
-/// How long after the note before it each note changed.
-const APART: Duration = Duration::from_secs(10);
-
-/// `count` notes, numbered from 1, called "Note 1" and on. Each changed
-/// ten seconds after the one before, so a million notes span 116 days, and
-/// every thousandth is pinned.
-fn many_notes(count: u64) -> Vec<Note> {
-    let first = at("2026-01-01T00:00:00Z");
-    (1..=count)
-        .map(|id| Note {
-            title: format!("Note {id}"),
-            pinned: id % PIN_EVERY == 0,
-            changed: first
-                .checked_add(APART * u32::try_from(id).expect("a test count fits in 32 bits"))
-                .expect("a test instant is before the year 9999"),
-            ..Note::new(NoteId(id), first)
-        })
-        .collect()
-}
 
 /// The sections `count` notes of `many_notes` fall under: the pinned notes,
 /// and a day for each day their changes span.

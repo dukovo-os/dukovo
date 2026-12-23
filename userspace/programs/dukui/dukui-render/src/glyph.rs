@@ -708,6 +708,7 @@ impl GlyphCache {
 
     /// Rasterizes the glyph `key` names.
     fn rasterize(&self, font: &Font, key: &Key) -> Coverage {
+        measure!(crate::measure::glyph());
         let lcd = match key.antialias {
             Antialias::Gray => None,
             Antialias::Lcd(order) => Some(order),

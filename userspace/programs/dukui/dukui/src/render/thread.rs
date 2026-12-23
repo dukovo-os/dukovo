@@ -48,6 +48,7 @@ impl RenderThread {
         presenter: Box<dyn Presenter>,
         tell: Box<dyn Fn(Report) + Send>,
     ) -> io::Result<Self> {
+        measure!(crate::measure::connect());
         let event_loop = EventLoop::new()?;
         let handover = Arc::new(Handover::new(event_loop.waker()));
         let timelines = Timelines::default();

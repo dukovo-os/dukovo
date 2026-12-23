@@ -11,7 +11,7 @@ use std::time::Duration;
 use input::abi::{BTN_LEFT, BTN_MIDDLE, BTN_RIGHT};
 use window_protocols::client::{NotSent, TestInput, TextInputSaid, WindowsSaid};
 use window_protocols::power::State as PowerState;
-use window_protocols::test_input::Axis;
+use window_protocols::test_input::{Axis, FINGERS_MOST};
 
 use crate::driver::{Driver, Error};
 use crate::keys::{self, Chord};
@@ -149,6 +149,14 @@ pub enum Command {
         /// How many clicks, up or to the right if positive.
         clicks: i32,
     },
+    /// Scroll with two fingers on a touchpad, or lift them if both
+    /// distances are 0.
+    Fingers {
+        /// Logical pixels to the right.
+        dx: f64,
+        /// Logical pixels down.
+        dy: f64,
+    },
     /// Send a line to the command socket of a `dukui-test` window.
     Tell {
         /// The window's name.
@@ -223,12 +231,26 @@ impl Command {
             ["drag", rest @ ..] => drag(rest),
             ["scroll", direction] => scroll(direction, "1"),
             ["scroll", direction, clicks] => scroll(direction, clicks),
+            ["fingers", "up"] => Ok(Command::Fingers { dx: 0.0, dy: 0.0 }),
+            ["fingers", dx, dy] => Ok(Command::Fingers { dx: distance(dx)?, dy: distance(dy)? }),
+            ["fingers", ..] => Err("`fingers` needs two distances, or `up`".to_owned()),
             ["tell", name, line @ ..] if !line.is_empty() => {
                 Ok(Command::Tell { name: (*name).to_owned(), line: line.join(" ") })
             }
             ["tell", ..] => Err("`tell` needs a window's name and a line".to_owned()),
             [other, ..] => Err(format!("`{other}` is not a command, or lacks its arguments")),
         }
+    }
+}
+
+/// The distance the fingers go that `word` says.
+fn distance(word: &str) -> Result<f64, String> {
+    let by: f64 = number(word, "a distance")?;
+    let most = f64::from(FINGERS_MOST);
+    if (-most..=most).contains(&by) {
+        Ok(by)
+    } else {
+        Err(format!("`{word}` is not a distance of at most {FINGERS_MOST} pixels either way"))
     }
 }
 
@@ -432,6 +454,10 @@ pub fn run(command: Command, out: &mut impl Write) -> Result<(), String> {
         Command::Scroll { axis, clicks } => {
             send(&mut connect()?, |input| input.scroll(axis, clicks))
         }
+        Command::Fingers { dx, dy } => {
+            fingers(&mut connect()?, dx, dy)?;
+            writeln!(out, "{}", fingers_line(dx, dy)).map_err(|e| e.to_string())
+        }
     }
 }
 
@@ -524,6 +550,22 @@ pub fn drag_between(
         drag_path(start, end).into_iter().try_for_each(|(x, y)| input.pointer_to(x, y))?;
         input.button(left, false)
     })
+}
+
+/// Scrolls what is under the pointer as two fingers on a touchpad do, by
+/// `dx` logical pixels right and `dy` down; 0 on both lifts them.
+///
+/// # Errors
+///
+/// When the window server is gone, its test input is older than version 5
+/// or it refuses the distances.
+pub fn fingers(driver: &mut Driver, dx: f64, dy: f64) -> Result<(), String> {
+    send_or(driver, |input| input.fingers(dx, dy), Error::of_fingers)
+}
+
+/// The line `fingers` says once the window server took the request.
+fn fingers_line(dx: f64, dy: f64) -> String {
+    if dx == 0.0 && dy == 0.0 { "fingers up".to_owned() } else { format!("fingers {dx} {dy}") }
 }
 
 /// Presses `button` and lets it go, where the pointer is.
@@ -754,6 +796,26 @@ mod tests {
     }
 
     #[test]
+    fn fingers_take_two_distances_or_the_word_up() {
+        let fingers = |dx, dy| Command::Fingers { dx, dy };
+        assert_eq!(parsed("fingers 0 24").unwrap(), fingers(0.0, 24.0));
+        assert_eq!(parsed("fingers -3.5 0").unwrap(), fingers(-3.5, 0.0));
+        assert_eq!(parsed("fingers up").unwrap(), fingers(0.0, 0.0));
+        assert!(parsed("fingers 4").unwrap_err().contains("two distances, or `up`"));
+        assert!(parsed("fingers a 4").unwrap_err().contains("`a` is not a number"));
+        for word in ["nan", "inf", "-10001"] {
+            let refused = parsed(&format!("fingers 0 {word}")).unwrap_err();
+            assert!(refused.contains(&format!("`{word}` is not a distance")), "{refused}");
+        }
+    }
+
+    #[test]
+    fn the_line_of_fingers_says_the_distances_or_that_they_lifted() {
+        assert_eq!(fingers_line(-3.5, 24.0), "fingers -3.5 24");
+        assert_eq!(fingers_line(0.0, 0.0), "fingers up");
+    }
+
+    #[test]
     fn find_and_click_take_a_role_and_a_name_of_the_words_after_it() {
         let find = Command::Find { role: "button".into(), name: "Save as".into() };
         assert_eq!(parsed("find button Save as").unwrap(), find);
@@ -839,6 +901,7 @@ mod tests {
     fn a_window_server_before_text_input_is_said_to_have_none() {
         assert!(matches!(Error::of_text_input(NotSent::Older), Error::NoTextInput));
         assert!(matches!(Error::from(NotSent::Older), Error::NoTrees));
+        assert!(matches!(Error::of_fingers(NotSent::Older), Error::NoFingers));
     }
 
     #[test]

@@ -17,6 +17,9 @@ pub struct Record {
     pub number: u64,
     /// When the earliest input it answers came.
     pub input: Option<u64>,
+    /// When the earliest configure that gave the window another size, and
+    /// that this frame is the first to answer, came.
+    pub configured: Option<u64>,
     /// When the UI thread started and finished building it; none for a
     /// frame the render thread drew by itself.
     pub build: Option<(u64, u64)>,

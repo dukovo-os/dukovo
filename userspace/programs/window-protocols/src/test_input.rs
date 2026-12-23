@@ -25,6 +25,13 @@ pub const TEXT_INPUT_SINCE: u32 = 3;
 /// The version that adds the machine's power.
 pub const POWER_SINCE: u32 = 4;
 
+/// The version that adds two fingers on a touchpad.
+pub const FINGERS_SINCE: u32 = 5;
+
+/// The farthest one `fingers` request scrolls along an axis, either
+/// way, in logical pixels: more than any screen is wide.
+pub const FINGERS_MOST: i32 = 10_000;
+
 /// A message of `signature` that makes and ends nothing, since the
 /// version `since`.
 const fn message_since(
@@ -50,7 +57,7 @@ const fn message(name: &'static str, signature: &'static [ArgumentType]) -> Mess
 /// `dukovo_test_input_v1`: the global a test program binds.
 pub static TEST_INPUT: Interface = Interface {
     name: "dukovo_test_input_v1",
-    version: POWER_SINCE,
+    version: FINGERS_SINCE,
     requests: &[
         MessageDesc {
             name: "destroy",
@@ -74,6 +81,7 @@ pub static TEST_INPUT: Interface = Interface {
         message_since("commit", TEXT_INPUT_SINCE, &[ArgumentType::Str(AllowNull::No)]),
         message_since("delete_around", TEXT_INPUT_SINCE, &[ArgumentType::Uint, ArgumentType::Uint]),
         message_since("power", POWER_SINCE, &[ArgumentType::Uint, ArgumentType::Uint]),
+        message_since("fingers", FINGERS_SINCE, &[ArgumentType::Fixed, ArgumentType::Fixed]),
     ],
     events: &[
         message(
@@ -139,6 +147,9 @@ pub mod request {
     /// The request `power`: 1 on the battery and 0 on mains, then 1 to
     /// save power and 0 not to.
     pub const POWER: u16 = 10;
+    /// The request `fingers`: the distance right, then down, in
+    /// logical pixels.
+    pub const FINGERS: u16 = 11;
     /// The error `untypable`.
     pub const UNTYPABLE: u32 = 0;
     /// The error `bad_axis`.
@@ -223,6 +234,7 @@ mod tests {
             (request::COMMIT, "commit"),
             (request::DELETE_AROUND, "delete_around"),
             (request::POWER, "power"),
+            (request::FINGERS, "fingers"),
         ];
         assert_eq!(TEST_INPUT.requests.len(), requests.len());
         for (number, name) in requests {
@@ -250,10 +262,16 @@ mod tests {
     }
 
     #[test]
+    fn the_xml_says_how_far_the_fingers_may_go() {
+        let words = XML.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(words.contains(&format!("more than {FINGERS_MOST} logical pixels")));
+    }
+
+    #[test]
     fn each_message_is_of_the_version_that_added_it() {
-        assert_eq!(TEST_INPUT.version, POWER_SINCE);
+        assert_eq!(TEST_INPUT.version, FINGERS_SINCE);
         let since = |messages: &[MessageDesc]| messages.iter().map(|m| m.since).collect::<Vec<_>>();
-        assert_eq!(since(TEST_INPUT.requests), [1, 1, 1, 1, 1, 1, 2, 3, 3, 3, 4]);
+        assert_eq!(since(TEST_INPUT.requests), [1, 1, 1, 1, 1, 1, 2, 3, 3, 3, 4, 5]);
         assert_eq!(since(TEST_INPUT.events), [1, 1, 1, 1, 2, 2, 3]);
     }
 

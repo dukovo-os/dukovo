@@ -269,6 +269,7 @@ impl Renderer {
         if tiles.is_empty() {
             return;
         }
+        measure!(count_drawn(&tiles, (width, height), stack));
         let workers: &dyn TileWorkers =
             if tiles.len() <= CALLING_THREAD_TILES { &CallingThread } else { workers };
         let area = tiles.iter().fold(Bounds::EMPTY, |all, &(x, y)| all.union(tile_bounds(x, y)));
@@ -704,6 +705,24 @@ fn tiles_in(damage: PixelRect, width: u16, height: u16) -> Vec<(u16, u16)> {
         y += tile;
     }
     tiles
+}
+
+/// Counts the draw of `tiles` of a target of `size` pixels: each pixel of
+/// them, and the bytes of those `stack` meets, which are copied into the
+/// target.
+#[cfg(feature = "measure")]
+fn count_drawn(tiles: &[(u16, u16)], (width, height): (u16, u16), stack: &[Piece<'_>]) {
+    let bounds = stack::bounds_of_pieces(stack);
+    let touched = bounds.iter().fold(Bounds::EMPTY, |all, piece| all.union(*piece));
+    let (mut pixels, mut copied) = (0, 0);
+    for &(x, y) in tiles {
+        let area = u64::from(TILE.min(width - x)) * u64::from(TILE.min(height - y));
+        pixels += area;
+        if tile_bounds(x, y).meets(touched) {
+            copied += area * 4;
+        }
+    }
+    crate::measure::drawn(pixels, copied);
 }
 
 /// Copies `columns` by `rows` pixels of a tile into its band, which

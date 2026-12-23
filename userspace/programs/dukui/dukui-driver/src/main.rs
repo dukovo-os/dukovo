@@ -99,6 +99,14 @@
 //! - `scroll up|down|left|right [CLICKS]`: turns the vertical or the
 //!   horizontal wheel by that many clicks, one if none is given, for the
 //!   window under the pointer.
+//! - `fingers DX DY`: scrolls what is under the pointer as two fingers on
+//!   a touchpad do, DX logical pixels to the right and DY down, with no
+//!   notches, and says `fingers DX DY`. A distance is 10000 pixels either
+//!   way at the most.
+//! - `fingers up`: lifts the fingers, which stops the axes they scrolled
+//!   and may start a program's fling, and says `fingers up`; `fingers 0 0`
+//!   does the same. Both end with status 1 if the window server's test
+//!   input is older than version 5.
 //! - `tell NAME LINE...`: writes the words, joined with single spaces, to
 //!   the socket of the `dukui-test` window called NAME. It does not
 //!   connect to the desktop.
@@ -135,6 +143,7 @@ usage: dukui-driver windows
        dukui-driver release [left|right|middle]
        dukui-driver drag ROLE NAME to ROLE NAME
        dukui-driver scroll up|down|left|right [CLICKS]
+       dukui-driver fingers DX DY|up
        dukui-driver tell NAME LINE";
 
 fn main() -> ExitCode {

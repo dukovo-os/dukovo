@@ -58,7 +58,7 @@ DukUI orders the buttons by the desktop style and adds Cancel. A
 Help menus ready made:
 
 ```rust
-{{#include ../../../userspace/programs/dukui/dukui/examples/notes/window.rs:menus}}
+{{#include ../../../userspace/programs/dukui/dukui-notes/src/window.rs:menus}}
 ```
 
 `command_bar![..]` is a row of commands, and those that do not fit go in a

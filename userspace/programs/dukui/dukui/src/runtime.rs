@@ -3090,6 +3090,7 @@ impl Runtime {
         context::start_view_reads();
         let named = NamedPanic { of: type_name, running: None };
         let node = reach(&mut self.roots, &self.instances, id, |component| component.view());
+        measure!(crate::measure::viewed());
         drop(named);
         let reads = context::stop_reads();
         let mut memos = context::set_memos(None).unwrap_or_default();

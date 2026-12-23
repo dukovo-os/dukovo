@@ -687,11 +687,12 @@ pub const STD_MANIFEST: &str = "userspace/programs/Cargo.toml";
 /// release image holds is checked all the same. windowd's test input
 /// exists only in test images (ADR 1039), DukUI's `testing` module only in
 /// apps' tests, its widget API only in system apps (ADR 1091) and commands
-/// by their IDs only in what sends them (ADR 1023), and dukui-text's test
+/// by their IDs only in what sends them (ADR 1023), its counting and
+/// telling of frames only in measuring builds, and dukui-text's test
 /// fonts only in DukUI's. DukUI's run together: the custom widget's test
 /// needs two, and every other test runs with them all.
 pub const TEST_FEATURES: &[(&str, &str)] = &[
-    ("dukui", "testing,unstable-widget-api,unstable-dynamic"),
+    ("dukui", "testing,unstable-widget-api,unstable-dynamic,measure"),
     ("dukui-text", "testing"),
     ("windowd", "test-input"),
 ];
@@ -717,6 +718,7 @@ pub const HOST_TESTED: &[&str] = &[
     "dukui-driver",
     "dukui-gallery",
     "dukui-macros",
+    "dukui-notes",
     "dukui-platform",
     "dukui-render",
     "dukui-test",

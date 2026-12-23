@@ -1195,8 +1195,8 @@ of a release image has no code for it and offers nothing of the kind.
 Only the person's own programs are offered it; a program in a bundle's
 sandbox is not. A test binds it to press and release keys by their evdev
 codes, type text with the person's layout, move the pointer, press
-buttons, turn the wheels, and hear which windows are mapped and which
-has the keyboard. The input goes through the calls a keyboard's and a
+buttons, turn the wheels, scroll as two fingers on a touchpad do, and
+hear which windows are mapped and which has the keyboard. The input goes through the calls a keyboard's and a
 mouse's do, so the desktop's chords and its rules for the pointer apply
 to it. The protocol's file is _dukovo-test-input-v1.xml_ of the window
 protocols; _dukui-driver_, a program a test carries, speaks it.
@@ -1227,6 +1227,17 @@ place in that text; neither, for a field whose hints include
 *hidden_text* or *sensitive_data*. It is sent when a test binds and whenever it changes, to the
 tests that bound version 3, so that a test can wait for a field to
 enable text input before it types.
+
+Version 4 adds the machine's power: with the request *power* a test says
+what powers the machine and whether it saves power, which the programs are
+then told (ADR 1183).
+
+Version 5 adds the touchpad. The request *fingers* scrolls what is under
+the pointer by a distance right and one down, in logical pixels, with the
+axis source finger, as a touchpad's two fingers do; a distance of 0 on
+both lifts them, which tells each axis that scrolled to stop. windowd
+does not go on scrolling for a program too old to hear the stop, as it
+does after a touchpad.
 
 While a test is bound, windowd asks the program of every window it
 describes for its tree, as it does while a reader listens, and stops
