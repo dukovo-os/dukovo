@@ -9,7 +9,9 @@
 // orphan goes to the nearest ancestor that adopts orphans, if any. A
 // signal that reaches a child as it starts is the child's to take. A
 // child is under /processes from its fork until its parent waits for it,
-// and a zombie there only once the parent can.
+// and a zombie there only once the parent can. /processes/<n>/memory tells
+// the pages a process alone holds from those it shares with a child, with a
+// shared mapping or with every program that maps the same file.
 
 #include <dirent.h>
 #include <fcntl.h>
@@ -668,6 +670,116 @@ static void many(void) {
 	}
 }
 
+// What /processes/<pid>/memory says of `pid`, in KiB.
+struct memory {
+	long own, program, shared;
+};
+
+static struct memory memory_of(pid_t pid) {
+	char path[64], text[256];
+	snprintf(path, sizeof(path), "/processes/%d/memory", (int)pid);
+	int fd = open(path, O_RDONLY | O_CLOEXEC);
+	ssize_t got = fd < 0 ? -1 : read(fd, text, sizeof(text) - 1);
+	if(fd >= 0)
+		close(fd);
+	text[got < 0 ? 0 : got] = 0;
+	struct memory memory;
+	CHECK(sscanf(text, "private_memory: %ld KiB\nprogram_memory: %ld KiB\nshared_memory: %ld KiB\n",
+			&memory.own, &memory.program, &memory.shared) == 3);
+	return memory;
+}
+
+// Whether `now` is `by` KiB more than `before`, give or take the few pages
+// a call or two may touch.
+static int grew(long before, long now, long by) {
+	long off = now - before - by;
+	return off >= -64 && off <= 64;
+}
+
+static void touch(unsigned char *from, size_t length) {
+	for(size_t at = 0; at < length; at += 4096)
+		from[at] = (unsigned char)(at >> 12);
+}
+
+// A process's own pages, those it shares with a child until either writes
+// them, and a shared mapping's.
+static void held_alone_or_shared(void) {
+	enum { KIB = 4096 };
+	struct memory before = memory_of(getpid());
+	unsigned char *own = mmap(NULL, KIB << 10, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	unsigned char *both = mmap(NULL, KIB << 10, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+	CHECK(own != MAP_FAILED && both != MAP_FAILED);
+	struct memory untouched = memory_of(getpid());
+	CHECK(grew(before.own, untouched.own, 0) && grew(before.shared, untouched.shared, 0));
+	touch(own, KIB << 10);
+	touch(both, KIB << 10);
+	struct memory touched = memory_of(getpid());
+	CHECK(grew(before.own, touched.own, KIB) && grew(before.shared, touched.shared, KIB));
+
+	int go[2], done[2];
+	CHECK(pipe(go) == 0 && pipe(done) == 0);
+	pid_t pid = check_fork();
+	if(pid == 0) {
+		char byte = 0;
+		CHECK(read(go[0], &byte, 1) == 1);
+		touch(own, KIB << 10);
+		CHECK(write(done[1], &byte, 1) == 1);
+		CHECK(read(go[0], &byte, 1) == 1);
+		check_exit_child();
+	}
+	char byte = 0;
+	// The two share every page neither has written since.
+	struct memory parent = memory_of(getpid()), child = memory_of(pid);
+	CHECK(parent.own < 1024 && parent.shared >= 2 * KIB);
+	CHECK(child.own < 1024 && child.shared >= 2 * KIB);
+	CHECK(write(go[1], &byte, 1) == 1 && read(done[0], &byte, 1) == 1);
+	// The child copied the 4 MiB it wrote, which leaves the first pages the
+	// parent's alone. What both write of a shared mapping stays shared.
+	parent = memory_of(getpid()), child = memory_of(pid);
+	CHECK(parent.own >= KIB && child.own >= KIB);
+	CHECK(parent.shared >= KIB && child.shared >= KIB);
+	CHECK(write(go[1], &byte, 1) == 1);
+	CHECK_CHILD(pid);
+	struct memory after = memory_of(getpid());
+	CHECK(grew(touched.own, after.own, 0) && grew(touched.shared, after.shared, 0));
+	munmap(own, KIB << 10);
+	munmap(both, KIB << 10);
+	after = memory_of(getpid());
+	CHECK(grew(before.own, after.own, 0) && grew(before.shared, after.shared, 0));
+	for(int end = 0; end < 2; end++) {
+		close(go[end]);
+		close(done[end]);
+	}
+}
+
+// The pages of a program's file that cannot change are the program's, until
+// the process makes one writable and writes it.
+static void held_of_a_program(void) {
+	enum { KIB = 4096 };
+	int fd = open("/system/programs/systools", O_RDONLY | O_CLOEXEC);
+	CHECK(fd >= 0);
+	struct memory before = memory_of(getpid());
+	CHECK(before.program > 0);
+	unsigned char *file = mmap(NULL, KIB << 10, PROT_READ, MAP_PRIVATE, fd, 0);
+	close(fd);
+	CHECK(file != MAP_FAILED);
+	unsigned sum = 0;
+	for(size_t at = 0; at < KIB << 10; at += 4096)
+		sum += ((volatile unsigned char *)file)[at];
+	CHECK(sum > 0);
+	struct memory now = memory_of(getpid());
+	CHECK(grew(before.program, now.program, KIB) && grew(before.own, now.own, 0));
+	CHECK(mprotect(file, KIB << 10, PROT_READ | PROT_WRITE) == 0);
+	now = memory_of(getpid());
+	CHECK(grew(before.program, now.program, KIB) && grew(before.own, now.own, 0));
+	touch(file, KIB << 9);
+	now = memory_of(getpid());
+	CHECK(grew(before.program, now.program, KIB / 2) && grew(before.own, now.own, KIB / 2));
+	munmap(file, KIB << 10);
+	now = memory_of(getpid());
+	CHECK(grew(before.program, now.program, 0) && grew(before.own, now.own, 0));
+}
+
 int main(void) {
 	check_start("fork");
 	RUN(copies);
@@ -684,5 +796,7 @@ int main(void) {
 	RUN(adopted);
 	RUN(signal_at_start);
 	RUN(many);
+	RUN(held_alone_or_shared);
+	RUN(held_of_a_program);
 	return check_end();
 }

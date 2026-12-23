@@ -65,6 +65,7 @@ pub mod checkpoint;
 pub mod futex;
 pub mod migrate;
 mod program;
+mod usage;
 
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
@@ -84,6 +85,7 @@ pub use anon::{
     unshare_page,
 };
 pub use program::{ProgramPages, ProgramRef};
+pub use usage::Usage;
 
 use super::device::DevicePages;
 use super::ring::RingRef;

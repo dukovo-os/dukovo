@@ -111,7 +111,8 @@ pub fn write_escaped_str(out: &mut dyn Write, text: &str, special: &[u8]) -> fmt
 const FILES: [&str; 6] = ["loadavg", "meminfo", "mounts", "stat", "swaps", "uptime"];
 
 /// The files of a process's directory.
-const PROCESS_FILES: [&str; 6] = ["cmdline", "files", "hostname", "maps", "status", "threads"];
+const PROCESS_FILES: [&str; 7] =
+    ["cmdline", "files", "hostname", "maps", "memory", "status", "threads"];
 
 /// Node numbers: fixed ones for the root and its files, and one per
 /// process and per file of its directory above them.
@@ -328,6 +329,7 @@ impl Listing for ProcessDir {
             "files" => files,
             "hostname" => hostname,
             "maps" => maps,
+            "memory" => memory,
             "status" => status,
             _ => threads,
         };
@@ -785,6 +787,19 @@ fn maps(process: &ProcessRef, text: &mut Text) -> fmt::Result {
         }
     });
     result
+}
+
+/// `/processes/<n>/memory`: its pages by who else holds them
+/// ([`crate::user::memory::Usage`]). Not lines of `status`, which programs
+/// that watch every process read each second: this walks the page tables.
+fn memory(process: &ProcessRef, text: &mut Text) -> fmt::Result {
+    let Some(space) = process.space() else { return Ok(()) };
+    let kib = PAGE_SIZE as u64 / 1024;
+    let usage = space.usage();
+    writeln!(text, "private_memory: {} KiB", usage.private * kib)?;
+    writeln!(text, "program_memory: {} KiB", usage.program * kib)?;
+    writeln!(text, "shared_memory: {} KiB", usage.shared * kib)?;
+    writeln!(text, "swapped_memory: {} KiB", usage.swapped * kib)
 }
 
 /// The column where a line of `maps` names its mapping, as Linux's

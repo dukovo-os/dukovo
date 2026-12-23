@@ -279,6 +279,34 @@ _/processes/_*n*_/maps_
 	(*radix-vdso*(7)). A region with no name ends after its node number
 	and a space. A newline in a path is written *\\012*.
 
+_/processes/_*n*_/memory_
+	The pages it holds, by who else holds them, in KiB, a line each:
+
+	*private_memory*
+		Pages no other process holds, which its end would free: its
+		heap and stacks, and its own copies of files' pages. The
+		nearest of Linux's numbers is *Private_Dirty* of
+		_/proc/_*n*_/smaps_rollup_, which leaves out copies of a file
+		that were never written.
+
+	*program_memory*
+		Pages of programs' files that cannot change, which are in
+		memory once for every process that maps them
+		(*radix-files*(7), ADR 0563), whether or not another does now.
+
+	*shared_memory*
+		Every other page: those it shares with a child or parent since
+		a *fork*(2) until one of them writes them, and those of shared
+		mappings, memory files and rings. The buffers of an app's
+		windows are here.
+
+	*swapped_memory*
+		Pages swapped out (*swapon*(8)), which hold no memory.
+
+	The first three make up *resident_memory*. Reading it walks every
+	page the process maps, so a program that watches all processes reads
+	_status_ instead.
+
 _/processes/mounts_
 	One line per mount, in the order they were made, of four fields
 	separated by spaces, and a fifth when the filesystem has a label:
