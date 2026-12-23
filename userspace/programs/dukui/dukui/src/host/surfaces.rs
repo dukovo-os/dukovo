@@ -674,6 +674,13 @@ impl WindowHost {
                         flip: true,
                         slide: true,
                     };
+                    let opener = self.panel.filter(|_| parent_window == self.id).and_then(|bar| {
+                        Some((bar, area_of(self.tree.place_of(&layer.owner)?, text_size)))
+                    });
+                    let placement = match opener {
+                        Some((bar, opener)) => bar.beside(self.size, opener, placement),
+                        None => placement,
+                    };
                     if layer.asked == Some(placement) {
                         continue;
                     }

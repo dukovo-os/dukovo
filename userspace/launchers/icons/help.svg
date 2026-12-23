@@ -4,7 +4,8 @@ SPDX-FileCopyrightText: 2026 The Dukovo contributors
 SPDX-License-Identifier: Apache-2.0 OR MIT
 -->
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="48" height="48">
-<circle cx="24" cy="24" r="20" fill="#2F7DD1" stroke="#17497F"/>
-<path d="M17.5 18.5a6.5 6.5 0 1 1 9.5 5.8c-2 1.1-3 2.4-3 4.7" fill="none" stroke="#FFFFFF" stroke-width="4" stroke-linecap="round"/>
-<circle cx="24" cy="36" r="2.6" fill="#FFFFFF"/>
+<defs>
+<radialGradient id="gInfo" cx=".38" cy=".3" r=".8"><stop offset="0" stop-color="#B8DEFF"/><stop offset=".55" stop-color="#2C7FD4"/><stop offset="1" stop-color="#0C4A98"/></radialGradient>
+</defs>
+<circle cx="24" cy="24" r="19" fill="url(#gInfo)" stroke="#0A3C7C" stroke-width=".8"/><path d="M21.88 26.1Q21.88 25 22.27 24.25Q22.67 23.49 23.79 22.69Q24.58 22.14 24.98 21.75Q25.38 21.35 25.52 20.99Q25.66 20.63 25.66 20.19Q25.66 19.5 25.14 19.13Q24.63 18.76 23.73 18.76Q22.8 18.76 21.89 19.04Q20.98 19.33 20.03 19.81L18.86 17.41Q19.94 16.82 21.2 16.45Q22.45 16.07 23.95 16.07Q26.25 16.07 27.52 17.13Q28.79 18.18 28.79 19.97Q28.79 21.31 28.15 22.23Q27.51 23.16 26.21 24.08Q25.53 24.56 25.16 24.93Q24.78 25.29 24.64 25.62Q24.5 25.95 24.5 26.41V26.9H21.88ZM21.41 30.46Q21.41 29.45 21.96 29.03Q22.52 28.61 23.33 28.61Q24.08 28.61 24.64 29.03Q25.2 29.45 25.2 30.46Q25.2 31.43 24.64 31.86Q24.08 32.29 23.33 32.29Q22.52 32.29 21.96 31.86Q21.41 31.43 21.41 30.46Z" fill="#FFFFFF"/><ellipse cx="21" cy="13" rx="11" ry="5" fill="#FFFFFF" opacity="0.28"/>
 </svg>

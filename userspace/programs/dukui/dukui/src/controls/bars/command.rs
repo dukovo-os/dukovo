@@ -305,7 +305,8 @@ impl<C> IntoElement<C> for CommandBar<C> {
             let child = match &entry.spec {
                 Spec::Command { act, label, check, .. } => {
                     acts.push(act.clone());
-                    let kind = ItemKind { act: act.clone(), label: label.clone(), check: *check };
+                    let kind =
+                        ItemKind { act: act.clone(), label: label.clone(), check: check.clone() };
                     Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false)
                 }
                 _ => Element::new(Kind::Widget(Rc::new(DividerKind)), Vec::new(), false),
@@ -853,8 +854,9 @@ impl AnyWidget for ItemWidget {
             let Some(laid) = &self.text else { return };
             let x = from_start(bounds, direction, start, laid.size().width);
             let top = bounds.top() + ((bounds.height() - laid.size().height) / 2.0).round();
-            let ink = if self.shown.available { Token::Text } else { Token::Muted };
-            laid.paint(painter, Point::new(x, top), cx.color(ink), Antialias::Gray);
+            let ink =
+                if self.shown.available { cx.item_ink(state) } else { cx.color(Token::Muted) };
+            laid.paint(painter, Point::new(x, top), ink, Antialias::Gray);
         });
     }
 
@@ -874,7 +876,7 @@ impl AnyWidget for ItemWidget {
     }
 
     fn accessibility(&self, _cx: &AccessCx, node: &mut access::Node) {
-        let toggles = !matches!(self.kind.check, Check::None);
+        let toggles = matches!(self.kind.check, Check::Mark(_) | Check::Radio(_));
         node.set_role(if toggles { Role::ToggleButton } else { Role::Button });
         node.set_name(
             self.kind.label.clone().unwrap_or_else(|| label_message(&*self.kind.act.command)),

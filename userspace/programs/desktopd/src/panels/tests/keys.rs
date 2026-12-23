@@ -46,6 +46,24 @@ fn the_super_buttons_menu_key_puts_the_keyboard_in_its_menu() {
 }
 
 #[test]
+fn a_right_press_opens_a_menu_after_the_super_buttons_was_closed_by_keys() {
+    let mut stage = Stage::new(&["terminal"]);
+    stage.key(ShellKeyKind::OrbMenu, 0);
+    stage.app.press("Up Up Right");
+    assert!(has_focus(&mut stage, Role::MenuItem, "Lock"));
+    stage.app.press("Escape Escape Escape");
+    for (role, name, item) in [
+        (Role::PopupButton, "Super menu", "All apps"),
+        (Role::Button, "Terminal", "App details"),
+        (Role::PopupButton, "Super menu", "All apps"),
+    ] {
+        stage.app.right_click(role, name);
+        stage.app.expect(Role::MenuItem, item);
+        stage.app.press("Escape Escape");
+    }
+}
+
+#[test]
 fn the_taskbar_key_goes_to_the_first_button() {
     let mut stage = Stage::new(&["terminal", "web"]);
     stage.key(ShellKeyKind::Taskbar, 0);

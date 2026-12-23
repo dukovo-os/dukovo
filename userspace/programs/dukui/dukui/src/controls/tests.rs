@@ -382,6 +382,22 @@ fn a_highlight_is_drawn_behind_the_marked_letters() {
     assert!(near(pixel(&other, 120, 1, 1), token(tokens, "warn-soft")));
 }
 
+#[test]
+fn a_line_is_drawn_under_the_underlined_letters_alone() {
+    let words = || text(Text::verbatim("HH HH"));
+    let (plain, marked) =
+        (col![words()], col![words().marked(std::iter::once(0..2), Mark::Underline)]);
+    let mut windows = [plain, marked].map(|view| shown_in(env(), &view, 120.0, 60.0));
+    let [plain, marked] = windows.each_mut().map(|window| pixels(window, 120, 60));
+    let changed: Vec<(u16, u16)> = (0..60)
+        .flat_map(|y| (0..120).map(move |x| (x, y)))
+        .filter(|&(x, y)| pixel(&plain, 120, x, y) != pixel(&marked, 120, x, y))
+        .collect();
+    let (from, to) = (changed[0], changed[changed.len() - 1]);
+    assert_eq!((from.0, from.1), (0, to.1), "one line from the first letter");
+    assert!((15..25).contains(&to.0), "to the end of the second, not {}", to.0);
+}
+
 // Images.
 
 pub(crate) fn picture(width: u16, height: u16) -> Image {

@@ -165,8 +165,8 @@ pub struct Hit {
     pub name: String,
     /// How well it matches.
     pub kind: Kind,
-    /// The bytes of `name` that matched, for bold, in order and apart.
-    pub bold: Vec<Range<usize>>,
+    /// The bytes of `name` that matched, in order and apart.
+    pub matched: Vec<Range<usize>>,
 }
 
 /// The results of a search, by group. The best is in none of the others.
@@ -349,7 +349,7 @@ impl Entry {
     }
 
     /// The bytes of the name that `letters` came from.
-    fn bold(&self, letters: &[usize]) -> Vec<Range<usize>> {
+    fn bytes_of(&self, letters: &[usize]) -> Vec<Range<usize>> {
         let mut ranges: Vec<Range<usize>> =
             letters.iter().map(|&at| self.phrase.from[at].clone()).collect();
         ranges.sort_by_key(|range| range.start);
@@ -391,7 +391,7 @@ impl Found<'_> {
             target: self.entry.target.clone(),
             name: self.entry.name.clone(),
             kind: self.kind,
-            bold: self.entry.bold(&self.letters),
+            matched: self.entry.bytes_of(&self.letters),
         }
     }
 }
@@ -472,7 +472,7 @@ impl Index {
             target: Target::Sum(value.clone()),
             name: value,
             kind: Kind::Start,
-            bold: Vec::new(),
+            matched: Vec::new(),
         });
         // The first of the groups' firsts.
         let best = [&apps, &windows, &actions]

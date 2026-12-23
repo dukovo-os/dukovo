@@ -494,6 +494,16 @@ impl PaintCx<'_> {
         painting::color(self.inherited.tokens.color(token))
     }
 
+    /// The color for words of `token`, and for lines like them, that the
+    /// widget draws over whatever is behind it: the token's own, and on a
+    /// selected item in high contrast, whose ground is the accent color,
+    /// the one that reads there. What a widget draws on a ground of its
+    /// own is in [`PaintCx::color`].
+    pub fn ink(&self, token: Token) -> Color {
+        let on_accent = self.inherited.on_selected && self.high_contrast();
+        self.color(if on_accent { Token::OnAccent } else { token })
+    }
+
     /// The color of the color token `name` in this region's scheme.
     pub(crate) fn color_named(&self, name: &str) -> Color {
         painting::color_named(self.inherited.tokens, name)
@@ -584,6 +594,20 @@ impl PaintCx<'_> {
         if child.laid.placed {
             painting::paint_node(self.walk, child, painter, self.inherited);
         }
+    }
+
+    /// Paints child `index` as [`PaintCx::paint_child`] does, on an item's
+    /// ground, which the widget drew before with [`PaintCx::item`]: the
+    /// words on a `selected` one are in the color that reads on it
+    /// ([`PaintCx::ink`]).
+    ///
+    /// # Panics
+    ///
+    /// If the widget holds no child `index`.
+    pub fn paint_child_of_item(&self, index: usize, selected: bool, painter: &mut Painter<'_>) {
+        let on_selected = selected || self.inherited.on_selected;
+        PaintCx { inherited: Inherited { on_selected, ..self.inherited }, ..*self }
+            .paint_child(index, painter);
     }
 }
 

@@ -9,8 +9,8 @@
 //! person did. The window the person works in stays that: its frame looks
 //! as before, and it has the keyboard again when the panel goes, shows no
 //! more or cannot have it any longer. A window that opens or closes by
-//! itself meanwhile takes nothing from a panel; one the person goes to
-//! does.
+//! itself meanwhile takes nothing from a panel, nor from one that is about
+//! to show; one the person goes to does.
 //!
 //! **What is typed early.** Between the key that opens a menu and the
 //! menu's first frame the person may be typing already. Those keys are
@@ -21,7 +21,6 @@
 use std::borrow::Cow;
 
 use smithay::input::keyboard::{KeyboardTarget, Keycode, ModifiersState};
-use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::SERIAL_COUNTER;
 use smithay::wayland::seat::WaylandFocus;
@@ -127,6 +126,13 @@ impl Shell {
         let surfaces = &self.desktopd.surfaces;
         let panel = surfaces.keys.has.as_ref().and_then(|surface| surfaces.of(surface));
         panel.is_some_and(|panel| panel.now.dismiss)
+    }
+
+    /// Whether a panel that the person opened is to have the keyboard, and
+    /// does not show yet.
+    pub fn menu_is_to_have_keys(&self) -> bool {
+        let asked = self.desktopd.surfaces.keys.asked.as_ref();
+        asked.is_some_and(|(_, until_ns)| monotonic_ns() < *until_ns)
     }
 
     /// desktopd was sent at `now_ns` a key that opens a panel: what the
@@ -252,17 +258,13 @@ impl Shell {
     }
 
     /// Who has the keyboard once the popups of `root` are done with it:
-    /// `root`, unless that is gone or a panel that does not have it.
+    /// `root`, unless that is a panel that does not have it.
     pub fn after_popups_of(&self, root: WlSurface) -> Option<WlSurface> {
         let surfaces = &self.desktopd.surfaces;
-        let its_own = surfaces.of(&root).is_none() || surfaces.keys.has.as_ref() == Some(&root);
-        if its_own && root.is_alive() {
+        if surfaces.of(&root).is_none() || surfaces.keys.has.as_ref() == Some(&root) {
             return Some(root);
         }
-        let window = || {
-            let surface = self.active()?.wl_surface()?.into_owned();
-            surface.is_alive().then_some(surface)
-        };
+        let window = || self.active().and_then(|window| window.wl_surface().map(Cow::into_owned));
         surfaces.keys.has.clone().or_else(window)
     }
 

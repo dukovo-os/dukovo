@@ -106,9 +106,9 @@ fn pictures(pictures: &[(&str, &str)]) -> PathBuf {
     folder
 }
 
-fn first_red(painter: &mut Painter, set: &Wallpaper, light: bool) -> (u8, usize) {
+fn first_red(painter: &mut Painter, set: &Wallpaper, scheme: Scheme) -> (u8, usize) {
     let shown = assign(set, &[screen("a", 0, 32, 18, 1.0)]);
-    let drawn = painter.paint(&shown[0], light);
+    let drawn = painter.paint(&shown[0], scheme);
     assert_eq!(drawn.pixels.len(), 32 * 18 * 4);
     (drawn.pixels[2], drawn.said.len())
 }
@@ -123,13 +123,23 @@ fn the_light_theme_has_a_pictures_light_side_where_there_is_one() {
         ("ember", "#500000"),
     ]);
     let mut painter = Painter::new(folder.clone(), None);
-    let mut of = |name: &str, light| first_red(&mut painter, &settings(name, Fit::Fill), light).0;
-    assert_eq!((of("twilight", false), of("twilight", true)), (0x10, 0x20));
-    assert_eq!((of("tide", false), of("tide", true)), (0x30, 0x40));
-    assert_eq!(of("ember", true), 0x50);
+    let [dark, light] = [Scheme::Dark, Scheme::Light];
+    let mut of = |name: &str, scheme| first_red(&mut painter, &settings(name, Fit::Fill), scheme).0;
+    assert_eq!((of("twilight", dark), of("twilight", light)), (0x10, 0x20));
+    assert_eq!((of("tide", dark), of("tide", light)), (0x30, 0x40));
+    assert_eq!(of("ember", light), 0x50);
     let mut unmatched = settings("tide", Fit::Fill);
     unmatched.match_theme = false;
-    assert_eq!(first_red(&mut painter, &unmatched, true).0, 0x30);
+    assert_eq!(first_red(&mut painter, &unmatched, light).0, 0x30);
+    fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn high_contrast_has_no_picture() {
+    let folder = pictures(&[("twilight", "#100000")]);
+    let shown = assign(&settings("twilight", Fit::Fill), &[screen("a", 0, 32, 18, 1.0)]);
+    let drawn = Painter::new(folder.clone(), None).paint(&shown[0], Scheme::HighContrast);
+    assert_eq!(drawn.pixels, [0, 0, 0, 0xff].repeat(32 * 18));
     fs::remove_dir_all(folder).unwrap();
 }
 
@@ -139,14 +149,17 @@ fn a_picture_that_does_not_read_gives_twilight_then_a_plain_color_and_says_why_o
     fs::write(folder.join("broken.svg"), "<svg").unwrap();
     let mut painter = Painter::new(folder.clone(), None);
     let broken = settings("broken", Fit::Fill);
-    assert_eq!(first_red(&mut painter, &broken, false), (0x10, 1));
-    assert_eq!(first_red(&mut painter, &broken, false), (0x10, 0));
+    assert_eq!(first_red(&mut painter, &broken, Scheme::Dark), (0x10, 1));
+    assert_eq!(first_red(&mut painter, &broken, Scheme::Dark), (0x10, 0));
     let mut own = settings("x", Fit::Fill);
     own.picture = Picture::File(folder.join("none.png"));
-    assert_eq!(first_red(&mut painter, &own, false), (0x10, 1));
+    assert_eq!(first_red(&mut painter, &own, Scheme::Dark), (0x10, 1));
     fs::remove_file(folder.join("twilight.svg")).unwrap();
-    assert_eq!(first_red(&mut painter, &broken, false), (DARK_GROUND[0], 1));
-    assert_eq!(first_red(&mut painter, &settings("../x", Fit::Fill), false).0, DARK_GROUND[0]);
+    assert_eq!(first_red(&mut painter, &broken, Scheme::Dark), (DARK_GROUND[0], 1));
+    assert_eq!(
+        first_red(&mut painter, &settings("../x", Fit::Fill), Scheme::Dark).0,
+        DARK_GROUND[0]
+    );
     fs::remove_dir_all(folder).unwrap();
 }
 
@@ -158,7 +171,7 @@ fn a_raster_picture_is_read_and_tiled_at_its_own_size() {
     let mut set = settings("x", Fit::Tile);
     set.picture = Picture::File(file);
     let shown = assign(&set, &[screen("a", 0, 5, 1, 2.0)]);
-    let drawn = Painter::new(folder.clone(), None).paint(&shown[0], false);
+    let drawn = Painter::new(folder.clone(), None).paint(&shown[0], Scheme::Dark);
     assert_eq!(reds(&drawn.pixels), [0, 200, 0, 200, 0]);
     fs::remove_dir_all(folder).unwrap();
 }
@@ -175,17 +188,17 @@ fn a_slow_screen_is_kept_and_a_copy_of_another_length_is_made_again() {
     let mut painter = Painter::new(folder.clone(), Some(cache.clone()));
     let shown = assign(&settings("twilight", Fit::Fill), &[screen("a", 0, 32, 18, 1.0)]);
     painter.slow = Duration::from_hours(1);
-    painter.paint(&shown[0], false);
+    painter.paint(&shown[0], Scheme::Dark);
     assert!(copies(&cache).is_empty());
     painter.slow = Duration::ZERO;
-    let made = painter.paint(&shown[0], false).pixels;
+    let made = painter.paint(&shown[0], Scheme::Dark).pixels;
     let copy = copies(&cache)[0].clone();
     assert_eq!(fs::read(&copy).unwrap(), made);
     // The copy is what is shown, while it has its length.
     fs::write(&copy, vec![7; made.len()]).unwrap();
-    assert_eq!(painter.paint(&shown[0], false).pixels, vec![7; made.len()]);
+    assert_eq!(painter.paint(&shown[0], Scheme::Dark).pixels, vec![7; made.len()]);
     fs::write(&copy, [7; 3]).unwrap();
-    assert_eq!(painter.paint(&shown[0], false).pixels, made);
+    assert_eq!(painter.paint(&shown[0], Scheme::Dark).pixels, made);
     assert_eq!(fs::read(&copy).unwrap(), made);
     fs::remove_dir_all(folder).unwrap();
 }
@@ -198,7 +211,7 @@ fn at_most_twelve_copies_are_kept_and_the_least_used_goes() {
     painter.slow = Duration::ZERO;
     let mut paint = |width| {
         let set = settings("twilight", Fit::Fill);
-        painter.paint(&assign(&set, &[screen("a", 0, width, 2, 1.0)])[0], false);
+        painter.paint(&assign(&set, &[screen("a", 0, width, 2, 1.0)])[0], Scheme::Dark);
     };
     let age = |path: &Path, seconds| {
         let file = File::options().write(true).open(path).unwrap();

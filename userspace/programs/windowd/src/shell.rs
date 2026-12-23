@@ -620,28 +620,21 @@ impl Shell {
             return;
         }
         grab.ungrab(PopupUngrabStrategy::All);
-        self.let_go(root, &grab);
-    }
-
-    /// Takes the pointer and the keyboard back from popups of `root` that
-    /// are gone, whose grab was `grab`. Smithay would at the next event, and
-    /// loses a motion that is: a press after it lands where the pointer was.
-    fn let_go(&mut self, root: WlSurface, grab: &PopupGrab<Shell>) {
         let (serial, before) = (grab.serial(), grab.previous_serial());
         let next = SERIAL_COUNTER.next_serial();
+        if let Some(pointer) = self.seat.get_pointer()
+            && (pointer.has_grab(serial) || before.is_some_and(|before| pointer.has_grab(before)))
+        {
+            // The pointer's grab takes the keyboard's with it, and the
+            // keyboard is the popups' window's again.
+            pointer.unset_grab(self, next, now_ms());
+        }
         if let Some(keyboard) = self.seat.get_keyboard()
             && (keyboard.has_grab(serial) || before.is_some_and(|before| keyboard.has_grab(before)))
         {
             keyboard.unset_grab(self);
             let to = self.after_popups_of(root);
             keyboard.set_focus(self, to, next);
-        }
-        // After the keyboard's, which the pointer's would take with it and
-        // give to `root`, whoever is to have it.
-        if let Some(pointer) = self.seat.get_pointer()
-            && (pointer.has_grab(serial) || before.is_some_and(|before| pointer.has_grab(before)))
-        {
-            pointer.unset_grab(self, next, now_ms());
         }
     }
 
@@ -791,9 +784,9 @@ impl Shell {
         } else if self.windows.showing(&window)
             && self.windows.takes_keys_as_it_shows(&window, self.active.as_ref())
         {
-            // A menu of the desktop's that the person types in keeps the
-            // keyboard, and the window has it after.
-            if self.menu_has_keys() {
+            // A menu of the desktop's that the person types in, or just
+            // opened, keeps the keyboard, and the window has it after.
+            if self.menu_has_keys() || self.menu_is_to_have_keys() {
                 self.work_in(Some(&window));
             } else {
                 self.focus(Some(&window));
@@ -827,8 +820,7 @@ impl Shell {
         self.windows.refresh();
         self.refresh_panels();
         self.popups.cleanup();
-        if let Some((root, grab)) = self.grabbed.take_if(|(_, grab)| grab.has_ended()) {
-            self.let_go(root.clone(), &grab);
+        if let Some((root, _)) = self.grabbed.take_if(|(_, grab)| grab.has_ended()) {
             self.popups_ended(root);
         }
         if self.active.as_ref().is_some_and(|active| self.windows.framed(active).is_none()) {

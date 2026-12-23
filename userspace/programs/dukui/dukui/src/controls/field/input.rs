@@ -34,7 +34,7 @@ use dukui_text::edit::{
 };
 use dukui_text::{Laid, Options, TextStyle};
 
-use super::super::look::text_options;
+use super::super::look::{text_options, underline};
 use crate::access::{self, Action, TextRun};
 use crate::clipboard::ClipboardData;
 use crate::keep::{ScrollPlace, TextPlace};
@@ -943,7 +943,7 @@ impl Input {
                 laid.paint(painter, corner, ink, Antialias::Gray);
                 let (_, composing) = self.editing.shown(laid.text(), range.clone());
                 if let Some(composed) = composing {
-                    Self::underline(painter, laid, corner, composed, ink);
+                    underline(painter, laid, corner, composed, ink);
                 }
             }
             if focused {
@@ -952,23 +952,6 @@ impl Input {
                 painter.fill(&line, ink);
             }
         });
-    }
-
-    /// Underlines the stretch of `laid` that the input method composes.
-    fn underline(
-        painter: &mut Painter<'_>,
-        laid: &dukui_text::Laid,
-        corner: Point,
-        composed: std::ops::Range<usize>,
-        ink: Color,
-    ) {
-        for rect in laid.range_rects(composed) {
-            let line = Rect::new(
-                Point::new(corner.x + rect.left(), corner.y + rect.bottom() - 1.0),
-                Size::new(rect.width(), 1.0),
-            );
-            painter.fill(&line, ink);
-        }
     }
 
     /// Writes the lines of the paragraphs laid out, in view and a screen

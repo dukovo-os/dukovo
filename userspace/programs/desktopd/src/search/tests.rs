@@ -270,21 +270,21 @@ fn results_come_in_groups_and_the_best_is_in_none() {
 #[test]
 fn the_letters_that_matched_are_marked_in_the_name() {
     let index = made_up();
-    let usage = usage("bold");
-    let bold = |query: &str| {
+    let usage = usage("matched");
+    let matched = |query: &str| {
         let hit = index.search(query, &[], &usage, NOW, '.').best.unwrap();
-        let marked: Vec<&str> = hit.bold.iter().map(|r| &hit.name[r.clone()]).collect();
+        let marked: Vec<&str> = hit.matched.iter().map(|r| &hit.name[r.clone()]).collect();
         (marked.join("|"), hit.kind)
     };
-    assert_eq!(bold("sm"), ("S|m".into(), Kind::Start));
-    assert_eq!(bold("system mon"), ("System|mon".into(), Kind::Start));
-    assert_eq!(bold("editor"), ("editor".into(), Kind::Start));
-    assert_eq!(bold("ubers"), ("Übers".into(), Kind::Start));
-    assert_eq!(bold("strass"), ("Straß".into(), Kind::Start));
-    assert_eq!(bold("onitor"), ("onitor".into(), Kind::Inside));
-    assert_eq!(bold("calxu"), ("Calcu".into(), Kind::Near));
+    assert_eq!(matched("sm"), ("S|m".into(), Kind::Start));
+    assert_eq!(matched("system mon"), ("System|mon".into(), Kind::Start));
+    assert_eq!(matched("editor"), ("editor".into(), Kind::Start));
+    assert_eq!(matched("ubers"), ("Übers".into(), Kind::Start));
+    assert_eq!(matched("strass"), ("Straß".into(), Kind::Start));
+    assert_eq!(matched("onitor"), ("onitor".into(), Kind::Inside));
+    assert_eq!(matched("calxu"), ("Calcu".into(), Kind::Near));
     // A match by a keyword marks nothing.
-    assert_eq!(bold("journal"), (String::new(), Kind::Start));
+    assert_eq!(matched("journal"), (String::new(), Kind::Start));
 }
 
 #[test]

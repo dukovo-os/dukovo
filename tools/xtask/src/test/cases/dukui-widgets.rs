@@ -67,7 +67,7 @@ echo 'dukui-widgets: pointer' >$L
 retried click menu-item File
 retried find menu-item Stamp
 : >$O
-$D/dukui-driver keys escape >$L 2>&1
+$D/dukui-driver keys esc >$L 2>&1
 gone menu-item Stamp
 quiet 'ran widgets' 'Escape ran an item'
 echo 'dukui-widgets: item' >$L
@@ -227,7 +227,7 @@ mod tests {
             "keys f10",
             "heard 'ran widgets stamp'",
             "echo 'dukui-widgets: pointer'",
-            "keys escape",
+            "keys esc",
             "echo 'dukui-widgets: item'",
             "keys down",
             "echo 'dukui-widgets: dialog'",

@@ -367,6 +367,15 @@ fn a_key_of_the_desktop_s_opens_a_panel_s_menu_with_the_keyboard_in_it() {
 }
 
 #[test]
+fn a_menu_of_the_taskbar_s_covers_none_of_it() {
+    let mut app = desktop();
+    app.right_click(Role::Button, "Taller");
+    app.expect(Role::MenuItem, "Quiet");
+    let area = app.surfaces()[0].1.expect("the window server placed it");
+    assert_eq!(area.y + area.height.cast_signed(), -2, "{area:?}");
+}
+
+#[test]
 fn a_panel_lies_where_its_view_says() {
     let mut app = desktop();
     app.click(Role::Button, "Taller");

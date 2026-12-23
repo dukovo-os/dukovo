@@ -35,7 +35,7 @@ use crate::access_keys::{self, AccessKey};
 use crate::command::{AnyCommand, Commands, Uses, label_message};
 use crate::controls::form::label_of;
 use crate::controls::look::{
-    Face, LookState, Shown, Touch, button_face, control_height, from_start, same_act,
+    Face, LookState, Shown, Touch, button_face, control_height, from_start, same_act, underline,
 };
 use crate::element::{Act, Element, ElementKind, IntoElement, Kind, MadeAt};
 use crate::i18n::Translations;
@@ -236,13 +236,7 @@ impl AnyWidget for TitleWidget {
             && let Some(Some(AccessKey { underline: Some(range), .. })) =
                 self.kind.marks.keys.borrow().get(self.kind.index)
         {
-            for rect in laid.range_rects(range.clone()) {
-                let line = Rect::new(
-                    Point::new(x + rect.left(), top + rect.bottom() - 1.0),
-                    Size::new(rect.width(), 1.0),
-                );
-                painter.fill(&line, cx.color(Token::Text));
-            }
+            underline(painter, laid, Point::new(x, top), range.clone(), cx.color(Token::Text));
         }
     }
 
@@ -830,7 +824,7 @@ impl AnyWidget for ButtonWidget {
         let open = self.shell.is_open();
         let face = |touch: Touch| if open { Face::Pressed } else { touch.face() };
         let edge = Self::arrow_width();
-        let ink = cx.color(if self.shown.available { Token::Text } else { Token::Muted });
+        let mut ink = cx.color(if self.shown.available { Token::Text } else { Token::Muted });
         let arrow_left = from_start(bounds, direction, bounds.width() - edge, edge);
         if self.kind.split.is_some() {
             let main_left = from_start(bounds, direction, 0.0, bounds.width() - edge);
@@ -846,6 +840,9 @@ impl AnyWidget for ButtonWidget {
             let state =
                 LookState { hovered: self.touch.hovered, selected: open, ..LookState::default() };
             cx.item(painter, state, bounds);
+            if self.shown.available {
+                ink = cx.item_ink(state);
+            }
         } else {
             button_face(cx, painter, bounds, face(self.touch), false);
         }

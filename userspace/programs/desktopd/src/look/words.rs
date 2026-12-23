@@ -1,8 +1,10 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! White words on the taskbar and on a panel's frame, with a shadow around
-//! them that keeps them read over any picture and any window color.
+//! Words in the colors that a panel needs besides the text's: white ones on
+//! the taskbar and on a panel's frame, with a shadow around them that keeps
+//! them read over any picture and any window color, and on a sheet the
+//! links and the headings.
 
 use dukui::access::{Node, Role};
 use dukui::layout::{Point, Size};
@@ -12,7 +14,7 @@ use dukui::widget::{
     AccessCx, BuildCx, Constraints, Direction, Event, EventCx, Handled, LayoutCx, PaintCx,
     TextLayout, UpdateCx, Widget,
 };
-use dukui::{Commands, Element, IntoElement, Text, TextStyle};
+use dukui::{Commands, Element, IntoElement, Text, TextStyle, Weight};
 
 use super::black;
 
@@ -26,12 +28,12 @@ enum Ink {
     White,
     /// White, with a wide dark halo besides.
     Halo,
-    /// The color of a link.
-    Link,
+    /// The color of a theme's token, for words on a sheet.
+    Theme(Token),
 }
 
-/// Words on the taskbar or a frame, or in a link's color, on one line. What
-/// does not fit in their room ends in an ellipsis.
+/// Words on the taskbar or a frame, or in a color of the theme, on one
+/// line. What does not fit in their room ends in an ellipsis.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Words {
     words: Text,
@@ -43,16 +45,34 @@ pub struct Words {
 /// `words` in white.
 #[must_use]
 pub fn words(words: impl Into<Text>) -> Words {
-    Words { words: words.into(), style: TextStyle::body(), ink: Ink::White, centered: false }
+    Words::of(words.into(), TextStyle::body(), Ink::White)
 }
 
 /// `words` as a link looks, for something to press on a sheet.
 #[must_use]
 pub fn link(words: impl Into<Text>) -> Words {
-    Words { words: words.into(), style: TextStyle::body(), ink: Ink::Link, centered: false }
+    Words::of(words.into(), TextStyle::body(), Ink::Theme(Token::Link))
+}
+
+/// `words` as the heading of a part of a sheet.
+#[must_use]
+pub fn heading(words: impl Into<Text>) -> Words {
+    let style = TextStyle::body().weight(Weight::Semibold);
+    Words::of(words.into(), style, Ink::Theme(Token::Instruction))
+}
+
+/// `words` as the small heading over a group of results.
+#[must_use]
+pub fn small_heading(words: impl Into<Text>) -> Words {
+    let style = TextStyle::caption().size(11.0).weight(Weight::Semibold);
+    Words::of(words.into(), style, Ink::Theme(Token::Muted))
 }
 
 impl Words {
+    fn of(words: Text, style: TextStyle, ink: Ink) -> Words {
+        Words { words, style, ink, centered: false }
+    }
+
     /// In `style`, whose color is not used.
     #[must_use]
     pub fn style(self, style: TextStyle) -> Words {
@@ -129,12 +149,12 @@ impl<C: Commands> Widget<C> for Written {
             Direction::RightToLeft => bounds.left() + room,
         };
         let at = Point::new(left, bounds.top() + (bounds.height() - laid.height()) / 2.0);
-        if self.words.ink == Ink::Link {
-            cx.draw_text(painter, laid, at, cx.color(Token::Link));
+        if let Ink::Theme(token) = self.words.ink {
+            cx.draw_text(painter, laid, at, cx.ink(token));
             return;
         }
         if cx.scheme() == Scheme::HighContrast {
-            cx.draw_text(painter, laid, at, cx.color(Token::Text));
+            cx.draw_text(painter, laid, at, cx.ink(Token::Text));
             return;
         }
         if self.words.ink == Ink::Halo {

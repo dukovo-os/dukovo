@@ -36,6 +36,8 @@ use crate::time::{Date as Day, HourCycle, Time as TimeOfDay, TimeZone, Weekday};
 pub enum DateStyle {
     /// Digits only: `12/9/26` in the United States.
     Short,
+    /// Digits only, with the whole year: `12/9/2026`.
+    Digits,
     /// With the month abbreviated: `Dec 9, 2026`.
     Medium,
     /// With the month in full: `December 9, 2026`.
@@ -70,6 +72,7 @@ fn midnight_utc(day: Day) -> i64 {
 pub fn date(day: Day, style: DateStyle) -> Text {
     let id = match style {
         DateStyle::Short => "dukui-format-date-short",
+        DateStyle::Digits => "dukui-format-date-digits",
         DateStyle::Medium => "dukui-format-date-medium",
         DateStyle::Long => "dukui-format-date-long",
         DateStyle::Full => "dukui-format-date-full",
@@ -176,7 +179,8 @@ fn named<'a>(options: &'a FluentArgs, key: &str) -> Option<&'a str> {
 }
 
 /// The shape the options of a `DATETIME` call ask for: a style of date
-/// and of time, a weekday alone, or a month and year.
+/// and of time, a weekday alone, a year, month and day in digits, or a
+/// month and year.
 fn shape_of(options: &FluentArgs) -> Option<Shape> {
     let date_style = named(options, "dateStyle").and_then(|style| match style {
         "short" => Some(DateStyle::Short),
@@ -202,8 +206,11 @@ fn shape_of(options: &FluentArgs) -> Option<Shape> {
             _ => None,
         };
     }
-    (named(options, "month").is_some() && named(options, "year").is_some())
-        .then_some(Shape::MonthYear)
+    match ["year", "month", "day"].map(|field| named(options, field)) {
+        [Some(_), Some("numeric"), Some(_)] => Some(Shape::Date(DateStyle::Digits)),
+        [Some(_), Some(_), None] => Some(Shape::MonthYear),
+        _ => None,
+    }
 }
 
 /// The `DATETIME` function: the instant it is given, to be shown in the
@@ -398,18 +405,19 @@ fn in_order(
 
 impl Formatter {
     fn new(preferences: DateTimeFormatterPreferences, shape: Shape) -> Option<Formatter> {
-        let length = |style| match style {
-            DateStyle::Short => Length::Short,
-            DateStyle::Medium => Length::Medium,
-            DateStyle::Long | DateStyle::Full => Length::Long,
+        let day = |style| match style {
+            DateStyle::Short => YMD::short(),
+            DateStyle::Digits => YMD::short().with_year_style(YearStyle::Full),
+            DateStyle::Medium => YMD::medium(),
+            DateStyle::Long | DateStyle::Full => YMD::long(),
         };
         Some(match shape {
             Shape::Date(DateStyle::Full) => Formatter::DateWithWeekday(
                 DateTimeFormatter::try_new(preferences, YMDE::for_length(Length::Long)).ok()?,
             ),
-            Shape::Date(style) => Formatter::Date(
-                DateTimeFormatter::try_new(preferences, YMD::for_length(length(style))).ok()?,
-            ),
+            Shape::Date(style) => {
+                Formatter::Date(DateTimeFormatter::try_new(preferences, day(style)).ok()?)
+            }
             Shape::DateAndTime(DateStyle::Full, precision) => {
                 let fields = YMDE::for_length(Length::Long);
                 let fields = match precision {
@@ -421,7 +429,7 @@ impl Formatter {
                 )
             }
             Shape::DateAndTime(style, precision) => {
-                let fields = YMD::for_length(length(style));
+                let fields = day(style);
                 let fields = match precision {
                     Precision::Minute => fields.with_time_hm(),
                     Precision::Second => fields.with_time_hms(),

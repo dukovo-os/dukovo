@@ -28,6 +28,12 @@ it draws whole, at its own size, where it blended all of it. A surface
 shown at another size has no opaque region: its last pixels are blended
 with nothing past the buffer's edge, and what is under them is drawn.
 
+The first motion after a menu closed goes to the place it names. The
+menu's grab, which ended with it, gave the pointer's focus back at the
+place before that motion and dropped the motion, so a press that followed
+one move, as from a touch screen or a virtual machine's pointer, was told
+to the program where the pointer had been.
+
 diff -ruN a/src/backend/allocator/dmabuf.rs b/src/backend/allocator/dmabuf.rs
 --- a/src/backend/allocator/dmabuf.rs
 +++ b/src/backend/allocator/dmabuf.rs
@@ -279,6 +285,22 @@ diff -ruN a/src/backend/renderer/pixman/mod.rs b/src/backend/renderer/pixman/mod
              target_image.composite32(
                  Operation::Over,
                  &self.renderer.tint,
+diff -ruN a/src/desktop/wayland/popup/grab.rs b/src/desktop/wayland/popup/grab.rs
+--- a/src/desktop/wayland/popup/grab.rs
++++ b/src/desktop/wayland/popup/grab.rs
+@@ -545,7 +545,11 @@
+         event: &MotionEvent,
+     ) {
+         if self.popup_grab.has_ended() {
+-            handle.unset_grab(self, data, event.serial, event.time, true);
++            // This motion gives the focus back. The grab would do so at the
++            // pointer's place before it, and the place it moves to would
++            // be lost.
++            handle.unset_grab(self, data, event.serial, event.time, false);
++            handle.motion(data, focus, event);
+             return;
+         }
+ 
 diff -ruN a/src/utils/sealed_file.rs b/src/utils/sealed_file.rs
 --- a/src/utils/sealed_file.rs
 +++ b/src/utils/sealed_file.rs

@@ -32,9 +32,10 @@ license = "Apache-2.0 OR MIT"
 # so that a client may seal its buffers against other writers and draw
 # straight into them (ADR 1079), refusing every write into a pool. It also
 # has less drawn: a popup that opens does not damage the windows behind it,
-# and what a window says is opaque is copied and not blended. It is here and
-# not among the ports' crates, as the host's tests of windowd need the
-# read-only pools too, and Cargo takes one patch of a crate.
+# and what a window says is opaque is copied and not blended. The pointer's
+# first motion after a menu closed is not lost. It is here and not among the
+# ports' crates, as the host's tests of windowd need the read-only pools too,
+# and Cargo takes one patch of a crate.
 [[crate]]
 name = "smithay"
 version = "0.7.0"
