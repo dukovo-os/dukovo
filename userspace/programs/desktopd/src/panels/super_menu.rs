@@ -197,13 +197,14 @@ fn size_on(desk: &Desk, screen: ScreenId) -> Sizes {
     size(within(whole.0), within(whole.1))
 }
 
-/// Over the Super button, in the corner that the taskbar leaves.
+/// In the corner over the Super button. The window server lays it in what
+/// the taskbar leaves, so that its margins count from there.
 fn place(size: Sizes) -> PanelPlace {
     let margin = points(f64::from(MARGIN)) as i32;
     PanelPlace {
         size: (points(f64::from(size.width)), points(f64::from(size.height))),
         edges: edge::LEFT | edge::BOTTOM,
-        margin: [0, 0, margin + BAR as i32, margin],
+        margin: [0, 0, margin, margin],
         reserve: 0,
     }
 }

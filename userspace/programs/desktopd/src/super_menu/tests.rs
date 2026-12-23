@@ -152,10 +152,10 @@ fn the_menu_is_whole_narrow_or_low_and_never_larger_than_the_work_area() {
         ((1920, 1040), 718, 478, false, 5, 2, true),
         ((734, 500), 718, 478, false, 5, 2, true),
         ((733, 500), 718, 478, true, 5, 2, true),
-        ((734, 499), 718, 487, false, 5, 2, true),
-        ((640, 440), 628, 428, true, 5, 2, true),
+        ((734, 499), 718, 495, false, 5, 2, true),
+        ((640, 440), 636, 436, true, 5, 2, true),
         // Words twice as large on the smallest screen.
-        ((320, 220), 308, 208, true, 2, 1, false),
+        ((320, 220), 316, 216, true, 2, 1, false),
         ((0, 0), 0, 0, true, 1, 1, false),
     ] {
         let want = Size { width, height, narrow, columns, list_columns, large };

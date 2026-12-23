@@ -234,7 +234,7 @@ fn menu_on(screen: ScreenId) -> Window<Menu> {
     let place = PanelPlace {
         size: (300, 400),
         edges: edge::LEFT | edge::BOTTOM,
-        margin: [0, 0, 48, 8],
+        margin: [0, 0, 8, 8],
         reserve: 0,
     };
     let panel = Panel { layer: Layer::Top, name: "menu", place, dismiss: true, ..bar_on(screen) };
@@ -381,7 +381,7 @@ fn noticing() -> TestApp {
     let place = PanelPlace {
         size: (300, 0),
         edges: edge::BOTTOM | edge::LEFT,
-        margin: [0, 0, 48, 8],
+        margin: [0, 0, 8, 8],
         reserve: 0,
     };
     let app = App::new("org.dukovo.desktop").model(Desk::default());

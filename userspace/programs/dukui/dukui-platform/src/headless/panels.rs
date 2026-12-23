@@ -155,15 +155,29 @@ impl Headless {
         check_place(&panel.place)
     }
 
-    /// Lays the panel `window` on its screen as `panel` says, and tells the
-    /// app its size and its screen's scale when either is new.
+    /// What the panels that reserve room leave of `area`, the screen of
+    /// `panel`: all of it for one that reserves room itself.
+    fn left_for(&self, panel: &Panel, area: Area) -> Area {
+        if panel.place.reserve != 0 {
+            return area;
+        }
+        let reserving = self.windows.values().filter_map(|window| match &window.role {
+            Role::Panel(other) if other.screen == panel.screen => Some(&other.place),
+            _ => None,
+        });
+        reserving.fold(area, less)
+    }
+
+    /// Lays the panel `window` on its screen as `panel` says, in what the
+    /// panels before it left there, and tells the app its size and its
+    /// screen's scale when either is new.
     pub(super) fn lay(&mut self, window: WindowId, panel: &Panel) {
         let Some((area, scale)) =
             self.screen_of(panel.screen).map(|screen| (area_of(screen), screen.scale()))
         else {
             return;
         };
-        let place = lie(&panel.place, area);
+        let place = lie(&panel.place, self.left_for(panel, area));
         let size = Size { width: place.width, height: place.height };
         let Some(screenless) = self.windows.get_mut(&window) else { return };
         let had = (screenless.size, screenless.scale);
@@ -241,6 +255,23 @@ impl Headless {
 pub(super) fn area_of(screen: &Screen) -> Area {
     let ((x, y), Size { width, height }) = (screen.place, screen.size);
     Area { x, y, width, height }
+}
+
+/// `area` less what a panel of `place` reserves at the edge it lies along.
+fn less(area: Area, place: &PanelPlace) -> Area {
+    const ACROSS: u32 = edge::LEFT | edge::RIGHT;
+    const UPRIGHT: u32 = edge::TOP | edge::BOTTOM;
+    let Area { x, y, width, height } = area;
+    let (wide, high) = (place.reserve.min(width), place.reserve.min(height));
+    let (width_left, height_left) = (width - wide, height - high);
+    let past = |from: i32, length: u32| from.saturating_add_unsigned(length);
+    match (place.edges & UPRIGHT, place.edges & ACROSS) {
+        (edge::BOTTOM, 0 | ACROSS) => Area { height: height_left, ..area },
+        (edge::TOP, 0 | ACROSS) => Area { y: past(y, high), height: height_left, ..area },
+        (0 | UPRIGHT, edge::RIGHT) => Area { width: width_left, ..area },
+        (0 | UPRIGHT, edge::LEFT) => Area { x: past(x, wide), width: width_left, ..area },
+        _ => area,
+    }
 }
 
 /// Where a panel of `place` lies on a screen of the area `on`.
@@ -338,6 +369,39 @@ mod tests {
             platform.events()[..],
             [Event::Configure { size: Some(Size { width: 1000, height: 60 }), .. }]
         ));
+    }
+
+    /// As windowd has it: the margins of what opens over a taskbar count
+    /// from the taskbar and not from the screen's edge.
+    #[test]
+    fn a_panel_lies_in_what_the_taskbar_leaves() {
+        let mut platform = Headless::desktop(vec![screen(3, 0, 1), screen(4, 1000, 1)]);
+        open(&mut platform, bar(4, 48)).unwrap();
+        let menu = |number| Panel {
+            place: PanelPlace {
+                size: (400, 300),
+                edges: edge::BOTTOM | edge::LEFT,
+                margin: [0, 0, 2, 2],
+                reserve: 0,
+            },
+            ..bar(number, 0)
+        };
+        let window = open(&mut platform, menu(4)).unwrap();
+        let over = Area { x: 1002, y: 250, width: 400, height: 300 };
+        assert_eq!(platform.place(window), Some(over));
+        // The other screen has no taskbar.
+        let window = open(&mut platform, menu(3)).unwrap();
+        assert_eq!(platform.place(window), Some(Area { x: 2, y: 298, ..over }));
+        let area = Area { x: 100, y: 50, width: 1000, height: 600 };
+        let kept = |edges| {
+            let Area { x, y, width, height } =
+                less(area, &PanelPlace { size: (0, 0), edges, margin: [0; 4], reserve: 40 });
+            (x, y, width, height)
+        };
+        assert_eq!(kept(edge::TOP), (100, 90, 1000, 560));
+        assert_eq!(kept(edge::LEFT | edge::TOP | edge::BOTTOM), (140, 50, 960, 600));
+        assert_eq!(kept(edge::RIGHT), (100, 50, 960, 600));
+        assert_eq!(kept(edge::TOP | edge::LEFT), (100, 50, 1000, 600), "along no one edge");
     }
 
     #[test]

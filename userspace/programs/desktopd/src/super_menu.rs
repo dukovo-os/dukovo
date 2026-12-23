@@ -40,8 +40,8 @@ const RESULTS_MOST: usize = 64;
 /// The size of the whole menu.
 const WIDTH: u32 = 718;
 const HEIGHT: u32 = 478;
-/// The room that is kept free around it.
-pub const MARGIN: u32 = 6;
+/// The room that is kept free around it: it stands just above the taskbar.
+pub const MARGIN: u32 = 2;
 /// The width of the work area below which the places are a row of icons.
 const NARROW_BELOW: u32 = 734;
 /// The height of the work area below which the menu takes all of it.

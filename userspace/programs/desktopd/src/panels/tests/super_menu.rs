@@ -32,6 +32,15 @@ fn the_menu_shows_what_is_pinned_then_what_was_open() {
     pictures("super-menu", || Stage::with(PINNED), Stage::menu);
 }
 
+/// The room that the taskbar takes is the window server's to leave.
+#[test]
+fn the_menu_stands_just_above_the_taskbar() {
+    let mut stage = opened();
+    let (menu, screen) = (stage.app.panel_area(), screen(1).size);
+    let taskbar = f64::from(screen.height) - 40.0;
+    assert_eq!((menu.left(), menu.bottom()), (2.0, taskbar - 2.0));
+}
+
 #[test]
 fn all_apps_are_listed_by_their_letters() {
     let mut stage = opened();

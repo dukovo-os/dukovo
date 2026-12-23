@@ -13,7 +13,7 @@ use dukui::style::{Border, Corner, Token};
 use dukui::widget::KeyCode;
 use dukui::{Attributes, Commands, Weight, keys_label};
 
-use super::{BAR, EDGE, beside, over, own_picture, points};
+use super::{EDGE, beside, over, own_picture, points};
 use crate::desk::{Desk, DeskCommand, Said};
 use crate::first_time::Notice as First;
 use crate::look::{Face, Ground, Stroke, cross, ground, mark, plate, strokes};
@@ -87,14 +87,15 @@ pub(super) fn open<T: Component>(
     cx.open_window(Window::new(notice).panel(panel).unique(()));
 }
 
-/// In the corner over the Super button, as high as its view.
+/// In the corner over the Super button, as high as its view. The window
+/// server lays it in what the taskbar leaves.
 fn place(desk: &Desk, screen: ScreenId) -> PanelPlace {
     let widest = desk.screen(screen).map_or(u32::MAX, |screen| screen.size.width);
     let width = points(WIDE).min(widest.saturating_sub(2 * EDGE as u32));
     PanelPlace {
         size: (width.max(1), 0),
         edges: edge::LEFT | edge::BOTTOM,
-        margin: [0, 0, (BAR + EDGE) as i32, EDGE as i32],
+        margin: [0, 0, EDGE as i32, EDGE as i32],
         reserve: 0,
     }
 }

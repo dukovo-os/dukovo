@@ -97,7 +97,7 @@ impl Stage {
         let places = Places {
             launchers: launchers_at(&home.join("launchers")),
             settings: home.join("system.json"),
-            wallpapers: Path::new(env!("CARGO_MANIFEST_DIR")).join("../../wallpapers"),
+            wallpapers: wallpapers_at(&home.join("wallpapers")),
             bundled: home.join("bundled"),
             sessiond: home.join("sessiond"),
             home: home.clone(),
@@ -223,6 +223,15 @@ fn machine() -> Machine {
         network: Some(Network { plugged: true, address: "192.168.1.20".parse().ok() }),
         volume: Some(Volume { percent: 60, muted: false }),
     }
+}
+
+/// A folder with a plain picture under the default one's name. No test here
+/// looks at it, and the real one takes seconds to draw without optimization.
+fn wallpapers_at(folder: &Path) -> PathBuf {
+    let plain = r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="10"><rect width="16" height="10" fill="#102a4c"/></svg>"##;
+    fs::create_dir_all(folder).unwrap();
+    fs::write(folder.join("twilight.svg"), plain).unwrap();
+    folder.to_owned()
 }
 
 /// The system's launchers and [`APPS`] in `folder`, with their icons where

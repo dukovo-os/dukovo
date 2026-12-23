@@ -54,12 +54,14 @@ fn bundled(stage: &Stage, removal: &'static str) -> mpsc::Receiver<String> {
     })
 }
 
-/// Opens the Super menu's dialog that uninstalls the app "Zed".
+/// Opens the Super menu's dialog that uninstalls the app "Zed", and waits
+/// for what bundled says of it: the buttons move down for that.
 fn ask_of_zed(stage: &mut Stage) {
     stage.menu();
     stage.app.type_text("zed");
     stage.app.click(Role::Button, "Uninstall...");
     stage.app.window(1);
+    stage.app.settle();
 }
 
 /// The app "Zed", the person's own or everyone's.
