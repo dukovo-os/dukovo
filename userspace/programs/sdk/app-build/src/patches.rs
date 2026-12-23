@@ -14,6 +14,10 @@
 //! has them, since the app's tests are built from it with `cargo` alone.
 //! Did it name the changed ones, which are in no registry, `cargo test`
 //! would lock the newest of each in their place.
+//!
+//! A `[patch]` of the app's own stands: the crate it names is the app's to
+//! change, and Dukovo's change of it is not given, since Cargo takes no two
+//! patches of one version.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -47,11 +51,37 @@ pub fn configs(patches: &[Patch]) -> Vec<String> {
             arguments.push("--config".to_string());
             arguments.push(format!("{table}.package={name:?}"));
             arguments.push("--config".to_string());
-            arguments.push(format!("{table}.path={:?}", dir.display().to_string()));
+            arguments.push(format!("{table}.path={}", toml_text(&dir.display().to_string())));
         }
     }
     arguments
 }
+
+/// `text` as TOML writes it, for a value of `--config`. Rust's own way to
+/// quote is another: it writes the accents of a folder's name on macOS, and
+/// the vowels of a Thai one, as escapes TOML does not have.
+pub(crate) fn toml_text(text: &str) -> String {
+    toml::Value::from(text).to_string()
+}
+
+/// The crates of crates.io that `manifest`, the text of a workspace's
+/// `Cargo.toml`, changes with a `[patch]` of its own.
+#[must_use]
+pub fn own(manifest: &str) -> BTreeSet<String> {
+    let manifest = manifest.parse::<toml::Table>().unwrap_or_default();
+    let patches = manifest.get("patch").and_then(toml::Value::as_table).into_iter().flatten();
+    let tables = patches.filter(|(source, _)| CRATES_IO.contains(&source.as_str()));
+    let crates = tables.filter_map(|(_, table)| table.as_table()).flatten();
+    crates
+        .map(|(key, patch)| {
+            let named = patch.get("package").and_then(toml::Value::as_str);
+            named.unwrap_or(key).to_string()
+        })
+        .collect()
+}
+
+/// The names a `[patch]` table has for crates.io.
+const CRATES_IO: [&str; 2] = ["crates-io", "https://github.com/rust-lang/crates.io-index"];
 
 /// The part of a version that semver-compatible versions share: the major
 /// number, or below 1.0 the numbers up to the first that is not 0.
@@ -85,11 +115,23 @@ pub fn reached(patches: &[Patch], lock: &str, package: &str) -> Result<Vec<Patch
     Ok(used.cloned().collect())
 }
 
+/// What an app is built with once its lock is settled.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Settled {
+    /// The patches it reaches.
+    pub used: Vec<Patch>,
+    /// The crates it takes without Dukovo's change, though there is one for
+    /// another version, each with those versions: what to look at first when
+    /// it does not build.
+    pub unchanged: Vec<String>,
+}
+
 /// Resolves the lock `file` of the app whose package is `package`, moves
 /// each crate of it that is at another version than its patch to the
 /// patch's, and gives the patches the app reaches. `cargo` gives Cargo on
-/// the app's manifest for a subcommand, with no patch but those the app
-/// is always given, and `say` is told each move.
+/// the app's manifest for a subcommand, with no patch but `given`, those
+/// the app is always given; a build is given `changed` besides. `say` is
+/// told each move.
 ///
 /// # Errors
 ///
@@ -98,10 +140,11 @@ pub fn reached(patches: &[Patch], lock: &str, package: &str) -> Result<Vec<Patch
 pub fn settle(
     file: &Path,
     package: &str,
-    patches: &[Patch],
+    (given, changed): (&[Patch], &[Patch]),
     say: &dyn Fn(&str),
     cargo: impl Fn(&str) -> Command,
-) -> Result<Vec<Patch>> {
+) -> Result<Settled> {
+    let patches = [given, changed].concat();
     let reached = || -> Result<BTreeSet<Package>> {
         lock::reached(&read(file)?, package)
             .map_err(|why| Error::new(format!("{}: {why}", file.display())))
@@ -115,10 +158,9 @@ pub fn settle(
     let mut refused = None;
     for _ in 0..=patches.len() {
         let found = reached()?;
-        let drifted = drifted(&found, patches);
+        let drifted = drifted(&found, &patches);
         if drifted.is_empty() {
-            let used = patches.iter().filter(|patch| found.iter().any(|p| is_for(patch, p)));
-            return Ok(used.cloned().collect());
+            return Ok(settled(&found, given, changed));
         }
         let mut moved = false;
         for (package, patch) in &drifted {
@@ -148,6 +190,28 @@ pub fn settle(
     Err(refused.unwrap_or_else(|| {
         Error::new(format!("{}: Cargo keeps other versions than Dukovo changes", file.display()))
     }))
+}
+
+/// What an app that takes `found` is built with. A crate of a change's name
+/// that is in no registry is one the app changes itself, unless it is
+/// `given`.
+fn settled(found: &BTreeSet<Package>, given: &[Patch], changed: &[Patch]) -> Settled {
+    let given = given.iter().filter(|patch| found.iter().any(|p| is_for(patch, p)));
+    let changed_here =
+        changed.iter().filter(|patch| found.iter().any(|p| p.from_registry && is_for(patch, p)));
+    let used: Vec<Patch> = given.chain(changed_here).cloned().collect();
+    let as_they_came = |package: &&Package| {
+        !used.iter().any(|patch| patch.name == package.name && patch.version == package.version)
+    };
+    let unchanged = found.iter().filter(as_they_came).filter_map(|package| {
+        let of_it = changed.iter().filter(|patch| patch.name == package.name);
+        let versions: Vec<&str> = of_it.map(|patch| patch.version.as_str()).collect();
+        let own = if package.from_registry { "" } else { ", a change of the app's own" };
+        (!versions.is_empty()).then(|| {
+            format!("{} {}{own} (Dukovo's: {})", package.name, package.version, versions.join(", "))
+        })
+    });
+    Settled { unchanged: unchanged.collect(), used }
 }
 
 /// Those of `found` that are at another version than their patch, each with
@@ -203,6 +267,62 @@ mod tests {
         );
     }
 
+    /// A folder's name may hold marks that Rust's quotes escape as TOML does
+    /// not, and Windows' backslashes.
+    #[test]
+    fn a_folder_of_any_name_is_given_as_toml_reads_it() {
+        for dir in [
+            "/u/Re\u{301}my/app",
+            "/u/\u{e42}\u{e04}\u{e23}\u{e07}\u{e01}\u{e32}\u{e23}\u{e17}\u{e35}\u{e48}/a",
+            r"C:\u\it's",
+        ] {
+            let arguments = configs(&[patch("mio", "1.2.4", Some(dir))]);
+            let table: toml::Table = arguments[3].parse().unwrap();
+            let read = &table["patch"]["crates-io"]["mio-1_2_4"]["path"];
+            assert_eq!(read.as_str(), Some(dir), "{arguments:?}");
+        }
+    }
+
+    #[test]
+    fn a_change_of_the_apps_own_stands_and_what_stays_unchanged_is_said() {
+        let of = |name: &str, version: &str, from_registry| Package {
+            name: name.into(),
+            version: version.into(),
+            from_registry,
+        };
+        let found = BTreeSet::from([
+            of("dukui", "1.0.0", false),
+            of("errno", "0.3.14", false),
+            of("libc", "0.2.191", true),
+            of("rustix", "0.38.44", true),
+            of("serde", "1.0.0", true),
+        ]);
+        let given = [patch("dukui", "1.0.0", Some("/t/d")), patch("vello_cpu", "0.5.0", None)];
+        let changed = ["errno 0.3.14", "libc 0.2.191", "rustix 1.1.5"].map(|text| {
+            let (name, version) = text.split_once(' ').unwrap();
+            patch(name, version, None)
+        });
+        let settled = settled(&found, &given, &changed);
+        let used: Vec<&str> = settled.used.iter().map(|patch| patch.name.as_str()).collect();
+        assert_eq!(used, ["dukui", "libc"]);
+        assert_eq!(
+            settled.unchanged,
+            [
+                "errno 0.3.14, a change of the app's own (Dukovo's: 0.3.14)",
+                "rustix 0.38.44 (Dukovo's: 1.1.5)",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_crates_a_workspace_changes_itself_are_read_by_their_own_names() {
+        let manifest = "[patch.crates-io]\nmio = { path = \"mio\" }\n\
+                        old = { package = \"errno\", path = \"e\" }\n\
+                        [patch.\"https://example.org/index\"]\nother = { path = \"o\" }\n";
+        assert_eq!(own(manifest), BTreeSet::from(["errno".to_string(), "mio".to_string()]));
+        assert!(own("[package]\nname = \"a\"\n").is_empty());
+    }
+
     /// A lock of an app whose `libc` and `rustix`, which needs that `libc`,
     /// are newer than the patches, and which has one line of `random` and
     /// none of the other patched one.
@@ -245,20 +365,21 @@ source = "registry+https://example.org/index"
         /// What settling with a Cargo gives that records what it is asked.
         /// Asked to update, it writes the version into the lock, unless
         /// `refuses`, a shell's test, holds.
-        fn settle(&self, refuses: &str) -> Result<Vec<Patch>> {
-            let patches = [
+        fn settle(&self, refuses: &str) -> Result<Settled> {
+            let given = [patch("vello_cpu", "0.5.0", Some("/t/v"))];
+            let changed = [
                 patch("libc", "0.2.191", None),
                 patch("random", "0.3.4", None),
                 patch("random", "0.4.3", None),
                 patch("rustix", "1.1.5", None),
-                patch("vello_cpu", "0.5.0", Some("/t/v")),
             ];
             let script = format!(
                 "echo \"$@\" >>asked; [ $1 = update ] || exit 0\n\
                  if {refuses}; then echo 'libc is needed' >&2; exit 101; fi\n\
                  sed -i \"s/\\\"${{3#*@}}\\\"/\\\"$5\\\"/\" Cargo.lock"
             );
-            settle(&self.0.join("Cargo.lock"), "counter", &patches, &|_| (), |subcommand| {
+            let lock = self.0.join("Cargo.lock");
+            settle(&lock, "counter", (&given, &changed), &|_| (), |subcommand| {
                 let mut cmd = Command::new("sh");
                 cmd.current_dir(&self.0).args(["-c", &script, "sh", subcommand]);
                 cmd
@@ -283,7 +404,9 @@ source = "registry+https://example.org/index"
     #[test]
     fn crates_that_drifted_are_moved_once_none_needs_the_version_they_leave() {
         let scratch = Scratch::new("moved");
-        let used = scratch.settle("[ ${3%@*} = libc ] && grep -q '\"1.1.7\"' Cargo.lock").unwrap();
+        let settled =
+            scratch.settle("[ ${3%@*} = libc ] && grep -q '\"1.1.7\"' Cargo.lock").unwrap();
+        let used = settled.used;
         let names: Vec<String> = used.iter().map(|p| format!("{}-{}", p.name, p.version)).collect();
         assert_eq!(names, ["libc-0.2.191", "random-0.4.3", "rustix-1.1.5"]);
         assert_eq!(

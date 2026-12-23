@@ -36,6 +36,23 @@ pub(crate) struct Outside {
     pub room: fn(&std::path::Path) -> Option<u64>,
 }
 
+/// This program's own file. macOS names the link that a program was started
+/// by, as Homebrew has one: a link to such a link would lead nowhere, and it
+/// does not say what installed the program.
+///
+/// # Errors
+///
+/// If the system does not say it.
+pub fn program() -> std::io::Result<PathBuf> {
+    real(std::env::current_exe()?)
+}
+
+/// `path` with no link in it. On Windows it stays as it is: the system would
+/// give it another form, `\\?\C:\`, which not every program takes.
+fn real(path: PathBuf) -> std::io::Result<PathBuf> {
+    if cfg!(windows) { Ok(path) } else { path.canonicalize() }
+}
+
 impl Outside {
     /// The computer `dukovo` runs on.
     pub(crate) fn here() -> Outside {
@@ -49,10 +66,11 @@ impl Outside {
             first_root: FIRST_ROOT,
             rustup: PathBuf::from("rustup"),
             rustup_home: of_home("RUSTUP_HOME", ".rustup").unwrap_or_default(),
-            cargo_home: of_home("CARGO_HOME", ".cargo"),
+            // As the program's own file, which is looked for in it.
+            cargo_home: of_home("CARGO_HOME", ".cargo").and_then(|home| real(home).ok()),
             // Without it `update` cannot say how this program came, and
             // says so.
-            program: std::env::current_exe().unwrap_or_default(),
+            program: program().unwrap_or_default(),
             version: env!("CARGO_PKG_VERSION"),
             room: super::store::room,
         }

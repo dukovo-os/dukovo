@@ -255,6 +255,11 @@ Every command takes these, before or after its words. *--* ends them.
 *CARGO_TARGET_DIR*
 	Cargo's target folder, where a run leaves what *permissions* reads.
 
+*CFLAGS*, *CXXFLAGS*, *RUSTFLAGS*
+	Left out of a build for Dukovo, since they are for the computer at
+	hand. *CFLAGS_x86_64_unknown_radix* gives flags to the C code in an
+	app.
+
 *XDG_DATA_HOME*, *XDG_CONFIG_HOME*
 	Move *dukovo*'s folders on Linux and Dukovo.
 

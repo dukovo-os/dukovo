@@ -187,9 +187,16 @@ impl Url {
             return None;
         }
         let text = String::from_utf8(decode(self.path())?).ok()?;
-        let drive = cfg!(windows) && text.as_bytes().get(2) == Some(&b':');
-        Some(PathBuf::from(if drive { &text[1..] } else { &text }))
+        Some(PathBuf::from(if cfg!(windows) { windows_path(&text) } else { &text }))
     }
+}
+
+/// The path on Windows that `text`, a file URL's path, stands for: `/C:/a`
+/// is `C:/a`, and `///server/share`, a folder other computers share, is
+/// `//server/share`. Windows takes `/` between folders too.
+fn windows_path(text: &str) -> &str {
+    let drive = text.as_bytes().get(2) == Some(&b':');
+    if drive || text.starts_with("///") { &text[1..] } else { text }
 }
 
 /// `text` with its `%XX` escapes decoded; `None` for a malformed one.
@@ -246,6 +253,20 @@ mod tests {
         {
             assert!(Url::parse(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_drive_and_a_shared_folder_of_windows_come_back_from_a_file_url() {
+        for (path, windows) in [
+            ("/C:/sdk/index", "C:/sdk/index"),
+            ("///server/share/sdk", "//server/share/sdk"),
+            ("/sdk", "/sdk"),
+        ] {
+            assert_eq!(windows_path(path), windows);
+        }
+        // The path keeps its slashes on the way through a URL.
+        let shared = Url::parse("file://///server/share/").unwrap();
+        assert_eq!(shared.resolve("index/").unwrap().path(), "///server/share/index/");
     }
 
     #[test]

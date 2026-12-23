@@ -41,10 +41,8 @@ mod work;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use app_build::cargo::{MAPS, NEXT};
-use app_build::identity::{self, Maps};
 use app_build::toolchain::compiler_name;
-use app_build::{Context, Error};
+use app_build::{Context, Error, cargo};
 
 use crate::cli::Wrong;
 use crate::home::Home;
@@ -71,10 +69,7 @@ fn main() -> ExitCode {
     }
     let line: Vec<String> =
         arguments.iter().skip(1).map(|word| word.to_string_lossy().into_owned()).collect();
-    if let Ok(maps) = std::env::var(MAPS)
-        && let Some(code) =
-            identity::run("dukovo", &line, &Maps::decode(&maps), std::env::var_os(NEXT))
-    {
+    if let Some(code) = cargo::run_rustc(&line) {
         return code;
     }
     match typed(&line) {
