@@ -9,11 +9,12 @@
 //! comes. Those from before the desktop started are not asked for.
 //!
 //! Every program of every account may send notifyd a notification, and
-//! every follower is sent them all. A desktop shows its own person's
-//! and the system's: those whose sender the kernel said acted for the
-//! person's account or for root's, which notifyd puts on each line. A
-//! line that does not say whose it is is not shown, so another person's
-//! program cannot put words on this person's screens.
+//! notifyd sends a follower its own account's and the system's (ADR
+//! 1210). Root's desktop follows as root and is sent them all, so windowd
+//! looks at each line itself: it shows those whose sender the kernel
+//! said acted for the person's account or for root's. A line that does
+//! not say whose it is is not shown, so another person's program cannot
+//! put words on this person's screens.
 //!
 //! The connection is made at once or not at all and is read without
 //! waiting, so a notifyd that is away or slow never holds the desktop
