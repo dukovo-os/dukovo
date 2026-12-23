@@ -1,0 +1,21 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+[package]
+name = "docd"
+description = "The file service of one person: copies, moves, the Trash, undo, and what goes on after a crash"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+file-job = { path = "../file-job" }
+file-work = { path = "../file-work" }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.140"
+sysapi = { path = "../sysapi" }
+
+[lints]
+workspace = true

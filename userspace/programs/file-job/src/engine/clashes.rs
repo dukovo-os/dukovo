@@ -137,6 +137,7 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         }
         let answer = self.wait_for_answer()?;
         self.pace.rested();
+        self.talk.say(Report::Going);
         let rows: HashMap<u32, Choice> = answer.rows.iter().copied().collect();
         let open = self.clashes.iter_mut().filter(|met| met.choice.is_none());
         for ((id, met), told) in open.enumerate().zip(met) {

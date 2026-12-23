@@ -1728,6 +1728,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "docd"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "file-job",
+ "file-work",
+ "serde",
+ "serde_json",
+ "sysapi",
+]
+
+[[package]]
 name = "document-features"
 version = "0.2.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"

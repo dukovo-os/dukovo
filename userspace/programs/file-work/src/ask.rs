@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+use crate::allow::Refused;
 use crate::plan::{Act, Item, Moment};
 use crate::said::{Answer as Choices, Clash, Ended, Entry, Group, Left, Limits, Progress, Why};
 
@@ -242,10 +243,9 @@ pub enum Refusal {
     /// It belongs to the system or is an installed app ([`crate::places`]):
     /// this is the first such item.
     Kept(String),
-    /// The administrator said no, or nobody answered.
-    NotAllowed,
-    /// The service that would do it does not answer.
-    NoService,
+    /// An administrator would have to allow it, and that did not come to
+    /// be.
+    NotAllowed(Refused),
 }
 
 /// How a work ended.

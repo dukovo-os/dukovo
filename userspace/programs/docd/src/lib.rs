@@ -1,0 +1,15 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! docd(8): the file service of one person (ADR 1220). Every program of
+//! theirs has it copy, move, delete and undo, so that there is one list of
+//! what runs, one history of what can be undone, and work that goes on when
+//! the window that asked for it closes.
+
+#![forbid(unsafe_code)]
+
+pub mod desk;
+pub mod history;
+pub mod jobs;
+pub mod records;
+pub mod service;
