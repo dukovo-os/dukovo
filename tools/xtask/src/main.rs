@@ -669,6 +669,7 @@ The boot tests are:
                 [--summary <file>] [--debug | --release] [<row>...]
        ./ob bench --dukui --timed [--summary <file>] [--debug | --release] [<row>...]
        ./ob bench --dukui --since <tag> [--summary <file>]
+       ./ob bench --dukui --keep <label> <log>...
        ./ob bench --affected <commit>
 
 Boots Radix in QEMU on 2 CPUs with selftest=bench, where user programs time
@@ -725,7 +726,9 @@ and take minutes.
                       1920 by 1080 and at 3840 by 2160 at scale 2
                       (out/bench/dukui-timed.md), with no gate. --since <tag>
                       measures nothing and says how each budget moved since
-                      that release, and why
+                      that release, and why, and how the lab's numbers did.
+                      --keep <label> takes those from the logs of the lab's
+                      runs on a machine, into docs/dukui/speed/<label>.json
   --from <file>       Measure nothing: report a real machine's numbers, from
                       the dukovo-bench.txt of the disk check's run.sh
   --affected <commit> Measure nothing: print bench=true if the changes since

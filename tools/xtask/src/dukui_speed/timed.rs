@@ -113,7 +113,10 @@ fn report(said: &[(&str, Said)]) -> String {
             .iter()
             .map(|(_, said)| {
                 let same = |number: &&Number| number.row == row && number.name == name;
-                said.numbers.iter().find(same).map_or_else(|| "-".into(), amount)
+                said.numbers
+                    .iter()
+                    .find(same)
+                    .map_or_else(|| "-".into(), |number| amount(number.value, number.unit))
             })
             .collect();
         let _ = writeln!(out, "| {row} | {name} | {} |", cells.join(" | "));
@@ -131,9 +134,8 @@ fn report(said: &[(&str, Said)]) -> String {
 }
 
 /// A time in ms with two decimals, and a count as it is, with its unit.
-fn amount(number: &Number) -> String {
-    let value = number.value;
-    match number.unit {
+pub(super) fn amount(value: u64, unit: Unit) -> String {
+    match unit {
         Unit::Nanoseconds => {
             let hundredths = value.saturating_add(5_000) / 10_000;
             format!("{}.{:02} ms", hundredths / 100, hundredths % 100)

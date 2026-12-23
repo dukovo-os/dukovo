@@ -6,16 +6,22 @@
 
 use std::fmt;
 
+use serde::{Deserialize, Serialize};
+
 /// What a number counts.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub enum Unit {
     /// Nanoseconds, which are instructions where the clock counts them.
+    #[serde(rename = "ns")]
     Nanoseconds,
     /// Memory, in KiB.
+    #[serde(rename = "KiB")]
     Kib,
     /// Bytes.
+    #[serde(rename = "bytes")]
     Bytes,
     /// How often something happened.
+    #[serde(rename = "times")]
     Times,
 }
 

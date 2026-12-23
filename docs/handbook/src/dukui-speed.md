@@ -21,7 +21,11 @@ change that costs more than the budget in the tree
 `./ob bench --dukui --timed` measures the rows by the clock instead, under
 KVM on 4 CPUs at two screen sizes, and gates nothing. `./ob bench --dukui
 --since TAG` says how each budget moved since that release, with the
-reasons given for raising them, and boots nothing.
+reasons given for raising them, and boots nothing. It also says how the
+lab's times moved, from the files of
+[`docs/dukui/speed`](https://github.com/dukovo-os/dukovo/blob/main/docs/dukui/speed/README.md):
+for a release, `./ob bench --dukui --keep office-desktop LOG...` writes one
+from the logs of the lab's runs on that class of machine.
 
 Counting needs QEMU and no KVM: the counts are of instructions, the same on any
 machine with the same QEMU. A counted run writes the report to `out/bench/dukui.md`

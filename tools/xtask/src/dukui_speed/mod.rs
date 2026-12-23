@@ -15,9 +15,11 @@
 //!
 //! `--timed` measures the rows by the clock under KVM instead ([`timed`]),
 //! and `--since` boots nothing: it says how the budgets moved since a
-//! release ([`since`]).
+//! release ([`since`]), and how the numbers did that `--keep` took from the
+//! lab's logs ([`kept`]).
 
 mod budgets;
+mod kept;
 pub(crate) mod kit;
 mod said;
 mod since;
@@ -75,6 +77,9 @@ struct Asked {
     timed: bool,
     /// Say how the budgets moved since this release instead.
     since: Option<String>,
+    /// Keep the numbers of the lab's logs, which `rows` then names, as those
+    /// of the machine with this label instead.
+    keep: Option<String>,
     /// A file the report goes to as well.
     summary: Option<String>,
     /// The rows to measure; every row for none.
@@ -92,6 +97,7 @@ impl Asked {
             frames: args.flag("--frames"),
             timed: args.flag("--timed"),
             since: args.value("--since")?,
+            keep: args.value("--keep")?,
             summary: args.value("--summary")?,
             rows: std::iter::from_fn(|| args.positional()).collect(),
         };
@@ -119,6 +125,14 @@ impl Asked {
         if asked.since.is_some() && (counting || asked.timed || !asked.rows.is_empty()) {
             crate::bail!("--since compares the budgets files, and measures nothing");
         }
+        if asked.keep.is_some() {
+            if counting || asked.timed || asked.since.is_some() || asked.summary.is_some() {
+                crate::bail!("--keep only writes down what logs of the lab say");
+            }
+            if asked.rows.is_empty() {
+                crate::bail!("--keep takes the lab's logs after the machine's label");
+            }
+        }
         Ok(asked)
     }
 }
@@ -134,8 +148,8 @@ fn runs(value: Option<String>) -> Result<Option<u32>> {
 
 /// `ob bench --dukui`: counts the rows, reports them against their budgets,
 /// and holds them to these with `--gate` or writes them anew with
-/// `--bless`. With `--timed` or `--since` it does what [`timed`] or
-/// [`since`] says.
+/// `--bless`. With `--timed`, `--since` or `--keep` it does what [`timed`],
+/// [`since`] or [`kept`] says.
 ///
 /// # Errors
 ///
@@ -146,6 +160,9 @@ pub fn command(ctx: &Ctx, args: &mut Args) -> Result<()> {
     let asked = Asked::read(args)?;
     if let Some(tag) = &asked.since {
         return since::command(ctx, tag, asked.summary.as_deref());
+    }
+    if let Some(label) = &asked.keep {
+        return kept::command(ctx, label, &asked.rows);
     }
     if asked.timed {
         return timed::command(ctx, profile, &asked.rows, asked.summary.as_deref());
@@ -417,11 +434,16 @@ mod tests {
             "--since v1 --bless",
             "--since v1 --timed",
             "--since v1 typing",
+            "--keep office-desktop",
+            "--keep office-desktop --timed serial.log",
+            "--keep office-desktop --since v1 serial.log",
         ] {
             assert!(asked(words).is_err(), "{words}");
         }
         assert!(asked("--timed typing --summary out.md").unwrap().timed);
         assert_eq!(asked("--since v1").unwrap().since.as_deref(), Some("v1"));
+        let keep = asked("--keep office-desktop a.log b.log").unwrap();
+        assert_eq!((keep.keep.as_deref(), keep.rows.len()), (Some("office-desktop"), 2));
     }
 
     #[test]

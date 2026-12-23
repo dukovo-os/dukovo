@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! `ob bench --dukui --since TAG`: how each budget moved since the release
-//! `TAG`, and the reasons given for raising them. It reads the budgets file
-//! as git has it at the tag and in each commit since, and as the tree has
-//! it, and boots nothing.
+//! `TAG`, with the reasons given for raising them, and how the lab's numbers
+//! did ([`kept`]). It reads the budgets file as git has it at the tag and in
+//! each commit since, and as the tree has it, and boots nothing.
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -12,7 +12,7 @@ use std::process::Command;
 
 use super::budgets::{Budgets, PATH};
 use super::said::Unit;
-use super::verdict;
+use super::{kept, verdict};
 use crate::{Context, Ctx, Result, process};
 
 /// Prints what moved since `tag`, which also goes to `summary`.
@@ -20,7 +20,7 @@ use crate::{Context, Ctx, Result, process};
 /// # Errors
 ///
 /// If git does not know `tag`, it or the tree has no budgets file, or a
-/// version of the file cannot be read.
+/// version of a file cannot be read.
 pub fn command(ctx: &Ctx, tag: &str, summary: Option<&str>) -> Result<()> {
     let git = |args: &[&str]| -> Result<String> {
         let mut git = Command::new("git");
@@ -40,7 +40,12 @@ pub fn command(ctx: &Ctx, tag: &str, summary: Option<&str>) -> Result<()> {
     let path = ctx.root.join(PATH);
     let text = std::fs::read_to_string(&path).context(|| format!("reading {}", path.display()))?;
     later.push(Budgets::parse(&text).map_err(crate::Error::new)?);
-    let report = report(tag, &then, &later);
+    let mut report = report(tag, &then, &later);
+    let folder = format!("{}/", kept::FOLDER);
+    let listed = git(&["ls-tree", "--name-only", tag, &folder])?;
+    let names = listed.lines().filter_map(|path| path.strip_prefix(&folder).map(String::from));
+    let before = kept::files(names, |name| git(&["show", &format!("{tag}:{folder}{name}")]))?;
+    report.push_str(&kept::moved(tag, &before, &kept::in_tree(ctx)?));
     if let Some(summary) = summary {
         crate::bench::append(summary, &report)?;
     }
