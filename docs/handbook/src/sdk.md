@@ -14,12 +14,18 @@ you write about an app.
 
 ## Getting it
 
-`dukovo` is one program with no dependencies of its own, to download
-from the releases of `dukovo-os/sdk` on GitHub. Inside Windows' own
+`dukovo` is one program with no dependencies of its own. It comes with
+each release of the SDK, as a file to download from the releases of
+`dukovo-os/sdk` on GitHub. Until the first of them is there, make it and
+the SDK's packages from the source tree
+([Making the SDK](building.md#making-the-sdk)). Inside Windows' own
 Linux, use the Linux one. It uses the Rust that rustup installs, so
 install rustup first. `dukovo doctor` lists what else a computer needs,
 such as QEMU 9 or later to run apps and Clang 20 or later for C code
 inside an app, with what to type on your system.
+
+Dukovo has no Rust compiler of its own yet. On a Dukovo, install rustup
+and the Linux `dukovo` in a devbox (devbox(1)), and build and test there.
 
 ## What it fetches
 

@@ -111,8 +111,8 @@ The stable channel has the SDKs of Dukovo's releases. *dukovo sdk use
 beta* follows the betas of the releases to come as well, and moves the app
 at hand, or the number a new project takes, to the newest.
 
-*dukovo* never looks for a newer SDK by itself: *dukovo sdk list* and
-*dukovo doctor* do, and *dukovo sdk install* brings one.
+*dukovo* never looks for a newer SDK by itself: *dukovo sdk list* shows
+those there are, and *dukovo sdk install* brings one.
 
 # COMMANDS
 
