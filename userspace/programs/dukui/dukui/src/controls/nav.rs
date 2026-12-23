@@ -670,15 +670,15 @@ impl AnyWidget for RowWidget {
         let direction = cx.direction();
         let dim = if self.shown.available { 1.0 } else { 0.6 };
         painter.opacity(dim, |painter| {
+            let state = LookState {
+                hovered: self.touch.hovered && self.shown.available,
+                selected: self.kind.meta.selected && !self.is_header(),
+                ..LookState::default()
+            };
             if !self.is_header() {
-                let state = LookState {
-                    hovered: self.touch.hovered && self.shown.available,
-                    selected: self.kind.meta.selected,
-                    ..LookState::default()
-                };
                 cx.item(painter, state, bounds);
             }
-            let ink = cx.color(Token::Text);
+            let ink = cx.item_ink(state);
             if self.kind.meta.opens {
                 paint_chevron(painter, bounds, direction, self.expansion_closed(), ink);
             }

@@ -25,7 +25,7 @@ use dukui_render::stroke::StrokeStyle;
 use dukui_text::{Laid, Options, TextAlign, TextStyle, Truncate};
 use dukui_tokens::Token;
 
-use super::look::text_options;
+use super::look::{text_options, underline};
 use crate::Text;
 use crate::access::{self, Role, TextRun};
 use crate::element::{Element, ElementKind, IntoElement, Kind, MadeAt};
@@ -45,6 +45,9 @@ pub enum Mark {
     Emphasis,
     /// On the find ground: the letters that matched a search.
     Highlight,
+    /// With a line under it: the letters that matched a search, in a row
+    /// that has a ground of its own when it is chosen.
+    Underline,
     /// With a line through it: what was taken out.
     Struck,
     /// As code: on a sunken ground.
@@ -307,8 +310,12 @@ impl AnyWidget for WordsWidget {
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
         let Some(laid) = &self.laid else { return };
         let origin = cx.bounds().origin;
+        let ink = cx.ink(self.kind.tone.token());
         paint_marks(cx, painter, laid, origin, &self.kind.marks);
-        laid.paint(painter, origin, cx.color(self.kind.tone.token()), Antialias::Gray);
+        for (range, _) in self.kind.marks.iter().filter(|(_, mark)| *mark == Mark::Underline) {
+            underline(painter, laid, origin, range.clone(), ink);
+        }
+        laid.paint(painter, origin, ink, Antialias::Gray);
     }
 
     fn event(&mut self, _cx: &mut EventCx<'_>, _event: &Event) -> Handled {
@@ -350,9 +357,9 @@ fn paint_marks(
                         Point::new(rect.left(), middle),
                         Point::new(rect.right(), middle),
                     );
-                    painter.stroke(&line, cx.color(Token::Text), &StrokeStyle::new(1.0));
+                    painter.stroke(&line, cx.ink(Token::Text), &StrokeStyle::new(1.0));
                 }
-                Mark::Strong | Mark::Emphasis => {}
+                Mark::Strong | Mark::Emphasis | Mark::Underline => {}
             }
         }
     }

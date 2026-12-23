@@ -319,6 +319,8 @@ pub(crate) struct Inherited<'a> {
     pub(crate) tokens: &'a Resolved,
     pub(crate) direction: Direction,
     pub(crate) control_size: ControlSize,
+    /// Whether what is drawn lies on the ground of a selected item.
+    pub(crate) on_selected: bool,
 }
 
 impl<'a> Inherited<'a> {
@@ -329,6 +331,7 @@ impl<'a> Inherited<'a> {
             tokens: env.tokens(),
             direction: env.direction,
             control_size: ControlSize::Regular,
+            on_selected: false,
         }
     }
 
