@@ -8,7 +8,7 @@
 
 use wayland_backend::protocol::{AllowNull, ArgumentType, Interface, MessageDesc};
 
-use crate::XDG_TOPLEVEL;
+use crate::{WL_SURFACE, XDG_TOPLEVEL};
 
 /// How many bytes an update's file has at the most: a whole update of
 /// version 1, or one piece of version 2's.
@@ -27,7 +27,7 @@ pub const ARGUMENT_MOST: usize = 1024;
 /// their accessible objects.
 pub static MANAGER: Interface = Interface {
     name: "dukovo_accessibility_manager_v1",
-    version: 2,
+    version: 3,
     requests: &[
         MessageDesc {
             name: "destroy",
@@ -45,6 +45,14 @@ pub static MANAGER: Interface = Interface {
             child_interface: Some(&ACCESSIBLE),
             arg_interfaces: &[&XDG_TOPLEVEL],
         },
+        MessageDesc {
+            name: "get_shell_accessible",
+            signature: &[ArgumentType::NewId, ArgumentType::Object(AllowNull::No)],
+            since: 3,
+            is_destructor: false,
+            child_interface: Some(&ACCESSIBLE),
+            arg_interfaces: &[&WL_SURFACE],
+        },
     ],
     events: &[],
     c_ptr: None,
@@ -54,7 +62,7 @@ pub static MANAGER: Interface = Interface {
 /// it.
 pub static ACCESSIBLE: Interface = Interface {
     name: "dukovo_accessible_v1",
-    version: 2,
+    version: 3,
     requests: &[
         MessageDesc {
             name: "destroy",
@@ -135,8 +143,15 @@ pub mod manager {
     pub const DESTROY: u16 = 0;
     /// The request `get_accessible`: the new object, then the toplevel.
     pub const GET_ACCESSIBLE: u16 = 1;
+    /// The request `get_shell_accessible`, of version 3: the new object,
+    /// then the surface.
+    pub const GET_SHELL_ACCESSIBLE: u16 = 2;
+    /// The version that has `get_shell_accessible`.
+    pub const SHELL_SINCE: u32 = 3;
     /// The error `already`.
     pub const ALREADY: u32 = 0;
+    /// The error `role`.
+    pub const ROLE: u32 = 1;
 }
 
 /// The numbers of an accessible object's requests, events and errors.
@@ -276,7 +291,10 @@ mod tests {
             ("action.run", Action::Run as u32),
         ];
         let written: Vec<Read> = vec![
-            xml::written(&MANAGER, &[("error.already", manager::ALREADY)]),
+            xml::written(
+                &MANAGER,
+                &[("error.already", manager::ALREADY), ("error.role", manager::ROLE)],
+            ),
             xml::written(&ACCESSIBLE, &entries),
         ];
         assert_eq!(written, xml::read(XML));
@@ -286,6 +304,8 @@ mod tests {
     fn the_numbers_are_the_messages_places() {
         assert_eq!(MANAGER.requests[usize::from(manager::DESTROY)].name, "destroy");
         assert_eq!(MANAGER.requests[usize::from(manager::GET_ACCESSIBLE)].name, "get_accessible");
+        let shell = &MANAGER.requests[usize::from(manager::GET_SHELL_ACCESSIBLE)];
+        assert_eq!((shell.name, shell.since), ("get_shell_accessible", manager::SHELL_SINCE));
         assert_eq!(ACCESSIBLE.requests[usize::from(accessible::DESTROY)].name, "destroy");
         assert_eq!(ACCESSIBLE.requests[usize::from(accessible::SPOT)].name, "spot");
         assert_eq!(ACCESSIBLE.requests[usize::from(accessible::UPDATE)].name, "update");

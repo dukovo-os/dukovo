@@ -49,7 +49,10 @@ one of those is closed.
 - **The same feature has `desktop` start the window server that is
   running.** A test windowd that runs from a disk the test carries
   starts itself as the desktop's window server, with the sockets it was
-  given, and not the windowd of the image.
+  given, and not the windowd of the image. With `WINDOWD_TEST_DESKTOPD`
+  in its environment it has desktopd too (ADR 1201), as only a screen
+  session's window server has otherwise: no signal reaches a program of
+  a screen session, so a test ends desktopd at a console.
 - **Only the person's own programs are offered it.** A program in a
   bundle's sandbox is offered what any app is, and no way to press keys
   for the person.

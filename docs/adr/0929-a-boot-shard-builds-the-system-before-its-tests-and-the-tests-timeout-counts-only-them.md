@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 0929. A boot shard builds the system before its tests, and the tests' timeout counts only them
 
-- Status: Accepted; amends [0928](0928-a-pull-request-s-jobs-start-from-main-s-build-of-the-system-and-cargo-builds-only-what-changed-since.md)
+- Status: Accepted; amends [0928](0928-a-pull-request-s-jobs-start-from-main-s-build-of-the-system-and-cargo-builds-only-what-changed-since.md); twenty-four shards since [0938](0938-the-boot-tests-run-on-twenty-four-shards-and-each-machine-keeps-memory-beside-the-boot-archive.md)
 - Date: 2026-12-06
 
 ## Context

@@ -24,7 +24,8 @@ use alloc::borrow::Cow;
 #[cfg(feature = "schema")]
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 
-use super::{DESCRIPTION_MAX, check_description, hides_characters, is_kebab};
+use super::{DESCRIPTION_MAX, check_description, is_kebab};
+use crate::unseen::hides_characters;
 
 /// The patterns a schema may hold, each the text of one of the commands
 /// folder's types (dukui-commands(5), VALUES). A client's validator runs

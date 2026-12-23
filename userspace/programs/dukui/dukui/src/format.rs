@@ -29,7 +29,7 @@ pub use list::list;
 pub(crate) use locale::{locale_of, written_in};
 pub use name::{NameStyle, PersonName, person_name};
 pub(crate) use number::render as render_number;
-pub use number::{bytes, number, percent};
+pub use number::{bytes, decimal_point, number, percent};
 pub use relative::relative;
 
 const SECONDS_IN_MINUTE: u64 = 60;

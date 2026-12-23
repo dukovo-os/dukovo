@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! The descriptors the desktop's programs hand one another as they start:
-//! the keeper each window server, and a window server the screen reader
-//! and the service that answers AI clients.
+//! the keeper each window server, and a window server the screen reader,
+//! desktopd and the service that answers AI clients.
 
 use std::io;
 use std::os::fd::{OwnedFd, RawFd};

@@ -126,7 +126,7 @@ The answers are kept for the bundle's ID, which the runner of the
 program's sandbox vouched for and which no program chooses, in the
 person's settings (*windowd.json*(5), *GLOBAL SHORTCUTS*). The person
 changes or removes one by editing that file, which the desktop reads
-again when it is sent SIGUSR1.
+again when it changes.
 
 # WHEN A KEY FIRES
 

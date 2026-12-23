@@ -29,6 +29,8 @@ use std::hash::Hash;
 use std::rc::Rc;
 use std::time::Duration;
 
+use dukui_platform::shell::ShellEvent;
+
 use crate::command::AnyCommand;
 use crate::ids::ModelId;
 use crate::key::{ElementKey, ModelKey};
@@ -88,6 +90,8 @@ pub(crate) enum What {
     At(DateTime),
     /// What changes of the system.
     System,
+    /// What the window server tells the desktop.
+    Shell,
     /// The window's frames.
     Frames,
     /// A stream, by its key.
@@ -377,6 +381,21 @@ pub fn events<C: Commands>(make: impl Fn(SystemEvent) -> C + 'static) -> Subscri
     })
 }
 
+/// Sends `make(event)` for each thing the window server tells the desktop,
+/// in order. It is `shell::events`, for desktopd(8).
+///
+/// The first screens, the session and the windows are told once, as the app
+/// starts, and only the changes after: a model of the app follows them for
+/// the panels that open later. A key of the desktop's own begins a chain of
+/// the person's, and all else one of the app's.
+#[cfg(any(test, feature = "shell"))]
+pub fn shell_events<C: Commands>(make: impl Fn(ShellEvent) -> C + 'static) -> Subscription<C> {
+    Subscription::new(What::Shell, move |delivery| match delivery {
+        Delivery::Shell(event) => Some(make(event)),
+        _ => None,
+    })
+}
+
 /// Sends `make(change)` when `file`, a file or a folder, changes, is
 /// renamed or is removed, by any program, the app itself among them. What
 /// comes in a burst, such as the parts of one save, comes as one change, a
@@ -439,6 +458,8 @@ pub(crate) enum Delivery {
     Time(DateTime),
     /// The system changed.
     System(SystemEvent),
+    /// The window server told the desktop something.
+    Shell(ShellEvent),
     /// The window builds a frame.
     Frame(Frame),
     /// A stream's item, a service's event or a file's change.
@@ -499,6 +520,7 @@ impl fmt::Display for SubscriptionIdentity {
             What::Every(interval) => write!(f, "every {interval:?}")?,
             What::At(at) => write!(f, "at {at:?}")?,
             What::System => f.write_str("system::events")?,
+            What::Shell => f.write_str("shell::events")?,
             What::Frames => f.write_str("frames")?,
             What::Stream => f.write_str("stream")?,
             What::Service(_) => f.write_str("service")?,

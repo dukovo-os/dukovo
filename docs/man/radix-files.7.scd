@@ -180,7 +180,9 @@ A file can have more than one name, its *hard links*, which *link* in
 directory. Removing a name leaves the file to its others; the file goes
 when its last name and its last capability have. *stat* gives how many
 names it has, *links*: on Btrfs at most 65,535, and one more fails with
-*too_many_names* (EMLINK). A directory says 1, as Linux's Btrfs does.
+*too_many_names* (EMLINK). A directory says 1, as Linux's Btrfs does. A
+file that a view shows for reading alone gets no other name in it: *link*
+fails with *cross_mount* (EXDEV), as between two filesystems.
 
 *make_node* makes a *named pipe*, a *device node* or a *socket's name*.
 Opening one opens what it stands for, on a read-only mount too:

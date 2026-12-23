@@ -58,7 +58,7 @@ use window_protocols::test_input::{
     Axis, PART_MOST, TEST_INPUT, TEXT_INPUT_SINCE, TEXT_MOST, event, request,
 };
 
-use crate::access::Accessible;
+use crate::access::{Accessible, Described};
 use crate::clients::{Kind, Peer};
 use crate::shell::{Shell, app_of};
 use crate::text_input::{Field, TextInput};
@@ -501,7 +501,8 @@ pub fn offer(display: &DisplayHandle) -> GlobalId {
 
 /// Tells the tests what the windows are like now.
 pub fn settle(shell: &mut Shell) {
-    let active = shell.active().cloned();
+    // While a panel of desktopd's has the keyboard no window does.
+    let active = shell.active().filter(|_| shell.panel_with_keys().is_none()).cloned();
     let Shell { test_input, windows, text_input, .. } = shell;
     test_input.settle(windows, active.as_ref(), text_input);
 }
@@ -512,7 +513,7 @@ fn want_trees(shell: &mut Shell) {
     let Shell { test_input, windows, reader, .. } = shell;
     let bound = test_input.bound();
     for framed in windows.by_use() {
-        let listens = reader.listens_to(&framed.window);
+        let listens = reader.listens_to(&Described::Window(framed.window.clone()));
         let mut accessible = Accessible::of(&framed.window);
         accessible.tests = bound && !windows.private(&framed.window);
         accessible.want(&test_input.display, listens);

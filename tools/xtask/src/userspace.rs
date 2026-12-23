@@ -151,6 +151,7 @@ pub const STD_ARCHIVE: &[(&str, &str)] = &[
     ("system/commands/actionsd", "actionsd"),
     ("system/commands/consoled", "consoled"),
     ("system/commands/desktop-reader", "desktop-reader"),
+    ("system/commands/desktopd", "desktopd"),
     ("system/commands/dukovo-install", "dukovo-install"),
     ("system/commands/inputd", "inputd"),
     ("system/commands/linuxd", "linuxd"),
@@ -404,6 +405,17 @@ pub const STD_LINKS: &[(&str, &str)] = &[
 /// the boot archive they go, for the `shell` POSIX test.
 pub const SHELL_CASES: &str = "userspace/programs/nukesh/tests/cases";
 pub const SHELL_CASES_DIR: &str = "system/tests/shell";
+
+/// The system's own launchers (launchers(5), ADR 1203) with their icons,
+/// and where in the boot archive they go: where the desktop reads the apps
+/// that are no bundle's. Both editions have the desktop and these.
+pub const LAUNCHERS: &str = "userspace/launchers";
+pub const LAUNCHERS_DIR: &str = "system/resources/launchers";
+
+/// The desktop's own pictures, SVG drawings, and where in the boot archive
+/// they go: where desktopd looks for a wallpaper named in desktop.json(5).
+pub const WALLPAPERS: &str = "userspace/wallpapers";
+pub const WALLPAPERS_DIR: &str = "system/resources/wallpapers";
 
 /// The system's own default settings (ADR 0090), and where in the boot
 /// archive they go: among the ports' defaults, which Spark copies into
@@ -715,12 +727,13 @@ pub const STD_MANIFEST: &str = "userspace/programs/Cargo.toml";
 /// comma-separated list, as Cargo's `--features` takes), so that code no
 /// release image holds is checked all the same. windowd's test input
 /// exists only in test images (ADR 1039), DukUI's `testing` module only in
-/// apps' tests, its widget API only in system apps (ADR 1091) and commands
-/// by their IDs only in what sends them (ADR 1023), and dukui-text's test
-/// fonts only in DukUI's. DukUI's run together: the custom widget's test
-/// needs two, and every other test runs with them all.
+/// apps' tests, its widget API only in system apps (ADR 1091), commands
+/// by their IDs only in what sends them (ADR 1023) and the desktop's panels
+/// only in desktopd (ADR 1202), and dukui-text's test fonts only in
+/// DukUI's. DukUI's run together: the custom widget's test needs two, and
+/// every other test runs with them all.
 pub const TEST_FEATURES: &[(&str, &str)] = &[
-    ("dukui", "testing,unstable-widget-api,unstable-dynamic"),
+    ("dukui", "testing,unstable-widget-api,unstable-dynamic,shell"),
     ("dukui-text", "testing"),
     ("windowd", "test-input"),
 ];
@@ -738,6 +751,7 @@ pub const HOST_TESTED: &[&str] = &[
     "consent",
     "consoled",
     "desktop-reader",
+    "desktopd",
     "disk",
     "display",
     "display-pattern",
@@ -761,6 +775,7 @@ pub const HOST_TESTED: &[&str] = &[
     "inputd",
     "kerberos",
     "keymap",
+    "launchers",
     "linuxd",
     "manifest",
     "mcp",
@@ -777,6 +792,7 @@ pub const HOST_TESTED: &[&str] = &[
     "screen-loan",
     "session-screens",
     "sessiond",
+    "settings-file",
     "slots",
     "smb",
     "smbd",
@@ -986,6 +1002,8 @@ pub fn build_for(ctx: &Ctx, profile: Profile, lab: bool) -> Result<Programs> {
     let mut files = build_posix(ctx, &ports.toolchain)?;
     install_tree(ctx, DEFAULTS, DEFAULTS_DIR, &[], &mut files)?;
     install_tree(ctx, FEATURES, FEATURES_DIR, &[], &mut files)?;
+    install_tree(ctx, LAUNCHERS, LAUNCHERS_DIR, &[], &mut files)?;
+    install_tree(ctx, WALLPAPERS, WALLPAPERS_DIR, &[], &mut files)?;
     install_tree(ctx, TROUBLESHOOT, TROUBLESHOOT_DIR, &[], &mut files)?;
     install_tree(ctx, TUNE, TUNE_DIR, &[], &mut files)?;
     install_tree(ctx, DEVBOX, DEVBOX_DIR, &[], &mut files)?;
@@ -1706,6 +1724,7 @@ fn is_executable(path: &Path) -> Result<bool> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
     use std::fs::Permissions;
     use std::os::unix::fs::PermissionsExt;
 
@@ -1974,6 +1993,51 @@ mod tests {
                  which no port patches"
             );
         }
+    }
+
+    /// The names of the packages each program of this workspace needs, by
+    /// the program's name, as the lock file `text` has them. A package that
+    /// comes from elsewhere has a `source`, and one the ports patch has the
+    /// version of the crate it stands for.
+    fn needs_of_the_programs(text: &str) -> BTreeMap<String, BTreeSet<String>> {
+        let lock: toml::Value = toml::from_str(text).unwrap();
+        let ours = env!("CARGO_PKG_VERSION");
+        let packages = lock["package"].as_array().unwrap().iter();
+        packages
+            .filter(|package| {
+                package.get("source").is_none() && package["version"].as_str() == Some(ours)
+            })
+            .map(|package| {
+                let needs = package.get("dependencies").and_then(toml::Value::as_array);
+                // `name`, or `name version` where there are several.
+                let name = |need: &toml::Value| {
+                    need.as_str().unwrap().split(' ').next().unwrap().to_string()
+                };
+                let needs = needs.into_iter().flatten().map(name).collect();
+                (package["name"].as_str().unwrap().to_string(), needs)
+            })
+            .collect()
+    }
+
+    /// The programs have a lock file for Radix and one for the host's tests
+    /// ([`HOST_LOCK`]). A dependency added while testing on the host is
+    /// written to the second alone, and the image's build, which is
+    /// `--locked`, stops at the first.
+    #[test]
+    fn both_lock_files_have_the_same_needs_of_each_program() {
+        let radix = needs_of_the_programs(include_str!("../../../userspace/programs/Cargo.lock"));
+        let host =
+            needs_of_the_programs(include_str!("../../../userspace/programs/host/Cargo.lock"));
+        assert!(radix.len() > 100, "{} programs are too few", radix.len());
+        for (program, needs) in &host {
+            assert_eq!(
+                radix.get(program),
+                Some(needs),
+                "userspace/programs/Cargo.lock (left) has other needs of {program} than \
+                 userspace/programs/host/Cargo.lock"
+            );
+        }
+        assert_eq!(radix.len(), host.len());
     }
 
     #[test]

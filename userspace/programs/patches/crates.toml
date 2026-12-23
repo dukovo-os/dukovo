@@ -32,7 +32,8 @@ license = "Apache-2.0 OR MIT"
 # so that a client may seal its buffers against other writers and draw
 # straight into them (ADR 1079), refusing every write into a pool. It is
 # here and not among the ports' crates, as the host's tests of windowd
-# need the read-only pools too, and Cargo takes one patch of a crate.
+# need the read-only pools too, and Cargo takes one patch of a crate. The
+# pointer's first motion after a menu closed is not lost.
 [[crate]]
 name = "smithay"
 version = "0.7.0"
@@ -47,6 +48,15 @@ license = "MIT"
 name = "usvg"
 version = "0.50.0"
 sha256 = "bdb896f04730b97805bbc3191fc57e4bf03face0f14577dd42e783c4d8c98802"
+license = "Apache-2.0 OR MIT"
+
+# The SVG renderer, which draws what usvg read. The patch has a blur by a
+# large radius go over a picture row by row, which draws a picture as large
+# as a screen several times as fast and each pixel the same.
+[[crate]]
+name = "resvg"
+version = "0.50.0"
+sha256 = "77bb4b284cf8a5c8ae721594af53387fb755d2196fddb32b2acfb4fa9251fa0c"
 license = "Apache-2.0 OR MIT"
 
 # The CSS reader of usvg. The patch has it read a style sheet in time that

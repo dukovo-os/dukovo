@@ -34,6 +34,9 @@ kerberos = { path = "../kerberos" }
 input = { path = "../input" }
 # keymap(1)'s layouts and their setting (ADR 0149).
 keymap = { path = "../keymap" }
+# bundled(8)'s lists of the apps the desktop's menus show (launchers(5),
+# ADR 1203).
+launchers = { path = "../launchers" }
 libc = "0.2.191"
 # resolved(8)'s DNS messages (ADR 0193), and timed(8)'s NTP and Network
 # Time Security (ADR 0194).

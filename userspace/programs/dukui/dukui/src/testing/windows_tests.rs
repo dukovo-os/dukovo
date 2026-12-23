@@ -245,7 +245,10 @@ impl Component for Book {
             Page::Progress => self.progress = Some(0.25),
             Page::AskClose if self.closes => cx.close_window(),
             Page::AskClose => self.closes = true,
-            Page::Shut => cx.close_window(),
+            Page::Shut => {
+                cx.announce(Text::verbatim("The book is shut"));
+                cx.close_window();
+            }
             Page::Ask => self.asks = true,
             Page::Album(_) => {}
         }
@@ -353,6 +356,17 @@ fn a_view_that_reads_whether_a_window_is_open_is_built_again() {
     app.click(Role::Button, "Shut");
     let _ = app.window(0);
     app.expect(Role::Label, "Book 1 is closed");
+}
+
+#[test]
+fn what_a_window_announces_as_it_closes_is_said_in_one_that_is_there() {
+    let mut app = shelf();
+    app.click(Role::Button, "Open One");
+    let _ = app.window(1);
+    app.click(Role::Button, "Shut");
+    let _ = app.window(0);
+    let said: Vec<String> = app.announcements().into_iter().map(|said| said.text).collect();
+    assert_eq!(said, ["The book is shut"]);
 }
 
 #[test]

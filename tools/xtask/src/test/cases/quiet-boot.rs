@@ -21,7 +21,7 @@ pub const CASE: Case = Case {
     media: Media::Usb,
     cmdline: "lockdep quiet -- --posix /system/commands/sleep 600",
     cpus: 2,
-    memory: "512M",
+    memory: "1G",
     reboot: false,
     image: TestImage::Plain,
     cpu_model: None,

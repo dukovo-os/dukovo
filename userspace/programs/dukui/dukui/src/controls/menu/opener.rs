@@ -35,7 +35,7 @@ use crate::access_keys::{self, AccessKey};
 use crate::command::{AnyCommand, Commands, Uses, label_message};
 use crate::controls::form::label_of;
 use crate::controls::look::{
-    Face, LookState, Shown, Touch, button_face, control_height, from_start, same_act,
+    Face, LookState, Shown, Touch, button_face, control_height, from_start, same_act, underline,
 };
 use crate::element::{Act, Element, ElementKind, IntoElement, Kind, MadeAt};
 use crate::i18n::Translations;
@@ -225,13 +225,7 @@ impl AnyWidget for TitleWidget {
             && let Some(Some(AccessKey { underline: Some(range), .. })) =
                 self.kind.marks.keys.borrow().get(self.kind.index)
         {
-            for rect in laid.range_rects(range.clone()) {
-                let line = Rect::new(
-                    Point::new(x + rect.left(), top + rect.bottom() - 1.0),
-                    Size::new(rect.width(), 1.0),
-                );
-                painter.fill(&line, cx.color(Token::Text));
-            }
+            underline(painter, laid, Point::new(x, top), range.clone(), cx.color(Token::Text));
         }
     }
 
@@ -547,6 +541,12 @@ impl MenuArg {
         }
     }
 
+    /// Whether the view built it with no entries, so that nothing of it
+    /// opens and a press that asks for it is the parent's.
+    fn is_empty(&self) -> bool {
+        matches!(&self.0, MenuInner::Items(items) if items.is_empty())
+    }
+
     /// The menu with Show Details after its entries.
     fn with_details(&self) -> MenuArg {
         let details = [Spec::Separator, Spec::Details { path: None }];
@@ -803,7 +803,7 @@ impl AnyWidget for ButtonWidget {
         let open = self.shell.is_open();
         let face = |touch: Touch| if open { Face::Pressed } else { touch.face() };
         let edge = Self::arrow_width();
-        let ink = cx.color(if self.shown.available { Token::Text } else { Token::Muted });
+        let mut ink = cx.color(if self.shown.available { Token::Text } else { Token::Muted });
         let arrow_left = from_start(bounds, direction, bounds.width() - edge, edge);
         if self.kind.split.is_some() {
             let main_left = from_start(bounds, direction, 0.0, bounds.width() - edge);
@@ -819,6 +819,9 @@ impl AnyWidget for ButtonWidget {
             let state =
                 LookState { hovered: self.touch.hovered, selected: open, ..LookState::default() };
             cx.item(painter, state, bounds);
+            if self.shown.available {
+                ink = cx.item_ink(state);
+            }
         } else {
             button_face(cx, painter, bounds, face(self.touch), false);
         }
@@ -940,7 +943,7 @@ pub(crate) fn context_menu_of<C>(element: Element<C>, menu: &MenuArg) -> Element
         Kind::Widget(kind) => label_of(&element.node, &**kind),
         _ => None,
     };
-    let kind = ContextKind { menu: menu.with_details(), form_label };
+    let kind = ContextKind { menu: menu.with_details(), empty: menu.is_empty(), form_label };
     let mut wrapper = Element::new(Kind::Widget(Rc::new(kind)), vec![element], false);
     Rc::make_mut(&mut wrapper.node).offers = menu.offers();
     wrapper
@@ -949,6 +952,8 @@ pub(crate) fn context_menu_of<C>(element: Element<C>, menu: &MenuArg) -> Element
 #[derive(Clone)]
 struct ContextKind {
     menu: MenuArg,
+    /// Whether nothing opens: the view had no entries for it now.
+    empty: bool,
     /// The label of the control it wraps.
     form_label: Option<Text>,
 }
@@ -1030,7 +1035,7 @@ impl AnyWidget for ContextWidget {
     }
 
     fn opens_menu(&self) -> bool {
-        true
+        !self.kind.empty
     }
 
     fn menu_ask(&self) -> Option<Ask> {
@@ -1068,7 +1073,7 @@ impl AnyWidget for ContextWidget {
             Event::Action(Action::ShowMenu) => Some(self.keyed_at(cx)),
             _ => None,
         };
-        let Some(point) = asked else { return Handled::No };
+        let Some(point) = asked.filter(|_| !self.kind.empty) else { return Handled::No };
         self.at = Rect::new(point, Size::default());
         self.shell.open(self.kind.menu.entries(), &self.translations);
         cx.relayout();
@@ -1076,6 +1081,8 @@ impl AnyWidget for ContextWidget {
     }
 
     fn accessibility(&self, _cx: &AccessCx, node: &mut access::Node) {
-        node.add_action(Action::ShowMenu);
+        if !self.kind.empty {
+            node.add_action(Action::ShowMenu);
+        }
     }
 }

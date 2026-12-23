@@ -32,7 +32,9 @@ use super::spec::{Ask, Check, Link, Spec};
 use crate::access::{self, Action, Role, State};
 use crate::access_keys::{self, AccessKey};
 use crate::command::{AnyCommand, label_message};
-use crate::controls::look::{Shown, Touch, from_start, in_the_middle, paint_icon, spoken_shortcut};
+use crate::controls::look::{
+    Shown, Touch, from_start, in_the_middle, paint_icon, spoken_shortcut, underline,
+};
 use crate::element::{Element, ElementKind, IntoElement, Kind, Node};
 use crate::i18n::Translations;
 use crate::render::Painter;
@@ -42,6 +44,8 @@ use crate::widget::{
 };
 use crate::window_tree::env::Direction;
 
+/// How high an item is.
+const ROW: f64 = 25.0;
 /// Room around the items, inside the menu's edge.
 const PAD: f64 = 4.0;
 /// The room before a label for a check mark, a dot or an icon.
@@ -49,6 +53,8 @@ const MARK: f64 = 24.0;
 
 /// How large an item's icon is drawn, in the room for its mark.
 const ICON: f64 = 16.0;
+/// How far the line between the marks and the labels is from the labels.
+const RULE: f64 = 3.0;
 /// The room at the end of an item for a submenu's arrow.
 const ARROW: f64 = 20.0;
 /// The room between a label and its shortcut.
@@ -451,7 +457,6 @@ impl AnyWidget for ItemWidget {
         if self.separator() {
             return room.fit(Size::new(0.0, LINE));
         }
-        let height = cx.token_size("control-size.row");
         let label = cx.line(&self.kind.label, &TextStyle::body(), Some(MOST));
         let mut width = INSET + MARK + label.size().width + INSET;
         self.hint = self.kind.shortcut.as_deref().map(|keys| {
@@ -463,17 +468,25 @@ impl AnyWidget for ItemWidget {
             width += ARROW;
         }
         self.text = Some(label);
-        room.fit(Size::new(width, height))
+        room.fit(Size::new(width, ROW))
     }
 
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
         let bounds = cx.bounds();
         let direction = cx.direction();
+        let labels = INSET + MARK;
+        let paint_rule = |painter: &mut Painter<'_>| {
+            let x = from_start(bounds, direction, labels - RULE, 1.0);
+            let rule = Rect::new(Point::new(x, bounds.top()), Size::new(1.0, bounds.height()));
+            painter.fill(&rule, cx.color(Token::AreaBorder));
+        };
         if self.separator() {
+            paint_rule(painter);
             let middle = bounds.top() + (bounds.height() / 2.0).floor();
+            let across = (bounds.width() - labels).max(0.0);
             let line = Rect::new(
-                Point::new(bounds.left() + INSET, middle),
-                Size::new((bounds.width() - 2.0 * INSET).max(0.0), 1.0),
+                Point::new(from_start(bounds, direction, labels, across), middle),
+                Size::new(across, 1.0),
             );
             painter.fill(&line, cx.color(Token::AreaBorder));
             return;
@@ -488,6 +501,7 @@ impl AnyWidget for ItemWidget {
             let edge = RoundedRect::new(bounds.inset(0.5), cx.token_size("corner.field"));
             painter.stroke(&edge, cx.color_named("item.hover.border"), &StrokeStyle::new(1.0));
         }
+        paint_rule(painter);
         let ink = if self.shown.available { Token::Text } else { Token::Muted };
         let ink = cx.color(ink);
         // The mark before the label.
@@ -499,7 +513,7 @@ impl AnyWidget for ItemWidget {
             Size::new(12.0, 12.0),
         );
         let slot = Rect::new(
-            Point::new(from_start(bounds, direction, INSET, MARK), bounds.top()),
+            Point::new(from_start(bounds, direction, INSET / 2.0, MARK), bounds.top()),
             Size::new(MARK, bounds.height()),
         );
         match &self.kind.spec {
@@ -523,6 +537,9 @@ impl AnyWidget for ItemWidget {
                     paint_icon(cx, painter, icon, in_the_middle(slot, ICON));
                 }
             }
+            Spec::Command { check: Check::Picture(image), .. } => {
+                painter.image(image, in_the_middle(slot, ICON));
+            }
             Spec::Standard { standard, .. } => {
                 if let Some(icon) = standard.attributes().icon {
                     paint_icon(cx, painter, icon, in_the_middle(slot, ICON));
@@ -531,40 +548,34 @@ impl AnyWidget for ItemWidget {
             _ => {}
         }
         if let Some(label) = &self.text {
-            let x = from_start(bounds, direction, INSET + MARK, label.size().width);
+            let x = from_start(bounds, direction, labels, label.size().width);
             let top = bounds.top() + ((bounds.height() - label.size().height) / 2.0).round();
             label.paint(painter, Point::new(x, top), ink, Antialias::Gray);
             if cx.walk.env.access_keys_shown()
                 && let Some(range) = self.kind.access.as_ref().and_then(|key| key.underline.clone())
             {
-                for rect in label.range_rects(range) {
-                    let line = Rect::new(
-                        Point::new(x + rect.left(), top + rect.bottom() - 1.0),
-                        Size::new(rect.width(), 1.0),
-                    );
-                    painter.fill(&line, ink);
-                }
+                underline(painter, label, Point::new(x, top), range, ink);
             }
         }
         let mut end = INSET;
         if self.submenu() {
-            let arrow = Rect::new(
-                Point::new(
-                    from_start(bounds, direction, end + ARROW - INSET - 6.0, 6.0),
-                    bounds.top() + (bounds.height() - 10.0) / 2.0,
-                ),
-                Size::new(6.0, 10.0),
+            let size = Size::new(5.0, 8.0);
+            let before = bounds.width() - end - size.width;
+            let place = Point::new(
+                from_start(bounds, direction, before, size.width),
+                bounds.top() + ((bounds.height() - size.height) / 2.0).round(),
             );
+            let arrow = Rect::new(place, size);
             let (near, far) = match direction {
                 Direction::LeftToRight => (arrow.left(), arrow.right()),
                 Direction::RightToLeft => (arrow.right(), arrow.left()),
             };
-            let mut chevron = Path::new();
-            chevron.move_to(Point::new(near, arrow.top()));
-            chevron.line_to(Point::new(far, arrow.top() + 5.0));
-            chevron.line_to(Point::new(near, arrow.bottom()));
-            let style = StrokeStyle::new(1.5).cap(Cap::Round).join(Join::Round);
-            painter.stroke(&chevron, ink, &style);
+            let mut points = Path::new();
+            points.move_to(Point::new(near, arrow.top()));
+            points.line_to(Point::new(far, arrow.center().y));
+            points.line_to(Point::new(near, arrow.bottom()));
+            points.close();
+            painter.fill(&points, ink);
             end += ARROW;
         }
         if let Some(hint) = &self.hint {

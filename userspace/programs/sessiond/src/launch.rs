@@ -1,0 +1,86 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! What authd is asked for a launcher the person chose on the desktop (ADR
+//! 1203), and what it answers.
+//!
+//! A launcher's ID says whose it is: `BUNDLE/LAUNCHER` is an app's, and one
+//! word is the system's own. authd takes from the bundle, or from the
+//! system's file, what the launcher starts: the window server and sessiond
+//! name it, and no more.
+
+use accounts::request::{Launched, Opens, Request};
+use display::screen_link::Launches;
+
+use crate::sessions::Number;
+
+/// What asks authd for `launcher`, or its task `task`, in session `number`,
+/// to start as `how` says.
+///
+/// # Errors
+///
+/// For an app as the administrator, in words for the person: an app has no
+/// rights but its own.
+pub fn request(
+    number: Number,
+    launcher: &str,
+    task: Option<String>,
+    how: Launches,
+) -> Result<Request, &'static str> {
+    let Some((id, launcher)) = launcher.split_once('/') else {
+        let administrator = how == Launches::Administrator;
+        return Ok(Request::ScreenProgram {
+            number,
+            name: launcher.to_owned(),
+            task,
+            administrator,
+        });
+    };
+    let opens = match how {
+        Launches::InFront => Opens::InFront,
+        Launches::Behind => Opens::Behind,
+        Launches::InTerminal => Opens::InTerminal,
+        Launches::Administrator => return Err("An app does not run as the administrator."),
+    };
+    let launched = Some(Launched { launcher: launcher.to_owned(), task });
+    Ok(Request::ScreenApp { number, id: id.to_owned(), opens, launched })
+}
+
+/// What authd answered for a program it started: the number of its process,
+/// and whether that is the system's terminal. Nothing for what is no such
+/// answer.
+pub fn started(answer: &str) -> Option<(u64, bool)> {
+    let answer = answer.trim();
+    let terminal = answer.strip_suffix(" terminal");
+    Some((terminal.unwrap_or(answer).parse().ok()?, terminal.is_some()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_launcher_of_an_app_s_and_one_of_the_system_s_are_asked_for_by_their_own_requests() {
+        let asked = request(40, "org.dukovo.notes@2/main", Some("today".into()), Launches::Behind);
+        let launched = Launched { launcher: "main".into(), task: Some("today".into()) };
+        let id = "org.dukovo.notes@2".to_owned();
+        let app =
+            Request::ScreenApp { number: 40, id, opens: Opens::Behind, launched: Some(launched) };
+        assert_eq!(asked, Ok(app));
+        for (how, administrator) in [(Launches::InFront, false), (Launches::Administrator, true)] {
+            let name = "logs".to_owned();
+            let program = Request::ScreenProgram { number: 40, name, task: None, administrator };
+            assert_eq!(request(40, "logs", None, how), Ok(program));
+        }
+        assert!(request(40, "org.dukovo.notes/main", None, Launches::Administrator).is_err());
+    }
+
+    #[test]
+    fn authd_says_which_process_it_started_and_whether_it_is_a_terminal() {
+        assert_eq!(started("412\n"), Some((412, false)));
+        assert_eq!(started("412 terminal\n"), Some((412, true)));
+        for no_process in ["", "terminal", "-3", "4 1", "412 window"] {
+            assert_eq!(started(no_process), None, "{no_process:?}");
+        }
+    }
+}

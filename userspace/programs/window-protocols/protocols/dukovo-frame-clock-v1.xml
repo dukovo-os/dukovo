@@ -54,9 +54,9 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
     <request name="get_frame_clock">
       <description summary="make the frame clock of a window">
         Makes the frame clock of the window whose xdg_toplevel the
-        surface has. A surface with no xdg_toplevel's role yet is the
-        role error, and a second frame clock while the first is alive
-        is the already error.
+        surface has, or of the shell surface it is (dukovo-shell-v1). A
+        surface with neither role yet is the role error, and a second
+        frame clock while the first is alive is the already error.
 
         The window server answers with the events of the frame clock,
         once the window shows on a screen.

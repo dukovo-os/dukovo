@@ -14,9 +14,13 @@
 //! menu.
 
 use std::any::TypeId;
+#[cfg(any(test, feature = "shell"))]
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+#[cfg(any(test, feature = "shell"))]
+use dukui_platform::Platform as _;
 use dukui_platform::{PlatformError, Wayland, WindowOptions};
 use manifest::bundle::Manifest;
 use unic_langid::LanguageIdentifier;
@@ -25,7 +29,7 @@ use crate::about::{About, Facts};
 use crate::component::Component;
 use crate::context;
 use crate::error::{Error, Result};
-use crate::host::{AppHost, Opens, OwnWindow, OwnWindows};
+use crate::host::{AppHost, MakePanel, Opens, OwnWindow, OwnWindows};
 use crate::i18n::{self, Catalog, Translations};
 use crate::image::{DEFAULT_BUDGET, Pictures};
 use crate::launch::single::{self, Joined};
@@ -54,7 +58,7 @@ const APP_NAME: &str = "app-name";
 /// An app being described in `main`: its ID, the models it holds and its
 /// first window.
 pub struct App {
-    id: String,
+    pub(crate) id: String,
     /// The models kept in files, which are read before any other is made.
     stored: Vec<Stored>,
     models: Vec<(TypeId, MakeModel)>,
@@ -69,6 +73,8 @@ pub struct App {
     image_cache: usize,
     /// The components whose windows open again.
     restorers: Vec<Restorer>,
+    /// The panels each screen has, in the desktop's app.
+    pub(crate) panels: Vec<MakePanel>,
 }
 
 /// Makes one of the app's models in its runtime.
@@ -189,6 +195,7 @@ impl App {
             opens: Opens::default(),
             image_cache: DEFAULT_BUDGET,
             restorers: Vec::new(),
+            panels: Vec::new(),
         }
     }
 
@@ -396,16 +403,29 @@ impl App {
     /// version starts.
     pub fn launch(self) -> Result {
         let id = self.id.clone();
-        let launched = self.run();
-        if let Err(error) = &launched {
-            let line = journal_line(&id, error);
-            // The log is a courtesy: `main` returns the error, which
-            // standard error shows, whether or not the line is written.
-            // Through the kernel log capability, which an app's sandbox
-            // holds though its view has no `/devices/kmsg`.
-            let _ = sysapi::kernel::log(JOURNAL_ERROR, &line);
+        reported(&id, self.run())
+    }
+
+    /// Runs the app as [`App::launch_as_desktop`] says.
+    #[cfg(any(test, feature = "shell"))]
+    pub(crate) fn run_as_desktop(mut self, connection: UnixStream) -> Result {
+        let id = self.id.clone();
+        let platform =
+            Wayland::from_socket(connection).map_err(|error| desktop_error(&id, &error))?;
+        if !platform.is_desktop() {
+            return Err(Error::new(
+                format!("{id} cannot start: the window server did not start it as its desktop"),
+                "only what the window server runs as the desktop is one",
+            ));
         }
-        launched
+        let panels = std::mem::take(&mut self.panels);
+        let mut host = self.host(platform, Catalog::new(), None)?;
+        host.be_desktop(panels);
+        host.send_notifications(Outbox::to_notifyd());
+        match host.run() {
+            Ok(()) | Err(PlatformError::Gone) => Ok(()),
+            Err(error) => Err(Error::new(format!("{id} stopped: it could not go on"), error)),
+        }
     }
 
     fn run(mut self) -> Result {
@@ -424,7 +444,6 @@ impl App {
         let bundle = bundle.map(|(bundle, _)| bundle);
         let in_bundle = bundle.is_some();
         let id = self.id.clone();
-        let image_cache = self.image_cache;
         let Some(windows) = self.take_windows(facts) else {
             return Err(Error::new(
                 format!("{id} has no window to show"),
@@ -439,21 +458,7 @@ impl App {
             Err(error) => return Err(Error::new(format!("{id} could not start"), error)),
         };
         let platform = Wayland::connect().map_err(|error| desktop_error(&id, &error))?;
-        let home = std::env::home_dir().unwrap_or_else(|| PathBuf::from("/"));
-        let folders = Folders::of(&id, &home, in_bundle);
-        let runtime = self.start(Box::new(DateTime::now), Rng::from_system(), folders);
-        let options = WindowOptions {
-            title: opening_title(&id, &catalog),
-            app_id: id.clone(),
-            ..WindowOptions::default()
-        };
-        let shaper = dukui_text::Shaper::new(logged(dukui_text::Fonts::system()));
-        let mut shared = Shared::new(shaper, catalog);
-        shared.pictures = Rc::new(Pictures::new(bundle, image_cache));
-        let mut host =
-            AppHost::start(platform, runtime, shared, options, sysapi::time::monotonic_ns)
-                .map_err(|error| desktop_error(&id, &error))?;
-        host.follow_machine();
+        let mut host = self.host(platform, catalog, bundle)?;
         if request.quiet {
             host.open_quietly(windows);
         } else {
@@ -469,6 +474,35 @@ impl App {
             start_again(in_bundle);
         }
         ran.map_err(|error| Error::new(format!("{id} stopped: its window could not go on"), error))
+    }
+
+    /// Starts the app on `platform`, with the messages of `catalog` and, for
+    /// one in a bundle, the bundle's folder: its models are made, and it has
+    /// no window yet.
+    fn host(
+        self,
+        platform: Wayland,
+        catalog: Catalog,
+        bundle: Option<PathBuf>,
+    ) -> Result<AppHost<Wayland>> {
+        let id = self.id.clone();
+        let image_cache = self.image_cache;
+        let home = std::env::home_dir().unwrap_or_else(|| PathBuf::from("/"));
+        let folders = Folders::of(&id, &home, bundle.is_some());
+        let runtime = self.start(Box::new(DateTime::now), Rng::from_system(), folders);
+        let options = WindowOptions {
+            title: opening_title(&id, &catalog),
+            app_id: id.clone(),
+            ..WindowOptions::default()
+        };
+        let shaper = dukui_text::Shaper::new(logged(dukui_text::Fonts::system()));
+        let mut shared = Shared::new(shaper, catalog);
+        shared.pictures = Rc::new(Pictures::new(bundle, image_cache));
+        let mut host =
+            AppHost::start(platform, runtime, shared, options, sysapi::time::monotonic_ns)
+                .map_err(|error| desktop_error(&id, &error))?;
+        host.follow_machine();
+        Ok(host)
     }
 
     /// The windows `main` described, if it named the first, and the About
@@ -520,6 +554,20 @@ impl App {
         let runtime = self.start(clock, rng, folders);
         (id, runtime, windows)
     }
+}
+
+/// `ran`, with the error of an app `id` that could not start or go on
+/// written to the system's log.
+pub(crate) fn reported(id: &str, ran: Result) -> Result {
+    if let Err(error) = &ran {
+        let line = journal_line(id, error);
+        // The log is a courtesy: `main` returns the error, which standard
+        // error shows, whether or not the line is written. Through the
+        // kernel log capability, which an app's sandbox holds though its
+        // view has no `/devices/kmsg`.
+        let _ = sysapi::kernel::log(JOURNAL_ERROR, &line);
+    }
+    ran
 }
 
 /// Has the program start again as it is installed now, without the files
@@ -627,7 +675,7 @@ fn checked_bundle(id: &str, program: &Path) -> Result<Option<(PathBuf, Manifest)
     Ok(Some((bundle.to_path_buf(), manifest)))
 }
 
-/// The line `launch` writes to the system's log for `error`, at
+/// The line [`reported`] writes to the system's log for `error`, at
 /// [`JOURNAL_ERROR`]: one line under the app's ID, whatever the message
 /// and cause hold.
 fn journal_line(id: &str, error: &Error) -> String {

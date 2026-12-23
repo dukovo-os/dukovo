@@ -1090,15 +1090,40 @@ impl Source {
         let mut found = Vec::new();
         keys(&over, &mut Vec::new(), &mut found);
         let (mut source, mut refused) = (self.clone(), Vec::new());
-        for (path, value) in found {
-            let mut with = source.clone();
-            put(&mut with.table, &path, value);
-            match with.checked() {
-                Ok(()) => source = with,
-                Err(why) => refused.push(Refusal { key: path.join("."), why: plainly(why) }),
+        source.take(&found, &mut Source::checked, &mut refused);
+        (source, refused)
+    }
+
+    /// Puts `keys` in this theme, but for those with which it is no theme
+    /// any more by `check`, which are added to `refused`.
+    ///
+    /// A check reads the whole theme, and a file may have hundreds of keys:
+    /// they are tried together, and by halves only where one of them is
+    /// wrong.
+    fn take(
+        &mut self,
+        keys: &[(Vec<String>, Value)],
+        check: &mut impl FnMut(&Source) -> Result<(), String>,
+        refused: &mut Vec<Refusal>,
+    ) {
+        if keys.is_empty() {
+            return;
+        }
+        let mut with = self.clone();
+        for (path, value) in keys {
+            put(&mut with.table, path, value.clone());
+        }
+        match (check(&with), keys) {
+            (Ok(()), _) => *self = with,
+            (Err(why), [(path, _)]) => {
+                refused.push(Refusal { key: path.join("."), why: plainly(why) });
+            }
+            (Err(_), _) => {
+                let (first, rest) = keys.split_at(keys.len() / 2);
+                self.take(first, check, refused);
+                self.take(rest, check, refused);
             }
         }
-        (source, refused)
     }
 
     /// Whether every scheme of the theme can be shown.
@@ -2044,6 +2069,30 @@ mod tests {
         assert_eq!(refused.len(), 1);
         assert!(refused[0].key.is_empty());
     }
+
+    /// A person's session starts with the installed theme, which has every
+    /// key: one check for each took more than a second at each sign-in.
+    #[test]
+    fn a_whole_theme_is_checked_once_and_a_wrong_key_found_in_a_few_checks() {
+        let tried = |file: &str| {
+            let (mut found, mut refused, mut checks) = (Vec::new(), Vec::new(), 0);
+            keys(&file.parse().expect("TOML"), &mut Vec::new(), &mut found);
+            let mut source = Source::built_in().clone();
+            let mut check = |source: &Source| {
+                checks += 1;
+                source.checked()
+            };
+            source.take(&found, &mut check, &mut refused);
+            assert!(found.len() > 500, "the built-in theme has every key: {}", found.len());
+            (source, refused, checks)
+        };
+        assert_eq!(tried(BUILT_IN), (Source::built_in().clone(), vec![], 1));
+        let (source, refused, checks) = tried(&format!("sparkle = true\n{BUILT_IN}"));
+        assert_eq!(source, *Source::built_in());
+        assert_eq!(refused.len(), 1, "{refused:?}");
+        assert!(checks <= 25, "{checks} checks");
+    }
+
     #[test]
     fn a_level_too_narrow_for_its_icon_bar_and_percent_is_refused() {
         let (source, refused) =

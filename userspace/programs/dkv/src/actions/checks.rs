@@ -13,8 +13,9 @@ use std::collections::BTreeSet;
 
 use manifest::bundle::actions::{
     ALWAYS_ASKED, ActionKind, DESCRIPTION_MAX, NameClash, OWN_TOOLS, SENDING, TOOL_NAME_MAX,
-    hides_characters, is_kebab, name_clashes,
+    is_kebab, name_clashes,
 };
+use manifest::unseen::hides_characters;
 
 use super::folder::{Entry, Folder, Group, Type};
 use super::offered::{Offered, always_ask, listed, reserved};

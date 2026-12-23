@@ -9,23 +9,25 @@
 //! time of day has no zone, so its message passes the zone `UTC` and the
 //! instant that reads as that day or time there; an instant leaves the zone
 //! out, which is the person's. The person's calendar and numerals come from
-//! the language, and the hour cycle from their settings.
+//! the language, and the hour cycle from their settings, as does the order
+//! of a date in digits where it is not the language's.
 
 use fluent_bundle::types::FluentType;
 use fluent_bundle::{FluentArgs, FluentValue};
 use icu_datetime::fieldsets::{E, T, YM, YMD, YMDE, YMDET, YMDT};
 use icu_datetime::input::{Date, DateTime, Time};
-use icu_datetime::options::Length;
+use icu_datetime::options::{Alignment, Length, YearStyle};
 use icu_datetime::preferences::HourCycle as IcuHourCycle;
 use icu_datetime::{DateTimeFormatter, DateTimeFormatterPreferences, NoCalendarFormatter};
 use intl_memoizer::{IntlLangMemoizer, Memoizable};
 use jiff::Timestamp;
 use std::borrow::Cow;
+use std::ops::Range;
 use unic_langid::LanguageIdentifier;
 
 use super::locale::{NoData, locale_of, writing};
 use crate::Text;
-use crate::time::settings::time_settings;
+use crate::time::settings::{DateOrder, time_settings};
 use crate::time::{Date as Day, HourCycle, Time as TimeOfDay, TimeZone, Weekday};
 
 /// How long [`date`] writes a day.
@@ -34,6 +36,8 @@ use crate::time::{Date as Day, HourCycle, Time as TimeOfDay, TimeZone, Weekday};
 pub enum DateStyle {
     /// Digits only: `12/9/26` in the United States.
     Short,
+    /// Digits only, with the whole year: `12/9/2026`.
+    Digits,
     /// With the month abbreviated: `Dec 9, 2026`.
     Medium,
     /// With the month in full: `December 9, 2026`.
@@ -68,6 +72,7 @@ fn midnight_utc(day: Day) -> i64 {
 pub fn date(day: Day, style: DateStyle) -> Text {
     let id = match style {
         DateStyle::Short => "dukui-format-date-short",
+        DateStyle::Digits => "dukui-format-date-digits",
         DateStyle::Medium => "dukui-format-date-medium",
         DateStyle::Long => "dukui-format-date-long",
         DateStyle::Full => "dukui-format-date-full",
@@ -124,6 +129,7 @@ enum Precision {
 struct Moment {
     shape: Shape,
     hour_cycle: HourCycle,
+    order: Option<DateOrder>,
     year: i32,
     month: u8,
     day: u8,
@@ -153,6 +159,7 @@ impl Moment {
         Some(Moment {
             shape,
             hour_cycle,
+            order: settings.date_order(),
             year: i32::from(zoned.year()),
             month: zoned.month().cast_unsigned(),
             day: zoned.day().cast_unsigned(),
@@ -172,7 +179,8 @@ fn named<'a>(options: &'a FluentArgs, key: &str) -> Option<&'a str> {
 }
 
 /// The shape the options of a `DATETIME` call ask for: a style of date
-/// and of time, a weekday alone, or a month and year.
+/// and of time, a weekday alone, a year, month and day in digits, or a
+/// month and year.
 fn shape_of(options: &FluentArgs) -> Option<Shape> {
     let date_style = named(options, "dateStyle").and_then(|style| match style {
         "short" => Some(DateStyle::Short),
@@ -198,8 +206,11 @@ fn shape_of(options: &FluentArgs) -> Option<Shape> {
             _ => None,
         };
     }
-    (named(options, "month").is_some() && named(options, "year").is_some())
-        .then_some(Shape::MonthYear)
+    match ["year", "month", "day"].map(|field| named(options, field)) {
+        [Some(_), Some("numeric"), Some(_)] => Some(Shape::Date(DateStyle::Digits)),
+        [Some(_), Some(_), None] => Some(Shape::MonthYear),
+        _ => None,
+    }
 }
 
 /// The `DATETIME` function: the instant it is given, to be shown in the
@@ -223,7 +234,7 @@ impl FluentType for Moment {
 
     fn as_string(&self, intls: &IntlLangMemoizer) -> Cow<'static, str> {
         let shown = intls
-            .with_try_get::<Formatter, _, _>((self.shape, self.hour_cycle), |formatter| {
+            .with_try_get::<Ordered, _, _>((self.shape, self.hour_cycle, self.order), |formatter| {
                 formatter.show(self)
             })
             .ok()
@@ -260,37 +271,153 @@ enum Formatter {
     MonthYear(DateTimeFormatter<YM>),
 }
 
-impl Memoizable for Formatter {
-    type Args = (Shape, HourCycle);
+/// A formatter, and the order the person writes a date in digits in.
+struct Ordered {
+    formatter: Formatter,
+    order: Option<DateOrder>,
+    /// The year in full, the month and the day in two digits each, in the
+    /// language's calendar and numerals, for a date with the year first.
+    digits: Option<DateTimeFormatter<YMD>>,
+}
+
+impl Memoizable for Ordered {
+    type Args = (Shape, HourCycle, Option<DateOrder>);
     type Error = NoData;
 
     fn construct(
         language: LanguageIdentifier,
-        (shape, hour_cycle): (Shape, HourCycle),
-    ) -> Result<Formatter, NoData> {
+        (shape, hour_cycle, order): (Shape, HourCycle, Option<DateOrder>),
+    ) -> Result<Ordered, NoData> {
         let mut preferences = DateTimeFormatterPreferences::from(&locale_of(&writing(language)));
         preferences.hour_cycle = Some(match hour_cycle {
             HourCycle::H12 => IcuHourCycle::H12,
             HourCycle::H23 => IcuHourCycle::H23,
         });
-        Formatter::new(preferences, shape).ok_or(NoData)
+        let digits = (order == Some(DateOrder::Year)).then(|| {
+            let fields = YMD::short().with_year_style(YearStyle::Full);
+            DateTimeFormatter::try_new(preferences, fields.with_alignment(Alignment::Column))
+        });
+        let digits = digits.transpose().map_err(|_| NoData)?;
+        let formatter = Formatter::new(preferences, shape).ok_or(NoData)?;
+        Ok(Ordered { formatter, order, digits })
     }
+}
+
+impl Ordered {
+    /// `moment` as the formatter writes it, its date in the person's order
+    /// if it is in digits. A date with the month's name is as the language
+    /// has it, which no other order reads right in.
+    fn show(&self, moment: &Moment) -> Option<String> {
+        let (text, pattern) = self.formatter.show(moment, self.order.is_some())?;
+        let Some((order, pattern)) = self.order.zip(pattern) else { return Some(text) };
+        let reordered = || {
+            let digits = match &self.digits {
+                Some(digits) => {
+                    let day = Date::try_new_iso(moment.year, moment.month, moment.day).ok()?;
+                    let digits = digits.format(&day);
+                    Some((digits.to_string(), digits.pattern().to_string()))
+                }
+                None => None,
+            };
+            in_order(order, &text, &pattern, digits.as_ref())
+        };
+        Some(reordered().unwrap_or(text))
+    }
+}
+
+/// Where the year, the month and the day are in `text`, which a formatter
+/// wrote by `pattern`, a pattern of Unicode's (UTS 35): each field of the
+/// pattern whose value is a number is a run of digits in the text. None
+/// where the text has not a year, a month and a day, each in digits.
+fn date_in(text: &str, pattern: &str) -> Option<[Range<usize>; 3]> {
+    let mut fields: Vec<(char, usize)> = Vec::new();
+    let (mut quoted, mut before) = (false, ' ');
+    for letter in pattern.chars() {
+        if letter == '\'' {
+            quoted = !quoted;
+        } else if !quoted && letter.is_ascii_alphabetic() {
+            match fields.last_mut().filter(|_| letter == before) {
+                Some((_, count)) => *count += 1,
+                None => fields.push((letter, 1)),
+            }
+        }
+        before = letter;
+    }
+    // Three letters of a month or more are its name.
+    if fields.iter().any(|(letter, count)| "ML".contains(*letter) && *count > 2) {
+        return None;
+    }
+    fields.retain(|(letter, _)| "yuMLdhHkKms".contains(*letter));
+    let mut runs: Vec<Range<usize>> = Vec::new();
+    for (at, digit) in text.char_indices().filter(|(_, letter)| letter.is_numeric()) {
+        let end = at + digit.len_utf8();
+        match runs.last_mut().filter(|run| run.end == at) {
+            Some(run) => run.end = end,
+            None => runs.push(at..end),
+        }
+    }
+    if runs.len() != fields.len() {
+        return None;
+    }
+    let run_of = |letters: &str| {
+        let at = fields.iter().position(|(letter, _)| letters.contains(*letter))?;
+        Some(runs[at].clone())
+    };
+    Some([run_of("yu")?, run_of("ML")?, run_of("d")?])
+}
+
+/// `text`, which a formatter wrote by `pattern`, with its date in `order`:
+/// the numbers change places and what stands between them stays. A year
+/// that goes first is as ISO 8601 writes the date, from `digits`, the date
+/// alone with its pattern. None where the date is in that order already, or
+/// is not in digits alone: 2026年12月9日 reads in its own order only.
+fn in_order(
+    order: DateOrder,
+    text: &str,
+    pattern: &str,
+    digits: Option<&(String, String)>,
+) -> Option<String> {
+    let [year, month, day] = date_in(text, pattern)?;
+    let mut places = [year.clone(), month.clone(), day.clone()];
+    places.sort_by_key(|place| place.start);
+    let fields = match order {
+        DateOrder::Month => [month, day, year],
+        DateOrder::Day => [day, month, year],
+        DateOrder::Year => [year, month, day],
+    };
+    if fields == places {
+        return None;
+    }
+    let [first, second, third] = &places;
+    if text[first.end..third.start].chars().any(char::is_alphabetic) {
+        return None;
+    }
+    let (before, after) = (&text[..first.start], &text[third.end..]);
+    if order == DateOrder::Year {
+        let (digits, pattern) = digits?;
+        let [year, month, day] = date_in(digits, pattern)?.map(|field| &digits[field]);
+        return Some(format!("{before}{year}-{month}-{day}{after}"));
+    }
+    let [one, two, three] = fields.map(|field| &text[field]);
+    let between = (&text[first.end..second.start], &text[second.end..third.start]);
+    Some([before, one, between.0, two, between.1, three, after].concat())
 }
 
 impl Formatter {
     fn new(preferences: DateTimeFormatterPreferences, shape: Shape) -> Option<Formatter> {
-        let length = |style| match style {
-            DateStyle::Short => Length::Short,
-            DateStyle::Medium => Length::Medium,
-            DateStyle::Long | DateStyle::Full => Length::Long,
+        let day = |style| match style {
+            DateStyle::Short => YMD::short(),
+            DateStyle::Digits => YMD::short().with_year_style(YearStyle::Full),
+            DateStyle::Medium => YMD::medium(),
+            DateStyle::Long | DateStyle::Full => YMD::long(),
         };
         Some(match shape {
             Shape::Date(DateStyle::Full) => Formatter::DateWithWeekday(
                 DateTimeFormatter::try_new(preferences, YMDE::for_length(Length::Long)).ok()?,
             ),
-            Shape::Date(style) => Formatter::Date(
-                DateTimeFormatter::try_new(preferences, YMD::for_length(length(style))).ok()?,
-            ),
+            Shape::Date(style) => {
+                Formatter::Date(DateTimeFormatter::try_new(preferences, day(style)).ok()?)
+            }
             Shape::DateAndTime(DateStyle::Full, precision) => {
                 let fields = YMDE::for_length(Length::Long);
                 let fields = match precision {
@@ -302,7 +429,7 @@ impl Formatter {
                 )
             }
             Shape::DateAndTime(style, precision) => {
-                let fields = YMD::for_length(length(style));
+                let fields = day(style);
                 let fields = match precision {
                     Precision::Minute => fields.with_time_hm(),
                     Precision::Second => fields.with_time_hms(),
@@ -331,19 +458,21 @@ impl Formatter {
         })
     }
 
-    /// `moment` as this formatter writes it.
-    fn show(&self, moment: &Moment) -> Option<String> {
+    /// `moment` as this formatter writes it, and the pattern it wrote it
+    /// by if that is `asked`.
+    fn show(&self, moment: &Moment, asked: bool) -> Option<(String, Option<String>)> {
         let day = Date::try_new_iso(moment.year, moment.month, moment.day).ok()?;
         let time = Time::try_new(moment.hour, moment.minute, moment.second, 0).ok()?;
         let both = DateTime { date: day, time };
-        Some(match self {
-            Formatter::Date(formatter) => formatter.format(&day).to_string(),
-            Formatter::DateWithWeekday(formatter) => formatter.format(&day).to_string(),
-            Formatter::DateAndTime(formatter) => formatter.format(&both).to_string(),
-            Formatter::DateWithWeekdayAndTime(formatter) => formatter.format(&both).to_string(),
-            Formatter::Time(formatter) => formatter.format(&time).to_string(),
-            Formatter::Weekday(formatter) => formatter.format(&day).to_string(),
-            Formatter::MonthYear(formatter) => formatter.format(&day).to_string(),
-        })
+        let shown = match self {
+            Formatter::Date(formatter) => formatter.format(&day),
+            Formatter::DateWithWeekday(formatter) => formatter.format(&day),
+            Formatter::DateAndTime(formatter) => formatter.format(&both),
+            Formatter::DateWithWeekdayAndTime(formatter) => formatter.format(&both),
+            Formatter::Time(formatter) => formatter.format(&time),
+            Formatter::Weekday(formatter) => formatter.format(&day),
+            Formatter::MonthYear(formatter) => formatter.format(&day),
+        };
+        Some((shown.to_string(), asked.then(|| shown.pattern().to_string())))
     }
 }

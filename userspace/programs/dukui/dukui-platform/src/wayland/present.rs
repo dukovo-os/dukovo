@@ -40,6 +40,7 @@ use wayland_protocols::wp::presentation_time::client::{wp_presentation, wp_prese
 use wayland_protocols::wp::single_pixel_buffer::v1::client::wp_single_pixel_buffer_manager_v1;
 use wayland_protocols::wp::viewporter::client::wp_viewport;
 use wayland_protocols::xdg::shell::client::xdg_surface;
+use window_protocols::client::SurfaceAcks;
 
 use super::{dispatching, gone};
 use crate::ledger::{Choice, Ledger, MOST, Shape, pick};
@@ -51,10 +52,30 @@ use crate::{Event, Interest, PlatformError, Rect, WindowId};
 #[derive(Clone, Debug)]
 pub(super) struct Surfaces {
     pub(super) surface: wl_surface::WlSurface,
-    pub(super) role: xdg_surface::XdgSurface,
+    pub(super) role: Configures,
     pub(super) viewport: Option<wp_viewport::WpViewport>,
     pub(super) acks: Arc<Mutex<Acks>>,
     pub(super) turn: Turn,
+}
+
+/// What a window's configures are acknowledged through.
+#[derive(Clone, Debug)]
+pub(super) enum Configures {
+    /// The surface of a toplevel, a dialog or a popup.
+    Xdg(xdg_surface::XdgSurface),
+    /// A panel's.
+    Panel(SurfaceAcks),
+}
+
+impl Configures {
+    /// Says that the next commit is drawn for the configure `serial`.
+    pub(super) fn ack(&self, serial: u32) {
+        match self {
+            Configures::Xdg(role) => role.ack_configure(serial),
+            // A connection that is gone is found when it is read.
+            Configures::Panel(acks) => drop(acks.ack(serial)),
+        }
+    }
 }
 
 /// Whose turn it is to commit a window's surface, held from the first
@@ -143,7 +164,7 @@ fn acknowledge(surfaces: &Surfaces, configure: Option<u32>) {
     if let Some(serial) = configure {
         let mut acks = surfaces.acks.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(serial) = acks.taken(serial) {
-            surfaces.role.ack_configure(serial);
+            surfaces.role.ack(serial);
         }
     }
 }

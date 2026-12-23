@@ -754,6 +754,61 @@ fn main() {
         put("shortcut-parse", name, written.as_bytes());
     }
 
+    for (name, text) in [
+        (
+            "every-key",
+            r#"{
+  "taskbar": { "pinned": ["terminal", "org.dukovo.mosaic/main"] },
+  "main_screen": "DEL U2720Q",
+  "super_menu": { "pinned": ["help"], "show_pinned": true, "show_recent": false,
+    "show_all": true, "power_button": "sleep" },
+  "wallpaper": { "picture": "/home/me/hills.png", "fit": "fill", "span": true,
+    "match_theme": false, "screens": { "DEL U2720Q": { "picture": "twilight", "fit": "tile" } } },
+  "fixed": ["wallpaper.picture", "main_screen"]
+}
+"#,
+        ),
+        ("one-line", r#"{"wallpaper": {"fit": "center"}, "main_screen": "virtio0/0"}"#),
+        ("no-keys", "{ }"),
+        (
+            "mistakes",
+            r#"{"taskbar": {"pinned": ["a b", 3], "edge": "top"}, "super_menu": 1, "wallpaper": {"screens": {"": {}, "x": {"fit": 2, "zoom": 1}}}, "fixed": "all", "later": null}"#,
+        ),
+        (
+            "twice",
+            r#"{"wallpaper": {"fit": "fit"}, "main_screen": "a", "wallpaper": {"screens": {"\u0044EL U2720Q": {}}}, "\u006dain_screen": ["]", "}\""]}"#,
+        ),
+        ("no-object", r#"[{"wallpaper": {}}]"#),
+        ("cut", r#"{"wallpaper": {"fit": "ti"#),
+    ] {
+        put("desktop-json", name, text.as_bytes());
+    }
+
+    for (name, text) in [
+        (
+            "list",
+            "launcher\torg.dukovo.mosaic/main\tme\tlisted\twindow\tupdate\t1.0.0\tDukovo catalog\t\
+             icons/mosaic.svg\tMine Mosaic\tClear the board without a guess\nkeyword\tmines\n\
+             task\tdaily\tToday's board\nend\nend\n",
+        ),
+        ("refused", "error not yours to ask\n"),
+        (
+            "manifest",
+            r#"[{"id": "main", "name": "Mine Mosaic", "summary": "Clear the board",
+  "program": "app", "arguments": ["--window"], "icon": "icons/mosaic.svg",
+  "keywords": ["mines", "puzzle"],
+  "tasks": [{"id": "daily", "name": "Today's board", "arguments": ["--daily"]}]},
+ {"id": "log", "program": "app", "terminal": true}]"#,
+        ),
+        ("made", "[]"),
+        (
+            "hidden",
+            "[{\"id\": \"a\", \"name\": \"Set\u{202e}tings\u{200b}\", \"program\": \"app\"}]",
+        ),
+    ] {
+        put("launchers", name, text.as_bytes());
+    }
+
     // dukui-text-edit: a flags byte, a text of pieces, then intents, each
     // a byte naming it and the bytes of its arguments (see the target).
     for (name, seed) in [

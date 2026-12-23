@@ -8,7 +8,7 @@
 use super::spec::Link;
 use super::widget::content;
 use crate::controls::golden::sheets;
-use crate::controls::tests::{Cmd, E};
+use crate::controls::tests::{Cmd, E, env, picture, pixel, pixels, shown_in};
 use crate::i18n::Translations;
 use crate::layout::Size;
 use crate::{Text, menu};
@@ -27,4 +27,20 @@ fn a_menu_in_its_variants() {
     });
     let node = content(&menu.specs, &Link::new(), &Translations::english(), true);
     sheets("menu", Size::new(200.0, 190.0), &E::from_rc(node));
+}
+
+#[test]
+fn a_picture_stands_where_the_icon_would_and_a_check_mark_stays() {
+    let red = picture(4, 4);
+    let shown = |entry: menu::Entry<Cmd>| {
+        let menu = menu::Menu::<Cmd>::untitled(|entries| entries.push(entry));
+        let node = content(&menu.specs, &Link::new(), &Translations::english(), true);
+        let mut window = shown_in(env(), &E::from_rc(node), 200.0, 40.0);
+        pixels(&mut window, 200, 40)
+    };
+    // The middle of the room before the label.
+    let middle = |data: &[u8]| pixel(data, 200, 20, 16);
+    assert_eq!(middle(&shown(menu::item(Cmd::Save).picture(&red))), [255, 0, 0, 255]);
+    let marked = shown(menu::check_item(true, Cmd::Pin).picture(&red));
+    assert_eq!(marked, shown(menu::check_item(true, Cmd::Pin)));
 }

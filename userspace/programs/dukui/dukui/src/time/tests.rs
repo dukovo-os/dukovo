@@ -6,7 +6,9 @@
 
 use std::time::Duration;
 
-use super::settings::{self, begin_batch, forget_batches, set_zone_for_test};
+use dukui_platform::{Measurement as ToldMeasurement, Temperature as ToldTemperature};
+
+use super::settings::{self, DateOrder, begin_batch, forget_batches, set_zone_for_test};
 use super::{Date, DateTime, HourCycle, Time, TimeZone, Weekday};
 
 fn date(year: i32, month: u8, day: u8) -> Date {
@@ -440,6 +442,65 @@ fn the_settings_are_iso_8601_until_the_platform_reports_others() {
     assert_eq!(given.first_day(), Weekday::Monday);
     assert_eq!(given.measurement(), super::Measurement::Metric);
     assert_eq!(given.temperature(), super::Temperature::Celsius);
+}
+
+#[test]
+fn the_formats_tag_says_the_clock_the_week_and_the_order_of_a_date() {
+    let of = |formats: &str| {
+        settings::report(formats, ToldMeasurement::Uk, ToldTemperature::Fahrenheit);
+        let told = settings::time_settings();
+        assert_eq!(told.measurement(), super::Measurement::Uk);
+        assert_eq!(told.temperature(), super::Temperature::Fahrenheit);
+        (told.hour_cycle(), told.first_day(), told.date_order())
+    };
+    let (twelve, all) = (HourCycle::H12, HourCycle::H23);
+    assert_eq!(of("en-US-u-hc-h12-fw-sun"), (twelve, Weekday::Sunday, None));
+    let year_first = Some(DateOrder::Year);
+    assert_eq!(of("sv-SE-u-fw-sat-hc-h23-x-ymd"), (all, Weekday::Saturday, year_first));
+    assert_eq!(of("EN-GB-U-HC-H12-X-DMY"), (twelve, Weekday::Monday, Some(DateOrder::Day)));
+    // What is not said, and what is not known, is as ISO 8601 has it.
+    let plain = (all, Weekday::Monday, None);
+    for formats in [
+        "",
+        "de-DE",
+        "u-hc-h12",
+        "de-u-hc",
+        "de-u-hc-fw-h12",
+        "de-t-hc-h12",
+        "de-u-hc-late-fw-any",
+        "de-x-u-hc-h12",
+        "--",
+        "de-u--é",
+    ] {
+        assert_eq!(of(formats), plain, "{formats}");
+    }
+}
+
+#[test]
+fn a_tag_is_its_locale_and_the_extensions_after_it() {
+    for (tag, parts) in [
+        ("en-US-u-hc-h12-x-ymd", ("en-US", "-u-hc-h12-x-ymd")),
+        ("zh-Hant-TW-x-dmy", ("zh-Hant-TW", "-x-dmy")),
+        ("de", ("de", "")),
+        ("", ("", "")),
+        ("u-hc", ("u-hc", "")),
+    ] {
+        assert_eq!(settings::locale_and_extensions(tag), parts, "{tag}");
+    }
+}
+
+#[test]
+fn a_batch_says_when_the_window_server_told_of_another_clock() {
+    forget_batches();
+    let when = instant("2026-12-09T12:00:00Z");
+    let told = |formats| {
+        settings::report(formats, ToldMeasurement::Metric, ToldTemperature::Celsius);
+        begin_batch(when).changed()
+    };
+    assert!(!told("en-US-u-hc-h23"), "the first batch");
+    assert!(told("en-US-u-hc-h12"));
+    assert!(!told("en-US-u-hc-h12"));
+    assert!(told("en-US-u-hc-h12-x-ymd"));
 }
 
 #[test]

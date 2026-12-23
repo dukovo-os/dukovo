@@ -19,6 +19,8 @@ use std::collections::{BTreeSet, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
 
+use dukui_platform::shell::ShellEvent;
+
 use super::{Queued, Runtime, reach};
 use crate::chain::{Chain, ChainAge};
 use crate::command::AnyCommand;
@@ -41,6 +43,8 @@ pub(super) const TICK_ROUNDS: usize = 8;
 pub(super) struct Listeners {
     subscribed: Vec<(Address, SubscriptionIdentity)>,
     events: VecDeque<SystemEvent>,
+    /// What the window server told the desktop.
+    shell: VecDeque<ShellEvent>,
     /// The owners whose subscriptions were made of a model or a part they
     /// read, which are few.
     readers: BTreeSet<Address>,
@@ -122,7 +126,7 @@ impl Runtime {
                 What::Every(_) | What::At(_) => {
                     self.timers.start(owner, identity, options, self.now);
                 }
-                What::System => self.listeners.subscribed.push((owner, identity)),
+                What::System | What::Shell => self.listeners.subscribed.push((owner, identity)),
                 What::Frames => self.follow_frames(owner, identity, options),
                 What::Stream | What::Service(_) | What::Watch(_) => {}
             }
@@ -237,7 +241,7 @@ impl Runtime {
                 }
             }
             What::Every(_) | What::At(_) => self.timers.stop(owner, identity),
-            What::System => self.listeners.subscribed.retain(others),
+            What::System | What::Shell => self.listeners.subscribed.retain(others),
             What::Frames => self.leave_frames(owner, identity),
             What::Stream | What::Service(_) | What::Watch(_) => self.stop_flow(owner, identity),
         }
@@ -308,6 +312,18 @@ impl Runtime {
         }
     }
 
+    /// Has the subscribers of `shell::events` hear `event` in the next
+    /// batch.
+    pub(crate) fn tell_of_shell(&mut self, event: ShellEvent) {
+        self.listeners.shell.push_back(event);
+    }
+
+    /// Who listens to `what`: the system or the desktop's window server.
+    fn listening(&self, what: &What) -> Vec<(Address, SubscriptionIdentity)> {
+        let subscribed = self.listeners.subscribed.iter();
+        subscribed.filter(|(_, identity)| identity.what == *what).cloned().collect()
+    }
+
     /// Takes in what `began` says differs from the last batch, and that
     /// the clock was set if it was.
     pub(super) fn take_time(&mut self, began: Began) {
@@ -331,12 +347,17 @@ impl Runtime {
         self.clock_set = true;
     }
 
-    /// Queues the commands of the system's changes and of the timers
-    /// whose time has come.
+    /// Queues the commands of the system's changes, of what the desktop was
+    /// told and of the timers whose time has come.
     pub(super) fn queue_subscriptions(&mut self) {
         while let Some(event) = self.listeners.events.pop_front() {
-            for (owner, identity) in self.listeners.subscribed.clone() {
+            for (owner, identity) in self.listening(&What::System) {
                 self.queue_made(owner, &identity, Delivery::System(event.clone()));
+            }
+        }
+        while let Some(event) = self.listeners.shell.pop_front() {
+            for (owner, identity) in self.listening(&What::Shell) {
+                self.queue_made(owner, &identity, Delivery::Shell(event.clone()));
             }
         }
         self.turn_flows();
@@ -366,7 +387,8 @@ impl Runtime {
     }
 
     /// Queues the command `owner`'s subscription `identity` makes for
-    /// `delivery`, in a chain of the app's own and a group of its own.
+    /// `delivery`, in a group of its own and a chain of the app's own, or of
+    /// the person's for a key they pressed.
     pub(super) fn queue_made(
         &mut self,
         owner: Address,
@@ -375,13 +397,18 @@ impl Runtime {
     ) {
         let via = match &delivery {
             Delivery::Time(_) => Via::Timer,
-            Delivery::System(_) => Via::System,
+            Delivery::Shell(ShellEvent::Key(_)) => Via::Shortcut,
+            Delivery::System(_) | Delivery::Shell(_) => Via::System,
             Delivery::Frame(_) => Via::Frame,
             Delivery::Item(_) | Delivery::Connection(_) => Via::Stream,
             Delivery::Change(_) => Via::App,
         };
+        let origin = match &delivery {
+            Delivery::Shell(ShellEvent::Key(_)) => Origin::Person,
+            _ => Origin::App,
+        };
         let Some(made) = self.make(owner, identity, delivery) else { return };
-        let chain = Chain::begun(Origin::App, &*made.command);
+        let chain = Chain::begun(origin, &*made.command);
         let command = made.within(&chain);
         self.input.push_back(vec![Queued {
             window: self.window_of(owner),

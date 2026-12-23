@@ -213,6 +213,14 @@ impl Image {
         self.pixels.len() * 2
     }
 
+    /// The pixels as the renderer draws them, RGBA with premultiplied
+    /// alpha in sRGB, rows from the top, for a program that scales or
+    /// composes them itself. They are converted on the first call and kept.
+    #[must_use]
+    pub fn drawn_pixels(&self) -> &[u8] {
+        self.converted().pixmap.data_as_u8_slice()
+    }
+
     /// The pixels as the renderer draws them: premultiplied sRGB, converted
     /// on the first call and shared by every later one and every clone.
     pub(crate) fn pixmap(&self) -> Arc<Pixmap> {

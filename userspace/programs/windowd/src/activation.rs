@@ -27,6 +27,11 @@
 //! it first shows, as the first window of a program the person started
 //! from a terminal does.
 //!
+//! The first window of a program that desktopd had started, and that names
+//! no token, is held to the start as to a token: it takes the keyboard if
+//! the person's input led to the start and they pressed nothing since but
+//! in that program, and shows behind otherwise.
+//!
 //! When a window does not come forward, `WAYLAND_DEBUG=1` in its program
 //! shows the token's `set_serial`, if there was one, and the `activate`;
 //! a token the window server does not know is ignored.
@@ -48,7 +53,9 @@ use smithay::wayland::xdg_activation::{
 };
 use sysapi::time::monotonic_ns;
 
+use crate::clients::{Kind, Peer};
 use crate::shell::Shell;
+use crate::shell_protocol::started::First;
 
 /// How long a token is good for: longer than a program takes to start
 /// from a slow disk.
@@ -92,10 +99,29 @@ pub enum Forward {
 
 impl Shell {
     /// How `window`, which shows for the first time, was asked to.
-    pub fn first_shows(&self, window: &Window) -> Option<Forward> {
-        let named = window.user_data().get::<Named>()?.0.take();
-        let (data, by) = named?;
-        Some(self.brings(&data, by.as_ref(), monotonic_ns()))
+    pub fn first_shows(&mut self, window: &Window) -> Option<Forward> {
+        let program = window.wl_surface().and_then(|surface| surface.client())?;
+        let who = &Peer::of(&program).who;
+        let bundle = if let Kind::App(app) = &who.kind { Some(&*app.id) } else { None };
+        let first = self.desktopd.owners.started.first_of(who.process, bundle);
+        let named = window.user_data().get::<Named>().and_then(|named| named.0.take());
+        if let Some((data, by)) = named {
+            return Some(self.brings(&data, by.as_ref(), monotonic_ns()));
+        }
+        Some(self.opens(first?, &program.id(), monotonic_ns()))
+    }
+
+    /// Where the first window of `program` opens at `now_ns`, which was
+    /// started as `first` says.
+    fn opens(&self, first: First, program: &ClientId, now_ns: u64) -> Forward {
+        let lasts = now_ns.saturating_sub(first.at_ns) <= LASTS_NS;
+        let pressed = self.clipboard.inputs.pressed_since(first.at_ns);
+        let at_work_elsewhere = pressed.is_some_and(|pressed| pressed != program);
+        if first.by_person && lasts && !at_work_elsewhere {
+            Forward::First
+        } else {
+            Forward::Behind
+        }
     }
 
     /// Where the token of `data`, named by the program `by`, brings a
@@ -167,11 +193,10 @@ impl XdgActivationHandler for Shell {
 }
 
 impl Shell {
-    /// The person did something for the program of `window` that reaches
+    /// The person did something for the program of `surface` that reaches
     /// it as no key or button event.
-    pub fn brought_to(&mut self, window: &Window) {
-        let surface = window.wl_surface();
-        if let Some(program) = surface.and_then(|surface| surface.client()) {
+    pub fn brought_to(&mut self, surface: &WlSurface) {
+        if let Some(program) = surface.client() {
             self.clipboard.inputs.brought(&program.id(), monotonic_ns());
         }
     }

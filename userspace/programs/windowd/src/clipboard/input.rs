@@ -41,7 +41,7 @@ use crate::clients::{Kind, Peer};
 pub const PASTE_WINDOW: Duration = Duration::from_secs(1);
 
 /// [`PASTE_WINDOW`] in nanoseconds, as the monotonic clock counts.
-const PASTE_WINDOW_NS: u64 = PASTE_WINDOW.as_secs() * 1_000_000_000;
+pub const PASTE_WINDOW_NS: u64 = PASTE_WINDOW.as_secs() * 1_000_000_000;
 
 /// What one program was sent.
 #[derive(Debug)]
@@ -117,7 +117,14 @@ impl Inputs {
     /// Whether `program` was brought an act of the person's in the last
     /// [`PASTE_WINDOW`] before `now_ns`.
     pub fn brought_lately(&self, program: &ClientId, now_ns: u64) -> bool {
-        self.acts.iter().any(|(other, at)| other == program && within(*at, now_ns))
+        self.brought_at(program, now_ns).is_some()
+    }
+
+    /// When `program` was last brought an act of the person's, if that was
+    /// in the last [`PASTE_WINDOW`] before `now_ns`.
+    pub fn brought_at(&self, program: &ClientId, now_ns: u64) -> Option<u64> {
+        let act = self.acts.iter().find(|(other, _)| other == program);
+        act.map(|&(_, at)| at).filter(|&at| within(at, now_ns))
     }
 
     /// The program that was sent the last press, or brought the last act,
