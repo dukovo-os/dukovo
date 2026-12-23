@@ -506,6 +506,12 @@ impl Pictures {
         while let Ok((want, answer)) = self.answers.try_recv() {
             let mut want_serials = None;
             if let Some(pending) = state.pending.remove(&want) {
+                #[cfg(feature = "measure")]
+                if pending.priority == Priority::UserInitiated
+                    && matches!(&answer, Ok(Reply { image: Some(Ok(_)), .. }))
+                {
+                    crate::measure::pictured();
+                }
                 serials.extend(pending.serials.iter().copied());
                 want_serials = Some(pending.serials);
             }

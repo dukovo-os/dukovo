@@ -115,9 +115,13 @@ fn set_to_scroll(stage: &mut Stage, args: &[&str]) -> Result<Step, String> {
     }))
 }
 
-/// The pointer on the right edge of the window, with the button down.
 fn resize(stage: &mut Stage) -> Result<Step, String> {
-    let window = open(stage, &[])?;
+    set_to_resize(stage, &[])
+}
+
+/// The pointer on the right edge of the window, with the button down.
+pub(super) fn set_to_resize(stage: &mut Stage, args: &[&str]) -> Result<Step, String> {
+    let window = open(stage, args)?;
     let area = stage.area(window)?;
     // The window server's frame begins right after the window.
     let edge = Place {

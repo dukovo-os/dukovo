@@ -48,6 +48,16 @@ pub struct Counts {
     pub blocking_urgent: u64,
     /// As [`Counts::patient`], of the blocking pool.
     pub blocking_patient: u64,
+    /// CPU pool jobs of `UserInitiated` and above that started.
+    pub urgent_jobs: u64,
+    /// CPU pool jobs of `Utility` and below that started.
+    pub patient_jobs: u64,
+    /// As [`Counts::urgent_jobs`], of the blocking pool.
+    pub blocking_urgent_jobs: u64,
+    /// As [`Counts::patient_jobs`], of the blocking pool.
+    pub blocking_patient_jobs: u64,
+    /// Pictures decoded that a widget on screen waited for.
+    pub pictures: u64,
 }
 
 /// One frame of a window, as a measuring build tells it.
@@ -99,13 +109,21 @@ impl fmt::Display for Frame {
             patient,
             blocking_urgent,
             blocking_patient,
+            urgent_jobs,
+            patient_jobs,
+            blocking_urgent_jobs,
+            blocking_patient_jobs,
+            pictures,
         } = counts;
         write!(
             f,
             " views={views} elements={elements} nodes={nodes} shaped={shaped} glyphs={glyphs} \
              pixels={pixels} copied={copied} allocations={allocations} allocated={allocated} \
              lock_ns={lock_ns} urgent={urgent} patient={patient} \
-             blocking_urgent={blocking_urgent} blocking_patient={blocking_patient}"
+             blocking_urgent={blocking_urgent} blocking_patient={blocking_patient} \
+             urgent_jobs={urgent_jobs} patient_jobs={patient_jobs} \
+             blocking_urgent_jobs={blocking_urgent_jobs} \
+             blocking_patient_jobs={blocking_patient_jobs} pictures={pictures}"
         )?;
         if *lost > 0 {
             write!(f, " lost={lost}")?;
@@ -205,6 +223,11 @@ impl FromStr for Frame {
             patient: found.number("patient")?,
             blocking_urgent: found.number("blocking_urgent")?,
             blocking_patient: found.number("blocking_patient")?,
+            urgent_jobs: found.number("urgent_jobs")?,
+            patient_jobs: found.number("patient_jobs")?,
+            blocking_urgent_jobs: found.number("blocking_urgent_jobs")?,
+            blocking_patient_jobs: found.number("blocking_patient_jobs")?,
+            pictures: found.number("pictures")?,
         };
         let lost = if found.0.contains_key("lost") { found.number("lost")? } else { 0 };
         if let Some(key) = found.0.keys().next() {

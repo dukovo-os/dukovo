@@ -65,14 +65,14 @@ impl Sink {
     }
 
     /// Sends `frame`'s line, with the count of the lines lost before it.
-    pub(super) fn send(&mut self, frame: Frame) {
+    pub(super) fn send(&mut self, frame: &Frame) {
         let Some(stream) = &mut self.stream else { return };
         let sent = write_some(stream, &self.unsent).and_then(|written| {
             self.unsent.drain(..written);
             if !self.unsent.is_empty() {
                 return Ok(false);
             }
-            let mut line = Frame { lost: self.lost, ..frame }.to_string().into_bytes();
+            let mut line = Frame { lost: self.lost, ..*frame }.to_string().into_bytes();
             line.push(b'\n');
             let written = write_some(stream, &line)?;
             if written > 0 {
@@ -135,6 +135,6 @@ impl Telling {
         };
         let Some((_, counts)) = self.waiting.remove(at) else { return };
         let frame = Frame { window, record: *record, counts, lost: 0 };
-        sink.lock().unwrap_or_else(PoisonError::into_inner).send(frame);
+        sink.lock().unwrap_or_else(PoisonError::into_inner).send(&frame);
     }
 }

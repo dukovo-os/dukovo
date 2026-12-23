@@ -61,6 +61,8 @@ fn frame() -> Frame {
         allocations: 90,
         allocated: 4096,
         urgent: 1,
+        urgent_jobs: 2,
+        pictures: 3,
         ..Counts::default()
     };
     Frame { window: 1, record, counts, lost: 0 }
@@ -74,7 +76,8 @@ fn a_frame_s_line_reads_back_as_the_frame() {
         "frame window=1 number=7 input=123 configured=- built=100,140 render=150 commit=190 \
          predicted=200 presented=201 discarded=0 damage=640 made=0 layers=2 views=3 elements=40 \
          nodes=5 shaped=1 glyphs=0 pixels=640 copied=2560 allocations=90 allocated=4096 lock_ns=0 \
-         urgent=1 patient=0 blocking_urgent=0 blocking_patient=0"
+         urgent=1 patient=0 blocking_urgent=0 blocking_patient=0 urgent_jobs=2 patient_jobs=0 \
+         blocking_urgent_jobs=0 blocking_patient_jobs=0 pictures=3"
     );
     assert_eq!(line.parse(), Ok(frame()));
     let other = Frame {
@@ -124,7 +127,7 @@ fn a_socket_nobody_reads_holds_nothing_up_and_the_lost_lines_are_counted() {
     let (mut reader, _) = listener.accept().unwrap();
     // Far more lines than a socket holds: a sink that waited would hang here.
     for _ in 0..20_000 {
-        sink.send(frame());
+        sink.send(&frame());
     }
     assert!(sink.is_open());
     // The reader catches up, and the next line says what it missed.
@@ -132,7 +135,7 @@ fn a_socket_nobody_reads_holds_nothing_up_and_the_lost_lines_are_counted() {
     let mut read = Vec::new();
     // Nothing more to read ends it with an error.
     let _ = reader.read_to_end(&mut read);
-    sink.send(frame());
+    sink.send(&frame());
     let _ = reader.read_to_end(&mut read);
     let text = String::from_utf8(read).unwrap();
     let frames: Vec<Frame> = text.lines().map(|line| line.parse().unwrap()).collect();
@@ -147,9 +150,9 @@ fn a_socket_that_goes_away_is_done_without() {
     let listener = UnixListener::bind(folder.socket()).unwrap();
     let mut sink = Sink::open(Some(folder.socket().as_os_str()));
     drop(listener.accept().unwrap());
-    sink.send(frame());
+    sink.send(&frame());
     assert!(!sink.is_open());
-    sink.send(frame());
+    sink.send(&frame());
 }
 
 /// A window of one label, which a command changes.

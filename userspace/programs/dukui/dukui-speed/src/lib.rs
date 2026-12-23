@@ -11,9 +11,14 @@
 
 pub mod counter;
 pub mod load;
+pub mod photos;
+pub mod pictures;
 
 /// The app ID of `speed-counter`.
 pub const COUNTER: &str = "org.dukovo.speed.counter";
 
 /// The app ID of `speed-notes`, which is the Notes app's own.
 pub const NOTES: &str = "org.dukovo.notes";
+
+/// The app ID of `speed-pictures`.
+pub const PICTURES: &str = "org.dukovo.speed.pictures";

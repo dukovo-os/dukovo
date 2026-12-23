@@ -11,6 +11,8 @@
 
 mod counter;
 mod notes;
+mod pictures;
+mod pools;
 
 use std::time::Duration;
 
@@ -96,7 +98,7 @@ pub struct Row {
 
 /// Every row, in the order they are played.
 pub fn all() -> impl Iterator<Item = &'static Row> {
-    [counter::ROWS, notes::ROWS].into_iter().flatten()
+    [counter::ROWS, notes::ROWS, pictures::ROWS, pools::ROWS].into_iter().flatten()
 }
 
 impl Row {
