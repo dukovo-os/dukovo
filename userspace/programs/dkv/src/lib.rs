@@ -13,6 +13,7 @@
 pub mod actions;
 pub mod apk;
 pub mod base64;
+pub mod develop;
 pub mod dpkg;
 pub mod flaws;
 pub mod minisign;

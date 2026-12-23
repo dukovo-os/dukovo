@@ -46,7 +46,7 @@ pub const PACK: Command = Command {
     name: "pack",
     group: Some(Group::HandItOut),
     operands: "",
-    brief: "make the file to hand out",
+    brief: "one signed file",
     help: "Checks the app, builds it for release and makes its .dkv file, signed with your\n\
            developer key. `bundle install` on a Dukovo installs it. The same project makes\n\
            the same file on every computer.",

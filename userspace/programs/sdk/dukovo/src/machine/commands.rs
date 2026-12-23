@@ -15,7 +15,6 @@ use serde_json::json;
 
 use crate::Env;
 use crate::cli::{Command, Given, flag};
-use crate::commands;
 use crate::machine::computers::{Computer, Computers};
 use crate::machine::snapshot::{self, Files, State};
 use crate::machine::ssh::Target;
@@ -82,24 +81,18 @@ pub const MACHINE: Command = Command {
         ),
         word("shell", "", "a terminal on it", &[NAME, SDK], shell),
         word("remove", "NAME", "forget a machine", &[SDK], remove),
+        // Not typed: what a machine without a window is watched over by.
+        word("keep", "NAME", "", &[], keep),
     ],
-    run: Some(alone),
+    run: None,
 };
 
-fn alone(env: &Env, given: &Given) -> Result<()> {
-    match given.operands.as_slice() {
-        [keep, folder] if keep == "keep" => {
-            check_name(folder)?;
-            let files = Files { folder: env.home.machines().join(folder) };
-            snapshot::keep(&files, snapshot::IDLE, KEEPER_LOOKS)
-        }
-        [] => {
-            env.say.lines(&commands::help(env.say, &[&MACHINE]));
-            Ok(())
-        }
-        [other, ..] => Err(Error::new(format!("there is no command `machine {other}`"))
-            .hint("`dukovo machine` alone lists them.")),
-    }
+/// `machine keep NAME`: the process that ends a machine nobody uses.
+fn keep(env: &Env, given: &Given) -> Result<()> {
+    let folder = given.only_operand("the machine's name")?;
+    check_name(folder)?;
+    let files = Files { folder: env.home.machines().join(folder) };
+    snapshot::keep(&files, snapshot::IDLE, KEEPER_LOOKS)
 }
 
 /// The SDK a machine command means: `--sdk`'s, the app's here, or the newest
@@ -457,6 +450,6 @@ mod tests {
         assert_eq!(path.last().unwrap().name, "start");
         assert_eq!((given.value("memory"), given.value("name")), (Some("2048"), Some("two")));
         let (path, given) = crate::cli::read(&TABLE, &line("machine keep 1.1-two")).unwrap();
-        assert_eq!((path.len(), given.operands), (1, vec!["keep".into(), "1.1-two".into()]));
+        assert_eq!((path.len(), given.operands), (2, vec!["1.1-two".into()]));
     }
 }

@@ -56,7 +56,7 @@ pub const CHECK: Command = Command {
     name: "check",
     group: Some(Group::LookCloser),
     operands: "",
-    brief: "find what a run does not show",
+    brief: "what a compiler cannot see",
     help: "Reads the project and builds it, and says what is wrong or could be better:\n\
            a permission the code uses and bundle.toml does not ask for, a command that\n\
            the last packed version had and this one lacks, a shortcut used twice, words\n\

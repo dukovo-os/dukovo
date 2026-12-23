@@ -293,7 +293,7 @@ Options
 
     #[test]
     fn a_command_with_words_lists_them_on_its_page() {
-        assert!(page(plain(), &[&COMMANDS[1]]).starts_with(
+        assert!(page(plain(), &[&permissions::PERMISSIONS]).starts_with(
             "dukovo permissions  what it asks for, uses and was refused
 
 Usage: dukovo permissions [add | remove]

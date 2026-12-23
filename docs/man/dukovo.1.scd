@@ -120,8 +120,9 @@ app's name, version and SDK.
 	Writes a copy of the key to _file_, protected by a password. Without
 	the key nobody who has your app gets its updates.
 
-*key use* _file_
+*key use* [*--replace*] _file_
 	Takes over the key of _file_, such as a copy from another computer.
+	With *--replace* it takes the place of the key there is.
 
 *machine list*
 	Lists the test machines and the Dukovo computers kept by name.
