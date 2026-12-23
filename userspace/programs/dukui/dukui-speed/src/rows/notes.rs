@@ -27,7 +27,15 @@ const ONE_WAY: u32 = 100;
 const DRAG: f64 = 4.0;
 
 /// The steps an edge is dragged one way before it is dragged back.
-const DRAGS: u32 = 25;
+pub(super) const DRAGS: u32 = 25;
+
+/// The word typed to the list, and the gap between its letters.
+const WORD: &str = "note 5";
+const BETWEEN_LETTERS: Duration = Duration::from_millis(100);
+
+/// From one word to the next: long after the list has taken the word before
+/// as ended, and shown its match.
+const BETWEEN_WORDS: Duration = Duration::from_secs(3);
 
 pub(super) const ROWS: &[Row] = &[
     Row {
@@ -57,6 +65,15 @@ pub(super) const ROWS: &[Row] = &[
         name: "scroll_busy",
         about: "the same while the app keeps every core busy",
         play: Play::Steps { counted: None, timed: Some(SCROLL), set: scroll_busy },
+    },
+    Row {
+        name: "type_ahead",
+        about: "the letters \"note 5\" typed to the list of a million notes, which shows the match",
+        play: Play::Steps {
+            counted: Some(Pace::new(5, BETWEEN_WORDS)),
+            timed: Some(Pace::new(20, BETWEEN_WORDS)),
+            set: type_ahead,
+        },
     },
     Row {
         name: "resize",
@@ -90,9 +107,30 @@ fn set_to_type(stage: &mut Stage, args: &[&str]) -> Result<Step, String> {
     stage.bring_forward(second)?;
     stage.press("Ctrl+N")?;
     stage.wait_for_text_field()?;
-    Ok(Box::new(|stage, number| {
+    Ok(letters())
+}
+
+/// A letter a step, the alphabet over and over.
+pub(super) fn letters() -> Step {
+    Box::new(|stage, number| {
         let letter = char::from(b'a' + u8::try_from(number % 26).unwrap_or_default());
         stage.type_text(letter.encode_utf8(&mut [0; 4]))
+    })
+}
+
+/// The list with the keyboard. Each word is typed from the top of the list,
+/// where Home takes it.
+fn type_ahead(stage: &mut Stage) -> Result<Step, String> {
+    let window = open(stage, &[])?;
+    let row = stage.find(window, "item", NEWEST)?;
+    stage.click(Button::Left, row)?;
+    Ok(Box::new(|stage, _| {
+        stage.press("Home")?;
+        for letter in WORD.chars() {
+            stage.type_text(letter.encode_utf8(&mut [0; 4]))?;
+            std::thread::sleep(BETWEEN_LETTERS);
+        }
+        Ok(())
     }))
 }
 
@@ -115,9 +153,14 @@ fn set_to_scroll(stage: &mut Stage, args: &[&str]) -> Result<Step, String> {
     }))
 }
 
-/// The pointer on the right edge of the window, with the button down.
 fn resize(stage: &mut Stage) -> Result<Step, String> {
     let window = open(stage, &[])?;
+    drag_edge(stage, window)
+}
+
+/// The pointer on the right edge of `window`, with the button down, to be
+/// dragged out and back.
+pub(super) fn drag_edge(stage: &mut Stage, window: u32) -> Result<Step, String> {
     let area = stage.area(window)?;
     // The window server's frame begins right after the window.
     let edge = Place {

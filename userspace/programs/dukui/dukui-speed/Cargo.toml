@@ -33,5 +33,8 @@ sysapi = { path = "../../sysapi" }
 # The test input the driver's library sends through.
 window-protocols = { path = "../../window-protocols" }
 
+[dev-dependencies]
+dukui = { path = "../dukui", features = ["testing"] }
+
 [lints]
 workspace = true

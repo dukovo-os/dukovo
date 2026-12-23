@@ -21,6 +21,7 @@ use window_protocols::client::{NotSent, TestInput, TreeSaid, WindowsSaid};
 
 use crate::frames::Listener;
 use crate::machine;
+use crate::rows::Way;
 
 /// The window server's program, whose file the machine's processes are
 /// searched for.
@@ -89,6 +90,8 @@ pub struct Stage {
     window_server: Vec<u32>,
     programs: PathBuf,
     timed: bool,
+    /// How the row that is played is measured.
+    way: Way,
     apps: Vec<App>,
 }
 
@@ -106,7 +109,9 @@ impl Stage {
         // and starts those that serve the windows.
         let window_server = machine::running(&machine::ancestor(WINDOW_SERVER)?)?;
         let programs = programs.into();
-        let mut stage = Stage { driver, window_server, programs, timed, apps: Vec::new() };
+        let apps = Vec::new();
+        let way = Way::Counted;
+        let mut stage = Stage { driver, window_server, programs, timed, way, apps };
         stage.send(|input| input.want_trees(false))?;
         Ok(stage)
     }
@@ -120,6 +125,16 @@ impl Stage {
     /// When the window server is gone.
     pub fn put_pointer_away(&mut self) -> Result<(), String> {
         self.point(Place { x: 1.0, y: 1.0 })
+    }
+
+    /// How the row that is played is measured.
+    pub fn way(&self) -> Way {
+        self.way
+    }
+
+    /// Says how the row that is played next is measured.
+    pub fn set_way(&mut self, way: Way) {
+        self.way = way;
     }
 
     /// The window server's processes.

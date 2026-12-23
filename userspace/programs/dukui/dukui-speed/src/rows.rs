@@ -10,7 +10,10 @@
 //! steps. The others measure themselves.
 
 mod counter;
+mod editor;
 mod notes;
+mod start;
+mod window;
 
 use std::time::Duration;
 
@@ -96,7 +99,7 @@ pub struct Row {
 
 /// Every row, in the order they are played.
 pub fn all() -> impl Iterator<Item = &'static Row> {
-    [counter::ROWS, notes::ROWS].into_iter().flatten()
+    [counter::ROWS, notes::ROWS, editor::ROWS, window::ROWS].into_iter().flatten()
 }
 
 impl Row {
@@ -117,6 +120,7 @@ impl Row {
     /// Why it could not be measured.
     pub fn play(&self, stage: &mut Stage, way: Way) -> Result<Report, String> {
         let mut report = Report::new(self.name);
+        stage.set_way(way);
         stage.put_pointer_away()?;
         let played = match self.play {
             Play::Steps { counted, timed, set } => {
