@@ -50,6 +50,10 @@ fn row(id: u64, state: State) -> Row {
     }
 }
 
+fn left(path: &str, why: Why) -> Left {
+    Left { path: path.into(), to: None, why }
+}
+
 fn copies(count: usize, path: &str) -> Vec<Item> {
     (0..count).map(|n| Item::going(format!("/{n}{path}"), "/b")).collect()
 }
@@ -264,7 +268,7 @@ fn a_word_to_a_job_is_answered_and_what_it_left_comes_whole() {
     assert_eq!(finish(paused), Ok(()));
     let left = begin(docd.left(3));
     let id = played.asked_for(&Ask::Left { job: 3 });
-    let row = |path: &str| Left { path: path.into(), to: None, why: Why::Denied };
+    let row = |path: &str| self::left(path, Why::Denied);
     played.answer(id, Answer::Left(Group { rows: vec![row("/a")], more: true }));
     played.answer(id, Answer::Left(Group { rows: vec![row("/b")], more: false }));
     assert_eq!(finish(left), Ok(vec![row("/a"), row("/b")]));
@@ -310,12 +314,22 @@ fn what_is_done_and_what_was_left_out_is_said_in_words() {
     assert_eq!(said(&words::done(&trashed, &places)), "a.txt moved to the Trash");
     assert_eq!(said(&words::undo(&trashed)), "Undo moving a.txt to the Trash");
     let some = |left: Vec<Left>| End { left, ended: ended(212, 2), ..*end(0) };
-    let left = |why| Left { path: "/a".into(), to: None, why };
+    let left = |why| self::left("/a", why);
     let words = |end: &End| said(&words::ended(&copied, end, &places));
     let one_reason = some(vec![left(Why::Unreadable), left(Why::Unreadable)]);
     assert_eq!(words(&one_reason), "212 of 214 copied. 2 could not be read");
     let two_reasons = some(vec![left(Why::Unreadable), left(Why::Denied)]);
     assert_ne!(words(&two_reasons), words(&one_reason), "no reason is one for both");
+    let stayed = |done, stayed, left| {
+        let ended = Ended { stayed, ..ended(done, left) };
+        End { ended, left: vec![self::left("/a", Why::Denied); left as usize], ..*end(0) }
+    };
+    assert_eq!(words(&stayed(14, 2, 0)), "12 of 14 copied. 2 were there already");
+    assert_eq!(words(&stayed(1, 1, 0)), "Nothing was copied. One was there already");
+    assert_eq!(
+        words(&stayed(13, 2, 1)),
+        "11 of 14 copied. One is not yours to change. 2 were there already"
+    );
     let held = State::Held { why: Why::Full, path: "/volumes/SANDISK/a".into(), by_itself: true };
     let held = Row { doing: copied, ..row(1, held) };
     assert!(said(&words::state(&held, &places)).starts_with("SANDISK is full"));
