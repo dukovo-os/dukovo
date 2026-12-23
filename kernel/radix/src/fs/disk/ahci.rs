@@ -48,7 +48,7 @@ use radix_sync::rcu::RcuCell;
 use radix_sync::{Mutex, Once};
 
 use super::optical_port::OpticalPort;
-use super::queue::{self, Controller, Disk, Op, Outcome, Part, Request, Volume};
+use super::queue::{self, Controller, Disk, Op, Outcome, Part, Request, Submitted, Volume};
 use super::{Entry, Ident, Kept, Name, Size, optical, partitions, register, selftest};
 use crate::Arch;
 use crate::sched::{self, Options, ThreadRef};
@@ -327,10 +327,7 @@ fn port_of(name: &str) -> Option<(&'static Host, usize, DiskRef)> {
 pub fn let_go(name: &str) -> Result<(), Kept> {
     let _plug = PLUG.lock();
     let Some((host, number, disk)) = port_of(name) else { return Ok(()) };
-    if super::in_use(name) {
-        return Err(Kept::InUse(disk.name().clone()));
-    }
-    super::flush(name);
+    super::withdraw(|| core::iter::once(disk.name().clone()))?;
     host.leave(number, &disk);
     host.hba.watch(number);
     if !host.hba.is_present(number) {
@@ -424,14 +421,14 @@ impl Controller for SataPort {
         port_op(op).is_some_and(|op| self.port.alone(op))
     }
 
-    fn submit(&mut self, slot: u8, request: &Request<'_>, _more: bool) -> Result<(), Error> {
+    fn submit(&mut self, slot: u8, request: &Request<'_>, _more: bool) -> Result<Submitted, Error> {
         let (op, sector) = in_disk_sectors(request).ok_or(Error::Unsupported)?;
         let tag = self.port.submit(op, sector, request.data).map_err(|err| match err {
             radix_ahci::Error::BadRequest => Error::OutOfRange,
             _ => Error::Io,
         })?;
         self.owner[usize::from(tag) % PORTS] = slot;
-        Ok(())
+        Ok(Submitted::Started)
     }
 
     fn complete(&mut self) -> Option<(u8, Outcome)> {
@@ -736,7 +733,8 @@ fn new_disk(
 }
 
 /// Sets up the disk on port `number` of `host`, named `name` after
-/// `letter`.
+/// `letter`. Kept out of the frame of [`Host::found`].
+#[inline(never)]
 fn add_named(
     host: &Host,
     number: usize,
@@ -762,6 +760,11 @@ fn add_named(
     let caching = (found.write_cache, found.fua);
     let interrupt = host.interrupt;
     let disk = new_disk(controller, info, caching, interrupt, host.source)?;
+    let volume = Volume::new(disk.clone(), 0, info).ok_or("out of memory")?;
+    let device: DeviceRef =
+        Arc::try_new_in(volume, HEAP.with(Flags::MAY_SLEEP)).map_err(|_| "out of memory")?;
+    // Last of what can fail: a disk in its port gives its letter back as it
+    // leaves, and [`add`] gives it back for one that did not come.
     host.set_disk(number, Some(disk.clone()))?;
     let model = identity.as_ref().map_or("", |id| trimmed(&id.model));
     let mut queued = TextBuf::<24>::new();
@@ -787,9 +790,6 @@ fn add_named(
             set_link_rests(&disk, true);
         }
     }
-    let volume = Volume::new(disk, 0, info).ok_or("out of memory")?;
-    let device: DeviceRef =
-        Arc::try_new_in(volume, HEAP.with(Flags::MAY_SLEEP)).map_err(|_| "out of memory")?;
     let ident = identity.map(|id| Ident {
         model: id.model,
         serial: super::padded(&id.serial),

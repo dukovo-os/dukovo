@@ -620,6 +620,8 @@ pub fn run(words: &[&str], seconds: Option<u32>) -> Result<i32, Fail> {
     if trial::running(TRIAL)?.is_some() {
         return Err(net_errors::network_is_tried());
     }
+    // Before the interfaces, as [`netd::settle`] asks.
+    let made = fs::read_to_string(netd::MADE).unwrap_or_default();
     let mut interfaces = ip::read_interfaces(Path::new(ip::INTERFACES), Path::new(ip::ROUTES))
         .map_err(|error| util::failed(&ip::INTERFACES, error))?;
     let settings = Path::new(netd::SETTINGS);
@@ -629,7 +631,6 @@ pub fn run(words: &[&str], seconds: Option<u32>) -> Result<i32, Fail> {
         Err(error) => return Err(util::failed(&netd::SETTINGS, error)),
     };
     let sections = netd::parse_settings(&text).0;
-    let made = fs::read_to_string(netd::MADE).unwrap_or_default();
     netd::settle(&mut interfaces, &sections, &made);
     let card = card_of(&interfaces, &sections, &checked.card)
         .ok_or_else(|| net_errors::no_such_card(&checked.card))?;

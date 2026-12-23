@@ -19,6 +19,9 @@
 //!   theirs, the program having been told who asked;
 //! - a set-ID bit is kept by the program but never shown (`nosuid`), and
 //!   a device node on the mount opens nothing (`nodev`);
+//! - while a read of a file is held back, a program whose threads wait on
+//!   words of the file's memory (`futex_wait`) keeps no other program from
+//!   its own words;
 //! - unmounting ends the program's loop (a read fails with ENODEV), and
 //!   the folder is empty again;
 //! - a mount whose program has gone fails its calls as not connected,
@@ -37,11 +40,14 @@ use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::process::{Child, Command};
+use std::sync::Barrier;
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use fuser::{Session, SessionACL};
+use radix_abi::address_space::{self, MapFlags, PAGE_SIZE};
 use radix_abi::capability::{self, Rights};
 use radix_abi::directory::{self, MountFlags, OpenFlags};
 use radix_abi::errors::{File as FileError, Kernel};
@@ -165,6 +171,11 @@ fn errno<T>(result: io::Result<T>) -> Option<i32> {
 }
 
 fn main() {
+    match std::env::args().nth(1).as_deref() {
+        Some(WAITERS) => return wait_on_words(),
+        Some(WAKER) => return wake_words(),
+        _ => {}
+    }
     let Some(served) = serve() else {
         println!("{NAME}: the filesystem was not mounted");
         std::process::exit(1);
@@ -180,6 +191,7 @@ fn main() {
     );
     part("nosuid: a set-ID bit kept by the program but never shown", nosuid);
     part("nodev: a device node on the mount opens nothing", nodev);
+    part("slow: waits on words of a file whose read is held back hold up no other program", slow);
     part("unmount: the program reads ENODEV and ends; the folder is empty again", || {
         unmounted(served);
     });
@@ -457,6 +469,104 @@ fn nodev() {
     let opened = OpenOptions::new().read(true).open(at("null"));
     check!(errno(opened) == Some(libc::EACCES), "opened the device node, or failed otherwise");
     ok!(fs::remove_file(at("null")));
+}
+
+/// The arguments the test runs itself with: as the program whose threads
+/// wait on words of the file [`SLOW`], and as the one that wakes words of
+/// its own.
+const WAITERS: &str = "waiters";
+const WAKER: &str = "waker";
+
+/// The file whose reads are held back, a page of it.
+const SLOW: &str = "slow";
+
+/// How many words each of the two programs uses: enough that some fall in
+/// every one of the kernel's lists of waiters.
+const WORDS: usize = 256;
+
+/// Runs this program as `role`.
+fn run_as(role: &str) -> Option<Child> {
+    ok!(Command::new("/system/tests/posix/fuse-test").arg(role).spawn())
+}
+
+/// Waits up to `limit` for `child`: whether it ended well by then.
+fn ends_within(child: &mut Child, limit: Duration) -> bool {
+    let deadline = Instant::now() + limit;
+    loop {
+        match child.try_wait() {
+            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(10)),
+            Ok(Some(status)) => return status.success(),
+            _ => return false,
+        }
+    }
+}
+
+fn slow() {
+    let mut page = memfs::HELD_BACK.to_vec();
+    page.resize(PAGE_SIZE as usize, 0);
+    ok!(fs::write(at(SLOW), &page));
+    memfs::hold_back();
+    let waiters = run_as(WAITERS);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while memfs::held_back() == 0 && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(10));
+    }
+    check!(memfs::held_back() > 0, "no read of the file came");
+    // For the other threads to reach their words.
+    thread::sleep(Duration::from_millis(500));
+    if let Some(mut waker) = run_as(WAKER) {
+        check!(ends_within(&mut waker, Duration::from_secs(10)), "another program's wakes waited");
+    }
+    memfs::let_go();
+    if let Some(mut waiters) = waiters {
+        check!(ends_within(&mut waiters, Duration::from_secs(20)), "the waits did not end well");
+    }
+    ok!(fs::remove_file(at(SLOW)));
+}
+
+/// Maps the file [`SLOW`] and waits on [`WORDS`] words of it, a thread
+/// each, while they hold what they do not: every wait makes the page, once
+/// the read is let go, and ends with would_block.
+fn wait_on_words() {
+    let Some(file) = ok!(File::open(at(SLOW))) else { std::process::exit(1) };
+    let slot = startup::SLOT_FD_BASE + file.as_raw_fd() as u32;
+    let mapped = address_space::map_file(
+        &SYS,
+        startup::SLOT_SPACE,
+        0,
+        PAGE_SIZE,
+        Rights::READ,
+        MapFlags::NONE,
+        slot,
+        0,
+    );
+    let Some(mapped) = ok!(mapped.map_err(named)) else { std::process::exit(1) };
+    let start = Barrier::new(WORDS);
+    let well = thread::scope(|scope| {
+        let waits: Vec<_> = (0..WORDS as u64)
+            .map(|word| {
+                let start = &start;
+                let address = mapped.address + PAGE_SIZE / 2 + word * 4;
+                scope.spawn(move || {
+                    start.wait();
+                    let ended = address_space::futex_wait(&SYS, startup::SLOT_SPACE, address, 1, 0);
+                    ended.is_err_and(|s| Kernel::from_status(s) == Some(Kernel::WouldBlock))
+                })
+            })
+            .collect();
+        waits.into_iter().all(|wait| wait.join().unwrap_or(false))
+    });
+    std::process::exit(i32::from(!well));
+}
+
+/// Wakes [`WORDS`] words of its own memory, on which nothing waits.
+fn wake_words() {
+    let words: Vec<AtomicU32> = (0..WORDS).map(|_| AtomicU32::new(0)).collect();
+    let well = words.iter().all(|word| {
+        let address = std::ptr::from_ref(word).addr() as u64;
+        address_space::futex_wake(&SYS, startup::SLOT_SPACE, address, 1).is_ok()
+    });
+    std::process::exit(i32::from(!well));
 }
 
 fn unmounted(served: JoinHandle<io::Result<()>>) {

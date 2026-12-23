@@ -56,7 +56,7 @@ export async function show(view) {
   const admin = view.session.admin === true;
   // `last` is null when no check was kept, and undefined when it could not be read.
   const data = {
-    machine: null, inventory: null, access: admin ? 'locked' : 'reader', about: null, last: null, history: null, storage: null, raid: null, ended: null,
+    machine: null, inventory: null, access: admin ? 'locked' : 'reader', about: null, started: null, last: null, history: null, storage: null, raid: null, ended: null,
     // The memory test at the start: its answer, or undefined when it could not be read.
     memtest: null,
     // The UPSes and batteries: null until read, undefined when they could not be.
@@ -177,11 +177,11 @@ export async function show(view) {
   const machine = makeMachine(ctx);
   const check = makeCheck(ctx);
   // The temperatures' own module comes with their first answer, which is read apart from the rest.
-  const tempsCard = makeCard('temps', 'Temperatures and fans');
+  const tempsCard = makeCard('temps', 'Temperatures and fans', { side: h('div', { class: 'hw-unit' }) });
   fill(tempsCard.body, h('p', { class: 'muted' }, 'Reading the temperatures…'));
   let temps = null;
   // The errors' own module comes with their first answer too; a machine with none draws one line.
-  const errorsCard = makeCard('errors', 'Hardware errors', h('div', { class: 'btns', hidden: true }));
+  const errorsCard = makeCard('errors', 'Hardware errors', { side: h('div', { class: 'btns', hidden: true }) });
   fill(errorsCard.body, h('p', { class: 'muted' }, 'Reading the hardware errors…'));
   const devicesCard = makeCard('devices', 'Devices');
   fill(devicesCard.body,
@@ -223,6 +223,7 @@ export async function show(view) {
     order.splice(order.indexOf(devicesCard.element) + 1, 0, ctx.share.sent);
   }
   let cards = order;
+  errorsCard.element.classList.add('hw-wide');
   tempsCard.element.classList.add('hw-wide');
   devicesCard.element.classList.add('hw-wide');
   screensCard.element.classList.add('hw-wide');
@@ -333,13 +334,21 @@ export async function show(view) {
     latest += 1;
     const mine = latest;
     const names = Object.keys(READS);
-    const found = await Promise.allSettled(names.map((name) => view.api.get(READS[name])));
+    // The uptime counts to the moment it was answered, so the machine's start is worked out then, and once.
+    let started = null;
+    const get = async (name) => {
+      const answer = await view.api.get(READS[name]);
+      if (name === 'about' && Number.isFinite(answer?.up)) started = Math.floor(Date.now() / 1000) - answer.up;
+      return answer;
+    };
+    const found = await Promise.allSettled(names.map(get));
     if (mine !== latest || view.signal.aborted) return;
     const got = Object.fromEntries(names.map((name, at) => [name, found[at].status === 'fulfilled' ? found[at].value : undefined]));
     data.machine = got.machine ?? null;
     data.last = got.last;
     data.history = Array.isArray(got.history) ? got.history : null;
     data.about = got.about ?? null;
+    data.started = started;
     data.storage = got.storage ?? null;
     data.raid = got.raid ?? null;
     data.memtest = got.memtest;

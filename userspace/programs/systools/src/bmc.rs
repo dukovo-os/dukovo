@@ -31,14 +31,16 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use sysapi::signal::{self, Caught};
+
 use crate::args::{Arg, Args};
 use crate::ipmi::{self, BootDevice, Identify, Limit, PowerLimit, Privilege, Transport};
 use crate::ping::{self, Echo};
 use crate::prompt;
 use crate::util::{Fail, fail, usage};
 use views::{
-    AssetTagView, BootView, ClockView, EventList, FruView, IdentifyView, LanChangeView, LanView,
-    PowerView, Report, ResetView, SensorList, StatusView, Summary, UsersView, WatchdogView,
+    AssetTagView, BootView, ClockView, EventList, FruView, IdentifyView, LanView, PowerView,
+    Report, ResetView, SensorList, StatusView, Summary, UsersView, WatchdogView,
 };
 
 const USAGE: &str = "usage: bmc [--json]\n       bmc sensors [--json]\n       bmc events \
@@ -54,6 +56,10 @@ const USAGE: &str = "usage: bmc [--json]\n       bmc sensors [--json]\n       bm
                      NAME --may administer|operate|look [--json]\n       bmc users password NAME \
                      [--json]\n       bmc users on|off NAME [--json]\n       bmc users may NAME \
                      administer|operate|look [--json]";
+
+/// The most times `events --clear` reads a log that gains entries while it
+/// is read.
+const CLEAR_READS: usize = 5;
 
 /// Seconds the identify light is on when none are given, as the
 /// specification's default.
@@ -74,6 +80,9 @@ const RESET_WAIT: Duration = Duration::from_secs(60);
 
 /// How long a new address is pinged for.
 const CHECK_WAIT: Duration = Duration::from_secs(120);
+
+/// Set by a signal that asks a change of the BMC's address to stop.
+static STOP: Caught = Caught::new();
 
 /// The BMC's identify light, as a person asks for it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -154,6 +163,8 @@ struct World {
     reset_wait: Duration,
     /// How long a new address is pinged for.
     check_wait: Duration,
+    /// Whether a signal has asked the command to stop.
+    stopped: Box<dyn Fn() -> bool>,
     /// The new password of the account it names.
     password: Box<AskPassword>,
 }
@@ -166,10 +177,16 @@ impl World {
     /// or to standard error when the answer is JSON, which owns the
     /// output.
     fn system(json: bool) -> World {
+        // A line that cannot be written, as to a terminal that went away,
+        // must not end a command that has settings to put back.
         let progress: Box<dyn FnMut(&str)> = if json {
-            Box::new(|line| eprintln!("{line}"))
+            Box::new(|line| {
+                let _ = writeln!(io::stderr(), "{line}");
+            })
         } else {
-            Box::new(|line| println!("{line}"))
+            Box::new(|line| {
+                let _ = writeln!(io::stdout(), "{line}");
+            })
         };
         World {
             progress,
@@ -183,6 +200,7 @@ impl World {
             settle: Duration::from_secs(5),
             reset_wait: RESET_WAIT,
             check_wait: CHECK_WAIT,
+            stopped: Box::new(|| STOP.is_set()),
             password: Box::new(new_password),
         }
     }
@@ -239,6 +257,14 @@ fn machine_seconds() -> i64 {
 pub fn main(args: &mut Args) -> Result<i32, Fail> {
     let options = parse(args)?;
     let mut device = open(&options.command)?;
+    if matches!(options.command, Command::LanStatic { .. } | Command::LanDhcp { .. }) {
+        // A change of the BMC's address that a signal stops is undone, not
+        // left as far as it got.
+        for number in [libc::SIGHUP, libc::SIGINT, libc::SIGQUIT, libc::SIGTERM] {
+            signal::catch(number, &STOP, libc::SA_RESTART)
+                .map_err(|error| fail(format!("cannot catch signals: {error}")))?;
+        }
+    }
     let report = run(&mut device, &options.command, &mut World::system(options.json))?;
     if options.json {
         println!("{}", report.json()?);
@@ -565,16 +591,19 @@ fn run_ipmi(
         Command::LanStatic { address, mask, gateway, check } => {
             let channel = lan_channel(link)?;
             let old = ipmi::read_lan(link, channel)?;
-            ipmi::set_static(link, channel, *address, *mask, *gateway)?;
+            waits::refuse_taken(*address, &old, world)?;
+            let change = |link: &mut dyn Transport| {
+                ipmi::set_static(link, channel, *address, *mask, *gateway)
+            };
             let expected = check.then_some(Some(*address));
-            Report::LanChange(lan_changed(link, channel, &old, expected, world)?)
+            Report::LanChange(waits::change_lan(link, &old, expected, change, world)?)
         }
         Command::LanDhcp { check } => {
             let channel = lan_channel(link)?;
             let old = ipmi::read_lan(link, channel)?;
-            ipmi::set_dhcp(link, channel)?;
+            let change = |link: &mut dyn Transport| ipmi::set_dhcp(link, channel);
             let expected = check.then_some(None);
-            Report::LanChange(lan_changed(link, channel, &old, expected, world)?)
+            Report::LanChange(waits::change_lan(link, &old, expected, change, world)?)
         }
         Command::Users => users(link)?,
         Command::UserAdd { name, may } => {
@@ -698,24 +727,6 @@ fn read_first_lan(link: &mut dyn Transport) -> Result<ipmi::Lan, ipmi::Error> {
     ipmi::read_lan(link, channel)
 }
 
-/// The settings after a change and, when `check` has a value, whether
-/// the new address answers; `Some(None)` is a DHCP address, which the BMC
-/// has to be asked for.
-fn lan_changed(
-    link: &mut dyn Transport,
-    channel: u8,
-    old: &ipmi::Lan,
-    check: Option<Option<Ipv4Addr>>,
-    world: &mut World,
-) -> Result<LanChangeView, ipmi::Error> {
-    let answered = match check {
-        Some(address) => Some(waits::check_address(link, channel, old, address, world)?),
-        None => None,
-    };
-    let lan = LanView::new(&ipmi::read_lan(link, channel)?);
-    Ok(LanChangeView { lan, checked: answered, kept: answered != Some(false) })
-}
-
 fn sensor_list(link: &mut dyn Transport) -> Result<SensorList, ipmi::Error> {
     let mut views = Vec::new();
     for sensor in ipmi::sensors(link)? {
@@ -746,23 +757,34 @@ fn events(
     clear: bool,
     keep: Option<&Path>,
 ) -> Result<EventList, ipmi::Error> {
-    let mut list = event_list(link)?;
     if !clear {
-        return Ok(list);
+        return event_list(link);
     }
-    if let Some(file) = keep {
-        let line = crate::json::line(&list).map_err(|why| ipmi::Error::Refused(why.message))?;
-        keep_copy(file, &line).map_err(|error| {
-            ipmi::Error::Refused(format!(
-                "cannot keep a copy of the event log in {}: {}; the log is not cleared",
-                file.display(),
-                crate::util::strip_os_error(&error)
-            ))
-        })?;
+    // A long log takes seconds to read, and Clear SEL erases whatever the
+    // BMC added meanwhile, so the log is read again when it moved.
+    for _ in 0..CLEAR_READS {
+        let before = ipmi::log_info(link)?;
+        let mut list = event_list(link)?;
+        if let Some(file) = keep {
+            let line = crate::json::line(&list).map_err(|why| ipmi::Error::Refused(why.message))?;
+            keep_copy(file, &line).map_err(|error| {
+                ipmi::Error::Refused(format!(
+                    "cannot keep a copy of the event log in {}: {}; the log is not cleared",
+                    file.display(),
+                    crate::util::strip_os_error(&error)
+                ))
+            })?;
+        }
+        let after = ipmi::log_info(link)?;
+        if (after.entries, after.added) == (before.entries, before.added) {
+            ipmi::clear_log(link)?;
+            list.cleared = true;
+            return Ok(list);
+        }
     }
-    ipmi::clear_log(link)?;
-    list.cleared = true;
-    Ok(list)
+    Err(ipmi::Error::Refused(
+        "the BMC keeps adding to the event log, which is not cleared; try again later".into(),
+    ))
 }
 
 /// Writes `line` and a newline to `file`, readable by its owner only: it

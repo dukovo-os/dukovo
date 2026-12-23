@@ -62,7 +62,7 @@ use crate::reports::protocol::{
 use crate::reports::{draft, facts, redact};
 use crate::util::{self, Fail};
 use crate::wake::Wake;
-use crate::{notifyd, sign_in_notices};
+use crate::{notifyd, proc, sign_in_notices};
 use parts::Asker;
 use queue::{Entry, Queue};
 use server::{Failure, Server};
@@ -142,7 +142,8 @@ impl Reportd {
             frames
         };
         let services = service_names();
-        let service = services.contains(&record.domain).then_some(record.domain.as_str());
+        let service = proc::service_of(&record.domain)
+            .filter(|name| services.iter().any(|service| service == name));
         let person = util::user_name(record.user);
         let session = (service.is_none()
             && is_persons_domain(&record.domain, record.user, &person))
@@ -443,8 +444,11 @@ impl Reportd {
     /// Tries the reports due, and drops those tried for 30 days.
     fn send_due(&self) {
         let now = now();
+        let mut report_tried = false;
         for entry in self.queue.waiting().into_iter().filter(|e| e.next <= now) {
+            // Sent or not: the server may have it though its answer is lost.
             self.try_send(entry);
+            report_tried = true;
         }
         let dropped = self.queue.drop_old(now);
         for entry in &dropped {
@@ -457,7 +461,7 @@ impl Reportd {
             );
         }
         let settings = self.settings();
-        self.profiles.send_due(&settings, &settings, now);
+        self.profiles.send_due(&settings, &settings, now, report_tried);
     }
 
     /// The reports of `asker` that wait.
@@ -623,11 +627,11 @@ fn panic_section(dump: &[u8]) -> Vec<String> {
         .collect()
 }
 
-/// Whether `domain` is the domain of the person numbered `user`, named
-/// `name`: authd names it for them, or for their number when the name is
-/// too long for a domain (ADR 0630).
+/// Whether `domain` is the path of the domain of the person numbered
+/// `user`, named `name`: authd names it for them, or for their number when
+/// the name is too long for a domain (ADR 0630).
 fn is_persons_domain(domain: &str, user: u32, name: &str) -> bool {
-    domain == name || domain == user.to_string()
+    domain.strip_prefix("people/").is_some_and(|own| own == name || own == user.to_string())
 }
 
 /// The names of Spark's services; none when Spark does not answer.
@@ -768,10 +772,11 @@ mod tests {
 
     #[test]
     fn a_persons_domain_is_named_for_them_or_their_number() {
-        assert!(is_persons_domain("alice", 1000, "alice"));
-        assert!(is_persons_domain("1000", 1000, "a-name-longer-than-a-domain-may-be"));
-        assert!(!is_persons_domain("authd", 1000, "alice"));
-        assert!(!is_persons_domain("linux-7", 1000, "alice"));
+        assert!(is_persons_domain("people/alice", 1000, "alice"));
+        assert!(is_persons_domain("people/1000", 1000, "a-name-longer-than-a-domain-may-be"));
+        assert!(!is_persons_domain("services/authd", 1000, "alice"));
+        assert!(!is_persons_domain("people/alice/linux-7", 1000, "alice"));
+        assert!(!is_persons_domain("people/bob/alice", 1000, "alice"));
     }
 
     #[test]

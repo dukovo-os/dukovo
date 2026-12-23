@@ -78,7 +78,7 @@ export async function show(view) {
       if (volumes.length === 0) return h('p', { class: 'muted' }, 'There is no volume yet.');
       const uses = new Map((usage?.volumes ?? []).map((one) => [one.name, one]));
       return [
-        table(['Name', 'Made', 'Size', 'Used by'], volumes.map((volume, at) => {
+        table(['Name', 'Made', 'Size', 'Used by'], volumes.map((volume) => {
           const use = uses.get(volume.name);
           const made = secondsOf(volume.created);
           const used = use ? use.containers : null;
@@ -87,7 +87,7 @@ export async function show(view) {
             h('td', { 'data-label': 'Made', title: made ? view.time.full(made) : null }, made ? view.time.when(made) : 'Not known'),
             h('td', { 'data-label': 'Size', class: 'num' }, use ? bytesWords(use.size) : 'Not known'),
             h('td', { 'data-label': 'Used by' }, used === null ? 'Not known' : used === 0 ? 'Nothing' : counted(used, 'container')),
-            h('td', { class: 'end' }, removeButton(`ct-volume-${at}`, volume.name, () => remove(owner, volume.name), used > 0 ? { disabled: true, title: 'A container uses it' } : {})));
+            h('td', { class: 'end' }, removeButton(`ct-volume-remove-${volume.name}`, volume.name, () => remove(owner, volume.name), used > 0 ? { disabled: true, title: 'A container uses it' } : {})));
         })),
         h('div', { class: 'btns' }, h('button', {
           id: 'ct-prune', class: 'btn small danger', type: 'button', onclick: () => prune(owner),

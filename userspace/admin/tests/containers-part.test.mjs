@@ -77,3 +77,10 @@ test('the entry is after Services, with its pages beneath it', () => {
   assert.equal(entry.nav.order, 95);
   assert.deepEqual(entry.children.map((child) => child.title), ['Images', 'Networks', 'Volumes', 'Secrets']);
 });
+
+test('an owner whose list cannot be read does not take the others\' numbers with it', async (context) => {
+  const broken = () => { throw Object.assign(new Error('The store is broken'), { id: 'CTR-114', title: 'The store is broken' }); };
+  const cx = cxOf(context, { given: { '/api/1/containers/mine': mine(), '/api/1/containers/machine': broken } });
+  const items = await needs(cx);
+  assert.deepEqual(items.map((item) => [item.title, item.detail]), [['Containers could not be read', 'The machine\'s: The store is broken']]);
+});

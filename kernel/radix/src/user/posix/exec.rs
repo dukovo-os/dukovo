@@ -64,14 +64,13 @@ use crate::fs::tty::Tty;
 use crate::fs::{self, FileRef};
 use crate::net::firewall::Program as FileNumbers;
 use crate::sched::{self, Name, wait};
-use crate::user::credentials::CredentialsRef;
 use crate::user::files;
 use crate::user::memory::{Anon, FileSource, Placement, ProgramPages, SpaceObject, SpaceRef};
 use crate::user::methods::{Answer, answer};
 use crate::user::names::Identity;
 use crate::user::objects::{self, Object};
 use crate::user::process::{ARGS_KEPT, ProcessObject, ProcessRef, Start};
-use crate::user::users::{self, Caller};
+use crate::user::users::{self, Caller, ExecCredentials, UserMapRef};
 use crate::user::{Result, UserRef, cap_error, error};
 use crate::{Arch, caps};
 
@@ -113,20 +112,21 @@ fn read_exact(node: &NodeRef, offset: u64, out: &mut [u8]) -> Result<()> {
     Ok(())
 }
 
-/// A program's file: where it is, the numbers `stat` names it by, its size
-/// and its first bytes.
+/// A program's file: where it is, the user map it was reached through, the
+/// numbers `stat` names it by, its size and its first bytes.
 struct File {
     node: NodeRef,
+    map: Option<UserMapRef>,
     numbers: FileNumbers,
     size: u64,
     head: Vec<u8, Kmalloc>,
 }
 
 impl File {
-    /// Reads the first bytes of the file at `at`, which must be a regular
-    /// file: as many as hold an ELF file's program headers, up to
-    /// [`HEAD_MAX`].
-    fn open(at: &Location) -> Result<File> {
+    /// Reads the first bytes of the file at `at`, reached through `map`,
+    /// which must be a regular file: as many as hold an ELF file's program
+    /// headers, up to [`HEAD_MAX`].
+    fn open(at: &Location, map: Option<&UserMapRef>) -> Result<File> {
         let node = at.node.clone();
         let stat = node.stat();
         match stat.kind {
@@ -150,7 +150,7 @@ impl File {
             }
         }
         let numbers = FileNumbers { mount: at.mount.id, id: stat.id };
-        Ok(File { node, numbers, size: stat.size, head })
+        Ok(File { node, map: map.cloned(), numbers, size: stat.size, head })
     }
 
     /// Reads it as a program, kept on the heap: two of them would not fit
@@ -217,7 +217,7 @@ fn open_from(process: &ProcessObject, path: &[u8]) -> Result<File> {
     let me = Caller::new();
     let who = files::acting(&me, bypass, &root)?;
     let at = vfs.open(&who, &root.at, path, flags).map_err(fs::status)?;
-    File::open(&at)
+    File::open(&at, root.name.map.as_ref())
 }
 
 /// Reads the start of the file at `path` beneath `process`'s root into
@@ -312,27 +312,33 @@ fn relocate(space: &SpaceObject, file: &File, program: &Program, bias: u64) -> R
     let entry_size = radix_elf::Placed::RELOCATION_SIZE;
     let mut chunk = zeroed(4096 / entry_size as usize * entry_size as usize)?;
     let per_chunk = chunk.len() as u64 / entry_size;
-    // The page the last word went to, and its frame: most pages take
-    // many words, and a look at the page tables for each costs more than
-    // the write.
-    let mut last: Option<(u64, u64)> = None;
     let mut done = 0;
     while done < count {
         let n = (count - done).min(per_chunk);
         let bytes = &mut chunk[..(n * entry_size) as usize];
         read_exact(&file.node, start + done * entry_size, bytes)?;
-        for entry in bytes.chunks_exact(entry_size as usize) {
-            let Ok(Some((address, value))) = placed.relocation(entry) else { continue };
-            let (page, offset) = (address & !(PAGE_SIZE - 1), address % PAGE_SIZE);
-            if offset > PAGE_SIZE - 8 {
+        let mut words = bytes
+            .chunks_exact(entry_size as usize)
+            .filter_map(|entry| placed.relocation(entry).ok().flatten())
+            .peekable();
+        while let Some((address, value)) = words.next() {
+            let page = address & !(PAGE_SIZE - 1);
+            let whole = |address: u64| address >= page && address - page <= PAGE_SIZE - 8;
+            if !whole(address) {
                 space.write_new(address, &value.to_le_bytes())?;
                 continue;
             }
-            let phys = match last {
-                Some((at, phys)) if at == page => phys,
-                _ => last.insert((page, space.touch(page)?)).1,
-            };
-            Arch::write_frames(phys + offset, &value.to_le_bytes());
+            // Most pages take many words, and a look at the page tables
+            // for each costs more than the write.
+            space.write_new_page(page, |phys| {
+                let put = |(address, value): (u64, u64)| {
+                    Arch::write_frames(phys + address % PAGE_SIZE, &value.to_le_bytes());
+                };
+                put((address, value));
+                while let Some(word) = words.next_if(|&(address, _)| whole(address)) {
+                    put(word);
+                }
+            })?;
         }
         done += n;
     }
@@ -430,10 +436,8 @@ pub fn exec_from(
     who.check(&*file.at.node, want::EXECUTE).map_err(fs::status)?;
     // A filter radix-process(2)'s `exec_filter` set waits for this exec,
     // and may give the process `no_new_privs` (ADR 0634).
-    let filter = crate::user::linux::exec_filter_waiting(target.number());
-    // In a user map, the credentials it runs with (ADR 0632).
+    let filter = target.linux.exec_filter_waiting();
     let no_new_privs = user.linux.seccomp.no_new_privs() || filter == Some(true);
-    let credentials = users::exec_credentials(target, &file, no_new_privs)?;
     let bytes = match block {
         Strings::Caller(buffer) => copy_block(buffer)?,
         Strings::Given(bytes) => bytes,
@@ -449,7 +453,7 @@ pub fn exec_from(
     // The program, or a script and its interpreter. The firewall knows
     // it by the file run, the script's for a script (ADR 0334), and a
     // lineage by the interpreter's, whose code it is (ADR 1097).
-    let mut program_file = File::open(&file.at)?;
+    let mut program_file = File::open(&file.at, file.name.map.as_ref())?;
     let run = program_file.numbers;
     // The path of the file that runs, for crash records (ADR 0530): none
     // if there is no memory for it, which costs only its name there.
@@ -478,6 +482,11 @@ pub fn exec_from(
         None => None,
     };
     let linux = abi_of(&program_file, &program, interpreter_path.as_deref())? == Abi::Linux;
+    // In a user map, the credentials it runs with (ADR 0632). A Dukovo
+    // program gets none its runner lacks, as it is not told to distrust
+    // what its runner gave it.
+    let (node, map) = (&program_file.node, program_file.map.as_ref());
+    let credentials = users::exec_credentials(target, node, map, no_new_privs || !linux)?;
     // A seccomp filter speaks Linux's numbers: a filtered thread may not
     // leave it behind by running a Dukovo program (ADR 0623), nor may a
     // process whose filter waits; and a process in no user map takes it
@@ -503,6 +512,9 @@ pub fn exec_from(
     // The new address space, filled.
     let domain = target.account().domain().clone();
     let space = SpaceObject::new(Some(domain)).ok_or(error(Kernel::NoMemory))?;
+    if target.is_server() {
+        space.set_serves();
+    }
     let window = match program.image.kind {
         Kind::Fixed => USER_START + PAGE_SIZE..ANONYMOUS_TOP / 2,
         Kind::Relocatable => startup::IMAGE_BASE..startup::IMAGE_BASE + startup::WINDOW,
@@ -543,7 +555,7 @@ pub fn exec_from(
         &program,
         (&main, loader.as_ref(), vdso),
         stack_bytes,
-        linux.then(|| target.identity()).as_ref(),
+        linux.then(|| RunsAs::of(target, credentials.as_ref())).as_ref(),
     )?;
     space.set_stack(sp);
     let entry = loader.as_ref().map_or(main.entry, |loader| loader.entry);
@@ -589,8 +601,8 @@ struct Runs {
     /// The file whose code runs, and its path if there was memory for it.
     file: FileNumbers,
     image: Option<fs::MapName>,
-    /// The credentials it runs with, if the file changes them.
-    credentials: Option<CredentialsRef>,
+    /// The credentials it runs with, in a user map.
+    credentials: Option<ExecCredentials>,
 }
 
 impl Runs {
@@ -608,9 +620,44 @@ impl Runs {
             core::mem::replace(&mut posix.image, image)
         };
         drop(old);
-        if let Some(credentials) = &self.credentials {
-            process.set_credentials(credentials.clone());
+        if let Some(new) = &self.credentials {
+            process.set_credentials(new.credentials.clone());
         }
+    }
+}
+
+/// Whom a Linux program runs as, as its auxiliary vector tells it: its
+/// real and effective user and group, as its calls answer them, and
+/// whether it is to distrust its environment.
+struct RunsAs {
+    user: u32,
+    effective_user: u32,
+    group: u32,
+    effective_group: u32,
+    secure: bool,
+}
+
+impl RunsAs {
+    /// For `target`, which runs its program with `credentials` in a user
+    /// map: the ids it has there; in none, those of the name it acts for.
+    /// Out of line, so that exec's frame does not hold the name (ADR
+    /// 0058).
+    #[inline(never)]
+    fn of(target: &ProcessObject, credentials: Option<&ExecCredentials>) -> RunsAs {
+        if let Some(ExecCredentials { credentials, secure, .. }) = credentials
+            && let Some(inside) = &credentials.inside
+        {
+            let held = &inside.credentials;
+            return RunsAs {
+                user: inside.shown(false, held.user),
+                effective_user: inside.shown(false, held.effective_user),
+                group: inside.shown(true, held.group),
+                effective_group: inside.shown(true, held.effective_group),
+                secure: *secure,
+            };
+        }
+        let Identity { user, group, .. } = target.identity();
+        RunsAs { user, effective_user: user, group, effective_group: group, secure: false }
     }
 }
 
@@ -662,10 +709,11 @@ fn keep_args(
 /// The vector names the vDSO, at `vdso`, if the program has one. Returns
 /// the stack pointer it starts with.
 ///
-/// A Linux program (`linux`, with the name its process acts for) is told
-/// its user and group, the CPU's features and the most a signal's frame
-/// takes, as Linux tells a program, and nothing of Radix's: no start-up
-/// page and no working directory, which the kernel keeps for it.
+/// A Linux program (`linux`, with whom it runs as) is told its users and
+/// groups, whether it has more than its runner (`AT_SECURE`), the CPU's
+/// features and the most a signal's frame takes, as Linux tells a program,
+/// and nothing of Radix's: no start-up page and no working directory, which
+/// the kernel keeps for it.
 #[allow(clippy::too_many_arguments)]
 #[inline(never)]
 fn build_stack(
@@ -676,7 +724,7 @@ fn build_stack(
     program: &Program,
     (main, loader, vdso): (&Mapped, Option<&Mapped>, Option<u64>),
     stack_bytes: u64,
-    linux: Option<&Identity>,
+    linux: Option<&RunsAs>,
 ) -> Result<u64> {
     let mut args: Vec<&[u8], Kmalloc> = Vec::new_in(kmalloc());
     let mut env: Vec<&[u8], Kmalloc> = Vec::new_in(kmalloc());
@@ -702,7 +750,9 @@ fn build_stack(
     for var in block.env() {
         let _ = env.push_within_capacity(var);
     }
-    let (user, group) = linux.map_or((0, 0), |name| (name.user, name.group));
+    // A Dukovo program asks the kernel for them.
+    let nobody = RunsAs { user: 0, effective_user: 0, group: 0, effective_group: 0, secure: false };
+    let who = linux.unwrap_or(&nobody);
     let common = [
         (aux::AT_PHDR, main.headers.unwrap_or(0)),
         (aux::AT_PHENT, Program::HEADER_SIZE),
@@ -711,12 +761,12 @@ fn build_stack(
         (aux::AT_BASE, loader.map_or(0, |loader| loader.bias)),
         (aux::AT_FLAGS, 0),
         (aux::AT_ENTRY, main.entry),
-        (aux::AT_UID, u64::from(user)),
-        (aux::AT_EUID, u64::from(user)),
-        (aux::AT_GID, u64::from(group)),
-        (aux::AT_EGID, u64::from(group)),
+        (aux::AT_UID, u64::from(who.user)),
+        (aux::AT_EUID, u64::from(who.effective_user)),
+        (aux::AT_GID, u64::from(who.group)),
+        (aux::AT_EGID, u64::from(who.effective_group)),
         (aux::AT_CLKTCK, 100),
-        (aux::AT_SECURE, 0),
+        (aux::AT_SECURE, u64::from(who.secure)),
     ];
     let own = if linux.is_some() {
         [
@@ -848,6 +898,9 @@ fn replace_own(
     with_tree(|tree| {
         if let Some(member) = tree.get_mut(process.number()) {
             member.execed = true;
+            if start.runs.credentials.as_ref().is_some_and(|new| new.leaves_parent) {
+                member.parent_death = 0;
+            }
         }
     });
     // The robust locks a Linux thread holds are marked as its owner's,

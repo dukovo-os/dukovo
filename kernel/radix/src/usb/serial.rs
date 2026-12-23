@@ -118,8 +118,14 @@ impl Controller {
         let made = (|| {
             let mut held = Vec::new_in(heap);
             held.try_reserve_exact(READ_LENGTH).map_err(|_| Why::Device("out of memory"))?;
-            let tty = tty::make_line(name.as_str(), tty::LINE_CFLAG, wake, self.bus - 1)
-                .map_err(|_| Why::Device("its terminal could not be made"))?;
+            let tty = tty::make_line(
+                name.as_str(),
+                tty::LINE_CFLAG,
+                tty::SHARED_MODE,
+                wake,
+                self.bus - 1,
+            )
+            .map_err(|_| Why::Device("its terminal could not be made"))?;
             Ok::<_, Why>((held, tty))
         })();
         let (held, tty) = match made {

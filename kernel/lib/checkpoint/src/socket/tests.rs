@@ -11,7 +11,8 @@ use std::vec::Vec;
 use radix_abi::checkpoint::RecordKind;
 
 use super::{
-    Address, Connection, Endpoint, Options, SocketKind, SocketRecord, TcpState, write_socket,
+    Address, BUFFER_MAX, Connection, Endpoint, Options, SocketKind, SocketRecord, TcpState,
+    write_socket,
 };
 use crate::file::{FileKind, FileRecord, Status};
 use crate::tags::{file as file_tag, socket as tag};
@@ -238,6 +239,18 @@ fn a_connection_a_restore_cannot_make_is_refused() {
     assert_eq!(refused(wide), invalid);
     let no_mss = Connection { remote_mss: 0, ..connection() };
     assert_eq!(refused(no_mss), invalid);
+    // Buffers hold no more than a socket's grow to.
+    let full = Connection { receive_len: BUFFER_MAX, send_len: BUFFER_MAX, ..connection() };
+    assert_eq!(refused(full), None);
+    for over in [BUFFER_MAX + 1, u32::MAX] {
+        assert_eq!(refused(Connection { receive_len: over, ..connection() }), invalid);
+        assert_eq!(refused(Connection { send_len: over, ..connection() }), invalid);
+        let waits = refusal(|writer| {
+            listener(writer, 0);
+            Connection { receive_len: over, ..connection() }.write(writer, tag::WAITING);
+        });
+        assert_eq!(waits, Some(RecordError::Invalid(tag::WAITING)));
+    }
 
     // Words a writer never writes: a state not carried, a number past 32
     // bits, a flag that is neither yes nor no.
@@ -324,7 +337,7 @@ fn a_socket_record_follows_its_file_record_and_each_reads_on_its_own() {
     let file = FileRecord::read(&bytes).unwrap();
     assert_eq!(file.kind, FileKind::Inet);
     // The connection's bytes are all the data the two have.
-    assert_eq!(file.data_size(), Some(0));
+    assert_eq!(file.data_size(), 0);
     assert_eq!(SocketRecord::read(&bytes).err(), Some(RecordError::Kind));
     let socket_bytes = &bytes[file_len..];
     assert_eq!(header(socket_bytes), Ok((RecordKind::Socket, socket_bytes.len())));

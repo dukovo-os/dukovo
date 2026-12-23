@@ -30,6 +30,15 @@ a change but to look.
   `WATCH_QUEUE_MAX` (16,384) events, and then one `IN_Q_OVERFLOW` for
   those lost; an event equal to the last queued is not queued again.
   `FIONREAD` gives the bytes waiting.
+- **What waits is its maker's to pay for.** The queue's slots and the names
+  in them are charged to the account of the process that made the file,
+  before the memory is taken, whoever changes the files it watches: a
+  program that never reads fills its own domain and nothing else, and an
+  event with no room there is lost as one past the queue's most is. The
+  slots are gone round (`radix_mm::ring`), so that telling an event takes
+  its changer as long with a full queue as with an empty one. An
+  account has `WATCH_FILES_MAX` (128) watch files at most, Linux's
+  `max_user_instances`, and `inotify_init1` past that is EMFILE.
 - **A watch is of a node**, found as `open` finds it: the last name is
   followed unless `IN_DONT_FOLLOW`, `IN_ONLYDIR` refuses anything but a
   directory, and the caller must be able to read it. The watch holds the

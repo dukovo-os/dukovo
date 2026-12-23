@@ -460,8 +460,12 @@ fn at_flag_values_are_linuxs() {
     assert_eq!(AT_STATX_SYNC_TYPE, 0x6000);
 }
 
-/// The native flags every open has, as the C library passes them.
-const BASE: OpenFlags = OpenFlags::ABSOLUTE_LINKS_LEAVE;
+/// The native flags every open has but a path-only one, as the C library
+/// passes them.
+const BASE: OpenFlags = PATH_BASE.union(OpenFlags::CHANGES_BY_OWNER);
+
+/// The native flags every open has.
+const PATH_BASE: OpenFlags = OpenFlags::ABSOLUTE_LINKS_LEAVE.union(OpenFlags::WRITES_BY_USER);
 
 #[test]
 fn a_plain_open_reads_and_asks_for_nothing_else() {
@@ -518,12 +522,13 @@ fn flags_without_a_native_twin_change_nothing() {
 fn a_path_open_reads_and_keeps_only_three_flags() {
     let named = open(O_PATH).unwrap();
     assert_eq!(named.rights, Rights::READ);
-    assert_eq!(named.flags, BASE);
+    // None that lets the descriptor change the file's owner or mode.
+    assert_eq!(named.flags, PATH_BASE);
     let everything = O_PATH | O_WRONLY | O_CREAT | O_EXCL | O_TRUNC | O_APPEND | O_NONBLOCK;
     assert_eq!(open(everything), open(O_PATH));
     let kept = open(O_PATH | O_RDWR | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC).unwrap();
     assert_eq!(kept.rights, Rights::READ);
-    let wanted = BASE.union(OpenFlags::DIRECTORY).union(OpenFlags::NO_FOLLOW);
+    let wanted = PATH_BASE.union(OpenFlags::DIRECTORY).union(OpenFlags::NO_FOLLOW);
     assert_eq!(kept.flags, wanted.union(OpenFlags::CLOSE_ON_EXEC));
     assert!(kept.close_on_exec);
 }
@@ -559,7 +564,11 @@ proptest! {
     fn any_flag_word_opens_or_is_refused_with_a_known_errno(linux in any::<u32>()) {
         match open(linux) {
             Ok(opened) => {
-                prop_assert!(opened.flags.contains(OpenFlags::ABSOLUTE_LINKS_LEAVE));
+                prop_assert!(opened.flags.contains(PATH_BASE));
+                prop_assert_eq!(
+                    opened.flags.contains(OpenFlags::CHANGES_BY_OWNER),
+                    linux & O_PATH == 0
+                );
                 prop_assert!(OpenFlags::from_bits(opened.flags.bits()).is_some());
                 prop_assert!(!opened.rights.is_empty());
                 prop_assert_eq!(
@@ -2142,47 +2151,12 @@ fn a_sock_fprog_reads_as_x86_64_lays_it_out() {
 }
 
 #[test]
-fn exec_filters_wait_one_a_process_and_go_when_taken() {
-    use crate::seccomp::{EXEC_FILTERS_MAX, ExecFilters, WaitingFilter};
-    let waiting = |process, filter| WaitingFilter { process, filter, no_new_privs: false };
-    let mut filters = ExecFilters::new();
-    assert!(filters.is_empty());
-    assert_eq!(filters.set(waiting(7, "first")), Ok(None));
-    // A second filter for the same process takes the first's place.
-    assert_eq!(filters.set(waiting(7, "second")), Ok(Some(waiting(7, "first"))));
-    assert_eq!(filters.len(), 1);
-    assert_eq!(filters.get(7).map(|w| w.filter), Some("second"));
-    // The process's exec, or its end, takes it, and it is gone.
-    assert_eq!(filters.take(7), Some(waiting(7, "second")));
-    assert_eq!(filters.take(7), None);
-    assert_eq!(filters.get(7), None);
-    assert!(filters.is_empty());
-    // No more than EXEC_FILTERS_MAX processes have one at once; a place
-    // taken is free again, and the one turned away is given back.
-    for process in 0..EXEC_FILTERS_MAX as u64 {
-        assert_eq!(filters.set(waiting(process, "full")), Ok(None));
-    }
-    let over = WaitingFilter { process: 1000, filter: "over", no_new_privs: true };
-    assert_eq!(
-        filters.set(over),
-        Err(WaitingFilter { process: 1000, filter: "over", no_new_privs: true })
-    );
-    assert_eq!(filters.len(), EXEC_FILTERS_MAX);
-    assert_eq!(filters.set(waiting(3, "again")), Ok(Some(waiting(3, "full"))));
-    assert!(filters.take(5).is_some());
-    let over = WaitingFilter { process: 1000, filter: "over", no_new_privs: true };
-    assert_eq!(filters.set(over), Ok(None));
-    assert_eq!(filters.get(1000).map(|w| w.no_new_privs), Some(true));
-    assert_eq!(filters.len(), EXEC_FILTERS_MAX);
-}
-
-#[test]
 fn an_exec_filter_needs_no_new_privs_outside_a_user_map_alone() {
     use crate::seccomp::exec_filter_permitted;
     assert!(!exec_filter_permitted(false, false));
     assert!(exec_filter_permitted(true, false));
-    // In a map, a set-ID program changes only ids the map holds, which
-    // the filter's setter controls already.
+    // In a map, whoever sets the filter gives the process its ids too, or
+    // has `no_new_privs` itself.
     assert!(exec_filter_permitted(false, true));
     assert!(exec_filter_permitted(true, true));
 }

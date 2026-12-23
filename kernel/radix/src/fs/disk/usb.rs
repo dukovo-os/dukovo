@@ -84,7 +84,7 @@ use radix_usb::storage::cbi::Cbi;
 use radix_usb::storage::uas::{MAX_TAGS, OneAtATime, STATUS_LENGTH, Uas};
 use radix_usb::storage::{Bot, MAX_LUNS};
 
-use super::queue::{self, Controller, Disk, Op, Outcome, Part, Request, SLOTS, Volume};
+use super::queue::{self, Controller, Disk, Op, Outcome, Part, Request, SLOTS, Submitted, Volume};
 use super::removable::{self, Disc, DriveRef, FormatError, Kind, SIZE_720K, SIZE_1440K, Track};
 use super::{Entry, Ident, Name, Size, floppy, optical, register};
 use crate::sched::{self, ThreadRef};
@@ -179,7 +179,7 @@ impl Controller for UsbLun {
         jobs.gone || jobs.jobs.iter().any(|job| job.stage == Stage::Idle)
     }
 
-    fn submit(&mut self, slot: u8, request: &Request<'_>, _more: bool) -> Result<(), Error> {
+    fn submit(&mut self, slot: u8, request: &Request<'_>, _more: bool) -> Result<Submitted, Error> {
         // Every USB disk is asked as the machine goes to sleep; none is
         // sent the ATA command.
         if matches!(request.op, Op::Standby) {
@@ -205,7 +205,7 @@ impl Controller for UsbLun {
             job.stage = Stage::Waiting(slot);
         }
         sched::wake(&self.shared.thread);
-        Ok(())
+        Ok(Submitted::Started)
     }
 
     fn complete(&mut self) -> Option<(u8, Outcome)> {

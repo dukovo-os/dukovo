@@ -135,6 +135,10 @@ impl TcpState {
     }
 }
 
+/// The most bytes one of a connection's two buffers holds: the longest a
+/// TCP socket's grow to (ADR 0679).
+pub const BUFFER_MAX: u32 = 4 * 1024 * 1024;
+
 /// The words of a [`tag::CONNECTION`] or [`tag::WAITING`] entry.
 const CONNECTION_WORDS: usize = 25;
 
@@ -216,11 +220,13 @@ impl Connection {
 
     /// The connection an entry holds, each value checked: a state that is
     /// carried, two ends of one version with addresses and ports, numbers
-    /// that fit, and window scales of at most 14.
+    /// that fit, window scales of at most 14, and no more bytes than its
+    /// buffers hold.
     fn read(field: &Field<'_>) -> Result<Connection, RecordError> {
         let words = field.words::<CONNECTION_WORDS>()?;
         let invalid = RecordError::Invalid(field.tag);
         let word32 = |at: usize| u32::try_from(words[at]).map_err(|_| invalid);
+        let buffer = |at: usize| word32(at).ok().filter(|&len| len <= BUFFER_MAX).ok_or(invalid);
         let yes = |at: usize| match words[at] {
             0 => Ok(false),
             1 => Ok(true),
@@ -265,8 +271,8 @@ impl Connection {
             remote_mss: remote_mss.ok_or(invalid)?,
             timestamp: has_timestamp.then_some(timestamp),
             remote_timestamp: word32(22)?,
-            receive_len: word32(23)?,
-            send_len: word32(24)?,
+            receive_len: buffer(23)?,
+            send_len: buffer(24)?,
         })
     }
 
@@ -601,6 +607,12 @@ impl<'a> SocketRecord<'a> {
             }
         }
         Ok(())
+    }
+
+    /// Whether it holds an established connection: its own, or one that
+    /// waits at a listening socket.
+    pub fn holds_connections(&self) -> bool {
+        self.connection.is_some() || self.waiting_count > 0
     }
 
     /// The connections that wait at a listening socket, in the order

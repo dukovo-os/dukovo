@@ -71,7 +71,9 @@ fn read_clock(me: &ThreadRef, user: &UserRef, clock: u64) -> Result<u64> {
     if clock & 3 != 2 {
         return fail(EINVAL);
     }
-    let args = abi::CpuTimeArgs { id: !(clock >> 3) as u64, process: clock & 4 == 0 };
+    let number = u64::from((!(clock >> 3)).cast_unsigned());
+    let id = state::machine_number(user, number).map_err(|_| Error::Errno(EINVAL))?;
+    let args = abi::CpuTimeArgs { id, process: clock & 4 == 0 };
     match results(me, user, SLOT_PROCESS, abi::CPU_TIME, args.encode()) {
         Ok(words) => Ok(abi::CpuTimeResults::decode(&words)?.ns),
         Err(Error::Native(status)) if is(status, Kernel::NoSuchProcess) => fail(EINVAL),

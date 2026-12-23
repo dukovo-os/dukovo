@@ -43,6 +43,13 @@ file at start, as systemd's credentials do.
   of its own, `/system/live/spark/tmp/NAME`; and the links of the root
   and of `/system`, so `/bin/sh` and `#!/usr/bin/env` work. This is the
   design's "always allowed" list for a service.
+- **The way to a place is not another person's to change.** A place is a
+  path, which Spark opens again at each start, and whoever may write in a
+  folder on the way decides what it leads to then. So Spark opens it a part
+  at a time and follows a link only where root or the service's own account
+  put it, in folders that nobody else may write; any other link keeps the
+  service from starting. For what a container mounts it follows none (ADR
+  1152).
 - **What a file declares,** in `[permissions]`, beside `network.*`:
   - `files.read = [paths]` and `files.read-write = [paths]`: places of
     the tree, each attached at its path. A place it may change is made if

@@ -193,8 +193,19 @@ fn in_progress(
     changed.and(finished)
 }
 
-/// Gives the BMC a static `address` with `mask`, and a default `gateway`
-/// when one is given.
+/// Ends a change of the channel's settings that broke off before it said
+/// it was complete.
+///
+/// # Errors
+///
+/// If the BMC refuses or does not answer.
+pub(crate) fn end_lan_change(link: &mut dyn Transport, channel: u8) -> Result<()> {
+    set_parameter(link, channel, SET_IN_PROGRESS, &[SET_COMPLETE])
+}
+
+/// Gives the BMC a static `address` with `mask` and the default `gateway`,
+/// or none: a gateway the BMC had may be on another network than the new
+/// address.
 ///
 /// # Errors
 ///
@@ -212,10 +223,8 @@ pub(crate) fn set_static(
         set_parameter(link, channel, IP_ADDRESS_SOURCE, &[0x01])?;
         set_parameter(link, channel, IP_ADDRESS, &address.octets())?;
         set_parameter(link, channel, SUBNET_MASK, &mask.octets())?;
-        match gateway {
-            Some(gateway) => set_parameter(link, channel, DEFAULT_GATEWAY, &gateway.octets()),
-            None => Ok(()),
-        }
+        let gateway = gateway.unwrap_or(Ipv4Addr::UNSPECIFIED);
+        set_parameter(link, channel, DEFAULT_GATEWAY, &gateway.octets())
     })
 }
 
@@ -241,14 +250,17 @@ pub(crate) fn restore_lan(link: &mut dyn Transport, channel: u8, old: &Lan) -> R
         if old.source != IpSource::Static {
             return Ok(());
         }
+        // Each is written though one before it is refused, so that as much
+        // as the BMC takes is back.
+        let mut restored = Ok(());
         for (number, value) in
             [(IP_ADDRESS, old.address), (SUBNET_MASK, old.mask), (DEFAULT_GATEWAY, old.gateway)]
         {
             if let Some(value) = value {
-                set_parameter(link, channel, number, &value.octets())?;
+                restored = restored.and(set_parameter(link, channel, number, &value.octets()));
             }
         }
-        Ok(())
+        restored
     })
 }
 
@@ -325,6 +337,14 @@ mod tests {
         assert_eq!(lan.source, IpSource::Static);
         assert_eq!(lan.address, Some(address));
         assert_eq!(lan.gateway, Some(gateway));
+    }
+
+    #[test]
+    fn a_static_address_without_a_gateway_leaves_the_bmc_with_none() {
+        let mut bmc = Sim::new();
+        let (address, mask) = (Ipv4Addr::new(192, 168, 7, 9), Ipv4Addr::new(255, 255, 0, 0));
+        set_static(&mut bmc, 1, address, mask, None).unwrap();
+        assert_eq!(read_lan(&mut bmc, 1).unwrap().gateway, Some(Ipv4Addr::UNSPECIFIED));
     }
 
     #[test]

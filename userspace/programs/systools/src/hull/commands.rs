@@ -38,12 +38,12 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirBuilderExt, FileTypeExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::SystemTime;
 
 use socket2::{Domain, Socket, Type};
 use sysapi::dir::Dir;
@@ -55,12 +55,13 @@ use super::cli::{self, Command, Global, LayerCommand, ListFormat, LogFormat, PsF
 use super::config::{BlockIo, Cpu, Memory, Pids, Resources};
 use super::cpuset::Machine;
 use super::keeper::{self, CheckpointRequest, ExecRequest, Request, RestoreRequest};
-use super::plan::{self, Ids, Plan, ProcessPlan, clean};
+use super::plan::{self, DeviceKind, Ids, Plan, ProcessPlan, clean};
 use super::state::{
     self, Container, Lock, NOT_EXIST, NOT_PAUSED, NOT_RUNNING, PAUSED, Shown, State, Status,
 };
-use super::{exec, features, flaws, hooks, network, seccomp, spec, stats, top, unix};
+use super::{ending, exec, features, flaws, hooks, network, seccomp, spec, stats, top, unix};
 use crate::args::Args;
+use crate::proc;
 use crate::util::{self, Fail, fail, strip_os_error};
 
 /// The copy of `config.json` in the state folder.
@@ -73,8 +74,6 @@ const KEEPER_LOG: &str = "keeper.log";
 const FUSE: &str = "/devices/fuse";
 /// What the keeper's and linuxd's standard input is.
 pub(super) const NULL: &str = "/devices/null";
-/// How long `delete` waits for the keeper to end.
-const KEEPER_END: Duration = Duration::from_secs(10);
 /// The signals `run` and `exec` pass on to the process they wait for.
 pub(super) const PASSED_ON: [i32; 8] = [
     libc::SIGHUP,
@@ -181,6 +180,16 @@ impl Context {
         })
     }
 
+    /// The folders of containers' states, which no container may be given,
+    /// at the ends of their links: `--root`, and the one used without it.
+    fn states(&self) -> Vec<String> {
+        let mut states = [&self.root, &state::default_root(sysapi::process::uid())]
+            .map(|root| real(root))
+            .to_vec();
+        states.dedup();
+        states.iter().map(|state| state.to_string_lossy().into_owned()).collect()
+    }
+
     fn run(&self, command: &Command) -> Result<i32, Fail> {
         match command {
             Command::Help => {
@@ -250,10 +259,27 @@ impl Context {
             Ok(pid) => Ok(pid),
             Err(failure) => {
                 // What was made goes with the keeper, if it was started.
-                let _ = keeper::ask(container.dir(), &Request::Stop);
-                let _ = container.remove(lock);
+                // Where something lives on, the folder stays for `delete`.
+                match Context::end(&container) {
+                    Ok(()) => drop(container.remove(lock)),
+                    Err(left) => self.log.warn(&left.message),
+                }
                 Err(failure)
             }
+        }
+    }
+
+    /// Ends `container` and waits until nothing of it lives
+    /// ([`ending::end`]).
+    fn end(container: &Container) -> Result<(), Fail> {
+        let stopped = keeper::ask(container.dir(), &Request::Stop);
+        match (container.read(), stopped) {
+            (Ok(state), stopped) => {
+                ending::end(&state, &stopped, &ending::Machine, ending::END).map_err(fail)
+            }
+            // Before a create writes its state it has made nothing.
+            (Err(_), Err(Some(why))) => Err(fail(why)),
+            (Err(_), _) => Ok(()),
         }
     }
 
@@ -299,15 +325,16 @@ impl Context {
         let checked = checked.lines().map(String::from).collect();
         let disk = Disk { rootfs: PathBuf::from(&rootfs), checked };
         check_root_binds(&plan, &disk)?;
-        let layout = layout::layout(&plan, &bundle, &disk).map_err(fail)?;
+        let layout = layout::layout(&plan, &bundle, &self.states(), &disk).map_err(fail)?;
         let linuxd_root = layout::linuxd_root(&disk).map_err(fail)?;
         // The keeper compiles it again for process 1; a filter that does
         // not compile is refused before anything is made.
-        seccomp::program(plan.seccomp.as_ref()).map_err(fail)?;
+        seccomp::filter(plan.seccomp.as_ref(), plan.process.no_new_privileges).map_err(fail)?;
         let mut state = State {
             oci_version: plan.oci_version.clone(),
             id: options.id.to_string(),
             pid: 0,
+            pid_started: 0,
             status: Status::Creating,
             bundle: bundle.clone(),
             rootfs: rootfs.clone(),
@@ -315,7 +342,9 @@ impl Context {
             annotations: plan.annotations.clone(),
             owner: util::user_name(sysapi::process::uid()),
             keeper: 0,
-            domain: domain_path(options.id),
+            keeper_started: 0,
+            domain: domain_path(&self.root.to_string_lossy(), options.id),
+            domain_id: String::new(),
             config_digest: state::config_digest(&text),
         };
         container.write(lock, &state)?;
@@ -363,6 +392,14 @@ impl Context {
             held: &held,
         };
         let built = assemble::build(&mut Kernel::new(), &input).map_err(fail)?;
+        // Written before anything else can fail, so that what ends the
+        // container knows its keeper and its domain.
+        state.keeper =
+            u32::try_from(built.keeper).map_err(|_| fail("the keeper's number".into()))?;
+        let read = |what: &str, number| proc::process(number).map_err(|error| failed(what, &error));
+        state.keeper_started = read("the keeper", built.keeper)?.started_ns;
+        state.domain_id = read("linuxd", built.linuxd)?.domain_id;
+        container.write(lock, &state)?;
         // The keeper makes process 1, as a process ends with the one that
         // made it, and this one ends before `start`.
         let (fds, numbers) =
@@ -393,8 +430,8 @@ impl Context {
             send_console(socket, &pty.master, &pty.path)?;
         }
         state.pid = u32::try_from(pid).map_err(|_| fail("process 1's number".into()))?;
-        state.keeper =
-            u32::try_from(built.keeper).map_err(|_| fail("the keeper's number".into()))?;
+        // A restored one runs, and may have ended.
+        state.pid_started = proc::process(pid).map_or(0, |first| first.started_ns);
         // The hooks of `create` run once the container is made, steps 3
         // to 5 of runtime-spec's lifecycle, after step 2 has made it
         // `created`; runc gives them `creating`. A restored container
@@ -478,23 +515,27 @@ impl Context {
     fn kill(&self, id: &str, all: bool, signal: i32) -> Result<(), Fail> {
         let container = Container::new(&self.root, id)?;
         let state = container.read()?;
-        let no_keeper = |why: Option<String>| fail(why.unwrap_or_else(|| NOT_RUNNING.into()));
-        match state.shown(running(&state)).status {
+        let asked = match state.shown(running(&state)).status {
             // An ended container has no process left for --all to signal,
             // which runc takes as done: libpod's cleanup sends KILL to every
             // process of a container that has ended.
-            Status::Stopped if all => Ok(()),
-            Status::Stopped | Status::Creating => Err(fail(NOT_RUNNING.into())),
-            // Process 1 has not run, so nothing takes a signal: the
-            // container ends, as runc's init would at the signal.
-            Status::Created => keeper::ask(container.dir(), &Request::Stop).map_err(no_keeper),
-            Status::Running | Status::Paused if all => {
-                keeper::ask(container.dir(), &Request::Kill(signal)).map_err(no_keeper)
-            }
+            Status::Stopped if all => return Ok(()),
+            Status::Stopped | Status::Creating => return Err(fail(NOT_RUNNING.into())),
             // Process 1 is the keeper's child, in a session and domain of
-            // its own, which only the keeper may signal.
-            Status::Running | Status::Paused => {
-                keeper::ask(container.dir(), &Request::Signal(signal)).map_err(no_keeper)
+            // its own, which only the keeper may signal. One that has not
+            // run takes no signal, and the keeper ends the container, as
+            // runc's init would at the signal.
+            Status::Created | Status::Running | Status::Paused if all => Request::Kill(signal),
+            Status::Created | Status::Running | Status::Paused => Request::Signal(signal),
+        };
+        match keeper::ask(container.dir(), &asked) {
+            Ok(()) => Ok(()),
+            Err(Some(why)) => Err(fail(why)),
+            // Without its keeper the container is ending, whatever the
+            // signal; it has not ended while something of it lives.
+            Err(None) => {
+                Context::end(&container)?;
+                if all || signal == libc::SIGKILL { Ok(()) } else { Err(fail(NOT_RUNNING.into())) }
             }
         }
     }
@@ -505,9 +546,13 @@ impl Context {
         if !container.dir().exists() {
             return gone();
         }
-        let lock = container.lock()?;
+        let lock = match container.lock() {
+            Err(failure) if failure.message == NOT_EXIST => return gone(),
+            locked => locked?,
+        };
         let Ok(state) = container.read() else {
             // A create that failed before its state was written.
+            Context::end(&container)?;
             container.remove(lock)?;
             return gone();
         };
@@ -520,13 +565,7 @@ impl Context {
                 "cannot delete container {id} that is not stopped: {status}"
             )));
         }
-        // The keeper stops the domain, which ends linuxd and what is left,
-        // and ends; one that has ended already answers nothing.
-        let _ = keeper::ask(container.dir(), &Request::Stop);
-        let began = Instant::now();
-        while Kernel::alive(state.keeper.into()) && began.elapsed() < KEEPER_END {
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        Context::end(&container)?;
         if let Ok(plan) = read_plan(&container) {
             let shown = state::state_json(&state.shown(false))?;
             for warning in hooks::run_warning("poststop", &plan.hooks.poststop, &shown) {
@@ -610,6 +649,9 @@ impl Context {
         check_sets(&limits)?;
         keeper::ask(container.dir(), &Request::Update(limits))
             .map_err(|why| fail(why.unwrap_or_else(|| NOT_RUNNING.into())))?;
+        if resources.devices.iter().any(|rule| rule.allow) {
+            notes.push("devices is ignored: a container keeps those it was created with".into());
+        }
         for note in &notes {
             self.log.warn(note);
         }
@@ -670,9 +712,9 @@ impl Context {
             .map_err(|why| fail(why.unwrap_or_else(|| NOT_RUNNING.into())))?;
         match format {
             PsFormat::Table => {
-                let boot_ns = crate::proc::stat().map_or(0, |stat| stat.boot_time_ns);
+                let boot_ns = proc::stat().map_or(0, |stat| stat.boot_time_ns);
                 let look = top::Look {
-                    now_ns: crate::proc::uptime_ns(),
+                    now_ns: proc::uptime_ns(),
                     boot_s: i64::try_from(boot_ns / 1_000_000_000).unwrap_or(0),
                     time: &util::local_time,
                     user: &util::user_name,
@@ -758,6 +800,9 @@ impl Context {
                         strip_os_error(&error)
                     ))
                 })?;
+                let chain = image_chain(&real.to_string_lossy())?;
+                image::check_chain(&image, &chain)
+                    .map_err(|why| fail(format!("--parent-path {path}: {why}")))?;
                 Some(opened)
             }
         };
@@ -917,8 +962,8 @@ fn check_sets(limits: &plan::Limits) -> Result<(), Fail> {
 /// for a created container, whether the keeper that holds it does.
 fn running(state: &State) -> bool {
     match state.status {
-        Status::Created => Kernel::alive(state.keeper.into()),
-        Status::Running => Kernel::alive(state.pid.into()),
+        Status::Created => ending::lives(state.keeper.into(), state.keeper_started),
+        Status::Running => ending::lives(state.pid.into(), state.pid_started),
         Status::Creating | Status::Stopped | Status::Paused => false,
     }
 }
@@ -1008,12 +1053,12 @@ fn write_file(path: &Path, text: &str) -> Result<(), Fail> {
 
 /// The person's domain, as this process's `/processes/N/status` names it,
 /// with the container's below it: what `state.json` records.
-fn domain_path(id: &str) -> String {
+fn domain_path(root: &str, id: &str) -> String {
     let path = format!("/processes/{}/status", std::process::id());
     let status = fs::read_to_string(path).unwrap_or_default();
     let own = status.lines().find_map(|line| line.strip_prefix("domain: "));
-    let name = assemble::domain_name(id);
-    own.map_or_else(|| name.to_string(), |own| format!("{own}/{name}"))
+    let name = assemble::domain_name(root, id);
+    own.map_or_else(|| name.clone(), |own| format!("{own}/{name}"))
 }
 
 /// What `create` opens for the keeper and linuxd.
@@ -1229,6 +1274,14 @@ impl Disk {
     }
 }
 
+/// `path` with the links in it followed, as far as it is there.
+fn real(path: &Path) -> PathBuf {
+    fs::canonicalize(path).unwrap_or_else(|_| match (path.parent(), path.file_name()) {
+        (Some(parent), Some(name)) => real(parent).join(name),
+        _ => path.to_path_buf(),
+    })
+}
+
 /// What is at `path`, not following a link at its end.
 fn kind_at(path: &Path) -> Option<Kind> {
     let kind = fs::symlink_metadata(path).ok()?.file_type();
@@ -1265,6 +1318,19 @@ impl Look for Disk {
         kind_at(&self.path(source)?)
     }
 
+    fn is_device(&self, source: &Source, kind: DeviceKind, major: u32, minor: u32) -> bool {
+        let Some(status) = self.path(source).and_then(|path| fs::symlink_metadata(path).ok())
+        else {
+            return false;
+        };
+        let same = match kind {
+            DeviceKind::Character => status.file_type().is_char_device(),
+            DeviceKind::Block => status.file_type().is_block_device(),
+            DeviceKind::Fifo => false,
+        };
+        same && status.rdev() == libc::makedev(major, minor)
+    }
+
     fn follow(&self, path: &str) -> String {
         if self.checked.iter().any(|checked| checked == path) {
             return path.to_string();
@@ -1274,7 +1340,6 @@ impl Look for Disk {
     }
 
     fn step(&self, path: &str) -> Option<layout::Step> {
-        use std::os::unix::fs::MetadataExt;
         let status = fs::symlink_metadata(path).ok()?;
         Some(layout::Step {
             owner: status.uid(),
@@ -1472,7 +1537,7 @@ mod tests {
         assert_eq!(disk.follow(&link), fs::canonicalize(&rootfs).unwrap().to_string_lossy());
         let disk = Disk { rootfs: rootfs.clone(), checked: vec![link.clone()] };
         assert_eq!(disk.follow(&link), link);
-        assert_eq!(disk.kind(&Source::Memory), None);
+        assert_eq!(disk.kind(&Source::Memory { size: 0 }), None);
         assert!(disk.list(&Source::Rootfs("nope".into())).is_err());
         let _ = fs::remove_dir_all(&dir);
     }

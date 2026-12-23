@@ -93,11 +93,14 @@ come from Dukovo's toolchain, which can mark them.
   `rt_sigreturn` restores it from the stack pointer of the call.
 - **What a Linux program is told at start.** No start-up page; the
   auxiliary vector carries the process's user and group numbers in
-  `AT_UID`, `AT_EUID`, `AT_GID` and `AT_EGID`, the CPU's features as
-  Linux gives them in `AT_HWCAP` (CPUID leaf 1's EDX), `AT_HWCAP2` 0, and
-  the largest signal frame in `AT_MINSIGSTKSZ`. `uname` says `Linux`,
-  release `6.1.0-dukovo`, version `#1 SMP Dukovo` and Dukovo's version,
-  machine `x86_64`, and the machine's name as the C library reads it.
+  `AT_UID`, `AT_EUID`, `AT_GID` and `AT_EGID` (in a user map its ids
+  there), the CPU's features as
+  Linux gives them in `AT_HWCAP` (CPUID leaf 1's EDX), `AT_HWCAP2` 0,
+  the largest signal frame in `AT_MINSIGSTKSZ`, and in `AT_SECURE`
+  whether the program has more than whoever ran it (ADR 0632). `uname` says
+  `Linux`, release `6.1.0-dukovo`, version `#1 SMP Dukovo` and Dukovo's
+  version, machine `x86_64`, and the machine's name as the C library reads
+  it.
 - **What is refused for good** is refused as Linux refuses a program
   without the privilege: ENOSYS for io_uring, BPF, perf events, ptrace,
   kexec and kernel modules; EPERM for mounting, `pivot_root`, `reboot`,

@@ -23,7 +23,7 @@
 //! thread is woken once the poll that gave it a packet has let go of its
 //! stack ([`wake_given`]).
 
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use radix_net::mtu::Beneath;
 use radix_net::queue::Packet;
@@ -48,6 +48,9 @@ const QUEUE: usize = 128 * 1024;
 
 /// A tunnel's two queues, and whether a program has it.
 pub struct Pipe {
+    /// Which tunnel it is, as another may be made in the place of one that
+    /// was taken away.
+    serial: u64,
     /// The packets its stack sent, for its program.
     out: Queue,
     /// The packets its program wrote, for its stack.
@@ -61,7 +64,29 @@ pub struct Pipe {
 impl Pipe {
     /// A tunnel's pipe, with nothing in it: `None` without the memory.
     pub fn new() -> Option<Pipe> {
-        Some(Pipe { out: queue(QUEUE)?, inbox: queue(QUEUE)?, open: false, lost: 0 })
+        static SERIAL: AtomicU64 = AtomicU64::new(0);
+        let serial = SERIAL.fetch_add(1, Ordering::Relaxed);
+        Some(Pipe { serial, out: queue(QUEUE)?, inbox: queue(QUEUE)?, open: false, lost: 0 })
+    }
+}
+
+/// A tunnel a program has open.
+#[derive(Clone, Copy, Debug)]
+pub struct Opened {
+    number: usize,
+    serial: u64,
+}
+
+impl Opened {
+    /// Calls `with` with its pipe: `None` once it was taken away.
+    fn with<R>(self, with: impl FnOnce(&mut Pipe) -> R) -> Option<R> {
+        let mut pipe = PIPES.get(self.number)?.lock();
+        pipe.as_mut().filter(|pipe| pipe.serial == self.serial).map(with)
+    }
+
+    /// What a program waiting for its packets waits on.
+    pub fn key(self) -> usize {
+        key(self.number)
     }
 }
 
@@ -137,8 +162,8 @@ pub enum PipeError {
 ///
 /// [`PipeError::Gone`] if it is not a tunnel, [`PipeError::Taken`] if a
 /// program has it already.
-pub fn open(number: usize) -> Result<(), PipeError> {
-    {
+pub fn open(number: usize) -> Result<Opened, PipeError> {
+    let serial = {
         let slot = PIPES.get(number).ok_or(PipeError::Gone)?;
         let mut pipe = slot.lock();
         let pipe = pipe.as_mut().ok_or(PipeError::Gone)?;
@@ -146,21 +171,22 @@ pub fn open(number: usize) -> Result<(), PipeError> {
             return Err(PipeError::Taken);
         }
         pipe.open = true;
-    }
+        pipe.serial
+    };
     changed(number);
-    Ok(())
+    Ok(Opened { number, serial })
 }
 
-/// Lets tunnel `number` go, as its program's last description of it
-/// goes: its link is down, and what waited for the program is let go.
-pub fn close(number: usize) {
-    if let Some(slot) = PIPES.get(number)
-        && let Some(pipe) = slot.lock().as_mut()
-    {
+/// Lets `tunnel` go, as its program's last description of it goes: its
+/// link is down, and what waited for the program is let go.
+pub fn close(tunnel: Opened) {
+    let closed = tunnel.with(|pipe| {
         pipe.open = false;
         pipe.out.clear();
+    });
+    if closed.is_some() {
+        changed(tunnel.number);
     }
-    changed(number);
 }
 
 /// The link of tunnel `number` went up or down: its stack is told, and
@@ -172,64 +198,58 @@ fn changed(number: usize) {
     super::changed();
 }
 
-/// Calls `take` with the oldest packet tunnel `number`'s stack sent its
+/// Calls `take` with the oldest packet the stack of `tunnel` sent its
 /// program, if one waits, which goes if `take` says so: what `take`
 /// returned, or `None` if none waits.
 ///
 /// # Errors
 ///
-/// [`PipeError::Gone`] if it is not a tunnel now.
+/// [`PipeError::Gone`] once it was taken away.
 pub fn take<R>(
-    number: usize,
+    tunnel: Opened,
     take: impl FnOnce(&[u8]) -> (R, bool),
 ) -> Result<Option<R>, PipeError> {
-    let slot = PIPES.get(number).ok_or(PipeError::Gone)?;
-    let mut pipe = slot.lock();
-    let pipe = pipe.as_mut().ok_or(PipeError::Gone)?;
-    let Some(packet) = pipe.out.oldest() else { return Ok(None) };
-    let (taken, goes) = take(packet);
-    if goes {
-        pipe.out.drop_oldest();
-    }
-    Ok(Some(taken))
+    let taken = tunnel.with(|pipe| {
+        let (taken, goes) = take(pipe.out.oldest()?);
+        if goes {
+            pipe.out.drop_oldest();
+        }
+        Some(taken)
+    });
+    taken.ok_or(PipeError::Gone)
 }
 
-/// Gives tunnel `number`'s stack the packet `write` writes, of `len`
+/// Gives the stack of `tunnel` the packet `write` writes, of `len`
 /// bytes, and wakes the stack: whether `write` wrote it. A packet that
 /// finds the queue full is lost, as a card loses a frame when its ring
 /// is full.
 ///
 /// # Errors
 ///
-/// [`PipeError::Gone`] if it is not a tunnel now.
+/// [`PipeError::Gone`] once it was taken away.
 pub fn give(
-    number: usize,
+    tunnel: Opened,
     len: usize,
     write: impl FnOnce(&mut [u8]) -> bool,
 ) -> Result<bool, PipeError> {
-    let written = {
-        let slot = PIPES.get(number).ok_or(PipeError::Gone)?;
-        let mut pipe = slot.lock();
-        let pipe = pipe.as_mut().ok_or(PipeError::Gone)?;
-        let Some(written) = pipe.inbox.push_with(len, write) else {
-            pipe.lost += 1;
-            return Ok(true);
-        };
+    let written = tunnel.with(|pipe| {
+        let written = pipe.inbox.push_with(len, write);
+        pipe.lost += u64::from(written.is_none());
         written
-    };
-    if written && let Some(interface) = numbered(number) {
+    });
+    let Some(written) = written.ok_or(PipeError::Gone)? else { return Ok(true) };
+    if written && let Some(interface) = numbered(tunnel.number) {
         interface.kick();
     }
     Ok(written)
 }
 
-/// Whether a packet waits for tunnel `number`'s program, and whether the
+/// Whether a packet waits for the program of `tunnel`, and whether the
 /// tunnel is gone.
-pub fn ready(number: usize) -> (bool, bool) {
-    match PIPES.get(number).map(|pipe| pipe.lock().as_ref().map(|pipe| pipe.out.oldest().is_some()))
-    {
-        Some(Some(waiting)) => (waiting, false),
-        _ => (false, true),
+pub fn ready(tunnel: Opened) -> (bool, bool) {
+    match tunnel.with(|pipe| pipe.out.oldest().is_some()) {
+        Some(waiting) => (waiting, false),
+        None => (false, true),
     }
 }
 
@@ -239,7 +259,7 @@ pub fn lost(number: usize) -> u64 {
 }
 
 /// What a program waiting for tunnel `number`'s packets waits on.
-pub fn key(number: usize) -> usize {
+fn key(number: usize) -> usize {
     PIPES.get(number).map_or(0, |pipe| core::ptr::from_ref(pipe).addr())
 }
 

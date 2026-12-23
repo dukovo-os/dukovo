@@ -33,12 +33,9 @@ use super::etc::{DUKOVO_ZONEINFO, ZONEINFO};
 pub const DEVICES: &[(&str, bool)] =
     &[("null", true), ("zero", false), ("full", true), ("random", false), ("urandom", false)];
 
-/// The devices each open makes anew or opens for the opener alone: the
-/// terminal of the opener, a new pseudo-terminal, and the terminals made.
-/// Attached as files they would stand for the one that was open when the
-/// view was made, so they are reached through their folder, as Spark's
-/// views reach them (ADR 0473).
-pub const TERMINAL_DEVICES: &[&str] = &["tty", "ptmx", "pts"];
+/// The devices of terminals: the terminal of the opener, and the one that
+/// makes a pseudo-terminal, which tells whether the system has them.
+pub const TERMINAL_DEVICES: &[&str] = &["tty", "ptmx"];
 
 /// The places that are the program's own in its view: no folder of the
 /// person's is attached at or beneath them. `/system` is Dukovo's: the
@@ -83,6 +80,9 @@ pub enum Source {
     /// files programs map and share (radix-directory(2)'s
     /// `memory_filesystem`).
     Memory,
+    /// A folder of pseudo-terminals of the run's own (radix-directory(2)'s
+    /// `pts_instance`).
+    Pts,
     /// A folder of the person's root with only `names` in it.
     Names { folder: String, names: Vec<String> },
     /// The bundle's folder, the very one that was checked: read-only.
@@ -158,7 +158,7 @@ pub enum Terminal {
     /// A terminal, which `/dev/tty` opens.
     Tty,
     /// A pseudo-terminal, as every pane and SSH session has: the program
-    /// may make its own, so it gets `/dev/ptmx` and `/dev/pts`.
+    /// may make its own, so it gets `/dev/ptmx` and a `/dev/pts` for them.
     Pty,
 }
 
@@ -354,7 +354,8 @@ fn zoneinfo(inputs: &Inputs<'_>, view: &mut View) {
     }
 }
 
-/// `/dev`: the devices every program has, `/dev/shm`, the terminals, and
+/// `/dev`: the devices every program has, `/dev/shm`, the program's
+/// terminal and a folder of its own for the pseudo-terminals it makes, and
 /// the links Linux's `udev` and `procfs` make. `/dev/shm` is a memory
 /// filesystem of the run's own, as a container's is a tmpfs of its own:
 /// a folder of the person's `/tmp` would not do, as the kernel shares the
@@ -367,19 +368,21 @@ fn dev(inputs: &Inputs<'_>, view: &mut View) {
     }
     view.attach("/dev/shm", Source::Memory, true);
     view.mount("/dev/shm", "tmpfs", true);
-    let wanted: &[&str] = match inputs.terminal {
-        Terminal::Absent => &[],
-        Terminal::Tty => &TERMINAL_DEVICES[..1],
-        Terminal::Pty => TERMINAL_DEVICES,
-    };
-    let names: Vec<String> =
-        wanted.iter().filter(|name| there(name)).map(|n| (*n).into()).collect();
-    if !names.is_empty() {
-        let folder = "/devices".to_string();
-        for name in &names {
-            view.link(&format!("/dev/{name}"), &format!("/devices/{name}"));
-        }
-        view.attach("/devices", Source::Names { folder, names }, true);
+    if inputs.terminal != Terminal::Absent && there("tty") {
+        // Opening it opens the opener's terminal. Attached as a file it
+        // would stand for the one that was open when the view was made, so
+        // it is reached through its folder, as Spark's views reach it (ADR
+        // 0473).
+        let source = Source::Names { folder: "/devices".into(), names: vec!["tty".into()] };
+        view.attach("/devices", source, true);
+        view.link("/dev/tty", "/devices/tty");
+    }
+    // The person's other terminals are theirs to open by name: with the
+    // machine's folder of them, the program would read what is typed there.
+    if inputs.terminal == Terminal::Pty && there("ptmx") {
+        view.attach("/dev/pts", Source::Pts, true);
+        view.mount("/dev/pts", "devpts", true);
+        view.link("/dev/ptmx", "/dev/pts/ptmx");
     }
     view.link("/dev/fd", "/proc/self/fd");
     view.link("/dev/stdin", "/proc/self/fd/0");
@@ -419,7 +422,10 @@ struct Wanted {
 
 /// The person's folders: the program's own data, the folder it started
 /// in, the one its file is in, its bundle's, and what was given or asked.
-/// Where one is inside another, the outer one is attached.
+/// Where one is inside another, the outer one is attached. Of the folder its
+/// file is in, the file alone is, if a place it may change is inside that
+/// folder: nothing is attached beneath what is attached, and a program in
+/// the person's home is not given the home.
 fn folders(inputs: &Inputs<'_>, view: &mut View) -> Result<(), String> {
     let mut wanted = Vec::new();
     for (paths, write, asked) in [
@@ -457,17 +463,19 @@ fn folders(inputs: &Inputs<'_>, view: &mut View) -> Result<(), String> {
     if let Some(bundle) = inputs.bundle {
         wanted.push(Wanted { path: bundle.into(), write: false, asked: false, bundle: true });
     }
+    let changeable: Vec<String> =
+        wanted.iter().filter(|w| w.write).map(|w| w.path.clone()).collect();
     if let Some((folder, _)) = inputs.program.rsplit_once('/')
         && !folder.is_empty()
         && !reserved(folder)
     {
-        wanted.push(Wanted { path: folder.into(), write: false, asked: false, bundle: false });
+        let holds = changeable.iter().any(|inner| inner != folder && within(inner, folder));
+        let path = if holds { inputs.program } else { folder };
+        wanted.push(Wanted { path: path.into(), write: false, asked: false, bundle: false });
     }
     // A folder the person said yes to for reading is not given if a place
     // the program may change is inside it: attached whole, it would take
     // that place's right to change it away.
-    let changeable: Vec<String> =
-        wanted.iter().filter(|w| w.write).map(|w| w.path.clone()).collect();
     wanted.retain(|w| {
         let covers = w.asked && changeable.iter().any(|inner| within(inner, &w.path));
         if covers {
@@ -490,7 +498,7 @@ fn folders(inputs: &Inputs<'_>, view: &mut View) -> Result<(), String> {
             Some(outer) => {
                 return Err(format!(
                     "{} is inside {}, which is given read-only, and cannot be changed there: \
-                     give {} with --allow-write instead",
+                     give the places in {} that the program reads with --allow instead",
                     next.path, outer.path, outer.path
                 ));
             }
@@ -549,7 +557,21 @@ pub fn to_ask(
 /// What the person is asked before `path` is given to the program
 /// called `name`.
 pub fn question(name: &str, path: &str) -> String {
-    format!("Let {name} read {path}? [y/N] ")
+    format!("Let {} read {}? [y/N] ", visible(name), visible(path))
+}
+
+/// `name` with what a terminal does not show as it is, or takes for an
+/// order, written out (`\u{1b}`): whoever named the file does not choose what
+/// the person reads.
+fn visible(name: &str) -> String {
+    let mut text = String::new();
+    for c in name.chars() {
+        match c {
+            '"' | '\'' => text.push(c),
+            _ => text.extend(c.escape_debug()),
+        }
+    }
+    text
 }
 
 /// Whether the person's `line` says yes: `y` or `yes`, in any case.
@@ -638,7 +660,7 @@ mod tests {
             allow_write: Vec::new(),
             asked: Vec::new(),
             whole_home: false,
-            devices: strings(&["null", "zero", "random", "urandom", "tty", "ptmx", "pts"]),
+            devices: strings(&["null", "zero", "random", "urandom", "tty", "ptmx"]),
             etc: ETC_FILES.iter().map(|name| (*name).to_string()).collect(),
             commands: Vec::new(),
             data: "/users/alice/app-data/linux/hello".into(),
@@ -906,26 +928,24 @@ mod tests {
     }
 
     #[test]
-    fn a_pseudo_terminal_gives_ptmx_and_pts_where_they_are() {
+    fn a_pseudo_terminal_gives_a_folder_of_the_programs_own_terminals_alone() {
         let mut facts = run();
         facts.terminal = Terminal::Pty;
         let view = facts.plan().unwrap();
-        let names = ["tty", "ptmx", "pts"].map(String::from).to_vec();
-        let all = Source::Names { folder: "/devices".into(), names };
-        assert_eq!(what(&view, "/devices"), Some((all, true)));
-        for name in ["tty", "ptmx", "pts"] {
-            let target = format!("/devices/{name}");
-            assert!(
-                view.links.iter().any(|l| l.at == format!("/dev/{name}") && l.target == target)
-            );
-        }
+        let leads = |view: &View, at: &str| {
+            view.links.iter().find(|l| l.at == at).map(|l| l.target.clone())
+        };
+        assert_eq!(what(&view, "/dev/pts"), Some((Source::Pts, true)));
+        assert_eq!(leads(&view, "/dev/ptmx").as_deref(), Some("/dev/pts/ptmx"));
+        // Its own terminal by /dev/tty; none of the person's by its name.
+        let tty = Source::Names { folder: "/devices".into(), names: vec!["tty".into()] };
+        assert_eq!(what(&view, "/devices"), Some((tty, true)));
+        assert_eq!(leads(&view, "/dev/tty").as_deref(), Some("/devices/tty"));
         // A machine that has no ptmx leaves it out.
         facts.devices.retain(|name| name != "ptmx");
         let view = facts.plan().unwrap();
-        let some =
-            Source::Names { folder: "/devices".into(), names: vec!["tty".into(), "pts".into()] };
-        assert_eq!(what(&view, "/devices"), Some((some, true)));
-        assert!(!view.links.iter().any(|l| l.at == "/dev/ptmx"));
+        assert_eq!(what(&view, "/dev/pts"), None);
+        assert_eq!(leads(&view, "/dev/ptmx"), None);
     }
 
     #[test]
@@ -981,6 +1001,43 @@ mod tests {
         facts.program = "/users/alice/work/hello".into();
         let view = facts.plan().unwrap();
         assert_eq!(at(&view, "/users/alice/work/hello"), None);
+    }
+
+    #[test]
+    fn a_program_whose_folder_holds_a_place_to_change_is_attached_alone() {
+        let mut facts = run();
+        // In the home, and in a folder the data folder is in.
+        for program in ["/users/alice/hello", "/users/alice/app-data/x"] {
+            facts.program = program.into();
+            let view = facts.plan().unwrap();
+            assert_eq!(what(&view, program), person(program, false));
+            let data = "/users/alice/app-data/linux/hello";
+            assert_eq!(what(&view, data), person(data, true));
+            assert_eq!(what(&view, "/users/alice/work"), person("/users/alice/work", true));
+            for folder in ["/users", "/users/alice", "/users/alice/app-data"] {
+                assert_eq!(at(&view, folder), None, "{program}");
+            }
+        }
+        // Started in a folder inside its own, and given one to change there.
+        facts.program = "/shared/tools/hello".into();
+        facts.started_in = Some("/shared/tools/work".into());
+        let view = facts.plan().unwrap();
+        assert_eq!(what(&view, "/shared/tools/hello"), person("/shared/tools/hello", false));
+        assert_eq!(what(&view, "/shared/tools/work"), person("/shared/tools/work", true));
+        facts.started_in = None;
+        facts.allow_write = vec!["/shared/tools/out".into()];
+        let view = facts.plan().unwrap();
+        assert_eq!(what(&view, "/shared/tools/hello"), person("/shared/tools/hello", false));
+        // With its folder given to change, or the home, it is in that.
+        facts.allow_write = vec!["/shared/tools".into()];
+        let view = facts.plan().unwrap();
+        assert_eq!(what(&view, "/shared/tools"), person("/shared/tools", true));
+        assert_eq!(at(&view, "/shared/tools/hello"), None);
+        facts.program = "/users/alice/hello".into();
+        facts.whole_home = true;
+        let view = facts.plan().unwrap();
+        assert_eq!(what(&view, "/users/alice"), person("/users/alice", true));
+        assert_eq!(at(&view, "/users/alice/hello"), None);
     }
 
     #[test]
@@ -1117,13 +1174,15 @@ mod tests {
         assert_eq!(
             why,
             "/shared/photos/new is inside /shared/photos, which is given read-only, and cannot be \
-             changed there: give /shared/photos with --allow-write instead"
+             changed there: give the places in /shared/photos that the program reads with --allow \
+             instead"
         );
         // The data folder is inside the home given to read.
         let mut facts = run();
         facts.allow = vec!["/users/alice".into()];
         let why = facts.plan().unwrap_err();
         assert!(why.contains(" is inside /users/alice, which is given read-only"), "{why}");
+        assert!(!why.contains("--allow-write"), "{why}");
         // Given both ways, the place is changeable.
         let mut facts = run();
         facts.allow = vec!["/shared/photos".into()];
@@ -1280,6 +1339,16 @@ mod tests {
         assert_eq!(
             question("hello", "/users/alice/docs"),
             "Let hello read /users/alice/docs? [y/N] "
+        );
+        assert_eq!(question("it's", "/a/é \"1\""), "Let it's read /a/é \"1\"? [y/N] ");
+    }
+
+    #[test]
+    fn a_name_cannot_hide_what_the_question_asks() {
+        // To the start of the line and clear it, and right to left.
+        assert_eq!(
+            question("a\rb", "/users/alice/keys\u{1b}[2K\u{9b}1G\n\u{202e}txt"),
+            "Let a\\rb read /users/alice/keys\\u{1b}[2K\\u{9b}1G\\n\\u{202e}txt? [y/N] "
         );
     }
 

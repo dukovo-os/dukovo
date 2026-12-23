@@ -211,8 +211,8 @@ fn shared_words(shared: &Shared) -> String {
     let id = short(&shared.id);
     match (&shared.waiting, &shared.counted_from) {
         (Some(why), _) => format!(
-            "The profile waits to be sent: {}. reportd tries again by itself; \
-             \"hardware share list\" shows it.",
+            "The profile waits to be sent: {}. reportd sends it later by itself, within a few \
+             hours of when the server can be reached; \"hardware share list\" shows it.",
             shown(why)
         ),
         (None, Some(day)) => format!(

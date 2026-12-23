@@ -722,6 +722,11 @@ impl<'a> Lists<'a> {
         if newest.locked && newest.read_only && !read_only {
             return Err(Error::NotPermitted);
         }
+        // Nor does its own flag make a place writable that was read-only
+        // where it was attached from: to say it did would be untrue.
+        if newest.at.read_only && !read_only {
+            return Err(Error::NotPermitted);
+        }
         let list = match placement {
             Placement::Over => &mut self.attached,
             Placement::Under => &mut self.unders,
@@ -766,15 +771,20 @@ impl<'a> Lists<'a> {
     /// What binding the place the view folder or place `from` shows takes
     /// with it. A plain bind (not `recursive`) of a view folder is
     /// refused with [`Error::InvalidArgument`] when an attachment beneath
-    /// it is locked, as it would show at once what that one hides.
+    /// it is locked, as it would show at once what that one hides. All of
+    /// it is read only if `from` was reached so.
     fn plan(&self, from: &Location, recursive: bool) -> Result<Plan> {
         if !from.in_view() {
             return Ok(Plan { place: from.clone(), locked: false, below: mem::vec() });
         }
         let under = self.under(&from.node).ok_or(Error::NotSupported)?;
-        let (place, locked) = (under.place(), under.locked);
+        let (mut place, locked) = (under.place(), under.locked);
         let owner = self.owner_seq(&from.node)?;
-        let below = self.newer_than(&from.node, owner)?;
+        let mut below = self.newer_than(&from.node, owner)?;
+        place.read_only |= from.read_only;
+        for replay in &mut below {
+            replay.entry.at.read_only |= from.read_only;
+        }
         if !recursive && below.iter().any(|replay| replay.entry.locked) {
             return Err(Error::InvalidArgument);
         }
@@ -922,9 +932,9 @@ impl crate::mount::Vfs {
     /// Makes the newest attachment at `path` beneath `dir`, a directory
     /// of a view, read-only, or writable again (`mount -o remount,bind`).
     /// Fails with [`Error::NotPermitted`] for one attached locked and
-    /// read-only, which stays read-only, [`Error::InvalidArgument`] if
-    /// nothing is attached at `path`, and [`Error::NotSupported`] if `dir`
-    /// is not a view's.
+    /// read-only or from a place that was read-only, which stay read-only,
+    /// [`Error::InvalidArgument`] if nothing is attached at `path`, and
+    /// [`Error::NotSupported`] if `dir` is not a view's.
     pub fn remount(&self, dir: &Location, path: &str, read_only: bool) -> Result<()> {
         Lists::write(&dir.mount)?.remount(dir, path, read_only)
     }
@@ -1364,7 +1374,7 @@ fn copy_once(
     made.attachments.store(attachments, Ordering::Relaxed);
     *made.attached.lock() = attached;
     *made.unders.lock() = unders;
-    Ok(Some(Location::new(mount, copy_root)))
+    Ok(Some(Location { mount, node: copy_root, read_only: root.read_only }))
 }
 
 /// A copy of the entries of one of a view's lists.

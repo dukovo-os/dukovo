@@ -35,6 +35,11 @@
 //! ([`crate::mount::made_with`]). Through such a capability the record's
 //! own attribute is hidden ([`crate::attributes`]).
 //!
+//! A change of a file's contents through such a capability takes the
+//! set-ID bits off its record, and the file's `security.capability` away
+//! ([`remove_privileges`]), as Linux's `file_remove_privs` does: who may
+//! write a program does not write one that runs as its owner.
+//!
 //! Filesystems that read records from a disk keep the last one in an
 //! [`OwnerCell`], which a change of the attribute forgets. A record that
 //! does not parse shows the real values, and the cell tells the function
@@ -44,8 +49,9 @@
 //! test `posix` covers this (`userspace/posix/users.c`).
 
 use core::fmt::{self, Write};
+use core::sync::atomic::{AtomicU64, Ordering};
 
-use radix_sync::{Once, SpinLock};
+use radix_sync::{Mutex, Once, SpinLock};
 
 use crate::mem::KVec;
 use crate::{Access, AccessChange, Error, Kind, Node, Result, Setting, Who, mode, want};
@@ -53,6 +59,10 @@ use crate::{Access, AccessChange, Error, Kind, Node, Result, Setting, Who, mode,
 /// The attribute that keeps a node's owner record, as containers/storage
 /// names it.
 pub const RECORD: &[u8] = b"user.containers.override_stat";
+
+/// The attribute that keeps the capabilities a program runs with, as
+/// Linux names it.
+pub const CAPABILITY: &[u8] = b"security.capability";
 
 /// The id a file shows for an owner or group the map gives no inside id:
 /// Linux's overflow id.
@@ -927,6 +937,7 @@ pub fn set_access(
     // A caller below the map names ids of its own, which the record keeps
     // as the map's (Linux makes them kernel ids before anything else).
     let change = inside.lowered(change)?;
+    let _changing = changing(node).lock();
     let real = node.access();
     if real.owner != who.user {
         return Err(Error::NotPermitted);
@@ -962,6 +973,72 @@ pub fn set_access(
     node.set_access(&AccessChange { mode: Some(forced), ..AccessChange::default() })
 }
 
+/// What a change of a record holds from its look at the record to its
+/// write of it, so that two changes at once do not undo one another: a
+/// write that takes the set-ID bits off must not give back what a chmod
+/// beside it took. The nodes share a few of them.
+fn changing(node: &dyn Node) -> &'static Mutex<()> {
+    static CHANGING: [Mutex<()>; 16] = [const { Mutex::new(()) }; 16];
+    &CHANGING[(node.stat().id % CHANGING.len() as u64) as usize]
+}
+
+/// Takes from the file `node`, whose contents are about to change through a
+/// mapped capability, what would let the change run with more than its
+/// writer has: the set-user-ID bit of its record, the set-group-ID bit of a
+/// file its group may run, and its `security.capability`. Linux keeps them
+/// for a writer with CAP_FSETID over the machine, which nobody in a user
+/// namespace has, the root of one neither.
+///
+/// It looks once for a file that has none, until one of the two attributes
+/// changes, on a filesystem that keeps an [`OwnerCell`]. A look that fails
+/// finds none, as on Linux: what the filesystem will not say a file has, an
+/// exec of it does not find either.
+///
+/// # Errors
+///
+/// The filesystem's for what it found and could not take away, and then the
+/// contents must not change.
+pub fn remove_privileges(node: &dyn Node) -> Result<()> {
+    let cell = node.owner_cell();
+    let era = match cell.map(OwnerCell::unlooked) {
+        Some(None) => return Ok(()),
+        Some(Some(era)) => era,
+        None => 0,
+    };
+    if node.kind() != Kind::File {
+        return Ok(());
+    }
+    if node.owner_record().is_some_and(|record| without_set_ids(record) != record) {
+        let _changing = changing(node).lock();
+        if let Some(record) = node.owner_record().map(without_set_ids) {
+            let mut text = [0; RECORD_MAX];
+            let len = record.format(&mut text);
+            node.set_attribute(RECORD, &text[..len], Setting::Either)?;
+        }
+    }
+    let looked = node.get_attribute(CAPABILITY);
+    if looked.is_ok() {
+        match node.remove_attribute(CAPABILITY) {
+            // Another writer's.
+            Ok(()) | Err(Error::NoAttribute) => {}
+            Err(err) => return Err(err),
+        }
+    }
+    if let Some(cell) = cell
+        && matches!(looked, Ok(_) | Err(Error::NoAttribute | Error::NotSupported))
+    {
+        cell.has_none(era);
+    }
+    Ok(())
+}
+
+/// `record` without the set-ID bits a change of the contents takes, by the
+/// rule a chown has ([`AccessChange::chown`]).
+fn without_set_ids(record: OwnerRecord) -> OwnerRecord {
+    let change = AccessChange::chown(Kind::File, None, None);
+    OwnerRecord { mode: change.apply(record.access()).mode, ..record }
+}
+
 /// Writes `record` on `node`, just made: with the numbers of the device
 /// it is, if it is one. A filesystem that keeps no attributes, as FAT,
 /// keeps no record, and its node shows its real owner mapped back.
@@ -990,9 +1067,14 @@ pub fn set_bad_record(told: fn(u64)) {
 /// What a node knows of its owner record ([`Node::owner_record`]), for a
 /// filesystem that reads it from a disk: whether it read it, and what it
 /// read. A change of the attribute forgets it ([`OwnerCell::forget`]),
-/// and the next look reads it again.
+/// and the next look reads it again. It keeps too whether a change of the
+/// file's contents need look for privileges to take
+/// ([`remove_privileges`]).
 pub struct OwnerCell {
     state: SpinLock<Known>,
+    /// The time it was forgotten last, counted as [`Known`] does, plus one,
+    /// when [`remove_privileges`] found nothing to take; 0 before it looked.
+    looked: AtomicU64,
 }
 
 /// What an [`OwnerCell`] knows. Each counts the times it was forgotten, so
@@ -1018,12 +1100,12 @@ impl Known {
 impl OwnerCell {
     /// A node's whose record is to be read.
     pub const fn unread() -> OwnerCell {
-        OwnerCell { state: SpinLock::new(Known::Unread(0)) }
+        OwnerCell { state: SpinLock::new(Known::Unread(0)), looked: AtomicU64::new(0) }
     }
 
     /// A node's known to have none, as one just made.
     pub const fn none() -> OwnerCell {
-        OwnerCell { state: SpinLock::new(Known::None(0)) }
+        OwnerCell { state: SpinLock::new(Known::None(0)), looked: AtomicU64::new(0) }
     }
 
     /// The record of node `id`: kept, or read with `read`, which gives
@@ -1055,10 +1137,24 @@ impl OwnerCell {
         record
     }
 
-    /// Forgets what it knows, after the attribute changed.
+    /// Forgets what it knows, after the attribute, or [`CAPABILITY`],
+    /// changed.
     pub fn forget(&self) {
         let mut state = self.state.lock();
         *state = Known::Unread(state.era() + 1);
+    }
+
+    /// The times it was forgotten, unless [`remove_privileges`] has looked
+    /// since.
+    fn unlooked(&self) -> Option<u64> {
+        let era = self.state.lock().era();
+        (self.looked.load(Ordering::Acquire) != era + 1).then_some(era)
+    }
+
+    /// Notes that [`remove_privileges`] looked at time `era` and left
+    /// nothing. It took nothing either if the cell was not forgotten since.
+    fn has_none(&self, era: u64) {
+        self.looked.store(era + 1, Ordering::Release);
     }
 }
 

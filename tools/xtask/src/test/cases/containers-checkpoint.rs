@@ -23,8 +23,9 @@
 //!
 //! Steps: the guard's checks of the kernel's side (a plain program cannot
 //! restore a file it did not just make, one that is used or shared, or a
-//! socket whose peer is another user's, and a pseudo-terminal instance stops
-//! at its limit); Hull alone (checkpoint, ten seconds away, restore, the
+//! socket whose peer is another user's, a pseudo-terminal instance stops at
+//! its limit, and memory that changes while a restore's calls fill or share
+//! it is left alone); Hull alone (checkpoint, ten seconds away, restore, the
 //! logs' words, memory within 5%, a second checkpoint and restore of the
 //! restored container, the container's end); a paused container
 //! that is checkpointed and left running stays paused; what is refused, each
@@ -39,7 +40,8 @@
 //! of it under new names (the first's files have the image's owners), whose
 //! probe holds no TCP connection as Podman takes no --tcp-established
 //! with --name, a pre-dump and a later checkpoint with the pre-dump as its
-//! parent, with 64 MiB of pages being written, a container with a
+//! parent, with 64 MiB of pages being written and other memory that only
+//! moves with mremap, a container with a
 //! terminal, and a restore that fails on a static IP that another container
 //! holds and leaves nothing).
 //!
@@ -497,6 +499,7 @@ run ck3b-up podman inspect --format '{{.State.Running}}' ck3b
 check ck3b-runs '^true$' "$out/ck3b-up.out"
 plog ck3b
 check ck3b-writer 'writer: ready 64 MiB' "$out/ck3b.plog"
+lacks ck3b-moved-memory 'writer: moved memory is not whole' "$out/ck3b.plog"
 run ck3b-rm podman rm -f ck3b
 exits ck3b-rm 0
 
@@ -519,6 +522,18 @@ run sh-again podman exec sh1 cut -d ' ' -f 5-8 /proc/1/stat
 check sh-leads-the-new-terminal '^1 1 [1-9][0-9]* 1$' "$out/sh-again.out"
 run sh-rm podman rm -f sh1
 exits sh-rm 0
+
+# The limit refused the container memory, which it lived with: the end a
+# checkpoint gives it is none for want of memory.
+run full-run podman run -d --name full1 --memory 64m $busybox sh -c 'head -c 100000000 /dev/zero | sort > /dev/null; echo refused; exec sleep 600'
+exits full-run 0
+waits_on full1 full-refused 90 sh -c "timeout -k 2 60 podman logs full1 2>&1 | grep -q '^refused'"
+run full-checkpoint podman container checkpoint full1
+exits full-checkpoint 0
+run full-state podman inspect --format '{{.State.OOMKilled}}' full1
+check full-not-oom '^false$' "$out/full-state.out"
+run full-rm podman rm -f full1
+exits full-rm 0
 
 # A restore that fails once the runtime has made the container, here because
 # another container holds its static IP, leaves no frozen container, nothing
@@ -728,6 +743,8 @@ mod tests {
             "pts-instance-each",
             "pts-instance-all",
             "pts-machine",
+            "load-moves",
+            "share-moves",
         ] {
             assert!(guard.contains(&format!("\"{check}\"")), "{check}");
         }

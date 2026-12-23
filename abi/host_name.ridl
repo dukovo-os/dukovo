@@ -22,7 +22,7 @@ module host_name;
 const LENGTH_MAX: u32 = 64;
 
 /// A host name.
-interface host_name = 0x0039 version 1 {
+interface host_name = 0x0039 version 2 {
     kind = host_name;
     /// Writes the name to `name` and the domain to `domain`, as much of
     /// each as its buffer holds, and returns their lengths. Needs the read
@@ -31,8 +31,11 @@ interface host_name = 0x0039 version 1 {
         raises [no_such_slot, empty_slot, wrong_kind, missing_rights, bad_address];
     /// Sets the name to `name` and the domain to `domain`, each at most
     /// LENGTH_MAX bytes (invalid_argument), for every program that holds
-    /// the object. Needs the write right. (Since Phase 18, ADR 0634.)
+    /// the object. A caller in a user map sets only the name in its own
+    /// SLOT_HOST, with CAP_SYS_ADMIN over the map that owns it, as
+    /// sethostname(2) does (not_permitted, since version 2). Needs the write
+    /// right. (Since Phase 18, ADR 0634.)
     method set = 2 (name: in bytes, domain: in bytes) -> ()
         raises [no_such_slot, empty_slot, wrong_kind, missing_rights, invalid_argument,
-                bad_address];
+                not_permitted, bad_address];
 }

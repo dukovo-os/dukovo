@@ -24,8 +24,17 @@
 //! - A link that went down with the card still there is looked at once it
 //!   had time to come back: the card may be the same one, which its
 //!   driver then sets up again, or another.
-//! - After a power fault the slot stays off until the card has been out
-//!   or somebody asks for it.
+//! - After a power fault the slot is switched off, with a card that runs
+//!   or without, and stays off until the card has been out or somebody
+//!   asks for it.
+//!
+//! [`Events`] collects what the status register says, and [`is_behind`] and
+//! [`deepest_first`] say which functions the slot's card has.
+
+use core::cmp::Reverse;
+use core::sync::atomic::{AtomicBool, AtomicU16, Ordering};
+
+use crate::pci::Address;
 
 /// Offsets from the PCI Express capability's start.
 pub mod register {
@@ -234,6 +243,98 @@ impl Happened {
     }
 }
 
+/// What a slot's status register said happened, from when it is collected,
+/// by the port's interrupt handler or the thread, until the thread takes it.
+#[derive(Debug, Default)]
+pub struct Events {
+    happened: AtomicU16,
+    /// The power failed, was told of, and its bit is still set.
+    fault: AtomicBool,
+}
+
+impl Events {
+    /// Nothing has happened.
+    pub const fn new() -> Events {
+        Events { happened: AtomicU16::new(0), fault: AtomicBool::new(false) }
+    }
+
+    /// Takes what happened out of the status register, which `read` reads
+    /// and `clear` writes: every bit is cleared, since a port sends its next
+    /// message only once all were clear. Returns whether there is news.
+    ///
+    /// The bit of a power fault is left set and told of once: as long as the
+    /// slot has power the port sets it again at once, with an interrupt each
+    /// time. It is cleared with the power off ([`Events::power_is_off`]).
+    pub fn collect(&self, mut read: impl FnMut() -> u16, mut clear: impl FnMut(u16)) -> bool {
+        let mut all = 0;
+        for _ in 0..8 {
+            let now = read();
+            // All ones: the port itself has gone.
+            if now == u16::MAX {
+                break;
+            }
+            all |= now & status::EVENTS;
+            let done = now & status::EVENTS & !status::POWER_FAULT;
+            if done == 0 {
+                break;
+            }
+            clear(done);
+        }
+        if all & status::POWER_FAULT != 0 && self.fault.swap(true, Ordering::AcqRel) {
+            all &= !status::POWER_FAULT;
+        }
+        self.happened.fetch_or(all, Ordering::AcqRel);
+        all != 0
+    }
+
+    /// Whether a power fault is known whose bit is still set. The port may
+    /// send no message for anything else then, so the thread has to look.
+    pub fn is_failed(&self) -> bool {
+        self.fault.load(Ordering::Acquire)
+    }
+
+    /// The slot has no power: the bit of a power fault that is known can be
+    /// cleared. Returns whether none is left.
+    pub fn power_is_off(&self, mut read: impl FnMut() -> u16, mut clear: impl FnMut(u16)) -> bool {
+        if self.is_failed() {
+            clear(status::POWER_FAULT);
+            let now = read();
+            self.fault.store(now & status::POWER_FAULT != 0, Ordering::Release);
+        }
+        !self.is_failed()
+    }
+
+    /// Adds the bits `more` to what happened.
+    pub fn add(&self, more: u16) {
+        self.happened.fetch_or(more, Ordering::AcqRel);
+    }
+
+    /// Takes the bits `quiet`, which are no news, out of what happened.
+    pub fn drop_bits(&self, quiet: u16) {
+        self.happened.fetch_and(!quiet, Ordering::AcqRel);
+    }
+
+    /// What happened since this was last asked.
+    pub fn take(&self) -> Happened {
+        Happened::of(self.happened.swap(0, Ordering::AcqRel))
+    }
+}
+
+/// Whether the function at `address` is behind the port at `port`, whose
+/// bridge registers name the buses `below`, the first and the last. A port
+/// the firmware gave no buses names bus 0, its root's, which is not behind
+/// it.
+pub fn is_behind(address: Address, port: Address, below: Option<(u8, u8)>) -> bool {
+    address.segment == port.segment
+        && below.is_some_and(|(first, last)| first != 0 && (first..=last).contains(&address.bus))
+}
+
+/// Sorts a card's functions as their drivers let go of them: what is behind
+/// a bridge, whose buses have the higher numbers, before the bridge.
+pub fn deepest_first(functions: &mut [Address]) {
+    functions.sort_unstable_by_key(|&address| Reverse(address));
+}
+
 /// How a slot stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
@@ -265,9 +366,9 @@ impl State {
     }
 }
 
-/// What is to be done with a slot. Each but [`Action::Nothing`] and
-/// [`Action::Show`] is answered with the call it names before the slot is
-/// asked again.
+/// What is to be done with a slot. Each but [`Action::Nothing`],
+/// [`Action::Show`] and [`Action::SwitchOff`] is answered with the call it
+/// names before the slot is asked again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     /// Nothing for now.
@@ -283,6 +384,9 @@ pub enum Action {
     /// The card is gone or has no power: its drivers give up on it, and
     /// the slot is switched off; then [`Slot::gone`].
     GiveUp,
+    /// The power of a slot whose card does not run failed: the slot is
+    /// switched off, and the power light shows its state.
+    SwitchOff,
     /// The link was down: see whether the card is the same, and have its
     /// drivers set it up again if so; then [`Slot::looked`].
     Look,
@@ -384,7 +488,7 @@ impl Slot {
             self.settle = None;
             self.asked = None;
             self.state = if seen.card { State::Fault } else { State::Empty };
-            return if has_card { Action::GiveUp } else { Action::Show };
+            return if has_card { Action::GiveUp } else { Action::SwitchOff };
         }
         // A card that is gone is told of at once: what waits for it would
         // wait for nothing.

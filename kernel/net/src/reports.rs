@@ -15,10 +15,15 @@
 //! whatever it quotes, as long as that holds the header of the UDP
 //! datagram or echo request it is about, and says what it reports: a
 //! [`Report`]. Redirects and source quenches are not errors that reach a
-//! UDP socket on Linux, and are left to the stack; so are the errors
-//! about what a socket of another kind sent.
+//! UDP socket on Linux, and are left to the stack.
+//!
+//! Of the errors about a TCP segment, one is read: a router's word that
+//! the segment is too long for its way, a [`TooLong`], which the stack
+//! gives the connection itself (`path`).
 
-use smoltcp::wire::{Icmpv4Packet, Icmpv6Packet, IpAddress, Ipv4Address, Ipv6Address};
+use smoltcp::wire::{
+    Icmpv4Packet, Icmpv6Packet, IpAddress, IpEndpoint, Ipv4Address, Ipv6Address, TcpSeqNumber,
+};
 
 use crate::Medium;
 use crate::filter::carried_v6;
@@ -164,7 +169,7 @@ impl Report {
                     .get(code)
                     .copied()
                     .unwrap_or((Reason::ProtocolError, true)),
-                2 => (Reason::MessageTooLong, self.about == About::Udp),
+                PACKET_TOO_BIG => (Reason::MessageTooLong, self.about == About::Udp),
                 3 => (Reason::HostUnreachable, false),
                 _ => (Reason::ProtocolError, true),
             }
@@ -182,8 +187,24 @@ impl Report {
     }
 }
 
+/// A router's word that a TCP segment this machine sent is too long for
+/// the next link of its way, and may not be fragmented.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TooLong {
+    /// Where the segment came from: an address of this machine's.
+    pub local: IpEndpoint,
+    /// Where it went.
+    pub remote: IpEndpoint,
+    /// Its sequence number.
+    pub sequence: TcpSeqNumber,
+    /// The longest IP packet that link takes; 0 from a router that does
+    /// not say, as RFC 792's do not.
+    pub mtu: u32,
+}
+
 /// IP's numbers for what a packet carries.
 const ICMP: u8 = 1;
+const TCP: u8 = 6;
 const UDP: u8 = 17;
 const ICMPV6: u8 = 58;
 
@@ -197,6 +218,7 @@ const PARAMETER_PROBLEM: u8 = 12;
 /// ICMPv6's: destination unreachable, packet too big, time exceeded and
 /// parameter problem.
 const ERRORS_V6: core::ops::RangeInclusive<u8> = 1..=4;
+const PACKET_TOO_BIG: u8 = 2;
 
 /// Echo requests' types.
 const ECHO_REQUEST: u8 = 8;
@@ -231,9 +253,8 @@ pub fn may_be(frame: &[u8], medium: Medium) -> bool {
 }
 
 /// The error in `frame`, which a link of `medium` received, if it holds
-/// one about a UDP datagram or an echo request; with `verify`, only if
-/// its checksum is right.
-pub fn heard(frame: &[u8], medium: Medium, verify: bool) -> Option<Report> {
+/// one; with `verify`, only if its checksum is right.
+pub fn heard(frame: &[u8], medium: Medium, verify: bool) -> Option<Heard<'_>> {
     let packet = match medium {
         Medium::Ethernet => match frame.get(12..14)? {
             [0x08, 0x00] | [0x86, 0xdd] => frame.get(ETHERNET..)?,
@@ -252,6 +273,10 @@ fn be16(bytes: &[u8], at: usize) -> Option<u16> {
     Some(u16::from_be_bytes([*bytes.get(at)?, *bytes.get(at + 1)?]))
 }
 
+fn be32(bytes: &[u8], at: usize) -> Option<u32> {
+    Some(u32::from_be_bytes(bytes.get(at..at + 4)?.try_into().ok()?))
+}
+
 fn v4_at(bytes: &[u8], at: usize) -> Option<IpAddress> {
     let octets: [u8; 4] = bytes.get(at..at + 4)?.try_into().ok()?;
     Some(IpAddress::Ipv4(Ipv4Address::from(octets)))
@@ -262,23 +287,86 @@ fn v6_at(bytes: &[u8], at: usize) -> Option<Ipv6Address> {
     Some(Ipv6Address::from(octets))
 }
 
-/// What a packet an error quotes was, from the header after its IP
-/// header on: its ports or identifier, and what Linux gives a socket
-/// with it.
-fn quoted(carries: u8, carried: &[u8], v6: bool) -> Option<(About, u16, u16, &[u8])> {
-    let echo = if v6 { (ICMPV6, ECHO_REQUEST_V6) } else { (ICMP, ECHO_REQUEST) };
-    if carries == UDP {
-        let data = carried.get(UDP_HEADER..)?;
-        Some((About::Udp, be16(carried, 0)?, be16(carried, 2)?, data))
-    } else if carries == echo.0 && *carried.first()? == echo.1 && carried.len() >= ICMP_HEADER {
-        Some((About::Ping, be16(carried, 4)?, 0, carried))
-    } else {
-        None
+/// An ICMP or ICMPv6 error as it was read, with the packet it quotes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Heard<'a> {
+    /// Who sent it, and where it came, which `Report` has as `offender`
+    /// and `to`.
+    offender: IpAddress,
+    to: IpAddress,
+    kind: u8,
+    code: u8,
+    info: u32,
+    /// Where the packet it quotes came from and went, what it carried, by
+    /// IP's number, and that from its header on.
+    local: IpAddress,
+    remote: IpAddress,
+    carries: u8,
+    carried: &'a [u8],
+}
+
+impl Heard<'_> {
+    /// Where the error came: an address of the interface's, or so it says.
+    pub fn to(&self) -> IpAddress {
+        self.to
+    }
+
+    /// The report for the socket that sent the packet, for a UDP datagram
+    /// or an echo request.
+    pub fn report(&self) -> Option<Report> {
+        let echo = match self.local {
+            IpAddress::Ipv4(_) => (ICMP, ECHO_REQUEST),
+            IpAddress::Ipv6(_) => (ICMPV6, ECHO_REQUEST_V6),
+        };
+        let carried = self.carried;
+        let (about, local_port, remote_port, data) = if self.carries == UDP {
+            let data = carried.get(UDP_HEADER..)?;
+            (About::Udp, be16(carried, 0)?, be16(carried, 2)?, data)
+        } else if (self.carries, *carried.first()?) == echo && carried.len() >= ICMP_HEADER {
+            (About::Ping, be16(carried, 4)?, 0, carried)
+        } else {
+            return None;
+        };
+        let mut quote = [0; QUOTE];
+        let kept = data.len().min(QUOTE);
+        quote[..kept].copy_from_slice(&data[..kept]);
+        Some(Report {
+            about,
+            offender: self.offender,
+            to: self.to,
+            kind: self.kind,
+            code: self.code,
+            info: self.info,
+            local: self.local,
+            local_port,
+            remote: self.remote,
+            remote_port,
+            quote,
+            // At most QUOTE, 128.
+            quoted: u8::try_from(kept).unwrap_or(u8::MAX),
+        })
+    }
+
+    /// That a TCP segment was too long for its way, if the error says so.
+    pub fn too_long(&self) -> Option<TooLong> {
+        let says_so = match self.offender {
+            IpAddress::Ipv4(_) => (self.kind, self.code) == (UNREACHABLE, FRAGMENTATION_NEEDED),
+            IpAddress::Ipv6(_) => self.kind == PACKET_TOO_BIG,
+        };
+        if self.carries != TCP || !says_so {
+            return None;
+        }
+        Some(TooLong {
+            local: IpEndpoint::new(self.local, be16(self.carried, 0)?),
+            remote: IpEndpoint::new(self.remote, be16(self.carried, 2)?),
+            sequence: TcpSeqNumber(be32(self.carried, 4)?.cast_signed()),
+            mtu: self.info,
+        })
     }
 }
 
 /// An ICMP error in `packet`, an IPv4 packet.
-fn heard_v4(packet: &[u8], verify: bool) -> Option<Report> {
+fn heard_v4(packet: &[u8], verify: bool) -> Option<Heard<'_>> {
     if *packet.get(9)? != ICMP {
         return None;
     }
@@ -317,20 +405,21 @@ fn heard_v4(packet: &[u8], verify: bool) -> Option<Report> {
     if be16(inner, 6)? & 0x1fff != 0 {
         return None;
     }
-    let carried = &inner[inner_header..];
-    let (about, local_port, remote_port, data) = quoted(inner[9], carried, false)?;
-    Some(report(
-        about,
-        (v4_at(packet, 12)?, v4_at(packet, 16)?),
-        (kind, code, info),
-        (v4_at(inner, 12)?, local_port),
-        (v4_at(inner, 16)?, remote_port),
-        data,
-    ))
+    Some(Heard {
+        offender: v4_at(packet, 12)?,
+        to: v4_at(packet, 16)?,
+        kind,
+        code,
+        info,
+        local: v4_at(inner, 12)?,
+        remote: v4_at(inner, 16)?,
+        carries: inner[9],
+        carried: &inner[inner_header..],
+    })
 }
 
 /// An ICMPv6 error in `packet`, an IPv6 packet.
-fn heard_v6(packet: &[u8], verify: bool) -> Option<Report> {
+fn heard_v6(packet: &[u8], verify: bool) -> Option<Heard<'_>> {
     if packet.len() < IPV6_HEADER {
         return None;
     }
@@ -350,7 +439,7 @@ fn heard_v6(packet: &[u8], verify: bool) -> Option<Report> {
         return None;
     }
     let (kind, code) = (icmp[0], icmp[1]);
-    let info = u32::from_be_bytes([icmp[4], icmp[5], icmp[6], icmp[7]]);
+    let info = be32(icmp, 4)?;
     let (offender, to) = (v6_at(packet, 8)?, v6_at(packet, 24)?);
     if verify && !Icmpv6Packet::new_unchecked(icmp).verify_checksum(&offender, &to) {
         return None;
@@ -360,43 +449,15 @@ fn heard_v6(packet: &[u8], verify: bool) -> Option<Report> {
         return None;
     }
     let (carries, at) = carried_v6(inner)?;
-    let carried = inner.get(at..)?;
-    let (about, local_port, remote_port, data) = quoted(carries, carried, true)?;
-    Some(report(
-        about,
-        (IpAddress::Ipv6(offender), IpAddress::Ipv6(to)),
-        (kind, code, info),
-        (IpAddress::Ipv6(v6_at(inner, 8)?), local_port),
-        (IpAddress::Ipv6(v6_at(inner, 24)?), remote_port),
-        data,
-    ))
-}
-
-/// A report of these, keeping [`QUOTE`] bytes of `data`.
-fn report(
-    about: About,
-    (offender, to): (IpAddress, IpAddress),
-    (kind, code, info): (u8, u8, u32),
-    (local, local_port): (IpAddress, u16),
-    (remote, remote_port): (IpAddress, u16),
-    data: &[u8],
-) -> Report {
-    let mut quote = [0; QUOTE];
-    let kept = data.len().min(QUOTE);
-    quote[..kept].copy_from_slice(&data[..kept]);
-    Report {
-        about,
-        offender,
-        to,
+    Some(Heard {
+        offender: IpAddress::Ipv6(offender),
+        to: IpAddress::Ipv6(to),
         kind,
         code,
         info,
-        local,
-        local_port,
-        remote,
-        remote_port,
-        quote,
-        // At most QUOTE, 128.
-        quoted: u8::try_from(kept).unwrap_or(u8::MAX),
-    }
+        local: IpAddress::Ipv6(v6_at(inner, 8)?),
+        remote: IpAddress::Ipv6(v6_at(inner, 24)?),
+        carries,
+        carried: inner.get(at..)?,
+    })
 }

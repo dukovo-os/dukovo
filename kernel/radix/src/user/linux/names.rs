@@ -28,17 +28,20 @@ use super::paths::{self, Place};
 use super::{Error, Result, copy_in, fail, method};
 use crate::sched::ThreadRef;
 use crate::user::UserRef;
+use crate::user::files::{Paths, check_access_as};
 use crate::user::methods::Answer;
 use crate::user::objects;
+use crate::user::users::Caller;
 
 /// AT_REMOVEDIR, which `rmdir` is `unlinkat` with.
 pub const REMOVE_DIRECTORY: u64 = flags::AT_REMOVEDIR as u64;
 
 /// `access`, `faccessat` and `faccessat2`: the native `check_access` of the
 /// directory the path is beneath, for what `mode` asks (R_OK, W_OK and
-/// X_OK). `how` is the `faccessat2` flags: AT_SYMLINK_NOFOLLOW, and
-/// AT_EMPTY_PATH for the directory `dirfd` itself; AT_EACCESS changes
-/// nothing, as a process's real and effective IDs are the same.
+/// X_OK), as the process's real user and group: a set-user-ID program asks
+/// whether whoever ran it may use the file. `how` is the `faccessat2`
+/// flags: AT_EACCESS, which asks as the effective ones,
+/// AT_SYMLINK_NOFOLLOW, and AT_EMPTY_PATH for the directory `dirfd` itself.
 pub fn faccessat(user: &UserRef, dirfd: u64, address: u64, mode: u64, how: u64) -> Result<u64> {
     let how = how as u32;
     let known = flags::AT_EACCESS | flags::AT_SYMLINK_NOFOLLOW | flags::AT_EMPTY_PATH;
@@ -48,13 +51,18 @@ pub fn faccessat(user: &UserRef, dirfd: u64, address: u64, mode: u64, how: u64) 
     let want = flags::access(mode as u32).map_err(Error::Errno)?;
     let path_flags = flags::path_flags(how);
     let empty = how & flags::AT_EMPTY_PATH != 0;
+    let effective = how & flags::AT_EACCESS != 0;
     let check = |place: &Place| {
         let args = directory::CheckAccessArgs {
             path: given(0, place.path.len()),
             flags: path_flags,
             want,
         };
-        directory(user, place, directory::CHECK_ACCESS, args.encode(), &[]).map(drop)
+        let me = if effective { Caller::new() } else { Caller::real() };
+        files::on_directory(user, place.slot, |found| {
+            let paths = Paths::Given(&[&place.path]);
+            check_access_as(&me, found, &args.encode(), paths)
+        })
     };
     let path = paths::read(address)?;
     if how & flags::AT_SYMLINK_NOFOLLOW != 0 {

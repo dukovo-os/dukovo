@@ -122,7 +122,11 @@ new file in the place of the old one, or with *--log-rotate* the old one
 becomes _path_.1 and the older backups move up, as many as
 *--log-max-files* say. *--log-global-size-max* stops the writing for good.
 A log that cannot be written is a warning on the monitor's standard
-error, and its bytes are lost.
+error, and its bytes are lost. So is a new file that cannot be started: a
+truncation then empties the old file in place, and where that fails too, or
+a rotation does, the old file grows, a new one is tried again after each
+tenth of *--log-size-max*, and the container and its monitor go on. Of a row
+of such failures only the first is told.
 
 # THE ATTACH SOCKET AND THE CTL FIFO
 
@@ -141,7 +145,11 @@ goes on. What a client sends is raw bytes, which go to the container's
 input as they come; a client that ends closes the input when *-i* was
 given and *--leave-stdin-open* was not, but never a terminal's. A client
 that ends what it sends still gets the output until it closes, as Podman
-ends its side at once when it attaches with no input.
+ends its side at once when it attaches with no input. A client that both
+ends what it sends and closes is dropped at once.
+
+A terminal that no process of the container holds open is read again a
+tenth of a second later, since the container may open it again.
 
 An exec session on a terminal goes on when its clients have gone, as
 conmon's does, unless the process in *--exec-process-spec* has the variable
@@ -155,7 +163,8 @@ and its status is 137. A session no client has come to yet is left alone.
 The fifo takes lines of three numbers: *1* _height_ _width_ sets the
 terminal's size, and *2* 0 0 reopens the log, which a rotation tool asks
 for. *11*, *12* and *13* drive the health check timer (see HEALTH CHECKS).
-A line that is not one of these is a warning.
+A line that is not one of these is a warning, and so is a line too long to
+be one.
 
 # HEALTH CHECKS
 
@@ -191,14 +200,21 @@ and *--exit-dir*/_id_ hold the status as decimal text with no newline. The
 status is the exit code, 128 and the signal's number for a process a
 signal ended, or -1 for a container that *--timeout* killed. An exec
 session also writes its line to the sync pipe, and the monitor ends with
-that exit code.
+that exit code. Of what is left of the output at most 1 MiB of each stream is
+read, for at most a second, as a process left behind may still be writing.
 
-When *memory.events* of the cgroup of the container's process (the line
-*0::* of */proc/*_pid_*/cgroup*, under */sys/fs/cgroup*) counts a new *oom* or
-*oom_kill*, the monitor makes the empty file *oom* in *--persist-dir* and
-in the bundle. It reads the file every second and once more at the end,
-where conmon waits for an inotify event. Where either file is missing it
-watches nothing, and Podman reports no out-of-memory kill.
+The files are written and the exit command is run whatever fails once the
+container's process number has been told: a log that cannot be written, and
+a failure of the monitor's own loop, which kills the container first.
+
+A container has run out of memory when *hull*(1)'s keeper says so in the
+file *memory-end* of the container's state folder, below the *--root* that
+*--runtime-arg* gives: the container was stopped at its memory limit, or a
+mapping was refused at the limit and the container's first process ended by
+a SIGKILL that nothing asked for. The monitor then makes the empty file *oom*
+in *--persist-dir* and in the bundle, which Podman's *OOMKilled* reads,
+before it writes the exit files. A process other than the first that the
+limit ends does not count, and neither does a runtime other than Hull.
 
 *--timeout* _seconds_ kills the container's process group after that time
 with SIGKILL, or the process alone when it shares the monitor's own group,
@@ -214,8 +230,9 @@ terminal, and the monitor waits for it.
 
 The console socket is a seqpacket socket. A client that cannot take a
 record loses it, where conmon keeps it waiting. An exec session can be asked
-to end with its last client (*HULL\_EXEC\_HANGS\_UP*). *oom* is found by reading
-*memory.events* every second, not by an inotify watch. *--sdnotify-socket*,
+to end with its last client (*HULL\_EXEC\_HANGS\_UP*). *oom* is made at the
+container's end from what Hull's keeper says, not from *memory.events* of a
+cgroup, which Dukovo has not. *--sdnotify-socket*,
 *--replace-listen-pid* and the seccomp notification options are read and
 do nothing, and *journald* is refused. The monitor runs the health checks
 that systemd runs on Linux. The monitor does not set a log

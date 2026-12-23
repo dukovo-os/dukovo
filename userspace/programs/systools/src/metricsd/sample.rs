@@ -309,7 +309,10 @@ impl ServiceClock {
     pub fn count(&mut self, processes: &[Process], services: &HashSet<String>) -> Vec<Service> {
         let mut seen = HashMap::with_capacity(self.seen.len());
         let mut memory: HashMap<&str, u64> = HashMap::new();
-        for process in processes.iter().filter(|p| services.contains(&p.domain)) {
+        for process in processes {
+            let Some(name) = process.service().filter(|name| services.contains(*name)) else {
+                continue;
+            };
             let cpu = process.cpu_ns();
             // A number now with less than it had was reused by another
             // process: all of its time is new.
@@ -317,14 +320,14 @@ impl ServiceClock {
                 Some(&before) if cpu >= before => cpu - before,
                 _ => cpu,
             };
-            match self.total.get_mut(&process.domain) {
+            match self.total.get_mut(name) {
                 Some(total) => *total += grew,
                 None => {
-                    self.total.insert(process.domain.clone(), grew);
+                    self.total.insert(name.to_string(), grew);
                 }
             }
             seen.insert(process.number, cpu);
-            *memory.entry(&process.domain).or_default() += process.resident_kib * 1024;
+            *memory.entry(name).or_default() += process.resident_kib * 1024;
         }
         self.seen = seen;
         let mut running: Vec<Service> = memory
@@ -357,14 +360,13 @@ fn read_processes(dir: &Path, buffer: &mut Vec<u8>) -> Vec<Process> {
     let Ok(entries) = fs::read_dir(dir) else { return Vec::new() };
     let mut processes = Vec::new();
     for entry in entries.flatten() {
-        if !entry.file_name().to_str().is_some_and(|name| name.bytes().all(|b| b.is_ascii_digit()))
-        {
+        let Some(number) = entry.file_name().to_str().and_then(|name| name.parse().ok()) else {
             continue;
-        }
+        };
         buffer.clear();
         let Ok(mut status) = File::open(entry.path().join("status")) else { continue };
         if status.read_to_end(buffer).is_ok() {
-            processes.push(proc::parse_status(buffer));
+            processes.push(proc::parse_status(number, buffer));
         }
     }
     processes
@@ -763,7 +765,7 @@ mod tests {
     fn status(number: u64, domain: &str, cpu_ns: u64, resident_kib: u64) -> Process {
         Process {
             number,
-            domain: domain.into(),
+            domain_path: domain.into(),
             user_ns: cpu_ns,
             resident_kib,
             ..Process::default()
@@ -1011,10 +1013,10 @@ mod tests {
         let mut clock = ServiceClock::default();
         let running = clock.count(
             &[
-                status(10, "web", 1_000, 4),
-                status(11, "web", 500, 6),
-                status(12, "db", 7_000, 100),
-                status(13, "alice-session", 9_000, 50),
+                status(10, "services/web", 1_000, 4),
+                status(11, "services/web", 500, 6),
+                status(12, "services/db", 7_000, 100),
+                status(13, "people/alice/web", 9_000, 50),
                 status(14, "system", 9_000, 50),
             ],
             &services,
@@ -1032,17 +1034,22 @@ mod tests {
     fn a_services_cpu_time_never_falls_when_a_process_ends() {
         let services = names(&["web"]);
         let mut clock = ServiceClock::default();
-        clock.count(&[status(10, "web", 1_000, 1), status(11, "web", 400, 1)], &services);
+        clock.count(
+            &[status(10, "services/web", 1_000, 1), status(11, "services/web", 400, 1)],
+            &services,
+        );
         // Worker 11 ends, 10 used 100 more and a new one, 12, has used 50.
-        let running =
-            clock.count(&[status(10, "web", 1_100, 1), status(12, "web", 50, 1)], &services);
+        let running = clock.count(
+            &[status(10, "services/web", 1_100, 1), status(12, "services/web", 50, 1)],
+            &services,
+        );
         assert_eq!(running[0].cpu_ns, 1_000 + 400 + 100 + 50);
         // Its number reused by another process that has used less.
-        let running = clock.count(&[status(10, "web", 20, 1)], &services);
+        let running = clock.count(&[status(10, "services/web", 20, 1)], &services);
         assert_eq!(running[0].cpu_ns, 1_550 + 20);
         // No process now: no service, and its time is there when one comes.
         assert!(clock.count(&[], &services).is_empty());
-        let running = clock.count(&[status(30, "web", 5, 1)], &services);
+        let running = clock.count(&[status(30, "services/web", 5, 1)], &services);
         assert_eq!(running[0].cpu_ns, 1_570 + 5);
     }
 
@@ -1240,7 +1247,7 @@ mod tests {
         put(
             &processes,
             "20/status",
-            "number: 20\nname: web\ndomain: web\nuser_ns: 300\nsystem_ns: 100\nresident_memory: 2048 KiB\n",
+            "number: 20\nname: web\ndomain: services/web\nuser_ns: 300\nsystem_ns: 100\nresident_memory: 2048 KiB\n",
         );
         put(&processes, "stat.old", "not a process");
         put(&services, "web.toml", "service_version = 1\n");

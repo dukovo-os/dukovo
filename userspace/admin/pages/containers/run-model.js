@@ -105,6 +105,15 @@ export function secretsOf(form) {
   return rows.length === 0 ? null : JSON.stringify(Object.fromEntries(rows.map((row) => [row.name.trim(), row.value])));
 }
 
+/**
+ * The first name of `asked`, the secrets a form copied from another container,
+ * whose row of `form` is still a secret with no value, or null.
+ */
+export function secretToGive(form, asked) {
+  if (form.service) return null;
+  return namedRows(form).find((row) => row.secret && row.value === '' && asked.includes(row.name.trim()))?.name.trim() ?? null;
+}
+
 /** The name a container of `image` is offered: the last part of the image's path, without its tag. */
 export function suggestedName(image) {
   const last = image.trim().split('@')[0].split('/').at(-1).split(':')[0];

@@ -3610,13 +3610,20 @@ fn a_view_attaches_a_directory_with_only_some_names() {
 // Owner records and the mapped gate (ADR 0632).
 
 mod owner_records {
+    use std::vec::Vec;
+
     use super::{DIR, FILE, K, makes, opens, vfs};
-    use crate::mount::Location;
+    use crate::mount::{Location, OpenFlags, Vfs};
     use crate::owners::{
-        IdMap, IdRange, InsideWho, OVERFLOW_ID, OwnerRecord, RANGES_MAX, RECORD, RECORD_MAX,
-        UNMAPPED, forced_mode, lift_real, lower_real, set_access,
+        CAPABILITY, IdMap, IdRange, InsideWho, OVERFLOW_ID, OwnerCell, OwnerRecord, RANGES_MAX,
+        RECORD, RECORD_MAX, UNMAPPED, forced_mode, lift_real, lower_real, remove_privileges,
+        set_access,
     };
-    use crate::{Access, AccessChange, Error, Kind, Setting, Who, attributes, mem, want};
+    use crate::synthetic::{FixedDir, SyntheticFs};
+    use crate::{
+        Access, AccessChange, Error, FsKind, Kind, Node, NodeRef, Result, Setting, Stat, Who,
+        attributes, mem, want,
+    };
 
     /// The person: user and group 1000.
     const PERSON: u32 = 1000;
@@ -3712,6 +3719,89 @@ mod owner_records {
             assert_eq!(record(garbage), None, "{garbage}");
         }
         assert_eq!(OwnerRecord::parse(&[0xff, b':', b'0', b':', b'0']), None);
+    }
+
+    /// A device whose open makes another, as `ptmx`'s makes a terminal.
+    struct Maker(NodeRef);
+
+    /// What [`Maker`] makes, with the record it was last given.
+    struct MadeDevice(std::sync::Mutex<Vec<u8>>);
+
+    fn device() -> Stat {
+        Stat {
+            kind: Kind::CharDevice,
+            size: 0,
+            allocated: 0,
+            id: 9,
+            created: 0,
+            modified: 0,
+            accessed: 0,
+            changed: 0,
+            links: 1,
+            device: 0,
+        }
+    }
+
+    impl Node for Maker {
+        fn stat(&self) -> Stat {
+            device()
+        }
+
+        fn open(&self, _want: u16) -> Result<Option<NodeRef>> {
+            Ok(Some(self.0.clone()))
+        }
+
+        fn as_any(&self) -> &dyn core::any::Any {
+            self
+        }
+    }
+
+    impl Node for MadeDevice {
+        fn stat(&self) -> Stat {
+            device()
+        }
+
+        fn access(&self) -> Access {
+            Access { owner: PERSON, group: PERSON, mode: 0o600 }
+        }
+
+        fn made_by_open(&self) -> bool {
+            true
+        }
+
+        fn set_attribute(&self, name: &[u8], value: &[u8], _how: Setting) -> Result<()> {
+            assert_eq!(name, RECORD);
+            *self.0.lock().unwrap() = value.to_vec();
+            Ok(())
+        }
+
+        fn as_any(&self) -> &dyn core::any::Any {
+            self
+        }
+    }
+
+    #[test]
+    fn what_an_open_makes_is_the_callers_inside_the_map() {
+        let made = mem::arc(MadeDevice(std::sync::Mutex::default())).unwrap();
+        let root = FixedDir::new(1).unwrap();
+        let maker: NodeRef = mem::arc(Maker(made.clone())).unwrap();
+        root.add("ptmx", maker).unwrap();
+        let vfs = Vfs::new(SyntheticFs::make(FsKind::Dev, root).unwrap(), "devpts").unwrap();
+        let both = want::READ | want::WRITE;
+        let shown = |who: &Who| {
+            made.0.lock().unwrap().clear();
+            vfs.open(who, &vfs.root(), "ptmx", opens(both)).unwrap();
+            std::string::String::from_utf8(made.0.lock().unwrap().clone()).unwrap()
+        };
+        let map = map();
+        assert_eq!(shown(&mapped(inside(&map, 33, 0))), "33:33:0600:char-0-0");
+        assert_eq!(shown(&mapped(inside(&map, 0, ALL))), "0:0:0600:char-0-0");
+        // Outside a map, and for the maker standing as themselves, the real
+        // owner says it all.
+        assert_eq!(shown(&Who { inside: None, ..mapped(inside(&map, 0, 0)) }), "");
+        let own = [(PERSON, PERSON, 1)];
+        let own = IdMap::new(ranges(&own), ranges(&own), PERSON, PERSON).unwrap();
+        assert_eq!(shown(&mapped(inside(&own, PERSON, 0))), "");
     }
 
     #[test]
@@ -3873,6 +3963,156 @@ mod owner_records {
         let chown = AccessChange::chown(Kind::File, Some(1000), Some(1000));
         set_access(&as_maker, &maker, &*notes.node, chown).unwrap();
         assert_eq!(&notes.node.get_attribute(RECORD).unwrap()[..], b"1000:1000:0600:file");
+    }
+
+    #[test]
+    fn a_change_through_the_map_takes_the_set_ids_and_capabilities_away() {
+        let vfs = vfs();
+        let root = vfs.root();
+        let person = Access { owner: PERSON, group: PERSON, mode: 0o755 };
+        vfs.make_directory(&K, &root, "box", person).unwrap();
+        vfs.open(&K, &root, "box/tool", makes(Access { mode: 0o600, ..person })).unwrap();
+        let tool = vfs.resolve(&K, &root, "box/tool").unwrap();
+        let set = |record: &[u8]| {
+            tool.node.set_attribute(RECORD, record, Setting::Either).unwrap();
+            tool.node.set_attribute(CAPABILITY, b"caps", Setting::Either).unwrap();
+        };
+        let has = || tool.node.get_attribute(CAPABILITY).is_ok();
+        let record = || tool.node.get_attribute(RECORD).unwrap();
+        let map = map();
+        let www = mapped(inside(&map, 33, 0));
+        // Root's program, which anyone may write: www's write leaves it to
+        // run as whoever runs it.
+        set(b"0:0:6777:file");
+        tool.contents_change(false).unwrap();
+        assert_eq!((record(), has()), (b"0:0:6777:file".to_vec(), true));
+        tool.contents_change(true).unwrap();
+        assert_eq!((record(), has()), (b"0:0:0777:file".to_vec(), false));
+        // Set again, by a chmod or an attribute alone, each is taken again;
+        // a set-group-ID bit its group may not run stays.
+        set(b"0:0:2766:file");
+        tool.contents_change(true).unwrap();
+        assert_eq!((record(), has()), (b"0:0:2766:file".to_vec(), false));
+        tool.contents_change(true).unwrap();
+        let chmod = AccessChange { mode: Some(0o4777), ..AccessChange::default() };
+        let as_root = mapped(inside(&map, 0, ALL));
+        set_access(&as_root, &as_root.inside.unwrap(), &*tool.node, chmod).unwrap();
+        tool.contents_change(true).unwrap();
+        assert_eq!(record(), b"0:0:0777:file");
+        tool.contents_change(true).unwrap();
+        tool.node.set_attribute(CAPABILITY, b"caps", Setting::Create).unwrap();
+        tool.contents_change(true).unwrap();
+        assert!(!has());
+        // An open that cuts the file, by the map's root too, and outside the
+        // map not.
+        let cuts = OpenFlags { truncate: true, ..opens(want::WRITE) };
+        for who in [&www, &as_root] {
+            set(b"0:0:4777:file");
+            vfs.open(who, &root, "box/tool", cuts).unwrap();
+            assert_eq!((record(), has()), (b"0:0:0777:file".to_vec(), false));
+        }
+        set(b"0:0:4777:file");
+        vfs.open(&K, &root, "box/tool", cuts).unwrap();
+        assert_eq!((record(), has()), (b"0:0:4777:file".to_vec(), true));
+    }
+
+    /// A file that counts how often its attributes are read.
+    struct Counted {
+        cell: OwnerCell,
+        reads: std::sync::atomic::AtomicU32,
+    }
+
+    impl Node for Counted {
+        fn stat(&self) -> Stat {
+            Stat { kind: Kind::File, ..device() }
+        }
+
+        fn get_attribute(&self, _name: &[u8]) -> Result<mem::KVec<u8>> {
+            self.reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Err(Error::NoAttribute)
+        }
+
+        fn owner_record(&self) -> Option<OwnerRecord> {
+            self.cell.get(9, || self.get_attribute(RECORD))
+        }
+
+        fn owner_cell(&self) -> Option<&OwnerCell> {
+            Some(&self.cell)
+        }
+
+        fn as_any(&self) -> &dyn core::any::Any {
+            self
+        }
+    }
+
+    #[test]
+    fn writes_look_for_privileges_once_until_an_attribute_changes() {
+        let file = Counted { cell: OwnerCell::unread(), reads: 0.into() };
+        for _ in 0..3 {
+            remove_privileges(&file).unwrap();
+        }
+        assert_eq!(file.reads.load(std::sync::atomic::Ordering::Relaxed), 2);
+        file.cell.forget();
+        for _ in 0..3 {
+            remove_privileges(&file).unwrap();
+        }
+        assert_eq!(file.reads.load(std::sync::atomic::Ordering::Relaxed), 4);
+    }
+
+    /// A file whose attributes' look and removal answer what they are
+    /// given.
+    struct Answers {
+        cell: OwnerCell,
+        looked: Result<()>,
+        removed: Result<()>,
+        looks: std::sync::atomic::AtomicU32,
+    }
+
+    impl Node for Answers {
+        fn stat(&self) -> Stat {
+            Stat { kind: Kind::File, ..device() }
+        }
+
+        fn get_attribute(&self, _name: &[u8]) -> Result<mem::KVec<u8>> {
+            self.looks.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.looked.map(|()| mem::vec())
+        }
+
+        fn remove_attribute(&self, _name: &[u8]) -> Result<()> {
+            self.removed
+        }
+
+        fn owner_record(&self) -> Option<OwnerRecord> {
+            None
+        }
+
+        fn owner_cell(&self) -> Option<&OwnerCell> {
+            Some(&self.cell)
+        }
+
+        fn as_any(&self) -> &dyn core::any::Any {
+            self
+        }
+    }
+
+    #[test]
+    fn a_write_fails_for_a_privilege_that_stays_and_not_for_a_look_that_fails() {
+        let file = |looked, removed| Answers {
+            cell: OwnerCell::unread(),
+            looked,
+            removed,
+            looks: 0.into(),
+        };
+        for refused in [Error::NotPermitted, Error::Denied, Error::Io, Error::Interrupted] {
+            // Looked for again at the next write: it may be there.
+            let unread = file(Err(refused), Err(Error::Io));
+            assert_eq!(remove_privileges(&unread), Ok(()), "{refused:?}");
+            assert_eq!(remove_privileges(&unread), Ok(()), "{refused:?}");
+            assert_eq!(unread.looks.load(std::sync::atomic::Ordering::Relaxed), 2);
+            assert_eq!(remove_privileges(&file(Ok(()), Err(refused))), Err(refused));
+        }
+        assert_eq!(remove_privileges(&file(Ok(()), Err(Error::NoAttribute))), Ok(()));
+        assert_eq!(remove_privileges(&file(Ok(()), Ok(()))), Ok(()));
     }
 
     #[test]
@@ -4903,6 +5143,33 @@ mod view_stack {
     }
 
     #[test]
+    fn what_is_taken_from_a_view_attached_read_only_stays_read_only() {
+        let vfs = world();
+        let view = container(&vfs);
+        let other = vfs.make_view(&ALICE, 2, 0).unwrap();
+        vfs.attach_under(&other, "top", &place(&vfs, "scratch"), &ALICE, RW).unwrap();
+        vfs.attach_over(&other, "top/inner", &place(&vfs, "scratch"), &ALICE, RW).unwrap();
+        vfs.attach_over(&view, "old", &other, &ALICE, RO).unwrap();
+        let makes =
+            |at: &Location, path: &str| vfs.open(&ALICE, at, path, super::create()).map(drop).err();
+        assert_eq!(makes(&view, "old/top/new"), Some(Error::ReadOnly));
+        assert_eq!(makes(&view, "old/top/inner/new"), Some(Error::ReadOnly));
+
+        let old = place_in(&vfs, &view, "old");
+        assert!(old.in_view());
+        let copy = vfs.copy_view(&old, false, 3, 0).unwrap();
+        assert_eq!(makes(&copy, "top/new"), Some(Error::ReadOnly));
+        assert_eq!(makes(&copy, "top/inner/new"), Some(Error::ReadOnly));
+
+        let top = place_in(&vfs, &old, "top");
+        vfs.rbind_over(&view, "bound", &top, &ALICE, RW).unwrap();
+        assert_eq!(makes(&view, "bound/new"), Some(Error::ReadOnly));
+        assert_eq!(makes(&view, "bound/inner/new"), Some(Error::ReadOnly));
+        // What the view itself was given to write it still writes.
+        assert_eq!(makes(&other, "top/new"), None);
+    }
+
+    #[test]
     fn a_copy_with_lock_all_locks_everything_and_without_it_keeps_each_lock_as_it_was() {
         let vfs = world();
         let view = vfs.make_view(&ALICE, 1, 4).unwrap();
@@ -5172,6 +5439,17 @@ mod view_stack {
         assert_eq!(vfs.remount(&view, "shut_ro", true), Ok(()));
         assert_eq!(vfs.remount(&view, "", true), Err(Error::InvalidArgument));
         assert_eq!(vfs.remount(&vfs.root(), "x", true), Err(Error::NotSupported));
+
+        // A bind of a read-only place is no way to write to it, and a
+        // remount says so.
+        vfs.attach(&view, "kept", &scratch, &ALICE, RO).unwrap();
+        let kept = vfs.resolve(&ALICE, &view, "kept").unwrap();
+        vfs.bind_over(&view, "again", &kept, &ALICE, RW).unwrap();
+        assert_eq!(vfs.remount(&view, "again", false), Err(Error::NotPermitted));
+        assert_eq!(writable(&vfs, &view, "again/note"), Err(Error::ReadOnly));
+        assert_eq!(vfs.remount(&view, "again", true), Ok(()));
+        vfs.remount(&view, "kept", false).unwrap();
+        assert_eq!(writable(&vfs, &view, "kept/note"), Ok(()));
     }
 
     #[test]

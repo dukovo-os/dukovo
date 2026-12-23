@@ -661,6 +661,22 @@ impl<A: Allocator + Clone, K: Located> Capabilities<A, K> {
         self.with_tree(&[from.space, to.space], |tree| tree.derive(from, to, how))
     }
 
+    /// [`TreeView::derive`], with the flags `flags` for the slot `to` in
+    /// the same change: a copy of the space made meanwhile has both the
+    /// capability and its flags, or neither.
+    pub fn derive_flagged(
+        &self,
+        from: SlotRef,
+        to: SlotRef,
+        how: Derivation,
+        flags: u8,
+    ) -> Result<(), CapError> {
+        self.with_tree(&[from.space, to.space], |tree| {
+            tree.derive(from, to, how)?;
+            tree.set_slot_flags(to, flags).map(drop)
+        })
+    }
+
     /// [`TreeView::seal`].
     pub fn seal(&self, from: SlotRef, key: SlotRef, to: SlotRef) -> Result<(), CapError> {
         self.with_tree(&[from.space, key.space, to.space], |tree| tree.seal(from, key, to))

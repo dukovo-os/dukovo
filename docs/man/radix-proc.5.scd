@@ -91,6 +91,13 @@ _/processes/_*n*_/status_
 		sessions, *people/alice/linux-7* for a run of *linux*(1), and
 		*system* for the root domain itself (ADR 0630).
 
+	*domain_id*
+		What tells that domain from every other, for a program that
+		keeps it: two domains may have one path, one after the other
+		or side by side, and no two have one ID, also not one of
+		another boot, but for the root domain's. It is one word, to be
+		compared whole.
+
 	*kernel_memory*
 		The kernel memory charged for it, in bytes, followed by
 		*bytes*. It counts up to 2 KiB more for each of its
@@ -134,6 +141,8 @@ _/processes/_*n*_/status_
 
 	*started_ns*
 		When it was made, in nanoseconds since the kernel started.
+		With its number it tells the process from every other, also from
+		those of another boot, which have the same numbers.
 
 	*cpu_ns*, *user_ns*, *system_ns*
 		The CPU time its threads have used, in all, in user mode and
@@ -460,6 +469,7 @@ state: running
 threads: 1
 anonymous_memory: 212 pages
 domain: system
+domain_id: 0-41870226
 kernel_memory: 40960 bytes
 user: 0
 user_group: 0

@@ -45,7 +45,7 @@ use radix_scsi::{
 };
 use radix_sync::{Once, SpinLock};
 
-use super::queue::{self, Controller, Disk, Op, Outcome, Request, SLOTS, Volume};
+use super::queue::{self, Controller, Disk, Op, Outcome, Request, SLOTS, Submitted, Volume};
 use super::scsi_health::{self, ATA_VENDOR};
 use super::virtio_scsi::{ident, serial_number, units};
 use super::{Entry, Name, SERIAL, Size, partitions, register, selftest};
@@ -149,11 +149,7 @@ pub struct PvscsiLun {
 }
 
 impl Controller for PvscsiLun {
-    fn room(&self, _op: Op, _segments: usize) -> bool {
-        self.adapter.shared.lock_irq().pvscsi.room() > 0
-    }
-
-    fn submit(&mut self, slot: u8, request: &Request<'_>, more: bool) -> Result<(), Error> {
+    fn submit(&mut self, slot: u8, request: &Request<'_>, more: bool) -> Result<Submitted, Error> {
         let Request { op, sector, data, .. } = *request;
         let (cdb, direction) = match op {
             Op::Read | Op::Write | Op::WriteThrough => {
@@ -184,11 +180,13 @@ impl Controller for PvscsiLun {
         };
         let bytes = cdb.bytes();
         let mut shared = self.adapter.shared.lock_irq();
-        let context =
-            shared.pvscsi.submit(self.at, bytes, data, direction).map_err(|err| match err {
-                radix_pvscsi::Error::BadRequest => Error::OutOfRange,
-                _ => Error::Io,
-            })?;
+        let context = match shared.pvscsi.submit(self.at, bytes, data, direction) {
+            Ok(context) => context,
+            // The adapter's other disks have what there was.
+            Err(radix_pvscsi::Error::Full) => return Ok(Submitted::NoRoom),
+            Err(radix_pvscsi::Error::BadRequest) => return Err(Error::OutOfRange),
+            Err(_) => return Err(Error::Io),
+        };
         let flush = op == Op::Flush;
         let query = scsi_health::may_refuse(op, data);
         if let Some(owner) = shared.owner.get_mut(usize::from(context)) {
@@ -202,7 +200,7 @@ impl Controller for PvscsiLun {
         if !more {
             shared.ring();
         }
-        Ok(())
+        Ok(Submitted::Started)
     }
 
     fn kick(&mut self) {

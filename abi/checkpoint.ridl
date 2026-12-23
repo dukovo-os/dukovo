@@ -26,9 +26,11 @@ module checkpoint;
 
 /// The first four bytes of every record: "DKCR" in memory order.
 const RECORD_MAGIC: u32 = 0x52434b44;
-/// The version of the records the kernel writes and reads. A record of
-/// another version is invalid_argument.
-const RECORD_VERSION: u32 = 1;
+/// The version of the records the kernel writes and reads, which goes up
+/// with every change to what an entry's value holds. A record of another
+/// version is invalid_argument. Version 1 had 4 bytes, not 8, for the
+/// machine number of the process that last changed each semaphore of a set.
+const RECORD_VERSION: u32 = 2;
 /// The largest record, in bytes.
 const RECORD_MAX: u64 = 65536;
 

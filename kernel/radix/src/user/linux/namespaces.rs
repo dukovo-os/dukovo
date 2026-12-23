@@ -36,7 +36,8 @@
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-use radix_abi::startup::{NETWORK_SLOTS, SLOT_HOST, SLOT_NETWORK, SLOT_ROOT};
+use radix_abi::process::MAX_SLOTS;
+use radix_abi::startup::{NETWORK_SLOTS, SLOT_FD_BASE, SLOT_HOST, SLOT_NETWORK, SLOT_ROOT};
 use radix_cap::{ObjectKind, Rights, SlotRef};
 use radix_linux::clone;
 use radix_linux::credentials::{CAP_SYS_ADMIN, CAP_SYS_CHROOT};
@@ -60,8 +61,10 @@ use crate::fs::{FileObject, FileRef};
 use crate::net::space::{self, SpaceRef as NetworkRef};
 use crate::sched::ThreadRef;
 use crate::user::UserRef;
+use crate::user::credentials::Credentials;
 use crate::user::host::HostNameRef;
 use crate::user::memberships::{Memberships, MembershipsRef, MountSpace, Owner, Owners};
+use crate::user::network_space;
 use crate::user::numbers::{self, NumbersRef};
 use crate::user::objects::{self, Object};
 use crate::user::process::{ProcessObject, ProcessRef};
@@ -548,6 +551,29 @@ impl Leaving {
     }
 }
 
+/// Has `put` put a capability in a free slot of the caller's, on its way to
+/// its place, and gives that slot: one of those of its descriptors, past its
+/// limit of open files too, as the program never has it.
+///
+/// # Errors
+///
+/// ENOMEM if its capability space is full and as large as it may be, and
+/// what `put` fails with.
+fn into_scratch(user: &UserRef, put: impl FnOnce(SlotRef) -> Result<()>) -> Result<u32> {
+    let claim = crate::user::files::claim_slot(user, SLOT_FD_BASE, MAX_SLOTS)
+        .ok_or(Error::Errno(ENOMEM))?;
+    put(SlotRef::new(user.cspace, claim.slot())).map(|()| claim.slot())
+}
+
+/// Puts `file`, a directory to be the caller's root, with `rights` in a free
+/// slot of the caller's ([`into_scratch`]).
+fn stage_root(user: &UserRef, file: &FileRef, rights: Rights) -> Result<u32> {
+    into_scratch(user, |slot| {
+        let kind = ObjectKind::Directory;
+        Ok(crate::user::files::install_file(user, slot, kind, rights, file.clone(), false)?)
+    })
+}
+
 impl Spaces {
     /// The memberships a process whose are `now` has once it is in them,
     /// having left the map it was in if `leaving` says it does.
@@ -618,7 +644,7 @@ impl Spaces {
     }
 
     /// Puts a capability of `kind` with `rights` to `object` in a free slot
-    /// of the caller's, to be moved to slot `to`.
+    /// of the caller's ([`into_scratch`]), to be moved to slot `to`.
     fn stage(
         user: &UserRef,
         to: u32,
@@ -626,16 +652,30 @@ impl Spaces {
         rights: Rights,
         object: &Object,
     ) -> Result<Staged> {
-        let scratch = into_free(user, 0, |slot| {
+        let scratch = into_scratch(user, |slot| {
             let mut made = Some(object.clone());
-            objects::create(SlotRef::new(user.cspace, slot), kind, rights, &mut made, None)?;
-            Ok(slot)
+            objects::create(slot, kind, rights, &mut made, None)?;
+            Ok(())
         })?;
         Ok(Staged { scratch, to })
     }
 
-    /// Stages the slots a call replaces, in free slots of the caller's.
-    fn stage_slots(&self, user: &UserRef, staged: &mut Slots) -> Result<()> {
+    /// The rights to the network space a process with `credentials`, those
+    /// it has once it is in these spaces, is given.
+    fn network_rights(&self, credentials: &Credentials) -> Rights {
+        // Whoever makes or joins one notes its owner, so none is the
+        // initial one here, which would stand for another map.
+        network_space::rights_with(credentials, self.owners.network.map(None).as_ref())
+    }
+
+    /// Stages the slots a call replaces, in free slots of the caller's,
+    /// which has `credentials` once the call is done.
+    fn stage_slots(
+        &self,
+        user: &UserRef,
+        credentials: &Credentials,
+        staged: &mut Slots,
+    ) -> Result<()> {
         if let Some((host, rights)) = &self.host {
             let object = Object::HostName(host.clone());
             staged.host =
@@ -644,21 +684,11 @@ impl Spaces {
         if let Some(space) = &self.network {
             let kind = ObjectKind::NetworkSpace;
             let object = Object::NetworkSpace(space.clone());
-            staged.network = Some(Self::stage(user, SLOT_NETWORK, kind, kind.rights(), &object)?);
+            let rights = self.network_rights(credentials);
+            staged.network = Some(Self::stage(user, SLOT_NETWORK, kind, rights, &object)?);
         }
         if let Some((_, file, rights)) = &self.mount {
-            let scratch = into_free(user, 0, |slot| {
-                let to = SlotRef::new(user.cspace, slot);
-                crate::user::files::install_file(
-                    user,
-                    to,
-                    ObjectKind::Directory,
-                    *rights,
-                    file.clone(),
-                    false,
-                )?;
-                Ok(slot)
-            })?;
+            let scratch = stage_root(user, file, *rights)?;
             staged.root = Some(Staged { scratch, to: SLOT_ROOT });
         }
         Ok(())
@@ -679,22 +709,21 @@ impl Spaces {
         let now = process.memberships();
         let credentials = process.credentials();
         let leaving = self.user.as_ref().map(|_| Leaving::of(process));
-        let made = self.stage_slots(user, &mut staged).and_then(|()| {
-            let record = if self.is_memberships_empty(now.as_deref(), leaving.as_ref()) {
-                None
-            } else {
-                let record = self.after(now.as_deref(), leaving.as_ref());
-                Some(record.record().map_err(|_| Error::Errno(ENOMEM))?)
-            };
-            let entered = match &self.user {
-                Some(map) => {
-                    Some(users::entering(&credentials, map).map_err(|_| Error::Errno(ENOMEM))?)
-                }
-                None => None,
-            };
-            Ok((record, entered))
+        let entered = match &self.user {
+            Some(map) => {
+                Some(users::entering(&credentials, map).map_err(|_| Error::Errno(ENOMEM))?)
+            }
+            None => None,
+        };
+        let after = entered.as_ref().unwrap_or(&credentials);
+        let made = self.stage_slots(user, after, &mut staged).and_then(|()| {
+            if self.is_memberships_empty(now.as_deref(), leaving.as_ref()) {
+                return Ok(None);
+            }
+            let record = self.after(now.as_deref(), leaving.as_ref());
+            record.record().map(Some).map_err(|_| Error::Errno(ENOMEM))
         });
-        let (record, entered) = match made {
+        let record = match made {
             Ok(made) => made,
             Err(err) => {
                 for held in [&staged.host, &staged.network, &staged.root].into_iter().flatten() {
@@ -777,7 +806,8 @@ impl Spaces {
             let at = SlotRef::new(cspace, SLOT_NETWORK);
             let kind = ObjectKind::NetworkSpace;
             let mut object = Some(Object::NetworkSpace(space.clone()));
-            objects::create(at, kind, kind.rights(), &mut object, None)?;
+            let rights = self.network_rights(&child.credentials());
+            objects::create(at, kind, rights, &mut object, None)?;
             child.set_network(Some(space.clone()));
         }
         if let Some((_, file, rights)) = &self.mount {
@@ -810,18 +840,7 @@ pub fn put_root(
     rights: Rights,
     space: Option<MountSpace>,
 ) -> Result<()> {
-    let scratch = into_free(user, 0, |slot| {
-        let to = SlotRef::new(user.cspace, slot);
-        crate::user::files::install_file(
-            user,
-            to,
-            ObjectKind::Directory,
-            rights,
-            file.clone(),
-            false,
-        )?;
-        Ok(slot)
-    })?;
+    let scratch = stage_root(user, file, rights)?;
     if let Some(space) = space
         && let Err(status) = keep_mount_space(&user.process, &space)
     {
@@ -849,11 +868,12 @@ fn keep_mount_space(
     })
 }
 
-/// The root of `process` as a file, with the capability's rights: what a
-/// new root is made like.
+/// The root of `process`, the caller's own, as a file, with the
+/// capability's rights that the caller may use: what a new root is made
+/// like.
 fn root_file(process: &ProcessObject) -> Result<(Rights, FileRef)> {
     match objects::directory(process.cspace(), SLOT_ROOT, Rights::NONE) {
-        Ok((cap, file)) => Ok((cap.rights(), file)),
+        Ok((cap, file)) => Ok((crate::user::files::usable_rights(&cap, &file), file)),
         Err(status) => Err(Error::Native(status)),
     }
 }
@@ -943,8 +963,8 @@ fn current_ipc(process: &ProcessObject) -> Option<IpcRef> {
 }
 
 /// Makes the spaces the `CLONE_NEW*` flags `flags` name, for the caller's
-/// `unshare`, or for the child of its `clone` if `for_child`, and none of
-/// them is in place yet. NEWUSER first: the others are owned by the map it
+/// `unshare` or for the child of its `clone`, and none of them is in place
+/// yet. NEWUSER first: the others are owned by the map it
 /// makes, which the caller has every capability over as the map's owner;
 /// then each of the others, with CAP_SYS_ADMIN asked over the map that owns
 /// them.
@@ -953,18 +973,10 @@ fn current_ipc(process: &ProcessObject) -> Option<IpcRef> {
 ///
 /// EPERM for NEWUSER from a chrooted process or one whose user or group the
 /// map it is in has no id for ([`users::creatable`]), and for any other
-/// without CAP_SYS_ADMIN over the map that owns it; ENOSPC for a user map or
-/// a number space too deep; ENOMEM.
-pub fn new_spaces(user: &UserRef, flags: u64, for_child: bool) -> Result<Spaces> {
+/// without CAP_SYS_ADMIN over the map that owns it; ENOSPC for a user map, a
+/// number space or a network space too deep; ENOMEM.
+pub fn new_spaces(user: &UserRef, flags: u64) -> Result<Spaces> {
     let process = &user.process;
-    // A call on the caller's own process changes what its threads share:
-    // the user map and the root are the process's.
-    if !for_child
-        && flags & (clone::CLONE_NEWUSER | clone::CLONE_NEWNS) != 0
-        && process.thread_count() > 1
-    {
-        return fail(EINVAL);
-    }
     let mut spaces = Spaces::default();
     if flags & clone::CLONE_NEWUSER != 0 {
         users::creatable(process, chrooted(process)).map_err(Error::Errno)?;
@@ -1014,9 +1026,11 @@ pub fn new_spaces(user: &UserRef, flags: u64, for_child: bool) -> Result<Spaces>
         spaces.owners.cgroup = owned.clone();
     }
     if rest & clone::CLONE_NEWNET != 0 {
-        let authority = net_authority(user);
-        let space = space::make(authority, process.user(), process.network(), false)?;
-        spaces.network = Some(space);
+        let level = process.network().map_or(0, |space| space.level() + 1);
+        if level >= space::LEVELS_MAX {
+            return fail(ENOSPC);
+        }
+        spaces.network = Some(space::make(net_authority(user), process.user(), level, false)?);
         spaces.owners.network = owned;
     }
     Ok(spaces)
@@ -1026,29 +1040,31 @@ pub fn new_spaces(user: &UserRef, flags: u64, for_child: bool) -> Result<Spaces>
 /// `CLONE_NEW*` flags name for new ones, NEWUSER first (ADR 0639).
 ///
 /// - EINVAL: a flag `unshare` does not take, `CLONE_NEWTIME` (one clock),
-///   and in a process of several threads `CLONE_THREAD`, `CLONE_SIGHAND`,
-///   `CLONE_VM`, `CLONE_NEWUSER` and `CLONE_NEWNS` (Linux changes the
-///   calling thread's, where Dukovo's root is the process's).
+///   and in a process of several threads every flag. Linux changes the
+///   calling thread alone, where Dukovo's namespaces, root, working
+///   directory and descriptors are the process's: a call that answered 0
+///   would have moved the other threads too, or left them sharing what
+///   the caller takes for its own.
 /// - EPERM: `CLONE_NEWUSER` from a chrooted process or one whose user or
 ///   group the map it is in has no id for, and any other `CLONE_NEW*` flag
 ///   without CAP_SYS_ADMIN over the map the call leaves it in. A chrooted
 ///   process's `CLONE_NEWNS` copies the namespace and leaves the process at
 ///   the same path in it.
-/// - ENOSPC: a user map 32 deep or a number space 8 deep.
+/// - ENOSPC: a user map or a network space 32 deep or a number space 8
+///   deep.
 /// - ENOMEM.
 ///
-/// `CLONE_FILES`, `CLONE_FS` and `CLONE_SYSVSEM` alone are 0: what they
-/// would unshare, no process shares.
+/// `CLONE_FILES`, `CLONE_FS` and `CLONE_SYSVSEM` alone are 0 in a process
+/// of one thread: what they would unshare, no two processes share.
 pub fn unshare(user: &UserRef, flags: u64) -> Result<u64> {
     let plan = clone::classify_unshare(flags).map_err(Error::Errno)?;
-    let shared = clone::CLONE_THREAD | clone::CLONE_SIGHAND | clone::CLONE_VM;
-    if flags & shared != 0 && user.process.thread_count() > 1 {
+    if flags != 0 && user.process.thread_count() > 1 {
         return fail(EINVAL);
     }
     if plan.namespaces == 0 {
         return Ok(0);
     }
-    let spaces = new_spaces(user, plan.namespaces, false)?;
+    let spaces = new_spaces(user, plan.namespaces)?;
     spaces.put(user)?;
     Ok(0)
 }
@@ -1097,9 +1113,6 @@ fn may_join(
             if !target_admin || !chroot || !own_admin {
                 return fail(EPERM);
             }
-            if user.process.thread_count() > 1 {
-                return fail(EINVAL);
-            }
         }
         (Space::Numbers(space), _) => {
             if !target_admin || !own_admin {
@@ -1115,6 +1128,11 @@ fn may_join(
                 return fail(EPERM);
             }
         }
+    }
+    // The namespaces are the process's, where Linux moves the calling
+    // thread alone: its other threads would be moved without a word.
+    if user.process.thread_count() > 1 {
+        return fail(EINVAL);
     }
     Ok(())
 }
@@ -1195,8 +1213,7 @@ fn pidfd_process(user: &UserRef, slot: u32) -> Option<ProcessRef> {
 ///   file's kind, and for a pidfd's flags that are none, not a
 ///   `CLONE_NEW*`, or `CLONE_NEWTIME` (one clock), whatever else they hold.
 /// - EINVAL for its own user map (re-entering), for a pid space neither its
-///   own nor below it, and for a user or mount join in a process of
-///   several threads.
+///   own nor below it, and for any join in a process of several threads.
 /// - EPERM without CAP_SYS_ADMIN over the map that owns the target and in
 ///   the map it is in (the one it joins, for a user join in the same
 ///   call); a mount join also needs CAP_SYS_CHROOT. A namespace of the

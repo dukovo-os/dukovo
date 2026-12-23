@@ -36,6 +36,16 @@ span sessions, so the terminal has to be where the process tree is.
   code tested on the host; the kernel feeds it and copies between its
   rings and programs. Settings are Linux's `struct termios`, and the
   requests are Linux's `ioctl` numbers, so mlibc's Linux headers serve.
+- A terminal has an **owner and a mode**, as a node of Linux's devpts
+  has: the user and group its maker acts for, and 0600, as Dukovo has no
+  `tty` group for Linux's 0620. A program that opens another's terminal
+  by its name would read what is typed there. A service that makes one
+  for a person (`sshd`, `admind`, `consoled`) may not give away what is
+  its own, so `authd`, which starts the person's session on it, gives it
+  to them, as Linux's `login` and `sshd` do. Through a user map a
+  terminal shows its maker's ids inside (ADR 0632). A PC's serial ports
+  and a virtio console's are root's alone until a sign-in there; a serial
+  port on USB is anyone's.
 - A terminal may be the **controlling terminal** of one session: the
   one whose leader opens it first without `O_NOCTTY` while it has none,
   or asks for it (TIOCSCTTY). It keeps its session and foreground

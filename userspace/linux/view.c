@@ -6,14 +6,16 @@
 // program's own path, a standard output that /proc/self/fd/1 leads back to,
 // a pipe that a chain of links to /dev/fd/<n> leads to,
 // a /proc/self/fd that lists the descriptors open, its own among them,
+// a /proc/thread-self of each thread's own, a file of /proc that two
+// programs read at once,
 // the network interfaces through a netlink route socket and through the
 // interface requests of ioctl, the accounts in
 // /etc, a resolver file, the kernel's name, and the person's own folders
 // kept out of sight, and a /dev/shm whose files two processes map and
 // share. A call that the Linux table does not handle is
 // answered by linuxd, which the case `personality` shows with the one call
-// that only linuxd answers, and which the case `restart` ends and waits for
-// the supervisor to start again.
+// that only linuxd answers, and which the case `restart` ends while other
+// threads read what it serves, and waits for the supervisor to start again.
 //
 // Each case prints one line, `view: <case> ok`, or says what failed and
 // with which errno, or `view: <case> skip (<why>)` when the case has
@@ -47,16 +49,21 @@
 #include <ifaddrs.h>
 #include <limits.h>
 #include <net/if.h>
+#include <pthread.h>
 #include <pwd.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/personality.h>
+#include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
+#include <sys/sysmacros.h>
 #include <sys/types.h>
 #include <sys/utsname.h>
 #include <sys/wait.h>
@@ -79,6 +86,9 @@
 // holding the boot test.
 #define RESTART_SECONDS 30
 #define CALL_SECONDS 5
+
+// How many threads read a file of linuxd's while the case `restart` ends it.
+#define READERS 4
 
 // The name of the case that runs, which every line it prints starts with,
 // how many checks of it failed, and whether it had nothing to run on.
@@ -189,17 +199,16 @@ static int opens(const char *path) {
 	return 1;
 }
 
-// Whether /devices, if the view holds it, has no more than a terminal's
-// devices: tty, ptmx and pts.
-static int only_terminal_devices(void) {
-	DIR *folder = opendir("/devices");
+// Whether the folder `path`, if the view holds it, has nothing in it but
+// `name`.
+static int holds_only(const char *path, const char *name) {
+	DIR *folder = opendir(path);
 	if(!folder)
 		return 1;
 	int only = 1;
 	for(struct dirent *each; (each = readdir(folder));) {
-		const char *name = each->d_name;
-		if(strcmp(name, ".") && strcmp(name, "..") && strcmp(name, "tty") &&
-		   strcmp(name, "ptmx") && strcmp(name, "pts"))
+		const char *found = each->d_name;
+		if(strcmp(found, ".") && strcmp(found, "..") && strcmp(found, name))
 			only = 0;
 	}
 	closedir(folder);
@@ -451,10 +460,23 @@ static void shm_case(void) {
 	CHECK(access(path, F_OK) != 0 && errno == ENOENT);
 }
 
+// Whether the program's terminal is a pseudo-terminal, which `tty_nr` of
+// its /proc/self/stat gives major number 136.
+static int on_pseudo_terminal(void) {
+	char *stat = read_file("/proc/self/stat");
+	// The name before it may hold anything but ends at the last bracket.
+	const char *after = stat ? strrchr(stat, ')') : NULL;
+	int terminal = 0;
+	CHECK(after && sscanf(after, ") %*c %*d %*d %*d %d", &terminal) == 1);
+	free(stat);
+	return major((dev_t)terminal) == 136;
+}
+
 // The person's own folders are not in the view. Of Dukovo's programs only
 // the shell and the core commands are, for /bin/sh and the commands of
-// /usr/bin (ADR 0626), and none of its settings; /devices holds a
-// terminal's devices alone, which the links of /dev name; and the parent of
+// /usr/bin (ADR 0626), and none of its settings; /devices holds tty alone,
+// which the link of /dev names, and /dev/pts none of the person's terminals,
+// this one's among them; and the parent of
 // the person's home is there only as the way to what the view holds beneath
 // it, so it opens to no more than the home's own name: the other accounts'
 // homes are not in it. The program's HOME is a folder of the person's
@@ -466,7 +488,15 @@ static void hidden_case(void) {
 	}
 	CHECK(only_shell_commands());
 	CHECK(!opens("/system/settings"));
-	CHECK(only_terminal_devices());
+	CHECK(holds_only("/devices", "tty"));
+	CHECK(holds_only("/dev/pts", "ptmx"));
+	// It is the program's own, which makes pseudo-terminals, and not a folder
+	// that is missing, which only a run off a pseudo-terminal goes without.
+	if(on_pseudo_terminal()) {
+		int master = open("/dev/pts/ptmx", O_RDWR | O_NOCTTY);
+		CHECK(master >= 0);
+		close(master);
+	}
 	const char *data = getenv("HOME");
 	const char *app_data = data ? strstr(data, "/app-data/") : NULL;
 	CHECK(app_data != NULL);
@@ -608,10 +638,120 @@ static void fd_list_case(void) {
 	CHECK(WIFEXITED(how) && WEXITSTATUS(how) == 0);
 }
 
+// Two programs that read one file of /proc at once each have its whole text
+// as it was when they began. This program's name, which its status starts
+// with, is longer when the child begins, so that the rest of a text made
+// again would be some bytes off.
+static void two_readers_case(void) {
+	static const char longer[] = "longer-name";
+	char path[64], text[4096] = {0}, want[128], name[16] = {0};
+	snprintf(path, sizeof(path), "/proc/%ld/status", (long)getpid());
+	snprintf(want, sizeof(want), "\nTgid:\t%ld\nNgid:\t0\nPid:\t%ld\nPPid:\t%ld\n", (long)getpid(),
+			(long)getpid(), (long)getppid());
+	int fd = open(path, O_RDONLY);
+	CHECK(fd >= 0);
+	if(fd < 0)
+		return;
+	// Not as far as what is looked for.
+	CHECK(read(fd, text, 16) == 16);
+	CHECK(prctl(PR_GET_NAME, name) == 0 && prctl(PR_SET_NAME, longer) == 0);
+	fflush(stdout);
+	pid_t child = fork();
+	CHECK(child >= 0);
+	if(child == 0) {
+		char *own = read_file(path);
+		int whole = own && strstr(own, longer) && strstr(own, want);
+		if(!whole)
+			printf("the child read: %s\n", own ? own : strerror(errno));
+		fflush(stdout);
+		_exit(whole ? 0 : 1);
+	}
+	int how = 0;
+	CHECK(waitpid(child, &how, 0) == child && WIFEXITED(how) && WEXITSTATUS(how) == 0);
+	CHECK(prctl(PR_SET_NAME, name) == 0);
+	size_t used = 16;
+	for(ssize_t got; (got = read(fd, text + used, sizeof(text) - 1 - used)) > 0;)
+		used += (size_t)got;
+	CHECK(strstr(text, want) != NULL && strstr(text, longer) == NULL);
+	CHECK(used > 0 && text[used - 1] == '\n');
+	CHECK(close(fd) == 0);
+}
+
+// Whether /proc/thread-self leads to the thread that asks.
+static void *thread_self_is_mine(void *right) {
+	char want[64], link[64] = {0};
+	snprintf(want, sizeof(want), "%ld/task/%ld", (long)getpid(), (long)syscall(SYS_gettid));
+	ssize_t length = readlink("/proc/thread-self", link, sizeof(link) - 1);
+	char *status = read_file("/proc/thread-self/status");
+	int pid = 0;
+	const char *line = status ? find_line(status, "Pid:") : NULL;
+	*(int *)right = length > 0 && !strcmp(link, want) && line &&
+			sscanf(line, "Pid: %d", &pid) == 1 && pid == (int)syscall(SYS_gettid);
+	free(status);
+	return NULL;
+}
+
+// /proc/thread-self is each thread's own.
+static void thread_self_case(void) {
+	int right = 0;
+	thread_self_is_mine(&right);
+	CHECK(right);
+	right = 0;
+	pthread_t thread;
+	CHECK(pthread_create(&thread, NULL, thread_self_is_mine, &right) == 0);
+	CHECK(pthread_join(thread, NULL) == 0);
+	CHECK(right);
+}
+
+// Whether the readers of the case `restart` are to stop.
+static atomic_int readers_stop;
+
+// Reads a file linuxd serves again and again. Returns NULL if each read gave
+// its text or failed with EIO, as one that linuxd ended in the middle of may.
+static void *read_on(void *argument) {
+	(void)argument;
+	while(!atomic_load(&readers_stop)) {
+		char *text = read_file("/proc/meminfo");
+		if(!text && errno != EIO)
+			return (void *)(long)errno;
+		free(text);
+	}
+	return NULL;
+}
+
+// Starts the readers, which take no signal of this program's.
+static void start_readers(pthread_t *readers) {
+	sigset_t all, before;
+	sigfillset(&all);
+	pthread_sigmask(SIG_BLOCK, &all, &before);
+	atomic_store(&readers_stop, 0);
+	for(int i = 0; i < READERS; i++)
+		CHECK(pthread_create(&readers[i], NULL, read_on, NULL) == 0);
+	pthread_sigmask(SIG_SETMASK, &before, NULL);
+}
+
+// Stops the readers: a read that linuxd had begun when it was ended, and
+// that no one answered, would never come back.
+static void stop_readers(const pthread_t *readers) {
+	atomic_store(&readers_stop, 1);
+	struct timespec limit;
+	clock_gettime(CLOCK_REALTIME, &limit);
+	limit.tv_sec += CALL_SECONDS;
+	for(int i = 0; i < READERS; i++) {
+		void *failed = NULL;
+		if(pthread_timedjoin_np(readers[i], &failed, &limit) != 0) {
+			FAIL("a read that linuxd was ended in the middle of was never answered");
+		} else if(failed) {
+			errno = (int)(long)failed;
+			FAIL("a file linuxd serves was not read while it was ended");
+		}
+	}
+}
+
 // linuxd is ended with SIGKILL while the program runs, and the supervisor
 // starts it again on the same connection and endpoint: a forwarded call is
 // answered again within RESTART_SECONDS by another process called linuxd,
-// and /proc, which it serves, still answers.
+// and /proc, which it serves, still answers, also those who were reading it.
 static void restart_case(void) {
 	if(!on_dukovo) {
 		skip("it ends linuxd, which only Dukovo has");
@@ -628,6 +768,9 @@ static void restart_case(void) {
 		return;
 	}
 	CHECK(persona_within_limit() == PERSONA_LINUX);
+	pthread_t readers[READERS];
+	start_readers(readers);
+	sleep_ms(200);
 	CHECK(kill(old, SIGKILL) == 0);
 	long persona = -1;
 	pid_t new = 0;
@@ -643,6 +786,7 @@ static void restart_case(void) {
 		FAIL("personality is not answered after linuxd was ended");
 	if(!new)
 		FAIL("no other process called linuxd is under /proc after it was ended");
+	stop_readers(readers);
 	char *status = read_file("/proc/self/status");
 	CHECK(status != NULL);
 	if(status)
@@ -673,6 +817,8 @@ static const struct test_case CASES[] = {
 	{"personality", personality_case},
 	{"shm", shm_case},
 	{"fd_list", fd_list_case},
+	{"two_readers", two_readers_case},
+	{"thread_self", thread_self_case},
 };
 
 enum { CASE_COUNT = sizeof(CASES) / sizeof(CASES[0]) };

@@ -174,6 +174,9 @@ fn wait_for_scan() {
     }
 }
 
+/// The class and subclass of a PCI-to-PCI bridge.
+const PCI_BRIDGE: u32 = 0x0604;
+
 /// The most functions [`pci_functions`] lists. A server's uncore alone
 /// has more than 128.
 const MAX_FUNCTIONS: usize = 1024;
@@ -264,26 +267,62 @@ pub fn revives(address: Address) -> bool {
     driver_of(address).is_none_or(|driver| driver == nvme::DRIVER)
 }
 
-/// Why the function at `address` cannot be let go of now, if it cannot.
-pub fn keeps(address: Address) -> Option<Kept> {
-    match driver_of(address)? {
-        nvme::DRIVER => nvme::disk_in_use(address).map(Kept::InUse),
-        driver => Some(Kept::Driver(driver)),
+/// The driver that keeps the function at `address` for good, if one does. A
+/// PCI-to-PCI bridge is kept with or without a driver: what comes in its
+/// place would need bus numbers of its own.
+fn keeper_of(address: Address) -> Option<&'static str> {
+    let functions = FUNCTIONS.lock();
+    let mut listed = functions.0.iter().flatten();
+    let function = listed.find(|function| function.address == address)?;
+    match function.driver {
+        Some(nvme::DRIVER) => None,
+        None if function.class >> 8 == PCI_BRIDGE => Some(crate::pcie::DRIVER),
+        driver => driver,
     }
 }
 
-/// Has the driver of the function at `address` let go of it, so that its
-/// card can be taken out.
+/// Whether the function at `address` can leave while the machine runs: its
+/// driver lets go of it, or it has none.
+pub fn leaves(address: Address) -> bool {
+    keeper_of(address).is_none()
+}
+
+/// Has the drivers of a card's functions, at `addresses`, let go of them,
+/// so that the card can be taken out.
 ///
 /// # Errors
 ///
-/// Why it is kept; nothing has changed then.
-pub fn let_go(address: Address) -> Result<(), Kept> {
-    match driver_of(address) {
-        None => Ok(()),
-        Some(nvme::DRIVER) => nvme::let_go(address),
-        Some(driver) => Err(Kept::Driver(driver)),
+/// Why one of them is kept; nothing has changed then for any.
+pub fn let_go(addresses: &[Address]) -> Result<(), Kept> {
+    if let Some(driver) = addresses.iter().find_map(|&address| keeper_of(address)) {
+        return Err(Kept::Driver(driver));
     }
+    withdraw(|| addresses.iter().flat_map(|&address| nvme::disks_at(address)))?;
+    addresses.iter().for_each(|&address| nvme::let_go(address));
+    Ok(())
+}
+
+/// Takes the disks `names` gives out of `/devices`, so that nothing opens
+/// them anew, and empties their write caches: they are let go of next. The
+/// kernel's list keeps them, by which a mount of theirs is known.
+///
+/// # Errors
+///
+/// The disk in use; all are in `/devices` then.
+fn withdraw<I: Iterator<Item = Name>>(names: impl Fn() -> I) -> Result<(), Kept> {
+    let used =
+        || names().find(|name| in_use(name.as_str())).map_or(Ok(()), |name| Err(Kept::InUse(name)));
+    used()?;
+    for (part, _) in names().flat_map(|name| parts_of(name.as_str())) {
+        super::devfs::remove_block(part.as_str());
+    }
+    names().for_each(|name| flush(name.as_str()));
+    // One may have been mounted before it was out of reach.
+    used().inspect_err(|_| {
+        for (part, device) in names().flat_map(|name| parts_of(name.as_str())) {
+            super::devfs::add_block(part.as_str(), device);
+        }
+    })
 }
 
 /// The function at `address` is gone: its driver gives up on it.
@@ -1006,7 +1045,7 @@ fn replace(
 /// BitLocker volume unlocked on them, as GET_IN_USE says of each: a
 /// drive's medium is not ejected while one does (ADR 0430).
 pub fn in_use(name: &str) -> bool {
-    devices_of(name).iter().any(|device| super::uses(device) != 0)
+    parts_of(name).iter().any(|(_, device)| super::uses(device) != 0)
 }
 
 /// [`in_use`], for the drive's driver's thread, which locks its medium in
@@ -1014,7 +1053,7 @@ pub fn in_use(name: &str) -> bool {
 /// another holds it ([`super::uses_now`]).
 fn in_use_now(name: &str) -> Option<bool> {
     let mut used = false;
-    for device in &devices_of(name) {
+    for (_, device) in &parts_of(name) {
         used |= super::uses_now(device)? != 0;
     }
     Some(used)
@@ -1022,22 +1061,22 @@ fn in_use_now(name: &str) -> Option<bool> {
 
 /// Empties the write cache of the disk `name`, which is let go of next.
 fn flush(name: &str) {
-    if let Some(Err(err)) = devices_of(name).first().map(|device| device.flush()) {
+    if let Some(Err(err)) = parts_of(name).first().map(|(_, device)| device.flush()) {
         warn!("Disk: {name}: its write cache could not be emptied: {err}");
     }
 }
 
-/// The devices of the disk `name`: it, its partitions, and the BitLocker
-/// volumes unlocked on them.
-fn devices_of(name: &str) -> alloc::vec::Vec<DeviceRef, Kmalloc> {
-    let mut devices = alloc::vec::Vec::new_in(HEAP.with(Flags::MAY_SLEEP));
+/// The names and devices of the disk `name`: it, its partitions, and the
+/// BitLocker volumes unlocked on them.
+fn parts_of(name: &str) -> alloc::vec::Vec<(Name, DeviceRef), Kmalloc> {
+    let mut parts = alloc::vec::Vec::new_in(HEAP.with(Flags::MAY_SLEEP));
     for_each(|entry| {
-        if of_disk(name, entry.name.as_str()) && devices.try_reserve(1).is_ok() {
-            let _ = devices.push_within_capacity(entry.device.clone());
+        if of_disk(name, entry.name.as_str()) && parts.try_reserve(1).is_ok() {
+            let _ = parts.push_within_capacity((entry.name.clone(), entry.device.clone()));
         }
     });
     // Used without the list's lock, which `uses` takes.
-    devices
+    parts
 }
 
 /// At the end of boot, before the first program: waits for the first

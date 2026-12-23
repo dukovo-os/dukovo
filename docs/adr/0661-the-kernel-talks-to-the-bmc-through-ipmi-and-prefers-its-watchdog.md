@@ -57,8 +57,22 @@ talks to `/dev/ipmi0` with the ioctls of Linux's IPMI driver.
   written to the BMC's event log, where the administrator looks. It is
   left stopped, with no action, until Spark starts it, as the chipset's
   is; its "restarted the machine" flag is the SMS/OS expiration flag,
-  cleared once read. The watchdog's state lock is a sleeping lock now,
-  since the BMC's commands wait for its answer.
+  cleared once read.
+- **The watchdog is told by a thread of its own.** A message may take the
+  BMC 5 seconds, and one that restarts does not answer for minutes, which
+  Spark's loop cannot wait for. A pet notes that Spark is alive and
+  returns, and the thread `bmc-watchdog` sends the command, for a call that
+  came since the last and for nothing else, so a Spark that hangs or a
+  kernel that runs no threads still restarts the machine. What the BMC did
+  not take the thread tells it again.
+- **What the kernel says of the watchdog is what the BMC took.** A BMC that
+  restarted, as `bmc reset` or an update of its firmware has it do, has lost
+  the timer: it answers the pet with completion code 0x80, and is given the
+  timeout again (Linux does the same). A start that it refused does not
+  show as running, nor a stop that it refused as stopped, and a timer that
+  has had no pet for longer than its timeout does not run, since the
+  machine is still up. This is `radix_ipmi::watchdog`, tested against a
+  BMC that restarts, refuses and hangs.
 - **Userspace.** The `bmc` command (bmc(8)) shows the BMC, its sensors,
   event log, inventory and LAN settings, sets its address, and blinks the
   identify light, each with `--json`. `ipmitool` is a port, built with its
@@ -88,7 +102,8 @@ talks to `/dev/ipmi0` with the ioctls of Linux's IPMI driver.
   which on Dell, HPE and Lenovo servers are nearly all of them, work.
 - QEMU's `ipmi-bmc-sim` with `isa-ipmi-kcs` tests the interface, the
   device file, `ipmitool` and the watchdog in CI; the real BMCs are proved
-  in Phase 19's hardware runs.
+  in Phase 19's hardware runs, and with them that one that restarted is
+  given the watchdog again.
 - Deferred rows: SSIF (IPMI over SMBus), BT and memory-mapped KCS,
   SPMI's description, IPMB bridging, the ACPI IPMI operation region
   through which firmware's AML reaches the BMC, and the BMC's

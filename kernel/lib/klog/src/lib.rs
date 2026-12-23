@@ -19,16 +19,19 @@
 //! carry time 0 and CPU 0.
 //!
 //! Also here: [`trace`] points, a lock-free event recorder cheap enough for
-//! interrupt handlers, and [`crashlog`], the format of the log kept in memory
-//! across a warm reboot.
+//! interrupt handlers, [`Limit`], for a source that could write without end,
+//! and [`crashlog`], the format of the log kept in memory across a warm
+//! reboot.
 
 #![cfg_attr(not(test), no_std)]
 #![forbid(unsafe_code)]
 
 pub mod crashlog;
+mod limit;
 mod text;
 pub mod trace;
 
+pub use limit::Limit;
 pub use text::TextBuf;
 
 use core::fmt::{self, Write};

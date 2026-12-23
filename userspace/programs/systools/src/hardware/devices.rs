@@ -208,12 +208,18 @@ fn total(text: &str, key: &str) -> u64 {
         .unwrap_or(0)
 }
 
+/// Whether the kernel marked the function whose folder is `dir` failed
+/// after a fatal PCIe error. Its driver link stays.
+fn marked_failed(dir: &Path) -> bool {
+    fs::read_to_string(dir.join("error_state")).is_ok_and(|state| state.trim() == "failed")
+}
+
 /// The PCIe errors of the function whose folder is `dir`; none when it has
 /// neither error counts nor a failed state.
 fn pcie_errors(dir: &Path) -> Option<PcieErrors> {
     let read = |file: &str| fs::read_to_string(dir.join(file)).ok();
     let counted = read("aer_dev_correctable");
-    let failed = read("error_state").is_some_and(|state| state.trim() == "failed");
+    let failed = marked_failed(dir);
     if counted.is_none() && !failed {
         return None;
     }
@@ -552,7 +558,11 @@ pub(crate) fn parts(sources: &Sources) -> Vec<Part> {
         error: shown.error,
     };
     let pci = lists.functions.iter().map(|f| {
-        let shown = pci_device(f, &lists.pci_names, &lists.known);
+        let mut shown = pci_device(f, &lists.pci_names, &lists.known);
+        if shown.state != Some(State::Failed) && marked_failed(&sources.pci.join(f.address())) {
+            shown.state = Some(State::Failed);
+            shown.error = Some("the kernel stopped it after a fatal PCIe error".into());
+        }
         let bus = Bus::Pci { subsystem: f.subsystem, class: (f.base_class(), f.subclass()) };
         part(bus, f.vendor, f.device, shown.driver.clone(), shown)
     });

@@ -38,6 +38,12 @@ and its driver must be able to let go of it and to set it up again.
   `pcie-hotplug`, does it, one slot at a time. A test runs every
   order of five things that happen: no order lets go of a disk that is in
   use while its card is in, and each leaves the slot at rest.
+- **A slot's card is every function behind its port**, on whatever bus: a
+  card with a PCIe switch on it has its disks and cards two buses further.
+  All of them are asked, let go of and given up, the deepest first. A
+  switch that was in a slot at boot cannot be let go of yet, so its slot
+  keeps its power, and once it is pulled out the slot takes no other card
+  until the machine restarts.
 - **A card that is put in** is switched on, its link is waited for, and its
   functions get the addresses the firmware left the port, the port's
   largest packet, and error reporting. NVMe is the driver that takes a card
@@ -46,8 +52,11 @@ and its driver must be able to let go of it and to set it up again.
 - **A card is let go of only when nobody uses its disks**: the slot's button
   (five seconds after it is pressed, and not if it is pressed again), the
   slot's `power` file and `storage remove` all ask the same. Its disks are
-  flushed and leave `/devices`, their controller is shut down, and the slot
-  is switched off. A refusal names the disk that is in use.
+  taken out of `/devices` and flushed, and then looked at again, as one may
+  have been mounted meanwhile. If nothing uses any disk of the card, their
+  controllers are shut down, and the slot is switched off; if something
+  does, all are back in `/devices` and none is let go of. A refusal names
+  the disk that is in use, or the driver that cannot let go.
 - **A card that is pulled out without asking** is given up at once. Its
   disks' requests fail, and what is mounted from them is lost, as from a
   USB disk that is unplugged (ADR 0163). A link that comes back with the
@@ -63,7 +72,10 @@ and its driver must be able to let go of it and to set it up again.
   blocks may be. If a driver behind the port cannot do this, the link is
   not reset, and its device stays marked failed as before.
 - **The port's one interrupt** serves errors, containment and the slot. The
-  handler clears what came and wakes the thread whose it is.
+  handler clears what came and wakes the thread whose it is. A power fault
+  is the exception: a port sets its bit again at once as long as the slot
+  has power, so the bit is left set, told of once, and cleared after the
+  slot was switched off, with a card that ran or without.
 - **Files**, `/kernel/bus/pci/slots/<number>`: `address`, `adapter`, `power`,
   `attention` and `latch`, with Linux's names and values, and `state`,
   which Linux does not have. Writing `/kernel/bus/pci/rescan` has the
@@ -85,7 +97,8 @@ and its driver must be able to let go of it and to set it up again.
 - QEMU's root ports have all of a slot's parts, so the boot test
   `disk-hotplug` puts a disk in, takes it out both ways and resets its link
   under a copy. Presence that bounces, a card pulled out in the middle of a
-  transfer, and a real backplane are for the lab's tests.
+  transfer, a power fault, and a real backplane are for the lab's tests.
+  `slot-switch` has a switch with a disk in a slot from boot.
 
 ## Alternatives considered
 

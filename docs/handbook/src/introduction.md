@@ -30,7 +30,7 @@ itself and is run from the shell or from a browser:
 - an installer with the `rdisk` partitioner, delivered as a USB image,
   and images for clouds and virtual machines.
 
-Go software runs on it today. Linux containers through Podman, rack
+Go software and Linux containers through Podman run on it today. Rack
 servers' own hardware (RAID controllers, 10 to 100 Gb/s network cards, the
 management controller and firmware updates) and managing several servers
 from one web console complete 1.0. The window manager (`windowd`), and the
@@ -39,8 +39,8 @@ graphical side that builds on it, follow after it.
 ## Where the project is
 
 Dukovo is built in phases, each ending in something that runs. Phases 0
-to 17 are done. Phase 18, Linux containers, and Phase 19, server hardware,
-are under way. Five releases lead to 1.0.0: 1.0.0-alpha.1, 1.0.0-alpha.2,
+to 17 are done. The code of Phase 18, Linux containers, is all in, and its
+lab runs are left. Phase 19, server hardware, is under way. Five releases lead to 1.0.0: 1.0.0-alpha.1, 1.0.0-alpha.2,
 1.0.0-beta.1, the release candidates and 1.0.0 itself, as the roadmap's
 "Releases to 1.0" sets out.
 

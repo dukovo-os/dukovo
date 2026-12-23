@@ -70,7 +70,7 @@ trimming are root's.
 	error* (the errors the firmware reports), *Machine check: CPU*,
 	*Machine check: the page*, *Machine check: a storm* and *Machine
 	check: the storm* (the processors' and the memory's), and *PCIe:*
-	and a function's address, or a count of errors left out (PCIe
+	and a function's address, or a count of what was left out (PCIe
 	errors). The kernel's lines about how it reads the errors are not
 	among them. The web console's Logs page names them *BMC event log*
 	and *Hardware errors*.

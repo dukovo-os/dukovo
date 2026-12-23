@@ -25,22 +25,30 @@ program. Spark starts the services (accounts, logging, networking, the
 consoles, the SSH server and so on) and hands each one the capabilities its
 service file asks for.
 
+x86-64 Linux programs run unchanged: the kernel answers their system calls
+from a table of its own, which ends each call in a native method, and
+**linuxd**, a program beside them, serves `/proc`, `/sys` and the rarer
+calls. **Hull**, the OCI runtime, runs containers as such programs, each in
+a view and a resource domain of its own, and Podman drives it.
+
 ## Where things live
 
 | Path | What it holds |
 | --- | --- |
 | `abi/` | The system call interface, written in RIDL: every system call, object method, error and shared-memory layout. The kernel's and programs' bindings and the `man(2)` pages are generated from it. |
-| `kernel/radix/` | The kernel binary: boot, the system call handler (`src/user/`), the kernel debugger, self-tests and the glue that ties the crates below together. |
+| `kernel/radix/` | The kernel binary: boot, the system call handler (`src/user/`), the table of Linux's calls (`src/user/linux/`), the kernel debugger, self-tests and the glue that ties the crates below together. |
 | `kernel/mm`, `kernel/sched`, `kernel/ipc`, `kernel/cap` | Memory, scheduling, IPC and the capability store. Most of the logic here is plain Rust that is unit-tested on the host. |
 | `kernel/arch/` | The CPU-specific parts (x86-64 for now; AArch64 and RISC-V stubs). This is where most `unsafe` code lives. |
 | `kernel/hal/` | The traits the kernel uses to reach hardware, so kernel code compiles for every architecture. |
-| `kernel/drivers/` | Device drivers: storage (NVMe, AHCI, USB), network cards, virtio, IOMMUs and more. |
+| `kernel/drivers/` | Device drivers: storage (NVMe, AHCI, USB, MegaRAID RAID controllers), network cards, the BMC's IPMI interface, virtio, IOMMUs and more. |
 | `kernel/fs/` | The VFS and file systems: Btrfs (our own implementation), FAT, ext4, exFAT, NTFS, ISO 9660, UDF, BitLocker. |
 | `kernel/net/` | The network stack (on smoltcp), firewall and sockets. |
 | `kernel/lib/` | Kernel libraries that need no hardware (ACPI tables, ELF, the POSIX layer, the TTY, `kdb`). They compile for the host and carry most of the unit tests. |
 | `userspace/libradix`, `userspace/radix-rt` | The system call library and the runtime (heap, threads, `std` support) every Rust program links. |
 | `userspace/spark/` | Spark, the first program and service manager. |
 | `userspace/programs/` | The system programs: Nukesh (the shell), `systools` (the everyday commands), `sshd`, `smbd`, `nfsd`, account tools, the catalog and update tools. |
+| `userspace/programs/linuxd/` | linuxd, which serves Linux programs what the kernel's table passes on. |
+| `userspace/programs/systools/src/` | Also Hull (`hull/`), `linux run` (`linux/`), the `containers` command (`containers/`), and the server's tools: `bmc` (`bmc/`, `ipmi/`) and RAID (`raid/`, `storage/`). |
 | `userspace/programs/dukui/` | DukUI, the UI kit. `dukui` is what an app is written with: components, commands, models, layout, widgets and `dukui::testing`. Below it are `dukui-macros` (its derives), `dukui-text` (fonts and text layout), `dukui-tokens` (the look's colors and sizes), `dukui-render` (drawing) and `dukui-platform` (windows and input, on Wayland or with no screen). `dukui-tool` is the `dukui` command, and `dukui-driver` and `dukui-test` drive apps in tests. The handbook's "Your first DukUI app" is the way in. |
 | `userspace/posix/` | C test programs and C services that run on the POSIX layer (mlibc). |
 | `ports/` | Recipes for third-party software built for Dukovo (git, curl, OpenSSH, zstd and the rest), with their patches. |
@@ -63,6 +71,14 @@ service file asks for.
    another program, the call becomes an IPC message to that program.
 5. The result goes back in registers, and the program continues.
 
+A Linux program's `syscall` enters the same way, and the handler sends it
+to the Linux table (`kernel/radix/src/user/linux/`), which reads Linux's
+arguments and records, runs the method of one of the program's own
+capabilities, and answers with Linux's result or error. The table holds no
+authority of its own. Under `linux run` and in a container, a call it does
+not answer itself, such as a netlink socket, goes to linuxd
+([`docs/design/linux.md`](docs/design/linux.md)).
+
 [`docs/design/ipc.md`](docs/design/ipc.md) and
 [`docs/design/capabilities.md`](docs/design/capabilities.md) cover this in
 depth.
@@ -75,6 +91,7 @@ depth.
 | A kernel panic | The panic report on the serial console names the file and line; boot with `kdb` for the kernel debugger |
 | A service fails to start | `spark(8)`, the service's log (`log` command), and its service file's `[permissions]` |
 | A program gets "permission denied" or "no capability" | The capabilities its service file grants; [`docs/design/capabilities.md`](docs/design/capabilities.md) |
+| A Linux program or a container misbehaves | [`docs/design/linux.md`](docs/design/linux.md); `radix-linux(7)`, `radix-containers(7)`; the `linux-programs` and `containers-runtime` boot tests |
 | Disk or file system errors | [`docs/design/storage.md`](docs/design/storage.md); `fsck-btrfs(8)`; the Btrfs boot tests |
 | Network problems | The handbook's [networking chapter](docs/handbook/src/networking.md); the `network-cards` boot test |
 | Slower than Linux | `./ob bench` and the handbook's notes on tracing |

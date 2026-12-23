@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { bonds } from './networking-fixtures.mjs';
+import { bonds, optics } from './networking-fixtures.mjs';
 import { openNetworking, settle } from './networking-view.mjs';
 
 test('the three panels say what the board says of this server', async (context) => {
@@ -93,4 +93,42 @@ test('a bond\'s primary port can be given up in its form', async (context) => {
   dialog.querySelector('form').fire('submit');
   await settle();
   assert.deepEqual(world.runs, [['network.bond-set', { name: 'bond0', primary: 'none', try: 120 }]]);
+});
+
+test('the line that offers to read the modules is not drawn again by a new read', async (context) => {
+  const world = await openNetworking(context, { unlocked: false });
+  const line = world.section('optics-h').querySelector('p');
+  await world.tick(10_000);
+  assert.ok(world.section('optics-h').querySelector('p') === line);
+});
+
+test('the module that is picked keeps the focus when a temperature changes', async (context) => {
+  let warmer = 0;
+  const changed = () => {
+    const answer = optics();
+    for (const module of answer.modules) if (module.temperature) module.temperature.now += warmer;
+    return answer;
+  };
+  const world = await openNetworking(context, { reads: { '/api/1/network/optics': changed } });
+  const pick = () => world.section('optics-h').querySelectorAll('button').find((one) => one.getAttribute('data-pick'));
+  const before = pick();
+  before.focus();
+  warmer = 7;
+  // The modules are read less often than the ports, by the clock.
+  const later = Date.now() + 3_600_000;
+  context.mock.method(Date, 'now', () => later);
+  await world.tick(10_000);
+  assert.ok(pick() !== before, 'the table was drawn again');
+  assert.ok(world.document.activeElement === pick());
+});
+
+test('a refused blink is still said after the ports are read again', async (context) => {
+  const world = await openNetworking(context, { reads: { 'network.blink': new Error('refused') } });
+  const card = world.section('ports-h');
+  card.querySelectorAll('button').find((one) => one.getAttribute('data-blink')).click();
+  await settle();
+  const said = () => card.querySelectorAll('p').filter((one) => one.textContent === '').length;
+  assert.equal(said(), 1);
+  await world.tick(10_000);
+  assert.equal(said(), 1);
 });

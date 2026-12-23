@@ -7,7 +7,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { MINE, openPage, typeIn } from './containers-more-fixtures.mjs';
+import {
+  MINE, openPage, typeIn, volumes,
+} from './containers-more-fixtures.mjs';
 import { buttonOf, fieldOf, refusal } from './databases-view.mjs';
 
 const open = (context, more) => openPage(context, 'volumes.js', { path: '/containers/volumes', ...more });
@@ -50,4 +52,15 @@ test('removing a volume, and removing the unused ones, say that the data is lost
 test('a volume page with none says so', async (context) => {
   const world = await open(context, { world: { reads: { [`${MINE}/volumes`]: [] } } });
   assert.match(world.view.main.textContent, /There is no volume yet\./);
+});
+
+test('after another volume comes above it, the focus stays on the same volume\'s Remove', async (context) => {
+  let made = false;
+  const more = () => [...(made ? [{ name: 'aaa', driver: 'local', created: '2026-11-01T10:00:00Z' }] : []), ...volumes()];
+  const world = await open(context, { world: { reads: { [`${MINE}/volumes`]: more } } });
+  remove(world, 'old-test').focus();
+  made = true;
+  await world.emit('change', {});
+  assert.equal(world.view.main.querySelectorAll('tbody tr').length, 3);
+  assert.equal(globalThis.document.activeElement.getAttribute('aria-label'), 'Remove old-test');
 });

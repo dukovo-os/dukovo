@@ -30,7 +30,7 @@ use crate::BtrfsFs;
 use crate::chunk::kind;
 
 /// The size of each disk.
-const DISK: u64 = 128 << 20;
+pub(super) const DISK: u64 = 128 << 20;
 
 /// A filesystem `mkfs.btrfs args` makes across `n` disks of [`DISK`]
 /// bytes: each disk's image.

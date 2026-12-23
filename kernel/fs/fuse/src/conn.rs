@@ -37,6 +37,15 @@
 //! later one. When the mount goes, the program's reads fail with no
 //! device (ENODEV), which tells it to end, as on Linux.
 //!
+//! A program that ends while another process holds a description of its
+//! connection leaves the requests it had read without an answer. The
+//! program that takes its place asks for them first, with Linux's
+//! `FUSE_NOTIFY_RESEND`. Linux gives it all of them again and marks each
+//! as sent again, for a server that keeps account of what it has done.
+//! Radix gives it those that change nothing when they are answered twice,
+//! and fails the calls of the others with EIO, as nobody can say whether
+//! the first program had done them.
+//!
 //! Waits use [`crate::Hooks`]; their conditions read only atomics, as the
 //! kernel's wait table asks.
 
@@ -47,7 +56,7 @@ use radix_vfs::mem::{self, KArc, KVec};
 use radix_vfs::{Error, In, Out, Result};
 
 use crate::abi::{self, InHeader, InitOut, OutHeader, Reader, Writer, op};
-use crate::{Wake, hooks};
+use crate::{Caller, Wake, hooks};
 
 /// The smallest buffer a program may read requests into, as on Linux.
 pub const MIN_READ_BUFFER: usize = 8192;
@@ -81,6 +90,32 @@ enum Answer {
     Init,
     /// It goes to the call waiting in the slot.
     To(KArc<Slot>),
+}
+
+impl Answer {
+    /// Whether the request may go to a program twice: `INIT`, and what
+    /// only asks. An `OPEN` or `OPENDIR` the first program answered to
+    /// nobody left a file open in that program alone, which has ended.
+    fn may_repeat(&self) -> bool {
+        match self {
+            Answer::None | Answer::Dropped => false,
+            Answer::Init => true,
+            Answer::To(slot) => matches!(
+                slot.opcode,
+                op::LOOKUP
+                    | op::GETATTR
+                    | op::READLINK
+                    | op::OPEN
+                    | op::READ
+                    | op::STATFS
+                    | op::FSYNC
+                    | op::GETXATTR
+                    | op::LISTXATTR
+                    | op::OPENDIR
+                    | op::READDIR
+            ),
+        }
+    }
 }
 
 /// Where a call's answer goes.
@@ -127,6 +162,9 @@ struct Queued {
 /// A request the program has read, waiting for its answer.
 struct Sent {
     unique: u64,
+    /// The request, while it may go to a program again
+    /// ([`Answer::may_repeat`]).
+    bytes: Option<KVec<u8>>,
     answer: Answer,
 }
 
@@ -206,10 +244,17 @@ pub struct Connection {
     /// Whether the program answered `INTERRUPT` with ENOSYS: it cannot
     /// stop a request, and is sent no more.
     no_interrupt: AtomicBool,
+    /// The operations on extended attributes the program answered with
+    /// ENOSYS, a bit for each by its number: it has none of them, and is
+    /// not asked again.
+    lacks: AtomicU32,
     /// The protocol's minor version agreed.
     minor: AtomicU32,
     /// The most data one `WRITE` or `READ` carries.
     max_data: AtomicU32,
+    /// Whether requests say which thread makes them
+    /// ([`Connection::name_threads`]).
+    threads: AtomicBool,
 }
 
 impl Connection {
@@ -222,9 +267,19 @@ impl Connection {
             init: AtomicU8::new(Init::Waiting as u8),
             mounted: AtomicBool::new(false),
             no_interrupt: AtomicBool::new(false),
+            lacks: AtomicU32::new(0),
             minor: AtomicU32::new(abi::MINOR),
             max_data: AtomicU32::new(4096),
+            threads: AtomicBool::new(false),
         })?)
+    }
+
+    /// From here a call's request has the number of the thread that makes
+    /// it in its header's last word, which Linux's FUSE has at 0. Linux
+    /// gives the thread's number as the process's instead; a program that
+    /// serves `/proc` needs both.
+    pub fn name_threads(&self) {
+        self.threads.store(true, Ordering::Release);
     }
 
     /// The key the program's reads wait on, and a poll looks at.
@@ -272,7 +327,7 @@ impl Connection {
             return Err(Error::InUse);
         }
         let mut w = Writer::with_capacity(abi::IN_HEADER + 16)?;
-        header(&mut w, op::INIT, 0, 16, (0, 0, 0))?;
+        header(&mut w, op::INIT, 0, 16, Caller::default())?;
         w.u32(abi::MAJOR)?.u32(abi::MINOR)?;
         // Read-ahead: none is made, but a program may want a number.
         w.u32(128 * 1024)?
@@ -399,7 +454,14 @@ impl Connection {
         data: Option<(&dyn In, usize, usize)>,
     ) -> Result<KVec<u8>> {
         self.wait_ready()?;
-        let bytes = request(opcode, nodeid, caller, parts, data)?;
+        let mut who = (hooks().caller)();
+        if let Some((uid, gid)) = caller {
+            (who.uid, who.gid) = (uid, gid);
+        }
+        if !self.threads.load(Ordering::Acquire) {
+            who.thread = 0;
+        }
+        let bytes = request(opcode, nodeid, who, parts, data)?;
         let slot = mem::arc(Slot {
             opcode,
             interrupt: AtomicU8::new(Interrupt::No as u8),
@@ -474,6 +536,13 @@ impl Connection {
         if let Ok(bytes) = kernel_request(op::INTERRUPT, 0, &[&unique.to_le_bytes()]) {
             let _ = self.queue(bytes, Answer::None, Some(unique));
         }
+    }
+
+    /// Whether the program said it has no operation `opcode`, one on
+    /// extended attributes: only ENOSYS says so, as on Linux, and any other
+    /// refusal is of the one name or file.
+    pub fn lacks(&self, opcode: u32) -> bool {
+        self.lacks.load(Ordering::Acquire) & 1 << opcode != 0
     }
 
     /// The program answered `INTERRUPT` for request `call` with `error`,
@@ -588,7 +657,8 @@ impl Connection {
                 continue;
             };
             let Queued { unique, bytes, answer } = queued;
-            if bytes.len() > out.len() {
+            let len = bytes.len();
+            if len > out.len() {
                 // Too big for this program's buffer: the call fails.
                 if let Answer::To(slot) = answer {
                     slot.answer(Err(Error::Io));
@@ -612,7 +682,8 @@ impl Connection {
                         slot.answer(Err(Error::NotConnected));
                     }
                 } else if state.sent.try_reserve(1).is_ok() {
-                    let _ = state.sent.push_within_capacity(Sent { unique, answer });
+                    let bytes = answer.may_repeat().then_some(bytes);
+                    let _ = state.sent.push_within_capacity(Sent { unique, bytes, answer });
                 } else if let Answer::To(slot) = answer {
                     drop(state);
                     slot.answer(Err(Error::NoMemory));
@@ -621,7 +692,7 @@ impl Connection {
             if interrupt {
                 self.interrupt(unique);
             }
-            return Ok(bytes.len());
+            return Ok(len);
         }
     }
 
@@ -638,7 +709,14 @@ impl Connection {
             return Err(DeviceError::Invalid);
         }
         if header.unique == 0 {
-            // A notification: none is taken yet, and none needs to be.
+            // A notification, whose code is where an answer has its error.
+            // The kernel keeps nothing the others would tell it of.
+            if header.error == abi::NOTIFY_RESEND {
+                if len != abi::OUT_HEADER {
+                    return Err(DeviceError::Invalid);
+                }
+                self.resend();
+            }
             return Ok(len);
         }
         if header.error > 0 || header.error < -4095 || header.error != 0 && len != abi::OUT_HEADER {
@@ -663,6 +741,10 @@ impl Connection {
             Answer::None | Answer::Dropped => {}
             Answer::Init => self.initialized(result),
             Answer::To(slot) => {
+                let attributes = op::SETXATTR..=op::REMOVEXATTR;
+                if header.error == -abi::errno::ENOSYS && attributes.contains(&slot.opcode) {
+                    self.lacks.fetch_or(1 << slot.opcode, Ordering::Release);
+                }
                 slot.answer(result);
                 if slot.abandoned.load(Ordering::Acquire) {
                     self.dropped(&slot);
@@ -670,6 +752,44 @@ impl Connection {
             }
         }
         Ok(len)
+    }
+
+    /// Another program serves the connection in the place of one that has
+    /// ended: the requests that one read and did not answer are queued
+    /// again before the others, oldest first and numbered as they were, if
+    /// they may be ([`Answer::may_repeat`]); the calls of the rest fail.
+    fn resend(&self) {
+        {
+            let mut state = self.state.lock();
+            let State { queue, sent, .. } = &mut *state;
+            // An INTERRUPT names a request that was read: the read that
+            // takes the request again sends it again.
+            queue.retain(|q| q.unique & INTERRUPT_BIT == 0);
+            let read = core::mem::replace(sent, mem::vec());
+            // With no room for all of them every call fails.
+            let room = queue.try_reserve(read.len()).is_ok();
+            let mut again = 0;
+            for Sent { unique, bytes, answer } in read {
+                let slot = if let Answer::To(slot) = &answer { Some(slot) } else { None };
+                if slot.is_some_and(|slot| slot.abandoned.load(Ordering::Acquire)) {
+                    continue;
+                }
+                if let Some(bytes) = bytes.filter(|_| room) {
+                    if let Some(slot) = slot
+                        && slot.interrupt.load(Ordering::Acquire) == Interrupt::Sent as u8
+                    {
+                        slot.interrupt.store(Interrupt::Wanted as u8, Ordering::Release);
+                    }
+                    let _ = queue.push_within_capacity(Queued { unique, bytes, answer });
+                    again += 1;
+                } else if let Some(slot) = slot {
+                    slot.answer(Err(Error::Io));
+                }
+            }
+            queue.rotate_right(again);
+            self.queued.store(queue.len(), Ordering::Release);
+        }
+        (hooks().wake)(self.key());
     }
 
     /// `INIT`'s answer came: the connection is set up, or refused (an
@@ -723,26 +843,24 @@ fn header(
     opcode: u32,
     nodeid: u64,
     body: usize,
-    (uid, gid, pid): (u32, u32, u32),
+    Caller { uid, gid, pid, thread }: Caller,
 ) -> Result<()> {
     let len = u32::try_from(abi::IN_HEADER + body).map_err(|_| Error::TooBig)?;
-    InHeader { len, opcode, unique: 0, nodeid, uid, gid, pid }.write(w)
+    InHeader { len, opcode, unique: 0, nodeid, uid, gid, pid, thread }.write(w)
 }
 
 /// A request the kernel makes of its own accord (`FORGET`, `RELEASE`,
 /// `INTERRUPT`): as root, and from no process, as Linux sends them.
 fn kernel_request(opcode: u32, nodeid: u64, parts: &[&[u8]]) -> Result<KVec<u8>> {
-    let mut bytes = request(opcode, nodeid, Some((0, 0)), parts, None)?;
-    // The header's process (its bytes 32 to 35).
-    bytes[32..36].fill(0);
-    Ok(bytes)
+    request(opcode, nodeid, Caller::default(), parts, None)
 }
 
-/// A request: its header, `parts` and `data`'s `len` bytes from `at`.
+/// A request `who` makes: its header, `parts` and `data`'s `len` bytes
+/// from `at`.
 fn request(
     opcode: u32,
     nodeid: u64,
-    caller: Option<(u32, u32)>,
+    who: Caller,
     parts: &[&[u8]],
     data: Option<(&dyn In, usize, usize)>,
 ) -> Result<KVec<u8>> {
@@ -756,9 +874,7 @@ fn request(
     }
     let body = fixed + data_len;
     let mut w = Writer::with_capacity(abi::IN_HEADER + fixed)?;
-    let who = (hooks().caller)();
-    let (uid, gid) = caller.unwrap_or((who.uid, who.gid));
-    header(&mut w, opcode, nodeid, body, (uid, gid, who.pid))?;
+    header(&mut w, opcode, nodeid, body, who)?;
     for part in parts {
         w.bytes(part)?;
     }

@@ -33,22 +33,34 @@
 //                      terminals the machine has open, counted before and
 //                      after, and the fourth's first is refused too, and
 //                      /devices/pts still gives the machine's own
+//   load-moves         `load_pages` fills the memory of a program that has
+//                      not started from a file while a thread unmaps and
+//                      maps it again: each call fills it all or says why
+//                      not, and none of the file's bytes land in memory
+//                      this program took meanwhile
+//   share-moves        `share_pages` takes the memory of one such program
+//                      for another while a thread puts the vDSO in its
+//                      place: the same, and the clock the vDSO reads goes on
 
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <radix/radix.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/socket.h>
+#include <time.h>
 #include <unistd.h>
 
 // radix-checkpoint(2): a record's header and its entries' tags and kinds.
 #define RECORD_MAGIC UINT32_C(0x52434b44)
-#define RECORD_VERSION 1
+#define RECORD_VERSION 2
 #define RECORD_KIND_FILE 3
 #define TAG_TOKEN 1
 #define TAG_KIND 2
@@ -70,6 +82,7 @@
 // The descriptor whose slot takes the number space, and the first of those
 // the terminals take.
 #define SPACE_FD 60
+#define RACE_FD 61
 #define PTS_FIRST_FD 100
 
 static int failed;
@@ -344,6 +357,138 @@ static void pts_checks(void) {
 	free(slots);
 }
 
+// The memory a thread changes while a restore's calls work on it, in a
+// program that has not started: where it is, and how much.
+#define PAGE UINT64_C(4096)
+#define RACE_AT UINT64_C(0x100000000)
+#define RACE_PAGES UINT64_C(1024)
+#define RACE_MS 2000
+// What every word of the file that is loaded holds.
+#define RACE_WORD UINT64_C(0x5eed5eed5eed5eed)
+
+struct race {
+	uint32_t space;
+	// Whether the vDSO takes the memory's place between two rounds.
+	int vdso;
+	atomic_int over;
+};
+
+static uint64_t map_race(uint32_t space) {
+	struct radix_address_space_map_anonymous_results mapped;
+	return radix_address_space_map_anonymous(space, RACE_AT, RACE_PAGES * PAGE, RADIX_RIGHTS_READ | RADIX_RIGHTS_WRITE,
+	                                         RADIX_MAP_FLAGS_FIXED, &mapped);
+}
+
+static void *change_memory(void *argument) {
+	struct race *race = argument;
+	while(!atomic_load(&race->over)) {
+		map_race(race->space);
+		usleep(300);
+		radix_address_space_discard(race->space, RACE_AT, RACE_PAGES * PAGE);
+		if(race->vdso) {
+			// Another build's vDSO, one entry of which the program calls: this
+			// kernel's is mapped.
+			struct radix_address_space_map_vdso_results same;
+			radix_address_space_map_vdso(race->space, RACE_AT + RACE_PAGES / 2 * PAGE, "guard", 5, 1, &same);
+			usleep(300);
+		}
+	}
+	return NULL;
+}
+
+static long clock_ms(void) {
+	struct timespec now;
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	return now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
+
+// Whether `status` is what a call says of memory that changed under it.
+static int says_changed(uint64_t status) {
+	return is_kernel(status, RADIX_KERNEL_NOT_MAPPED) || is_kernel(status, RADIX_KERNEL_WRONG_KIND) ||
+	       is_kernel(status, RADIX_KERNEL_BAD_ADDRESS);
+}
+
+// Loads the file in slot `file` into the memory of the program whose space
+// is `space`, or, with `into`, shares it with the space `into`, for as long
+// as RACE_MS while a thread changes it, and says what came as `name`.
+static void race_checks(const char *name, uint32_t space, uint32_t file, uint32_t into) {
+	struct race race = {.space = space, .vdso = into != 0};
+	pthread_t thread;
+	if(pthread_create(&thread, NULL, change_memory, &race) != 0) {
+		result(name, 0, "no thread");
+		return;
+	}
+	int whole = 0, changed = 0, strays = 0;
+	uint64_t other = 0;
+	for(long end = clock_ms() + RACE_MS; clock_ms() < end;) {
+		// Memory of this program's own, which takes frames the thread's
+		// unmapping frees: it holds zeros until it is written.
+		uint64_t *own = mmap(NULL, RACE_PAGES * PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+		for(uint64_t page = 0; own != MAP_FAILED && page < RACE_PAGES; page++)
+			*(volatile uint64_t *)&own[page * PAGE / 8] = 0;
+		uint64_t status;
+		if(into) {
+			map_race(into);
+			status = radix_address_space_share_pages(into, space, RACE_AT, RACE_AT, RACE_PAGES);
+			radix_address_space_discard(into, RACE_AT, RACE_PAGES * PAGE);
+		} else {
+			status = radix_address_space_load_pages(space, RACE_AT, file, 0, RACE_PAGES);
+		}
+		whole += status == 0;
+		changed += says_changed(status);
+		if(status != 0 && !says_changed(status))
+			other = status;
+		if(own != MAP_FAILED) {
+			for(uint64_t word = 0; word < RACE_PAGES * PAGE / 8; word++)
+				strays += own[word] != 0;
+			munmap(own, RACE_PAGES * PAGE);
+		}
+	}
+	atomic_store(&race.over, 1);
+	pthread_join(thread, NULL);
+	radix_address_space_discard(space, RACE_AT, RACE_PAGES * PAGE);
+	long before = clock_ms();
+	usleep(20000);
+	long passed = clock_ms() - before;
+	result(name, changed > 0 && other == 0 && strays == 0 && passed >= 10 && passed < 10000,
+	       "%d calls went through and %d said the memory changed; other %s, %d words of this program's memory changed, 20 ms took %ld ms",
+	       whole, changed, status_text(other), strays, passed);
+}
+
+// The checks of memory that changes, with two programs that never start.
+static void memory_checks(void) {
+	enum { FIRST, FIRST_SPACE, SECOND, SECOND_SPACE, COUNT };
+	uint32_t slots[COUNT];
+	if(spare_slots(RACE_FD, slots, COUNT) != 0) {
+		result("load-moves", 0, "no free slots");
+		return;
+	}
+	for(int i = FIRST; i < COUNT; i += 2) {
+		uint64_t status = radix_process_create(RADIX_STARTUP_SLOT_PROCESS, RADIX_OBJECT_KIND_PROCESS, 128, slots[i]);
+		if(status == 0)
+			status = radix_process_address_space(slots[i], slots[i + 1]);
+		if(status != 0) {
+			result("load-moves", 0, "no program to fill: %s", status_text(status));
+			return;
+		}
+	}
+	int file = memfd_create("guard", 0);
+	uint64_t words[PAGE / 8];
+	for(uint64_t word = 0; word < PAGE / 8; word++)
+		words[word] = RACE_WORD;
+	for(uint64_t page = 0; page < RACE_PAGES; page++) {
+		if(write(file, words, PAGE) != (ssize_t)PAGE) {
+			result("load-moves", 0, "the file: %s", strerror(errno));
+			return;
+		}
+	}
+	race_checks("load-moves", slots[FIRST_SPACE], slot_of(file), 0);
+	race_checks("share-moves", slots[FIRST_SPACE], 0, slots[SECOND_SPACE]);
+	close(file);
+	for(int i = COUNT - 1; i >= 0; i--)
+		radix_capability_delete(slots[i]);
+}
+
 int main(void) {
 	uint32_t space;
 	if(spare_slots(SPACE_FD, &space, 1) != 0) {
@@ -357,6 +502,7 @@ int main(void) {
 	}
 	restore_checks(space);
 	radix_capability_delete(space);
+	memory_checks();
 	pts_checks();
 	if(failed == 0)
 		printf("guard: every check passed\n");

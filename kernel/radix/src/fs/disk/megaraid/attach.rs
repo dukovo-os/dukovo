@@ -25,18 +25,21 @@
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::fmt;
+use core::sync::atomic::Ordering;
 
 use radix_block::{DeviceRef, Error, Health, Info, Page, SECTOR, SelfTest, SelfTestState};
 use radix_klog::{info, warn};
 use radix_megaraid::change::{self, Refusal};
-use radix_megaraid::frame::status;
+use radix_megaraid::frame::{self, status};
 use radix_megaraid::{Answer, Direction, Target};
 use radix_mm::{Flags, HEAP, Kmalloc};
 use radix_scsi::{
     Absent, Cdb, Data, Found, Meaning, Reply, Sense, Transport, TransportError, probe,
 };
 
-use super::super::queue::{self, Controller, Disk, Op, Outcome, Request, SLOTS, Volume};
+use super::super::queue::{
+    self, Controller, Disk, Op, Outcome, Part, Request, SLOTS, Submitted, Volume,
+};
 use super::super::scsi_health::{self, ATA_VENDOR};
 use super::super::virtio_scsi::{ident, serial_number};
 use super::super::{
@@ -44,7 +47,7 @@ use super::super::{
     take_sd_name, unregister,
 };
 use super::control::Channel;
-use super::{Adapter, MAX_DISKS, Manage, Moves, Owner};
+use super::{Adapter, FAULTED, MAX_DISKS, Manage, Moves, Owner};
 
 /// SCSI statuses the disks end commands with.
 const BUSY: u8 = 0x08;
@@ -71,11 +74,7 @@ pub struct RaidDisk {
 }
 
 impl Controller for RaidDisk {
-    fn room(&self, _op: Op, _segments: usize) -> bool {
-        self.adapter.shared.lock_irq().disk_room() > 0
-    }
-
-    fn submit(&mut self, slot: u8, request: &Request<'_>, _more: bool) -> Result<(), Error> {
+    fn submit(&mut self, slot: u8, request: &Request<'_>, _more: bool) -> Result<Submitted, Error> {
         let Request { op, sector, data, .. } = *request;
         let (cdb, direction) = match op {
             Op::Read | Op::Write | Op::WriteThrough => {
@@ -111,6 +110,10 @@ impl Controller for RaidDisk {
         if shared.gone & (1 << self.number) != 0 {
             return Err(Error::Io);
         }
+        // The other disks take commands under this lock alone.
+        if shared.disk_room() == 0 {
+            return Ok(Submitted::NoRoom);
+        }
         let context =
             shared.raid.submit(self.target, 0, cdb.bytes(), data, direction).map_err(|err| {
                 match err {
@@ -123,7 +126,7 @@ impl Controller for RaidDisk {
         if let Some(owner) = shared.owner.get_mut(usize::from(context)) {
             *owner = Owner::Disk { disk: self.number, slot, flush, query };
         }
-        Ok(())
+        Ok(Submitted::Started)
     }
 
     fn complete(&mut self) -> Option<(u8, Outcome)> {
@@ -133,6 +136,12 @@ impl Controller for RaidDisk {
     fn why(&self, slot: u8) -> Option<&'static str> {
         let at = usize::from(self.number) * SLOTS + usize::from(slot);
         self.adapter.shared.lock_irq().outcome.get(at).and_then(|&(_, why)| why)
+    }
+
+    /// A controller cannot be reset, but one whose firmware faulted gives
+    /// its commands back as failed.
+    fn reset(lanes: &mut [Part<Self>]) -> bool {
+        lanes.first().is_some_and(|lane| lane.adapter.faulted())
     }
 
     fn health(disk: &Disk<Self>, _target: u32, page: &mut Page) -> Result<Health, Error> {
@@ -170,6 +179,7 @@ pub(super) fn judge(answer: &Answer, flush: bool, query: bool) -> (Outcome, Opti
     }
     match answer.status {
         status::SCSI_DONE_WITH_ERROR => {}
+        frame::PENDING => return (Outcome::Failed, Some(FAULTED)),
         status::DEVICE_NOT_FOUND => return (Outcome::Failed, Some("the disk is gone")),
         status::LD_OFFLINE => return (Outcome::Failed, Some("the volume is offline")),
         status::SCSI_IO_FAILED => {
@@ -297,12 +307,27 @@ impl Known {
     }
 }
 
-impl Adapter {
-    /// The volumes the controller has and the disks it passes through:
-    /// the volumes by target ID, then the disks by device ID, whatever
+/// The volumes and disks the controller said it has.
+pub(super) struct Exposed {
+    /// The volumes by target ID, then the disks by device ID, whatever
     /// order the firmware lists them in (QEMU's models list the newest
     /// first), so that at boot the names follow the numbers.
-    pub(super) fn exposed(&'static self) -> Result<Vec<Target, Kmalloc>, Refusal> {
+    pub(super) targets: Vec<Target, Kmalloc>,
+    /// Why it did not say which disks it passes through, if it did not.
+    untold: Option<Refusal>,
+}
+
+impl Exposed {
+    /// Whether `target` is there, or may be.
+    fn may_have(&self, target: Target) -> bool {
+        let untold = matches!(target, Target::Disk(_)) && self.untold.is_some();
+        untold || self.targets.contains(&target)
+    }
+}
+
+impl Adapter {
+    /// The volumes the controller has and the disks it passes through.
+    pub(super) fn exposed(&'static self) -> Result<Exposed, Refusal> {
         /// As many volumes and as many disks as a firmware lists.
         const MOST: usize = 512;
         let mut targets = Vec::new_in(HEAP.with(Flags::MAY_SLEEP));
@@ -311,41 +336,54 @@ impl Adapter {
             .map_err(|_| Refusal::new(change::Kind::Refused, "out of memory"))?;
         let mut manage = self.manage.lock();
         let Manage { memory, scratch } = &mut *manage;
-        change::exposed(&mut Channel::new(self, memory), scratch, &mut |target| {
+        let mut found = |target| {
             let _ = targets.push_within_capacity(target);
-        })?;
+        };
+        let untold = change::exposed(&mut Channel::new(self, memory), scratch, &mut found)?;
         targets.sort_unstable();
-        Ok(targets)
+        Ok(Exposed { targets, untold })
     }
 
     /// Makes the kernel's disks those the controller has now.
     pub(super) fn sync(&'static self) {
         let mut known = self.known.lock();
         match self.exposed() {
-            Ok(targets) => {
-                self.follow(&mut known, &targets);
+            Ok(exposed) => {
+                self.follow(&mut known, &exposed);
             }
-            Err(refusal) => warn!(
-                "Disk: MegaRAID controller at {}: it did not say which volumes and disks it has: \
-                 {refusal}",
-                self.place
-            ),
+            Err(refusal) => self.look_failed("volumes and disks it has", refusal),
         }
     }
 
-    /// Makes the kernel's disks `targets`, which the controller just said
-    /// it has. Returns how many it added.
-    pub(super) fn follow(&'static self, known: &mut Known, targets: &[Target]) -> usize {
+    /// Notes that a look for the volumes and disks failed, and `what` the
+    /// controller did not say. The log has the first failure alone: the
+    /// controller's thread asks again soon ([`follow`](super::follow)).
+    fn look_failed(&self, what: &str, refusal: Refusal) {
+        if self.failed_looks.fetch_add(1, Ordering::Relaxed) == 0 {
+            warn!(
+                "Disk: MegaRAID controller at {}: it did not say which {what}: {refusal}",
+                self.place
+            );
+        }
+    }
+
+    /// Makes the kernel's disks those of `exposed`, which the controller
+    /// just said it has. Returns how many it added.
+    pub(super) fn follow(&'static self, known: &mut Known, exposed: &Exposed) -> usize {
+        match exposed.untold {
+            None => self.failed_looks.store(0, Ordering::Relaxed),
+            Some(refusal) => self.look_failed("disks it passes through", refusal),
+        }
         for number in 0..MAX_DISKS {
             let Some((target, serial)) = self.attached(number) else { continue };
-            if !targets.contains(&target) || self.replaced(target, &serial) {
+            if !exposed.may_have(target) || self.replaced(target, &serial) {
                 self.detach(number, target);
             }
         }
         self.reap();
-        known.unusable.retain(|target| targets.contains(target));
+        known.unusable.retain(|&target| exposed.may_have(target));
         let mut added = 0;
-        for &target in targets {
+        for &target in &exposed.targets {
             if self.number_of(target).is_none() && self.attach(known, target) {
                 added += 1;
             }

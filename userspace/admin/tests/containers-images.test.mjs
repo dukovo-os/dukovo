@@ -188,3 +188,30 @@ test('a change or a task has the images read again', async (context) => {
   await world.emit('change', {});
   assert.ok(world.calls.length > before);
 });
+
+test('the question to remove an image no container uses says nothing of containers', async (context) => {
+  const world = await open(context);
+  const unused = images().find((image) => image.containers === 0);
+  await world.press(action(world, `Remove ${unused.names[0] ?? '(no name)'}`));
+  assert.doesNotMatch(world.dialog().textContent, /uses? it/);
+});
+
+test('a check whose dialog is closed while it runs is still kept and said', async (context) => {
+  const id = images()[0].id;
+  let finish;
+  const task = new Promise((resolve) => { finish = resolve; });
+  const world = await open(context, {
+    world: {
+      reads: { [`${MINE}/image/${id}/flaws`]: flaws(), '/api/1/tasks/7': () => task },
+      runs: { 'containers.image-check': { ok: true, task: 7 } },
+    },
+  });
+  await world.press(action(world, `Check now: ${NGINX}`));
+  await world.submit();
+  await world.press(buttonOf(world.dialog(), 'Cancel'));
+  assert.equal(world.dialog(), undefined);
+  finish({ id: 7, state: 'done', log: [] });
+  await settle();
+  assert.match(world.notices.at(-1)[0], /1 high, 1 medium\./);
+  assert.match(rows(world)[0][5], /checked/);
+});

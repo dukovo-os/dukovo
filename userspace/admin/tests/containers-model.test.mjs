@@ -110,7 +110,8 @@ test('the rows are by name, the filter is in the address, and Compose projects c
   assert.deepEqual(names({ owner: 'mine', state: 'running' }), ['ubuntu']);
   assert.deepEqual(names({ q: 'nginx' }), ['blog-web-1']);
   assert.deepEqual(projectsOf(containerRows(OWNERS.machine, machine())).map((one) => [one.project, one.rows.length]), [['blog', 2], [null, 2]]);
-  assert.deepEqual(queryOf(new URLSearchParams('q=a&owner=machine&state=nope')), { q: 'a', owner: 'machine', state: 'any' });
+  assert.deepEqual(queryOf(new URLSearchParams('q=a&owner=machine&state=nope'), true), { q: 'a', owner: 'machine', state: 'any' });
+  assert.equal(queryOf(new URLSearchParams('owner=machine'), false).owner, 'any');
   assert.equal(listAddress({ q: ' ', owner: 'any', state: 'any' }), '/containers');
   assert.equal(listAddress({ q: 'a b', owner: 'services', state: 'running' }), '/containers?q=a+b&owner=services&state=running');
 });

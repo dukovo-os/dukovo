@@ -74,9 +74,7 @@ use radix_mm::{Flags, HEAP, Kmalloc};
 
 pub(crate) use process::VFORK;
 pub use robust::ending;
-pub use seccomp::{
-    exec_filter, exec_filter_permitted, exec_filter_waiting, forget_exec_filter, take_exec_filter,
-};
+pub use seccomp::{exec_filter, exec_filter_permitted, prepare_start};
 pub use state::{LinuxProcess, LinuxThread, starting};
 
 use super::methods::{self, Answer};
@@ -223,7 +221,7 @@ fn dispatch(me: &ThreadRef, user: &UserRef, regs: &SyscallRegs) -> Result<Done> 
         nr::NEWFSTATAT => files::stat_at(me, user, a[0], a[1], a[2], a[3])?,
         nr::STATX => files::statx(me, user, a[0], a[1], a[2], a[3], a[4])?,
         nr::STATFS => files::statfs(me, user, a[0], a[1])?,
-        nr::FSTATFS => files::fstatfs(me, user, a[0], a[1])?,
+        nr::FSTATFS => files::fstatfs(user, a[0], a[1])?,
         nr::GETDENTS64 => files::getdents64(user, a[0], a[1], a[2])?,
         nr::GETCWD => files::getcwd(user, a[0], a[1])?,
         nr::CHDIR => files::chdir(user, a[0])?,
@@ -378,7 +376,7 @@ fn dispatch(me: &ThreadRef, user: &UserRef, regs: &SyscallRegs) -> Result<Done> 
         nr::SCHED_GET_PRIORITY_MIN => system::sched_get_priority_min(a[0])?,
         nr::PRCTL => system::prctl(me, user, a)?,
         nr::CAPGET => system::capget(user, a[0], a[1])?,
-        nr::CAPSET => system::capset(user, a[0], a[1])?,
+        nr::CAPSET => system::capset(me, user, a[0], a[1])?,
         nr::SECCOMP => seccomp::seccomp(me, user, a[0], a[1], a[2])?,
         nr::SETRLIMIT => system::setrlimit(me, user, a[0], a[1])?,
         nr::TIME => system::time(me, user, a[0])?,

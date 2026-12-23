@@ -40,7 +40,7 @@ use radix_smbios::{Entry, Ids, Table, kind};
 
 use super::protocol::CutBy;
 use crate::hwinfo::Tables;
-use crate::{diskhealth, hwinfo, lsusb};
+use crate::{diskhealth, hwinfo, lsusb, raid};
 
 const USER: &str = "[user]";
 const HOST: &str = "[host]";
@@ -75,6 +75,10 @@ const DEFAULT_HOST: &str = "dukovo";
 /// Where the C library reads the names it knows without asking DNS.
 const HOSTS: &str = "/etc/hosts";
 
+/// The serial numbers of the monitors plugged in, one a line, for root
+/// alone (radix-sysfs(5)).
+const MONITORS: &str = "/kernel/class/display/serials";
+
 /// Where a program that makes a machine ID keeps it, as systemd and D-Bus
 /// do. Dukovo makes none itself.
 const MACHINE_ID: &str = "/etc/machine-id";
@@ -106,6 +110,9 @@ pub struct Lists {
     pub wifi: Vec<String>,
     /// The serial numbers of the machine and its devices.
     pub serials: Vec<String>,
+    /// Those too short to be cut out of a text, which is only held against
+    /// them as a whole.
+    pub short_serials: Vec<String>,
     /// The machine ID.
     pub machine: Option<String>,
 }
@@ -114,6 +121,12 @@ impl Lists {
     /// This machine's, and what of it could not be read.
     fn gather() -> (Lists, Vec<&'static str>) {
         let mut unread = Vec::new();
+        let hostname = sysapi::system::host_name().unwrap_or_else(|err| {
+            if err.kind() != io::ErrorKind::NotFound {
+                unread.push("the machine's name");
+            }
+            String::new()
+        });
         let mut text = |path: &str, what| match fs::read_to_string(path) {
             Ok(text) => text,
             Err(err) => {
@@ -124,14 +137,17 @@ impl Lists {
             }
         };
         let users = person_names(&text(accounts::PASSWD, "the accounts"));
-        let hosts = host_names(&crate::util::hostname(), &text(HOSTS, "the hosts file"));
+        let hosts = host_names(&hostname, &text(HOSTS, "the hosts file"));
         let machine = text(MACHINE_ID, "the machine ID");
         let machine = machine.lines().next().map(|id| id.trim().to_string());
+        let (serials, short_serials) = serial_numbers(&mut unread);
+        unread.dedup();
         let lists = Lists {
             users,
             hosts,
             wifi: wifi_names(),
-            serials: serial_numbers(&mut unread),
+            serials,
+            short_serials,
             machine: machine.filter(|id| is_secret(id)),
         };
         (lists, unread)
@@ -334,7 +350,7 @@ fn is_word(c: char) -> bool {
 
 /// Whether `text[start..end]` is not part of a longer word, at the sides
 /// where it starts or ends with a word character.
-fn whole_word(text: &str, start: usize, end: usize) -> bool {
+pub(crate) fn whole_word(text: &str, start: usize, end: usize) -> bool {
     let before = text[..start].chars().next_back();
     let after = text[end..].chars().next();
     let first = text[start..end].chars().next();
@@ -543,7 +559,10 @@ fn host_names(hostname: &str, hosts: &str) -> Vec<String> {
     }
     names.retain(|name| {
         let lower = name.to_ascii_lowercase();
-        lower != DEFAULT_HOST && !lower.contains("localhost") && !lower.starts_with("ip6-")
+        !lower.is_empty()
+            && lower != DEFAULT_HOST
+            && !lower.contains("localhost")
+            && !lower.starts_with("ip6-")
     });
     names.sort();
     names.dedup();
@@ -568,11 +587,12 @@ fn is_secret(value: &str) -> bool {
 }
 
 /// The serial numbers the machine has: the firmware's (SMBIOS), and those
-/// of its disks and USB devices. The firmware's are in its tables alone,
-/// which take the platform capability reportd's service has: the kernel
-/// gives none of them in `/kernel/class/dmi/id`. What cannot be read goes
-/// into `unread`.
-fn serial_numbers(unread: &mut Vec<&'static str>) -> Vec<String> {
+/// of its disks, USB devices and monitors; those worth cutting out of a
+/// text, and those too short for that. The firmware's are in its tables
+/// alone, which take the platform capability reportd's service has: the
+/// kernel gives none of them in `/kernel/class/dmi/id`. What cannot be
+/// read goes into `unread`.
+fn serial_numbers(unread: &mut Vec<&'static str>) -> (Vec<String>, Vec<String>) {
     let mut serials = match hwinfo::read_tables() {
         Ok(tables) => firmware_serials(&tables),
         // Firmware without the tables has no serial number to tell.
@@ -582,23 +602,70 @@ fn serial_numbers(unread: &mut Vec<&'static str>) -> Vec<String> {
             Vec::new()
         }
     };
-    match diskhealth::disks() {
-        Ok(disks) => {
-            serials.extend(disks.iter().map(|disk| diskhealth::device_text(disk, "serial")));
-        }
-        Err(_) => unread.push("the disks"),
-    }
-    match fs::read_dir(lsusb::DEVICES) {
-        Ok(devices) => serials.extend(
-            devices.flatten().filter_map(|device| read_line(&device.path().join("serial"))),
-        ),
+    serials.extend(device_serials(
+        Path::new(diskhealth::BLOCKS),
+        Path::new(raid::ROOT),
+        Path::new(lsusb::DEVICES),
+        unread,
+    ));
+    match fs::read_to_string(MONITORS) {
+        Ok(text) => serials.extend(text.lines().map(|line| line.trim().to_string())),
         Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-        Err(_) => unread.push("the USB devices"),
+        Err(_) => unread.push("the monitors' serial numbers"),
     }
-    serials.retain(|serial| is_secret(serial));
     serials.sort();
     serials.dedup();
+    let (serials, mut short): (Vec<String>, Vec<String>) =
+        serials.into_iter().partition(|serial| is_secret(serial));
+    short.retain(|serial| {
+        serial.len() < SECRET_MIN && !PLACEHOLDERS.contains(&serial.to_ascii_lowercase().as_str())
+    });
+    (serials, short)
+}
+
+/// The serial numbers of the disks in `blocks`, of those behind the RAID
+/// controllers in `controllers` and of the USB devices in `usb`. A folder
+/// or a serial number that is not there is none; one that cannot be read
+/// for another reason goes into `unread`.
+fn device_serials(
+    blocks: &Path,
+    controllers: &Path,
+    usb: &Path,
+    unread: &mut Vec<&'static str>,
+) -> Vec<String> {
+    let mut serials = Vec::new();
+    for (folder, file, what) in
+        [(blocks, "device/serial", "the disks"), (usb, "serial", "the USB devices")]
+    {
+        match serials_in(folder, file) {
+            Ok(found) => serials.extend(found),
+            Err(_) => unread.push(what),
+        }
+    }
+    match raid::serials(controllers) {
+        Ok(found) => serials.extend(found),
+        Err(_) => unread.push("the RAID controllers' disks"),
+    }
     serials
+}
+
+/// The first line of `file` of each entry of `folder` that has it.
+fn serials_in(folder: &Path, file: &str) -> io::Result<Vec<String>> {
+    let entries = match fs::read_dir(folder) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => return Err(err),
+    };
+    let mut serials = Vec::new();
+    for entry in entries {
+        match fs::read_to_string(entry?.path().join(file)) {
+            Ok(text) => serials.extend(text.lines().next().map(|line| line.trim().to_string())),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err),
+        }
+    }
+    serials.retain(|serial| !serial.is_empty());
+    Ok(serials)
 }
 
 /// Where SMBIOS keeps serial numbers and asset tags: the type of structure
@@ -615,8 +682,22 @@ const SERIALS: [(u8, &[usize]); 7] = [
     (39, &[0x08, 0x09]),
 ];
 
+/// Where SMBIOS keeps the makers' names, in the same way: the firmware's,
+/// and those of the parts [`SERIALS`] has.
+const MAKERS: [(u8, usize); 8] = [
+    (kind::BIOS, 0x04),
+    (kind::SYSTEM, 0x04),
+    (kind::BOARD, 0x04),
+    (kind::CHASSIS, 0x04),
+    (kind::PROCESSOR, 0x07),
+    (kind::MEMORY_DEVICE, 0x17),
+    (22, 0x05),
+    (39, 0x07),
+];
+
 /// The serial numbers, the asset tags and the machine's UUID in the
-/// firmware's tables.
+/// firmware's tables. One that is a maker's name, as a chassis's asset tag
+/// may be, is none: it would take the maker out of every text.
 fn firmware_serials(tables: &Tables) -> Vec<String> {
     let Some(entry) = Entry::parse(&tables.entry) else { return Vec::new() };
     let table = Table::new(&tables.structures, entry.count);
@@ -628,13 +709,14 @@ fn firmware_serials(tables: &Tables) -> Vec<String> {
             serials.extend(texts.map(|text| text.to_string().trim().to_string()));
         }
     }
+    for (kind, offset) in MAKERS {
+        for structure in table.of(kind) {
+            let Some(maker) = structure.string(offset) else { continue };
+            let maker = maker.to_string();
+            serials.retain(|serial| !serial.eq_ignore_ascii_case(maker.trim()));
+        }
+    }
     serials
-}
-
-/// The first line of a file, trimmed, if it has one.
-fn read_line(path: &Path) -> Option<String> {
-    let text = fs::read_to_string(path).ok()?;
-    Some(text.lines().next()?.trim().to_string()).filter(|line| !line.is_empty())
 }
 
 #[cfg(test)]
@@ -875,6 +957,15 @@ mod tests {
             ]
         );
         assert!(firmware_serials(&Tables { entry: vec![], structures: vec![] }).is_empty());
+        // A tag that is the maker's name, as an Amazon EC2 machine's
+        // chassis has, is no serial number.
+        let structures = [
+            part(1, 0x1b, &[(0x04, "Amazon EC2"), (0x07, "ec2a1b2c3d")]),
+            part(3, 0x15, &[(0x04, "Amazon EC2"), (0x08, "Amazon EC2")]),
+            structure(127, &[], &[]),
+        ];
+        let found = firmware_serials(&Tables { entry: entry(), structures: structures.concat() });
+        assert_eq!(found, ["ec2a1b2c3d"]);
     }
 
     #[test]
@@ -895,6 +986,62 @@ mod tests {
         }
         for value in ["S3Z2NB0K123456", "4c4c4544-0042-4410-8052-b7c04f525632", "ABCDE"] {
             assert!(is_secret(value), "{value:?}");
+        }
+    }
+
+    /// A folder for a test, which goes with it.
+    struct Folder(std::path::PathBuf);
+
+    impl Folder {
+        fn new(test: &str) -> Folder {
+            let dir = std::env::temp_dir().join(format!("redact-{test}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).unwrap();
+            Folder(dir)
+        }
+
+        fn put(&self, path: &str, text: &str) {
+            let file = self.0.join(path);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, text).unwrap();
+        }
+
+        /// The serial numbers of its disks, RAID controllers and USB
+        /// devices, and what of them could not be read.
+        fn serials(&self) -> (Vec<String>, Vec<&'static str>) {
+            let mut unread = Vec::new();
+            let [blocks, raid, usb] = ["block", "raid", "usb"].map(|name| self.0.join(name));
+            (device_serials(&blocks, &raid, &usb, &mut unread), unread)
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn a_serial_number_that_cannot_be_read_is_not_passed_over() {
+        let machine = Folder::new("unread");
+        // No folder, and a part without a serial number, are none.
+        assert_eq!(machine.serials(), (vec![], vec![]));
+        machine.put("block/sda/device/serial", "S4EVNX0N\n");
+        machine.put("block/sda1/size", "1\n");
+        machine.put("usb/1-3/serial", "0E5F4A21\n");
+        machine.put("raid/0/disks", "id=4\tserial=ZC1A2B3C\n");
+        let found = ["S4EVNX0N", "0E5F4A21", "ZC1A2B3C"].map(String::from).to_vec();
+        assert_eq!(machine.serials(), (found, vec![]));
+        // A folder where a file is cannot be read as one.
+        for (path, what) in [
+            ("usb/1-4/serial", "the USB devices"),
+            ("block/sdb/device/serial", "the disks"),
+            ("raid/1/disks", "the RAID controllers' disks"),
+        ] {
+            let path = machine.0.join(path);
+            fs::create_dir_all(&path).unwrap();
+            assert_eq!(machine.serials().1, [what]);
+            fs::remove_dir(path).unwrap();
         }
     }
 

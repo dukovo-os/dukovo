@@ -25,6 +25,7 @@ use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use socket2::{Domain, Socket, Type};
 use sysapi::process;
@@ -39,6 +40,9 @@ use crate::hull::unix;
 const CTL_MODE: u32 = 0o666;
 /// How many clients may wait to be accepted.
 const BACKLOG: i32 = 10;
+/// How long the listener is left alone after an accept failed: the client
+/// that waits keeps it ready, and at the descriptor limit every try fails.
+const ACCEPT_REST: Duration = Duration::from_secs(1);
 
 /// What a read from a client gave.
 #[derive(Debug, PartialEq, Eq)]
@@ -68,6 +72,8 @@ pub struct AttachServer {
     clients: Vec<Client>,
     /// Whether a client ever came.
     attended: bool,
+    /// When an accept that failed is tried again.
+    resting_until: Option<Instant>,
     socket_path: PathBuf,
     symlink: Option<PathBuf>,
 }
@@ -131,6 +137,7 @@ impl AttachServer {
             listener,
             clients: Vec::new(),
             attended: false,
+            resting_until: None,
             socket_path,
             symlink,
         }))
@@ -162,7 +169,19 @@ impl AttachServer {
         self.attended && self.clients.is_empty()
     }
 
+    /// How long the listener is still to be left alone, after an accept
+    /// that failed.
+    pub fn rest(&self) -> Option<Duration> {
+        let left = self.resting_until?.saturating_duration_since(Instant::now());
+        (!left.is_zero()).then_some(left)
+    }
+
     /// Takes every client that waits to be accepted.
+    ///
+    /// # Errors
+    ///
+    /// What accepting fails with, after which the listener rests
+    /// ([`Self::rest`]).
     pub fn accept_waiting(&mut self) -> io::Result<()> {
         loop {
             match self.listener.accept() {
@@ -173,7 +192,10 @@ impl AttachServer {
                 }
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(()),
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                Err(error) => return Err(error),
+                Err(error) => {
+                    self.resting_until = Some(Instant::now() + ACCEPT_REST);
+                    return Err(error);
+                }
             }
         }
     }
@@ -251,8 +273,6 @@ fn open_ctl(path: &Path) -> io::Result<(File, File)> {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use socket2::SockAddr;
 
     use super::super::args::{Invocation, parse};

@@ -343,10 +343,11 @@ impl Warnings {
         }
     }
 
-    /// Keeps the number of the last hardware error alerted in the state
-    /// folder `dir`, so that a restart does not alert for it again.
-    pub fn keep_ras_in(&mut self, dir: &Path) {
-        self.ras.keep_in(dir);
+    /// Where the hardware errors' alerts find the history and the ledger,
+    /// the state folder `state`, and the mark of this start, the live
+    /// folder `live`.
+    pub fn keep_ras_in(&mut self, state: &Path, live: &Path) {
+        self.ras.keep_in(state, live);
     }
 
     /// Takes new thresholds, as after a reload. The certificates are read

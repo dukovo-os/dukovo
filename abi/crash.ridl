@@ -32,7 +32,7 @@ module crash;
 /// Header's `magic`: "RADIXCRS" in its bytes' order.
 const MAGIC: u64 = 0x5352435849444152;
 /// Header's `version`.
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 /// How many records wait at most.
 const RECORDS_KEPT: u32 = 8;
 /// The most mappings a record holds.
@@ -42,11 +42,12 @@ const STACK_MAX: u32 = 65536;
 /// The longest a path is in a Mapping or the Header: longer ones keep
 /// their start, with PATH_CUT set.
 const PATH_MAX: u32 = 104;
-/// The longest a resource domain's name is in the Header, as
-/// resource_domain's NAME_MAX, and the bytes it is kept in.
-const DOMAIN_MAX: u32 = 23;
+/// The longest a resource domain's path is in the Header, and the bytes
+/// it is kept in: `services/` and a name of resource_domain's NAME_MAX.
+/// Longer ones, of domains deeper down, keep their start.
+const DOMAIN_MAX: u32 = 32;
 /// The longest a record is.
-const RECORD_MAX: u32 = 74544;
+const RECORD_MAX: u32 = 74552;
 
 /// A Mapping's or the Header's `path_flags`: the path's end was cut off.
 const PATH_CUT: u32 = 1;
@@ -105,15 +106,18 @@ struct Header {
     path_flags: u32;
     /// The program's path's length.
     path_len: u32;
-    /// The length of the name of its resource domain.
+    /// The length of its resource domain's path.
     domain_len: u32;
     /// The path of the file it ran, as `exec` was given it: the script's
     /// interpreter for a script. PATH_MAX bytes, `path_len` of them the
     /// path's, laid in words.
     path: [u64; 13];
-    /// The name of the resource domain it ran in, a service's name for a
-    /// service's process: `domain_len` bytes of 24, laid in words.
-    domain: [u64; 3];
+    /// The path below the root of the resource domain it ran in, as
+    /// `/processes/N/status` gives it: `services/NAME` for a service's
+    /// process. `domain_len` bytes of DOMAIN_MAX, laid in words. (The
+    /// domain's name alone in version 1, which a person's domain could
+    /// share with a service's.)
+    domain: [u64; 4];
 }
 
 /// A part of a file the process had mapped to run.

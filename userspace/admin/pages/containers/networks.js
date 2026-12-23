@@ -121,7 +121,7 @@ export async function show(view) {
     draw(owner, [networks, containers]) {
       if (networks.length === 0) return h('p', { class: 'muted' }, 'There is no network yet.');
       const countOn = (name) => containers.filter((one) => one.networks.includes(name)).length;
-      return table(['Name', 'Kind', 'Subnet', 'Internal', 'Containers'], networks.map((network, at) => {
+      return table(['Name', 'Kind', 'Subnet', 'Internal', 'Containers'], networks.map((network) => {
         const used = containers ? countOn(network.name) : null;
         return h('tr', {},
           h('td', { 'data-label': 'Name' }, h('b', {}, network.name)),
@@ -129,7 +129,7 @@ export async function show(view) {
           h('td', { 'data-label': 'Subnet', class: 'mono' }, subnetWords(network)),
           h('td', { 'data-label': 'Internal' }, network.internal ? 'Yes' : 'No'),
           h('td', { 'data-label': 'Containers', class: 'num' }, used === null ? 'Not known' : String(used)),
-          h('td', { class: 'end' }, network.name !== DEFAULT_NETWORK && removeButton(`ct-net-${at}`, network.name, () => remove(owner, network, used))));
+          h('td', { class: 'end' }, network.name !== DEFAULT_NETWORK && removeButton(`ct-net-remove-${network.name}`, network.name, () => remove(owner, network, used))));
       }));
     },
   });

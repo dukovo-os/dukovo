@@ -15,6 +15,7 @@ use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use spark_api::power::{Last, Request, SOCKET, Sleep, Status, WHO_MOST, WHY_MOST, woken};
 use supplies::words;
@@ -27,13 +28,19 @@ use crate::util::{self, Fail, fail, fail_with, usage};
 
 const HELP: &str = "\
 power [status] [--json]          who keeps the machine awake, and its last sleep
-power sleep [--for TIME]         put the machine to sleep, for TIME at the most
+power sleep [--once] [--for TIME]
+                                 put the machine to sleep, for TIME at the most
 power awake [--why WHY] COMMAND  keep it from going to sleep by itself while
                                  COMMAND runs
 power usage [--for TIME] [--all] [--json]
                                  what uses power, counted for TIME (10s)
 
 TIME is a number of seconds, or numbers with units: 90s, 15m, 8h, 1h30m, 2d";
+
+/// How long after the machine woke `--once` leaves it awake. A browser that
+/// lost the connection to a machine that sleeps asks again as soon as it
+/// answers; nobody has read that it is awake and wants it asleep so soon.
+const ONCE_SECONDS: u64 = 10;
 
 /// power(8).
 pub fn main(args: &mut Args) -> Result<i32, Fail> {
@@ -110,13 +117,22 @@ fn rest(last: &Last) -> Option<u64> {
     (last.seconds >= 60).then(|| last.at_rest.min(last.seconds) * 100 / last.seconds)
 }
 
-/// `power sleep [--for TIME]`.
+/// `power sleep [--once] [--for TIME]`.
 fn sleep(args: &mut Args) -> Result<i32, Fail> {
-    let mut asked = Sleep::default();
+    let (mut asked, mut once) = (Sleep::default(), false);
     while let Some(arg) = args.next()? {
         match arg {
             Arg::Long(name) if name == "for" => asked.for_seconds = Some(for_seconds(args)?),
+            Arg::Long(name) if name == "once" => once = true,
             other => return Err(args.unknown(&other)),
+        }
+    }
+    if once {
+        let status = Status::read(&ask(&Request::Status)?.0).map_err(fail)?;
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+        if just_awake(status.last.as_ref(), now) {
+            println!("The machine has just slept, and stays awake.");
+            return Ok(0);
         }
     }
     let (answer, _) = ask(&Request::Sleep(asked))?;
@@ -126,6 +142,12 @@ fn sleep(args: &mut Args) -> Result<i32, Fail> {
     })?;
     println!("Woken by {} after {}.", reason.words(), time(seconds));
     Ok(0)
+}
+
+/// Whether a sleep that ended as `last` says is what a request that comes
+/// at `now`, in seconds since 1970, asked for already.
+fn just_awake(last: Option<&Last>, now: u64) -> bool {
+    last.is_some_and(|last| now.abs_diff(last.woke_at) < ONCE_SECONDS)
 }
 
 /// The value of `--for`.
@@ -248,6 +270,17 @@ mod tests {
     use spark_api::power::{Hold, Woken};
 
     use super::*;
+
+    #[test]
+    fn a_sleep_asked_for_twice_is_one() {
+        let slept = |woke_at| Last { woke_at, woken_by: Woken::Timer, seconds: 60, at_rest: 59 };
+        assert!(!just_awake(None, 1_000));
+        assert!(just_awake(Some(&slept(1_000)), 1_000));
+        assert!(just_awake(Some(&slept(1_000)), 1_009));
+        assert!(!just_awake(Some(&slept(1_000)), 1_010));
+        // The clock may be set back a little when the machine wakes.
+        assert!(just_awake(Some(&slept(1_000)), 998));
+    }
 
     #[test]
     fn a_time_is_seconds_or_numbers_with_units() {

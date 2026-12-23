@@ -69,8 +69,10 @@ test('a locked administrator sees one line for the machine\'s, which is not read
   assert.equal(world.follow('machine'), undefined);
 });
 
-test('a person who is no administrator sees no group of the machine\'s', async (context) => {
-  const world = await openContainers(context, { session: { admin: false }, unlocked: false });
+test('a person who is no administrator sees no group of the machine\'s and is not offered it', async (context) => {
+  // An administrator's address, opened by someone who is none, shows what they can see.
+  const world = await openContainers(context, { query: 'owner=machine', session: { admin: false }, unlocked: false });
+  assert.deepEqual(world.view.main.querySelector('#ct-owner').querySelectorAll('option').map((one) => one.textContent), ['Any owner', 'Yours', 'Services']);
   assert.deepEqual(groups(world.view.main), ['Yours · 3 containers', 'Services · 1 container service']);
   assert.equal(world.calls.includes('/api/1/containers/machine'), false);
 });
@@ -238,13 +240,43 @@ test('an account that may not run Podman is told the command for the machine\'s 
   assert.equal(view.main.querySelector('pre').textContent, 'bundle grant io.podman.podman runs-with-your-access');
 });
 
-test('another failure is the page\'s problem, and what was drawn stays', async (context) => {
+test('another failure is said in its owner\'s group, and what was drawn of it stays', async (context) => {
   let broken = false;
   const world = await openContainers(context, {
     world: { reads: { '/api/1/containers/mine': () => (broken ? refusal('ADM-123', 'The command failed') : machine().slice(0, 1).map(() => listed('web'))) } },
   });
   broken = true;
   await world.emit('online');
-  assert.equal(world.problems.length, 1);
+  assert.equal(world.problems.length, 0);
+  assert.match(world.view.main.textContent, /Yours · could not be read/);
+  assert.match(world.view.main.textContent, /The command failed\./);
   assert.ok(linkOf(world.view.main, 'web'));
+});
+
+test('a machine\'s list that cannot be read leaves the person\'s own containers on the page', async (context) => {
+  const world = await openContainers(context, { world: { reads: { '/api/1/containers/machine': refusal('CTR-114', 'The store is broken') } } });
+  assert.equal(world.problems.length, 0);
+  assert.match(world.view.main.textContent, /The machine's · could not be read/);
+  assert.match(world.view.main.textContent, /The store is broken\./);
+  assert.equal(groups(world.view.main)[0], 'Yours · 3 containers');
+});
+
+test('the note that the numbers stopped is the same node however often the page draws', async (context) => {
+  const world = await openContainers(context);
+  await world.follow('mine').end('replaced');
+  const note = () => world.view.main.querySelectorAll('p').find((one) => one.textContent.includes('no longer read'));
+  const first = note();
+  await world.follow('machine').send('stats', { at: 't', rows: [] });
+  assert.ok(note() === first);
+});
+
+test('the Unlock button of the machine\'s line keeps the focus when the list is read again', async (context) => {
+  let rows = machine();
+  const world = await openContainers(context, { unlocked: false, world: { reads: { '/api/1/containers/mine': () => rows } } });
+  const before = buttonOf(world.view.main, 'Unlock');
+  before.focus();
+  rows = rows.slice(1);
+  await world.emit('change');
+  assert.ok(buttonOf(world.view.main, 'Unlock') !== before, 'the table was drawn again');
+  assert.ok(world.document.activeElement === buttonOf(world.view.main, 'Unlock'));
 });

@@ -494,3 +494,16 @@ fn words_of_the_form_stand_for_what_the_firmware_and_the_host_say() {
     assert_eq!(driver("radix-nvme").as_deref(), Some("radix-nvme"));
     assert_eq!(driver("Radix NVMe"), None);
 }
+
+/// The driver link of a function the kernel stopped stays.
+#[test]
+fn a_function_the_kernel_marked_failed_is_failed() {
+    let files = Files::new("stopped");
+    files.pci("0000:01:00.0", (0x8086, 0x1521), 0x02_0000, (0x8086, 0x0001));
+    files.link("pci/devices/0000:01:00.0", "radix-igb");
+    files.put("/kernel/bus/pci/devices/0000:01:00.0/error_state", "failed\n");
+    let found = files.found();
+    let text = text_of(&found);
+    assert!(text.contains(r#""driver": "radix-igb", "state": "failed""#), "{text}");
+    assert!(found.parts[0].error.as_deref().is_some_and(|why| why.contains("PCIe")));
+}

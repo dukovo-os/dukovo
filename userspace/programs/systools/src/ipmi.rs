@@ -59,7 +59,9 @@ pub(crate) use dcmi::{
 pub(crate) use device::{DeviceId, Reset, cold_reset, device_id, system_guid};
 pub(crate) use events::Severity;
 pub(crate) use fru::{Fru, read_fru};
-pub(crate) use lan::{Lan, find_lan_channel, read_lan, restore_lan, set_dhcp, set_static};
+pub(crate) use lan::{
+    Lan, end_lan_change, find_lan_channel, read_lan, restore_lan, set_dhcp, set_static,
+};
 #[cfg(test)]
 pub(crate) use measure::Status;
 pub(crate) use measure::{Kind, Measured, measure, measured_by};

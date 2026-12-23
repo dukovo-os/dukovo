@@ -120,10 +120,22 @@ Each controller has a thread, *megaraid*_n_, which reads the controller's
 log of its last 256 events, and then waits for each next one: a volume or
 disk that changes state, a rebuild that moves, a battery that charges.
 When the events stop for half a second, and every 30 seconds while a task
-(a rebuild, a check) runs, it asks the controller again what it has. An
-event of class warning or worse is written to the kernel log. If the
+(a rebuild, a check) runs, it asks the controller again what it has. If the
+controller does not say which volumes and disks there are, as while it
+waits on a dying disk, the thread asks again after 5 seconds, then less and
+less often. An event of class warning or worse is written to the kernel
+log, at most ten every 5 seconds; _events_ has them all. If the
 controller refuses to tell of its events, that is logged once and the
 thread asks what the controller has every few minutes instead.
+
+# FIRMWARE FAULTS
+
+A controller whose firmware has faulted answers nothing more. The kernel
+finds that within 5 seconds, writes the fault's code to the kernel log and
+gives the controller up: its access to memory is turned off, and every
+request to its volumes and disks fails, those under way and all new ones,
+until the machine starts again. _/kernel/raid/_*n*_/controller_ then says
+*state fault*. The machine still shuts down in order.
 
 # SHUTDOWN
 
@@ -139,8 +151,9 @@ The kernel does not yet:
 	- use the controller's RAID map to send requests straight to the disks;
 	  they go through the firmware's logical disk path
 	- use more than one reply queue, as against one for each CPU
-	- reset a controller whose firmware has faulted; the controller stays
-	  lost until the next boot
+	- reset a controller whose firmware has faulted, or that answers no more
+	  without a fault; the first stays lost until the next boot, the second
+	  keeps its requests waiting
 	- reach the NVMe disks behind a tri-mode card
 	- send read and write frames for volumes on the older *mfi* parts, beyond
 	  what QEMU's models test

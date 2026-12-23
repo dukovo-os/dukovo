@@ -80,8 +80,10 @@ that is not listed is a bug.
 	root alone reads: for each profile an administrator sent, its text,
 	the ID the server gave it, the day it counts from and the key that
 	deletes it, until *hardware share delete* (*hardware*(8)) deletes it;
-	and those that wait for the network, for 30 days at most. A file
-	with nothing in it says that a profile was sent once, and stays.
+	and those that wait for the network, for 30 days at most. One that
+	the server may have all the same, as the answer to a try was lost,
+	is kept past that, with its text and key, until it is deleted. A
+	file with nothing in it says that a profile was sent once, and stays.
 
 *Notifications*
 	In *notifyd*(8)'s memory only, the last 64, until it stops. Your
@@ -309,8 +311,12 @@ Planned, each to be described here in full before it ships:
 	machine's ID, where a device is plugged in, how many there are of
 	devices that are the same in all of the above, the time zone, the
 	language, what is installed, a line of the log or anything typed. A
-	text that has one of the names, a word of an account's full name or a
-	serial number in it is left out, and the preview says which. USB
+	text that has one of the names, or a word of an account's full name,
+	as a word in it, or a serial number, is left out, and the preview
+	says which. This has limits: a name written together with other
+	letters, as in a script without spaces, is not found, and a serial
+	number of fewer than 5 characters leaves out only a text that is it
+	and nothing else. Read the preview. USB
 	devices that declare the class for personal health are always left
 	out. Many devices for health or for a disability declare another
 	class, so the person may leave out any other part.
@@ -320,9 +326,13 @@ Planned, each to be described here in full before it ships:
 	each, which only deletes that one. The server refuses anything else
 	in a profile, and keeps the day it came, not the time, and no
 	address, for 365 days or until it is deleted, with the
-	copies described above. _https://dukovo.org/hardware/_ shows totals of single
-	facts that at least 5 profiles share, in multiples of 5, and never a
-	profile. The project gives single profiles to nobody and does not
+	copies described above. One that waited for the network is sent
+	later by a random time of its own, apart from problem reports and
+	other profiles. _https://dukovo.org/hardware/_ shows totals that at
+	least 5 profiles share, in multiples of 5, and never a profile. Each
+	row counts one thing: a device (with whether it works, and under
+	which release), a machine's model (with its kind) or a processor,
+	and none joins one part of a machine with another. The project gives single profiles to nobody and does not
 	try to find out whose one is, nor tie one to a problem report.
 	*profiles = false* in *report.toml*(5) takes the offer away and
 	refuses to draft or send one.

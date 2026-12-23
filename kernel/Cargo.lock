@@ -773,6 +773,7 @@ dependencies = [
  "managed",
  "radix-abi",
  "radix-bpf",
+ "radix-mm",
  "radix-packet",
  "radix-random",
  "radix-sync",

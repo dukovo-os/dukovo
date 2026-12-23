@@ -887,7 +887,9 @@ impl EventQueue {
     /// Takes watches off the ring, as many as are on it, and writes the
     /// events of those ready, at most `capacity`, through `sink`; returns
     /// how many it wrote. A watch it puts back on the ring waits for the
-    /// next call.
+    /// next call, as does one whose event cannot be written: that fails
+    /// the call only if none was written before it, as on Linux, so that
+    /// no event is lost.
     fn look(&self, sink: &mut impl Sink, capacity: u32) -> Result<u32> {
         if !self.has_queued() {
             // Nothing to look at, and no lock taken: a watch put on the
@@ -909,6 +911,12 @@ impl EventQueue {
                 continue;
             }
             let Some((event, then)) = registry.look_at(&watch) else { continue };
+            if let Err(status) = sink(found, &event) {
+                watch.held.lock().state.take_back(watch.filter, &event);
+                changed(&watch);
+                return if found > 0 { Ok(found) } else { Err(status) };
+            }
+            found += 1;
             match then {
                 Then::LookAgain => {
                     changed(&watch);
@@ -919,8 +927,6 @@ impl EventQueue {
                     registry.delete(&watch);
                 }
             }
-            sink(found, &event)?;
-            found += 1;
         }
         Ok(found)
     }

@@ -23,12 +23,13 @@
 //!    set (`set_routes`). A network whose addresses come from DHCP joins
 //!    with none: the container's keeper asks the LAN's server (hull(1)).
 //! 4. Each published port is published (`publish`) when the space takes
-//!    its first place on a network inside the machine, unless every
-//!    network is on the LAN: netavark publishes through a bridge network
-//!    alone, and says nothing of the ports otherwise. The ports are the
-//!    space's, not a place's, so a network connected beside such a place
-//!    finds them published, and a teardown takes them back with the last
-//!    such place.
+//!    its first place on a network inside the machine that is not internal.
+//!    As with netavark, a container with no such place runs without its
+//!    ports: the LAN reaches it at its own address, and an internal network
+//!    has no way in, which is noted on the standard error. The ports are
+//!    the space's, not a place's, so a network connected beside such a
+//!    place finds them published, and a teardown takes them back with the
+//!    last such place.
 //! 5. For each network with DNS: the container's line goes in the name
 //!    server's file, and the name server is signalled or started.
 //!
@@ -49,29 +50,20 @@ use crate::hull::network::{prefix_v4, prefix_v6};
 use crate::hull::places::{Lan, Link, PlaceSpec, Route, SegmentSpec};
 use crate::hull::plan::{Protocol, Publish, check_segment};
 use crate::hull_dns::answer::SEARCH_DOMAIN;
-use crate::hull_dns::files::{Entry, check_network_name, is_safe};
+use crate::hull_dns::files::{self, Entry, check_network_name, is_safe};
 
 /// How many ports a network space publishes (ADR 0638).
 const PORTS_MAX: usize = 64;
 
 /// The name server's files and process.
 pub trait Names {
-    /// Puts `entry` on `network`, which is served on `segment` with the
-    /// prefixes `subnets`, at `gateways`, and asks `servers` about other
-    /// names, if it has no file.
+    /// Puts `entry` on the network `network` names, which gets a file as
+    /// `network` says if it has none.
     ///
     /// # Errors
     ///
     /// Why the file could not be written.
-    fn add(
-        &mut self,
-        network: &str,
-        segment: &str,
-        subnets: &[String],
-        gateways: &[IpAddr],
-        servers: &[IpAddr],
-        entry: Entry,
-    ) -> Result<(), String>;
+    fn add(&mut self, network: &files::Network, entry: Entry) -> Result<(), String>;
 
     /// Takes the container `id` off `network`.
     ///
@@ -478,17 +470,17 @@ pub fn mac_address(address: Ipv4Addr) -> String {
     mac_text(mac_of(address))
 }
 
-/// The ports of the container as one publication each. `host_ip` empty or
-/// unspecified is all of the machine's addresses. A space publishes
+/// The ports of the container as one publication each. `host_ip` empty is
+/// all of the machine's addresses, `0.0.0.0` or `::` alone all those of one
+/// family, and both of them all of both. A space publishes
 /// [`PORTS_MAX`] ports, so the count is made before a range is spread.
-fn publications(mappings: &[PortMapping]) -> Result<Vec<Publish>, String> {
+pub(super) fn publications(mappings: &[PortMapping]) -> Result<Vec<Publish>, String> {
     let mut ports = Vec::new();
     let mut count = 0usize;
     for mapping in mappings {
         let address = match mapping.host_ip.as_str() {
             "" => None,
             text => match text.parse::<IpAddr>() {
-                Ok(address) if address.is_unspecified() => None,
                 Ok(address) => Some(address),
                 Err(_) => return Err(format!("the port's host address '{text}' is no address")),
             },
@@ -533,11 +525,30 @@ fn publications(mappings: &[PortMapping]) -> Result<Vec<Publish>, String> {
                 // Both sums were kept under 65536 above.
                 let host = mapping.host_port + u16::try_from(offset).unwrap_or(0);
                 let container = mapping.container_port + u16::try_from(offset).unwrap_or(0);
-                ports.push(Publish { host, container, protocol, address });
+                add_publication(&mut ports, Publish { host, container, protocol, address });
             }
         }
     }
     Ok(ports)
+}
+
+/// Adds `port`, as one publication on every address with the same port on
+/// every address of the other family.
+fn add_publication(ports: &mut Vec<Publish>, port: Publish) {
+    let other = port.address.filter(IpAddr::is_unspecified).map(|address| match address {
+        IpAddr::V4(_) => IpAddr::V6(Ipv6Addr::UNSPECIFIED),
+        IpAddr::V6(_) => IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+    });
+    let twin = ports.iter_mut().find(|held| {
+        other.is_some()
+            && held.address == other
+            && (held.protocol, held.host, held.container)
+                == (port.protocol, port.host, port.container)
+    });
+    match twin {
+        Some(held) => held.address = None,
+        None => ports.push(port),
+    }
 }
 
 /// What the options ask, read once for `setup` and `teardown`.
@@ -565,6 +576,22 @@ fn parse(options: &Options) -> Result<Request, String> {
             "the interface name {} is asked for by the networks {} and {}",
             pair[0].interface, pair[0].network, pair[1].network
         ));
+    }
+    // The name server asks from the machine's network, where an address of
+    // one of the container's own networks inside the machine is not theirs.
+    // The LAN's addresses are the machine's to reach.
+    for asking in networks.iter().filter(|network| network.dns) {
+        for server in asking.network_servers.iter().chain(&options.dns_servers) {
+            if let Some(holder) = networks.iter().find(|network| {
+                !network.lan && network.subnets.iter().any(|subnet| subnet.contains(*server))
+            }) {
+                refusals.refuse(format!(
+                    "DNS server {server} is on network {} of the container itself, which the \
+                     name server of network {} cannot reach",
+                    holder.network, asking.network
+                ));
+            }
+        }
     }
     let mut ports = publications(&options.port_mappings).unwrap_or_else(|why| {
         refusals.refuse(why);
@@ -636,9 +663,22 @@ fn place(
             ));
         }
     }
-    // The space publishes its ports while it has a place on a network
-    // inside the machine (step 4); with one already, they are published.
-    let ports = if links.iter().any(|link| !link.lan) { &[][..] } else { &request.ports[..] };
+    // The space publishes its ports while it has a place that takes them
+    // (step 4); with one already, they are published.
+    let ports = if links.iter().any(Link::takes_ports) {
+        &[][..]
+    } else if request.networks.iter().any(|network| !network.lan && !network.segment.internal) {
+        &request.ports[..]
+    } else {
+        if !request.ports.is_empty() {
+            eprintln!(
+                "hull-network: the ports of container {} are not published: every network it has \
+                 inside the machine is internal, with no way in",
+                request.container
+            );
+        }
+        &[][..]
+    };
     let mut joined: Vec<u32> = Vec::new();
     for network in &request.networks {
         match join(sys, space, network) {
@@ -842,16 +882,16 @@ fn serve_names(
         names: network.names.clone(),
         servers: request.container_servers.clone(),
     };
-    names
-        .add(
-            &network.network,
-            &network.segment.name,
-            &network.subnet_texts(),
-            &network.gateways(),
-            &network.network_servers,
-            entry,
-        )
-        .map_err(|why| format!("error while applying dns entries: {why}"))?;
+    let made = files::Network {
+        name: network.network.clone(),
+        segment: network.segment.name.clone(),
+        subnets: network.subnet_texts(),
+        gateways: network.gateways(),
+        servers: network.network_servers.clone(),
+        internal: network.segment.internal,
+        entries: Vec::new(),
+    };
+    names.add(&made, entry).map_err(|why| format!("error while applying dns entries: {why}"))?;
     if let Err(why) = names.refresh(&network.network, true) {
         note("its name", names.remove(&network.network, &request.container));
         return Err(format!("error while applying dns entries: {why}"));
@@ -874,7 +914,7 @@ fn is_planned(link: &Link, network: &Planned) -> bool {
 }
 
 /// `teardown`: takes the container off its networks, and its published
-/// ports with its last place on a network inside the machine. A network
+/// ports with its last place that takes them (step 4). A network
 /// space that is gone (the container ended, or its number is another
 /// process's with no network space of its own) is not a failure: only its
 /// names are taken off. A space whose places are not the ones the options
@@ -906,16 +946,15 @@ pub fn teardown(
                         .iter()
                         .filter(|link| request.networks.iter().any(|net| is_planned(link, net)))
                         .collect();
-                    // The ports go with the space's last place on a network
-                    // inside the machine (step 4). A space with none of the
-                    // places has nothing to leave: setup failed before them,
-                    // or it was torn down already.
-                    let inside = |link: &&Link| !link.lan;
-                    let stays_inside = links
+                    // The ports go with the space's last place that takes
+                    // them (step 4). A space with none of the places has
+                    // nothing to leave: setup failed before them, or it was
+                    // torn down already.
+                    let stay = links
                         .iter()
                         .filter(|link| !ours.iter().any(|our| our.index == link.index))
-                        .any(|link| inside(&link));
-                    if ours.iter().any(inside) && !stays_inside {
+                        .any(Link::takes_ports);
+                    if ours.iter().any(|link| link.takes_ports()) && !stay {
                         keep(unpublish_ports(sys, space, &request.ports));
                     }
                     for link in ours {

@@ -192,7 +192,7 @@ the exact chips.
 | More than 256 CPU threads and more than 8 NUMA nodes | Planned, 1.0 | |
 | Each processor's use, power, temperature, memory and errors; the power on Intel processors from Sandy Bridge and AMD processors from Zen | Works | hardware(8), radix-sysfs(5) |
 | Where a card sits: its slot, its NUMA node, and its PCIe link's width and speed beside the most it can do, with a warning for a link that got less | Works | hardware(8), radix-sysfs(5) |
-| A map of the memory slots with each module and its errors by day, and advice when channels are empty or uneven; laid out by processor and channel where Dukovo knows the machine's layout, as the firmware names the slots on every other machine | Works | hardware(8) |
+| A map of the memory slots with each module and its errors by day, and advice: about a processor with no memory and, on a board Dukovo knows (today the Dell PowerEdge R740), about empty or uneven channels; laid out by processor and channel on such a board, as the firmware names the slots on every other machine | Works | hardware(8) |
 | Serial-over-LAN on a BMC (iDRAC, iLO and any BMC that offers a serial port as COM2) | Works | uart(4) |
 | IPMI: BMC sensors, event log, watchdog and the identify light | Works | radix-ipmi(4) |
 | Hardware errors the firmware reports (APEI): memory, PCIe and processor errors, a failing memory module named by its slot, the errors that ended the last boot, and a bad page taken out of use | Works | `/kernel/ras`, radix-sysfs(5) |
@@ -246,10 +246,11 @@ up to 16 screens already; see [Screens](screens.md).
 
 **My disks are in "RAID On" or Intel RST mode.** Intel VMD, the mode
 recent laptops ship in, works as it is. On older machines, set SATA
-Operation to AHCI in the firmware setup, as for the Dell below. Hardware
-RAID cards come before 1.0; until then, use disks on NVMe slots or on
-the board's own SATA controller in AHCI mode, and Btrfs RAID across plain
-disks covers most uses.
+Operation to AHCI in the firmware setup, as for the Dell below. Broadcom
+MegaRAID cards, such as Dell's PERC 9 to 11, work as they are. Other
+hardware RAID cards come before 1.0; until then, use disks on NVMe slots or
+on the board's own SATA controller in AHCI mode, and Btrfs RAID across
+plain disks covers most uses.
 
 **Do I need to turn off Secure Boot?** To start the install stick, yes,
 unless the firmware is in setup mode, which checks nothing: Dukovo's boot
@@ -477,10 +478,9 @@ USB when the machine is set up.
 | Firmware | Insyde UEFI, UEFI boot only | Turn Secure Boot off; boot the USB stick from the F12 menu |
 | Serial port | None | Screen, crash log, and later netlog and the xHCI debug console |
 
-This machine serves other work until Dukovo runs containers (Phase 18),
-so Phase 10's checks run on the Dell. From then, the
-[disk check](#disk-check) runs on this machine too, on the one NVMe drive
-agreed for testing; the other drive is written only by agreement.
+This machine also serves other work, so Phase 10's checks run on the Dell.
+The [disk check](#disk-check) runs on this machine too, on the one NVMe
+drive agreed for testing; the other drive is written only by agreement.
 
 ## Serial ports
 

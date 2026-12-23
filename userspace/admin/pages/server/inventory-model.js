@@ -16,11 +16,11 @@ export const FIRMWARE_SHOWN = 10;
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
-/** "12 Jun 2023" for "2023-06-12"; any other text as it is. */
+/** "Jun 12, 2023" for "2023-06-12"; any other text as it is. */
 export function dateWords(text) {
   const found = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(text));
   if (!found || Number(found[2]) < 1 || Number(found[2]) > 12) return String(text);
-  return `${Number(found[3])} ${MONTHS[Number(found[2]) - 1]} ${found[1]}`;
+  return `${MONTHS[Number(found[2]) - 1]} ${Number(found[3])}, ${found[1]}`;
 }
 
 /** Where a firmware row was read from, in words. */

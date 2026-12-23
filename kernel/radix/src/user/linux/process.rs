@@ -149,8 +149,7 @@ fn new_task(me: &ThreadRef, user: &UserRef, regs: &SyscallRegs, args: &CloneArgs
             let clear_handlers = has(clone::CLONE_CLEAR_SIGHAND);
             // The namespaces it is made in, made before it is (ADR 0639).
             let news = args.flags & clone::NEW_FLAGS;
-            let spaces =
-                if news != 0 { Some(namespaces::new_spaces(user, news, true)?) } else { None };
+            let spaces = if news != 0 { Some(namespaces::new_spaces(user, news)?) } else { None };
             let child =
                 process(me, user, &returns, stack, tls, &words, clear_handlers, spaces.as_ref())?;
             if vfork {
@@ -661,19 +660,14 @@ pub fn uname(user: &UserRef, buffer: u64) -> Result<u64> {
 
 /// `sethostname(name, len)`, and with `domain` `setdomainname`: changes
 /// the host name the process holds in its SLOT_HOST (ADR 0634). EPERM
-/// unless the process has CAP_SYS_ADMIN inside its user map and the slot
-/// holds a host name with the write right, as Linux asks CAP_SYS_ADMIN of
-/// the namespace's owner; a process that holds none changes nothing.
+/// unless the slot holds a host name with the write right and the process
+/// has CAP_SYS_ADMIN over the user map that owns the name, as Linux asks
+/// it over the namespace's owner: a process that entered a map of its own
+/// has every capability there and none over the name it had before.
 /// Then EINVAL for a length over 64 or below 0, as Linux reads `len` as
 /// an `int`, and EFAULT.
 pub fn sethostname(user: &UserRef, name: u64, len: u64, domain: bool) -> Result<u64> {
-    let credentials = user.process.credentials();
-    let admin = credentials
-        .inside
-        .as_ref()
-        .is_some_and(|inside| inside.credentials.capable(radix_linux::credentials::CAP_SYS_ADMIN));
-    let host = crate::user::host::held_with(user, radix_cap::Rights::WRITE);
-    let (true, Some(host)) = (admin, host) else { return fail(EPERM) };
+    let Some(host) = crate::user::host::changeable(user) else { return fail(EPERM) };
     let len = usize::try_from(len as i32).map_err(|_| Error::Errno(EINVAL))?;
     if len > records::UTS_NAME_MAX {
         return fail(EINVAL);

@@ -116,6 +116,10 @@ const TOUCHED: u32 = 1 << 28;
 /// holders of the caller's object, refuses a description once it is sent.
 const SENT: u32 = 1 << 27;
 
+/// The bit that says a directory is written through for its opener's user
+/// alone, kept as [`ABSOLUTE_LINKS_LEAVE`] is.
+const WRITES_BY_USER: u32 = 1 << 26;
+
 /// An open file description's status flags (radix-file(2)'s
 /// DescriptionFlags).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -129,6 +133,10 @@ pub struct Description {
     /// name (ADR 0498): a walk beneath it fails with outside at a
     /// symbolic link with an absolute target. Not one of DescriptionFlags.
     pub absolute_links_leave: bool,
+    /// For a directory opened with radix-directory(2)'s open flag of this
+    /// name: the write right counts only in a process that acts for the
+    /// user it acts for. Not one of DescriptionFlags.
+    pub writes_by_user: bool,
 }
 
 impl Description {
@@ -143,6 +151,9 @@ impl Description {
         if self.absolute_links_leave {
             bits |= ABSOLUTE_LINKS_LEAVE;
         }
+        if self.writes_by_user {
+            bits |= WRITES_BY_USER;
+        }
         bits
     }
 
@@ -151,6 +162,7 @@ impl Description {
             append: bits & DescriptionFlags::APPEND.0 != 0,
             non_blocking: bits & DescriptionFlags::NON_BLOCKING.0 != 0,
             absolute_links_leave: bits & ABSOLUTE_LINKS_LEAVE != 0,
+            writes_by_user: bits & WRITES_BY_USER != 0,
         }
     }
 }
@@ -445,6 +457,10 @@ pub struct FileObject {
     /// lives, programs that map the file share none of its pages
     /// (ADR 0658).
     writer: Option<Writer>,
+    /// The number of the process that opened it, if that asked to change
+    /// what it opened through a capability to read (radix-directory(2)'s
+    /// `changes_by_owner`) and could do so by path; 0 for none.
+    opener: u64,
 }
 
 impl FileObject {
@@ -459,9 +475,11 @@ impl FileObject {
     }
 
     /// An object for the place `of` is, with its flags and where it was
-    /// opened, acting for `name` (radix-names(2)'s `stamp`).
+    /// opened, acting for `name` (radix-names(2)'s `stamp`), in whoever's
+    /// process it is used.
     pub fn stamped(of: &FileObject, name: Identity) -> Option<FileRef> {
-        let mut made = FileObject::opened(of.at.clone(), of.description(), None, name)?;
+        let description = Description { writes_by_user: false, ..of.description() };
+        let mut made = FileObject::opened(of.at.clone(), description, None, name)?;
         // Nothing else refers to it yet.
         alloc::sync::Arc::get_mut(&mut made)?.opened = of.opened;
         Some(made)
@@ -477,13 +495,15 @@ impl FileObject {
         from: Option<(&Opened, &[u8])>,
         name: Identity,
     ) -> Option<FileRef> {
-        FileObject::opened_as(at, None, description, from, name, None)
+        FileObject::opened_as(at, None, description, from, name, None, 0)
     }
 
     /// [`FileObject::opened`], with the node's kind when the caller has
     /// asked it already: asking is a call through the node's filesystem.
     /// A file opened to write comes with the open's `writer`
     /// ([`radix_vfs::mount::Vfs::open_file`]), which goes with the object.
+    /// `opener` is the process that may change it as [`FileObject::is_own`]
+    /// says, 0 for none.
     #[allow(unsafe_code)]
     pub fn opened_as(
         at: Location,
@@ -492,6 +512,7 @@ impl FileObject {
         from: Option<(&Opened, &[u8])>,
         name: Identity,
         writer: Option<Writer>,
+        opener: u64,
     ) -> Option<FileRef> {
         // Only a node of a pipe's, a socket's or a character device's kind
         // can be one.
@@ -553,6 +574,7 @@ impl FileObject {
             (&raw mut (*place).name).write(name);
             (&raw mut (*place).parent).write(None);
             (&raw mut (*place).writer).write(writer);
+            (&raw mut (*place).opener).write(opener);
             Opened::write_at(&raw mut (*place).opened, &(*place).at, from);
         }
         // SAFETY: written just above.
@@ -562,6 +584,25 @@ impl FileObject {
             crate::input::opened(&object);
         }
         Some(object)
+    }
+
+    /// Whether process `number`, which acts for `user`, may change its
+    /// owner, mode, times and attributes though its capability may only
+    /// read: it opened it, where it could change them by path, and still
+    /// acts for the user it opened it for. Nobody it hands the capability
+    /// to may: an app given one file to read cannot make it another's.
+    pub fn is_own(&self, number: u64, user: u32) -> bool {
+        self.opener == number && self.name.user == user
+    }
+
+    /// Whether the calling process may use the write right of a capability
+    /// to it, a directory: not if it was opened to be written through for
+    /// one user alone and the process acts for another.
+    pub fn may_write_through(&self) -> bool {
+        self.flags.load(Ordering::Relaxed) & WRITES_BY_USER == 0
+            || crate::sched::running()
+                .and_then(|me| me.user().map(|user| user.process.user()))
+                .is_some_and(|user| user == self.name.user)
     }
 
     /// Its status flags.

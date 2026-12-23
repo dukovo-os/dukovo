@@ -100,15 +100,6 @@ test.test_zipimport.ZStdCompressedZipImportTestCase.testUnencodable
 # middle of a character is refused.
 test.test_threading.MiscTestCase.test_set_name
 
-# futimens(2) and fchmod(2) need a descriptor open for writing: a
-# capability that only reads cannot change what is said of its file
-# (ADR 0213). TemporaryDirectory's cleanup sets a file's mode through a
-# descriptor open only for reading; when a symbolic link is swapped in
-# for a directory meanwhile, the refusal makes it remove the link rather
-# than go on beneath it, and the test then finds the name gone.
-test.test_os.test_posix.PosixTester.test_utime_with_fd
-test.test_tempfile.TestTemporaryDirectory.test_cleanup_with_symlink_race
-
 # What the bundle leaves out: libpython, Python's headers and its
 # Makefile, which nothing on Radix could load or build against, and the
 # platform's multiarch name, which only Linux and Android have.

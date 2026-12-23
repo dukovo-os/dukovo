@@ -227,6 +227,9 @@ fn a_passed_through_function_reads_what_its_host_gives() {
     assert_eq!(bus.read(0x00, 4), u64::from(u32::MAX));
     function.set_command(0x6);
     assert_eq!(bus.read(0x04, 2), 0x6);
+    // Its registers still answer once its DMA is stopped.
+    function.stop_dma();
+    assert_eq!(bus.read(0x04, 2), 0x2);
 }
 
 #[test]

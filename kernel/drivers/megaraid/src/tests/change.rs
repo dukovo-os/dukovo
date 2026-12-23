@@ -27,6 +27,7 @@ fn put<const N: usize>(b: &mut [u8], at: usize, v: [u8; N]) {
 #[derive(Clone, Copy)]
 struct Disk {
     id: u16,
+    serial: u16,
     sequence: u16,
     state: PdState,
     foreign: bool,
@@ -57,6 +58,9 @@ struct Model {
     tests: Vec<(u16, bool, Test)>,
     /// An opcode the firmware refuses.
     refuses: Option<u32>,
+    /// The state every volume has in the configuration, where that is an
+    /// old one.
+    recorded: Option<u8>,
 }
 
 impl Model {
@@ -64,6 +68,7 @@ impl Model {
     fn new() -> Model {
         let disk = |id| Disk {
             id,
+            serial: id,
             sequence: 2,
             state: PdState::UnconfiguredGood,
             foreign: false,
@@ -87,6 +92,7 @@ impl Model {
             commands: Vec::new(),
             tests: Vec::new(),
             refuses: None,
+            recorded: None,
         }
     }
 
@@ -126,6 +132,10 @@ impl Model {
         let mut out = std::vec![0u8; Config::HEADER];
         for part in [&self.arrays, &self.volumes, &self.spares] {
             part.iter().for_each(|entry| out.extend_from_slice(entry));
+        }
+        if let Some(state) = self.recorded {
+            let at = Config::HEADER + self.arrays.len() * 288;
+            (0..self.volumes.len()).for_each(|n| out[at + n * 256 + 38] = state);
         }
         let size = out.len() as u32;
         put(&mut out, 0, size.to_le_bytes());
@@ -238,6 +248,10 @@ impl Firmware for Model {
                 let kind = interface << 12 | u32::from(disk.foreign) << 4;
                 put(&mut b, 188, kind.to_le_bytes());
                 put(&mut b, 248, disk.blocks.to_le_bytes());
+                // The unit serial number page: `SN` and the disk's own.
+                let serial = std::format!("SN{:04}  ", disk.serial);
+                (b[101], b[103]) = (0x80, serial.len() as u8);
+                b[104..104 + serial.len()].copy_from_slice(serial.as_bytes());
                 b[370] = if disk.ssd { 2 } else { 1 };
                 b
             }
@@ -245,6 +259,11 @@ impl Firmware for Model {
                 let volume = self.volumes.iter().find(|v| v[0] == mailbox[0]).ok_or(REFUSED)?;
                 let mut b = volume.clone();
                 b.resize(384, 0);
+                put(
+                    &mut b,
+                    256,
+                    self.volume(mailbox[0]).spans().next().unwrap().num_blocks.to_le_bytes(),
+                );
                 b
             }
             opcode::LD_GET_PROPERTIES => {
@@ -387,7 +406,7 @@ fn a_line_is_read_whatever_the_order_of_its_fields() {
     );
     assert_eq!(
         Change::parse(b"disk\tto=ready\tdisk=9").unwrap(),
-        Change::Disk { disk: 9, to: To::Ready }
+        Change::Disk { disk: 9, serial: None, to: To::Ready }
     );
 }
 
@@ -539,6 +558,45 @@ fn only_a_volume_not_in_use_is_deleted() {
     assert!(model.volumes.is_empty());
 }
 
+/// A request that says what was seen at a number does nothing to another
+/// volume or disk that has the number by now.
+#[test]
+fn a_change_finds_what_was_seen_or_is_not_made() {
+    let mut model = Model::new();
+    model.change("create\tlevel=raid1\tdisks=2,3\tname=data").unwrap();
+    model.sent.clear();
+    let blocks = TB12 - TB12 % 512;
+    let size = blocks * 512;
+    let other = (Kind::NotFound, String::from("another volume has its number by now"));
+    assert_eq!(
+        model.refusal(&std::format!("delete\tvolume=0\tsize={}\tname=data", size / 2)),
+        other
+    );
+    assert_eq!(model.refusal(&std::format!("delete\tvolume=0\tsize={size}\tname=-")), other);
+    assert_eq!(model.refusal("delete\tvolume=0\tname=dat"), other);
+    assert_eq!(model.refusal("delete\tvolume=0\tname=data2"), other);
+    assert_eq!(model.refusal("delete\tvolume=0\tsize=big").0, Kind::Invalid);
+
+    let other = (Kind::NotFound, String::from("another disk is in its place by now"));
+    model.disk(6).state = PdState::HotSpare;
+    for line in [
+        "disk\tdisk=2\tserial=SN0003\tto=offline",
+        "spare\tdisk=5\tserial=-",
+        "unspare\tdisk=6\tserial=SN0007",
+        "power\tdisk=5\tserial=SN00055\tto=off",
+    ] {
+        assert_eq!(model.refusal(line), other, "{line}");
+    }
+    assert!(model.commands.is_empty());
+
+    model.change("disk\tdisk=2\tserial=SN0002\tto=offline").unwrap();
+    model.change("power\tdisk=5\tserial=SN0005\tto=off").unwrap();
+    // A volume without a name has the dash the report writes for it.
+    model.volumes[0][4..20].fill(0);
+    model.change(&std::format!("delete\tvolume=0\tsize={size}\tname=-")).unwrap();
+    assert!(model.volumes.is_empty());
+}
+
 /// Setting one thing of a volume leaves the others.
 #[test]
 fn a_volume_keeps_what_is_not_set() {
@@ -608,6 +666,21 @@ fn no_disk_a_volume_needs_is_taken_offline() {
     assert_eq!(model.refusal("disk\tdisk=1\tto=offline"), needs);
 }
 
+/// A volume's state is what it says of itself, not what the configuration
+/// still says of it.
+#[test]
+fn a_disk_goes_by_the_state_its_volume_has() {
+    let (offline, degraded, optimal) = (0, 2, 3);
+    let mut model = with_raid5();
+    model.set_volume_state(0, degraded);
+    model.recorded = Some(optimal);
+    assert_eq!(model.refusal("disk\tdisk=4\tto=offline").0, Kind::Busy);
+
+    model.disk(3).state = PdState::Failed;
+    model.recorded = Some(offline);
+    assert_eq!(model.refusal("disk\tdisk=3\tto=online").0, Kind::Busy);
+}
+
 /// A disk whose volume went on without it is rebuilt; one whose volume
 /// stopped comes back as it is.
 #[test]
@@ -657,20 +730,23 @@ fn the_host_sees_volumes_and_disks_passed_through() {
     let seen = |model: &mut Model| {
         let mut found = Vec::new();
         let mut scratch = std::vec![0xa5; SCRATCH];
-        exposed(model, &mut scratch, &mut |target| found.push(target)).map(|()| found)
+        let untold = exposed(model, &mut scratch, &mut |target| found.push(target));
+        untold.map(|untold| (found, untold))
     };
     let mut model = with_raid5();
-    assert_eq!(seen(&mut model), Ok(std::vec![Target::Volume(0)]));
+    assert_eq!(seen(&mut model), Ok((std::vec![Target::Volume(0)], None)));
     model.disk(6).state = PdState::System;
     let enclosure = Disk { id: ENCLOSURE, ..*model.disk(6) };
     model.disks.push(enclosure);
-    assert_eq!(seen(&mut model), Ok(std::vec![Target::Volume(0), Target::Disk(6)]));
+    let both = Ok((std::vec![Target::Volume(0), Target::Disk(6)], None));
+    assert_eq!(seen(&mut model), both);
     // One that does not tell of itself is asked for its volumes all the
-    // same; one that does not tell of its disks is not taken to have none.
+    // same; one that does not tell of its disks says so, and is not taken
+    // to have none.
     model.refuses = Some(opcode::CTRL_GET_INFO);
-    assert_eq!(seen(&mut model), Ok(std::vec![Target::Volume(0), Target::Disk(6)]));
+    assert_eq!(seen(&mut model), both);
     model.refuses = Some(opcode::PD_LIST_QUERY);
-    assert_eq!(seen(&mut model), Err(REFUSED));
+    assert_eq!(seen(&mut model), Ok((std::vec![Target::Volume(0)], Some(REFUSED))));
 }
 
 #[test]

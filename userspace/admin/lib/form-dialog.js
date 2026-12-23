@@ -63,7 +63,7 @@ export function openFormDialog(view, {
     h('form', { method: 'dialog', novalidate: true },
       head(`${id}-h`, icon, title),
       h('div', { class: 'dialog-body' },
-        h('div', { id: `${id}-lead` }, ...[].concat(lead).map((words) => (typeof words === 'string' ? h('p', {}, words) : words))),
+        h('div', { id: `${id}-lead`, class: 'slot' }, ...[].concat(lead).map((words) => (typeof words === 'string' ? h('p', {}, words) : words))),
         ...fields,
         typedField,
         errors,
@@ -89,13 +89,17 @@ export function openFormDialog(view, {
   });
   dialog.querySelector('form').addEventListener('submit', async (event) => {
     event.preventDefault();
+    // A second press or Enter while the change runs would run it twice.
+    if (working) return;
     fill(errors);
     working = true;
+    confirm.setAttribute('aria-disabled', 'true');
     let done = false;
     try {
       done = await submit(confirm, errors);
     } finally {
       working = false;
+      confirm.removeAttribute('aria-disabled');
     }
     if (done && !view.signal.aborted) dialog.close('done');
   });

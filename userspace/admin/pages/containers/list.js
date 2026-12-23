@@ -9,12 +9,15 @@
 // command. What each running container uses comes from one follow for each
 // owner and is written into the rows, so that a link in hand stays in hand.
 
-import { afterPress, fill, h, icon } from '../../dom.js';
+import {
+  afterPress, asSentence, fill, h, icon,
+} from '../../dom.js';
+import { stable } from '../../lib/redraw.js';
 import {
   isPodmanError, lockedWords, mayReadMachine, podmanWords,
 } from './gate.js';
 import {
-  containerRows, filterRows, listAddress, OWNER_CHOICES, projectsOf, queryOf, serviceRows, STATE_CHOICES,
+  containerRows, filterRows, listAddress, ownerChoices, projectsOf, queryOf, serviceRows, STATE_CHOICES,
 } from './list-model.js';
 import { OWNERS, statsFor } from './model.js';
 import { makeRereader } from './reread.js';
@@ -37,8 +40,9 @@ const select = (id, choices, chosen) => h('select', { id, class: 'input' },
 const field = (label, control) => h('div', { class: 'field' }, h('label', { for: control.getAttribute('id') }, label), control);
 
 export async function show(view) {
-  let query = queryOf(view.query);
-  // What was read last: `mine` and `machine` are `{rows}`, `{error}` or `{locked}`.
+  let query = queryOf(view.query, view.session.admin);
+  // What was read last: `mine` and `machine` are `{rows}`, `{error}`, `{locked}`, or
+  // `{failed, rows}`, with the rows of the last read that answered.
   let read = null;
   let drawn = null;
   let failed = false;
@@ -56,7 +60,7 @@ export async function show(view) {
   view.head({ title: 'Containers', commands: true, buttons: [run] });
 
   const input = h('input', { id: 'ct-q', class: 'input', type: 'search', value: query.q, autocomplete: 'off', spellcheck: 'false' });
-  const owner = select('ct-owner', OWNER_CHOICES, query.owner);
+  const owner = select('ct-owner', ownerChoices(view.session.admin), query.owner);
   const state = select('ct-state', STATE_CHOICES, query.state);
   const caption = h('caption', { class: 'sr-only' });
   const table = h('table', { class: 'tbl stack svc-tbl ct-tbl', 'aria-busy': 'true' },
@@ -65,6 +69,7 @@ export async function show(view) {
   const box = h('div', { class: 'tbl-box ct-box' }, table);
   const words = h('div', { class: 'svc-none', hidden: true });
   const notes = h('div', { class: 'ct-notes' });
+  const setNotes = stable(notes);
   const said = h('p', { class: 'sr-only', role: 'status' });
   const content = h('div', { class: 'ct svc-list' },
     h('form', { class: 'svc-filter', role: 'search', onsubmit: (event) => event.preventDefault() },
@@ -87,9 +92,12 @@ export async function show(view) {
 
   /** Why the numbers of an owner's containers stopped, with the button that follows again. */
   function drawNotes() {
-    fill(notes, Object.values(OWNERS).map((one) => stoppedWords[one.key] && h('p', { class: 'muted small', role: 'status' },
+    // A status line is announced each time it is made, so it is made when what it says changes.
+    setNotes([stoppedWords.mine, stoppedWords.machine], () => Object.values(OWNERS).map((one) => stoppedWords[one.key] && h('p', { class: 'muted small', role: 'status' },
       `${one.words}: CPU and memory are no longer read. ${stoppedWords[one.key]} `,
-      h('button', { class: 'btn link small', type: 'button', onclick: () => followers[one.key].start() }, 'Read them again'))));
+      h('button', {
+        class: 'btn link small', type: 'button', 'data-focus': `follow:${one.key}`, onclick: () => followers[one.key].start(),
+      }, 'Read them again'))));
   }
 
   /** The follow of `one`'s containers goes while one of them is up. */
@@ -152,8 +160,12 @@ export async function show(view) {
       return h('tbody', {}, groupHead(one.words, 'not available'), wideLine(podmanWords(found.error, view.session)));
     }
     const rows = shown.filter((row) => row.group === one.key);
-    if (rows.length === 0) return null;
-    return h('tbody', {}, groupHead(one.words, containersNote(rows.length)), projectsOf(rows).map(({ project, rows: members }) => [
+    if (rows.length === 0 && !found.failed) return null;
+    const unreadLine = found.failed && wideLine([
+      `${asSentence(found.failed.title)} ${found.failed.detail ?? ''} `,
+      h('button', { class: 'btn small', type: 'button', 'data-focus': `retry:${one.key}`, onclick: load }, 'Try again'),
+    ]);
+    return h('tbody', {}, groupHead(one.words, found.failed ? 'could not be read' : containersNote(rows.length)), unreadLine, projectsOf(rows).map(({ project, rows: members }) => [
       project !== null && projectHead(view, one, project, press),
       members.map((row) => containerLine(row, facts)),
     ]));
@@ -166,7 +178,7 @@ export async function show(view) {
     const facts = { view, firewall: read.firewall, host: globalThis.location?.hostname ?? view.host };
     const key = JSON.stringify([
       shown.map((row) => [row.key, row.state, row.health, row.image, row.ports, row.project, row.devbox, row.up, row.since === null ? null : view.time.when(row.since), row.memory]),
-      [read.mine, read.machine].map((found) => [found?.locked, found?.error?.id]),
+      [read.mine, read.machine].map((found) => [found?.locked, found?.error?.id, found?.failed?.title, found?.failed?.detail]),
       read.firewall, query.owner, all.length,
     ]);
     caption.textContent = `Containers, ${shown.length} shown of ${all.length}`;
@@ -182,7 +194,7 @@ export async function show(view) {
 
     // Nothing at all to show is an invitation; a filter that leaves nothing says how to undo itself.
     const filtering = query.q.trim() !== '' || query.owner !== 'any' || query.state !== 'any';
-    const nothing = all.length === 0 && !filtering && !read.mine.error && !read.machine?.error;
+    const nothing = all.length === 0 && !filtering && !read.mine.error && !read.machine?.error && !read.mine.failed && !read.machine?.failed;
     // The locked line says why the machine's are not listed, which no filter would undo.
     const lockedOnly = query.owner === 'machine' && read.machine?.locked;
     words.hidden = !(nothing || (filtering && !lockedOnly && shown.length === 0 && all.length > 0));
@@ -224,7 +236,7 @@ export async function show(view) {
   owner.addEventListener('change', filtered);
   state.addEventListener('change', filtered);
 
-  /** The containers of `one`, with a CTR-101 or 102 as the group's words; other failures are the page's. */
+  /** The containers of `one`. A failure is its group's to say, so that it hides no other owner's containers. */
   async function readOwner(one) {
     if (one.admin && !view.session.admin) return null;
     if (one.admin && !mayReadMachine(view.session)) return { locked: true };
@@ -234,7 +246,8 @@ export async function show(view) {
       // The unlock ran out between the look and the read.
       if (error?.id === 'ADM-106') return { locked: true };
       if (isPodmanError(error)) return { error };
-      throw error;
+      if (error?.name === 'AbortError') throw error;
+      return { failed: error, rows: read?.[one.key]?.rows ?? [] };
     }
   }
 
@@ -251,6 +264,9 @@ export async function show(view) {
         view.api.get('/api/1/firewall').catch(() => null),
       ]);
       if (mine !== latest || view.signal.aborted) return;
+      // With nothing answered, the server is what failed, and the page says so.
+      const asked = [own, machine].filter((found) => found !== null && !found.locked);
+      if (services === null && asked.length > 0 && asked.every((found) => found.failed)) throw asked[0].failed;
       read = {
         mine: own, machine, services: serviceRows(services, Math.floor(Date.now() / 1000)), firewall,
       };

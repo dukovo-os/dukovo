@@ -278,3 +278,42 @@ fn a_range_given_twice_is_kept_once_and_no_more_are_kept_than_a_program_has_slot
         assert!(!ranges.has(port), "port {port}");
     }
 }
+
+/// One network's sockets that share ports take no room from another's, and
+/// find room for as many as they are.
+#[test]
+fn ports_shared_in_one_table_leave_room_in_another() {
+    let (space, machine) = (tables(), tables());
+    let held: Vec<_> =
+        (0..500).map(|n| take_on(&space, 10_000 + n / 4, 0, REUSE_PORT).unwrap()).collect();
+    let on_machine = take_on(&machine, 5353, 0, REUSE_PORT).unwrap();
+    assert!(take_on(&machine, 5353, 0, REUSE_PORT).is_some());
+    // Each is found again: the port is free when its last holder goes.
+    drop(held);
+    assert!((10_000..10_125).all(|port| !space.held(Protocol::Udp, false, port)));
+    assert!(machine.held(Protocol::Udp, false, 5353));
+    drop(on_machine);
+    assert!(!machine.held(Protocol::Udp, false, 5353));
+}
+
+/// What is published on an address holds its port there alone: another
+/// address may have it too, and no socket that would serve them all may.
+#[test]
+fn a_port_is_held_on_each_address_by_one() {
+    let on = |owner: &Owner, address: &str| {
+        Tables::take_at(owner.clone(), Protocol::Tcp, 8080, address.parse().unwrap())
+    };
+    let owner = tables();
+    let first = on(&owner, "192.0.2.1").unwrap();
+    let second = on(&owner, "127.0.0.1").unwrap();
+    let ipv6 = on(&owner, "2001:db8::1").unwrap();
+    assert!(on(&owner, "192.0.2.1").is_none());
+    assert!(take(&owner, Protocol::Tcp, Versions::Ipv4, 8080).is_none());
+    assert!(take(&owner, Protocol::Tcp, Versions::Both, 8080).is_none());
+    drop((first, second));
+    let every = take(&owner, Protocol::Tcp, Versions::Ipv4, 8080).unwrap();
+    assert!(on(&owner, "127.0.0.1").is_none());
+    assert!(on(&owner, "2001:db8::1").is_none());
+    drop((every, ipv6));
+    assert!(take(&owner, Protocol::Tcp, Versions::Both, 8080).is_some());
+}

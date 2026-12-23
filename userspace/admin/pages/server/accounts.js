@@ -8,8 +8,9 @@
 // body of the action's own call (ADR 0561); it is never kept. What the card
 // says is accounts-model.js's.
 
-import { fill, h } from '../../dom.js';
+import { h } from '../../dom.js';
 import { openFormDialog } from '../../lib/form-dialog.js';
+import { stable } from '../../lib/redraw.js';
 import { makeSecretField } from '../../lib/secret-field.js';
 import { banner, button, makeCard, textField } from './cards.js';
 import {
@@ -23,6 +24,7 @@ const PASSWORD = 'hardware.bmc-user-password';
 export function makeAccounts(ctx) {
   const { view } = ctx;
   const card = makeCard('accounts', 'BMC accounts');
+  const set = stable(card.body);
 
   const toggle = (row) => button(row.on ? 'Turn off' : 'Turn on', (one) => ctx.change(row.on ? 'hardware.bmc-user-off' : 'hardware.bmc-user-on', { name: row.name }, {
     button: one,
@@ -30,19 +32,19 @@ export function makeAccounts(ctx) {
     words: row.on
       ? { unlock: `turn off the BMC account ${row.name}`, running: `Turning off ${row.name}`, busy: 'Turning off…', done: `${row.name} is turned off.` }
       : { unlock: `turn on the BMC account ${row.name}`, running: `Turning on ${row.name}`, busy: 'Turning on…', done: `${row.name} is turned on.` },
-  }, ['admin']), 'link small');
+  }, ['admin']), 'link small', `toggle:${row.name}`);
 
   function draw() {
     const { users } = ctx.data;
     card.head(null, SHOWN_UNLOCKED);
     if (users === null) {
-      fill(card.body, h('p', { class: 'muted' }, LOCKED_NOTE));
+      set(['locked'], () => h('p', { class: 'muted' }, LOCKED_NOTE));
       return;
     }
     const warning = factoryWarning(users);
     const rows = accountRows(users);
-    fill(card.body,
-      warning && banner('warn', warning.lead, warning.rest, h('div', { class: 'btns' }, button(`Change ${warning.first}'s password…`, () => openPassword(warning.first), 'small default'))),
+    set([warning, rows], () => [
+      warning && banner('warn', warning.lead, warning.rest, h('div', { class: 'btns' }, button(`Change ${warning.first}'s password…`, () => openPassword(warning.first), 'small default', 'factory'))),
       rows.length === 0
         ? h('p', { class: 'muted' }, 'The BMC has no accounts on its network channel.')
         : h('div', { class: 'tbl-box' }, h('table', { class: 'tbl stack' },
@@ -52,9 +54,9 @@ export function makeAccounts(ctx) {
             h('td', { 'data-label': 'Name' }, h('b', {}, row.name)),
             h('td', { 'data-label': 'May' }, row.may),
             h('td', { 'data-label': 'State' }, h('span', { class: `st ${row.tone}` }, row.state)),
-            h('td', {}, h('div', { class: 'btns sv-rowbtns' }, button('Change password', () => openPassword(row.name), 'link small'), toggle(row)))))))),
-      h('div', { class: 'btns' }, button('Add an account…', () => openAdd())),
-      h('p', { class: 'hint' }, NOTE));
+            h('td', {}, h('div', { class: 'btns sv-rowbtns' }, button('Change password', () => openPassword(row.name), 'link small', `password:${row.name}`), toggle(row)))))))),
+      h('div', { class: 'btns' }, button('Add an account…', () => openAdd(), '', 'add')),
+      h('p', { class: 'hint' }, NOTE)]);
   }
 
   /** Asks for a password and gives it, or null when the person went away; `field` is the secret field. */

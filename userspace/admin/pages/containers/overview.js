@@ -10,7 +10,12 @@ import { containersOf } from './read.js';
 
 /** The things to look at, from `[{owner, containers}]`. */
 export function needsOf(read) {
-  return read.flatMap(({ owner, containers }) => {
+  return read.flatMap(({ owner, containers, failed }) => {
+    if (failed) {
+      return [{
+        id: `containers-${owner.key}`, severity: 'warn', title: 'Containers could not be read', detail: `${owner.words}: ${failed.title}`, href: '/containers', icon: 'containers', at: null,
+      }];
+    }
     const { running, stopped, trouble } = countsOf(containers);
     const counts = `${owner.words}: ${running} running, ${stopped} stopped, ${trouble} in trouble.`;
     return containers.filter(inTrouble).map((container) => {

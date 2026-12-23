@@ -353,6 +353,17 @@ pub fn derive(from: SlotRef, to: SlotRef, how: Derivation) -> Result<(), CapErro
     store()?.derive(from, to, how)
 }
 
+/// [`derive`], with the flags `flags` for the slot `to` from the start
+/// ([`Store::derive_flagged`]).
+pub fn derive_flagged(
+    from: SlotRef,
+    to: SlotRef,
+    how: Derivation,
+    flags: u8,
+) -> Result<(), CapError> {
+    store()?.derive_flagged(from, to, how, flags)
+}
+
 /// Moves the capability in `from` to `to` ([`Store::move_cap`]).
 pub fn move_cap(from: SlotRef, to: SlotRef) -> Result<(), CapError> {
     store()?.move_cap(from, to)

@@ -72,6 +72,7 @@
 .sto-tests-row > td { background: var(--sel-1); }
 .sto-tests { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr)); gap: 1rem; }
 .sto-tests h3 { font: 600 .929rem var(--font-ui); margin: 0 0 .429rem; }
+.sto-tests .rows { margin-top: .714rem; }
 .sto-tests > div { display: flex; flex-direction: column; gap: .571rem; min-width: 0; }
 .sto-tests p { margin: 0; }
 .sto-test-log { min-width: 0; }

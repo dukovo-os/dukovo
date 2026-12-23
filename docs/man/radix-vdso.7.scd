@@ -50,8 +50,9 @@ does:
 
 *\_\_vdso_getcpu*(_cpu_, _node_)
 	The CPU the thread runs on, from *RDPID* or *RDTSCP*, which read the
-	CPU's index that the kernel keeps in *IA32_TSC_AUX*; the node is
-	always 0. Without either instruction, the system call.
+	CPU's index that the kernel keeps in *IA32_TSC_AUX*. Without either
+	instruction, and when _node_ is asked for, which the index does not
+	tell, the system call.
 
 Under the version *DUKOVO_1* it exports *\_\_dukovo_clock_read*(_clock_,
 _ns_), which Dukovo's C library calls with the kernel's own clock numbers

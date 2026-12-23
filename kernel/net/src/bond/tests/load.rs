@@ -277,8 +277,8 @@ fn more_machines_than_there_is_room_for_send_to_the_active_port() {
     let ports = answer(&mut bond, 20, 0);
     assert_eq!(ports.iter().filter(|(number, _)| *number == TWO).count(), 5);
     assert!(ports[10..].iter().all(|told| *told == (ONE, mac(ONE))));
-    // Those not heard for an hour make room for others.
-    for (now, on_two) in [(3_599 * SECOND, 0), (3_600 * SECOND, 5)] {
+    // Those not heard for three minutes make room for others.
+    for (now, on_two) in [(179 * SECOND, 0), (180 * SECOND, 5)] {
         let others = (0..20).map(|n| arp(mac(ONE), true, [10, 0, 2, n], PEER));
         let went: Vec<_> = others.map(|frame| ports_of(&mut bond, &frame, now)[0]).collect();
         assert_eq!(went.iter().filter(|number| **number == TWO).count(), on_two);

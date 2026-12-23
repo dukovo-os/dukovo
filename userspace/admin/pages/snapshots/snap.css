@@ -71,7 +71,7 @@
 .snap-pane[hidden], .snap-add .field[hidden] { display: none; }
 .snap-key { display: flex; flex-direction: column; gap: .429rem; min-width: 0; }
 .snap-fields { display: grid; gap: .857rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); }
-.snap-more summary { cursor: pointer; padding: .286rem 0; font-weight: 600; }
+.snap-more summary { font-size: 1rem; }
 .snap-more[open] summary { margin-bottom: .571rem; }
 .snap-command { display: flex; flex-direction: column; gap: .429rem; }
 .snap-command h3 { font: 600 .929rem var(--font-ui); margin: 0; }

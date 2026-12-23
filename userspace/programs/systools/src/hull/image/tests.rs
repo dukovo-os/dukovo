@@ -245,24 +245,76 @@ fn the_root_folder_gets_the_archives_record_or_a_default() {
     assert_eq!(stat(&named, &layer).as_deref(), Some("7:8:0750:dir"));
 }
 
-#[test]
-fn other_extended_attributes_are_kept_and_selinux_is_not() {
-    let world = World::new(
-        "xattrs",
+/// An image with a file that has capabilities and other attributes.
+fn attributed(name: &str) -> World {
+    World::new(
+        name,
         &[Packed::gzip(&[Entry::file("ping", 0o755, "ping")
             .xattr(
                 "security.capability",
                 &[1, 0, 0, 2, 0, 0x20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
             )
+            .xattr("trusted.overlay.opaque", b"y")
+            .xattr("system.posix_acl_access", &[2, 0, 0, 0])
             .xattr("user.note", b"hello")
             .xattr("security.selinux", b"system_u:object_r:bin_t:s0")])],
-    );
+    )
+}
+
+#[test]
+fn root_keeps_the_attributes_but_selinux_and_access_lists() {
+    let mut world = attributed("xattrs-root");
+    world.store = Folders::of_root();
     let layer = world.layer(&world.unpack().unwrap(), 0);
     assert_eq!(
         world.store.attribute_names(&layer.join("ping")),
-        ["security.capability", "user.containers.override_stat", "user.note"]
+        [
+            "security.capability",
+            "trusted.overlay.opaque",
+            "user.containers.override_stat",
+            "user.note"
+        ]
     );
     assert_eq!(world.store.attribute(&layer.join("ping"), "user.note").as_deref(), Some("hello"));
+}
+
+#[test]
+fn a_person_unpacks_a_file_with_capabilities_and_it_has_none() {
+    let world = attributed("xattrs-person");
+    let layer = world.layer(&world.unpack().unwrap(), 0);
+    assert_eq!(
+        world.store.attribute_names(&layer.join("ping")),
+        ["user.containers.override_stat", "user.note"]
+    );
+}
+
+#[test]
+fn folders_that_no_entry_made_are_recorded_as_roots_and_open_to_all() {
+    let world = World::new("implied", &[Packed::gzip(&[Entry::file("a/b/f", 0o644, "f")])]);
+    let layer = world.layer(&world.unpack().unwrap(), 0);
+    for folder in ["a", "a/b"] {
+        assert_eq!(
+            world.store.attribute(&layer.join(folder), "user.containers.override_stat").as_deref(),
+            Some("0:0:0755:dir"),
+            "{folder}"
+        );
+    }
+}
+
+#[test]
+fn an_unpack_waits_for_another_run_into_the_same_folder() {
+    let world = World::new("locked", &[Packed::gzip(&[Entry::file("a", 0o644, "a")])]);
+    let layers = world.out().join("layers");
+    fs::create_dir_all(&layers).unwrap();
+    let held = fs::File::open(&layers).unwrap();
+    sysapi::fs::lock(&held, sysapi::fs::Lock::Exclusive, true).unwrap();
+    std::thread::scope(|scope| {
+        let run = scope.spawn(|| world.unpack().map(drop));
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!run.is_finished() && world.store.log().is_empty());
+        drop(held);
+        run.join().unwrap().unwrap();
+    });
 }
 
 #[test]

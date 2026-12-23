@@ -380,13 +380,13 @@ impl Reading {
 
 /// Reads a sensor of the BMC.
 ///
-/// A refusal of the BMC for this one sensor reads as unavailable, so that
-/// one sensor that cannot be read does not end a listing.
+/// A refusal of the BMC for this one sensor reads as unavailable, and a
+/// refusal of a non-linear sensor's constants as a reading with no value,
+/// so that one sensor that cannot be read does not end a listing.
 ///
 /// # Errors
 ///
-/// If the transport fails, or a non-linear sensor's constants cannot be
-/// had.
+/// If the transport fails.
 pub(crate) fn read_sensor(link: &mut dyn Transport, sensor: &Sensor) -> Result<Reading> {
     let reply = match command(link, NETFN_SENSOR, GET_SENSOR_READING, &[sensor.number]) {
         Ok(reply) => reply,
@@ -406,7 +406,11 @@ pub(crate) fn read_sensor(link: &mut dyn Transport, sensor: &Sensor) -> Result<R
     }
     if sensor.is_threshold() {
         let crossed = rest.first().copied().unwrap_or(0) & 0x3F;
-        let value = sensor.value(link, *raw)?;
+        let value = match sensor.value(link, *raw) {
+            Ok(value) => value,
+            Err(Error::Completion(_)) => None,
+            Err(error) => return Err(error),
+        };
         return Ok(Reading::Threshold { raw: *raw, value, crossed });
     }
     let low = u16::from(rest.first().copied().unwrap_or(0));
@@ -637,6 +641,9 @@ mod tests {
         assert_eq!(sensor.value(&mut bmc, 60).unwrap(), Some(180.0));
         // No constants at a reading is the BMC's refusal.
         assert!(sensor.value(&mut bmc, 70).is_err());
+        bmc.readings.insert(4, vec![70, 0x40, 0]);
+        let reading = read_sensor(&mut bmc, &sensor).unwrap();
+        assert_eq!(reading, Reading::Threshold { raw: 70, value: None, crossed: 0 });
     }
 
     #[test]

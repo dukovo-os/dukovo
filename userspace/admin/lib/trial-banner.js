@@ -59,6 +59,7 @@ export function makeTrialBanner(view, {
 }) {
   const clock = h('span', { class: 'count-down', 'aria-hidden': 'true' });
   const meterFill = h('i');
+  const meter = h('div', { class: 'meter warn', 'aria-hidden': 'true' }, meterFill);
   const heading = h('h2', { class: 'try-h', tabindex: '-1' });
   const words = h('p', { class: 'try-words' });
   const link = h('p', { class: 'try-link', hidden: true });
@@ -74,7 +75,7 @@ export function makeTrialBanner(view, {
     h('div', {},
       h('div', { class: 'try-head' }, clock, h('div', { class: 'try-text' }, heading, words)),
       link, applied, reachLine,
-      h('div', { class: 'meter warn', 'aria-hidden': 'true' }, meterFill),
+      meter,
       h('div', { class: 'btns' }, keepButton, undoButton, reason),
       readerNote));
   const over = h('div', { class: 'banner try-over', role: 'status', hidden: true }, icon('info'), h('div', {}, h('p', { class: 'try-over-words' })));
@@ -145,6 +146,8 @@ export function makeTrialBanner(view, {
       say(reachLine, said.words);
     }
     setKeep(mine ? said.keep : (asked && said.keep !== null && reachState.kind !== 'reached' ? said.keep : null));
+    // What the line above says already is there for a screen reader alone.
+    reason.classList.toggle('sr-only', asked && said.keep === said.words);
   }
 
   /** Draws the countdown, the words that carry the end time and the meter, and says the moments aloud. */
@@ -211,6 +214,7 @@ export function makeTrialBanner(view, {
     if (began?.seconds) windowMs = Math.max(windowMs, began.seconds * 1000);
     drawWhat();
     drawTime();
+    meter.hidden = false;
     if (whoAgain && !began) findWho();
   }
 
@@ -232,6 +236,8 @@ export function makeTrialBanner(view, {
       box.hidden = false;
       undoneBefore = undoneAt(show, id);
       windowMs = Math.max(windowMs, trial.left_ms);
+      // How long the trial of someone else is, the journal says.
+      meter.hidden = !mine;
       spoken = null;
       say(polite, `${leftWords(trial.left_ms)} left to keep the change.`);
       drawWhat();
@@ -328,6 +334,7 @@ export function makeTrialBanner(view, {
     awaited = true;
     over.hidden = true;
     banner.hidden = false;
+    meter.hidden = false;
     box.hidden = false;
     drawLink(url);
     say(polite, `${leftWords(windowMs)} left to keep the change.`);

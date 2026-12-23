@@ -47,7 +47,9 @@ function trafficSpark(port, usage) {
 export function makePorts(view) {
   const pill = h('span', { class: 'pill warn', hidden: true });
   const body = h('tbody');
-  const errors = h('div', {});
+  // What a read says and what Blink says have places of their own, so that a good read takes no refusal away.
+  const unread = h('div', { class: 'net-errors' });
+  const errors = h('div', { class: 'net-errors' });
   const table = h('table', { class: 'tbl stack net-ports' },
     h('caption', { class: 'sr-only' }, 'Physical network ports'),
     h('thead', {}, h('tr', {},
@@ -56,6 +58,7 @@ export function makePorts(view) {
     body);
   const element = h('section', { class: 'card', 'aria-labelledby': 'ports-h' },
     h('h2', { id: 'ports-h' }, 'Ports', pill, h('span', { class: 'more muted' }, 'Named as the chassis labels them')),
+    unread,
     errors,
     h('div', { class: 'tbl-box' }, table),
     h('p', { class: 'hint' }, 'Plugged into: what the switch says of itself over LLDP. Blink flashes the port\'s own light for 5 minutes, where the card can.'));
@@ -71,6 +74,7 @@ export function makePorts(view) {
       class: 'btn link small', type: 'button', 'data-blink': port.name, 'aria-label': `${on ? 'Stop blinking' : 'Blink'} ${labelOf(port)}`,
     }, on ? 'Stop' : 'Blink');
     button.addEventListener('click', async () => {
+      fill(errors);
       const result = await view.api.run('network.blink', { port: port.name, seconds: on ? 0 : BLINK_SECONDS }, {
         button,
         words: { unlock: `blink ${labelOf(port)}`, done: on ? 'The light is left to the card.' : `${labelOf(port)} blinks for 5 minutes.` },
@@ -118,7 +122,7 @@ export function makePorts(view) {
 
   return {
     element,
-    errors,
+    unread,
     set(next) {
       data = next;
       draw();

@@ -251,6 +251,9 @@ pub struct SpaceObject {
     regions: Mutex<Vec<Region, Kmalloc>>,
     /// The domain its anonymous memory is charged to: its process's.
     domain: Option<DomainRef>,
+    /// Whether its process is that domain's server, and so charged as
+    /// [`Domain::charge_for`](crate::domains::Domain::charge_for) says.
+    server: AtomicBool,
     /// How many pages of anonymous memory it maps, each charged once.
     anon_pages: AtomicU64,
     /// Page faults resolved in it, and how many of those read a file
@@ -491,6 +494,7 @@ impl SpaceObject {
             arch,
             regions: Mutex::new(Vec::new_in(kmalloc())),
             domain,
+            server: AtomicBool::new(false),
             anon_pages: AtomicU64::new(0),
             faults: AtomicU64::new(0),
             file_faults: AtomicU64::new(0),
@@ -515,6 +519,12 @@ impl SpaceObject {
             let _ = spaces.push_within_capacity(Arc::downgrade(&space));
         }
         Some(space)
+    }
+
+    /// Has its anonymous memory charged as its domain's server's from here
+    /// on.
+    pub fn set_serves(&self) {
+        self.server.store(true, Ordering::Relaxed);
     }
 
     /// Notes that a thread runs in it from now on, after which its pages

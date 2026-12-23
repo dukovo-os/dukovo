@@ -16,11 +16,11 @@
 //! network, nor the space, is open once the server is gone.
 
 use std::any::Any;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::os::fd::AsFd;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -45,6 +45,10 @@ const CLIENT_IDLE: Duration = Duration::from_secs(10);
 const RELAYS: usize = 64;
 /// The TCP clients served at once.
 const CLIENTS: usize = 16;
+/// How many of [`RELAYS`] and of [`CLIENTS`] one address may hold, so that
+/// one container cannot keep the others from being served.
+const RELAY_SHARE: usize = 16;
+const CLIENT_SHARE: usize = 4;
 /// The largest datagram taken.
 const DATAGRAM: usize = 4096;
 /// The port a name server answers on, and asks on.
@@ -288,6 +292,50 @@ pub fn framed(message: &[u8]) -> Option<Vec<u8>> {
 /// The zone a server answers from, which a reload replaces.
 type Shared = Arc<RwLock<Arc<Zone>>>;
 
+/// Places for what waits on a client, so many in all and so many for one
+/// address.
+struct Slots {
+    all: usize,
+    each: usize,
+    held: Mutex<HashMap<IpAddr, usize>>,
+}
+
+/// One of the [`Slots`], free again when it is dropped.
+struct Slot {
+    slots: Arc<Slots>,
+    holder: IpAddr,
+}
+
+impl Slots {
+    fn new(all: usize, each: usize) -> Arc<Slots> {
+        Arc::new(Slots { all, each, held: Mutex::new(HashMap::new()) })
+    }
+
+    /// A place for `holder`, if one is free and its share is not used up.
+    fn take(self: &Arc<Slots>, holder: IpAddr) -> Option<Slot> {
+        let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        if held.values().sum::<usize>() >= self.all
+            || held.get(&holder).is_some_and(|&count| count >= self.each)
+        {
+            return None;
+        }
+        *held.entry(holder).or_default() += 1;
+        Some(Slot { slots: self.clone(), holder })
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        let mut held = self.slots.held.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(count) = held.get_mut(&self.holder) {
+            *count -= 1;
+            if *count == 0 {
+                held.remove(&self.holder);
+            }
+        }
+    }
+}
+
 /// What a thread of a server shares.
 struct Context {
     zone: Shared,
@@ -296,8 +344,8 @@ struct Context {
     /// How long a TCP client has for each part of a question and for an
     /// answer.
     idle: Duration,
-    relays: AtomicUsize,
-    clients: AtomicUsize,
+    relays: Arc<Slots>,
+    clients: Arc<Slots>,
     /// The threads of relayed questions and of TCP clients, which the
     /// server joins when it ends.
     workers: Mutex<Vec<JoinHandle<()>>>,
@@ -374,8 +422,8 @@ impl Server {
             relay,
             stop: AtomicBool::new(false),
             idle: CLIENT_IDLE,
-            relays: AtomicUsize::new(0),
-            clients: AtomicUsize::new(0),
+            relays: Slots::new(RELAYS, RELAY_SHARE),
+            clients: Slots::new(CLIENTS, CLIENT_SHARE),
             workers: Mutex::new(Vec::new()),
         });
         let mut server = Server {
@@ -476,23 +524,19 @@ fn relay_datagram(
     forward: Decision,
     from: SocketAddr,
 ) {
-    if context.relays.fetch_add(1, Ordering::AcqRel) >= RELAYS {
-        context.relays.fetch_sub(1, Ordering::AcqRel);
-        return;
-    }
+    let Some(slot) = context.relays.take(from.ip()) else { return };
     let started = context.spawn_worker("relay", {
         let (socket, context) = (socket.clone(), context.clone());
         move || {
+            let _slot = slot;
             if let Some(answer) = context.answer(&query, forward, false) {
                 send_datagram(socket.as_ref(), &query, answer, from);
             }
-            context.relays.fetch_sub(1, Ordering::AcqRel);
         }
     });
-    if started.is_err() {
-        // The closure, and its count, went with the failure.
-        context.relays.fetch_sub(1, Ordering::AcqRel);
-    }
+    // A thread that cannot be started drops the question, and its place
+    // with it: the client asks again.
+    drop(started);
 }
 
 /// Takes the connections that come to `listener`, each in a thread of its
@@ -508,20 +552,16 @@ fn serve_connections(listener: &Arc<dyn Acceptor>, context: &Arc<Context>) {
         if set_nonblocking(connection.as_fd(), true).is_err() {
             continue;
         }
-        if context.clients.fetch_add(1, Ordering::AcqRel) >= CLIENTS {
-            context.clients.fetch_sub(1, Ordering::AcqRel);
-            continue;
-        }
+        let Some(slot) = context.clients.take(from.ip()) else { continue };
         let started = context.spawn_worker("client", {
             let context = context.clone();
             move || {
+                let _slot = slot;
                 serve_client(connection, from, &context);
-                context.clients.fetch_sub(1, Ordering::AcqRel);
             }
         });
-        if started.is_err() {
-            context.clients.fetch_sub(1, Ordering::AcqRel);
-        }
+        // As for a question that is passed on.
+        drop(started);
     }
 }
 
@@ -707,6 +747,7 @@ mod tests {
             subnets: vec!["10.89.0.0/24".into()],
             gateways: vec!["10.89.0.1".parse().unwrap()],
             servers: servers.iter().map(SocketAddr::ip).collect(),
+            internal: false,
             entries: vec![Entry {
                 id: "ab12".into(),
                 v4: vec!["127.0.0.1".parse().unwrap()],
@@ -811,6 +852,19 @@ mod tests {
     fn loopback() -> (Loopback, Seen) {
         let bound = Arc::new(Mutex::new(Vec::new()));
         (Loopback { bound: bound.clone(), refuse: None }, bound)
+    }
+
+    #[test]
+    fn one_address_cannot_take_every_place() {
+        let slots = Slots::new(5, 2);
+        let of = |last: u8| IpAddr::from([10, 89, 0, last]);
+        let first: Vec<Slot> = (0..4).filter_map(|_| slots.take(of(2))).collect();
+        assert_eq!(first.len(), 2);
+        let others: Vec<Slot> =
+            [3, 3, 4, 5].into_iter().filter_map(|n| slots.take(of(n))).collect();
+        assert_eq!(others.len(), 3, "the places in all are five");
+        drop(first);
+        assert!(slots.take(of(5)).is_some());
     }
 
     #[test]

@@ -243,7 +243,8 @@ changed, kept by tmpfs and Btrfs; FAT and exFAT give *modified*.
 	with *no_space*, ENOSPC), _random_, _urandom_, _kmsg_ (the kernel
 	log, *radix-kernel-log*(2): root's to read, anyone's to write, mode
 	0622), a block device per disk and partition,
-	the terminals: _ptmx_, _tty_ and _pts/_*N* (*radix-posix*(7)), and
+	the terminals: _ptmx_, _tty_ and _pts/_*N*, each its maker's alone
+	(*radix-posix*(7)), and
 	from Phase 9 the keyboard: _kbd_, the PS/2 keyboard's key events
 	(*radix-input*(2)), which *consoled*(8) uses;
 	from Phase 11a _kbd_ has every USB keyboard's keys too, and _mouse_
@@ -251,10 +252,11 @@ changed, kept by tmpfs and Btrfs; FAT and exFAT give *modified*.
 	USB is a terminal: _ttyACM_*N* for a CDC-ACM one (modems, boards
 	such as the Arduino), _ttyUSB_*N* for an FTDI chip's, numbered as
 	they are plugged in, their lines set by their termios settings, as
-	*stty*(1) sets them (ADR 0246). From Phase 13f _fuse_ makes a
+	*stty*(1) sets them (ADR 0246), anyone's to open. From Phase 13f _fuse_ makes a
 	connection for a program that serves a filesystem (*fuse*, below).
 	From Phase 14 the board's first serial port, COM1, is the terminal
-	_ttyS0_, at 115200 baud until its settings change it, on which
+	_ttyS0_, at 115200 baud until its settings change it, root's alone
+	(mode 0600) or whoever's signed in there, on which
 	*serial-console*(8) runs the installer, a shell or the sign-in; the
 	kernel log stays off the line while a program has it open, until a
 	shutdown begins (ADRs 0318 and 0932). From Phase 14b _audio_ holds the sound outputs, root's alone
@@ -265,7 +267,8 @@ changed, kept by tmpfs and Btrfs; FAT and exFAT give *modified*.
 	(*radix-audio*(2), ADR 0320); one plays at a time, and the others
 	are refused with *busy*. *audio*(1) works them. From Phase 14d each
 	port of a virtio console is a terminal, _vport_*N*_p_*M* for port *M*
-	of console *N*, whose line carries bytes as they are, and a named
+	of console *N*, whose line carries bytes as they are, root's alone
+	(mode 0600), and a named
 	port is linked from _virtio-ports/_*name*, as on Linux:
 	_virtio-ports/org.qemu.guest_agent.0_ is the port QEMU's guest agent
 	is reached on (ADR 0327). _crashdump_ is the crash dump the previous

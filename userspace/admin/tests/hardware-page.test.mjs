@@ -97,7 +97,7 @@ test('the sentence under the head gives the last check and what diskhealth says 
   const world = await openHardware(context);
   const lead = text(world.view.main.querySelector('#hw-lead'));
   assert.match(lead, /^Last check Nov 9 2:10 AM \(a full check\): 6 passed, 1 warning \(HW-115\), 2 skipped\./);
-  assert.match(lead, /diskhealth reads each disk's health every 10 minutes, but a sleeping one; sdb has a warning\.$/);
+  assert.match(lead, /Every 10 minutes diskhealth reads the health of each disk that is awake; sdb has a warning\.$/);
   assert.equal(world.view.main.querySelector('#hw-lead').querySelector('a').getAttribute('href'), '/storage/sdb');
 });
 
@@ -132,7 +132,7 @@ test('no check kept says so, and a reader is told who may check', async (context
   const world = await openHardware(context, { world: { reads: { '/api/1/hardware/check': null, '/api/1/hardware/history': [] } } });
   assert.match(text(world.card('check')), /Not checked yet\./);
   assert.ok(!text(world.card('check')).includes('An administrator can check'));
-  assert.equal(text(world.view.main.querySelector('#hw-lead')).startsWith('diskhealth'), true);
+  assert.equal(text(world.view.main.querySelector('#hw-lead')).startsWith('Every 10 minutes diskhealth'), true);
   const reader = await openHardware(context, { session: { admin: false }, world: { reads: { '/api/1/hardware/check': null, '/api/1/hardware/history': [] } } });
   assert.match(text(reader.card('check')), /Not checked yet\.An administrator can check the hardware\./);
   assert.deepEqual(reader.view.headed.buttons, []);
@@ -246,8 +246,8 @@ test('a check that did not finish says so in the Last check card, and a task of 
 test('a check that was started by another person shows its steps too', async (context) => {
   const world = await openHardware(context);
   world.answers['/api/1/tasks/42'] = task({ id: 42 });
-  await world.emit('task', { id: 42, action: 'hardware.check', state: 'running', step: 1, steps: 11, words: 'memory memory test passed' });
-  assert.match(text(world.view.main.querySelector('#hw-lead')), /Step 1 of 11: memory memory test passed/);
+  await world.emit('task', { id: 42, action: 'hardware.check', state: 'running', step: 1, steps: 11, words: 'memory test passed' });
+  assert.match(text(world.view.main.querySelector('#hw-lead')), /Step 1 of 11: memory test passed/);
 });
 
 test('the memory test card says why, what runs and what does not, and when it last ran', async (context) => {
@@ -594,17 +594,17 @@ test('Temperatures and fans is a table of the processor, the disks and the zones
     'Zone acpitz32 °C—97 °Ccritical',
   ]);
   const card = text(world.card('temps'));
-  assert.match(card, /Disks are read every 10 minutes, but a sleeping one\. An alert goes out when a sensor stays within 5 °C of its critical limit, or a disk at its warning limit, for 5 minutes \(metricsd\)\./);
+  assert.match(card, /Each disk that is awake is read every 10 minutes\. An alert goes out when a sensor stays within 5 °C of its critical limit, or a disk at its warning limit, for 5 minutes \(metricsd\)\./);
   assert.match(card, /fan11,190 RPMfan2not judged: no fan on this header$/);
   assert.equal(world.card('temps').querySelectorAll('td').find((cell) => cell.textContent.startsWith('41 °C')).getAttribute('data-label'), 'Now');
   assert.equal(world.card('temps').getAttribute('aria-labelledby'), 'temps-h');
 });
 
-test('the cards come in the order of the phone, with the temperatures, the devices, the screens, the input devices, the power use, the sleep and the restart across both columns', async (context) => {
+test('the cards come in the order of the phone, with the errors, the temperatures, the devices, the screens, the input devices, the power use, the sleep and the restart across both columns', async (context) => {
   const world = await openHardware(context);
   const cards = world.view.main.querySelector('.hw').children.filter((one) => one.tag === 'section');
   assert.deepEqual(cards.map((one) => one.id), ['share', 'machine', 'check', 'errors', 'temps', 'supplies', 'disks', 'memory', 'devices', 'profiles', 'screens', 'inputs', 'use', 'sleep', 'power']);
-  assert.deepEqual(cards.filter((one) => one.classes.has('hw-wide')).map((one) => one.id), ['share', 'temps', 'devices', 'profiles', 'screens', 'inputs', 'use', 'sleep', 'power']);
+  assert.deepEqual(cards.filter((one) => one.classes.has('hw-wide')).map((one) => one.id), ['share', 'errors', 'temps', 'devices', 'profiles', 'screens', 'inputs', 'use', 'sleep', 'power']);
 });
 
 test('the choice of Fahrenheit changes every temperature at once, is kept, and is the unit the page opens with next time', async (context) => {

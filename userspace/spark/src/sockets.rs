@@ -357,8 +357,10 @@ fn unix_socket(
     let name = format!("/{at}");
     directory_abi::bind_socket(&SYS, root.slot(), at.as_bytes(), file.slot(), name.as_bytes())
         .map_err(|status| format!("{:#x}", status.0))?;
+    // The folder may be the account's, whose programs may put a link in
+    // the socket's place: the file it leads to is not given away.
     let listened = root
-        .set_access(at, Some(access.user), Some(access.group), Some(access.mode))
+        .set_access_link(at, access.user, access.group, access.mode)
         .map_err(|err| err.to_string())
         .and_then(|()| {
             file_abi::listen(&SYS, file.slot(), backlog.clamp(1, BACKLOG_MAX))

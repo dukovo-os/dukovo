@@ -107,6 +107,12 @@ pub enum Failed {
     Bmc(Error),
 }
 
+impl From<Error> for Failed {
+    fn from(error: Error) -> Failed {
+        Failed::Bmc(error)
+    }
+}
+
 impl fmt::Display for Failed {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

@@ -8,7 +8,8 @@
 // console is unlocked reads the BMC, and only a machine with one has the card:
 // the page puts it in when `hardware show` as an administrator names a BMC.
 
-import { fill, h } from '../../dom.js';
+import { h } from '../../dom.js';
+import { stable } from '../../lib/redraw.js';
 import { button, makeCard } from './cards.js';
 import {
   bmcRows, eventRows, IDENTIFY_WORDS, NO_EVENTS, NO_SENSORS, sensorGroups, showAllWords,
@@ -22,6 +23,7 @@ const lineOf = (item) => h('li', {}, h('b', {}, item.name), ' · ', item.tone ? 
 /** The card, drawn from `ctx` (see page.js). Gives `{element, errors, draw}`; `draw` reads `ctx.data.inventory.bmc`, `ctx.data.sensors` and `ctx.data.events`. */
 export function makeBmc(ctx) {
   const card = makeCard('bmc', 'Baseboard management controller');
+  const set = stable(card.body);
   const { view } = ctx;
   const identify = button('Identify', (one) => view.api.run(IDENTIFY, {}, {
     button: one,
@@ -30,6 +32,7 @@ export function makeBmc(ctx) {
       unlock: 'light the identify light', running: 'Lighting the identify light', busy: 'Lighting the light…', done: 'The identify light is on for 15 seconds.',
     },
   }));
+  identify.setAttribute('data-focus', 'identify');
 
   function sensorsPart(answer) {
     const { total, attention, groups } = sensorGroups(answer);
@@ -38,8 +41,8 @@ export function makeBmc(ctx) {
       attention.length > 0
         ? h('ul', { class: 'hw-checks' }, attention.map((item) => lineOf({ ...item, name: `${item.kind}: ${item.name}` })))
         : h('p', { class: 'small muted' }, `All ${total} power, current and voltage sensors read normally.`),
-      h('details', { class: 'hw-modules' },
-        h('summary', {}, showAllWords(total)),
+      h('details', { class: 'hw-modules', 'data-keep': 'sensors' },
+        h('summary', { 'data-focus': 'sensors' }, showAllWords(total)),
         groups.map((group) => [h('h3', {}, group.title), h('ul', {}, group.items.map(lineOf))])),
     ];
   }
@@ -58,13 +61,14 @@ export function makeBmc(ctx) {
   function draw() {
     const { data } = ctx;
     const rows = bmcRows(data.inventory?.bmc);
-    fill(card.body,
+    const events = data.events === undefined ? 'unread' : eventRows(data.events, view.time);
+    set([rows, sensorGroups(data.sensors), events], () => [
       h('dl', { class: 'rows' }, rows.flatMap(([label, words]) => [h('dt', {}, label), h('dd', {}, words)])),
       sensorsPart(data.sensors),
       h('h3', {}, 'Event log'),
       eventsPart(data.events),
       h('p', { class: 'small muted' }, IDENTIFY_WORDS),
-      h('div', { class: 'btns' }, identify));
+      h('div', { class: 'btns' }, identify)]);
   }
 
   return { element: card.element, errors: card.errors, draw };

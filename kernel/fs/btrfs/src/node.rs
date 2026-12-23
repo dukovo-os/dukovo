@@ -1997,6 +1997,10 @@ impl Node for BtrfsNode {
         self.owner.get(self.ino, || self.get_attribute(owners::RECORD))
     }
 
+    fn owner_cell(&self) -> Option<&OwnerCell> {
+        Some(&self.owner)
+    }
+
     fn default_list(&self) -> Result<Option<KArc<Acl>>> {
         if self.kind != Kind::Directory {
             return Ok(None);
@@ -2051,7 +2055,7 @@ impl BtrfsNode {
             self.acl.forget();
         } else if name == acl::DEFAULT {
             self.default_acl.forget();
-        } else if name == owners::RECORD {
+        } else if name == owners::RECORD || name == owners::CAPABILITY {
             self.owner.forget();
         }
         changed

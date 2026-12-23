@@ -13,10 +13,10 @@ import { POWER_WORDS, READER_POWER } from './model.js';
 /** The card, drawn from `ctx` (see page.js). Gives `{element, errors, host, draw}`; `host` is where the pending line goes. */
 export function makePower(ctx) {
   const host = h('div', { class: 'hw-pending' });
-  const card = makeCard('power', 'Restart or shut down', host);
+  const card = makeCard('power', 'Restart or shut down', { before: [host] });
   const inputId = uniqueId('hw-at');
   const time = h('input', { class: 'input', type: 'time', id: inputId, name: 'at', step: '60' });
-  const inline = h('div', {});
+  const inline = h('div', { class: 'slot' });
 
   /** The command under the time, for the time as it is typed now; none until one is. */
   const drawInline = () => fill(inline, time.value !== '' && ctx.view.api.inline('power.restart', { at: time.value }));

@@ -19,6 +19,13 @@
 // which its exec checks and its end drops, and which a Linux program the
 // process runs takes, in no map with no_new_privs alone and in the map
 // without it (ADR 0634). The map's own refusals and `info` come first.
+//
+// With the argument "inside" it is a program that a process of the test
+// runs in the map as user and group 1000 with no capability, the map in
+// descriptor 3's slot: it checks that the native calls give it no more in
+// the map than Linux's would. With "network" it is what a Linux program
+// becomes once it has a network space of its own, and says by its exit
+// status whether it may change the space.
 
 #include <elf.h>
 #include <radix/radix.h>
@@ -28,6 +35,7 @@
 #include <sys/xattr.h>
 
 #include "check.h"
+#include "names.h"
 
 #define TREE "/tmp/users"
 #define TREE_REL "tmp/users"
@@ -42,38 +50,9 @@ struct range {
 // 100000 are 1 to 65536.
 static const struct range RANGES[] = {{0, 0, 1}, {1, 100000, 65536}};
 
-// The errno a status of the kernel's or of a file maps to.
-static int status_errno(uint64_t status) {
-	if(RADIX_STATUS_DOMAIN(status) == RADIX_FILE_ERROR_DOMAIN)
-		return radix_file_errno(status);
-	return radix_kernel_errno(status);
-}
-
-// Checks that `call`, a Radix call, failed with `error`, an errno.
-#define CHECK_STATUS(call, error) \
-	do { \
-		uint64_t check_status_ = (call); \
-		if(check_status_ == 0 || status_errno(check_status_) != (error)) \
-			check_failed(__FILE__, __LINE__, #call " fails with " #error, \
-					check_status_ ? status_errno(check_status_) : 0); \
-	} while(0)
-
 // The slots the test holds: the map, the tree, and the tree through the
 // map.
 static uint32_t map_slot, tree_slot, mapped_slot;
-
-// Puts `count` empty slots in `slots`: those of descriptors that are free
-// now, which nothing else takes while the test holds them.
-static void spare(uint32_t *slots, int count) {
-	int fds[4];
-	for(int i = 0; i < count; i++) {
-		fds[i] = dup(0);
-		CHECK(fds[i] >= 0);
-		slots[i] = RADIX_STARTUP_SLOT_FD_BASE + (uint32_t)fds[i];
-	}
-	for(int i = 0; i < count; i++)
-		close(fds[i]);
-}
 
 // Makes a map of `users` and `groups` in `to`.
 static uint64_t make_map(const struct range *users, size_t user_count,
@@ -272,7 +251,7 @@ static void memory(void) {
 	uint32_t slots[3];
 	spare(slots, 3);
 	uint32_t memory = slots[0], mapped = slots[1], made = slots[2];
-	CHECK(radix_directory_memory_filesystem(tree_slot, memory) == 0);
+	CHECK(radix_directory_memory_filesystem(tree_slot, memory, 0, 0) == 0);
 	CHECK(radix_directory_map_owners(memory, map_slot, mapped) == 0);
 	mode_t mask = umask(022);
 	struct radix_directory_open_results opened;
@@ -382,26 +361,37 @@ static size_t bare_block(char *block, const char *path) {
 	return at;
 }
 
-// How many processes may have an exec filter waiting at once.
-#define EXEC_FILTERS_MAX 64
-
-// A static Linux program that exits at once with LINUX_EXIT_STATUS: an
-// ELF header and one segment, the whole file, that ends in its code.
+// Three static Linux programs, each an ELF header and one segment, the
+// whole file, that ends in its code: one exits at once with
+// LINUX_EXIT_STATUS, one with the low byte of its effective user, and the
+// last calls unshare(CLONE_NEWNET) and execs this program with "network".
 #define LINUX_EXIT "linux-exit"
 #define LINUX_EXIT_STATUS 7
+#define LINUX_USER "linux-user"
+#define LINUX_NETWORK "linux-network"
 
-// Writes the program LINUX_EXIT in the tree. With no note of Dukovo's and
-// no interpreter, the kernel runs it as a Linux program.
-static void make_linux_exit(void) {
-	// mov edi, LINUX_EXIT_STATUS; mov eax, 231 (exit_group); syscall
-	static const uint8_t code[] = {0xbf, LINUX_EXIT_STATUS, 0, 0, 0, 0xb8, 231, 0, 0, 0,
-			0x0f, 0x05};
+// The bits of the status "network" exits with: the control right on the
+// space in its SLOT_NETWORK, and on the one namespace_of gives it.
+#define SLOT_CONTROLS 1
+#define GIVEN_CONTROLS 2
+#define NETWORK_FAILED 128
+
+// The user and group the test is inside the map, and what LINUX_USER exits
+// with as that user.
+#define INSIDE_USER 1000
+#define INSIDE_USER_STATUS (INSIDE_USER & 0xff)
+
+// Writes the program `name` of `length` bytes of code in the tree. With no
+// note of Dukovo's and no interpreter, the kernel runs it as a Linux
+// program.
+static void make_linux_program(const char *name, const uint8_t *code, size_t length) {
 	const uint64_t base = 0x400000;
 	struct linux_exit {
 		Elf64_Ehdr header;
 		Elf64_Phdr segment;
-		uint8_t code[sizeof(code)];
+		uint8_t code[96];
 	} image = {0};
+	CHECK(length <= sizeof(image.code));
 	memcpy(image.header.e_ident, ELFMAG, SELFMAG);
 	image.header.e_ident[EI_CLASS] = ELFCLASS64;
 	image.header.e_ident[EI_DATA] = ELFDATA2LSB;
@@ -421,25 +411,49 @@ static void make_linux_exit(void) {
 	image.segment.p_filesz = sizeof(image);
 	image.segment.p_memsz = sizeof(image);
 	image.segment.p_align = 0x1000;
-	memcpy(image.code, code, sizeof(code));
-	int fd = open(TREE "/" LINUX_EXIT, O_CREAT | O_WRONLY | O_TRUNC, 0755);
+	memcpy(image.code, code, length);
+	char path[64];
+	snprintf(path, sizeof(path), TREE "/%s", name);
+	int fd = open(path, O_CREAT | O_WRONLY | O_TRUNC, 0755);
 	CHECK(fd >= 0);
 	CHECK(write(fd, &image, sizeof(image)) == (ssize_t)sizeof(image));
 	close(fd);
 }
 
-// Execs LINUX_EXIT, open in `file`, in `child`, a process the test made
-// with an exec filter that allows every call waiting, and checks that it
-// ran under it to its end.
-static void run_linux_exit(uint32_t child, uint32_t file) {
+// Makes the three Linux programs.
+static void make_linux_programs(void) {
+	// mov edi, LINUX_EXIT_STATUS; mov eax, 231 (exit_group); syscall
+	static const uint8_t leaves[] = {0xbf, LINUX_EXIT_STATUS, 0, 0, 0, 0xb8, 231, 0, 0, 0,
+			0x0f, 0x05};
+	// mov eax, 107 (geteuid); syscall; mov edi, eax; mov eax, 231; syscall
+	static const uint8_t names[] = {0xb8, 107, 0, 0, 0, 0x0f, 0x05, 0x89, 0xc7, 0xb8, 231, 0,
+			0, 0, 0x0f, 0x05};
+	// mov edi, CLONE_NEWNET; mov eax, 272 (unshare); syscall; test eax, eax;
+	// jne out; lea rdi, [path]; push rax; mov rdx, rsp; lea rcx, [argument];
+	// push rcx; push rdi; mov rsi, rsp; mov eax, 59 (execve); syscall;
+	// out: mov edi, 255; mov eax, 231; syscall; path; argument
+	static const uint8_t moves[] =
+			"\xbf\x00\x00\x00\x40\xb8\x10\x01\x00\x00\x0f\x05\x85\xc0"
+			"\x75\x1e\x48\x8d\x3d\x23\x00\x00\x00\x50\x48\x89\xe2\x48\x8d\x0d\x32\x00\x00\x00"
+			"\x51\x57\x48\x89\xe6\xb8\x3b\x00\x00\x00\x0f\x05"
+			"\xbf\xff\x00\x00\x00\xb8\xe7\x00\x00\x00\x0f\x05"
+			"/system/tests/posix/users\0network";
+	make_linux_program(LINUX_EXIT, leaves, sizeof(leaves));
+	make_linux_program(LINUX_USER, names, sizeof(names));
+	make_linux_program(LINUX_NETWORK, moves, sizeof(moves));
+}
+
+// Execs `path`, a Linux program beneath the root that is open in `file`, in
+// `child`, a process the test made, and checks that it exits with
+// `expected`.
+static void run_linux(uint32_t child, uint32_t file, const char *path, int expected) {
 	static char block[RADIX_PROCESS_EXEC_MAX];
-	const char *path = TREE_REL "/" LINUX_EXIT;
 	struct radix_process_info_results info;
 	CHECK(radix_process_info(child, &info) == 0);
 	CHECK(radix_process_exec(child, file, block, bare_block(block, path)) == 0);
 	int status = 0;
 	CHECK(waitpid((pid_t)info.number, &status, 0) == (pid_t)info.number);
-	CHECK(WIFEXITED(status) && WEXITSTATUS(status) == LINUX_EXIT_STATUS);
+	CHECK(WIFEXITED(status) && WEXITSTATUS(status) == expected);
 }
 
 // The exec filter (ADR 0634): refused for the test's own process, which
@@ -448,8 +462,8 @@ static void run_linux_exit(uint32_t child, uint32_t file) {
 // program radix-bpf refuses, an empty one or one that is not whole
 // instructions, and for a flag it does not know. While it waits, the
 // process's exec of a Dukovo program is EACCES, as the filter speaks
-// Linux's numbers. At most EXEC_FILTERS_MAX processes have one waiting
-// (EAGAIN past that), and a process's end drops its own.
+// Linux's numbers. Each process keeps its own, however many wait, and its
+// end drops it.
 static void exec_filters(void) {
 	// RET SECCOMP_RET_ALLOW, as struct sock_filter holds it.
 	static const uint8_t allow[8] = {0x06, 0, 0, 0, 0x00, 0x00, 0xff, 0x7f};
@@ -481,30 +495,24 @@ static void exec_filters(void) {
 	CHECK_STATUS(radix_process_exec(child, file, block, bare_block(block, program)), EACCES);
 	radix_capability_delete(file);
 	radix_capability_delete(child);
-	// Fill the table, with nothing else's in it but by chance.
-	uint32_t made[EXEC_FILTERS_MAX + 1];
-	int fds[EXEC_FILTERS_MAX + 1];
-	for(int i = 0; i <= EXEC_FILTERS_MAX; i++) {
+	// A hundred wait at once: one process's filter is no other's to miss.
+	enum { WAITING = 100 };
+	uint32_t made[WAITING];
+	int fds[WAITING];
+	for(int i = 0; i < WAITING; i++) {
 		fds[i] = dup(0);
 		CHECK(fds[i] >= 0);
 		made[i] = RADIX_STARTUP_SLOT_FD_BASE + (uint32_t)fds[i];
 	}
-	for(int i = 0; i <= EXEC_FILTERS_MAX; i++)
+	for(int i = 0; i < WAITING; i++)
 		close(fds[i]);
-	int count = 0;
-	uint64_t refused = 0;
-	while(count <= EXEC_FILTERS_MAX && refused == 0) {
-		CHECK(radix_process_create(me, RADIX_OBJECT_KIND_PROCESS, 128, made[count]) == 0);
-		refused = radix_process_exec_filter(me, made[count], allow, sizeof(allow), 0);
-		count++;
+	for(int i = 0; i < WAITING; i++) {
+		CHECK(radix_process_create(me, RADIX_OBJECT_KIND_PROCESS, 128, made[i]) == 0);
+		CHECK(radix_process_exec_filter(me, made[i], allow, sizeof(allow), 0) == 0);
 	}
-	CHECK(refused != 0 && status_errno(refused) == EAGAIN);
 	// Their processes end as their last capabilities go, and drop them.
-	for(int i = 0; i < count; i++)
+	for(int i = 0; i < WAITING; i++)
 		radix_capability_delete(made[i]);
-	CHECK(radix_process_create(me, RADIX_OBJECT_KIND_PROCESS, 128, child) == 0);
-	CHECK(radix_process_exec_filter(me, child, allow, sizeof(allow), 0) == 0);
-	radix_capability_delete(child);
 }
 
 // The exec of a Linux program takes the waiting filter (ADR 0634). In no
@@ -520,7 +528,7 @@ static void filtered_linux(void) {
 	uint32_t s[2];
 	spare(s, 2);
 	uint32_t child = s[0], file = s[1];
-	make_linux_exit();
+	make_linux_programs();
 	const char *path = TREE_REL "/" LINUX_EXIT;
 	struct radix_directory_open_results opened;
 	CHECK(radix_directory_open(RADIX_STARTUP_SLOT_ROOT, path, strlen(path), 0,
@@ -530,7 +538,7 @@ static void filtered_linux(void) {
 	CHECK_STATUS(radix_process_exec(child, file, block, bare_block(block, path)), EACCES);
 	CHECK(radix_process_exec_filter(me, child, allow, sizeof(allow),
 			      RADIX_EXEC_FILTER_FLAGS_NO_NEW_PRIVS) == 0);
-	run_linux_exit(child, file);
+	run_linux(child, file, path, LINUX_EXIT_STATUS);
 	radix_capability_delete(child);
 	CHECK(radix_process_create(me, RADIX_OBJECT_KIND_PROCESS, 128, child) == 0);
 	CHECK(radix_process_join(me, child, map_slot) == 0);
@@ -546,12 +554,171 @@ static void filtered_linux(void) {
 	};
 	CHECK(radix_process_set_credentials(me, child, &credentials, sizeof(credentials)) == 0);
 	CHECK(radix_process_exec_filter(me, child, allow, sizeof(allow), 0) == 0);
-	run_linux_exit(child, file);
+	run_linux(child, file, path, LINUX_EXIT_STATUS);
 	radix_capability_delete(child);
 	radix_capability_delete(file);
 }
 
-int main(void) {
+// Credentials of user and group INSIDE_USER with no capability.
+static const struct radix_credentials AS_INSIDE_USER = {
+		.user = INSIDE_USER,
+		.effective_user = INSIDE_USER,
+		.saved_user = INSIDE_USER,
+		.fs_user = INSIDE_USER,
+		.group = INSIDE_USER,
+		.effective_group = INSIDE_USER,
+		.saved_group = INSIDE_USER,
+		.fs_group = INSIDE_USER,
+};
+
+// Runs this program with "inside" in the map as INSIDE_USER.
+static void inside_the_map(void) {
+	const uint32_t me = RADIX_STARTUP_SLOT_PROCESS;
+	uint32_t s[2];
+	spare(s, 2);
+	uint32_t child = s[0], file = s[1];
+	const char *program = "system/tests/posix/users";
+	struct radix_directory_open_results opened;
+	CHECK(radix_directory_open(RADIX_STARTUP_SLOT_ROOT, program, strlen(program), 0,
+			      RADIX_RIGHTS_READ, file, 0, &opened) == 0);
+	CHECK(radix_process_create(me, RADIX_OBJECT_KIND_PROCESS, 128, child) == 0);
+	CHECK(radix_process_join(me, child, map_slot) == 0);
+	CHECK(radix_process_set_credentials(me, child, &AS_INSIDE_USER, sizeof(AS_INSIDE_USER)) == 0);
+	const uint32_t shares[][2] = {
+			{RADIX_STARTUP_SLOT_ROOT, RADIX_STARTUP_SLOT_ROOT},
+			{RADIX_STARTUP_SLOT_LOG, RADIX_STARTUP_SLOT_LOG},
+			{RADIX_STARTUP_SLOT_FD_BASE, RADIX_STARTUP_SLOT_FD_BASE},
+			{RADIX_STARTUP_SLOT_FD_BASE + 1, RADIX_STARTUP_SLOT_FD_BASE + 1},
+			{RADIX_STARTUP_SLOT_FD_BASE + 2, RADIX_STARTUP_SLOT_FD_BASE + 2},
+			{map_slot, RADIX_STARTUP_SLOT_FD_BASE + 3},
+	};
+	for(size_t i = 0; i < sizeof(shares) / sizeof(shares[0]); i++)
+		CHECK(radix_process_share(child, shares[i][0], shares[i][1], rights_of(shares[i][0]),
+					  0) == 0);
+	struct radix_process_info_results info;
+	CHECK(radix_process_info(child, &info) == 0);
+	char *argv[] = {"users", "inside", NULL};
+	static char block[RADIX_PROCESS_EXEC_MAX];
+	CHECK(radix_process_exec(child, file, block, exec_block(block, program, argv)) == 0);
+	int status = 0;
+	CHECK(waitpid((pid_t)info.number, &status, 0) == (pid_t)info.number);
+	CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+	radix_capability_delete(file);
+	radix_capability_delete(child);
+}
+
+// The program with "network", in a network space a Linux program made: its
+// exit status says where the control right is.
+static int network(void) {
+	uint32_t slot;
+	spare(&slot, 1);
+	if(!(rights_of(RADIX_STARTUP_SLOT_NETWORK) & RADIX_RIGHTS_READ) ||
+			radix_process_namespace_of(RADIX_STARTUP_SLOT_PROCESS, (uint64_t)getpid(),
+					RADIX_NAMESPACE_KIND_NETWORK, slot) != 0)
+		return NETWORK_FAILED;
+	int status = 0;
+	if(rights_of(RADIX_STARTUP_SLOT_NETWORK) & RADIX_RIGHTS_CONTROL)
+		status |= SLOT_CONTROLS;
+	if(rights_of(slot) & RADIX_RIGHTS_CONTROL)
+		status |= GIVEN_CONTROLS;
+	return status;
+}
+
+// The map's root, with CAP_SYS_ADMIN, makes a network space of its own; it
+// may change it, natively too, only with CAP_NET_ADMIN, as Linux asks.
+static void network_admin(void) {
+	enum { CAP_NET_ADMIN = 12, CAP_LAST_CAP = 40 };
+	const uint64_t all = (UINT64_C(1) << (CAP_LAST_CAP + 1)) - 1;
+	const uint64_t without = all & ~(UINT64_C(1) << CAP_NET_ADMIN);
+	const struct {
+		uint64_t capabilities;
+		int status;
+	} runs[] = {{all, SLOT_CONTROLS | GIVEN_CONTROLS}, {without, 0}};
+	const uint32_t shared[] = {RADIX_STARTUP_SLOT_ROOT, RADIX_STARTUP_SLOT_LOG,
+			RADIX_STARTUP_SLOT_FD_BASE, RADIX_STARTUP_SLOT_FD_BASE + 1,
+			RADIX_STARTUP_SLOT_FD_BASE + 2};
+	const uint32_t me = RADIX_STARTUP_SLOT_PROCESS;
+	const char *path = TREE_REL "/" LINUX_NETWORK;
+	uint32_t s[2];
+	spare(s, 2);
+	uint32_t child = s[0], file = s[1];
+	struct radix_directory_open_results opened;
+	CHECK(radix_directory_open(RADIX_STARTUP_SLOT_ROOT, path, strlen(path), 0,
+			      RADIX_RIGHTS_READ, file, 0, &opened) == 0);
+	for(size_t i = 0; i < sizeof(runs) / sizeof(runs[0]); i++) {
+		const struct radix_credentials root = {
+				.permitted = runs[i].capabilities,
+				.effective = runs[i].capabilities,
+				.bounding = runs[i].capabilities,
+		};
+		CHECK(radix_process_create(me, RADIX_OBJECT_KIND_PROCESS, 128, child) == 0);
+		CHECK(radix_process_join(me, child, map_slot) == 0);
+		CHECK(radix_process_set_credentials(me, child, &root, sizeof(root)) == 0);
+		for(size_t j = 0; j < sizeof(shared) / sizeof(shared[0]); j++)
+			CHECK(radix_process_share(child, shared[j], shared[j], rights_of(shared[j]), 0) ==
+					0);
+		run_linux(child, file, path, runs[i].status);
+		radix_capability_delete(child);
+	}
+	radix_capability_delete(file);
+}
+
+// A process that a program in a map makes is in the map as its maker is:
+// not outside it, not its root, and it takes no credentials that its maker
+// could not.
+static void made_inside(void) {
+	const uint32_t me = RADIX_STARTUP_SLOT_PROCESS;
+	uint32_t s[3];
+	spare(s, 3);
+	uint32_t child = s[0], file = s[1], own = s[2];
+	CHECK(radix_process_create(me, RADIX_OBJECT_KIND_PROCESS, 128, child) == 0);
+	CHECK_STATUS(radix_process_join(me, child, map_slot), EPERM);
+	CHECK(make_map(RANGES, 2, RANGES, 2, own) == 0);
+	CHECK_STATUS(radix_process_join(me, child, own), EPERM);
+	struct radix_credentials wanted = {0};
+	CHECK_STATUS(radix_process_set_credentials(me, child, &wanted, sizeof(wanted)), EPERM);
+	wanted = AS_INSIDE_USER;
+	wanted.permitted = wanted.effective = 1;
+	CHECK_STATUS(radix_process_set_credentials(me, child, &wanted, sizeof(wanted)), EPERM);
+	CHECK(radix_process_set_credentials(me, child, &AS_INSIDE_USER, sizeof(AS_INSIDE_USER)) == 0);
+	const char *path = TREE_REL "/" LINUX_USER;
+	struct radix_directory_open_results opened;
+	CHECK(radix_directory_open(RADIX_STARTUP_SLOT_ROOT, path, strlen(path), 0,
+			      RADIX_RIGHTS_READ, file, 0, &opened) == 0);
+	run_linux(child, file, path, INSIDE_USER_STATUS);
+	radix_capability_delete(own);
+	radix_capability_delete(file);
+	radix_capability_delete(child);
+}
+
+// A program in a map is given no namespace it could not join: its own
+// user's map and one of the other kinds.
+static void namespaces_inside(void) {
+	uint32_t slot;
+	spare(&slot, 1);
+	const uint32_t me = RADIX_STARTUP_SLOT_PROCESS;
+	CHECK_STATUS(radix_process_namespace_of(me, (uint64_t)getpid(), RADIX_NAMESPACE_KIND_USERS,
+				     slot),
+			EPERM);
+	CHECK_STATUS(radix_process_namespace_of(me, (uint64_t)getppid(), RADIX_NAMESPACE_KIND_IPC,
+				     slot),
+			EPERM);
+}
+
+// What the program does in the map.
+static int inside(void) {
+	check_start("users (inside)");
+	map_slot = RADIX_STARTUP_SLOT_FD_BASE + 3;
+	RUN(made_inside);
+	RUN(namespaces_inside);
+	return check_end();
+}
+
+int main(int argc, char **argv) {
+	if(argc > 1 && strcmp(argv[1], "inside") == 0)
+		return inside();
+	if(argc > 1 && strcmp(argv[1], "network") == 0)
+		return network();
 	check_start("users");
 	uint32_t slots[3];
 	spare(slots, 3);
@@ -579,11 +746,13 @@ int main(void) {
 	RUN(joined);
 	RUN(exec_filters);
 	RUN(filtered_linux);
+	RUN(inside_the_map);
+	RUN(network_admin);
 	radix_capability_delete(mapped_slot);
 	radix_capability_delete(tree_slot);
 	radix_capability_delete(map_slot);
 	const char *names[] = {"plain", "recorded", "theirs", "device", "garbled", "made",
-			LINUX_EXIT};
+			LINUX_EXIT, LINUX_USER, LINUX_NETWORK};
 	for(size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
 		char path[64];
 		snprintf(path, sizeof(path), TREE "/%s", names[i]);

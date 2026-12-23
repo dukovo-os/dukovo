@@ -218,6 +218,13 @@ export function cardsOf(answer, usage, { scrubbing = [] } = {}) {
 /** A part narrower than this share of its bar has a number in it, and its words in a key under the bar. */
 export const NARROW = 14;
 
+/** What a letter of a part's words takes, and the part's padding, as shares of a bar in a window 1280 px wide. */
+const LETTER = 0.9;
+const PADDING = 2.5;
+
+/** Whether a part has a number in it in place of `label`, which its share of the bar is too small for. */
+const tooNarrow = (percent, label) => percent < Math.max(NARROW, PADDING + LETTER * label.length);
+
 /** The classes that colour a part by what it is for. */
 const KINDS = Object.freeze({ system: 'p1', data: 'p2', other: 'p3', small: 'p4', free: 'free' });
 
@@ -263,7 +270,7 @@ export function rowsOf(answer, raids = null) {
     let numbers = 0;
     const parts = (drawn.get(disk.name) ?? []).map((part) => {
       const words = partWords(part, disk, answer);
-      const narrow = part.percent < NARROW;
+      const narrow = tooNarrow(part.percent, words.label);
       numbers += narrow ? 1 : 0;
       return { id: part.id, label: words.label, kind: KINDS[words.kind], percent: part.percent, number: narrow ? numbers : null, bytes: part.bytes };
     });

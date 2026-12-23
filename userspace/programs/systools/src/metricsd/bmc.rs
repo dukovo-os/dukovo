@@ -162,6 +162,8 @@ pub(crate) struct Event {
 pub(crate) struct Look {
     pub series: Vec<(String, f32)>,
     pub events: Vec<Event>,
+    /// Why the event log could not be read, when it could not.
+    pub log_fault: Option<String>,
 }
 
 /// Who the BMC is, for the snapshot.
@@ -323,11 +325,18 @@ impl Watch {
     pub(crate) fn look(&mut self, link: &mut dyn Transport) -> ipmi::Result<Look> {
         self.refresh_sensors(link)?;
         let mut series = self.read_sensors(link)?;
-        let events = self.new_events(link)?;
+        // A log the BMC refuses or garbles takes nothing else with it.
+        let (events, log_fault) = match self.new_events(link) {
+            Ok(events) => (events, None),
+            Err(error @ (ipmi::Error::Completion(_) | ipmi::Error::Malformed(_))) => {
+                (Vec::new(), Some(error.to_string()))
+            }
+            Err(error) => return Err(error),
+        };
         self.read_state(link)?;
         series.extend(self.power.map(|power| (WATTS.to_string(), f32::from(power.watts))));
         self.steps += 1;
-        Ok(Look { series, events })
+        Ok(Look { series, events, log_fault })
     }
 
     /// Reads the sensor data repository when it was not read, or when its
@@ -576,6 +585,7 @@ pub(crate) struct Bmc {
     saved: Remembered,
     said_open: bool,
     said_look: bool,
+    said_log: bool,
     said_tell: bool,
     said_save: bool,
     said_snapshot: bool,
@@ -604,6 +614,7 @@ impl Bmc {
             saved: Remembered::Never,
             said_open: false,
             said_look: false,
+            said_log: false,
             said_tell: false,
             said_save: false,
             said_snapshot: false,
@@ -648,6 +659,17 @@ impl Bmc {
         };
         if std::mem::replace(&mut self.said_look, false) {
             println!("metricsd: the BMC answers again");
+        }
+        match &look.log_fault {
+            Some(why) if !std::mem::replace(&mut self.said_log, true) => {
+                eprintln!(
+                    "<4>metricsd: cannot read the BMC's event log: {why}; trying again at each step"
+                );
+            }
+            None if std::mem::replace(&mut self.said_log, false) => {
+                println!("metricsd: the BMC's event log reads again");
+            }
+            _ => {}
         }
         for event in &look.events {
             self.report(event);
@@ -944,6 +966,27 @@ mod tests {
                 Some("bmc.power{Line_break}".to_string()),
             ]
         );
+    }
+
+    /// A BMC with no event log to give: it refuses Get SEL Info.
+    struct NoLog(Shared);
+
+    impl Transport for NoLog {
+        fn request(&mut self, netfn: u8, cmd: u8, data: &[u8]) -> io::Result<Vec<u8>> {
+            if (netfn, cmd) == (0x0A, 0x40) {
+                return Ok(vec![0xC1]);
+            }
+            self.0.request(netfn, cmd, data)
+        }
+    }
+
+    #[test]
+    fn a_log_that_cannot_be_read_takes_no_series_with_it() {
+        let mut watch = Watch::new(Remembered::Never);
+        let look = watch.look(&mut NoLog(bmc())).unwrap();
+        assert_eq!(look.series.len(), 3);
+        assert!(look.log_fault.unwrap().contains("0xC1"));
+        assert!(watch.document(0).unwrap().contains("Inlet Temp"));
     }
 
     #[test]

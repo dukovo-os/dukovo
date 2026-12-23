@@ -12,7 +12,7 @@ use std::string::String;
 
 use radix_vfs::{Balance, BalanceArgs, FileSystem};
 
-use super::raid::{disks_of, mkfs_disks, mount_all};
+use super::raid::{DISK, disks_of, mkfs_disks, mount_all};
 use crate::BtrfsFs;
 use crate::chunk::{Profiles, kind};
 
@@ -21,6 +21,13 @@ fn text_of(profiles: Profiles) -> String {
     let mut text = String::new();
     profiles.write(&mut text).unwrap();
     text
+}
+
+/// The bytes `fs` says files can fill, and those it says are free.
+fn size_of(fs: &BtrfsFs) -> (u64, u64) {
+    let info = fs.info();
+    let block = u64::from(info.block_size);
+    (info.blocks * block, info.free * block)
 }
 
 /// What `fs` tells of its profiles.
@@ -63,6 +70,31 @@ fn a_conversion_by_a_balance_shows_the_kinds_it_has_reached() {
     let all = Balance { data, metadata: data, system: data };
     fs.balance(&all).unwrap();
     assert_eq!(told(&fs), "data raid1\nmetadata raid1\nsystem raid1\n");
+}
+
+#[test]
+fn a_mirror_is_as_large_as_its_smaller_disk() {
+    for writable in [false, true] {
+        let mirror = disks_of(&mkfs_disks(2, &["-d", "raid1", "-m", "raid1"]));
+        let (size, free) = size_of(&mount_all(&mirror, writable, false).unwrap());
+        assert_eq!(size, DISK);
+        // What it says is used is what its trees and their chunks take.
+        assert!(free <= size && size - free < DISK / 2, "{free} of {size} free");
+        // One disk alone holds as much, and what is on it takes as much.
+        let alone = size_of(&mount_all(&mirror[..1], writable, true).unwrap());
+        assert_eq!(alone.0, DISK);
+        assert!(alone.0 - alone.1 >= size - free, "{alone:?} is not {free} of {size} free");
+        let striped = disks_of(&mkfs_disks(2, &["-d", "raid0", "-m", "raid1"]));
+        assert_eq!(size_of(&mount_all(&striped, writable, false).unwrap()).0, 2 * DISK);
+    }
+    // A larger second disk, or one grown alone, adds nothing to keep a
+    // second copy on.
+    let mut images = mkfs_disks(2, &["-d", "raid1", "-m", "raid1"]);
+    images[1].resize(2 * DISK as usize, 0);
+    let fs = mount_all(&disks_of(&images), true, false).unwrap();
+    assert_eq!(fs.resize_disk(2, 0), Ok(2 * DISK));
+    fs.sync().unwrap();
+    assert_eq!(size_of(&fs).0, DISK);
 }
 
 #[test]

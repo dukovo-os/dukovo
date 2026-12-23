@@ -1034,8 +1034,9 @@ jobs:
   # LTP's system call tests and the seccomp differential on the runner's
   # Linux and on Dukovo (`ob test linux-suite`, ADR 0628), two hours or
   # less, so a pull request runs it only when its files reach the Linux
-  # layer. Main's runs and the nightly one leave it out until
-  # linux-suite.yml has a schedule of its own.
+  # layer or the kernel code its calls end in. Main's runs and the
+  # nightly one leave it out until linux-suite.yml has a schedule of its
+  # own.
   linux-suite:
     name: Linux test suite
     needs: [scope, ports]
@@ -1311,9 +1312,12 @@ jobs:
             # the tests and runs the suite.
             echo "go=$(needs '^(ports/go/|ports/go-radix/|userspace/go/|tools/xtask/src/golang\.rs|tools/xtask/src/test/go_suite\.rs)')"
             # The Linux suite runs for a pull request that changes the
-            # kernel's Linux table or its libraries, radix-bpf, linuxd, linux
-            # run, the Linux base, the suite's programs or the suite itself.
-            echo "linux=$(needs '^(kernel/radix/src/user/linux/|kernel/lib/(linux|bpf)/|userspace/programs/linuxd/|userspace/programs/systools/src/linux/|userspace/linux/|userspace/posix/linux/|ports/linux-base/|tools/xtask/src/test/linux(_suite\.rs|-suite-skips\.txt))')"
+            # kernel's Linux table or its libraries, radix-bpf, the kernel
+            # code the table's calls end in (the native methods, memory,
+            # filesystems, sockets, IPC and the scheduler), linuxd, linux
+            # run, the Linux base, the suite's programs or the suite
+            # itself.
+            echo "linux=$(needs '^(kernel/radix/src/(user|fs|net|sched)/|kernel/(arch|cap|fs|ipc|mm|net|sched)/|kernel/lib/(bpf|linux|posix|tty|vdso)/|userspace/programs/linuxd/|userspace/programs/systools/src/linux/|userspace/linux/|userspace/posix/linux/|ports/linux-base/|tools/xtask/src/test/linux(_suite\.rs|-suite-skips\.txt))')"
             # The wheels are built for a pull request that changes the recipes,
             # the Python ports and what they are built on (the kernel's
             # interface, from which the C library and Rust's standard library

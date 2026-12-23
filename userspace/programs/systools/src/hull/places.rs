@@ -211,6 +211,9 @@ pub struct Link {
     /// Whether the segment is on the LAN, macvlan or ipvlan, where the
     /// place is reached at its own address; else it is inside the machine.
     pub lan: bool,
+    /// Whether the segment is internal: a published port has no way in
+    /// through it.
+    pub internal: bool,
     /// The metric of its default route.
     pub metric: u32,
     /// Whether it has no default route.
@@ -235,6 +238,15 @@ pub struct Link {
     pub routes: Vec<Route>,
     /// What it has counted.
     pub counters: Counters,
+}
+
+impl Link {
+    /// Whether the space's published ports come in through the place: it is
+    /// on a network inside the machine that is not internal.
+    #[must_use]
+    pub fn takes_ports(&self) -> bool {
+        !self.lan && !self.internal
+    }
 }
 
 /// The places and routes of a `places` buffer holding `count` places.
@@ -275,6 +287,7 @@ fn link_of(record: &[u8]) -> Link {
         segment: text_at(record, SpacePlace::OFFSET_SEGMENT),
         macvlan: kind == SegmentKind::Macvlan as u32,
         lan: kind != SegmentKind::Loopback as u32,
+        internal: flags & PlaceFlags::INTERNAL.0 != 0,
         metric: u32_at(record, SpacePlace::OFFSET_METRIC),
         no_default_route: flags & PlaceFlags::NO_DEFAULT_ROUTE.0 != 0,
         mtu: u32_at(record, SpacePlace::OFFSET_MTU),
@@ -389,7 +402,9 @@ mod tests {
         put(&mut bytes, SpacePlace::OFFSET_TX_DROPPED, &4u64.to_ne_bytes());
         put(&mut bytes, SpacePlace::OFFSET_INDEX, &index.to_ne_bytes());
         put(&mut bytes, SpacePlace::OFFSET_KIND, &(SegmentKind::Macvlan as u32).to_ne_bytes());
-        put(&mut bytes, SpacePlace::OFFSET_FLAGS, &PlaceFlags::NO_DEFAULT_ROUTE.0.to_ne_bytes());
+        let internal = if index == 2 { PlaceFlags::INTERNAL.0 } else { 0 };
+        let flags = PlaceFlags::NO_DEFAULT_ROUTE.0 | internal;
+        put(&mut bytes, SpacePlace::OFFSET_FLAGS, &flags.to_ne_bytes());
         put(&mut bytes, SpacePlace::OFFSET_METRIC, &101u32.to_ne_bytes());
         put(&mut bytes, SpacePlace::OFFSET_MTU, &1400u32.to_ne_bytes());
         put(&mut bytes, SpacePlace::OFFSET_ROUTES, &routes.to_ne_bytes());
@@ -432,6 +447,7 @@ mod tests {
         assert_eq!(first.v4_gateway, Some(Ipv4Addr::new(192, 168, 77, 1)));
         assert_eq!((first.v4_prefix, first.metric, first.mtu), (24, 101, 1400));
         assert!(first.no_default_route && first.macvlan);
+        assert!(first.internal && !links[1].internal);
         assert_eq!(first.mac, [2, 0x42, 0xc0, 0xa8, 0x4d, 0x34]);
         assert_eq!(first.routes, routes);
         assert_eq!(first.counters.rx_bytes, 1_000_000);

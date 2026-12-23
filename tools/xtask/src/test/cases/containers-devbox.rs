@@ -11,8 +11,9 @@
 //! id. A file she makes in her home folder from inside with a umask of 022
 //! is hers with mode 0644 outside and inside, with no record. A file made
 //! with `--root` is root's inside and keeps a record, which shows outside as
-//! the forced mode 0600 (ADR 0632). The devbox stops within 6 seconds and is
-//! removed, and her home folder stays. Then two `docker system dial-stdio`
+//! the forced mode 0600 (ADR 0632). A command resumes the devbox when it is
+//! paused. The devbox stops within 6 seconds and is removed, and her home
+//! folder stays. Then two `docker system dial-stdio`
 //! at once each answer a ping with `OK`, and one API service runs.
 //!
 //! Every command runs under `timeout`. Each check says what it measured on
@@ -28,7 +29,7 @@ const RUN_SECONDS: u64 = 1500;
 /// The test.
 pub const CASE: Case = Case {
     name: "containers-devbox",
-    about: "devbox makes a container from the alpine fixture with no sudo and no network, whose init says so and then that it is ready, in which alice is herself, a file she makes in her home folder from inside is hers with mode 0644 outside and inside, one made with --root is root's inside and keeps a record, the devbox stops within 6 seconds and is removed; then two docker system dial-stdio at once each answer /_ping with OK with one API service started (ADRs 1154, 1155 and 1157)",
+    about: "devbox makes a container from the alpine fixture with no sudo and no network, whose init says so and then that it is ready, in which alice is herself, a file she makes in her home folder from inside is hers with mode 0644 outside and inside, one made with --root is root's inside and keeps a record, a paused devbox is resumed for a command, the devbox stops within 6 seconds and is removed; then two docker system dial-stdio at once each answer /_ping with OK with one API service started (ADRs 1154, 1155 and 1157)",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: "",
@@ -118,6 +119,11 @@ exits make-root 0
 says root-inside devbox run cdev --root -- stat -c '%U %a' "$HOME/from-root"
 equals root-inside-shows "root 644" "$(cat "$out/root-inside.said")"
 equals root-outside "alice 600" "$(stat -c '%U %a' "$HOME/from-root" 2> /dev/null)"
+
+run pause podman pause cdev
+exits pause 0
+run resumed devbox run cdev -- true
+exits resumed 0
 
 run remove-running devbox remove cdev
 if [ "$code" != 0 ]; then pass running-kept "exit $code"; else fail running-kept "a running devbox was removed without --force"; fi

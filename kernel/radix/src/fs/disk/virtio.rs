@@ -25,7 +25,7 @@ use radix_sync::Once;
 use radix_virtio::blk::{self, Blk};
 use radix_virtio::{NO_VECTOR, Transport};
 
-use super::queue::{Controller, Disk, Op, Outcome, Request, Volume};
+use super::queue::{Controller, Disk, Op, Outcome, Request, Submitted, Volume};
 use super::{Entry, Name, Size, partitions, register};
 use crate::Arch;
 
@@ -49,7 +49,7 @@ impl Controller for Virtio {
         self.blk.room(segments.max(1)) > 0
     }
 
-    fn submit(&mut self, slot: u8, request: &Request<'_>, more: bool) -> Result<(), Error> {
+    fn submit(&mut self, slot: u8, request: &Request<'_>, more: bool) -> Result<Submitted, Error> {
         let Request { op, sector, data, .. } = *request;
         let op = match op {
             Op::Read => blk::Op::Read,
@@ -73,7 +73,7 @@ impl Controller for Virtio {
         if !more {
             self.blk.notify();
         }
-        Ok(())
+        Ok(Submitted::Started)
     }
 
     fn kick(&mut self) {

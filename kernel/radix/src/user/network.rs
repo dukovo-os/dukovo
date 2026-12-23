@@ -223,7 +223,7 @@ pub fn method(
                 return Err(Kernel::MissingRights.status(u32::from(Rights::SEND.bits())));
             }
             let authority = held_authority(user, Some(cap));
-            let space = space::make(authority, user.process.user(), None, true)?;
+            let space = space::make(authority, user.process.user(), 0, true)?;
             let kind = ObjectKind::NetworkSpace;
             let mut object = Some(Object::NetworkSpace(space));
             objects::create(

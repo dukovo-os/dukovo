@@ -255,9 +255,10 @@ impl Port {
         groups.then_some((self.actor.key, partner.system_priority, partner.system, partner.key))
     }
 
-    /// Whether it heard a partner.
+    /// Whether it heard a partner: another machine, and not this one's own
+    /// frames, as at a cable from one port of the bond to another.
     fn has_partner(&self) -> bool {
-        self.partner.system != [0; 6]
+        self.partner.system != [0; 6] && self.partner.system != self.actor.system
     }
 
     /// Goes by what is assumed of a partner that is not heard: that it is

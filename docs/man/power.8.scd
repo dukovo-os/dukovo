@@ -11,7 +11,7 @@ power - put the machine to sleep, keep it awake, and say what uses its power
 
 *power* [*status*] [*--json*]
 
-*power sleep* [*--for* _TIME_]
+*power sleep* [*--once*] [*--for* _TIME_]
 
 *power awake* [*--why* _WHY_] _COMMAND_ [_ARGUMENT_...]
 
@@ -42,7 +42,7 @@ when the lid closes and when nobody uses it (*session.toml*(5)).
 	that a device kept interrupting them, which
 	_/kernel/interrupts_ shows. Anyone may ask.
 
-*power sleep* [*--for* _TIME_]
+*power sleep* [*--once*] [*--for* _TIME_]
 	Root only. Puts the machine to sleep and returns once it is awake,
 	saying what woke it. The session at the screen locks first, if its
 	person has it lock when the lid closes. What keeps the machine
@@ -100,6 +100,12 @@ _/kernel/interrupts_.
 
 *--for* _TIME_
 	How long to sleep or to count. See each command.
+
+*--once*
+	With *sleep*: leaves a machine awake that woke in the last ten
+	seconds, says so and ends with 0. For a program that may ask twice
+	for one sleep, as a browser does when it loses its connection to the
+	machine.
 
 *--json*
 	With *usage*: prints one JSON object. _seconds_ is how long it

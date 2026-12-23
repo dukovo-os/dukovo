@@ -59,7 +59,7 @@ fn a_regular_file_reads_back() {
     assert_eq!(locks.len(), 2);
     assert!(locks[0].whole && locks[0].exclusive);
     assert_eq!((locks[1].process, locks[1].start, locks[1].end), (12, 10, 19));
-    assert_eq!(file.data_size(), Some(0));
+    assert_eq!(file.data_size(), 0);
 }
 
 #[test]
@@ -94,7 +94,7 @@ fn a_pipe_counts_its_bytes() {
     let bytes = record(FileKind::Pipe, |writer| end.write(writer));
     let file = FileRecord::read(&bytes).unwrap();
     assert_eq!(file.pipe, Some(end));
-    assert_eq!(file.data_size(), Some(300));
+    assert_eq!(file.data_size(), 300);
     // A pipe holds no more than its size.
     let over = PipeEnd { bytes: 65537, ..end };
     let bytes = record(FileKind::Pipe, |writer| over.write(writer));
@@ -133,7 +133,7 @@ fn a_listening_socket_keeps_its_waiting_connections_and_flights() {
     assert_eq!(flights.len(), 1);
     assert_eq!((flights[0].queue, flights[0].place, flights[0].count()), (1, 2, 2));
     assert_eq!(flights[0].files().collect::<Vec<_>>(), [(21, 0x3), (22, 0x1)]);
-    assert_eq!(file.data_size(), Some(5));
+    assert_eq!(file.data_size(), 5);
 }
 
 #[test]
@@ -160,7 +160,7 @@ fn a_connected_stream_socket_reads_back() {
     assert_eq!((peer.user, peer.real, peer.effective), (1000, (0, 0), (0, NO_ID)));
     assert_eq!(file.peer_name, b"\0abstract");
     assert_eq!(file.records().unwrap().collect::<Vec<_>>(), [5, 7]);
-    assert_eq!(file.data_size(), Some(12));
+    assert_eq!(file.data_size(), 12);
     // Records add up to the bytes.
     let bytes = record(FileKind::UnixSocket, |writer| {
         stream.write(writer);
@@ -180,7 +180,7 @@ fn a_connection_whose_other_end_is_closed_says_so_and_only_a_connection_does() {
     });
     let file = FileRecord::read(&closed).unwrap();
     assert!(file.peer_closed);
-    assert_eq!(file.data_size(), Some(5));
+    assert_eq!(file.data_size(), 5);
     let alone = record(FileKind::UnixSocket, Stream::write_peer_closed);
     assert_eq!(FileRecord::read(&alone).unwrap_err(), RecordError::Invalid(tag::PEER_CLOSED));
     let neither = record(FileKind::UnixSocket, |writer| {
@@ -207,7 +207,7 @@ fn a_datagram_socket_keeps_its_messages() {
     assert_eq!(messages[0].from, b"/run/log");
     assert_eq!(messages[0].sender, sender);
     assert_eq!(messages[2].length, 10);
-    assert_eq!(file.data_size(), Some(13));
+    assert_eq!(file.data_size(), 13);
 }
 
 #[test]
@@ -304,7 +304,7 @@ fn a_terminal_keeps_its_queues_and_lines() {
     assert_eq!(file.termios, Some(&termios[..]));
     assert_eq!(file.line, Some(line));
     assert_eq!(file.line.unwrap().lines(), [4, 2]);
-    assert_eq!(file.data_size(), Some(29));
+    assert_eq!(file.data_size(), 29);
     // Lines are the complete bytes.
     let mut bad = line;
     bad.complete = 5;
@@ -367,12 +367,51 @@ fn a_lock_covers_what_it_says() {
 }
 
 #[test]
-fn queues_that_add_past_the_most_have_no_size() {
+fn a_queue_holds_no_more_than_one_ever_does() {
+    let refused = |kind, write: &dyn Fn(&mut Writer<'_>)| {
+        FileRecord::read(&record(kind, |writer| write(writer))).map(|file| file.data_size())
+    };
+    let socket = FileKind::UnixSocket;
+    let peer = Peer::default();
+    let most = PIPE_SIZE_MAX;
+    for (over, bytes) in [(0, Ok(most)), (1, Err(RecordError::Invalid(tag::PIPE)))] {
+        let end = PipeEnd { token: 1, way: Way::Reads, size: most + over, bytes: most + over };
+        assert_eq!(refused(FileKind::Pipe, &|writer| end.write(writer)), bytes);
+    }
+    for (rx_size, tx_size) in [(most + 1, 4096), (4096, most + 1), (u64::MAX, 4096)] {
+        let stream = Stream { rx: 1, tx: 2, rx_size, tx_size, bytes: 0 };
+        let invalid = Err(RecordError::Invalid(tag::STREAM));
+        assert_eq!(refused(socket, &|writer| stream.write(writer)), invalid);
+    }
+    for (bytes, size) in [(most, Ok(most)), (most + 1, Err(RecordError::Invalid(tag::WAITING)))] {
+        let waiting = Waiting { rx: 1, tx: 2, bytes, peer, name: b"" };
+        assert_eq!(refused(socket, &|writer| waiting.write(writer)), size);
+    }
+    for (length, size) in [
+        (DATAGRAM_MAX, Ok(DATAGRAM_MAX)),
+        (DATAGRAM_MAX + 1, Err(RecordError::Invalid(tag::MESSAGE))),
+    ] {
+        let message = Message { length, sender: peer, from: b"" };
+        assert_eq!(refused(socket, &|writer| message.write(writer)), size);
+    }
+    let (input, output) = (LINE_QUEUES_MAX.0 as u64, LINE_QUEUES_MAX.1 as u64);
+    for line in
+        [Line { input: input + 1, ..Line::EMPTY }, Line { output: output + 1, ..Line::EMPTY }]
+    {
+        let invalid = Err(RecordError::Invalid(tag::LINE));
+        assert_eq!(refused(FileKind::Terminal, &|writer| line.write(writer)), invalid);
+    }
+}
+
+#[test]
+fn record_lengths_that_wrap_around_are_no_connections() {
+    let stream = Stream { rx: 1, tx: 2, rx_size: 4096, tx_size: 4096, bytes: 12 };
     let bytes = record(FileKind::UnixSocket, |writer| {
-        Stream { rx: 1, tx: 2, rx_size: u64::MAX, tx_size: 1, bytes: u64::MAX }.write(writer);
-        Message { length: 1, sender: Peer::default(), from: b"" }.write(writer);
+        stream.write(writer);
+        // 12 past the most, which a sum that wraps would take for 12.
+        writer.word_iter(tag::RECORDS, 2, [u64::MAX, 13].into_iter());
     });
-    assert_eq!(FileRecord::read(&bytes).unwrap().data_size(), None);
+    assert_eq!(FileRecord::read(&bytes).unwrap_err(), RecordError::Invalid(tag::RECORDS));
 }
 
 #[test]

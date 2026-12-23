@@ -24,9 +24,8 @@ use crate::call::{Answer, Fake, Process, Who};
 use crate::serve::nr;
 use crate::sys::slot_of;
 
-/// The process that makes the calls, and the user it acts for.
+/// The process that makes the calls.
 const PROCESS: u64 = 4242;
-const USER: u32 = 1000;
 
 /// Where the tests keep the program's data in its memory.
 const BASE: u64 = 0x10_000;
@@ -156,10 +155,11 @@ struct Session {
 
 impl Session {
     fn new(machine: Fixed) -> Session {
-        Session::as_user(machine, USER)
+        Session::as_root(machine, false)
     }
 
-    fn as_user(machine: Fixed, user: u32) -> Session {
+    /// A program that acts for the machine's root, or for a person.
+    fn as_root(machine: Fixed, root: bool) -> Session {
         let opened = Opened::default();
         let netlinks = Netlinks::with_machine(Box::new(Files(opened.clone())), Box::new(machine));
         let who = Who {
@@ -167,8 +167,7 @@ impl Session {
             thread: PROCESS,
             local_process: PROCESS,
             local_thread: PROCESS,
-            user,
-            group: user,
+            root,
         };
         let program = Program { memory: Fake::new(who, BASE, MEMORY), opened, full: None };
         Session { netlinks, program }
@@ -181,7 +180,10 @@ impl Session {
         let opened = Opened::default();
         let machine = Box::new(Fixed::qemu());
         session.netlinks = Netlinks::with_machine(Box::new(Files(opened.clone())), machine)
-            .with_processes(processes);
+            .with_processes(processes, {
+                let id = space.id();
+                Box::new(move |process| (process == PROCESS).then_some(id))
+            });
         session.program.opened = opened;
         session.enter(space);
         session
@@ -593,7 +595,7 @@ fn a_request_to_change_the_network_is_answered_with_an_error() {
     assert_eq!(answer[20..], bytes[..]);
     assert_eq!(session.receive(fd, 4096, 0).err(), Some(libc::EAGAIN));
 
-    let mut root = Session::as_user(Fixed::qemu(), 0);
+    let mut root = Session::as_root(Fixed::qemu(), true);
     let fd = root.route_socket();
     root.send(fd, &bytes).unwrap();
     assert_eq!(error_of(&root.receive(fd, 4096, 0).unwrap().bytes), -libc::EOPNOTSUPP);
@@ -727,8 +729,7 @@ fn a_socket_whose_file_cannot_be_opened_is_not_made() {
         thread: PROCESS,
         local_process: PROCESS,
         local_thread: PROCESS,
-        user: USER,
-        group: USER,
+        root: false,
     };
     let mut program =
         Program { memory: Fake::new(who, BASE, MEMORY), opened: Opened::default(), full: None };
@@ -824,7 +825,7 @@ fn connect_has_the_kernel_for_its_only_peer() {
     let fd = session.route_socket();
     session.put(ADDRESS, &sockaddr(1, 0));
     assert_eq!(session.call(nr::CONNECT, [fd as u64, ADDRESS, 12, 0, 0, 0]), Err(libc::EPERM));
-    let mut root = Session::as_user(Fixed::qemu(), 0);
+    let mut root = Session::as_root(Fixed::qemu(), true);
     let fd = root.route_socket();
     root.put(ADDRESS, &sockaddr(1, 0));
     assert_eq!(root.call(nr::CONNECT, [fd as u64, ADDRESS, 12, 0, 0, 0]), Err(libc::ECONNREFUSED));
@@ -861,7 +862,7 @@ fn a_datagram_to_anyone_but_the_kernel_is_refused() {
     // A name of no length is no name.
     assert_eq!(session.call(nr::SENDTO, [fd as u64, REQUEST, 20, 0, ADDRESS, 0]), Ok(20));
 
-    let mut root = Session::as_user(Fixed::qemu(), 0);
+    let mut root = Session::as_root(Fixed::qemu(), true);
     let fd = root.route_socket();
     root.put(REQUEST, &bytes);
     root.put(ADDRESS, &sockaddr(5, 0));
@@ -1390,7 +1391,7 @@ fn a_program_without_the_right_is_refused_and_the_space_is_not_changed() {
     assert!(space.calls().is_empty());
     // Even as root of the machine: the right is the space's.
     let mut root = Session::in_space(&space, &folder);
-    root.program.memory.who.user = 0;
+    root.program.memory.who.root = true;
     let fd = root.route_socket();
     root.send(fd, &request(RTM_NEWADDR, NLM_F_REQUEST | NLM_F_ACK, 6, &body)).unwrap();
     assert_eq!(error_of(&root.receive(fd, 4096, 0).unwrap().bytes), -libc::EPERM);
@@ -1417,6 +1418,46 @@ fn the_right_a_socket_has_is_the_one_its_program_had_when_it_made_it() {
     assert_eq!(allowed.calls().len(), 1);
     assert!(denied.calls().is_empty());
     let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn a_socket_keeps_its_space_and_the_routes_of_it_when_its_program_leaves() {
+    let (made_in, moved_to) = (Arc::new(FakeSpace::new(true)), Arc::new(FakeSpace::new(true)));
+    let folder = processes_with_routes("moved");
+    // Process 77 is in the space the socket is made in, with no route but
+    // a default one; the program is in the other by the time it asks.
+    let other = folder.join("77").join("net");
+    std::fs::create_dir_all(&other).unwrap();
+    let route = "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\n\
+                 eth0\t00000000\t0100580A\t0003\t0\t0\t0\t00000000\t0\t0\t0\n";
+    std::fs::write(other.join("route"), route).unwrap();
+    let ids = (made_in.id(), moved_to.id());
+    let in_space = |stays: bool| {
+        let mut session = Session::in_space(&made_in, &folder);
+        session.netlinks.space_of = Box::new(move |process| match process {
+            PROCESS => Some(ids.1),
+            77 if stays => Some(ids.0),
+            _ => None,
+        });
+        let fd = session.route_socket();
+        session.enter(&moved_to);
+        session.send(fd, &glibc_request(RTM_GETROUTE, 1)).unwrap();
+        session.list(fd, 4096).len()
+    };
+    assert_eq!(in_space(true), 1);
+    // With no process left in it, nobody's routes are taken for its own.
+    assert_eq!(in_space(false), 0);
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn a_file_with_a_sockets_number_that_is_not_linuxds_is_no_socket() {
+    let mut session = Session::new(Fixed::qemu());
+    let fd = session.route_socket();
+    // A file of another filesystem: the kernel says so whatever its number.
+    session.program.memory.descriptors.insert(9, (ObjectKind::File, None));
+    assert_eq!(session.call(nr::GETSOCKNAME, [9, ADDRESS, ADDRESS, 0, 0, 0]), Err(libc::ENOTSOCK));
+    assert!(session.bind(fd, 0, 0).is_ok());
 }
 
 #[test]

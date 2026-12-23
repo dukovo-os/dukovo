@@ -21,11 +21,15 @@ use crate::netlink::NoFiles;
 /// threads 1 and 3 there.
 const INIT: &str = "number: 80001\nname: init\nstate: running\nthreads: 2\nuser: 1000\n\
     user_group: 100\nparent: 80000\ngroup: 80001\nsession: 80001\nterminal_group: 80000\n\
-    user_ns: 2000000000\nsystem_ns: 500000\nrun: sleeping\n";
+    user_ns: 2000000000\nsystem_ns: 500000\nrun: sleeping\ndirectory: /\nprogram: /init\n";
 /// A child of init, process 2 there.
 const CHILD: &str = "number: 80005\nname: sleep\nstate: running\nthreads: 1\nuser: 1000\n\
     user_group: 100\nparent: 80001\ngroup: 80001\nsession: 80001\nuser_ns: 1000000000\n\
-    system_ns: 500000\nrun: sleeping\n";
+    system_ns: 500000\nrun: sleeping\ndirectory: /\nprogram: /sleep\n";
+/// What each has open: a device to read and write, a file to read, a pipe to
+/// write to, and an object that is no file.
+const FILES: &str = "fd=3 kind=char access=rw id=3 path=/dev/null\n\
+    fd=4 kind=file access=r id=4 path=/a\nfd=5 kind=pipe access=w id=5\nfd=6 kind=timer id=6\n";
 /// The runtime's own process, in the domain but not in the space.
 const OUTSIDE: &str = "number: 80000\nname: linuxd\nthreads: 1\nuser: 1000\nuser_group: 100\n\
     parent: 1\ngroup: 80000\nsession: 80000\nrun: sleeping\n";
@@ -39,12 +43,16 @@ fn machine() -> Fake {
         .with("/processes/meminfo", "total: 4194304 KiB\nfree: 2097152 KiB\n")
         .with("/processes/80001/status", INIT)
         .with("/processes/80001/cmdline", "init\0")
+        .with("/processes/80001/maps", "00400000-00401000 r-xp 00000000 00:00 0 /init\n")
+        .with("/processes/80001/files", FILES)
         .with(
             "/processes/80001/threads",
             "number=80001 run=sleeping cpu=0 name=init\nnumber=80003 run=sleeping cpu=1 name=io\n",
         )
         .with("/processes/80005/status", CHILD)
         .with("/processes/80005/cmdline", "sleep\0 5\0")
+        .with("/processes/80005/maps", "00400000-00401000 r-xp 00000000 00:00 0 /sleep\n")
+        .with("/processes/80005/files", FILES)
         .with("/processes/80005/threads", "number=80005 run=sleeping cpu=0 name=sleep\n")
         .with("/processes/80000/status", OUTSIDE)
         .with("/processes/80000/threads", "number=80000 run=sleeping cpu=0 name=linuxd\n")
@@ -69,7 +77,7 @@ fn names(children: &[Child]) -> Vec<&str> {
 }
 
 fn text(tree: &Tree<Fake>, node: Node) -> String {
-    String::from_utf8(tree.open(node, 0).unwrap()).unwrap()
+    String::from_utf8(tree.read_file(node, 0).unwrap()).unwrap()
 }
 
 fn process(pid: u64, entry: Entry) -> Node {
@@ -103,16 +111,19 @@ fn a_process_outside_the_space_is_not_found_by_either_number() {
 #[test]
 fn self_is_the_readers_number_in_the_space() {
     let tree = tree();
-    assert_eq!(tree.readlink(Node::Fixed(Fixed::ProcSelf), 80005).unwrap(), b"2");
-    assert_eq!(tree.readlink(Node::Fixed(Fixed::ProcThreadSelf), 80003).unwrap(), b"3/task/3");
+    assert_eq!(tree.readlink(Node::Fixed(Fixed::ProcSelf), 80005, 80005).unwrap(), b"2");
+    // Thread 3 of process 1, and a thread that is not in the space.
+    let thread_self = Node::Fixed(Fixed::ProcThreadSelf);
+    assert_eq!(tree.readlink(thread_self, 80001, 80003).unwrap(), b"1/task/3");
+    assert_eq!(tree.readlink(thread_self, 80001, 80000), Err(libc::ENOENT));
     assert_eq!(tree.attr(Node::Fixed(Fixed::ProcSelf), 80005).unwrap().size, 1);
 }
 
 #[test]
 fn a_reader_outside_the_space_has_no_self() {
     let tree = tree();
-    assert_eq!(tree.readlink(Node::Fixed(Fixed::ProcSelf), 80000), Err(libc::ENOENT));
-    assert_eq!(tree.readlink(Node::Fixed(Fixed::ProcThreadSelf), 80000), Err(libc::ENOENT));
+    assert_eq!(tree.readlink(Node::Fixed(Fixed::ProcSelf), 80000, 80000), Err(libc::ENOENT));
+    assert_eq!(tree.readlink(Node::Fixed(Fixed::ProcThreadSelf), 80000, 80000), Err(libc::ENOENT));
 }
 
 #[test]
@@ -151,8 +162,118 @@ fn the_directories_of_a_process_show_its_owner_inside() {
     assert_eq!((found.user, found.group), (0, 0));
     let mut other = space();
     other.map.owner = 1001;
+    other.unmapped.push(80001);
     let found = tree_of(other).lookup(Node::Fixed(Fixed::Proc), "1", 80001).unwrap();
     assert_eq!((found.user, found.group), (65534, 0));
+}
+
+/// A container whose process 2 is user and group 33's and 34's.
+fn with_two_users() -> container::Fake {
+    let mut container = space();
+    container.owners.insert(80005, (33, 34));
+    container
+}
+
+#[test]
+fn the_files_of_a_process_belong_to_its_user_inside() {
+    let tree = tree_of(with_two_users());
+    let owner = |node| {
+        let attr = tree.attr(node, 80001).unwrap();
+        (attr.user, attr.group)
+    };
+    assert_eq!(owner(process(1, Entry::Dir)), (0, 0));
+    for node in [
+        process(2, Entry::Dir),
+        process(2, Entry::Status),
+        process(2, Entry::Fd),
+        Node::thread(2, 2, Entry::Dir).unwrap(),
+        Node::descriptor(2, 3).unwrap(),
+    ] {
+        assert_eq!(owner(node), (33, 34), "{node:?}");
+    }
+}
+
+#[test]
+fn only_its_user_and_a_tracer_look_into_a_process() {
+    // Process 1 is root's and process 2 user 33's.
+    let files = |pid| {
+        [
+            process(pid, Entry::Maps),
+            process(pid, Entry::Environ),
+            Node::thread(pid, pid, Entry::Maps).unwrap(),
+        ]
+    };
+    let links = |pid| {
+        [
+            process(pid, Entry::Cwd),
+            process(pid, Entry::Root),
+            process(pid, Entry::Exe),
+            Node::thread(pid, pid, Entry::Cwd).unwrap(),
+            Node::descriptor(pid, 3).unwrap(),
+        ]
+    };
+    let mut tracing = with_two_users();
+    tracing.tracers.push(80001);
+    let mut early = space();
+    early.unmapped.push(80005);
+    for (container, asker, pid, may) in [
+        (with_two_users(), 80005, 1, false),
+        // Root without CAP_SYS_PTRACE.
+        (with_two_users(), 80001, 2, false),
+        (with_two_users(), 80001, 1, true),
+        (with_two_users(), 80005, 2, true),
+        (tracing, 80001, 2, true),
+        (space(), 80005, 1, true),
+        // An asker the kernel does not name.
+        (space(), 0, 1, false),
+        (early.clone(), 80001, 2, false),
+        (early, 80005, 2, true),
+    ] {
+        let tree = tree_of(container);
+        let refused = if may { None } else { Some(libc::EACCES) };
+        for node in files(pid) {
+            assert_eq!(tree.open(node, asker).err(), refused, "{asker} opens {node:?}");
+            assert_eq!(tree.read_file(node, asker).err(), refused, "{asker} reads {node:?}");
+        }
+        for node in links(pid) {
+            let read = tree.readlink(node, asker, asker);
+            assert_eq!(read.err(), refused, "{asker} follows {node:?}");
+            assert_eq!(tree.attr(node, asker).unwrap().size > 0, may, "{node:?}");
+        }
+        // What Linux shows everyone.
+        for entry in [Entry::Status, Entry::Stat, Entry::Statm, Entry::Comm, Entry::Cmdline] {
+            assert_eq!(tree.open(process(pid, entry), asker), Ok(()), "{entry:?}");
+            assert!(tree.read_file(process(pid, entry), asker).is_ok(), "{entry:?}");
+        }
+    }
+}
+
+#[test]
+fn the_files_of_a_process_have_the_modes_of_linux() {
+    let tree = tree();
+    let mode = |node| tree.attr(node, 80001).unwrap().mode;
+    for (entry, expected) in [
+        (Entry::Dir, 0o555),
+        (Entry::Task, 0o555),
+        (Entry::Net, 0o555),
+        (Entry::Fd, 0o500),
+        (Entry::Environ, 0o400),
+        (Entry::Maps, 0o444),
+        (Entry::Cmdline, 0o444),
+        (Entry::Exe, 0o777),
+        (Entry::Cwd, 0o777),
+        (Entry::Root, 0o777),
+        // Its user may write these on Linux; linuxd takes no write of them.
+        (Entry::Comm, 0o444),
+        (Entry::OomScoreAdj, 0o444),
+        (Entry::UidMap, 0o444),
+    ] {
+        assert_eq!(mode(process(1, entry)), expected, "{entry:?}");
+    }
+    // The link of a descriptor has what it is open for.
+    for (fd, expected) in [(3, 0o700), (4, 0o500), (5, 0o300)] {
+        assert_eq!(mode(Node::descriptor(1, fd).unwrap()), expected, "{fd}");
+    }
 }
 
 #[test]
@@ -409,7 +530,7 @@ fn everything(tree: &Tree<Fake>) -> Vec<String> {
         texts.push(child.name.clone());
         let Some(pid) = decimal(&child.name) else { continue };
         for entry in [Entry::Status, Entry::Stat, Entry::Statm, Entry::Comm, Entry::Cmdline] {
-            if let Ok(bytes) = tree.open(process(pid, entry), 0) {
+            if let Ok(bytes) = tree.read_file(process(pid, entry), 0) {
                 texts.push(String::from_utf8_lossy(&bytes).into_owned());
             }
         }
@@ -418,7 +539,7 @@ fn everything(tree: &Tree<Fake>) -> Vec<String> {
             let tid = decimal(&task.name).unwrap();
             for entry in [Entry::Status, Entry::Stat] {
                 let node = Node::thread(pid, tid, entry).unwrap();
-                texts.push(String::from_utf8_lossy(&tree.open(node, 0).unwrap()).into_owned());
+                texts.push(String::from_utf8_lossy(&tree.read_file(node, 0).unwrap()).into_owned());
             }
         }
     }
@@ -437,7 +558,7 @@ fn everything(tree: &Tree<Fake>) -> Vec<String> {
     }
     for asker in [80001, 80003, 80005] {
         let link = Node::Fixed(Fixed::ProcSelf);
-        texts.push(String::from_utf8(tree.readlink(link, asker).unwrap()).unwrap());
+        texts.push(String::from_utf8(tree.readlink(link, asker, asker).unwrap()).unwrap());
     }
     texts
 }
@@ -457,7 +578,7 @@ fn a_number_it_is_given_is_taken_back_to_the_machines() {
     // number is no name in the container's `/proc`.
     let tree = tree();
     assert_eq!(text(&tree, process(2, Entry::Cmdline)), "sleep\0 5\0");
-    assert_eq!(tree.open(process(80005, Entry::Cmdline), 0), Err(libc::ENOENT));
+    assert_eq!(tree.read_file(process(80005, Entry::Cmdline), 0), Err(libc::ENOENT));
 }
 
 #[test]
@@ -482,7 +603,7 @@ fn the_net_files_of_a_container_process_are_the_kernels_of_its_machine_number() 
         .in_container(Box::new(space()));
     assert_eq!(text(&tree, process(2, Entry::NetRoute)), "Iface\tDestination\teth0\n");
     assert_eq!(text(&tree, process(1, Entry::NetRoute)), "Iface\tDestination\tinit\n");
-    assert_eq!(tree.open(process(80005, Entry::NetRoute), 0), Err(libc::ENOENT));
+    assert_eq!(tree.read_file(process(80005, Entry::NetRoute), 0), Err(libc::ENOENT));
 }
 
 #[test]
@@ -499,11 +620,11 @@ fn a_container_process_reads_and_writes_the_settings_of_its_space() {
     )
     .in_container(Box::new(space()));
     let forward = Node::Fixed(Fixed::Ipv4Forward);
-    assert_eq!(tree.open(forward, 80001).unwrap(), b"0\n");
+    assert_eq!(tree.read_file(forward, 80001).unwrap(), b"0\n");
     tree.write(forward, 80001, b"1\n").unwrap();
-    assert_eq!(tree.open(forward, 80001).unwrap(), b"1\n");
+    assert_eq!(tree.read_file(forward, 80001).unwrap(), b"1\n");
     // A process of the container that is on the person's network, as one
     // of a container with no network namespace is, has the machine's.
-    assert_eq!(tree.open(forward, 80005).unwrap(), b"0\n");
+    assert_eq!(tree.read_file(forward, 80005).unwrap(), b"0\n");
     assert_eq!(tree.write(forward, 80005, b"1"), Err(libc::EACCES));
 }

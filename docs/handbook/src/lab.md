@@ -567,6 +567,10 @@ Before it starts, the machine needs:
   cabled straight to two of the lab PC's, which have no address there. The
   tests set the lab PC's ends up and put them back, so its account needs
   `sudo` without a password; they are skipped where any of this is missing.
+- For `storage/hot-swap`, a disk with no partitions, which nothing uses, in
+  a bay whose disk may be taken out while the machine runs, such as an NVMe
+  disk in a hot-plug slot; it is skipped where there is none. **What is on it
+  is lost.**
 - For the last two tests of the preset, a person at the machine. The test
   blinks the light of the bay it means and waits fifteen minutes for the disk
   to go.

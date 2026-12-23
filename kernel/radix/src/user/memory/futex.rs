@@ -14,7 +14,11 @@
 //! came. `futex_wait` checks the word with the bucket locked,
 //! so a `futex_wake` that comes after the word changed (it takes the same
 //! lock) always finds the waiter: no wake-up is lost between the check and
-//! the sleep. A woken waiter is taken off the list by its waker and told
+//! the sleep. A word whose page is not there is not waited for with the
+//! bucket locked: the page may be a file's, which its server gives when it
+//! likes, and words of every other process are in the same bucket. The
+//! call lets go of the bucket, makes the page and starts over
+//! ([`make_ready`]). A woken waiter is taken off the list by its waker and told
 //! so through its own flag, which is on its thread's scheduler side, on
 //! the line the wake-up writes anyway, both with the list locked; the
 //! waker wakes its thread once the list is unlocked, so that the thread,
@@ -61,7 +65,7 @@ use core::sync::atomic::Ordering;
 use radix_abi::address_space::{FUTEX_ALL, FutexWaitFlags};
 use radix_abi::errors::Kernel;
 use radix_abi::process::ClockKind;
-use radix_hal::{Timer, UserMode};
+use radix_hal::{CpuLocal, Timer, UserMode};
 use radix_linux::futex::WakeOp;
 use radix_mm::Kmalloc;
 use radix_sync::{Mutex, MutexGuard};
@@ -71,7 +75,7 @@ use super::{FrameRef, RingRef, SpaceObject, kmalloc};
 use crate::Arch;
 use crate::sched::{self, ThinRef, ThreadRef, wait};
 use crate::user::posix::signal::{self, Restart, interrupted};
-use crate::user::{Result, UserRef, error};
+use crate::user::{Result, UserRef, copy_from_user_now, error, fault_in};
 
 /// How many lists waiters are spread over.
 const BUCKETS: usize = 64;
@@ -374,6 +378,22 @@ pub fn is_relative(flags: FutexWaitFlags) -> bool {
     !flags.contains(FutexWaitFlags::ABSOLUTE) && !flags.contains(FutexWaitFlags::FOREVER)
 }
 
+/// The word at `address` of the running thread's memory, read without
+/// waiting for its page: `None` if the page is not there to be read.
+fn word_now(address: u64) -> Option<u32> {
+    let mut word = [0u8; 4];
+    copy_from_user_now(&mut word, address).then(|| u32::from_le_bytes(word))
+}
+
+/// Makes the page of the word at `address` of the running thread's memory
+/// ready to be read, or written if `write`, with no list locked, for a call
+/// that found it not there and starts over: bad_address if it cannot be.
+#[cold]
+fn make_ready(address: u64, write: bool) -> Result<()> {
+    let ready = radix_ipc::range::user_bytes(address, 4) && fault_in(address, 4, write);
+    if ready { Ok(()) } else { Err(error(Kernel::BadAddress)) }
+}
+
 /// Waits while the word at `address` of `space`, the running thread's,
 /// holds `expected`, until a wake whose bit set shares a bit with `bits`
 /// (not 0), `deadline_ns` (on the kernel's clock) or a signal. `user` is
@@ -393,17 +413,18 @@ pub fn wait(
     let me = sched::running().ok_or(error(Kernel::Gone))?;
     // What the key holds stays held here until the waiter is off its list,
     // by its waker or by itself, both before this returns.
-    let Key { owner, offset, hold: _held } = space.futex_key(address);
-    let index = list(owner, offset);
-    {
+    let _held = loop {
+        let Key { owner, offset, hold } = space.futex_key(address);
+        let index = list(owner, offset);
         let mut waiters = LISTS[index].0.lock();
         // Read with the list locked: a waker changes the word before it
         // takes the lock.
-        let mut word = [0u8; 4];
-        if !Arch::copy_from_user(&mut word, address) {
-            return Err(error(Kernel::BadAddress));
-        }
-        if u32::from_le_bytes(word) != expected {
+        let Some(word) = word_now(address) else {
+            drop(waiters);
+            make_ready(address, false)?;
+            continue;
+        };
+        if word != expected {
             return Err(error(Kernel::WouldBlock));
         }
         me.futex_woken.store(false, Ordering::Relaxed);
@@ -415,7 +436,8 @@ pub fn wait(
         if waiters.push(index, waiter).is_err() {
             return Err(error(Kernel::NoMemory));
         }
-    }
+        break hold;
+    };
     let done = || me.futex_woken.load(Ordering::Acquire) || sched::interrupted();
     let in_time = match deadline_ns {
         None => {
@@ -535,26 +557,27 @@ pub fn requeue(
     if !address.is_multiple_of(4) || !to.is_multiple_of(4) {
         return Err(Kernel::InvalidArgument.status(0));
     }
-    let from = space.futex_key(address);
-    let into = space.futex_key(to);
     let mut batch = Woken::new();
-    let result = {
+    let result = loop {
+        let from = space.futex_key(address);
+        let into = space.futex_key(to);
         let mut pair = Pair::lock(&from, &into);
         if let Some(expected) = expected {
             // Read with both lists locked: a waiter that saw another value
             // has been woken by whoever changed it, or will be.
-            let mut word = [0u8; 4];
-            if !Arch::copy_from_user(&mut word, address) {
-                return Err(error(Kernel::BadAddress));
-            }
-            if u32::from_le_bytes(word) != expected {
+            let Some(word) = word_now(address) else {
+                drop(pair);
+                make_ready(address, false)?;
+                continue;
+            };
+            if word != expected {
                 return Err(error(Kernel::WouldBlock));
             }
         }
         let (source, target) = pair.lists();
         let woken = take_all(source, &from, FUTEX_ALL, count, &mut batch);
         let moving = move_waiters(source, target, &from, &into, moved, &mut batch);
-        (woken, moving)
+        break (woken, moving);
     };
     batch.wake();
     Ok(result)
@@ -625,12 +648,16 @@ pub fn wake_op(
     if !address.is_multiple_of(4) || !to.is_multiple_of(4) {
         return Err(Kernel::InvalidArgument.status(0));
     }
-    let first = space.futex_key(address);
-    let second = space.futex_key(to);
     let mut batch = Woken::new();
-    let woken = {
+    let woken = loop {
+        let first = space.futex_key(address);
+        let second = space.futex_key(to);
         let mut pair = Pair::lock(&first, &second);
-        let old = change(to, operation)?;
+        let Some(old) = change_now(to, operation) else {
+            drop(pair);
+            make_ready(to, true)?;
+            continue;
+        };
         let (one, two) = pair.lists();
         let mut woken = take_all(one, &first, FUTEX_ALL, count, &mut batch);
         if operation.holds(old) {
@@ -640,26 +667,28 @@ pub fn wake_op(
             };
             woken += take_all(list, &second, FUTEX_ALL, count_to, &mut batch);
         }
-        woken
+        break woken;
     };
     batch.wake();
     Ok(woken)
 }
 
 /// Changes the word at `address` of the running thread's memory by
-/// `operation`, in one atomic step; returns its old value.
-fn change(address: u64, operation: WakeOp) -> Result<u32> {
-    let mut word = [0u8; 4];
-    if !Arch::copy_from_user(&mut word, address) {
-        return Err(error(Kernel::BadAddress));
-    }
-    let mut old = u32::from_le_bytes(word);
+/// `operation`, in one atomic step, without waiting for its page; returns
+/// its old value, or `None`, with nothing changed, if the page is not there
+/// to be written.
+fn change_now(address: u64, operation: WakeOp) -> Option<u32> {
+    let mut old = word_now(address)?;
     loop {
-        match Arch::user_compare_exchange(address, old, operation.apply(old)) {
-            None => return Err(error(Kernel::BadAddress)),
-            Some(seen) if seen == old => return Ok(old),
-            // Changed since it was read: again, from what it holds now.
-            Some(seen) => old = seen,
+        // With preemption off, a fault on the word ends the exchange
+        // rather than making the page, as in `copy_from_user_now`.
+        Arch::preempt_disable();
+        let seen = Arch::user_compare_exchange(address, old, operation.apply(old));
+        sched::preempt_enable();
+        match seen {
+            Some(seen) if seen == old => return Some(old),
+            // Changed since it was read: again, from what it holds by then.
+            seen => old = seen?,
         }
     }
 }

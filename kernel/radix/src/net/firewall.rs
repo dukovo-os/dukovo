@@ -179,6 +179,10 @@ pub struct Listener {
     pub protocol: Protocol,
     pub port: u16,
     pub versions: Versions,
+    /// The one address of the machine's it is for, where another may have
+    /// the port on another: what a network space published on it. None for
+    /// one that has the port on every address.
+    pub address: Option<IpAddress>,
     /// The interface it is bound to (SO_BINDTODEVICE), by its `ifindex`:
     /// 0 for any.
     pub device: u32,
@@ -201,6 +205,7 @@ impl Listener {
         self.protocol == protocol
             && self.port == packet.port
             && versions
+            && self.address.is_none_or(|address| address == packet.to)
             && (self.device == 0 || self.device as usize == number + 1)
     }
 }
@@ -209,6 +214,11 @@ impl Listener {
 /// as one without the inbound right, for this machine alone, unless a
 /// rule for its port that names no program allows what comes to it.
 pub const LISTENERS_MAX: usize = 256;
+
+/// The places among them for listeners with the inbound right alone. The
+/// others are for this machine whether they are noted or not, and any
+/// person may have as many of them as sockets.
+const INBOUND_KEPT: usize = 64;
 
 static LISTENERS: Mutex<[Option<Listener>; LISTENERS_MAX]> = Mutex::new([None; LISTENERS_MAX]);
 
@@ -226,8 +236,9 @@ impl Drop for Listening {
 
 /// Notes `listener`: `None` if there is no room for it.
 pub fn listen(listener: Listener) -> Option<Listening> {
+    let places = if listener.inbound { LISTENERS_MAX } else { LISTENERS_MAX - INBOUND_KEPT };
     let mut listeners = LISTENERS.lock();
-    let at = listeners.iter().position(Option::is_none)?;
+    let at = listeners.iter().take(places).position(Option::is_none)?;
     listeners[at] = Some(listener);
     Some(Listening(at))
 }

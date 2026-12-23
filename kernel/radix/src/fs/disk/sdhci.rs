@@ -73,7 +73,7 @@ use radix_rtsx::Chip;
 use radix_sdhci::{Card, Detect, Events, Family, Op as SdOp, Presence, Quirks, Slot};
 use radix_sync::{Once, SpinLock};
 
-use super::queue::{self, Controller, Disk, Op, Outcome, Part, Request, Volume};
+use super::queue::{self, Controller, Disk, Op, Outcome, Part, Request, Submitted, Volume};
 use super::removable::{self, DriveRef, Kind};
 use super::{Entry, Ident, Name, Replaced, Size, partitions, register};
 use crate::Arch;
@@ -451,7 +451,7 @@ impl Controller for SdSlot {
         self.flight.is_none() && self.done.is_none()
     }
 
-    fn submit(&mut self, slot: u8, request: &Request<'_>, _more: bool) -> Result<(), Error> {
+    fn submit(&mut self, slot: u8, request: &Request<'_>, _more: bool) -> Result<Submitted, Error> {
         if request.target != 0 {
             return Err(Error::OutOfRange);
         }
@@ -460,14 +460,14 @@ impl Controller for SdSlot {
         if let Some(why) = *gone {
             self.why = Some((slot, why));
             self.done = Some((slot, Outcome::Failed));
-            return Ok(());
+            return Ok(Submitted::Started);
         }
         let op = match request.op {
             Op::Read => SdOp::Read,
             Op::Write | Op::WriteThrough => SdOp::Write,
             Op::Flush => {
                 self.done = Some((slot, Outcome::Done));
-                return Ok(());
+                return Ok(Submitted::Started);
             }
             Op::Discard(_)
             | Op::Smart(..)
@@ -488,7 +488,7 @@ impl Controller for SdSlot {
             _ => Error::Io,
         })?;
         self.flight = Some(Flight { slot, bounced_read, op, block, count, again: false });
-        Ok(())
+        Ok(Submitted::Started)
     }
 
     fn complete(&mut self) -> Option<(u8, Outcome)> {

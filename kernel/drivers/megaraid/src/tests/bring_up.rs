@@ -71,7 +71,7 @@ fn a_device_that_is_not_ours_is_refused() {
     let sim = Sim::new(Family::Mfi1078);
     let mut alloc = |pages: usize| sim.alloc(pages);
     let mut wait = sim.waiter();
-    let result = MegaRaid::new(sim.regs(), 0x1234, false, &mut alloc, &mut wait);
+    let result = MegaRaid::new(sim.regs(), 0x1234, false, &mut alloc, &mut wait, &mut || {});
     assert_eq!(result.err(), Some(Error::Device("not a MegaRAID controller")));
 }
 
@@ -230,11 +230,11 @@ fn registers_too_short_are_refused() {
         let mut alloc = |pages: usize| sim.alloc(pages);
         let mut wait = sim.waiter();
         let short = sim.regs_of(REGISTERS - 4);
-        let result = MegaRaid::new(short, id, false, &mut alloc, &mut wait);
+        let result = MegaRaid::new(short, id, false, &mut alloc, &mut wait, &mut || {});
         assert_eq!(result.err(), Some(Error::Registers), "{family:?}");
         // Exactly enough is enough.
         let enough = sim.regs_of(REGISTERS);
-        assert!(MegaRaid::new(enough, id, false, &mut alloc, &mut wait).is_ok());
+        assert!(MegaRaid::new(enough, id, false, &mut alloc, &mut wait, &mut || {}).is_ok());
     }
 }
 
@@ -259,7 +259,7 @@ fn memory_that_cannot_be_had_is_an_error() {
         let sim = Sim::new(family);
         let mut wait = sim.waiter();
         let mut none = |_: usize| None;
-        let result = MegaRaid::new(sim.regs(), id, false, &mut none, &mut wait);
+        let result = MegaRaid::new(sim.regs(), id, false, &mut none, &mut wait, &mut || {});
         assert_eq!(result.err(), Some(Error::OutOfMemory), "{family:?}");
         // Any one of the allocations may be the one that fails.
         for fail_at in 0..4 {
@@ -268,9 +268,25 @@ fn memory_that_cannot_be_had_is_an_error() {
                 count += 1;
                 if count > fail_at { None } else { sim.alloc(pages) }
             };
-            let result = MegaRaid::new(sim.regs(), id, false, &mut some_then_none, &mut wait);
+            let result =
+                MegaRaid::new(sim.regs(), id, false, &mut some_then_none, &mut wait, &mut || {});
             assert_eq!(result.err(), Some(Error::OutOfMemory), "{family:?} at {fail_at}");
         }
+    }
+}
+
+#[test]
+fn a_firmware_that_may_still_take_its_queues_loses_its_dma_with_them() {
+    for (family, _) in all_families() {
+        let (late, refusing, good) = (Sim::new(family), Sim::new(family), Sim::new(family));
+        late.lock().ignore_init = true;
+        assert!(try_new(&late, false).is_err(), "{family:?}");
+        assert!(!late.lock().dma, "{family:?}: an answer that comes now is written");
+        refusing.lock().init_status = Some(status::INVALID_PARAMETER);
+        assert!(try_new(&refusing, false).is_err(), "{family:?}");
+        assert!(!refusing.lock().dma, "{family:?}");
+        let raid = try_new(&good, false);
+        assert!(raid.is_ok() && good.lock().dma, "{family:?}");
     }
 }
 

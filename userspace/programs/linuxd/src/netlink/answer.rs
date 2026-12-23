@@ -9,7 +9,10 @@
 //! getifaddrs(3), Go's `syscall.NetlinkRIB` and iproute2 read them as
 //! they read the kernel's. A dump is encoded whole when it starts and
 //! given out in datagrams as the program receives them, as Linux's dump
-//! continuation does; [`Dump`] holds what is left. Each answer carries
+//! continuation does; [`Dump`] holds what is left. The answers go to the
+//! socket one at a time as they are made, so that a datagram of many
+//! requests makes linuxd hold no more than the socket keeps, and the
+//! network is read once for all of them. Each answer carries
 //! the request's sequence number and the socket's own number as its
 //! sender.
 
@@ -177,12 +180,25 @@ pub(super) fn route_message(route: &Route, seq: u32, pid: u32) -> Vec<u8> {
 pub(super) struct Dump {
     pending: VecDeque<Vec<u8>>,
     done: Option<Vec<u8>>,
+    /// What `pending` counts as ([`cost`]).
+    held: usize,
+}
+
+/// What keeping `datagrams` counts as: their bytes, and for each what
+/// keeping it takes beside them.
+pub(super) fn cost<'a>(datagrams: impl IntoIterator<Item = &'a Vec<u8>>) -> usize {
+    datagrams.into_iter().map(|datagram| datagram.len() + 64).sum()
 }
 
 impl Dump {
     /// A list of `messages` that ends with the NLMSG_DONE for `seq`.
     fn new(messages: VecDeque<Vec<u8>>, seq: u32, pid: u32) -> Dump {
-        Dump { pending: messages, done: Some(wire::done(seq, pid)) }
+        Dump::from_parts(messages, Some(wire::done(seq, pid)))
+    }
+
+    /// What the messages not given out yet count as ([`cost`]).
+    pub fn held(&self) -> usize {
+        self.held
     }
 
     /// The next datagram: as many whole messages as fit in `limit`
@@ -196,6 +212,7 @@ impl Dump {
                 break;
             }
             chunk.extend_from_slice(next);
+            self.held -= cost([next]);
             self.pending.pop_front();
         }
         if chunk.is_empty() { self.done.take() } else { Some(chunk) }
@@ -215,7 +232,8 @@ impl Dump {
     /// A list that has given out all but `pending` and, if it is not
     /// given yet, `done`: what [`Dump::parts`] gave.
     pub fn from_parts(pending: VecDeque<Vec<u8>>, done: Option<Vec<u8>>) -> Dump {
-        Dump { pending, done }
+        let held = cost(&pending);
+        Dump { pending, done, held }
     }
 }
 
@@ -233,10 +251,11 @@ fn families(family: u8) -> &'static [u8] {
 /// The list `table` and `family` ask for: interfaces by number, then
 /// addresses or routes of each family in turn, as Linux walks its
 /// families.
-fn dump(table: Table, family: u8, machine: &dyn Machine, seq: u32, pid: u32) -> Dump {
+fn dump(table: Table, family: u8, links: &mut Links<'_>, seq: u32, pid: u32) -> Dump {
+    let machine = links.machine;
     let messages = match table {
         Table::Links => {
-            machine.links().iter().map(|link| link_message(link, NLM_F_MULTI, seq, pid)).collect()
+            links.get().iter().map(|link| link_message(link, NLM_F_MULTI, seq, pid)).collect()
         }
         Table::Addresses => {
             let addresses = machine.addresses();
@@ -258,9 +277,22 @@ fn dump(table: Table, family: u8, machine: &dyn Machine, seq: u32, pid: u32) -> 
     Dump::new(messages, seq, pid)
 }
 
+/// The interfaces of a machine while one datagram is answered: read once,
+/// and again after a request that changed one.
+struct Links<'a> {
+    machine: &'a dyn Machine,
+    read: Option<Vec<Link>>,
+}
+
+impl Links<'_> {
+    fn get(&mut self) -> &[Link] {
+        self.read.get_or_insert_with(|| self.machine.links())
+    }
+}
+
 /// The interface a request names.
-pub(super) fn find(links: Vec<Link>, lookup: Lookup<'_>) -> Option<Link> {
-    links.into_iter().find(|link| match lookup {
+pub(super) fn find<'a>(links: &'a [Link], lookup: Lookup<'_>) -> Option<&'a Link> {
+    links.iter().find(|link| match lookup {
         Lookup::Index(index) => link.index == index,
         Lookup::Name(name) => link.name.as_bytes() == name,
     })
@@ -308,30 +340,36 @@ pub(super) enum Reply {
 
 /// Brings the interface `lookup` names up or down in the sender's space:
 /// ENODEV for one that is none of its interfaces.
-fn bring(sender: &Sender, machine: &dyn Machine, lookup: Lookup<'_>, up: bool) -> Result<(), i32> {
+fn bring(sender: &Sender, links: &mut Links<'_>, lookup: Lookup<'_>, up: bool) -> Result<(), i32> {
     let space = sender.space.as_deref().ok_or(libc::EPERM)?;
-    let link = find(machine.links(), lookup).ok_or(libc::ENODEV)?;
-    space.set_link(link.index, up)
+    let index = find(links.get(), lookup).ok_or(libc::ENODEV)?.index;
+    links.read = None;
+    space.set_link(index, up)
 }
 
-/// The answers to the requests in `datagram`, in order.
-pub(super) fn replies(datagram: &[u8], sender: &Sender, machine: &dyn Machine) -> Vec<Reply> {
-    let mut replies = Vec::new();
+/// Gives `reply` the answers to the requests in `datagram`, in order.
+pub(super) fn answer(
+    datagram: &[u8],
+    sender: &Sender,
+    machine: &dyn Machine,
+    mut reply: impl FnMut(Reply),
+) {
+    let mut links = Links { machine, read: None };
     let mut dumping = sender.dump_running;
     for (message, action) in wire::requests(datagram, sender.change()) {
         let fail = |errno| wire::error(errno, &message, sender.pid, sender.cap_ack);
         match action {
             Action::Ignore => {}
             Action::Refuse(errno) => {
-                replies.push(Reply::Datagram(fail(errno)));
+                reply(Reply::Datagram(fail(errno)));
                 continue;
             }
-            Action::Link(lookup) => match find(machine.links(), lookup) {
+            Action::Link(lookup) => match find(links.get(), lookup) {
                 Some(link) => {
-                    replies.push(Reply::Datagram(link_message(&link, 0, message.seq, sender.pid)));
+                    reply(Reply::Datagram(link_message(link, 0, message.seq, sender.pid)));
                 }
                 None => {
-                    replies.push(Reply::Datagram(fail(libc::ENODEV)));
+                    reply(Reply::Datagram(fail(libc::ENODEV)));
                     continue;
                 }
             },
@@ -342,34 +380,33 @@ pub(super) fn replies(datagram: &[u8], sender: &Sender, machine: &dyn Machine) -
                     .ok_or(libc::EPERM)
                     .and_then(|space| space.address(index, add, address, prefix));
                 if let Err(errno) = done {
-                    replies.push(Reply::Datagram(fail(errno)));
+                    reply(Reply::Datagram(fail(errno)));
                     continue;
                 }
             }
             Action::LinkState { lookup, up } => {
-                if let Err(errno) = bring(sender, machine, lookup, up) {
-                    replies.push(Reply::Datagram(fail(errno)));
+                if let Err(errno) = bring(sender, &mut links, lookup, up) {
+                    reply(Reply::Datagram(fail(errno)));
                     continue;
                 }
             }
             // Linux takes a second list on a socket only after the first
             // is finished, and does not acknowledge a list at all.
             Action::Dump { .. } if dumping => {
-                replies.push(Reply::Datagram(fail(libc::EBUSY)));
+                reply(Reply::Datagram(fail(libc::EBUSY)));
                 continue;
             }
             Action::Dump { table, family } => {
                 dumping = true;
-                let dump = dump(table, family, machine, message.seq, sender.pid);
-                replies.push(Reply::Dump { dump, busy: fail(libc::EBUSY) });
+                let dump = dump(table, family, &mut links, message.seq, sender.pid);
+                reply(Reply::Dump { dump, busy: fail(libc::EBUSY) });
                 continue;
             }
         }
         if message.flags & NLM_F_ACK != 0 {
-            replies.push(Reply::Datagram(fail(0)));
+            reply(Reply::Datagram(fail(0)));
         }
     }
-    replies
 }
 
 #[cfg(test)]
@@ -380,6 +417,18 @@ mod tests {
 
     const SEQ: u32 = 1;
     const PID: u32 = 4242;
+
+    /// A list of `machine`'s, as a datagram that asks for it alone has it.
+    fn dump(table: Table, family: u8, machine: &dyn Machine, seq: u32, pid: u32) -> Dump {
+        super::dump(table, family, &mut Links { machine, read: None }, seq, pid)
+    }
+
+    /// The answers to `datagram`, together.
+    fn replies(datagram: &[u8], sender: &Sender, machine: &dyn Machine) -> Vec<Reply> {
+        let mut replies = Vec::new();
+        answer(datagram, sender, machine, |reply| replies.push(reply));
+        replies
+    }
 
     fn sender() -> Sender {
         Sender { pid: PID, root: false, space: None, cap_ack: false, dump_running: false }
@@ -623,6 +672,60 @@ mod tests {
         bytes.extend_from_slice(&0u32.to_ne_bytes());
         bytes.extend_from_slice(payload);
         bytes
+    }
+
+    /// A machine that counts how often its interfaces are read.
+    struct Counted(Fixed, std::sync::atomic::AtomicU32);
+
+    impl Machine for Counted {
+        fn links(&self) -> Vec<Link> {
+            self.1.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.0.links()
+        }
+
+        fn addresses(&self) -> Vec<Address> {
+            self.0.addresses()
+        }
+
+        fn routes(&self) -> Vec<Route> {
+            self.0.routes()
+        }
+    }
+
+    #[test]
+    fn a_datagram_of_many_requests_reads_the_interfaces_once() {
+        let machine = Counted(Fixed::qemu(), 0.into());
+        let mut body = vec![0u8; 16];
+        body[4..8].copy_from_slice(&2i32.to_ne_bytes());
+        let mut bytes = request(18, 1, 5, &body).repeat(500);
+        bytes.extend(request(18, 0x301, 6, &[0; 16]));
+        assert_eq!(replies(&bytes, &sender(), &machine).len(), 501);
+        assert_eq!(machine.1.into_inner(), 1);
+    }
+
+    #[test]
+    fn a_change_is_seen_by_the_request_after_it_in_the_datagram() {
+        let space: Arc<dyn Space> = Arc::new(FakeSpace::new(true));
+        let machine = SpaceMachine::new(&*space, "/nowhere");
+        let mut bytes = state_request(1, true, 0);
+        for up in [false, true] {
+            bytes.extend(state_request(1, up, 0));
+            bytes.extend(request(18, 1, 5, &{
+                let mut body = vec![0u8; 16];
+                body[4..8].copy_from_slice(&1i32.to_ne_bytes());
+                body
+            }));
+        }
+        let sender = Sender { space: Some(space.clone()), ..sender() };
+        let up: Vec<bool> = replies(&bytes, &sender, &machine)
+            .iter()
+            .map(|reply| match reply {
+                // `ifi_flags`' IFF_UP.
+                Reply::Datagram(answer) => answer[16 + 8] & 1 != 0,
+                Reply::Dump { .. } => panic!("a list was started"),
+            })
+            .collect();
+        assert_eq!(up, [false, true]);
     }
 
     fn only_reply(replies: Vec<Reply>) -> Reply {

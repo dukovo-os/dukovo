@@ -282,8 +282,9 @@ fn a_number_that_is_not_there_keeps_the_text_and_the_choice() {
         [
             "there is no part 9 in this profile",
             "'x' is not a number",
-            "The profile waits to be sent: the server did not answer. reportd tries again by \
-             itself; \"hardware share list\" shows it.",
+            "The profile waits to be sent: the server did not answer. reportd sends it later by \
+             itself, within a few hours of when the server can be reached; \"hardware share \
+             list\" shows it.",
         ]
     );
 }

@@ -24,10 +24,10 @@
 //!
 //! A native program that starts a Linux one, a container runtime's
 //! helper, sets the filter its first thread starts with through
-//! radix-process(2)'s `exec_filter` ([`exec_filter`], ADR 0634): it waits,
-//! beside the process, for the process's `exec`, which checks it as
-//! seccomp(2) checks a filter, and whose first thread takes it as it
-//! starts.
+//! radix-process(2)'s `exec_filter` ([`exec_filter`], ADR 0634): it waits
+//! in the process ([`WaitingFilters`]) for the process's `exec`, which
+//! checks it as seccomp(2) checks a filter, and whose first thread takes
+//! it as it starts.
 //!
 //! A filter speaks Linux's call numbers, so a filtered thread may not
 //! `execve` a Dukovo program (`posix::exec` answers EACCES): it would
@@ -38,7 +38,7 @@
 
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 
 use radix_abi::Status;
 use radix_abi::errors::Kernel;
@@ -53,17 +53,18 @@ use radix_checkpoint::thread::{ChainPrint, Seccomp as CheckpointSeccomp};
 use radix_checkpoint::{Writer, tags};
 use radix_hal::{SyscallRegs, UserMode};
 use radix_klog::info;
+use radix_linux::credentials::CAP_SYS_ADMIN;
 use radix_linux::errno::{EACCES, EINVAL, ENOMEM, ENOSYS, EOPNOTSUPP, ESRCH};
 use radix_linux::seccomp::{
-    ExecFilters, FILTER_PENALTY, FilterFlags, MAX_INSTRUCTIONS_PER_PATH, SECCOMP_GET_ACTION_AVAIL,
+    FILTER_PENALTY, FilterFlags, MAX_INSTRUCTIONS_PER_PATH, SECCOMP_GET_ACTION_AVAIL,
     SECCOMP_MODE_DISABLED, SECCOMP_MODE_FILTER, SECCOMP_MODE_STRICT, SECCOMP_SET_MODE_FILTER,
-    SECCOMP_SET_MODE_STRICT, SOCK_FPROG_SIZE, STRICT_CALLS, SYS_SECCOMP, SockFprog, WaitingFilter,
-    filter_flags,
+    SECCOMP_SET_MODE_STRICT, SOCK_FPROG_SIZE, STRICT_CALLS, SYS_SECCOMP, SockFprog, filter_flags,
 };
 use radix_mm::Kmalloc;
 use radix_posix::signal::Info;
-use radix_sync::{Mutex, SpinLock};
+use radix_sync::{SpinLock, nospec};
 
+use super::state::LinuxProcess;
 use super::{Args, Done, Error, Result, copy_in, fail, kmalloc};
 use crate::Arch;
 use crate::sched::{self, ThreadRef};
@@ -150,6 +151,11 @@ impl Seccomp {
         self.no_new_privs.load(Ordering::Relaxed)
     }
 
+    /// Gives it `no_new_privs`, for good.
+    pub fn deny_new_privs(&self) {
+        self.no_new_privs.store(true, Ordering::Relaxed);
+    }
+
     /// How many filters its chain has.
     pub fn filters(&self) -> u32 {
         self.chain.lock().as_ref().map_or(0, |chain| chain.count)
@@ -159,7 +165,11 @@ impl Seccomp {
     #[inline(always)]
     fn allows(&self, number: u64) -> bool {
         let Ok(index) = usize::try_from(number) else { return false };
-        index < CALLS && self.allowed[index / 64].load(Ordering::Relaxed) & (1 << (index % 64)) != 0
+        if index >= CALLS {
+            return false;
+        }
+        let index = nospec::index(index, CALLS);
+        self.allowed[index / 64].load(Ordering::Relaxed) & (1 << (index % 64)) != 0
     }
 
     /// Takes `from`'s mode, chain and `no_new_privs`: for a thread that
@@ -170,7 +180,9 @@ impl Seccomp {
             word.store(from.load(Ordering::Relaxed), Ordering::Relaxed);
         }
         *self.chain.lock() = chain;
-        self.no_new_privs.store(from.no_new_privs(), Ordering::Relaxed);
+        if from.no_new_privs() {
+            self.deny_new_privs();
+        }
         self.mode.store(from.mode(), Ordering::Release);
     }
 
@@ -283,12 +295,16 @@ fn print_of(chain: &Chain) -> u64 {
 pub struct RestoredFilters {
     chains: Vec<Chain, Kmalloc>,
     base: bool,
+    /// Whether a process made from the container's spec could have set the
+    /// others without `no_new_privs`: it could have had CAP_SYS_ADMIN.
+    admin: bool,
 }
 
 /// Rebuilds the filters of a process's checkpoint record, each checked as
 /// `seccomp` checks one a thread installs: the filter checker, and the
 /// most instructions along a chain. With `base` not empty, the first
-/// filter of every chain is the container's own, `base`.
+/// filter of every chain is the container's own, `base`; `admin` says that
+/// the bounding set its keeper gave the process has CAP_SYS_ADMIN.
 ///
 /// # Errors
 ///
@@ -297,6 +313,7 @@ pub struct RestoredFilters {
 pub fn restore_filters(
     record: &ProcessRecord<'_>,
     base: &[u8],
+    admin: bool,
 ) -> core::result::Result<RestoredFilters, Status> {
     let mut list: Vec<Chain, Kmalloc> = Vec::new_in(kmalloc());
     for saved in record.filters() {
@@ -342,7 +359,7 @@ pub fn restore_filters(
         let chain = Arc::try_new_in(filter, kmalloc()).map_err(|_| Kernel::NoMemory.status(0))?;
         let _ = list.push_within_capacity(chain);
     }
-    Ok(RestoredFilters { chains: list, base: !base.is_empty() })
+    Ok(RestoredFilters { chains: list, base: !base.is_empty(), admin })
 }
 
 impl Seccomp {
@@ -377,8 +394,9 @@ impl Seccomp {
     /// if it has one, every thread is in filter mode with a chain that
     /// starts with it (`restore_filters` checks each chain's first), as
     /// strict mode is never set over a filter; and a filter needs
-    /// `no_new_privs`, but for the container's own alone. A record may
-    /// give the thread `no_new_privs`, and never takes it away.
+    /// `no_new_privs`, but for the container's own alone and in a container
+    /// whose programs may have CAP_SYS_ADMIN. A record may give the thread
+    /// `no_new_privs`, and never takes it away.
     ///
     /// # Errors
     ///
@@ -393,7 +411,7 @@ impl Seccomp {
     ) -> core::result::Result<(), Status> {
         let &CheckpointSeccomp { mode, no_new_privs, head, chain: print } = saved;
         if no_new_privs {
-            self.no_new_privs.store(true, Ordering::Relaxed);
+            self.deny_new_privs();
         }
         let invalid = Kernel::InvalidArgument.status(tags::thread::SECCOMP);
         match (mode, head) {
@@ -408,7 +426,8 @@ impl Seccomp {
                 if print_of(chain) != print {
                     return Err(invalid);
                 }
-                if !self.no_new_privs() && (!filters.base || chain.count != 1) {
+                let own = filters.base && chain.count == 1;
+                if !self.no_new_privs() && !own && !filters.admin {
                     return Err(Kernel::NotPermitted.status(0));
                 }
                 self.set_chain(chain);
@@ -591,7 +610,7 @@ pub fn set_no_new_privs(user: &UserRef, a: &Args) -> Result<u64> {
     if a[1] != 1 || a[2..5].iter().any(|&arg| arg != 0) {
         return fail(EINVAL);
     }
-    user.linux.seccomp.no_new_privs.store(true, Ordering::Relaxed);
+    user.linux.seccomp.deny_new_privs();
     Ok(0)
 }
 
@@ -623,6 +642,13 @@ fn set_strict(user: &UserRef) -> Result<u64> {
     }
 }
 
+/// Whether `process` has CAP_SYS_ADMIN in the user map it is in, which a
+/// process in none never has.
+fn is_admin(process: &ProcessObject) -> bool {
+    let credentials = process.credentials();
+    credentials.inside.as_ref().is_some_and(|inside| inside.credentials.capable(CAP_SYS_ADMIN))
+}
+
 /// SECCOMP_SET_MODE_FILTER: adds the filter `args` describes to the
 /// calling thread's chain, and with TSYNC makes that chain every thread's.
 /// The checks are made in Linux's order, so that a program probing what
@@ -636,10 +662,11 @@ fn set_filter(me: &ThreadRef, user: &UserRef, flags: FilterFlags, args: u64) -> 
     if len == 0 || len > MAX_INSTRUCTIONS {
         return fail(EINVAL);
     }
-    // No Linux program holds CAP_SYS_ADMIN here, so a filter needs
-    // `no_new_privs`, as Linux asks of a program without it.
+    // Without `no_new_privs`, CAP_SYS_ADMIN in the map the process is in: a
+    // container's root may set a filter under which it runs a set-ID
+    // program of its own.
     let seccomp = &user.linux.seccomp;
-    if !seccomp.no_new_privs() {
+    if !seccomp.no_new_privs() && !is_admin(&user.process) {
         return fail(EACCES);
     }
     let program = read_program(fprog.filter, len)?;
@@ -697,7 +724,7 @@ fn sync_threads(me: &ThreadRef, user: &UserRef, chain: &Chain, flags: FilterFlag
         for thread in threads {
             let Some(other) = thread.user() else { continue };
             if no_new_privs {
-                other.linux.seccomp.no_new_privs.store(true, Ordering::Relaxed);
+                other.linux.seccomp.deny_new_privs();
             }
             other.linux.seccomp.set_chain(chain);
         }
@@ -709,38 +736,38 @@ fn sync_threads(me: &ThreadRef, user: &UserRef, chain: &Chain, flags: FilterFlag
     }
 }
 
-/// A filter radix-process(2)'s `exec_filter` set, taken by its process's
-/// exec for the first thread of its Linux program
-/// ([`take_exec_filter`], [`ExecFilter::install`]).
-pub struct ExecFilter(WaitingFilter<Chain>);
+/// The filters a process's first threads take, which wait in its Linux
+/// side ([`super::state::LinuxProcess`]) and go with it if none ever does.
+pub enum WaitingFilters {
+    /// None: the program's own threads set their filters.
+    None,
+    /// The one radix-process(2)'s `exec_filter` set, for the first thread
+    /// of the Linux program its `exec` runs.
+    Exec(ExecFilter),
+    /// Those `restore` rebuilt from its checkpoint record, for
+    /// `restore_thread` to give its threads.
+    Restored(RestoredFilters),
+}
 
-/// The filters `exec_filter` set, by the machine number of the process
-/// each waits for, at most [`EXEC_FILTERS_MAX`]. They are kept here, not
-/// in the process, as a process object has no room left on the stack it
-/// is built on (ADR 0058); there are few at a time, one for each
-/// container being started.
-///
-/// [`EXEC_FILTERS_MAX`]: radix_linux::seccomp::EXEC_FILTERS_MAX
-static EXEC_FILTERS: Mutex<ExecFilters<Chain>> = Mutex::new(ExecFilters::new());
-
-/// How many [`EXEC_FILTERS`] holds, which the start of every thread of a
-/// Linux program and every process's end read before they take the lock.
-static EXEC_FILTERS_WAITING: AtomicUsize = AtomicUsize::new(0);
+/// A filter radix-process(2)'s `exec_filter` set.
+pub struct ExecFilter {
+    /// The filter.
+    chain: Chain,
+    /// Whether the process takes `no_new_privs` with it, as OCI's
+    /// `process.noNewPrivileges` asks.
+    no_new_privs: bool,
+}
 
 /// radix-process(2)'s `exec_filter`: sets the filter of `program`, an
 /// array of `struct sock_filter`, for the exec of process `target` in
 /// `user`'s slot, one it made that has not run, in place of any set
-/// before. The exec checks it ([`exec_filter_waiting`]).
+/// before. The exec checks it ([`LinuxProcess::exec_filter_waiting`]).
 ///
 /// # Errors
 ///
 /// invalid_argument for a flag it does not know, a target that has run,
 /// or a program radix-bpf refuses or of no or more than
-/// [`MAX_INSTRUCTIONS`] instructions; would_block while
-/// [`EXEC_FILTERS_MAX`] other processes have one waiting; bad_address;
-/// no_memory.
-///
-/// [`EXEC_FILTERS_MAX`]: radix_linux::seccomp::EXEC_FILTERS_MAX
+/// [`MAX_INSTRUCTIONS`] instructions; bad_address; no_memory.
 #[inline(never)]
 pub fn exec_filter(
     user: &UserRef,
@@ -783,44 +810,17 @@ pub fn exec_filter(
     };
     let chain: Chain =
         Arc::try_new_in(filter, kmalloc()).map_err(|_| Kernel::NoMemory.status(0))?;
-    let number = target.number();
-    let waiting = WaitingFilter {
-        process: number,
-        filter: chain,
-        no_new_privs: a.flags.contains(ExecFilterFlags::NO_NEW_PRIVS),
-    };
-    let set = {
-        let mut filters = EXEC_FILTERS.lock();
-        let set = filters.set(waiting);
-        EXEC_FILTERS_WAITING.store(filters.len(), Ordering::Relaxed);
-        set
-    };
-    // The filter it replaced, or the one turned away, goes out of the lock.
-    match set {
-        Ok(replaced) => drop(replaced),
-        Err(refused) => {
-            drop(refused);
-            return Err(Kernel::WouldBlock.status(0));
-        }
-    }
+    let no_new_privs = a.flags.contains(ExecFilterFlags::NO_NEW_PRIVS);
+    let waiting = WaitingFilters::Exec(ExecFilter { chain, no_new_privs });
+    // What it replaces goes out of the lock.
+    let replaced = core::mem::replace(&mut *target.linux.waiting_filters.lock(), waiting);
+    drop(replaced);
     info!(
-        "seccomp: process {} set a filter of {len} instructions for process {number}'s exec",
-        user.process.number()
+        "seccomp: process {} set a filter of {len} instructions for process {}'s exec",
+        user.process.number(),
+        target.number()
     );
     answer(label, 0, [0; 8])
-}
-
-/// Whether a filter `exec_filter` set waits for the exec of process
-/// `number`, and if one does, whether it gives the process
-/// `no_new_privs`. The exec checks it: the program must be a Linux one,
-/// whose numbers the filter speaks, and a process in no user map must have
-/// `no_new_privs` ([`exec_filter_permitted`]), as seccomp(2) asks; EACCES
-/// otherwise.
-pub fn exec_filter_waiting(number: u64) -> Option<bool> {
-    if EXEC_FILTERS_WAITING.load(Ordering::Relaxed) == 0 {
-        return None;
-    }
-    EXEC_FILTERS.lock().get(number).map(|waiting| waiting.no_new_privs)
 }
 
 /// Whether `process`, as it is before its exec, may take a filter: in a
@@ -831,25 +831,68 @@ pub fn exec_filter_permitted(process: &ProcessObject, no_new_privs: bool) -> boo
     radix_linux::seccomp::exec_filter_permitted(no_new_privs, in_map)
 }
 
-/// The filter `exec_filter` set for `process`, taken for the first thread
-/// of the Linux program its exec has just begun to run.
-pub fn take_exec_filter(process: &ProcessObject) -> Option<ExecFilter> {
-    if EXEC_FILTERS_WAITING.load(Ordering::Relaxed) == 0 || !process.linux.on() {
-        return None;
+impl LinuxProcess {
+    /// Whether a filter `exec_filter` set waits for the process's exec, and
+    /// if one does, whether it gives the process `no_new_privs`. The exec
+    /// checks it: the program must be a Linux one, whose numbers the
+    /// filter speaks, and a process in no user map must have
+    /// `no_new_privs` ([`exec_filter_permitted`]), as seccomp(2) asks;
+    /// EACCES otherwise.
+    pub fn exec_filter_waiting(&self) -> Option<bool> {
+        match &*self.waiting_filters.lock() {
+            WaitingFilters::Exec(filter) => Some(filter.no_new_privs),
+            WaitingFilters::None | WaitingFilters::Restored(_) => None,
+        }
     }
-    forget_exec_filter(process.number())
+
+    /// The filter `exec_filter` set, taken for the first thread of the
+    /// Linux program the process's exec has just begun to run. Not called
+    /// for a thread `restore_thread` makes, which holds the lock.
+    fn take_exec_filter(&self) -> Option<ExecFilter> {
+        if !self.on() {
+            return None;
+        }
+        let mut waiting = self.waiting_filters.lock();
+        match core::mem::replace(&mut *waiting, WaitingFilters::None) {
+            WaitingFilters::Exec(filter) => Some(filter),
+            other => {
+                *waiting = other;
+                None
+            }
+        }
+    }
+
+    /// Lets go of the filters that wait, as the process ends or the
+    /// threads that take them have all been made.
+    pub fn forget_filters(&self) {
+        let waiting = core::mem::replace(&mut *self.waiting_filters.lock(), WaitingFilters::None);
+        drop(waiting);
+    }
 }
 
-/// Takes out the filter waiting for process `number`, if one is: for its
-/// Linux program's first thread, or as it ends.
-pub fn forget_exec_filter(number: u64) -> Option<ExecFilter> {
-    if EXEC_FILTERS_WAITING.load(Ordering::Relaxed) == 0 {
-        return None;
+/// Readies `seccomp`, of a thread `process` is about to start, and takes
+/// the filter `exec_filter` set for the first thread of the Linux program
+/// the process has just begun to run (ADR 0634). A thread that `restores`
+/// one from a record takes that one's filters.
+///
+/// A Dukovo program in a user map sets up what the programs it runs start
+/// with, their root and descriptors and the endpoint their calls are
+/// forwarded to, which a program with more than its runner could not
+/// trust: it has `no_new_privs`, so that it and they gain nothing by exec
+/// (ADR 0632).
+///
+/// Out of line, so that the frame of the start does not hold what may wait
+/// (ADR 0058).
+#[inline(never)]
+pub fn prepare_start(
+    process: &ProcessObject,
+    seccomp: &Seccomp,
+    restores: bool,
+) -> Option<ExecFilter> {
+    if !process.linux.on() && process.in_user_map() {
+        seccomp.deny_new_privs();
     }
-    let mut filters = EXEC_FILTERS.lock();
-    let taken = filters.take(number);
-    EXEC_FILTERS_WAITING.store(filters.len(), Ordering::Relaxed);
-    taken.map(ExecFilter)
+    if restores { None } else { process.linux.take_exec_filter() }
 }
 
 impl ExecFilter {
@@ -857,11 +900,11 @@ impl ExecFilter {
     /// filter from the thread that started it: a native one, which has
     /// none. It gives the thread `no_new_privs` if it was set with it.
     pub fn install(&self, seccomp: &Seccomp) {
-        if self.0.no_new_privs {
-            seccomp.no_new_privs.store(true, Ordering::Relaxed);
+        if self.no_new_privs {
+            seccomp.deny_new_privs();
         }
         if seccomp.mode() == SECCOMP_MODE_DISABLED {
-            seccomp.set_chain(&self.0.filter);
+            seccomp.set_chain(&self.chain);
         }
     }
 }

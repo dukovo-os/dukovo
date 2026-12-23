@@ -66,9 +66,9 @@ pub(super) fn ioctl(netlinks: &Netlinks, process: &mut dyn Process, args: &[u64;
     let links = links_of(netlinks, space.as_deref())?;
     let link = if request == flags::SIOCGIFNAME {
         let index = u32::from_ne_bytes(word(&ifreq, UNION));
-        find(links, Lookup::Index(index))
+        find(&links, Lookup::Index(index))
     } else {
-        find(links, Lookup::Name(name_of(&ifreq)))
+        find(&links, Lookup::Name(name_of(&ifreq)))
     };
     let link = link.ok_or(libc::ENODEV)?;
     match request {
@@ -117,7 +117,7 @@ fn set_flags(
 ) -> Answer {
     let space = space.filter(|space| space.control()).ok_or(libc::EPERM)?;
     let links = links_of(netlinks, Some(&*space))?;
-    let link = find(links, Lookup::Name(name_of(ifreq))).ok_or(libc::ENODEV)?;
+    let link = find(&links, Lookup::Name(name_of(ifreq))).ok_or(libc::ENODEV)?;
     let up = u16::from_ne_bytes([ifreq[UNION], ifreq[UNION + 1]]) & IFF_UP != 0;
     space.set_link(link.index, up)?;
     Ok(0)
@@ -503,7 +503,7 @@ mod tests {
         let mut session = Session::new();
         let ifreq = named("lo");
         let kernel = session.process.open_socket().unwrap();
-        let id = session.netlinks.table().create(3, Origin::default());
+        let id = session.netlinks.table().create(3, Origin::default()).unwrap();
         session.process.descriptors.insert(7, (ObjectKind::File, Some(node_of(id))));
         for fd in [kernel, 7] {
             let args = [fd as u64, u64::from(flags::SIOCGIFFLAGS), ADDRESS, 0, 0, 0];

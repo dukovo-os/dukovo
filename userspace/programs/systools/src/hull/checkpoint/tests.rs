@@ -20,6 +20,7 @@ use std::time::Duration;
 use radix_abi::address_space::PAGE_SIZE;
 use radix_abi::capability::Rights;
 use radix_abi::checkpoint::{PageRun, PageRunKind, RecordKind, RegionKind};
+use radix_abi::directory::OpenFlags;
 use radix_abi::network::SocketType;
 use radix_abi::process::IN_FLIGHT;
 use radix_abi::startup::{self, SLOT_FD_BASE};
@@ -31,12 +32,12 @@ use radix_checkpoint::file::{
 };
 use radix_checkpoint::ipc::{SegmentState, write_pages};
 use radix_checkpoint::process::{Numbers, write_numbers};
-use radix_checkpoint::socket::{SocketKind, write_socket};
+use radix_checkpoint::socket::{Address, Connection, Endpoint, SocketKind, TcpState, write_socket};
 use radix_checkpoint::tags;
 use radix_checkpoint::thread::Seccomp;
 use sysapi::dir::Dir;
 
-use super::image::{self, Clocks, Folder, Image, Mapping, NameAccess, Options};
+use super::image::{self, Clocks, Folder, Image, Mapping, NameAccess, Options, Run, Source};
 use super::log::{self, Log};
 use super::restore::{self, Restored};
 use super::save::{self, Done};
@@ -60,6 +61,8 @@ const LINUXD_ROOT: u32 = 921;
 /// Where the fake's programs are mapped.
 const TEXT: u64 = 0x40_0000;
 const HEAP: u64 = 0x80_0000;
+/// Where memory `mremap` moved goes in them.
+const MOVED: u64 = 0x90_0000;
 /// The SHA-256 the fake's `digest` gives every file.
 const DIGEST: &str = "5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed";
 
@@ -181,11 +184,50 @@ fn netlink_state(id: u64) -> serde_json::Value {
 /// A UDP socket's open file: its socket's record after its file's, as
 /// `describe` writes them.
 fn udp_socket(token: u64) -> Vec<u8> {
+    inet_socket(token, |writer| write_socket(writer, SocketKind::Datagram, false, false, false))
+}
+
+/// A network socket's open file, its socket's record what `write` writes.
+fn inet_socket(token: u64, write: impl FnOnce(&mut Writer<'_>)) -> Vec<u8> {
     let mut bytes = file_record(token, FileKind::Inet, |_| {});
-    bytes.extend(record(RecordKind::Socket, |writer| {
-        write_socket(writer, SocketKind::Datagram, false, false, false);
-    }));
+    bytes.extend(record(RecordKind::Socket, write));
     bytes
+}
+
+/// A TCP socket that is connected, or that listens with that connection
+/// waiting for its `accept`.
+fn tcp_socket(token: u64, waiting: bool) -> Vec<u8> {
+    let end = |last, port| Endpoint { address: Some(Address::V4([10, 88, 0, last])), port };
+    let connection = Connection {
+        state: TcpState::Established,
+        local: end(2, 8080),
+        remote: end(3, 41_000),
+        send_unacknowledged: 16,
+        send_next: 16,
+        receive_first: 77,
+        ack_sent: Some(77),
+        window_sent: 512,
+        window_shift: 7,
+        remote_window_scale: Some(7),
+        remote_window: 1 << 20,
+        remote_has_sack: true,
+        remote_mss: 1460,
+        timestamp: None,
+        remote_timestamp: 0,
+        receive_len: 0,
+        send_len: 0,
+    };
+    inet_socket(token, |writer| {
+        if waiting {
+            write_socket(writer, SocketKind::Listener, false, false, false);
+            end(2, 8080).write(writer, tags::socket::LOCAL);
+            writer.u32(tags::socket::BACKLOG, 128);
+            connection.write(writer, tags::socket::WAITING);
+        } else {
+            write_socket(writer, SocketKind::Connection, false, false, false);
+            connection.write(writer, tags::socket::CONNECTION);
+        }
+    })
 }
 
 fn counter(token: u64) -> Vec<u8> {
@@ -212,6 +254,9 @@ struct Proc {
     /// Whether its heap's pages are still its parent's, as a fork left
     /// them.
     forked: bool,
+    /// Whether its space notes the pages written, as one a pre-dump saved
+    /// does, but not one an exec made since.
+    notes: bool,
     /// The exit code of a zombie.
     ended: Option<u64>,
 }
@@ -233,6 +278,7 @@ impl Proc {
             refused: None,
             holds_itself: parent != 0,
             forked: false,
+            notes: true,
             ended: None,
         }
     }
@@ -425,6 +471,9 @@ impl Calls for Fake {
     fn set_quiet(&mut self, quiet: bool) -> Result<(), Failed> {
         self.call(format!("set_quiet {quiet}"))
     }
+    fn sync(&mut self, _image: &Dir) -> Result<(), Failed> {
+        self.call("sync".into())
+    }
     fn stop(&mut self) {
         let _ = self.call("stop".into());
     }
@@ -518,7 +567,7 @@ impl Calls for Fake {
             self.call(format!("describe {pid} in flight {slot:#x} at {offset}"))?;
             self.in_flight(pid, slot).ok_or("no such file in flight")?
         };
-        let data_size = FileRecord::read(&record).unwrap().data_size().unwrap();
+        let data_size = FileRecord::read(&record).unwrap().data_size();
         // The queues' bytes, as many as the record counts.
         let bytes = vec![0x5a; usize::try_from(data_size).unwrap()];
         File::from(data.try_clone_to_owned().unwrap()).write_all_at(&bytes, offset).unwrap();
@@ -574,7 +623,7 @@ impl Calls for Fake {
         file: BorrowedFd<'_>,
         offset: u64,
         written_only: bool,
-    ) -> Result<Vec<PageRun>, Failed> {
+    ) -> Result<Option<Vec<PageRun>>, Failed> {
         let pid = self.spaces[&space];
         let (start, size) = range;
         self.call(format!("save_pages {pid} {start:#x} {size:#x} {written_only}"))?;
@@ -587,22 +636,22 @@ impl Calls for Fake {
             kind: kind as u32,
             reserved: 0,
         };
-        if written_only {
-            return Ok(vec![run(PageRunKind::Unchanged)]);
-        }
         let process = self.processes.iter().find(|process| process.pid == pid).unwrap();
+        if written_only {
+            return Ok(process.notes.then(|| vec![run(PageRunKind::Unchanged)]));
+        }
         if process.forked && start == HEAP {
             let from_process = 4000 + u64::from(process.parent);
-            return Ok(vec![PageRun {
+            return Ok(Some(vec![PageRun {
                 from_process,
                 from_address: HEAP,
                 ..run(PageRunKind::Shared)
-            }]);
+            }]));
         }
         let file = File::from(file.try_clone_to_owned().unwrap());
         let fill = u8::try_from(pid).unwrap();
         file.write_all_at(&vec![fill; usize::try_from(size).unwrap()], offset).unwrap();
-        Ok(vec![run(PageRunKind::Written)])
+        Ok(Some(vec![run(PageRunKind::Written)]))
     }
     fn track_writes(&mut self, space: u32) -> Result<(), Failed> {
         let pid = self.spaces[&space];
@@ -822,6 +871,7 @@ fn request(options: Options) -> save::Request<'static> {
         id: "checkpoint-test",
         options,
         parent: None,
+        noted_since: None,
         first: (FIRST, 4001),
         exec: &[],
         own_space: true,
@@ -839,9 +889,32 @@ fn checkpoint(
     name: &str,
 ) -> (Result<Done, String>, PathBuf) {
     let dir = folder(name);
-    let image = Folder::new(open(&dir));
-    let work = Folder::new(open(&dir));
-    (save::checkpoint(fake, request, &image, &work), dir)
+    (checkpoint_to(fake, request, &dir), dir)
+}
+
+/// Checkpoints `fake` with `request` to the folder `dir`, whatever it
+/// holds.
+fn checkpoint_to(fake: &mut Fake, request: &save::Request<'_>, dir: &Path) -> Result<Done, String> {
+    let (image, work) = (Folder::new(open(dir)), Folder::new(open(dir)));
+    save::checkpoint(fake, request, &image, &work)
+}
+
+/// A pre-dump of `processes` in a new folder `name`, read.
+fn pre_dump_of(name: &str, processes: Vec<Proc>) -> (Image, PathBuf) {
+    let options = Options { pre_dump: true, ..Options::default() };
+    let (done, dir) = checkpoint(&mut Fake::new(processes), &request(options), name);
+    let image = Image::read(&open(&dir)).unwrap();
+    assert_eq!(done.unwrap().noted_since, Some(image.header.clocks));
+    (image, dir)
+}
+
+/// The checkpoint after the pre-dump `parent`, in the folder `path`.
+fn request_since<'a>(options: Options, path: &'a str, parent: &'a Image) -> save::Request<'a> {
+    save::Request {
+        parent: Some((path, parent)),
+        noted_since: Some(parent.header.clocks),
+        ..request(options)
+    }
 }
 
 #[test]
@@ -856,7 +929,11 @@ fn a_checkpoint_freezes_settles_and_quiets_before_it_saves_then_stops() {
     let saved = fake.after(quiet, "save ");
     let described = fake.after(saved, "describe ");
     let memory = fake.after(described, "save_pages ");
-    let stopped = fake.after(memory, "stop");
+    // The image is on its disk before the container is gone: its files,
+    // then `hull.json`.
+    let synced = fake.after(*places_of(&fake, &["save_pages "]).last().unwrap(), "sync");
+    let stopped = fake.after(fake.after(synced, "sync"), "stop");
+    assert!(stopped > memory);
     assert!(stopped == fake.calls().len() - 1, "{:#?}", fake.calls());
     // Stopped with the space quiet, so no peer hears of it; never thawed.
     assert!(!fake.has("thaw") && !fake.has("set_quiet false"), "{:#?}", fake.calls());
@@ -875,7 +952,46 @@ fn leave_running_lets_the_space_speak_and_thaws() {
     assert!(!done.unwrap().stopped);
     let spoke = fake.at("set_quiet false");
     fake.after(spoke, "thaw");
-    assert!(!fake.has("stop"));
+    assert!(!fake.has("stop") && !fake.has("sync"));
+}
+
+#[test]
+fn a_checkpoint_that_fails_leaves_no_image_and_none_of_its_files() {
+    // Over an older image, whose `hull.json` would name files that are the
+    // failed one's.
+    for failing in ["save_pages", "clocks", "sync"] {
+        let (_, dir) = image_dir("failed-over", container());
+        let mut fake = Fake::new(container());
+        fake.system.failing = Some(failing);
+        checkpoint_to(&mut fake, &request(Options::default()), &dir).unwrap_err();
+        assert!(fake.has("thaw") && !fake.has("stop"), "{failing}");
+        assert!(!dir.join(image::HEADER).exists(), "{failing}");
+        assert!(!dir.join(image::pages_name(1)).exists(), "{failing}");
+        assert!(!dir.join(image::FILES_DATA).exists(), "{failing}");
+        assert!(dir.join(log::DUMP).exists());
+    }
+}
+
+#[test]
+fn a_checkpoint_refused_before_it_writes_leaves_an_older_image_whole() {
+    let (older, dir) = image_dir("refused-over", container());
+    let mut fake = Fake::new(container());
+    fake.processes[2].refused = Some("it is traced");
+    checkpoint_to(&mut fake, &request(Options::default()), &dir).unwrap_err();
+    assert_eq!(Image::read(&open(&dir)).unwrap().header, older.header);
+}
+
+#[test]
+fn a_checkpoint_whose_times_cannot_be_written_is_done_all_the_same() {
+    let dir = folder("no-stats");
+    // A folder in the file's place.
+    std::fs::create_dir(dir.join(stats::DUMP)).unwrap();
+    let mut fake = Fake::new(container());
+    let done = checkpoint_to(&mut fake, &request(Options::default()), &dir).unwrap();
+    assert!(done.stopped);
+    Image::read(&open(&dir)).unwrap();
+    let log = std::fs::read_to_string(dir.join(log::DUMP)).unwrap();
+    assert!(log.contains("the times and counts are not written: stats-dump: "), "{log}");
 }
 
 /// The places among `fake`'s calls of those that start with one of
@@ -1079,16 +1195,11 @@ fn a_pre_dump_writes_memory_alone_tracks_writes_and_goes_on() {
 
 #[test]
 fn a_checkpoint_with_a_parent_writes_only_what_changed() {
-    let mut fake = Fake::new(container());
-    let options = Options { pre_dump: true, ..Options::default() };
-    let (done, dir) = checkpoint(&mut fake, &request(options), "parent");
-    done.unwrap();
-    let parent = Image::read(&open(&dir)).unwrap();
+    let (parent, _) = pre_dump_of("parent", container());
     let mut fake = Fake::new(container());
     // Process 3 is another process of the same number now.
     fake.processes[0].machine = 7003;
-    let mut asked = request(Options::default());
-    asked.parent = Some(("../parent", &parent));
+    let asked = request_since(Options::default(), "../parent", &parent);
     let (done, child) = checkpoint(&mut fake, &asked, "child");
     let done = done.unwrap();
     assert_eq!(done.stats.pages_skipped_parent, 2 * 5);
@@ -1104,6 +1215,109 @@ fn a_checkpoint_with_a_parent_writes_only_what_changed() {
     asked.parent = Some(("../full", &full));
     let (done, _) = checkpoint(&mut Fake::new(container()), &asked, "not-parent");
     assert_eq!(done.unwrap_err(), "--parent-path ../full: the parent image is no pre-dump");
+}
+
+#[test]
+fn a_checkpoint_writes_every_page_when_none_are_noted_since_its_parent() {
+    let (parent, _) = pre_dump_of("noted-parent", container());
+    let leave = Options { leave_running: true, ..Options::default() };
+    let since = Some(parent.header.clocks);
+    // One without a parent leaves the notes as they are.
+    let asked = save::Request { noted_since: since, ..request(leave) };
+    let (done, _) = checkpoint(&mut Fake::new(container()), &asked, "noted-alone");
+    assert_eq!(done.unwrap().noted_since, since);
+    // One with it writes what is noted, which is noted anew since.
+    let asked = request_since(leave, "../noted-parent", &parent);
+    let (done, _) = checkpoint(&mut Fake::new(container()), &asked, "noted-first");
+    let done = done.unwrap();
+    assert_eq!((done.stats.pages_written, done.noted_since), (0, None));
+    // So the next one with the same parent, as after one that failed.
+    let other = Clocks { monotonic_ns: 1, ..parent.header.clocks };
+    for noted_since in [None, Some(other)] {
+        let asked = save::Request { noted_since, ..asked.clone() };
+        let mut fake = Fake::new(container());
+        let (done, dir) = checkpoint(&mut fake, &asked, "noted-second");
+        assert_eq!(done.unwrap().stats.pages_written, 3 * 5);
+        let log = std::fs::read_to_string(dir.join(log::DUMP)).unwrap();
+        assert!(log.contains("since ../noted-parent are not known: every page is written"));
+    }
+}
+
+#[test]
+fn a_process_whose_space_an_exec_made_since_the_parent_is_written_whole() {
+    let (parent, _) = pre_dump_of("exec-parent", container());
+    let mut fake = Fake::new(container());
+    fake.processes[2].notes = false;
+    let asked = request_since(Options::default(), "../exec-parent", &parent);
+    let (done, dir) = checkpoint(&mut fake, &asked, "exec-child");
+    let done = done.unwrap();
+    assert_eq!((done.stats.pages_written, done.stats.pages_skipped_parent), (5, 2 * 5));
+    let image = Image::read(&open(&dir)).unwrap();
+    let from: Vec<Source> = runs_of(&image, 2).into_iter().map(|run| run.from).collect();
+    assert_eq!(from, [Source::Image { at: 0 }, Source::Image { at: 2 }]);
+}
+
+#[test]
+fn a_run_the_parent_does_not_cover_is_written_whole() {
+    let (parent, parent_dir) = pre_dump_of("cover-parent", vec![Proc::new(1, 0)]);
+    let mut first = Proc::new(1, 0);
+    // Anonymous memory where the program was, two pages on at the heap's
+    // end, and a mapping of its own: the kernel says of each that no write
+    // changed it.
+    first.areas = vec![
+        area(TEXT, 2, RegionKind::PrivateAnonymous, b""),
+        area(HEAP, 5, RegionKind::PrivateAnonymous, b""),
+        area(MOVED, 4, RegionKind::PrivateAnonymous, b""),
+    ];
+    let mut fake = Fake::new(vec![first]);
+    let asked = request_since(Options::default(), "../cover-parent", &parent);
+    let (done, dir) = checkpoint(&mut fake, &asked, "cover");
+    let done = done.unwrap();
+    assert_eq!((done.stats.pages_written, done.stats.pages_skipped_parent), (8, 3));
+    let image = Image::read(&open(&dir)).unwrap();
+    let run = |address, pages, from| Run { address, pages, from };
+    assert_eq!(
+        runs_of(&image, 1),
+        [
+            run(TEXT, 2, Source::Image { at: 0 }),
+            run(HEAP, 3, Source::Parent),
+            run(HEAP + 3 * PAGE_SIZE, 2, Source::Image { at: 2 }),
+            run(MOVED, 4, Source::Image { at: 4 }),
+        ]
+    );
+    read_and_restore(&dir, Some(&parent_dir)).unwrap();
+}
+
+#[test]
+fn a_run_across_two_mappings_of_the_parent_or_the_other_process_is_one_of_each() {
+    // The heap in two mappings, as `mprotect` of its last page leaves it.
+    let split = || {
+        let mut heap = area(HEAP, 2, RegionKind::PrivateAnonymous, b"");
+        let mut last = area(HEAP + 2 * PAGE_SIZE, 1, RegionKind::PrivateAnonymous, b"");
+        (heap.rights, last.rights) = (3, 1);
+        [heap, last]
+    };
+    let mut first = Proc::new(1, 0);
+    first.areas = split().into();
+    let mut second = Proc::new(2, 1);
+    second.forked = true;
+    let (parent, _) = pre_dump_of("split-parent", vec![first.clone(), second.clone()]);
+    let address = HEAP + 2 * PAGE_SIZE;
+    let shared = [
+        Run { address: HEAP, pages: 2, from: Source::Process { process: 1, address: HEAP } },
+        Run { address, pages: 1, from: Source::Process { process: 1, address } },
+    ];
+    assert_eq!(runs_of(&parent, 2)[1..], shared);
+    // And back in one, unchanged.
+    first.areas = vec![area(HEAP, 3, RegionKind::PrivateAnonymous, b"")];
+    let asked = request_since(Options::default(), "../split-parent", &parent);
+    let (done, dir) = checkpoint(&mut Fake::new(vec![first, second]), &asked, "split");
+    done.unwrap();
+    let unchanged = [
+        Run { address: HEAP, pages: 2, from: Source::Parent },
+        Run { address, pages: 1, from: Source::Parent },
+    ];
+    assert_eq!(runs_of(&Image::read(&open(&dir)).unwrap(), 1), unchanged);
 }
 
 #[test]
@@ -1302,14 +1516,9 @@ fn sharing() -> Vec<Proc> {
 /// checkpoint on it in `name`: the folders of a chain whose restore takes
 /// the private pages from the parent, those a fork shared too.
 pub(super) fn chain_image(name: &str) -> (PathBuf, PathBuf) {
-    let parent_name = format!("{name}-parent");
-    let options = Options { pre_dump: true, ..Options::default() };
-    let (done, parent) = checkpoint(&mut Fake::new(sharing()), &request(options), &parent_name);
-    done.unwrap();
-    let parent_image = Image::read(&open(&parent)).unwrap();
+    let (parent_image, parent) = pre_dump_of(&format!("{name}-parent"), sharing());
     let path = format!("../{}", parent.file_name().unwrap().to_string_lossy());
-    let mut asked = request(Options::default());
-    asked.parent = Some((&path, &parent_image));
+    let asked = request_since(Options::default(), &path, &parent_image);
     let (done, dir) = checkpoint(&mut Fake::new(sharing()), &asked, name);
     done.unwrap();
     (dir, parent)
@@ -1367,6 +1576,20 @@ fn joined() -> Joined {
 /// An image of a container of `processes`, in a new folder `name`.
 fn image_of(name: &str, processes: Vec<Proc>) -> (Image, Dir) {
     image_by(name, Fake::new(processes))
+}
+
+/// An image of a container of `processes`, and the new folder `name` it
+/// is in.
+fn image_dir(name: &str, processes: Vec<Proc>) -> (Image, PathBuf) {
+    let (done, dir) = checkpoint(&mut Fake::new(processes), &request(Options::default()), name);
+    done.unwrap();
+    (Image::read(&open(&dir)).unwrap(), dir)
+}
+
+/// The runs of the mappings of process `pid` of `image`, in order.
+fn runs_of(image: &Image, pid: u32) -> Vec<Run> {
+    let process = image.process(pid).unwrap();
+    process.memory.regions.iter().flat_map(|region| region.runs.clone()).collect()
 }
 
 /// An image of `fake`'s container, in a new folder `name`.
@@ -1669,6 +1892,54 @@ fn numbers_of_a_chain_past_the_end_of_memory_or_a_file_are_refused() {
 }
 
 #[test]
+fn runs_of_a_parent_that_name_the_same_pages_again_and_again_are_refused() {
+    const PAGES: u64 = 64;
+    let page = |n: u64| HEAP + n * PAGE_SIZE;
+    let heaps = |pid, parent| {
+        let mut process = Proc::new(pid, parent);
+        process.areas = vec![area(HEAP, PAGES * PAGES, RegionKind::PrivateAnonymous, b"")];
+        process
+    };
+    let processes = || vec![heaps(1, 0), heaps(2, 1), heaps(3, 1)];
+    let (mut parent, parent_dir) = pre_dump_of("again-parent", processes());
+    let asked = request_since(Options::default(), "../again-parent", &parent);
+    let (done, dir) = checkpoint(&mut Fake::new(processes()), &asked, "again");
+    done.unwrap();
+    let image = Image::read(&open(&dir)).unwrap();
+    let restored = |parent: &Image| {
+        let folders = [open(&dir), open(&parent_dir)];
+        let parents = std::slice::from_ref(parent);
+        restore_with(&image, &folders, parents, false, Fake::new(Vec::new()), &[]).0.map(drop)
+    };
+    let set = |parent: &mut Image, index: usize, runs: Vec<Run>| {
+        parent.processes[index].memory.regions[0].runs = runs;
+    };
+    // Process 1's first pages lie one by one in its file, last page first,
+    // and process 2 shares them, once each: a run for each at the restore.
+    let one_by_one = (0..PAGES)
+        .map(|n| Run { address: page(n), pages: 1, from: Source::Image { at: PAGES - 1 - n } })
+        .collect();
+    set(&mut parent, 0, one_by_one);
+    let shares = |n: u64, pages: u64| Run {
+        address: page(n * pages),
+        pages,
+        from: Source::Process { process: 1, address: HEAP },
+    };
+    set(&mut parent, 1, vec![shares(0, PAGES)]);
+    restored(&parent).unwrap();
+    // Each of its runs all of them again: as many pieces as pages.
+    set(&mut parent, 1, (0..PAGES).map(|n| shares(n, PAGES)).collect());
+    let why = restored(&parent).unwrap_err();
+    assert!(why.contains("name the same pages again and again"), "{why}");
+    // Process 3's from process 2, which has them from process 1.
+    set(&mut parent, 1, vec![shares(0, PAGES)]);
+    let through = Source::Process { process: 2, address: HEAP };
+    set(&mut parent, 2, vec![Run { address: HEAP, pages: 1, from: through }]);
+    let why = restored(&parent).unwrap_err();
+    assert!(why.contains("a process that has them from elsewhere"), "{why}");
+}
+
+#[test]
 fn a_network_setting_the_bundle_names_keeps_the_bundles_value() {
     let (image, dir) = image_of("settings", container());
     let named = [Setting { name: "ip_forward", value: "0".into() }];
@@ -1940,6 +2211,30 @@ fn a_restore_refuses_what_it_was_not_asked_to_take() {
 }
 
 #[test]
+fn a_connection_waiting_for_its_accept_is_an_established_one() {
+    for waiting in [false, true] {
+        let mut processes = container();
+        processes[2].files.push((7, tcp_socket(0xa0, waiting)));
+        let asked = request(Options::default());
+        let (done, _) = checkpoint(&mut Fake::new(processes.clone()), &asked, "tcp-refused");
+        assert_eq!(
+            done.unwrap_err(),
+            "descriptor 7 of process 2: an established TCP connection: checkpoint with \
+             --tcp-established"
+        );
+        let carry = request(Options { tcp_established: true, ..Options::default() });
+        let (done, dir) = checkpoint(&mut Fake::new(processes), &carry, "tcp-carried");
+        done.unwrap();
+        let image = Image::read(&open(&dir)).unwrap();
+        let (restored, _) = restore_image(&image, open(&dir), false, None);
+        assert_eq!(
+            restored.unwrap_err(),
+            "the image holds an established TCP connection: restore with --tcp-established"
+        );
+    }
+}
+
+#[test]
 fn a_deleted_file_is_carried_whole_and_made_without_a_name() {
     let mut processes = container();
     processes[1].files.push((8, plain_file(0x80, b"/tmp/scratch", 0)));
@@ -1974,6 +2269,14 @@ fn a_deleted_file_stands_in_its_own_folder_while_it_is_made() {
         "state/logs/.hull-restore-0000000000001234"
     );
     assert_eq!(kernel::ghost_name("/scratch", stamp), ".hull-restore-0000000000001234");
+}
+
+#[test]
+fn a_directory_is_opened_again_to_be_written_through_for_its_user_alone() {
+    let kept = OpenFlags::ABSOLUTE_LINKS_LEAVE.union(OpenFlags::WRITES_BY_USER);
+    let directory = kernel::opening_flags(true);
+    assert!(directory.contains(kept.union(OpenFlags::DIRECTORY)));
+    assert!(!kernel::opening_flags(false).contains(OpenFlags::DIRECTORY));
 }
 
 #[test]

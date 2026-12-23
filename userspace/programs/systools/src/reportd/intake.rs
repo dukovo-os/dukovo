@@ -254,7 +254,7 @@ mod tests {
             sp: 0,
             fp: 0,
             path: Some("/system/tests/report/crash-test".into()),
-            domain: "crash-test".into(),
+            domain: "services/crash-test".into(),
             mappings: Vec::new(),
             stack: Vec::new(),
         }
@@ -298,7 +298,8 @@ mod tests {
 
     #[test]
     fn a_crash_in_a_session_names_the_person_not_authd() {
-        let record = Record { signal: 6, code: -6, user: 1000, domain: "alice".into(), ..record() };
+        let record =
+            Record { signal: 6, code: -6, user: 1000, domain: "people/alice".into(), ..record() };
         let context = Context { service: None, session: Some("alice"), version: None, now: 0 };
         let kept = of_record(&record, &[named("main")], &context);
         assert_eq!(kept.lines[0], "crash-test (in alice's session) stopped: SIGABRT");

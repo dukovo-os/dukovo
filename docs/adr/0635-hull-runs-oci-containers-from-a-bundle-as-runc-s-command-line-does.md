@@ -58,10 +58,12 @@ In this order, each a kernel call through the systools module
    a view is its mount table. A uts namespace left out gives the
    machine's name; an ipc one left out gives the person's `/devices/shm`.
 2. The domain, `resource_domain create` below the person's, named for the
-   ID cut to 23 bytes, with the weight from `cpu.shares`, the memory
-   limit, `set_threads` from `pids.limit` with room for linuxd's own
-   threads, which the container's figures leave out, and `set_io` from
-   `blockIO`.
+   ID, or for one of more than 23 bytes its first 14, `-` and 8
+   hexadecimal digits of the SHA-256 of `--root` and the ID, so that `ps`
+   tells two that start alike apart; with the weight from `cpu.shares`,
+   the memory limit, `set_threads` from `pids.limit` with room for
+   linuxd's own threads, which the container's figures leave out, and
+   `set_io` from `blockIO`.
 3. `make_number_space`, `make_user_map` of `uidMappings` and
    `gidMappings`, and `make_host_name`. With no user namespace, the map
    has the process's user and group standing for the person's own, as
@@ -95,6 +97,18 @@ In this order, each a kernel call through the systools module
    read-only path follows links within the container, as a mount's
    destination does, and a place beneath a bind's folder is opened from
    that folder, which the kernel lets no link lead out of.
+   A mask takes the places beneath it out of the view, as a mount over a
+   folder hides those in it. A path of either list that Hull can neither
+   mask nor make read-only is refused, but in linuxd's `/proc` and `/sys`,
+   where a note says so: every file runc or Podman writes has such paths.
+   A device is the node of `/devices` with the type and the number of
+   `linux.devices`, found by looking at each, and is attached without the
+   right to write where `linux.resources.devices` gives none; most nodes
+   have no number, and those come as binds, by their paths.
+   A container's processes are the person's on the machine, and what is in
+   the state folder is run outside a container (the hooks of its
+   `config.json`) or obeyed (the keepers' sockets). So where a bind or the
+   root filesystem holds a state folder, an empty one is attached over it.
    `/dev/tty` and `/dev/ptmx` are links into the person's `/devices`
    shown with those names alone (`attach_names`), as an open of them
    makes one anew.
@@ -105,13 +119,14 @@ In this order, each a kernel call through the systools module
    space, the user map and, with a uts namespace, the host name; then
    `exec_filter` of the compiled `linux.seccomp`, with the flag
    `no_new_privs` when `process.noNewPrivileges` is true and without it
-   otherwise, `set_credentials` from `process.user` and
-   `process.capabilities`, `start_limit` for each rlimit, and `share` of
-   the view as its root, its descriptors and linuxd's endpoint. It is
-   not run. The kernel asks a process in a user map for neither
-   `no_new_privs` nor CAP_SYS_ADMIN to take a filter (ADR 0634), so a
-   set-ID program runs as on Linux in a container whose
-   `noNewPrivileges` is false, Podman's default.
+   otherwise (the kernel has no other way to set it, so a container with
+   that field and no profile gets a filter that allows every call),
+   `set_credentials` from `process.user` and `process.capabilities`,
+   `start_limit` for each rlimit, and `share` of the view as its root,
+   its descriptors and linuxd's endpoint. It is not run. The kernel asks
+   a process in a user map for neither `no_new_privs` nor CAP_SYS_ADMIN
+   to take a filter (ADR 0634), so a set-ID program runs as on Linux in
+   a container whose `noNewPrivileges` is false, Podman's default.
 
 A failure stops the domain, which ends what was started, and removes the
 state folder; the message names the step's call.
@@ -135,17 +150,37 @@ linuxd again when it ends, five times a minute at most, and when process
 1 ends it stops the domain, as a Linux namespace's processes end with its
 init, and tells each `exec` its process's end.
 
+A keeper that is killed would leave its container running, and no command
+of Hull's may signal the container's processes: the kernel lets a process
+signal those below it, and those of its person in its own session or
+domain. linuxd is in the container's domain. So the keeper holds its end of
+linuxd's control socket for as long as it runs, and when that end closes
+linuxd ends every process of the domain but itself, and then itself: not
+process 1 of the number space alone, which is another container's where
+this one joined it. The containers of a pod, each in a domain of its own,
+live on.
+
 ### The other commands
 
 - `start` runs the startContainer hooks and asks the keeper; `state` and
-  `list` ask the kernel whether process 1 lives (`process_file`), or for
-  a created container the keeper.
+  `list` read in `/processes` whether process 1 lives, or for a created
+  container the keeper: the process of that number that was made when
+  `state.json` says, as a root's state outlasts the boot and its numbers do
+  not.
 - `kill` signals process 1 through the keeper, whose child it is, as the
   person's session may not signal a process of another session and
   domain that is not below it, and with `--all` every process of the
   domain the same way; it ends a created container. `delete` refuses a
   created or running one without `--force`, as runtime-spec asks (runc
-  ends a created one), asks the keeper to stop and removes the folder.
+  ends a created one), asks the keeper to stop, and removes the folder once
+  the keeper, process 1 and all in the domain have ended. A keeper that does
+  not answer or end is killed, and what is left after it too, as far as the
+  kernel lets the caller; where something lives on, `delete` fails and
+  names it, and the folder stays, so that nothing runs that `list` does not
+  show. The domain is told by the ID the kernel gives it (`domain_id` in
+  radix-proc(5)), which `state.json` holds: two containers' domains may have
+  one path. A process that is not proved to be of the container is neither
+  signaled nor waited for.
 - `exec` sends the keeper the process, `--process`'s or `config.json`'s
   with the command line's changes as runc makes them, and its
   descriptors: its standard input, output and error, or with `--tty` a

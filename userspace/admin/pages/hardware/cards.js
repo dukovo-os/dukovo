@@ -9,14 +9,16 @@ import { fill, h } from '../../dom.js';
 
 /**
  * A card: `{element, heading, errors, body, head(pill)}`. `head` draws the
- * heading again with the pill `{word, tone}`, or none; `before` are nodes
- * that come between the place for a refusal and the body.
+ * heading again with the pill `{word, tone}`, or none; `side` is what stands
+ * at the end of the heading's line, or null, and `before` are nodes that come
+ * between the place for a refusal and the body.
  */
-export function makeCard(id, name, ...before) {
+export function makeCard(id, name, { side = null, before = [] } = {}) {
   const heading = h('h2', { id: `${id}-h`, tabindex: '-1' }, name);
   const errors = h('div', { class: 'hw-errors' });
   const body = h('div', { class: 'hw-body' });
-  const element = h('section', { class: 'card', id, 'aria-labelledby': heading.id }, heading, errors, ...before, body);
+  const element = h('section', { class: 'card', id, 'aria-labelledby': heading.id }, 
+    side === null ? heading : h('div', { class: 'hw-top' }, heading, side), errors, ...before, body);
   return {
     element,
     heading,

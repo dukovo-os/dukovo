@@ -533,6 +533,43 @@ fn sends_udp_datagrams_and_gives_their_memory_back() {
     assert!(b.remove_udp(receiver).is_none());
 }
 
+/// An interface made again has nothing of the one before but the sockets on
+/// its stack, which work again once it has their address.
+#[test]
+fn begins_anew_with_its_sockets_alone() {
+    let (mut a, mut b) = pair();
+    let address = Ipv4Address::new(10, 0, 0, 1);
+    let router = Ipv4Address::new(10, 0, 0, 254);
+    a.set_ipv4(Ipv4Cidr::new(address, 24), Some(router));
+    let receiver = a.add_socket(udp_memory().socket()).ok().unwrap();
+    a.socket_mut::<udp::Socket<'static>>(receiver).unwrap().bind(53).unwrap();
+    let pinger = Pinger::new(&mut a, ping_memory(), 1).ok().unwrap();
+    let mut now = 0;
+    pinger.send(&mut a, Ipv4Address::new(10, 0, 0, 2), 0).unwrap();
+    run(&mut a, &mut b, &mut now, 5);
+    assert!(a.counters().received_packets > 0 && a.router().is_some());
+
+    a.renew(now);
+    assert_eq!(a.counters(), crate::Counters::default());
+    assert_eq!((a.ipv4(), a.router()), (None, None));
+    assert!(!a.reaches(Ipv4Address::new(10, 0, 0, 2)) && !a.routes_to(router));
+
+    // Its neighbor is asked for again, a second after the last time at the
+    // soonest, and the socket is there.
+    now += 1_000_000_000;
+    a.set_ipv4(Ipv4Cidr::new(address, 24), None);
+    let asked = a.link().sent.borrow().len();
+    pinger.send(&mut a, Ipv4Address::new(10, 0, 0, 2), 1).unwrap();
+    let sender = b.add_socket(udp_memory().socket()).ok().unwrap();
+    let socket = b.socket_mut::<udp::Socket<'static>>(sender).unwrap();
+    socket.bind(40000).unwrap();
+    socket.send_slice(b"query", IpEndpoint::new(address.into(), 53)).unwrap();
+    run(&mut a, &mut b, &mut now, 5);
+    assert_eq!(&a.link().sent.borrow()[asked][12..14], &[0x08, 0x06], "an ARP request first");
+    let socket = a.socket_mut::<udp::Socket<'static>>(receiver).unwrap();
+    assert_eq!(socket.recv().unwrap().0, b"query");
+}
+
 #[test]
 fn knows_its_addresses_and_routes() {
     let (mut a, _b) = pair();

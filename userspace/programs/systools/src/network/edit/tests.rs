@@ -105,6 +105,15 @@ fn what_netd_is_still_to_take_away_is_gone_and_what_it_is_still_to_join_is_taken
 }
 
 #[test]
+fn a_vlan_that_netd_takes_away_while_the_machine_is_read_is_gone() {
+    let fake = Fake::bonded();
+    let text = format!("[bond0]\nports = {MAC0} {MAC1}\n");
+    let netd = fake.takes_away("bond0.20", "bond bond0\n");
+    assert_eq!(plan(&fake, &text, "bond remove bond0").unwrap(), "");
+    netd.join().unwrap();
+}
+
+#[test]
 fn an_mtu_is_at_most_what_the_card_takes() {
     let fake = Fake::cards();
     let new = plan(&fake, "", "mtu net0 9000").unwrap();

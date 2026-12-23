@@ -417,7 +417,8 @@ impl Dir {
         Ok(())
     }
 
-    /// Has the names in it on the disk (fsync(2)).
+    /// Has the names in it on the disk (fsync(2)), and on Radix all that its
+    /// file system holds in memory.
     ///
     /// # Errors
     ///
@@ -555,6 +556,7 @@ mod tests {
         let inner = dir.dir_at("inner").unwrap();
         drop(inner.create_new("deeper", 0o600).unwrap());
         dir.rename("file", "renamed").unwrap();
+        dir.sync().unwrap();
         let (bytes, st) = dir.read("renamed", 16).unwrap();
         assert_eq!(bytes, b"held");
         assert!(same(&st, &stat(dir.open_at("renamed", false).unwrap()).unwrap()));

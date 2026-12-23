@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! `devbox enter` and `devbox run`: `podman exec` in a devbox, started
-//! first if it is stopped, as the person or with `--root` as the
-//! container's root.
+//! first if it is stopped and resumed if it is paused, as the person or
+//! with `--root` as the container's root.
 
 use std::ffi::OsString;
 use std::io::{self, IsTerminal};
@@ -36,11 +36,20 @@ struct Session {
     account: Account,
 }
 
-/// Starts the devbox `name` if it is not running.
+/// Podman's command that has a devbox in `state` run, if it needs one.
+fn to_running(state: &str) -> Option<&'static str> {
+    match state {
+        "running" => None,
+        "paused" => Some("unpause"),
+        _ => Some("start"),
+    }
+}
+
+/// Has the devbox `name` run if it does not.
 fn session(name: &str, root: bool) -> Result<Session, Fail> {
     let podman = Podman::ready(Store::Own)?;
-    if devbox_called(&podman, name)?.state != "running" {
-        podman.output(&["start", name])?;
+    if let Some(verb) = to_running(&devbox_called(&podman, name)?.state) {
+        podman.output(&[verb, name])?;
     }
     let caller = Caller::current();
     let user = if root { "root".into() } else { util::user_name(caller.uid) };
@@ -90,7 +99,7 @@ impl Session {
         let options = if terminal { on_terminal } else { &[] };
         let status = self
             .podman
-            .command(&exec_words(name, &self.account, options, command))
+            .command(&exec_words(name, &self.account, options, command))?
             .status()
             .map_err(|error| fail(format!("cannot run Podman: {error} (CTR-114)")))?;
         Ok(status.code().unwrap_or_else(|| 128 + status.signal().unwrap_or(0)))
@@ -190,6 +199,15 @@ mod tests {
                 "id",
             ]
         );
+    }
+
+    #[test]
+    fn a_paused_devbox_is_resumed_and_a_stopped_one_started() {
+        assert_eq!(to_running("running"), None);
+        assert_eq!(to_running("paused"), Some("unpause"));
+        for state in ["created", "exited", "stopped"] {
+            assert_eq!(to_running(state), Some("start"), "{state}");
+        }
     }
 
     #[test]

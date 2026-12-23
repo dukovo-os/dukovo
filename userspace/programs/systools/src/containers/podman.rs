@@ -18,16 +18,25 @@
 //! service's state and live folders (`manifest::service::arguments`, ADR
 //! 0646). Reads of a service's store need the right to read those
 //! folders, which an administrator has under elevate.
+//!
+//! The store of a service with an account is read by Podman run as that
+//! account, which only Spark can start (`spark_api::run`, ADR 0569).
+//! Podman makes its folders, locks and database by path wherever it runs:
+//! root's would leave folders of root's that the service's own Podman
+//! cannot write, and would make files as root wherever a link of the
+//! account's leads.
 
 use std::io::Write;
 use std::process::{Command, Output, Stdio};
 
-use manifest::service::{live_folder, state_folder};
+use manifest::service::{PODMAN, live_folder, state_folder};
+use spark_api::run::{self as spark_run, Ran, Run};
 
+use crate::bundles::as_service;
 use crate::bundles::protocol::Find;
 use crate::bundles::run::{Target, allowed_your_access, locate};
 use crate::servicefiles;
-use crate::util::{Fail, fail};
+use crate::util::{self, Fail, fail};
 
 /// The Podman bundle's ID.
 pub const BUNDLE_ID: &str = "io.podman.podman";
@@ -85,7 +94,8 @@ impl Store {
     /// service's own view shows it at root's usual place, so Podman is told
     /// to name that folder to Hull; what asks Hull, as `stats` and `top` do,
     /// finds no container otherwise. The Hull of a service with an account
-    /// keeps them where only that service's view reaches.
+    /// finds its own, as Podman runs in that service's view
+    /// ([`Store::elsewhere`]).
     pub fn words(&self) -> Vec<String> {
         match self {
             Store::Own => Vec::new(),
@@ -105,6 +115,54 @@ impl Store {
                 words
             }
         }
+    }
+
+    /// The service whose store this is and its account, when that account
+    /// is not the caller's: Podman then runs as the account, through Spark.
+    pub fn elsewhere(&self) -> Option<(&str, &str)> {
+        match self {
+            Store::Service { name, account: Some(account) }
+                if util::user_id(account) != Some(util::own_user()) =>
+            {
+                Some((name, account))
+            }
+            _ => None,
+        }
+    }
+
+    /// Podman's standard output for `args` on this store, the service
+    /// `service`'s, run by Spark as the service's account and in its view.
+    /// Spark makes the service's folders as the account's if they are not
+    /// there, as at a start.
+    ///
+    /// # Errors
+    ///
+    /// Spark's refusal, or Podman's failure as [`failure`] words it.
+    pub fn read_through_spark<S: AsRef<str>>(
+        &self,
+        service: &str,
+        args: &[S],
+    ) -> Result<Vec<u8>, Fail> {
+        // What Spark reads is Podman's output and its warnings in one.
+        let mut arguments = vec!["--log-level=error".to_string()];
+        arguments.extend(self.words());
+        arguments.extend(args.iter().map(|arg| arg.as_ref().to_string()));
+        let asked = Run { service: service.into(), program: PODMAN.into(), arguments };
+        ran(as_service::ask_to_run(&asked).map_err(|why| fail(format!("{why} (CTR-114)")))?)
+    }
+}
+
+/// What Podman wrote, when Spark ran it, if it succeeded.
+fn ran(ran: Ran) -> Result<Vec<u8>, Fail> {
+    match ran.code {
+        None => {
+            Err(fail(format!("Podman did not end within {} seconds (CTR-114)", spark_run::SECONDS)))
+        }
+        Some(0) if ran.output.len() >= spark_run::OUTPUT_MAX => {
+            Err(fail("Podman's answer is longer than Spark passes on (CTR-114)".into()))
+        }
+        Some(0) => Ok(ran.output),
+        Some(_) => Err(failure(&String::from_utf8_lossy(&ran.output))),
     }
 }
 
@@ -169,13 +227,34 @@ impl Podman {
         &self.store
     }
 
+    /// Refuses a store that Podman cannot be run on with the caller's
+    /// streams, as one that is another account's cannot.
+    ///
+    /// # Errors
+    ///
+    /// CTR-114, with the commands that tell the same.
+    pub fn streams(&self) -> Result<(), Fail> {
+        let Some((service, account)) = self.store.elsewhere() else { return Ok(()) };
+        Err(fail(format!(
+            "the containers of {service} are the account {account}'s, whose Podman alone works on \
+             them, so they are not followed and their log is not read here: `log --service \
+             {service}` shows what they wrote, and `containers --service {service} stats` what \
+             they use (CTR-114)"
+        )))
+    }
+
     /// The command for Podman with `args` after the store's options, its
     /// standard streams the caller's: for a command that talks to the
     /// person, as `exec -it` does.
-    pub fn command<S: AsRef<std::ffi::OsStr>>(&self, args: &[S]) -> Command {
+    ///
+    /// # Errors
+    ///
+    /// As [`Podman::streams`]'.
+    pub fn command<S: AsRef<std::ffi::OsStr>>(&self, args: &[S]) -> Result<Command, Fail> {
+        self.streams()?;
         let mut command = Command::new(COMMAND);
         command.args(self.store.words()).args(args);
-        command
+        Ok(command)
     }
 
     /// Whether the store has a `kind`, `container` or `volume`, that `name`
@@ -186,7 +265,7 @@ impl Podman {
     /// CTR-114 if Podman does not say.
     pub fn has(&self, kind: &str, name: &str) -> Result<bool, Fail> {
         let status = self
-            .command(&[kind, "exists", name])
+            .command(&[kind, "exists", name])?
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -205,13 +284,14 @@ impl Podman {
     /// # Errors
     ///
     /// Podman's failure as [`failure`] words it.
-    pub fn output_with<S: AsRef<std::ffi::OsStr>>(
-        &self,
-        args: &[S],
-        input: &[u8],
-    ) -> Result<Vec<u8>, Fail> {
+    pub fn output_with<S: AsRef<str>>(&self, args: &[S], input: &[u8]) -> Result<Vec<u8>, Fail> {
+        if let Some((service, _)) = self.store.elsewhere() {
+            // A service's store is only read, and no read has input.
+            return self.store.read_through_spark(service, args);
+        }
+        let args: Vec<&str> = args.iter().map(AsRef::as_ref).collect();
         let mut child = self
-            .command(args)
+            .command(&args)?
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -234,7 +314,7 @@ impl Podman {
     /// # Errors
     ///
     /// As [`Podman::output_with`].
-    pub fn output<S: AsRef<std::ffi::OsStr>>(&self, args: &[S]) -> Result<Vec<u8>, Fail> {
+    pub fn output<S: AsRef<str>>(&self, args: &[S]) -> Result<Vec<u8>, Fail> {
         self.output_with(args, &[])
     }
 }
@@ -284,6 +364,34 @@ mod tests {
         let theirs = Store::Service { name: "web".into(), account: Some("web".into()) };
         assert!(!theirs.words().contains(&"--runtime-flag".to_string()));
         assert!(Store::Own.words().is_empty());
+    }
+
+    #[test]
+    fn a_store_of_another_account_is_never_worked_on_by_the_callers_podman() {
+        let service = |account: Option<&str>| Podman {
+            store: Store::Service { name: "web".into(), account: account.map(String::from) },
+        };
+        // A name no account has is never the caller's.
+        let theirs = service(Some("no-such-account"));
+        assert_eq!(theirs.store.elsewhere(), Some(("web", "no-such-account")));
+        let refused = theirs.command(&["ps"]).unwrap_err().message;
+        assert!(refused.contains("log --service web") && refused.ends_with("(CTR-114)"));
+        let own = util::user_name(util::own_user());
+        for podman in [service(None), service(Some(&own)), Podman { store: Store::Own }] {
+            assert_eq!(podman.store.elsewhere(), None);
+            assert!(podman.command(&["ps"]).is_ok());
+        }
+    }
+
+    #[test]
+    fn what_spark_ran_is_podmans_answer_or_its_failure() {
+        let of = |code, output: Vec<u8>| ran(Ran { code, output });
+        assert_eq!(of(Some(0), b"[]".to_vec()).unwrap(), b"[]");
+        let failed = of(Some(125), b"a warning\nError: no such container x\n".to_vec());
+        assert_eq!(failed.unwrap_err().message, "no such container x (CTR-103)");
+        for (code, output) in [(None, Vec::new()), (Some(0), vec![b' '; spark_run::OUTPUT_MAX])] {
+            assert!(of(code, output).unwrap_err().message.ends_with("(CTR-114)"));
+        }
     }
 
     #[test]

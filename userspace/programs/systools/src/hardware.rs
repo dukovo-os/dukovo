@@ -56,7 +56,7 @@ mod firmware;
 mod history;
 mod inputs;
 mod memory;
-mod memory_map;
+pub(crate) mod memory_map;
 pub(crate) mod memtest;
 mod monitors;
 mod network;

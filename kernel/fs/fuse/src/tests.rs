@@ -48,7 +48,7 @@ fn setup() {
     crate::set_hooks(Hooks {
         wait,
         wake: |_| {},
-        caller: || Caller { uid: 1000, gid: 1000, pid: 42 },
+        caller: || Caller { uid: 1000, gid: 1000, pid: 42, thread: 43 },
         now: || CLOCK.fetch_add(1, Ordering::Relaxed),
     });
 }
@@ -85,6 +85,8 @@ struct Mem {
     /// gives: 0 for those that change at any time, as linuxd's of a
     /// process's files.
     kept_for: u64,
+    /// The error it answers an operation on extended attributes with.
+    attributes: i32,
 }
 
 fn attr(id: u64, n: &MemNode) -> Attr {
@@ -111,7 +113,8 @@ fn name(r: &mut Reader<'_>) -> Vec<u8> {
 
 impl Mem {
     fn new(minor: u32, max_write: u32) -> Mem {
-        let mut m = Mem { next: 2, minor, max_write, kept_for: 1, ..Mem::default() };
+        let attributes = errno::ENOSYS;
+        let mut m = Mem { next: 2, minor, max_write, kept_for: 1, attributes, ..Mem::default() };
         m.nodes.insert(
             abi::ROOT,
             MemNode { mode: abi::file_type::DIRECTORY | 0o755, ..MemNode::default() },
@@ -303,6 +306,7 @@ impl Mem {
                 w.u32(4096).unwrap().u32(255).unwrap().u32(4096).unwrap().bytes(&[0; 28]).unwrap();
                 Ok(w.0.clone())
             }
+            op::SETXATTR | op::GETXATTR | op::LISTXATTR | op::REMOVEXATTR => Err(self.attributes),
             _ => Err(errno::ENOSYS),
         })
     }
@@ -424,6 +428,34 @@ fn files_are_made_written_read_listed_and_removed() {
 }
 
 #[test]
+fn a_program_without_an_operation_on_attributes_is_asked_once_and_one_that_refuses_each_time() {
+    let (fs, mem, server) = mounted(31, 4096);
+    let file = fs.root().create("log", Kind::File, RW).unwrap();
+    let asked = |opcode| mem.lock().unwrap().seen.iter().filter(|&&o| o == opcode).count();
+    let write = || radix_vfs::owners::remove_privileges(&*file).unwrap();
+    // Refusals of a name or of the file.
+    for refusal in [errno::EOPNOTSUPP, errno::EACCES, errno::ENODATA] {
+        mem.lock().unwrap().attributes = refusal;
+        let before = asked(op::GETXATTR);
+        write();
+        write();
+        assert_eq!(asked(op::GETXATTR), before + 2, "errno {refusal}");
+    }
+    mem.lock().unwrap().attributes = errno::ENOSYS;
+    let before = asked(op::GETXATTR);
+    write();
+    write();
+    assert_eq!(asked(op::GETXATTR), before + 1);
+    // The others may still be there.
+    let set = || file.set_attribute(b"user.x", b"1", radix_vfs::Setting::Either).err();
+    assert_eq!((set(), set()), (Some(Error::NotSupported), Some(Error::NotSupported)));
+    assert_eq!(asked(op::SETXATTR), 1);
+    drop(file);
+    drop(fs);
+    server.join().unwrap();
+}
+
+#[test]
 fn the_attributes_kept_are_read_without_asking_the_program() {
     let (fs, mem, server) = mounted(31, 4096);
     mem.lock().unwrap().kept_for = 0;
@@ -539,9 +571,16 @@ fn next(conn: &Connection, buf: &mut [u8]) -> (InHeader, usize) {
 
 /// A connection mounted, its `INIT` answered and nothing more read.
 fn initialized() -> (KArc<Connection>, KArc<FuseFs>, Vec<u8>) {
+    initialized_with(|conn| FuseFs::mount(conn, false))
+}
+
+/// [`initialized`], mounted by `mount`.
+fn initialized_with(
+    mount: impl FnOnce(&KArc<Connection>) -> radix_vfs::Result<KArc<FuseFs>>,
+) -> (KArc<Connection>, KArc<FuseFs>, Vec<u8>) {
     setup();
     let conn = Connection::new().unwrap();
-    let fs = FuseFs::mount(&conn, false).unwrap();
+    let fs = mount(&conn).unwrap();
     let mut buf = vec![0u8; crate::max_request()];
     let (h, n) = next(&conn, &mut buf);
     let answer = Mem::new(31, 4096).answer(&h, &buf[abi::IN_HEADER..n]).unwrap();
@@ -666,4 +705,163 @@ fn a_stopped_call_forgets_the_node_it_was_given() {
     drop(m);
     drop(fs);
     server.join().unwrap();
+}
+
+/// Tells the kernel, as a program that takes the place of one that ended,
+/// to send again what that one had read.
+fn resend(conn: &Connection) {
+    let mut w = Writer::with_capacity(abi::OUT_HEADER).unwrap();
+    OutHeader { len: abi::OUT_HEADER as u32, error: abi::NOTIFY_RESEND, unique: 0 }
+        .write(&mut w)
+        .unwrap();
+    assert_eq!(conn.write(&Slice(&w.0)), Ok(abi::OUT_HEADER));
+}
+
+#[test]
+fn the_program_that_takes_over_is_sent_the_questions_its_forerunner_had_read() {
+    let (conn, fs, mut buf) = initialized();
+    let mut mem = Mem::new(31, 4096);
+    let root = fs.root();
+    let looker = thread::spawn(move || root.lookup("x").err());
+    let (question, _) = next(&conn, &mut buf);
+    assert_eq!(question.opcode, op::LOOKUP);
+    let root = fs.root();
+    let maker = thread::spawn(move || {
+        root.create("made", Kind::Directory, Access { mode: 0o755, ..RW }).map(drop).err()
+    });
+    let (change, _) = next(&conn, &mut buf);
+    assert_eq!(change.opcode, op::MKDIR);
+    // One that nobody read: it stays behind the one that was.
+    let root = fs.root();
+    let later = thread::spawn(move || root.lookup("later").err());
+    while !conn.readable() {
+        thread::yield_now();
+    }
+    // The program ends with both unanswered, and another takes its place.
+    resend(&conn);
+    // Nobody knows whether the directory was made.
+    assert_eq!(maker.join().unwrap(), Some(Error::Io));
+    let (again, n) = next(&conn, &mut buf);
+    assert_eq!(again, question);
+    assert_eq!(&buf[abi::IN_HEADER..n], b"x\0");
+    let (last, n) = next(&conn, &mut buf);
+    assert_eq!((last.opcode, &buf[abi::IN_HEADER..n]), (op::LOOKUP, &b"later\0"[..]));
+    assert!(!looker.is_finished());
+    for asked in [again, last] {
+        reply(&conn, asked.unique, mem.answer(&asked, b"x\0").unwrap());
+    }
+    assert_eq!(looker.join().unwrap(), Some(Error::NotFound));
+    assert_eq!(later.join().unwrap(), Some(Error::NotFound));
+    assert_eq!(conn.read(&mut SliceMut(&mut buf), true), Err(DeviceError::WouldBlock));
+}
+
+#[test]
+fn init_is_asked_of_the_program_that_takes_over_if_its_forerunner_did_not_answer_it() {
+    setup();
+    let conn = Connection::new().unwrap();
+    let fs = FuseFs::mount(&conn, false).unwrap();
+    let root = fs.root();
+    let asker = thread::spawn(move || root.lookup("x").err());
+    let mut buf = vec![0u8; crate::max_request()];
+    assert_eq!(next(&conn, &mut buf).0.opcode, op::INIT);
+    resend(&conn);
+    let mem = Arc::new(StdMutex::new(Mem::new(31, 4096)));
+    let server = serve(conn, mem);
+    assert_eq!(asker.join().unwrap(), Some(Error::NotFound));
+    drop(fs);
+    server.join().unwrap();
+}
+
+#[test]
+fn a_request_sent_again_is_interrupted_again_and_one_nobody_waits_for_is_not_sent() {
+    static SIGNAL: AtomicBool = AtomicBool::new(true);
+    static STOP: AtomicBool = AtomicBool::new(false);
+    let (conn, fs, mut buf) = initialized();
+    let signalled = signalled_lookup(&fs, "x", &SIGNAL, None);
+    let (call, _) = next(&conn, &mut buf);
+    let (interrupt, _) = next(&conn, &mut buf);
+    assert_eq!(interrupt.unique, call.unique | 1);
+    let root = fs.root();
+    let stopped = thread::spawn(move || {
+        CUT.with(|c| c.set(Some((Wake::Stop, &STOP))));
+        root.lookup("y").err()
+    });
+    assert_eq!(next(&conn, &mut buf).0.opcode, op::LOOKUP);
+    STOP.store(true, Ordering::Release);
+    assert_eq!(stopped.join().unwrap(), Some(Error::Interrupted));
+    resend(&conn);
+    assert_eq!(next(&conn, &mut buf).0, call);
+    assert_eq!(next(&conn, &mut buf).0, interrupt);
+    assert_eq!(conn.read(&mut SliceMut(&mut buf), true), Err(DeviceError::WouldBlock));
+    reply(&conn, call.unique, Err(errno::EINTR));
+    assert_eq!(signalled.join().unwrap(), Some(Error::Interrupted));
+}
+
+#[test]
+fn an_open_the_program_does_not_answer_holds_no_other_opener() {
+    let (conn, fs, mut buf) = initialized();
+    let mut mem = Mem::new(31, 4096);
+    mem.make(abi::ROOT, b"note".to_vec(), abi::file_type::FILE | 0o644).unwrap();
+    let root = fs.root();
+    let finder = thread::spawn(move || root.lookup("note").unwrap());
+    let (find, n) = next(&conn, &mut buf);
+    reply(&conn, find.unique, mem.answer(&find, &buf[abi::IN_HEADER..n]).unwrap());
+    let file = finder.join().unwrap();
+    let open = || {
+        let file = file.clone();
+        thread::spawn(move || file.open(want::READ).map(drop))
+    };
+    let first = open();
+    let (stuck, n) = next(&conn, &mut buf);
+    let body = buf[abi::IN_HEADER..n].to_vec();
+    assert_eq!(stuck.opcode, op::OPEN);
+    let second = open();
+    let (other, _) = next(&conn, &mut buf);
+    assert_eq!(other.opcode, op::OPEN);
+    reply(&conn, other.unique, mem.answer(&other, &body).unwrap());
+    second.join().unwrap().unwrap();
+    // The first's file, once answered, is one too many.
+    reply(&conn, stuck.unique, mem.answer(&stuck, &body).unwrap());
+    first.join().unwrap().unwrap();
+    let (closed, n) = next(&conn, &mut buf);
+    assert_eq!(closed.opcode, op::RELEASE);
+    assert_eq!(Reader::new(&buf[abi::IN_HEADER..n]).u64().unwrap(), 2);
+}
+
+/// What a lookup of a file by its header's process and thread are, on a
+/// filesystem mounted by `mount`.
+fn who_asks(
+    mount: impl FnOnce(&KArc<Connection>) -> radix_vfs::Result<KArc<FuseFs>>,
+) -> (u32, u32) {
+    let (conn, fs, mut buf) = initialized_with(mount);
+    let root = fs.root();
+    let asker = thread::spawn(move || root.lookup("x").err());
+    let (h, _) = next(&conn, &mut buf);
+    reply(&conn, h.unique, Err(errno::ENOENT));
+    asker.join().unwrap();
+    (h.pid, h.thread)
+}
+
+#[test]
+fn a_request_names_its_thread_only_to_a_program_that_serves_a_view() {
+    assert_eq!(who_asks(|conn| FuseFs::mount(conn, false)), (42, 0));
+    assert_eq!(who_asks(|conn| FuseFs::serve(conn, None)), (42, 43));
+}
+
+#[test]
+fn owners_given_inside_a_map_are_records_of_the_makers_files() {
+    // The memory filesystem gives every node to 1000.
+    let shown = |maker| {
+        setup();
+        let conn = Connection::new().unwrap();
+        let fs = FuseFs::serve(&conn, maker).unwrap();
+        let server = serve(conn, Arc::new(StdMutex::new(Mem::new(31, 4096))));
+        let file = fs.root().create("note", Kind::File, RW).unwrap();
+        let found = (file.access(), file.owner_record().map(|record| record.access()));
+        drop((file, fs));
+        server.join().unwrap();
+        found
+    };
+    assert_eq!(shown(None), (RW, None));
+    assert_eq!(shown(Some((7, 8))), (Access { owner: 7, group: 8, ..RW }, Some(RW)));
 }

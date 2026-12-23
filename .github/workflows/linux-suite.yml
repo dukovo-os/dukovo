@@ -10,10 +10,11 @@
 # docs/deferred.md. The run on the runner takes about 8 minutes. Few changes
 # can break it, so it is a job of its own: ci.yml calls it for a pull request
 # that changes the Linux layer (the kernel's Linux table, radix-bpf, linuxd,
-# linux run, the Linux base or the suite itself), and anyone may start it by
-# hand. Its report, the results on both systems and the logs of the cases
-# that did not pass on Dukovo are kept as an artifact, and when the run
-# fails the report is also printed in the job's own log.
+# linux run, the Linux base or the suite itself) or the kernel code the
+# table's calls end in, and anyone may start it by hand. Its report, the
+# results on both systems and the logs of the cases that did not pass on
+# Dukovo are kept as an artifact, and when the run fails the report is also
+# printed in the job's own log.
 #
 # A nightly schedule is to be added when scheduled runs are turned back on.
 name: Linux test suite

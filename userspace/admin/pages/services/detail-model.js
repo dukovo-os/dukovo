@@ -9,7 +9,9 @@
 // detail.js.
 
 import { duration } from '../../lib/time.js';
-import { isConsole, isUp, sinceOf } from './model.js';
+import {
+  atBootOf, isConsole, isUp, sinceOf,
+} from './model.js';
 import { detailOf } from './needs.js';
 
 /** `words` with its first letter in capitals. */
@@ -111,10 +113,12 @@ export const explainable = (service) => EXPLAINED.includes(service?.state);
  * is `service NAME explain --json`'s answer `{sentence, chain, root, fix}`,
  * or null when it could not be read, and then Spark's own words of the
  * service stand in. `root` is the service that is behind it, when it is
- * not this one.
+ * not this one. A service its timer starts is stopped in between, which is
+ * no fault.
  */
 export function bannerOf(service, explanation) {
-  const kind = service.state === 'failed' ? 'bad' : 'warn';
+  const resting = service.state === 'stopped' && atBootOf(service).id === 'timer';
+  const kind = service.state === 'failed' ? 'bad' : resting ? 'info' : 'warn';
   if (typeof explanation?.sentence === 'string' && explanation.sentence !== '') {
     const root = typeof explanation.root === 'string' && explanation.root !== service.name ? explanation.root : null;
     return { kind, sentence: explanation.sentence, fix: typeof explanation.fix === 'string' && explanation.fix !== '' ? explanation.fix : null, root };

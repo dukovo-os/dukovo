@@ -7,7 +7,8 @@
 // sees. Save as a file keeps both as JSON. What the card says is
 // inventory-model.js's.
 
-import { fill, h } from '../../dom.js';
+import { h } from '../../dom.js';
+import { stable } from '../../lib/redraw.js';
 import { openFormDialog } from '../../lib/form-dialog.js';
 import { saveText } from '../../lib/save-file.js';
 import {
@@ -23,6 +24,7 @@ const TAG = 'hardware.asset-tag';
 export function makeInventory(ctx) {
   const { view } = ctx;
   const card = makeCard('inventory', 'Inventory and firmware');
+  const set = stable(card.body);
   let shown = FIRMWARE_SHOWN;
 
   function facts() {
@@ -33,7 +35,7 @@ export function makeInventory(ctx) {
       h('dl', { class: 'rows' }, rows.flatMap((row) => [
         h('dt', {}, row.label),
         h('dd', { class: row.mono ? 'mono wrap' : null },
-          row.tag ? [row.value === '' ? h('span', { class: 'muted' }, 'None') : row.value, ctx.admin && [' ', button('Set…', () => openTag(row.value), 'link small')]] : row.value),
+          row.tag ? [row.value === '' ? h('span', { class: 'muted' }, 'None') : row.value, ctx.admin && [' ', button('Set…', () => openTag(row.value), 'link small', 'tag')]] : row.value),
       ])));
   }
 
@@ -49,17 +51,18 @@ export function makeInventory(ctx) {
             h('td', { 'data-label': 'Part' }, row.part),
             h('td', { 'data-label': 'Version', class: 'mono' }, row.version),
             h('td', { 'data-label': 'Read from' }, row.from)))))),
-      left > 0 && button(moreFirmwareWords(left), () => { shown = total; draw(); }, 'link small'));
+      left > 0 && button(moreFirmwareWords(left), () => { shown = total; draw(); }, 'link small', 'more'));
   }
 
   function draw() {
     card.head();
-    fill(card.body,
+    const { fru, server, firmware: versions } = ctx.data;
+    set([fru === null ? null : factRows(fru, server.machine), versions === null ? null : firmwareRows(versions, shown)], () => [
       h('div', { class: 'sv-inventory' }, facts(), firmware()),
       h('div', { class: 'btns' }, button('Save as a file', () => {
         const file = saveFile(ctx.data.fru, ctx.data.server.machine, ctx.data.firmware, new Date().toISOString());
         saveText(file.name, file.text);
-      }, 'small')));
+      }, 'small', 'save'))]);
   }
 
   async function openTag(current) {

@@ -597,7 +597,6 @@ async function administrator(t) {
   await trafficShown(t, a.page);
   await connectionsShown(t, a.page, session);
   await portsShown(t, a.page);
-  await linksChanged(t, a.page, where);
   await lookAll(t, a.page, "networking-cards");
 
   // The console is locked after signing in: the way to the editor asks to unlock.
@@ -606,6 +605,7 @@ async function administrator(t) {
   await lookAll(t, a.page, "networking-editor");
   await commandOfChange(a.page, where);
   await editorChecks(t, a.page, where);
+  await linksChanged(t, a.page, where);
 
   await undoneAtOnce(t, a, b, where);
   await keptChange(t, a, b, where);
@@ -665,7 +665,7 @@ async function linksChanged(t, page, where) {
   await bannerEnds(page, "undone", 20);
 
   const { mtu } = await portNow(page, card.name);
-  await answered(page, LINKS.mtu, { card: card.name, mtu: 1400, try: 60 }, card.name);
+  await answered(page, LINKS.mtu, { mtu: 1400, try: 60 }, card.name);
   ensure((await portNow(page, card.name)).mtu === 1400, `${card.name} has not the MTU that is tried`);
   await answered(page, ROUTES.undo, {});
   for (let left = 20; (await portNow(page, card.name)).mtu !== mtu; left -= 1) {
@@ -673,26 +673,26 @@ async function linksChanged(t, page, where) {
     await sleep(1000);
   }
   for (const says of [true, false]) {
-    await answered(page, LINKS.lldp, { card: card.name, says }, card.name);
+    await answered(page, LINKS.lldp, { says }, card.name);
     ensure((await portNow(page, card.name)).lldp === says, `${card.name} ${says ? "does not say" : "says"} who the machine is`);
   }
 
   await answered(page, LINKS.optics);
   const { ports } = await answered(page, LINKS.ports);
   const blinks = ports.find((port) => port.blinks);
-  if (blinks) for (const seconds of [2, 0]) await answered(page, LINKS.blink, { port: blinks.name, seconds }, blinks.name);
+  if (blinks) for (const seconds of [2, 0]) await answered(page, LINKS.blink, { seconds }, blinks.name);
   const spare = ports.find((port) => !port.up && !port.bond && !port.bridge);
   if (!spare) return;
   const bondNow = async () => (await answered(page, LINKS.bonds)).bonds.find((bond) => bond.name === "bond9");
   await answered(page, LINKS.bondAdd, { name: "bond9", ports: spare.name });
   ensure((await bondNow())?.ports[0]?.name === spare.name, `bond9 is not of ${spare.name}`);
-  await answered(page, LINKS.bondSet, { name: "bond9", mode: "802.3ad" }, "bond9");
+  await answered(page, LINKS.bondSet, { mode: "802.3ad" }, "bond9");
   ensure((await bondNow()).mode === "802.3ad", "bond9 is not in the mode it was given");
   await answered(page, LINKS.vlanAdd, { parent: "bond9", number: 30 });
   ensure((await bondNow()).vlans.includes("bond9.30"), "bond9 has no VLAN 30");
-  await answered(page, LINKS.vlanRemove, { name: "bond9.30" }, "bond9.30");
+  await answered(page, LINKS.vlanRemove, {}, "bond9.30");
   ensure((await bondNow()).vlans.length === 0, "VLAN 30 of bond9 is still there");
-  await answered(page, LINKS.bondRemove, { name: "bond9" }, "bond9");
+  await answered(page, LINKS.bondRemove, {}, "bond9");
   ensure((await bondNow()) === undefined, "bond9 is still there");
 }
 

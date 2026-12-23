@@ -97,6 +97,10 @@ test('the banner is the explanation: the sentence, the fix and the service behin
   const behind = { sentence: 'db is stopped: it requires disk, which failed.', chain: ['db', 'disk'], root: 'disk', fix: null };
   assert.deepEqual(bannerOf(service('db', '', 'stopped', 1), behind), { kind: 'warn', sentence: behind.sentence, fix: null, root: 'disk' });
   assert.equal(bannerOf(service('db', '', 'stopped', 1), { ...behind, fix: '' }).fix, null);
+  // A timer's service is stopped between its times, which is no fault.
+  const timed = { enabled: true, timer: true };
+  assert.equal(bannerOf(service('tidy', '', 'stopped', 1, timed), explanation).kind, 'info');
+  assert.equal(bannerOf(service('tidy', '', 'failed', 1, timed), explanation).kind, 'bad');
 });
 
 test('when the explanation cannot be read, Spark\'s own words of the service are the banner', () => {

@@ -18,7 +18,8 @@
 //! name server needs to open the network's segment is not a line of the
 //! file. It is the file of the same name in `.segments`: the segment's
 //! name on its first line, then the network's prefixes, one on each line,
-//! `ADDRESS/LENGTH`. aardvark reads a folder as a file that fails and
+//! `ADDRESS/LENGTH`, and for a network with no way out the line
+//! `internal`. aardvark reads a folder as a file that fails and
 //! passes it over, and no network has a name that starts with a dot. The
 //! first host of each prefix is a gateway of the first line: a file where
 //! it is not is refused.
@@ -44,7 +45,7 @@ use std::path::{Path, PathBuf};
 
 use sysapi::fs::{Lock, lock as flock};
 
-use crate::hull::network::{Definition, Prefixes, prefix_v4, prefix_v6};
+use crate::hull::network::{Definition, Prefixes, network_v4, network_v6, prefix_v4, prefix_v6};
 
 /// The file that holds the name server's process number, which
 /// aardvark-dns leaves out of the networks too.
@@ -53,6 +54,8 @@ pub const PID_FILE: &str = "aardvark.pid";
 const LOCK_FILE: &str = ".lock";
 /// The folder of the files that name each network's segment and prefixes.
 const SEGMENTS: &str = ".segments";
+/// The line of a file in [`SEGMENTS`] for a network with no way out.
+const INTERNAL: &str = "internal";
 /// The start of the name of a request to read the files again.
 const REQUEST: &str = ".reload-";
 /// The start of the name of the answer to a request.
@@ -88,6 +91,9 @@ pub struct Network {
     pub gateways: Vec<IpAddr>,
     /// The servers questions about other names go to.
     pub servers: Vec<IpAddr>,
+    /// Whether the network has no way out: for a container on such networks
+    /// alone, a name they do not hold is no name and is asked of no server.
+    pub internal: bool,
     /// The containers on it.
     pub entries: Vec<Entry>,
 }
@@ -193,6 +199,10 @@ impl Network {
             text.push_str(subnet);
             text.push('\n');
         }
+        if self.internal {
+            text.push_str(INTERNAL);
+            text.push('\n');
+        }
         text
     }
 
@@ -216,10 +226,13 @@ impl Network {
         let entries = lines.map(Entry::parse).collect::<Result<_, _>>()?;
         let mut segment_lines = segment_text.split('\n').filter(|line| !line.is_empty());
         let segment = segment_lines.next().ok_or("its file in .segments is empty")?;
+        let (flags, subnets): (Vec<&str>, Vec<&str>) =
+            segment_lines.partition(|line| *line == INTERNAL);
         let network = Network {
             name: name.into(),
             segment: segment.into(),
-            subnets: segment_lines.map(str::to_owned).collect(),
+            internal: !flags.is_empty(),
+            subnets: subnets.into_iter().map(str::to_owned).collect(),
             gateways,
             servers,
             entries,
@@ -258,6 +271,18 @@ impl Network {
             self.subnets.join(","),
             self.segment
         ))
+    }
+}
+
+/// Whether `address` is in the prefix `subnet`, `ADDRESS/LENGTH`.
+fn within(subnet: &str, address: IpAddr) -> bool {
+    match address {
+        IpAddr::V4(address) => {
+            prefix_v4(subnet).is_ok_and(|(network, length)| network_v4(address, length) == network)
+        }
+        IpAddr::V6(address) => {
+            prefix_v6(subnet).is_ok_and(|(network, length)| network_v6(address, length) == network)
+        }
     }
 }
 
@@ -384,35 +409,23 @@ impl Directory {
         })
     }
 
-    /// Puts `entry` on the network `name`, made with `segment`, its
-    /// `subnets`, `gateways` and `servers` if no container is on it, in
-    /// place of the line of the container with its ID if there is one.
+    /// Puts `entry` on the network `made` names, which is made as `made`
+    /// says, without its entries, if no container is on it, in place of the
+    /// line of the container with its ID if there is one.
     ///
     /// # Errors
     ///
     /// A name that cannot be a network's, and what the lock, the folder or
     /// the files fail with.
-    pub fn add(
-        &self,
-        name: &str,
-        segment: &str,
-        subnets: &[String],
-        gateways: &[IpAddr],
-        servers: &[IpAddr],
-        entry: Entry,
-    ) -> io::Result<()> {
+    pub fn add(&self, made: &Network, entry: Entry) -> io::Result<()> {
+        let name = &made.name;
         check_network_name(name).map_err(not_a_name)?;
         let _lock = self.lock()?;
         let mut network = match self.read_network(name) {
             Ok(network) => network,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Network {
-                name: name.into(),
-                segment: segment.into(),
-                subnets: subnets.to_vec(),
-                gateways: gateways.to_vec(),
-                servers: servers.to_vec(),
-                entries: Vec::new(),
-            },
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                Network { entries: Vec::new(), ..made.clone() }
+            }
             Err(error) => return Err(error),
         };
         network.entries.retain(|other| other.id != entry.id);
@@ -456,8 +469,8 @@ impl Directory {
     ///
     /// # Errors
     ///
-    /// A name that cannot be a network's, and what the lock, the folder or
-    /// the files fail with.
+    /// A name that cannot be a network's, a server inside the network's own
+    /// prefixes, and what the lock, the folder or the files fail with.
     pub fn set_servers(&self, name: &str, servers: &[IpAddr]) -> io::Result<bool> {
         check_network_name(name).map_err(not_a_name)?;
         let _lock = self.lock()?;
@@ -466,6 +479,19 @@ impl Directory {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
             Err(error) => return Err(error),
         };
+        // The name server asks from the machine's network, where such an
+        // address is not the container's network's.
+        if let Some(server) =
+            servers.iter().find(|server| network.subnets.iter().any(|s| within(s, **server)))
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "DNS server {server} is on the network {name} itself, which the name server \
+                     cannot reach"
+                ),
+            ));
+        }
         network.servers = servers.to_vec();
         self.put(&network)?;
         Ok(true)
@@ -604,6 +630,48 @@ mod tests {
         vec!["10.89.0.0/24".into()]
     }
 
+    /// A network `name` as it is made for its first container.
+    fn made(name: &str, subnets: &[String], gateways: &[IpAddr], servers: &[IpAddr]) -> Network {
+        Network {
+            name: name.into(),
+            segment: "podman1".into(),
+            subnets: subnets.to_vec(),
+            gateways: gateways.to_vec(),
+            servers: servers.to_vec(),
+            internal: false,
+            entries: Vec::new(),
+        }
+    }
+
+    fn lab(name: &str) -> Network {
+        made(name, &subnets(), &gateways(), &[])
+    }
+
+    #[test]
+    fn that_a_network_is_internal_is_kept_beside_its_file() {
+        let directory = folder("internal");
+        let network = Network { internal: true, ..lab("lab") };
+        directory.add(&network, entry("ab12", 2, &["web"])).unwrap();
+        let segment = fs::read_to_string(directory.path().join(".segments/lab")).unwrap();
+        assert_eq!(segment, "podman1\n10.89.0.0/24\ninternal\n");
+        let (networks, problems) = directory.read().unwrap();
+        assert!(problems.is_empty(), "{problems:?}");
+        assert!(networks[0].internal);
+        assert_eq!(networks[0].subnets, subnets());
+        fs::remove_dir_all(directory.path()).unwrap();
+    }
+
+    #[test]
+    fn a_server_inside_the_network_is_refused() {
+        let directory = folder("inside");
+        directory.add(&lab("lab"), entry("ab12", 2, &["web"])).unwrap();
+        let inside: Vec<IpAddr> = vec!["10.89.0.9".parse().unwrap()];
+        let refused = directory.set_servers("lab", &inside).unwrap_err();
+        assert!(refused.to_string().contains("10.89.0.9 is on the network lab"), "{refused}");
+        assert!(directory.read().unwrap().0[0].servers.is_empty());
+        fs::remove_dir_all(directory.path()).unwrap();
+    }
+
     #[test]
     fn a_file_is_written_as_aardvark_dns_reads_it() {
         let directory = folder("format");
@@ -618,17 +686,9 @@ mod tests {
         let both_gateways: Vec<IpAddr> =
             vec!["10.89.0.1".parse().unwrap(), "fd00:89::1".parse().unwrap()];
         let both_subnets: Vec<String> = vec!["10.89.0.0/24".into(), "fd00:89::/64".into()];
-        directory.add("lab", "podman1", &both_subnets, &both_gateways, &servers, both).unwrap();
-        directory
-            .add(
-                "lab",
-                "podman1",
-                &both_subnets,
-                &both_gateways,
-                &servers,
-                entry("cd34", 3, &["db"]),
-            )
-            .unwrap();
+        let network = made("lab", &both_subnets, &both_gateways, &servers);
+        directory.add(&network, both).unwrap();
+        directory.add(&network, entry("cd34", 3, &["db"])).unwrap();
         let text = fs::read_to_string(directory.path().join("lab")).unwrap();
         assert_eq!(
             text,
@@ -655,12 +715,8 @@ mod tests {
     #[test]
     fn a_container_added_again_replaces_its_line() {
         let directory = folder("replace");
-        directory
-            .add("lab", "podman1", &subnets(), &gateways(), &[], entry("ab12", 2, &["web"]))
-            .unwrap();
-        directory
-            .add("lab", "podman1", &subnets(), &gateways(), &[], entry("ab12", 5, &["web", "site"]))
-            .unwrap();
+        directory.add(&lab("lab"), entry("ab12", 2, &["web"])).unwrap();
+        directory.add(&lab("lab"), entry("ab12", 5, &["web", "site"])).unwrap();
         let (networks, _) = directory.read().unwrap();
         assert_eq!(networks[0].entries.len(), 1);
         assert_eq!(networks[0].entries[0].names, ["web", "site"]);
@@ -671,12 +727,8 @@ mod tests {
     #[test]
     fn the_last_container_takes_the_file_and_its_segment_with_it() {
         let directory = folder("remove");
-        directory
-            .add("lab", "podman1", &subnets(), &gateways(), &[], entry("ab12", 2, &["web"]))
-            .unwrap();
-        directory
-            .add("lab", "podman1", &subnets(), &gateways(), &[], entry("cd34", 3, &["db"]))
-            .unwrap();
+        directory.add(&lab("lab"), entry("ab12", 2, &["web"])).unwrap();
+        directory.add(&lab("lab"), entry("cd34", 3, &["db"])).unwrap();
         directory.remove("lab", "AB12").unwrap();
         let (networks, _) = directory.read().unwrap();
         assert_eq!(networks[0].entries.len(), 1);
@@ -695,9 +747,7 @@ mod tests {
     fn the_servers_of_a_network_are_changed_in_its_first_line() {
         let directory = folder("servers");
         assert!(!directory.set_servers("lab", &[]).unwrap());
-        directory
-            .add("lab", "podman1", &subnets(), &gateways(), &[], entry("ab12", 2, &["web"]))
-            .unwrap();
+        directory.add(&lab("lab"), entry("ab12", 2, &["web"])).unwrap();
         let dns: Vec<IpAddr> = vec!["9.9.9.9".parse().unwrap()];
         assert!(directory.set_servers("lab", &dns).unwrap());
         let text = fs::read_to_string(directory.path().join("lab")).unwrap();
@@ -711,9 +761,7 @@ mod tests {
     #[test]
     fn a_file_that_is_wrong_is_told_and_the_others_are_read() {
         let directory = folder("wrong");
-        directory
-            .add("good", "podman1", &subnets(), &gateways(), &[], entry("ab12", 2, &["web"]))
-            .unwrap();
+        directory.add(&lab("good"), entry("ab12", 2, &["web"])).unwrap();
         fs::write(directory.path().join("bad"), "10.0.0.1\nonly three columns\n").unwrap();
         fs::write(directory.path().join(SEGMENTS).join("bad"), "podman2\n10.0.0.0/24\n").unwrap();
         fs::write(directory.path().join("nosegment"), "10.0.0.1\nab 10.0.0.2  x\n").unwrap();
@@ -788,14 +836,7 @@ mod tests {
         let directory = folder("names");
         let both = |name: &str| {
             [
-                directory.add(
-                    name,
-                    "podman1",
-                    &subnets(),
-                    &gateways(),
-                    &[],
-                    entry("ab12", 2, &["web"]),
-                ),
+                directory.add(&lab(name), entry("ab12", 2, &["web"])),
                 directory.remove(name, "ab12"),
                 directory.set_servers(name, &[]).map(drop),
             ]
@@ -815,9 +856,7 @@ mod tests {
     #[test]
     fn a_file_that_is_being_written_is_not_read_as_a_network() {
         let directory = folder("partial");
-        directory
-            .add("lab", "podman1", &subnets(), &gateways(), &[], entry("ab12", 2, &["web"]))
-            .unwrap();
+        directory.add(&lab("lab"), entry("ab12", 2, &["web"])).unwrap();
         // What a writer that was killed leaves: the name of a write in
         // progress, which starts with a dot, with half a file in it.
         fs::write(directory.path().join(".4242.lab"), "10.89.0.1\nab12 10.89").unwrap();

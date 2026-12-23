@@ -4,6 +4,8 @@
 //! Tests of a hot-plug slot: the registers, each rule of the module's
 //! list, and every order of the things that can happen to a slot.
 
+use core::cell::Cell;
+
 use super::*;
 
 /// A card is in, and the latch is shut.
@@ -152,7 +154,7 @@ fn a_card_changed_while_nobody_looked_starts() {
     assert_eq!(slot.next(QUIET, IN, SETTLE_NS), Action::Start);
     // A power fault with nothing in the slot is forgotten.
     let mut slot = Slot::new(false);
-    assert_eq!(slot.next(FAULT, OUT, 0), Action::Show);
+    assert_eq!(slot.next(FAULT, OUT, 0), Action::SwitchOff);
     assert_eq!(slot.state(), State::Empty);
 }
 
@@ -282,7 +284,7 @@ impl World {
             let seen = Seen { card: self.card, latch_open: false };
             let action = self.slot.next(core::mem::take(&mut happened), seen, self.now);
             match action {
-                Action::Show => {}
+                Action::Show | Action::SwitchOff => {}
                 Action::Start => {
                     assert!(self.card && !self.bound, "a card that is there is started once");
                     self.bound = true;
@@ -376,6 +378,117 @@ fn every_order() {
     for card in [false, true] {
         let slot = Slot::new(card);
         go(World { slot, now: 0, card, used: false, bound: card, failed: false }, 5);
+    }
+}
+
+/// A slot status register: the events in `set` are cleared by writing them,
+/// but for a power fault, which comes back as long as `failing`.
+struct Register {
+    set: Cell<u16>,
+    failing: Cell<bool>,
+    writes: Cell<u32>,
+}
+
+impl Register {
+    fn new(set: u16) -> Register {
+        let failing = set & status::POWER_FAULT != 0;
+        Register { set: Cell::new(set), failing: Cell::new(failing), writes: Cell::new(0) }
+    }
+
+    fn read(&self) -> u16 {
+        self.set.get()
+    }
+
+    fn write(&self, bits: u16) {
+        let fault = if self.failing.get() { status::POWER_FAULT } else { 0 };
+        self.set.set(self.set.get() & !bits | fault);
+        self.writes.set(self.writes.get() + 1);
+    }
+
+    fn collect(&self, events: &Events) -> bool {
+        events.collect(|| self.read(), |bits| self.write(bits))
+    }
+
+    fn power_is_off(&self, events: &Events) -> bool {
+        events.power_is_off(|| self.read(), |bits| self.write(bits))
+    }
+}
+
+/// A port sends no message for what comes next until every bit was clear.
+#[test]
+fn what_happened_is_cleared_as_it_is_collected() {
+    let events = Events::new();
+    let register = Register::new(status::BUTTON | status::PRESENCE_CHANGED | status::PRESENT);
+    assert!(register.collect(&events));
+    assert_eq!(register.read(), status::PRESENT);
+    assert!(!register.collect(&events), "nothing more happened");
+    assert_eq!(events.take(), Happened { button: true, card: true, ..QUIET });
+    assert_eq!(events.take(), QUIET);
+    // All ones are a port that has gone, which is not written.
+    let gone = Register::new(u16::MAX);
+    assert!(!gone.collect(&events));
+    assert_eq!((gone.writes.get(), events.take()), (0, QUIET));
+}
+
+/// Clearing the bit while the slot has power would interrupt at once
+/// again, for as long as the fault lasts.
+#[test]
+fn a_power_fault_is_told_of_once_and_cleared_with_the_power_off() {
+    let events = Events::new();
+    let register = Register::new(status::POWER_FAULT | status::PRESENT);
+    assert!(register.collect(&events));
+    assert_eq!(register.writes.get(), 0, "its bit is left alone");
+    assert_eq!(events.take(), FAULT);
+    assert!(events.is_failed());
+    for _ in 0..3 {
+        assert!(!register.collect(&events), "it is no news");
+    }
+    assert_eq!((register.writes.get(), events.take()), (0, QUIET));
+    // What else happens is told of, and cleared, all the same.
+    register.set.set(register.read() | status::BUTTON);
+    assert!(register.collect(&events));
+    assert_eq!((register.writes.get(), events.take()), (1, PRESS));
+    // The bit does not go while the fault is there.
+    assert!(!register.power_is_off(&events) && events.is_failed());
+    register.failing.set(false);
+    assert!(register.power_is_off(&events) && !events.is_failed());
+    assert_eq!(register.read(), status::PRESENT);
+    let writes = register.writes.get();
+    assert!(register.power_is_off(&events), "with no fault there is nothing to clear");
+    assert_eq!(register.writes.get(), writes);
+    // The next fault is news.
+    register.failing.set(true);
+    register.write(0);
+    assert!(register.collect(&events));
+    assert_eq!(events.take(), FAULT);
+}
+
+/// A card with a switch on it: its upstream port on the slot's bus, its
+/// downstream ports on the next, and a disk or a card behind each.
+#[test]
+fn a_card_is_all_that_is_behind_its_slot() {
+    let at = |bus, device, function| Address { segment: 0, bus, device, function };
+    let port = at(0, 0x1c, 4);
+    let below = Some((3, 6));
+    let card = [at(3, 0, 0), at(4, 0, 0), at(4, 1, 0), at(5, 0, 0), at(6, 0, 0), at(6, 0, 1)];
+    let others =
+        [port, at(2, 0, 0), at(7, 0, 0), at(0, 0, 0), Address { segment: 1, ..at(5, 0, 0) }];
+    for address in card {
+        assert!(is_behind(address, port, below), "{address}");
+    }
+    for address in others {
+        assert!(!is_behind(address, port, below), "{address}");
+    }
+    let mut order = card;
+    deepest_first(&mut order);
+    let place = |address| order.iter().position(|&other| other == address).unwrap();
+    assert!(place(at(5, 0, 0)) < place(at(4, 0, 0)), "a disk before its port");
+    assert!(place(at(6, 0, 1)) < place(at(4, 1, 0)));
+    assert!(place(at(4, 1, 0)) < place(at(3, 0, 0)), "the switch itself last");
+    // The firmware gave a port no buses, or it is no bridge: the root
+    // bus's functions are not its card.
+    for address in card.into_iter().chain(others) {
+        assert!(!is_behind(address, port, Some((0, 0))) && !is_behind(address, port, None));
     }
 }
 

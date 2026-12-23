@@ -10,8 +10,6 @@
 //! checked here, as the bounds would be out of Kani's reach; the fuzzer
 //! in the tests checks them.
 
-extern crate alloc;
-
 use alloc::boxed::Box;
 use alloc::vec;
 

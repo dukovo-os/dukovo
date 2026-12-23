@@ -81,6 +81,13 @@ BMC's event log. The kernel leaves it stopped, with no action, until
 Spark starts it; its timeout is 1 to 6553 seconds. If it restarted the
 machine, the kernel says so at boot, as for any watchdog.
 
+The kernel's thread _bmc-watchdog_ sends the BMC what the watchdog is to do,
+so nothing waits while the BMC is busy or restarts, and sends it again if the
+BMC does not take it. A BMC that restarted (*bmc reset*, *bmc*(8), or an
+update of its firmware) has lost the watchdog's timeout and is given it again
+at the next pet; the kernel logs it. _state_ says *active* only while the BMC
+runs the watchdog, as far as its answers tell.
+
 # NOT YET
 
 SSIF, BT and memory-mapped KCS interfaces; commands to other controllers

@@ -102,7 +102,7 @@ use alloc::vec::Vec;
 use libradix::abi::capability::{self, ObjectKind, Rights};
 use libradix::abi::device::{self, DeviceInfo};
 use libradix::abi::directory::{FileKind, OpenFlags};
-use libradix::abi::errors::Kernel;
+use libradix::abi::errors::{File as FileError, Kernel};
 use libradix::abi::file::{self as file_abi, DescriptionFlags};
 use libradix::abi::notification::WaitFlags;
 use libradix::abi::process::{
@@ -1482,6 +1482,8 @@ impl Supervisor {
                     self.settle_graph();
                 }
             }
+            // What starts it is told that its file is gone.
+            Err(_) if self.file_gone(&name) => {}
             Err(err) => {
                 let service = &mut self.services[index];
                 if service.complaint.as_ref() != Some(&err) {
@@ -1490,6 +1492,14 @@ impl Supervisor {
                 }
             }
         }
+    }
+
+    /// Whether the file of service `name` is gone, as after `service
+    /// remove`: there is no such service then, and what Spark read of it
+    /// before is not started again.
+    fn file_gone(&self, name: &str) -> bool {
+        let file = format!("{}/{name}.toml", self.dir);
+        self.root.stat(&file).is_err_and(|err| err.is(FileError::NotFound))
     }
 
     /// Hands over the program Spark was asked to run, to watch until it
@@ -2452,10 +2462,15 @@ impl Supervisor {
         }
         // A file added since boot, as `service new` adds one, is read when
         // its service is first started.
+        let unknown = || Err(format!("no service is called {name}"));
         let found = match self.services.iter().position(|s| s.spec.name == name) {
-            Some(index) => Ok(index),
+            Some(index) => {
+                let runs = self.services[index].state.pid().is_some();
+                let starts = verb == Verb::Restart || verb == Verb::Start && !runs;
+                if starts && self.file_gone(name) { unknown() } else { Ok(index) }
+            }
             None if verb != Verb::Stop => self.add_linked(name),
-            None => Err(format!("no service is called {name}")),
+            None => unknown(),
         };
         let index = match found {
             Ok(index) => index,

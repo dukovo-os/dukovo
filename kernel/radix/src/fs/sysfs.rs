@@ -228,7 +228,7 @@ use radix_hal::{Cpu, Devices, MemoryKind, MemoryRegion, Smp, Watchdog};
 use radix_klog::TextBuf;
 use radix_sync::Once;
 use radix_vfs::synthetic::{FixedDir, Generated, Generator, Link, ListedDir, Listing, SyntheticFs};
-use radix_vfs::{Error, FsKind, FsRef, KArc, Kind, NodeRef, Result, Text, mem, next_id};
+use radix_vfs::{Access, Error, FsKind, FsRef, KArc, Kind, NodeRef, Result, Text, mem, next_id};
 
 use radix_uacpi::thermal::STEPS;
 
@@ -324,7 +324,12 @@ pub fn make() -> Result<FsRef> {
     net::add(&class)?;
     // The screens, as one file: a card comes and goes while the system
     // runs, and the file is there on a machine with none.
-    class.add_dir("display", next_id())?.add("state", value(crate::display::report)?)?;
+    let display = class.add_dir("display", next_id())?;
+    display.add("state", value(crate::display::report)?)?;
+    // Root's alone: a serial number names the monitor.
+    let serials: Generator = mem::boxed(crate::display::serials)?;
+    let administrator = Access { owner: 0, group: 0, mode: 0o400 };
+    display.add("serials", Generated::with_access(next_id(), serials, administrator)?)?;
     // The input devices, likewise.
     class.add_dir("input", next_id())?.add("state", value(crate::input::report)?)?;
     if let Some(found) = crate::watchdog::found() {

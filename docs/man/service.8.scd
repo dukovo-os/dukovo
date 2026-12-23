@@ -458,7 +458,13 @@ sshd is running, and starts at each boot.
 	*network.listen*, each folder into *files.read* or *files.read-write*,
 	a named volume adds nothing, and *network.outbound* is set unless
 	*--no-outbound* is given, since the first start pulls the image. A
-	folder is checked as *containers* checks one (CTR-110). The file is
+	folder is checked as *containers* checks one (CTR-110). The service
+	acts as root without the right to pass a file's permissions, so a
+	folder in a home folder, which is its owner's alone, is out of its
+	reach and refused too: put the files in a folder of _/shared_ that
+	others may go through and read. The file names the person who asked
+	as *container.asker*, for whom Spark checks the way to each folder at
+	every start (*service.toml*(5), CONTAINERS). The file is
 	checked as *check* does and written as *new* writes one, mode 0644,
 	with a first line *# made by service add*. It never replaces a file
 	(CTR-106). Environment values in it are readable by anyone who reads
@@ -471,9 +477,10 @@ sshd is running, and starts at each boot.
 	at boot.
 
 *remove* _name_ [*--forget*] [*--json*]
-	Remove a service that *add* made: stop it, remove its file and its
-	override in _settings.d_, and have Spark read the files again. A file
-	that *add* did not write, or that is not a container's, is refused.
+	Remove a service that *add* made: stop it, and remove its file and its
+	override in _settings.d_. Spark starts no service whose file is gone,
+	so nothing starts it again, not even a service that requires it. A
+	file that *add* did not write, or that is not a container's, is refused.
 	The service's state folder, which holds its images and volumes, stays;
 	*--forget* removes it too, also when the service was removed earlier.
 	With *--json* it prints *changed*, *name* and *forgot*.

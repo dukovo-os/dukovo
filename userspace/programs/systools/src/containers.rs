@@ -32,6 +32,7 @@ pub(crate) mod resources;
 pub(crate) mod rules;
 pub(crate) mod secrets;
 pub(crate) mod spec;
+pub(crate) mod stop;
 
 use cli::{Command, Invocation};
 use podman::{Podman, Store};

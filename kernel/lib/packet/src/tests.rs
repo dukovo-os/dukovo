@@ -151,6 +151,19 @@ fn sums_are_checked() {
         packet[headers.sum_at()..headers.sum_at() + 2].fill(0);
         assert_eq!(is_sound(&packet, shape.ip), sound);
     }
+    // One ends where its own length says, whatever follows it in the packet,
+    // and one longer than its packet was cut short.
+    for shape in [UDP4, UDP6] {
+        let mut packet = shape.packet(b"hello");
+        packet.extend([0xaa; 9]);
+        let field = shape.ip + if shape.v6 { 4 } else { 2 };
+        let len = u16::from_be_bytes([packet[field], packet[field + 1]]) + 9;
+        packet[field..field + 2].copy_from_slice(&len.to_be_bytes());
+        assert!(is_sound(&packet, shape.ip));
+        let (headers, _) = Headers::find(&packet, shape.ip).unwrap();
+        packet[usize::from(headers.transport) + 5] = 200;
+        assert!(!is_sound(&packet, shape.ip));
+    }
     // A fragment has none that can be checked: the first, and a later one.
     for at in [(6, 0x20), (7, 0x01)] {
         let mut packet = TCP4.packet(b"part");
