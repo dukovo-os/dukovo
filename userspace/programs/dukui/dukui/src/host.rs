@@ -90,7 +90,6 @@ use dukui_platform::{
 };
 use dukui_render::damage::Damage;
 use dukui_render::geometry::{self, Rect};
-#[cfg(feature = "testing")]
 use dukui_render::scene::Scene;
 use dukui_render::tiles::PixelRect;
 
