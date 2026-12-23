@@ -26,7 +26,7 @@ use crate::name_sheet::NameSheet;
 use crate::pane::{Left, Pane, PaneId, With};
 use crate::parts;
 use crate::questions::Question;
-use crate::rename_many::RenameMany;
+use crate::rename_many::{OnNames, RenameMany};
 use crate::sidebar::Sidebar;
 use crate::tabs::{Beside, Tabs};
 use crate::working::Working;
@@ -351,6 +351,9 @@ impl Component for Atlas {
             AtlasCommand::Line(line, _) => line.refusal.clone(),
             AtlasCommand::Sheet(OnSheet::Done) if !self.sheet_is_ready() => {
                 Some(t!("atlas-sheet-not-ready"))
+            }
+            AtlasCommand::Names(OnNames::Done(_)) if !self.sheet_is_ready() => {
+                Some(t!("atlas-names-not-ready"))
             }
             _ => None,
         };

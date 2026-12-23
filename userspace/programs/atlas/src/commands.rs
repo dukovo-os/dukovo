@@ -311,6 +311,14 @@ impl Commands for AtlasCommand {
         {
             return Attributes::new().internal().destructive();
         }
+        // A command of DukUI's own is never asked whether it can run: the
+        // buttons that wait for something typed are not such.
+        if matches!(
+            self,
+            AtlasCommand::Sheet(OnSheet::Done) | AtlasCommand::Names(OnNames::Done(_))
+        ) {
+            return Attributes::new();
+        }
         let Some(does) = self.does() else { return Attributes::new().internal() };
         let attributes = Attributes::new().shortcuts(does.keys());
         match does.icon() {
@@ -355,6 +363,9 @@ impl SetsValue<String> for AtlasCommand {
                 AtlasCommand::Pane(pane, Said::Address(OnAddress::Typed(value)))
             }
             AtlasCommand::Sheet(OnSheet::Typed(_)) => AtlasCommand::Sheet(OnSheet::Typed(value)),
+            AtlasCommand::Names(OnNames::Typed(field, _)) => {
+                AtlasCommand::Names(OnNames::Typed(field, value))
+            }
             other => other,
         }
     }

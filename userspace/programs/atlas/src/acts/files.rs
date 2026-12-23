@@ -19,8 +19,7 @@ use crate::common::CommonCommand;
 use crate::pane::Pane;
 use crate::paths;
 use crate::questions::{Question, Reply};
-use crate::rename_many::RenameMany;
-use crate::window::{Atlas, Sheet};
+use crate::window::Atlas;
 use crate::working::{Asked, Then};
 
 /// Files that were pasted, or dropped, into a folder.
@@ -49,7 +48,7 @@ impl Paste {
 
 impl Atlas {
     /// Asks docd for `act` with `items`, from the pane in use.
-    pub(super) fn ask(&mut self, act: Act, items: Vec<Planned>, cx: &mut Cx<Atlas>) {
+    pub(crate) fn ask(&mut self, act: Act, items: Vec<Planned>, cx: &mut Cx<Atlas>) {
         let asked = Asked::new(&act, &items, self.used().place().clone());
         self.ask_for(asked, items, cx);
     }
@@ -269,7 +268,7 @@ impl Atlas {
                     cx.edit_row(self.used().list(), item.key.clone());
                 }
             }
-            _ => self.sheet = Some(Sheet::Rename(RenameMany::new(&chosen, self.now))),
+            _ => self.rename_several(&chosen, cx),
         }
     }
 

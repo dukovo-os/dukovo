@@ -103,7 +103,7 @@ impl Atlas {
     fn offer_undo(&self, doing: &Doing, end: &End, cx: &mut Cx<Atlas>) {
         let common = self.common.get();
         let said = match (&doing.act, &doing.to) {
-            (Act::Rename, Some(to)) => {
+            (Act::Rename, Some(to)) if doing.count == 1 => {
                 // A new name is seen in its row. Only one that makes the
                 // file another kind is worth a word.
                 let Some(changed) = changed_ending(&doing.first, to) else { return };

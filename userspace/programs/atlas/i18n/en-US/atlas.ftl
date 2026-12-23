@@ -186,3 +186,40 @@ atlas-reply-eject = Eject
 atlas-reply-eject-when-done = Eject when done
 atlas-reply-stop-and-eject = Stop and eject
 atlas-reply-empty-and-eject = Empty it and eject
+
+## Several names at once.
+
+atlas-names-title = Rename { $count ->
+    [one] { $count } item
+   *[other] { $count } items
+}
+atlas-names-way = How to name them
+rename-way-replace = Replace words
+rename-way-add = Add words
+rename-way-number = Number them
+atlas-names-find = Find
+atlas-names-with = Put there
+atlas-names-added = Words
+atlas-names-side = Where the words go
+rename-side-before = Before the name
+rename-side-after = After the name
+atlas-names-pattern = Name
+atlas-names-start = Start at
+atlas-names-insert-number = {"{"}n{"}"} number
+atlas-names-insert-day = {"{"}day{"}"} day changed
+atlas-names-insert-old = {"{"}old{"}"} old name
+atlas-names-list = Old and new names
+atlas-names-row = { $from } becomes { $to }
+atlas-names-row-wrong = { $from } cannot become { $to }. { $why }
+atlas-names-twice = Two files would get this name
+atlas-names-no-day = The day it was changed is not known
+atlas-names-bad = { $count ->
+    [one] One name cannot be given. It says why.
+   *[other] { $count } names cannot be given. Each says why.
+}
+atlas-names-one-undo = One Undo takes all of it back.
+atlas-names-rename = { $count ->
+    [0] Rename
+   *[other] Rename { $count }
+}
+atlas-names-not-ready = Change the names first, so that each file gets one of its own
