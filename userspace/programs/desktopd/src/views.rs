@@ -2,15 +2,16 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! What opens over everything to show the windows: Alt+Tab's panel
-//! ([`crate::switcher`]) and Spread ([`crate::spread`]). Both list the
-//! same [`Entry`] for each window, read here from what the window server
-//! tells.
+//! ([`crate::switcher`]), Spread ([`crate::spread`]) and the desktops'
+//! overview ([`crate::overview`]). All list the same [`Entry`] for each
+//! window, read here from what the window server tells.
 
 use dukui::layout::{Point, Rect, Size};
 use window_protocols::client::{ShellDesktops, ShellWindow};
 use window_protocols::shell::{ScreenId, state};
 
 use crate::apps::Apps;
+use crate::overview::Overview;
 use crate::spread::Spread;
 use crate::switcher::Switcher;
 use crate::taskbar::Key;
@@ -30,6 +31,8 @@ pub enum View {
     Switcher(Switcher),
     /// Every window side by side.
     Spread(Spread),
+    /// The desktop's windows over the row of desktops.
+    Overview(Box<Overview>),
 }
 
 /// A window as the views show it.

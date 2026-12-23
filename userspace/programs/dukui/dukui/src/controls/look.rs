@@ -5,12 +5,15 @@
 //! corner and line sizes of the scheme, a data color brought to 3:1 with
 //! its ground, and where a part sits in a right-to-left region.
 
+use std::ops::Range;
+
 use dukui_platform::{Key, Named};
 use dukui_render::color::Color;
 use dukui_render::geometry::{Point, Rect, RoundedRect, Size, Vector};
 use dukui_render::gradient::Gradient;
 use dukui_render::painter::Shadow;
 use dukui_render::stroke::StrokeStyle;
+use dukui_text::Laid;
 use dukui_tokens::Resolved;
 
 use crate::access::Action;
@@ -195,6 +198,22 @@ pub(crate) fn paint_icon(cx: &PaintCx<'_>, painter: &mut Painter<'_>, name: &str
         painter.icon_mirrored(icon, place);
     } else {
         painter.icon(icon, place);
+    }
+}
+
+/// Draws a line of `ink` under what `range` names of `laid`, whose top left
+/// is at `origin`: the letter of an access key, what an input method
+/// composes, a match of a search.
+pub(crate) fn underline(
+    painter: &mut Painter<'_>,
+    laid: &Laid,
+    origin: Point,
+    range: Range<usize>,
+    ink: Color,
+) {
+    for line in laid.underlines(range) {
+        let at = Point::new(origin.x + line.left(), origin.y + line.top());
+        painter.fill(&Rect::new(at, line.size), ink);
     }
 }
 
@@ -585,6 +604,16 @@ impl PaintCx<'_> {
         }
         if state.focused {
             self.focus_ring(painter, &outline);
+        }
+    }
+
+    /// The color of an item's own words on the ground that
+    /// [`PaintCx::item`] draws for `state`.
+    pub(crate) fn item_ink(&self, state: LookState) -> Color {
+        if state.selected && self.high_contrast() {
+            self.color(dukui_tokens::Token::OnAccent)
+        } else {
+            self.ink(dukui_tokens::Token::Text)
         }
     }
 

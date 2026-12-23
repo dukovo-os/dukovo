@@ -334,8 +334,21 @@ pub(super) fn tile_middle(area: ((i32, i32), (i32, i32)), count: usize, tile: us
     (left + rect.x + rect.w / 2, top + rect.y + rect.h / 2)
 }
 
+/// Where in the place `picture` of a tile the small picture of a window of
+/// 320 by 200 lies: whole and in the middle.
+fn pictured(picture: Rect) -> Rect {
+    let frame = framed((320, 200)).0.frame;
+    let (width, height) = (f64::from(frame.w), f64::from(frame.h));
+    let by = (f64::from(picture.w) / width).min(f64::from(picture.h) / height).min(1.0);
+    let (w, h) = ((width * by).round() as i32, (height * by).round() as i32);
+    let (x, y) = (picture.x + (picture.w - w) / 2, picture.y + (picture.h - h) / 2);
+    Rect { x, y, w, h }
+}
+
 /// Fails unless the first screen shows in `area` the box of the tiles of
-/// the windows of `titles`, with the tile `chosen` lit.
+/// the windows of `titles`, each of 320 by 200, with the tile `chosen` lit.
+/// The windows' pictures are not looked at: the tests of the small pictures
+/// do that.
 pub(super) fn shows_offer(
     world: &mut World,
     area: ((i32, i32), (i32, i32)),
@@ -349,7 +362,8 @@ pub(super) fn shows_offer(
     let canvas = &mut Canvas::over(all, &mut drawn);
     let faces: Vec<Face<'_>> = titles.iter().map(|title| Face { title, elevated: false }).collect();
     tiles::draw(&theme, &letters, ((0, 0), &grid), &faces, chosen, canvas);
-    world.shows_drawn((all, &drawn), corner, &[], false);
+    let pictures: Vec<Rect> = grid.tiles.iter().map(|tile| pictured(tile.picture)).collect();
+    world.shows_drawn((all, &drawn), corner, &pictures, false);
 }
 
 /// The right half and the lower left quarter of a screen of 1024 by 768.

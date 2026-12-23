@@ -8,8 +8,10 @@
 //! shows what the person is to be told.
 
 mod area;
+mod desktops;
 
 use std::iter;
+use std::sync::{Arc, PoisonError};
 
 use dukui::prelude::*;
 use dukui::shell::{
@@ -17,24 +19,20 @@ use dukui::shell::{
     ShellKeyKind, ShellRequest, edge,
 };
 use dukui::{Attributes, Commands};
+use window_protocols::shell::{Progress, WHOLE};
 
+use super::previews::{self, BarShape};
 use super::super_menu::{self, At};
 use super::{BAR, Dragged, acts, app_icon, drags, lines, notice, own_picture, takes, views};
-use crate::desk::{Desk, DeskCommand, Said};
+use crate::desk::{Desk, DeskCommand, PreviewCommand, Said};
 use crate::icons::Side;
-use crate::look::{AppFace, Face, Ground, ground, plate};
+use crate::look::{AppFace, Face, Ground, ground, mark, plate, words};
 use crate::menus::{self, Line};
 use crate::pictures::Own;
-use crate::taskbar::{self, Button, From, Key, Press, SIZE, Who};
+use crate::taskbar::{self, BESIDE, Button, From, GAP, Key, ORB, Press, SIZE, Who};
 
-/// How wide the Super button's place is.
-const ORB: f64 = 54.0;
-
-/// The room between two buttons of apps.
-const GAP: u32 = 4;
-
-/// The room before the first of them and after the last.
-const BESIDE: f64 = 6.0;
+/// The most that a badge says, past which it says "99+".
+const BADGE_MOST: u32 = 99;
 
 /// How wide the strip at the end is.
 const STRIP: f64 = 8.0;
@@ -53,12 +51,20 @@ pub(super) enum TaskbarCommand {
     Listed(Key, Text),
     /// The button of the apps that have no room was pressed.
     More,
+    /// A button was dragged upward, at this place.
+    Lift(usize),
+    /// Something of the previews or of the strip.
+    Preview(PreviewCommand),
     /// An app's button was dropped on the place of another, or past them.
     Drop(Option<Dragged>, usize),
     /// A line of a menu was chosen.
     Act(Line),
     /// The strip at the end was pressed.
     Desktop,
+    /// The desktops button was pressed.
+    Overview,
+    /// The wheel on it: to the desktop so many places on.
+    Step(i32),
     /// The window server told something.
     Told(ShellEvent),
     /// The minute changed.
@@ -74,9 +80,13 @@ impl Commands for TaskbarCommand {
             TaskbarCommand::Press(..) => "taskbar.press",
             TaskbarCommand::Listed(..) => "taskbar.listed",
             TaskbarCommand::More => "taskbar.more",
+            TaskbarCommand::Lift(_) => "taskbar.lift",
+            TaskbarCommand::Preview(_) => "taskbar.preview",
             TaskbarCommand::Drop(..) => "taskbar.drop",
             TaskbarCommand::Act(_) => "taskbar.act",
             TaskbarCommand::Desktop => "taskbar.desktop",
+            TaskbarCommand::Overview => "taskbar.overview",
+            TaskbarCommand::Step(_) => "taskbar.step",
             TaskbarCommand::Told(_) => "taskbar.told",
             TaskbarCommand::Minute(_) => "taskbar.minute",
             TaskbarCommand::Look => "taskbar.look",
@@ -106,6 +116,7 @@ enum Part {
     /// The app's button at this place.
     App(usize),
     More,
+    Desktops,
     Area,
 }
 
@@ -116,11 +127,23 @@ pub(super) struct Taskbar {
     now: DateTime,
     /// What the notice over it says, while one is there.
     said: Option<Said>,
+    /// What the previews over it need to know of it.
+    shape: BarShape,
+    /// How often previews had opened and Escape had left them when it last
+    /// looked.
+    seen: (u64, u64),
 }
 
 /// The taskbar on `screen`.
 pub(super) fn on(screen: ScreenId) -> Window<Taskbar> {
-    let bar = Taskbar { desk: Shared::of_app(), screen, now: system::now(), said: None };
+    let bar = Taskbar {
+        desk: Shared::of_app(),
+        screen,
+        now: system::now(),
+        said: None,
+        shape: BarShape::default(),
+        seen: (0, 0),
+    };
     Window::new(bar).panel(Panel {
         screen,
         layer: Layer::Panel,
@@ -171,7 +194,49 @@ fn name(button: &Button) -> Text {
     } else if button.starting.is_some() {
         name = t!("app-starting", app = name);
     }
+    if let Some((kind, share)) = button.progress {
+        name = progress_name(name, kind, share);
+    }
+    if button.badge > 0 {
+        name = t!("app-badge", app = name, count = button.badge);
+    }
     if button.attention { t!("app-attention", app = name) } else { name }
+}
+
+/// `name` with how far the progress of kind `kind` is, `share` of the whole.
+fn progress_name(name: Text, kind: Progress, share: u32) -> Text {
+    let percent = share.min(WHOLE) * 100 / WHOLE;
+    match kind {
+        Progress::None => name,
+        Progress::Normal => t!("app-progress", app = name, percent = percent),
+        Progress::Paused => t!("app-paused", app = name, percent = percent),
+        Progress::Failed => t!("app-failed", app = name, percent = percent),
+        Progress::Busy => t!("app-busy", app = name),
+    }
+}
+
+/// The badge of a button for `count` that waits, in the points of the screen.
+fn badge(count: u32) -> Element<TaskbarCommand> {
+    if count == 0 {
+        return spacer().width(Length::Fixed(0.0)).height(Length::Fixed(0.0));
+    }
+    let said = if count > BADGE_MOST {
+        t!("badge-more", most = BADGE_MOST)
+    } else {
+        Text::data(&count.to_string())
+    };
+    let width = match count {
+        0..10 => 14.0,
+        10..=BADGE_MOST => 18.0,
+        _ => 24.0,
+    };
+    let number = words(said.clone()).style(TextStyle::caption()).centered().into_element();
+    mark(Face::Badge, said)
+        .reached(false)
+        .in_points(point())
+        .holds([number])
+        .width(fixed(width))
+        .height(fixed(14.0))
 }
 
 /// What a tip says of it: its name and the keys that press it.
@@ -198,7 +263,7 @@ impl Taskbar {
             .width(fixed(ORB))
             .height(Length::Fill)
             .tooltip(t!("super-menu-tip"))
-            .context_menu(lines::menu(menu, TaskbarCommand::Act))
+            .context_menu(lines::menu(&desk, menu, TaskbarCommand::Act))
             .id(Part::Orb)
     }
 
@@ -208,6 +273,7 @@ impl Taskbar {
         let width = (room.width() / point() - 2.0 * BESIDE).max(0.0) as u32;
         let row = taskbar::fit(&buttons, width, GAP);
         let size = f64::from(row.size);
+        *self.shape.row.lock().unwrap_or_else(PoisonError::into_inner) = Some(row.clone());
         let shown = row.shown.iter().map(|&at| self.app(&buttons[at], at, size));
         let more = (!row.more.is_empty()).then(|| Self::more(&buttons, &row.more, size));
         let past = buttons.len();
@@ -230,6 +296,8 @@ impl Taskbar {
             attention: button.attention,
             filled: button.starting.map(|until| desk.filled(until)),
             glow: desk.icons().glow(id),
+            progress: button.progress,
+            phase: desk.busy_phase(),
         });
         let press = |how| TaskbarCommand::Press(button.key.clone(), how);
         let mut plate = plate(face, name(button), press(Press::Plain));
@@ -241,23 +309,41 @@ impl Taskbar {
         }
         let icon = app_icon(&desk, id, Side::Bar, ICON * size / f64::from(SIZE) * point());
         let menu = menus::button(button, desk.apps(), desk.settings(), desk.rules());
-        let element = plate
+        let mirrored = Arc::clone(&self.shape.mirrored);
+        let leave = TaskbarCommand::Preview(PreviewCommand::Unrest);
+        let rest = if button.open() {
+            PreviewCommand::Rest(self.screen, button.key.clone())
+        } else {
+            PreviewCommand::Unrest
+        };
+        plate = plate
+            .rests(TaskbarCommand::Preview(rest), leave)
+            .lifts(TaskbarCommand::Lift(at))
+            .reads_direction(mirrored);
+        if button.open() {
+            let open = PreviewCommand::Open(self.screen, button.key.clone());
+            plate = plate.arrows(TaskbarCommand::Preview(open));
+        }
+        let mut element = plate
             .in_points(point())
-            .holds([icon])
+            .holds([icon, badge(button.badge)])
             .width(fixed(size))
-            .height(fixed(size))
-            .tooltip(tip(button));
+            .height(fixed(size));
+        // An app with windows shows their previews in place of a tip.
+        if !button.open() {
+            element = element.tooltip(tip(button));
+        }
         // On the plate itself, not on the menu around it: a press that the
         // plate took starts no drag of an element that holds it.
         let element = match id {
             Some(id) => {
                 let (launcher, elevated) = (id.to_owned(), button.key.elevated);
                 let dragged = Dragged { launcher, elevated, from_bar: true };
-                drags::<Taskbar>(element, dragged)
+                drags::<Taskbar>(element, dragged).drag_sideways()
             }
             None => element,
         };
-        let element = element.context_menu(lines::menu(menu, TaskbarCommand::Act));
+        let element = element.context_menu(lines::menu(&desk, menu, TaskbarCommand::Act));
         let element = takes(element, move |app| TaskbarCommand::Drop(app, at)).id(Part::App(at));
         // The outermost is what the row tells its buttons apart by.
         element.key(button.key.clone())
@@ -312,9 +398,10 @@ impl Taskbar {
             ShellKeyKind::Switch
             | ShellKeyKind::SwitchApp
             | ShellKeyKind::Spread
-            | ShellKeyKind::SpreadApp => views::open(key, &self.desk, cx),
-            // The overview of the desktops and the icons have these.
-            ShellKeyKind::Overview | ShellKeyKind::Desk => {}
+            | ShellKeyKind::SpreadApp
+            | ShellKeyKind::Overview => views::open(key, &self.desk, cx),
+            // The icons on the desktop have this.
+            ShellKeyKind::Desk => {}
         }
     }
 
@@ -333,6 +420,28 @@ impl Taskbar {
         }
     }
 
+    /// Opens the panel of previews that opened over this taskbar, and goes
+    /// back to the button that Escape left.
+    fn follow_previews(&mut self, cx: &mut Cx<Taskbar>) {
+        let (opened, here, escapes, back) = {
+            let desk = self.desk.get();
+            let here = desk.previews().is_some_and(|open| open.screen == self.screen);
+            let (escapes, escaped) = desk.escaped();
+            let back = escaped.filter(|(screen, _)| *screen == self.screen).and_then(|(_, key)| {
+                desk.buttons(self.screen).iter().position(|button| button.key == *key)
+            });
+            (desk.previews_opened(), here, escapes, back)
+        };
+        if here && opened != self.seen.0 {
+            cx.open_window(previews::on(self.screen, self.shape.clone(), &self.desk).unique(()));
+        }
+        if let Some(at) = back.filter(|_| escapes != self.seen.1) {
+            cx.take_keyboard();
+            cx.focus(Part::App(at));
+        }
+        self.seen = (opened, escapes);
+    }
+
     /// Opens the Super menu over this taskbar, or closes it.
     fn open_or_close(&mut self, cx: &mut Cx<Taskbar>) {
         let open = self.desk.get().open();
@@ -348,6 +457,10 @@ impl Component for Taskbar {
 
     fn view(&self) -> Element<TaskbarCommand> {
         let strip = plate(Face::Clear, t!("show-desktop"), TaskbarCommand::Desktop)
+            .rests(
+                TaskbarCommand::Preview(PreviewCommand::StripEnter(self.screen)),
+                TaskbarCommand::Preview(PreviewCommand::StripLeave),
+            )
             .in_points(point())
             .holds([])
             .width(fixed(STRIP))
@@ -356,17 +469,26 @@ impl Component for Taskbar {
         let bar = row![
             self.orb(),
             responsive(Taskbar::apps).width(Length::Fill).height(Length::Fill),
+            self.desktops(),
             self.area(),
             strip,
         ]
         .spacing(0.0)
         .align(Align::Center)
         .scheme(self.desk.get().on_frame());
+        let desk = self.desk.get();
         ground(Ground::Bar, bar)
             .width(Length::Fill)
             .height(Length::Fill)
-            .context_menu(lines::menu(menus::taskbar(), TaskbarCommand::Act))
+            .context_menu(lines::menu(&desk, self.bar_menu(&desk), TaskbarCommand::Act))
             .panel_place(place())
+    }
+
+    fn command_state(&self, command: &TaskbarCommand) -> CommandState {
+        match command {
+            TaskbarCommand::Act(line) if line.dimmed => CommandState::unavailable(t!("no-windows")),
+            _ => CommandState::available(),
+        }
     }
 
     fn run(&mut self, command: TaskbarCommand, cx: &mut Cx<Taskbar>) {
@@ -384,6 +506,10 @@ impl Component for Taskbar {
                 cx.send(&self.desk, DeskCommand::Press { key, how: Press::Plain, screen });
             }
             TaskbarCommand::More => cx.show_menu(Part::More),
+            TaskbarCommand::Lift(at) => cx.show_menu(Part::App(at)),
+            TaskbarCommand::Preview(command) => {
+                cx.send(&self.desk, DeskCommand::Preview(command));
+            }
             TaskbarCommand::Drop(moved, place) => {
                 if let Some(moved) = moved {
                     let key = Key { who: Who::Launcher(moved.launcher), elevated: moved.elevated };
@@ -396,11 +522,19 @@ impl Component for Taskbar {
                     acts::act(action, screen, &self.desk, cx);
                 }
             }
-            TaskbarCommand::Desktop => cx.ask_shell(ShellRequest::Clear),
+            TaskbarCommand::Desktop => {
+                cx.send(&self.desk, DeskCommand::Preview(PreviewCommand::StripLeave));
+                cx.ask_shell(ShellRequest::Clear);
+            }
+            TaskbarCommand::Overview => views::overview(screen, None, &self.desk, cx),
+            TaskbarCommand::Step(by) => self.step(by, cx),
             TaskbarCommand::Told(ShellEvent::Key(key)) => self.told(key, cx),
             TaskbarCommand::Told(_) => {}
             TaskbarCommand::Minute(now) => self.now = now,
-            TaskbarCommand::Look => self.say(cx),
+            TaskbarCommand::Look => {
+                self.say(cx);
+                self.follow_previews(cx);
+            }
         }
     }
 

@@ -205,6 +205,8 @@ struct Screen<L: Link> {
     /// screen is drawn at more.
     tracker: OutputDamageTracker,
     tracked: Option<f64>,
+    /// How its last frame had pixels filled in that show at another size.
+    smoothed: Option<TextureFilter>,
     pace: Pace,
     pointer: Option<PointerPlane<L>>,
     /// What it shows straight from a program's memory.
@@ -659,6 +661,7 @@ where
             panels: &shell.desktopd.surfaces,
             wallpapers: &shell.desktopd.wallpapers,
             over: None,
+            offered: &[],
             help: None,
             preview: None,
             banners: &banners,
@@ -793,6 +796,7 @@ where
             pictures,
             pace: Pace::default(),
             pointer,
+            smoothed: None,
             direct: Direct::default(),
             at_once: false,
             waiting: Waiting::default(),
@@ -933,6 +937,14 @@ where
             return None;
         }
         self.shown.iter().filter_map(|screen| screen.pace.due(now_ns)).min()
+    }
+
+    /// The output of each screen that [`Screens::draw`] draws a frame for at
+    /// `now_ns`.
+    pub fn drawn_at(&self, now_ns: u64) -> Vec<Output> {
+        let due = |screen: &&Screen<L>| screen.pace.due(now_ns).is_some_and(|due| due <= now_ns);
+        let shown = if self.front { &self.shown[..] } else { &[] };
+        shown.iter().filter(due).map(|screen| screen.output.clone()).collect()
     }
 
     /// Draws a frame for each screen that is due one at `now_ns`.
@@ -1293,6 +1305,11 @@ where
                 Onto::new(area, zoom.number())
             }
         };
+        let filter_of_all = scene.smoothing(seen.smoothing(zoom));
+        if self.smoothed.replace(filter_of_all).is_some_and(|before| before != filter_of_all) {
+            // What did not change shows otherwise all the same.
+            self.pictures.forget();
+        }
         let age = self.pictures.age();
         let mut pieces = scene.pieces(renderer, area, onto)?;
         let lens = match seen {
@@ -1309,7 +1326,7 @@ where
                 SolidColorRenderElement::new(id, outer, commit, clear, PieceKind::Unspecified);
             pieces.insert(0, Piece::Solid(lens));
         }
-        renderer.upscale_filter(seen.smoothing(zoom))?;
+        renderer.upscale_filter(filter_of_all)?;
         let (picture, pixels) = self.pictures.target();
         let ground = ground_of(scene.windows.theme().ground);
         let mut changed = {

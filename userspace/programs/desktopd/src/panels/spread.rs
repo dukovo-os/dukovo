@@ -12,10 +12,10 @@ use dukui::shell::{PanelPlace, ScreenId, edge};
 use dukui::widget::KeyCode;
 use dukui::{Attributes, Commands};
 
-use super::switcher::{icon, spoken, title};
 use super::views::parts::{
     Acts, Backing, Face, GLOW, Lie, Spot, Takes, at, backed, list, pill, spot, surface,
 };
+use super::views::{icon, spoken, title};
 use super::{beside, over};
 use crate::desk::{Desk, DeskCommand, SpreadInput, ViewCommand};
 use crate::look::{cross, words};
@@ -135,7 +135,7 @@ pub(super) fn on(
 }
 
 /// All of the screen but the taskbar's rows.
-fn place() -> PanelPlace {
+pub(super) fn place() -> PanelPlace {
     PanelPlace {
         size: (0, 0),
         edges: edge::TOP | edge::BOTTOM | edge::LEFT | edge::RIGHT,
@@ -354,6 +354,7 @@ impl Component for SpreadPanel {
             ground: Some(SpreadCommand::Leave),
             wheel: None,
             focus: !self.shown.any_window(),
+            over: None,
         };
         let frame = self.desk.get().on_frame();
         let content =

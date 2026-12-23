@@ -95,6 +95,9 @@ windowd offers these Wayland globals:
 |  *dukovo_title_bar_manager_v1*
 :  A part of the window's title bar for the program to draw (*TITLE
    BARS*).
+|  *dukovo_taskbar_v1*
+:  What a window's button on the taskbar says beside its icon: how far
+   something is, how much waits, and that the window wants the person.
 |  *zwp_input_timestamps_manager_v1*
 :  The time of each key and pointer event to the nanosecond (*KEYBOARD
    AND POINTER*).
@@ -157,8 +160,9 @@ and again when somebody can (the _suspended_ state of *xdg_toplevel*,
 which programs of version 6 of *xdg_wm_base* are told). Nobody can
 while the window is minimized, is on a desktop no screen shows, is
 hidden on every screen it is on by the windows in front of it, alone
-or together, or the desktop is not in front of the consoles. A window
-hides what is under it where it is not see-through: its frame, and
+or together, or the desktop is not in front of the consoles, unless a
+view of the desktop's shows it all the same (*THE DESKTOP'S SHELL*). A
+window hides what is under it where it is not see-through: its frame, and
 its surface where the program gave an opaque region or drew pixels
 with no alpha channel. A program draws nothing for a window nobody can
 see, which saves the machine the work of frames no one looks at.
@@ -948,6 +952,24 @@ picture stays, and so does the work area until the next one has a panel
 on the screen; where *session.shell* becomes *false*, the windows have the
 whole screen again at once. The pictures of a screen that is pulled out are kept for a
 minute.
+
+*The desktop's views*: desktopd may have the windows of a screen anywhere on
+it and at any size, as to show all of them side by side. It says where each
+goes, how much of it shows, and how bright what lies behind them is, and
+windowd takes them there within a second at the most, and back. A window
+that desktopd gives no place fades out, and one that is minimized shows if
+it has one. Meanwhile the pointer, the wheel and touches reach none of the
+screen's windows, their popups are done, and the keys go where they went.
+windowd shows the windows in their own places at once when the session is
+locked or not in front, the screen goes, or desktopd ends or does not
+answer for a second. Where three frames in a row come late, windows move as
+plates for the next 10 minutes: rectangles in the color of their frames,
+with their titles. At rest they show whole.
+
+desktopd may also have one window seen in its place, in front and minimized
+or not, or all windows of a screen seen through: the others show as
+outlines, over 120 milliseconds. That gives no window the keyboard and
+changes nothing about any, and is over with desktopd.
 
 *What desktopd is told of the windows*: of each that is no dialog and no
 utility window its title and its application ID, both without control

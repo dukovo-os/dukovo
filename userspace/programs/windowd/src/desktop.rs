@@ -18,6 +18,7 @@ mod desktopd;
 #[cfg(feature = "test-input")]
 mod driven;
 mod panels;
+mod views;
 
 use std::io;
 use std::os::fd::BorrowedFd;
@@ -222,6 +223,8 @@ where
     kept: Vec<u16>,
     /// The pointers' buttons that are held.
     held: Vec<u16>,
+    /// The keys and buttons that are down, and when each went down.
+    down: Vec<(u16, u64)>,
     /// The banners over the windows.
     banners: Banners,
     /// The notification of an almost empty battery, until the machine is
@@ -403,6 +406,7 @@ where
             super_alone: false,
             kept: Vec::new(),
             held: Vec::new(),
+            down: Vec::new(),
             banners: Banners::default(),
             almost_empty: None,
             help: None,
@@ -1311,6 +1315,7 @@ where
             self.reader_key = ReaderKey::default();
         }
         self.settle_help();
+        self.settle_views();
         let changed = core::mem::take(&mut self.shell.changed);
         if changed.windows {
             self.find_under();
@@ -1611,6 +1616,7 @@ where
             Told::Nothing => {}
             Told::Shown(screen, time_ns) => {
                 self.showed = true;
+                self.beat_of_views(&screen, time_ns);
                 self.shell.frame_shown(&screen, Duration::from_nanos(time_ns));
             }
             Told::Front => self.put_pointer(),
@@ -1641,6 +1647,7 @@ where
     /// `time_ns`. With slow keys it is a key for nothing until it has
     /// been held for their delay (ADR 0889).
     pub fn key(&mut self, time_ns: u64, code: u16, pressed: bool) {
+        self.went(time_ns, code, pressed);
         for (code, pressed) in self.aids.waits((code, pressed), self.at(time_ns)) {
             self.of_a_device(time_ns, code, pressed);
         }
@@ -2217,6 +2224,7 @@ where
     /// to the front; one on a frame is the window manager's, and one
     /// on a banner the banner's.
     pub fn button(&mut self, time_ns: u64, code: u16, pressed: bool) {
+        self.went(time_ns, code, pressed);
         let Some(pointer) = self.shell.seat.get_pointer() else { return };
         let at = pointer.current_location();
         self.super_alone = false;
@@ -2629,36 +2637,56 @@ where
         true
     }
 
-    /// Every key and button that is held counts as let go: the desktop
-    /// went to the back, or a device's events were lost.
+    /// Notes when a key or a button went down, until it goes up.
+    fn went(&mut self, time_ns: u64, code: u16, pressed: bool) {
+        self.down.retain(|(down, _)| *down != code);
+        if pressed {
+            self.down.push((code, time_ns));
+        }
+    }
+
+    /// Every key and button that went down by `time_ns` counts as let
+    /// go: the desktop went to the back then, or a device's events were
+    /// lost.
+    ///
+    /// Each device says by itself that the desktop went to the back, and
+    /// one may be read only after another has said that it is in front
+    /// again and which keys went down since. Those stay down.
     pub fn let_go(&mut self, time_ns: u64) {
         let time = ms(time_ns);
+        self.down.retain(|(_, since)| *since > time_ns);
+        let since: Vec<u16> = self.down.iter().map(|(code, _)| *code).collect();
         if let Some(keyboard) = self.shell.seat.get_keyboard() {
             self.shell.stamps.keys(keyboard.current_focus().as_ref(), time_ns);
-            for held in keyboard.pressed_keys() {
+            let mut before = keyboard.pressed_keys();
+            before.retain(|key| !since.iter().any(|code| *key == (u32::from(*code) + 8).into()));
+            for held in before {
                 let (serial, up) = (SERIAL_COUNTER.next_serial(), KeyState::Released);
                 let shell = &mut self.shell;
                 keyboard
                     .input(shell, held, up, serial, time, |_, _, _| FilterResult::<()>::Forward);
             }
         }
-        self.kept.clear();
-        self.on_banner.clear();
-        self.shell.cards.let_go();
-        (self.pinch_ctrl, self.scrolling) = (false, [false; 2]);
-        // Nothing waits for slow keys or is held by sticky keys, and
-        // mouse keys hold no key; the button they held goes up with
-        // the others.
-        self.aids.let_go();
-        self.ctrl_tap.let_go();
-        self.pad.clear();
-        if let Some(mouse) = &mut self.mouse {
-            mouse.end();
+        self.kept.retain(|code| since.contains(code));
+        self.on_banner.retain(|code| since.contains(code));
+        if since.is_empty() {
+            self.shell.cards.let_go();
+            (self.pinch_ctrl, self.scrolling) = (false, [false; 2]);
+            // Nothing waits for slow keys or is held by sticky keys, and
+            // mouse keys hold no key; the button they held goes up with
+            // the others.
+            self.aids.let_go();
+            self.ctrl_tap.let_go();
+            self.pad.clear();
+            if let Some(mouse) = &mut self.mouse {
+                mouse.end();
+            }
         }
         if let Some(pointer) = self.shell.seat.get_pointer() {
             self.shell.stamps.pointer([pointer.current_focus().as_ref(), None], time_ns);
-            for button in self.held.drain(..).map(u32::from) {
+            for button in self.held.extract_if(.., |button| !since.contains(button)) {
                 let (serial, state) = (SERIAL_COUNTER.next_serial(), ButtonState::Released);
+                let button = u32::from(button);
                 pointer.button(&mut self.shell, &ButtonEvent { serial, time, button, state });
             }
             pointer.frame(&mut self.shell);
@@ -2696,7 +2724,8 @@ where
     /// on a window long enough to hint it, or the hours of the screen
     /// tint begin or end, or something of a card is due, or the mark of an
     /// AI client goes, or a key that desktopd did not read is windowd's to
-    /// do, on the monotonic clock, if any is due.
+    /// do, or windows that it has elsewhere are to be in their places since
+    /// it hangs, on the monotonic clock, if any is due.
     pub fn due(&self, now_ns: u64) -> Option<u64> {
         let due = [
             self.screens.due(now_ns),
@@ -2713,6 +2742,7 @@ where
             self.mouse.as_ref().and_then(MouseKeys::due),
             self.tint_due,
             self.panels_due(),
+            self.views_due(),
             self.shell.desktopd.key_due(),
         ];
         due.into_iter().flatten().min()
@@ -2754,7 +2784,8 @@ where
         // A fade is stepped by the frames that are drawn: while one
         // goes on each screen is due its next frame, and once it is
         // over nothing is due for it (a desktop at rest draws nothing).
-        let fades = self.shell.windows.fade(now_ns) | self.panels_step(now_ns);
+        let fades =
+            self.shell.windows.fade(now_ns) | self.panels_step(now_ns) | self.views_step(now_ns);
         let dress = self.shell.windows.dress().clone();
         if self.banners.passed(&dress, now_ns) {
             self.shell.changed.windows = true;
@@ -2790,6 +2821,8 @@ where
         } else {
             Ok(false)
         };
+        let offered = self.manager.picture_places();
+        let copied = self.renew_copies(&offered, now_ns);
         // The rings are drawn for this frame before what it is drawn from
         // is gathered.
         let locating = self.locate_step(now_ns, pointer.current_location());
@@ -2809,6 +2842,7 @@ where
             card: self.shell.cards.over(),
             acting: self.status.as_ref().map(Status::over),
             over: self.manager.over(),
+            offered: &offered,
             help: self.help.as_ref().map(Help::over),
             preview: self.manager.preview(),
             banners: &self.banners,
@@ -2822,9 +2856,10 @@ where
             let due = self.screens.due(now_ns).is_some_and(|due| due <= now_ns);
             if due { scene.glaze_panels(&mut self.renderer) } else { Ok(()) }
         });
-        let drawn = glazed.map_err(Failed::from).and_then(|()| {
+        let drawn = copied.and(glazed.map_err(Failed::from)).and_then(|()| {
             self.screens.draw(&mut self.renderer, &self.shell, &scene, &pointing, now_ns)
         });
+        let drawn = drawn.and_then(|()| self.freshen_copies(now_ns));
         let card = self.shell.cards.area();
         let card_drawn = card.is_some_and(|area| {
             self.screens.is_drawn((area.loc + area.size.downscale(2).to_point()).to_f64())

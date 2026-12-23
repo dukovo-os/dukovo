@@ -25,15 +25,19 @@ use sysapi::memory::MemoryFile;
 use sysapi::poll::{PollFd, poll};
 use sysapi::time::monotonic_ns;
 
+use window_protocols::shell::Progress;
+
 use crate::apps::{self, Apps, Follow};
+use crate::desktops::Names;
 use crate::first_time::{self, Notice};
 use crate::icons::{Icons, Made};
 use crate::log;
 use crate::machine::{AUDIO, Machine, POLL_EVERY};
-use crate::menus::{Action, Rules};
+use crate::menus::{Action, RowAct, Rules};
 use crate::person::{Person, Places};
 use crate::pictures::{Own, Pictures, Portrait};
 use crate::preferences::{Pins, Preferences, set_dark};
+use crate::previews::{Previews, Strip};
 use crate::search::{self, Index, Results};
 use crate::session::{self, Ask};
 use crate::taskbar::{self, Button, Deed, History, Press};
@@ -43,12 +47,17 @@ use crate::usage::Usage;
 use crate::views::View;
 use crate::wallpaper::{self, Painter, Shown};
 
+mod previews;
 mod views;
 
+pub use previews::PreviewCommand;
 pub use views::{SpreadInput, SwitcherInput, ViewCommand};
 
 /// How often a button fills a little more while its app starts.
 const FILLS_EVERY: Duration = Duration::from_millis(100);
+
+/// How long the moving part of a busy button takes to cross it.
+const BUSY_ROUND: Duration = Duration::from_secs(2);
 
 /// How long after the window server closed the Super menu a press may come
 /// that closed it, which is one press for the person.
@@ -62,14 +71,14 @@ const FADE: Duration = Duration::from_millis(400);
 pub struct Hung {
     screen: ScreenId,
     shown: Shown,
-    light: bool,
+    scheme: Scheme,
     picture: Result<Picture, String>,
 }
 
 impl PartialEq for Hung {
     fn eq(&self, other: &Hung) -> bool {
         // What is made of the same is the same.
-        (self.screen, self.light) == (other.screen, other.light) && self.shown == other.shown
+        (self.screen, self.scheme) == (other.screen, other.scheme) && self.shown == other.shown
     }
 }
 
@@ -189,6 +198,8 @@ pub enum DeskCommand {
     Closed(u64),
     /// Something was done in what lies over everything.
     View(ViewCommand),
+    /// Something was done with a button's previews or the strip.
+    Preview(PreviewCommand),
 }
 
 impl Commands for DeskCommand {
@@ -223,6 +234,7 @@ impl Commands for DeskCommand {
             DeskCommand::Opened(_) => "desk.opened",
             DeskCommand::Closed(_) => "desk.closed",
             DeskCommand::View(_) => "desk.view",
+            DeskCommand::Preview(_) => "desk.preview",
         }
     }
 
@@ -293,7 +305,7 @@ pub struct Desk {
     launched: u32,
     painter: Arc<Mutex<Painter>>,
     /// What each screen has or is being given.
-    hung: HashMap<ScreenId, (Shown, bool)>,
+    hung: HashMap<ScreenId, (Shown, Scheme)>,
     said: Option<Said>,
     /// The bundles that the person removed and that are not there again.
     removed: Vec<String>,
@@ -304,10 +316,18 @@ pub struct Desk {
     super_menu: Result<Open, Option<Instant>>,
     /// How often it opened.
     openings: u64,
+    /// What the desktops are called.
+    names: Names,
     /// What lies over everything.
     view: Option<View>,
     /// How many views opened.
     views: u64,
+    previews: Previews,
+    strip: Strip,
+    /// How often Escape left previews.
+    escapes: u64,
+    /// The button that Escape went back to last.
+    escaped: Option<(ScreenId, taskbar::Key)>,
 }
 
 /// What the thread that waits on the settings' files waits for.
@@ -319,6 +339,16 @@ struct Waited {
 
 fn log_all(words: impl IntoIterator<Item = String>) {
     words.into_iter().for_each(|words| log::say(&words));
+}
+
+/// Where the moving part of a busy button is `since` the desk began, or
+/// where it stands while nothing is to move.
+fn busy_at(since: Duration, still: bool) -> f32 {
+    if still {
+        return 0.5;
+    }
+    let into = since.as_millis() % BUSY_ROUND.as_millis();
+    into as f32 / BUSY_ROUND.as_millis() as f32
 }
 
 /// `now` in seconds since 1970.
@@ -380,8 +410,13 @@ impl Desk {
             said,
             super_menu: Err(None),
             openings: 0,
+            names: Names::default(),
             view: None,
             views: 0,
+            previews: Previews::default(),
+            strip: Strip::default(),
+            escapes: 0,
+            escaped: None,
         };
         // The system's own apps are there before bundled answers.
         desk.join(&[]);
@@ -565,6 +600,20 @@ impl Desk {
         1.0 - left.div_duration_f32(taskbar::STARTING_FOR).min(1.0)
     }
 
+    /// Where the moving part of a busy button is, up to 1; it stands still
+    /// with reduced motion.
+    #[must_use]
+    pub fn busy_phase(&self) -> f32 {
+        let since = self.now.saturating_duration_since(self.clock.began.0);
+        busy_at(since, system::accessibility().reduce_motion())
+    }
+
+    /// Whether a button moves, as a window says that it is busy.
+    fn moves(&self) -> bool {
+        let busy = |window: &shell::ShellWindow| window.progress.0 == Progress::Busy;
+        self.list.windows.iter().any(busy) && !system::accessibility().reduce_motion()
+    }
+
     /// What the Super menu shows at `now`.
     #[must_use]
     pub fn super_menu(&self, now: DateTime) -> crate::super_menu::Model {
@@ -615,6 +664,7 @@ impl Desk {
                     self.super_menu = Err(None);
                 }
                 self.view_screens();
+                self.name_desktops(cx);
                 self.draw_icons(&[], cx);
                 self.hang(cx);
             }
@@ -628,7 +678,9 @@ impl Desk {
             ShellEvent::Windows(list) => {
                 self.history.windows(&list.windows, self.now);
                 self.list = list;
+                self.name_desktops(cx);
                 self.view_windows(cx);
+                self.preview_windows(cx);
             }
             ShellEvent::Key(key) => {
                 self.view_key(key, cx);
@@ -668,15 +720,25 @@ impl Desk {
         };
         let numbered = |button: &Button| button.number.map(i32::from) == Some(key.number);
         if let Some(button) = self.buttons(key.screen).iter().find(|button| numbered(button)) {
-            self.press(button, how, cx);
+            self.press(button, how, key.screen, true, cx);
         }
     }
 
-    fn press(&mut self, button: &Button, how: Press, cx: &mut ModelCx<Desk>) {
+    /// Does what the press `how` asks of `button` on `screen`, where
+    /// `keyboard` says that a key pressed it.
+    fn press(
+        &mut self,
+        button: &Button,
+        how: Press,
+        screen: ScreenId,
+        keyboard: bool,
+        cx: &mut ModelCx<Desk>,
+    ) {
         match taskbar::press(button, how) {
             Deed::Start { app, how } => self.start_app(&app, None, how, "", cx),
             Deed::Show(window) => cx.ask_shell(ShellRequest::Activate(window)),
             Deed::Minimize(window) => cx.ask_shell(ShellRequest::Minimize(window)),
+            Deed::Previews => self.open_previews(screen, button.key.clone(), keyboard, cx),
             Deed::Nothing => {}
         }
     }
@@ -731,10 +793,36 @@ impl Desk {
                 Ok(())
             }
             Action::Session(ask) => self.ask(ask, cx),
+            Action::Arrange(screen, on) => {
+                cx.ask_shell(ShellRequest::Arrange(screen, on));
+                Ok(())
+            }
+            Action::Row(screen, act) => {
+                Desk::change_row(screen, act, cx);
+                Ok(())
+            }
             // The panels open what shows these.
-            Action::Details(_) | Action::Uninstall(_) | Action::AllApps | Action::Search => Ok(()),
+            Action::Details(_)
+            | Action::Uninstall(_)
+            | Action::AllApps
+            | Action::Search
+            | Action::EveryWindow => Ok(()),
         };
         self.changed(done, cx);
+    }
+
+    /// Asks the window server what `act` asks of the desktops of `screen`.
+    fn change_row(screen: ScreenId, act: RowAct, cx: &mut ModelCx<Desk>) {
+        cx.ask_shell(match act {
+            RowAct::Go(place) | RowAct::Show(place) => ShellRequest::ShowDesktop(screen, place),
+            RowAct::Move(from, to) => ShellRequest::MoveDesktop(screen, from, to),
+            RowAct::Close(place) | RowAct::CloseShown(place) => {
+                ShellRequest::CloseDesktop(screen, place)
+            }
+            RowAct::New => ShellRequest::AddDesktop(screen),
+            // The overview is the panels' to open.
+            RowAct::Name(_) | RowAct::NameShown(_) | RowAct::EveryDesktop => return,
+        });
     }
 
     /// The person asked for a change of the settings, or for something
@@ -834,7 +922,6 @@ impl Desk {
     /// Has the pictures behind the windows made that the screens do not
     /// have.
     fn hang(&mut self, cx: &mut ModelCx<Desk>) {
-        let light = self.look.scheme == Scheme::Light;
         let screens: Vec<wallpaper::Screen> = self
             .screens
             .iter()
@@ -855,13 +942,16 @@ impl Desk {
         let mut wanted = Vec::new();
         for (screen, shown) in self.screens.iter().zip(shown) {
             // Only a picture with a side for each scheme is another then.
-            let light = light && shown.match_theme;
-            if self.hung.get(&screen.id) != Some(&(shown.clone(), light)) {
-                wanted.push((screen.id, shown, light));
+            let scheme = match self.look.scheme {
+                Scheme::Light if !shown.match_theme => Scheme::Dark,
+                scheme => scheme,
+            };
+            if self.hung.get(&screen.id) != Some(&(shown.clone(), scheme)) {
+                wanted.push((screen.id, shown, scheme));
             }
         }
-        for (id, shown, light) in &wanted {
-            self.hung.insert(*id, (shown.clone(), *light));
+        for (id, shown, scheme) in &wanted {
+            self.hung.insert(*id, (shown.clone(), *scheme));
         }
         if wanted.is_empty() {
             return;
@@ -877,9 +967,9 @@ impl Desk {
     }
 
     fn hung(&mut self, hung: Vec<Hung>, cx: &mut ModelCx<Desk>) {
-        for Hung { screen, shown, light, picture } in hung {
+        for Hung { screen, shown, scheme, picture } in hung {
             // Another may be on its way already.
-            if self.hung.get(&screen) != Some(&(shown, light)) {
+            if self.hung.get(&screen) != Some(&(shown, scheme)) {
                 continue;
             }
             match picture {
@@ -1031,7 +1121,7 @@ impl Model for Desk {
             DeskCommand::Wrote(done) => self.wrote(done, cx),
             DeskCommand::Press { key, how, screen } => {
                 if let Some(button) = self.buttons(screen).iter().find(|b| b.key == key) {
-                    self.press(button, how, cx);
+                    self.press(button, how, screen, false, cx);
                 }
             }
             DeskCommand::Drop { key, from, place, screen } => {
@@ -1086,13 +1176,17 @@ impl Model for Desk {
             }
             DeskCommand::Closed(_) => {}
             DeskCommand::View(command) => self.view_command(command, cx),
+            DeskCommand::Preview(command) => self.preview_command(command, cx),
         }
     }
 
     fn subscriptions(&self) -> Subscriptions<DeskCommand> {
-        let starting = self.shows() && self.history.give_up_at().is_some();
+        let starting = self.shows() && (self.history.give_up_at().is_some() || self.moves());
         let keep = self.usage.save_at(self.now).map(|due| self.clock.time_of(due));
+        let times = [self.previews.due(), self.strip.due()];
+        let previews = times.into_iter().flatten().min().map(|due| self.clock.time_of(due));
         subscriptions![
+            previews.map(|due| at(due, |_| DeskCommand::Preview(PreviewCommand::Due))),
             shell::events(DeskCommand::Told),
             system::events(|_| DeskCommand::Look),
             self.shows().then(|| every(POLL_EVERY, |_| DeskCommand::Look)),
@@ -1119,12 +1213,12 @@ fn tell_of_settings(waits: &mpsc::Receiver<Waited>, sender: &Sender<DeskCommand>
 }
 
 /// Paints the pictures `wanted`, each into memory for the window server.
-fn paint(painter: &mut Painter, wanted: Vec<(ScreenId, Shown, bool)>) -> Vec<Hung> {
-    let paint = |(screen, shown, light): (ScreenId, Shown, bool)| {
-        let drawn = painter.paint(&shown, light);
+fn paint(painter: &mut Painter, wanted: Vec<(ScreenId, Shown, Scheme)>) -> Vec<Hung> {
+    let paint = |(screen, shown, scheme): (ScreenId, Shown, Scheme)| {
+        let drawn = painter.paint(&shown, scheme);
         log_all(drawn.said);
         let picture = shared(&shown, &drawn.pixels).map_err(|why| why.to_string());
-        Hung { screen, shown, light, picture }
+        Hung { screen, shown, scheme, picture }
     };
     wanted.into_iter().map(paint).collect()
 }
@@ -1177,6 +1271,13 @@ mod tests {
         assert!(desk.icons.list(&desk.apps, &[], 1.0, &home.join("nowhere")).is_none());
         assert!(desk.plain, "the wallpaper is the system's");
         std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn a_busy_button_moves_in_rounds_and_stands_still_with_reduced_motion() {
+        let at = |millis, still| busy_at(Duration::from_millis(millis), still);
+        assert_eq!([at(0, false), at(500, false), at(2500, false)], [0.0, 0.25, 0.25]);
+        assert_eq!([at(0, true), at(500, true)], [0.5, 0.5]);
     }
 
     #[test]

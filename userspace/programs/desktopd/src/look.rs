@@ -14,6 +14,7 @@
 
 mod ground;
 mod marks;
+mod on_button;
 mod plate;
 mod strokes;
 mod words;
@@ -25,7 +26,7 @@ pub use ground::{Ground, ground};
 pub use marks::{arrow, cross};
 pub use plate::{AppFace, Face, Plate, mark, plate};
 pub use strokes::{Stroke, strokes};
-pub use words::{Words, link, words};
+pub use words::{Words, heading, link, small_heading, words};
 
 /// White that lets all but `share` of what is under it through.
 fn white(share: f32) -> Color {

@@ -476,17 +476,18 @@ macro_rules! shared_calls {
             }
 
             /// Shows `count` on the app's taskbar button, such as unread
-            /// mail, until a call with `None` or the app quits. The taskbar
-            /// shows it from Phase 25; `TestApp::badge` reads it now.
+            /// mail, until a call with `None` or the app quits; the taskbar
+            /// shows "99+" past 99. It does nothing where the window server
+            /// has no taskbar to tell. `TestApp::badge` reads it.
             pub fn set_badge(&mut self, count: Option<u32>) {
                 context::set_badge(count);
             }
 
             /// Has the app's taskbar button ask for attention, without
             /// taking the focus, until the person comes to the app; while
-            /// one of the app's windows is active it does nothing. The
-            /// taskbar shows it from Phase 25; `TestApp::attention` reads
-            /// it now.
+            /// one of the app's windows is active it does nothing, and
+            /// nothing where the window server has no taskbar to tell.
+            /// `TestApp::attention` reads it.
             pub fn request_attention(&mut self) {
                 context::request_attention();
             }

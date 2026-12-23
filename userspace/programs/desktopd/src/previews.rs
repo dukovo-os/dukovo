@@ -1,0 +1,332 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The previews over a button of the taskbar: when they open and close,
+//! which card is chosen, when its window is peeked at, and where each card
+//! lies. The strip at the taskbar's end rests in the same way before the
+//! windows of a screen are looked through.
+//!
+//! Every time is told by the caller, so that a test has a clock of its own.
+//! What the window server is to be asked comes back from each call.
+
+use std::time::{Duration, Instant};
+
+use dukui::layout::{Point, Rect, Size};
+use dukui::shell::{ScreenId, ShellRequest};
+
+use crate::taskbar::Key;
+
+/// How long the pointer rests on a button before its previews open.
+pub const REST: Duration = Duration::from_millis(400);
+
+/// How long after the pointer left the button and the previews they close.
+pub const LINGER: Duration = Duration::from_millis(300);
+
+/// How long a preview is chosen before its window is peeked at, and how long
+/// the pointer rests on the strip before the windows are looked through.
+pub const PEEK_AFTER: Duration = Duration::from_millis(500);
+
+/// The most cards side by side: more are a list.
+pub const CARDS_MOST: usize = 12;
+
+/// The room between the panel's edge and its cards, its line with it.
+pub const PADDING: f64 = 9.0;
+
+/// The room between two cards.
+pub const BETWEEN: f64 = 8.0;
+
+/// A card's size: its line, its padding, the title and the picture.
+pub const CARD: Size = Size::new(176.0, 143.0);
+
+/// A row of the list.
+pub const ROW: f64 = 27.0;
+
+/// How wide the list is.
+pub const LIST_WIDE: f64 = 248.0;
+
+/// The room between the list's edge and its rows.
+pub const LIST_PADDING: f64 = 5.0;
+
+/// What a card or row shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Card {
+    /// One window.
+    Window(u64),
+    /// All windows of a layout group, by its number.
+    Group(u32),
+}
+
+/// The previews while they are open.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Open {
+    /// The screen of the taskbar.
+    pub screen: ScreenId,
+    /// The button whose windows show.
+    pub key: Key,
+    /// The card that the pointer or the keyboard is on.
+    pub chosen: Option<Card>,
+    /// The keyboard opened them, and has it.
+    pub keyboard: bool,
+    on_button: bool,
+    on_panel: bool,
+    closes: Option<Instant>,
+    peek: Option<(u64, Instant)>,
+    peeking: Option<u64>,
+}
+
+/// The previews of one desktop.
+#[derive(Debug, Default)]
+pub struct Previews {
+    resting: Option<(ScreenId, Key, Instant)>,
+    open: Option<Open>,
+    openings: u64,
+}
+
+impl Previews {
+    /// The previews, while they are open.
+    #[must_use]
+    pub fn open(&self) -> Option<&Open> {
+        self.open.as_ref()
+    }
+
+    /// How often they went from closed to open.
+    #[must_use]
+    pub fn openings(&self) -> u64 {
+        self.openings
+    }
+
+    /// The pointer came to the button `key`, which has windows. Open
+    /// previews change to it at once; closed ones wait for [`REST`].
+    pub fn enter_button(&mut self, screen: ScreenId, key: Key, now: Instant) -> Vec<ShellRequest> {
+        let Some(open) = &mut self.open else {
+            self.resting = Some((screen, key, now + REST));
+            return Vec::new();
+        };
+        open.on_button = true;
+        open.closes = None;
+        if (open.screen, &open.key) == (screen, &key) {
+            return Vec::new();
+        }
+        (open.screen, open.key, open.chosen, open.peek) = (screen, key, None, None);
+        open.peeking.take().map(|id| ShellRequest::Peek(id, false)).into_iter().collect()
+    }
+
+    /// The pointer left the button it was on.
+    pub fn leave_button(&mut self, now: Instant) {
+        self.resting = None;
+        if let Some(open) = &mut self.open {
+            open.on_button = false;
+            Self::linger(open, now);
+        }
+    }
+
+    /// The pointer came onto the panel.
+    pub fn enter_panel(&mut self) {
+        if let Some(open) = &mut self.open {
+            open.on_panel = true;
+            open.closes = None;
+        }
+    }
+
+    /// The pointer left the panel.
+    pub fn leave_panel(&mut self, now: Instant) {
+        if let Some(open) = &mut self.open {
+            open.on_panel = false;
+            Self::linger(open, now);
+        }
+    }
+
+    fn linger(open: &mut Open, now: Instant) {
+        if !open.on_button && !open.on_panel {
+            open.closes = Some(now + LINGER);
+        }
+    }
+
+    /// Opens the previews of `key` without a rest, for a press or for the
+    /// keyboard, which chooses `first`.
+    pub fn open_now(
+        &mut self,
+        screen: ScreenId,
+        key: Key,
+        first: Option<Card>,
+        now: Instant,
+    ) -> Vec<ShellRequest> {
+        self.resting = None;
+        let requests = self.close();
+        self.show(screen, key);
+        let Some(open) = &mut self.open else { return requests };
+        open.keyboard = first.is_some();
+        // The press that opened them came from the button.
+        open.on_button = first.is_none();
+        requests.into_iter().chain(self.choose(first, now)).collect()
+    }
+
+    fn show(&mut self, screen: ScreenId, key: Key) {
+        self.openings += 1;
+        self.open = Some(Open {
+            screen,
+            key,
+            chosen: None,
+            keyboard: false,
+            on_button: true,
+            on_panel: false,
+            closes: None,
+            peek: None,
+            peeking: None,
+        });
+    }
+
+    /// The pointer or the keyboard moved to `card`, or off every card.
+    pub fn choose(&mut self, card: Option<Card>, now: Instant) -> Vec<ShellRequest> {
+        let Some(open) = self.open.as_mut().filter(|open| open.chosen != card) else {
+            return Vec::new();
+        };
+        open.chosen = card;
+        open.peek = match card {
+            Some(Card::Window(id)) => Some((id, now + PEEK_AFTER)),
+            _ => None,
+        };
+        open.peeking.take().map(|id| ShellRequest::Peek(id, false)).into_iter().collect()
+    }
+
+    /// Closes them, if they are open or about to be.
+    pub fn close(&mut self) -> Vec<ShellRequest> {
+        self.resting = None;
+        let peeking = self.open.take().and_then(|open| open.peeking);
+        peeking.map(|id| ShellRequest::Peek(id, false)).into_iter().collect()
+    }
+
+    /// The windows changed: the previews show `cards` now.
+    pub fn keep(&mut self, cards: &[Card], now: Instant) -> Vec<ShellRequest> {
+        if cards.is_empty() {
+            return self.close();
+        }
+        let Some(open) = &self.open else { return Vec::new() };
+        match open.chosen {
+            Some(chosen) if !cards.contains(&chosen) => {
+                let next = open.keyboard.then(|| cards[0]);
+                self.choose(next, now)
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// Does what is due at `now`.
+    pub fn tick(&mut self, now: Instant) -> Vec<ShellRequest> {
+        if let Some((screen, key, until)) = self.resting.take() {
+            if until <= now {
+                self.show(screen, key);
+            } else {
+                self.resting = Some((screen, key, until));
+            }
+        }
+        let Some(open) = &mut self.open else { return Vec::new() };
+        if open.closes.is_some_and(|at| at <= now) {
+            return self.close();
+        }
+        match open.peek {
+            Some((id, at)) if at <= now => {
+                open.peek = None;
+                open.peeking = Some(id);
+                vec![ShellRequest::Peek(id, true)]
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// When [`Previews::tick`] next has something to do.
+    #[must_use]
+    pub fn due(&self) -> Option<Instant> {
+        let resting = self.resting.as_ref().map(|(_, _, until)| *until);
+        let open = self.open.as_ref();
+        let closes = open.and_then(|open| open.closes);
+        let peek = open.and_then(|open| open.peek.map(|(_, at)| at));
+        [resting, closes, peek].into_iter().flatten().min()
+    }
+}
+
+/// The strip at the end of a taskbar, which looks through the windows of
+/// its screen once the pointer has rested on it.
+#[derive(Debug, Default)]
+pub struct Strip {
+    resting: Option<(ScreenId, Instant)>,
+    looking: Option<ScreenId>,
+}
+
+impl Strip {
+    /// The pointer came to the strip of `screen`.
+    pub fn enter(&mut self, screen: ScreenId, now: Instant) {
+        self.resting = Some((screen, now + PEEK_AFTER));
+    }
+
+    /// The pointer left the strip, or pressed it.
+    pub fn leave(&mut self) -> Vec<ShellRequest> {
+        self.resting = None;
+        let looking = self.looking.take();
+        looking.map(|screen| ShellRequest::LookThrough(screen, false)).into_iter().collect()
+    }
+
+    /// Does what is due at `now`.
+    pub fn tick(&mut self, now: Instant) -> Vec<ShellRequest> {
+        match self.resting {
+            Some((screen, until)) if until <= now => {
+                self.resting = None;
+                self.looking = Some(screen);
+                vec![ShellRequest::LookThrough(screen, true)]
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// When [`Strip::tick`] next has something to do.
+    #[must_use]
+    pub fn due(&self) -> Option<Instant> {
+        self.resting.map(|(_, until)| until)
+    }
+}
+
+/// Where the cards or rows of the previews lie.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Arrangement {
+    /// They are a list of titles, not cards.
+    pub list: bool,
+    /// The panel's size.
+    pub size: Size,
+    /// The place of each card that shows, by its place among all.
+    pub places: Vec<(usize, Rect)>,
+}
+
+/// Arranges `count` cards on a screen with `room` above its taskbar. A list
+/// longer than the screen shows the rows around `chosen`.
+#[must_use]
+pub fn arrange(count: usize, chosen: Option<usize>, room: Size) -> Arrangement {
+    let across = count as f64;
+    let width = 2.0 * PADDING + across * CARD.width + (across - 1.0).max(0.0) * BETWEEN;
+    if count <= CARDS_MOST && width <= room.width {
+        let place = |at: usize| {
+            let left = PADDING + at as f64 * (CARD.width + BETWEEN);
+            (at, Rect::new(Point::new(left, PADDING), CARD))
+        };
+        let size = Size::new(width, 2.0 * PADDING + CARD.height);
+        return Arrangement { list: false, size, places: (0..count).map(place).collect() };
+    }
+    let fits = ((room.height - 2.0 * LIST_PADDING) / ROW).max(1.0) as usize;
+    let shown = count.min(fits);
+    let first = chosen.unwrap_or(0).saturating_sub(shown - 1).min(count - shown);
+    let place = |row: usize| {
+        let corner = Point::new(LIST_PADDING, LIST_PADDING + row as f64 * ROW);
+        (first + row, Rect::new(corner, Size::new(LIST_WIDE - 2.0 * LIST_PADDING, ROW)))
+    };
+    let size = Size::new(LIST_WIDE, 2.0 * LIST_PADDING + shown as f64 * ROW);
+    Arrangement { list: true, size, places: (0..shown).map(place).collect() }
+}
+
+/// How far from its screen's left edge a panel of `width` starts that is
+/// centered on `center` and whole on a screen of the width `screen`.
+#[must_use]
+pub fn left_of(center: f64, width: f64, screen: f64) -> f64 {
+    (center - width / 2.0).clamp(0.0, (screen - width).max(0.0))
+}
+
+#[cfg(test)]
+mod tests;

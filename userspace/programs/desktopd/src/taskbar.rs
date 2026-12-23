@@ -12,12 +12,21 @@
 use std::time::{Duration, Instant};
 
 use window_protocols::client::ShellWindow as Window;
-use window_protocols::shell::{How, ScreenId, state};
+use window_protocols::shell::{How, Progress, ScreenId, state};
 
 use crate::apps::Apps;
 
 /// How tall the taskbar is, in the points of the screen.
 pub const HEIGHT: f64 = 40.0;
+
+/// How wide the Super button's place is.
+pub const ORB: f64 = 54.0;
+
+/// The room between two buttons of apps.
+pub const GAP: u32 = 4;
+
+/// The room before the first of them and after the last.
+pub const BESIDE: f64 = 6.0;
 
 /// How long a starting app's button fills in at the most.
 pub const STARTING_FOR: Duration = Duration::from_secs(5);
@@ -158,6 +167,12 @@ pub struct Button {
     pub number: Option<u8>,
     /// Whether it can be started as the administrator.
     pub can_elevate: bool,
+    /// How far something of its windows is, of
+    /// [`WHOLE`](window_protocols::shell::WHOLE); none while no window says
+    /// so.
+    pub progress: Option<(Progress, u32)>,
+    /// How much waits in its app, or 0.
+    pub badge: u32,
 }
 
 impl Button {
@@ -254,10 +269,27 @@ pub fn buttons(inputs: &Inputs<'_>, screen: ScreenId, desktop: u32) -> Vec<Butto
                 windows: windows.iter().map(|w| w.id).collect(),
                 number: u8::try_from(at + 1).ok().filter(|_| at < NUMBERED),
                 can_elevate: inputs.administrator && app.is_some_and(|app| app.systems),
+                progress: progress_of(&windows),
+                badge: windows.iter().map(|w| w.badge).max().unwrap_or(0),
                 key,
             }
         })
         .collect()
+}
+
+/// The progress of a button with the windows `windows`: the worst kind among
+/// them, and the average share of those that have a share. Failed is worse
+/// than paused, which is worse than normal; busy has no share.
+fn progress_of(windows: &[&Window]) -> Option<(Progress, u32)> {
+    let worst = [Progress::Failed, Progress::Paused, Progress::Normal, Progress::Busy];
+    let kind = worst.into_iter().find(|&kind| windows.iter().any(|w| w.progress.0 == kind))?;
+    let shares = windows
+        .iter()
+        .filter(|w| !matches!(w.progress.0, Progress::None | Progress::Busy))
+        .map(|w| w.progress.1);
+    let (sum, count) =
+        shares.fold((0_u64, 0_u64), |(sum, count), share| (sum + u64::from(share), count + 1));
+    Some((kind, sum.checked_div(count).unwrap_or(0) as u32))
 }
 
 /// How a button was pressed.
@@ -285,12 +317,14 @@ pub enum Deed {
     Show(u64),
     /// Minimize this window.
     Minimize(u64),
+    /// Open the previews of the button's windows.
+    Previews,
     /// Nothing can be done.
     Nothing,
 }
 
 /// What the press `how` on `button` does. With several windows a press
-/// shows the next one, in the order they opened.
+/// opens their previews.
 #[must_use]
 pub fn press(button: &Button, how: Press) -> Deed {
     let start = |how| match button.key.launcher() {
@@ -309,11 +343,8 @@ pub fn press(button: &Button, how: Press) -> Deed {
             ([], _) if button.starting.is_some() => Deed::Nothing,
             ([], _) => start(own),
             (&[one], Some(active)) if one == active => Deed::Minimize(one),
-            (&[first, ..], None) => Deed::Show(first),
-            (windows, Some(active)) => {
-                let after = windows.iter().copied().filter(|&id| id > active).min();
-                after.or_else(|| windows.iter().copied().min()).map_or(Deed::Nothing, Deed::Show)
-            }
+            (&[one], _) => Deed::Show(one),
+            _ => Deed::Previews,
         },
     }
 }
@@ -333,6 +364,18 @@ pub struct Row {
     /// The buttons in the "more" list, which has a button of its own at the
     /// end of the bar when this is not empty.
     pub more: Vec<usize>,
+}
+
+impl Row {
+    /// Where the middle of the button at `at` of the list lies, from the
+    /// start of the taskbar; that of the "more" button for one that is in its
+    /// list.
+    #[must_use]
+    pub fn center(&self, at: usize) -> f64 {
+        let place = self.shown.iter().position(|&shown| shown == at).unwrap_or(self.shown.len());
+        let size = f64::from(self.size);
+        ORB + BESIDE + place as f64 * (size + f64::from(GAP)) + size / 2.0
+    }
 }
 
 /// How `buttons` lie in `width` pixels with `gap` between two. The button

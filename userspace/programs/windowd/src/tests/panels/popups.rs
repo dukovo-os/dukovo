@@ -83,6 +83,31 @@ fn a_popup_that_grabs_has_the_keyboard_and_ends_with_a_press_elsewhere() {
 }
 
 #[test]
+fn a_press_after_a_menu_closed_is_where_the_pointer_went_in_one_move() {
+    let mut world = World::one_screen();
+    let desk = Desk::on(&mut world);
+    let bar = desk.shows(&mut world, Layer::Panel, TASKBAR, Ink::Pattern(2));
+    world.click(20, 740);
+    desk.does(&mut world, move |client| client.panel_popup(bar, SIZE, (10, 5), 8, true));
+    // The menu closes by a key, and not by the pointer.
+    world.ask(&desk.program, window_test::Client::end_popup).unwrap();
+    world.settle();
+    desk.does(&mut world, |client| Ok(client.take_heard()));
+    world.click(500, 745);
+    let said = desk.does(&mut world, |client| {
+        client.caught_up()?;
+        Ok(client.take_heard())
+    });
+    let press = Heard::Button { code: u32::from(BTN_LEFT), pressed: true };
+    let until = said.iter().position(|heard| *heard == press).expect("the press is the bar's");
+    let place = said[..until].iter().rev().find_map(|heard| match heard {
+        Heard::Enter(x, y) | Heard::Motion(x, y) => Some((x.floor(), y.floor())),
+        _ => None,
+    });
+    assert_eq!(place, Some((500.0, 25.0)), "{said:?}");
+}
+
+#[test]
 fn a_press_on_a_popup_of_a_menu_is_not_outside_the_menu() {
     let mut world = World::one_screen();
     let desk = Desk::on(&mut world);

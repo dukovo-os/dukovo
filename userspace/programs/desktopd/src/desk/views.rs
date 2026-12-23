@@ -9,9 +9,13 @@ use std::collections::HashSet;
 
 use dukui::layout::Size;
 use dukui::prelude::*;
-use dukui::shell::{SceneTold, ScreenId, ShellKey, ShellKeyKind, ShellKeyPhase, ShellRequest};
+use dukui::shell::{
+    SceneTold, ScreenId, ShellDesktops, ShellKey, ShellKeyKind, ShellKeyPhase, ShellRequest,
+    ShellWindow, state,
+};
 
 use super::Desk;
+use crate::overview::{self, Contents, Overview};
 use crate::search::Target;
 use crate::spread::Spread;
 use crate::spread::places::Direction;
@@ -28,6 +32,8 @@ pub enum ViewCommand {
     Switcher(SwitcherInput),
     /// Something was done in Spread.
     Spread(SpreadInput),
+    /// Something was done in the desktops' overview.
+    Overview(overview::Input),
     /// The window server's menu of a window, at a point of a screen.
     Menu(u64, ScreenId, (i32, i32)),
 }
@@ -82,7 +88,7 @@ impl Desk {
     }
 
     /// The windows as the views show them.
-    fn view_entries(&self) -> Vec<Entry> {
+    pub(super) fn view_entries(&self) -> Vec<Entry> {
         entries(&self.list.windows, &self.list.desktops, &self.apps)
     }
 
@@ -110,8 +116,73 @@ impl Desk {
         Some(Spread::open(key.screen, &self.screens, &entries, only_app, sizes))
     }
 
+    /// The desktops of `screen`, once the window server told of them.
+    #[must_use]
+    pub fn desktops(&self, screen: ScreenId) -> Option<&ShellDesktops> {
+        self.list.desktops.iter().find(|desktops| desktops.screen == screen)
+    }
+
+    /// What the desktop at `place` of `screen` is called: by its name, or by
+    /// its number in the row.
+    #[must_use]
+    pub fn desktop_name(&self, screen: ScreenId, place: usize) -> Text {
+        let number = self.desktops(screen).and_then(|d| d.row.get(place));
+        let name = number.map_or("", |&number| self.names.name(screen, number));
+        if name.is_empty() { t!("desktop-number", number = place + 1) } else { Text::data(name) }
+    }
+
+    /// What the overview of `screen` shows.
+    fn contents(&self, screen: ScreenId) -> Option<Contents> {
+        let desktops = self.desktops(screen)?;
+        let on = |place: u32| {
+            let here = |w: &&ShellWindow| w.desktop == place || w.is(state::EVERYWHERE);
+            self.windows().iter().filter(|w| w.screen == Some(screen)).filter(here).count()
+        };
+        let row = (0u32..).zip(&desktops.row).map(|(place, &number)| overview::Desktop {
+            number,
+            name: self.names.name(screen, number).to_owned(),
+            windows: on(place),
+        });
+        let mut windows = self.view_entries();
+        windows.retain(|entry| entry.screen == screen && !entry.minimized);
+        Some(Contents { windows, desktops: row.collect(), shown: desktops.shown as usize })
+    }
+
+    /// The overview for `screen`, at the text size `text` as a factor, with
+    /// the name of the desktop at `naming` ready to type; none while it is
+    /// open there, or before the screen's desktops are known.
+    #[must_use]
+    pub fn overview_for(
+        &self,
+        screen: ScreenId,
+        text: f64,
+        naming: Option<usize>,
+    ) -> Option<Overview> {
+        if matches!(&self.view, Some(View::Overview(open)) if !open.closing()) {
+            return None;
+        }
+        let sizes = (text, taskbar::HEIGHT);
+        let mut overview = Overview::open(self.screen(screen)?, self.contents(screen)?, sizes);
+        if let Some(at) = naming {
+            overview.name(at);
+        }
+        Some(overview)
+    }
+
+    /// Tells the window server the desktops' names, makes the named ones
+    /// that are missing, and keeps what changed.
+    pub(super) fn name_desktops(&mut self, cx: &mut ModelCx<Desk>) {
+        let kept = &self.preferences.desktop().desktops;
+        let changes = self.names.heard(&self.screens, &self.list.desktops, kept);
+        Desk::asks(changes.requests, cx);
+        for (screen, names) in changes.kept {
+            let done = self.preferences.keep_desktops(&screen, &names);
+            self.changed(done, cx);
+        }
+    }
+
     /// Asks all of `requests` of the window server.
-    fn asks(requests: Vec<ShellRequest>, cx: &mut ModelCx<Desk>) {
+    pub(super) fn asks(requests: Vec<ShellRequest>, cx: &mut ModelCx<Desk>) {
         requests.into_iter().for_each(|request| cx.ask_shell(request));
     }
 
@@ -119,6 +190,7 @@ impl Desk {
         let over = match &self.view {
             Some(View::Switcher(switcher)) => switcher.over(),
             Some(View::Spread(spread)) => spread.over(),
+            Some(View::Overview(overview)) => overview.over(),
             None => false,
         };
         if over {
@@ -131,6 +203,7 @@ impl Desk {
             ViewCommand::Open(view) => self.open_view(*view, cx),
             ViewCommand::Switcher(input) => self.switcher_input(input, cx),
             ViewCommand::Spread(input) => self.spread_input(input, cx),
+            ViewCommand::Overview(input) => self.overview_input(input, cx),
             ViewCommand::Menu(window, screen, at) => {
                 cx.ask_shell(ShellRequest::OpenMenu(window, screen, at));
             }
@@ -139,13 +212,18 @@ impl Desk {
     }
 
     fn open_view(&mut self, mut view: View, cx: &mut ModelCx<Desk>) {
-        // A scene of Spread's goes on in the next Spread.
-        if let (Some(View::Spread(old)), View::Switcher(_)) = (&self.view, &view) {
-            Desk::asks(old.end(), cx);
+        // One scene takes the place of another by itself; Alt+Tab has none.
+        if matches!(view, View::Switcher(_)) {
+            match &self.view {
+                Some(View::Spread(old)) => Desk::asks(old.end(), cx),
+                Some(View::Overview(old)) => Desk::asks(old.end(), cx),
+                Some(View::Switcher(_)) | None => {}
+            }
         }
-        if let View::Spread(spread) = &mut view {
-            let requests = spread.begin();
-            Desk::asks(requests, cx);
+        match &mut view {
+            View::Spread(spread) => Desk::asks(spread.begin(), cx),
+            View::Overview(overview) => Desk::asks(overview.commit(), cx),
+            View::Switcher(_) => {}
         }
         self.views += 1;
         self.view = Some(view);
@@ -194,6 +272,17 @@ impl Desk {
         Desk::asks(requests, cx);
     }
 
+    fn overview_input(&mut self, input: overview::Input, cx: &mut ModelCx<Desk>) {
+        let Some(View::Overview(overview)) = &mut self.view else { return };
+        let requests = overview.input(input, cx.now());
+        let (screen, named) = (overview.screen(), overview.take_named());
+        Desk::asks(requests, cx);
+        let Some((number, name)) = named else { return };
+        self.names.rename(screen, number, &name);
+        self.name_desktops(cx);
+        self.view_windows(cx);
+    }
+
     /// The windows that `query` finds, as the Super menu's search does.
     fn windows_found(&self, query: &str, now: DateTime) -> HashSet<u64> {
         let results = self.search(query, now, '.');
@@ -224,9 +313,18 @@ impl Desk {
     /// The windows changed.
     pub(super) fn view_windows(&mut self, cx: &mut ModelCx<Desk>) {
         let entries = self.view_entries();
+        let contents = match &self.view {
+            Some(View::Overview(overview)) => self.contents(overview.screen()),
+            _ => None,
+        };
         match &mut self.view {
             Some(View::Switcher(switcher)) => switcher.refresh(entries),
             Some(View::Spread(spread)) => Desk::asks(spread.refresh(&entries), cx),
+            Some(View::Overview(overview)) => {
+                if let Some(contents) = contents {
+                    Desk::asks(overview.refresh(contents), cx);
+                }
+            }
             None => {}
         }
         self.drop_view_when_over();
@@ -241,15 +339,22 @@ impl Desk {
             {
                 switcher.cancel();
             }
-            Some(View::Switcher(_)) | None => {}
+            Some(View::Overview(overview))
+                if !self.screens.iter().any(|screen| screen.id == overview.screen()) =>
+            {
+                self.view = None;
+            }
+            Some(View::Switcher(_) | View::Overview(_)) | None => {}
         }
         self.drop_view_when_over();
     }
 
     /// The window server told of a scene.
     pub(super) fn view_scene(&mut self, screen: ScreenId, told: SceneTold) {
-        if let Some(View::Spread(spread)) = &mut self.view {
-            spread.told(screen, told);
+        match &mut self.view {
+            Some(View::Spread(spread)) => spread.told(screen, told),
+            Some(View::Overview(overview)) if overview.screen() == screen => overview.told(told),
+            _ => {}
         }
         self.drop_view_when_over();
     }

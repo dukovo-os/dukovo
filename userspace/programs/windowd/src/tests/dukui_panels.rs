@@ -15,7 +15,7 @@ use dukui_platform::shell::{
 use dukui_platform::{
     Area, Claim, Edge, Event, Placement, Platform, Role, Size, WindowId, WindowOptions,
 };
-use input::abi::{KEY_A, KEY_F4, KEY_LEFTALT, KEY_LEFTMETA};
+use input::abi::{KEY_A, KEY_ESC, KEY_F4, KEY_LEFTALT, KEY_LEFTMETA, KEY_RIGHT, KEY_X};
 
 use super::desks::active;
 use super::desktopd::titled;
@@ -326,5 +326,100 @@ fn an_app_that_waits_answers_whether_it_runs_and_keeps_its_keys() {
         world.kernel.borrow_mut().pass(2 * HANGS_NS);
         world.turn();
         assert!(!world.desktop.shows_a_panel(), "windowd's own list stays away");
+    }
+}
+
+/// Opens a menu of `size` against `parent` with the pattern of `seed`, for
+/// what the person did last.
+fn menu_of(pump: &mut Pump, parent: WindowId, size: Size, seed: u32) -> WindowId {
+    let placement = Placement {
+        anchor: Area { x: 0, y: 0, width: 40, height: 48 },
+        size,
+        anchor_edge: Edge::TopLeft,
+        gravity: Edge::TopRight,
+        flip: true,
+        slide: true,
+        ..Placement::default()
+    };
+    let role = Role::Popup { parent, placement, grab: true, pointer: true };
+    let menu = pump.platform.open(&WindowOptions { size, role, ..WindowOptions::default() });
+    let menu = menu.unwrap();
+    assert_eq!(sized(pump, menu).0, size);
+    pump.show(menu, size, seed, 1);
+    menu
+}
+
+/// Whether an event is a press of the key of `code`.
+fn key(code: u16) -> impl Fn(&Event) -> bool {
+    move |event| matches!(event, Event::Key(key) if key.pressed && key.code == u32::from(code))
+}
+
+/// Presses Escape and has the app close `closed`, which has the keyboard.
+fn escape(world: &mut World, app: &App, closed: WindowId) {
+    world.tap(KEY_ESC);
+    ask(world, app, move |pump| {
+        pump.until(key(KEY_ESC));
+        pump.platform.close(closed);
+        pump.send();
+    });
+    world.settle();
+}
+
+#[test]
+fn a_press_opens_a_menu_after_others_were_closed_by_keys() {
+    let mut world = World::one_screen();
+    let _program = titled(&mut world, "Letter");
+    let app = desktop(&mut world);
+    let id = screens(&mut world, &app)[0].id;
+    let taskbar = panel(id, "taskbar", TASKBAR);
+    let bar = ask(&mut world, &app, move |pump| show(pump, taskbar, None, 5).0);
+    world.settle();
+    let size = Size { width: 160, height: 200 };
+
+    // A menu of the person's in a panel that a key opened.
+    world.tap(KEY_LEFTMETA);
+    let start = ask(&mut world, &app, move |pump| {
+        pressed(pump, ShellKeyKind::Menu);
+        let edges = edge::BOTTOM | edge::LEFT;
+        let place = PanelPlace { size: (400, 300), edges, margin: [0, 0, 50, 2], reserve: 0 };
+        show(pump, panel(id, "menu", place), Some(Claim::Person), 9).0
+    });
+    world.settle();
+    world.click(200, 500);
+    let menu = ask(&mut world, &app, move |pump| {
+        pump.until(|event| pressed_on(event, start));
+        menu_of(pump, start, size, 20)
+    });
+    world.settle();
+    escape(&mut world, &app, menu);
+    escape(&mut world, &app, start);
+
+    // The taskbar's own, which a key opens too, with one of its lines'.
+    world.chord(KEY_LEFTMETA, KEY_X);
+    let menu = ask(&mut world, &app, move |pump| {
+        pressed(pump, ShellKeyKind::OrbMenu);
+        pump.platform.activate(bar, Claim::Person).unwrap();
+        menu_of(pump, bar, size, 21)
+    });
+    world.settle();
+    world.tap(KEY_RIGHT);
+    let inner = ask(&mut world, &app, move |pump| {
+        pump.until(key(KEY_RIGHT));
+        menu_of(pump, menu, size, 22)
+    });
+    world.settle();
+    escape(&mut world, &app, inner);
+    escape(&mut world, &app, menu);
+    world.tap(KEY_ESC);
+
+    for (x, seed) in [(30, 23), (700, 24), (300, 25)] {
+        world.click(x, 740);
+        let menu = ask(&mut world, &app, move |pump| {
+            pump.until(|event| pressed_on(event, bar));
+            menu_of(pump, bar, size, seed)
+        });
+        world.settle();
+        assert_eq!(world.colour(1, 521), pattern::colour(seed, 1, 1), "at {x}");
+        escape(&mut world, &app, menu);
     }
 }

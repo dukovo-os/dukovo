@@ -92,6 +92,22 @@ fn on_board(entries: &[Entry], screen: ScreenId, only: Option<&taskbar::Key>) ->
         .collect()
 }
 
+/// Where each of `entries` goes within `room`, in lengths, at the person's
+/// text size `text` as a factor.
+pub(crate) fn arranged_places(room: Rect, entries: &[Entry], text: f64) -> Vec<Rect> {
+    let shapes: Vec<Shape> = entries
+        .iter()
+        .map(|entry| Shape {
+            id: entry.id,
+            place: Rect::new(
+                Point::new(entry.place.left() / text, entry.place.top() / text),
+                Size::new(entry.place.width() / text, entry.place.height() / text),
+            ),
+        })
+        .collect();
+    places(room, &shapes)
+}
+
 /// What of `entry` moves a place or a label.
 fn shown(entry: &Entry) -> (u64, &str, &str, Rect) {
     (entry.id, &entry.title, &entry.app, entry.place)
@@ -110,17 +126,7 @@ impl Board {
     }
 
     fn set_entries(&mut self, entries: Vec<Entry>, text: f64, bar: f64) {
-        let shapes: Vec<Shape> = entries
-            .iter()
-            .map(|entry| Shape {
-                id: entry.id,
-                place: Rect::new(
-                    Point::new(entry.place.left() / text, entry.place.top() / text),
-                    Size::new(entry.place.width() / text, entry.place.height() / text),
-                ),
-            })
-            .collect();
-        self.places = places(self.room(text, bar), &shapes);
+        self.places = arranged_places(self.room(text, bar), &entries, text);
         self.entries = entries;
     }
 

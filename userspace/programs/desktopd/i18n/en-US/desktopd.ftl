@@ -19,6 +19,16 @@ app-windows = { $count ->
 }
 app-starting = { $app }, starting
 app-attention = { $app }, wants your attention
+app-progress = { $app }, { $percent } percent done
+app-paused = { $app }, paused at { $percent } percent
+app-failed = { $app }, failed at { $percent } percent
+app-busy = { $app }, busy
+app-badge = { $app }, { $count } waiting
+badge-more = { $most }+
+window-group = { $count ->
+    [one] Group of { $count } window
+   *[other] Group of { $count } windows
+}
 # Its tip, with the keys that press it.
 app-tip = { $app }, Super+{ $number }
 # A program that gave itself no name.
@@ -46,9 +56,9 @@ search-stays = Searching only this computer. Nothing leaves it.
 all-apps = All apps
 back = Back
 pinned = Pinned
-pinned-empty = Drag an app here to keep it
+pinned-empty = Drag an app here to keep it.
 recent = Recent
-recent-empty = Apps you open show here
+recent-empty = Apps you open show here.
 new = New
 # What the screen reader calls an app that came since the menu last was open,
 # and one in "Recent" with how long ago that was.
@@ -119,6 +129,7 @@ show-all = Show all apps
 show-window = Show
 close-windows = { $count ->
     [one] Close window
+    [2] Close both windows
    *[other] Close all { $count } windows
 }
 logs = Logs
@@ -188,6 +199,34 @@ spread-found = { $count ->
    *[other] { $count } windows
 }
 no-windows = No windows are open
+
+## The overview of the desktops
+
+desktops-list = Desktops
+desktop-number = Desktop { $number }
+new-desktop = New desktop
+close-desktop = Close desktop
+# What the screen reader calls a desktop.
+desktop-item = { $name }, { $count ->
+    [one] 1 window
+   *[other] { $count } windows
+}
+desktop-present = { $desktop }, present
+desktop-name-field = Name of the desktop
+go-to-it = Go to it
+name-it = Name it...
+move-left = Move it left
+move-right = Move it right
+close-it = Close it
+# The taskbar's desktops button and its menu.
+desktops-tip = { $name }, Super+Tab
+desktops-of = { $shown } of { $count }
+name-this-one = Name this one...
+close-this-one = Close this one
+every-desktop = See every desktop
+every-window = See every window
+arrange-windows = Arrange the windows
+put-them-back = Put them back
 
 ## Why something was not done
 

@@ -5,14 +5,15 @@
 //! taskbar, as lists of lines that one component draws, each line with what
 //! it asks to be done.
 //!
-//! A line that cannot be done is left out, never dimmed: what a fixed key,
-//! an app that is not there or the person's [`Rules`] do not allow has no
-//! line. Rows that open a page of Settings are left out, since there is no
+//! A line that cannot be done is left out: what a fixed key, an app that is
+//! not there or the person's [`Rules`] do not allow has no line. One that
+//! only waits for a window to be there is dimmed instead. Rows that open a page of Settings are left out, since there is no
 //! such window.
 
 use dukui::{Text, t};
 use settings_file::desktop::Desktop;
 use window_protocols::shell::How;
+use window_protocols::shell::ScreenId;
 
 use crate::apps::{App, Apps};
 use crate::preferences::{Part, Pins};
@@ -26,6 +27,9 @@ const SHIELD: &str = "shield";
 /// The most tasks of an app that a menu has.
 const TASKS_MOST: usize = 8;
 
+/// The ID of a system program's task that it runs as the administrator.
+const ADMINISTRATOR: &str = "administrator";
+
 /// What the person's account may do.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Rules {
@@ -34,6 +38,32 @@ pub struct Rules {
     pub administrator: bool,
     /// Whether they may remove apps, which a guest may not.
     pub uninstall: bool,
+}
+
+/// What is done with the desktops of a screen, each named by its place in
+/// the row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RowAct {
+    /// Go to one, from its own menu.
+    Go(u32),
+    /// Go to one, from the list of them by name.
+    Show(u32),
+    /// Type its name, from its own menu.
+    Name(u32),
+    /// Type the name of the one that shows, from the list, where F2 does not
+    /// reach it.
+    NameShown(u32),
+    /// Put one at another place of the row.
+    Move(u32, u32),
+    /// Close one, from its own menu.
+    Close(u32),
+    /// Close the one that shows, from the list, where Delete does not reach
+    /// it.
+    CloseShown(u32),
+    /// Have one more.
+    New,
+    /// Open the overview.
+    EveryDesktop,
 }
 
 /// What a line asks to be done.
@@ -72,30 +102,53 @@ pub enum Action {
     Search,
     /// Show the desktop.
     Desktop,
+    /// Show every window side by side.
+    EveryWindow,
+    /// Lay the windows of a screen side by side, or put them back.
+    Arrange(ScreenId, bool),
+    /// Something of the desktops of a screen.
+    Row(ScreenId, RowAct),
     /// Ask the session.
     Session(Ask),
 }
 
+/// The icon of a line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Icon {
+    /// One of the system's set, by its name.
+    Set(&'static str),
+    /// The own icon of the app with this launcher.
+    App(String),
+}
+
 impl Action {
-    /// The icon of a line that asks it, by its name in the system's set.
-    fn icon(&self) -> Option<&'static str> {
-        Some(match self {
+    /// The icon of a line that asks it.
+    fn icon(&self) -> Option<Icon> {
+        Some(Icon::Set(match self {
             Action::Start { task: None, .. } => "folder-open",
             Action::Pin(..) | Action::Unpin(..) => "pin",
             Action::Details(_) => "dialog-information",
-            Action::Uninstall(_) | Action::Close(_) => "edit-delete",
+            Action::Uninstall(_) => "edit-delete",
             Action::Forget(_) => "list-remove",
             Action::AllApps => "view-grid",
             Action::Search => "edit-find",
             Action::Desktop => "user-desktop",
+            Action::EveryWindow => "view-grid",
+            Action::Row(_, RowAct::Go(_)) => "folder-open",
+            Action::Row(_, RowAct::Name(_) | RowAct::NameShown(_)) => "edit-rename",
+            Action::Row(_, RowAct::Close(_) | RowAct::CloseShown(_)) => "list-remove",
             Action::Session(Ask::Lock) => "lock",
             Action::Session(Ask::SwitchUser) => "system-users",
-            Action::Start { .. }
-            | Action::Raise(_)
+            // A task has its app's icon.
+            Action::Start { app, task: Some(_), .. } => return Some(Icon::App(app.clone())),
+            Action::Raise(_)
+            | Action::Close(_)
             | Action::ClearRecent
             | Action::Show(..)
+            | Action::Arrange(..)
+            | Action::Row(..)
             | Action::Session(_) => return None,
-        })
+        }))
     }
 
     /// The keys that ask it from anywhere, which the window server takes.
@@ -104,6 +157,10 @@ impl Action {
         match self {
             Action::Search => &["Super+S"],
             Action::Desktop => &["Super+D"],
+            Action::EveryWindow => &["Super+W"],
+            Action::Row(_, RowAct::Go(_)) => &["Enter"],
+            Action::Row(_, RowAct::Name(_)) => &["F2"],
+            Action::Row(_, RowAct::Close(_)) => &["Delete"],
             Action::Session(Ask::Lock) => &["Super+L"],
             _ => &[],
         }
@@ -117,11 +174,12 @@ pub struct Line {
     pub id: String,
     /// Its words.
     pub words: Text,
+    /// Whether it shows but cannot be chosen.
+    pub dimmed: bool,
     /// Whether it is ticked, for a line that can be.
     pub ticked: Option<bool>,
-    /// Its icon, by its name in the system's set: the shield where an
-    /// administrator is asked.
-    pub icon: Option<&'static str>,
+    /// Its icon: the shield where an administrator is asked.
+    pub icon: Option<Icon>,
     /// What it asks; none for one that opens a submenu.
     pub action: Option<Action>,
     /// The lines below it.
@@ -141,6 +199,7 @@ fn line(id: &str, words: Text, action: Action) -> Line {
     Line {
         id: id.to_owned(),
         words,
+        dimmed: false,
         ticked: None,
         icon: action.icon(),
         action: Some(action),
@@ -168,20 +227,28 @@ fn administrator_line(app: &App, rules: Rules) -> Option<Line> {
     // Only a program of the system's runs as the administrator.
     let action = start(app, How::Administrator);
     let mut run = line("run-as-administrator", t!("run-as-administrator"), action);
-    run.icon = Some(SHIELD);
+    run.icon = Some(Icon::Set(SHIELD));
     (rules.administrator && app.systems).then_some(run)
 }
 
-fn tasks(app: &App) -> Vec<Line> {
+/// The tasks of `app`'s launcher. A system program's task "administrator"
+/// starts it as the administrator, and shows only to one who may.
+fn tasks(app: &App, rules: Rules) -> Vec<Line> {
     let tasks = app.launcher.tasks.iter().take(TASKS_MOST);
     tasks
-        .map(|task| {
-            let action = Action::Start {
-                app: app.launcher.id.clone(),
-                task: Some(task.id.clone()),
-                how: How::Person,
-            };
-            line(&format!("task:{}", task.id), Text::data(&task.name), action)
+        .filter_map(|task| {
+            let asks = app.systems && task.id == ADMINISTRATOR;
+            if asks && !rules.administrator {
+                return None;
+            }
+            let how = if asks { How::Administrator } else { How::Person };
+            let action =
+                Action::Start { app: app.launcher.id.clone(), task: Some(task.id.clone()), how };
+            let mut line = line(&format!("task:{}", task.id), Text::data(&task.name), action);
+            if asks {
+                line.icon = Some(Icon::Set(SHIELD));
+            }
+            Some(line)
         })
         .collect()
 }
@@ -217,7 +284,7 @@ fn uninstall_line(app: &App, rules: Rules) -> Option<Line> {
     let mut remove =
         line("uninstall", t!("uninstall-line"), Action::Uninstall(app.launcher.id.clone()));
     if app.launcher.everyones {
-        remove.icon = Some(SHIELD);
+        remove.icon = Some(Icon::Set(SHIELD));
     }
     may.then_some(remove)
 }
@@ -231,7 +298,7 @@ pub fn app(id: &str, apps: &Apps, desktop: &Desktop, rules: Rules) -> Vec<Entry>
     let pins = [Pins::SuperMenu, Pins::Taskbar].map(|pins| pin_line(id, pins, desktop));
     joined([
         open.into_iter().flatten().collect(),
-        tasks(app),
+        tasks(app, rules),
         pins.into_iter().flatten().collect(),
         [Some(details(app)), uninstall_line(app, rules)].into_iter().flatten().collect(),
     ])
@@ -310,7 +377,7 @@ pub fn power() -> Vec<Entry> {
 pub fn orb(apps: &Apps, rules: Rules) -> Vec<Entry> {
     let opens = |id: &str, words: Text, icon| {
         let app = apps.get(id)?;
-        Some(Line { icon: Some(icon), ..line(id, words, start(app, How::Person)) })
+        Some(Line { icon: Some(Icon::Set(icon)), ..line(id, words, start(app, How::Person)) })
     };
     let system = [
         opens("logs", t!("logs"), "text-x-log"),
@@ -326,20 +393,21 @@ pub fn orb(apps: &Apps, rules: Rules) -> Vec<Entry> {
     let leave = Line {
         id: "leave".into(),
         words: t!("leave"),
+        dimmed: false,
         ticked: None,
         icon: None,
         action: None,
         submenu: power(),
     };
     joined([
-        [Some(line("apps", t!("all-apps"), Action::AllApps))]
+        vec![line("apps", t!("all-apps"), Action::AllApps)],
+        system.into_iter().flatten().collect(),
+        [opens("terminal", t!("terminal"), "utilities-terminal"), elevated]
             .into_iter()
-            .chain(system)
             .flatten()
             .collect(),
-        [opens("terminal", t!("terminal"), "terminal"), elevated].into_iter().flatten().collect(),
-        vec![line("search", t!("search"), Action::Search), leave],
-        vec![line("desktop", t!("desktop"), Action::Desktop)],
+        vec![line("search", t!("search"), Action::Search)],
+        vec![leave, line("desktop", t!("desktop"), Action::Desktop)],
     ])
 }
 
@@ -355,10 +423,15 @@ pub fn button(button: &Button, apps: &Apps, desktop: &Desktop, rules: Rules) -> 
     };
     let id = &app.launcher.id;
     let own = if button.key.elevated { How::Administrator } else { How::Person };
-    let more = line("open", Text::data(&app.launcher.name), start(app, own));
-    let run = administrator_line(app, rules).filter(|_| !button.key.elevated);
+    let more = Line {
+        icon: Some(Icon::App(id.clone())),
+        ..line("open", Text::data(&app.launcher.name), start(app, own))
+    };
+    let asks = app.systems && app.launcher.tasks.iter().any(|task| task.id == ADMINISTRATOR);
+    // The app's own task says the same, where it has one.
+    let run = administrator_line(app, rules).filter(|_| !button.key.elevated && !asks);
     joined([
-        tasks(app),
+        tasks(app, rules),
         [Some(more), run, pin_line(id, Pins::Taskbar, desktop), Some(details(app))]
             .into_iter()
             .flatten()
@@ -367,10 +440,70 @@ pub fn button(button: &Button, apps: &Apps, desktop: &Desktop, rules: Rules) -> 
     ])
 }
 
+/// What the taskbar's menu goes by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Desk {
+    /// The screen of the taskbar.
+    pub screen: ScreenId,
+    /// Whether the window server can put the windows of the screen back.
+    pub arranged: bool,
+    /// Whether a window of the screen's desktop shows.
+    pub windows: bool,
+}
+
 /// The menu of an empty part of the taskbar.
 #[must_use]
-pub fn taskbar() -> Vec<Entry> {
-    joined([vec![line("desktop", t!("show-desktop"), Action::Desktop)]])
+pub fn taskbar(desk: Desk) -> Vec<Entry> {
+    let (screen, arranged) = (desk.screen, desk.arranged);
+    let words = if arranged { t!("put-them-back") } else { t!("arrange-windows") };
+    let mut arrange = line("arrange", words, Action::Arrange(screen, !arranged));
+    arrange.dimmed = !desk.windows;
+    joined([
+        vec![line("every-window", t!("every-window"), Action::EveryWindow), arrange],
+        vec![line("desktop", t!("show-desktop"), Action::Desktop)],
+    ])
+}
+
+/// The menu of a desktop in the overview, at `place` of `count` on `screen`.
+#[must_use]
+pub fn desktop(screen: ScreenId, place: u32, count: u32) -> Vec<Entry> {
+    let row = |act| Action::Row(screen, act);
+    let left =
+        (place > 0).then(|| line("left", t!("move-left"), row(RowAct::Move(place, place - 1))));
+    let after = place + 1;
+    let right =
+        (after < count).then(|| line("right", t!("move-right"), row(RowAct::Move(place, after))));
+    let close = (count > 1).then(|| line("close", t!("close-it"), row(RowAct::Close(place))));
+    joined([
+        vec![
+            line("go", t!("go-to-it"), row(RowAct::Go(place))),
+            line("name", t!("name-it"), row(RowAct::Name(place))),
+        ],
+        [left, right].into_iter().flatten().collect(),
+        close.into_iter().collect(),
+    ])
+}
+
+/// The menu of the taskbar's desktops button: the desktops of `screen` by
+/// their `names`, with the one at `shown` ticked, and what is done with
+/// them, up to `most` desktops.
+#[must_use]
+pub fn desktops(screen: ScreenId, names: Vec<Text>, shown: u32, most: usize) -> Vec<Entry> {
+    let row = |act| Action::Row(screen, act);
+    let count = names.len();
+    let listed = (0u32..).zip(names).map(|(place, name)| {
+        let id = format!("desktop:{place}");
+        Line { ticked: Some(place == shown), ..line(&id, name, row(RowAct::Show(place))) }
+    });
+    let new = (count < most).then(|| line("new", t!("new-desktop"), row(RowAct::New)));
+    let close =
+        (count > 1).then(|| line("close", t!("close-this-one"), row(RowAct::CloseShown(shown))));
+    let name = line("name", t!("name-this-one"), row(RowAct::NameShown(shown)));
+    joined([
+        listed.collect(),
+        [new, Some(name), close].into_iter().flatten().collect(),
+        vec![line("every-desktop", t!("every-desktop"), row(RowAct::EveryDesktop))],
+    ])
 }
 
 #[cfg(test)]

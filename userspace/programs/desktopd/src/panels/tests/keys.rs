@@ -46,6 +46,24 @@ fn the_super_buttons_menu_key_puts_the_keyboard_in_its_menu() {
 }
 
 #[test]
+fn a_right_press_opens_a_menu_after_the_super_buttons_was_closed_by_keys() {
+    let mut stage = Stage::new(&["terminal"]);
+    stage.key(ShellKeyKind::OrbMenu, 0);
+    stage.app.press("Up Up Right");
+    assert!(has_focus(&mut stage, Role::MenuItem, "Lock"));
+    stage.app.press("Escape Escape Escape");
+    for (role, name, item) in [
+        (Role::PopupButton, "Super menu", "All apps"),
+        (Role::Button, "Terminal", "App details"),
+        (Role::PopupButton, "Super menu", "All apps"),
+    ] {
+        stage.app.right_click(role, name);
+        stage.app.expect(Role::MenuItem, item);
+        stage.app.press("Escape Escape");
+    }
+}
+
+#[test]
 fn the_taskbar_key_goes_to_the_first_button() {
     let mut stage = Stage::new(&["terminal", "web"]);
     stage.key(ShellKeyKind::Taskbar, 0);
@@ -76,7 +94,9 @@ fn an_apps_number_presses_its_button() {
     stage.key(ShellKeyKind::App, 3);
     assert!(matches!(stage.asked()[..], [ShellRequest::Minimize(2)]));
     stage.key(ShellKeyKind::App, 4);
-    assert!(matches!(stage.asked()[..], [ShellRequest::Activate(4)]));
+    assert!(stage.asked().is_empty(), "several windows show their previews");
+    stage.app.window(1);
+    stage.app.expect(Role::List, "Windows");
     stage.key(ShellKeyKind::NewWindow, 2);
     assert_eq!(stage.launched(), [launch("web")]);
 }

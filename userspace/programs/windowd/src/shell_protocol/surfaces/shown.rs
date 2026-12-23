@@ -25,13 +25,14 @@ use smithay::desktop::{PopupManager, WindowSurfaceType};
 use smithay::output::Output;
 use smithay::reexports::wayland_server::backend::protocol::Argument;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
-use smithay::utils::{Logical, Physical, Point, Rectangle};
+use smithay::utils::{Logical, Physical, Point, Rectangle, Size};
 use smithay::wayland::compositor::{SurfaceAttributes, SurfaceData};
 use smithay::wayland::presentation::PresentationFeedbackCachedState;
 use window_protocols::shell::{Layer, surface};
 
 use super::super::send;
 use super::{Panel, Surfaces};
+use crate::copies::Copies;
 use crate::scene::{Onto, Piece};
 use crate::shell::Shell;
 use crate::windows::{self, Under, Windows};
@@ -62,8 +63,12 @@ impl Panel {
     /// Where the corner of its surface is on the desktop, as desktopd
     /// last drew it.
     pub fn at(&self) -> Point<i32, Logical> {
-        let drawn = with_renderer_surface_state(&self.surface, |state| state.surface_size());
-        self.now.corner(self.place, drawn.flatten().unwrap_or(self.place.size))
+        self.now.corner(self.place, self.drawn_size().unwrap_or(self.place.size))
+    }
+
+    /// How large desktopd last drew it, if it did.
+    pub(super) fn drawn_size(&self) -> Option<Size<i32, Logical>> {
+        with_renderer_surface_state(&self.surface, |state| state.surface_size()).flatten()
     }
 
     /// Whether it is drawn on `screen`.
@@ -72,7 +77,7 @@ impl Panel {
     }
 
     /// Whether it is on `screen`, and somebody can see it.
-    fn seen_on(&self, screen: &Output) -> bool {
+    pub(super) fn seen_on(&self, screen: &Output) -> bool {
         self.shows_on(screen) && !self.unseen
     }
 
@@ -99,8 +104,8 @@ impl Panel {
     }
 
     /// Adds to `pieces` what it is drawn from on the screen `onto`, from
-    /// the front to the back: its popups, its surfaces, and what shows
-    /// blurred behind them.
+    /// the front to the back: its popups, its small pictures, which are of
+    /// `copies`, its surfaces, and what shows blurred behind them.
     ///
     /// # Errors
     ///
@@ -108,6 +113,7 @@ impl Panel {
     pub(super) fn pieces(
         &self,
         renderer: &mut PixmanRenderer,
+        copies: &Copies,
         onto: Onto,
         pieces: &mut Vec<Piece>,
     ) -> Result<(), PixmanError> {
@@ -124,6 +130,7 @@ impl Panel {
                 Kind::Unspecified,
             ));
         }
+        self.picture_pieces(copies, (corner, onto), pieces);
         self.own_pieces(renderer, onto, pieces);
         self.glass.pieces(renderer, corner, onto.zoom(), pieces)
     }
@@ -180,7 +187,8 @@ impl Surfaces {
         (screen, onto): (&Output, Onto),
         pieces: &mut Vec<Piece>,
     ) -> Result<(), PixmanError> {
-        self.shown(layer, screen).try_for_each(|panel| panel.pieces(renderer, onto, pieces))
+        let mut shown = self.shown(layer, screen);
+        shown.try_for_each(|panel| panel.pieces(renderer, &self.copies, onto, pieces))
     }
 
     /// Whether desktopd waits for a frame of a panel that is seen on
@@ -213,11 +221,11 @@ impl Surfaces {
 
 impl Shell {
     /// What is under the place `at` of the desktop: the panels of the
-    /// screen there and the windows, as they lie over one another.
+    /// screen there and the windows, as they lie over one another. While a
+    /// view of the desktop's has the screen, that is its panels alone.
     pub fn under(&self, at: Point<f64, Logical>) -> Under {
         let panels = &self.desktopd.surfaces;
-        let screen = self.windows.space.output_under(at).next();
-        let Some(screen) = screen.filter(|_| !panels.panels.is_empty()) else {
+        let Some(screen) = self.windows.space.output_under(at).next() else {
             return self.windows.under(at);
         };
         let over = self.windows.over_panels(&screen.name());
@@ -225,11 +233,15 @@ impl Shell {
             Under::Nothing => None,
             under => Some(under),
         };
-        panels
+        let in_front = panels
             .under(Layer::Top, screen, at)
             .or_else(|| window(self.windows.under_among(self.windows.stacked().take(over), at)))
-            .or_else(|| panels.under(Layer::Panel, screen, at))
-            .or_else(|| window(self.windows.under_among(self.windows.stacked().skip(over), at)))
+            .or_else(|| panels.under(Layer::Panel, screen, at));
+        if in_front.is_some() || self.windows.views.scenes.lives(&screen.name()) {
+            return in_front.unwrap_or(Under::Nothing);
+        }
+        window(self.windows.under_among(self.windows.stacked().skip(over), at))
+            .or_else(|| self.windows.edge_under(at).then_some(Under::Edge))
             .or_else(|| panels.under(Layer::Background, screen, at))
             .unwrap_or(Under::Nothing)
     }

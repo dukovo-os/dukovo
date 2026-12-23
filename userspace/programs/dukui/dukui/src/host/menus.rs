@@ -231,7 +231,7 @@ impl WindowHost {
                     out.push(Spec::Command {
                         act: act.clone(),
                         label: label.clone(),
-                        check: *check,
+                        check: check.clone(),
                         state: Some(state),
                     });
                 }

@@ -6,11 +6,13 @@
 //! together. The panels have the same in `panels/any.rs`.
 
 use input::abi::{KEY_D, KEY_LEFT, KEY_LEFTMETA, KEY_RIGHT};
-use window_protocols::shell::state;
+use window_protocols::client::{SceneTarget, ShellScene};
+use window_protocols::shell::{SceneKind, state};
 
 use super::World;
-use super::desks::chord;
+use super::desks::{SUPER_CTRL, chord};
 use super::desktopd::{Desktopd, titled};
+use super::moving::{Shot, is_at_rest, pass, press};
 
 /// Numbers in an order that looks like chance and is the same each time.
 pub(super) struct Any(u64);
@@ -89,5 +91,80 @@ fn whatever_desktopd_asks_of_the_windows_what_it_is_told_holds_together() {
             }
             assert!(!desktopd.is_ended(&mut world), "{at}");
         }
+    }
+}
+
+/// Where the corner of a box may be that desktopd says, and how long its
+/// sides.
+const PLACES: [i32; 6] = [0, 40, 700, -300, i32::MIN, i32::MAX];
+const LENGTHS: [u32; 6] = [0, 1, 160, 400, 3000, u32::MAX];
+
+/// Asks something of the view `scene` for the window `window`.
+fn asks_of_view(any: &mut Any, desktopd: &Desktopd, scene: &ShellScene, window: u64) {
+    let (windows, strength) = (&desktopd.windows, any.of(&[0, 1, 500, 1000, u32::MAX]));
+    let for_ms = any.of(&[0, 1, 100, 200, u32::MAX]);
+    let place = (any.of(&PLACES), any.of(&PLACES), any.of(&LENGTHS), any.of(&LENGTHS));
+    // The window may be gone by the time that it is named.
+    let _ = match any.number() % 8 {
+        0..=2 => scene.set_target(SceneTarget { window, place, strength }, windows),
+        3 => scene.unset_target(window, windows),
+        4 => scene.set_front(window, windows),
+        5 => scene.set_ground(strength),
+        6 => scene.commit(for_ms),
+        _ => scene.leave(for_ms),
+    };
+}
+
+#[test]
+fn whatever_desktopd_does_with_the_windows_they_are_themselves_once_it_is_gone() {
+    for seed in 0..4 {
+        let mut any = Any::new(seed);
+        let mut world = World::new(&[Some((1024, 768)), Some((800, 600))], false);
+        let mut programs = vec![titled(&mut world, "One"), titled(&mut world, "Two")];
+        let desktopd = Desktopd::on(&mut world);
+        world.motion(seed % 2 == 0);
+        let outputs = world.ask(&desktopd.program, |client| client.outputs());
+        let mut scenes = [None, None];
+        for step in 0..80 {
+            let ids: Vec<u64> =
+                desktopd.windows.list().windows.iter().map(|window| window.id).collect();
+            let id = if ids.is_empty() { u64::MAX } else { any.of(&ids) };
+            let (on, at) = (any.of(&[true, false]), any.of(&[0, 1]));
+            // A window that is gone is not peeked at.
+            match any.number() % 16 {
+                0 | 1 if scenes[at].is_some() => scenes[at] = None,
+                0 | 1 => {
+                    let made = desktopd.shell.scene(&outputs[at], SceneKind::Spread);
+                    scenes[at] = Some(made.unwrap());
+                }
+                2 => drop(desktopd.windows.peek(id, on)),
+                3 => desktopd.windows.look_through(&outputs[at], on).unwrap(),
+                4 => press(&mut world, &[KEY_LEFTMETA], KEY_D),
+                5 => press(&mut world, &SUPER_CTRL, any.of(&[KEY_D, KEY_LEFT, KEY_RIGHT])),
+                6 => world.click(any.of(&[4, 500, 1800]), any.of(&[4, 300, 760])),
+                7 if programs.len() < 5 => programs.push(titled(&mut world, "More")),
+                8 if programs.len() > 1 => {
+                    let at = any.number() as usize % programs.len();
+                    programs.swap_remove(at).ends(&mut world);
+                }
+                _ => {
+                    if let Some(scene) = &scenes[at] {
+                        asks_of_view(&mut any, &desktopd, scene, id);
+                    }
+                }
+            }
+            assert!(!desktopd.is_ended(&mut world), "seed {seed}, step {step}");
+            pass(&mut world, any.of(&[0, 0, 30, 90, 300]));
+        }
+        drop((scenes, desktopd));
+        is_at_rest(&mut world);
+        assert!(world.desktop.shell().windows.at_rest(), "seed {seed}");
+        // A frame that is drawn from nothing shows the same.
+        let shots = [0, 1].map(|screen| Shot::of(&mut world, screen));
+        world.kernel.borrow_mut().lend(false);
+        world.settle();
+        world.kernel.borrow_mut().lend(true);
+        is_at_rest(&mut world);
+        assert_eq!(shots, [0, 1].map(|screen| Shot::of(&mut world, screen)), "seed {seed}");
     }
 }

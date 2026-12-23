@@ -12,8 +12,10 @@ mod keyboard;
 mod layers;
 mod pictures;
 mod popups;
+mod scenes;
 mod seen;
 mod spoken;
+mod thumbnails;
 mod work_area;
 
 use std::os::unix::net::UnixStream;

@@ -2,8 +2,8 @@ SPDX-FileCopyrightText: Victor Berger, Drakulix (Victoria Brekenfeld) and the Sm
 SPDX-FileCopyrightText: 2026 The Dukovo contributors
 SPDX-License-Identifier: MIT
 
-Smithay on Radix (ADR 0712), and pools that only the client writes
-(ADR 1079).
+Smithay on Radix (ADR 0712), pools that only the client writes (ADR
+1079), and pictures that fade.
 
 On Radix: the file a keyboard's layout is given to a program in is one
 of the kernel's files of memory (/devices/shm), opened again for reading
@@ -19,6 +19,17 @@ mapping while the compositor reads, and the compositor never writes into
 a client's memory. `with_buffer_contents_mut` refuses with `NotWritable`
 without calling its closure, and the pool's own mutable access is gone,
 so a write through the read-only mapping cannot happen.
+
+The first motion after a menu closed goes to the place it names. The
+menu's grab, which ended with it, gave the pointer's focus back at the
+place before that motion and dropped the motion, so a press that followed
+one move, as from a touch screen or a virtual machine's pointer, was told
+to the program where the pointer had been.
+
+The pixman renderer draws a texture that has no alpha of its own over
+what lies beneath when it is asked for less than the whole of it. It
+replaced that with the texture made darker, so that a window or a
+picture behind the windows faded through black.
 
 diff -ruN a/src/backend/allocator/dmabuf.rs b/src/backend/allocator/dmabuf.rs
 --- a/src/backend/allocator/dmabuf.rs
@@ -58,6 +69,36 @@ diff -ruN a/src/backend/allocator/dmabuf.rs b/src/backend/allocator/dmabuf.rs
  const DMA_BUF_SYNC: rustix::ioctl::Opcode = rustix::ioctl::opcode::write::<dma_buf_sync>(b'b', 0);
  
  /// A mapping into a [`Dmabuf`]
+diff -ruN a/src/backend/renderer/pixman/mod.rs b/src/backend/renderer/pixman/mod.rs
+--- a/src/backend/renderer/pixman/mod.rs
++++ b/src/backend/renderer/pixman/mod.rs
+@@ -596,7 +596,9 @@
+                 .map(has_alpha)
+                 .unwrap_or(true);
+ 
+-            let op = if has_alpha {
++            // Through a mask, `Src` takes away what lies beneath, where a
++            // texture that is drawn with an alpha is to let it show.
++            let op = if has_alpha || alpha != 1f32 {
+                 Operation::Over
+             } else {
+                 Operation::Src
+diff -ruN a/src/desktop/wayland/popup/grab.rs b/src/desktop/wayland/popup/grab.rs
+--- a/src/desktop/wayland/popup/grab.rs
++++ b/src/desktop/wayland/popup/grab.rs
+@@ -545,7 +545,11 @@
+         event: &MotionEvent,
+     ) {
+         if self.popup_grab.has_ended() {
+-            handle.unset_grab(self, data, event.serial, event.time, true);
++            // This motion gives the focus back. The grab would do so at the
++            // pointer's place before it, and the place it moves to would
++            // be lost.
++            handle.unset_grab(self, data, event.serial, event.time, false);
++            handle.motion(data, focus, event);
+             return;
+         }
+ 
 diff -ruN a/src/utils/sealed_file.rs b/src/utils/sealed_file.rs
 --- a/src/utils/sealed_file.rs
 +++ b/src/utils/sealed_file.rs

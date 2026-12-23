@@ -40,7 +40,8 @@ use smithay::utils::{Logical, Point, Rectangle};
 use smithay::wayland::seat::WaylandFocus;
 use sysapi::time::monotonic_ns;
 use window_protocols::shell::{
-    Belongs as Kind, DESTROY, NAME_MOST, TITLE_MOST, WINDOW, manager, state, window, windows,
+    Belongs as Kind, DESTROY, NAME_MOST, Progress, TITLE_MOST, WINDOW, manager, state, window,
+    windows,
 };
 use window_protocols::title_bar;
 
@@ -50,6 +51,7 @@ use super::{Fault, cleaned, screen_of, send, text_of};
 use crate::manager::{Asked, close};
 use crate::shell::Shell;
 use crate::starts::MINUTE_NS;
+use crate::taskbar_protocol::{self, OnButton};
 use crate::titlebar::TitleBar;
 use crate::windows::Framed;
 use crate::windows::desks::{Desk, Row};
@@ -81,6 +83,9 @@ struct Shown {
     state: Option<u32>,
     place: Option<Place>,
     used: Option<u32>,
+    /// What its button shows, once it was told of anything.
+    progress: Option<(Progress, u32)>,
+    badge: Option<u32>,
 }
 
 /// The desktops of a screen as desktopd was told them: its object of the
@@ -100,6 +105,9 @@ struct Now<'a> {
     framed: &'a Framed,
     state: u32,
     used: u64,
+    /// What its button shows.
+    on_button: OnButton,
+    badge: u32,
 }
 
 /// What desktopd is told of the windows.
@@ -142,7 +150,7 @@ impl Told {
     }
 
     /// The window whose object is `object`.
-    fn window(&self, object: &ObjectId) -> Option<Window> {
+    pub(super) fn window(&self, object: &ObjectId) -> Option<Window> {
         let its = |shown: &&Shown| shown.object.as_ref() == Some(object);
         self.windows.iter().find(its).map(|shown| shown.window.clone())
     }
@@ -186,6 +194,7 @@ fn state_of(shell: &Shell, framed: &Framed) -> u32 {
         (hints.edited, state::EDITED),
         (framed.everywhere(), state::EVERYWHERE),
         (framed.fixed(), state::FIXED),
+        (taskbar_protocol::of(&framed.window).attention, state::ATTENTION),
     ];
     bits.into_iter().filter(|(on, _)| *on).fold(fills, |bits, (_, bit)| bits | bit)
 }
@@ -206,6 +215,8 @@ fn listed(shell: &Shell) -> Vec<Now<'_>> {
         framed,
         state: state_of(shell, framed) | bit(framed),
         used: framed.last_used(),
+        on_button: taskbar_protocol::of(&framed.window),
+        badge: shell.badges.of(&framed.window),
     };
     let mut listed: Vec<Now<'_>> =
         opened.iter().filter(|framed| is_listed(framed)).map(now).collect();
@@ -217,6 +228,9 @@ fn listed(shell: &Shell) -> Vec<Now<'_>> {
         if let Some(now) = listed.iter_mut().find(|now| now.framed.window == *of) {
             now.used = now.used.max(dialog.last_used());
             now.state |= bit(dialog);
+            if taskbar_protocol::of(&dialog.window).attention {
+                now.state |= state::ATTENTION;
+            }
         }
     }
     listed
@@ -298,7 +312,40 @@ impl Shown {
             tell(window::USED, vec![Argument::Uint(used)]);
             self.used = Some(used);
         }
-        (said, drawn, waits)
+        let (told_more, drew, wait_more) = self.say_on_button(display, now, paced);
+        (said | told_more, drawn | drew, waits | wait_more)
+    }
+
+    /// As [`Shown::say`], of what the window's button on the taskbar shows.
+    /// Nothing of that is said of a window that never had any.
+    fn say_on_button(
+        &mut self,
+        display: &DisplayHandle,
+        now: &Now<'_>,
+        paced: bool,
+    ) -> (bool, bool, bool) {
+        let Some(object) = &self.object else { return (false, false, false) };
+        let (mut said, mut waits) = (false, false);
+        let progress = now.on_button.progress;
+        if self.progress.unwrap_or_default() != progress {
+            if paced && self.progress.is_some() {
+                waits = true;
+            } else {
+                let (kind, done) = progress;
+                let args = vec![Argument::Uint(kind as u32), Argument::Uint(done)];
+                send(display, object, window::PROGRESS, args);
+                (self.progress, said) = (Some(progress), true);
+            }
+        }
+        if self.badge.unwrap_or(0) != now.badge {
+            if paced && self.badge.is_some() {
+                waits = true;
+            } else {
+                send(display, object, window::BADGE, vec![Argument::Uint(now.badge)]);
+                (self.badge, said) = (Some(now.badge), true);
+            }
+        }
+        (said, said, waits)
     }
 
     /// Says who the window belongs to.
@@ -328,6 +375,8 @@ impl Told {
             state: None,
             place: None,
             used: None,
+            progress: None,
+            badge: None,
         };
         shown.say_belongs(&shell.desktopd.display);
         self.windows.push(shown);
@@ -530,6 +579,8 @@ impl Shell {
                 self.windows.show_everywhere(window, on != 0);
                 self.pass_on();
             }
+            (window::PEEK, &[Argument::Uint(0)]) => self.windows.peek_no_more(window),
+            (window::PEEK, &[Argument::Uint(_)]) => self.windows.peek(window),
             _ => {}
         }
         self.changed.windows = true;
@@ -600,6 +651,12 @@ impl ObjectData<Shell> for OfAll {
                 }
                 Err(fault) => fault.post(handle, sender),
             },
+            (windows::LOOK_THROUGH, [Argument::Object(output), Argument::Uint(through)]) => {
+                if let Some(screen) = screen_of(handle, output) {
+                    shell.windows.look_through(&screen.name(), *through != 0);
+                    shell.changed.windows = true;
+                }
+            }
             // `destroy` is told of in `destroyed`.
             _ => {}
         }
@@ -615,6 +672,9 @@ impl ObjectData<Shell> for OfAll {
     ) {
         if shell.desktopd.windows.object == Some(object) {
             shell.desktopd.windows = Told::default();
+            // What it asked of them for as long as it wants is over with it.
+            shell.windows.look_no_more();
+            shell.changed.windows = true;
         }
     }
 }
@@ -653,6 +713,8 @@ impl ObjectData<Shell> for OfOne {
         let its = |shown: &&mut Shown| shown.object.as_ref() == Some(&object);
         if let Some(shown) = shell.desktopd.windows.windows.iter_mut().find(its) {
             shown.object = None;
+            shell.windows.peek_no_more(&shown.window);
+            shell.changed.windows = true;
         }
     }
 }

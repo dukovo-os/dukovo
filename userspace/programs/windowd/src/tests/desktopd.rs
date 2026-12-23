@@ -98,8 +98,10 @@ impl Desktopd {
         self.keys.pressed()
     }
 
-    /// The serial of a key of its own that the person presses.
+    /// The serial of a key of its own that the person presses. The keys it
+    /// was sent before are passed over.
     pub(super) fn serial(&self, world: &mut World) -> u32 {
+        self.pressed(world);
         chord(world, &[KEY_LEFTMETA], KEY_X);
         let pressed = self.pressed(world);
         assert_eq!(pressed.iter().map(|pressed| pressed.key).collect::<Vec<_>>(), [Key::OrbMenu]);

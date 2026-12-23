@@ -177,6 +177,7 @@ dukui-format-size-gigabyte = { NUMBER($value, maximumFractionDigits: 1) } GB
 dukui-format-size-terabyte = { NUMBER($value, maximumFractionDigits: 1) } TB
 dukui-format-size-petabyte = { NUMBER($value, maximumFractionDigits: 1) } PB
 dukui-format-date-short = { DATETIME($when, dateStyle: "short", timeZone: "UTC") }
+dukui-format-date-digits = { DATETIME($when, year: "numeric", month: "numeric", day: "numeric", timeZone: "UTC") }
 dukui-format-date-medium = { DATETIME($when, dateStyle: "medium", timeZone: "UTC") }
 dukui-format-date-long = { DATETIME($when, dateStyle: "long", timeZone: "UTC") }
 dukui-format-date-full = { DATETIME($when, dateStyle: "full", timeZone: "UTC") }

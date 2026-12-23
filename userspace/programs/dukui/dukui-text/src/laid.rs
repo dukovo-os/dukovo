@@ -17,6 +17,9 @@ use dukui_render::painter::Painter;
 use icu_segmenter::options::WordBreakInvariantOptions;
 use icu_segmenter::{GraphemeClusterSegmenter, WordSegmenter};
 
+/// How far the top of an underline is below the baseline.
+const UNDER: f64 = 2.0;
+
 /// A text laid out for a width, as [`crate::Shaper::layout`] gives it.
 #[derive(Debug)]
 pub struct Laid {
@@ -154,6 +157,25 @@ impl Laid {
     /// trimmed away have none.
     #[must_use]
     pub fn range_rects(&self, range: Range<usize>) -> Vec<Rect> {
+        self.stretches(range).into_iter().map(|(_, rect)| rect).collect()
+    }
+
+    /// The lines that underline `range`, one for each of the rectangles of
+    /// [`range_rects`](Self::range_rects): a point high, under the baseline.
+    #[must_use]
+    pub fn underlines(&self, range: Range<usize>) -> Vec<Rect> {
+        let under = |(line, rect): (usize, Rect)| {
+            // Within the line, for one with little room under its letters.
+            let line = &self.lines[line];
+            let top = (line.baseline + UNDER).min(line.top + line.height - 1.0);
+            Rect::new(Point::new(rect.left(), top), Size::new(rect.width(), 1.0))
+        };
+        self.stretches(range).into_iter().map(under).collect()
+    }
+
+    /// The rectangles of [`range_rects`](Self::range_rects), each with its
+    /// line.
+    fn stretches(&self, range: Range<usize>) -> Vec<(usize, Rect)> {
         let mut rects: Vec<(usize, Rect)> = Vec::new();
         for cell in &self.cells {
             if cell.range.start >= range.end || range.start >= cell.range.end {
@@ -172,7 +194,7 @@ impl Laid {
             let rect = Rect::new(Point::new(cell.x, line.top), Size::new(cell.width, line.height));
             rects.push((cell.line, rect));
         }
-        rects.into_iter().map(|(_, rect)| rect).collect()
+        rects
     }
 
     /// Where each character, as a person sees one (a grapheme cluster),

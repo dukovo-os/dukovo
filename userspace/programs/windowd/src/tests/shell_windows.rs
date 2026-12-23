@@ -439,27 +439,36 @@ fn a_desk_that_is_cleared_comes_back_with_its_order_and_its_keyboard() {
 }
 
 #[test]
-fn a_desk_on_which_a_window_was_opened_or_brought_forward_since_is_cleared_anew() {
+fn a_window_opened_on_a_cleared_desk_is_cleared_over_the_others_and_comes_back_with_them() {
     let mut world = World::one_screen();
     let _three = three(&mut world);
     let clear = |world: &mut World| chord(world, &[KEY_LEFTMETA], KEY_D);
     clear(&mut world);
-    let new = titled(&mut world, "Four");
+    let _four = titled(&mut world, "Four");
     assert_eq!(world.desktop.titles_shown(), ["Four"]);
     clear(&mut world);
     assert!(world.desktop.titles_shown().is_empty());
     clear(&mut world);
-    assert_eq!(world.desktop.titles_shown(), ["Four"]);
+    // "One" was minimized before the desk was cleared.
+    assert_eq!(world.desktop.titles_shown(), ["Two", "Three", "Four"]);
+}
+
+#[test]
+fn a_window_brought_forward_from_a_cleared_desk_comes_alone_and_is_the_persons_again() {
+    let mut world = World::one_screen();
+    let _three = three(&mut world);
+    let clear = |world: &mut World| chord(world, &[KEY_LEFTMETA], KEY_D);
     clear(&mut world);
-    // One that is minimized is brought forward, and minimized again.
     chord(&mut world, &[KEY_LEFTALT], KEY_TAB);
-    assert_eq!(world.desktop.titles_shown().len(), 1);
+    let [alone] = world.desktop.titles_shown().try_into().unwrap();
+    // The person minimizes it: clearing the desk did not, and does not bring
+    // it back.
     chord(&mut world, &[KEY_LEFTMETA], KEY_DOWN);
     assert!(world.desktop.titles_shown().is_empty());
     clear(&mut world);
-    // Nothing shows, and what was cleared is not what was there last.
-    assert!(world.desktop.titles_shown().is_empty());
-    drop(new);
+    let mut others = vec!["Two", "Three"];
+    others.retain(|title| *title != alone);
+    assert_eq!(world.desktop.titles_shown(), others);
 }
 
 #[test]
