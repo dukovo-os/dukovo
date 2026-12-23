@@ -33,6 +33,7 @@ mod startup;
 mod states;
 mod super_menu;
 mod taskbar;
+mod tray;
 
 /// The looks of the pictures that are taken in more than one.
 const LOOKS: [(Scheme, u32, Direction); 5] = [

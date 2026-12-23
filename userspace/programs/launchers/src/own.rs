@@ -9,13 +9,17 @@
 //! A mistake in a file costs its key alone, as in the settings' files; a
 //! file with no name or no command is passed over. Each is said, for the
 //! program to put in its log. A write puts a whole file in the old one's
-//! place, so that a reader never finds a part of one.
+//! place, so that a reader never finds a part of one. The file of a new
+//! launcher never takes another's place ([`write_new`]).
 
 use std::fs;
 use std::io;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use manifest::bundle::launchers::{KEYWORD_MAX, KEYWORDS_MAX, NAME_MAX, SUMMARY_MAX};
+use rustix::fs::{CWD, RenameFlags, renameat_with};
+use rustix::io::Errno;
 use serde_json::{Map, Value};
 use settings_file::Reading;
 
@@ -32,6 +36,14 @@ pub const OWN: &str = "own";
 /// The most of them: a menu with more is of no use, and a folder that
 /// something fills costs no more than this to read.
 pub const FILES_MAX: usize = 256;
+
+/// The most entries of the folder whose names are looked at: many times
+/// [`FILES_MAX`], so that what a program filled the folder with costs little.
+pub const NAMES_MAX: usize = 4096;
+
+/// The most names that are tried for a new launcher's file, past what a
+/// person has of one name.
+const TRIES_MAX: usize = 4 * FILES_MAX;
 
 /// The most bytes of a file: a command at its longest, written with an
 /// escape for every letter, and every other key.
@@ -216,6 +228,7 @@ pub fn read(folder: &Path) -> (Vec<Own>, Vec<String>) {
     };
     // One that starts with a dot is a file on its way to another's place.
     let mut files: Vec<String> = entries
+        .take(NAMES_MAX)
         .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
         .filter(|name| !name.starts_with('.'))
         .filter_map(|name| Some(name.strip_suffix(".json")?.to_owned()))
@@ -256,6 +269,53 @@ pub fn write(folder: &Path, own: &Own) -> Result<(), String> {
         .map_err(|e| format!("{}: {e}", file.display()))
 }
 
+/// Writes the file of the new launcher `own` in `folder`, whole or not at
+/// all, under the first name that no file has: its own, or that of its name
+/// with a number. A file that did not read, or that another program made
+/// meanwhile, stays as it is. Returns the launcher with the name it took.
+///
+/// # Errors
+///
+/// Why it was not written, for the person to read.
+pub fn write_new(folder: &Path, own: &Own) -> Result<Own, String> {
+    static WRITES: AtomicU64 = AtomicU64::new(0);
+    own.check()?;
+    let write = WRITES.fetch_add(1, Ordering::Relaxed);
+    // It starts with a dot, so that no reader takes it for a launcher.
+    let beside = folder.join(format!(".new.{}.{write}", std::process::id()));
+    let failed = |path: &Path, e: io::Error| format!("{}: {e}", path.display());
+    settings_file::replace(&beside, own.text().as_bytes()).map_err(|e| failed(&beside, e))?;
+    let others = names_of(&own.name).filter(|file| *file != own.file);
+    for file in std::iter::once(own.file.clone()).chain(others).take(TRIES_MAX) {
+        let path = folder.join(format!("{file}.json"));
+        match rename_to_free(&beside, &path) {
+            Ok(()) => return Ok(Own { file, ..own.clone() }),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(e) => {
+                // The failure to name it is what the person is told.
+                let _ = fs::remove_file(&beside);
+                return Err(failed(&path, e));
+            }
+        }
+    }
+    // As above.
+    let _ = fs::remove_file(&beside);
+    Err(format!("{}: every name for {} is taken", folder.display(), own.name))
+}
+
+/// Gives the file `from` the name `to`, if no file has it.
+fn rename_to_free(from: &Path, to: &Path) -> io::Result<()> {
+    match renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE) {
+        // A home folder on NFS has no such rename. A second name for the
+        // file is not made over one that is there either.
+        Err(Errno::INVAL | Errno::NOSYS | Errno::OPNOTSUPP) => {
+            fs::hard_link(from, to)?;
+            fs::remove_file(from)
+        }
+        done => Ok(done?),
+    }
+}
+
 /// Removes the file `file.json` from `folder`. One that is not there is no
 /// fault: it is gone.
 ///
@@ -294,11 +354,11 @@ pub fn name_of(program: &str) -> String {
     }
 }
 
-/// A name for the file of a launcher called `name` that none of `others`
-/// has.
-fn free_file(name: &str, others: &[Own]) -> String {
+/// The names that the file of a launcher called `name` can have, in the
+/// order that they are tried: its words, then those with a number.
+fn names_of(name: &str) -> impl Iterator<Item = String> {
     /// The room for the number behind it.
-    const NUMBER: usize = 4;
+    const NUMBER: usize = 5;
     let of_an_id = |c: char| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' };
     let word: String = name.chars().map(of_an_id).collect();
     let parts: Vec<&str> = word.split('-').filter(|part| !part.is_empty()).collect();
@@ -307,10 +367,17 @@ fn free_file(name: &str, others: &[Own]) -> String {
     if word.is_empty() {
         "program".clone_into(&mut word);
     }
+    let first = word.clone();
+    let numbered = (2..).map(move |number: usize| format!("{word}-{number}"));
+    std::iter::once(first).chain(numbered)
+}
+
+/// A name for the file of a launcher called `name` that none of `others`
+/// has.
+fn free_file(name: &str, others: &[Own]) -> String {
     let taken = |file: &String| others.iter().any(|other| other.file == *file);
-    let numbered = (2..).map(|number: usize| format!("{word}-{number}"));
-    let mut files = std::iter::once(word.clone()).chain(numbered);
-    files.find(|file| !taken(file)).unwrap_or(word)
+    // Fewer are taken than there are names.
+    names_of(name).find(|file| !taken(file)).unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -387,6 +454,29 @@ mod tests {
             assert!(Own::parse("notes", text).is_err(), "{text}");
         }
         assert!(Own::parse("My notes", r#"{"name": "Notes", "command": ["notes"]}"#).is_err());
+    }
+
+    #[test]
+    fn a_new_launcher_takes_the_next_number_where_a_file_has_its_name() {
+        let folder = folder("new");
+        let first = write_new(&folder, &photos()).unwrap();
+        assert_eq!(first, photos());
+        // One that does not read, as after a comma that is missing.
+        let broken = folder.join("back-up-photos.json");
+        fs::write(&broken, "{").unwrap();
+        let second = write_new(&folder, &photos()).unwrap();
+        assert_eq!(second.file, "back-up-photos-2");
+        assert_eq!(fs::read_to_string(&broken).unwrap(), "{");
+        // A link that leads nowhere is a file of the person's too.
+        std::os::unix::fs::symlink("nowhere", folder.join("back-up-photos-3.json")).unwrap();
+        assert_eq!(write_new(&folder, &photos()).unwrap().file, "back-up-photos-4");
+        let (launchers, _) = read(&folder);
+        assert_eq!(launchers.iter().filter(|own| own.name == photos().name).count(), 3);
+        let left = fs::read_dir(&folder)
+            .unwrap()
+            .filter(|entry| entry.as_ref().unwrap().file_name().to_string_lossy().starts_with('.'));
+        assert_eq!(left.count(), 0);
+        fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

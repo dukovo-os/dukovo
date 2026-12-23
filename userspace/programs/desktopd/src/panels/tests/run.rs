@@ -345,6 +345,14 @@ fn add_to_super_menu_makes_a_launcher_there_with_no_window_opened() {
     assert_eq!(asked.words, ["./backup-photos.sh"]);
 }
 
+/// Has the desk hear of what changed on disk, and then look at it as it does
+/// once the change has been quiet.
+fn heard(stage: &mut Stage) {
+    stage.app.run(DeskCommand::Settings);
+    stage.app.run(DeskCommand::SettingsOnceQuiet);
+    stage.app.settle();
+}
+
 #[test]
 fn a_launcher_that_another_program_writes_shows_and_goes() {
     let mut stage = stage();
@@ -355,12 +363,10 @@ fn a_launcher_that_another_program_writes_shows_and_goes() {
     stage.app.type_text("log");
     stage.app.expect_none(Role::ListItem, "Log, App");
     own::write(&folder, &own).unwrap();
-    stage.app.run(DeskCommand::Settings);
-    stage.app.settle();
+    heard(&mut stage);
     stage.app.expect(Role::ListItem, "Log, App");
     own::remove(&folder, &own.file).unwrap();
-    stage.app.run(DeskCommand::Settings);
-    stage.app.settle();
+    heard(&mut stage);
     stage.app.expect_none(Role::ListItem, "Log, App");
 }
 
@@ -400,4 +406,40 @@ fn a_removed_launcher_can_be_put_back_for_ten_seconds() {
     assert_eq!(stage.open(), 2);
     stage.app.advance(Duration::from_secs(2));
     assert_eq!(stage.open(), 1);
+}
+
+#[test]
+fn a_refusal_after_the_box_closed_is_said_in_a_notice() {
+    let mut stage = opened();
+    stage.app.type_text("./gone.sh");
+    stage.app.press("Enter");
+    let asked = one(&mut stage);
+    stage.app.press("Escape");
+    assert_eq!(stage.open(), 1);
+    answer(&mut stage, asked.token, Some("There is no file ./gone.sh."));
+    assert_eq!(stage.open(), 2);
+    stage.app.window(1);
+    stage.app.expect(Role::Label, "There is no file ./gone.sh.");
+}
+
+#[test]
+fn a_key_that_an_app_cannot_be_started_by_says_why_and_starts_nothing() {
+    for (keys, why) in [
+        ("Shift+Enter", "Zed opens its own window, and does not run in a terminal."),
+        ("Ctrl+Shift+Enter", "Zed cannot run as administrator."),
+    ] {
+        let mut stage = opened();
+        // An app of a bundle, which cannot run as administrator.
+        stage.apps(vec![Launcher {
+            id: "org.example.zed/main".into(),
+            name: "Zed".into(),
+            listed: true,
+            ..Launcher::default()
+        }]);
+        stage.app.type_text("zed");
+        stage.app.press(keys);
+        assert_eq!(stage.launched(), [], "{keys}");
+        assert_eq!(stage.open(), 2, "{keys}");
+        assert_eq!(said_of(&mut stage), why, "{keys}");
+    }
 }

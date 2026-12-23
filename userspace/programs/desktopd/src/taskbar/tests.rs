@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 
 use launchers::{Launcher, System};
+use settings_file::desktop::{Edge, Labels};
 
 use super::*;
 use crate::text::Language;
@@ -307,5 +308,23 @@ fn a_pin_is_put_at_its_place_among_those_that_show() {
         ("c", 2, None),
     ] {
         assert_eq!(put(&all, &shown, id, place), want.map(pins), "{id} to {place}");
+    }
+}
+
+#[test]
+fn a_pinned_app_that_does_not_run_has_its_name_in_a_wide_column() {
+    let buttons = made(&pins(&["terminal"]), &[], &history(&[]));
+    for (labels, label) in
+        [(Labels::Always, true), (Labels::WhenRoom, true), (Labels::Never, false)]
+    {
+        let bar = settings_file::desktop::Taskbar {
+            edge: Edge::Left,
+            labels,
+            ..settings_file::desktop::Taskbar::default()
+        };
+        let measures = measure::Measures::of(&bar, 1.0);
+        let laid = titles::lay(&buttons, &[], labels, (800, 2), &measures);
+        let shown = laid.slots[0].label.as_deref();
+        assert_eq!(shown, label.then_some("Terminal"), "{labels:?}");
     }
 }

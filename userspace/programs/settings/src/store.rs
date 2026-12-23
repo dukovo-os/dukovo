@@ -34,7 +34,7 @@ use dukui::{Attributes, ModelCommands, Sender};
 use launchers::Launcher;
 use launchers::own::{self, Own};
 use serde_json::{Value, json};
-use settings_file::desktop::{Desktop, Whose};
+use settings_file::desktop::{AreaIcon, Desktop, Whose};
 use settings_file::windows::Windows;
 use settings_file::{Change, Watched, read};
 use sysapi::deadline::Deadline;
@@ -329,6 +329,9 @@ pub struct Store {
     /// What the computer has to point with, as it was when the window
     /// opened.
     machine: Machine,
+    /// The icons that the notification area has here, as the machine was
+    /// when the window opened.
+    area_icons: Vec<AreaIcon>,
 }
 
 fn locked(doing: &Doing) -> MutexGuard<'_, Option<Write>> {
@@ -368,6 +371,7 @@ impl Store {
             show: None,
             looked: None,
             machine: Machine::of(&files.computer.inputs).with_backlight(&files.computer.backlight),
+            area_icons: files.computer.area_icons(),
             files,
         };
         store.take(OnDisk::of(&store.files));
@@ -378,6 +382,12 @@ impl Store {
     #[must_use]
     pub fn machine(&self) -> Machine {
         self.machine
+    }
+
+    /// The icons of the notification area that this computer can show.
+    #[must_use]
+    pub fn area_icons(&self) -> &[AreaIcon] {
+        &self.area_icons
     }
 
     /// What says and sets the computer's own settings.
@@ -531,6 +541,20 @@ impl Store {
 
     /// Writes or removes a launcher's file, and reads them again. A file
     /// that small is written here and not on another thread.
+    /// Writes the launcher `own`. A new one takes no file's place, not even
+    /// that of one that did not read: its row opens under the name it got.
+    fn write_own(&mut self, own: &Own) -> Result<(), String> {
+        let folder = &self.files.launchers.0;
+        if self.own.iter().any(|its| its.file == own.file) {
+            return own::write(folder, own);
+        }
+        let written = own::write_new(folder, own)?;
+        if written.file != own.file {
+            self.show = Some(written.file);
+        }
+        Ok(())
+    }
+
     fn change_own(&mut self, done: Result<(), String>) {
         if let Err(why) = done {
             self.fails(&why);
@@ -838,7 +862,7 @@ impl Model for Store {
                 }
             }
             StoreCommand::WriteOwn(own) => {
-                let done = own::write(&self.files.launchers.0, &own);
+                let done = self.write_own(&own);
                 self.change_own(done);
             }
             StoreCommand::RemoveOwn(file) => {

@@ -203,7 +203,11 @@ smaller, and then a button with an arrow lists those that do not show.
 The notification area is on one screen, the main one (*desktop.json*(5),
 _main_screen_). It shows a mark for the network, one for the volume on a
 machine with a sound output, and one for the battery on a machine that
-has one. The clock is on every screen,
+has one. An icon that _taskbar.hidden_icons_ lists (*desktop.json*(5))
+stands behind an arrow at the inner end of the area, which opens a small
+panel with the hidden icons over it; the clock cannot be hidden.
+*Choose which icons show...* in the menu of an empty part of the taskbar
+opens the Taskbar page of *settings*(1). The clock is on every screen,
 the time over the date in the person's formats. A pointer resting on a
 button, a mark or the clock, or the keyboard staying on it, shows a tip
 that says it in words: a pinned app's name and keys, "Connected by
@@ -260,7 +264,7 @@ Typing anywhere in the Super menu searches. It looks at this computer
 only (ADR 1204): at apps and their tasks, at the titles of the open
 windows, at the pages of *settings*(1) by their titles and the words on
 them, and at what the session does, which is *Lock*, *Switch user*,
-*Sign out*, *Sleep*, *Restart*, *Shut down* and *Dark theme*. A text such
+*Sign out*, *Sleep*, *Restart*, *Shut down*, *Dark theme* and *Run*. A text such
 as _18\*24_ is also worked out, with _+_, _-_, _\*_, _/_, _%_, _^_ and
 parentheses, and *Enter* copies the result.
 
@@ -292,7 +296,8 @@ keyboard, shows a menu. A line that cannot be done is left out.
   *Run as administrator*; *Pin to the taskbar* or *Unpin from the
   taskbar*; *App details*; *Close window*, or *Close all* _N_ *windows*.
 - An empty part of the taskbar: *Show the desktop*; whether to *Lock the
-  taskbar* and to *Hide it until I need it*; *Taskbar settings*.
+  taskbar* and to *Hide it until I need it*; *Choose which icons
+  show...*, *Taskbar settings*.
 - The clock: whether to *Show the date* and to *Show seconds*; *Copy the
   date and time*, *Taskbar settings*.
 - The strip at the taskbar's end: *Show the desktop*.
@@ -337,7 +342,10 @@ The first time it says how to begin, or, to a person who used the
 desktop before it had a taskbar, what moved, with *See every key*, which
 opens this page. It goes when it is closed or the Super menu opens. When
 something asked for was not done, it says *That did not work* and why,
-for 15 seconds. It never takes the keyboard by itself.
+for 15 seconds. After a program of the person's own is removed, it says
+that the program was removed and no longer is in the Super menu or on the
+taskbar, with *Undo*, for 10 seconds. It never takes the keyboard by
+itself.
 
 # APPS
 

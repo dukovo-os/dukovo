@@ -299,6 +299,30 @@ mod tests {
     }
 
     #[test]
+    fn words_are_read_on_a_bar_that_hides_over_any_window() {
+        for (light, transparency) in
+            [false, true].into_iter().flat_map(|light| [25, 60, 100].map(|clear| (light, clear)))
+        {
+            let glass = Glass::of(light, (Color::rgb8(60, 110, 180), 0.5));
+            let cover = Cover::of(transparency);
+            let read = read(&glass, cover, &Behind::ANYTHING, PLAIN);
+            for pixel in [[0; 3], [255; 3], [128; 3]] {
+                let one = Behind { darkest: pixel, lightest: pixel, mean: pixel };
+                let [shown, _, _] = through(&one, cover.blur);
+                for down in [0.3, 0.5, 0.7] {
+                    let under = lay(
+                        glass.over(cover, down, shown),
+                        read.ink.shade().srgb_channels(),
+                        read.shade,
+                    );
+                    let reached = contrast(under, read.ink.color().srgb_channels());
+                    assert!(reached >= READ - 0.01, "{reached} at {transparency}, {read:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn words_are_dark_over_a_light_picture_and_shaded_only_where_neither_is_read() {
         let glass = Glass::of(false, (Color::rgb8(60, 110, 180), 0.5));
         let over = |picture: usize, transparency| {

@@ -30,7 +30,9 @@ mod bar;
 mod places;
 mod value;
 
-pub use bar::{BarScreens, BarWindows, Edge, Labels, SIZE_STEP, SIZES, TRANSPARENCIES, Taskbar};
+pub use bar::{
+    AreaIcon, BarScreens, BarWindows, Edge, Labels, SIZE_STEP, SIZES, TRANSPARENCIES, Taskbar,
+};
 pub use places::{Hidden, PLACES_MOST, Places, SYSTEM_PLACES};
 
 /// The system's settings.
@@ -42,6 +44,10 @@ pub const PERSONAL: &str = ".config/desktop.json";
 /// How many launchers a list of pins holds: more than the widest screen
 /// has room for on its taskbar, at 40 points each.
 pub const PINS_MOST: usize = 256;
+
+/// How many words the list of hidden icons holds: several times as many as
+/// the notification area has icons.
+const ICONS_MOST: usize = 32;
 
 /// How many bytes a launcher's ID has at the most: a bundle's ID and a
 /// launcher's, each of which is a word.
@@ -341,6 +347,9 @@ const KEYS: &[(&str, Lay)] = &[
     ("taskbar.battery_percent", |set, file, key, value| {
         put(&mut set.taskbar.battery_percent, file.flag(key, value));
     }),
+    ("taskbar.hidden_icons", |set, file, key, value| {
+        put(&mut set.taskbar.hidden_icons, file.icons(key, value));
+    }),
     ("super_menu.pinned", |set, file, key, value| {
         put(&mut set.super_menu.pinned, file.pins(key, value));
     }),
@@ -486,6 +495,36 @@ impl Reading<'_> {
             pins.push(id.to_owned());
         }
         Some(pins)
+    }
+
+    /// `value`, which is to be a list of the words of icons. A word that no
+    /// icon has yet is as good as one that has: it may be a later version's.
+    fn icons(&mut self, key: &str, value: &Value) -> Option<Vec<String>> {
+        let word = |text: &str| {
+            let letter =
+                |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-';
+            !text.is_empty() && text.len() <= 32 && text.bytes().all(letter)
+        };
+        let Some(list) = value.as_array() else {
+            self.complain(key, format_args!("is {value}, not a list of icons"));
+            return None;
+        };
+        let mut icons: Vec<String> = Vec::new();
+        for entry in list {
+            let Some(icon) = entry.as_str().filter(|icon| word(icon)) else {
+                self.complain(key, format_args!("has {entry}, not an icon such as \"volume\""));
+                continue;
+            };
+            if icons.iter().any(|its| its == icon) {
+                continue;
+            }
+            if icons.len() == ICONS_MOST {
+                self.complain(key, format_args!("has more than {ICONS_MOST} icons"));
+                break;
+            }
+            icons.push(icon.to_owned());
+        }
+        Some(icons)
     }
 
     /// `value`, which is to be a screen's key.
@@ -794,6 +833,33 @@ mod tests {
         assert!(desktop.wallpaper.span, "a key beside it is still the person's");
         assert_eq!(desktop.main_screen, None);
         assert!(desktop.is_fixed("wallpaper.picture") && !desktop.is_fixed("taskbar.pinned"));
+    }
+
+    #[test]
+    fn a_hidden_icon_no_version_here_knows_is_kept_and_passed_over() {
+        let person = r#"{"taskbar": {"hidden_icons": ["volume", "bell", "volume", "N o", 3]}}"#;
+        let (desktop, wrong) = laid("{}", person);
+        assert_eq!(desktop.taskbar.hidden_icons, ["volume", "bell"]);
+        assert_eq!(wrong.len(), 2, "{wrong:?}");
+        let hidden = AreaIcon::WORDS.map(|(_, icon)| desktop.taskbar.hides(icon));
+        assert_eq!(hidden, [false, true, false]);
+        assert!(AreaIcon::WORDS.iter().all(|(word, icon)| *word == icon.word()));
+    }
+
+    /// The page's list of the keys is this file's table.
+    #[test]
+    fn the_keys_are_those_of_desktop_json_5() {
+        let page = include_str!("../../../../docs/man/desktop.json.5.scd");
+        // A key's own lines begin with its name between stars; keys that
+        // belong together share a line.
+        let terms = page.lines().filter(|line| line.starts_with('*') && line.ends_with('*'));
+        let names = terms.flat_map(|line| line.split(", ")).map(|name| name.trim_matches('*'));
+        let ours = |name: &&str| {
+            let group = |key: &str| key.split('.').next().map(str::to_owned);
+            *name != "fixed" && Desktop::keys().any(|key| group(key) == group(name))
+        };
+        let documented: BTreeSet<&str> = names.filter(ours).collect();
+        assert_eq!(documented, Desktop::keys().collect());
     }
 
     #[test]

@@ -17,7 +17,7 @@ use dukui::prelude::*;
 use serde_json::{Value, json};
 
 use super::{Group, Page};
-use crate::computer::{self, Computer, Outcome};
+use crate::computer::{self, Computer, Outcome, has_battery};
 use crate::key::Key::{self, Windows};
 use crate::look::title;
 use crate::rows::{Row, own};
@@ -130,19 +130,9 @@ impl Has {
     }
 }
 
-/// The most power supplies and lines of input devices that are looked
+/// The most lines of the list of input devices that are looked
 /// through: more than any machine has.
 const LOOKED_MOST: usize = 256;
-
-/// Whether one of the supplies in `folder` is a battery that is there.
-fn has_battery(folder: &Path) -> bool {
-    let is = |supply: &Path| {
-        let says = |name: &str| std::fs::read_to_string(supply.join(name)).unwrap_or_default();
-        says("type").trim() == "Battery" && says("present").trim() != "0"
-    };
-    let supplies = std::fs::read_dir(folder).into_iter().flatten().flatten();
-    supplies.take(LOOKED_MOST).any(|supply| is(&supply.path()))
-}
 
 /// Whether a device in the kernel's list of the inputs at `list` has a
 /// lid's switch, which is the first bit of its `sw` bytes (radix-sysfs(5)).

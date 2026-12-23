@@ -56,7 +56,7 @@ const TRACK: f64 = 404.0;
 const NUMBER: f64 = 58.0;
 
 /// The least a box to tick is high, so that a finger hits it.
-const TARGET: f64 = 24.0;
+pub(crate) const TARGET: f64 = 24.0;
 
 /// One row of a page.
 pub struct Row {

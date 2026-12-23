@@ -31,6 +31,10 @@ pub struct Behind {
 }
 
 impl Behind {
+    /// What may be behind a bar that slides over the windows: anything from
+    /// black to white, which no picture of the wallpaper says.
+    pub const ANYTHING: Behind = Behind { darkest: [0; 3], lightest: [u8::MAX; 3], mean: [128; 3] };
+
     /// That of all of `parts`, which are as large as each other; black for
     /// none.
     fn all(parts: &[Behind]) -> Behind {

@@ -141,6 +141,49 @@ fn what_opens_beside_a_hidden_taskbar_leaves_it_room() {
     assert_eq!((place(&mut stage).reserve, stage.app.panel().1.hides), (0, true));
     stage.menu();
     assert_eq!(stage.app.panel().0.margin, [0, 0, 42, 2]);
+    stage.app.press("Escape");
+    stage.key(ShellKeyKind::Run, 0);
+    stage.app.settle();
+    stage.app.window(1);
+    assert_eq!(stage.app.panel().0.margin, [0, 0, 42, 2]);
+}
+
+#[test]
+fn the_run_box_stands_by_the_super_button_at_every_edge() {
+    let all = edge::LEFT | edge::RIGHT | edge::TOP | edge::BOTTOM;
+    for (word, without, margin) in [
+        ("bottom", edge::TOP | edge::RIGHT, [0, 0, 2, 2]),
+        ("top", edge::BOTTOM | edge::RIGHT, [2, 0, 0, 2]),
+        ("left", edge::BOTTOM | edge::RIGHT, [2, 0, 0, 2]),
+        ("right", edge::BOTTOM | edge::LEFT, [2, 2, 0, 0]),
+    ] {
+        let mut stage = stage(&format!(r#""edge": "{word}""#));
+        stage.key(ShellKeyKind::Run, 0);
+        stage.app.settle();
+        stage.app.window(1);
+        let place = stage.app.panel().0;
+        assert_eq!((place.edges, place.margin), (all & !without, margin), "{word}");
+    }
+}
+
+#[test]
+fn what_stands_over_the_super_button_mirrors_with_the_taskbar() {
+    let mut stage = stage("");
+    stage.app.set_direction(Direction::RightToLeft);
+    stage.app.settle();
+    stage.menu();
+    let place = stage.app.panel().0;
+    assert_eq!((place.edges, place.margin), (edge::BOTTOM | edge::RIGHT, [0, 2, 2, 0]));
+    assert_eq!(stage.app.panel_area().right(), 1280.0 - 2.0);
+}
+
+#[test]
+fn words_on_a_taskbar_that_hides_have_a_shade_behind_them() {
+    let settings = r##"{"taskbar": {"pinned": ["terminal"], "hide": true, "transparency": 100},
+        "wallpaper": {"picture": "#000000"}}"##;
+    let mut stage = Stage::with(settings);
+    stage.app.settle();
+    stage.app.snapshot("taskbar-hides-clear");
 }
 
 #[test]
@@ -164,7 +207,10 @@ fn the_inner_edge_of_an_unlocked_taskbar_sets_its_size() {
     let mut stage = stage(r#""locked": false"#);
     stage.app.drag_by((700.0, 1.0), Vector::new(0.0, -15.0));
     assert_eq!(stage.settings()["taskbar"]["size"], json!(54));
-    assert_eq!(place(&mut stage).size, (0, 54));
+    // The bar is as large at once, and the windows make room once it rests.
+    assert_eq!((place(&mut stage).size, place(&mut stage).reserve), ((0, 54), 40));
+    stage.app.advance(Duration::from_millis(310));
+    assert_eq!(place(&mut stage).reserve, 54);
 }
 
 #[test]
@@ -191,6 +237,19 @@ fn the_windows_make_room_once_the_size_has_rested() {
     assert_eq!(place(&mut stage).reserve, 56);
     // Another edge is another place, which waits for nothing.
     write(&mut stage, r#""size": 56, "edge": "top""#);
+    assert_eq!(place(&mut stage).reserve, 56);
+}
+
+#[test]
+fn a_second_change_of_size_starts_the_rest_anew() {
+    let mut stage = stage("");
+    write(&mut stage, r#""size": 48"#);
+    stage.app.advance(Duration::from_millis(200));
+    write(&mut stage, r#""size": 56"#);
+    assert_eq!(place(&mut stage).size, (0, 56));
+    stage.app.advance(Duration::from_millis(200));
+    assert_eq!(place(&mut stage).reserve, 40, "400 ms after the first change");
+    stage.app.advance(Duration::from_millis(110));
     assert_eq!(place(&mut stage).reserve, 56);
 }
 

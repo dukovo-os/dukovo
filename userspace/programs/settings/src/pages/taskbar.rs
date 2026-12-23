@@ -3,15 +3,20 @@
 
 //! The taskbar: where it is and how it looks, its buttons and its clock.
 
-use dukui::t;
-use settings_file::desktop::{Edge, SIZE_STEP, SIZES, TRANSPARENCIES};
+use dukui::Attributes;
+use dukui::prelude::*;
+use serde_json::{Value, json};
+use settings_file::desktop::{AreaIcon, Edge, SIZE_STEP, SIZES, TRANSPARENCIES};
 
 use super::{Group, Page};
+use crate::change::Edit;
 use crate::key::Key::{self, Desktop, Windows};
-use crate::rows::{Row, choice, heading, screens, slider, ticks};
+use crate::rows::{Row, TARGET, choice, heading, own, screens, slider, ticks};
+use crate::store::{Store, StoreCommand};
 
 const WINDOWS: Key = Desktop("taskbar.windows");
 const SCREENS: Key = Desktop("taskbar.screens");
+const HIDDEN: Key = Desktop("taskbar.hidden_icons");
 
 pub(super) const PAGE: Page = Page {
     id: "taskbar",
@@ -79,6 +84,10 @@ fn rows() -> Vec<Row> {
             ],
         ),
         heading(t!("notification-area")),
+        own("icons", [HIDDEN], Icons::new)
+            .label(t!("icons"))
+            .words(t!("icons-words"))
+            .only_with(|store| !store.area_icons().is_empty()),
         ticks([
             (Desktop("taskbar.date"), t!("clock-date")),
             (Desktop("taskbar.seconds"), t!("clock-seconds")),
@@ -86,4 +95,102 @@ fn rows() -> Vec<Row> {
         .label(t!("clock")),
         ticks([(Desktop("taskbar.battery_percent"), t!("battery-percent"))]).label(t!("battery")),
     ]
+}
+
+/// A box for each icon of the notification area that this computer can
+/// show, ticked while it shows beside the clock.
+struct Icons {
+    store: Shared<Store>,
+}
+
+/// What is done with the boxes.
+#[derive(Clone, Debug, PartialEq)]
+enum IconsCommand {
+    /// The icon shows beside the clock, or behind the arrow.
+    Show(AreaIcon, bool),
+}
+
+/// What an icon is called.
+fn name(icon: AreaIcon) -> Text {
+    match icon {
+        AreaIcon::Network => t!("icon-network"),
+        AreaIcon::Volume => t!("icon-volume"),
+        AreaIcon::Battery => t!("battery"),
+    }
+}
+
+impl Commands for IconsCommand {
+    fn id(&self) -> &'static str {
+        match self {
+            IconsCommand::Show(..) => "icons.show",
+        }
+    }
+
+    fn attributes(&self) -> Attributes {
+        Attributes::new()
+    }
+
+    fn message(&self) -> Option<Text> {
+        match self {
+            IconsCommand::Show(icon, _) => Some(name(*icon)),
+        }
+    }
+}
+
+impl SetsValue<bool> for IconsCommand {
+    fn with_value(self, value: bool) -> IconsCommand {
+        match self {
+            IconsCommand::Show(icon, _) => IconsCommand::Show(icon, value),
+        }
+    }
+}
+
+/// The words of `value`, the key's own, with `icon`'s taken out, or added
+/// where it is not to show. Words of icons that are not known here stay.
+fn hidden(value: &Value, icon: AreaIcon, shown: bool) -> Value {
+    let words = value.as_array().into_iter().flatten().filter_map(Value::as_str);
+    let mut words: Vec<&str> = words.filter(|word| *word != icon.word()).collect();
+    if !shown {
+        words.push(icon.word());
+    }
+    json!(words)
+}
+
+impl Icons {
+    fn new(store: Shared<Store>) -> Icons {
+        Icons { store }
+    }
+}
+
+impl Component for Icons {
+    type Command = IconsCommand;
+
+    fn view(&self) -> Element<IconsCommand> {
+        let store = self.store.get();
+        let boxes = store.area_icons().iter().map(|&icon| {
+            let shown = !store.desktop().taskbar.hides(icon);
+            let tick = toggle(shown, move |on| IconsCommand::Show(icon, on));
+            tick.id(icon.word()).key(icon.word()).min_height(TARGET)
+        });
+        let boxes = wrap(boxes).spacing(Space::Unrelated);
+        // What is fixed says so under its boxes, as the other rows do.
+        if store.is_fixed(HIDDEN) {
+            col![boxes, text(t!("fixed")).caption()].spacing(Space::Tight)
+        } else {
+            boxes
+        }
+    }
+
+    fn command_state(&self, _: &IconsCommand) -> CommandState {
+        if self.store.get().is_fixed(HIDDEN) {
+            return CommandState::unavailable(t!("fixed")).managed();
+        }
+        CommandState::available()
+    }
+
+    fn run(&mut self, command: IconsCommand, cx: &mut Cx<Icons>) {
+        let IconsCommand::Show(icon, shown) = command;
+        let edit = Edit::new(move |value| hidden(&value, icon, shown));
+        cx.send(&self.store, StoreCommand::Edit(HIDDEN, edit));
+    }
 }

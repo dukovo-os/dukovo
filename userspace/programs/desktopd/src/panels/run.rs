@@ -7,18 +7,21 @@
 //! It closes once the command started. One that is not there, or that was
 //! refused, is said under the field, and the box stays with what was typed.
 
+use std::sync::Arc;
+
 use dukui::menu::Menu;
 use dukui::prelude::*;
-use dukui::shell::{How, PanelPlace, ScreenId, edge};
+use dukui::shell::{How, PanelPlace, ScreenId};
 use dukui::widget::KeyCode;
 use dukui::{Attributes, Commands, Weight, icon};
 
+use super::lay::{self, Over};
 use super::{EDGE, acts, app_icon, beside, lines, over, points};
 use crate::desk::{Desk, DeskCommand, OwnCommand, from_seconds};
 use crate::icons::Side;
 use crate::look::{Face, Ground, Stroke, cross, ground, link, plate, strokes, words};
 use crate::menus::{self, Action, Line, OWN_PAGE};
-use crate::run::{Asked, Field, Folder, LINE_MOST, Offer, Wanted};
+use crate::run::{Asked, Asker, Field, Folder, LINE_MOST, Offer, Wanted};
 use crate::super_menu::MARGIN;
 
 /// How wide the box is where the screen has the room, and how high its
@@ -160,6 +163,12 @@ struct Run {
     paths: Vec<String>,
     /// The number of the command that is being started.
     waits: Option<u64>,
+    /// How the line is to be started once the programs are listed, without
+    /// which nobody knows what it asks for.
+    held: Option<As>,
+    /// Goes with the box, so that a command that is refused after it closed
+    /// is said elsewhere.
+    open: Arc<()>,
     /// How many rows there is room for: as many as there ever were, so that
     /// the field stays where it is while a person types.
     rows: usize,
@@ -176,6 +185,8 @@ pub(super) fn open<T: Component>(screen: ScreenId, desk: &Shared<Desk>, cx: &mut
         folder: None,
         paths: Vec::new(),
         waits: None,
+        held: None,
+        open: Arc::default(),
         rows: 0,
         now: cx.now(),
     };
@@ -184,19 +195,12 @@ pub(super) fn open<T: Component>(screen: ScreenId, desk: &Shared<Desk>, cx: &mut
     cx.open_window(Window::new(run).panel(panel).unique(()));
 }
 
-/// In the corner over the Super button, as high as its view. The window
-/// server lays it in what the taskbar leaves.
+/// Beside the Super button, wherever the taskbar is, as high as its view.
 fn place(desk: &Desk, screen: ScreenId) -> PanelPlace {
     let widest = desk.screen(screen).map_or(u32::MAX, |screen| screen.size.width);
     let margin = points(f64::from(MARGIN));
     let width = points(WIDE).min(widest.saturating_sub(2 * margin)).max(1);
-    let margin = margin as i32;
-    PanelPlace {
-        size: (width, 0),
-        edges: edge::LEFT | edge::BOTTOM,
-        margin: [0, 0, margin, margin],
-        reserve: 0,
-    }
+    lay::place(desk, screen, Over::Orb, (width, 0), margin)
 }
 
 impl Run {
@@ -209,6 +213,7 @@ impl Run {
     /// Has the field hold `line`, and the folder read that it ends in.
     fn hold(&mut self, line: &str, cx: &mut Cx<Run>) {
         self.now = cx.now();
+        self.held = None;
         let folder = {
             let desk = self.desk.get();
             self.field.typed(line, &desk.known(&self.paths));
@@ -242,9 +247,28 @@ impl Run {
         }
     }
 
-    fn start_app(&self, app: &str, how: As, cx: &mut Cx<Run>) {
-        let elevates = self.desk.get().apps().get(app).is_some_and(crate::apps::App::elevates);
-        let elevated = how == As::Administrator && elevates;
+    /// Starts `app` as `how` says, or says why it cannot be started so.
+    fn start_app(&mut self, app: &str, how: As, cx: &mut Cx<Run>) {
+        let cannot = {
+            let desk = self.desk.get();
+            desk.apps().get(app).and_then(|app| {
+                let name = Text::data(&app.launcher.name);
+                match how {
+                    As::Administrator if !app.elevates() => {
+                        Some(t!("run-not-elevated", app = name))
+                    }
+                    As::InTerminal if !app.launcher.terminal => {
+                        Some(t!("run-own-window", app = name))
+                    }
+                    _ => None,
+                }
+            })
+        };
+        if cannot.is_some() {
+            self.field.wrong = cannot;
+            return;
+        }
+        let elevated = how == As::Administrator;
         let how = if elevated { How::Administrator } else { How::Person };
         let open = DeskCommand::Open { app: app.to_owned(), task: None, how, typed: String::new() };
         cx.send(&self.desk, open);
@@ -265,6 +289,7 @@ impl Run {
             Wanted::Nothing => {}
             Wanted::App(app) => self.start_app(&app, how, cx),
             Wanted::Wrong(why) => self.field.wrong = Some(why),
+            Wanted::Unlisted => self.held = Some(how),
             Wanted::Command(command, prints) => {
                 self.field.wrong = None;
                 let number = self.desk.get().runs().asked + 1;
@@ -275,6 +300,7 @@ impl Run {
                     command,
                     terminal: prints || how == As::InTerminal,
                     how: if elevated { How::Administrator } else { How::Person },
+                    asker: Asker::of(&self.open),
                 };
                 self.waits = Some(number);
                 cx.send(&self.desk, DeskCommand::Own(OwnCommand::Run(asked)));
@@ -282,8 +308,15 @@ impl Run {
         }
     }
 
-    /// Looks at what came of the command that is being started.
+    /// Starts the line that waited for the programs, once they are listed,
+    /// and looks at what came of the command that is being started.
     fn follow(&mut self, cx: &mut Cx<Run>) {
+        if self.desk.get().runs().programs.is_some()
+            && let Some(how) = self.held.take()
+        {
+            let line = self.field.line().to_owned();
+            self.start_line(&line, how, cx);
+        }
         let Some(number) = self.waits else { return };
         let came = {
             let desk = self.desk.get();

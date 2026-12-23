@@ -49,7 +49,7 @@ struct There {
 impl There {
     fn new() -> There {
         let home = scratch::folder("there");
-        let mut runs = Runs::new(&home).0;
+        let mut runs = Runs::new(&home, Path::new("/system/commands")).0;
         let _ = fs::remove_dir_all(home);
         runs.list(&systems());
         let system = ["terminal", "log", "network", "networkd", "watch"];
@@ -94,7 +94,14 @@ fn command(line: &[&str], prints: bool) -> Wanted {
 
 fn asked(number: u64, line: &str) -> Asked {
     let command = Command { folder: String::new(), words: vec![line.into()] };
-    Asked { number, line: line.into(), command, terminal: false, how: How::Person }
+    Asked {
+        number,
+        line: line.into(),
+        command,
+        terminal: false,
+        how: How::Person,
+        asker: Asker::default(),
+    }
 }
 
 #[test]
@@ -190,6 +197,18 @@ fn a_command_that_only_prints_runs_in_a_terminal() {
 }
 
 #[test]
+fn a_command_of_the_systems_by_its_path_runs_in_a_terminal_if_it_only_prints() {
+    let there = There::new();
+    let path = "/system/commands/log";
+    assert_eq!(there.wanted(path), command(&[path], true));
+    // One elsewhere with the same name is not the system's.
+    let other = "/users/ana/log";
+    assert_eq!(there.wanted(other), command(&[other], false));
+    let under = "/system/commands/log/x";
+    assert_eq!(there.wanted(under), command(&[under], false));
+}
+
+#[test]
 fn what_no_program_is_called_is_said_and_a_path_is_not_judged() {
     let mut there = There::new();
     let Wanted::Wrong(why) = there.wanted("nettwork show") else { panic!() };
@@ -198,9 +217,12 @@ fn what_no_program_is_called_is_said_and_a_path_is_not_judged() {
     assert_eq!(there.wanted("network cards"), command(&["network", "cards"], true));
     assert_eq!(there.wanted("LOGS"), Wanted::App("logs".into()));
     assert_eq!(there.wanted("  "), Wanted::Nothing);
-    // Before the programs are listed nothing is known to be missing.
+    // Before the programs are listed nobody knows whether one is missing, or
+    // only prints: the line waits for them.
     there.runs.programs = None;
-    assert_eq!(there.wanted("nettwork show"), command(&["nettwork", "show"], false));
+    assert_eq!(there.wanted("nettwork show"), Wanted::Unlisted);
+    assert_eq!(there.wanted("log -f"), Wanted::Unlisted);
+    assert_eq!(there.wanted("  "), Wanted::Nothing);
 }
 
 #[test]

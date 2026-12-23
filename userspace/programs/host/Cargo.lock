@@ -3836,6 +3836,7 @@ name = "launchers"
 version = "1.0.0-alpha.1"
 dependencies = [
  "manifest",
+ "rustix",
  "serde_json",
  "settings-file",
  "sysapi",

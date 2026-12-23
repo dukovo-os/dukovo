@@ -8,11 +8,13 @@ use dukui::access::Node;
 use dukui::layout::{Point, Size};
 use dukui::render::Painter;
 use dukui::widget::{
-    AccessCx, BuildCx, Constraints, Event, EventCx, Handled, LayoutCx, PaintCx, PointerButton,
-    PointerEvent, PointerPhase, UpdateCx, Widget,
+    AccessCx, BuildCx, Constraints, Direction, Event, EventCx, Handled, LayoutCx, PaintCx,
+    PointerButton, PointerEvent, PointerPhase, UpdateCx, Widget,
 };
 use dukui::{Commands, CursorShape, Element};
 use settings_file::desktop::Edge;
+
+use super::super::lay;
 
 /// How near the inner edge a press takes hold of it, in points.
 const NEAR: f64 = 4.0;
@@ -156,6 +158,7 @@ impl<C: Commands> Widget<C> for Gripped<C> {
     }
 
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
+        lay::reads(cx.direction() == Direction::RightToLeft);
         cx.paint_child(0, painter);
     }
 

@@ -49,7 +49,7 @@ pub fn lay(
     measures: &Measures,
 ) -> Laid {
     if labels != Labels::Never {
-        let slots = by_window(buttons, windows);
+        let slots = by_window(buttons, windows, measures.is_wide());
         let laid = if measures.is_side() {
             in_column(slots, room, gap, measures)
         } else {
@@ -76,15 +76,17 @@ fn long(measures: &Measures) -> u32 {
 }
 
 /// A button for each window of `buttons`, in the order they opened. An app
-/// that is only pinned keeps its one, which has no title.
-fn by_window(buttons: &[Button], windows: &[Window]) -> Vec<Slot> {
+/// that is only pinned keeps its one, which has its name in a `wide` column
+/// and no title elsewhere.
+fn by_window(buttons: &[Button], windows: &[Window], wide: bool) -> Vec<Slot> {
     let mut slots = Vec::new();
     for (place, button) in buttons.iter().enumerate() {
         let mut own: Vec<&Window> =
             windows.iter().filter(|window| button.windows.contains(&window.id)).collect();
         own.sort_by_key(|window| window.id);
         if own.is_empty() {
-            slots.push(Slot { button: button.clone(), window: None, label: None, place });
+            let label = wide.then(|| button.name.clone());
+            slots.push(Slot { button: button.clone(), window: None, label, place });
         }
         for (nth, window) in own.into_iter().enumerate() {
             let title = cut(&window.title);
@@ -206,7 +208,8 @@ mod tests {
 
     #[test]
     fn a_wide_column_names_every_window_or_every_app() {
-        assert_eq!(labels(&laid(Labels::WhenRoom, Edge::Left, 4 * 28 + 3 * 4)), TITLES);
+        let all = [Some("Pin"), TITLES[1], TITLES[2], TITLES[3]];
+        assert_eq!(labels(&laid(Labels::WhenRoom, Edge::Left, 4 * 28 + 3 * 4)), all);
         let less = laid(Labels::WhenRoom, Edge::Left, 4 * 28);
         assert_eq!(labels(&less), [Some("Pin"), Some("Mosaic"), Some("Notes")]);
     }

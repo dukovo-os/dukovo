@@ -55,6 +55,7 @@ mod copies;
 mod own;
 mod slides;
 mod startup;
+mod tray;
 
 pub use copies::CopiesCommand;
 pub use own::{Gone, OwnCommand};
@@ -140,6 +141,9 @@ pub enum DeskCommand {
     Portrait(Result<Portrait, String>),
     /// The settings' files are to be looked at.
     Settings,
+    /// A test has the files looked at as when their change was quiet.
+    #[cfg(test)]
+    SettingsOnceQuiet,
     /// Pictures for the screens were made.
     Wallpaper(Vec<Hung>),
     /// Something of the slide show.
@@ -241,6 +245,9 @@ pub enum DeskCommand {
     /// The opening of it with this number closed. Another can be open by
     /// then.
     Closed(u64),
+    /// The panel of the hidden icons opened, or its opening with this number
+    /// closed.
+    Tray(Result<Open, u64>),
 }
 
 impl Commands for DeskCommand {
@@ -253,6 +260,8 @@ impl Commands for DeskCommand {
             DeskCommand::Icons(_) => "desk.icons",
             DeskCommand::Portrait(_) => "desk.portrait",
             DeskCommand::Settings => "desk.settings",
+            #[cfg(test)]
+            DeskCommand::SettingsOnceQuiet => "desk.settings-once-quiet",
             DeskCommand::Wallpaper(_) => "desk.wallpaper",
             DeskCommand::Slides(_) => "desk.slides",
             DeskCommand::Look => "desk.look",
@@ -282,6 +291,7 @@ impl Commands for DeskCommand {
             DeskCommand::DarkTheme => "desk.dark-theme",
             DeskCommand::Opened(_) => "desk.opened",
             DeskCommand::Closed(_) => "desk.closed",
+            DeskCommand::Tray(_) => "desk.tray",
         }
     }
 
@@ -339,6 +349,9 @@ pub struct Desk {
     bundles: Option<Vec<Launcher>>,
     own: Vec<launchers::own::Own>,
     own_wrong: Vec<String>,
+    /// Whether they were read since the desktop started.
+    own_listed: bool,
+    tray: tray::Tray,
     runs: Runs,
     copies: Copies,
     startup: Startup,
@@ -420,10 +433,8 @@ impl Desk {
         log_all(wrong);
         let own = places.home.join(launchers::own::PERSONAL);
         preferences.watch_folder(&own);
-        let (own, own_wrong) = launchers::own::read(&own);
-        log_all(own_wrong.clone());
         log_all(preferences.trouble());
-        let (runs, wrong) = Runs::new(&places.home);
+        let (runs, wrong) = Runs::new(&places.home, &places.commands);
         log_all(wrong);
         let (usage, wrong) = Usage::load(places.home.join(crate::usage::PERSONAL));
         log_all(wrong);
@@ -447,8 +458,10 @@ impl Desk {
             settings_looked: None,
             preferences,
             bundles: None,
-            own,
-            own_wrong,
+            own: Vec::new(),
+            own_wrong: Vec::new(),
+            own_listed: false,
+            tray: tray::Tray::default(),
             runs,
             copies: Copies::default(),
             startup,
@@ -1143,8 +1156,8 @@ impl Desk {
     }
 
     /// Looks at the settings' files, and has the thread wait on them again.
-    fn look_at_settings(&mut self, cx: &mut ModelCx<Desk>) {
-        let (other, wrong) = self.preferences.changed(monotonic_ns());
+    fn look_at_settings(&mut self, now_ns: u64, cx: &mut ModelCx<Desk>) {
+        let (other, wrong) = self.preferences.changed(now_ns);
         log_all(wrong);
         log_all(self.preferences.trouble());
         // What the window server's have wrong is the window server's to say.
@@ -1154,8 +1167,11 @@ impl Desk {
         if other {
             self.hang(cx);
         }
-        // The person's own launchers and the volume are among the files.
-        self.look_at_own(cx);
+        // The volume is among the files, and the folder of the person's own
+        // launchers is watched with them.
+        if self.preferences.own_changed() {
+            self.look_at_own(cx);
+        }
         cx.run_next(DeskCommand::Look);
         self.wait_on_settings();
     }
@@ -1185,6 +1201,7 @@ impl Desk {
         }
         let pages = self.places.pages.clone();
         cx.spawn_blocking(move || settings_pages::read(&pages), DeskCommand::Pages);
+        self.look_at_own(cx);
         if self.follows != Follows::TheSystem {
             return Ok(());
         }
@@ -1263,7 +1280,13 @@ impl Model for Desk {
             }
             DeskCommand::Portrait(Ok(portrait)) => self.portrait = Some(portrait),
             DeskCommand::Portrait(Err(why)) => log::say(&why),
-            DeskCommand::Settings => self.look_at_settings(cx),
+            DeskCommand::Settings => self.look_at_settings(monotonic_ns(), cx),
+            #[cfg(test)]
+            DeskCommand::SettingsOnceQuiet => {
+                // A test does not wait for the quiet: the look is as late.
+                let later = monotonic_ns().saturating_add(60_000_000_000);
+                self.look_at_settings(later, cx);
+            }
             DeskCommand::Wallpaper(hung) => self.hung(hung, cx),
             DeskCommand::Slides(command) => self.slides_command(command, cx),
             DeskCommand::Look => {
@@ -1359,6 +1382,7 @@ impl Model for Desk {
                 self.super_menu = Err(Some(self.now));
             }
             DeskCommand::Closed(_) => {}
+            DeskCommand::Tray(is) => self.tray_is(is),
         }
         if self.startup.finds() {
             self.sign_in();

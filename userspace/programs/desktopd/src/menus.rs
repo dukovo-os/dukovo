@@ -98,7 +98,7 @@ impl MenuName {
                 "remove",
                 "close",
             ],
-            MenuName::Taskbar => &["desktop", "locked", "hide", "settings"],
+            MenuName::Taskbar => &["desktop", "locked", "hide", "icons", "settings"],
         }
     }
 }
@@ -641,6 +641,12 @@ fn taskbar_settings(rules: Rules) -> Option<Line> {
     page("settings", t!("taskbar-settings"), "taskbar", rules)
 }
 
+/// The line that opens the page where the icons of the notification area
+/// are chosen, which is the taskbar's.
+fn choose_icons(rules: Rules) -> Option<Line> {
+    page("icons", t!("choose-icons"), "taskbar", rules).map(|line| Line { icon: None, ..line })
+}
+
 /// The line that opens the Super menu's page of Settings.
 fn super_menu_settings(rules: Rules) -> Option<Line> {
     page("super-menu-settings", t!("super-menu-settings"), "super-menu", rules)
@@ -662,7 +668,7 @@ pub fn taskbar(desktop: &Desktop, rules: Rules) -> Vec<Entry> {
     let groups = vec![
         vec![show_desktop()],
         switches.into_iter().flatten().collect(),
-        taskbar_settings(rules).into_iter().collect(),
+        choose_icons(rules).into_iter().chain(taskbar_settings(rules)).collect(),
     ];
     edited(MenuName::Taskbar, groups, desktop)
 }

@@ -37,6 +37,16 @@ pub struct Under {
     pub plate: [f32; 4],
 }
 
+impl Under {
+    /// What shows under words on the frame of a panel, which lets nothing
+    /// through and is dark in every theme.
+    #[must_use]
+    pub fn on_frame() -> Under {
+        let behind = Behind::default();
+        Under { behind, transparency: 0, light: false, plate: [0.0; 4] }
+    }
+}
+
 /// Shows `drawn(Ink::Light)` or `drawn(Ink::Dark)`, whichever is read over
 /// `under`.
 pub fn toned<C: Commands>(under: Under, drawn: impl Fn(Ink) -> Element<C>) -> Element<C> {

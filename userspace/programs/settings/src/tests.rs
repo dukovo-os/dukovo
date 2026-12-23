@@ -647,6 +647,24 @@ fn added_by_you_as_the_drawing_has_it_and_with_nothing_added() {
 }
 
 #[test]
+fn a_new_program_leaves_a_file_that_did_not_read_where_it_is() {
+    let mut stage = Stage::new();
+    let folder = stage.folder.path().join(launchers::own::PERSONAL);
+    fs::create_dir_all(&folder).unwrap();
+    let broken = folder.join("my-shell.json");
+    fs::write(&broken, "{").unwrap();
+    stage.go("Added by you");
+    stage.app.click(Role::Button, "Add a program...");
+    stage.typed("Name", "My shell");
+    stage.typed("Command", "sh");
+    stage.typed("Name", "Shell");
+    let (own, _) = launchers::own::read(&folder);
+    let own: Vec<_> = own.iter().map(|own| (own.file.as_str(), own.name.as_str())).collect();
+    assert_eq!(own, [("my-shell-2", "Shell")]);
+    assert_eq!(fs::read_to_string(broken).unwrap(), "{");
+}
+
+#[test]
 fn a_program_is_added_once_it_has_a_name_and_a_command_that_is_there() {
     let mut stage = Stage::new();
     stage.go("Added by you");
@@ -1373,4 +1391,61 @@ fn the_night_light_is_turned_on_with_the_hours_it_shows() {
     stage.app.click(Role::ListItem, "05:30");
     stage.app.settle();
     assert_eq!(tint(&stage, "tint.to"), Some(json!("05:30")));
+}
+
+/// The window on the Taskbar page of a machine with a network card, a
+/// battery and a sound output.
+fn with_area(desktop: &str, system: &str) -> Stage {
+    let folder = Folder::with(desktop, system);
+    let computer = folder.files().computer;
+    let card = computer.cards.join("eth0");
+    let battery = computer.power_supply.join("BAT0");
+    for (of, name, says) in
+        [(&card, "type", "1"), (&card, "ifindex", "2"), (&battery, "type", "Battery")]
+    {
+        fs::create_dir_all(of).unwrap();
+        fs::write(of.join(name), says).unwrap();
+    }
+    Stage::opened(folder)
+}
+
+#[test]
+fn a_box_of_an_icon_is_ticked_while_the_icon_shows_and_unknown_words_stay() {
+    let hidden = r#"{"taskbar": {"hidden_icons": ["notifications", "battery"]}}"#;
+    let mut stage = with_area(hidden, "");
+    assert!(stage.app.find(Role::CheckBox, "Network").is_checked());
+    assert!(stage.app.find(Role::CheckBox, "Volume").is_checked());
+    assert!(!stage.app.find(Role::CheckBox, "Battery").is_checked());
+    let key = Key::Desktop("taskbar.hidden_icons");
+    stage.app.click(Role::CheckBox, "Network");
+    stage.app.settle();
+    assert_eq!(stage.folder.has(key), Some(json!(["notifications", "battery", "network"])));
+    stage.app.click(Role::CheckBox, "Battery");
+    stage.app.settle();
+    assert_eq!(stage.folder.has(key), Some(json!(["notifications", "network"])));
+    stage.app.check_accessibility();
+    stage.app.snapshot("taskbar-icons");
+}
+
+#[test]
+fn a_fixed_list_of_hidden_icons_is_dimmed_and_says_so() {
+    let system = r#"{"fixed": ["taskbar.hidden_icons"]}"#;
+    let mut stage = with_area("", system);
+    stage.app.click(Role::CheckBox, "Network");
+    stage.app.settle();
+    assert_eq!(stage.folder.has(Key::Desktop("taskbar.hidden_icons")), None);
+    assert!(stage.app.find(Role::CheckBox, "Network").is_checked());
+    stage.app.expect(Role::Label, "Set by this computer's administrator");
+}
+
+#[test]
+fn a_machine_with_no_icon_to_hide_has_no_row_for_them() {
+    let folder = Folder::with("", "");
+    // No card and no battery, and no output beside `default`.
+    fs::create_dir_all(folder.files().computer.outputs.join("default")).unwrap();
+    let mut stage = Stage::opened(folder);
+    stage.app.expect(Role::CheckBox, "Show the date");
+    for name in ["Network", "Volume", "Battery"] {
+        stage.app.expect_none(Role::CheckBox, name);
+    }
 }

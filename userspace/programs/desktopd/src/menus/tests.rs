@@ -285,7 +285,10 @@ fn a_menu_names_the_keys_as_they_are_and_none_for_a_line_whose_keys_were_taken_a
 fn the_taskbars_menu_turns_its_switches_over_and_leaves_out_what_is_fixed() {
     let mut desktop = Desktop::default();
     let menu = taskbar(&desktop, rules());
-    assert_eq!(ids(&menu), ["desktop", "-", "locked", "hide", "-", "settings", "-", "edit-menu"]);
+    assert_eq!(
+        ids(&menu),
+        ["desktop", "-", "locked", "hide", "-", "icons", "settings", "-", "edit-menu"]
+    );
     let locked = found(&menu, "locked");
     assert_eq!(
         (locked.ticked, &locked.action),
@@ -296,7 +299,7 @@ fn the_taskbars_menu_turns_its_switches_over_and_leaves_out_what_is_fixed() {
     let _ = desktop.lay("the system's", r#"{"fixed": ["taskbar.hide"]}"#, Whose::System);
     assert_eq!(
         ids(&taskbar(&desktop, rules())),
-        ["desktop", "-", "locked", "-", "settings", "-", "edit-menu"]
+        ["desktop", "-", "locked", "-", "icons", "settings", "-", "edit-menu"]
     );
 }
 
@@ -473,7 +476,10 @@ fn an_apps_tasks_are_one_line_of_the_list() {
 #[test]
 fn a_group_whose_lines_are_all_taken_out_leaves_no_separator() {
     let hidden = hiding(MenuName::Taskbar, &["locked", "hide", "edit-menu", "gone"]);
-    assert_eq!(ids(&taskbar(&hidden, rules())), ["desktop", "-", "settings", "-", "edit-menu"]);
+    assert_eq!(
+        ids(&taskbar(&hidden, rules())),
+        ["desktop", "-", "icons", "settings", "-", "edit-menu"]
+    );
     let all = hiding(MenuName::Taskbar, MenuName::Taskbar.lines());
     assert_eq!(ids(&taskbar(&all, rules())), ["edit-menu"]);
 }

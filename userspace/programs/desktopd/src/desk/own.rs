@@ -38,19 +38,23 @@ pub enum OwnCommand {
     Run(Asked),
     /// Take a line out of the history, or every one.
     Forget(Option<String>),
+    /// The launchers of the person's own are these, with what is wrong in
+    /// their files.
+    Listed(Vec<Launch>, Vec<String>),
     /// The history was written, or was not, and why.
     Kept(Result<(), String>),
     /// Make a launcher of a command, in the Super menu; whether it runs in a
     /// terminal.
     Add(Command, bool),
-    /// It was made, or was not, and why.
-    Added(Launch, Result<(), String>),
+    /// It was made, under this ID, or was not, and why.
+    Added(Result<String, String>),
     /// A launcher was removed, or was not, and why.
     Removed(Gone, Result<(), String>),
     /// Put it back.
     Back(Gone),
-    /// It is back, or is not, and why.
-    IsBack(Gone, Result<(), String>),
+    /// It is back, under a file's name that was free and so this ID, or is
+    /// not, and why.
+    IsBack(Gone, Result<String, String>),
 }
 
 impl Desk {
@@ -101,10 +105,16 @@ impl Desk {
         (there || may).then_some((command, terminal, there))
     }
 
-    /// Reads the launchers again, and has the apps be with them if they are
-    /// others.
-    pub(super) fn look_at_own(&mut self, cx: &mut ModelCx<Desk>) {
-        let (own, wrong) = own::read(&self.own_folder());
+    /// Has the launchers be read again, which waits for the disk.
+    pub(super) fn look_at_own(&self, cx: &mut ModelCx<Desk>) {
+        let folder = self.own_folder();
+        let told = |(own, wrong)| DeskCommand::Own(OwnCommand::Listed(own, wrong));
+        cx.spawn_blocking(move || own::read(&folder), told).latest("own");
+    }
+
+    /// The launchers are `own`: has the apps be with them if they are others.
+    fn take_own(&mut self, own: Vec<Launch>, wrong: Vec<String>, cx: &mut ModelCx<Desk>) {
+        self.own_listed = true;
         if wrong != self.own_wrong {
             self.own_wrong.clone_from(&wrong);
             log_all(wrong);
@@ -167,7 +177,12 @@ impl Desk {
         refused: Option<&str>,
         cx: &mut ModelCx<Desk>,
     ) -> bool {
+        let left = self.runs.is_left(token);
         let (its, other) = self.runs.answered(token, refused, seconds(cx.now()));
+        // Nothing else would say it: the box that asked is closed.
+        if let Some(why) = refused.filter(|_| left) {
+            self.refused(Text::data(why));
+        }
         if other {
             self.keep_history(cx);
         }
@@ -180,17 +195,18 @@ impl Desk {
         cx.spawn_blocking(write, |done| DeskCommand::Own(OwnCommand::Kept(done)));
     }
 
-    /// Has `own` be written to its folder, and `then` told of it.
+    /// Has `own` be written to its folder, under a name that no file has,
+    /// and `then` told of it.
     fn write_own(
         &self,
         own: Launch,
-        then: impl FnOnce(Launch, Result<(), String>) -> OwnCommand + Send + 'static,
+        then: impl FnOnce(Result<String, String>) -> OwnCommand + Send + 'static,
         cx: &mut ModelCx<Desk>,
     ) {
-        let (folder, written) = (self.own_folder(), own.clone());
+        let folder = self.own_folder();
         cx.spawn_blocking(
-            move || own::write(&folder, &written),
-            |done| DeskCommand::Own(then(own, done)),
+            move || own::write_new(&folder, &own).map(|written| written.id()),
+            |done| DeskCommand::Own(then(done)),
         );
     }
 
@@ -224,6 +240,7 @@ impl Desk {
                 self.runs.history.forget(line.as_deref());
                 self.keep_history(cx);
             }
+            OwnCommand::Listed(own, wrong) => self.take_own(own, wrong, cx),
             OwnCommand::Kept(Ok(())) => {}
             OwnCommand::Kept(Err(why)) => {
                 log::say(&format!("the commands that ran are not kept: {why}"));
@@ -235,9 +252,9 @@ impl Desk {
                 let own = Launch::of(command, terminal, &self.own);
                 self.write_own(own, OwnCommand::Added, cx);
             }
-            OwnCommand::Added(own, Ok(())) => {
+            OwnCommand::Added(Ok(id)) => {
                 self.look_at_own(cx);
-                let done = self.preferences.pin(Pins::SuperMenu, &own.id());
+                let done = self.preferences.pin(Pins::SuperMenu, &id);
                 self.changed(done, cx);
             }
             OwnCommand::Removed(gone, Ok(())) => {
@@ -259,26 +276,26 @@ impl Desk {
             }
             OwnCommand::Back(gone) => {
                 let own = gone.own.clone();
-                self.write_own(own, |_, done| OwnCommand::IsBack(gone, done), cx);
+                self.write_own(own, |done| OwnCommand::IsBack(gone, done), cx);
             }
-            OwnCommand::IsBack(gone, Ok(())) => {
+            OwnCommand::IsBack(gone, Ok(id)) => {
                 self.look_at_own(cx);
                 if gone.starts {
-                    let done = self.preferences.start_at_sign_in(&gone.own.id(), true);
+                    let done = self.preferences.start_at_sign_in(&id, true);
                     self.changed(done, cx);
                 }
                 for (pins, place) in LISTS.into_iter().zip(gone.places) {
                     let mut list = pins.of(self.settings()).to_vec();
                     if let Some(place) = place
-                        && !list.contains(&gone.own.id())
+                        && !list.contains(&id)
                     {
-                        list.insert(place.min(list.len()), gone.own.id());
+                        list.insert(place.min(list.len()), id.clone());
                         let done = self.preferences.set_pins(pins, list);
                         self.changed(done, cx);
                     }
                 }
             }
-            OwnCommand::Added(_, Err(why))
+            OwnCommand::Added(Err(why))
             | OwnCommand::Removed(_, Err(why))
             | OwnCommand::IsBack(_, Err(why)) => self.refused(why.into()),
         }
