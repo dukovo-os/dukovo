@@ -27,7 +27,7 @@ use manifest::unseen::shown_as_is;
 const SETTINGS: &str = "/system/settings";
 
 /// The most characters of a name, and of a path, in the words.
-const NAME_MAX: usize = 40;
+pub(in super::super) const NAME_MAX: usize = 40;
 const PATH_MAX: usize = 60;
 
 /// One thing that a job is about.
@@ -282,7 +282,7 @@ fn warnings(things: &[&Thing], plan: &Plan) -> Vec<String> {
         0 => {}
         1 => lines.push(format!("One name is in use there. What has it{same} may be replaced.")),
         n => {
-            lines.push(format!("{n} names are in use there. What has them{same} may be replaced."))
+            lines.push(format!("{n} names are in use there. What has them{same} may be replaced."));
         }
     }
     if !undo && things.iter().any(|thing| matches!(*thing.act, Act::Delete)) {
@@ -442,13 +442,14 @@ fn path_shown(path: &str) -> String {
     if path.chars().all(plain) { shown } else { format!("“{shown}”") }
 }
 
-fn quoted(name: &str) -> String {
+/// A name among other words.
+pub(in super::super) fn quoted(name: &str) -> String {
     format!("“{}”", clean(name, NAME_MAX))
 }
 
 /// `text` with nothing in it that hides, and at most `max` characters: of a
 /// longer one its beginning and its end.
-fn clean(text: &str, max: usize) -> String {
+pub(in super::super) fn clean(text: &str, max: usize) -> String {
     let mut shown: Vec<char> = Vec::new();
     for c in text.chars() {
         match c {
@@ -466,7 +467,7 @@ fn clean(text: &str, max: usize) -> String {
 }
 
 /// A size as the file manager says it.
-fn size(bytes: u64) -> String {
+pub(in super::super) fn size(bytes: u64) -> String {
     const UNITS: [&str; 5] = ["KB", "MB", "GB", "TB", "PB"];
     if bytes == 1 {
         return "1 byte".into();

@@ -3666,7 +3666,9 @@ pub enum DriveLock {
 }
 
 impl DriveLock {
-    fn word(self) -> &'static str {
+    /// Its word in a prompt's line.
+    #[must_use]
+    pub fn word(self) -> &'static str {
         match self {
             DriveLock::Password => "password",
             DriveLock::RecoveryKey => "recovery-key",
@@ -3674,7 +3676,9 @@ impl DriveLock {
         }
     }
 
-    fn from_word(word: &str) -> Option<DriveLock> {
+    /// The one whose [`word`](DriveLock::word) is `word`.
+    #[must_use]
+    pub fn from_word(word: &str) -> Option<DriveLock> {
         [DriveLock::Password, DriveLock::RecoveryKey, DriveLock::Either]
             .into_iter()
             .find(|lock| lock.word() == word)
