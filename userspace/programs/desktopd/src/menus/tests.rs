@@ -313,6 +313,7 @@ fn a_notification_s_menu_has_its_own_buttons_the_choice_that_holds_and_the_ways_
     );
     let holds = menu.iter().filter(|entry| matches!(entry, Entry::Choice(true, _)));
     assert_eq!(ids(&holds.cloned().collect::<Vec<_>>()), ["quietly"]);
+    assert!(matches!(menu[3], Entry::Heading(_)), "it stands over the choice");
     let heading = menu.iter().find_map(|entry| match entry {
         Entry::Heading(words) => Some(english(words)),
         _ => None,

@@ -13,12 +13,13 @@ use input::abi::BTN_LEFT;
 use smithay::backend::renderer::Bind;
 use smithay::backend::renderer::pixman::{PixmanError, PixmanRenderer};
 use smithay::desktop::Window;
-use smithay::utils::{Logical, Point};
+use smithay::utils::{Logical, Point, Rectangle};
 use sysapi::time::monotonic_ns;
 use window_frame::Rect;
-use window_protocols::shell::Shot;
+use window_protocols::shell::{Layer, Shot};
 
 use super::{Desktop, own_notice, shown};
+use crate::consent::Status;
 use crate::constraints::{Held, Kind};
 use crate::link::Link;
 use crate::osd::OnScreen;
@@ -28,10 +29,11 @@ use crate::scene::{Behind, Scene};
 use crate::screen_picture::marking::look::bar;
 use crate::screen_picture::marking::{Does, Marking, Screen, Seen, Thing};
 use crate::screen_picture::saving::Png;
-use crate::screen_picture::taking::{self, Hides, On, Pixels};
+use crate::screen_picture::taking::{self, Hides, On, Pixels, Plate};
 use crate::screen_picture::{Asked, Counting, Shown, Stage, Taken, WAITING_MOST};
 use crate::screens::Pointing;
 use crate::shell_protocol::Desktopd;
+use crate::shell_protocol::surfaces::Panel;
 use crate::tips::Help;
 
 impl<L: Link> Desktop<L>
@@ -115,10 +117,8 @@ where
             let active = self.shell.active().cloned();
             self.shell.windows.redraw(active.as_ref(), None, None);
         }
+        let plates = self.glaze_over_plates()?;
         let Desktopd { surfaces: panels, wallpapers, .. } = &self.shell.desktopd;
-        let behind = Behind { panels, wallpapers };
-        self.shell.windows.glaze(&mut self.renderer, self.manager.preview(), behind)?;
-        let plates = taking::plates(&self.shell.windows);
         let offered = self.manager.picture_places();
         let scene = Scene {
             windows: &self.shell.windows,
@@ -147,6 +147,36 @@ where
         };
         let pointing = self.picturing.pointer.then_some(&pointing);
         on.iter().map(|on| taking::screen(&mut self.renderer, &scene, on, pointing)).collect()
+    }
+
+    /// Has the glass of the frames show what a picture has beneath them:
+    /// the plates that it is given, and none of the windows they stand for.
+    /// The next frame looks beneath them again.
+    fn glaze_over_plates(&mut self) -> Result<Vec<Plate>, PixmanError> {
+        let plates = taking::plates(&self.shell.windows);
+        let Desktopd { surfaces: panels, wallpapers, .. } = &self.shell.desktopd;
+        let behind = Behind { panels, wallpapers };
+        let preview = self.manager.preview();
+        self.shell.windows.glaze(&mut self.renderer, preview, behind, &plates)?;
+        Ok(plates)
+    }
+
+    /// Where something lies over the windows: the desktop's own panels, and
+    /// what windowd shows itself.
+    fn over_windows(&self) -> Vec<Rectangle<i32, Logical>> {
+        let (windows, panels) = (&self.shell.windows, &self.shell.desktopd.surfaces);
+        let mut over = Vec::new();
+        for screen in windows.space.outputs() {
+            over.extend(panels.shown(Layer::Top, screen).map(Panel::area));
+            // The taskbar lies under a window that fills the screen.
+            if windows.over_panels(&screen.name()) == 0 {
+                over.extend(panels.shown(Layer::Panel, screen).map(Panel::area));
+            }
+        }
+        let level = self.level.as_ref().map(OnScreen::over);
+        let own = self.status.iter().map(Status::over).chain(level).chain(self.banners.overs());
+        over.extend(own.map(|own| own.picture.lies(own.at)));
+        over
     }
 
     /// Takes the screen the place `at` is on.
@@ -186,6 +216,7 @@ where
     /// stood when the person marked it, it is as it was then wherever
     /// nothing covered it.
     fn picture_own(&mut self, window: &Window, stood: Option<&Shown>) -> Result<(), PixmanError> {
+        self.glaze_over_plates()?;
         let windows = &self.shell.windows;
         let Some(framed) = windows.framed(window) else {
             self.tell("No picture", "The window is gone.");
@@ -242,8 +273,11 @@ where
         let still =
             |(on, pixels): (&On, Pixels)| Picture::of_screen(on.zoom, on.size, &pixels.bytes);
         let stills = on.iter().zip(stills).map(still).collect();
+        let mut over = self.over_windows();
         let seen = self.shell.windows.seen().into_iter().map(|(framed, frame)| {
-            (Seen { frame, title: framed.title().to_owned() }, framed.window.clone())
+            let covered = over.iter().any(|over| over.overlaps(frame));
+            over.push(frame);
+            (Seen { frame, title: framed.title().to_owned(), covered }, framed.window.clone())
         });
         let (seen, windows) = seen.unzip();
         let left_out = taking::left_out(&self.shell.windows);

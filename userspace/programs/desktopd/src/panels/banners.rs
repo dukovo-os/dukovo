@@ -140,14 +140,16 @@ impl Component for Banners {
         let desk = self.desk.get();
         let notes = self.notes.get();
         let high = desk.screen(self.screen).map_or(600, |screen| screen.size.height);
-        // The list of the volumes has the corner, and they are over it.
+        let mut place = corner(points(WIDE), 0, EDGE as i32);
+        let mut room = (f64::from(high) - BAR) / system::accessibility().text_size();
+        // The list of the volumes has the corner, and they are over it if
+        // one has room there.
         let list = {
             let quick = self.quick.get();
             quick.lists_on(self.screen).then(|| lists::high(quick.volumes().len()))
         };
-        let mut place = corner(points(WIDE), 0, EDGE as i32);
-        let mut room = (f64::from(high) - BAR) / system::accessibility().text_size();
-        if let Some(list) = list {
+        let newest = notes.banners().first().map_or(0.0, |banner| height(&notes, banner.id));
+        if let Some(list) = list.filter(|list| list + newest + EDGE <= room) {
             place.margin[2] += ABOVE + points(list) as i32;
             room -= list;
         }

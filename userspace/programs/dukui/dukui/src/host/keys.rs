@@ -42,6 +42,7 @@ use std::time::Duration;
 
 use dukui_platform::{Key, KeyEvent as PlatformKey, Named, Platform};
 
+use super::input::Lent;
 use super::windows::AppAsk;
 use super::{Common, WindowHost};
 use crate::access::{Action, Politeness};
@@ -448,6 +449,9 @@ impl WindowHost {
     pub(super) fn keyboard_left<P: Platform>(&mut self, app: &mut Common<P>) {
         self.keys.pending = None;
         self.keys.alt_alone = false;
+        if matches!(self.pointer.lent, Lent::Used(_)) {
+            self.pointer.lent = Lent::No;
+        }
         let mut paths: Vec<Vec<usize>> =
             self.keys.access.iter().map(|(_, path)| path.clone()).collect();
         paths.extend(self.surfaces.roots().into_iter().map(|root| vec![root]));

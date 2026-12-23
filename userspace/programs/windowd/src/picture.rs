@@ -200,6 +200,13 @@ impl Picture {
         Fit::new(Point::default(), self.zoom, screen).rect(self.rect).size
     }
 
+    /// The part of the desktop that it covers when the corner of what it is
+    /// a picture of is at `at`.
+    pub fn lies(&self, at: Point<i32, Logical>) -> Rectangle<i32, Logical> {
+        let Rectangle { loc, size } = Fit::new(Point::default(), self.zoom, 1.0).rect(self.rect);
+        Rectangle::new(at + Point::from((loc.x, loc.y)), (size.w, size.h).into())
+    }
+
     /// Where the pixels lie from the corner of what they are a picture
     /// of, in the pixels they were drawn for.
     pub fn rect(&self) -> Rect {

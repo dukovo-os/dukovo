@@ -125,9 +125,8 @@ impl Shown {
     /// covered any of it there.
     pub fn uncovered(&self, window: &Window, frame: Rectangle<i32, Logical>) -> Option<usize> {
         let at = self.windows.iter().position(|other| other == window)?;
-        let frames = self.marking.windows();
-        let covered = frames[..at].iter().any(|front| front.frame.overlaps(frame));
-        if covered || frames[at].frame != frame {
+        let stood = &self.marking.windows()[at];
+        if stood.covered || stood.frame != frame {
             return None;
         }
         self.marking.screens().iter().position(|screen| screen.area.contains_rect(frame))

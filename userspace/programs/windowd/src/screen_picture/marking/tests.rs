@@ -37,6 +37,7 @@ fn marking() -> Marking {
     let seen = |x: i32, title: &str| Seen {
         frame: Rectangle::new((x, 100).into(), (200, 200).into()),
         title: title.to_owned(),
+        covered: title == "Back",
     };
     Marking::new(screens(), vec![seen(100, "Front"), seen(200, "Back")], at(900.0, 700.0))
 }

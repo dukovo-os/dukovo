@@ -14,10 +14,13 @@ use input::abi::{
 };
 use smithay::utils::Rectangle;
 use window_protocols::client::SceneTarget;
+use window_protocols::shell::edge::{LEFT, TOP};
 use window_protocols::shell::{SceneKind, Shot, WHOLE};
-use window_test::Heard;
+use window_test::panels::{Ink, Layer, Lies};
+use window_test::{Client, Heard};
 
 use super::desktopd::Desktopd;
+use super::glass::dress;
 use super::moving::{own_corner, window_at};
 use super::{Program, World, framed, middle};
 use crate::clients::Kind;
@@ -25,6 +28,7 @@ use crate::screen_picture::marking::{Marking, Thing, Way};
 use crate::screen_picture::taking::Pixels;
 use crate::screen_picture::{Taken, WAITING_MOST};
 use crate::screens::BACKGROUND;
+use crate::settings::Looks;
 
 /// The size of the windows' own pixels.
 const SIZE: (u32, u32) = (320, 200);
@@ -247,6 +251,52 @@ fn a_view_of_the_desktop_s_is_taken_as_it_shows_with_the_plates_where_the_window
     let frames: Vec<_> = marking.windows().iter().map(|seen| seen.frame).collect();
     assert_eq!(frames, [Rectangle::new((40, 60).into(), (frame.w, frame.h).into())]);
     assert_eq!(marking.lit(), Some(Thing::Window(0)));
+}
+
+#[test]
+fn the_glass_of_a_frame_over_a_window_that_is_left_out_shows_nothing_of_it() {
+    // The same but for what the window behind shows, which is private.
+    let pictures = [7, 9].map(|seed| {
+        let mut world = World::one_screen();
+        dress(&mut world, Looks { glass: true, ..Looks::default() });
+        let behind = world.program();
+        world.show(&behind, SIZE, seed);
+        hide(&mut world, &behind);
+        let front = world.program();
+        world.show(&front, SIZE, 5);
+        world.settle();
+        world.chord(KEY_LEFTMETA, KEY_SYSRQ);
+        let screen = world.picture();
+        assert_eq!(screen.left_out, 1);
+        world.chord(KEY_LEFTALT, KEY_SYSRQ);
+        [screen.pixels.bytes, world.picture().pixels.bytes]
+    });
+    assert!(pictures[0] == pictures[1]);
+}
+
+#[test]
+fn a_panel_over_a_window_is_dimmed_as_the_person_marks_it_and_not_in_its_picture() {
+    let (mut world, _program) = World::with_window(Kind::Own);
+    let (left, top) = middle(SIZE);
+    let desktopd = Desktopd::on(&mut world);
+    let margin = [top as i32, 0, 0, left as i32];
+    let over = Lies { size: (40, 40), edges: TOP | LEFT, margin, reserve: 0 };
+    let show = move |client: &mut Client| client.show_panel(0, Layer::Top, over, Ink::Pattern(3));
+    world.ask(&desktopd.program, show).unwrap();
+    world.settle();
+    assert_eq!(world.colour(left + 9, top + 9), pattern::colour(3, 9, 9));
+
+    world.point(left as i32 + 200, top as i32 + 150);
+    world.tap(KEY_SYSRQ);
+    world.tap(KEY_TAB);
+    world.settle();
+    assert_ne!(world.colour(left + 9, top + 9), pattern::colour(3, 9, 9));
+    world.tap(KEY_ENTER);
+    let taken = world.picture();
+    let (layout, _) = framed(SIZE);
+    let own = (layout.surface.x - layout.frame.x, layout.surface.y - layout.frame.y);
+    let place = (own.0 as u32 + 9, own.1 as u32 + 9);
+    assert_eq!(at(&taken.pixels, place), (pattern::colour(7, 9, 9), 255));
 }
 
 #[test]

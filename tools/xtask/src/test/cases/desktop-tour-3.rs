@@ -19,7 +19,7 @@ const SCREEN: (i32, i32) = (1280, 760);
 const BAR: i32 = 740;
 const CLOCK: (i32, i32) = (1232, BAR);
 const BELL: (i32, i32) = (1180, BAR);
-const VOLUMES: (i32, i32) = (1084, BAR);
+const VOLUMES: (i32, i32) = (1098, BAR);
 /// The center is 344 by 716 from (934, 2): the tiles of the quick settings,
 /// their arrows, the sound's output, the gear, a notification and the month.
 const QUIET_ARROW: (i32, i32) = (1010, 71);

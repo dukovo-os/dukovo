@@ -140,6 +140,8 @@ pub struct Seen {
     pub frame: Rectangle<i32, Logical>,
     /// Its title, which the screen reader says.
     pub title: String,
+    /// Whether a window or a panel lies over a part of it.
+    pub covered: bool,
 }
 
 /// What a picture is taken of. The numbers are places among the marking's

@@ -265,8 +265,8 @@ impl Drawn {
     }
 
     /// Gives `put` each rectangle of one color that the screen at place
-    /// `at` has over its picture. Of a window that another covers a part of
-    /// the edge is lit alone: what covers it is not in the window's picture.
+    /// `at` has over its picture. Of a window that something covers a part
+    /// of the edge is lit alone: what covers it is not in its picture.
     fn lit(
         &self,
         marking: &Marking,
@@ -282,11 +282,9 @@ impl Drawn {
                 (whole, Some(whole.grown(-(LINE + EDGE) * unit)))
             }
             Some(Thing::Window(window)) => {
-                let frame = marking.windows()[window].frame;
-                let front = &marking.windows()[..window];
-                let covered = front.iter().any(|front| front.frame.overlaps(frame));
-                let frame = screen.pixels_of(frame);
-                let lit = if covered { Rect::default() } else { frame.shared(&whole) };
+                let window = &marking.windows()[window];
+                let frame = screen.pixels_of(window.frame);
+                let lit = if window.covered { Rect::default() } else { frame.shared(&whole) };
                 (lit, Some(frame))
             }
             _ => (Rect::default(), None),

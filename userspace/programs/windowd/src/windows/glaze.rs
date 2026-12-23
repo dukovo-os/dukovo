@@ -38,6 +38,7 @@ use window_frame::{Beneath, Colour, Layout, Rect, Shape, Zoom, backdrop};
 
 use super::{Framed, Windows, most_of};
 use crate::scene::{self, Behind, Onto, Piece, Preview};
+use crate::screen_picture::taking::Plate;
 
 /// What the pictures of what lies beneath a frame were made from.
 #[derive(Debug, Clone, PartialEq)]
@@ -139,7 +140,9 @@ impl Windows {
     /// draws anew, over what is there now, each frame under which
     /// something changed since it was last looked at. `preview` is
     /// what shows under a window that is dragged, and `behind_all` what
-    /// lies behind every window. Returns whether any frame was drawn.
+    /// lies behind every window. In a picture of the screen `plates` stand
+    /// beneath for the windows that it leaves out. Returns whether any frame
+    /// was drawn.
     ///
     /// # Errors
     ///
@@ -150,6 +153,7 @@ impl Windows {
         renderer: &mut PixmanRenderer,
         preview: Option<Preview<'_>>,
         behind_all: Behind<'_>,
+        plates: &[Plate],
     ) -> Result<bool, PixmanError> {
         let dress = self.dress.clone();
         if dress.theme.pane.is_none() {
@@ -198,7 +202,13 @@ impl Windows {
                 }
                 if place < last {
                     let framed = &self.framed[*index];
-                    scene::of_window(renderer, &dress.theme, framed, (*area, onto), &mut behind)?;
+                    if let Some(plate) = plates.iter().find(|it| it.window == framed.window) {
+                        let at = onto.place(framed.at());
+                        behind.push(Piece::Own(plate.picture.laid(renderer, at, onto.zoom())?));
+                    } else {
+                        let onto = (*area, onto);
+                        scene::of_window(renderer, &dress.theme, framed, onto, &mut behind)?;
+                    }
                     lower.splice(0..0, behind);
                 }
             }

@@ -7,13 +7,17 @@
 //!
 //! Each takes a while, a disk that still writes a long one, so a thread
 //! does it and writes the answer, and authd goes on with its other
-//! requests.
+//! requests. Such a thread waits for no child itself: authd takes in the
+//! end of each of its children ([`Authd::reap`]), so the thread would find
+//! none, and sends it this one's.
 
-use std::io::Write as _;
+use std::collections::HashMap;
+use std::io::{self, Read, Write as _};
 use std::net::Shutdown;
 use std::path::Path;
-use std::process::Command;
+use std::process::{ChildStderr, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
 use accounts::request::Answer;
@@ -34,8 +38,19 @@ const WITHIN: Duration = Duration::from_secs(25);
 /// answered in its place; eight are more than anyone pulls out at once.
 const WORKING_MOST: usize = 8;
 
+/// The answer to one more than that.
+const TOO_MUCH: &str = "too much of this is still at work";
+
 /// How many run.
 static WORKING: AtomicUsize = AtomicUsize::new(0);
+
+/// What authd keeps of its work for the desktop.
+#[derive(Default)]
+pub(super) struct Desktop {
+    /// The tunes that run, by their process numbers, with whom to send how
+    /// each ended.
+    tunes: HashMap<i32, Sender<ExitStatus>>,
+}
 
 /// A place among [`WORKING_MOST`], free again when dropped.
 struct Turn(&'static AtomicUsize);
@@ -63,17 +78,29 @@ fn refusal(profile: &str, chosen: Option<&str>) -> Option<String> {
     Some(format!("an administrator chose the profile {chosen}, which stays"))
 }
 
-/// Has `tune set` give `profile`.
-fn set_profile(profile: &str) -> Result<String, String> {
-    let ran = Command::new("/system/commands/tune")
+/// Starts `tune set` with `profile`: its process number, and what it says
+/// of a failure.
+fn start_tune(profile: &str) -> io::Result<(i32, ChildStderr)> {
+    let mut child = Command::new("/system/commands/tune")
         .args(["set", profile])
-        .output()
-        .map_err(|err| format!("cannot run tune: {err}"))?;
-    if ran.status.success() {
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let said = child.stderr.take().ok_or(io::ErrorKind::BrokenPipe)?;
+    Ok((i32::try_from(child.id()).map_err(io::Error::other)?, said))
+}
+
+/// What came of the tune that writes `said`, once `ended` has its end.
+fn tuned(mut said: impl Read, ended: &Receiver<ExitStatus>) -> Result<String, String> {
+    let mut words = Vec::new();
+    let read = said.read_to_end(&mut words);
+    if ended.recv().is_ok_and(|status| status.success()) {
         return Ok(String::new());
     }
-    let said = String::from_utf8_lossy(&ran.stderr);
-    Err(said.lines().next().unwrap_or("tune failed").to_string())
+    read.map_err(|err| format!("tune failed, and what it said cannot be read: {err}"))?;
+    let words = String::from_utf8_lossy(&words);
+    Err(words.lines().next().unwrap_or("tune failed").to_string())
 }
 
 /// The name of the app that process `process` of the account `uid` is of:
@@ -171,9 +198,27 @@ impl Authd {
         if let Some(why) = refusal(profile, tune::chosen_profile().as_deref()) {
             return (Answer::Refused(why), now);
         }
+        let Some(turn) = Turn::take(&WORKING) else {
+            return (Answer::Refused(TOO_MUCH.into()), now);
+        };
         audit!("sessiond has the performance profile set to {profile} for the person in front");
-        let profile = profile.to_string();
-        self.later(i, now, move || set_profile(&profile))
+        let (process, said) = match start_tune(profile) {
+            Ok(started) => started,
+            Err(err) => return (Answer::Refused(format!("cannot run tune: {err}")), now),
+        };
+        let (tell, ended) = mpsc::channel();
+        self.desktop.tunes.insert(process, tell);
+        self.later(i, now, turn, move || tuned(said, &ended))
+    }
+
+    /// Takes in the end of `process`, which ended `ended`: a tune that
+    /// [`Authd::power_mode`] started, or not.
+    pub(super) fn tune_ended(&mut self, process: i32, ended: ExitStatus) -> bool {
+        let Some(tell) = self.desktop.tunes.remove(&process) else { return false };
+        // Its thread is there until it has this, but for one that could
+        // not start, whose client has its answer.
+        let _ = tell.send(ended);
+        true
     }
 
     pub(super) fn eject_volume(
@@ -192,8 +237,11 @@ impl Authd {
         else {
             return (Answer::Refused("there is no such account to eject for".into()), now);
         };
+        let Some(turn) = Turn::take(&WORKING) else {
+            return (Answer::Refused(TOO_MUCH.into()), now);
+        };
         let name = name.to_string();
-        self.later(i, now, move || {
+        self.later(i, now, turn, move || {
             let pulled = eject::for_desktop(&name, |process| app_of(process, uid));
             if let Some(notice) = notice(&name, &pulled, uid)
                 && let Err(err) = notifications::send(notice, &[])
@@ -204,18 +252,17 @@ impl Authd {
         })
     }
 
-    /// Does `work` on a thread of its own, which answers client `i` and
-    /// ends the connection. The answer returned here is authd's own, for
-    /// work that does not end in time.
+    /// Does `work`, whose place among the others `turn` is, on a thread of
+    /// its own, which answers client `i` and ends the connection. The
+    /// answer returned here is authd's own, for work that does not end in
+    /// time.
     fn later(
         &mut self,
         i: usize,
         now: Instant,
+        turn: Turn,
         work: impl FnOnce() -> Result<String, String> + Send + 'static,
     ) -> (Answer, Instant) {
-        let Some(turn) = Turn::take(&WORKING) else {
-            return (Answer::Refused("too much of this is still at work".into()), now);
-        };
         let started = self.clients[i].stream.try_clone().and_then(|stream| {
             std::thread::Builder::new().spawn(move || {
                 let _turn = turn;
@@ -237,6 +284,8 @@ impl Authd {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::process::ExitStatusExt;
+
     use super::*;
 
     #[test]
@@ -246,6 +295,21 @@ mod tests {
         assert!(Turn::take(&AT_WORK).is_none());
         turns.pop();
         assert!(Turn::take(&AT_WORK).is_some());
+    }
+
+    #[test]
+    fn what_came_of_a_tune_is_its_status_with_the_first_line_it_said() {
+        let after = |status: i32, said: &str| {
+            let (tell, ended) = mpsc::channel();
+            tell.send(ExitStatus::from_raw(status << 8)).unwrap();
+            tuned(said.as_bytes(), &ended)
+        };
+        assert_eq!(after(0, "tune: a warning\n"), Ok(String::new()));
+        assert_eq!(after(1, "tune: no such knob\nmore\n"), Err("tune: no such knob".into()));
+        assert_eq!(after(1, ""), Err("tune failed".into()));
+        let (tell, ended) = mpsc::channel();
+        drop(tell);
+        assert_eq!(tuned(io::empty(), &ended), Err("tune failed".into()));
     }
 
     #[test]

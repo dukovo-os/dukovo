@@ -69,6 +69,11 @@ impl Panel {
         self.now.corner(self.place, self.drawn_size().unwrap_or(self.place.size))
     }
 
+    /// The part of the desktop that it covers, as desktopd last drew it.
+    pub fn area(&self) -> Rectangle<i32, Logical> {
+        Rectangle::new(self.at(), self.drawn_size().unwrap_or(self.place.size))
+    }
+
     /// How large desktopd last drew it, if it did.
     pub(super) fn drawn_size(&self) -> Option<Size<i32, Logical>> {
         with_renderer_surface_state(&self.surface, |state| state.surface_size()).flatten()

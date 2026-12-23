@@ -2987,7 +2987,7 @@ where
         let glazed = if self.screens.due(now_ns).is_some_and(|due| due <= now_ns) {
             let Desktopd { surfaces: panels, wallpapers, .. } = &self.shell.desktopd;
             let behind = Behind { panels, wallpapers };
-            self.shell.windows.glaze(&mut self.renderer, self.manager.preview(), behind)
+            self.shell.windows.glaze(&mut self.renderer, self.manager.preview(), behind, &[])
         } else {
             Ok(false)
         };

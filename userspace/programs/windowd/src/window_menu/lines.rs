@@ -176,9 +176,11 @@ pub(super) fn lines(shell: &Shell, framed: &Framed) -> Lines {
         let shares = |full: bool| Does::SharesBar(!full);
         lines.push(turns("Full title bar for this app", full, shares, false));
     }
-    // An elevated window is in no picture.
+    // An elevated window is in no picture, and one that hides its contents
+    // is taken from here alone.
     if !elevated(window) {
-        let picture = line("Take a picture of it", "Alt+Print", Does::Picture, false);
+        let key = if hides || own { "" } else { "Alt+Print" };
+        let picture = line("Take a picture of it", key, Does::Picture, false);
         lines.push(with_icon(picture, Icon::Picture));
     }
     lines.extend([gap(), with_icon(line("Close", "Alt+F4", Does::Close, false), Icon::Close)]);

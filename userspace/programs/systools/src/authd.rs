@@ -381,6 +381,8 @@ struct Authd {
     screens: screens::Screens,
     /// The guest's erasing and its eraser (ADR 1126).
     guest: guest::Guest,
+    /// The work for the desktop under way (ADR 1209).
+    desktop: desktop::Desktop,
 }
 
 /// What a ticket for a password over SSH holds (ADR 0348).
@@ -1807,7 +1809,7 @@ impl Authd {
             if self.help_shell_ended(process, now) || self.eraser_ended(process, ended) {
                 continue;
             }
-            if self.screen_process_ended(process, ended) {
+            if self.screen_process_ended(process, ended) || self.tune_ended(process, ended) {
                 continue;
             }
             run_notes::forget(Path::new(run_notes::FOLDER), u64::from(process.unsigned_abs()));
@@ -4587,6 +4589,7 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         ends: lifecycle::Ends::default(),
         screens: screens::Screens::default(),
         guest: guest::Guest::default(),
+        desktop: desktop::Desktop::default(),
     };
     authd.start_blocking();
     if !rescue::is_rescue() {

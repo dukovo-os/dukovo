@@ -52,9 +52,10 @@ const SHOWS: Duration = Duration::from_secs(4);
 /// The folder of alice's pictures.
 const FOLDER: &str = "/users/alice/pictures/screenshots";
 
-/// The corner of the part that is dragged over, which has the wallpaper
-/// alone, and its side. A part so small is a few lines of the log.
-const PART: ((i32, i32), i32) = ((200, 200), 16);
+/// The corner of the part that is dragged over, and its side. It is beside
+/// the terminal that alice's session begins with, over the wallpaper, which
+/// the marking dims. A part so small is a few lines of the log.
+const PART: ((i32, i32), i32) = ((900, 300), 16);
 
 fn set_up(vm: &mut Vm, case: &Case) -> Result<(), String> {
     prepare_untouched(vm, case)?;

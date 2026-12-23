@@ -636,9 +636,12 @@ fn a_press_lends_the_keyboard_until_what_it_opened_has_closed() {
     assert!(!has_keyboard(&app));
 }
 
-/// A panel with a field and a button beside it.
+/// A panel with a field and a button beside it, which go once it is pressed.
 #[derive(Default)]
-struct Answer(String);
+struct Answer {
+    said: String,
+    sent: bool,
+}
 
 #[derive(Clone, Debug, PartialEq)]
 enum AnswerCommand {
@@ -674,18 +677,23 @@ impl Component for Answer {
     type Command = AnswerCommand;
 
     fn view(&self) -> Element<AnswerCommand> {
-        row![text_field(&self.0, AnswerCommand::Typed), button(AnswerCommand::Send)].into_element()
+        if self.sent {
+            return text(Text::verbatim("Sent")).into_element();
+        }
+        let field = text_field(&self.said, AnswerCommand::Typed);
+        row![field, button(AnswerCommand::Send)].into_element()
     }
 
     fn run(&mut self, command: AnswerCommand, _cx: &mut Cx<Answer>) {
-        if let AnswerCommand::Typed(said) = command {
-            self.0 = said;
+        match command {
+            AnswerCommand::Typed(said) => self.said = said,
+            AnswerCommand::Send => self.sent = true,
         }
     }
 }
 
 #[test]
-fn a_press_in_a_field_keeps_the_keyboard_that_it_lent() {
+fn a_press_in_a_field_lends_the_keyboard_until_what_was_used_goes() {
     let mut app = TestApp::new(
         App::new("org.dukovo.desktop")
             .shell(|screen| Window::new(Answer::default()).panel(bar_on(screen.id))),
@@ -693,8 +701,10 @@ fn a_press_in_a_field_keeps_the_keyboard_that_it_lent() {
     app.give_panel_keyboard();
     app.click(Role::TextField, "Reply");
     app.type_text("Yes");
-    assert!(has_keyboard(&app));
-    app.click(Role::Button, "Send");
+    app.press("Tab");
+    assert!(has_keyboard(&app), "the keys go on in the panel");
+    app.press("Enter");
+    app.expect_none(Role::TextField, "Reply");
     assert!(!has_keyboard(&app));
 }
 
