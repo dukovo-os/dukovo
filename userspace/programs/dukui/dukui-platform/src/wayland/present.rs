@@ -13,7 +13,8 @@
 //! they are heard while the UI thread runs a long command. Both threads
 //! wait on the one connection: the backend lets one of them read only
 //! once every thread that prepared to read has read or let go, and the
-//! reader puts each event in its object's queue.
+//! reader puts each event in its object's queue. So a thread looks at its
+//! queue once it has prepared to read, and only then waits (`begin_read`).
 //!
 //! Each buffer is a memory file and a pool of its own (ADR 1079). Where
 //! windowd maps pools read-only (version 2 of the frame clock), the file
@@ -42,7 +43,7 @@ use wayland_protocols::wp::viewporter::client::wp_viewport;
 use wayland_protocols::xdg::shell::client::xdg_surface;
 use window_protocols::client::SurfaceAcks;
 
-use super::{dispatching, gone};
+use super::{begin_read, dispatching, gone};
 use crate::ledger::{Choice, Ledger, MOST, Shape, pick};
 use crate::present::{Canvas, Commit, Held, LARGEST, Presenter};
 use crate::{Event, Interest, PlatformError, Rect, WindowId};
@@ -450,14 +451,7 @@ fn span(rows: &std::ops::Range<u32>, stride: usize) -> std::ops::Range<usize> {
 impl Presenter for WaylandPresenter {
     fn prepare(&mut self) -> Result<Interest, PlatformError> {
         self.reading = None;
-        let reading = loop {
-            self.queue.dispatch_pending(&mut self.drawn).map_err(dispatching)?;
-            // A queue that holds events cannot be read until they are
-            // dispatched.
-            if let Some(reading) = self.queue.prepare_read() {
-                break reading;
-            }
-        };
+        let reading = begin_read(&mut self.queue, &mut self.drawn)?;
         let sent = match self.connection.flush() {
             Ok(()) => true,
             Err(WaylandError::Io(error)) if error.kind() == io::ErrorKind::WouldBlock => false,

@@ -224,6 +224,28 @@ fn dispatching(error: DispatchError) -> PlatformError {
     }
 }
 
+/// Begins a read of the connection for the thread that waits on `queue`,
+/// and then tells `state` what was read for it before.
+///
+/// The read begins first because the UI thread and the render thread read
+/// for each other: an event that the other one read after the queue was
+/// emptied and before the read began would stay in the queue, with nothing
+/// left on the connection to end this thread's wait. From when the read
+/// has begun until this thread reads or lets it go, neither reads.
+/// [`EventQueue::prepare_read`] does not look at what the queue holds.
+fn begin_read<S>(
+    queue: &mut EventQueue<S>,
+    state: &mut S,
+) -> Result<ReadEventsGuard, PlatformError> {
+    loop {
+        let reading = queue.prepare_read();
+        queue.dispatch_pending(state).map_err(dispatching)?;
+        if let Some(reading) = reading {
+            return Ok(reading);
+        }
+    }
+}
+
 impl Wayland {
     /// Connects to the window server the environment names
     /// (`WAYLAND_DISPLAY`) and binds what it offers.
@@ -453,14 +475,7 @@ impl Link {
     /// Gets ready for the UI thread to wait, as [`Platform::prepare`] says.
     fn prepare(&mut self) -> Result<Interest, PlatformError> {
         self.reading = None;
-        let reading = loop {
-            self.queue.dispatch_pending(&mut self.told).map_err(dispatching)?;
-            // A queue that holds events cannot be read until they are
-            // dispatched.
-            if let Some(reading) = self.queue.prepare_read() {
-                break reading;
-            }
-        };
+        let reading = begin_read(&mut self.queue, &mut self.told)?;
         self.go_on()?;
         self.gather()?;
         let sent = self.flush()?;
@@ -1116,9 +1131,83 @@ delegate_noop!(Told: wp_cursor_shape_device_v1::WpCursorShapeDeviceV1);
 
 #[cfg(test)]
 mod tests {
+    use std::io::{Read as _, Write as _};
+    use std::os::fd::OwnedFd;
+    use std::sync::mpsc;
+    use std::thread;
+
     use super::*;
     use crate::WindowState;
-    use wayland_client::backend::ObjectId;
+    use wayland_client::backend::protocol::Message;
+    use wayland_client::backend::{Backend, ObjectData, ObjectId};
+    use wayland_client::protocol::wl_display;
+
+    /// How many answers a thread's queue gave it.
+    struct Answers(u32);
+
+    impl Dispatch<wl_callback::WlCallback, ()> for Answers {
+        fn event(
+            answers: &mut Answers,
+            _: &wl_callback::WlCallback,
+            _: wl_callback::Event,
+            (): &(),
+            _: &Connection,
+            _: &QueueHandle<Answers>,
+        ) {
+            answers.0 += 1;
+        }
+    }
+
+    /// Says that its answer is being read, and holds that read up.
+    struct HoldsUp(mpsc::Sender<()>);
+
+    impl ObjectData for HoldsUp {
+        fn event(
+            self: Arc<Self>,
+            _: &Backend,
+            _: Message<ObjectId, OwnedFd>,
+        ) -> Option<Arc<dyn ObjectData>> {
+            self.0.send(()).unwrap();
+            // Far longer than a thread takes to begin a read, and nothing
+            // says when it waits for this one.
+            thread::sleep(Duration::from_millis(200));
+            None
+        }
+
+        fn destroyed(&self, _: ObjectId) {}
+    }
+
+    /// The other thread reads this one's answer just as this one begins to
+    /// wait. It hears it then: nothing on the connection would wake it.
+    #[test]
+    fn what_the_other_thread_reads_as_a_wait_begins_is_told_before_the_wait() {
+        let (ours, mut server) = UnixStream::pair().unwrap();
+        let connection = Connection::from_socket(ours).unwrap();
+        let mut queue = connection.new_event_queue();
+        let (held, holds) = mpsc::channel();
+        let ask = wl_display::Request::Sync {};
+        connection.send_request(&connection.display(), ask, Some(Arc::new(HoldsUp(held)))).unwrap();
+        connection.display().sync(&queue.handle(), ());
+        connection.flush().unwrap();
+
+        // Each request is the display's number, its length and kind, and
+        // the number of the callback, which `done` answers.
+        let mut asked = [0; 24];
+        server.read_exact(&mut asked).unwrap();
+        let done = |request: usize| {
+            let kind = (12_u32 << 16).to_ne_bytes();
+            [&asked[request * 12 + 8..][..4], &kind, &[0; 4]].concat()
+        };
+        let other = connection.prepare_read().unwrap();
+        server.write_all(&[done(0), done(1)].concat()).unwrap();
+        let other = thread::spawn(move || other.read());
+        holds.recv().unwrap();
+
+        let mut answers = Answers(0);
+        let _reading = begin_read(&mut queue, &mut answers).unwrap();
+        assert_eq!(answers.0, 1, "the answer is in the queue, and the thread waits");
+        assert_eq!(other.join().unwrap().unwrap(), 2);
+    }
 
     #[test]
     fn what_the_window_server_tells_of_a_shortcut_is_told_to_the_app() {
