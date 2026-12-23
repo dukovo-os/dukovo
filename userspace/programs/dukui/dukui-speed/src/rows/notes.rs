@@ -82,7 +82,7 @@ fn typing_busy(stage: &mut Stage) -> Result<Step, String> {
 
 /// Two windows, of which the second has a new note's title in hand. The
 /// note is the newest, so each letter changes the first row of both lists.
-fn set_to_type(stage: &mut Stage, args: &[&str]) -> Result<Step, String> {
+pub(super) fn set_to_type(stage: &mut Stage, args: &[&str]) -> Result<Step, String> {
     let first = open(stage, args)?;
     stage.press("Ctrl+Shift+N")?;
     let second = stage.new_window(PROGRAM, &[first])?;

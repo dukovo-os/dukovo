@@ -10,7 +10,11 @@
 //! steps. The others measure themselves.
 
 mod counter;
+mod hung;
+mod many;
+mod motion;
 mod notes;
+mod redraw;
 
 use std::time::Duration;
 
@@ -96,7 +100,9 @@ pub struct Row {
 
 /// Every row, in the order they are played.
 pub fn all() -> impl Iterator<Item = &'static Row> {
-    [counter::ROWS, notes::ROWS].into_iter().flatten()
+    [counter::ROWS, notes::ROWS, motion::ROWS, many::ROWS, hung::ROWS, redraw::ROWS]
+        .into_iter()
+        .flatten()
 }
 
 impl Row {

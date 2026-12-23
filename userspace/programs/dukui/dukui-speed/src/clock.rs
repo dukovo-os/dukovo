@@ -38,7 +38,7 @@ impl Component for Clock {
     type Command = ClockCommand;
 
     fn view(&self) -> Element<ClockCommand> {
-        let time = self.time.map(shown).unwrap_or_default();
+        let time = self.time.map_or_else(String::new, shown);
         col![text(time).heading()].padding(Space::Margin)
     }
 

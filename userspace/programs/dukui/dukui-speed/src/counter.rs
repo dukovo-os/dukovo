@@ -48,3 +48,21 @@ impl Component for Counter {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use dukui::access::Role;
+    use dukui::testing::TestApp;
+
+    use super::*;
+
+    #[test]
+    fn the_counter_has_the_buttons_the_rows_find_in_both_schemes() {
+        let mut app = TestApp::new(app("org.dukovo.speed.counter"));
+        for scheme in [Scheme::Light, Scheme::Dark] {
+            app.set_scheme(scheme);
+            app.expect(Role::Button, "Increment");
+            app.expect(Role::Button, "Decrement");
+        }
+    }
+}
