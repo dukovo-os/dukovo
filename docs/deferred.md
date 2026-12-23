@@ -764,7 +764,6 @@ the gaps its design's review rounds left to phases after Phase 25.
 
 | Item | Why it waits | Waits on |
 | --- | --- | --- |
-| libxkbcommon 1.13.2 and later: the port is 1.13.1 (ADR 0712) | Their build asks for Meson 1.4, and the build machines and CI have Ubuntu 24.04's 1.3 | The build machines' next Ubuntu |
 | The rest of the Rust batch: fd, hyperfine (Linux perf events gated off), dust, delta, eza, zoxide, tealdeer, starship (Radix sources for `sysinfo` and the battery crate) | Paused after ripgrep and bat | Approval to continue |
 | The C and C++ batches: make, bash, zsh, fish, Vim, Perl, GnuPG, htop, btop with a Radix collector, ncdu 1.x, mosh, an IRC or Matrix client | Follow the Rust batch | Approval to continue |
 | delta in the catalog | It links libgit2, whose xdiff is LGPL, to be checked; delta 0.25 takes libgit2 1.9, and `ports/libgit2` is 2.0 | License review |

@@ -8,19 +8,18 @@ x86_64-*-radix*, and closures.c takes the mmap path that uses them
 dl_iterate_phdr, as Radix has no /proc/<pid>/maps: the object whose
 loaded segment holds the trampoline code table names the file and the
 table's offset in it. Each code table is mapped from that file read and
-execute only, and is used only when it is byte for byte the one in
-libffi's text segment. There is no temporary file: in a main program,
+execute only, and libffi uses it only when it is byte for byte the one in
+its text segment. There is no temporary file: in a main program,
 whose name dl_iterate_phdr does not give, or when the file cannot be
 mapped, there are no static trampolines and ffi_closure_alloc returns
 NULL: on Radix closures.c tries no other mapping, whatever the kernel
-answers. The table counts as found only when the whole of it is in the
+answers. A shortage of descriptors or memory is not remembered, as
+elsewhere: the next closure tries again. The table counts as found only when the whole of it is in the
 file's part of the segment.
 
-diff --git a/configure b/configure
-index 371a9a9..0ed0ded 100755
 --- a/configure
 +++ b/configure
-@@ -21482,7 +21482,7 @@ printf "%s\n" "#define FFI_EXEC_STATIC_TRAMP 1" >>confdefs.h
+@@ -21488,7 +21488,7 @@
       ;;
       *arm*-*-linux-* | aarch64*-*-linux-* | i*86-*-linux-* | x86_64-*-linux-* \
       | loongarch*-*-linux-* | s390x*-linux-* | powerpc*-linux-* \
@@ -29,11 +28,9 @@ index 371a9a9..0ed0ded 100755
  
  printf "%s\n" "#define FFI_EXEC_STATIC_TRAMP 1" >>confdefs.h
  
-diff --git a/configure.ac b/configure.ac
-index 2237b05..ed5c29a 100644
 --- a/configure.ac
 +++ b/configure.ac
-@@ -416,7 +416,7 @@ case "$target" in
+@@ -416,7 +416,7 @@
       ;;
       *arm*-*-linux-* | aarch64*-*-linux-* | i*86-*-linux-* | x86_64-*-linux-* \
       | loongarch*-*-linux-* | s390x*-linux-* | powerpc*-linux-* \
@@ -42,11 +39,9 @@ index 2237b05..ed5c29a 100644
         AC_DEFINE(FFI_EXEC_STATIC_TRAMP, 1,
                   [Define this if you want statically defined trampolines])
       ;;
-diff --git a/src/closures.c b/src/closures.c
-index 013042a..4027c31 100644
 --- a/src/closures.c
 +++ b/src/closures.c
-@@ -147,6 +147,12 @@ ffi_tramp_is_present (__attribute__((unused)) void *ptr)
+@@ -147,6 +147,12 @@
     executable memory. */
  #  define FFI_MMAP_EXEC_WRIT 1
  # endif
@@ -59,8 +54,8 @@ index 013042a..4027c31 100644
  #endif
  
  #if FFI_MMAP_EXEC_WRIT && defined(__linux__) && !defined(__ANDROID__)
-@@ -938,6 +944,14 @@ dlmmap (void *start, size_t length, int prot,
-       return ptr;
+@@ -1225,6 +1231,14 @@
+ 	}
      }
  
 +#if defined(__radix__)
@@ -74,8 +69,6 @@ index 013042a..4027c31 100644
    /* -1 != execfd hints that we already decided to use dlmmap_locked
       last time.  */
    if (execfd == -1 && is_mprotect_enabled ())
-diff --git a/src/tramp.c b/src/tramp.c
-index 9203ff0..f803b06 100644
 --- a/src/tramp.c
 +++ b/src/tramp.c
 @@ -35,7 +35,7 @@
@@ -87,7 +80,7 @@ index 9203ff0..f803b06 100644
  #ifdef __linux__
  #define _GNU_SOURCE 1
  #endif
-@@ -60,6 +60,9 @@
+@@ -62,6 +62,9 @@
  #ifdef __CYGWIN__
  #include <limits.h>
  #endif
@@ -97,7 +90,27 @@ index 9203ff0..f803b06 100644
  #endif
  
  /*
-@@ -304,6 +307,90 @@ ffi_tramp_get_libffi (void)
+@@ -210,7 +213,7 @@
+  */
+ static int tramp_table_alloc (void);
+ 
+-#if defined (__linux__) || defined (__CYGWIN__)
++#if defined (__linux__) || defined (__CYGWIN__) || defined (__radix__)
+ 
+ /*
+  * Setting up static trampolines can fail because they cannot be used in this
+@@ -273,6 +276,10 @@
+ 	  && st.st_ino == tramp_globals.ino);
+ }
+ 
++#endif /* defined (__linux__) || defined (__CYGWIN__) || defined (__radix__) */
++
++#if defined (__linux__) || defined (__CYGWIN__)
++
+ #ifdef __linux__
+ /*
+  * The name of the loaded object that contains ADDR, as the dynamic loader
+@@ -514,6 +521,91 @@
  
  #endif /* defined (__linux__) || defined (__CYGWIN__) */
  
@@ -148,6 +161,7 @@ index 9203ff0..f803b06 100644
 +ffi_tramp_get_libffi (void)
 +{
 +  struct tramp_object object = { (uintptr_t) tramp_globals.text, 0, NULL };
++  int ret;
 +
 +  if (dl_iterate_phdr (tramp_find_object, &object) == 0
 +      || object.path == NULL || *object.path == '\0')
@@ -156,20 +170,20 @@ index 9203ff0..f803b06 100644
 +  tramp_globals.offset = object.offset;
 +  tramp_globals.fd = open (object.path, O_RDONLY | O_CLOEXEC);
 +  if (tramp_globals.fd == -1)
-+    return 0;
++    return tramp_failure ();
 +
 +  /*
 +   * Allocate a trampoline table just to make sure that the trampoline code
 +   * table can be mapped: tramp_table_map compares every code table it maps
 +   * with the one in the text segment.
 +   */
-+  if (!tramp_table_alloc ())
++  ret = ffi_tramp_fd_remember () ? tramp_table_alloc () : 0;
++  if (ret <= 0)
 +    {
 +      close (tramp_globals.fd);
 +      tramp_globals.fd = -1;
-+      return 0;
 +    }
-+  return 1;
++  return ret;
 +}
 +
 +/*
@@ -188,7 +202,7 @@ index 9203ff0..f803b06 100644
  #if defined (__linux__) || defined (__CYGWIN__)
  
  /*
-@@ -388,7 +475,7 @@ ffi_tramp_init_os (void)
+@@ -617,7 +709,7 @@
  
  /* --------------------------- OS-specific Locking -------------------------*/
  
@@ -197,7 +211,7 @@ index 9203ff0..f803b06 100644
  
  static pthread_mutex_t tramp_globals_mutex = PTHREAD_MUTEX_INITIALIZER;
  
-@@ -404,7 +491,7 @@ ffi_tramp_unlock(void)
+@@ -633,7 +725,7 @@
    pthread_mutex_unlock (&tramp_globals_mutex);
  }
  
@@ -206,7 +220,7 @@ index 9203ff0..f803b06 100644
  
  /* ------------------------ OS-specific Memory Mapping ----------------------*/
  
-@@ -423,7 +510,7 @@ ffi_tramp_unlock(void)
+@@ -652,7 +744,7 @@
   * sizeof (struct tramp_parm) cannot exceed the size of a parameter block.
   */
  
@@ -215,26 +229,7 @@ index 9203ff0..f803b06 100644
  
  static int
  tramp_table_map (struct tramp_table *table)
-@@ -449,6 +536,18 @@ tramp_table_map (struct tramp_table *table)
-       (void) munmap (addr, tramp_globals.map_size * 2);
-       return 0;
-     }
-+#if defined (__radix__)
-+  /*
-+   * The file may have changed since the dynamic linker loaded it. A private
-+   * file mapping on Radix is a copy made when it is mapped, so a code table
-+   * that is byte for byte the one in libffi's text segment stays libffi's.
-+   */
-+  if (memcmp (table->code_table, tramp_globals.text, tramp_globals.map_size))
-+    {
-+      (void) munmap (addr, tramp_globals.map_size * 2);
-+      return 0;
-+    }
-+#endif
-   table->parm_table = table->code_table + tramp_globals.map_size;
-   return 1;
- }
-@@ -460,7 +559,7 @@ tramp_table_unmap (struct tramp_table *table)
+@@ -706,7 +798,7 @@
    (void) munmap (table->parm_table, tramp_globals.map_size);
  }
  

@@ -742,7 +742,7 @@ static void type_at(const char *file, int line, const char *ready, const char *k
 // /etc; and ex edits by a script.
 static void editing(void) {
 	STATUS(0, "/bin/mkdir", "-p", "/tmp/editing");
-	CONTAINS("GNU nano, version 9.2", "/bin/nano", "--version");
+	CONTAINS("GNU nano, version 9.4", "/bin/nano", "--version");
 	CONTAINS("bind ^S savefile main", "/bin/cat", "/etc/nanorc");
 	// Typed text, Ctrl+Z to undo it, more text, Ctrl+S to save and Ctrl+Q
 	// to quit.
@@ -809,7 +809,7 @@ static void shells(void) {
 // server talk over a named socket, and the client passes its terminal to
 // the server with SCM_RIGHTS (ADR 0091).
 static void multiplexing(void) {
-	CONTAINS("tmux 3.7c", "/bin/tmux", "-V");
+	CONTAINS("tmux 3.8a", "/bin/tmux", "-V");
 	STATUS(0, "/bin/tmux", "-S", "/tmp/mux", "new-session", "-d", "-s", "work", "-x", "80", "-y",
 			"24");
 	CONTAINS("work: 1 windows", "/bin/tmux", "-S", "/tmp/mux", "list-sessions");

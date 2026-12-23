@@ -816,8 +816,8 @@ static int tcpdump_while(const char *address, uint16_t port, const char *argumen
 static void tcpdump_lists(void) {
 	static char said[8192];
 	CHECK(output("tcpdump --version", said, sizeof(said)) == 0);
-	CHECK(holds(said, "tcpdump version 4.99.6\n"));
-	CHECK(holds(said, "libpcap version 1.10.7"));
+	CHECK(holds(said, "tcpdump version 4.99.7\n"));
+	CHECK(holds(said, "libpcap version 1.11.1"));
 	CHECK(output("tcpdump -D", said, sizeof(said)) == 0);
 	CHECK(holds(said, ".lo [Up, Running, Loopback]\n"));
 	CHECK(holds(said, ".net0 [Up, Running, Connected]\n"));

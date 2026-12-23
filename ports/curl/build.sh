@@ -30,7 +30,7 @@ ac_cv_header_sys_eventfd_h=no ac_cv_func_eventfd=no \
 }
 # TLS must be rustls's, compression zlib's and zstd's, and names looked
 # up on a thread, so a slow lookup does not hold the transfer.
-for feature in USE_RUSTLS HAVE_LIBZ HAVE_ZSTD HAVE_THREADS_POSIX USE_RESOLV_THREADED; do
+for feature in USE_RUSTLS CURL_HAVE_ZLIB HAVE_ZSTD HAVE_THREADS_POSIX USE_RESOLV_THREADED; do
 	grep -q "^#define $feature 1" lib/curl_config.h || {
 		echo "curl's configure did not set $feature" >&2
 		exit 1

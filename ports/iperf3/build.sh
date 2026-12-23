@@ -7,7 +7,7 @@
 set -eu
 
 cd "$PORT_BUILD"
-x86_64-radix-configure "$PORT_SRC" --disable-shared --without-openssl --without-sctp \
+x86_64-radix-configure "$PORT_SRC" --disable-shared --without-openssl --without-sctp --without-ldconfig \
 	--disable-profiling >configure.log 2>&1 || {
 	tail -n 40 configure.log >&2
 	exit 1

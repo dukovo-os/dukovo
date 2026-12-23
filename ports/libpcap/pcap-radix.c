@@ -256,7 +256,7 @@ static int pcap_read_radix(pcap_t *p, int max, pcap_handler callback, u_char *us
 		ssize_t got = read(p->fd, p->buffer, p->bufsize);
 		if (got > 0) {
 			p->bp = p->buffer;
-			p->cc = (int)got;
+			p->cc = (u_int)got;
 			break;
 		}
 		if (got == 0 || errno == EINTR)
@@ -283,7 +283,7 @@ static int pcap_read_radix(pcap_t *p, int max, pcap_handler callback, u_char *us
 			p->break_loop = 0;
 			return PCAP_ERROR_BREAK;
 		}
-		if ((u_int)p->cc < HEADER) {
+		if (p->cc < HEADER) {
 			p->cc = 0;
 			break;
 		}
@@ -291,12 +291,12 @@ static int pcap_read_radix(pcap_t *p, int max, pcap_handler callback, u_char *us
 		memcpy(&h, p->bp, sizeof(h));
 		const u_char *frame = p->bp + HEADER;
 		u_int record = ALIGN8(HEADER + h.captured);
-		if (record > (u_int)p->cc) {
-			record = (u_int)p->cc;
+		if (record > p->cc) {
+			record = p->cc;
 			h.captured = record - HEADER;
 		}
 		p->bp += record;
-		p->cc -= (int)record;
+		p->cc -= record;
 		if ((p->direction == PCAP_D_IN && h.outgoing) ||
 		    (p->direction == PCAP_D_OUT && !h.outgoing))
 			continue;

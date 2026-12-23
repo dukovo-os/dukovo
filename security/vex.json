@@ -3,13 +3,13 @@
   "@id": "https://dukovo.org/support/security/vex.json",
   "author": "Dukovo security team",
   "timestamp": "2026-12-22T18:45:00Z",
-  "version": 4,
+  "version": 5,
   "statements": [
     {
       "vulnerability": { "name": "OSV-2024-395" },
-      "products": [{ "@id": "pkg:generic/libpcap@1.10.7" }],
+      "products": [{ "@id": "pkg:generic/libpcap@1.11.1" }],
       "status": "fixed",
-      "status_notes": "Release 1.10.7 holds commit af077f9e, \"Initialize the scratch memory store to 0\", the 1.10 branch's copy of commit 360f7fa6, which gives pcapint_filter_with_aux_data's scratch memory a value before a filter reads it. OSV's record names no fixed commit, so it matches every commit after the one that brought the flaw."
+      "status_notes": "Release 1.11.1 holds commit 360f7fa6, \"Initialize the scratch memory store to 0\", which gives pcapint_filter_with_aux_data's scratch memory a value before a filter reads it. OSV's record names no fixed commit, so it matches every commit after the one that brought the flaw."
     },
     {
       "vulnerability": { "name": "OSV-2026-343" },
@@ -18,23 +18,10 @@
       "status_notes": "The commit pinned, nginx's PCRE2 at release 10.49, holds commit ec9c286, \"Fix compiler integer overflows\" (GHSA-fmgr-6ggq-9859), of OSS-Fuzz's fixed range a2b146a3..e19e76ad. The commits of that range that 10.49 lacks change no code of pcre2_compile: they are release bookkeeping, CI, CMake, pcre2test, pcre2grep, and a fix of pcre2_convert, which nginx does not call. nginx builds only PCRE2's 8-bit library, so pcre2_compile_32 is not built. OSV's range ends at a commit of the main branch that 10.49's release branch does not hold, so it matches 10.49."
     },
     {
-      "vulnerability": { "name": "CVE-2026-119586" },
-      "products": [{ "@id": "pkg:generic/sqlite@3.54.1" }],
-      "status": "not_affected",
-      "justification": "vulnerable_code_not_present",
-      "impact_statement": "The flaw is in the .recover command of SQLite's shell. Dukovo's shell, which the sqlite-cli port builds from this source's shell.c, is compiled with the options of the sqlite port's library, and they leave out SQLITE_ENABLE_DBPAGE_VTAB. The shell has .recover only with that option (SQLITE_SHELL_HAVE_RECOVER, src/shell.c.in), so Dukovo's has none; the lab's SQLite test checks that the shell refuses .recover."
-    },
-    {
       "vulnerability": { "name": "CVE-2026-93658", "aliases": ["GHSA-cgg3-923w-v53m"] },
       "products": [{ "@id": "pkg:generic/uutils-coreutils@0.9.0" }],
       "status": "not_affected",
       "impact_statement": "install sets a file's mode before its owner, and leaves the file set-user-ID if changing the owner fails. Radix has no set-user-ID execution: a process keeps its name through exec, and a name is given only when a process is started (ADR 0214, ADR 0219). A file left set-user-ID gives no one any privilege on Dukovo."
-    },
-    {
-      "vulnerability": { "name": "CVE-2026-14461" },
-      "products": [{ "@id": "pkg:generic/mtr@0.96" }],
-      "status": "fixed",
-      "status_notes": "Patch 0001 of the mtr port carries upstream commit 48e17944, which limits the length ipinfo_lookup reads to PACKETSZ. No release of mtr holds it yet."
     },
     {
       "vulnerability": { "name": "OSV-2021-777" },

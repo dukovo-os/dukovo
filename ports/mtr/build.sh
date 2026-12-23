@@ -14,7 +14,7 @@ set -eu
 
 cd "$PORT_BUILD"
 src=$PORT_SRC
-version=0.96
+version=0.97
 
 cat >config.h <<CONFIG
 /* What mtr's configure finds on Radix (ports/mtr/build.sh). */
@@ -31,6 +31,7 @@ cat >config.h <<CONFIG
 #define HAVE_IPINFO 1
 #define HAVE_LINUX_ERRQUEUE_H 1
 #define HAVE_NCURSES_H 1
+#define HAVE_NETDB_H 1
 #define HAVE_NETINET_IN_H 1
 #define HAVE_SOCKLEN_T
 #define HAVE_STDIO_EXT_H 1
@@ -38,13 +39,14 @@ cat >config.h <<CONFIG
 #define HAVE_SYS_TYPES_H 1
 #define HAVE_TIME_T 1
 #define HAVE___FPENDING 1
+#define MTR_PACKET_NAME "mtr-packet"
 #define SIZEOF_UNSIGNED_INT 4
 #define SIZEOF_UNSIGNED_LONG 8
 CONFIG
 
 flags="$CFLAGS -std=gnu17 -D_GNU_SOURCE -I$PORT_BUILD -I$src -Wall -Wno-pointer-sign"
 mtr="ui/mtr.c ui/net.c ui/cmdpipe.c ui/dns.c ui/raw.c ui/split.c ui/display.c ui/report.c
-ui/select.c ui/utils.c ui/asn.c ui/curses.c packet/cmdparse.c packet/sockaddr.c"
+ui/select.c ui/format.c ui/utils.c ui/asn.c ui/curses.c packet/cmdparse.c packet/sockaddr.c"
 packet="packet/packet.c packet/cmdparse.c packet/command.c packet/probe.c packet/timeval.c
 packet/sockaddr.c packet/construct_unix.c packet/deconstruct_unix.c packet/probe_unix.c
 packet/wait_unix.c"

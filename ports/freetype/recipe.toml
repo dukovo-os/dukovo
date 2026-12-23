@@ -7,7 +7,7 @@
 # FreeType is offered under the FreeType License or the GPL version 2 or
 # later; Dukovo takes it under the FreeType License.
 name = "freetype"
-version = "2.14.3"
+version = "2.15.0"
 summary = "font rendering library"
 license = "FTL OR GPL-2.0-or-later"
 homepage = "https://freetype.org"
@@ -16,5 +16,5 @@ notices = ["docs/FTL.TXT", "docs/GPLv2.TXT"]
 
 [source]
 git = "https://github.com/freetype/freetype.git"
-commit = "0a0221a1347e2f1e07c395263540026e9a0aa7c7"
-tag = "VER-2-14-3"
+commit = "37515cf56ba3349656049edbed89ffc6f6466f2d"
+tag = "VER-2-15-0"
