@@ -1304,6 +1304,10 @@ bundle you can run, by ID and then yours before everyone's:
 *held*
 	Whether it is held at its version.
 
+*running*
+	Whether an app of it that you started runs now. One that ran before
+	bundled started again is not known.
+
 *withdrawn*
 	As in *list*.
 
@@ -1330,7 +1334,8 @@ them before an install: *id*, *name*, *version*, *publisher*, *summary*,
 *service_list*, *license*, *provides* and *uses* as there, and, which *info* has not,
 *catalog*, *sha256*, *download_bytes*, *services_need_everyone*, *data*,
 *installed* and *refusal*. It has none of *used_by*, *grants*, *folder*,
-*data_size*, *previous* and *held*, which only an installed bundle has.
+*data_size*, *previous*, *held* and *running*, which only an installed
+bundle has.
 
 *catalog*
 	The catalog whose file it is.

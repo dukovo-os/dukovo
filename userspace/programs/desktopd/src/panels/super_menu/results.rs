@@ -10,7 +10,6 @@ use super::*;
 use crate::look::{link, small_heading};
 use crate::search::{Hit, Target};
 use crate::super_menu::{Heading, Row};
-use crate::uninstall::Facts;
 
 /// How wide the list is beside the result that shows large.
 const LIST: f64 = 250.0;

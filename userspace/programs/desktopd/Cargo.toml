@@ -38,6 +38,8 @@ settings-file = { path = "../settings-file" }
 supplies = { path = "../supplies" }
 # The descriptor of an icon, which comes over bundled's socket.
 sysapi = { path = "../sysapi" }
+# What bundled says of an app, and the question before one is removed.
+uninstall = { path = "../uninstall" }
 # The window server's list of the windows and how a program is started.
 window-protocols = { path = "../window-protocols" }
 

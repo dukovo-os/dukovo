@@ -11,7 +11,6 @@ use std::collections::BTreeSet;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Mutex, PoisonError};
 
 use disk::label::{self, Format};
 use file_work::drives::{Ask, Drive, Kind, List, MOST, PATH, Refused, State, User, Whose};
@@ -255,29 +254,6 @@ pub(crate) fn is_everyones(number: &str) -> bool {
     files.drives.everyone.contains(number)
 }
 
-/// The devices that something is being done with.
-static BUSY: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
-
-/// A device's place in [`BUSY`], which goes with it.
-struct Turn(String);
-
-impl Turn {
-    fn take(device: &str) -> Result<Turn, Refused> {
-        let mut busy = BUSY.lock().unwrap_or_else(PoisonError::into_inner);
-        if busy.insert(device.to_owned()) {
-            Ok(Turn(device.to_owned()))
-        } else {
-            Err(Refused::Failed("something is being done with it already".into()))
-        }
-    }
-}
-
-impl Drop for Turn {
-    fn drop(&mut self) {
-        BUSY.lock().unwrap_or_else(PoisonError::into_inner).remove(&self.0);
-    }
-}
-
 /// The drive called `name` in volumed's list, which `person` may have
 /// something done with. authd reads no disk itself: what a stranger's holds
 /// was read by volumed, which has the disks and little else.
@@ -341,12 +317,10 @@ pub(crate) fn act(
                 return Err(Refused::ReadOnly);
             }
             format.takes(to).map_err(of_label)?;
-            let _turn = Turn::take(&drive.device)?;
             again(&mount, called, || set_label(&drive.device, to).map(|()| mount.owner))
         }
         Ask::Everyone { name, everyone } => {
             let (drive, number, mount) = shareable(name, person)?;
-            let _turn = Turn::take(&drive.device)?;
             again(&mount, called, || {
                 set_everyones(&number, *everyone).map_err(Refused::Failed)?;
                 let is_theirs = drive.kind == Kind::Usb;
@@ -559,14 +533,5 @@ mod tests {
             assert_eq!(is_asleep(&place), asleep, "{begins}");
         }
         std::fs::remove_dir_all(&place).unwrap();
-    }
-
-    #[test]
-    fn one_thing_at_a_time_is_done_with_a_drive() {
-        let turn = Turn::take("test-one").unwrap();
-        assert!(matches!(Turn::take("test-one"), Err(Refused::Failed(_))));
-        assert!(Turn::take("test-other").is_ok());
-        drop(turn);
-        assert!(Turn::take("test-one").is_ok());
     }
 }

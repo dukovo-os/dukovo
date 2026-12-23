@@ -86,6 +86,7 @@
   },
   "previous": "0.0.9",
   "held": true,
+  "running": true,
   "withdrawn": {
     "source": "catalog:dukovo",
     "kind": "broken",
