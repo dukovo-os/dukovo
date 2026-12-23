@@ -21,6 +21,7 @@
 use std::borrow::Cow;
 
 use smithay::input::keyboard::{KeyboardTarget, Keycode, ModifiersState};
+use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::SERIAL_COUNTER;
 use smithay::wayland::seat::WaylandFocus;
@@ -251,13 +252,17 @@ impl Shell {
     }
 
     /// Who has the keyboard once the popups of `root` are done with it:
-    /// `root`, unless that is a panel that does not have it.
+    /// `root`, unless that is gone or a panel that does not have it.
     pub fn after_popups_of(&self, root: WlSurface) -> Option<WlSurface> {
         let surfaces = &self.desktopd.surfaces;
-        if surfaces.of(&root).is_none() || surfaces.keys.has.as_ref() == Some(&root) {
+        let its_own = surfaces.of(&root).is_none() || surfaces.keys.has.as_ref() == Some(&root);
+        if its_own && root.is_alive() {
             return Some(root);
         }
-        let window = || self.active().and_then(|window| window.wl_surface().map(Cow::into_owned));
+        let window = || {
+            let surface = self.active()?.wl_surface()?.into_owned();
+            surface.is_alive().then_some(surface)
+        };
         surfaces.keys.has.clone().or_else(window)
     }
 

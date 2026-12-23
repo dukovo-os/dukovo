@@ -833,6 +833,57 @@ fn a_popup_flips_at_the_screen_s_edge_takes_a_press_and_a_press_elsewhere_dismis
     assert_eq!(told.last(), Some(&Event::Dismissed { window: popup }));
 }
 
+/// Opens a menu of `app` at the last press, 100 by 30 under the point
+/// (40, 60) of `window`, which has the keyboard and the pointer.
+fn open_menu(world: &mut World, app: &App, window: WindowId) -> WindowId {
+    let size = Size { width: 100, height: 30 };
+    let placement = Placement {
+        anchor: Area { x: 40, y: 50, width: 20, height: 10 },
+        size,
+        anchor_edge: Edge::BottomLeft,
+        gravity: Edge::BottomRight,
+        ..Placement::default()
+    };
+    let menu = ask(world, app, move |pump| {
+        let role = Role::Popup { parent: window, placement, grab: true, pointer: true };
+        let menu = pump.platform.open(&WindowOptions { size, role, ..WindowOptions::default() });
+        let menu = menu.expect("the desktop takes the menu");
+        pump.until(|event| matches!(event, Event::Configure { window, .. } if *window == menu));
+        assert!(pump.platform.present(menu, &whole(1, size, &pattern_of(size, 21))).unwrap());
+        pump.send();
+        menu
+    });
+    world.settle();
+    menu
+}
+
+#[test]
+fn a_press_after_an_app_closed_its_menu_is_where_the_pointer_went_and_the_next_menu_has_the_keys() {
+    let (mut world, app, window) = with_window();
+    let (left, top) = middle((SIZE.width, SIZE.height));
+    let press = |world: &mut World, x: i32, y: i32| {
+        // One motion, as a tablet's or a remote screen's pointer makes.
+        world.click(left as i32 + x, top as i32 + y);
+        let told = ask(world, &app, move |pump| pump.until(|event| pressed_on(event, window)));
+        let Some(Event::Pointer(press)) = told.last() else { panic!("{told:?}") };
+        (press.x as i32, press.y as i32)
+    };
+    assert_eq!(press(&mut world, 10, 20), (10, 20));
+    let menu = open_menu(&mut world, &app, window);
+    ask(&mut world, &app, move |pump| {
+        pump.platform.close(menu);
+        pump.send();
+    });
+    world.settle();
+    assert_eq!(press(&mut world, 200, 120), (200, 120));
+    let menu = open_menu(&mut world, &app, window);
+    world.tap(KEY_A);
+    let told =
+        ask(&mut world, &app, |pump| pump.until(|event| matches!(event, Event::Key(_))));
+    let Some(Event::Key(key)) = told.last() else { panic!("{told:?}") };
+    assert_eq!(key.window, menu);
+}
+
 #[test]
 fn a_popup_that_opens_and_closes_has_its_own_pixels_drawn_and_not_its_window_s() {
     let (mut world, app, window) = with_window();
