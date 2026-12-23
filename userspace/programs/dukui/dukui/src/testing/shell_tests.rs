@@ -381,7 +381,7 @@ fn noticing() -> TestApp {
     let place = PanelPlace {
         size: (300, 0),
         edges: edge::BOTTOM | edge::LEFT,
-        margin: [0, 0, 8, 8],
+        margin: [0, 0, 48, 8],
         reserve: 0,
     };
     let app = App::new("org.dukovo.desktop").model(Desk::default());
