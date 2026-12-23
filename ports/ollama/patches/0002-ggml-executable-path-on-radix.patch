@@ -14,7 +14,7 @@ kernel gives the path a program was run as in the auxiliary vector
 /proc/self/exe gives on Linux. Meant for upstream.
 
 diff --git a/llama.cpp/ggml/src/ggml-backend-reg.cpp b/llama.cpp/ggml/src/ggml-backend-reg.cpp
-index c3bc926..b53456c 100644
+index 680463c..26d6626 100644
 --- a/llama.cpp/ggml/src/ggml-backend-reg.cpp
 +++ b/llama.cpp/ggml/src/ggml-backend-reg.cpp
 @@ -23,6 +23,11 @@
@@ -29,7 +29,7 @@ index c3bc926..b53456c 100644
  #endif
  
  // Backend registry
-@@ -456,6 +461,20 @@ static fs::path get_executable_path() {
+@@ -463,6 +468,20 @@ static fs::path get_executable_path() {
          base_path = base_path.substr(0, last_slash);
      }
      return base_path + L"\\";
