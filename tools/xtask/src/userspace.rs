@@ -30,9 +30,13 @@ pub const TARGET_SPEC: &str = "userspace/targets/x86_64-radix-user.json";
 pub const TARGET_NAME: &str = "x86_64-radix-user";
 
 /// The target of programs on Rust's standard library, relative to the
-/// repository root (ADR 0070), and the name of its output directory.
+/// repository root (ADR 0070), and its name, which its output directory
+/// has. The compiler takes it by its name, and finds its description in
+/// the folder [`STD_TARGET_FOLDER`], which `RUST_TARGET_PATH` names
+/// (ADR 1241).
 pub const STD_TARGET_SPEC: &str = "userspace/targets/x86_64-unknown-radix.json";
 pub const STD_TARGET_NAME: &str = "x86_64-unknown-radix";
+pub const STD_TARGET_FOLDER: &str = "userspace/targets";
 
 /// Where the test image goes in a boot image, and the word on its module
 /// line that the kernel finds it by.

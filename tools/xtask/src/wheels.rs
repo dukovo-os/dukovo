@@ -1562,14 +1562,13 @@ impl Build<'_> {
         let rustup = std::env::var_os("RUSTUP_HOME")
             .map_or_else(|| Path::new(&home).join(".rustup"), PathBuf::from);
         // maturin, and Cargo through it, asks the compiler for the target's
-        // `cfg` by the target's name, which rustc takes only as a file.
+        // `cfg` with no flags, and rustc knows a target of ours only among
+        // unstable options.
         let rustc = self.work.join("rustc");
-        ports::write_script(
-            &rustc,
-            &rustc_script(&ctx.root.join(crate::userspace::STD_TARGET_SPEC)),
-        )?;
+        ports::write_script(&rustc, &rustc_script())?;
         cmd.env("CARGO", toolchain.cargo())
             .env("RUSTC", rustc)
+            .env("RUST_TARGET_PATH", ctx.root.join(crate::userspace::STD_TARGET_FOLDER))
             .env("RUSTUP_TOOLCHAIN", ports::rust_channel(ctx)?)
             .env("CARGO_HOME", cargo_home(ctx))
             .env("CARGO_NET_OFFLINE", "true")
@@ -1653,24 +1652,19 @@ impl Build<'_> {
     }
 }
 
-/// The compiler for a build in Rust: rustc, given the target of Radix by
-/// its name, `x86_64-unknown-radix`, as maturin and the crates that read
-/// Cargo's configuration give it, takes it as the file of `spec`, which
-/// rustc finds a custom target by (ADR 0914).
-fn rustc_script(spec: &Path) -> String {
+/// The compiler for a build in Rust: rustc, which takes the target of
+/// Radix, `x86_64-unknown-radix`, only among unstable options, is told that
+/// they are meant when it is given that target, as maturin and the crates
+/// that read Cargo's configuration give it with no more (ADR 0914).
+fn rustc_script() -> String {
     format!(
         "#!/bin/sh\n\
-         # Written by ob (ob(1), WHEELS): rustc that knows {RUST_TARGET} by its name.\n\
+         # Written by ob (ob(1), WHEELS): rustc that takes {RUST_TARGET}.\n\
+         custom=\n\
          for arg do\n\
-         \tshift\n\
-         \tif [ \"$arg\" = '{RUST_TARGET}' ]; then\n\
-         \t\targ='{}'\n\
-         \t\tcustom=yes\n\
-         \tfi\n\
-         \tset -- \"$@\" \"$arg\"\n\
+         \t[ \"${{arg#--target=}}\" = '{RUST_TARGET}' ] && custom=yes\n\
          done\n\
-         exec rustc ${{custom:+-Zunstable-options}} \"$@\"\n",
-        spec.display()
+         exec rustc ${{custom:+-Zunstable-options}} \"$@\"\n"
     )
 }
 

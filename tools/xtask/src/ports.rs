@@ -1946,60 +1946,28 @@ for patch in '{patches}'/*.toml; do
 		set -- --config "$patch" "$@"
 	fi
 done
-# The target: this one, unless the caller gives --target, as maturin does
-# with the name x86_64-unknown-radix, which is this one's name: Rust takes
-# the target's description from the file, and finds a library built for it
-# only by the file, so the name becomes the file, in --filter-platform of
-# `cargo metadata` too. Two --target options would build for both.
+# The target: this one, unless the caller gives --target, as maturin does:
+# two --target options would build for both. Rust finds its description by
+# the name, in RUST_TARGET_PATH, for a compiler that is told unstable
+# options are meant.
 given=
-filtered=
-swap=
-rest=$#
-while [ "$rest" -gt 0 ]; do
-	arg=$1
-	shift
-	rest=$((rest - 1))
-	if [ -n "$swap" ]; then
-		swap=
-		[ "$arg" = '{name}' ] && arg='{spec}'
-	else
-		case $arg in
-		--)
-			set -- "$@" "$arg"
-			while [ "$rest" -gt 0 ]; do
-				set -- "$@" "$1"
-				shift
-				rest=$((rest - 1))
-			done
-			break ;;
-		--target) given=yes swap=yes ;;
-		--target=*)
-			given=yes
-			[ "${{arg#--target=}}" = '{name}' ] && arg='--target={spec}' ;;
-		--filter-platform) filtered=yes swap=yes ;;
-		--filter-platform=*)
-			filtered=yes
-			[ "${{arg#--filter-platform=}}" = '{name}' ] && arg='--filter-platform={spec}' ;;
-		esac
-	fi
-	set -- "$@" "$arg"
+for arg do
+	case $arg in
+	--) break ;;
+	--target | --target=*) given=yes ;;
+	esac
 done
 case $command in
 build | b | check | c | clippy | doc | d | fetch | run | r | rustc | test | t | tree)
-	if [ -n "$given" ]; then
-		set -- -Zjson-target-spec "$@"
-	else
-		set -- --target '{spec}' -Zjson-target-spec "$@"
-	fi ;;
-metadata)
-	[ -n "$filtered" ] && set -- -Zjson-target-spec "$@" ;;
+	[ -n "$given" ] || set -- --target '{name}' "$@" ;;
 esac
+export RUST_TARGET_PATH='{targets}'
 unset RUSTFLAGS CARGO_BUILD_RUSTFLAGS CARGO_BUILD_TARGET
 us=$(printf '\037')
 export RUSTUP_TOOLCHAIN='{channel}'
 # The caller's own CARGO_ENCODED_RUSTFLAGS follow ours: maturin gives
 # -C target-feature=-crt-static for a shared library that way.
-export CARGO_ENCODED_RUSTFLAGS='--sysroot={rust}'{remaps}${{CARGO_ENCODED_RUSTFLAGS:+"$us$CARGO_ENCODED_RUSTFLAGS"}}
+export CARGO_ENCODED_RUSTFLAGS='--sysroot={rust}'"$us"-Zunstable-options{remaps}${{CARGO_ENCODED_RUSTFLAGS:+"$us$CARGO_ENCODED_RUSTFLAGS"}}
 export CARGO_TARGET_X86_64_UNKNOWN_RADIX_LINKER='{cc}'
 export CC_x86_64_unknown_radix='{cc}'
 export AR_x86_64_unknown_radix='{ar}'
@@ -2014,7 +1982,7 @@ exec cargo "$command" "$@"
             remaps = crate::repro::rustc_flags(ctx)
                 .iter()
                 .fold(String::new(), |all, flag| format!("{all}\"$us\"'{flag}'")),
-            spec = ctx.root.join(crate::userspace::STD_TARGET_SPEC).display(),
+            targets = ctx.root.join(crate::userspace::STD_TARGET_FOLDER).display(),
             name = crate::userspace::STD_TARGET_NAME,
             rust = self.rust().display(),
             cc = self.cc().display(),
@@ -3969,7 +3937,8 @@ fn build(ctx: &Ctx, toolchain: &Toolchain, port: &Port) -> Result<()> {
         .env("TOOLCHAIN", &toolchain.dir)
         .env("CARGO_RADIX", toolchain.cargo())
         .env("GO_RADIX", toolchain.go())
-        .env("RUST_TARGET", ctx.root.join(crate::userspace::STD_TARGET_SPEC))
+        .env("RUST_TARGET", crate::userspace::STD_TARGET_NAME)
+        .env("RUST_TARGET_PATH", ctx.root.join(crate::userspace::STD_TARGET_FOLDER))
         .env("PREFIX", "/system")
         .env("JOBS", jobs.to_string())
         .env("HOST", TRIPLE)
