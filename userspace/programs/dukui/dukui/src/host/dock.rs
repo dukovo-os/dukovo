@@ -103,7 +103,7 @@ impl WindowHost {
                 } else {
                     shown.command.as_ref().map(|(_, command)| label_message(&**command))
                 };
-                bar::bar(shown.text.clone(), label.map(|label| (label, Press::Bar)))
+                bar::bar(shown.text.clone(), label.map(|label| (label, Press::Bar)), shown.undo)
             }
             None => Element::empty(),
         };
@@ -200,6 +200,12 @@ impl WindowHost {
         if shown.expires > now {
             return;
         }
+        self.dock.bar = None;
+        self.show_dock(app);
+    }
+
+    /// The person pressed the undo bar's close mark.
+    pub(super) fn close_bar<P: Platform>(&mut self, app: &mut Common<P>) {
         self.dock.bar = None;
         self.show_dock(app);
     }

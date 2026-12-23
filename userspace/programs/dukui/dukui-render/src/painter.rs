@@ -142,6 +142,14 @@ impl<'a> Painter<'a> {
         Self { scene, visible, transform: Transform::identity() }
     }
 
+    /// How many things its scene holds so far, which tells whether what was
+    /// called in between drew anything. A group that draws nothing is left
+    /// out as it ends.
+    #[must_use]
+    pub fn drawn(&self) -> usize {
+        self.scene.drawn()
+    }
+
     /// The part in view, in logical pixels of the painter's current space.
     #[must_use]
     pub fn visible(&self) -> Rect {

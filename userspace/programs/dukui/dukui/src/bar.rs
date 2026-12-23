@@ -7,32 +7,35 @@
 //!
 //! The bar is in the window, not a surface of its own. The host keeps what
 //! it shows and when it goes (`host/dock.rs`) and draws it with these
-//! elements: [`DockKind`] sits at the window's bottom edge and holds the bar
-//! and the question a `confirm` command asks, and [`BarKind`] is the bar.
-//! Its time is [`BASE`] lengthened by `system::accessibility().timeout(..)`.
+//! elements: [`DockKind`] holds the bar and the question a `confirm` command
+//! asks, [`BarKind`] is the bar, and [`CloseKind`] the undo bar's close mark.
+//! The bar is as wide as what it says and floats over the window's content,
+//! centered, [`FOOT`] above the window's bottom edge. Its time is [`BASE`]
+//! lengthened by `system::accessibility().timeout(..)`.
 //!
-//! When the bar sits in the wrong place, compare the dock's `align_self`
-//! with the root stack's placement of its children (`layout/layers.rs`).
+//! When the bar sits in the wrong place, look at where the window's root
+//! puts the dock (`host/palette/layer.rs`).
 
 use std::any::Any;
 use std::rc::Rc;
 use std::time::Duration;
 
 use dukui_platform::{Key, Named};
-use dukui_render::geometry::{Point, Rect, Size};
+use dukui_render::geometry::{Path, Point, RoundedRect, Size, Vector};
 use dukui_render::glyph::Antialias;
+use dukui_render::stroke::{Cap, StrokeStyle};
 use dukui_text::{Options, TextStyle};
 use dukui_tokens::Token;
 
 use crate::Text;
-use crate::access::{self, Role};
+use crate::access::{self, Action, Role};
 use crate::command::AnyCommand;
-use crate::controls::look::{control_height, from_start, text_options};
+use crate::controls::look::{Touch, control_height, from_start, text_options, two_stops};
 use crate::dialog::{Press, own_button};
 use crate::element::{Element, ElementKind, IntoElement, Kind};
 use crate::ids::{Address, StepId};
-use crate::layout::Align;
 use crate::render::Painter;
+use crate::style::{Corner, Elevation, Outline};
 use crate::widget::{
     AccessCx, AnyWidget, BuildCx, Constraints, Effect, Event, EventCx, Focus, Handled, KeyPhase,
     LayoutCx, PaintCx, UpdateCx,
@@ -68,10 +71,18 @@ impl std::fmt::Debug for BarAsk {
     }
 }
 
-/// Room around the bar's message and its button.
-const PADDING: f64 = 8.0;
+/// Room between the bar and the window's edges, and the least room beside it.
+pub(crate) const FOOT: f64 = 8.0;
 
-/// The bar: its message and, as its one child, its button if it has one.
+/// Room in the bar: before its message, between its parts, after its last
+/// button, and above and below.
+const START: f64 = 13.0;
+const GAP: f64 = 13.0;
+const END: f64 = 8.0;
+const DOWN: f64 = 6.0;
+
+/// The bar: its message and, as its children, its button if it has one and
+/// the undo bar's close mark.
 #[derive(Clone)]
 pub(crate) struct BarKind {
     pub(crate) text: Text,
@@ -80,12 +91,16 @@ pub(crate) struct BarKind {
     pub(crate) has_button: bool,
 }
 
-/// The element of a bar with `text`, and `button` as its label and press.
-pub(crate) fn bar<C>(text: Text, button: Option<(Text, Press)>) -> Element<C> {
+/// The element of a bar with `text`, `button` as its label and press, and
+/// a close mark if it `closes`.
+pub(crate) fn bar<C>(text: Text, button: Option<(Text, Press)>, closes: bool) -> Element<C> {
     let has_button = button.is_some();
-    let children =
-        button.into_iter().map(|(label, press)| own_button::<C>(label, press, false)).collect();
+    let button = button.map(|(label, press)| own_button::<C>(label, press, false));
+    let close = closes.then(|| Element::new(Kind::Widget(Rc::new(CloseKind)), Vec::new(), false));
+    let children = button.into_iter().chain(close).collect();
     Element::new(Kind::Widget(Rc::new(BarKind { text, has_button })), children, false)
+        .clip(Outline::Rounded(Corner::Menu))
+        .shadow(Elevation::Floating)
 }
 
 impl ElementKind for BarKind {
@@ -114,42 +129,47 @@ impl AnyWidget for BarWidget {
     }
 
     fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
-        let width = if room.max.width.is_finite() { room.max.width } else { 320.0 };
-        let least = control_height(cx.inherited.tokens, cx.control_size()) + 2.0 * PADDING;
-        let mut button = Size::default();
-        if cx.len() > 0 {
-            button = cx.measure(0, Constraints::loose(Size::new(width / 2.0, least)));
-        }
+        let most = room.max.width;
+        let tall = control_height(cx.inherited.tokens, cx.control_size());
+        let own = Constraints::loose(Size::new(most / 2.0, tall));
+        let parts: Vec<Size> = (0..cx.len()).map(|index| cx.measure(index, own)).collect();
+        let beside: f64 = parts.iter().map(|part| GAP + part.width).sum();
+        let around = START + if parts.is_empty() { START } else { END };
         let words = cx.env().text(&self.kind.text);
-        let beside = if cx.len() > 0 { button.width + PADDING } else { 0.0 };
-        let room_for_words = (width - 2.0 * PADDING - beside).max(0.0);
         // A message that does not fit beside its button takes more lines.
+        let room_for_words = most.is_finite().then(|| (most - around - beside).max(0.0));
         let options = text_options(cx.env(), cx.inherited.direction, &Options::default());
-        let laid = cx.shaper().layout(
-            &words,
-            &TextStyle::body(),
-            &options,
-            Some(room_for_words),
-            cx.scale(),
-        );
-        let height = least.max(laid.size().height + 2.0 * PADDING);
+        let scale = cx.scale();
+        let laid = cx.shaper().layout(&words, &TextStyle::body(), &options, room_for_words, scale);
+        let text = laid.size();
         self.laid = Some(laid);
-        if cx.len() > 0 {
-            // Places count from the start edge, which a right-to-left region
-            // mirrors.
-            let across = width - PADDING - button.width;
-            cx.place(0, Point::new(across, (height - button.height) / 2.0), button);
+        let inner = parts.iter().map(|part| part.height).fold(text.height, f64::max);
+        let height = inner + 2.0 * DOWN;
+        // Places count from the start edge, which a right-to-left region
+        // mirrors.
+        let mut across = START + text.width.ceil();
+        for (index, part) in parts.into_iter().enumerate() {
+            across += GAP;
+            cx.place(index, Point::new(across, ((height - part.height) / 2.0).round()), part);
+            across += part.width;
         }
-        Size::new(width, height)
+        room.fit(Size::new(text.width.ceil() + beside + around, height))
     }
 
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
         let bounds = cx.bounds();
-        painter.fill(&bounds, cx.color(Token::Area));
-        let line = Rect::new(bounds.origin, Size::new(bounds.width(), 1.0));
-        painter.fill(&line, cx.color(Token::AreaBorder));
+        let radius = cx.token_size("corner.menu");
+        let fill =
+            two_stops(&bounds, cx.color_named("tooltip.fill.1"), cx.color_named("tooltip.fill.2"));
+        painter.fill(&RoundedRect::new(bounds, radius), fill);
+        let line = 1.0 + f64::from(cx.high_contrast());
+        painter.stroke(
+            &RoundedRect::new(bounds.inset(line / 2.0), radius),
+            cx.color(Token::Control),
+            &StrokeStyle::new(line),
+        );
         if let Some(laid) = &self.laid {
-            let x = from_start(bounds, cx.direction(), PADDING, laid.size().width);
+            let x = from_start(bounds, cx.direction(), START, laid.size().width);
             let top = bounds.top() + ((bounds.height() - laid.size().height) / 2.0).round();
             laid.paint(painter, Point::new(x, top), cx.color(Token::Text), Antialias::Gray);
         }
@@ -181,6 +201,69 @@ impl AnyWidget for BarWidget {
     }
 }
 
+/// The side of the close mark's cross, and the room beside it.
+const CROSS: f64 = 8.0;
+const CROSS_ROOM: f64 = 6.0;
+
+/// The close mark at the undo bar's end, which takes the bar down.
+#[derive(Clone, Copy)]
+struct CloseKind;
+
+impl ElementKind for CloseKind {
+    fn name(&self) -> &'static str {
+        "bar_close"
+    }
+
+    fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
+        Box::new(CloseWidget { touch: Touch::default() })
+    }
+}
+
+struct CloseWidget {
+    touch: Touch,
+}
+
+impl AnyWidget for CloseWidget {
+    fn update(&mut self, _element: &dyn ElementKind, _cx: &mut UpdateCx<'_>) {}
+
+    fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
+        let height = control_height(cx.inherited.tokens, cx.control_size());
+        room.fit(Size::new(CROSS + 2.0 * CROSS_ROOM, height))
+    }
+
+    fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
+        let (center, half) = (cx.bounds().center(), CROSS / 2.0);
+        let mut cross = Path::new();
+        for down in [half, -half] {
+            cross.move_to(center - Vector::new(half, down));
+            cross.line_to(center + Vector::new(half, down));
+        }
+        let color = if self.touch.hovered { Token::Text } else { Token::Muted };
+        painter.stroke(&cross, cx.color(color), &StrokeStyle::new(1.5).cap(Cap::Round));
+    }
+
+    fn focus(&self) -> Focus {
+        Focus::Stop
+    }
+
+    fn event(&mut self, cx: &mut EventCx<'_>, event: &Event) -> Handled {
+        let Some(touched) = self.touch.event(event, cx.size()) else { return Handled::No };
+        if touched.changed {
+            cx.repaint();
+        }
+        if touched.activated {
+            cx.effects.push(Effect::BarClosed);
+        }
+        Handled::Yes
+    }
+
+    fn accessibility(&self, _cx: &AccessCx, node: &mut access::Node) {
+        node.set_role(Role::Button);
+        node.set_name(Text::message("dukui-bar-close"));
+        node.add_action(Action::Default);
+    }
+}
+
 /// The window's foot: the bar, if there is one, and the question a
 /// `confirm` command asks, which is a surface and takes no room.
 #[derive(Clone, Copy)]
@@ -189,7 +272,7 @@ pub(crate) struct DockKind;
 /// The element of the dock holding `bar` and `question`.
 pub(crate) fn dock<C>(bar: Element<C>, question: Element<C>, chooser: Element<C>) -> Element<C> {
     let children = vec![bar, question, chooser];
-    Element::new(Kind::Widget(Rc::new(DockKind)), children, false).align_self(Align::End)
+    Element::new(Kind::Widget(Rc::new(DockKind)), children, false)
 }
 
 impl ElementKind for DockKind {
@@ -208,7 +291,7 @@ impl AnyWidget for DockWidget {
     fn update(&mut self, _element: &dyn ElementKind, _cx: &mut UpdateCx<'_>) {}
 
     fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
-        let bar = cx.measure(0, room.loosen());
+        let bar = cx.measure(0, room.loosen().deflate(2.0 * FOOT, FOOT));
         cx.place(0, Point::new(0.0, 0.0), bar);
         let none = Size::new(0.0, 0.0);
         let question = cx.measure(1, Constraints::tight(none));

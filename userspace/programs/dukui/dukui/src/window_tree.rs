@@ -52,7 +52,7 @@ pub(crate) use surfaces::{Declared, popover_surface};
 #[cfg(test)]
 mod tests;
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::marker::PhantomData;
 use std::rc::Rc;
 use std::time::Duration;
@@ -122,6 +122,9 @@ pub(crate) struct WindowTree {
     clear: bool,
     /// The layers the last paint's lists drew into.
     scroll_layers: Vec<crate::render::ScrollLayer>,
+    /// The lists and scrolls the last paint found something drawn over,
+    /// which draw into the window's scene.
+    flat_scrolls: HashSet<u64>,
     /// The layers the last paint lifted moving elements into.
     element_layers: Vec<crate::render::ElementLayer>,
     /// The first of the root's children that are drawn on surfaces of
@@ -247,6 +250,7 @@ impl WindowTree {
             layered: false,
             clear: false,
             scroll_layers: Vec::new(),
+            flat_scrolls: HashSet::new(),
             element_layers: Vec::new(),
             surfaces_from: None,
             modal: None,
@@ -322,7 +326,7 @@ impl WindowTree {
 
     /// Has the window's lists draw their rows into layers of their own,
     /// which the render thread scrolls (`layered`), or into the window's
-    /// scene, as while an overlay is drawn over them.
+    /// scene.
     pub(crate) fn set_layered(&mut self, layered: bool) {
         if layered != self.layered {
             self.layered = layered;
@@ -465,17 +469,18 @@ impl WindowTree {
     pub(crate) fn paint(&mut self) -> Scene {
         self.motion.start_leaving(self.motion.now);
         self.motion.keep_held_flat();
-        let (scene, layers, lifting) = self.paint_walk();
-        let covered = lifting.covered();
-        let (mut scene, layers, lifting) = if covered.is_empty() {
-            (scene, layers, lifting)
-        } else {
-            // A layer is drawn over all of the window's scene: an element
-            // that later content covers where it moves keeps its place
-            // among the content, painted flat until its motion ends.
-            self.motion.held_flat.extend(covered);
-            drop(scene);
-            self.paint_walk()
+        // A layer is drawn over all of the window's scene. An element that
+        // later content covers where it moves keeps its place among the
+        // content, painted flat until its motion ends, and a list or a
+        // scroll that something is drawn over does until nothing is.
+        let (mut scene, layers, lifting) = loop {
+            let (scene, layers, lifting) = self.paint_walk();
+            let (elements, scrolls) = (lifting.covered(), layers.covered());
+            if elements.is_empty() && scrolls == self.flat_scrolls {
+                break (scene, layers.into_layers(), lifting);
+            }
+            self.motion.held_flat.extend(elements);
+            self.flat_scrolls = scrolls;
         };
         if let Some(root) = &mut self.root {
             clear(root, |dirty| dirty.paint = false);
@@ -513,7 +518,7 @@ impl WindowTree {
 
     /// Records the window's ground, unless it has none, and its widgets: the scene, the scroll
     /// layers and the elements lifted into layers of their own.
-    fn paint_walk(&self) -> (Scene, Vec<crate::render::ScrollLayer>, paint::Lifting) {
+    fn paint_walk(&self) -> (Scene, paint::Scrolls, paint::Lifting) {
         let mut scene = Scene::new(self.env.device_scale());
         let window = Rect::new(Point::new(0.0, 0.0), self.size);
         let mut painter = Painter::new(&mut scene, window);
@@ -529,7 +534,7 @@ impl WindowTree {
             }
             _ => None,
         };
-        let layers = std::cell::RefCell::new(Vec::new());
+        let layers = paint::Scrolls::new(self.flat_scrolls.clone());
         let lifting = paint::Lifting::default();
         if let Some(root) = &self.root {
             let layers = self.layered.then_some(&layers);
@@ -542,7 +547,7 @@ impl WindowTree {
             };
             paint::paint_node(&walk, root, &mut painter, Inherited::root(&self.env));
         }
-        (scene, layers.into_inner(), lifting)
+        (scene, layers, lifting)
     }
 
     /// Draws what shows over the window's content: what the inspector

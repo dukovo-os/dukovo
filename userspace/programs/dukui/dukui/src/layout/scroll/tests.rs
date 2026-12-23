@@ -122,6 +122,54 @@ fn a_scroll_across_and_a_scroll_both_ways_draw_into_the_window_s_scene() {
 }
 
 #[test]
+fn a_scroll_with_something_drawn_over_it_is_under_that_until_it_goes() {
+    let view = |over: Option<Element<()>>| {
+        let page = scroll(rows(100)).into_element();
+        arrange(Arrangement::Stack, std::iter::once(page).chain(over))
+    };
+    let mut window = shown(&view(None));
+    assert_eq!(layers(&mut window).len(), 1);
+
+    // A bar along the foot of the view.
+    window.show(&view(Some(probe(200.0, 20.0).into_element())).node);
+    window.layout(ROOM);
+    assert!(layers(&mut window).is_empty(), "its layer would hide the bar");
+    assert!(layers(&mut window).is_empty(), "in the next frame too");
+
+    window.show(&view(None).node);
+    window.layout(ROOM);
+    assert_eq!(layers(&mut window).len(), 1);
+}
+
+#[test]
+fn a_scroll_under_a_layout_keeps_its_layer_where_nothing_in_that_is_drawn() {
+    let over = |child: Element<()>| {
+        let page = scroll(rows(100)).into_element();
+        arrange(Arrangement::Stack, [page, arrange(Arrangement::Col, [child])])
+    };
+    let mut empty = shown(&over(Element::empty()));
+    assert_eq!(layers(&mut empty).len(), 1, "a layout draws nothing");
+    let mut covered = shown(&over(probe(10.0, 10.0).into_element()));
+    assert!(layers(&mut covered).is_empty(), "its layer would hide the probe");
+}
+
+#[test]
+fn a_scroll_beside_what_is_drawn_after_it_keeps_its_layer() {
+    let page = scroll(rows(100)).max_height(60.0).into_element();
+    let foot = probe(200.0, 20.0).into_element();
+    let mut window = shown(&arrange(Arrangement::Col, [page, foot]));
+    assert_eq!(layers(&mut window).len(), 1);
+}
+
+#[test]
+fn a_scroll_in_an_element_drawn_fainter_or_moved_draws_into_the_window_s_scene() {
+    let mut faint = shown(&scroll(rows(100)).opacity(0.5).into_element());
+    assert!(layers(&mut faint).is_empty(), "a layer has all of its opacity");
+    let mut aside = shown(&scroll(rows(100)).offset_x(10.0).into_element());
+    assert!(layers(&mut aside).is_empty(), "a layer is where the scroll was laid out");
+}
+
+#[test]
 fn a_scroll_inside_a_scroll_draws_into_the_content_of_the_one_around_it() {
     let inner = scroll(rows(10)).into_element();
     let outer = scroll(arrange(Arrangement::Col, [probe(100.0, 150.0).into_element(), inner]));

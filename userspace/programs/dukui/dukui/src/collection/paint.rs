@@ -14,7 +14,6 @@
 //! Elsewhere, as under an overlay, the list draws everything into the
 //! window's scene at the scroll the UI thread knows.
 
-use std::cell::RefCell;
 use std::sync::Arc;
 
 use dukui_render::geometry::Transform;
@@ -23,6 +22,7 @@ use dukui_render::scene::Scene;
 use crate::layout::{Point, Rect, Vector, paint_bar, pixels, record, rows, thumb_layer};
 use crate::render::{Follower, Follows, Painter, ScrollLayer, StrokeStyle};
 use crate::widget::PaintCx;
+use crate::window_tree::paint::Scrolls;
 
 use super::entries::Entry;
 use super::widget::ListWidget;
@@ -51,7 +51,7 @@ impl ListWidget {
         &self,
         cx: &PaintCx<'_>,
         painter: &mut Painter<'_>,
-        layers: &RefCell<Vec<ScrollLayer>>,
+        layers: &Scrolls,
     ) {
         let bounds = cx.bounds();
         let scale = cx.scale();
@@ -68,7 +68,7 @@ impl ListWidget {
             thumb_layer(cx, &bar)
         });
         self.paint_parts(cx, painter);
-        layers.borrow_mut().push(ScrollLayer {
+        layers.push(ScrollLayer {
             serial: cx.serial(),
             at: (bounds.left() * scale, bounds.top() * scale),
             size: (pixels(bounds.width() * scale), pixels(bounds.height() * scale)),

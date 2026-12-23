@@ -519,6 +519,15 @@ fn the_app_above_the_bar_still_takes_the_pointer() {
 }
 
 #[test]
+fn the_undo_bar_s_close_mark_takes_it_down_and_undoes_nothing() {
+    let mut app = editor(Shows::Nothing);
+    app.click(Role::Button, "Trash");
+    app.click(Role::Button, "Dismiss");
+    assert_eq!(app.note(), None);
+    assert_eq!(ran(), ["doc.trash"]);
+}
+
+#[test]
 fn the_bar_stays_for_its_time_and_goes() {
     let mut app = editor(Shows::Nothing);
     app.click(Role::Button, "Trash");

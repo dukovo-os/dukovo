@@ -330,6 +330,11 @@ impl Scene {
         self.items.is_empty()
     }
 
+    /// How many items it holds so far, groups still open included.
+    pub(crate) fn drawn(&self) -> usize {
+        self.items.len()
+    }
+
     /// Empties it for recording again at `scale`, keeping its memory.
     pub fn clear(&mut self, scale: f64) {
         self.scale = scale;
