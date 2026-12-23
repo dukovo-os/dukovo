@@ -19,10 +19,13 @@ use crate::style::Outline;
 use crate::widget::{AnyWidget, BuildCx};
 use crate::{Commands, Component, Keys, Text, Uses};
 
+use super::arranging::Look;
 use super::drag::Dragger;
 use super::entries::Entry;
 use super::marks::{Aids, AidsSource, ScrollMark};
 use super::moves::Move;
+use super::row_edit::row_edit;
+use super::selecting::Selecting;
 use super::selection::{Selection, SelectionChange};
 use super::source::{
     Activate, IntoItems, IntoSections, Items, ItemsMethod, ListSource, SectionsMethod,
@@ -35,8 +38,9 @@ use super::widget::{EntryKey, ListWidget};
 /// `I` its items, `K` their keys (the items themselves, unless
 /// `.key_by` says otherwise) and `S` its sections' keys.
 pub struct List<T: Component, I, K = I, S = ()> {
-    source: Source<T, T::Command, I, K, S>,
+    pub(super) source: Source<T, T::Command, I, K, S>,
     scrolling: ScrollOptions,
+    pub(super) look: Look,
     /// Where the app's code made it.
     made: MadeAt,
 }
@@ -64,6 +68,7 @@ where
         version: None,
         row_name: None,
         selection: None,
+        selecting: Selecting::new(),
         single: false,
         on_activate: None,
         sections: None,
@@ -73,9 +78,27 @@ where
         empty: None,
         aids: AidsSource::default(),
         edit_row: None,
+        row_state: None,
+        springs: None,
+        on_zoom: None,
         drag: Dragger::default(),
     };
-    List { source, scrolling: ScrollOptions::default(), made: MadeAt::here() }
+    List {
+        source,
+        scrolling: ScrollOptions::default(),
+        look: Look::default(),
+        made: MadeAt::here(),
+    }
+}
+
+/// What a table or a grid list takes of the list it is made of.
+pub(super) struct Parts {
+    pub(super) source: Rc<dyn ListSource>,
+    pub(super) scrolling: ScrollOptions,
+    pub(super) look: Look,
+    pub(super) drag: Dragger,
+    /// Where the app's code made the list.
+    pub(super) made: MadeAt,
 }
 
 /// `items`, as a function of every lifetime of the component's borrow.
@@ -104,16 +127,29 @@ where
     /// Keys the items by `key_of`, for items that are not keys themselves:
     /// `.key_by(|note: &Note| note.id)`. It comes before the options that
     /// name keys (`.selection`, `.on_activate`, `.reorder`, `.on_visible`,
-    /// `.edit_row`, `.drag`), which it would drop.
+    /// `.edit_row`, `.drag`, `.spring_loaded`), which it would drop.
     #[must_use]
     pub fn key_by<K2>(self, key_of: impl Fn(&I) -> K2 + 'static) -> List<T, I, K2, S> {
-        let Source { items, row, version, row_name, sections, on_near_end, empty, aids, .. } =
-            self.source;
+        let Source {
+            items,
+            row,
+            version,
+            row_name,
+            selecting,
+            sections,
+            on_near_end,
+            empty,
+            aids,
+            row_state,
+            on_zoom,
+            ..
+        } = self.source;
         if self.source.selection.is_some()
             || self.source.on_activate.is_some()
             || self.source.reorder.is_some()
             || self.source.on_visible.is_some()
             || self.source.edit_row.is_some()
+            || self.source.springs.is_some()
             || self.source.drag.drags()
         {
             crate::log::bug(format_args!(
@@ -129,6 +165,7 @@ where
             version,
             row_name,
             selection: None,
+            selecting,
             single: self.source.single,
             on_activate: None,
             sections,
@@ -138,9 +175,12 @@ where
             empty,
             aids,
             edit_row: None,
+            row_state,
+            springs: None,
+            on_zoom,
             drag: Dragger::default(),
         };
-        List { source, scrolling: self.scrolling, made: self.made }
+        List { source, scrolling: self.scrolling, look: self.look, made: self.made }
     }
 
     /// Tells the app of a bug when `option`, one that folds sections, comes
@@ -156,9 +196,14 @@ where
 
     /// The list's source and how it scrolls, for a table or a grid that
     /// wraps them.
-    pub(super) fn into_parts(self) -> (Rc<dyn ListSource>, ScrollOptions, Dragger) {
-        let drag = self.source.drag.clone();
-        (Rc::new(self.source), self.scrolling, drag)
+    pub(super) fn into_parts(self) -> Parts {
+        Parts {
+            drag: self.source.drag.clone(),
+            source: Rc::new(self.source),
+            scrolling: self.scrolling,
+            look: self.look,
+            made: self.made,
+        }
     }
 
     /// Lets the person drag the rows: `method`, a method of the component,
@@ -270,13 +315,11 @@ where
     /// closure of it and the key.
     #[must_use]
     pub fn edit_row<N: Into<Text>>(
-        mut self,
+        self,
         text_of: impl Fn(&T, &K) -> N + 'static,
         make: impl Fn(K, String) -> T::Command + 'static,
     ) -> Self {
-        let text_of = Rc::new(move |component: &T, key: &K| text_of(component, key).into());
-        self.source.edit_row = Some((text_of, Rc::new(make)));
-        self
+        self.edit_row_with(row_edit(text_of, make))
     }
 
     /// What shows while there are no items.
@@ -337,6 +380,7 @@ where
             version: self.source.version,
             row_name: self.source.row_name,
             selection: self.source.selection,
+            selecting: self.source.selecting,
             single: self.source.single,
             on_activate: self.source.on_activate,
             sections: Some(SectionsSource {
@@ -354,9 +398,12 @@ where
             empty: self.source.empty,
             aids: self.source.aids,
             edit_row: self.source.edit_row,
+            row_state: self.source.row_state,
+            springs: self.source.springs,
+            on_zoom: self.source.on_zoom,
             drag: self.source.drag,
         };
-        List { source, scrolling: self.scrolling, made: self.made }
+        List { source, scrolling: self.scrolling, look: self.look, made: self.made }
     }
 
     /// Lets the person fold a section by its header, with the arrow keys
@@ -520,13 +567,18 @@ where
     S: Hash + Eq + Clone + std::fmt::Debug + Send + Sync + 'static,
 {
     fn into_element(self) -> Element<T::Command> {
-        let made = self.made;
-        let drag = self.source.drag.clone();
-        let kind =
-            ListKind { source: Rc::new(self.source), scrolling: self.scrolling, filled: None };
+        self.into_parts().element()
+    }
+}
+
+impl Parts {
+    /// The element of a list of these parts, for the window host to fill.
+    pub(super) fn element<C>(self) -> Element<C> {
+        let Parts { source, scrolling, look, drag, made } = self;
+        let kind = ListKind { source, scrolling, look, filled: None };
         let element = Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false)
             .made(made)
-            .modified(|m| m.clip = Some(Outline::Rect));
+            .modified(|modifiers| modifiers.clip = Some(Outline::Rect));
         drag.apply(element)
     }
 }
@@ -536,6 +588,7 @@ where
 pub(crate) struct ListKind {
     pub(crate) source: Rc<dyn ListSource>,
     pub(crate) scrolling: ScrollOptions,
+    pub(crate) look: Look,
     pub(crate) filled: Option<Filled>,
 }
 

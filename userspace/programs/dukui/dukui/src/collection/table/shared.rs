@@ -52,6 +52,8 @@ pub(super) struct Shared {
     sorting: RefCell<Option<Sorting>>,
     /// Whether a click sorts by one key at a time, whatever keys are held.
     single_sort: Cell<bool>,
+    /// Whether the headers open the menu of columns.
+    menu: Cell<bool>,
     /// The widths of the header's cells, which the table's widget sets at
     /// each layout for the header's row to lay them out by.
     widths: RefCell<Vec<f64>>,
@@ -65,6 +67,7 @@ impl Shared {
             app: RefCell::default(),
             sorting: RefCell::default(),
             single_sort: Cell::new(false),
+            menu: Cell::new(false),
             widths: RefCell::default(),
         })
     }
@@ -80,6 +83,10 @@ impl Shared {
 
     pub(super) fn sort_one_key_at_a_time(&self) {
         self.single_sort.set(true);
+    }
+
+    pub(super) fn offer_menu(&self) {
+        self.menu.set(true);
     }
 
     /// Whether the table's widget keeps the layout, as the app does not.

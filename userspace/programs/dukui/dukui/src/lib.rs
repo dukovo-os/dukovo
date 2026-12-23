@@ -158,10 +158,11 @@ pub use carried::Carried;
 pub use changed::Changed;
 pub use chooser::{FileRequest, FolderRequest, OpenAnswer, OpenMany, OpenOne, SaveAs};
 pub use collection::{
-    Activate, ChildrenMethod, ColumnLayout, GridList, IntoItems, IntoSections, IntoTreeChildren,
-    Items, ItemsMethod, List, MOST_SORTS, MarkKind, Move, Place, ScrollMark, SectionsMethod,
-    Selection, SelectionChange, Sort, Sorts, Table, TableColumn, Tree, TreeAnswer, TreeChildren,
-    Visible, grid_list, list, table, table_column, table_copy, tree,
+    Activate, ChildrenMethod, ColumnLayout, GridColumns, GridFlow, GridList, IntoItems,
+    IntoSections, IntoTreeChildren, Items, ItemsMethod, List, MOST_SORTS, MarkKind, Move, Place,
+    RowEdit, RowState, ScrollMark, SectionsMethod, Selecting, Selection, SelectionChange, Sort,
+    Sorts, Table, TableColumn, Tree, TreeAnswer, TreeChildren, Visible, grid_list, list, row_edit,
+    table, table_column, table_copy, tree,
 };
 pub use command::{Attributes, CommandState, Commands, ModelCommands, NewId, SetsValue, Uses};
 pub use component::{Component, Declare};
