@@ -229,16 +229,15 @@ fn trim_electron(folder: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Compiles the settings' schemas, which a package's installation would,
-/// where the host can: GTK reads its defaults from them.
+/// Compiles the settings' schemas, which a package's installation would: GTK
+/// reads its defaults from them.
 fn compile_schemas(ctx: &Ctx, tree: &Path) -> Result<()> {
     let schemas = tree.join("usr/share/glib-2.0/schemas");
-    match process::find_program("glib-compile-schemas") {
-        Some(compile) if schemas.is_dir() => {
-            process::output(ctx, Command::new(compile).arg(&schemas)).map(|_| ())
-        }
-        _ => Ok(()),
-    }
+    let Some(compile) = process::find_program("glib-compile-schemas") else {
+        return Err(Error::new("the GTK twin needs glib-compile-schemas for its settings")
+            .hint("on Ubuntu it comes with libglib2.0-bin"));
+    };
+    process::output(ctx, Command::new(compile).arg(&schemas)).map(|_| ())
 }
 
 /// The GTK and Qt twins, built against a tree of all the pinned packages,

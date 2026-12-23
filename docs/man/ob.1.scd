@@ -2047,6 +2047,8 @@ _target/userspace/_).
 *bench* *--dukui* *--timed* [*--summary* _file_] [*--debug* | *--release*] [_row_...]
 
 *bench* *--dukui* *--since* _tag_ [*--summary* _file_]
+
+*bench* *--dukui* *--keep* _label_ _log_...
 	Measure what system calls, IPC round trips, context switches, fresh
 	pages, TLB shootdowns, memory copies, files, POSIX calls, changes of
 	a screen's picture and a mouse's motions cost on Radix, next to
@@ -2288,7 +2290,13 @@ _target/userspace/_).
 
 		*--since* _tag_ measures nothing: it says how each budget moved
 		since the release _tag_, which rows came and went, and why
-		budgets were raised, from the budgets file as git has it.
+		budgets were raised, from the budgets file as git has it. Then
+		it says how the lab's numbers did, those of _docs/dukui/speed_.
+
+		*--keep* _label_ _log_... measures nothing: it writes what the
+		logs of the lab's runs on one machine say into
+		_docs/dukui/speed/label.json_, with this checkout's version and
+		commit, so run it in a checkout of what they measured.
 
 	*--desktop*
 		Measure the desktop's everyday work alone (ADR 0724): a second
@@ -2362,8 +2370,8 @@ _target/userspace/_).
 	pinned in _tools/xtask/src/linux_twins.pins_, and Electron's release,
 	pinned too, into _.cache/linux-twins_, and builds the GTK and Qt twins
 	against it with the host's compiler. It takes *dpkg-deb*, *unzip*,
-	*gzip*, *make*, *pkg-config*, a C and a C++ compiler and *depmod*,
-	and fetches about 500 MB the first time. The tree boots as an
+	*gzip*, *make*, *pkg-config*, a C and a C++ compiler,
+	*glib-compile-schemas* and *depmod*, and fetches about 500 MB the first time. The tree boots as an
 	initramfs on the pinned Linux kernel of *bench*, whose init is
 	_tools/linux-bench_; _tools/twins/drive_ makes a keyboard and a
 	pointer through _/dev/uinput_, puts *wire-times* between each twin and

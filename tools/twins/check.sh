@@ -5,7 +5,8 @@
 # Builds twin-gtk and twin-qt, and starts every app of all three twins under a
 # headless labwc. Fails on a build that fails, a twin that does not say it is
 # ready, a missing place, a warning on standard error, or a twin that ends by
-# itself. Needs GTK 4 and Qt 6 with their headers, qtwayland, labwc, and
+# itself. Run it by hand after a change to a twin: no CI job does, as none has
+# the toolkits. Needs GTK 4 and Qt 6 with their headers, qtwayland, labwc, and
 # ELECTRON, the program of an Electron release.
 #
 # usage: ELECTRON=/path/to/electron tools/twins/check.sh [OUT]

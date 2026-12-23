@@ -271,11 +271,15 @@ fn pump(link: &Link, side: Side, shared: &Shared) {
         };
         let read_at = monotonic_ns();
         read(link, side, &buffer[..length], read_at, shared);
-        if send(to, &buffer[..length], &fds).is_err() {
-            // The end that took no more is gone. What it said last is still
-            // on its way to the other, and the thread that carries it ends
-            // both once it has read it all.
-            return;
+        if let Err(error) = send(to, &buffer[..length], &fds) {
+            if matches!(error.kind(), io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset) {
+                // The end that took no more is gone. What it said last is
+                // still on its way to the other, and the thread that carries
+                // it ends both once it has read it all.
+                return;
+            }
+            // Both are there and one would wait for what was lost.
+            break;
         }
         fds.clear();
     }

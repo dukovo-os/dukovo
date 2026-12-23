@@ -86,6 +86,19 @@ struct Threads {
     /// `waiting`.
     woken: usize,
     making: usize,
+    /// Whether the system refused a thread and the look that follows is
+    /// still to come. No thread is asked for before it, or each of many
+    /// waiting jobs would have its own.
+    refused: bool,
+}
+
+impl Threads {
+    /// One of the threads being made was refused. Returns whether it is the
+    /// first since the last look.
+    fn refuse(&mut self) -> bool {
+        self.making -= 1;
+        !std::mem::replace(&mut self.refused, true)
+    }
 }
 
 struct State<R: Rules> {
@@ -301,7 +314,7 @@ impl<R: Rules> Engine<R> {
                 self.wake[class.index()].notify_one();
             }
             let room = state.rules.threads().saturating_sub(threads.alive + threads.making);
-            let make = needed.min(room);
+            let make = if threads.refused { 0 } else { needed.min(room) };
             threads.making += make;
             for _ in 0..make {
                 let engine = Arc::clone(self);
@@ -310,8 +323,12 @@ impl<R: Rules> Engine<R> {
                     format!("dukui {} {}", self.role.name(), class.name()),
                     Box::new(move || engine.work(class)),
                     Refused {
-                        now: Box::new(move || refused.lock().classes[class.index()].making -= 1),
-                        again: Box::new(move || again.dispatch(&mut again.lock())),
+                        now: Box::new(move || refused.lock().classes[class.index()].refuse()),
+                        again: Box::new(move || {
+                            let mut state = again.lock();
+                            state.classes[class.index()].refused = false;
+                            again.dispatch(&mut state);
+                        }),
                     },
                 );
             }

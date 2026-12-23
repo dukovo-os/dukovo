@@ -3,10 +3,11 @@
 
 //! The sizes DukUI's code has chosen, each tried at several values: the
 //! apps of the measuring build are told one (`DUKUI_TUNE`,
-//! `dukui_render::tuning`) and play the rows that it bears on. A line then
-//! names the value beside the row:
+//! `dukui_render::tuning`) and play the rows that it bears on, first as they
+//! choose for themselves. A line then names the value beside the row:
 //!
 //! ```text
+//! SPEED resize@threads=chosen response_median 5900000 ns
 //! SPEED resize@threads=2 response_median 6100000 ns
 //! ```
 
@@ -21,7 +22,8 @@ pub struct Size {
     rows: &'static [&'static str],
 }
 
-/// Every size there is to sweep. The values have the chosen one among them.
+/// Every size there is to sweep. Two are chosen by the machine, so theirs
+/// may not be among the values.
 const SIZES: [Size; 5] = [
     // Threads that draw a frame, the window's own among them. Chosen: the
     // CPUs less two.
@@ -65,15 +67,16 @@ pub fn asked(names: &[&str]) -> Result<Vec<&'static Size>, String> {
     names.iter().map(named).collect()
 }
 
-/// Plays the rows of each of `sizes` at each of its values, and prints their
-/// lines. Returns whether every row could be measured.
+/// Plays the rows of each of `sizes` as chosen and at each of its values, and
+/// prints their lines. Returns whether every row could be measured.
 pub fn run(stage: &mut Stage, sizes: &[&Size]) -> bool {
     let mut passed = true;
     let mut played = 0;
     for Size { name, values, rows } in sizes {
-        for value in *values {
-            let at = format!("{name}={value}");
-            stage.tune = Some(at.clone());
+        for value in std::iter::once(None).chain(values.iter().map(Some)) {
+            let tune = value.map(|value| format!("{name}={value}"));
+            let at = tune.clone().unwrap_or_else(|| format!("{name}=chosen"));
+            stage.tune = tune;
             for row in rows.iter().filter_map(|name| find(name)) {
                 played += 1;
                 match row.play(stage, Way::Timed) {

@@ -81,10 +81,11 @@ fn report(passed: &[Passed]) -> Vec<String> {
         if answers == Answers::default() {
             continue;
         }
-        if let Some(spread) = answers.spread() {
-            lines.push(format!("SPEED {kind} wire_median {} ns", spread.median.as_nanos()));
-            lines.push(format!("SPEED {kind} wire_p99 {} ns", spread.p99.as_nanos()));
-            lines.push(format!("SPEED {kind} wire_worst {} ns", spread.worst.as_nanos()));
+        for (name, spread) in [("wire", answers.spread()), ("wire_first", answers.first_spread())] {
+            let Some(spread) = spread else { continue };
+            lines.push(format!("SPEED {kind} {name}_median {} ns", spread.median.as_nanos()));
+            lines.push(format!("SPEED {kind} {name}_p99 {} ns", spread.p99.as_nanos()));
+            lines.push(format!("SPEED {kind} {name}_worst {} ns", spread.worst.as_nanos()));
         }
         lines.push(format!("SPEED {kind} answered {} times", answers.times.len()));
         lines.push(format!("SPEED {kind} unanswered {} times", answers.unanswered));
@@ -111,8 +112,11 @@ fn run(server: &Path, program: &OsString, arguments: &[OsString]) -> Result<u8, 
         .status()
         .map_err(|why| format!("cannot run {}: {why}", program.display()))?;
     relay.wait_gone(CLOSING);
+    let mut passed = relay.take();
+    // Each direction's thread writes down what it read, and one may be late.
+    passed.sort_by_key(|passed| passed.at_ns);
     let mut out = io::stdout().lock();
-    for line in report(&relay.take()) {
+    for line in report(&passed) {
         writeln!(out, "{line}").map_err(|why| format!("cannot write the times: {why}"))?;
     }
     // A program that a signal ended has no status of its own.
@@ -175,14 +179,18 @@ mod tests {
         let passed = [
             at(1000, What::Key { code: 30, pressed: true }),
             at(1002, drew),
+            at(1005, drew),
             at(2000, What::Wheel),
         ];
         assert_eq!(
             report(&passed),
             [
-                "SPEED key wire_median 2000000 ns",
-                "SPEED key wire_p99 2000000 ns",
-                "SPEED key wire_worst 2000000 ns",
+                "SPEED key wire_median 5000000 ns",
+                "SPEED key wire_p99 5000000 ns",
+                "SPEED key wire_worst 5000000 ns",
+                "SPEED key wire_first_median 2000000 ns",
+                "SPEED key wire_first_p99 2000000 ns",
+                "SPEED key wire_first_worst 2000000 ns",
                 "SPEED key answered 1 times",
                 "SPEED key unanswered 0 times",
                 "SPEED key dropped 0 times",

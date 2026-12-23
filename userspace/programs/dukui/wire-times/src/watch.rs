@@ -39,7 +39,13 @@ impl Watch {
 
     /// What passed since it was last forgotten, oldest first.
     pub fn passed(&mut self) -> &[Passed] {
+        let had = self.passed.len();
         self.passed.extend(self.relay.take());
+        if self.passed.len() > had {
+            // Each direction has a thread that writes down what it read, and
+            // one may be late to.
+            self.passed.sort_by_key(|passed| passed.at_ns);
+        }
         &self.passed
     }
 

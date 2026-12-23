@@ -103,43 +103,102 @@ fn sleeps(status: &str) -> Option<u64> {
     field(status, "voluntary_ctxt_switches")
 }
 
-/// A process's memory, in KiB.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// An app's memory, in KiB, in the parts `dukui-speed` tells of its apps. The
+/// kernel's own sums do not do: the system runs from a file system in memory,
+/// whose pages it counts as private and changed, or as shared memory, though
+/// they are the toolkits' programs.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Memory {
-    /// The pages it alone holds, with those of them that are swapped out.
+    /// The pages with no file behind them, and those that were written of
+    /// one: what a copy of the app costs. One that several of its processes
+    /// hold counts once.
     pub private: u64,
-    /// The pages it shares.
-    pub shared: u64,
-    /// The private pages and its share of the shared ones.
-    pub proportional: u64,
+    /// The pages of its program, its libraries and its other files, where
+    /// another process holds one too, its share.
+    pub program: u64,
+    /// The memory it shares by a name of its own, which is its windows'
+    /// pictures and what its processes hand each other.
+    pub windows: u64,
 }
 
-/// The memory `smaps_rollup` says.
-pub fn memory_of(rollup: &str) -> Option<Memory> {
-    let kib = |name| field(rollup, name);
-    Some(Memory {
-        private: kib("Private_Clean")? + kib("Private_Dirty")? + kib("Swap")?,
-        shared: kib("Shared_Clean")? + kib("Shared_Dirty")?,
-        proportional: kib("Pss")?,
-    })
+/// What a process maps, from `/proc/PID/smaps`.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Maps {
+    /// Its share of the pages of files, in KiB.
+    files: u64,
+    /// The pages it has of each piece of shared memory, by its device and
+    /// number, in KiB.
+    shared: BTreeMap<String, u64>,
 }
 
-/// The memory of the processes `pids`, summed: a page that two of them
-/// share counts twice as shared and once as proportional.
+/// Reads the text of a `smaps`: a line for each mapping, and below it the
+/// lines that count its pages.
+fn maps_of(smaps: &str) -> Maps {
+    /// The mapping that is read.
+    enum Of {
+        Nothing,
+        File { share: u64 },
+        Shared(String),
+    }
+    let mut maps = Maps::default();
+    let mut of = Of::Nothing;
+    for line in smaps.lines() {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        match words[..] {
+            [name, value, "kB"] => {
+                let kib = value.parse::<u64>().unwrap_or_default();
+                match (&mut of, name) {
+                    (Of::File { share }, "Pss:") => *share = kib,
+                    // Pages of the mapping that were written are the
+                    // process's own, and in `private`.
+                    (Of::File { share }, "Anonymous:") => maps.files += share.saturating_sub(kib),
+                    (Of::Shared(number), "Rss:") => {
+                        *maps.shared.entry(number.clone()).or_default() += kib;
+                    }
+                    _ => {}
+                }
+            }
+            [range, _, _, device, inode, ref path @ ..] if range.contains('-') => {
+                of = match path.first() {
+                    Some(path) if path.starts_with("/memfd:") || path.starts_with("/dev/shm/") => {
+                        Of::Shared(format!("{device} {inode}"))
+                    }
+                    Some(path) if path.starts_with('/') => Of::File { share: 0 },
+                    _ => Of::Nothing,
+                };
+            }
+            _ => {}
+        }
+    }
+    maps
+}
+
+/// The share of the pages with no file behind them that `smaps_rollup` says,
+/// with those that are swapped out.
+fn private_of(rollup: &str) -> Option<u64> {
+    Some(field(rollup, "Pss_Anon")? + field(rollup, "SwapPss")?)
+}
+
+/// The memory of the processes `pids` together.
 pub fn memory(pids: &[u32]) -> Result<Memory, String> {
     let mut sum = Memory::default();
+    let mut shared: BTreeMap<String, u64> = BTreeMap::new();
     for pid in pids {
-        let file = format!("/proc/{pid}/smaps_rollup");
-        // A process that ended since it was listed holds nothing.
-        let Ok(rollup) = std::fs::read_to_string(&file) else { continue };
-        let Some(memory) = memory_of(&rollup) else {
-            // A process that has exited and waits to be reaped has no pages.
-            continue;
-        };
-        sum.private += memory.private;
-        sum.shared += memory.shared;
-        sum.proportional += memory.proportional;
+        let read = |file: &str| std::fs::read_to_string(format!("/proc/{pid}/{file}"));
+        // A process that ended since it was listed holds nothing, and one
+        // that waits to be reaped has no pages.
+        let (Ok(rollup), Ok(smaps)) = (read("smaps_rollup"), read("smaps")) else { continue };
+        let Some(private) = private_of(&rollup) else { continue };
+        let maps = maps_of(&smaps);
+        sum.private += private;
+        sum.program += maps.files;
+        for (number, kib) in maps.shared {
+            // Two processes that map one piece hold the same pages of it.
+            let most = shared.entry(number).or_default();
+            *most = kib.max(*most);
+        }
     }
+    sum.windows = shared.values().sum();
     if sum == Memory::default() {
         return Err("the app has no memory to read: it has ended".into());
     }
@@ -184,11 +243,39 @@ mod tests {
         assert_eq!(cpu_time("1500 20 3\n"), Some(Duration::from_nanos(1500)));
         let status = "Name:\tx\nvoluntary_ctxt_switches:\t41\nnonvoluntary_ctxt_switches:\t7\n";
         assert_eq!(sleeps(status), Some(41));
-        let rollup = "00-ff ---p [rollup]\nRss: 90 kB\nPss: 50 kB\nShared_Clean: 30 kB\n\
-                      Shared_Dirty: 10 kB\nPrivate_Clean: 8 kB\nPrivate_Dirty: 40 kB\n\
-                      Swap: 2 kB\nSwapPss: 2 kB\n";
-        assert_eq!(memory_of(rollup), Some(Memory { private: 50, shared: 40, proportional: 50 }));
-        assert_eq!(memory_of("Rss: 1 kB\n"), None);
+        let rollup = "00-ff ---p [rollup]\nRss: 90 kB\nPss: 50 kB\nPss_Anon: 30 kB\n\
+                      Pss_File: 1 kB\nPss_Shmem: 19 kB\nPrivate_Dirty: 40 kB\nSwapPss: 2 kB\n";
+        assert_eq!(private_of(rollup), Some(32));
+        assert_eq!(private_of("Rss: 1 kB\n"), None);
+    }
+
+    #[test]
+    fn a_mapping_is_a_files_or_shared_memory_or_the_processs_own() {
+        let smaps = "\
+1000-2000 r-xp 00000000 00:02 71 /usr/lib/lib one.so
+Rss: 40 kB
+Pss: 24 kB
+Anonymous: 4 kB
+2000-3000 rw-p 00000000 00:00 0 [heap]
+Rss: 500 kB
+Pss: 500 kB
+Anonymous: 500 kB
+3000-4000 rw-p 00000000 00:00 0
+Rss: 8 kB
+Pss: 8 kB
+Anonymous: 8 kB
+4000-5000 rw-s 00000000 00:01 9 /memfd:pool (deleted)
+Rss: 100 kB
+Pss: 50 kB
+Anonymous: 0 kB
+5000-6000 rw-s 00001000 00:01 9 /memfd:pool (deleted)
+Rss: 60 kB
+Pss: 30 kB
+Anonymous: 0 kB
+VmFlags: rd wr
+";
+        let shared = BTreeMap::from([("00:01 9".to_owned(), 160)]);
+        assert_eq!(maps_of(smaps), Maps { files: 20, shared });
     }
 
     #[test]

@@ -94,7 +94,7 @@ pub const ROWS: &[Row] = &[
     Row { name: "start_editor", measure: start_editor },
     Row { name: "open_file", measure: open_file },
     Row { name: "typing_end", measure: typing_end },
-    Row { name: "motion", measure: motion },
+    Row { name: "busy", measure: busy },
 ];
 
 /// A number with its unit, as `dukui-speed` prints it.
@@ -121,7 +121,7 @@ fn line(row: &str, name: &str, amount: Amount) -> String {
     format!("SPEED {row} {name} {amount}")
 }
 
-/// The CPU time of the twin and of labwc, and the twin's wake-ups.
+/// The CPU time and the wake-ups of the twin and of labwc.
 struct Cost {
     twin: Threads,
     labwc: Threads,
@@ -137,14 +137,12 @@ struct Run<'a> {
     twin: Option<Twin>,
     /// Where the pointer's window is on the screen.
     origin: (f64, f64),
-    /// How many homes the row has made.
-    started: u32,
 }
 
 /// Plays `row` for `toolkit` and prints its lines, or why it could not be.
 pub fn play(row: &Row, desk: &mut Desk, toolkit: Toolkit, length: Length) {
     let name = format!("{}.{}", row.name, toolkit.name());
-    let mut run = Run { desk, toolkit, length, name, twin: None, origin: (0.0, 0.0), started: 0 };
+    let mut run = Run { desk, toolkit, length, name, twin: None, origin: (0.0, 0.0) };
     run.desk.watch.forget();
     if let Err(why) = (row.measure)(&mut run) {
         println!("SPEED-FAILED {} {}", run.name, why.replace('\n', " "));
@@ -172,6 +170,7 @@ impl Run<'_> {
     /// The times of `answers`, and how many there were of each kind.
     fn say_answers(&self, what: &Answers) -> Result<(), String> {
         self.say_spread("wire", what.spread());
+        self.say_spread("wire_first", what.first_spread());
         self.say("answered", Amount::count(what.times.len()));
         self.say("unanswered", Amount::count(what.unanswered));
         self.say("dropped", Amount::count(what.dropped));
@@ -189,10 +188,10 @@ impl Run<'_> {
         &self.desk.hand
     }
 
-    /// Starts the twin with `args`, in a home of its own.
+    /// Starts the twin with `args`, in the row's home: from the second start
+    /// on it finds what it left there, as a person's app does.
     fn start(&mut self, args: &[&str]) -> Result<(), String> {
-        self.started += 1;
-        let home = Path::new(HOMES).join(format!("{}-{}", self.name, self.started));
+        let home = Path::new(HOMES).join(&self.name);
         self.twin = Some(Twin::start(self.toolkit, args, &home, &self.desk.socket)?);
         Ok(())
     }
@@ -263,12 +262,11 @@ impl Run<'_> {
         })
     }
 
-    /// The CPU time of the twin and labwc since `before`, and the twin's
-    /// wake-ups.
+    /// The CPU time and the wake-ups of the twin and labwc since `before`.
     fn cost_since(&mut self, before: &Cost) -> Result<(Duration, u64), String> {
         let now = self.cost()?;
-        let (twin, wakes) = now.twin.since(&before.twin);
-        Ok((twin + now.labwc.since(&before.labwc).0, wakes))
+        let (twin, labwc) = (now.twin.since(&before.twin), now.labwc.since(&before.labwc));
+        Ok((twin.0 + labwc.0, twin.1 + labwc.1))
     }
 
     /// Takes `steps` steps of `input` and prints what `kind` of input took
@@ -286,7 +284,7 @@ impl Run<'_> {
             self.step(|hand| input(hand, number))?;
         }
         let (cpu, _) = self.cost_since(&before)?;
-        self.say("window", Amount::Time(cpu / steps));
+        self.say("cpu", Amount::Time(cpu / steps));
         let answered = answers(self.desk.watch.passed(), kind);
         self.say_answers(&answered)
     }
@@ -401,7 +399,7 @@ fn time_starts(run: &mut Run<'_>, args: &[&str], starts: u32, until: Until) -> R
             cpu += taken;
         }
     }
-    run.say("window", Amount::Time(cpu / starts));
+    run.say("cpu", Amount::Time(cpu / starts));
     run.say("starts", Amount::Times(starts.into()));
     let shown = if until == Until::Content { "first_screen" } else { "first_frame" };
     run.say_spread(shown, Spread::of(times));
@@ -444,7 +442,7 @@ fn idle(run: &mut Run<'_>) -> Result<(), String> {
     let (cpu, wakes) = run.cost_since(&before)?;
     run.twin()?.alive()?;
     run.say("wakes", Amount::Times(wakes));
-    run.say("window", Amount::Time(cpu));
+    run.say("cpu", Amount::Time(cpu));
     Ok(())
 }
 
@@ -461,8 +459,8 @@ fn memory_counter(run: &mut Run<'_>) -> Result<(), String> {
         let leader = run.twin()?.leader();
         let memory = procs::memory(&procs::family(leader))?;
         run.say(&format!("private{when}"), Amount::Kib(memory.private));
-        run.say(&format!("shared{when}"), Amount::Kib(memory.shared));
-        run.say(&format!("proportional{when}"), Amount::Kib(memory.proportional));
+        run.say(&format!("program{when}"), Amount::Kib(memory.program));
+        run.say(&format!("windows{when}"), Amount::Kib(memory.windows));
     }
     Ok(())
 }
@@ -529,7 +527,7 @@ fn resize(run: &mut Run<'_>) -> Result<(), String> {
     run.hand().button(hand::LEFT, false)?;
     run.hand().key(hand::LEFT_META, false)?;
     run.twin()?.alive()?;
-    run.say("window", Amount::Time(cpu / steps));
+    run.say("cpu", Amount::Time(cpu / steps));
     let resized = sizes(run.desk.watch.passed());
     run.say_answers(&resized)
 }
@@ -553,7 +551,8 @@ fn typing_end(run: &mut Run<'_>) -> Result<(), String> {
 }
 
 /// The mark that moves over the list, with the toolkit's spinner beside it.
-fn motion(run: &mut Run<'_>) -> Result<(), String> {
+/// DukUI's motion rows have no spinner, so none has this name.
+fn busy(run: &mut Run<'_>) -> Result<(), String> {
     run.open(&["busy"], patience(run.length))?;
     run.hand().point(1, 1)?;
     std::thread::sleep(run.length.pick(Duration::from_secs(3), Duration::from_secs(1)));
@@ -564,7 +563,7 @@ fn motion(run: &mut Run<'_>) -> Result<(), String> {
     let (cpu, _) = run.cost_since(&before)?;
     run.twin()?.alive()?;
     let beats = beats(run.desk.watch.passed());
-    run.say("window", Amount::Time(cpu / u32::try_from(span.as_secs()).unwrap_or(1)));
+    run.say("cpu", Amount::Time(cpu / u32::try_from(span.as_secs()).unwrap_or(1)));
     run.say("frames", Amount::count(beats.len() + usize::from(!beats.is_empty())));
     // A frame a second would still say that the mark stands.
     if beats.len() < 5 {

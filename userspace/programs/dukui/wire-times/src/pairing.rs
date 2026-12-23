@@ -7,6 +7,8 @@
 //! An input says nothing about which frame answers it, so it is read only
 //! between two silences: nothing was drawn for [`SILENCE`] before it, and
 //! its answer is the last frame before nothing is drawn for that long again.
+//! A toolkit that glides to where a wheel step leads answers over many
+//! frames, so the first is told beside the last.
 //! The first frame may be late, up to [`LATE`]: an app that is slow has
 //! answered all the same.
 //! A size needs no silence, since the app acknowledges its serial.
@@ -41,6 +43,9 @@ pub enum Input {
 pub struct Answers {
     /// From each to its answer.
     pub times: Vec<Duration>,
+    /// From each to the first frame of its answer. A size has one frame that
+    /// answers it, and no time here.
+    pub first: Vec<Duration>,
     /// How many nothing answered.
     pub unanswered: usize,
     /// How many were left out, since what was drawn after them may not have
@@ -52,6 +57,16 @@ impl Answers {
     /// The spread of the times, or none of none.
     pub fn spread(&self) -> Option<Spread> {
         Spread::of(self.times.clone())
+    }
+
+    /// The spread of the times to the first frames.
+    pub fn first_spread(&self) -> Option<Spread> {
+        Spread::of(self.first.clone())
+    }
+
+    fn add(&mut self, first: Duration, last: Duration) {
+        self.first.push(first);
+        self.times.push(last);
     }
 }
 
@@ -81,7 +96,7 @@ pub fn answers(passed: &[Passed], input: Input) -> Answers {
             continue;
         }
         match answer(event, &passed[at + 1..]) {
-            Ok(Some(time)) => answers.times.push(time),
+            Ok(Some((first, last))) => answers.add(first, last),
             Ok(None) => answers.unanswered += 1,
             Err(AnotherInput) => answers.dropped += 1,
         }
@@ -92,10 +107,10 @@ pub fn answers(passed: &[Passed], input: Input) -> Answers {
 /// Another input came before the answer to one ended.
 struct AnotherInput;
 
-/// The time from `input` to the last frame its app drew in `after` before it
-/// fell silent or went.
-fn answer(input: &Passed, after: &[Passed]) -> Result<Option<Duration>, AnotherInput> {
-    let mut last = None;
+/// The times from `input` to the first and the last frame its app drew in
+/// `after` before it fell silent or went.
+fn answer(input: &Passed, after: &[Passed]) -> Result<Option<(Duration, Duration)>, AnotherInput> {
+    let (mut first, mut last) = (None, None);
     for next in after.iter().filter(|next| next.app == input.app) {
         let over = match last {
             Some(last) => next.at_ns.saturating_sub(last) >= SILENCE_NS,
@@ -116,11 +131,15 @@ fn answer(input: &Passed, after: &[Passed]) -> Result<Option<Duration>, AnotherI
                 let ignored = last.is_none() && since >= SILENCE_NS;
                 return if ignored { Ok(None) } else { Err(AnotherInput) };
             }
-            what if drew(what) => last = Some(next.at_ns),
+            what if drew(what) => {
+                first = first.or(Some(next.at_ns));
+                last = Some(next.at_ns);
+            }
             _ => {}
         }
     }
-    Ok(last.map(|last| since(input.at_ns, last)))
+    let drawn = first.zip(last);
+    Ok(drawn.map(|(first, last)| (since(input.at_ns, first), since(input.at_ns, last))))
 }
 
 /// From each configure of a new size to the first commit with pixels after
@@ -208,15 +227,22 @@ mod tests {
         Answers { times, ..Answers::default() }
     }
 
+    /// Of inputs that one frame each answered.
+    fn single(ms: &[u64]) -> Answers {
+        let times = times(ms);
+        Answers { first: times.times.clone(), ..times }
+    }
+
     #[test]
     fn a_key_is_answered_by_the_last_commit_before_silence() {
         let one = [key(1000), release(1002), frame(1004)];
-        assert_eq!(answers(&one, Input::Key), times(&[4]));
+        assert_eq!(answers(&one, Input::Key), single(&[4]));
         let two = [key(1000), frame(1004), frame(1290), frame(1590)];
-        assert_eq!(answers(&two, Input::Key), times(&[290]));
+        let first = vec![Duration::from_millis(4)];
+        assert_eq!(answers(&two, Input::Key), Answers { first, ..times(&[290]) });
         // A commit without pixels draws nothing.
         let empty = What::Commit { surface: 1, pixels: false, acked: None };
-        assert_eq!(answers(&[key(1000), frame(1004), at(1010, empty)], Input::Key), times(&[4]));
+        assert_eq!(answers(&[key(1000), frame(1004), at(1010, empty)], Input::Key), single(&[4]));
     }
 
     #[test]
@@ -228,9 +254,9 @@ mod tests {
         assert_eq!(answers(&caret, Input::Key), dropped);
         // One that blinks between two silences is no part of the answer.
         let later = [key(1000), frame(1004), frame(1500)];
-        assert_eq!(answers(&later, Input::Key), times(&[4]));
+        assert_eq!(answers(&later, Input::Key), single(&[4]));
         let two = answers(&[key(1000), key(1100), frame(1104)], Input::Key);
-        assert_eq!(two, Answers { dropped: 1, ..times(&[4]) });
+        assert_eq!(two, Answers { dropped: 1, ..single(&[4]) });
         // An input that comes while the answer still draws cuts it short.
         let wheel = at(1400, What::Wheel);
         assert_eq!(answers(&[key(1000), frame(1250), wheel], Input::Key), dropped);
@@ -238,17 +264,19 @@ mod tests {
 
     #[test]
     fn a_late_answer_is_one_unless_another_input_came_first() {
-        assert_eq!(answers(&[key(1000), frame(1850), frame(1900)], Input::Key), times(&[900]));
+        let first = vec![Duration::from_millis(850)];
+        let late = answers(&[key(1000), frame(1850), frame(1900)], Input::Key);
+        assert_eq!(late, Answers { first, ..times(&[900]) });
         let next = answers(&[key(1000), key(1400), frame(1404)], Input::Key);
-        assert_eq!(next, Answers { unanswered: 1, ..times(&[4]) });
+        assert_eq!(next, Answers { unanswered: 1, ..single(&[4]) });
     }
 
     #[test]
     fn each_kind_of_input_is_timed_apart() {
         let motion = What::Motion { surface: 1, x: 1.0, y: 2.0 };
         let passed = [at(1000, motion), frame(1003), at(2000, What::Wheel), frame(2007)];
-        assert_eq!(answers(&passed, Input::Motion), times(&[3]));
-        assert_eq!(answers(&passed, Input::Wheel), times(&[7]));
+        assert_eq!(answers(&passed, Input::Motion), single(&[3]));
+        assert_eq!(answers(&passed, Input::Wheel), single(&[7]));
         assert_eq!(answers(&passed, Input::Key), Answers::default());
     }
 

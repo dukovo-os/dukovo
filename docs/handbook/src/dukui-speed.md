@@ -107,8 +107,10 @@ differ from machine to machine, and no timed row gates.
 ## Beside other toolkits
 
 `./ob twins` boots Linux with the same small apps written in GTK 4, Qt 6
-Widgets and Electron, and plays the rows on them. Their numbers have the
-names of DukUI's, so two reports are read side by side.
+Widgets and Electron, and plays the rows on them. A number that has the
+same name in two reports is of the same steps, so they are read side by
+side. The counted rows' `window` is of steps of their own (smaller files,
+fewer steps) and has no partner.
 
 What answers a step is read off the wire for all of them, by a relay
 between the app and its window server (`wire-times`), and no toolkit's own
@@ -119,6 +121,17 @@ the same number, from its apps as they ship. It stands beside `response`,
 which an app of the measuring build tells itself and which starts earlier,
 at the input's stamp in the window server.
 
+`wire_first` ends at the first frame of the answer instead. The two are one
+where a step is drawn at once. They are far apart for Electron's wheel,
+which glides to the new place over many frames: `wire_first` says when the
+person sees it move, `wire` when it stands still.
+
+`cpu` is the CPU time of a step in the app and its window server together,
+which is windowd here and labwc there. `private` is the memory that one more
+app of the kind takes: pages with no file behind them, and those of a file
+that were written. `program` is its share of the pages of its files, and
+`windows` the pictures of its windows and what else its processes share.
+
 `answered`, `unanswered` and `dropped` say how many of the steps had an
 answer, how many had none within 2 seconds, and how many came while a
 frame was still under way. A comparison with many in the last two says
@@ -128,6 +141,10 @@ On a real machine the lab runs both: `./ob lab run dukui/speed --machine M`
 times DukUI's rows, and `./ob lab run dukui/toolkits --machine M` boots Linux
 on it with the other toolkits. That one takes an hour and runs by name only,
 and `./ob lab` makes its kit once `./ob twins` was run there.
+
+After a change to a twin, run `tools/twins/check.sh` on a machine that has
+the toolkits, which starts every app of all three and looks for warnings. No
+CI job does.
 
 ## Adding a row
 

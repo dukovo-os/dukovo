@@ -20,6 +20,8 @@ numbers over the last, so the numbers of a release are those its tag has.
 (`./ob twins`) on that machine. Give every log that was made with the
 release's build. A file is named by the machine's public label, as those of
 `docs/performance/` are, and never names its maker, model or host name.
+The numbers are kept under the version and the commit of the checkout, so
+run `--keep` in a checkout of what the logs measured.
 
 ## The format
 

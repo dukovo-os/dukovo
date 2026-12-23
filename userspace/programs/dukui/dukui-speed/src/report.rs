@@ -93,6 +93,13 @@ impl Report {
         }
     }
 
+    /// The CPU time of the apps and the window server for each of `steps`
+    /// steps by the clock, as the other toolkits' rows of the same steps say
+    /// it. A counted row's `window` is of steps of its own.
+    pub fn say_cpu(&mut self, cpu: Duration, steps: u32) {
+        self.say("cpu", Amount::Time(cpu / steps));
+    }
+
     /// The times of a row's frames.
     pub fn say_times(&mut self, times: &Times) {
         let count = |count: usize| Amount::Times(count.try_into().unwrap_or(u64::MAX));
@@ -110,6 +117,7 @@ impl Report {
     pub fn say_answers(&mut self, answers: &Answers) {
         let count = |count: usize| Amount::Times(count.try_into().unwrap_or(u64::MAX));
         self.say_spread("wire", answers.spread());
+        self.say_spread("wire_first", answers.first_spread());
         self.say("answered", count(answers.times.len()));
         self.say("unanswered", count(answers.unanswered));
         self.say("dropped", count(answers.dropped));

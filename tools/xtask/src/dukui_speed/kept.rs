@@ -64,7 +64,8 @@ impl Timed {
 }
 
 /// Keeps the numbers of `logs`, each a run on the machine `label`, in place
-/// of those the tree has of it.
+/// of those the tree has of it. They are said to be of the version and the
+/// commit that are checked out, so that must be what the runs measured.
 ///
 /// # Errors
 ///
@@ -135,8 +136,12 @@ impl Kept {
     }
 
     /// The least that another toolkit's app took for the number `name` of
-    /// `row`, counted in `unit`, and the toolkit.
+    /// `row`, counted in `unit`, and the toolkit. How many steps had an
+    /// answer or none is of the measuring, and least of it is not best.
     fn best_other(&self, row: &str, name: &str, unit: Unit) -> Option<(u64, &str)> {
+        if unit == Unit::Times && name != "wakes" {
+            return None;
+        }
         let others = self.rows.keys().filter_map(|other| {
             let toolkit = other.strip_prefix(row)?.strip_prefix('.')?;
             let (value, of) = self.number(other, name)?;
@@ -155,8 +160,11 @@ pub(super) fn files(
     let mut files = BTreeMap::new();
     for name in names {
         let Some(label) = name.strip_suffix(".json") else { continue };
-        let kept = serde_json::from_str(&read(&name)?)
+        let kept: Kept = serde_json::from_str(&read(&name)?)
             .map_err(|why| crate::Error::new(format!("{FOLDER}/{name}: {why}")))?;
+        if kept.format != FORMAT {
+            crate::bail!("{FOLDER}/{name} is in the format `{}`, not `{FORMAT}`", kept.format);
+        }
         files.insert(label.to_owned(), kept);
     }
     Ok(files)
@@ -252,7 +260,10 @@ mod tests {
         let text = serde_json::to_string_pretty(&kept).unwrap();
         assert!(text.contains("\"unit\": \"ns\""), "{text}");
         let names = ["README.md".to_owned(), "office-desktop.json".to_owned()];
-        assert_eq!(files(names, |_| Ok(text.clone())).unwrap(), one(kept));
+        assert_eq!(files(names.clone(), |_| Ok(text.clone())).unwrap(), one(kept));
+        let later = text.replace(FORMAT, "dukovo-dukui-speed/2");
+        let why = files(names, |_| Ok(later.clone())).unwrap_err().to_string();
+        assert!(why.contains("office-desktop.json is in the format"), "{why}");
     }
 
     #[test]
@@ -272,11 +283,15 @@ mod tests {
                               SPEED typing.qt wire_median 2500000 ns\n\
                               SPEED typing_end.qt wire_median 1 ns\n\
                               SPEED idle wakes 0 times\n\
+                              SPEED idle.gtk wakes 4 times\n\
+                              SPEED typing answered 200 times\n\
+                              SPEED typing.qt answered 200 times\n\
                               SPEED-FAILED scroll the app is gone\n"]));
         let table = "\n## What the rows take on the lab's office-desktop\n\n\
              | Row | Number | v1.3.0 | 1.4.0, 2026-12-28 | Change | Least of the other toolkits |\n\
              | --- | --- | ---: | ---: | ---: | ---: |\n\
-             | idle | wakes | - | 0 |  | - |\n\
+             | idle | wakes | - | 0 |  | 4 (gtk) |\n\
+             | typing | answered | - | 200 |  | - |\n\
              | typing | wire_median | 4.00 ms | 3.00 ms | -25.0% | 2.50 ms (qt) |\n\
              \n**scroll could not be measured:** the app is gone\n";
         assert_eq!(moved("v1.3.0", &then, &now), table);

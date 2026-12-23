@@ -131,6 +131,37 @@ fn a_job_whose_thread_the_system_refuses_runs_once_it_gives_one() {
 }
 
 #[test]
+fn many_jobs_whose_threads_are_refused_ask_once_a_look() {
+    const JOBS: usize = 12;
+    const LOOKS: u32 = 5;
+    let (keeper, orders) = Keeper::channel();
+    let cpu = Engine::new(Role::Cpu, None, false, CpuRules::new(JOBS), keeper);
+    let asked = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&asked);
+    let began = Instant::now();
+    keeper::start_with(orders, Arc::clone(&cpu), move |name, body| {
+        count.fetch_add(1, Ordering::SeqCst);
+        if began.elapsed() < LOOKS * keeper::AGAIN {
+            return Err(Error::from(ErrorKind::WouldBlock));
+        }
+        std::thread::Builder::new().name(name).spawn(body).map(drop)
+    });
+    let (send, ran) = mpsc::channel();
+    for _ in 0..JOBS {
+        let send = send.clone();
+        cpu.push(Priority::UserInitiated, (), false, Box::new(move || send.send(()).unwrap()));
+    }
+    for _ in 0..JOBS {
+        ran.recv_timeout(SOON).unwrap();
+    }
+    // Every job's thread at the start, at each look that was refused, and at
+    // the one that was not.
+    let most = JOBS * (usize::try_from(LOOKS).unwrap() + 2);
+    let asked = asked.load(Ordering::SeqCst);
+    assert!(asked <= most, "{asked} threads were asked for");
+}
+
+#[test]
 fn an_urgent_loop_is_not_held_up_by_reads_that_hang() {
     let gate = Gate::default();
     let work = |_| (0..200_000_u64).fold(0_u64, |sum, n| sum.wrapping_add(n * n));

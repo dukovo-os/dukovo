@@ -205,6 +205,7 @@ fn watch(stage: &mut Stage, asks: Asks, mut step: Step, report: &mut Report) -> 
     let wire = stage.wire()?;
     wire.settle();
     wire.forget();
+    let before = Reading::take(stage)?;
     for number in 0..WATCHED {
         let sent = monotonic_ns();
         step(stage, number)?;
@@ -223,6 +224,7 @@ fn watch(stage: &mut Stage, asks: Asks, mut step: Step, report: &mut Report) -> 
         return Err("nothing answered a step on the wire".to_owned());
     }
     report.say_answers(&answers);
+    report.say_cpu(Reading::take(stage)?.since(&before).window, WATCHED);
     Ok(())
 }
 

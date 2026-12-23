@@ -11,8 +11,9 @@
 //! job, since nothing tells a program when its CPU set changes (ADR 1028).
 //!
 //! The system can refuse a thread, as when the person's processes are at
-//! their limit. The jobs it was for stay queued, and their pool looks at
-//! them again [`AGAIN`] later, for as long as they wait.
+//! their limit. The jobs it was for stay queued, and their pool asks for no
+//! more threads of that class until it looks at them again, [`AGAIN`] later,
+//! for as long as they wait.
 
 use std::collections::VecDeque;
 use std::io;
@@ -36,8 +37,10 @@ pub(super) type Body = Box<dyn FnOnce() + Send>;
 
 /// What a pool does when the system refused it a thread.
 pub(super) struct Refused {
-    /// At once: the thread is not to be counted on.
-    pub(super) now: Body,
+    /// At once: the thread is not to be counted on. Returns whether to run
+    /// `again`, which is so for the first thread refused since the pool
+    /// last looked.
+    pub(super) now: Box<dyn FnOnce() -> bool + Send>,
     /// [`AGAIN`] later: ask for what is needed then.
     pub(super) again: Body,
 }
@@ -147,8 +150,9 @@ fn keep(
                             "DukUI could not make a pool thread, and tries again: {error}"
                         ));
                     }
-                    (refused.now)();
-                    again.push_back((Instant::now() + AGAIN, refused.again));
+                    if (refused.now)() {
+                        again.push_back((Instant::now() + AGAIN, refused.again));
+                    }
                 }
                 refusing = made.is_err();
             }

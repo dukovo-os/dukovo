@@ -116,11 +116,14 @@ fn say_memory(stage: &Stage, report: &mut Report, when: &str) -> Result<(), Stri
     Ok(())
 }
 
-fn idle(stage: &mut Stage, _way: Way, report: &mut Report) -> Result<(), String> {
+fn idle(stage: &mut Stage, way: Way, report: &mut Report) -> Result<(), String> {
     stage.open(PROGRAM, &[])?;
     std::thread::sleep(Duration::from_secs(10));
     let passed = rest(stage, Duration::from_mins(1))?;
     report.say("wakes", Amount::Times(passed.wakes));
+    if way == Way::Timed {
+        report.say_cpu(passed.window, 1);
+    }
     report.say_cost(&passed, 1);
     Ok(())
 }

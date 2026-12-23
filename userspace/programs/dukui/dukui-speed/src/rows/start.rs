@@ -8,9 +8,10 @@
 use std::time::{Duration, Instant};
 
 use dukui::measure::Frame;
+use wire_times::SILENCE;
 
 use super::Way;
-use crate::cost;
+use crate::cost::{self, Reading};
 use crate::frames::Spread;
 use crate::machine;
 use crate::report::{Amount, Report};
@@ -77,7 +78,8 @@ fn count(
     Ok(())
 }
 
-/// The time from before each start to the commit of the frame `shown` names.
+/// The time from before each start to the commit of the frame `shown` names,
+/// and the CPU time until the app has drawn nothing more for a moment.
 fn time(
     stage: &mut Stage,
     report: &mut Report,
@@ -86,16 +88,38 @@ fn time(
     shown: &Shown,
 ) -> Result<(), String> {
     let mut times = Vec::with_capacity(shown.starts);
+    let mut cpu = Duration::ZERO;
     for _ in 0..shown.starts {
         stage.close()?;
         std::thread::sleep(REST);
+        let before = Reading::take(stage)?;
         let began = sysapi::time::monotonic_ns();
         stage.open(program, args)?;
         let commit = frame(stage, shown)?.record.commit;
         times.push(Duration::from_nanos(commit.saturating_sub(began)));
+        silence(stage)?;
+        cpu += Reading::take(stage)?.since(&before).window;
     }
     report.say_spread(shown.name, Spread::of(times));
+    report.say_cpu(cpu, u32::try_from(shown.starts).map_err(|why| why.to_string())?);
     Ok(())
+}
+
+/// Waits until the app has told of no frame for [`SILENCE`], as the other
+/// toolkits' rows wait for theirs.
+fn silence(stage: &Stage) -> Result<(), String> {
+    let until = Instant::now() + PATIENCE;
+    while Instant::now() < until {
+        std::thread::sleep(SILENCE);
+        let mut drew = false;
+        for listener in stage.frames() {
+            drew |= !listener.take()?.is_empty();
+        }
+        if !drew {
+            return Ok(());
+        }
+    }
+    Err(format!("the app still drew {PATIENCE:?} after its start"))
 }
 
 /// The first frame the app tells that `shown` takes.
