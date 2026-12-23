@@ -11,6 +11,8 @@
 //! (premultiplied sRGB at 8 bits a channel, section 36.3); strokes arrive
 //! already expanded into fills, so the renderer draws fills only.
 
+mod changes;
+
 use std::sync::Arc;
 use std::vec::Vec;
 

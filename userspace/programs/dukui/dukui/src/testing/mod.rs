@@ -66,6 +66,8 @@ mod inspector_tests;
 #[cfg(test)]
 mod confirm_tests;
 #[cfg(test)]
+mod damage_tests;
+#[cfg(test)]
 mod dialog_part_tests;
 #[cfg(test)]
 mod dialog_tests;

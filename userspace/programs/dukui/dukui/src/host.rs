@@ -271,6 +271,8 @@ pub(crate) struct WindowHost {
     asked: u64,
     /// What the render thread holds of the lists' layers.
     layering: Layering,
+    /// The window's own pixels as last handed over.
+    base: Option<Drawn>,
     /// Whether the window's lists draw into layers of their own, which the
     /// render thread composes.
     layered: bool,
@@ -436,6 +438,7 @@ impl WindowHost {
             states: Rc::default(),
             asked: app.batches,
             layering: Layering::default(),
+            base: None,
             layered: true,
             found: Vec::new(),
             size,
@@ -1075,7 +1078,13 @@ impl WindowHost {
         let damaged = self.tree.take_damage();
         let marked = self.tree.take_marked();
         let scale = self.tree.env().device_scale();
-        let damage = damaged.window().map(|rects| device_damage(&rects, scale));
+        let drawn = Drawn { size: (width, height), scene: Arc::clone(&scene) };
+        let damage = match damaged.window() {
+            Some(rects) => Some(device_damage(&rects, scale)),
+            None if damaged.anew() => None,
+            None => drawn.changes_from(self.base.as_ref()),
+        };
+        self.base = Some(drawn);
         let changes =
             self.layering.changes(self.tree.take_scroll_layers(), self.tree.take_element_layers());
         let end = (app.clock)();
@@ -1084,6 +1093,7 @@ impl WindowHost {
             self.last_frame = Some((Arc::clone(&scene), (start, end)));
         }
         let mut frame = Frame::new((width, height), self.scale, (start, end));
+        let flashes = self.flashes().then(|| damage.clone());
         frame.base = Some((scene, damage));
         frame.changes = changes;
         frame.configure = self.configure.take();
@@ -1105,7 +1115,9 @@ impl WindowHost {
             let marks = marked && damaged.window().is_some_and(|rects| rects.is_empty());
             record.framed(self.root, (start, end), laid_out, marks);
         }
-        self.flash(&damaged, end);
+        if let Some(damage) = flashes {
+            self.flash(damage.as_ref(), end);
+        }
     }
 
     /// Hands the screen reader what changed of the window's tree, while
@@ -1478,6 +1490,23 @@ fn answers(states: &Rc<Vec<(Act, CommandState)>>) -> CommandStates {
             .find(|(act, _)| act.command.same(command))
             .map_or_else(CommandState::available, |(_, state)| state.clone())
     })
+}
+
+/// What was last drawn of a window or of a surface, which what is drawn next
+/// is compared with.
+struct Drawn {
+    /// Its device pixels.
+    size: (u16, u16),
+    scene: Arc<Scene>,
+}
+
+impl Drawn {
+    /// The pixels where it looks different from `last`: none when any may,
+    /// as at another size, or where nothing was drawn before.
+    fn changes_from(&self, last: Option<&Drawn>) -> Option<Damage> {
+        let last = last.filter(|last| last.size == self.size)?;
+        self.scene.changes_from(&last.scene)
+    }
 }
 
 /// `rects`, in logical pixels, as the device pixels they touch at

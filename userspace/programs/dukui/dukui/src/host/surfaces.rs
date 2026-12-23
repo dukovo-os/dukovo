@@ -61,7 +61,7 @@ use dukui_platform::{
 
 use super::palette::layer;
 use super::windows::nanos;
-use super::{Common, WindowHost};
+use super::{Common, Drawn, WindowHost};
 use crate::access;
 use crate::context;
 use crate::controls::menu;
@@ -145,6 +145,8 @@ pub(super) struct Layer {
     /// Its next frame draws all of it: its first, or one after a change
     /// it could not draw.
     whole: bool,
+    /// Its pixels as last handed over.
+    drawn: Option<Drawn>,
     /// The widget the focus goes back to when it closes, or none where no
     /// widget had it, if it took the focus.
     restore: Option<Option<NodeRef>>,
@@ -579,6 +581,7 @@ impl WindowHost {
                         due: false,
                         serial: 0,
                         whole: true,
+                        drawn: None,
                         restore: None,
                         reader: false,
                     })
@@ -1521,9 +1524,13 @@ impl WindowHost {
         for index in 0..self.surfaces.layers.len() {
             let Some(layer) = self.surfaces.get(index) else { continue };
             let (Some(window), Some(size)) = (layer.window, layer.size) else { continue };
-            let changed = if layer.whole { None } else { damaged.surface(FIRST + index) };
+            let whole = layer.whole || damaged.anew();
+            let changed = if whole { None } else { damaged.surface(FIRST + index) };
             if changed.as_ref().is_some_and(Vec::is_empty) && !layer.due {
                 continue;
+            }
+            if whole && let Some(layer) = self.surfaces.get_mut(index) {
+                layer.drawn = None;
             }
             let drawn = self.draw_surface(app, index, (window, size), changed, (start, end));
             if let Some(layer) = self.surfaces.get_mut(index) {
@@ -1534,8 +1541,8 @@ impl WindowHost {
 
     /// Hands the render thread a frame of layer `index`, whose surface is
     /// `window` of `size`, that draws `changed` of it, in the window's
-    /// logical pixels, or all of it with none. Returns whether it could:
-    /// a popup not yet placed is not drawn.
+    /// logical pixels, or with none what looks different from its last
+    /// frame. Returns whether it could: a popup not yet placed is not drawn.
     fn draw_surface<P: Platform>(
         &mut self,
         app: &mut Common<P>,
@@ -1559,6 +1566,7 @@ impl WindowHost {
             return false;
         };
         // The surface's pixels are counted from its content's corner.
+        let scale = self.tree.env().device_scale();
         let damage = changed.map(|rects| {
             let from_corner: Vec<Rect> = rects
                 .iter()
@@ -1567,11 +1575,15 @@ impl WindowHost {
                     Rect::new(Point::new(x, rect.origin.y - place.origin.y), rect.size)
                 })
                 .collect();
-            super::device_damage(&from_corner, self.tree.env().device_scale())
+            super::device_damage(&from_corner, scale)
         });
         let Some(layer) = self.surfaces.get_mut(index) else { return false };
+        let scene = Arc::new(scene);
+        let drawn = Drawn { size: (width, height), scene: Arc::clone(&scene) };
+        let damage = damage.or_else(|| drawn.changes_from(layer.drawn.as_ref()));
+        layer.drawn = Some(drawn);
         let mut frame = Frame::new((width, height), self.scale, built);
-        frame.base = Some((Arc::new(scene), damage));
+        frame.base = Some((scene, damage));
         frame.configure = layer.configure.take();
         frame.configured = layer.resized_at.take();
         layer.serial += 1;
