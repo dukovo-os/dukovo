@@ -217,6 +217,7 @@ fn run_the_app() {
     assert!(after.copied > unchanged.copied, "{after:?}");
 }
 
+#[expect(clippy::disallowed_methods, reason = "a test runs on Linux, whose sockets take a limit")]
 #[test]
 fn a_running_app_tells_each_frame_and_the_counters_follow_what_changed() {
     if std::env::var_os(RUNS_THE_APP).is_some() {
