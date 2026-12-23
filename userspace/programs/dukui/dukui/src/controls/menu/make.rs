@@ -41,6 +41,18 @@ impl<C> Entry<C> {
         Entry { specs, _commands: PhantomData }
     }
 
+    /// The same submenu with the icon `name` of the system's set before its
+    /// label. An item has its command's icon.
+    #[must_use]
+    pub fn icon(mut self, name: &'static str) -> Entry<C> {
+        for spec in &mut self.specs {
+            if let Spec::Submenu { icon, .. } | Spec::Lazy { icon, .. } = spec {
+                *icon = Some(name);
+            }
+        }
+        self
+    }
+
     /// The same item with `image` before its label, in place of its
     /// command's icon: for what is not in the system's set, such as an
     /// app's own icon. A check item or a radio item keeps its mark, and a
@@ -271,6 +283,35 @@ where
     Entry::of(specs)
 }
 
+/// An item with a dot while it is the one of several that is `chosen`, for
+/// choices that are no enum's, as [`radio_items`]' are.
+pub fn radio_item<C, G>(chosen: bool, command: G) -> Entry<C>
+where
+    C: Uses<G>,
+    G: Commands,
+{
+    let act = Act::new(Rc::new(command), C::route());
+    Entry::of(vec![Spec::Command { act, label: None, check: Check::Radio(chosen), state: None }])
+}
+
+/// The commands a person uses most, as a row of their icons over the full
+/// width of the menu, with a line under it: the first entry of a menu. Each
+/// has its label and its keys as its tooltip, and Left and Right go along
+/// the row. A command without an icon has no place in it.
+pub fn icon_row<C, G>(commands: impl IntoIterator<Item = G>) -> Entry<C>
+where
+    C: Uses<G>,
+    G: Commands,
+{
+    let tile = |command: G| Spec::Command {
+        act: Act::new(Rc::new(command), C::route()),
+        label: None,
+        check: Check::Tile,
+        state: None,
+    };
+    Entry::of(commands.into_iter().map(tile).collect())
+}
+
 /// A line between groups of items.
 #[must_use]
 pub fn separator<C>() -> Entry<C> {
@@ -286,7 +327,7 @@ where
     M: Fn(&T) -> Menu<C> + 'static,
 {
     let source = Method { method: move |owner: &T| method(owner).specs, _owner: PhantomData };
-    Entry::of(vec![Spec::Lazy { label: label.into(), source: Rc::new(source) }])
+    Entry::of(vec![Spec::Lazy { label: label.into(), icon: None, source: Rc::new(source) }])
 }
 
 /// A submenu built with the menu it is in, as `submenu![label, ..]` makes
@@ -295,7 +336,8 @@ where
 pub fn submenu_of<C>(label: impl Into<Text>, fill: impl FnOnce(&mut Collector<C>)) -> Entry<C> {
     let mut entries = Collector::new();
     fill(&mut entries);
-    Entry::of(vec![Spec::Submenu { label: label.into(), items: Rc::new(entries.specs) }])
+    let items = Rc::new(entries.specs);
+    Entry::of(vec![Spec::Submenu { label: label.into(), icon: None, items }])
 }
 
 /// A menu: its title, then its entries, each an item, a separator, a
