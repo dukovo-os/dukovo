@@ -1,0 +1,7 @@
+format = 1
+prefix = "outbox-window"
+owner = "component"
+
+[commands.look]
+flags = ["view"]
+description = "Does nothing."

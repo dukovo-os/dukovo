@@ -6,7 +6,8 @@
 //!
 //! The first line says what a connection is ([`Greeting`]). After `mcp`,
 //! `plugin` and `call` the connection speaks MCP; after `manage` it takes
-//! one request of the person's and gets lines of JSON back ([`manage`]).
+//! one request of the person's and gets lines of JSON back ([`manage`]);
+//! after `data` it gets the last of these lines alone, the answer.
 
 #![forbid(unsafe_code)]
 
@@ -23,6 +24,11 @@ pub const GREETING_MAX: usize = 1024;
 /// one, and a character of UTF-8 takes at most four bytes.
 pub const PLUGIN_NAME_MOST: usize = 256;
 
+/// What a run that needs the person's yes is told where nobody can ask
+/// them: it runs outside their desktop, or there is none.
+pub const NO_CARD: &str = "no card can ask you here: run it in a terminal window of your desktop. \
+     An administrator reaches the data of apps with elevate(8), in /users/.app-data.";
+
 /// The first line of a connection.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Greeting {
@@ -36,6 +42,9 @@ pub enum Greeting {
     Typed(u64),
     /// A request of the person's own.
     Manage,
+    /// `actions data NUMBER`: bundle(1) asks for a run that waits under
+    /// this number at bundled(8), as it reaches an app's data.
+    Data(u64),
 }
 
 /// Whether `name` can be a plug-in's: a card shows it, so it holds no
@@ -54,6 +63,7 @@ impl Greeting {
             Greeting::Call => "call\n".into(),
             Greeting::Typed(process) => format!("typed {process}\n"),
             Greeting::Manage => "manage\n".into(),
+            Greeting::Data(run) => format!("data {run}\n"),
         }
     }
 
@@ -75,14 +85,15 @@ impl Greeting {
                 decoded(name).filter(|name| plugin_name_ok(name)).map(Greeting::Plugin)
             }
             Some(("typed", process)) => number(process).map(Greeting::Typed),
+            Some(("data", run)) => number(run).map(Greeting::Data),
             Some(_) => None,
         }
     }
 }
 
-/// The process number in `word`, which is digits alone: `parse` takes a
-/// sign, which no process's number has.
-fn number(word: &str) -> Option<u64> {
+/// The number in `word`, which is digits alone: `parse` takes a sign, which
+/// no number here has.
+pub fn number(word: &str) -> Option<u64> {
     word.bytes().all(|byte| byte.is_ascii_digit()).then(|| word.parse().ok()).flatten()
 }
 
@@ -143,6 +154,7 @@ mod tests {
             Greeting::Call,
             Greeting::Typed(u64::MAX),
             Greeting::Manage,
+            Greeting::Data(7),
         ] {
             assert_eq!(read(&greeting), Some(greeting.clone()), "{greeting:?}");
         }
@@ -173,6 +185,9 @@ mod tests {
             "typed 1 2",
             "typed 18446744073709551616",
             "manage\r",
+            "data",
+            "data +7",
+            "data 7 8",
         ] {
             assert_eq!(Greeting::read(line.as_bytes()), None, "{line:?}");
         }

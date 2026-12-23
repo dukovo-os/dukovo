@@ -25,6 +25,10 @@
 //! A file in a person's own `/tmp` (ADR 0255) is in no one else's view, so
 //! only that person's account reaches it, whatever its modes say.
 //!
+//! What an app keeps for a person is in a folder that no account passes
+//! (ADR 1099), so the answer names none that reaches it, and says that
+//! bundled gives it to that app.
+//!
 //! It errs toward saying more can reach a file, never less: each program
 //! of a bundle counts with every permission it may be given, and the
 //! folders above a folder the sandbox attaches are not asked to let the
@@ -314,6 +318,17 @@ fn own_tmp(way: &Way, caller: u32) -> Option<(Option<u32>, usize)> {
     Some((Some(number.parse().ok()?), depth))
 }
 
+/// Whose app keeps the file and the name of the app's folder, if it is
+/// where bundled keeps what apps keep for people ([`accounts::APP_DATA`]);
+/// no name for what is there and no app's folder.
+fn kept_by(way: &Way) -> Option<(u32, Option<String>)> {
+    let rest = way.path.strip_prefix(accounts::APP_DATA).ok()?;
+    let mut parts = rest.components().filter_map(|part| part.as_os_str().to_str());
+    let account = parts.next()?.parse().ok()?;
+    let name = parts.next().filter(|name| !name.starts_with('.')).map(String::from);
+    Some((account, name))
+}
+
 /// The accounts that reach the file, as `caller` sees it, and what anyone
 /// may do. The owner comes first, even when it may do nothing now, since
 /// it may change that; then each account that may do more than anyone,
@@ -395,12 +410,14 @@ impl Home<'_> {
         self.names.iter().find(|(named, _)| named == id).map_or(id, |(_, name)| name.as_str())
     }
 
-    /// The data folder of the app `id`: by its full ID where a folder has
-    /// it, else by its name, as the runner finds it.
-    fn data_of(&self, id: &str) -> String {
+    /// The data folder of the app `id`: where bundled keeps it, and in the
+    /// home, where it is until bundled moved it, by its full ID where a
+    /// folder has it, else by its name.
+    fn data_of(&self, id: &str) -> [String; 2] {
+        let name = self.name_of(id);
         let app_data = format!("{}/{APP_DATA}", self.path);
-        let entry = names::entry_at(&app_data, id, self.name_of(id));
-        format!("{app_data}/{entry}")
+        let entry = names::entry_at(&app_data, id, name);
+        [format!("{}/{}/{name}", accounts::APP_DATA, self.uid), format!("{app_data}/{entry}")]
     }
 }
 
@@ -433,12 +450,13 @@ fn attached(given: &Given, home: &Home<'_>, id: &str, bundle: &str) -> Vec<Attac
             let why = format!("your {folder} folder");
             all.push(at(format!("{}/{folder}", home.path), *write, why, Some("files.folder")));
         }
-        for app in given.app_data.iter().filter(|app| *app != id) {
-            let why = format!("{app}'s data");
-            all.push(at(home.data_of(app), false, why, Some("files.app-data")));
-        }
-        all.push(at(home.data_of(id), true, "its own data".into(), None));
     }
+    for app in given.app_data.iter().filter(|app| *app != id) {
+        for path in home.data_of(app) {
+            all.push(at(path, false, format!("{app}'s data"), Some("files.app-data")));
+        }
+    }
+    all.extend(home.data_of(id).map(|path| at(path, true, "its own data".into(), None)));
     if given.volumes {
         all.push(at(run::VOLUMES.into(), true, "drives you plug in".into(), Some("files.volumes")));
     }
@@ -690,6 +708,19 @@ fn answer(
             writeln!(out, "  It is in the system's /tmp, which no person's sessions hold.")?;
         }
         None => {}
+    }
+    if let Some((whose, app)) = kept_by(way) {
+        let users = users.entries().find(|u| u.uid == whose);
+        let whose = users.map_or_else(|| whose.to_string(), |u| u.name.clone());
+        match app {
+            Some(app) => writeln!(
+                out,
+                "  The app {} keeps it for {whose}: bundled gives it to that app, and to the apps\n  \
+                 and commands that {whose} lets reach it.",
+                printable(&app)
+            )?,
+            None => writeln!(out, "  It is of what the apps of {whose} keep, which is bundled's.")?,
+        }
     }
     if way.read_only {
         writeln!(

@@ -5,7 +5,8 @@
 //! client uses their apps, and the marks that show one acting, between
 //! actionsd(8) and the window server (ADR 1048,
 //! `protocols/dukovo-consent-v1.xml`). What a card's file holds is the
-//! `consent` library's to say.
+//! `consent` library's to say. `dukovo_app_actions_v1`, of the same file,
+//! is an app's side: with it an app asks for actionsd to come to it.
 
 use wayland_backend::protocol::{AllowNull, ArgumentType, Interface, MessageDesc};
 
@@ -155,7 +156,35 @@ pub static CONSENT: Interface = Interface {
         event("was_typed", &[ArgumentType::Uint, ArgumentType::Uint]),
         event("rule", &[ArgumentType::Uint, ArgumentType::Uint]),
         event("who_asks", &[ArgumentType::Uint, ArgumentType::Str(AllowNull::No)]),
+        event("app_wants", &[ArgumentType::Uint, ArgumentType::Uint]),
     ],
+    c_ptr: None,
+};
+
+/// `dukovo_app_actions_v1`: the global with which an app asks for the
+/// service, offered to every program of the desktop's.
+pub static APP_ACTIONS: Interface = Interface {
+    name: "dukovo_app_actions_v1",
+    version: 1,
+    requests: &[
+        MessageDesc {
+            name: "destroy",
+            signature: &[],
+            since: 1,
+            is_destructor: true,
+            child_interface: None,
+            arg_interfaces: &[],
+        },
+        MessageDesc {
+            name: "wants_service",
+            signature: &[],
+            since: 1,
+            is_destructor: false,
+            child_interface: None,
+            arg_interfaces: &[],
+        },
+    ],
+    events: &[],
     c_ptr: None,
 };
 
@@ -327,12 +356,22 @@ pub mod object {
     pub const RULE: u16 = 5;
     /// The event `who_asks`: the serial, the app.
     pub const WHO_ASKS: u16 = 6;
+    /// The event `app_wants`: the process (high, low).
+    pub const APP_WANTS: u16 = 7;
     /// The error `bad_text`.
     pub const BAD_TEXT: u32 = 0;
     /// The error `bad_card`.
     pub const BAD_CARD: u32 = 1;
     /// The error `too_many`.
     pub const TOO_MANY: u32 = 2;
+}
+
+/// The numbers of the requests of an app's object.
+pub mod app_actions {
+    /// The request `destroy`.
+    pub const DESTROY: u16 = 0;
+    /// The request `wants_service`.
+    pub const WANTS_SERVICE: u16 = 1;
 }
 
 /// The numbers of a card's requests and events.
@@ -381,7 +420,11 @@ mod tests {
             ("how.quiet", How::Quiet as u32),
         ];
         let answers = ANSWERS.map(|(name, answer)| (name, answer as u32));
-        let written = vec![xml::written(&CONSENT, &entries), xml::written(&CARD, &answers)];
+        let written = vec![
+            xml::written(&CONSENT, &entries),
+            xml::written(&APP_ACTIONS, &[]),
+            xml::written(&CARD, &answers),
+        ];
         assert_eq!(written, xml::read(XML));
     }
 
@@ -411,10 +454,16 @@ mod tests {
             (object::WAS_TYPED, "was_typed"),
             (object::RULE, "rule"),
             (object::WHO_ASKS, "who_asks"),
+            (object::APP_WANTS, "app_wants"),
         ];
         assert_eq!(events.len(), CONSENT.events.len());
         for (place, name) in events {
             assert_eq!(CONSENT.events[usize::from(place)].name, name);
+        }
+        for (place, name) in
+            [(app_actions::DESTROY, "destroy"), (app_actions::WANTS_SERVICE, "wants_service")]
+        {
+            assert_eq!(APP_ACTIONS.requests[usize::from(place)].name, name);
         }
         for (place, name) in [(card::DESTROY, "destroy"), (card::WITHDRAW, "withdraw")] {
             assert_eq!(CARD.requests[usize::from(place)].name, name);

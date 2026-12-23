@@ -18,7 +18,10 @@
 //! given no other. A person's place never goes under
 //! a fixed one, and none goes under another attached place, since the
 //! kernel refuses to attach beneath what is attached (radix-directory(2),
-//! `attach`): the plan keeps the outermost.
+//! `attach`): the plan keeps the outermost. The folders of apps' data that
+//! bundled gave a bundle's run are at no path of the person's (ADR 1099),
+//! so a place that is above one is put under the view's own folder there
+//! (`attach_under`, ADR 0640), and the folder goes on top.
 //!
 //! When a view lacks a place a program needs, `ls` it in a test program
 //! first: the plan's order is the order of `sandbox.rs`'s attaches.
@@ -84,6 +87,8 @@ pub enum Source {
     Names { folder: String, names: Vec<String> },
     /// The bundle's folder, the very one that was checked: read-only.
     Bundle,
+    /// The folder of an app's data that bundled gave for this place.
+    Handed,
 }
 
 /// A place to attach: where it is in the view, what it leads to, and
@@ -93,6 +98,9 @@ pub struct Attach {
     pub at: String,
     pub source: Source,
     pub write: bool,
+    /// Whether it goes under the view's own folder there, for what is
+    /// attached in it after to show on top.
+    pub under: bool,
 }
 
 /// A symbolic link of the view.
@@ -167,8 +175,12 @@ pub struct Inputs<'a> {
     pub bundle: Option<&'a str>,
     /// The person's home.
     pub home: &'a str,
-    /// The program's data folder.
+    /// The program's data folder, or the home for a program that keeps its
+    /// data there, which runs with the person's access.
     pub data: &'a str,
+    /// The folders of apps' data that bundled gave, by where the program
+    /// finds each, with whether it may change it.
+    pub handed: &'a [(String, bool)],
     /// The run's private folder, which holds the program's `/tmp` and
     /// the `/etc` files.
     pub private: &'a str,
@@ -215,7 +227,7 @@ pub struct View {
 
 impl View {
     fn attach(&mut self, at: &str, source: Source, write: bool) {
-        self.attaches.push(Attach { at: at.into(), source, write });
+        self.attaches.push(Attach { at: at.into(), source, write, under: false });
     }
 
     fn link(&mut self, at: &str, target: &str) {
@@ -425,13 +437,17 @@ fn folders(inputs: &Inputs<'_>, view: &mut View) -> Result<(), String> {
             wanted.push(Wanted { path: path.clone(), write, asked, bundle: false });
         }
     }
+    let handed = |path: &str| inputs.handed.iter().any(|(at, _)| at == path);
     let own = if inputs.whole_home { inputs.home } else { inputs.data };
-    wanted.push(Wanted { path: own.into(), write: true, asked: false, bundle: false });
+    if !handed(own) {
+        wanted.push(Wanted { path: own.into(), write: true, asked: false, bundle: false });
+    }
     view.working = inputs.data.into();
     if let Some(started) = inputs.started_in {
         if let Some(why) = leaves_out(inputs, started) {
+            let own = if inputs.data == inputs.home { "your home" } else { "its data" };
             view.notes.push(format!(
-                "{started} is not given to the program ({why}); it starts in its data folder"
+                "{started} is not given to the program ({why}); it starts in {own} folder"
             ));
         } else {
             wanted.push(Wanted { path: started.into(), write: true, asked: false, bundle: false });
@@ -486,6 +502,13 @@ fn folders(inputs: &Inputs<'_>, view: &mut View) -> Result<(), String> {
         let source =
             if folder.bundle { Source::Bundle } else { Source::Person(folder.path.clone()) };
         view.attach(&folder.path, source, folder.write);
+        if let Some(last) = view.attaches.last_mut() {
+            last.under = inputs.handed.iter().any(|(at, _)| within(at, &folder.path));
+        }
+    }
+    for (at, write) in inputs.handed {
+        view.mount(at, "dukovo", *write);
+        view.attach(at, Source::Handed, *write);
     }
     Ok(())
 }
@@ -594,6 +617,8 @@ mod tests {
         devices: Vec<String>,
         etc: Vec<String>,
         commands: Vec<String>,
+        data: String,
+        handed: Vec<(String, bool)>,
     }
 
     /// Every program of the view's shell.
@@ -616,6 +641,8 @@ mod tests {
             devices: strings(&["null", "zero", "random", "urandom", "tty", "ptmx", "pts"]),
             etc: ETC_FILES.iter().map(|name| (*name).to_string()).collect(),
             commands: Vec::new(),
+            data: "/users/alice/app-data/linux/hello".into(),
+            handed: Vec::new(),
         }
     }
 
@@ -627,7 +654,8 @@ mod tests {
                 started_in: self.started_in.as_deref(),
                 bundle: self.bundle.as_deref(),
                 home: "/users/alice",
-                data: "/users/alice/app-data/linux/hello",
+                data: &self.data,
+                handed: &self.handed,
                 private: "/tmp/.linux-7",
                 base: self.base.as_ref(),
                 zoneinfo: true,
@@ -970,6 +998,61 @@ mod tests {
         let view = facts.plan().unwrap();
         assert_eq!(what(&view, "/volumes/stick"), person("/volumes/stick", true));
         assert_eq!(view.working, "/volumes/stick");
+    }
+
+    /// A bundle's program in its sandbox, with its data and the data of
+    /// another app as bundled gave them.
+    fn handed() -> Run {
+        Run {
+            started_in: None,
+            bundle: Some("/applications/codium".into()),
+            program: "/applications/codium/bin/codium".into(),
+            data: "/users/alice/app-data/codium".into(),
+            handed: vec![
+                ("/users/alice/app-data/codium".into(), true),
+                ("/users/alice/app-data/mail".into(), false),
+            ],
+            ..run()
+        }
+    }
+
+    #[test]
+    fn the_folders_bundled_gave_are_attached_as_given_and_never_by_their_paths() {
+        let view = handed().plan().unwrap();
+        for (place, write) in
+            [("/users/alice/app-data/codium", true), ("/users/alice/app-data/mail", false)]
+        {
+            assert_eq!(what(&view, place), Some((Source::Handed, write)));
+            assert!(view.mounts.iter().any(|mount| mount.at == place && mount.write == write));
+        }
+        assert_eq!(view.working, "/users/alice/app-data/codium");
+        assert!(view.attaches.iter().all(|attach| !attach.under));
+    }
+
+    #[test]
+    fn a_home_goes_under_the_folders_bundled_gave() {
+        let mut facts = handed();
+        facts.whole_home = true;
+        let view = facts.plan().unwrap();
+        let place = |path: &str| view.attaches.iter().position(|attach| attach.at == path).unwrap();
+        let home = place("/users/alice");
+        assert!(view.attaches[home].under && view.attaches[home].write);
+        assert!(home < place("/users/alice/app-data/codium"));
+        assert!(home < place("/users/alice/app-data/mail"));
+        // With nothing given, it is attached as any place.
+        facts.handed = Vec::new();
+        let view = facts.plan().unwrap();
+        assert_eq!(at(&view, "/users/alice").map(|attach| attach.under), Some(false));
+    }
+
+    #[test]
+    fn a_program_that_keeps_its_data_in_the_home_is_told_it_starts_there() {
+        let mut facts = run();
+        (facts.data, facts.whole_home) = ("/users/alice".into(), true);
+        facts.started_in = Some("/users".into());
+        let view = facts.plan().unwrap();
+        assert_eq!(view.working, "/users/alice");
+        assert!(view.notes[0].ends_with("it starts in your home folder"), "{:?}", view.notes);
     }
 
     #[test]

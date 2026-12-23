@@ -765,6 +765,13 @@ actionsd runs, windowd asks *sessiond*(8) for what the service needs and
 starts _/system/commands/actionsd_ (*actionsd*(8)), at most 3 times a
 minute.
 
+An app may hold work that came from a client while it has no connection to
+actionsd, as when that was started again. It asks for one with the request
+*wants_service* of *dukovo_app_actions_v1*, which every program of the
+desktop's is offered. windowd starts actionsd for it as for a client, and
+tells it which process asked. One such request of a connection counts in 10
+seconds, and one for which no actionsd runs within 10 seconds is dropped.
+
 actionsd is started with one argument, the numbers of four descriptors
 with commas between them: that socket; the folder in which it keeps what
 it knows of the person, _/system/state/actionsd/_*uid*; a connection to
@@ -775,10 +782,11 @@ the desktop ends, windowd ends its own connection to actionsd, which writes
 what changed and ends; one that has not after a second is killed.
 
 Through that protocol actionsd has windowd ask the person (*CARDS*), start
-an app of the person's, whose windows open behind the one in front, and
-say whether the person pressed Enter in a terminal (*THE PERSON'S
-TYPING*). It also says what the person's managers allow a client, which
-windowd asks *sessiond*(8).
+an app of the person's, whose windows open behind the one in front, or that
+opens none until the person opens it or a client calls for what one shows,
+and say whether the person pressed Enter in a terminal (*THE PERSON'S
+TYPING*). It also says what the person's
+managers allow a client, which windowd asks *sessiond*(8).
 
 When an app asks for an administrator's rights in a screen session,
 sessiond asks windowd which client may be behind it (*sessiond*(8),

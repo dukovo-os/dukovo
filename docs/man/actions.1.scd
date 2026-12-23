@@ -21,6 +21,8 @@ actions - use your apps from AI clients and scripts, and see and take back what 
 
 *actions remote* [*on*|*off*]
 
+*actions data* _number_
+
 # DESCRIPTION
 
 AI clients and scripts use the apps of your desktop through the actions
@@ -28,7 +30,8 @@ service, as far as you let them: a card on the screen asks you before a
 client may use an app, and again before a change it asks for. *actions*
 is the only program the service takes a connection from. The service
 knows who runs it from the system, never from what the program says of
-itself.
+itself. The same card asks before a program of yours reaches what an app
+keeps, which *bundle data* is for (*bundle*(1)).
 
 It connects to the socket *actions-0* beside the one *WAYLAND_DISPLAY*
 names. Where that variable is not set, as over SSH, it asks your newest
@@ -66,6 +69,13 @@ each client may do, and what you refused for good.
 *remote* [*on*|*off*]
 	Says whether clients from outside the desktop are let in, or changes
 	it. Turning it on shows a card on the screen.
+
+*data* _number_
+	For *bundle*(1) alone, which runs this when a command of *bundle
+	data*, or an app whose arguments reach its data, waits for your yes.
+	_number_ is the run's. The card says what *bundled*(8) knows of the
+	run, and the yes goes to *bundled*. It exits with 0 once you allowed
+	it, and says why not otherwise. Run by anything else it is refused.
 
 Listing, *log*, *remote* and taking back a refusal are yours alone: type
 them at the prompt of a terminal window. Run by a script or a program,
@@ -131,4 +141,4 @@ actions call notes_note_new '{}'
 
 # SEE ALSO
 
-*nukesh*(1), *desktop*(1)
+*bundle*(1), *nukesh*(1), *desktop*(1), *actionsd*(8)

@@ -75,6 +75,8 @@ bundle - make, check, sign, pack, install, update and run bundles, and say what 
 
 *bundle run* [*--command* _name_] _id_ [_argument_...]
 
+*bundle data* _app_ [*--change* | *--snapshot* _name_] *--* _command_ [_argument_...]
+
 *bundle grant* _id_ _permission_ [_folder_*=read* | _folder_*=read-write* | _app-id_]...
 
 *bundle revoke* _id_ _permission_
@@ -408,7 +410,8 @@ folder and as a _.dkv_ file, which is a zip of the folder.
 	Shows an installed bundle's sheet, with every known flaw of its
 	version, what you said of its permissions
 	and since when, when it was installed, where, and where its data is
-	(_in /applications/notes; its data: each person's app-data/notes_),
+	(_in /applications/notes; its data: each person's, in
+	/users/.app-data/NUMBER/notes_),
 	and what the data takes when *bundled* has measured it (for a bundle
 	installed for everyone that keeps data of its services),
 	which version it can go back to, whether it is held, and whether
@@ -418,7 +421,7 @@ folder and as a _.dkv_ file, which is a zip of the folder.
 *remove* _id_ [*--for-everyone*] [*--keep-data* | *--purge*]
 	Removes your bundle, or with *--for-everyone* one installed for
 	everyone, through *elevate*(8). It asks whether to delete its
-	settings and data, _~/app-data/NAME_, and the copies of it kept for
+	settings and data (APPS' DATA), and the copies of it kept for
 	going back, too; *--keep-data* and *--purge* answer for scripts. The
 	version kept to go back to goes with it. Its services stop and go,
 	with their accounts and the folders they made in
@@ -446,6 +449,13 @@ folder and as a _.dkv_ file, which is a zip of the folder.
 	Runs the bundle's command _name_, or its first command, or with no
 	command its only program, with each _argument_, options included;
 	see RUNNING.
+
+*data* _app_ [*--change* | *--snapshot* _name_] *--* _command_ [_argument_...]
+	Runs _command_, which finds the data of the app at
+	_~/app-data/NAME_, once you allowed that very command on a card. It
+	reads the data and changes nothing. With *--change* it may change
+	it. With *--snapshot* it reads the data as the snapshot _name_ has
+	it (*snap*(1)). See DATA FOR A COMMAND.
 
 *grant* _id_ _permission_ [_folder_*=read* | _folder_*=read-write* | _app-id_]...
 	Gives the bundle _permission_ from now on, as its manifest asks for
@@ -492,8 +502,8 @@ sandbox (ADR 0225), a process whose root is a view of:
   the pixels of a window are shared (ADR 0851); it has no
   _/devices/shm_, where programs share memory by name;
 - the bundle's own folder, read-only, at its path;
-- its data folder, _~/app-data/NAME_, which it may change, made if it
-  is not there, mode 0700, and its home;
+- its data folder, _~/app-data/NAME_, which it may change, its home: none
+  of your other programs reaches it (APPS' DATA);
 - a _/tmp_ of its own, which none of your other programs reaches: it is
   _/system/live/bundled/tmp/NUMBER/NAME_, with NUMBER yours, in a folder
   only an administrator opens;
@@ -520,19 +530,104 @@ the bundle you started ends first, however it ends, the program is hung up.
 
 A bundle's folders are named by the last dot-separated part of its ID:
 _org.example.notes_ is in _/applications/notes_ or _~/applications/notes_,
-with its data in _~/app-data/notes_, and a line adds _@LINE_ (_node@24_).
+finds its data at _~/app-data/notes_, and a line adds _@LINE_ (_node@24_).
 An ID whose name another ID has first on the computer gets _-2_, _-3_ and on
 to _-999_ after it; _add-ons_, _commands_ and _linux_ are never a name
 (*bundled*(8), FOLDER NAMES). A folder made before names keeps the ID as
 its name until *bundled* moves it, and *list* shows that name in its
 FOLDER column.
 
+# APPS' DATA
+
+A sandboxed app keeps its settings and data in a folder of its own, its
+home, which it finds at _~/app-data/NAME_. The folder is not in your home:
+it is _/users/.app-data/NUMBER/NAME_, with NUMBER yours, and only an
+administrator opens the folders above it (ADR 1099). So none of your other
+programs reads or changes what your mail, your browser or your notes keep,
+not one you run in your own shell either. *bundled*(8) makes the folder and
+hands it to each run.
+
+These reach an app's data:
+
+- the app itself;
+- an app you gave *files.app-data* for it, to read (PERMISSIONS):
+  *files.home*, all of your files, holds no app's data;
+- a command of yours that you allow on a card (DATA FOR A COMMAND);
+- an administrator, with *elevate*(8): _elevate ls /users/.app-data/NUMBER_,
+  where *id -u* says your number, and *elevate snap restore* (*snap*(1))
+  for an older state of it.
+
+Any program of yours may still start an app, and see what it writes. Where
+the app's arguments export, import or print what it keeps, its manifest
+says *arguments_reach_data* (*manifest.json*(5)), and a program that runs it
+with arguments has you asked on a card first: _... wants to run Mail with
+these arguments_. Your yes holds for that program and that app until the
+program ends, and does not reach a program that it starts. A line that you
+type at *nukesh*(1)'s prompt with the app's command and its arguments needs
+no card, and neither do root's runs. Where no card can show, the run is
+refused as DATA FOR A COMMAND says. The card is for arguments alone: an app
+that prints what it keeps with none, or at what it reads on its standard
+input, does so for every program of yours. A command that runs with your
+access (RUNNING) is no sandboxed app: it has your home, and its own
+settings are where it puts them there.
+
+Data from before is moved out of _~/app-data_ by *bundled*(8), which leaves
+what is no app's, as _~/app-data/linux_, where *linux*(1) keeps the data of
+the programs you run with it. A computer that can still start a release
+that looks for the data in your home keeps it there until its next update.
+
+# DATA FOR A COMMAND
+
+No program of yours opens an app's data, so a backup, a search or a repair
+of it goes through *bundle data*:
+
+```
+$ bundle data notes -- grep -r invoice ~/app-data/notes
+$ bundle data notes --change -- sh -c 'rm ~/app-data/notes/cache/*'
+```
+
+A card asks you, on the desktop, with whom it is for, what the command may
+do, the whole command and the folder it runs in. Read it as you would
+before you typed it: the yes is for these words. *actionsd*(8) shows the
+card, and names the program that ran bundle. Each run asks, also one that
+you type, and no answer is kept. When you refuse, the command does not run,
+and refusals and pauses count as for every card of *actions*(1).
+
+The command runs in this terminal and in the working folder, with your
+files, your network and the environment of a new session, besides the
+*TERM*, *LANG*, *LC\_\** and *TZ* you have; the rest of yours it does not
+get, as no card shows it. bundle exits with its status. _command_ is a
+program: a path, or a command of a new session's *PATH*. For a pipe or a pattern in the
+app's folder, name a shell, as above.
+
+It alone has the data. The folder is attached in a view of the files that
+this one command starts in, and what you allowed to read cannot be
+written there. The program that ran bundle does not get it, nor does bundle
+itself. A runner that *authd*(8) started takes it from *bundled*(8), and
+runs the words that the card showed. What the command starts has the folder
+too, for as long as it runs.
+
+The card cannot show everything:
+
+- what a script or another file that the command names holds, which can
+  change after you read it;
+- what comes to the command on its standard input;
+- what the command does with what it read: it may give it to any program.
+
+A command that opens windows does not work here, as it has no desktop of its
+own.
+
+No card can show in a session outside the desktop, as over *ssh*(1) or at a
+text console, nor in a job of *crontab*(1) or while no *actionsd* runs. There
+*bundle data* refuses, and says that an administrator reaches the data with
+*elevate*(8), in _/users/.app-data_ (APPS' DATA).
+
 # NAMING A BUNDLE
 
 Wherever a subcommand takes an installed bundle's _id_ (*info*,
 *remove*, *forget*, *update*, *rollback*, *hold*, *unhold*, *history*,
-*run*, *grant* and *revoke*), a word that names it serves as well: its
-folder's name (_notes-2_, _node@24_), or a command that exactly one of
+*run*, *data*, *grant* and *revoke*), a word that names it serves as well:
+its folder's name (_notes-2_, _node@24_), or a command that exactly one of
 your bundles and everyone's adds. The ID is tried first, then the folder,
 then the command; a command that several bundles add, such as the lines
 of one ID, is refused with their IDs to choose from. *run* of a command
@@ -569,8 +664,8 @@ org.python.python moved to its line 3.15 (org.python.python@3.15 3.15.2), for yo
 ```
 
 The newest line is the highest by its name as versions order: 3.15 is
-above 3.12, and 3.12 above 3.9. What you allowed the bundle, and its data
-in _~/app-data_, are the line's now, so that nothing is asked again, and
+above 3.12, and 3.12 above 3.9. What you allowed the bundle, and its
+data, are the line's now, so that nothing is asked again, and
 its commands are the line's, so that no computer has both claiming the
 same one. A newer version with no line is an update, as before, and the
 move waits for it. *bundle history* writes the move as an update of the
@@ -639,7 +734,7 @@ program can draw, read or answer:
 
 *O* allows it this time, *A* from now on, and *D* not, from now on;
 *Esc* or *Ctrl+C* close the question, which leaves it out this time.
-One that reaches what other apps keep, such as all of your files, says
+One that reaches much, such as all of your files or other apps' data, says
 *[warning]*, in white on red. On a narrow console the words are cut,
 never the keys. A program that requires a permission you did not allow
 does not run, saying how to give it; one that asks for it as optional
@@ -656,7 +751,8 @@ real path:
 - *files.folder*: the folders of yours it names, such as
   _~/documents_, read-only or not as given, each made if it is not
   there;
-- *files.home*: all of your home, which holds its data folder;
+- *files.home*: all of your home, which holds the data of no other app
+  (APPS' DATA);
 - *files.volumes*: _/volumes_, the drives you plug in;
 - *files.shared*: the folders of _/shared_ it names;
 - *files.app-data*: the data folders of the other apps it names, to
@@ -792,9 +888,9 @@ another key, installing it from that catalog replaces the app: the sheet
 says *Warning*, names the old key and the day it was bound, and says the
 app of that key is removed and its data set aside, not deleted. The old
 bundle is removed, with its services' accounts, and its previous version
-is not kept; its data, in _~/app-data/NAME_ and its copies, moves to
-_~/app-data/.set-aside/NAME-YYYY-MM-DD/_ as *data* and *snapshots*, and
-for an install for everyone the same in each person's home, and
+is not kept; its data and its copies move to
+_.set-aside/NAME-YYYY-MM-DD/_, in _/users/.app-data/NUMBER_, as *data* and
+*snapshots*, for an install for everyone each person's, and
 _/shared/services/ID_ to _/shared/services/.set-aside/ID-YYYY-MM-DD_;
 a name already there gets *-2*, *-3*. What people allowed the old key's
 app is forgotten. Only an administrator replaces an app installed for
@@ -887,12 +983,14 @@ it was, to go back to with *bundle rollback*; only the last is kept.
 Going back holds the bundle, so that no update undoes it; *bundle
 unhold* lets it update again.
 
-The first time another version of an app runs for you, bundle keeps a
-copy of the app's data as the version that ran before left it, in
-_~/app-data/.snapshots/NAME/version_, and says so; the new version goes on
-with the data. When you go back to that version, its copy comes back in
-place of the data, and what the newer version left is kept in turn. A
-copy is kept for 30 days.
+The first time another version of an app runs for you, *bundled*(8) keeps
+a copy of the app's data as the version that ran before left it, in
+_.snapshots/NAME/version_ beside the data, and *bundle run* says so; the new
+version goes on with the data. When you go back to that version, its copy comes back in
+place of the data, and what the newer version left is kept in turn. When it
+cannot, as on a full disk, the app does not start, and says why, so that the
+older version changes nothing of the newer one's. A copy is kept for 30
+days.
 
 Updating by themselves, once turned on, runs some minutes after
 *bundled*(8) starts and then daily. An update that asks for more than
@@ -1267,10 +1365,11 @@ _/applications_, _~/applications_
 	The bundles for everyone and your own, sealed, each in a folder by
 	its name (FOLDERS), and their _commands_ folders.
 
-_~/app-data/NAME_
-	A bundle's settings and data, its home when it runs.
+_/users/.app-data/NUMBER/NAME_
+	A bundle's settings and data for the person of that number, its home
+	when it runs, which it finds at _~/app-data/NAME_ (APPS' DATA).
 
-_~/app-data/.snapshots/NAME_
+_/users/.app-data/NUMBER/.snapshots/NAME_
 	The copies of a bundle's data that each version left, for 30 days,
 	and _.ran_, the version that last ran.
 
@@ -1308,7 +1407,8 @@ when it refused or you said no. *run* and a bundle's
 command exit with the program's status, 128 and the signal's number for
 one a signal ended, or 1 when it did not run. An app that shows windows is
 started again when it ends with 213, and the status is then that of its
-last run.
+last run. *data* exits as *run* does, with 126 or 127 for a command that did
+not start or was not found, and with 1 for one that was not allowed.
 
 # EXAMPLES
 
@@ -1395,4 +1495,4 @@ Your bundles update by themselves from now on, daily, from their catalogs; ...
 
 # SEE ALSO
 
-*bundled*(8), *manifest.json*(5), *service.toml*(5), *consoled*(8), *authd*(8), *elevate*(8), *user*(8), *sha256sum*(1), *zip*(1), *systools*(1)
+*actions*(1), *snap*(1), *actionsd*(8), *bundled*(8), *manifest.json*(5), *service.toml*(5), *consoled*(8), *authd*(8), *elevate*(8), *user*(8), *sha256sum*(1), *zip*(1), *systools*(1)

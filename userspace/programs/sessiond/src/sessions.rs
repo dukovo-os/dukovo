@@ -22,7 +22,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use display::screen_link::{Look, Said, Says, Why};
+use display::screen_link::{Look, Opens, Said, Says, Why};
 
 /// A screen session's number: the login session's, which is its
 /// keeper's process number (ADR 1121).
@@ -162,8 +162,8 @@ pub enum Do {
         serial: u32,
         /// The bundle's ID.
         id: String,
-        /// Whether its first window waits behind.
-        quiet: bool,
+        /// How it opens.
+        opens: Opens,
     },
     /// Ask authd for what the service that answers AI clients needs in the
     /// session (`screen-ai-service`).
@@ -468,8 +468,8 @@ impl Sessions {
             Says::ActionsLog => return Ok(vec![Do::ActionsLog(number)]),
             // An AI client's call may start an app while the person is
             // away; its window server says when a client may act.
-            Says::App { serial, id, quiet } => {
-                return Ok(vec![Do::App { number, serial, id, quiet }]);
+            Says::App { serial, id, opens } => {
+                return Ok(vec![Do::App { number, serial, id, opens }]);
             }
             Says::AiService => return Ok(vec![Do::AiService(number)]),
             Says::AiActions(serial, client) => {
@@ -1106,8 +1106,9 @@ mod tests {
             assert!(sessions.said(41, says, 5 * S).is_err());
         }
         // An AI client's call goes on while the person is elsewhere.
-        let app = Says::App { serial: 3, id: "org.dukovo.notes".into(), quiet: true };
-        let started = Do::App { number: 40, serial: 3, id: "org.dukovo.notes".into(), quiet: true };
+        let app = Says::App { serial: 3, id: "org.dukovo.notes".into(), opens: Opens::Behind };
+        let started =
+            Do::App { number: 40, serial: 3, id: "org.dukovo.notes".into(), opens: Opens::Behind };
         assert_eq!(sessions.said(40, app, 5 * S), Ok(vec![started]));
         assert_eq!(sessions.said(40, Says::AiService, 5 * S), Ok(vec![Do::AiService(40)]));
         let rule = Says::AiActions(4, String::new());

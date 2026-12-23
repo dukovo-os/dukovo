@@ -101,7 +101,7 @@ fn bundles(vm: &mut Vm, case: &Case) -> Result<(), String> {
         &listed("0.1.0", "you", "notes"),
         "  Installed on ",
         "  In /users/alice/applications/notes",
-        "  Its data: /users/alice/app-data/notes",
+        "  Its data: /users/.app-data/1000/notes",
     ])?;
     // Bob gets her file, and is warned of its key: no, then yes.
     answer_prompt(
@@ -147,11 +147,12 @@ fn bundles(vm: &mut Vm, case: &Case) -> Result<(), String> {
     )?;
     vm.expect_screen(&["status 1", "refused: bound"])?;
     // Removing asks about the data: alice's goes with it, bob keeps his.
+    // It is in their homes, as from before apps' data left them (ADR 1099).
     vm.press(&["alt-f1"])?;
     answer_prompt(
         vm,
         "$",
-        "clear; mkdir app-data/notes; echo kept > app-data/notes/notes; \
+        "clear; mkdir -p app-data/notes; echo kept > app-data/notes/notes; \
          bundle remove org.example.notes",
     )?;
     answer_prompt(vm, "[k]eep or [d]elete:", "d")?;
@@ -168,7 +169,7 @@ fn bundles(vm: &mut Vm, case: &Case) -> Result<(), String> {
     answer_prompt(
         vm,
         "$",
-        "clear; mkdir app-data/notes; bundle remove --keep-data org.example.notes; ls -d \
+        "clear; mkdir -p app-data/notes; bundle remove --keep-data org.example.notes; ls -d \
          app-data/notes",
     )?;
     vm.expect_screen(&[
@@ -202,11 +203,21 @@ fn bundles(vm: &mut Vm, case: &Case) -> Result<(), String> {
         vm,
         "$",
         "clear; bundle install --yes mine/mine.dkv 2> why; echo \"status $?\"; grep -q 'bound to \
-         key RW.* here' why && echo 'bound here'; bundle forget org.example.notes; echo; ls \
-         app-data/.set-aside",
+         key RW.* here' why && echo 'bound here'; bundle forget org.example.notes; echo; test \
+         ! -e app-data/notes; echo \"left his home $?\"",
     )?;
-    // The answer is long, and wraps: its kept data is seen in its folder.
-    vm.expect_screen(&["status 1", "bound here", "of org.example.notes for you", "notes-2"])?;
+    vm.expect_screen(&[
+        "status 1",
+        "bound here",
+        "of org.example.notes for you",
+        "left his home 0",
+    ])?;
+    // The answer is long, and wraps: his kept data is seen where it is, by
+    // an administrator.
+    vm.press(&["alt-f1"])?;
+    answer_prompt(vm, "$", "clear; elevate ls /users/.app-data/$(id -u bob)/.set-aside")?;
+    vm.expect_screen(&["notes-2"])?;
+    vm.press(&["alt-f2"])?;
     answer_prompt(
         vm,
         "$",

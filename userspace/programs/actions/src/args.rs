@@ -22,6 +22,7 @@ usage: actions [--json]
        actions remove CLIENT [APP]
        actions log [--since DAY] [--app ID] [--client NAME] [--json] [--wait]
        actions remote [on|off]
+       actions data NUMBER
 
 With no command, list what AI clients may do, and what was refused for
 good.
@@ -32,6 +33,7 @@ good.
   log               show what clients did
   remote            say or set whether clients from outside the desktop
                     are let in
+  data NUMBER       ask for a run that reaches an app's data (for bundle)
 
       --as-plugin NAME  run for a plug-in of the app that starts it
       --text            print the answer's text, not its value
@@ -57,6 +59,8 @@ pub enum Asked {
     Call { tool: String, arguments: Map<String, Value>, text: bool },
     /// A request of the person's own.
     Person { request: Request, json: bool, wait: bool },
+    /// `actions data`: for the run that waits under this number.
+    Data { run: u64 },
 }
 
 /// The options and operands after a subcommand.
@@ -145,6 +149,13 @@ pub fn read(arguments: impl Iterator<Item = OsString>) -> Result<Asked, String> 
             };
             Ok(person(Request::Remote { on }, false))
         }
+        "data" => match rest {
+            [run] => match actions::number(run) {
+                Some(run) => Ok(Asked::Data { run }),
+                None => Err(format!("{run} is no number of a run")),
+            },
+            _ => Err("data takes the number of a run".into()),
+        },
         other => Err(format!("unknown command {other}")),
     }
 }
@@ -311,6 +322,11 @@ mod tests {
     }
 
     #[test]
+    fn a_run_is_asked_for_by_its_number() {
+        assert_eq!(of(&["data", "7"]), Ok(Asked::Data { run: 7 }));
+    }
+
+    #[test]
     fn a_command_line_that_asks_for_nothing_known_is_refused() {
         for words in [
             &["list"][..],
@@ -323,6 +339,9 @@ mod tests {
             &["log", "--json=yes"],
             &["--wait"],
             &["-x"],
+            &["data"],
+            &["data", "+7"],
+            &["data", "7", "8"],
         ] {
             assert!(of(words).is_err(), "{words:?}");
         }

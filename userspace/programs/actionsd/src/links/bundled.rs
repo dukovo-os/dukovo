@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! The connection to bundled that authd opened for the account: which app
-//! a process is (`run-of`), a connection to an app (`reach`), and which
-//! apps offer actions (`apps`).
+//! a process is (`run-of`), a connection to an app (`reach`), which apps
+//! offer actions (`apps`), and of a run that waits before it reaches an
+//! app's data, what it asks (`asked`) and the person's yes (`allow`).
 //!
 //! Requests go one at a time and each is answered before the next is sent,
 //! so an answer needs no number. Between the answers bundled says `changed`
@@ -15,15 +16,22 @@ use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 
+use consent::Reach;
+
 use super::{Gone, Waiting, received};
 use crate::catalog::From;
 use crate::who::AppKey;
 
-/// The longest line of bundled's, as bundled has it.
-const LINE_MOST: usize = 4096;
+/// The longest line of bundled's: a command that waits, of 16 KiB at the
+/// most, with the app it is about.
+const LINE_MOST: usize = 32 << 10;
 
-/// The most requests that wait to be sent: a process asked about for each
-/// of the clients at once and an app for each that runs, with room.
+/// The most read of it at once.
+const PART_MOST: usize = 4096;
+
+/// The most requests that wait to be sent: a process or a run asked about
+/// for each of the clients at once and an app for each that runs, with
+/// room.
 const ASKS_MOST: usize = 256;
 
 /// The most apps one list holds: more than a machine has installed.
@@ -38,6 +46,28 @@ pub enum Ask {
     Reach(AppKey),
     /// Which apps offer actions.
     Apps,
+    /// What the run that waits under this number asks.
+    Asked(u64),
+    /// Nothing: the person allowed that run.
+    Allow(u64),
+}
+
+/// A run that waits for the person's yes before it reaches an app's data,
+/// as bundled knows it. The texts are as a shell reads them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Waits {
+    /// The app and the key that signed it.
+    pub app: AppKey,
+    /// The process that asked for the run.
+    pub process: u64,
+    /// What it does with the data.
+    pub reach: Reach,
+    /// The folder it runs in.
+    pub folder: String,
+    /// The program.
+    pub program: String,
+    /// Its arguments.
+    pub args: String,
 }
 
 /// An app, by its line of the answer to `apps`.
@@ -83,6 +113,20 @@ pub enum FromBundled {
     },
     /// The apps that offer actions, all of them.
     Installed(Vec<Listed>),
+    /// What a run asks, or why it is asked about no more.
+    Asked {
+        /// The run.
+        run: u64,
+        /// What.
+        waits: Result<Box<Waits>, String>,
+    },
+    /// Whether a run that the person allowed goes on, or why not.
+    Allowed {
+        /// The run.
+        run: u64,
+        /// Whether it does.
+        goes: Result<(), String>,
+    },
 }
 
 /// The connection to bundled.
@@ -149,6 +193,8 @@ impl Bundled {
             Ask::RunOf(process) => format!("run-of\t{process}\n"),
             Ask::Reach(app) => format!("reach\t{}\n", app.id),
             Ask::Apps => "apps\n".into(),
+            Ask::Asked(run) => format!("asked\t{run}\n"),
+            Ask::Allow(run) => format!("allow\t{run}\n"),
         };
         self.out.push(line.as_bytes())?;
         self.sent = Some(ask);
@@ -176,7 +222,7 @@ impl Bundled {
     /// [`Gone`] at the stream's end, when the read fails, and for a line
     /// that answers nothing asked.
     pub fn read(&mut self) -> Result<Vec<FromBundled>, Gone> {
-        let mut chunk = [0; LINE_MOST];
+        let mut chunk = [0; PART_MOST];
         // One request is out at a time, so one descriptor comes at most.
         let read = sysapi::net::receive_with_fds(&self.stream, &mut chunk, &mut self.fds, 1);
         let count = received(read)?;
@@ -231,6 +277,21 @@ impl Bundled {
                 };
                 FromBundled::Reached { app, link }
             }
+            Ask::Asked(run) => {
+                let waits = match error {
+                    Some(why) => Err(why.to_owned()),
+                    None => Ok(Box::new(waits(line).ok_or_else(odd)?)),
+                };
+                FromBundled::Asked { run, waits }
+            }
+            Ask::Allow(run) => {
+                let goes = match error {
+                    Some(why) => Err(why.to_owned()),
+                    None if line.starts_with("ok ") => Ok(()),
+                    None => return Err(odd()),
+                };
+                FromBundled::Allowed { run, goes }
+            }
             Ask::Apps if line == "end" => FromBundled::Installed(std::mem::take(&mut self.listed)),
             Ask::Apps => {
                 if self.listed.len() == APPS_MOST {
@@ -284,6 +345,24 @@ fn listed(line: &str) -> Option<Listed> {
     }
     let key = AppKey { id: id.to_owned(), key: key.to_owned() };
     Some(Listed { key, version: version.to_owned(), from, folder })
+}
+
+/// `wants ID KEY PROCESS REACH FOLDER PROGRAM ARGUMENTS`, tab-separated.
+fn waits(line: &str) -> Option<Waits> {
+    let ["wants", id, key, process, reach, folder, program, args] =
+        line.split('\t').collect::<Vec<_>>()[..]
+    else {
+        return None;
+    };
+    let reach = match reach {
+        "read" => Reach::Read,
+        "change" => Reach::Change,
+        "arguments" => Reach::Arguments { once: false },
+        _ => Reach::Snapshot(reach.strip_prefix("snapshot:")?.to_owned()),
+    };
+    let app = AppKey { id: (!id.is_empty()).then(|| id.to_owned())?, key: key.to_owned() };
+    let [folder, program, args] = [folder, program, args].map(str::to_owned);
+    Some(Waits { app, process: actions::number(process)?, reach, folder, program, args })
 }
 
 #[cfg(test)]
@@ -386,6 +465,43 @@ mod tests {
     }
 
     #[test]
+    fn a_run_that_waits_is_asked_about_and_allowed_by_its_number() {
+        let (mut bundled, mut theirs) = connected();
+        bundled.ask(Ask::Asked(4)).unwrap();
+        assert_eq!(asked(&mut bundled, &mut theirs), "asked\t4\n");
+        let args = "x ".repeat(8 << 10);
+        let line = format!("wants\tmail\tK\t310\tsnapshot:daily 2\t/users/ada\tgrep\t{args}\n");
+        let mut answers = says(&mut bundled, &theirs, &line).unwrap();
+        while answers.is_empty() {
+            answers = bundled.read().unwrap();
+        }
+        let [FromBundled::Asked { run: 4, waits: Ok(waits) }] = &answers[..] else {
+            panic!("{answers:?}")
+        };
+        let reach = Reach::Snapshot("daily 2".into());
+        let wanted = Waits {
+            app: app("mail"),
+            process: 310,
+            reach,
+            folder: "/users/ada".into(),
+            program: "grep".into(),
+            args,
+        };
+        assert_eq!(**waits, wanted);
+        for (said, does) in [("ok allowed\n", Ok(())), ("error it ended\n", Err("it ended"))] {
+            bundled.ask(Ask::Allow(4)).unwrap();
+            assert_eq!(asked(&mut bundled, &mut theirs), "allow\t4\n");
+            let answers = says(&mut bundled, &theirs, said).unwrap();
+            assert!(matches!(&answers[..], [FromBundled::Allowed { run: 4, goes }]
+                if goes.as_ref().map_err(String::as_str) == does.as_ref().map_err(|why| *why)));
+        }
+        bundled.ask(Ask::Asked(5)).unwrap();
+        asked(&mut bundled, &mut theirs);
+        let answers = says(&mut bundled, &theirs, "error it has ended\n").unwrap();
+        assert!(matches!(&answers[..], [FromBundled::Asked { run: 5, waits: Err(_) }]));
+    }
+
+    #[test]
     fn a_line_that_answers_nothing_ends_the_connection() {
         for (ask, said) in [
             (None, "end\n"),
@@ -393,6 +509,10 @@ mod tests {
             (Some(Ask::Apps), "app\tmail\t1\tK\tother\ta\n"),
             (Some(Ask::RunOf(1)), "ok then\n"),
             (Some(Ask::Reach(app("a"))), "run\ta\tK\tasked\t1\n"),
+            (Some(Ask::Allow(4)), "wants\ta\tK\t310\tread\t/\tls\t\n"),
+            (Some(Ask::Asked(4)), "ok allowed\n"),
+            (Some(Ask::Asked(4)), "wants\ta\tK\t310\twrite\t/\tls\t\n"),
+            (Some(Ask::Asked(4)), "wants\ta\tK\t310\tread\t/\tls\n"),
         ] {
             let (mut bundled, theirs) = connected();
             if let Some(ask) = ask {
@@ -402,8 +522,10 @@ mod tests {
             assert!(matches!(gone, Err(Gone::Protocol(_))), "{said:?}");
         }
         let (mut bundled, theirs) = connected();
-        let long = "x".repeat(LINE_MOST);
-        assert!(says(&mut bundled, &theirs, &long).unwrap().is_empty());
+        let part = "x".repeat(PART_MOST);
+        for _ in 0..LINE_MOST / PART_MOST {
+            assert!(says(&mut bundled, &theirs, &part).unwrap().is_empty());
+        }
         assert!(matches!(says(&mut bundled, &theirs, "x\n"), Err(Gone::Protocol(_))));
     }
 

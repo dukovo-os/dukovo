@@ -1,0 +1,31 @@
+format = 1
+prefix = "grocery"
+owner = "model"
+
+[commands.add]
+flags = ["local"]
+description = "Adds a thing to buy."
+args = [{ name = "name", type = "string" }]
+
+[commands.order]
+description = "Sends one thing on the list to the person's shop."
+args = [{ name = "item", type = "item-id" }]
+uses = ["network.outbound"]
+
+[commands.clear]
+flags = ["destructive"]
+description = "Empties the list."
+
+[queries.items]
+description = "What is on the list."
+returns = { type = "list", of = "string" }
+
+[queries.ids]
+description = "The numbers of what is on the list."
+returns = { type = "list", of = "item-id" }
+
+[prompts.plan-dinners]
+description = "Asks for dinners that use the list."
+
+[types.item-id]
+type = "u32"

@@ -539,10 +539,13 @@ closes the connection, but for a session (below):
 	process's number, and the start is in the audit log. Refused for a
 	session that is not ready or is ending. Only *sessiond* may ask.
 
-*screen-app* _N_ _id_ *shown*|*quiet*
+*screen-app* _N_ _id_ *shown*|*quiet*|*windowless*
 	Starts the app _id_ in session _N_, for the session's window
 	server (APPS). A *quiet* one's windows open behind the one in
-	front until the person uses one. The answer is *ok* and the
+	front until the person uses one. A *windowless* one opens none
+	until the person opens the app or a client calls for what a window
+	shows, and that one opens behind too: its environment says
+	*DUKUI_STARTED_FOR=client*. The answer is *ok* and the
 	process number of the app's runner, and the start is in the audit
 	log. Refused for a session that is not ready or is ending. Only
 	*sessiond* may ask.
@@ -563,6 +566,13 @@ closes the connection, but for a session (below):
 	its windows on, empty for none. The answer is *ok* and the process
 	number of the app's runner. *bundle*(1) asks this for each run of
 	an app in its sandbox.
+
+*run-data* _id_
+	Starts the runner of one command that is to reach the data of the app
+	_id_, for the person who asks, with four descriptors as *run-app*
+	takes them. The answer is *ok* and the runner's process number.
+	*bundle data* asks this (*bundle*(1)), and the person is asked before
+	the command runs (APPS).
 
 *app-desktop*
 	A connection to the window server that shows the asker's app, for the
@@ -1142,6 +1152,23 @@ descriptor 4. The link to the asker is its descriptor 3. authd does not
 read the link and has no part in a run: apps go on when authd starts
 again.
 
+With what authd says goes the file tree, opened as the person sees it:
+their number, their groups, and root's right to pass a folder's mode, which
+only bundled is given. bundled opens the folder of the app's data through
+it, in _/users/.app-data/NUMBER_, which no program of the person's walks
+into, and hands the runner that folder alone (*bundled*(8), APPS' DATA).
+As a person signs in at a console, on a screen or over SSH, authd tells
+bundled that their home is there (*home* _NUMBER_), so that data apps kept
+in it is moved. It waits for no answer.
+
+A command that *bundle data* runs has a runner of the same kind
+(*run-data*), in the person's own view of the tree and in no app's. authd
+tells bundled which app it is for and which process asked, and bundled holds
+the runner until the person allowed the command on a card. The runner takes
+the folder, and never the process that asked, since whoever made that one
+may read and take all it has. For an app that is run with arguments that
+reach its data, authd tells bundled the process that asked too.
+
 The view holds the folder of the person's apps' temporary files, which is
 in _/system/live/bundled/tmp_ and named by the person's number: theirs,
 mode 0700, in a folder of root's with the same mode, which no program of
@@ -1212,8 +1239,9 @@ the guest's sign-in meanwhile (SES-103), telling *sessiond*
   them and below them at once, so that no program slips out by forking,
   and waits up to 5 seconds until no process of the number is left;
 . it renames _/users/guest_ to _/users/.wiping/guest-_*time*-*number*,
-  a folder of root's, mode 0700, on the same volume, and starts
-  *authd --erase*, which deletes it, and the number's _/tmp_
+  a folder of root's, mode 0700, on the same volume, and what the apps
+  kept for the number (_/users/.app-data/_*number*) to a folder beside it,
+  and starts *authd --erase*, which deletes both, and the number's _/tmp_
   (_/system/live/authd/tmp/_*number*) and runtime folder, while authd
   goes on answering;
 . it drops the keyring and the notices for the guest, removes the
@@ -1929,9 +1957,16 @@ removed account had, a group of
 its own of that name and number, the shell *nukesh*(1) and the home
 _/users/_*name*, of mode 0700, with _documents_, _downloads_, _desktop_,
 _development_, _music_, _pictures_, _videos_ and _applications_, of mode
-0755, and _app-data_, of mode 0700, all the user's. An administrator's
-account is also in the *admins* group, number 10, which authd makes if
-it is not there.
+0755, all the user's. What their apps keep is not in it (*radix-files*(7)).
+An administrator's account is also in the *admins* group, number 10, which
+authd makes if it is not there.
+
+A system that was installed again over the homes it found does not know
+the numbers of accounts removed before. When it makes an account whose
+number has a folder in _/users/.app-data_, and no home of that number is
+there, authd renames the folder _.before-NUMBER_ first, so that no one is
+given what another person's apps kept. It says so in the log, and leaves
+the folder for an administrator.
 
 When it starts, authd makes the home of each account that has none,
 such as one *ob image --user* made in an image before its first boot,
@@ -1973,8 +2008,12 @@ _/system/state/authd/guest-number_
 	The user number the last guest session had (GUEST).
 
 _/users/.wiping_
-	The guest's last homes, waiting for *authd --erase* to delete
-	them, root's, mode 0700 (GUEST).
+	The guest's last homes, and what the guest's apps kept, waiting for
+	*authd --erase* to delete them, root's, mode 0700 (GUEST).
+
+_/users/.app-data/.before-NUMBER_
+	What apps kept for an account of a system that was here before
+	(ACCOUNTS).
 
 _/system/settings/password-policy_
 	The password policy, when it is on (THE PASSWORD POLICY).

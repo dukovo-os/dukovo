@@ -246,7 +246,7 @@ fn a_launch_with_a_token_brings_its_window_forward_by_it() {
     let [plans, _] = files(&app.test_folder());
     app.open_files([&plans]);
     let mut again = |opened| {
-        let request = Request { opened, token: Some("a1".into()), by: Origin::Person };
+        let request = Request { opened, token: Some("a1".into()), ..Request::default() };
         app.engine_mut().host.open_request(request);
     };
     let opened = Opened { files: vec![FileRef::chosen(plans.path().into())], links: Vec::new() };
@@ -261,7 +261,7 @@ fn a_first_launch_with_a_link_brings_its_window_before_those_that_open_again() {
     app.run(Edit::Read);
     let mut app = app.restarted(Ending::SignOut, collector().restores::<Reader>());
     let opened = Opened { files: Vec::new(), links: vec!["notes://today/".parse().unwrap()] };
-    app.asked = Some(Request { opened, token: Some("a1".into()), by: Origin::Person });
+    app.asked = Some(Request { opened, token: Some("a1".into()), ..Request::default() });
     assert_eq!(titles(&mut app), ["Reader", "Nothing"]);
     assert_eq!(told(), ["Nothing: notes://today/ for the person"]);
     assert_eq!(claim(&mut app, 0), Some(Claim::Nobody));

@@ -14,6 +14,8 @@ use crate::samples::{NOW, Scratch, assistant, mail, notes};
 use crate::state::WhoLeft;
 use crate::told::Told;
 
+mod data;
+
 const ME: u32 = 1000;
 const SCREEN: u64 = 40;
 const TERMINAL: u64 = 100;
@@ -22,6 +24,7 @@ const PTS: u64 = 7;
 
 const ACTIONS: FileId = FileId { mount: 1, file: 10 };
 const NUKESH: FileId = FileId { mount: 1, file: 11 };
+const BUNDLE: FileId = FileId { mount: 1, file: 13 };
 const OTHER: FileId = FileId { mount: 9, file: 12 };
 
 fn process(number: u64, path: &str, file: FileId) -> Process {
@@ -106,6 +109,7 @@ impl World {
             account: ME,
             account_name: "ada".into(),
             actions: ACTIONS,
+            bundle: BUNDLE,
             shell: NUKESH,
             terminal: Shown { id: "org.dukovo.terminal".into(), name: "Terminal".into() },
             managed: Vec::new(),
@@ -478,6 +482,33 @@ fn a_client_is_named_though_a_process_above_it_ended_before_bundled_answered() {
 }
 
 #[test]
+fn an_app_that_asks_for_the_service_is_reached_once_bundled_said_which_it_is() {
+    let mut world = World::starting("app-wants");
+    let run = Run { app: notes().key, name: "Notes".into(), launched: true, clients: vec![] };
+    // The window server says so as the service starts, before bundled said
+    // which apps there are.
+    world.broker.hears(Heard::AppWants { process: 700 }, world.now);
+    assert_eq!(world.broker.does(), []);
+    world.is_told_of(vec![notes(), mail()]);
+    let asks = |world: &mut World, process, run| {
+        let mut world_does = world.broker.does();
+        world_does.extend(std::mem::take(&mut world.does));
+        world.broker.hears(Heard::AppWants { process }, world.now);
+        world_does.extend(world.broker.does());
+        let asked = |does: &Does| matches!(does, Does::RunOf { process: of } if *of == process);
+        assert!(world_does.iter().any(asked), "{world_does:?}");
+        world.broker.hears(Heard::Run { process, run }, world.now);
+        world.broker.does()
+    };
+    // Bundled of these tests says at once that a process is no app.
+    assert_eq!(asks(&mut world, 701, None), []);
+    assert_eq!(asks(&mut world, 702, Some(run)), [Does::Reach { app: notes().key }]);
+    // What was found out of a process holds as long as it runs.
+    world.broker.hears(Heard::AppWants { process: 701 }, world.now);
+    assert_eq!(world.broker.does(), []);
+}
+
+#[test]
 fn a_no_for_good_to_what_a_mark_is_on_is_kept_at_once() {
     let mut world = World::new("kept-at-once");
     let conn = world.client(agent(310));
@@ -491,7 +522,7 @@ fn a_no_for_good_to_what_a_mark_is_on_is_kept_at_once() {
         at: NOW.wall - 60,
     };
     let link = world.app_runs(&notes(), vec![mark]);
-    let held = Held::Marked { wants: consent::Wants::Send, marks: vec![1] };
+    let held = Held::Marked { wants: consent::Wants::Send, address: None, marks: vec![1] };
     let message = FromApp::Ask(Ask { ask: 1, follows: None, held });
     world.hears(Heard::App { link, message });
     let kept = world.folder.path.join("marks.json");

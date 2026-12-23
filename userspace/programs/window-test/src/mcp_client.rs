@@ -10,7 +10,8 @@
 //! opens: the person is asked about at most three new clients and apps an
 //! hour, so one process does all that needs a grant.
 //!
-//! It says one line in the system's log before what the host waits for and
+//! It says one line in the system's log before what the host waits for, a
+//! call that the person is asked about among it (`mcp: asks ACTION`), and
 //! after each step, and `FAILED` with why when something else came. The
 //! host goes on by making files in the person's home, which the script
 //! waits for ([`Signals`]).
@@ -51,6 +52,28 @@ const LIMIT: Duration = Duration::from_secs(150);
 
 /// The resource the app's list of notes is read at.
 const NOTES: &str = "dukovo://notes/note.list";
+
+// The notes the app has, by their numbers. The app can send data out, so the
+// ID of a note that a client changed carries data, and a call that names it
+// asks the person, whatever they relaxed (section 43.5 of the design). So
+// each call that is to need no card names a note that none changed before.
+
+/// Pinned and archived, each time with a card.
+const GROCERIES: u32 = 1;
+/// Declined, pinned at the yes that relaxes it, and shown.
+const TRIP: u32 = 2;
+/// Pinned with no card.
+const GARDEN: u32 = 3;
+/// Archived with no card.
+const BOOKS: u32 = 4;
+/// Pinned with no card, as the resource is watched.
+const BIRTHDAYS: u32 = 5;
+/// Never changed: what a prompt is about.
+const RECIPES: u32 = 6;
+/// Not changed before the app is killed, which leaves every note in doubt.
+const REPAIRS: u32 = 7;
+/// The number of the note that the client makes.
+const MADE: u32 = 8;
 
 /// Which revision a connection speaks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -302,14 +325,21 @@ fn asks_for_notes(peer: &mut Peer) -> Outcome {
     ensure(text(&result).starts_with("You may use Notes"), || format!("no access: {result}"))
 }
 
-/// A call of the app's command `tool` that the person allows.
+/// A call of the app's command `tool`, which the person answers, or which
+/// needs no answer.
 fn command(peer: &mut Peer, tool: &str, arguments: Value) -> Outcome<Value> {
     let number = peer.calls(tool, arguments)?;
     peer.told(number)
 }
 
-fn pin(note: &str, pinned: bool) -> Value {
+fn pin(note: u32, pinned: bool) -> Value {
     json!({"note": note, "pinned": pinned})
+}
+
+/// A call that the person is asked about, which the host hears of first.
+fn asked(peer: &mut Peer, action: &str, tool: &str, arguments: Value) -> Outcome<Value> {
+    write(&format!("asks {action}"));
+    command(peer, tool, arguments)
 }
 
 /// The `call` of the action `action` of the app, as a client makes one that
@@ -326,8 +356,16 @@ fn note_to_send(text: &str) -> Value {
 
 /// A `note.send` that is to be done.
 fn sends(peer: &mut Peer, text: &str) -> Outcome {
-    let result = command(peer, "notes_note_send", note_to_send(text))?;
-    ensure(done(&result)?["done"] == true, || format!("not sent: {result}"))
+    done_sending(&command(peer, "notes_note_send", note_to_send(text))?)
+}
+
+/// A `note.send` that the person is asked about, and is to be done.
+fn asked_to_send(peer: &mut Peer, text: &str) -> Outcome {
+    done_sending(&asked(peer, "note.send", "notes_note_send", note_to_send(text))?)
+}
+
+fn done_sending(result: &Value) -> Outcome {
+    ensure(done(result)?["done"] == true, || format!("not sent: {result}"))
 }
 
 /// The first script, the client that does the most.
@@ -344,72 +382,149 @@ fn first(signals: &Signals) -> Outcome {
     write("has the tools of notes");
 
     let result = command(&mut legacy, "notes_note_list", json!({}))?;
-    let notes = &done(&result)?["notes"];
+    let notes = &done(&result)?["value"];
     ensure(notes[0]["title"] == "Groceries", || format!("notes: {result}"))?;
     write("listed the notes");
 
-    undone_by(&command(&mut legacy, "notes_note_set_pinned", pin("1", true))?)?;
-    write("pinned, with an undo");
-    let result = command(&mut legacy, "notes_note_set_pinned", pin("2", true))?;
-    refused(&result, "The person declined.")?;
-    write("was declined");
-    undone_by(&command(&mut legacy, "notes_note_set_pinned", pin("2", true))?)?;
-    write("pinned again");
-    undone_by(&command(&mut legacy, "notes_note_set_pinned", pin("1", false))?)?;
-    write("pinned with no card");
-
+    changes_and_relaxes(&mut legacy)?;
     // A connection of the other revision, which is the same client.
     let mut modern = Peer::start(Era::Stateless)?;
-    let archive = json!({"note": "1", "archived": true});
-    undone_by(&by_id(&mut modern, "note.archive", archive.clone())?)?;
-    write("archived by ID, with an undo");
-    refused(&by_id(&mut modern, "note.archive", archive.clone())?, "The person declined.")?;
-    write("was declined by ID");
-    undone_by(&by_id(&mut modern, "note.archive", archive.clone())?)?;
-    write("archived again");
-    undone_by(&by_id(&mut modern, "note.archive", archive)?)?;
-    write("archived with no card");
-
-    sends(&mut legacy, "first")?;
-    write("sent the first note");
-    sends(&mut legacy, "second")?;
-    write("sent the second with no card");
-    let result = command(&mut legacy, "notes_note_read", json!({"note": "1"}))?;
-    ensure(done(&result)?["text"] == "Milk and bread", || format!("read: {result}"))?;
-    write("read a sensitive note");
-    sends(&mut legacy, "third")?;
-    write("sent the third after reading");
-
+    archives_by_id(&mut modern)?;
+    sends_and_reads(&mut legacy)?;
     exports_and_cancels(&mut legacy)?;
     reads_and_watches(&mut legacy, &mut modern)?;
     drop(modern);
     completes(&mut legacy)?;
     write("completed a prompt");
+    let result = asked(&mut legacy, "note.new", "notes_note_new", json!({"title": "Bread"}))?;
+    ensure(done(&result)?["value"] == MADE, || format!("the new note: {result}"))?;
+    write("made a note");
 
     signals.wait("go-queue")?;
     write("asks to send behind another card");
     sends(&mut legacy, "fourth")?;
     write("sent after the other card ended");
     signals.wait("go-lock")?;
+    write("asks to send before the lock");
     sends(&mut legacy, "fifth")?;
     write("sent after the lock");
 
+    app_that_stopped(&mut legacy, signals)?;
+    chains(&mut legacy, signals)?;
+    shows_with_no_window(&mut legacy, signals)?;
+    write("done with the first client");
+    Ok(())
+}
+
+/// Commands that change a note: allowed, declined, and relaxed. The last
+/// needs no card, as no client changed its note.
+fn changes_and_relaxes(peer: &mut Peer) -> Outcome {
+    let tool = "notes_note_set_pinned";
+    undone_by(&asked(peer, "note.set-pinned", tool, pin(GROCERIES, true))?)?;
+    write("pinned, with an undo");
+    let result = asked(peer, "note.set-pinned", tool, pin(TRIP, true))?;
+    refused(&result, "The person declined.")?;
+    write("was declined");
+    undone_by(&asked(peer, "note.set-pinned", tool, pin(TRIP, true))?)?;
+    write("pinned again");
+    undone_by(&command(peer, tool, pin(GARDEN, true))?)?;
+    write("pinned with no card");
+    Ok(())
+}
+
+/// The same by the action's ID, in the revision without a handshake.
+fn archives_by_id(peer: &mut Peer) -> Outcome {
+    let archive = |note: u32, archived: bool| json!({"note": note, "archived": archived});
+    // Each would change the note: a command that changes nothing leaves no
+    // undo.
+    let asks = |peer: &mut Peer, archived: bool| {
+        write("asks note.archive");
+        by_id(peer, "note.archive", archive(GROCERIES, archived))
+    };
+    undone_by(&asks(peer, true)?)?;
+    write("archived by ID, with an undo");
+    refused(&asks(peer, false)?, "The person declined.")?;
+    write("was declined by ID");
+    undone_by(&asks(peer, false)?)?;
+    write("took the note back");
+    undone_by(&by_id(peer, "note.archive", archive(BOOKS, true))?)?;
+    write("archived with no card");
+    Ok(())
+}
+
+/// The command that sends, relaxed, is asked about again after a sensitive
+/// query.
+fn sends_and_reads(peer: &mut Peer) -> Outcome {
+    asked_to_send(peer, "first")?;
+    write("sent the first note");
+    sends(peer, "second")?;
+    write("sent the second with no card");
+    let result = asked(peer, "note.read", "notes_note_read", json!({"note": GROCERIES}))?;
+    ensure(done(&result)?["text"] == "Milk and bread", || format!("read: {result}"))?;
+    write("read a sensitive note");
+    asked_to_send(peer, "third")?;
+    write("sent the third after reading");
+    Ok(())
+}
+
+/// The app is killed during a call, and started again for the next one. What
+/// the call may have changed is in doubt, and a no for good is given.
+fn app_that_stopped(peer: &mut Peer, signals: &Signals) -> Outcome {
     signals.wait("go-export")?;
-    let result = command(&mut legacy, "notes_note_export", json!({}))?;
+    let result = asked(peer, "note.export", "notes_note_export", json!({}))?;
     refused(&result, "The app stopped.")?;
     write("heard that the app stopped");
-    let result = command(&mut legacy, "notes_note_list", json!({}))?;
+    let result = command(peer, "notes_note_list", json!({}))?;
     done(&result)?;
     write("started the app again");
 
+    let tool = "notes_note_set_pinned";
+    undone_by(&asked(peer, "note.set-pinned", tool, pin(REPAIRS, true))?)?;
+    write("pinned what the export left in doubt");
+    write("asks notes_note_summarize");
+    gets_the_prompt(peer)?;
+    write("got the prompt after the export");
+
     signals.wait("go-never")?;
-    let result = command(&mut legacy, "notes_note_send", note_to_send("sixth"))?;
+    let result = asked(peer, "note.send", "notes_note_send", note_to_send("sixth"))?;
     refused(&result, "The person does not allow this.")?;
     write("was told no for good");
-    let result = command(&mut legacy, "notes_note_show", json!({"note": "1"}))?;
+    Ok(())
+}
+
+/// The app with no window: a query has it run, and what only a window has
+/// opens the first, behind the one the person works in.
+fn shows_with_no_window(peer: &mut Peer, signals: &Signals) -> Outcome {
+    signals.wait("go-list")?;
+    done(&command(peer, "notes_note_list", json!({}))?)?;
+    write("started the app with no window");
+    done(&asked(peer, "list.show", "notes_list_show", json!({"note": GARDEN}))?)?;
+    write("showed a note in the first window");
+    Ok(())
+}
+
+/// The window the person opened: what only shows a note, a chain that is
+/// held for a card of its own, and one that is refused.
+fn chains(peer: &mut Peer, signals: &Signals) -> Outcome {
+    signals.wait("go-show")?;
+    let result = asked(peer, "list.show", "notes_list_show", json!({"note": TRIP}))?;
     done(&result)?;
     write("showed a note");
-    write("done with the first client");
+
+    let publish = "notes_list_publish_shown";
+    let result = asked(peer, "list.publish-shown", publish, json!({}))?;
+    done(&result)?;
+    write("published with a second card");
+    write("asks list.publish-shown again");
+    let result = command(peer, publish, json!({}))?;
+    done(&result)?;
+    write("published with the held card alone");
+
+    let result = asked(peer, "note.backup", "notes_note_backup", json!({}))?;
+    ensure(result["isError"] == true && text(&result).contains("did not declare"), || {
+        format!("the backup was not refused: {result}")
+    })?;
+    write("was refused the backup");
     Ok(())
 }
 
@@ -421,6 +536,7 @@ fn exports_and_cancels(peer: &mut Peer) -> Outcome {
         "arguments": {},
         "_meta": {"progressToken": "export"},
     });
+    write("asks note.export");
     let number = peer.send("tools/call", params)?;
     peer.notification("notifications/progress", |params| {
         params["progressToken"] == "export" && params["message"] == "halfway"
@@ -442,7 +558,7 @@ fn reads_and_watches(legacy: &mut Peer, modern: &mut Peer) -> Outcome {
         ensure(text.contains("Groceries"), || format!("the resource: {result}"))?;
     }
     write("read the resource");
-    undone_by(&command(legacy, "notes_note_set_pinned", pin("2", false))?)?;
+    undone_by(&command(legacy, "notes_note_set_pinned", pin(BIRTHDAYS, true))?)?;
     for peer in [&mut *legacy, modern] {
         peer.notification("notifications/resources/updated", |params| params["uri"] == NOTES)?;
     }
@@ -459,11 +575,21 @@ fn completes(peer: &mut Peer) -> Outcome {
     });
     let result = peer.result("completion/complete", params)?;
     let values = &result["completion"]["values"];
-    ensure(*values == json!(["1", "2"]), || format!("completion: {result}"))?;
-    let params = json!({"name": "notes_note_summarize", "arguments": {"note": "1"}});
+    let every: Vec<String> = (GROCERIES..=REPAIRS).map(|note| note.to_string()).collect();
+    ensure(*values == json!(every), || format!("completion: {result}"))?;
+    gets_the_prompt(peer)
+}
+
+/// The prompt about the note that no client changed, whose title is quoted
+/// as data.
+fn gets_the_prompt(peer: &mut Peer) -> Outcome {
+    let params =
+        json!({"name": "notes_note_summarize", "arguments": {"note": RECIPES.to_string()}});
     let result = peer.result("prompts/get", params)?;
     let said = result["messages"][0]["content"]["text"].as_str().unwrap_or_default();
-    ensure(said == "Summarize the note Groceries.", || format!("the prompt: {result}"))
+    ensure(said.starts_with("Summarize the note ") && said.contains("Recipes"), || {
+        format!("the prompt: {result}")
+    })
 }
 
 /// A client that ends while its card shows.
@@ -483,6 +609,7 @@ fn again(signals: &Signals) -> Outcome {
     asks_for_notes(&mut peer)?;
     let result = command(&mut peer, "notes_note_list", json!({}))?;
     done(&result)?;
+    write("answered with the window minimized");
     let result = command(&mut peer, "notes_note_send", note_to_send("seventh"))?;
     refused(&result, "The person does not allow this.")?;
     write("is still told no after the restart");
@@ -493,8 +620,12 @@ fn again(signals: &Signals) -> Outcome {
     write("asks again after remove");
     asks_for_notes(&mut peer)?;
     write("has the app again");
-    sends(&mut peer, "eighth")?;
+    asked_to_send(&mut peer, "eighth")?;
     write("sent once the no was taken back");
+    signals.wait("go-private")?;
+    let result = command(&mut peer, "notes_list_sort", json!({}))?;
+    done(&result)?;
+    write("sorted with no window named");
     Ok(())
 }
 

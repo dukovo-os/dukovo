@@ -384,6 +384,12 @@ fn of_the_tests() -> Vec<Breaks> {
             &strict("flags = [\"confirm\"]\nuses = [\"location\"]"),
             ("note.tidy", ran),
         ),
+        tested(
+            "warning[acts-on-missing]",
+            "note.send sends data out or cannot be undone, and the app's `acts_on` named nothing",
+            &send,
+            ("note.send", "ran = [\"note.send\"]\nuses = [\"share\"]\nbare = [\"note.send\"]\n"),
+        ),
     ]
 }
 

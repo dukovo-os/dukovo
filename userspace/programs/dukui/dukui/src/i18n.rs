@@ -21,6 +21,7 @@
 
 mod check;
 mod locale;
+pub(crate) mod pieces;
 pub(crate) mod pseudo;
 
 use std::borrow::Cow;

@@ -297,7 +297,7 @@ pub fn stage(staging: &Path, system: &Path, access: &Access) -> Result<Owned> {
     let home = staging.join("@users").join(ACCOUNT);
     make_dir(&home, 0o700)?;
     for folder in accounts::HOME_FOLDERS {
-        make_dir(&home.join(folder), if folder == "app-data" { 0o700 } else { 0o755 })?;
+        make_dir(&home.join(folder), 0o755)?;
     }
     make_dir(&home.join(".ssh"), 0o700)?;
     write(&home.join(".ssh/authorized_keys"), &format!("{}\n", key.line), 0o600)?;

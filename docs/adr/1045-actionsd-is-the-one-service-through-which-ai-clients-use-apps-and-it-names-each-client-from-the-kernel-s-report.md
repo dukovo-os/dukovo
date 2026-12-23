@@ -23,7 +23,8 @@ repeated them would let any program pose as one the person trusts.
 
 - **One service for each screen session**, actionsd, speaks MCP to
   clients and *dukui-actions-protocol* to apps, and holds every rule.
-  windowd starts it when a client first connects (ADR 1048).
+  windowd starts it when a client first connects, or an app that holds a
+  client's work asks for it (ADR 1048).
 - **One program connects.** Clients run *actions*, which passes bytes
   between its standard streams and the socket. actionsd takes a
   connection only from that file of the sealed image. The first line says

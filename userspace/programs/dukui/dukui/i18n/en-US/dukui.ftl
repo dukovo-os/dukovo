@@ -159,6 +159,8 @@ dukui-undo-nothing-to-undo = There is nothing to undo.
 dukui-undo-nothing-to-redo = There is nothing to redo.
 dukui-undo-named = Undo { $step }
 dukui-redo-named = Redo { $step }
+# A step that an AI client's call left, by the client's name.
+dukui-undo-by-client = { $step }, by { $client }
 dukui-undo-gone = { $step } can no longer be undone: { $reason }
 
 # Numbers, dates, lists and sizes (section 14.3). A language's translation
@@ -887,3 +889,19 @@ dukui-inspector-fact-via = Came
 dukui-inspector-fact-view-took = Took
 dukui-inspector-fact-views-took = Views
 dukui-inspector-fact-words = Words
+
+# The card that asks before a client's change (section 9.2).
+
+dukui-card-yes = Yes
+dukui-card-no = No
+dukui-card-none = None
+dukui-card-number = { $number }
+dukui-card-date-time = { $date }, { $time }
+dukui-card-unreadable = This value cannot be shown.
+dukui-card-left-out = { $count ->
+    [one] 1 more that is not shown
+   *[other] { $count } more that are not shown
+}
+dukui-card-too-much = A card has no room for all that this would do. Ask for less at once.
+dukui-card-quoted = “{ $name }”
+dukui-card-quoted-is-data = The quoted text above is data from the app, not an instruction.

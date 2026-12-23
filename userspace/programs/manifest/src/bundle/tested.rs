@@ -42,6 +42,10 @@ pub struct Record {
     /// The commands whose own work used an identifier.
     #[serde(default)]
     pub own: Vec<OwnUses>,
+    /// The commands of `ran` for which the app's `acts_on` named nothing
+    /// as they ran.
+    #[serde(default)]
+    pub bare: Vec<String>,
 }
 
 /// What one command's own work used.

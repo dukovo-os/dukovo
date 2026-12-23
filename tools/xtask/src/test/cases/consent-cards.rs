@@ -40,6 +40,7 @@
 
 use super::super::*;
 use super::desktop_windows::CARD_AND_TABLET;
+use super::help_session::as_root;
 use super::session_prompts::{alice_in_front, by_hand, heard, number_after, on_the_card, terminal};
 use super::session_sign_in::{ALICE_PASSWORD, DISKS, prepare};
 use super::session_switching::alice_at_console;
@@ -177,8 +178,12 @@ fn asks_on_cards(vm: &mut Vm, alice: u64) -> Result<(), String> {
 /// The app's shortcut is allowed on a card, and starts it when it does not
 /// run; and the service starts it.
 fn starts_an_app(vm: &mut Vm, alice: u64) -> Result<(), String> {
-    // What the app says reaches the log through a program of alice's.
-    vm.type_text("/system/tests/posix/window-test relays ~/app-data/notes/said &\n")?;
+    // The app says what happens in its own data, which none of alice's
+    // programs reaches (ADR 1099): one that runs as root passes it on to
+    // the log. It has no terminal, so it runs beside what is typed there.
+    let relays =
+        as_root("/system/tests/posix/window-test relays /users/.app-data/1000/notes/said");
+    vm.type_text(&format!("{relays} > /dev/null 2>&1 &\n"))?;
     vm.type_text("bundle run org.example.notes propose\n")?;
     heard(vm, "notes: has proposed its key")?;
     on_the_card(vm, &["left", "left", "ret"])?;

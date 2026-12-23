@@ -85,6 +85,8 @@ struct Method {
     /// The `uses` written as `dukui::command::uses` constants.
     constants: Vec<syn::Path>,
     flags: Vec<&'static str>,
+    /// Whether a prompt returns a `Result`.
+    fallible: bool,
 }
 
 fn expand(
@@ -160,7 +162,8 @@ fn expand(
     } else {
         TokenStream::new()
     };
-    let schemas = schema_impl(kind, &owner, &methods, is_document);
+    let by_name = (!is_document).then(|| by_name(kind, &prefix, &methods));
+    let schemas = schema_impl(kind, &owner, &methods, is_document, by_name.as_ref());
     // A `uses` constant is named, so the compiler checks it exists.
     let constants: Vec<&syn::Path> = methods.iter().flat_map(|method| &method.constants).collect();
     let constants = (!constants.is_empty()).then(|| {
@@ -287,10 +290,11 @@ fn read_method(kind: Kind, function: &mut ImplItemFn, document: bool) -> syn::Re
             arguments.push(read_argument(kind, &name, typed)?);
         }
     }
+    let mut fallible = false;
     let answer = match kind {
         Kind::Query => Some(read_answer(&name, &function.sig.output)?),
         Kind::Prompt => {
-            check_prompt_return(&name, &function.sig.output)?;
+            fallible = check_prompt_return(&name, &function.sig.output)?;
             None
         }
     };
@@ -330,6 +334,7 @@ fn read_method(kind: Kind, function: &mut ImplItemFn, document: bool) -> syn::Re
         uses: options.uses,
         constants: options.constants,
         flags,
+        fallible,
     })
 }
 
@@ -506,7 +511,8 @@ fn read_answer(method: &syn::Ident, output: &ReturnType) -> syn::Result<Answer> 
     Ok(Answer { handle, folder, later })
 }
 
-fn check_prompt_return(method: &syn::Ident, output: &ReturnType) -> syn::Result<()> {
+/// Whether the prompt returns a `Result`.
+fn check_prompt_return(method: &syn::Ident, output: &ReturnType) -> syn::Result<bool> {
     let refused = || {
         syn::Error::new(
             method.span(),
@@ -514,8 +520,9 @@ fn check_prompt_return(method: &syn::Ident, output: &ReturnType) -> syn::Result<
         )
     };
     let ReturnType::Type(_, ty) = output else { return Err(refused()) };
-    let prompt = split_result(method, "prompt", ty)?.unwrap_or(ty);
-    if is_named(prompt, "Prompt") { Ok(()) } else { Err(refused()) }
+    let split = split_result(method, "prompt", ty)?;
+    let prompt = split.unwrap_or(ty);
+    if is_named(prompt, "Prompt") { Ok(split.is_some()) } else { Err(refused()) }
 }
 
 /// The type or pattern of a method's arguments as the handle takes them:
@@ -571,7 +578,75 @@ fn handle(owner: &Type, prefix: &TokenStream, method: &Method, document: bool) -
     }
 }
 
-fn schema_impl(kind: Kind, owner: &Type, methods: &[Method], document: bool) -> TokenStream {
+/// How a model's or a component's queries and prompts are asked by name,
+/// with a client's arguments. A document's are asked so once documents
+/// have instances.
+fn by_name(kind: Kind, prefix: &TokenStream, methods: &[Method]) -> TokenStream {
+    let private = quote!(::dukui::__private);
+    let arms = methods.iter().map(|method| {
+        let name = &method.folder_name;
+        let names: Vec<String> =
+            method.arguments.iter().map(|argument| kebab(&argument.name.to_string())).collect();
+        let locals: Vec<_> =
+            (0..names.len()).map(|index| format_ident!("argument_{index}")).collect();
+        let reads =
+            method.arguments.iter().zip(&names).zip(&locals).map(|((argument, name), local)| {
+                let ty = &argument.ty;
+                quote!(let #local: #ty = #private::read_argument(arguments, #name)?;)
+            });
+        let function = &method.name;
+        let call = quote!(owner.#function(#(#locals),*));
+        let made = match &method.answer {
+            Some(answer) => {
+                let later = if answer.later { call } else { quote!(::dukui::Later::ready(#call)) };
+                if generic_arguments(&answer.handle, "Result").is_some() {
+                    quote!(::core::result::Result::Ok(#private::answer_result(#later)))
+                } else {
+                    quote!(::core::result::Result::Ok(#private::answer(#later)))
+                }
+            }
+            None if method.fallible => {
+                quote!(#call.map_err(|why| why.in_english()))
+            }
+            None => quote!(::core::result::Result::Ok(#call)),
+        };
+        quote! {
+            #name => (|| {
+                #private::only_arguments(arguments, &[#(#names),*])?;
+                #(#reads)*
+                #made
+            })(),
+        }
+    });
+    let (prefix_of, ask, made) = match kind {
+        Kind::Query => (quote!(query_prefix), quote!(query_ask), quote!(#private::Answer)),
+        Kind::Prompt => (quote!(prompt_prefix), quote!(prompt_build), quote!(::dukui::Prompt)),
+    };
+    quote! {
+        fn #prefix_of() -> &'static str {
+            #prefix
+        }
+
+        fn #ask(
+            owner: &Self,
+            name: &str,
+            arguments: &#private::Map<::std::string::String, #private::Json>,
+        ) -> ::core::option::Option<::core::result::Result<#made, ::std::string::String>> {
+            ::core::option::Option::Some(match name {
+                #(#arms)*
+                _ => return ::core::option::Option::None,
+            })
+        }
+    }
+}
+
+fn schema_impl(
+    kind: Kind,
+    owner: &Type,
+    methods: &[Method],
+    document: bool,
+    by_name: Option<&TokenStream>,
+) -> TokenStream {
     let folder = quote!(::dukui::__private::folder);
     let schemas = methods.iter().map(|method| {
         let name = &method.folder_name;
@@ -636,6 +711,8 @@ fn schema_impl(kind: Kind, owner: &Type, methods: &[Method], document: bool) -> 
             fn #function(types: &mut #folder::Types) -> ::std::vec::Vec<#folder::#schema> {
                 ::std::vec![#(#schemas),*]
             }
+
+            #by_name
         }
     }
 }
@@ -819,6 +896,36 @@ mod tests {
         assert!(out.contains("impl::dukui::__private::PromptsforLibrary"), "{out}");
         assert!(out.contains("name:\"summarize-note\".to_owned()"), "{out}");
         assert!(!out.contains("pubconst"), "{out}");
+    }
+
+    #[test]
+    fn an_owner_is_asked_by_name_and_a_document_type_is_not() {
+        let block = quote! {
+            impl Library {
+                /// One note's text.
+                fn note_text(&self, note: NoteId) -> Result<String, Text> { todo!() }
+            }
+        };
+        let out = squash(&queries(quote!(), block.clone()).unwrap());
+        for expected in [
+            "fnquery_ask(",
+            "\"note-text\"=>",
+            "only_arguments(arguments,&[\"note\"])?",
+            "letargument_0:NoteId=::dukui::__private::read_argument(arguments,\"note\")?;",
+            "answer_result(::dukui::Later::ready(owner.note_text(argument_0)))",
+        ] {
+            assert!(out.contains(expected), "{expected} missing from {out}");
+        }
+        let prompt = quote! {
+            impl Library {
+                /// Asks for a summary.
+                fn summary(&self) -> Result<Prompt, Text> { todo!() }
+            }
+        };
+        let out = squash(&prompts(prompt).unwrap());
+        assert!(out.contains("fnprompt_build(") && out.contains("why.in_english()"), "{out}");
+        let out = squash(&queries(quote!(document), block).unwrap());
+        assert!(!out.contains("query_ask"), "{out}");
     }
 
     fn query_error(method: &proc_macro2::TokenStream) -> String {

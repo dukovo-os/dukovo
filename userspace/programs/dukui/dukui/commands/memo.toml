@@ -1,0 +1,88 @@
+format = 1
+prefix = "memo"
+owner = "model"
+
+[commands.rename]
+description = "Gives a memo another title."
+args = [{ name = "memo", type = "memo-id" }, { name = "title", type = "string" }]
+
+[commands.remove]
+description = "Removes a memo."
+args = [{ name = "memo", type = "memo-id" }]
+
+[commands.remove-next]
+description = "Removes one memo and names no other."
+args = [{ name = "after", type = "memo-id" }]
+
+[commands.new]
+description = "Makes a memo, and returns its number."
+args = [{ name = "title", type = "string" }]
+returns = "u32"
+
+[commands.break]
+description = "Fails after it changed a title."
+
+[commands.size]
+description = "Sets the size of the words."
+args = [{ name = "points", type = "u32" }]
+value = "points"
+range = "0..=100"
+
+[commands.help]
+description = "Opens the memos' help on the web."
+uses = ["link.open"]
+
+[commands.locked]
+flags = ["not-scriptable"]
+description = "Is for the person alone."
+
+[commands.policy]
+description = "Is set by someone else."
+
+[commands.mail]
+description = "Forwards a command that the post refuses."
+
+[commands.share]
+description = "Has the post send a memo."
+args = [{ name = "memo", type = "memo-id" }]
+
+[commands.file]
+description = "Files a memo, and has the post empty its tray, for which the person is asked."
+args = [{ name = "memo", type = "memo-id" }]
+
+[commands.import]
+flags = ["long"]
+description = "Imports a memo in a task that waits at the gate."
+
+[commands.fetch]
+description = "Replies once a task has passed the gate."
+returns = "u32"
+
+[internal.load]
+
+[internal.imported]
+
+[internal.fetched]
+
+[internal.stop]
+
+[queries.titles]
+description = "The titles, from a memo on."
+args = [{ name = "from", type = "option", of = "u32", choices = "starts" }]
+returns = { type = "list", of = "string" }
+
+[queries.starts]
+description = "The numbers a list of titles can start at."
+returns = { type = "list", of = "u32" }
+
+[queries.titles-failed]
+description = "Never has an answer."
+returns = { type = "list", of = "string" }
+
+[queries.titles-later]
+description = "The titles, once a task has passed the gate."
+args = [{ name = "from", type = "option", of = "u32" }]
+returns = { type = "list", of = "string" }
+
+[types.memo-id]
+type = "u32"

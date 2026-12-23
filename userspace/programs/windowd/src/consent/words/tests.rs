@@ -394,7 +394,8 @@ fn an_app_s_own_work_names_what_the_client_changed() {
         ago,
     };
     let marked = |wants, items, always| {
-        let asks = Asks::Marked(Marked { app: app("Mail"), wants, items, always });
+        let address = (wants == Wants::Open).then(|| "https://example.org/a?q=1".to_owned());
+        let asks = Asks::Marked(Marked { app: app("Mail"), wants, address, items, always });
         written(Client::App { app: app("Mail") }, asks)
     };
     assert_eq!(
@@ -406,25 +407,94 @@ fn an_app_s_own_work_names_what_the_client_changed() {
         ]
     );
     assert_eq!(
-        marked(Wants::Open, vec![item("One", 5), item("Two", 60)], false),
+        marked(Wants::Print, vec![item("One", 5), item("Two", 60)], false),
         [
-            "Mail wants to open 2 things in the browser that AI clients changed:",
+            "Mail wants to print 2 things that AI clients changed:",
             "One, which Terminal's client changed through Set Recipients a moment ago.",
             "Two, which Terminal's client changed through Set Recipients 1 minute ago.",
             "Allow | [Cancel] | Don't allow, and stop asking",
         ]
     );
+    assert_eq!(
+        marked(Wants::Open, vec![item("One", 5)], false),
+        [
+            "Mail wants to open this address in the browser:",
+            "https://<example.org>/a?q=1",
+            "The site is example.org. The whole address is shown.",
+            "It may lead there because of One, which Terminal's client changed through Set \
+             Recipients a moment ago.",
+            "Allow | [Cancel] | Don't allow, and stop asking",
+        ]
+    );
+    assert_eq!(
+        marked(Wants::Open, vec![item("One", 5), item("Two", 60)], false)[3..5],
+        [
+            "It may lead there because of 2 things that AI clients changed:",
+            "One, which Terminal's client changed through Set Recipients a moment ago.",
+        ]
+    );
 }
 
 #[test]
-fn an_app_s_data_and_remote_clients_are_asked_about_by_who_wants_them() {
-    let data = |change| written(program(), Asks::Data { app: app("Mail"), change });
-    assert_eq!(data(false)[1], "It wants to read Mail's data.");
-    assert_eq!(data(true)[1], "It wants to read and change Mail's data.");
-    assert_eq!(data(true)[5], "Allow | [Cancel]");
+fn remote_clients_are_asked_about_by_who_wants_them() {
     let remotes = written(program(), Asks::Remotes);
     let says = "It wants to let AI clients outside this desktop ask to use your apps.";
     assert_eq!((&remotes[1][..], &remotes[5][..]), (says, "Allow | [Don't allow]"));
+}
+
+fn data(reach: Reach, args: &str) -> Asks {
+    let (program, folder) = ("cp".into(), "/users/ada/work".into());
+    Asks::Data(Data { app: app("Mail"), reach, program, args: args.into(), folder })
+}
+
+#[test]
+fn an_app_s_data_is_asked_for_with_the_whole_command() {
+    let args = "-r /users/ada/app-data/mail '/users/ada/a copy'";
+    let whole = "<cp> -r /users/ada/app-data/mail '/users/ada/a copy'";
+    let folder = "In the folder: /users/ada/work";
+    let each = "You are asked each time a program wants this.";
+    assert_eq!(
+        written(program(), data(Reach::Read, args)),
+        [
+            "A program you ran in Terminal: /system/programs/node",
+            "It wants to read Mail's data with this command:",
+            whole,
+            folder,
+            "The command can read all the app keeps, and give it to other programs.",
+            each,
+            PROGRAM[0],
+            PROGRAM[1],
+            "Allow | [Cancel]",
+        ]
+    );
+    let change = written(program(), data(Reach::Change, args));
+    assert_eq!(change[1], "It wants to read and change Mail's data with this command:");
+    assert_eq!(change[4], "The command can read, change and delete all the app keeps.");
+    let snapshot = written(program(), data(Reach::Snapshot("daily-2".into()), ""));
+    let says = "It wants to read Mail's data, as the snapshot daily-2 has it, with this command:";
+    assert_eq!((&snapshot[1][..], &snapshot[2][..]), (says, "<cp>"));
+}
+
+#[test]
+fn an_app_run_with_arguments_says_how_long_the_yes_holds() {
+    let run = |once| written(program(), data(Reach::Arguments { once }, "--export all.zip"));
+    assert_eq!(run(true)[1], "It wants to run Mail with these arguments:");
+    assert_eq!(run(true)[2], "<cp> --export all.zip");
+    let says = "Mail gives out or changes your data as its arguments say, without asking you.";
+    assert_eq!(run(true)[4], says);
+    let until = "Mail then runs with any arguments for this program, until the program ends.";
+    assert_eq!(run(true)[5], until);
+    assert_eq!(run(false)[5], "You are asked each time a program wants this.");
+}
+
+#[test]
+fn a_command_that_reaches_an_app_s_data_is_never_cut() {
+    let args = "x".repeat(20_000);
+    let card = written(program(), data(Reach::Read, &args));
+    assert_eq!(card[2], format!("<cp> {args}"));
+    // What has no picture is written out, whoever wrote the card.
+    let card = written(program(), data(Reach::Read, "a\u{202e}b\u{a0}c"));
+    assert_eq!(card[2], "<cp> a\\u{202e}b\\u{a0}c");
 }
 
 #[test]
@@ -581,8 +651,11 @@ fn every_card() -> Vec<Card> {
         stays: true,
         relaxes: true,
     };
-    let marked =
-        |items| Asks::Marked(Marked { app: app("Mail"), wants: Wants::Send, items, always: true });
+    let marked = |address: Option<&str>, items| {
+        let wants = if address.is_some() { Wants::Open } else { Wants::Send };
+        let address = address.map(str::to_owned);
+        Asks::Marked(Marked { app: app("Mail"), wants, address, items, always: true })
+    };
     let asks = [
         Asks::Use { rule: Rule::Allowed },
         Asks::Use { rule: Rule::Ask },
@@ -595,9 +668,11 @@ fn every_card() -> Vec<Card> {
         change(long("managed")),
         Asks::Read(read),
         Asks::Link { address: "https://MINE.example/MINE".to_owned() },
-        marked(vec![item("One")]),
-        marked(vec![item("One"), item("Two")]),
-        Asks::Data { app: app("Mail"), change: true },
+        marked(None, vec![item("One")]),
+        marked(None, vec![item("One"), item("Two")]),
+        marked(Some("https://MINE.example/MINE"), vec![item("One")]),
+        data(Reach::Change, "MINE"),
+        data(Reach::Arguments { once: true }, "MINE"),
         Asks::Remotes,
     ];
     let every = clients.iter().flat_map(|client| {

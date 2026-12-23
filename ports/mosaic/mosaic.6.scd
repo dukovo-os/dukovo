@@ -154,8 +154,10 @@ fails is also said once, and the game goes on.
 	bundle that has the permission to show windows (*desktop*(1)).
 
 *HOME*
-	The folder the times are kept in: the bundle's own folder,
-	_~/app-data/mosaic_.
+	The folder the times are kept in: the bundle's own folder, which
+	mosaic finds at _~/app-data/mosaic_. The system keeps it at
+	_/users/.app-data/NUMBER/mosaic_, for the person of that number, out
+	of other programs' reach (*radix-files*(7)).
 
 # EXIT STATUS
 

@@ -12,6 +12,8 @@
 
 use std::io::Write;
 
+use sysapi::deadline::Quiet;
+
 /// notifyd's socket.
 const SOCKET: &str = "/system/live/notify/socket";
 
@@ -85,8 +87,8 @@ pub fn after_command(shell: &crate::shell::Shell, command: &str, status: i32, mi
     {
         return;
     }
-    let Ok(mut socket) = std::os::unix::net::UnixStream::connect(SOCKET) else { return };
-    let _ = socket.set_write_timeout(Some(std::time::Duration::from_millis(200)));
+    let Ok(socket) = std::os::unix::net::UnixStream::connect(SOCKET) else { return };
+    let Ok(mut socket) = Quiet::new(socket, std::time::Duration::from_millis(200)) else { return };
     let _ = socket.write_all(request(command, status, millis, terminal().as_deref()).as_bytes());
 }
 

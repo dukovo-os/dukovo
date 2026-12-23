@@ -27,6 +27,7 @@ use std::time::Duration;
 use dukui_platform::Platform;
 
 use super::drag::HeldDrop;
+use super::guard;
 use super::notices::Told;
 use super::{Common, WindowHost};
 use crate::Origin;
@@ -40,7 +41,7 @@ use crate::text::Text;
 use crate::window_tree::NodeRef;
 
 /// The root stack's child the dock fills.
-const SLOT: usize = 1;
+pub(super) const SLOT: usize = 1;
 
 /// What the dock holds.
 #[derive(Default)]
@@ -206,6 +207,9 @@ impl WindowHost {
     /// The person pressed the bar's button: Undo runs the step Ctrl+Z
     /// would, and a note's button sends its command.
     pub(super) fn press_bar<P: Platform>(&mut self, app: &mut Common<P>) {
+        if self.guard.holds_back_bar((app.clock)()) {
+            return guard::say_press_held_back("the bar");
+        }
         let Some(shown) = self.dock.bar.take() else { return };
         self.show_dock(app);
         if shown.undo {
@@ -259,6 +263,9 @@ impl WindowHost {
         to: Address,
         command: Box<dyn AnyCommand>,
     ) {
+        if self.guard.holds_back_command(&*command, (app.clock)()) {
+            return guard::say_held_back(&*command);
+        }
         if command.attributes().confirm {
             let held = Held { to, command: command.clone_command(), drop: None };
             self.ask_confirm(app, held, &*command);
@@ -308,6 +315,14 @@ impl WindowHost {
     /// The person answered the question: yes sends the held command as it
     /// was, no drops it. The next question waiting shows after.
     pub(super) fn answer_confirm<P: Platform>(&mut self, app: &mut Common<P>, yes: bool) {
+        // The question goes on, for the person to answer when they have
+        // seen what it is about.
+        if yes
+            && let Some(asked) = self.dock.confirm.front()
+            && self.guard.holds_back_command(&*asked.held.command, (app.clock)())
+        {
+            return guard::say_held_back(&*asked.held.command);
+        }
         let Some(asked) = self.dock.confirm.pop_front() else { return };
         self.show_dock(app);
         let Held { to, command, drop } = asked.held;

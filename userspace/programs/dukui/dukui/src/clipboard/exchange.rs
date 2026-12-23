@@ -84,6 +84,7 @@ impl Calls {
                 "{command} copied in a chain begun by {origin:?} that a client or a page set \
                  going; nothing is copied"
             ));
+            chain.note_not_copied(command);
         } else if asked || self.recent_input {
             self.copies.push(data);
         } else {

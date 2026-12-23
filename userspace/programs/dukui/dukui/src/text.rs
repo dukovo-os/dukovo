@@ -127,6 +127,11 @@ impl Text {
         }
     }
 
+    /// Whether the text is the person's data.
+    pub(crate) fn is_data(&self) -> bool {
+        matches!(self.0, Words::Data(_))
+    }
+
     /// The text in English, as the log and an MCP client read it
     /// (section 14.2 of the design).
     #[must_use]

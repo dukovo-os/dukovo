@@ -88,13 +88,15 @@ impl TypedLines {
     }
 
     /// Whether the person typed the line of the client of `lineage`, which
-    /// connected now. The word for it is used up.
+    /// connected now. The word for it is used up, or it is for nothing: the
+    /// program that the shell ran is the one that was typed, and one that
+    /// this program ran in its place was not.
     pub fn take(&mut self, lineage: &Lineage, tick: Duration) -> bool {
         self.held.retain(|(_, until)| *until > tick);
         let [client, shell, ..] = &lineage.processes[..] else { return false };
         let word = Word { shell: shell.number, process: client.number };
         let at = self.held.iter().position(|(held, _)| *held == word);
-        at.map(|at| self.held.remove(at)).is_some()
+        at.map(|at| self.held.remove(at)).is_some() && client.programs == 1
     }
 }
 
@@ -164,6 +166,13 @@ mod tests {
         assert!(!lines.take(&client(900, 301), AT), "another shell's process");
         assert!(lines.take(&client(900, 300), AT));
         assert!(!lines.take(&client(900, 300), AT), "it connects again");
+    }
+
+    #[test]
+    fn a_program_that_the_typed_one_became_was_not_typed() {
+        let mut became = client(900, 300);
+        became.processes[0].programs = 2;
+        assert!(!vouched().take(&became, AT));
     }
 
     #[test]

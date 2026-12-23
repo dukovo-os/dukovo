@@ -37,6 +37,16 @@ unsafe extern "C" {
     fn removexattr(path: *const c_char, name: *const c_char) -> c_int;
     fn listxattr(path: *const c_char, list: *mut c_char, size: usize) -> isize;
     fn llistxattr(path: *const c_char, list: *mut c_char, size: usize) -> isize;
+    fn fgetxattr(fd: c_int, name: *const c_char, value: *mut c_void, size: usize) -> isize;
+    fn fsetxattr(
+        fd: c_int,
+        name: *const c_char,
+        value: *const c_void,
+        size: usize,
+        flags: c_int,
+    ) -> c_int;
+    fn fremovexattr(fd: c_int, name: *const c_char) -> c_int;
+    fn flistxattr(fd: c_int, list: *mut c_char, size: usize) -> isize;
 }
 
 /// The largest value of an extended attribute, and the longest list of
@@ -90,12 +100,67 @@ pub fn xattr_names(path: &Path, link: Link) -> io::Result<Vec<OsString>> {
     // `names.len()` bytes into `names`.
     let names =
         filled(|names| unsafe { list(path.as_ptr(), names.as_mut_ptr().cast(), names.len()) })?;
-    // The names follow one another, each ended by a NUL.
-    Ok(names
-        .split(|&byte| byte == 0)
+    Ok(listed(&names))
+}
+
+/// The names in `list`, which follow one another, each ended by a NUL.
+fn listed(list: &[u8]) -> Vec<OsString> {
+    list.split(|&byte| byte == 0)
         .filter(|name| !name.is_empty())
         .map(|name| OsString::from_vec(name.to_vec()))
-        .collect())
+        .collect()
+}
+
+/// Has the file or folder `to` hold the extended attributes that `from`
+/// has, its access lists among them, and no others, but for those that
+/// `kept` does not say yes to by their names: they stay as they are. The
+/// caller holds both open, so no name leads elsewhere meanwhile.
+///
+/// # Errors
+///
+/// EOPNOTSUPP when `from` has an attribute and the filesystem of `to` keeps
+/// none, EPERM or EACCES for one the caller may not set. The attribute's
+/// name is in the error's words.
+pub fn copy_xattrs(
+    from: impl AsFd,
+    to: impl AsFd,
+    kept: impl Fn(&OsStr) -> bool,
+) -> io::Result<()> {
+    let (from, to) = (from.as_fd().as_raw_fd(), to.as_fd().as_raw_fd());
+    let names_of = |fd| {
+        // SAFETY: the descriptor is open, and the call writes at most
+        // `names.len()` bytes into `names`.
+        match filled(|names| unsafe { flistxattr(fd, names.as_mut_ptr().cast(), names.len()) }) {
+            // A filesystem that keeps none.
+            Err(e) if e.raw_os_error() == Some(libc::EOPNOTSUPP) => Ok(Vec::new()),
+            names => Ok::<_, io::Error>(listed(&names?)),
+        }
+    };
+    let (mut wanted, mut has) = (names_of(from)?, names_of(to)?);
+    wanted.retain(|name| kept(name));
+    has.retain(|name| kept(name) && !wanted.contains(name));
+    for name in &has {
+        let name = c_string(name.as_bytes())?;
+        // SAFETY: an open descriptor and a C string, which the call only
+        // reads.
+        checked(unsafe { fremovexattr(to, name.as_ptr()) })?;
+    }
+    for name in &wanted {
+        let copied = c_string(name.as_bytes()).and_then(|name| {
+            // SAFETY: an open descriptor and a C string, and the call
+            // writes at most `value.len()` bytes into `value`.
+            let value = filled(|value| unsafe {
+                fgetxattr(from, name.as_ptr(), value.as_mut_ptr().cast(), value.len())
+            })?;
+            // SAFETY: an open descriptor, a C string, and the value's bytes
+            // with their length, which the call only reads.
+            checked(unsafe { fsetxattr(to, name.as_ptr(), value.as_ptr().cast(), value.len(), 0) })
+        });
+        copied.map_err(|e| {
+            io::Error::new(e.kind(), format!("its attribute {}: {e}", name.to_string_lossy()))
+        })?;
+    }
+    Ok(())
 }
 
 /// The bytes `call` writes into a buffer it is given, growing the buffer
@@ -415,8 +480,9 @@ pub fn clone_data(to: impl AsFd, from: impl AsFd) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{
-        Link, Lock, Time, access, check_access, in_folder, lock, make_fifo, may_access, open_at,
-        set_mode, set_times, stat_at, statvfs, unlock, xattr, xattr_names,
+        Link, Lock, Time, access, check_access, copy_xattrs, in_folder, lock, make_fifo,
+        may_access, open_at, set_mode, set_times, set_xattr, stat_at, statvfs, unlock, xattr,
+        xattr_names,
     };
     use std::os::unix::fs::{FileTypeExt, MetadataExt};
 
@@ -535,6 +601,26 @@ mod tests {
         }
         let missing = xattr(&path, "user.sysapi-none", Link::Itself).unwrap_err();
         assert!(matches!(missing.raw_os_error(), Some(libc::ENODATA | libc::EOPNOTSUPP)));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_copy_has_the_attributes_of_what_it_is_of_and_no_others() {
+        let dir = scratch("copy-xattrs");
+        let (from, to) = (dir.join("from"), dir.join("to"));
+        std::fs::write(&from, b"").unwrap();
+        std::fs::write(&to, b"").unwrap();
+        let open = |path| std::fs::File::options().write(true).open(path).unwrap();
+        // The build machine's temporary folder may keep attributes or not.
+        if set_xattr(&from, "user.origin", b"a\0b").is_ok() {
+            set_xattr(&from, "user.secret", b"left").unwrap();
+            set_xattr(&to, "user.inherited", b"goes").unwrap();
+            copy_xattrs(open(&from), open(&to), |name| name != "user.secret").unwrap();
+            assert_eq!(xattr_names(&to, Link::Itself).unwrap(), ["user.origin"]);
+            assert_eq!(xattr(&to, "user.origin", Link::Itself).unwrap(), b"a\0b");
+        }
+        // Nothing is asked of a filesystem that keeps none.
+        copy_xattrs(open(&to), open(&to), |_| true).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

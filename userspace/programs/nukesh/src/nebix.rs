@@ -14,6 +14,8 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
+use sysapi::deadline::Quiet;
+
 /// Nebix's socket.
 pub const SOCKET: &str = "/system/live/nebix/socket";
 
@@ -22,9 +24,7 @@ fn ask(request: &str, wait: Duration) -> Option<String> {
     if !std::path::Path::new(SOCKET).exists() {
         return None;
     }
-    let mut socket = UnixStream::connect(SOCKET).ok()?;
-    socket.set_write_timeout(Some(wait)).ok()?;
-    socket.set_read_timeout(Some(wait)).ok()?;
+    let mut socket = Quiet::new(UnixStream::connect(SOCKET).ok()?, wait).ok()?;
     socket.write_all(request.as_bytes()).ok()?;
     socket.write_all(b"\n").ok()?;
     let mut answer = String::new();

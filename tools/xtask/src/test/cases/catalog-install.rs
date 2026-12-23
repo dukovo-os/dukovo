@@ -28,12 +28,13 @@
 //! an administrator installs for everyone once the catalog is added, is
 //! refused, naming the catalog. Alice's install of ripgrep by its command
 //! then warns that it replaces the app of that key, and sets its data
-//! aside in `.set-aside` of her `app-data`, where the note is found. A
+//! aside, out of her home (ADR 1099), where an administrator finds it. A
 //! bundle of an ID no catalog lists moves to a new key with a rollover
 //! file the old key signed, and a file the old key signs is refused
 //! after.
 
 use super::super::*;
+use super::help_session::as_root;
 
 /// The catalog's disk's label.
 const LABEL: &str = "CATALOG";
@@ -172,13 +173,16 @@ fn catalog_install(vm: &mut Vm, case: &Case) -> Result<(), String> {
     vm.expect_anywhere(
         "(from catalog test, which vouches for its publisher and took it from key ",
     )?;
-    // Her note is in `.set-aside` of her data folder, in the folder named
-    // for the app and the day, and no longer where the app keeps its data.
+    // Her note is in `.set-aside` of what her apps keep, in the folder named
+    // for the app and the day, and no longer in her home.
+    let note = "sh -c 'cat /users/.app-data/1000/.set-aside/ripgrep-*/data/notes'";
     answer_prompt(
         vm,
         "$",
-        "clear; cat $HOME/app-data/.set-aside/ripgrep-*/data/notes; test ! \
-         -e $HOME/app-data/ripgrep/notes; echo \"moved $?\"",
+        &format!(
+            "clear; {}; test ! -e $HOME/app-data/ripgrep/notes; echo \"moved $?\"",
+            as_root(note)
+        ),
     )?;
     vm.expect_screen(&["kept", "moved 0"])?;
     answer_prompt(vm, "$", "clear; rg --version | head -1")?;

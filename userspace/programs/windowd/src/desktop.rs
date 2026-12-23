@@ -28,7 +28,7 @@ use display::Holder;
 use display::abi::DisplayEvent;
 use display::loan::Asked;
 use display::loan::reader::{Named, Screen, Speech, Typed as BrailleKey};
-use display::screen_link::{AiRule, Rest};
+use display::screen_link::{AiRule, Opens, Rest};
 use input::abi::{
     BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, KEY_ESC, KEY_LEFTALT, KEY_LEFTCTRL, KEY_LEFTSHIFT, KEY_N,
     KEY_RIGHTALT,
@@ -1660,6 +1660,12 @@ where
         self.shell.consents.rule(serial, rule);
     }
 
+    /// Whether an app asked, and waits at `now_ns`, for the service that
+    /// answers AI clients, which does not run.
+    pub fn wants_actionsd(&self, now_ns: u64) -> bool {
+        self.shell.consents.is_wanted(now_ns)
+    }
+
     /// sessiond asks, as its question `serial`, which AI client had the app
     /// of the bundle `app` ask for an administrator's rights.
     pub fn who_asks(&mut self, serial: u32, app: &str) {
@@ -2000,7 +2006,7 @@ where
             }
         }
         self.chose.extend(shortcuts.take_chose());
-        shortcuts.start_apps(|app| sessions.start_app(app, false));
+        shortcuts.start_apps(|app| sessions.start_app(app, Opens::InFront));
         self.show_new_card();
     }
 

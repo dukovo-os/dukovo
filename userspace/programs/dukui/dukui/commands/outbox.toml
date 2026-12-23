@@ -1,0 +1,29 @@
+format = 1
+prefix = "outbox"
+owner = "model"
+
+[commands.write]
+flags = ["local"]
+description = "Writes a draft."
+args = [{ name = "draft", type = "u64" }, { name = "text", type = "string" }]
+
+[commands.send]
+description = "Sends a draft, as the person or a timer does."
+args = [{ name = "draft", type = "u64" }]
+uses = ["network.outbound"]
+
+[commands.help]
+flags = ["view"]
+description = "Opens the outbox's help."
+uses = ["link.open"]
+
+[queries.all]
+flags = ["sensitive"]
+description = "Every draft's text, which is the person's own."
+returns = { type = "list", of = "string" }
+
+[queries.read]
+flags = ["sensitive"]
+description = "The text of a draft, which is the person's own."
+args = [{ name = "draft", type = "u64" }]
+returns = { type = "option", of = "string" }

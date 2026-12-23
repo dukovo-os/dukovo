@@ -191,6 +191,8 @@ pub struct Shell {
     _global_shortcuts: GlobalId,
     /// Kept for as long as actionsd may have the person asked.
     _consent: GlobalId,
+    /// Kept for as long as apps may ask for actionsd.
+    _app_actions: GlobalId,
     /// Kept for as long as tests may drive the desktop's input (ADR
     /// 1039).
     #[cfg(feature = "test-input")]
@@ -301,6 +303,7 @@ impl Shell {
             _frame_clocks: frame_clock::offer(display),
             _global_shortcuts: global_shortcuts::offer(display),
             _consent: consent::offer(display),
+            _app_actions: consent::wanted::offer(display),
             #[cfg(feature = "test-input")]
             _test_input: test_input::offer(display),
             appearance: Appearance::new(display),
@@ -719,9 +722,14 @@ impl Shell {
         // minimized, leaves the keyboard where it is, and so does one
         // that is kept above while the person works in another. One that no
         // input of theirs asked for shows behind theirs, and so does the
-        // first of an app that is not to come up.
-        let unasked = self.first_shows(&window) == Some(Forward::Behind);
-        if unasked || self.windows.opens_behind(&window) {
+        // first of an app that is not to come up, unless the person asked
+        // for it since.
+        let asked = self.first_shows(&window);
+        let behind = match asked {
+            Some(asked) => asked == Forward::Behind,
+            None => self.windows.opens_behind(&window),
+        };
+        if behind {
             self.keep_in_front();
         } else if self.windows.showing(&window)
             && self.windows.takes_keys_as_it_shows(&window, self.active.as_ref())

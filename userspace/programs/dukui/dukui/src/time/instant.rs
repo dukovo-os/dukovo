@@ -55,6 +55,12 @@ impl DateTime {
         self.0.as_nanosecond()
     }
 
+    /// The whole seconds since 1970 began, none for an instant before it,
+    /// as other programs are told a time.
+    pub(crate) fn unix_seconds(self) -> u64 {
+        u64::try_from(self.0.as_second()).unwrap_or(0)
+    }
+
     /// How far ahead of UTC the clocks of `zone` are at this instant, in
     /// seconds.
     pub(crate) fn offset_seconds_in(self, zone: TimeZone) -> i32 {

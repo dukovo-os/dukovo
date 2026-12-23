@@ -12,8 +12,9 @@
 //! A connection goes through three stages. It [greets](Greeting) with
 //! what it is for. Then it gets a [name](crate::naming), for which
 //! bundled(8) may have to be asked who a process is. From then on it
-//! speaks MCP through a [`Desk`], or asks the one thing it came for. What
-//! it writes before it has a name is not read.
+//! speaks MCP through a [`Desk`], or asks the one thing it came for, of the
+//! person's own or for a run that reaches an app's data ([`data`]). What it
+//! writes before it has a name is not read.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -30,6 +31,7 @@ use window_protocols::consent::{Answer, Rule};
 use crate::call::Calls;
 use crate::catalog::prefix::Prefixes;
 use crate::catalog::{App, Catalog, ReadFile};
+use crate::links::bundled::Waits;
 use crate::log::{self, By, Canceler, InApp, Record, What};
 use crate::manage;
 use crate::naming::{self, Facts, Known, Run, Unnamed};
@@ -40,6 +42,7 @@ use crate::store::Store;
 use crate::typed::TypedLines;
 use crate::who::{AppKey, Named};
 
+mod data;
 mod person;
 #[cfg(test)]
 mod tests;
@@ -69,6 +72,11 @@ const GREETS_WITHIN: Duration = Duration::from_secs(10);
 /// What a client of another login session is told.
 const REMOTES_ARE_OFF: &str = "Only programs in the desktop session may use this person's apps. \
      The person can change that at their desk with `actions remote on`.";
+
+/// How many processes that asked for the service it finds out about at
+/// once: more than the apps a person has open. One more is passed over, and
+/// the app asks again.
+const WANTING_MOST: usize = 64;
 
 /// How often what is old is looked for, in the log and among the grants.
 const TIDIES_EVERY: Duration = Duration::from_hours(1);
@@ -123,6 +131,21 @@ pub enum Heard {
         process: u64,
         /// The app.
         run: Option<Run>,
+    },
+    /// What the run that waits under this number asks, or why it is asked
+    /// about no more.
+    Asked {
+        /// The run.
+        run: u64,
+        /// What.
+        waits: Result<Box<Waits>, String>,
+    },
+    /// Whether that run goes on, which the person allowed, or why not.
+    Allowed {
+        /// The run.
+        run: u64,
+        /// Whether it does.
+        goes: Result<(), String>,
     },
     /// The apps, as they are now.
     Installed(Catalog),
@@ -199,6 +222,12 @@ pub enum Heard {
         /// The app's ID.
         app: String,
     },
+    /// The program of this process asked the window server for the service
+    /// to come to it, as an app does that holds work of a client's.
+    AppWants {
+        /// The process.
+        process: u64,
+    },
     /// The time [`Broker::next_tick`] gave came.
     Ticked,
 }
@@ -212,6 +241,8 @@ pub struct Here {
     pub account_name: String,
     /// The file of `actions` in the sealed image.
     pub actions: FileId,
+    /// The file of `bundle` in the sealed image.
+    pub bundle: FileId,
     /// The file of `nukesh` in the sealed image.
     pub shell: FileId,
     /// The system's terminal, as cards name it.
@@ -256,6 +287,8 @@ enum Stage {
     /// It waits for the person's answer to this card, about clients of
     /// other login sessions.
     Remotes(CardNumber),
+    /// It asks for a run that reaches an app's data.
+    Data(Box<data::Asking>),
     /// It was told all it is told.
     Over,
 }
@@ -271,7 +304,11 @@ pub struct Broker {
     runs: BTreeMap<u64, Known>,
     /// The processes bundled was asked about and has not answered for.
     asked: BTreeSet<u64>,
+    /// The processes that asked for the service and may be an app's.
+    wanting: BTreeSet<u64>,
     typed: TypedLines,
+    /// Which apps a client may run with any arguments.
+    kept: data::Kept,
     /// The login session the window server serves, once it said.
     session: Option<u64>,
     /// The terminals of the session, those that ended too: cards count
@@ -317,7 +354,9 @@ impl Broker {
             conns: BTreeMap::new(),
             runs: BTreeMap::new(),
             asked: BTreeSet::new(),
+            wanting: BTreeSet::new(),
             typed: TypedLines::default(),
+            kept: data::Kept::default(),
             session: None,
             terminals: Vec::new(),
             installed: false,
@@ -359,22 +398,18 @@ impl Broker {
             Heard::Greeted { conn, greeting } => self.greeted(conn, greeting, now),
             Heard::Said { conn, line } => self.said(conn, &line, now),
             Heard::Written { conn } => self.written(conn),
-            Heard::Left { conn } => {
-                if let Some(Connected { stage: Stage::Remotes(card), .. }) =
-                    self.conns.remove(&conn)
-                {
-                    state.does.push(Does::Withdraw { card });
-                }
-                calls.left(state, conn, now);
-            }
+            Heard::Left { conn } => self.left(conn, now),
             Heard::Ended { process } => self.ended(process, now),
             Heard::Run { process, run } => {
                 // One that was not asked about would stay for good.
                 if self.asked.remove(&process) {
                     self.runs.insert(process, run.map_or(Known::NoApp, Known::App));
                     self.name_all(now);
+                    self.reach_wanting(now);
                 }
             }
+            Heard::Asked { run, waits } => self.data_asked(run, &waits, now),
+            Heard::Allowed { run, goes } => self.data_allowed(run, &goes),
             Heard::Installed(catalog) => self.installed(catalog, now),
             Heard::Reached { app, link, process } => {
                 let reached = link.as_ref().ok().copied();
@@ -403,7 +438,9 @@ impl Broker {
             Heard::Ruled { serial, rule } => calls.rule(state, serial, rule, now),
             Heard::Shown(card) => calls.shown(state, card, now),
             Heard::Answered { card, answer, choice } => {
-                if !self.remotes_answered(card, answer, now) {
+                if !self.remotes_answered(card, answer, now)
+                    && !self.data_answered(card, answer, now)
+                {
                     self.calls.answered(&mut self.state, card, answer, choice, now);
                 }
                 // A no for good is kept at once: the service may be ended
@@ -414,6 +451,12 @@ impl Broker {
                 }
             }
             Heard::WhoAsks { serial, app } => self.who_asks(serial, &app, now),
+            Heard::AppWants { process } => {
+                if self.wanting.len() < WANTING_MOST {
+                    self.wanting.insert(process);
+                    self.reach_wanting(now);
+                }
+            }
             Heard::Ticked => self.ticked(now),
         }
         self.settle(now);
@@ -435,6 +478,27 @@ impl Broker {
         self.state.does.push(Does::Left { serial, left });
     }
 
+    /// Connects to each app that asked for the service, once it is known
+    /// which apps there are and whether the process that asked is one's. A
+    /// program that is no app gets nothing.
+    fn reach_wanting(&mut self, now: Now) {
+        if !self.installed {
+            return;
+        }
+        for process in std::mem::take(&mut self.wanting) {
+            match self.runs.get(&process) {
+                Some(Known::App(run)) => self.calls.app_wants(&mut self.state, &run.app, now),
+                Some(Known::NoApp) => {}
+                None => {
+                    self.wanting.insert(process);
+                    if self.asked.insert(process) {
+                        self.state.does.extend([Does::Watch { process }, Does::RunOf { process }]);
+                    }
+                }
+            }
+        }
+    }
+
     fn connected(&mut self, conn: Conn, lineage: Lineage, now: Now) {
         let from = |lineage: &Lineage| lineage.processes.get(1).map(|process| process.number);
         let (refused, served): (Vec<&Connected>, _) = self.conns.values().partition(|one| one.over);
@@ -448,6 +512,15 @@ impl Broker {
         let typed = !over && self.typed.take(&lineage, now.tick);
         let stage = Stage::Greets(now.tick + GREETS_WITHIN);
         self.conns.insert(conn, Connected { lineage, typed, over, held: false, stage });
+    }
+
+    fn left(&mut self, conn: Conn, now: Now) {
+        match self.conns.remove(&conn).map(|connected| connected.stage) {
+            Some(Stage::Remotes(card)) => self.state.does.push(Does::Withdraw { card }),
+            Some(Stage::Data(asking)) => self.data_left(&asking, now),
+            _ => {}
+        }
+        self.calls.left(&mut self.state, conn, now);
     }
 
     fn greeted(&mut self, conn: Conn, greeting: Greeting, now: Now) {
@@ -475,7 +548,11 @@ impl Broker {
             });
             return;
         }
+        let asks_for_data = matches!(greeting, Greeting::Data(_));
         connected.stage = Stage::Unnamed(greeting);
+        if asks_for_data && let Err(why) = self.is_from_bundle(conn, now) {
+            return self.refuse(conn, why, now);
+        }
         self.name_one(conn, now);
     }
 
@@ -519,8 +596,12 @@ impl Broker {
         let (Some(session), true) = (self.session, self.installed) else { return };
         let Some(connected) = self.conns.get_mut(&conn) else { return };
         let Stage::Unnamed(greeting) = &connected.stage else { return };
+        let run = match greeting {
+            Greeting::Data(run) => Some(*run),
+            _ => None,
+        };
         let facts = Facts {
-            actions: self.here.actions,
+            command: if run.is_some() { self.here.bundle } else { self.here.actions },
             shell: self.here.shell,
             account: self.here.account,
             account_name: &self.here.account_name,
@@ -542,6 +623,7 @@ impl Broker {
                 }
             }
             Err(Unnamed::Refused(why)) => self.refuse(conn, &why.to_string(), now),
+            Ok(named) if let Some(run) = run => self.asks_for_data(conn, named, run),
             Ok(named) if !named.local && !self.state.grants.remotes_allowed() => {
                 self.refuse(conn, REMOTES_ARE_OFF, now);
             }
@@ -563,7 +645,7 @@ impl Broker {
     /// Refuses a connection in these words.
     fn refuse(&mut self, conn: Conn, why: &str, now: Now) {
         let Some(connected) = self.conns.get_mut(&conn) else { return };
-        if matches!(connected.stage, Stage::Unnamed(Greeting::Manage)) {
+        if matches!(connected.stage, Stage::Unnamed(Greeting::Manage | Greeting::Data(_))) {
             self.ends_with(conn, manage::line(&Reply::Error { why: why.into() }));
         } else {
             connected.stage = Stage::Refuses(why.into(), now.tick + GREETS_WITHIN);
@@ -600,6 +682,7 @@ impl Broker {
             | Stage::Vouches(_)
             | Stage::Reads(..)
             | Stage::Remotes(_)
+            | Stage::Data(_)
             | Stage::Over => {}
         }
     }
@@ -751,6 +834,7 @@ impl Broker {
     fn ended(&mut self, process: u64, now: Now) {
         self.runs.remove(&process);
         self.asked.remove(&process);
+        self.wanting.remove(&process);
         let is = |named: &Named| named.identity.ends_with() == Some(process);
         let clients = self.state.clients.iter();
         let gone: Vec<ClientNumber> =
@@ -761,6 +845,7 @@ impl Broker {
         self.state.grants.ended(process);
         self.state.carried.ended(process);
         self.state.pace.get_mut().ended(process);
+        self.data_ended(process, now);
         // One that a connection waits to hear about is asked about no more,
         // so its name is found, or refused, without the answer.
         self.name_all(now);
@@ -774,6 +859,7 @@ impl Broker {
             Stage::Serves(client, _) => {
                 self.state.clients.get(*client).and_then(|client| client.named.identity.ends_with())
             }
+            Stage::Data(asking) => Some(asking.client()),
             _ => None,
         };
         self.conns.values().filter_map(process).collect()
@@ -807,6 +893,7 @@ impl Broker {
                 state.pace.get_mut().removed(&app);
             }
         }
+        self.kept.only(|app| state.catalog.is_installed(app));
         for why in state.catalog.problems() {
             state.does.push(Does::Report { why: why.clone() });
         }
@@ -822,6 +909,7 @@ impl Broker {
         }
         self.installed = true;
         self.name_all(now);
+        self.reach_wanting(now);
     }
 
     fn ticked(&mut self, now: Now) {

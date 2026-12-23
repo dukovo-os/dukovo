@@ -266,6 +266,23 @@ fn a_window_shown_again_with_nothing_changed_commits_nothing() {
 }
 
 #[test]
+fn a_frame_that_a_call_waits_for_is_told_of_once_drawn_even_when_no_pixel_changed() {
+    let mut rig = Rig::new();
+    let mut first = based((320, 200));
+    first.serial = 1;
+    rig.window.frame(first);
+    rig.step(0);
+    assert_eq!(rig.reports, [], "nothing waits for it");
+    let mut waited_for = Frame::new((320, 200), 1.0, (5, 6));
+    waited_for.serial = 2;
+    waited_for.tells = true;
+    rig.window.frame(waited_for);
+    rig.step(REFRESH);
+    rig.step(2 * REFRESH);
+    assert_eq!(rig.reports, [Report::Drawn(rig.id, 2)]);
+}
+
+#[test]
 fn a_built_frame_that_changes_no_pixel_is_recorded_as_one_that_never_shows() {
     let mut rig = Rig::new();
     rig.window.frame(based((320, 200)));

@@ -19,11 +19,13 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
     above every window, and that only real input answers (ADR 1048).
 
     The window server starts actionsd and gives it one end of a pair of
-    sockets as its connection. This protocol's global shows on that
+    sockets as its connection. The global dukovo_consent_v1 shows on that
     connection and on no other: no program that connects to the desktop's
-    socket is offered it.
+    socket is offered it. The global dukovo_app_actions_v1 shows to every
+    program of the desktop's: with it an app that holds work which came
+    from a client asks for the service to come to it.
 
-    Through it actionsd has a card shown and hears the answer, has the
+    Through dukovo_consent_v1 actionsd has a card shown and hears the answer, has the
     window server mark the windows and the status area while a client
     acts, has an app started, and learns what only the window server and
     the service that started the session know: which terminals the system
@@ -252,6 +254,40 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
       <arg name="serial" type="uint"/>
       <arg name="app" type="string"/>
     </event>
+
+    <event name="app_wants">
+      <description summary="an app asks for the service">
+        The program of this process, which speaks to the window server,
+        asked for the service with wants_service. actionsd finds out which
+        app it is and connects to it. A program that is no app is passed
+        over.
+      </description>
+      <arg name="process_high" type="uint"/>
+      <arg name="process_low" type="uint"/>
+    </event>
+  </interface>
+
+  <interface name="dukovo_app_actions_v1" version="1">
+    <description summary="an app's word that it needs the service">
+      An app keeps work of its own that came from an AI client until the
+      person said yes to it. Only actionsd can ask the person, and it
+      connects to an app of itself only when a client uses the app. Should
+      the app hold such work while it has no connection, it asks for one
+      here.
+    </description>
+
+    <request name="destroy" type="destructor">
+      <description summary="the app is done with the object"/>
+    </request>
+
+    <request name="wants_service">
+      <description summary="have the service connect to this app">
+        The window server starts actionsd if it does not run, and tells it
+        which process asks. It answers nothing: the app hears from the
+        service itself, or from nobody. Of the requests on one connection
+        at most one in ten seconds counts, and the others are passed over.
+      </description>
+    </request>
   </interface>
 
   <interface name="dukovo_consent_card_v1" version="1">

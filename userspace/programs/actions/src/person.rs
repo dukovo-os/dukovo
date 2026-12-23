@@ -36,16 +36,7 @@ pub fn ask(
     let mut input = BufReader::new(stream);
     let (mut grants, mut refusals) = (Vec::new(), Vec::new());
     loop {
-        let mut line = Vec::new();
-        let limit = REPLY_MAX as u64 + 1;
-        let read = input.by_ref().take(limit).read_until(b'\n', &mut line);
-        read.map_err(|err| format!("no answer from actionsd: {err}"))?;
-        if line.pop() != Some(b'\n') {
-            return Err("actionsd's answer ended before it was whole".into());
-        }
-        let reply: Reply = serde_json::from_slice(&line)
-            .map_err(|err| format!("actionsd's answer does not read: {err}"))?;
-        let written = match reply {
+        let written = match read_reply(&mut input)? {
             Reply::End => break,
             Reply::Error { why } => return Err(printable(&why)),
             Reply::Record(record) if json => print_json(out, &record.record, terminal),
@@ -73,6 +64,22 @@ pub fn ask(
         wrote(write!(out, "{}", lists(&grants, &refusals)))?;
     }
     Ok(())
+}
+
+/// The next line of actionsd's answer.
+///
+/// # Errors
+///
+/// Why there is none.
+pub fn read_reply(input: &mut impl BufRead) -> Result<Reply, String> {
+    let mut line = Vec::new();
+    let limit = REPLY_MAX as u64 + 1;
+    let read = input.by_ref().take(limit).read_until(b'\n', &mut line);
+    read.map_err(|err| format!("no answer from actionsd: {err}"))?;
+    if line.pop() != Some(b'\n') {
+        return Err("actionsd's answer ended before it was whole".into());
+    }
+    serde_json::from_slice(&line).map_err(|err| format!("actionsd's answer does not read: {err}"))
 }
 
 /// Writes `value` as one line of JSON.

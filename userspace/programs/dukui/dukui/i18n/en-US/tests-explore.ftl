@@ -12,3 +12,4 @@ explore-faults-archive = Archive
 explore-faults-purge = Delete for good
 explore-faults-write = Keep
 explore-faults-once = Once
+explore-tally-count = Count one

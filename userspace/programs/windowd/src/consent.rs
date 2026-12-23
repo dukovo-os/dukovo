@@ -8,6 +8,7 @@
 //! **Who is offered it.** Only the connection windowd made for the
 //! actionsd it started itself. A program that connects to the desktop,
 //! whatever it calls itself, is not offered the global and cannot bind it.
+//! What a program may do is ask for actionsd to come to it ([`wanted`]).
 //!
 //! **What it can do.** actionsd hands over a card as data
 //! ([`consent::Card`]); the words around the data are windowd's
@@ -22,7 +23,7 @@ use std::os::unix::fs::FileExt;
 use std::sync::Arc;
 
 use consent::Card;
-use display::screen_link::{AiRule, Behind};
+use display::screen_link::{AiRule, Behind, Opens};
 use smithay::reexports::wayland_server::backend::protocol::{Argument, Message};
 use smithay::reexports::wayland_server::backend::{
     ClientData, ClientId, GlobalHandler, GlobalId, Handle, ObjectData, ObjectId,
@@ -42,10 +43,12 @@ use crate::shell::Shell;
 mod acting;
 pub mod service;
 mod status;
+pub mod wanted;
 mod words;
 
 use acting::Acting;
 pub use status::{HEADING, Status};
+use wanted::Wanted;
 use words::Worded;
 pub use words::shown;
 
@@ -115,6 +118,8 @@ pub struct Consents {
     asked_who: u32,
     /// What the clients do now.
     pub acting: Acting,
+    /// The apps that ask for actionsd to come to them.
+    wanted: Wanted,
 }
 
 /// A number of 64 bits as two arguments, its high half first.
@@ -162,6 +167,7 @@ impl Consents {
             whos: Vec::new(),
             asked_who: 0,
             acting: Acting::default(),
+            wanted: Wanted::default(),
         }
     }
 
@@ -210,6 +216,24 @@ impl Consents {
         for process in terminals {
             self.terminal(process);
         }
+        for process in self.wanted.take(monotonic_ns()) {
+            self.tell(object::APP_WANTS, halves(process));
+        }
+    }
+
+    /// The program of the process `process` asks at `now_ns` for actionsd to
+    /// come to it: it hears so now, or once it runs.
+    fn app_wants(&mut self, process: u64, now_ns: u64) {
+        if self.object.is_some() {
+            self.tell(object::APP_WANTS, halves(process));
+        } else {
+            self.wanted.wait(process, now_ns);
+        }
+    }
+
+    /// Whether an app waits at `now_ns` for an actionsd to run.
+    pub fn is_wanted(&self, now_ns: u64) -> bool {
+        self.wanted.waits(now_ns)
     }
 
     /// actionsd is done, or gone: every mark goes, and what sessiond asked
@@ -577,11 +601,14 @@ impl Shell {
                 [Argument::Uint(serial), Argument::Str(Some(app)), Argument::Uint(how)],
             ) => {
                 let app = text_of(app)?;
-                // Either way its windows open behind the one the person
-                // works in. That it is to open none, it hears with the
-                // call it was started for.
-                let _: Option<How> = How::of(*how);
-                match self.sessions.start_app(app, true) {
+                // Its windows open behind the one the person works in. A way
+                // this version does not know opens one too, so that the
+                // person sees what runs.
+                let opens = match How::of(*how) {
+                    Some(How::Quiet) => Opens::Nothing,
+                    Some(How::Shown) | None => Opens::Behind,
+                };
+                match self.sessions.start_app(app, opens) {
                     Some(ours) => {
                         self.consents.starts.push(Question { ours, theirs: *serial });
                     }

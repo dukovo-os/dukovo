@@ -31,6 +31,7 @@ extern crate self as dukui;
 mod about;
 pub mod access;
 mod access_keys;
+mod actions;
 pub mod app;
 mod arg;
 mod bar;
@@ -125,6 +126,7 @@ mod window_tree;
 /// What the macros' expansions name, which no app names itself.
 #[doc(hidden)]
 pub mod __private {
+    pub use crate::actions::Answer;
     pub use crate::command::{
         BridgeArg, CommandField, Keyed, KeyedMake, Number, Route, clone_field, debug_field,
         eq_field, fill_value, float_range, in_range, no_args, no_value_field,
@@ -133,9 +135,10 @@ pub mod __private {
     pub use crate::encoding::{In, Out, Value, read_newtype};
     pub use crate::folder;
     pub use crate::query::{
-        Declared, DocumentPrompts, DocumentQueries, Prompts, Queries, component_declared,
-        model_declared,
+        Declared, DocumentPrompts, DocumentQueries, PromptArgs, Prompts, Queries, answer,
+        answer_result, component_declared, model_declared, only_arguments, read_argument,
     };
+    pub use serde_json::{Map, Value as Json};
     /// What `#[derive(Stored)]` names.
     pub mod stored {
         pub use serde;
@@ -146,6 +149,7 @@ pub mod __private {
     pub use crate::text::{Chosen, Probe, Readable, TextArg, Unchosen, Unreadable};
 }
 
+pub use actions::ActsOn;
 pub use app::App;
 pub use arg::{Choices, CommandArg};
 pub use carried::Carried;

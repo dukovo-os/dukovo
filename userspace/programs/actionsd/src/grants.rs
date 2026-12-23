@@ -574,6 +574,23 @@ impl Grants {
         self.refusals.paused(who, now.tick)
     }
 
+    /// Why no card may ask for `who` to reach an app's data from outside the
+    /// app, if so. Each such card is a first one, as nothing the client was
+    /// allowed before bears on it, but for one kept no: a client that is
+    /// refused every app for good asks for none's data either.
+    pub fn withholds_data(&self, who: &Named, now: Now) -> Option<Told> {
+        if self.noes.cover(&Against::of(who), &Covers::Everything) {
+            return Some(Told::NotAllowed);
+        }
+        let many = || self.refusals.had_first_cards(who, now.tick);
+        self.paused(who, now).or_else(|| many().then_some(Told::TooManyFirstCards))
+    }
+
+    /// The card that asks that goes to the person now.
+    pub fn asked_for_data(&mut self, who: &Named, now: Now) {
+        self.refusals.first_card(who, now.tick);
+    }
+
     /// The person said yes.
     fn allow(
         &mut self,

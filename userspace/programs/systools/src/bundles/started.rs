@@ -34,6 +34,11 @@
 //! app's: the runner passes on those it was sent itself as it does those
 //! of who asked.
 //!
+//! A command that finds an app's data (`bundle data`) has a runner and a link
+//! as an app has ([`lend`], [`data`]). Where the person is asked first, the
+//! runner says on the link by which number ([`Said::Asks`]), and who asked
+//! takes that to the service that asks them ([`Asking`]).
+//!
 //! An app a desktop starts has a runner with no link: nobody waits for it.
 
 use std::ffi::OsString;
@@ -51,6 +56,8 @@ use sysapi::poll::{PollFd, poll};
 use sysapi::process::{self, Who};
 use sysapi::signal::{self, Caught};
 
+use super::data::{self, Asking};
+use super::data_ask::Reach;
 use super::protocol::{self, Answer, Found};
 use super::run::{self, ACTIVATION_TOKEN, By, Ended};
 use super::{answer, grants::Grant};
@@ -77,16 +84,19 @@ const LINE_MAX: u64 = 64;
 
 /// What to run of the app, and with what of the asker's.
 #[derive(Debug, Default, PartialEq, Eq)]
-struct Order {
+pub(super) struct Order {
     /// The command, or the bundle's program with none.
-    command: Option<String>,
+    pub(super) command: Option<String>,
+    /// For a command that finds the app's data, what it does with that;
+    /// its words are then `args`.
+    pub(super) reach: Option<Reach>,
     /// The folder the asker is in.
-    folder: PathBuf,
+    pub(super) folder: PathBuf,
     /// The asker's niceness.
-    nice: i32,
+    pub(super) nice: i32,
     /// What of the asker's environment an app's is made from.
-    env: Vec<(String, String)>,
-    args: Vec<OsString>,
+    pub(super) env: Vec<(String, String)>,
+    pub(super) args: Vec<OsString>,
 }
 
 impl Order {
@@ -95,6 +105,7 @@ impl Order {
     fn bytes(&self) -> Vec<u8> {
         let mut fields: Vec<Vec<u8>> = vec![
             self.command.clone().unwrap_or_default().into_bytes(),
+            self.reach.as_ref().map_or_default(Reach::word).into_bytes(),
             self.folder.as_os_str().as_bytes().to_vec(),
             self.nice.to_string().into_bytes(),
             self.env.len().to_string().into_bytes(),
@@ -114,6 +125,10 @@ impl Order {
         let mut fields = fields.split(|&byte| byte == 0).map(<[u8]>::to_vec);
         let mut text = || String::from_utf8(fields.next()?).ok();
         let command = Some(text()?).filter(|command| !command.is_empty());
+        let reach = match text()? {
+            word if word.is_empty() => None,
+            word => Some(Reach::from_word(&word)?),
+        };
         let folder = PathBuf::from(OsString::from_vec(fields.next()?));
         let mut text = || String::from_utf8(fields.next()?).ok();
         let nice = text()?.parse().ok()?;
@@ -123,13 +138,16 @@ impl Order {
             let (name, value) = text()?.split_once('=').map(|(n, v)| (n.into(), v.into()))?;
             env.push((name, value));
         }
-        Some(Order { command, folder, nice, env, args: fields.map(OsString::from_vec).collect() })
+        let args = fields.map(OsString::from_vec).collect();
+        Some(Order { command, reach, folder, nice, env, args })
     }
 }
 
 /// What the runner says on the link.
 #[derive(Debug)]
-enum Said {
+pub(super) enum Said {
+    /// The person is asked first, by this number of bundled's.
+    Asks(u64),
     /// The app ended with this exit status.
     Done(i32),
     /// The app stopped, alone.
@@ -141,6 +159,7 @@ enum Said {
 impl Said {
     fn bytes(&self) -> Vec<u8> {
         match self {
+            Said::Asks(number) => format!("asks {number}\n"),
             Said::Done(code) => format!("done {code}\n"),
             Said::Stopped => "stopped\n".into(),
             Said::Failed(why) => {
@@ -155,6 +174,9 @@ impl Said {
         let line = line(input)?;
         if line == "stopped" {
             return Some(Said::Stopped);
+        }
+        if let Some(number) = line.strip_prefix("asks ") {
+            return number.parse().ok().map(Said::Asks);
         }
         if let Some(code) = line.strip_prefix("done ") {
             return code.parse().ok().map(Said::Done);
@@ -202,15 +224,41 @@ pub(super) fn ask(
     args: Vec<OsString>,
     caller: &[(String, String)],
 ) -> Result<i32, Fail> {
-    let settings = caller.iter().filter(|setting| run::passes_on(setting)).cloned();
     let token = run::activation_token(caller).map(|token| (ACTIVATION_TOKEN.into(), token.into()));
-    let order = Order {
-        command: command.map(String::from),
-        folder: std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/")),
-        nice: process::priority(Who::Process(0)).unwrap_or(0),
-        env: settings.chain(token).collect(),
-        args,
-    };
+    let mut order = Order { command: command.map(String::from), args, ..Order::here(caller) };
+    order.env.extend(token);
+    let request = Request::RunApp { id: found.id.clone(), display: elevate::own_display() };
+    beside(&request, &order)
+}
+
+/// Has authd run the command `args`, which finds the data of the app `found`
+/// names, as [`ask`] has it run the app: the command's exit status.
+pub(super) fn lend(
+    found: &Found,
+    reach: Reach,
+    args: Vec<OsString>,
+    caller: &[(String, String)],
+) -> Result<i32, Fail> {
+    let order = Order { reach: Some(reach), args, ..Order::here(caller) };
+    beside(&Request::RunData { id: found.id.clone() }, &order)
+}
+
+impl Order {
+    /// What of this program and of `caller`, its environment, what it asks
+    /// for starts with.
+    fn here(caller: &[(String, String)]) -> Order {
+        Order {
+            folder: std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/")),
+            nice: process::priority(Who::Process(0)).unwrap_or(0),
+            env: caller.iter().filter(|setting| run::passes_on(setting)).cloned().collect(),
+            ..Order::default()
+        }
+    }
+}
+
+/// Has authd start the runner `request` asks for, with this program's
+/// descriptors 0 to 2, says `order` to it, and waits: the exit status.
+fn beside(request: &Request, order: &Order) -> Result<i32, Fail> {
     let (link, runners) = UnixStream::pair().map_err(|e| util::failed(&"a link", e))?;
     // Caught before the app starts, so that none sent to this program is
     // lost to it. One that was ignored as this program started stays so.
@@ -229,34 +277,47 @@ pub(super) fn ask(
         // The runner may end first, and says why, or that is said here.
         .and_then(|()| signal::ignore(libc::SIGPIPE));
     caught.map_err(|e| util::failed(&"its signals", e))?;
-    let request = Request::RunApp { id: found.id.clone(), display: elevate::own_display() };
     let [input, output, error] = elevate::standard();
     let descriptors = [input, output, error, runners.as_fd()];
-    let (answer, _) = elevate::ask_with(&request, &descriptors)?;
+    let (answer, _) = elevate::ask_with(request, &descriptors)?;
     elevate::done(answer)?;
     drop(runners);
     // A runner that takes no more of it has ended, and said why.
     let _ = (&link).write_all(&order.bytes());
-    wait(&link, &sent)
+    wait(&link, &sent, Asking::begin)
 }
 
 /// Waits for the app at the other end of `link`, passing on the signals
-/// that come through `sent`: its exit status.
-fn wait(link: &UnixStream, sent: impl AsFd) -> Result<i32, Fail> {
+/// that come through `sent`: its exit status. `asks` has the person asked
+/// what the run waits for, by its number, and the run is over when they do
+/// not allow it: the runner ends as the link does.
+fn wait(
+    link: &UnixStream,
+    sent: impl AsFd,
+    asks: impl Fn(u64) -> Result<Asking, Fail>,
+) -> Result<i32, Fail> {
     let mut input = BufReader::new(link);
     let mut last = None;
+    let mut asking: Option<Asking> = None;
     loop {
         // What was read already is taken before waiting.
         let time = (!input.buffer().is_empty()).then_some(Duration::ZERO);
-        let mut fds =
-            [PollFd::new(link.as_fd(), libc::POLLIN), PollFd::new(sent.as_fd(), libc::POLLIN)];
+        let answers = asking.as_ref().map(Asking::says);
+        let mut fds = [
+            PollFd::new(link.as_fd(), libc::POLLIN),
+            PollFd::new(sent.as_fd(), libc::POLLIN),
+            PollFd::optional(answers, libc::POLLIN),
+        ];
         match poll(&mut fds, time) {
             Err(err) if err.kind() != io::ErrorKind::Interrupted => {
                 return Err(util::failed(&"waiting for the app", err));
             }
             _ => {}
         }
-        let [said, signalled] = fds.map(|fd| fd.revents() != 0);
+        let [said, signalled, answered] = fds.map(|fd| fd.revents() != 0);
+        if answered && let Some(asked) = asking.take_if(Asking::is_over) {
+            asked.allowed()?;
+        }
         if signalled {
             let mut signals = [0u8; 16];
             let read = elevate::read_some(&sent, &mut signals);
@@ -271,6 +332,7 @@ fn wait(link: &UnixStream, sent: impl AsFd) -> Result<i32, Fail> {
         match Said::read(&mut input) {
             Some(Said::Done(code)) => return Ok(code),
             Some(Said::Failed(why)) => return Err(why),
+            Some(Said::Asks(number)) => asking = Some(asks(number)?),
             Some(Said::Stopped) => {
                 // This stops too, so that the shell has its terminal back,
                 // and has the app go on when it does.
@@ -349,6 +411,20 @@ impl Run {
     ///
     /// When bundled went away: it would not know the app.
     pub(crate) fn starting(&self, process: u64) -> Result<Starting<'_>, String> {
+        (&self.proof)
+            .write_all(protocol::started_line(process).as_bytes())
+            .map_err(|_| "bundled, which keeps the apps, went away: run it again".to_string())?;
+        self.follows(process)
+    }
+
+    /// Has the signals sent to who asked and to the runner reach `process`,
+    /// which is made and does not run yet, for as long as it runs. It starts
+    /// while what this returns is held.
+    ///
+    /// # Errors
+    ///
+    /// When a signal cannot be caught.
+    pub(super) fn follows(&self, process: u64) -> Result<Starting<'_>, String> {
         let mut stage = locked(&self.stage);
         // The keys of a terminal reach a runner that somebody asked for:
         // one a desktop started is in a session of its own.
@@ -357,9 +433,6 @@ impl Run {
             .chain(TO_THE_APP.map(|passed| (passed, &RUNNER_SENT)))
             .try_for_each(|(passed, sent)| signal::catch(passed, sent, libc::SA_RESTART));
         caught.map_err(|e| format!("its signals: {}", util::strip_os_error(&e)))?;
-        (&self.proof)
-            .write_all(protocol::started_line(process).as_bytes())
-            .map_err(|_| "bundled, which keeps the apps, went away: run it again".to_string())?;
         *stage = Stage::Runs(process);
         Ok(Starting { _stage: stage })
     }
@@ -397,7 +470,12 @@ impl Run {
         self.say(&Said::Stopped);
     }
 
-    fn say(&self, said: &Said) {
+    /// bundled's connection, to ask it on.
+    pub(super) fn proof(&self) -> &UnixStream {
+        &self.proof
+    }
+
+    pub(super) fn say(&self, said: &Said) {
         if let Some(link) = &self.link {
             // Who asked may have ended.
             let _ = (&*link).write_all(&said.bytes());
@@ -503,23 +581,31 @@ pub(super) struct Shows {
     pub(super) no_windows: Option<String>,
     /// Behind the window in front.
     pub(super) quiet: bool,
+    /// None until the person opens one: it was started for a call of an AI
+    /// client's that takes none.
+    pub(super) windowless: bool,
 }
 
-/// `bundle run-started [--desktop-from-authd] [--no-windows WHY] [--quiet]
-/// ID`: the runner of an app that authd starts, with its proof and its link
-/// where [`signin::start_runner`] puts them.
+/// `bundle run-started [--desktop-from-authd] [--no-windows WHY]
+/// [--quiet|--windowless] ID`: the runner of an app that authd starts, with its proof and its link
+/// where [`signin::start_runner`] puts them. `bundle run-started --lend-data
+/// ID` is that of a command that finds the app's data.
 pub(super) fn main(args: &mut Args) -> Result<i32, Fail> {
     // First of all, as what is opened next takes the lowest free numbers.
     let proof = sysapi::fd::handed_down(signin::RUNNER_PROOF as RawFd)
         .map_err(|_| usage("bundle run-started is authd's: `bundle run ID` runs an app".into()))?;
     let link = sysapi::fd::handed_down(signin::RUNNER_LINK as RawFd).ok();
-    let mut shows = Shows::default();
+    let (mut shows, mut lends) = (Shows::default(), false);
     args.stop_at_operand();
     let id = loop {
         match args.next()? {
             Some(Arg::Long(l)) if l == signin::RUNNER_ASKS => shows.from_authd = true,
+            Some(Arg::Long(l)) if l == signin::RUNNER_LENDS => lends = true,
             Some(Arg::Long(l)) if l == "no-windows" => shows.no_windows = Some(args.text()?),
             Some(Arg::Long(l)) if l == "quiet" => shows.quiet = true,
+            Some(Arg::Long(l)) if l == "windowless" => {
+                (shows.quiet, shows.windowless) = (true, true);
+            }
             Some(Arg::Operand(id)) => break id.to_string_lossy().into_owned(),
             _ => return Err(usage("bundle run-started is authd's: `bundle run ID`".into())),
         }
@@ -531,7 +617,7 @@ pub(super) fn main(args: &mut Args) -> Result<i32, Fail> {
         link: link.map(UnixStream::from),
         stage: Arc::new(Mutex::new(Stage::Before)),
     };
-    let result = started(&id, &mut run, shows);
+    let result = started(&id, &mut run, (!lends).then_some(shows));
     if run.link.is_none() {
         return result;
     }
@@ -546,10 +632,9 @@ pub(super) fn main(args: &mut Args) -> Result<i32, Fail> {
     Ok(code)
 }
 
-/// Runs the app `id` for `run`: its exit status. An app that was updated
-/// while it ran may ask to be started again: it is, as the version installed
-/// now, with the options it was given and not the files.
-fn started(id: &str, run: &mut Run, mut shows: Shows) -> Result<i32, Fail> {
+/// Runs for `run` the app `id`, showing its windows as `shows` says, or with
+/// none a command that finds its data: its exit status.
+fn started(id: &str, run: &mut Run, shows: Option<Shows>) -> Result<i32, Fail> {
     let (order, input) = match &run.link {
         Some(link) => {
             let link = link.try_clone().map_err(|e| util::failed(&"its link", e))?;
@@ -577,14 +662,27 @@ fn started(id: &str, run: &mut Run, mut shows: Shows) -> Result<i32, Fail> {
     if order.nice > 0 {
         let _ = process::set_priority(Who::Process(0), order.nice);
     }
+    match shows {
+        Some(shows) => run_app(id, order, run, shows),
+        None => data::run(order, run),
+    }
+}
+
+/// Runs the app `id` as `order` says: its exit status. An app that was
+/// updated while it ran may ask to be started again: it is, as the version
+/// installed now, with the options it was given and not the files.
+fn run_app(id: &str, order: Order, run: &mut Run, mut shows: Shows) -> Result<i32, Fail> {
     // A Linux bundle's program may be told where it was started; a folder
     // that is gone is not where it is.
     let _ = std::env::set_current_dir(&order.folder);
-    let Order { command, mut env, mut args, .. } = order;
+    let Order { command, folder, mut env, mut args, .. } = order;
     let options = run::options(&args);
+    // The person is asked of arguments that reach the app's data once: an
+    // app that is started again has some of those they allowed.
+    let mut asks_in = Some(folder);
     loop {
         let (found, said, proof) = found(id, &run.proof)?;
-        let by = By::authd(env.clone(), shows.clone(), proof, run);
+        let by = By::authd(env.clone(), shows.clone(), proof, (run, asks_in.take()));
         let given = std::mem::replace(&mut args, options.clone());
         match run::start_here(&found, &said, command.as_deref(), given, by)? {
             Ended::ToStartAgain if run.begin_again()? => {}
@@ -594,7 +692,7 @@ fn started(id: &str, run: &mut Run, mut shows: Shows) -> Result<i32, Fail> {
         // The person asked for it in the app, so its window comes to the
         // front, with no token for that but the first run's, which is spent.
         env.retain(|(name, _)| name != ACTIVATION_TOKEN);
-        shows.quiet = false;
+        (shows.quiet, shows.windowless) = (false, false);
     }
 }
 
@@ -629,8 +727,10 @@ mod tests {
     fn an_order_comes_as_it_was_given() {
         let orders = [
             Order::default(),
+            Order { reach: Some(Reach::Snapshot("daily 2".into())), ..Order::default() },
             Order {
                 command: Some("notes".into()),
+                reach: None,
                 folder: "/users/anna/a folder\nof two lines".into(),
                 nice: 5,
                 env: vec![("TERM".into(), "xterm".into()), ("TZ".into(), "a=b".into())],
@@ -645,7 +745,8 @@ mod tests {
             assert_eq!(Order::read(&mut input).as_ref(), Some(&order));
             assert_eq!(line(&mut input).as_deref(), Some("signal 15"), "nothing past it is read");
         }
-        for bad in ["", "order 5\nabc", "order x\n", "done 0\n", "order 3\n\0\0\0", "order 1\n\0"] {
+        for bad in ["", "order 5\nabc", "order x\n", "done 0\n", "order 4\n\0\0\0\0", "order 1\n\0"]
+        {
             assert_eq!(Order::read(&mut bad.as_bytes()), None, "{bad:?}");
         }
     }
@@ -655,13 +756,44 @@ mod tests {
         let mut bytes = Said::Stopped.bytes();
         let why = "org.example.notes: it lacks a folder\nand more".to_string();
         bytes.extend(Said::Failed(fail_with(3, why.clone())).bytes());
+        bytes.extend(Said::Asks(4).bytes());
         bytes.extend(Said::Done(130).bytes());
         let mut input = &bytes[..];
         assert!(matches!(Said::read(&mut input), Some(Said::Stopped)));
         let failed = Said::read(&mut input);
         assert!(matches!(failed, Some(Said::Failed(f)) if f.message == why && f.code == 3));
+        assert!(matches!(Said::read(&mut input), Some(Said::Asks(4))));
         assert!(matches!(Said::read(&mut input), Some(Said::Done(130))));
         assert!(Said::read(&mut input).is_none());
+    }
+
+    /// For a run that asks nobody.
+    fn nobody(_: u64) -> Result<Asking, Fail> {
+        panic!("nobody is asked");
+    }
+
+    #[test]
+    fn a_run_goes_on_after_a_yes_and_is_over_after_a_no() {
+        let run = |answer: &str| {
+            let (link, mut runner) = UnixStream::pair().unwrap();
+            let (sent, _wake) = sysapi::fd::pipe().unwrap();
+            runner.write_all(&Said::Asks(4).bytes()).unwrap();
+            let runner = std::thread::spawn(move || {
+                // The command takes longer than the answer.
+                std::thread::sleep(Duration::from_millis(200));
+                runner.write_all(&Said::Done(5).bytes()).unwrap();
+            });
+            let ended = wait(&link, &sent, |number| {
+                assert_eq!(number, 4);
+                Asking::by(std::process::Command::new("sh").args(["-c", answer]))
+            });
+            runner.join().unwrap();
+            ended.map_err(|why| why.message)
+        };
+        assert_eq!(run("exit 0"), Ok(5));
+        assert_eq!(run("echo 'actions: You said no.' >&2; exit 1"), Err("You said no.".into()));
+        // One that is still asked when the run is over is asked no more.
+        assert_eq!(run("exec sleep 60"), Ok(5));
     }
 
     #[test]
@@ -675,13 +807,13 @@ mod tests {
             runner.write_all(&Said::Done(143).bytes()).unwrap();
             passed
         });
-        assert_eq!(wait(&link, &sent).ok(), Some(143));
+        assert_eq!(wait(&link, &sent, nobody).ok(), Some(143));
         assert_eq!(app.join().unwrap().as_deref(), Some("signal 15"));
         // A runner that ends with no word, and nothing sent.
         let (link, runner) = UnixStream::pair().unwrap();
         let (sent, _wake) = sysapi::fd::pipe().unwrap();
         drop(runner);
-        assert!(wait(&link, &sent).unwrap_err().message.contains("runner"));
+        assert!(wait(&link, &sent, nobody).unwrap_err().message.contains("runner"));
     }
 
     /// An app of the test's, and how far its run is: in the runner's own

@@ -22,6 +22,7 @@ use std::time::Duration;
 use dukui_platform::{Button, CursorShape, Platform, PointerEvent, PointerKind, WindowId};
 
 use super::dock::Held;
+use super::guard::{self, By};
 use super::{Common, WindowHost};
 use crate::Origin;
 use crate::element::{Act, Node};
@@ -56,6 +57,8 @@ pub(super) struct Pointer {
     /// The widgets its press went to, until the last of its buttons comes
     /// up: they have the pointer, wherever it and they go.
     pressed: Option<Vec<NodeRef>>,
+    /// Where that press came down, in the window's logical pixels.
+    landed: Point,
     /// The buttons down.
     held: Vec<PointerButton>,
     /// A finger's touch, until it lifts.
@@ -104,6 +107,12 @@ impl Pointer {
     /// its last button comes up.
     pub(super) fn holds_press(&self) -> bool {
         self.pressed.is_some() || self.touched.is_some()
+    }
+
+    /// Where the press that holds the pointer came down, which may have
+    /// moved off its widgets since; `at` while none does.
+    pub(super) fn came_down(&self, at: Point) -> Point {
+        if self.pressed.is_some() { self.landed } else { at }
     }
 
     /// The widgets a press went to, and the cancel they are owed, when
@@ -262,6 +271,14 @@ impl WindowHost {
                     Some(chain) => self.tree.find_all(chain),
                     None => self.hit_at(at),
                 };
+                if self.pointer.pressed.is_none() {
+                    self.pointer.landed = at;
+                    if self.press_held_back(app, &chain, at) {
+                        // Its release goes to no widget either.
+                        self.pointer.pressed = Some(Vec::new());
+                        return;
+                    }
+                }
                 self.tree.show_ring(false);
                 self.tree.focus_pressed(&chain);
                 self.pressed_outside_field(&chain);
@@ -350,8 +367,11 @@ impl WindowHost {
                     self.pointer.touched = Some(Touched { chain: Vec::new(), at, long: None });
                     return;
                 }
-                let (chain, at) = self.tree.hit_touch(at, layer);
+                let (mut chain, at) = self.tree.hit_touch(at, layer);
                 if down {
+                    if self.press_held_back(app, &chain, at) {
+                        chain.clear();
+                    }
                     let long = Some(self.tip_now(app).saturating_add(long_press()));
                     let chain = self.tree.node_refs(&chain);
                     self.pointer.touched = Some(Touched { chain, at: (at, time), long });
@@ -368,7 +388,9 @@ impl WindowHost {
             .of_pointer(PointerId::contact(1))
             .of_button(PointerButton::Primary, held);
         sent.extend(self.tree.deliver(&chain, &Event::Pointer(event)).sent);
+        self.guard.arrives(Some(By::Press(landed)));
         self.send(app, &sent);
+        self.guard.arrives(None);
     }
 
     /// Takes the pointer from those of `chain`, the widgets a press went
@@ -471,7 +493,14 @@ impl WindowHost {
         if sent.is_empty() {
             return;
         }
+        // What a drag sends is of the view it began in, which the person
+        // chose from with the press that began it.
+        let shows = self.view.as_ref().is_some_and(|shown| Rc::ptr_eq(shown, view));
         for (path, act) in sent {
+            if shows && self.guard.holds_back(&self.tree, view, path, act, (app.clock)()) {
+                guard::say_held_back(&*act.command);
+                continue;
+            }
             if act.command.attributes().confirm {
                 match app.runtime.address_of(self.root, view, path, act) {
                     Some(to) => {
