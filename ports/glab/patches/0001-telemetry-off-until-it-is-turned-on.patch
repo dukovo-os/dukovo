@@ -11,10 +11,10 @@ GLAB_SEND_TELEMETRY=true: the setting a new settings file starts with
 is false, and so is the answer when no setting or variable says.
 
 diff --git a/cmd/glab/telemetry.go b/cmd/glab/telemetry.go
-index c1239a4..9614413 100644
+index 5e08e61..07ed20d 100644
 --- a/cmd/glab/telemetry.go
 +++ b/cmd/glab/telemetry.go
-@@ -102,7 +102,7 @@ func isTelemetryEnabled(cfg config.Config) bool {
+@@ -107,7 +107,7 @@ func isTelemetryEnabled(cfg config.Config) bool {
  		}
  	}
  

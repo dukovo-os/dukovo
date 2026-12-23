@@ -51,7 +51,7 @@ run = '''sh -c "/applications/micro/bin/micro -options | grep -A 1 -e -tabsize"'
 expect = "Default value: '4'"
 [[step]]
 run = "/applications/fzf/bin/fzf --version"
-expect = "0.75.0 (c7bf2b8)"
+expect = "0.76.0 (96b2a98)"
 # A list on the standard input, filtered by the letters n, a and n, which
 # only banana has in that order.
 [[step]]
@@ -67,7 +67,7 @@ run = '''sh -c '/applications/duf/bin/duf --json | jq -r ".[] | select(.mount_po
 expect = "btrfs"
 [[step]]
 run = "/applications/lazygit/bin/lazygit --version"
-expect = "version=0.66.3, os=radix"
+expect = "version=0.68.0, os=radix"
 # The settings lazygit starts from, as YAML, with the number of lines the
 # panels scroll by.
 [[step]]

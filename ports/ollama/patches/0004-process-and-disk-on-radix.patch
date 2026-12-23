@@ -7,9 +7,9 @@ The engine's process and the disk's free room on Radix
 Ollama starts its engine, llama-server, with process attributes it
 declares for each system it builds for; Radix takes the defaults, as
 Linux does. Before it converts a model it has stored in an older format,
-it checks the disk has room with Linux's statfs, which Radix does not
-have: on Radix it asks statvfs, whose free blocks are counted in
-fragments.
+and to size the MLX engine's cache on the disk, it asks for the disk's
+room with Linux's statfs, which Radix does not have: on Radix it asks
+statvfs, whose blocks are counted in fragments.
 
 diff --git a/compatmigrate/disk_radix.go b/compatmigrate/disk_radix.go
 new file mode 100644
@@ -56,3 +56,64 @@ index 0000000..60837ed
 +)
 +
 +var LlamaServerSysProcAttr = &syscall.SysProcAttr{}
+diff --git a/mlxrunner/cache_disk_unix.go b/mlxrunner/cache_disk_unix.go
+index 2b11a65..21d673d 100644
+--- a/mlxrunner/cache_disk_unix.go
++++ b/mlxrunner/cache_disk_unix.go
+@@ -21,15 +21,6 @@ func lockCacheFile(f *os.File, exclusive bool) (bool, error) {
+ 	return err == nil, err
+ }
+ 
+-func cacheDiskSpace(path string) (int64, int64, error) {
+-	var stat unix.Statfs_t
+-	if err := unix.Statfs(path, &stat); err != nil {
+-		return 0, 0, err
+-	}
+-	blockSize := uint64(stat.Bsize)
+-	return int64(stat.Blocks * blockSize), int64(stat.Bavail * blockSize), nil
+-}
+-
+ func openCheckpointLock(path string) (*os.File, error) {
+ 	return os.OpenFile(path, os.O_RDWR, 0)
+ }
+diff --git a/mlxrunner/cache_space_radix.go b/mlxrunner/cache_space_radix.go
+new file mode 100644
+index 0000000..095e744
+--- /dev/null
++++ b/mlxrunner/cache_space_radix.go
+@@ -0,0 +1,15 @@
++//go:build radix
++
++package mlxrunner
++
++import "golang.org/x/sys/unix"
++
++// Radix has statvfs, not Linux's statfs. Its blocks are counted in
++// fragments (f_frsize), the unit Linux's statfs gives as f_bsize.
++func cacheDiskSpace(path string) (int64, int64, error) {
++	var stat unix.Statvfs_t
++	if err := unix.Statvfs(path, &stat); err != nil {
++		return 0, 0, err
++	}
++	return int64(stat.Blocks * stat.Frsize), int64(stat.Bavail * stat.Frsize), nil
++}
+diff --git a/mlxrunner/cache_space_unix.go b/mlxrunner/cache_space_unix.go
+new file mode 100644
+index 0000000..0803e80
+--- /dev/null
++++ b/mlxrunner/cache_space_unix.go
+@@ -0,0 +1,14 @@
++//go:build !windows && !radix
++
++package mlxrunner
++
++import "golang.org/x/sys/unix"
++
++func cacheDiskSpace(path string) (int64, int64, error) {
++	var stat unix.Statfs_t
++	if err := unix.Statfs(path, &stat); err != nil {
++		return 0, 0, err
++	}
++	blockSize := uint64(stat.Bsize)
++	return int64(stat.Blocks * blockSize), int64(stat.Bavail * blockSize), nil
++}

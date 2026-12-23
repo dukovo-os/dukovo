@@ -22,7 +22,7 @@ A `.dkv` file installs too, as for any bundle (see
 [Bundles](bundles.md)):
 
 ```
-$ bundle install dev.go.go-1.27.4.dkv
+$ bundle install dev.go.go-1.27.5.dkv
 ```
 
 The first time you run `go` or `gofmt`, Dukovo asks whether it may run
@@ -31,7 +31,7 @@ with your access, as for any command of the catalog's that does; answer
 
 ```
 $ go version
-go version go1.27.4 radix/amd64
+go version go1.27.5 radix/amd64
 ```
 
 Go finds its own files from where the bundle is installed, so nothing
@@ -140,7 +140,7 @@ tests that fail on Dukovo for reasons that are known are in
 
 ## Troubleshooting
 
-- **`go: go.mod requires go >= 1.28 (running go 1.27.4; GOTOOLCHAIN=local)`**:
+- **`go: go.mod requires go >= 1.28 (running go 1.27.5; GOTOOLCHAIN=local)`**:
   the module asks for a newer Go than the bundle's, and Go will not
   fetch one. Lower the `go` line of its `go.mod` if the module does not
   need the newer Go, or wait for a version of the bundle with it

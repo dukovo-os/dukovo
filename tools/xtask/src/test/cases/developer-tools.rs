@@ -62,10 +62,10 @@ const BUNDLES: &[(&str, &str, &str)] = &[
     (
         "com.git-lfs.git-lfs-3.8.1.dkv",
         "git lfs version",
-        "git-lfs/3.8.1 (Dukovo; radix amd64; go 1.27.4; git a662a6db)",
+        "git-lfs/3.8.1 (Dukovo; radix amd64; go 1.27.5; git a662a6db)",
     ),
     ("com.github.cli.gh-2.108.0.dkv", "gh --version", "gh version 2.108.0 (2026-01-01)"),
-    ("com.gitlab.cli.glab-1.140.0.dkv", "glab --version", "glab 1.140.0 (4f7fcdcd)"),
+    ("com.gitlab.cli.glab-1.141.0.dkv", "glab --version", "glab 1.141.0 (891223a4)"),
     ("io.github.pkgconf.pkgconf-3.0.11.dkv", "pkgconf --version", "3.0.11"),
     ("org.gnu.m4-1.4.21.dkv", "m4 --version", "m4 (GNU M4) 1.4.21"),
     ("org.gnu.make-4.4.1.dkv", "make --version", "GNU Make 4.4.1"),

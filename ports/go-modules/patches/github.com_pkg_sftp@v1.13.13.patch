@@ -4,9 +4,9 @@ SPDX-License-Identifier: BSD-2-Clause
 
 The file attributes and the listing of a Unix system are Radix's.
 
-diff -ruN a/github.com_pkg_sftp@v1.13.11/attrs_unix.go b/github.com_pkg_sftp@v1.13.11/attrs_unix.go
---- a/github.com_pkg_sftp@v1.13.11/attrs_unix.go
-+++ b/github.com_pkg_sftp@v1.13.11/attrs_unix.go
+diff -ruN a/github.com_pkg_sftp@v1.13.13/attrs_unix.go b/github.com_pkg_sftp@v1.13.13/attrs_unix.go
+--- a/github.com_pkg_sftp@v1.13.13/attrs_unix.go
++++ b/github.com_pkg_sftp@v1.13.13/attrs_unix.go
 @@ -1,5 +1,5 @@
 -//go:build darwin || dragonfly || freebsd || (!android && linux) || netbsd || openbsd || solaris || aix || js || zos
 -// +build darwin dragonfly freebsd !android,linux netbsd openbsd solaris aix js zos
@@ -15,9 +15,9 @@ diff -ruN a/github.com_pkg_sftp@v1.13.11/attrs_unix.go b/github.com_pkg_sftp@v1.
  
  package sftp
  
-diff -ruN a/github.com_pkg_sftp@v1.13.11/ls_unix.go b/github.com_pkg_sftp@v1.13.11/ls_unix.go
---- a/github.com_pkg_sftp@v1.13.11/ls_unix.go
-+++ b/github.com_pkg_sftp@v1.13.11/ls_unix.go
+diff -ruN a/github.com_pkg_sftp@v1.13.13/ls_unix.go b/github.com_pkg_sftp@v1.13.13/ls_unix.go
+--- a/github.com_pkg_sftp@v1.13.13/ls_unix.go
++++ b/github.com_pkg_sftp@v1.13.13/ls_unix.go
 @@ -1,5 +1,5 @@
 -//go:build aix || darwin || dragonfly || freebsd || (!android && linux) || netbsd || openbsd || solaris || js || zos
 -// +build aix darwin dragonfly freebsd !android,linux netbsd openbsd solaris js zos
