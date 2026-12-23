@@ -168,13 +168,21 @@ pub struct Accounts {
 }
 
 impl Accounts {
-    /// Those kept in `folder`. What an earlier notifyd left in `live`, and
-    /// the folders of guests, whose sessions are over, are removed.
+    /// Those kept in `folder`. What an earlier notifyd left in `live`, the
+    /// folders of guests, whose sessions are over, and those of accounts
+    /// that are no more by `exists`, which went while no notifyd ran, are
+    /// removed.
     ///
     /// # Errors
     ///
     /// When `folder` cannot be made root's alone.
-    pub fn open(folder: &Path, live: &Path, clock: Clock, zone: TimeZone) -> io::Result<Accounts> {
+    pub fn open(
+        folder: &Path,
+        live: &Path,
+        exists: impl Fn(u32) -> bool,
+        clock: Clock,
+        zone: TimeZone,
+    ) -> io::Result<Accounts> {
         store::make_private(folder)?;
         store::remove_folder(live);
         let mut accounts = Accounts {
@@ -185,7 +193,7 @@ impl Accounts {
             zone,
         };
         for account in accounts.on_the_disk() {
-            if accounts::guest::BLOCK.contains(&account) {
+            if accounts::guest::BLOCK.contains(&account) || !exists(account) {
                 store::remove_folder(&accounts.folder.join(account.to_string()));
                 continue;
             }

@@ -17,8 +17,12 @@ fn noon() -> Clock {
 }
 
 fn open(scratch: &Scratch, clock: Clock) -> Accounts {
+    open_where(scratch, |_| true, clock)
+}
+
+fn open_where(scratch: &Scratch, exists: impl Fn(u32) -> bool, clock: Clock) -> Accounts {
     let live = scratch.0.join("live");
-    Accounts::open(&scratch.0.join("state"), &live, clock, TimeZone::UTC).unwrap()
+    Accounts::open(&scratch.0.join("state"), &live, exists, clock, TimeZone::UTC).unwrap()
 }
 
 /// The desktop of `account`, connected.
@@ -506,6 +510,9 @@ fn nothing_is_left_of_an_account_that_is_forgotten_or_of_a_guest() {
     assert_eq!(left(), [BOB], "a guest's session does not outlast a start");
     let mut accounts = open(&scratch, noon());
     assert!(titles(&mut accounts, Reader::Program(ANN)).is_empty());
+    // Removed while no notifyd ran: another may get its number.
+    open_where(&scratch, |account| account != BOB, noon());
+    assert_eq!(left(), [0; 0]);
 }
 
 #[test]

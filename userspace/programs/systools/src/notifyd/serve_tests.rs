@@ -25,7 +25,8 @@ impl Bench {
     fn new(name: &str) -> Bench {
         let scratch = Scratch::new(&format!("serve-{name}"));
         let (state, live) = (scratch.0.join("state"), scratch.0.join("live"));
-        let accounts = Accounts::open(&state, &live, noon(), jiff::tz::TimeZone::UTC).unwrap();
+        let accounts =
+            Accounts::open(&state, &live, |_| true, noon(), jiff::tz::TimeZone::UTC).unwrap();
         Bench { notifyd: Notifyd::new(Vec::new(), accounts, noon()), _scratch: scratch }
     }
 

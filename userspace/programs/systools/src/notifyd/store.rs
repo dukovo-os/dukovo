@@ -778,14 +778,14 @@ impl Store {
             let (hand, asked) = (self.quiet.hand, self.asked.clone());
             let (cleared, seen) = (self.cleared.clone(), self.seen.clone());
             let file = SettingsFile { settings, hand, asked, cleared, seen };
-            written = self.write_json(SETTINGS_FILE, &file);
+            written = self.write_json(SETTINGS_FILE, &file, true);
         }
         if unwritten.kept && on_the_disk {
             let file = KeptFile { kept: self.kept.clone() };
-            written = written.and(self.write_json(KEPT_FILE, &file));
+            written = written.and(self.write_json(KEPT_FILE, &file, false));
         }
         if unwritten.timed && on_the_disk {
-            written = written.and(self.write_json(TIMED_FILE, &self.timed));
+            written = written.and(self.write_json(TIMED_FILE, &self.timed, false));
         }
         let Err(error) = written else {
             self.failed = false;
@@ -803,9 +803,9 @@ impl Store {
         }
     }
 
-    fn write_json(&self, name: &str, file: &impl Serialize) -> io::Result<()> {
+    fn write_json(&self, name: &str, file: &impl Serialize, lasts: bool) -> io::Result<()> {
         make_private(&self.folder)?;
-        replace(&self.folder.join(name), &serde_json::to_vec(file)?)
+        replace(&self.folder.join(name), &serde_json::to_vec(file)?, lasts)
     }
 
     /// The picture of number `id`, and how many bytes it has.
@@ -825,7 +825,7 @@ impl Store {
     fn write_picture(&self, id: u64, bytes: &[u8]) -> io::Result<()> {
         let folder = self.pictures();
         make_private(&folder)?;
-        replace(&folder.join(id.to_string()), bytes)
+        replace(&folder.join(id.to_string()), bytes, false)
     }
 
     /// The numbers of those that have a picture.
@@ -894,11 +894,18 @@ pub fn make_private(folder: &Path) -> io::Result<()> {
 }
 
 /// Writes `path` whole, for root alone: beside it, and then renamed over it.
-fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
+/// One that `lasts` is on the disk before, so that a power cut leaves the
+/// old one or the new one: what the person chose, but not each notification,
+/// as everyone's wait while one is written.
+fn replace(path: &Path, bytes: &[u8], lasts: bool) -> io::Result<()> {
     let partial = path.with_added_extension("partial");
     let mut options = OpenOptions::new();
     options.write(true).create(true).truncate(true).mode(0o600);
-    options.open(&partial)?.write_all(bytes)?;
+    let mut file = options.open(&partial)?;
+    file.write_all(bytes)?;
+    if lasts {
+        file.sync_all()?;
+    }
     fs::rename(&partial, path)
 }
 

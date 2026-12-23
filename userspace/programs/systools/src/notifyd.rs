@@ -37,7 +37,7 @@ use std::os::unix::net::UnixListener;
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use ::notifications::{APPS_SOCKET, Request, SOCKET, Send, Told};
+use ::notifications::{APPS_SOCKET, ROOT, Request, SOCKET, Send, Told};
 use jiff::tz::TimeZone;
 use sysapi::signal::{self, Caught};
 
@@ -122,6 +122,13 @@ fn listen(socket: &str) -> Result<UnixListener, Fail> {
     Ok(listener)
 }
 
+/// Whether there is an account `number`, as far as anyone can tell: where
+/// not even root's is found, the list of the accounts did not read.
+fn exists(number: u32) -> bool {
+    let is_none = |number| matches!(sysapi::users::user_by_id(number), Ok(None));
+    !is_none(number) || is_none(ROOT)
+}
+
 /// notifyd(8).
 pub fn main(args: &mut Args) -> Result<i32, Fail> {
     if let Some(arg) = args.next()? {
@@ -136,7 +143,7 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         eprintln!("<4>notifyd: times are UTC for now: {why}");
         TimeZone::UTC
     });
-    let accounts = Accounts::open(Path::new(STATE), Path::new(PICTURES), clock, zone)
+    let accounts = Accounts::open(Path::new(STATE), Path::new(PICTURES), exists, clock, zone)
         .map_err(|e| util::failed(&STATE, e))?;
     let apps = listen(APPS_SOCKET)?;
     if let Err(why) = sysapi::lineage::keep(&apps) {
