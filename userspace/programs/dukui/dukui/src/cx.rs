@@ -864,6 +864,13 @@ impl<T: Component> Cx<T> {
         self.core.ui.push(UiCall::ShowMenu(ElementKey::new(name)));
     }
 
+    /// Opens the command palette over the window this component is in, as
+    /// Ctrl+Shift+P does, for a line of a menu that says so to people who do
+    /// not know the key.
+    pub fn show_palette(&mut self) {
+        self.core.ui.push(UiCall::Window(WindowCall::Palette));
+    }
+
     /// Closes the window this component is in, once the batch is done and
     /// with nothing asked: the window's Close command, which may ask about
     /// changes not saved, calls it when the window may go.
