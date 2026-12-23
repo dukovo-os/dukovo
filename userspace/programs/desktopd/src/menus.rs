@@ -91,6 +91,7 @@ impl MenuName {
                 TASKS,
                 "pin-menu",
                 "pin-taskbar",
+                "start-at-sign-in",
                 "details",
                 "uninstall",
                 "change",

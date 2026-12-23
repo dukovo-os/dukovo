@@ -113,16 +113,8 @@ fn an_apps_menu_has_what_can_be_done_with_it() {
 fn a_launcher_of_the_persons_own_is_changed_and_removed_in_place_of_details() {
     let (apps, desktop) = (apps(), Desktop::default());
     let menu = app("own/mine", &apps, &desktop, rules());
-    let all = [
-        "pin-menu",
-        "pin-taskbar",
-        "start-at-sign-in",
-        "-",
-        "change",
-        "remove",
-        "-",
-        "edit-menu",
-    ];
+    let all =
+        ["pin-menu", "pin-taskbar", "start-at-sign-in", "-", "change", "remove", "-", "edit-menu"];
     let start = ["open", "run-as-administrator", "-"];
     assert_eq!(ids(&menu), [&start[..], &all].concat());
     assert_eq!(found(&menu, "remove").action, Some(Action::Remove("own/mine".into())));

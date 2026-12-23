@@ -296,7 +296,7 @@ fn back_and_forward_go_through_the_pages_that_were_looked_at() {
     assert!(stage.is_on("Taskbar"));
     stage.app.press("Alt+Left");
     stage.app.settle();
-    assert!(stage.is_on("Power and lock"));
+    assert!(stage.is_on(&(PAGES[0].title)().in_english()));
     assert!(!stage.app.find(Role::Button, "Back").is_enabled());
     stage.app.press("Alt+Right");
     stage.app.settle();

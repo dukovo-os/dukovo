@@ -25,8 +25,8 @@ use settings_file::desktop::SYSTEM_PLACES;
 use settings_file::desktop::{Desktop, Edge, PINS_MOST, Whose, names_a_launcher};
 use settings_file::{Change, Watched, change, read, with};
 
-use crate::startup::APPS_MOST;
 use crate::menus::MenuName;
+use crate::startup::APPS_MOST;
 
 /// Which list of pins.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

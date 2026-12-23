@@ -87,6 +87,12 @@ to the row, which is lit for a moment.
 	Whether the desktop keeps what was copied, to be pasted again, and for
 	how many hours.
 
+*power*
+	When the screen locks and, for everyone who uses the computer, when
+	the screens turn off and it sleeps, and what its lid, its power
+	button and an almost empty battery do. A change of those asks for an
+	administrator's password.
+
 *wallpaper*
 	The picture behind the windows: one of the Dukovo pictures, one of
 	your own or a color, how it fits, with several screens one picture
@@ -96,12 +102,6 @@ to the row, which is lit for a moment.
 	Dark, light or high contrast, the window color and its strength,
 	transparency, the size of bars and words, and motion.
 
-*power*
-	When the screen locks and, for everyone who uses the computer, when
-	the screens turn off and it sleeps, and what its lid, its power
-	button and an almost empty battery do. A change of those asks for an
-	administrator's password.
-
 *taskbar*
 	Where the taskbar is, how it looks, how it shows windows and what is
 	at its end.
@@ -109,6 +109,15 @@ to the row, which is lit for a moment.
 *super-menu*
 	What the Super menu shows, its power button, and the places on its
 	left.
+
+*mouse*
+	The pointer's speed, double press, size, color and main button, and
+	what the touchpad and the pointing stick do, on a computer that has
+	one.
+
+*keyboard*
+	The computer's keyboard layout, which asks for an administrator to
+	change, how a held key repeats, and the keys worth knowing.
 
 *startup-apps*
 	What starts when you sign in: each app with a switch, how long it
@@ -127,14 +136,10 @@ to the row, which is lit for a moment.
 	program has a name and a command that is there. With the ID of a
 	program, the name of its file without _.json_, its row is open.
 
-*mouse*
-	The pointer's speed, double press, size, color and main button, and
-	what the touchpad and the pointing stick do, on a computer that has
-	one.
-
-*keyboard*
-	The computer's keyboard layout, which asks for an administrator to
-	change, how a held key repeats, and the keys worth knowing.
+*date-and-time*
+	The time zone, and whether the clock is set over the network, which
+	ask for an administrator's password; then the hours of the clock, the
+	order of a date and the day the week starts on.
 
 *accessibility*
 	The size of bars and words, contrast, transparency and motion, the
@@ -142,11 +147,6 @@ to the row, which is lit for a moment.
 	mouse keys. The first four are those of *colors*; putting this page
 	back leaves them. The reader's voice and speed are the computer's:
 	saving them asks for an administrator's password.
-
-*date-and-time*
-	The time zone, and whether the clock is set over the network, which
-	ask for an administrator's password; then the hours of the clock, the
-	order of a date and the day the week starts on.
 
 # FILES
 

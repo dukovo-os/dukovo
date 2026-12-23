@@ -53,13 +53,13 @@ use crate::wallpaper::{self, Painter, Shown};
 
 mod copies;
 mod own;
-mod startup;
 mod slides;
+mod startup;
 
 pub use copies::CopiesCommand;
 pub use own::{Gone, OwnCommand};
-pub use startup::StartupCommand;
 pub use slides::SlidesCommand;
+pub use startup::StartupCommand;
 
 /// How often a button fills a little more while its app starts.
 const FILLS_EVERY: Duration = Duration::from_millis(100);

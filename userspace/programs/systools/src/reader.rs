@@ -857,7 +857,8 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         Some("rate") if rest.is_empty() => println!("{}", settings.rate),
         Some("pitch") if rest.is_empty() => println!("{}", settings.pitch),
         Some(what @ ("voice" | "rate" | "pitch")) => {
-            let words: Vec<&str> = [what].into_iter().chain(rest.iter().map(String::as_str)).collect();
+            let words: Vec<&str> =
+                [what].into_iter().chain(rest.iter().map(String::as_str)).collect();
             set(&mut settings, &words).map_err(usage)?;
             saved(&settings)?;
             let values = words.iter().skip(1).step_by(2);

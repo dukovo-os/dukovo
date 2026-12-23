@@ -261,8 +261,9 @@ its program ends, whatever is here.
 
 	*"app"*, the menu of an app in the Super menu and on its button of
 	the taskbar: *"open"*, *"run-as-administrator"*, *"tasks"* (all of
-	the app's own), *"pin-menu"*, *"pin-taskbar"*, *"details"*,
-	*"uninstall"*, *"change"*, *"remove"* and *"close"*.
+	the app's own), *"pin-menu"*, *"pin-taskbar"*,
+	*"start-at-sign-in"*, *"details"*, *"uninstall"*, *"change"*,
+	*"remove"* and *"close"*.
 
 	*"taskbar"*, the menu of an empty part of it: *"desktop"*, *"locked"*,
 	*"hide"* and *"settings"*.

@@ -518,7 +518,14 @@ impl Component for Reading {
         let label =
             ReadingCommand::Set(key, String::new()).message().unwrap_or_else(|| t!("hours"));
         let value: Value = json!(value);
-        let set = StoreCommand::Set(Changes { key, label, dimmed: None, value, percent: false, mirror: None });
+        let set = StoreCommand::Set(Changes {
+            key,
+            label,
+            dimmed: None,
+            value,
+            percent: false,
+            mirror: None,
+        });
         cx.send(&self.store, set);
     }
 }

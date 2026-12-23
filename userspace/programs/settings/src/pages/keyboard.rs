@@ -5,16 +5,15 @@
 //! held key repeats with a field to try it in, and the keys worth knowing
 //! as the desktop has them now.
 
-
 use desktop_keys::Table;
 use dukui::Attributes;
 use dukui::icon::decorative;
 use dukui::prelude::*;
 
 use super::{Group, Page};
+use crate::computer::{self, Outcome};
 use crate::key::Key::Windows;
 use crate::rows::{Row, heading, link, note, own, slider};
-use crate::computer::{self, Outcome};
 use crate::store::Store;
 
 /// How wide the list of the layouts and the field to try in are.

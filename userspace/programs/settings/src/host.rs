@@ -148,7 +148,8 @@ mod tests {
         let computer = Computer::below(folder.path());
         fs::create_dir_all(folder.path().join("machine")).unwrap();
         assert_eq!(voice(&computer), Voice { name: "en".into(), rate: 175 });
-        fs::write(&computer.reader_settings, "# voice = \"x\"\nvoice = \"de\"\nrate = 250\n").unwrap();
+        fs::write(&computer.reader_settings, "# voice = \"x\"\nvoice = \"de\"\nrate = 250\n")
+            .unwrap();
         assert_eq!(voice(&computer), Voice { name: "de".into(), rate: 250 });
     }
 }

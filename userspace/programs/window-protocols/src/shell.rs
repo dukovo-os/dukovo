@@ -643,6 +643,7 @@ mod tests {
             ("session.new", session::NEW),
             ("how.person", How::Person as u32),
             ("how.administrator", How::Administrator as u32),
+            ("how.quiet", How::Quiet as u32),
             ("copy.cleared", CopyState::Cleared as u32),
             ("copy.held", CopyState::Held as u32),
             ("copy.hidden", CopyState::Hidden as u32),
@@ -655,7 +656,6 @@ mod tests {
             ("pasted.elevated", Pasted::Elevated as u32),
             ("pasted.no_window", Pasted::NoWindow as u32),
             ("pasted.refused", Pasted::Refused as u32),
-            ("how.quiet", How::Quiet as u32),
         ];
         let surface_entries = [
             ("error.bad_size", surface::BAD_SIZE),
