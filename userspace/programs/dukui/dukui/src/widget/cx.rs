@@ -282,6 +282,21 @@ impl LayoutCx<'_> {
         Some(&*data.0)
     }
 
+    /// Where the node at `path` under this widget is, across from the corner
+    /// reading starts at, once its child on the way there is placed.
+    pub(crate) fn place_below(&self, path: &[usize]) -> Option<Rect> {
+        let (&first, rest) = path.split_first()?;
+        let mut node = self.children.get(first).filter(|child| child.laid.placed)?;
+        let mut origin = node.laid.relative.origin;
+        for &index in rest {
+            let padding = node.laid.padding;
+            node = node.children.get(index).filter(|child| child.laid.placed)?;
+            let inner = node.laid.relative.origin;
+            origin = Point::new(origin.x + padding + inner.x, origin.y + padding + inner.y);
+        }
+        Some(Rect::new(origin, node.laid.relative.size))
+    }
+
     /// The size of the spacing token `space` in this region, in logical
     /// pixels.
     pub fn space(&self, space: Space) -> f64 {
@@ -587,6 +602,12 @@ impl PaintCx<'_> {
         over.borrow_mut().push(painting::still_layer(self.scale(), serial, after, area, draw));
     }
 
+    /// The layout data of child `index`, which its parent reads.
+    pub(crate) fn data(&self, index: usize) -> Option<&dyn Any> {
+        let data = self.children[index].modifiers.layout_data.as_ref()?;
+        Some(&*data.0)
+    }
+
     /// The number of child `index`'s node.
     pub(crate) fn child_serial(&self, index: usize) -> u64 {
         self.children[index].serial
@@ -635,6 +656,20 @@ impl PaintCx<'_> {
     }
 }
 
+/// How the draft of an item's name in the field that renames it ended. The
+/// new name is none where the draft holds the name the item has.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum DraftEnd {
+    /// With Enter.
+    Enter(Option<String>),
+    /// With the focus leaving the field.
+    Leaving(Option<String>),
+    /// With Tab, to go on with the next item, or `back` to the one before.
+    Tab { name: Option<String>, back: bool },
+    /// With Escape, which drops it.
+    Escape,
+}
+
 /// What a widget's event asks of the window beyond its commands, which
 /// the window's host carries out after the event: a text control's
 /// clipboard, its primary selection and what it has the reader say, and
@@ -651,10 +686,10 @@ pub(crate) enum Effect {
     PrimarySelection(Option<String>),
     /// Have the screen reader say this, as soon as the politeness says.
     Announce(Text, Politeness),
-    /// The field of a list row being renamed ended: with the text the
-    /// person gave, which the list sends to the app, or with none when
-    /// they kept the name or dropped the draft (`.edit_row`).
-    Renamed(Option<String>),
+    /// The draft in the field of an item being renamed ended (`.edit_row`).
+    DraftEnded(DraftEnd),
+    /// The draft in the field of an item being renamed holds another text.
+    DraftChanged(String),
     /// The person answered the question a `confirm` command asked: `true`
     /// runs the command, `false` drops it.
     Confirmed(bool),
@@ -889,10 +924,15 @@ impl<C> EventCx<'_, C> {
         self.target
     }
 
-    /// Ends the renaming of the list row whose field this is, with the
-    /// text to rename it to, or none to keep its name.
-    pub(crate) fn renamed(&mut self, text: Option<String>) {
-        self.effects.push(Effect::Renamed(text));
+    /// Ends the draft of the item's name whose field this is.
+    pub(crate) fn end_draft(&mut self, end: DraftEnd) {
+        self.effects.push(Effect::DraftEnded(end));
+    }
+
+    /// Has the list say what is wrong with `text`, which the draft of an
+    /// item's name in this field now holds.
+    pub(crate) fn draft_changed(&mut self, text: String) {
+        self.effects.push(Effect::DraftChanged(text));
     }
 
     /// Has the nearest offer of the standard command `standard` run,

@@ -77,7 +77,7 @@ pub use card::{Card, StatusPage, card, status_page};
 pub(crate) use choice::list::Row as ChoiceRow;
 pub use choice::{Choice, Several, choice, choices};
 pub use disclosure::disclosure;
-pub(crate) use field::draft_field;
+pub(crate) use field::{Draft, draft_field};
 pub use field::{
     Editor, Field, NumberField, Suggestion, TokenField, TokenLook, combo_field, number_field,
     password_field, search_field, stepper, text_area, text_editor, text_field, token_field,

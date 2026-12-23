@@ -5,8 +5,8 @@
 //! host builds with the rows, and the list's layout places.
 //!
 //! They give the reader a menu of the marks and a list of links to the
-//! sections, and draw the strip's names and the thumb's label. They hold
-//! no rows, so every use of the rows' children counts only the first
+//! sections, and draw the strip's names, the thumb's label, the word typed
+//! to find an item and the reason a new name is refused. They hold no rows, so every use of the rows' children counts only the first
 //! `shown.len()`.
 
 use std::rc::Rc;
@@ -29,6 +29,15 @@ use super::parts::{Arrangement, Jump, Part, Pick, group, label, pick};
 
 /// The gap between the thumb's label and the bar, in logical pixels.
 const LABEL_GAP: f64 = 6.0;
+
+/// How wide the words that float over the rows are at most.
+const FLOAT_WIDTH: f64 = 320.0;
+
+/// How far the word typed to find an item is from the list's edges.
+const WORD_GAP: f64 = 10.0;
+
+/// How far the reason a name is refused is under its field.
+const REFUSAL_GAP: f64 = 4.0;
 
 /// What a kind of mark is called when counted, and where it ranks.
 const COUNTED: [(u8, &str); 4] = [
@@ -54,13 +63,26 @@ impl ListWidget {
         !self.marks.given.is_empty() || !self.index.strip.names.is_empty()
     }
 
-    /// The parts that follow the rows now, in the order the list lays
-    /// them out: the marks' menu, the index's links, the thumb's label.
+    /// The parts that follow the rows now, in the order the list lays them
+    /// out: the marks' menu, the index's links, and what floats over the
+    /// rows.
     pub(crate) fn accessories(&self, translations: &Translations) -> Vec<Rc<Node>> {
         if self.index.zoom.out {
             return Vec::new();
         }
-        let parts = [self.marks_menu(), self.index_links(translations), self.thumb_label()];
+        let floating = |part: Part, words: Option<Text>| {
+            let words = text(words?);
+            let words = if part == Part::Refusal { words } else { words.caption() };
+            let shown: Element<()> = words.into_element();
+            Some(label(part, shown.node))
+        };
+        let parts = [
+            self.marks_menu(),
+            self.index_links(translations),
+            floating(Part::Label, self.marks.label.clone()),
+            floating(Part::Word, self.find.shown()),
+            floating(Part::Refusal, self.rename_refusal().cloned()),
+        ];
         parts.into_iter().flatten().collect()
     }
 
@@ -125,13 +147,6 @@ impl ListWidget {
         Some(group(Part::Strip, Role::List, name, Arrangement::Slots, links.collect()))
     }
 
-    /// The label of the place the dragged thumb is at.
-    fn thumb_label(&self) -> Option<Rc<Node>> {
-        let words = self.marks.label.clone()?;
-        let shown: Element<()> = text(words).caption().into_element();
-        Some(label(shown.node))
-    }
-
     /// Places the parts after the rows, and has the host build them again
     /// when the strip's slots changed with the list's height. The pass
     /// mirrors the places of a right-to-left window, so the parts are
@@ -146,19 +161,26 @@ impl ListWidget {
             let room = match part {
                 Part::Menu => self.menu_rect(bounds),
                 Part::Strip => self.strip_rect(bounds, Direction::LeftToRight),
-                Part::Label => Rect::new(Point::new(0.0, 0.0), bounds.size),
+                _ => bounds,
             };
-            // The label is as big as its words, within the list.
-            let limits = match part {
-                Part::Label => Constraints::loose(room.size),
-                Part::Menu | Part::Strip => Constraints::tight(room.size),
-            };
-            let size = cx.measure(child, limits);
+            if !part.floats() {
+                cx.measure(child, Constraints::tight(room.size));
+                cx.place(child, room.origin, room.size);
+                continue;
+            }
+            // As big as its words, within the list.
+            let most = Size::new(FLOAT_WIDTH.min(room.width()), room.height());
+            let size = cx.measure(child, Constraints::loose(most));
             let origin = match part {
-                Part::Label => self.label_origin(bounds, size),
-                _ => room.origin,
+                Part::Label => Some(self.label_origin(bounds, size)),
+                Part::Word => Some(word_origin(bounds, size)),
+                _ => self
+                    .rename_field()
+                    .and_then(|field| refusal_origin(bounds, cx.place_below(field)?, size)),
             };
-            cx.place(child, origin, size);
+            if let Some(origin) = origin {
+                cx.place(child, origin, size);
+            }
         }
         if self.has_index() && self.strip_slots() != self.index.strip.built.get() {
             self.restate = true;
@@ -188,11 +210,18 @@ impl ListWidget {
         )
     }
 
-    /// Draws the parts that have something to show: the strip's names and
-    /// the thumb's label.
+    /// Draws the parts that have something to show: the strip's names, and
+    /// over the rows what floats there.
     pub(crate) fn paint_parts(&self, cx: &PaintCx<'_>, painter: &mut Painter<'_>) {
         for child in self.shown.len().min(cx.len())..cx.len() {
-            cx.paint_child(child, painter);
+            let Some(place) = cx.child_place(child) else { continue };
+            let part = cx.data(child).and_then(|data| data.downcast_ref::<Part>());
+            if part.is_some_and(|part| part.floats()) {
+                let area = (cx.child_serial(child), place);
+                cx.paint_over(painter, area, |painter| cx.paint_child(child, painter));
+            } else {
+                cx.paint_child(child, painter);
+            }
         }
     }
 
@@ -207,4 +236,21 @@ impl ListWidget {
             None => {}
         }
     }
+}
+
+/// Where the word typed to find an item, of `size`, is in a list of
+/// `bounds`: at the foot, where reading starts.
+fn word_origin(bounds: Rect, size: Size) -> Point {
+    Point::new(WORD_GAP, (bounds.height() - WORD_GAP - size.height).max(0.0))
+}
+
+/// Where the reason, of `size`, that the name in `field` is refused is in a
+/// list of `bounds`: under the field, or over it at the list's foot. None
+/// while the field is scrolled out of the list.
+fn refusal_origin(bounds: Rect, field: Rect, size: Size) -> Option<Point> {
+    field.intersect(&bounds)?;
+    let under = field.bottom() + REFUSAL_GAP;
+    let over = field.top() - REFUSAL_GAP - size.height;
+    let top = if under + size.height <= bounds.bottom() || over < 0.0 { under } else { over };
+    Some(Point::new(field.left().min(bounds.width() - size.width).max(0.0), top))
 }

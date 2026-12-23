@@ -163,7 +163,7 @@ pub(crate) struct ListWidget {
     pub(super) activations: Vec<(usize, Act)>,
     /// Where the first text of each child's row is, from the child down,
     /// in a list that renames its rows.
-    pub(super) texts: Vec<Option<Vec<usize>>>,
+    pub(super) texts: Vec<Vec<Option<Vec<usize>>>>,
     /// The row being renamed in place (`.edit_row`).
     pub(super) renaming: Option<Renaming>,
     /// The press on a selected row's text that renames it, once the time
@@ -633,10 +633,7 @@ impl ListWidget {
             .filter_map(|entry| self.entries.index_of(entry));
         // The row being renamed keeps its place among the rows described,
         // wherever the reader's cursor goes, so its field and draft stay.
-        let renamed = self
-            .renamed_key()
-            .and_then(|key| self.find_key(&EntryKey::Item(key.clone())))
-            .and_then(|entry| self.entries.index_of(entry));
+        let renamed = self.renamed_at().and_then(|(entry, _)| self.entries.index_of(entry));
         for at in extra.chain(renamed) {
             if let Err(place) = wanted.binary_search(&at) {
                 wanted.insert(place, at);
@@ -1066,12 +1063,16 @@ impl AnyWidget for ListWidget {
     }
 
     fn due(&self) -> Option<Duration> {
-        [self.frame_due(), self.rest_due()].into_iter().flatten().min()
+        let due = [self.frame_due(), self.rest_due(), self.find.shown_until()];
+        due.into_iter().flatten().min()
     }
 
     fn tick(&mut self, now: Duration) -> bool {
         let scrolled = self.scroll_for_frame(now);
-        self.select_rested(now) || scrolled
+        let hidden = self.find.hide(now);
+        // The host leaves the word out of the parts it builds.
+        self.restate |= hidden;
+        self.select_rested(now) || scrolled || hidden
     }
 
     fn focused_path(&self) -> Vec<usize> {

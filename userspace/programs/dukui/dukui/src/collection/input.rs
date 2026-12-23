@@ -390,10 +390,13 @@ impl ListWidget {
             return Handled::No;
         }
         let from = match self.cursor {
-            Some(Entry::Item(index)) => index,
+            Some(Entry::Item(row)) => self.item_at(row),
             _ => 0,
         };
         self.find.typed(text, nanos(key.time()), from);
+        self.find.show(cx.now());
+        // Its word is one of the parts the host builds with the rows.
+        self.restate = true;
         // The host goes on with the search in the frame it lays out.
         cx.relayout();
         Handled::Yes
@@ -403,6 +406,9 @@ impl ListWidget {
     /// keyboard's row when it acts on the list. Its focus on a row puts
     /// the keyboard's row there.
     fn acted(&mut self, cx: &mut EventCx<'_>, action: &Action) -> Handled {
+        if let (Some(_), [_, _, cell, ..]) = (self.source.grid(), cx.via()) {
+            self.cell = *cell;
+        }
         let target = match cx.via_child() {
             // A child past the rows is the list's own part, as its marks.
             Some(child) => match self.shown.get(child) {
@@ -433,18 +439,19 @@ impl ListWidget {
     }
 
     /// Goes on with typing to find among the rows the list described, for
-    /// a list with no `.row_name`: `names` holds the name the screen reader
-    /// reads for each of the list's children.
-    pub(crate) fn find_described(&mut self, names: Vec<Option<String>>) -> Found {
-        let mut named: Vec<(usize, String)> = self
-            .shown
-            .iter()
-            .zip(names)
-            .filter_map(|(entry, name)| match entry {
-                Entry::Item(item) => Some((*item, name?)),
-                Entry::Header(_) => None,
-            })
-            .collect();
+    /// a list with no `.row_name`: `names` holds the names the screen reader
+    /// reads for each of the list's children, one for each cell in a grid.
+    pub(crate) fn find_described(&mut self, names: Vec<Vec<Option<String>>>) -> Found {
+        let Some(snapshot) = &self.snapshot else { return Found::Nothing };
+        let mut named = Vec::new();
+        for (entry, names) in self.shown.iter().zip(names) {
+            let Entry::Item(row) = *entry else { continue };
+            for (cell, name) in names.into_iter().enumerate() {
+                if let Some(name) = name {
+                    named.push((self.source.item_of(snapshot, row, cell), name));
+                }
+            }
+        }
         // The keyboard's row and the pinned header are described out of
         // the items' order.
         named.sort_unstable_by_key(|(item, _)| *item);
@@ -456,7 +463,7 @@ impl ListWidget {
     pub(crate) fn folded_items(&self) -> Vec<Range<usize>> {
         (0..self.entries.sections())
             .filter(|section| self.entries.folded(*section))
-            .map(|section| self.entries.section_items(section))
+            .filter_map(|section| self.items_of_section(section))
             .collect()
     }
 

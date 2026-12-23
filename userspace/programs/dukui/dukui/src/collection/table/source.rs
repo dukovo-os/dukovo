@@ -19,6 +19,7 @@ use super::super::drag::Spot;
 use super::super::entries::Entry;
 use super::super::marks::Aids;
 use super::super::moves::Step;
+use super::super::row_edit::Renames;
 use super::super::selecting::Selecting;
 use super::super::source::{Folds, Gesture, ListSource, Selects, Snapshot};
 
@@ -125,16 +126,12 @@ impl ListSource for Rows {
         self.list.activations(owner, snapshot, entries)
     }
 
-    fn renames(&self) -> bool {
+    fn renames(&self) -> Option<&dyn Renames> {
         self.list.renames()
     }
 
-    fn rename_text(&self, owner: &dyn Any, key: &ElementKey) -> Option<Text> {
-        self.list.rename_text(owner, key)
-    }
-
-    fn rename(&self, key: &ElementKey, text: String) -> Option<Act> {
-        self.list.rename(key, text)
+    fn selects_several(&self) -> bool {
+        self.list.selects_several()
     }
 
     fn keys_of(&self, snapshot: &Snapshot, indices: &[usize]) -> Option<Rc<dyn Any>> {

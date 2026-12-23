@@ -25,9 +25,9 @@ use dukui_platform::Platform;
 use dukui_render::layer::{LayerId, Property};
 
 use crate::collection::{
-    Entry, EntryKey, Filled, Found, ListKind, ListWidget, RowKind, first_text, with_field,
+    Entry, EntryKey, Filled, Found, ListKind, ListWidget, RowKind, first_texts, with_field,
 };
-use crate::controls::draft_field;
+use crate::controls::{Draft, draft_field};
 use crate::element::{Act, Kind, Node};
 use crate::holders::component_in;
 use crate::ids::InstanceId;
@@ -37,6 +37,7 @@ use crate::modifiers::Modifiers;
 use crate::origin::Origin;
 use crate::render::Arrived;
 use crate::text::Text;
+use crate::widget::DraftEnd;
 
 use super::keys::{named_path, owner_at};
 use super::{Common, WindowHost};
@@ -200,25 +201,23 @@ impl WindowHost {
         };
         let source = Rc::clone(&list.source);
         let renamed = widget.renamed_key().cloned();
-        let refusal = widget.rename_refusal().cloned();
+        let renamed_at = widget.renamed_at();
         let (described, activations) = app
             .runtime
             .with_component(owner, |component| {
                 let described = wanted
                     .iter()
                     .map(|entry| {
-                        // The name the field of the row being renamed
-                        // holds, read anew at each fill.
-                        let (name, draft) = match entry {
-                            Entry::Item(index) => {
-                                let key = renamed
-                                    .as_ref()
-                                    .filter(|renamed| **renamed == source.key(&snapshot, *index));
-                                let draft = key.and_then(|key| source.rename_text(component, key));
-                                (source.row_name(component, &snapshot, *index), draft)
-                            }
-                            Entry::Header(_) => (None, None),
+                        let name = match entry {
+                            Entry::Item(index) => source.row_name(component, &snapshot, *index),
+                            Entry::Header(_) => None,
                         };
+                        // The name the field of the item being renamed
+                        // holds, read anew at each fill.
+                        let here = renamed_at.filter(|(at, _)| at == entry);
+                        let draft = here.zip(renamed.as_ref()).and_then(|((_, cell), key)| {
+                            Some((cell, source.renames()?.name(component, key)?))
+                        });
                         // The row being renamed is described at each fill,
                         // so its field is put in it again.
                         let row = kept
@@ -239,34 +238,40 @@ impl WindowHost {
         let mut entries = Vec::with_capacity(wanted.len());
         let mut rows = Vec::with_capacity(wanted.len());
         let mut texts = Vec::new();
-        let finds_texts = list.source.renames() || list.source.selecting().draws_frames();
+        let refusal = widget.rename_refusal().cloned();
+        let finds_texts = source.renames().is_some() || source.selecting().draws_frames();
         for (((entry, kind), key), row) in wanted.iter().zip(kinds).zip(keys).zip(described) {
             let (Some((row, name, draft)), Some(key)) = (row, key) else { continue };
-            if finds_texts {
-                let text = first_text(&row).map(|path| [&[0], path.as_slice()].concat());
-                texts.push(text);
-            }
+            let cells = source.grid().is_some() && matches!(entry, Entry::Item(_));
+            let names = if finds_texts { first_texts(&row, cells) } else { Vec::new() };
             let child = rows.len();
             entries.push(*entry);
-            let Some(draft) = draft else {
-                rows.push(wrapped(row, kind, key, name, false));
-                continue;
-            };
-            let field = draft_field(translations.format(&draft), refusal.clone());
-            match with_field(&row, field) {
-                Some((row, path)) => {
-                    widget.place_field([&[child, 0], path.as_slice()].concat());
-                    rows.push(wrapped(row, kind, key, Some(name.unwrap_or(draft)), true));
-                }
-                None => {
-                    log::debug(format_args!(
-                        "a row of a list of {} shows no text to rename",
-                        list.source.owner_type()
-                    ));
-                    widget.end_rename();
-                    rows.push(wrapped(row, kind, key, name, false));
-                }
+            let renaming = draft.and_then(|(cell, held)| {
+                let path = names.get(cell)?.as_ref()?;
+                let held_words = translations.format(&held);
+                let renames = source.renames()?;
+                let field = draft_field(Draft {
+                    selected: renames.selected(&held_words),
+                    tab_goes_on: renames.how().tab_goes_on,
+                    name: held_words,
+                    refusal: refusal.clone(),
+                });
+                widget.place_field([&[child, 0], path.as_slice()].concat());
+                // The reader hears whose name the field holds: its row's,
+                // or in a grid its cell's.
+                let name = if cells { None } else { Some(name.clone().unwrap_or(held)) };
+                Some(wrapped(with_field(&row, path, field), kind, key.clone(), name, true))
+            });
+            if renaming.is_none() && renamed_at.is_some_and(|(at, _)| at == *entry) {
+                log::debug(format_args!(
+                    "an item of a list of {} shows no text to rename",
+                    source.owner_type()
+                ));
+                widget.end_rename();
             }
+            rows.push(renaming.unwrap_or_else(|| wrapped(row, kind, key, name, false)));
+            let inside = |path: Vec<usize>| [&[0], path.as_slice()].concat();
+            texts.push(names.into_iter().map(|path| path.map(inside)).collect());
         }
         rows.extend(parts);
         if snapshot.len == 0
@@ -373,38 +378,106 @@ impl WindowHost {
         }
     }
 
-    /// Ends the renaming of the row whose field has the serial `serial`,
-    /// as the field asks. With `text`, the list's rename is sent, unless
-    /// the app's `command_state` refuses it, which keeps the field open
-    /// with the reason under it. Otherwise, and once it is sent, the field
-    /// closes and the focus it had goes back to the list.
-    pub(super) fn renamed<P: Platform>(
+    /// Ends the renaming of the item whose field has the serial `serial`, as
+    /// the draft in the field `end`ed. A new name goes to the app with the
+    /// list's rename, unless the app says that something is wrong with it,
+    /// which keeps the field open with the reason under it. A name with
+    /// something wrong that the focus leaves is dropped, as Escape drops
+    /// any. Once the field closes, the focus it had goes back to the list,
+    /// or after Tab to the next item's field.
+    pub(super) fn draft_ended<P: Platform>(
         &mut self,
         app: &mut Common<P>,
         serial: u64,
-        text: Option<String>,
+        end: DraftEnd,
     ) {
         let Some(field) = self.tree.path_of_serial(serial) else { return };
         let Some(list) = self.renaming_list(&field) else { return };
+        let leaving = matches!(end, DraftEnd::Leaving(_));
+        let (name, next) = match end {
+            DraftEnd::Enter(name) | DraftEnd::Leaving(name) => (name, None),
+            DraftEnd::Tab { name, back } => (name, Some(back)),
+            DraftEnd::Escape => return self.drop_draft(app, &list, &field),
+        };
+        let problem = name.as_deref().and_then(|name| self.draft_problem(app, &list, name));
+        if problem.is_some() && leaving {
+            return self.drop_draft(app, &list, &field);
+        }
         let Some(view) = self.view.clone() else { return };
         let Some(widget) = self.tree.list_mut(&list) else { return };
-        let act = text.and_then(|text| widget.rename_command(text));
-        let refusal = act
-            .as_ref()
-            .and_then(|act| app.runtime.act_state(self.root, &view, &list, act).reason().cloned());
-        if let Some(reason) = refusal {
-            widget.refuse_rename(reason);
-            self.tree.relayout_at(&list);
+        let act = name.and_then(|name| widget.rename_command(name));
+        let refusal = problem.or_else(|| {
+            app.runtime.act_state(self.root, &view, &list, act.as_ref()?).reason().cloned()
+        });
+        if refusal.is_some() {
+            if widget.refuse_rename(refusal) {
+                self.tree.relayout_at(&list);
+            }
             return;
         }
+        let selects = match next {
+            Some(back) => widget.rename_next(back),
+            None => {
+                widget.end_rename();
+                None
+            }
+        };
+        self.close_field(&list, &field);
+        let sent: Vec<_> = act.into_iter().chain(selects).map(|act| (list.clone(), act)).collect();
+        self.send(app, &sent);
+    }
+
+    /// Closes the field at `field` of the list at `list`, whose item keeps
+    /// its name, and tells the app where it asked for that (`.on_cancel`).
+    fn drop_draft<P: Platform>(&mut self, app: &mut Common<P>, list: &[usize], field: &[usize]) {
+        let Some(widget) = self.tree.list_mut(list) else { return };
+        let act = widget.cancel_command();
         widget.end_rename();
-        self.tree.relayout_at(&list);
-        if self.tree.focus() == Some(field.as_slice()) {
-            self.tree.set_focus(Some(list.clone()));
-        }
+        self.close_field(list, field);
         if let Some(act) = act {
-            self.send(app, &[(list, act)]);
+            self.send(app, &[(list.to_vec(), act)]);
         }
+    }
+
+    /// Has the list at `list` lay its rows out without the field that was at
+    /// `field`, and take back the focus if the field has it.
+    fn close_field(&mut self, list: &[usize], field: &[usize]) {
+        self.tree.relayout_at(list);
+        if self.tree.focus() == Some(field) {
+            self.tree.set_focus(Some(list.to_vec()));
+        }
+    }
+
+    /// Shows what is wrong with `text`, which the draft in the field with
+    /// the serial `serial` now holds, or that nothing is.
+    pub(super) fn draft_changed<P: Platform>(
+        &mut self,
+        app: &mut Common<P>,
+        serial: u64,
+        text: &str,
+    ) {
+        let Some(field) = self.tree.path_of_serial(serial) else { return };
+        let Some(list) = self.renaming_list(&field) else { return };
+        let problem = self.draft_problem(app, &list, text);
+        let widget = self.tree.list_mut(&list);
+        if widget.is_some_and(|widget| widget.refuse_rename(problem)) {
+            self.tree.relayout_at(&list);
+        }
+    }
+
+    /// What the app says is wrong with `name` for the item being renamed in
+    /// the list at `list` (`RowEdit::check`).
+    fn draft_problem<P: Platform>(
+        &mut self,
+        app: &mut Common<P>,
+        list: &[usize],
+        name: &str,
+    ) -> Option<Text> {
+        let owner = owner_at(self.view.as_ref()?, self.root, list);
+        let widget = self.tree.list_mut(list)?;
+        let (key, source) = (widget.renamed_key()?.clone(), Rc::clone(widget.source()));
+        let problem = |component: &dyn Any| source.renames()?.problem(component, &key, name);
+        app.runtime.with_component(owner, problem).flatten()
     }
 
     /// The path of the list whose row being renamed has its field at
@@ -516,15 +589,15 @@ impl WindowHost {
                         if folded.get(at).is_some_and(|items| items.contains(&index)) {
                             return None;
                         }
-                        source.row_name(component, &snapshot, index).map(|name| env.text(&name))
+                        source.item_name(component, &snapshot, index).map(|name| env.text(&name))
                     };
-                    find.search(snapshot.len, name_of, || began.elapsed())
+                    find.search(source.items(&snapshot), name_of, || began.elapsed())
                 });
                 let Some(widget) = self.tree.list_mut(&path) else { continue };
                 widget.find = find;
                 found
             } else {
-                let names = self.tree.child_names(&path);
+                let names = self.tree.child_names(&path, source.grid().is_some());
                 let Some(widget) = self.tree.list_mut(&path) else { continue };
                 Some(widget.find_described(names))
             };

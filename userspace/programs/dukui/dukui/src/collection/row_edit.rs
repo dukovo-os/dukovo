@@ -7,10 +7,14 @@
 //! field opens with selected, and what is wrong with a name being typed.
 //! `rename.rs` is what the list does with it.
 
+use std::any::Any;
 use std::fmt::Debug;
 use std::hash::Hash;
 use std::rc::Rc;
 
+use crate::command::Route;
+use crate::element::Act;
+use crate::key::ElementKey;
 use crate::text::Text;
 use crate::{Commands, Component};
 
@@ -28,12 +32,81 @@ type Selects = Rc<dyn Fn(&str) -> usize>;
 /// place, made with [`row_edit`] for `.edit_row_with`: `T` is the component,
 /// `K` the items' keys and `C` the component's commands.
 pub struct RowEdit<T, K, C> {
-    pub(super) name_of: NameOf<T, K>,
-    pub(super) make: Rc<dyn Fn(K, String) -> C>,
-    pub(super) selects: Option<Selects>,
-    pub(super) check: Option<Check<T, K>>,
-    pub(super) slow_press: bool,
-    pub(super) tab_goes_on: bool,
+    name_of: NameOf<T, K>,
+    make: Rc<dyn Fn(K, String) -> C>,
+    selects: Option<Selects>,
+    check: Option<Check<T, K>>,
+    cancel: Option<Rc<dyn Fn(K) -> Option<C>>>,
+    how: RenameBy,
+}
+
+/// How a person renames items in place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RenameBy {
+    /// A second, slow press on the name of a selected item opens the field.
+    pub(crate) slow_press: bool,
+    /// Tab in the field goes on to the next item.
+    pub(crate) tab_goes_on: bool,
+    /// With several items selected, F2 and the standard Rename are left to
+    /// the window.
+    pub(crate) one_only: bool,
+}
+
+/// What a collection does with its [`RowEdit`], whose types it does not
+/// know: `owner` is the component, and a key is that of an item.
+pub(crate) trait Renames {
+    /// The name of the item.
+    fn name(&self, owner: &dyn Any, key: &ElementKey) -> Option<Text>;
+
+    /// What is wrong with `name` as the item's new one.
+    fn problem(&self, owner: &dyn Any, key: &ElementKey, name: &str) -> Option<Text>;
+
+    /// The command that gives the item its new `name`.
+    fn command(&self, key: &ElementKey, name: String) -> Option<Act>;
+
+    /// The command for a draft that was dropped.
+    fn canceled(&self, key: &ElementKey) -> Option<Act>;
+
+    /// How much of `name` is selected as the field opens, in bytes.
+    fn selected(&self, name: &str) -> usize;
+
+    fn how(&self) -> RenameBy;
+}
+
+/// `command`, sent to the component whose view holds the collection.
+fn act<C: Commands>(command: C) -> Act {
+    Act::new(Rc::new(command), Route::Own)
+}
+
+impl<T, K, C> Renames for RowEdit<T, K, C>
+where
+    T: 'static,
+    K: Hash + Eq + Clone + Debug + Send + Sync + 'static,
+    C: Commands,
+{
+    fn name(&self, owner: &dyn Any, key: &ElementKey) -> Option<Text> {
+        Some((self.name_of)(owner.downcast_ref()?, key.downcast()?))
+    }
+
+    fn problem(&self, owner: &dyn Any, key: &ElementKey, name: &str) -> Option<Text> {
+        (self.check.as_ref()?)(owner.downcast_ref()?, key.downcast()?, name)
+    }
+
+    fn command(&self, key: &ElementKey, name: String) -> Option<Act> {
+        Some(act((self.make)(key.downcast::<K>()?.clone(), name)))
+    }
+
+    fn canceled(&self, key: &ElementKey) -> Option<Act> {
+        (self.cancel.as_ref()?)(key.downcast::<K>()?.clone()).map(act)
+    }
+
+    fn selected(&self, name: &str) -> usize {
+        self.selects.as_ref().map_or(name.len(), |selects| selects(name))
+    }
+
+    fn how(&self) -> RenameBy {
+        self.how
+    }
 }
 
 /// Renaming that opens a field on the name `name_of` gives for an item's
@@ -67,7 +140,8 @@ pub struct RowEdit<T, K, C> {
 ///             // The name without its ending is selected.
 ///             .selects(|name| name.rfind('.').filter(|dot| *dot > 0).unwrap_or(name.len()))
 ///             .check(Files::name_problem)
-///             .tab_goes_on(),
+///             .tab_goes_on()
+///             .one_only(),
 ///     )
 /// #     .into_element()
 /// #     }
@@ -88,8 +162,8 @@ where
         make: Rc::new(make),
         selects: None,
         check: None,
-        slow_press: true,
-        tab_goes_on: false,
+        cancel: None,
+        how: RenameBy { slow_press: true, tab_goes_on: false, one_only: false },
     }
 }
 
@@ -123,7 +197,7 @@ impl<T, K, C: Commands> RowEdit<T, K, C> {
     /// `cx.edit_row` open it all the same.
     #[must_use]
     pub fn slow_press(mut self, opens: bool) -> RowEdit<T, K, C> {
-        self.slow_press = opens;
+        self.how.slow_press = opens;
         self
     }
 
@@ -132,7 +206,25 @@ impl<T, K, C: Commands> RowEdit<T, K, C> {
     /// collection.
     #[must_use]
     pub fn tab_goes_on(mut self) -> RowEdit<T, K, C> {
-        self.tab_goes_on = true;
+        self.how.tab_goes_on = true;
+        self
+    }
+
+    /// Leaves F2 and the standard Rename to the window while several items
+    /// are selected, for a command of its own that renames them all.
+    #[must_use]
+    pub fn one_only(mut self) -> RowEdit<T, K, C> {
+        self.how.one_only = true;
+        self
+    }
+
+    /// The command for an item whose draft was dropped, by its key: with
+    /// Escape, or with the focus leaving a field that holds a name with
+    /// something wrong. A new folder that is named as it is made is taken
+    /// away again with it.
+    #[must_use]
+    pub fn on_cancel(mut self, make: impl Fn(K) -> Option<C> + 'static) -> RowEdit<T, K, C> {
+        self.cancel = Some(Rc::new(make));
         self
     }
 }

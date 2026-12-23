@@ -10,10 +10,12 @@
 //! A search over more than [`SLICED`] items runs in slices of at most
 //! [`SLICE`] a frame, so typing stays within its budget over a million
 //! names and the focus moves in the frame the match is found. Letters
-//! typed within [`TYPED_TOGETHER`] of the last make one word; a pause
-//! starts another.
+//! typed within [`TYPED_TOGETHER`] of the last make one word, which shows
+//! at the list's foot meanwhile; a pause starts another.
 
 use std::time::Duration;
+
+use crate::Text;
 
 /// How long after a letter the next one still adds to the word, as the
 /// platforms' lists take it.
@@ -44,6 +46,10 @@ pub(crate) enum Found {
 pub(crate) struct Find {
     /// What was typed, in lower case.
     word: String,
+    /// The same as it was typed, which the list shows until `shown_until`
+    /// by the app's clock.
+    typed: String,
+    shown_until: Option<Duration>,
     /// When the last letter came, in nanoseconds.
     typed_at: u64,
     /// The search under way: where it started and where it goes on.
@@ -66,6 +72,7 @@ impl Find {
         let pause = u64::try_from(TYPED_TOGETHER.as_nanos()).unwrap_or(u64::MAX);
         if time.saturating_sub(self.typed_at) > pause {
             self.word.clear();
+            self.typed.clear();
         }
         self.typed_at = time;
         let lower = text.to_lowercase();
@@ -74,8 +81,30 @@ impl Find {
         let start = if repeated { from + 1 } else { from };
         if !repeated {
             self.word.push_str(&lower);
+            self.typed.push_str(text);
         }
         self.search = Some(Search { start, read: 0 });
+    }
+
+    /// Shows the word from `now`, by the app's clock, until a pause ends it.
+    pub(crate) fn show(&mut self, now: Duration) {
+        self.shown_until = Some(now + TYPED_TOGETHER);
+    }
+
+    /// The word that shows, as it was typed.
+    pub(crate) fn shown(&self) -> Option<Text> {
+        self.shown_until.map(|_| Text::data(&self.typed))
+    }
+
+    /// When the word stops showing, by the app's clock.
+    pub(crate) fn shown_until(&self) -> Option<Duration> {
+        self.shown_until
+    }
+
+    /// Takes the word away once its time is over at `now`. Returns whether
+    /// it did.
+    pub(crate) fn hide(&mut self, now: Duration) -> bool {
+        self.shown_until.take_if(|until| *until <= now).is_some()
     }
 
     /// Whether the person is typing a word at `time`: one was begun and

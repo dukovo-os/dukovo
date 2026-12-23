@@ -12,6 +12,7 @@
 //! (`checks.rs`). A press that may begin a drag of the selection changes it
 //! only when the button lifts, and so does the press that opens.
 
+use std::ops::Range;
 use std::time::Duration;
 
 use dukui_platform::{CursorShape, Modifiers};
@@ -238,12 +239,12 @@ impl ListWidget {
             self.toggle_fold(cx, section);
             return;
         }
-        let items = self.items_of_section(section);
+        let Some(items) = self.items_of_section(section) else { return };
         let held = pointer.modifiers();
         let beside = if held.control || held.shift { self.source.selection() } else { None };
         let choice = Choice {
-            anchor: items.first().map(|items| items.start),
-            items: &items,
+            anchor: (!items.is_empty()).then_some(items.start),
+            items: std::slice::from_ref(&items),
             beside: beside.as_deref().map(|before| (before, Join::Add)),
         };
         let Some(snapshot) = &self.snapshot else { return };
@@ -253,14 +254,13 @@ impl ListWidget {
     }
 
     /// The items of `section`, a grid's in place of its rows.
-    fn items_of_section(&self, section: usize) -> Vec<std::ops::Range<usize>> {
-        let sections = match (self.source.grid(), &self.snapshot) {
-            (Some(grid), Some(snapshot)) => grid.sections(snapshot),
-            _ => return vec![self.entries.section_items(section)],
+    pub(super) fn items_of_section(&self, section: usize) -> Option<Range<usize>> {
+        let (Some(grid), Some(snapshot)) = (self.source.grid(), &self.snapshot) else {
+            return Some(self.entries.section_items(section));
         };
-        let Some(counts) = sections else { return Vec::new() };
+        let counts = grid.sections(snapshot)?;
         let start: usize = counts.iter().take(section).sum();
-        counts.get(section).map(|count| start..start + count).into_iter().collect()
+        counts.get(section).map(|count| start..start + count)
     }
 
     /// A press of the middle button: `.on_middle_press`'s command for the

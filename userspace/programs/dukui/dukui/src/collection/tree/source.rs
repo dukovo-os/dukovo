@@ -31,6 +31,7 @@ use super::super::drag::Spot;
 use super::super::entries::Entry;
 use super::super::marks::Aids;
 use super::super::moves::{Move, Place, Step};
+use super::super::row_edit::Renames;
 use super::super::selecting::Selecting;
 use super::super::source::{Folds, Gesture, Items, ListSource, Selects, Snapshot, Source};
 use super::branches::Branches;
@@ -368,16 +369,12 @@ where
             .map_or_else(Vec::new, |held| self.inner.activations(owner, &held.inner, entries))
     }
 
-    fn renames(&self) -> bool {
+    fn renames(&self) -> Option<&dyn Renames> {
         self.inner.renames()
     }
 
-    fn rename_text(&self, owner: &dyn Any, key: &ElementKey) -> Option<Text> {
-        self.inner.rename_text(owner, key)
-    }
-
-    fn rename(&self, key: &ElementKey, text: String) -> Option<Act> {
-        self.inner.rename(key, text)
+    fn selects_several(&self) -> bool {
+        self.inner.selects_several()
     }
 
     fn keys_of(&self, snapshot: &Snapshot, indices: &[usize]) -> Option<Rc<dyn Any>> {

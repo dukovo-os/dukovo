@@ -32,7 +32,7 @@ use super::grid::Grid;
 use super::index::first_words;
 use super::marks::{Aids, AidsSource, ScrollMark};
 use super::moves::{Move, Place, Step};
-use super::row_edit::RowEdit;
+use super::row_edit::{Renames, RowEdit};
 use super::selecting::Selecting;
 use super::selection::{Selection, SelectionChange};
 use super::state::RowLook;
@@ -319,22 +319,20 @@ pub(crate) trait ListSource {
         false
     }
 
-    /// Whether `.edit_row` was given, so the person may rename an item in
-    /// place.
-    fn renames(&self) -> bool {
+    /// How the person renames items in place, where `.edit_row` was given.
+    fn renames(&self) -> Option<&dyn Renames> {
+        None
+    }
+
+    /// Whether more than one item is selected.
+    fn selects_several(&self) -> bool {
         false
     }
 
-    /// The name `.edit_row` reads, with `owner`, for the item keyed `key`:
-    /// what the item's field opens holding.
-    fn rename_text(&self, _owner: &dyn Any, _key: &ElementKey) -> Option<Text> {
-        None
-    }
-
-    /// The command `.edit_row` makes to rename the item keyed `key` to
-    /// `text`.
-    fn rename(&self, _key: &ElementKey, _text: String) -> Option<Act> {
-        None
+    /// The name typing to find knows the item `item` by, read with `owner`,
+    /// where `names_rows`.
+    fn item_name(&self, owner: &dyn Any, snapshot: &Snapshot, item: usize) -> Option<Text> {
+        self.row_name(owner, snapshot, item)
     }
 
     /// The keys of the items `indices`, a `Keys<K>` with its type hidden,
@@ -1166,8 +1164,12 @@ where
         self.aids.sections_zoom
     }
 
-    fn renames(&self) -> bool {
-        self.edit_row.is_some()
+    fn renames(&self) -> Option<&dyn Renames> {
+        self.edit_row.as_ref().map(|edit| edit as &dyn Renames)
+    }
+
+    fn selects_several(&self) -> bool {
+        self.selection.as_ref().is_some_and(|(selection, _)| selection.keys().len() > 1)
     }
 
     fn keys_of(&self, snapshot: &Snapshot, indices: &[usize]) -> Option<Rc<dyn Any>> {
@@ -1193,16 +1195,6 @@ where
 
     fn drags(&self) -> bool {
         self.drag.drags()
-    }
-
-    fn rename_text(&self, owner: &dyn Any, key: &ElementKey) -> Option<Text> {
-        let (edit, owner) = (self.edit_row.as_ref()?, owner.downcast_ref::<T>()?);
-        Some((edit.name_of)(owner, key.downcast::<K>()?))
-    }
-
-    fn rename(&self, key: &ElementKey, text: String) -> Option<Act> {
-        let edit = self.edit_row.as_ref()?;
-        Some(Self::act((edit.make)(key.downcast::<K>()?.clone(), text)))
     }
 }
 
