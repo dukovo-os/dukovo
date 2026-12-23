@@ -568,6 +568,30 @@ impl PaintCx<'_> {
         }
     }
 
+    /// Draws `draw` over the widget's scroll layer, within `area` of the
+    /// window: what the widget draws into `painter` is under the rows it
+    /// drew into that layer. It is called after the layer was made. Where
+    /// the window has no layers, `draw` goes into `painter`. `serial` is the
+    /// number of the node drawn so, which keys its layer.
+    pub(crate) fn paint_over(
+        &self,
+        painter: &mut Painter<'_>,
+        (serial, area): (u64, Rect),
+        draw: impl FnOnce(&mut Painter<'_>),
+    ) {
+        let (Some(layers), Some(over)) = (self.walk.layers, self.walk.over) else {
+            draw(painter);
+            return;
+        };
+        let after = layers.borrow().len();
+        over.borrow_mut().push(painting::still_layer(self.scale(), serial, after, area, draw));
+    }
+
+    /// The number of child `index`'s node.
+    pub(crate) fn child_serial(&self, index: usize) -> u64 {
+        self.children[index].serial
+    }
+
     /// Whether child `index`, or a child leaving from it, still moves at
     /// the time the window is drawn for, as a page sliding in does.
     pub(crate) fn moving(&self, index: usize) -> bool {
@@ -704,6 +728,9 @@ pub struct EventCx<'a, C = ()> {
     /// Where the widget `below` leads to is, from this widget's top-left
     /// corner; none when the event was meant for this widget.
     pub(crate) target: Option<Rect>,
+    /// Where the widget that this one asked for (`AnyWidget::seeks`) is,
+    /// from this widget's top-left corner.
+    pub(crate) sought: Option<Rect>,
     /// The key of the widget's part the event is for, as the reader's
     /// action on a part's node is.
     pub(crate) part: Option<u64>,
@@ -728,6 +755,7 @@ impl EventCx<'_> {
             reduce_motion: self.reduce_motion,
             below: self.below,
             target: self.target,
+            sought: self.sought,
             part: self.part,
             route,
             _commands: PhantomData,
@@ -810,6 +838,12 @@ impl<C> EventCx<'_, C> {
     /// layout the person arranged.
     pub(crate) fn view_due(&mut self) {
         self.effects.push(Effect::ViewDue);
+    }
+
+    /// Where the widget that this one asked for (`AnyWidget::seeks`) is,
+    /// from this widget's top-left corner.
+    pub(crate) fn sought(&self) -> Option<Rect> {
+        self.sought
     }
 
     /// The app's clock when the event came, from the time the app

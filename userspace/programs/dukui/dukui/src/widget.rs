@@ -214,6 +214,18 @@ pub(crate) trait AnyWidget: Any {
         false
     }
 
+    /// For the content of a column browser: how many of its first children
+    /// are columns, which Left and Right move the focus between.
+    fn columns(&self) -> Option<usize> {
+        None
+    }
+
+    /// Whether it keeps which widget under it had the focus last, as a
+    /// group does of its items: a column of a column browser.
+    fn remembers_focus(&self) -> bool {
+        false
+    }
+
     /// Whether it is the chosen one of the items of its group, which the
     /// group lands the focus on (section 16.1): the checked radio button.
     fn selected(&self) -> bool {
@@ -252,11 +264,11 @@ pub(crate) trait AnyWidget: Any {
         Vec::new()
     }
 
-    /// Whether it only holds and places its children, so that a press on
-    /// it is beside what they show rather than on it: where a frame may be
-    /// drawn around a list's rows.
-    fn blank(&self) -> bool {
-        false
+    /// The path, from its children down, of a widget inside it whose place
+    /// it needs to handle `event`, which [`EventCx::sought`] then gives: a
+    /// list's row's name, past which a press may draw a frame.
+    fn seeks(&self, _event: &Event) -> Option<Vec<usize>> {
+        None
     }
 
     /// For a widget whose children the reader reads in groups, as a list's

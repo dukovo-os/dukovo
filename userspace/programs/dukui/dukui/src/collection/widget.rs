@@ -15,6 +15,7 @@ use std::any::Any;
 use std::collections::HashSet;
 use std::ops::Range;
 use std::rc::Rc;
+use std::time::Duration;
 
 use dukui_tokens::Resolved;
 
@@ -36,10 +37,12 @@ use crate::window_tree::env::Direction;
 use super::arranging::Look;
 use super::entries::{Entries, Entry};
 use super::find::Find;
+use super::frame::Frame;
 use super::grid::Across;
 use super::index::Index;
 use super::list::ListKind;
 use super::marks::Marks;
+use super::press::Rest;
 use super::rename::{Renaming, SlowClick};
 use super::reveal::Revealing;
 use super::row::RowKind;
@@ -88,8 +91,18 @@ pub(crate) struct ListWidget {
     pub(super) inset: f64,
     /// The cells of a grid's rows, as the last layout set them.
     pub(super) across: Across,
+    /// Where the pointer is in the list, while it is over it.
+    pub(super) pointer: Option<Point>,
     /// The entry under the pointer, and the cell of a grid's row.
     pub(super) hovered: Option<(Entry, usize)>,
+    /// The item the pointer rests on, where one press opens (`press.rs`).
+    pub(super) rest: Option<Rest>,
+    /// The key of the item that opens when the button lifts, there.
+    pub(super) opening: Option<ElementKey>,
+    /// Whether a finger has touched the list, for its check boxes.
+    pub(super) fingers: bool,
+    /// The frame being drawn, or that the last press may draw.
+    pub(super) frame: Option<Frame>,
     pub(super) snapshot: Option<Snapshot>,
     pub(super) entries: Entries,
     /// Whether a row was measured, so the estimate is a row's height.
@@ -179,7 +192,12 @@ impl ListWidget {
             look: kind.look,
             inset: 0.0,
             across: Across::one(0.0),
+            pointer: None,
             hovered: None,
+            rest: None,
+            opening: None,
+            fingers: false,
+            frame: None,
             snapshot: None,
             entries: Entries::new(0, FIRST_ESTIMATE),
             measured: false,
@@ -259,8 +277,10 @@ impl ListWidget {
                 level: None,
                 expanded: None,
                 activates: false,
+                checks: false,
             };
         };
+        let checks = self.check_room() > 0.0;
         match entry {
             Entry::Item(index) => {
                 let role = self.source.item_role();
@@ -276,6 +296,7 @@ impl ListWidget {
                         level: Some(place.level),
                         expanded: place.expanded,
                         activates,
+                        checks,
                     },
                     None => RowKind::Item {
                         role,
@@ -285,6 +306,7 @@ impl ListWidget {
                         level: None,
                         expanded: None,
                         activates,
+                        checks,
                     },
                 }
             }
@@ -292,6 +314,7 @@ impl ListWidget {
                 items: self.entries.section_items(section).len(),
                 folded: (!matches!(self.source.folds(), Folds::Never))
                     .then(|| self.entries.folded(section)),
+                selects: self.source.selecting().headers,
             },
         }
     }
@@ -1013,6 +1036,10 @@ impl AnyWidget for ListWidget {
         self.reveal_asked();
         self.place_rows(cx, self.rows_in(width, self.track));
         self.place_parts(cx);
+        self.find_hovered();
+        if let Some(act) = self.follow_frame() {
+            self.outbox.push(act);
+        }
         self.viewport
     }
 
@@ -1030,8 +1057,21 @@ impl AnyWidget for ListWidget {
         if self.entries.len() > 0 { Focus::Stop } else { Focus::None }
     }
 
+    fn seeks(&self, event: &Event) -> Option<Vec<usize>> {
+        self.pressed_name(event)
+    }
+
     fn event(&mut self, cx: &mut EventCx<'_>, event: &Event) -> Handled {
         self.handle(cx, event)
+    }
+
+    fn due(&self) -> Option<Duration> {
+        [self.frame_due(), self.rest_due()].into_iter().flatten().min()
+    }
+
+    fn tick(&mut self, now: Duration) -> bool {
+        let scrolled = self.scroll_for_frame(now);
+        self.select_rested(now) || scrolled
     }
 
     fn focused_path(&self) -> Vec<usize> {

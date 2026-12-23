@@ -141,11 +141,10 @@ fn lay_out_again(node: &mut Retained) {
     node.children.iter_mut().for_each(lay_out_again);
 }
 
-/// The room a list's scroll bar takes beside its rows.
-fn track_of(list: &Retained) -> f64 {
-    let Some(widget) = list.state.as_ref() else { return 0.0 };
-    let widget: &dyn Any = widget.as_ref();
-    widget.downcast_ref::<ListWidget>().map_or(0.0, |list| list.track)
+/// The widget of the list whose node is `list`.
+fn widget_of(list: &Retained) -> Option<&ListWidget> {
+    let widget: &dyn Any = list.state.as_ref()?.as_ref();
+    widget.downcast_ref::<ListWidget>()
 }
 
 /// The node of the list a table holds, when `node` is a table's.
@@ -189,18 +188,21 @@ impl AnyWidget for TableWidget {
         let Some(list) = cx.len().checked_sub(1) else { return room.fit(Size::new(width, 0.0)) };
         self.follow_layout(&mut cx.children[list]);
         let inset = self.shared.inset().map_or(0.0, |inset| inset.px(cx.inherited.tokens));
-        let columns = |track: f64| (width - track - 2.0 * inset).max(0.0);
+        // The rows' check boxes stand before their first column.
+        let checks = widget_of(&cx.children[list]).map_or(0.0, ListWidget::check_room);
+        let columns = |track: f64| (width - track - 2.0 * inset - checks).max(0.0);
         let mut head = self.measure_head(cx, columns(self.track));
         self.header = head.height;
         let height = (room.max.height - self.header).max(0.0);
         let rows = Constraints { min: Size::new(width, 0.0), max: Size::new(width, height) };
         let rows_size = cx.measure(list, rows);
-        let track = track_of(&cx.children[list]);
+        // The room the list's scroll bar takes beside its rows.
+        let track = widget_of(&cx.children[list]).map_or(0.0, |list| list.track);
         if track != self.track {
             self.track = track;
             head = self.measure_head(cx, columns(track));
         }
-        cx.place(0, Point::new(inset, 0.0), head);
+        cx.place(0, Point::new(inset + checks, 0.0), head);
         cx.place(list, Point::new(0.0, self.header), rows_size);
         self.note_natural(&cx.children[0], &cx.children[list]);
         room.fit(Size::new(width, self.header + rows_size.height))

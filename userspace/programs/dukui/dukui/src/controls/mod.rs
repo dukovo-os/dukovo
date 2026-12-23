@@ -94,6 +94,7 @@ pub use progress::{Bar, progress};
 pub use slider::{Slider, SliderValue, slider};
 pub use swatch::{Swatch, swatch};
 pub use tabs::{Tab, tab, tabs};
-pub(crate) use text::WordsKind;
 pub use text::{Mark, Words, text};
+pub(crate) use text::{WordsKind, extent};
+pub(crate) use toggle::{BOX as CHECK_BOX, paint_check_box};
 pub use toggle::{Toggle, toggle};

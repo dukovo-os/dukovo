@@ -90,6 +90,7 @@ where
         selecting: Selecting::new(),
         single: false,
         on_activate: None,
+        on_middle: None,
         sections: None,
         reorder: None,
         on_visible: None,

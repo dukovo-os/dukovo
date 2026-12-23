@@ -190,6 +190,7 @@ impl WindowTree {
             ring,
             layers: None,
             elements: None,
+            over: None,
             motion: &self.motion,
             over_frame: 0.0,
         };

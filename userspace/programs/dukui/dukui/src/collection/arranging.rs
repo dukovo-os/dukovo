@@ -47,6 +47,15 @@ where
         self
     }
 
+    /// The command a press of the middle button on a row sends, by the row's
+    /// key, or none for a row it does nothing on: a file manager opens a
+    /// folder in a new tab.
+    #[must_use]
+    pub fn on_middle_press(mut self, make: impl Fn(K) -> Option<T::Command> + 'static) -> Self {
+        self.source.on_middle = Some(Rc::new(make));
+        self
+    }
+
     /// Sets rows apart from the rest: `state`, a method of the component,
     /// says of each row in view whether it is drawn fainter, or busy with
     /// words and a button of its own.

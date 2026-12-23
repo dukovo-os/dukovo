@@ -56,12 +56,14 @@ pub(in super::super) struct Across {
     pub(in super::super) count: usize,
     pub(in super::super) width: f64,
     pub(in super::super) step: f64,
+    /// The room between two of them, and from a row to the next.
+    pub(in super::super) gap: f64,
 }
 
 impl Across {
     /// One cell, `width` wide.
     pub(in super::super) fn one(width: f64) -> Across {
-        Across { count: 1, width, step: width }
+        Across { count: 1, width, step: width, gap: 0.0 }
     }
 
     /// The cells `columns` asks for in `room`, at least `gap` apart.
@@ -70,7 +72,7 @@ impl Across {
         let shared = |count: usize| {
             let gaps = gap * (count - 1) as f64;
             let width = ((room - gaps) / count as f64).max(0.0);
-            Across { count, width, step: width + gap }
+            Across { count, width, step: width + gap, gap }
         };
         let fitting = |width: f64| (((room + gap + SLACK) / (width + gap)) as usize).max(1);
         match columns {
@@ -84,7 +86,7 @@ impl Across {
                     1 => width + gap,
                     _ => (room - width) / (count - 1) as f64,
                 };
-                Across { count, width, step }
+                Across { count, width, step, gap }
             }
         }
     }
@@ -129,7 +131,7 @@ mod tests {
     #[test]
     fn a_count_shares_the_width_between_its_cells() {
         let across = Across::of(GridColumns::Count(4), 0.0, 400.0);
-        assert_eq!(across, Across { count: 4, width: 100.0, step: 100.0 });
+        assert_eq!(across, Across { count: 4, width: 100.0, step: 100.0, gap: 0.0 });
         let gapped = Across::of(GridColumns::Count(2), 10.0, 210.0);
         assert_eq!((gapped.width, gapped.start(1)), (100.0, 110.0));
         assert_eq!(Across::of(GridColumns::Count(0), 0.0, 90.0).count, 1);

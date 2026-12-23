@@ -231,6 +231,16 @@ macro_rules! list_options {
                 $builder { list: self.list.selecting(selecting), $($extra: self.$extra),* }
             }
 
+            /// The command a press of the middle button on an item sends, as
+            /// a list's `.on_middle_press`.
+            #[must_use]
+            pub fn on_middle_press(
+                self,
+                make: impl Fn(K) -> Option<T::Command> + 'static,
+            ) -> $builder<T, I, K, S> {
+                $builder { list: self.list.on_middle_press(make), $($extra: self.$extra),* }
+            }
+
             /// Sets items apart from the rest, fainter or busy, as a
             /// list's `.row_state`.
             #[must_use]

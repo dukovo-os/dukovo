@@ -239,7 +239,7 @@ impl WindowHost {
         let mut entries = Vec::with_capacity(wanted.len());
         let mut rows = Vec::with_capacity(wanted.len());
         let mut texts = Vec::new();
-        let finds_texts = list.source.renames();
+        let finds_texts = list.source.renames() || list.source.selecting().draws_frames();
         for (((entry, kind), key), row) in wanted.iter().zip(kinds).zip(keys).zip(described) {
             let (Some((row, name, draft)), Some(key)) = (row, key) else { continue };
             if finds_texts {

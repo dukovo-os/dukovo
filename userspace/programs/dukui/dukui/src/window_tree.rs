@@ -32,6 +32,7 @@
 
 pub(crate) mod access;
 mod adapter;
+mod columns;
 pub(crate) mod env;
 pub(crate) mod focus;
 mod hit;
@@ -74,7 +75,7 @@ use crate::key::ElementKey;
 use crate::layout::Layers;
 use crate::modifiers::Modifiers;
 use crate::reconcile::{Retained, StashKey, path_in, reconcile_keeping};
-use crate::render::{ElementLayer, Lift, Painter};
+use crate::render::{ElementLayer, Painter};
 use crate::style::{ControlSize, Scheme};
 use crate::widget::{
     AnyWidget, BuildCx, Constraints, Dirty, Effect, Event, EventCx, Handled, KeyEvent, Loop,
@@ -515,10 +516,10 @@ impl WindowTree {
     pub(crate) fn paint(&mut self) -> Scene {
         self.motion.start_leaving(self.motion.now);
         self.motion.keep_held_flat();
-        let (scene, layers, lifting) = self.paint_walk();
+        let (scene, layers, lifting, over_rows) = self.paint_walk();
         let covered = lifting.covered();
-        let (mut scene, layers, lifting) = if covered.is_empty() {
-            (scene, layers, lifting)
+        let (mut scene, layers, lifting, over_rows) = if covered.is_empty() {
+            (scene, layers, lifting, over_rows)
         } else {
             // A layer is drawn over all of the window's scene: an element
             // that later content covers where it moves keeps its place
@@ -531,6 +532,7 @@ impl WindowTree {
             clear(root, |dirty| dirty.paint = false);
         }
         let mut elements = lifting.into_layers();
+        elements.extend(over_rows);
         let window = Rect::new(Point::new(0.0, 0.0), self.size);
         let over = self.drop_highlight.is_some() || self.preview.is_some() || self.marks.show();
         if self.layered && over {
@@ -538,18 +540,10 @@ impl WindowTree {
             // draws its layers over the window's scene, and under the
             // surfaces the window's popups are drawn on.
             let scale = self.env.device_scale();
-            let mut over = Scene::new(scale);
-            self.paint_over(&mut Painter::new(&mut over, window));
-            let still = |rest| Lift { rest, moving: None };
-            elements.push(ElementLayer {
-                serial: OVERLAY,
-                after: usize::MAX,
-                scene: std::sync::Arc::new(over),
-                corner: (0.0, 0.0),
-                size: (paint::side(window.width() * scale), paint::side(window.height() * scale)),
-                anchor: (0.0, 0.0),
-                lifts: [still(0.0), still(0.0), still(1.0), still(1.0), still(0.0)],
+            let over = paint::still_layer(scale, OVERLAY, usize::MAX, window, |over| {
+                self.paint_over(over);
             });
+            elements.push(over);
         } else {
             self.paint_over(&mut Painter::new(&mut scene, window));
         }
@@ -562,8 +556,11 @@ impl WindowTree {
     }
 
     /// Records the window's ground, unless it has none, and its widgets: the scene, the scroll
-    /// layers and the elements lifted into layers of their own.
-    fn paint_walk(&self) -> (Scene, Vec<crate::render::ScrollLayer>, paint::Lifting) {
+    /// layers, the elements lifted into layers of their own, and what lists
+    /// draw over their rows.
+    fn paint_walk(
+        &self,
+    ) -> (Scene, Vec<crate::render::ScrollLayer>, paint::Lifting, Vec<ElementLayer>) {
         let mut scene = Scene::new(self.env.device_scale());
         let window = Rect::new(Point::new(0.0, 0.0), self.size);
         let mut painter = Painter::new(&mut scene, window);
@@ -581,6 +578,7 @@ impl WindowTree {
         };
         let layers = std::cell::RefCell::new(Vec::new());
         let lifting = paint::Lifting::default();
+        let over = std::cell::RefCell::new(Vec::new());
         if let Some(root) = &self.root {
             let layers = self.layered.then_some(&layers);
             let walk = paint::PaintWalk {
@@ -588,12 +586,13 @@ impl WindowTree {
                 ring,
                 layers,
                 elements: Some(&lifting),
+                over: self.layered.then_some(&over),
                 motion: &self.motion,
                 over_frame: self.over_frame,
             };
             paint::paint_node(&walk, root, &mut painter, Inherited::root(&self.env));
         }
-        (scene, layers.into_inner(), lifting)
+        (scene, layers.into_inner(), lifting, over.into_inner())
     }
 
     /// Draws what shows over the window's content: what the inspector
@@ -1307,6 +1306,7 @@ impl WindowTree {
         let reduce_motion = self.env.reduce_motion;
         let Some(root) = self.root.as_mut() else { return Handled::No };
         let target = target_place(root, path, below);
+        let sought = sought_place(root, path, event);
         let mut dirty = Dirty::default();
         let mut effects = Vec::new();
         let (handled, serial) = {
@@ -1327,6 +1327,7 @@ impl WindowTree {
                 reduce_motion,
                 below,
                 target,
+                sought,
                 part,
                 route: Route::Own,
                 _commands: PhantomData,
@@ -1605,6 +1606,22 @@ fn target_place(root: &Retained, path: &[usize], below: &[usize]) -> Option<Rect
         Some(place) => place,
         None => window_place(root, &inner)?,
     };
+    Some(Rect::new(Point::new(place.left() - own.left(), place.top() - own.top()), place.size))
+}
+
+/// Where the widget under the one at `path` is whose place that one asks for
+/// as it is given `event` ([`AnyWidget::seeks`]), from its corner: a text's
+/// words, not the room it was given.
+fn sought_place(root: &Retained, path: &[usize], event: &Event) -> Option<Rect> {
+    let sought = focus::node_at(root, path)?.state.as_ref()?.seeks(event)?;
+    let own = window_place(root, path)?;
+    let inner: Vec<usize> = path.iter().copied().chain(sought).collect();
+    let mut place = window_place(root, &inner)?;
+    let sought = focus::node_at(root, &inner)?.state.as_ref()?;
+    if let Some(words) = crate::controls::extent(sought.as_ref()) {
+        let corner = Point::new(place.left() + words.left(), place.top() + words.top());
+        place = Rect::new(corner, words.size);
+    }
     Some(Rect::new(Point::new(place.left() - own.left(), place.top() - own.top()), place.size))
 }
 

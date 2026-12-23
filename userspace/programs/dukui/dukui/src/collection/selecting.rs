@@ -54,6 +54,11 @@ impl Selecting {
         self
     }
 
+    /// Whether frames choose items, which the rows' names are then found for.
+    pub(crate) fn draws_frames(self) -> bool {
+        self.frame
+    }
+
     /// A press on a section's header selects every item of the section, with
     /// Ctrl beside what is selected; the arrow at the header's start folds
     /// the section, where sections fold.

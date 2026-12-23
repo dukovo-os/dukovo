@@ -6,17 +6,33 @@
 //! (section 17), "3 of 41" and selected, or a section's header as a
 //! heading with its count and whether it is folded. A tree's item is read
 //! as a tree item, with its level and whether it is expanded.
+//!
+//! It leaves room at the start of a row for its check box, which the list
+//! draws (`checks.rs`), and draws the arrow of a header whose section a
+//! press on the rest of it selects, with a line to the end of the row.
 
 use std::any::Any;
 
+use dukui_tokens::Token;
+
 use crate::access::{self, Role, State};
 use crate::element::ElementKind;
-use crate::layout::{Point, Size};
+use crate::layout::{Point, Rect, Size};
 use crate::render::Painter;
 use crate::text::Text;
 use crate::widget::{
     AccessCx, AnyWidget, BuildCx, Constraints, Event, EventCx, Handled, LayoutCx, PaintCx, UpdateCx,
 };
+use crate::window_tree::env::Direction;
+
+use super::checks::CHECK_ROOM;
+use super::tree::{narrowed, paint_arrow};
+
+/// How wide the place of a header's arrow is, at the header's start.
+pub(super) const HEADER_ARROW: f64 = 20.0;
+
+/// How far the line after a header's words is from them.
+const RULE_GAP: f64 = 8.0;
 
 /// The level of a section's header among the window's headings.
 const HEADER_LEVEL: u8 = 3;
@@ -29,7 +45,8 @@ pub(crate) enum RowKind {
     /// item's siblings, `level` is the item's depth from 1 for the roots,
     /// and `expanded` says whether an item that is not a leaf shows its
     /// children. `activates` says whether the list activates the item,
-    /// as Enter does, which the reader may then do.
+    /// as Enter does, which the reader may then do, and `checks` whether
+    /// the row has a check box.
     Item {
         role: Role,
         position: usize,
@@ -38,10 +55,11 @@ pub(crate) enum RowKind {
         level: Option<usize>,
         expanded: Option<bool>,
         activates: bool,
+        checks: bool,
     },
-    /// A section's header: how many items the section holds, and whether
-    /// it is folded where it folds.
-    Header { items: usize, folded: Option<bool> },
+    /// A section's header: how many items the section holds, whether it is
+    /// folded where it folds, and whether a press on it `selects` them.
+    Header { items: usize, folded: Option<bool>, selects: bool },
 }
 
 impl RowKind {
@@ -49,6 +67,16 @@ impl RowKind {
     /// is, and not cell by cell, as a table's row is.
     pub(crate) fn reads_as_one(self) -> bool {
         !matches!(self, RowKind::Item { role: Role::Row, .. })
+    }
+
+    /// The room left at the start of the row: for a check box, or the arrow
+    /// of a header.
+    fn lead(self) -> f64 {
+        match self {
+            RowKind::Item { checks: true, .. } => CHECK_ROOM,
+            RowKind::Header { folded: Some(_), selects: true, .. } => HEADER_ARROW,
+            _ => 0.0,
+        }
     }
 }
 
@@ -59,6 +87,27 @@ impl ElementKind for RowKind {
 
     fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
         Box::new(RowWidget { kind: *self })
+    }
+}
+
+/// Draws the arrow before a header's words, and the line after them.
+fn paint_heading(cx: &PaintCx<'_>, painter: &mut Painter<'_>, folded: bool) {
+    let bounds = cx.bounds();
+    let Some(words) = cx.child_place(0) else { return };
+    let middle = words.top() + words.height() / 2.0;
+    let (arrow, line) = match cx.direction() {
+        Direction::LeftToRight => {
+            (bounds.left() + HEADER_ARROW / 2.0, words.right() + RULE_GAP..bounds.right())
+        }
+        Direction::RightToLeft => {
+            (bounds.right() - HEADER_ARROW / 2.0, bounds.left()..words.left() - RULE_GAP)
+        }
+    };
+    paint_arrow(cx, painter, Point::new(arrow, middle), !folded);
+    if line.start < line.end {
+        let size = Size::new(line.end - line.start, 1.0);
+        let line = Rect::new(Point::new(line.start, middle.round()), size);
+        painter.fill(&line, cx.color(Token::Border));
     }
 }
 
@@ -73,6 +122,9 @@ impl AnyWidget for RowWidget {
         if let Some(kind) = element.downcast_ref::<RowKind>()
             && *kind != self.kind
         {
+            if kind.lead() != self.kind.lead() {
+                cx.relayout();
+            }
             self.kind = *kind;
             cx.accessibility_changed();
             cx.repaint();
@@ -83,12 +135,26 @@ impl AnyWidget for RowWidget {
         if cx.len() == 0 {
             return room.min;
         }
-        let size = cx.measure(0, room);
-        cx.place(0, Point::new(0.0, 0.0), size);
-        room.fit(size)
+        let lead = self.kind.lead();
+        if lead == 0.0 {
+            let size = cx.measure(0, room);
+            cx.place(0, Point::new(0.0, 0.0), size);
+            return room.fit(size);
+        }
+        let mut inner = narrowed(room, lead);
+        if matches!(self.kind, RowKind::Header { .. }) {
+            // As wide as its words, so the line starts after them.
+            inner.min.width = 0.0;
+        }
+        let size = cx.measure(0, inner);
+        cx.place(0, Point::new(lead, 0.0), size);
+        room.fit(Size::new(lead + size.width, size.height))
     }
 
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
+        if let RowKind::Header { folded: Some(folded), selects: true, .. } = self.kind {
+            paint_heading(cx, painter, folded);
+        }
         cx.paint_children(painter);
     }
 
@@ -98,7 +164,9 @@ impl AnyWidget for RowWidget {
 
     fn accessibility(&self, _cx: &AccessCx, node: &mut access::Node) {
         match self.kind {
-            RowKind::Item { role, position, count, selected, level, expanded, activates } => {
+            RowKind::Item {
+                role, position, count, selected, level, expanded, activates, ..
+            } => {
                 node.set_role(role);
                 node.set_row();
                 node.set_position(position, count);
@@ -126,7 +194,7 @@ impl AnyWidget for RowWidget {
                     None => {}
                 }
             }
-            RowKind::Header { items, folded } => {
+            RowKind::Header { items, folded, .. } => {
                 node.set_heading_level(HEADER_LEVEL);
                 node.set_description(Text::message("dukui-list-section-items").arg("count", items));
                 match folded {

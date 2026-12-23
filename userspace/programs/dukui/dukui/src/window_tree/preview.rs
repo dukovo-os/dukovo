@@ -149,6 +149,7 @@ impl WindowTree {
                     ring: None,
                     layers: None,
                     elements: None,
+                    over: None,
                     motion: &tree.motion,
                     over_frame: 0.0,
                 };
