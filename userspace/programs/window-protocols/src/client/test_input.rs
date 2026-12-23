@@ -14,7 +14,8 @@ use wayland_backend::protocol::{Argument, Message};
 use super::{Global, NotSent, bind_with, request, string, text, version};
 use crate::power::State;
 use crate::test_input::{
-    Axis, POWER_SINCE, TEST_INPUT, TEXT_INPUT_SINCE, TREE_SINCE, event, request as asks,
+    Axis, FINGERS_SINCE, POWER_SINCE, TEST_INPUT, TEXT_INPUT_SINCE, TREE_SINCE, event,
+    request as asks,
 };
 
 /// A window the window server told of.
@@ -187,6 +188,12 @@ impl ObjectData for Sees {
     fn destroyed(&self, _object: ObjectId) {}
 }
 
+/// `value` in Wayland's fixed point, which has 8 bits after the point;
+/// a number beyond its 24 bits before it is held to the last that fits.
+fn fixed(value: f64) -> Argument<ObjectId, std::os::fd::RawFd> {
+    Argument::Fixed((value * 256.0).round().clamp(-2.0e9, 2.0e9) as i32)
+}
+
 /// The test input object: through it a test presses keys, moves the
 /// pointer and learns of the windows.
 #[derive(Debug)]
@@ -302,6 +309,25 @@ impl TestInput {
         self.ask(asks::POWER, [Argument::Uint(battery), Argument::Uint(saving)])
     }
 
+    /// Scrolls with two fingers on a touchpad by `dx` logical pixels
+    /// right and `dy` down; 0 on both lifts them. A distance that is no
+    /// number is sent as one past
+    /// [`FINGERS_MOST`](crate::test_input::FINGERS_MOST), which the
+    /// window server refuses as it does any such: the error `invalid`
+    /// ends the connection.
+    ///
+    /// # Errors
+    ///
+    /// When the object is gone, or the window server speaks a version
+    /// before the fingers.
+    pub fn fingers(&self, dx: f64, dy: f64) -> Result<(), NotSent> {
+        if version(&self.backend, &self.object) < FINGERS_SINCE {
+            return Err(NotSent::Older);
+        }
+        let distance = |by: f64| if by.is_finite() { fixed(by) } else { Argument::Fixed(i32::MAX) };
+        self.ask(asks::FINGERS, [distance(dx), distance(dy)])
+    }
+
     /// Sends the request `opcode` of version 3 with `args`.
     fn ask_text(
         &self,
@@ -359,10 +385,6 @@ impl TestInput {
     ///
     /// When the object is gone.
     pub fn pointer_to(&self, x: f64, y: f64) -> Result<(), NotSent> {
-        // Wayland's fixed point has 8 bits after the point; a number
-        // beyond its 24 bits before it is held to the last that fits.
-        let fixed =
-            |value: f64| Argument::Fixed((value * 256.0).round().clamp(-2.0e9, 2.0e9) as i32);
         self.ask(asks::POINTER_TO, [fixed(x), fixed(y)])
     }
 
@@ -571,6 +593,7 @@ mod tests {
         assert_eq!(input.commit("é"), Err(NotSent::Older));
         assert_eq!(input.delete_around(1, 0), Err(NotSent::Older));
         assert_eq!(input.power(State::default()), Err(NotSent::Older));
+        assert_eq!(input.fingers(0.0, 4.0), Err(NotSent::Older));
     }
 
     #[test]

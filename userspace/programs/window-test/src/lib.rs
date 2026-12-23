@@ -397,6 +397,8 @@ struct Told {
     /// Whether the pointer's frame under way scrolls without notches:
     /// fingers' or a pointing stick's.
     smooth: bool,
+    /// Whether the last source a pointer's frame named was fingers.
+    finger: bool,
     /// The surface the program has the pointer show over the window. A
     /// pointer shows what it was given until it leaves, so the program
     /// gives it again each time the pointer comes onto the window.
@@ -597,6 +599,12 @@ impl Client {
     /// program, in the order it told of them.
     pub fn offered(&self) -> Vec<String> {
         self.told.offered.clone()
+    }
+
+    /// Whether the pointer's frames that last named a source said it was
+    /// fingers.
+    pub fn scrolled_by_fingers(&self) -> bool {
+        self.told.finger
     }
 
     /// Whether the seat has a keyboard, and whether it has a pointer.
@@ -2055,6 +2063,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for Told {
             wl_pointer::Event::AxisSource { axis_source } => {
                 use wl_pointer::AxisSource::{Continuous, Finger};
                 told.smooth = matches!(axis_source, WEnum::Value(Finger | Continuous));
+                told.finger = axis_source == WEnum::Value(Finger);
                 return;
             }
             wl_pointer::Event::Axis { axis, value, .. } if told.smooth => {

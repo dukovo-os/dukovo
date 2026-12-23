@@ -395,6 +395,49 @@ fn the_power_a_test_says_is_what_the_programs_hear() {
 }
 
 #[test]
+fn two_fingers_scroll_the_window_under_the_pointer_and_lift() {
+    let (mut world, program, tester) = with_window();
+    let (left, top) = middle((320, 200));
+    let (x, y) = (f64::from(left + 10), f64::from(top + 10));
+    send(&mut world, &tester, move |driver| driver.input().pointer_to(x, y).unwrap()).unwrap();
+    world.heard(&program, |heard| matches!(heard, Heard::Enter(..)));
+    world.told(&program);
+    send(&mut world, &tester, |driver| {
+        for (dx, dy) in [(0.0, 24.0), (-3.0, 6.5), (0.0, 0.0)] {
+            driver.input().fingers(dx, dy).unwrap();
+        }
+    })
+    .unwrap();
+    assert_eq!(
+        world.told(&program),
+        [
+            Heard::Scroll { horizontal: false, by: 24.0 },
+            Heard::Scroll { horizontal: true, by: -3.0 },
+            Heard::Scroll { horizontal: false, by: 6.5 },
+            Heard::ScrollStop { horizontal: true },
+            Heard::ScrollStop { horizontal: false },
+        ]
+    );
+    assert!(world.ask(&program, |client| client.scrolled_by_fingers()));
+}
+
+#[test]
+fn fingers_that_go_too_far_or_by_no_number_end_the_connection() {
+    let sends: [Ask; 4] = [
+        |driver| driver.input().fingers(10_001.0, 0.0).unwrap(),
+        |driver| driver.input().fingers(0.0, -10_001.0).unwrap(),
+        |driver| driver.input().fingers(f64::NAN, 0.0).unwrap(),
+        |driver| driver.input().fingers(0.0, f64::INFINITY).unwrap(),
+    ];
+    for send_it in sends {
+        let (mut world, _program, tester) = with_window();
+        let refused = send(&mut world, &tester, send_it);
+        let Err(Error::Refused(why)) = refused else { panic!("not refused: {refused:?}") };
+        assert!(why.contains("fingers"), "{why}");
+    }
+}
+
+#[test]
 fn a_second_driver_is_told_of_the_windows_that_are_there_and_the_first_still_hears() {
     let (mut world, _program, tester) = with_window();
     let other = start(&mut world);

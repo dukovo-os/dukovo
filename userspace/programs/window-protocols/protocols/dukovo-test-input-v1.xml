@@ -38,12 +38,16 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
     power what powers it and whether it saves power, which the programs
     are told as sessiond's word is (dukovo_power_v1, ADR 1183).
 
+    Version 5 adds the touchpad: with the request fingers a test
+    scrolls as two fingers on one do, by distances and not by clicks,
+    and lifts them.
+
     Each window is known by a number the window server gives it for as
     long as it lives. The numbers are the test input's own: they say
     nothing to any other protocol.
   </description>
 
-  <interface name="dukovo_test_input_v1" version="4">
+  <interface name="dukovo_test_input_v1" version="5">
     <description summary="input and windows, for a test">
       The global a test program binds. A program that binds it more than
       once has each object told of the windows and sends input of its
@@ -56,7 +60,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
       <entry name="bad_axis" value="1"
              summary="a scroll names an axis that is neither"/>
       <entry name="invalid" value="2"
-             summary="a key, a button or the power has a code or a state there is none of"/>
+             summary="a key, a button, the power or the fingers have a number there is none of"/>
     </enum>
 
     <enum name="axis">
@@ -191,6 +195,20 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
       </description>
       <arg name="battery" type="uint"/>
       <arg name="saving" type="uint"/>
+    </request>
+
+    <request name="fingers" since="5">
+      <description summary="scroll with two fingers on a touchpad">
+        Two fingers move on a touchpad, which scrolls what is under the
+        pointer by dx logical pixels to the right and dy down, with the
+        axis source finger and no clicks, at the time the window server
+        reads the request. A distance of 0 on both axes lifts the
+        fingers: each axis that scrolled is told to stop, which may
+        start a program's fling. A distance of more than 10000 logical
+        pixels either way is the invalid error.
+      </description>
+      <arg name="dx" type="fixed"/>
+      <arg name="dy" type="fixed"/>
     </request>
 
     <event name="window">

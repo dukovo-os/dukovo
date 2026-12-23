@@ -40,6 +40,9 @@
 //! Version 4 lets a test say what powers the machine
 //! ([`Input::Power`]), as sessiond does.
 //!
+//! Version 5 lets a test scroll as two fingers on a touchpad do
+//! ([`Input::Fingers`]).
+//!
 //! The protocol is spoken from the tables of `window-protocols`, with
 //! no code written by a tool.
 
@@ -55,7 +58,7 @@ use smithay::reexports::wayland_server::backend::{
 };
 use window_protocols::power::State;
 use window_protocols::test_input::{
-    Axis, PART_MOST, TEST_INPUT, TEXT_INPUT_SINCE, TEXT_MOST, event, request,
+    Axis, FINGERS_MOST, PART_MOST, TEST_INPUT, TEXT_INPUT_SINCE, TEXT_MOST, event, request,
 };
 
 use crate::access::Accessible;
@@ -85,6 +88,9 @@ pub enum Input {
     DeleteAround { before: u32, after: u32 },
     /// The machine's power is as this says.
     Power(State),
+    /// Two fingers on a touchpad scroll this many logical pixels right
+    /// and down, or lift if both are 0.
+    Fingers { dx: f64, dy: f64 },
 }
 
 /// A window a test was told of, and what it was told.
@@ -179,6 +185,12 @@ fn power_state(battery: u32, saving: u32) -> Option<State> {
         _ => None,
     };
     Some(State { on_battery: is(battery)?, saving: is(saving)? })
+}
+
+/// The logical pixels of a distance the fingers go, in fixed point, if
+/// it is no more than [`FINGERS_MOST`] either way.
+fn distance(fixed: i32) -> Option<f64> {
+    (fixed.unsigned_abs() <= FINGERS_MOST.unsigned_abs() * 256).then(|| f64::from(fixed) / 256.0)
 }
 
 /// Ends the connection of `object`'s test with the error `invalid`.
@@ -478,6 +490,13 @@ impl TestInput {
                     return;
                 };
                 Some(Input::Power(state))
+            }
+            (request::FINGERS, &[Argument::Fixed(dx), Argument::Fixed(dy)]) => {
+                let (Some(dx), Some(dy)) = (distance(dx), distance(dy)) else {
+                    invalid(handle, object, c"the fingers go at most 10000 logical pixels at once");
+                    return;
+                };
+                Some(Input::Fingers { dx, dy })
             }
             _ => None,
         };
