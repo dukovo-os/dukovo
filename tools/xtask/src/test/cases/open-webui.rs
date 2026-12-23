@@ -40,7 +40,7 @@ const LABEL: &str = "BUNDLES";
 const VOLUME: &str = "/volumes/vdb";
 
 /// Ollama's and Open WebUI's bundle files.
-const OLLAMA: &str = "com.ollama.ollama-0.40.19.dkv";
+const OLLAMA: &str = "com.ollama.ollama-0.40.25.dkv";
 const OPEN_WEBUI: &str = "com.openwebui.open-webui-0.13.5.dkv";
 
 /// The start of the name of Open WebUI's bundle file.
@@ -334,7 +334,7 @@ fn open_webui(vm: &mut Vm, case: &Case) -> Result<(), String> {
              installed; cd"
         ),
     )?;
-    vm.expect_screen(&["installed com.ollama.ollama 0.40.19, for everyone"])?;
+    vm.expect_screen(&["installed com.ollama.ollama 0.40.25, for everyone"])?;
     run_within(
         vm,
         &format!(
@@ -364,7 +364,7 @@ fn open_webui(vm: &mut Vm, case: &Case) -> Result<(), String> {
     run_answering_until(
         vm,
         "clear; ollama --version",
-        "ollama version is 0.40.19",
+        "ollama version is 0.40.25",
         FIRST_RUN_SECONDS,
     )?;
     unlock(vm)?;
