@@ -375,6 +375,8 @@ fn disk_devices(disk: &Path) -> [String; 4] {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use super::*;
 
     fn asked(words: &str) -> Result<Asked> {
@@ -433,6 +435,54 @@ mod tests {
         let said = "QEMU emulator version 8.2.2 (Debian 1:8.2.2+ds-0ubuntu1)\nCopyright (c)\n";
         assert_eq!(version_in(said), Some("8.2.2"));
         assert_eq!(version_in("nothing"), None);
+    }
+
+    /// The folders of the crates that `crate_dir`'s program is built of,
+    /// its own among them, from the tree's root.
+    fn crates(root: &Path, crate_dir: &str, found: &mut BTreeSet<String>) {
+        if !found.insert(crate_dir.to_owned()) {
+            return;
+        }
+        let manifest = std::fs::read_to_string(root.join(crate_dir).join("Cargo.toml")).unwrap();
+        let manifest: toml::Table = manifest.parse().unwrap();
+        let dependencies = manifest.get("dependencies").and_then(toml::Value::as_table);
+        for dependency in dependencies.into_iter().flatten().map(|(_, value)| value) {
+            let Some(path) = dependency.get("path").and_then(toml::Value::as_str) else {
+                continue;
+            };
+            let mut parts: Vec<&str> = crate_dir.split('/').collect();
+            for part in path.split('/') {
+                match part {
+                    ".." => drop(parts.pop()),
+                    part => parts.push(part),
+                }
+            }
+            crates(root, &parts.join("/"), found);
+        }
+    }
+
+    #[test]
+    fn ci_counts_the_rows_for_a_change_to_any_crate_they_run() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let ci = std::fs::read_to_string(root.join(".github/workflows/ci.yml")).unwrap();
+        let scope = ci.lines().find_map(|line| {
+            line.trim().strip_prefix("echo \"dukui-speed=$(needs '")?.strip_suffix("')\"")
+        });
+        let scope = scope.expect("ci.yml says when the rows are counted");
+        let mut found = BTreeSet::new();
+        for program in ["windowd", "dukui/dukui-speed"] {
+            crates(&root, &format!("userspace/programs/{program}"), &mut found);
+        }
+        assert!(found.contains("userspace/programs/sysapi"), "{found:?}");
+        for folder in found {
+            // By grep, as the job matches it.
+            let mut grep = Command::new("grep");
+            grep.args(["-qE", scope]).stdin(std::process::Stdio::piped());
+            let mut grep = grep.spawn().expect("grep runs");
+            let file = format!("{folder}/src/lib.rs\n");
+            std::io::Write::write_all(&mut grep.stdin.take().unwrap(), file.as_bytes()).unwrap();
+            assert!(grep.wait().unwrap().success(), "no change to {folder} counts the rows");
+        }
     }
 
     #[test]
