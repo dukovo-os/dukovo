@@ -1168,7 +1168,7 @@ impl WindowHost {
         }
         app.render.put(self.id, frame);
         self.draw_surfaces(app, (start, end), &damaged);
-        self.planner.built((start, end));
+        self.planner.built((start, end), shows);
         if let Some(record) = app.runtime.recorder_mut() {
             let marks = marked && !damaged.window();
             record.framed(self.root, (start, end), laid_out, marks);
