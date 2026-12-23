@@ -24,7 +24,7 @@ use super::{
 use crate::desk::{Desk, DeskCommand, Open, from_seconds};
 use crate::icons::Side;
 use crate::look::{Face, Ground, Plate, Stroke, arrow, ground, plate, strokes, words};
-use crate::menus::{self, Action, Entry, Line};
+use crate::menus::{self, Action, Entry, Icon, Line};
 use crate::pictures::Own;
 use crate::preferences::Pins;
 use crate::search::Results;
@@ -337,8 +337,8 @@ impl SuperMenu {
     }
 
     /// The menu of `entries`, whose lines come back as [`SuperCommand::Act`].
-    fn menu_of(entries: Vec<Entry>) -> dukui::menu::Menu<SuperCommand> {
-        lines::menu(entries, SuperCommand::Act)
+    fn menu_of(&self, entries: Vec<Entry>) -> dukui::menu::Menu<SuperCommand> {
+        lines::menu(&self.desk.get(), entries, SuperCommand::Act)
     }
 
     /// The person's picture and name, which open the account's menu.
@@ -363,7 +363,7 @@ impl SuperMenu {
             .opens(false)
             .holds([inside.spacing(0.0).align(Align::Center)])
             .height(Length::Fixed(NAME))
-            .context_menu(SuperMenu::menu_of(menus::account()))
+            .context_menu(self.menu_of(menus::account()))
             .id(Item::Name);
         if narrow { plate } else { plate.width(Length::Fill) }
     }
@@ -377,7 +377,7 @@ impl SuperMenu {
             let item = Item::Place(place);
             let name = place.name();
             let plate = self.opener(Face::Place, &item, name.clone(), (at + 1, places.len()));
-            let menu = SuperMenu::menu_of(menus::place(place.launcher(), desk.apps()));
+            let menu = self.menu_of(menus::place(place.launcher(), desk.apps()));
             let element = if self.menu.size().narrow {
                 let icon = super::app_icon(&desk, Some(place.launcher()), Side::Bar, 22.0);
                 plate.holds([icon]).width(Length::Fixed(34.0)).tooltip(name)
@@ -411,7 +411,7 @@ impl SuperMenu {
             let inside = row![beside(10.0), words(ask.name()), beside(10.0)];
             let power = button(Item::Power, inside.spacing(0.0).align(Align::Center), None);
             let more = button(Item::PowerMenu, arrow(false, Token::Text), Some(24.0))
-                .context_menu(SuperMenu::menu_of(menus::power()));
+                .context_menu(self.menu_of(menus::power()));
             row![power, more].spacing(0.0)
         });
         row![button(Item::Lock, lock, Some(28.0)), power].spacing(8.0).align(Align::Center)
@@ -446,7 +446,7 @@ impl SuperMenu {
         .align(Align::Center)
         .width(Length::Fill)
         .height(Length::Fill);
-        let empty = SuperMenu::menu_of(menus::empty_part(self.desk.get().settings()));
+        let empty = self.menu_of(menus::empty_part(self.desk.get().settings()));
         let panel =
             panel.width(Length::Fill).height(Length::Fill).context_menu(empty).id(Part::Empty);
         let sheet = col![

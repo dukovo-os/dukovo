@@ -198,7 +198,7 @@ impl Taskbar {
             .width(fixed(ORB))
             .height(Length::Fill)
             .tooltip(t!("super-menu-tip"))
-            .context_menu(lines::menu(menu, TaskbarCommand::Act))
+            .context_menu(lines::menu(&desk, menu, TaskbarCommand::Act))
             .id(Part::Orb)
     }
 
@@ -257,7 +257,7 @@ impl Taskbar {
             }
             None => element,
         };
-        let element = element.context_menu(lines::menu(menu, TaskbarCommand::Act));
+        let element = element.context_menu(lines::menu(&desk, menu, TaskbarCommand::Act));
         let element = takes(element, move |app| TaskbarCommand::Drop(app, at)).id(Part::App(at));
         // The outermost is what the row tells its buttons apart by.
         element.key(button.key.clone())
@@ -365,7 +365,7 @@ impl Component for Taskbar {
         ground(Ground::Bar, bar)
             .width(Length::Fill)
             .height(Length::Fill)
-            .context_menu(lines::menu(menus::taskbar(), TaskbarCommand::Act))
+            .context_menu(lines::menu(&self.desk.get(), menus::taskbar(), TaskbarCommand::Act))
             .panel_place(place())
     }
 

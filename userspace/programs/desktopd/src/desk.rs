@@ -62,14 +62,14 @@ const FADE: Duration = Duration::from_millis(400);
 pub struct Hung {
     screen: ScreenId,
     shown: Shown,
-    light: bool,
+    scheme: Scheme,
     picture: Result<Picture, String>,
 }
 
 impl PartialEq for Hung {
     fn eq(&self, other: &Hung) -> bool {
         // What is made of the same is the same.
-        (self.screen, self.light) == (other.screen, other.light) && self.shown == other.shown
+        (self.screen, self.scheme) == (other.screen, other.scheme) && self.shown == other.shown
     }
 }
 
@@ -293,7 +293,7 @@ pub struct Desk {
     launched: u32,
     painter: Arc<Mutex<Painter>>,
     /// What each screen has or is being given.
-    hung: HashMap<ScreenId, (Shown, bool)>,
+    hung: HashMap<ScreenId, (Shown, Scheme)>,
     said: Option<Said>,
     /// The bundles that the person removed and that are not there again.
     removed: Vec<String>,
@@ -834,7 +834,6 @@ impl Desk {
     /// Has the pictures behind the windows made that the screens do not
     /// have.
     fn hang(&mut self, cx: &mut ModelCx<Desk>) {
-        let light = self.look.scheme == Scheme::Light;
         let screens: Vec<wallpaper::Screen> = self
             .screens
             .iter()
@@ -855,13 +854,16 @@ impl Desk {
         let mut wanted = Vec::new();
         for (screen, shown) in self.screens.iter().zip(shown) {
             // Only a picture with a side for each scheme is another then.
-            let light = light && shown.match_theme;
-            if self.hung.get(&screen.id) != Some(&(shown.clone(), light)) {
-                wanted.push((screen.id, shown, light));
+            let scheme = match self.look.scheme {
+                Scheme::Light if !shown.match_theme => Scheme::Dark,
+                scheme => scheme,
+            };
+            if self.hung.get(&screen.id) != Some(&(shown.clone(), scheme)) {
+                wanted.push((screen.id, shown, scheme));
             }
         }
-        for (id, shown, light) in &wanted {
-            self.hung.insert(*id, (shown.clone(), *light));
+        for (id, shown, scheme) in &wanted {
+            self.hung.insert(*id, (shown.clone(), *scheme));
         }
         if wanted.is_empty() {
             return;
@@ -877,9 +879,9 @@ impl Desk {
     }
 
     fn hung(&mut self, hung: Vec<Hung>, cx: &mut ModelCx<Desk>) {
-        for Hung { screen, shown, light, picture } in hung {
+        for Hung { screen, shown, scheme, picture } in hung {
             // Another may be on its way already.
-            if self.hung.get(&screen) != Some(&(shown, light)) {
+            if self.hung.get(&screen) != Some(&(shown, scheme)) {
                 continue;
             }
             match picture {
@@ -1119,12 +1121,12 @@ fn tell_of_settings(waits: &mpsc::Receiver<Waited>, sender: &Sender<DeskCommand>
 }
 
 /// Paints the pictures `wanted`, each into memory for the window server.
-fn paint(painter: &mut Painter, wanted: Vec<(ScreenId, Shown, bool)>) -> Vec<Hung> {
-    let paint = |(screen, shown, light): (ScreenId, Shown, bool)| {
-        let drawn = painter.paint(&shown, light);
+fn paint(painter: &mut Painter, wanted: Vec<(ScreenId, Shown, Scheme)>) -> Vec<Hung> {
+    let paint = |(screen, shown, scheme): (ScreenId, Shown, Scheme)| {
+        let drawn = painter.paint(&shown, scheme);
         log_all(drawn.said);
         let picture = shared(&shown, &drawn.pixels).map_err(|why| why.to_string());
-        Hung { screen, shown, light, picture }
+        Hung { screen, shown, scheme, picture }
     };
     wanted.into_iter().map(paint).collect()
 }

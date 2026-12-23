@@ -120,6 +120,17 @@ fn a_date_is_written_in_each_style_as_the_language_writes_it() {
         ["12/9/26", "09.12.26", "09/12/2026", "٩\u{200f}/١٢\u{200f}/٢٠٢٦", "9/12/26", "2026/12/09"]
     );
     assert_eq!(
+        each(DateStyle::Digits),
+        [
+            "12/9/2026",
+            "09.12.2026",
+            "09/12/2026",
+            "٩\u{200f}/١٢\u{200f}/٢٠٢٦",
+            "9/12/2026",
+            "2026/12/09"
+        ]
+    );
+    assert_eq!(
         each(DateStyle::Medium),
         [
             "Dec 9, 2026",

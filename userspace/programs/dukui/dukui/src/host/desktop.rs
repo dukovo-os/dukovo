@@ -10,10 +10,10 @@
 //! screen has no taskbar, look for why its window could not open in the
 //! app's log.
 
-use dukui_platform::Platform;
 use dukui_platform::shell::{
     LENGTH_MOST, Panel, PanelPlace, Screen, ScreenId, ShellEvent, ShellLook, ShellRequest, edge,
 };
+use dukui_platform::{Area, Edge, Placement, Platform, Size};
 
 use super::opening::MadeWindow;
 use super::windows::or_logged;
@@ -33,6 +33,10 @@ pub(super) struct Desktop {
     /// The look the app was last told.
     look: Option<ShellLook>,
 }
+
+/// How far a popup of a bar is from the bar and from the ends of its
+/// screen, in points.
+const BESIDE_BAR: i32 = 2;
 
 /// A panel, as a window of the app's.
 #[derive(Clone, Copy, Debug)]
@@ -58,6 +62,49 @@ impl Placed {
     /// The panel, where it lies first.
     pub(super) fn first(self) -> Panel {
         Panel { place: self.told, ..self.panel }
+    }
+
+    /// Where the popup asked for as `asked` goes, which `opener` of the
+    /// panel opens: a menu, a tip.
+    ///
+    /// A panel that keeps a whole side of its screen from the windows is a
+    /// bar, and what it opens lies beside it, over none of its buttons.
+    /// Along the bar it is where it was asked for: at its opener, or at
+    /// the point that was pressed if the opener is the bar itself. `bar`
+    /// is the panel's size, and all of these are in its points.
+    pub(super) fn beside(self, bar: Size, opener: Area, asked: Placement) -> Placement {
+        const ACROSS: u32 = edge::LEFT | edge::RIGHT;
+        const DOWN: u32 = edge::TOP | edge::BOTTOM;
+        let place = self.told;
+        let toward = match place.edges ^ ACROSS {
+            edge::BOTTOM => Edge::Top,
+            edge::TOP => Edge::Bottom,
+            _ => match place.edges ^ DOWN {
+                edge::LEFT => Edge::Right,
+                edge::RIGHT => Edge::Left,
+                _ => return asked,
+            },
+        };
+        if place.reserve == 0 {
+            return asked;
+        }
+        let level = toward.x() == 0;
+        let all = if level { opener.width >= bar.width } else { opener.height >= bar.height };
+        let anchor = if all { asked.anchor } else { opener };
+        let near = Placement { anchor, ..asked }.unconstrained();
+        let within = |start: i32, length: u32, room: u32| {
+            let last = i64::from(room) - i64::from(length) - i64::from(BESIDE_BAR);
+            start.min(i32::try_from(last).unwrap_or(i32::MIN)).max(BESIDE_BAR)
+        };
+        let past = |thickness: u32| thickness + 2 * BESIDE_BAR.unsigned_abs();
+        let anchor = if level {
+            let x = within(near.x, asked.size.width, bar.width);
+            Area { x, y: -BESIDE_BAR, width: asked.size.width, height: past(bar.height) }
+        } else {
+            let y = within(near.y, asked.size.height, bar.height);
+            Area { x: -BESIDE_BAR, y, width: past(bar.width), height: asked.size.height }
+        };
+        Placement { anchor, anchor_edge: toward, gravity: toward, offset: (0, 0), ..asked }
     }
 }
 
@@ -189,3 +236,6 @@ impl WindowHost {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

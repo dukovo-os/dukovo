@@ -353,6 +353,38 @@ fn a_window_that_opens_by_itself_takes_nothing_from_a_menu_and_has_the_keyboard_
 }
 
 #[test]
+fn a_window_that_opens_by_itself_takes_nothing_from_a_menu_that_is_about_to_show() {
+    // The window shows before desktopd asks for the keyboard, and after.
+    for asked in [false, true] {
+        let (mut world, _window, desk) = with_a_window();
+        shows(&desk, &mut world, TASKBAR, Keyboard::None, false);
+        world.click(500, 740);
+        let press = desk.does(&mut world, |client| Ok(client.input_serial()));
+        let menu = desk.does(&mut world, |client| makes(client, MENU, Keyboard::OnDemand, true));
+        let asks = move |client: &mut Client| client.panel_takes_keys(menu, press);
+        if asked {
+            desk.does(&mut world, asks);
+        }
+        let other = world.program();
+        world.show(&other, (300, 200), 6);
+        if !asked {
+            desk.does(&mut world, asks);
+        }
+        world.tap(KEY_A);
+        desk.does(&mut world, move |client| client.draw_panel(menu, Ink::Pattern(2)));
+        assert_eq!(keyboard_on(&desk, &mut world), Some(menu), "asked: {asked}");
+        assert!(!desk.told(&mut world, menu).contains(&PanelTold::Dismissed));
+        world.tap(KEY_B);
+        assert_eq!(keys(&heard(&mut world, &desk.program)), taps(&[KEY_A, KEY_B]));
+        assert_eq!(keys(&heard(&mut world, &other)), []);
+        // It is the window the person works in once the menu is gone.
+        desk.does(&mut world, move |client| client.end_panel(menu));
+        world.tap(KEY_C);
+        assert_eq!(keys(&heard(&mut world, &other)), taps(&[KEY_C]));
+    }
+}
+
+#[test]
 fn a_press_anywhere_but_on_a_menu_dismisses_it_and_reaches_what_it_hit() {
     let (mut world, window, desk) = with_a_window();
     let menu = shows(&desk, &mut world, MENU, Keyboard::OnDemand, true);

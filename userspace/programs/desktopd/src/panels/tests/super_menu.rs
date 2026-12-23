@@ -51,12 +51,15 @@ fn all_apps_are_listed_by_their_letters() {
 
 #[test]
 fn typing_finds_apps_windows_and_actions() {
-    let mut stage = Stage::with(PINNED);
-    stage.windows(vec![window(1, "notes")]);
-    stage.menu();
-    stage.app.type_text("no");
-    stage.app.settle();
-    stage.app.snapshot("search");
+    pictures(
+        "search",
+        || Stage::with(PINNED),
+        |stage| {
+            stage.windows(vec![window(1, "notes")]);
+            stage.menu();
+            stage.app.type_text("no");
+        },
+    );
 }
 
 #[test]

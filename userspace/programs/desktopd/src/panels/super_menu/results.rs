@@ -7,7 +7,7 @@
 //! is known of it.
 
 use super::*;
-use crate::look::link;
+use crate::look::{link, small_heading};
 use crate::search::{Hit, Target};
 use crate::super_menu::{Heading, Row};
 use crate::uninstall::Facts;
@@ -26,7 +26,7 @@ pub(super) const UNDER: f64 = 1.0;
 const ICON: f64 = 22.0;
 
 /// How high a line is of what can be done with an app.
-const ACTION: f64 = 30.0;
+const ACTION: f64 = 27.0;
 
 /// The app that `hit` opens or is a task of.
 pub(super) fn app_of(hit: &Hit) -> Option<&str> {
@@ -54,15 +54,18 @@ fn icon_of_action(action: crate::search::Action) -> &'static str {
     }
 }
 
+/// How the name is written of the result that shows large.
+fn large_style() -> TextStyle {
+    TextStyle::body().size(15.0).weight(dukui::Weight::Semibold)
+}
+
 fn picture<C: Commands>(name: &'static str, size: f64) -> Element<C> {
     icon::decorative(name).width(Length::Fixed(size)).height(Length::Fixed(size))
 }
 
 /// The heading over a group, in small capitals.
 fn heading(over: Heading) -> Element<SuperCommand> {
-    let words = text(over.capitals())
-        .style(TextStyle::caption().size(11.0).weight(dukui::Weight::Semibold));
-    let words = words.into_element().accessible_name(over.name());
+    let words = small_heading(over.capitals()).into_element().accessible_name(over.name());
     row![beside(6.0), words].spacing(0.0).align(Align::End).height(Length::Fixed(22.0))
 }
 
@@ -198,7 +201,8 @@ impl SuperMenu {
         };
         let name = text(Text::data(&hit.name))
             .style(style)
-            .marked(hit.bold.iter().cloned(), dukui::Mark::Strong)
+            .marked(hit.matched.iter().cloned(), dukui::Mark::Strong)
+            .marked(hit.matched.iter().cloned(), dukui::Mark::Underline)
             .single_line();
         let kind = self.kind(hit).map(|kind| text(kind).caption().single_line());
         let words = col![name, kind].spacing(0.0).width(Length::Fill);
@@ -221,7 +225,7 @@ impl SuperMenu {
             Target::App(app) => home::carried(element, app),
             _ => element,
         };
-        element.context_menu(SuperMenu::menu_of(menu)).id(item).width(Length::Fill)
+        element.context_menu(self.menu_of(menu)).id(item).width(Length::Fill)
     }
 
     /// `hit`, large: an app with what can be done with it, or its picture
@@ -231,7 +235,8 @@ impl SuperMenu {
             return self.large_app(app);
         }
         let size = Side::Large.points();
-        let name = text(Text::data(&hit.name)).heading().text_align(dukui::TextAlign::Center);
+        let name = text(Text::data(&hit.name)).style(large_style());
+        let name = name.text_align(dukui::TextAlign::Center);
         let kind = self.kind(hit).map(|kind| text(kind).caption().into_element());
         let parts = [
             Some(spacer().height(Length::Fixed(18.0))),
@@ -259,7 +264,7 @@ impl SuperMenu {
             spacer().height(Length::Fixed(4.0)),
             super::super::app_icon(&desk, Some(id), Side::Large, Side::Large.points()),
             text(Text::data(&of.name))
-                .heading()
+                .style(large_style())
                 .text_align(dukui::TextAlign::Center)
                 .max_lines(2)
                 .into_element(),
@@ -277,13 +282,12 @@ impl SuperMenu {
         let name = link(line.words.clone());
         let first = TextStyle::body().weight(dukui::Weight::Semibold);
         let name = if at == 0 { name.style(first) } else { name };
-        let inside = row![
-            beside(8.0),
-            picture(line.icon.unwrap_or("list-add"), 18.0),
-            beside(9.0),
-            name,
-            beside(8.0)
-        ];
+        // The app is large above, so a task of it says that it is more.
+        let icon = match line.icon {
+            Some(Icon::Set(icon)) => icon,
+            Some(Icon::App(_)) | None => "list-add",
+        };
+        let inside = row![beside(8.0), picture(icon, 18.0), beside(9.0), name, beside(8.0)];
         self.plate(Face::Item, &item, line.words.clone())
             .holds([inside.spacing(0.0).align(Align::Center).width(Length::Fill)])
             .width(Length::Fill)

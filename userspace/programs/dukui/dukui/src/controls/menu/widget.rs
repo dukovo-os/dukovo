@@ -32,7 +32,9 @@ use super::spec::{Ask, Check, Link, Spec};
 use crate::access::{self, Action, Role, State};
 use crate::access_keys::{self, AccessKey};
 use crate::command::{AnyCommand, label_message};
-use crate::controls::look::{Shown, Touch, from_start, in_the_middle, paint_icon, spoken_shortcut};
+use crate::controls::look::{
+    Shown, Touch, from_start, in_the_middle, paint_icon, spoken_shortcut, underline,
+};
 use crate::element::{Element, ElementKind, IntoElement, Kind, Node};
 use crate::i18n::Translations;
 use crate::render::Painter;
@@ -535,6 +537,9 @@ impl AnyWidget for ItemWidget {
                     paint_icon(cx, painter, icon, in_the_middle(slot, ICON));
                 }
             }
+            Spec::Command { check: Check::Picture(image), .. } => {
+                painter.image(image, in_the_middle(slot, ICON));
+            }
             Spec::Standard { standard, .. } => {
                 if let Some(icon) = standard.attributes().icon {
                     paint_icon(cx, painter, icon, in_the_middle(slot, ICON));
@@ -549,13 +554,7 @@ impl AnyWidget for ItemWidget {
             if cx.walk.env.access_keys_shown()
                 && let Some(range) = self.kind.access.as_ref().and_then(|key| key.underline.clone())
             {
-                for rect in label.range_rects(range) {
-                    let line = Rect::new(
-                        Point::new(x + rect.left(), top + rect.bottom() - 1.0),
-                        Size::new(rect.width(), 1.0),
-                    );
-                    painter.fill(&line, ink);
-                }
+                underline(painter, label, Point::new(x, top), range, ink);
             }
         }
         let mut end = INSET;

@@ -76,26 +76,37 @@ pub enum Action {
     Session(Ask),
 }
 
+/// The icon of a line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Icon {
+    /// One of the system's set, by its name.
+    Set(&'static str),
+    /// The own icon of the app with this launcher.
+    App(String),
+}
+
 impl Action {
-    /// The icon of a line that asks it, by its name in the system's set.
-    fn icon(&self) -> Option<&'static str> {
-        Some(match self {
+    /// The icon of a line that asks it.
+    fn icon(&self) -> Option<Icon> {
+        Some(Icon::Set(match self {
             Action::Start { task: None, .. } => "folder-open",
             Action::Pin(..) | Action::Unpin(..) => "pin",
             Action::Details(_) => "dialog-information",
-            Action::Uninstall(_) | Action::Close(_) => "edit-delete",
+            Action::Uninstall(_) => "edit-delete",
             Action::Forget(_) => "list-remove",
             Action::AllApps => "view-grid",
             Action::Search => "edit-find",
             Action::Desktop => "user-desktop",
             Action::Session(Ask::Lock) => "lock",
             Action::Session(Ask::SwitchUser) => "system-users",
-            Action::Start { .. }
-            | Action::Raise(_)
+            // A task has its app's icon.
+            Action::Start { app, task: Some(_), .. } => return Some(Icon::App(app.clone())),
+            Action::Raise(_)
+            | Action::Close(_)
             | Action::ClearRecent
             | Action::Show(..)
             | Action::Session(_) => return None,
-        })
+        }))
     }
 
     /// The keys that ask it from anywhere, which the window server takes.
@@ -119,9 +130,8 @@ pub struct Line {
     pub words: Text,
     /// Whether it is ticked, for a line that can be.
     pub ticked: Option<bool>,
-    /// Its icon, by its name in the system's set: the shield where an
-    /// administrator is asked.
-    pub icon: Option<&'static str>,
+    /// Its icon: the shield where an administrator is asked.
+    pub icon: Option<Icon>,
     /// What it asks; none for one that opens a submenu.
     pub action: Option<Action>,
     /// The lines below it.
@@ -168,7 +178,7 @@ fn administrator_line(app: &App, rules: Rules) -> Option<Line> {
     // Only a program of the system's runs as the administrator.
     let action = start(app, How::Administrator);
     let mut run = line("run-as-administrator", t!("run-as-administrator"), action);
-    run.icon = Some(SHIELD);
+    run.icon = Some(Icon::Set(SHIELD));
     (rules.administrator && app.systems).then_some(run)
 }
 
@@ -217,7 +227,7 @@ fn uninstall_line(app: &App, rules: Rules) -> Option<Line> {
     let mut remove =
         line("uninstall", t!("uninstall-line"), Action::Uninstall(app.launcher.id.clone()));
     if app.launcher.everyones {
-        remove.icon = Some(SHIELD);
+        remove.icon = Some(Icon::Set(SHIELD));
     }
     may.then_some(remove)
 }
@@ -310,7 +320,7 @@ pub fn power() -> Vec<Entry> {
 pub fn orb(apps: &Apps, rules: Rules) -> Vec<Entry> {
     let opens = |id: &str, words: Text, icon| {
         let app = apps.get(id)?;
-        Some(Line { icon: Some(icon), ..line(id, words, start(app, How::Person)) })
+        Some(Line { icon: Some(Icon::Set(icon)), ..line(id, words, start(app, How::Person)) })
     };
     let system = [
         opens("logs", t!("logs"), "text-x-log"),
@@ -332,14 +342,14 @@ pub fn orb(apps: &Apps, rules: Rules) -> Vec<Entry> {
         submenu: power(),
     };
     joined([
-        [Some(line("apps", t!("all-apps"), Action::AllApps))]
+        vec![line("apps", t!("all-apps"), Action::AllApps)],
+        system.into_iter().flatten().collect(),
+        [opens("terminal", t!("terminal"), "utilities-terminal"), elevated]
             .into_iter()
-            .chain(system)
             .flatten()
             .collect(),
-        [opens("terminal", t!("terminal"), "terminal"), elevated].into_iter().flatten().collect(),
-        vec![line("search", t!("search"), Action::Search), leave],
-        vec![line("desktop", t!("desktop"), Action::Desktop)],
+        vec![line("search", t!("search"), Action::Search)],
+        vec![leave, line("desktop", t!("desktop"), Action::Desktop)],
     ])
 }
 
@@ -355,7 +365,10 @@ pub fn button(button: &Button, apps: &Apps, desktop: &Desktop, rules: Rules) -> 
     };
     let id = &app.launcher.id;
     let own = if button.key.elevated { How::Administrator } else { How::Person };
-    let more = line("open", Text::data(&app.launcher.name), start(app, own));
+    let more = Line {
+        icon: Some(Icon::App(id.clone())),
+        ..line("open", Text::data(&app.launcher.name), start(app, own))
+    };
     let run = administrator_line(app, rules).filter(|_| !button.key.elevated);
     joined([
         tasks(app),

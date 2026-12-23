@@ -18,6 +18,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use dukui::style::Scheme;
 use dukui_render::image::{Format, Header, Image, probe};
 use settings_file::desktop::{Fit, Picture, Wallpaper};
 
@@ -40,6 +41,10 @@ const DEFAULT_LIGHT: &str = "daybreak";
 /// free, or instead of one: red, green and blue.
 const DARK_GROUND: [u8; 3] = [0x0c, 0x1a, 0x30];
 const LIGHT_GROUND: [u8; 3] = [0xc8, 0xdc, 0xf0];
+
+/// What every screen shows in high contrast, where a picture would take
+/// from what lies on it.
+const CONTRAST_GROUND: [u8; 3] = [0, 0, 0];
 
 /// The most bytes of a picture's file.
 const FILE_MOST: u64 = 64 * 1024 * 1024;
@@ -242,9 +247,9 @@ impl Painter {
         Ok(file(name))
     }
 
-    /// The pixels of what `shown` says, in the theme that is light or not.
-    /// A screen of no size or past any there is gets none.
-    pub fn paint(&mut self, shown: &Shown, light: bool) -> Drawn {
+    /// The pixels of what `shown` says in `scheme`, which in high contrast
+    /// is no picture. A screen of no size or past any there is gets none.
+    pub fn paint(&mut self, shown: &Shown, scheme: Scheme) -> Drawn {
         let (width, height) = (shown.screen.width, shown.screen.height);
         let mut said = Vec::new();
         let possible = (1..=SIDE_MOST).contains(&width)
@@ -253,6 +258,11 @@ impl Painter {
         if !possible {
             return Drawn { pixels: Vec::new(), said };
         }
+        let plain = |[r, g, b]: [u8; 3]| [b, g, r, 0xff].repeat(width as usize * height as usize);
+        let light = match scheme {
+            Scheme::HighContrast => return Drawn { pixels: plain(CONTRAST_GROUND), said },
+            scheme => scheme == Scheme::Light,
+        };
         let ground = if light { LIGHT_GROUND } else { DARK_GROUND };
         let side = light && shown.match_theme;
         let chosen = match &shown.picture {
@@ -281,9 +291,7 @@ impl Painter {
                 }
             }
         }
-        let [r, g, b] = ground;
-        let pixels = [b, g, r, 0xff].repeat(width as usize * height as usize);
-        Drawn { pixels, said }
+        Drawn { pixels: plain(ground), said }
     }
 
     /// The pixels made of the picture at `path`, or a kept copy of them.
