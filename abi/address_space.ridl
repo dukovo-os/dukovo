@@ -283,7 +283,8 @@ interface address_space = 0x0003 version 6 {
     /// for each run of them in `runs`: written to the file, or the same
     /// page as one another space of the domain wrote since the settle
     /// (whose process and address the run names), or with written_only not
-    /// written since the last save. Pages never touched, pages of zeros
+    /// written since the last save, at the address it has: a page that
+    /// `remap` moved counts as written. Pages never touched, pages of zeros
     /// of anonymous memory, and the pages of a program's file that every
     /// process that maps it shares (ADR 0563) are left out; every other
     /// page a private mapping of a file has is written. Shared memory's

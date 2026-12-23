@@ -963,6 +963,10 @@ service holds:
   descriptors 0, 1 and 2, the network and the jit capability (see
   below), and nothing else of authd's: not its root, not the names
   capability, not the bypass right;
+- it gives them the terminal, whose node in _/devices/pts_ then has their
+  user and group and mode 0600 (*radix-posix*(7), TERMINALS): one that is
+  root's, as those that *consoled*(8), *sshd*(8), *admind*(8) and
+  *serial-console*(8) sign people in on are, and no other person's;
 - it runs *login --session* in it, with the environment *HOME*,
   *SHELL*, *USER*, *LOGNAME*, *PATH=/system/commands*, *TERM*,
   *LANG=C.UTF-8* and *EDITOR=nano*, and *XDG_VTNR*, the console's

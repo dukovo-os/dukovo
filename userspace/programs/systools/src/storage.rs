@@ -48,7 +48,7 @@ Usage: storage [show] [--json]
        storage raid blink [--off] BAY...|VOLUME
        storage raid create --level L --bays BAY,BAY... [--size S] [--name N] [--stripe S]
                            [--spans N] [--write back|through] [--read ahead|none] [--full]
-       storage raid delete VOLUME [--yes]
+       storage raid delete VOLUME [--size SIZE] [--yes]
        storage raid rename VOLUME NAME [--write ...] [--read ...] [--disk-cache ...]
        storage raid cache VOLUME [--write back|through] [--read ahead|none]
                                  [--disk-cache on|off|default]
@@ -63,7 +63,9 @@ Usage: storage [show] [--json]
   -c N    the controller, where there is more than one
   DISK    a disk's name, as `storage show` gives it (sda, vdb, nvme0n1)
   BAY     a slot (4), a backplane and slot (0:4) or raid0:bay4
-  VOLUME  a volume's name or sd name";
+  VOLUME  a volume's name or sd name
+  --serial NUMBER  with a command that changes one BAY's disk: only if this is
+                   the disk's serial number";
 
 /// The options of `storage raid` that take a value, and those that take
 /// none. `-c` is the one short option.
@@ -73,6 +75,7 @@ const VALUED: &[&str] = &[
     "size",
     "name",
     "stripe",
+    "serial",
     "spans",
     "write",
     "read",

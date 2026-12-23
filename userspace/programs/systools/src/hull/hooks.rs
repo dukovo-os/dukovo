@@ -26,7 +26,8 @@
 
 use std::io::{Read, Write};
 use std::os::unix::process::CommandExt;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 use super::config::Hook;
@@ -93,13 +94,16 @@ fn run_one(hook: &Hook, state: &str) -> Result<(), String> {
     // A hook writes little; what it writes is read once it has ended, or
     // read now in threads, so that a full pipe does not hold it.
     let output = |stream: Option<Box<dyn Read + Send>>| {
+        let (sender, text) = mpsc::channel();
         std::thread::spawn(move || {
             let mut text = String::new();
             if let Some(mut stream) = stream {
                 let _ = stream.read_to_string(&mut text);
             }
-            text
-        })
+            // No one waits any more past the hook's timeout.
+            let _ = sender.send(text);
+        });
+        text
     };
     let out = output(child.stdout.take().map(|s| Box::new(s) as Box<dyn Read + Send>));
     let err = output(child.stderr.take().map(|s| Box::new(s) as Box<dyn Read + Send>));
@@ -108,32 +112,51 @@ fn run_one(hook: &Hook, state: &str) -> Result<(), String> {
         .filter(|&seconds| seconds > 0)
         .map(|seconds| Duration::from_secs(u64::try_from(seconds).unwrap_or(u64::MAX)));
     let begun = Instant::now();
+    let left = |limit: Duration| limit.saturating_sub(begun.elapsed());
     let status = loop {
         match child.try_wait() {
-            Ok(Some(status)) => break Ok(status),
-            Ok(None) if limit.is_some_and(|limit| begun.elapsed() >= limit) => {
-                // It may have ended since; the wait below reaps it.
-                if let Ok(group) = libc::pid_t::try_from(child.id()) {
-                    let _ = sysapi::process::kill(-group, libc::SIGKILL);
-                }
-                let _ = child.kill();
-                let _ = child.wait();
-                break Err(format!(
-                    "timeout after {} seconds",
-                    limit.unwrap_or_default().as_secs()
-                ));
-            }
-            Ok(None) if limit.is_some() => std::thread::sleep(POLL),
-            Ok(None) => break child.wait().map_err(|error| error.to_string()),
-            Err(error) => break Err(error.to_string()),
+            Ok(Some(status)) => break status,
+            Ok(None) => match limit {
+                None => break child.wait().map_err(|error| error.to_string())?,
+                Some(limit) if left(limit).is_zero() => return Err(time_out(&mut child, limit)),
+                Some(_) => std::thread::sleep(POLL),
+            },
+            Err(error) => return Err(error.to_string()),
         }
     };
-    let (stdout, stderr) = (out.join().unwrap_or_default(), err.join().unwrap_or_default());
-    let status = status?;
+    // The output ends with the last process that holds it, which may be
+    // one the hook left behind.
+    let mut texts = [String::new(), String::new()];
+    for (text, pipe) in texts.iter_mut().zip([out, err]) {
+        let read = match limit {
+            None => pipe.recv().map_err(RecvTimeoutError::from),
+            Some(limit) => pipe.recv_timeout(left(limit)),
+        };
+        match (read, limit) {
+            (Ok(read), _) => *text = read,
+            (Err(RecvTimeoutError::Timeout), Some(limit)) => {
+                return Err(time_out(&mut child, limit));
+            }
+            (Err(_), _) => {}
+        }
+    }
+    let [stdout, stderr] = texts;
     if status.success() {
         return Ok(());
     }
     Err(format!("{status}, stdout: {}, stderr: {}", stdout.trim_end(), stderr.trim_end()))
+}
+
+/// Ends a hook, with all it started, that did not end in `limit`: what is
+/// said of it.
+fn time_out(child: &mut Child, limit: Duration) -> String {
+    // It may have ended since; the wait below reaps it.
+    if let Ok(group) = libc::pid_t::try_from(child.id()) {
+        let _ = sysapi::process::kill(-group, libc::SIGKILL);
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    format!("timeout after {} seconds", limit.as_secs())
 }
 
 #[cfg(test)]
@@ -179,6 +202,16 @@ mod tests {
         slow.timeout = Some(1);
         let begun = Instant::now();
         let failed = run("poststart", &[slow], "{}").unwrap_err();
+        assert!(failed.contains("timeout after 1 seconds"), "{failed}");
+        assert!(begun.elapsed() < Duration::from_secs(4));
+    }
+
+    #[test]
+    fn a_hook_that_leaves_a_process_with_its_output_is_waited_for_until_its_timeout() {
+        let mut leaves = hook("sleep 60 &");
+        leaves.timeout = Some(1);
+        let begun = Instant::now();
+        let failed = run("poststart", &[leaves], "{}").unwrap_err();
         assert!(failed.contains("timeout after 1 seconds"), "{failed}");
         assert!(begun.elapsed() < Duration::from_secs(4));
     }

@@ -11,6 +11,7 @@ use serde::Serialize;
 
 use super::output;
 use super::podman::{Podman, failure};
+use super::read::inspect_one;
 use crate::util::{Fail, fail};
 
 /// The most bytes of one line's text.
@@ -121,9 +122,11 @@ fn newest(lines: &[Line], most: usize) -> Result<&[Line], Fail> {
 /// `containers logs NAME`: the last `count` lines, both streams in the
 /// order of their times.
 pub fn logs(podman: &Podman, container: &str, count: u32, json: bool) -> Result<(), Fail> {
+    podman.streams()?;
+    let found = inspect_one(podman, container)?;
     let count = count.to_string();
     let output = podman
-        .command(&["logs", "--timestamps", "--tail", &count, container])
+        .command(&["logs", "--timestamps", "--tail", &count, &found.id])?
         .stdin(std::process::Stdio::null())
         .output()
         .map_err(|error| fail(format!("cannot run Podman: {error} (CTR-114)")))?;

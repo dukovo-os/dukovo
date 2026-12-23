@@ -195,14 +195,11 @@ pub(crate) fn read_log(link: &mut dyn Transport) -> Result<Vec<Entry>> {
     if found.entries == 0 {
         return Ok(Vec::new());
     }
-    // A reservation is only needed for partial reads; entries are read
-    // whole, so a BMC that cannot reserve is read with reservation 0.
-    let reservation = if found.reserves { reserve(link)? } else { 0 };
     let mut entries = Vec::new();
     let mut seen = HashSet::new();
     let mut id = 0u16;
     loop {
-        let (next, entry) = get_entry(link, reservation, id)?;
+        let (next, entry) = get_entry(link, id)?;
         entries.push(entry);
         if next == LAST_ENTRY {
             return Ok(entries);
@@ -215,10 +212,13 @@ pub(crate) fn read_log(link: &mut dyn Transport) -> Result<Vec<Entry>> {
 }
 
 /// Get SEL Entry for the whole record `id` (0 is the first).
-fn get_entry(link: &mut dyn Transport, reservation: u16, id: u16) -> Result<(u16, Entry)> {
-    let [res_low, res_high] = reservation.to_le_bytes();
+fn get_entry(link: &mut dyn Transport, id: u16) -> Result<(u16, Entry)> {
     let [id_low, id_high] = id.to_le_bytes();
-    let data = [res_low, res_high, id_low, id_high, 0, 0xFF];
+    // Reservation 0: one is only needed for a partial read (section 31.5),
+    // and a real one is cancelled by the next Reserve SEL, so that another
+    // reader, as metricsd beside `bmc events`, would end this listing.
+    // ipmitool reads whole records so too.
+    let data = [0, 0, id_low, id_high, 0, 0xFF];
     let reply = command(link, NETFN_STORAGE, GET_SEL_ENTRY, &data)?;
     let next = le16(&reply, 0)?;
     let Some(bytes) = reply.get(2..2 + ENTRY_LEN).and_then(|b| <[u8; ENTRY_LEN]>::try_from(b).ok())
@@ -324,6 +324,29 @@ mod tests {
         let third = entries[2].event.as_ref().unwrap();
         assert!(!third.asserted);
         assert_eq!(third.describe(), ("hard reset, SMS or OS timer".to_string(), Severity::Info));
+    }
+
+    /// A BMC with another reader, which reserves the log before each
+    /// entry this one asks for.
+    struct Shared(Sim);
+
+    impl Transport for Shared {
+        fn request(&mut self, netfn: u8, cmd: u8, data: &[u8]) -> std::io::Result<Vec<u8>> {
+            if cmd == GET_SEL_ENTRY {
+                self.0.request(NETFN_STORAGE, RESERVE_SEL, &[])?;
+            }
+            self.0.request(netfn, cmd, data)
+        }
+    }
+
+    #[test]
+    fn a_second_reader_of_the_log_does_not_end_a_listing() {
+        let mut bmc = Sim::new();
+        bmc.sel = vec![
+            sim::sel_entry(1, 100, 0x01, 4, 0x01, [0x59, 0x5A, 0x55]),
+            sim::sel_entry(2, 200, 0x01, 4, 0x01, [0x59, 0x5A, 0x55]),
+        ];
+        assert_eq!(read_log(&mut Shared(bmc)).unwrap().len(), 2);
     }
 
     #[test]

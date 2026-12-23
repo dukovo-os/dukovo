@@ -42,7 +42,9 @@ use radix_scsi::{
 };
 use radix_sync::{Once, SpinLock};
 
-use super::queue::{self, Controller as Lane, Disk, Op, Outcome, Request, SLOTS, Volume};
+use super::queue::{
+    self, Controller as Lane, Disk, Op, Outcome, Request, SLOTS, Submitted, Volume,
+};
 use super::scsi_health::{self, ATA_VENDOR};
 use super::virtio_scsi::{ident, serial_number, units};
 use super::{Entry, Name, SERIAL, Size, partitions, register, selftest};
@@ -289,11 +291,7 @@ pub struct StorLun {
 }
 
 impl Lane for StorLun {
-    fn room(&self, _op: Op, _segments: usize) -> bool {
-        self.controller.shared.lock_irq().rings.room() > COMMAND_ROOM
-    }
-
-    fn submit(&mut self, slot: u8, request: &Request<'_>, more: bool) -> Result<(), Error> {
+    fn submit(&mut self, slot: u8, request: &Request<'_>, more: bool) -> Result<Submitted, Error> {
         let Request { op, sector, data, .. } = *request;
         let (cdb, direction) = match op {
             Op::Read | Op::Write | Op::WriteThrough => {
@@ -327,6 +325,11 @@ impl Lane for StorLun {
         let transaction = QUEUED | u64::from(self.number) << 8 | u64::from(slot);
         let at = usize::from(self.number) * SLOTS + usize::from(slot);
         let mut shared = self.controller.shared.lock_irq();
+        // The controller's other disks write to the ring under this lock
+        // alone.
+        if shared.rings.room() <= COMMAND_ROOM {
+            return Ok(Submitted::NoRoom);
+        }
         let signal = send(&shared.rings, &packet, data, transaction)?;
         if let Some(place) = shared.in_flight.get_mut(at) {
             let query = scsi_health::may_refuse(op, data);
@@ -336,7 +339,7 @@ impl Lane for StorLun {
         if !more {
             shared.ring();
         }
-        Ok(())
+        Ok(Submitted::Started)
     }
 
     fn kick(&mut self) {

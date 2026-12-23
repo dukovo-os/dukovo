@@ -37,8 +37,9 @@
 //! the port. alice's sessions run in her own resource domain,
 //! *people/alice*: a second session, while a program of the first runs
 //! on, is put in the same one, not a new one; and *sshdtest domain* in a
-//! session finds it holds the domain to make one below it, not to change
-//! its limit (ADR 0630).
+//! session finds it holds the domain to make 64 below it and no more, none
+//! with a slash or a newline in its name, and not to change its limit (ADR
+//! 0630).
 
 use std::io::{Read, Write};
 use std::net::TcpListener;

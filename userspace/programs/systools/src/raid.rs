@@ -35,11 +35,12 @@ pub(crate) mod levels;
 mod parse;
 
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
-use parse::read_controller;
+use parse::{parse_disks, read_controller};
 
 /// Where the driver shows its controllers.
 pub(crate) const ROOT: &str = "/kernel/raid";
@@ -256,6 +257,32 @@ pub(crate) fn read(root: &Path) -> Vec<Controller> {
         entries.flatten().filter_map(|entry| entry.file_name().to_str()?.parse().ok()).collect();
     numbers.sort_unstable();
     numbers.into_iter().map(|n| read_controller(root, n)).collect()
+}
+
+/// The serial numbers of the disks behind the controllers in `root`, for a
+/// check that lets nothing through that it did not look for: none where
+/// there is no controller.
+///
+/// # Errors
+///
+/// A folder or a list of disks that is there and cannot be read.
+pub(crate) fn serials(root: &Path) -> io::Result<Vec<String>> {
+    let entries = match fs::read_dir(root) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => return Err(err),
+    };
+    let mut serials = Vec::new();
+    for entry in entries {
+        match fs::read_to_string(entry?.path().join("disks")) {
+            Ok(text) => {
+                serials.extend(parse_disks(&text).into_iter().filter_map(|disk| disk.serial));
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(serials)
 }
 
 impl Volume {

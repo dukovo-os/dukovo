@@ -9,6 +9,7 @@
 // `bmc power`. What each says is power-model.js's.
 
 import { fill, h } from '../../dom.js';
+import { stable } from '../../lib/redraw.js';
 import { barsOf, dailyAverage } from '../../lib/bars-model.js';
 import { makeBars } from '../../lib/bars.js';
 import { makeChart } from '../../lib/chart.js';
@@ -52,6 +53,10 @@ export function makePower(ctx) {
   const supplies = h('div', { class: 'tbl-box' });
   const lines = h('div', { class: 'sv-lines' });
   const voltages = h('details', { class: 'sv-details' });
+  const setCost = stable(cost);
+  const setSupplies = stable(supplies);
+  const setLines = stable(lines);
+  const setVoltages = stable(voltages);
 
   function sparkFor(supply) {
     if (!sparks.has(supply.name)) sparks.set(supply.name, makeSpark());
@@ -84,37 +89,39 @@ export function makePower(ctx) {
     const rate = server.machine?.rate ?? null;
     const month = barsOf(ctx.data.series.energy, 'bmc.watts', { now, time: view.time, days: 31 }).bars;
     const kept = rate && daily ? costOf(rate, daily, monthSoFar(month, firstOfMonth(now, view.time))) : null;
-    const change = ctx.admin && button(rate ? 'Change the rate' : 'Set the rate', () => openRate(), 'link small');
+    const change = () => ctx.admin && button(rate ? 'Change the rate' : 'Set the rate', () => openRate(), 'link small', 'rate');
     if (kept === null) {
-      fill(cost, h('p', { class: 'muted' }, rate ? 'The cost comes once there are numbers of the energy.' : 'No electricity rate is set, so the cost is not told.'), change);
+      setCost([Boolean(rate)], () => [h('p', { class: 'muted' }, rate ? 'The cost comes once there are numbers of the energy.' : 'No electricity rate is set, so the cost is not told.'), change()]);
       return;
     }
-    fill(cost,
+    setCost([Boolean(rate), kept], () => [
       h('div', { class: 'stat' }, h('b', {}, kept.day), h('span', {}, kept.rate)),
       h('dl', { class: 'rows' },
         kept.soFar && [h('dt', {}, 'This month so far'), h('dd', {}, kept.soFar)],
         h('dt', {}, 'A month'), h('dd', {}, kept.month),
         h('dt', {}, 'A year'), h('dd', {}, kept.year)),
-      change);
+      change()]);
   }
 
   function drawSupplies(server, now) {
     const rows = supplyRows(server);
     if (rows.length === 0) {
-      fill(supplies, h('p', { class: 'muted sv-pad' }, 'The BMC lists no power supplies.'));
+      setSupplies([rows], () => h('p', { class: 'muted sv-pad' }, 'The BMC lists no power supplies.'));
       return;
     }
     const names = new Map(server.supplies.map((one) => [one.name, supplySeries(one)]));
-    fill(supplies, h('table', { class: 'tbl stack' },
+    // The sparklines are kept from draw to draw and take their new numbers where they stand.
+    for (const row of rows) {
+      const series = names.get(row.name);
+      if (!series) continue;
+      const points = pointsOf(pointsFor(ctx.data.series.sparks, series));
+      sparkFor(row).update({ points, from: now - 86400, to: now, words: sparkWords(`${row.name} output`, points, formatWatts) });
+    }
+    setSupplies([rows, [...names]], () => h('table', { class: 'tbl stack' },
       h('caption', { class: 'sr-only' }, 'Power supplies'),
       h('thead', {}, h('tr', {}, ['Supply', 'State', 'Input', 'Output now', '24 h'].map((name) => h('th', { scope: 'col' }, name)))),
       h('tbody', {}, rows.map((row) => {
-        const series = names.get(row.name);
-        const spark = series ? sparkFor({ name: row.name }) : null;
-        if (spark) {
-          const points = pointsOf(pointsFor(ctx.data.series.sparks, series));
-          spark.update({ points, from: now - 86400, to: now, words: sparkWords(`${row.name} output`, points, formatWatts) });
-        }
+        const spark = names.get(row.name) ? sparkFor(row) : null;
         return h('tr', {},
           h('td', { 'data-label': 'Supply' }, h('b', {}, row.name)),
           h('td', { 'data-label': 'State' }, h('span', { class: `st ${row.info.tone}` }, row.info.word), row.advice && h('small', {}, row.advice)),
@@ -127,16 +134,16 @@ export function makePower(ctx) {
   function drawLines(server) {
     const line = redundancyLine(server);
     const cap = capWords(server.power?.cap ?? null);
-    fill(lines,
+    setLines([line, server.power ? cap.line : null], () => [
       line && (line.tone === 'ok' ? stateLine('ok', line.lead, line.rest) : banner('warn', line.lead, line.rest)),
       server.power && h('div', { class: 'sv-capline' },
         h('span', {}, cap.line), h('span', { class: 'small muted' }, CAP_LEAD),
-        ctx.admin && button('Set a power cap…', () => openCap(), 'small')));
+        ctx.admin && button('Set a power cap…', () => openCap(), 'small', 'cap'))]);
     const rows = voltageRows(server);
     voltages.hidden = rows.length === 0;
-    fill(voltages,
-      h('summary', {}, showVoltagesWords(rows.length)),
-      h('ul', {}, rows.map((row) => h('li', {}, h('b', {}, row.name), ' · ', row.tone ? h('span', { class: `st ${row.tone}` }, row.words) : row.words))));
+    setVoltages([rows], () => [
+      h('summary', { 'data-focus': 'voltages' }, showVoltagesWords(rows.length)),
+      h('ul', {}, rows.map((row) => h('li', {}, h('b', {}, row.name), ' · ', row.tone ? h('span', { class: `st ${row.tone}` }, row.words) : row.words)))]);
   }
 
   function draw() {

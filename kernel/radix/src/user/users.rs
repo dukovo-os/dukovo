@@ -37,19 +37,23 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use radix_abi::UserBuffer;
 use radix_abi::errors::Kernel;
 use radix_abi::process::{MakeUserMapArgs, ProcessState, SetCredentialsArgs, UserMapPendingArgs};
-use radix_abi::user_map::{self as abi, InfoArgs, InfoResults, SetRangesArgs};
+use radix_abi::user_map::{
+    self as abi, InfoArgs, InfoResults, LookArgs, LookResults, SetRangesArgs,
+};
 use radix_cap::{Capability, ObjectKind, Rights, SlotRef};
 use radix_hal::UserMode;
 use radix_klog::info;
 use radix_linux::credentials::{
-    BLOCK_SIZE, CAP_SETGID, CAP_SETUID, CAP_SYS_ADMIN, Credentials, FILE_CAPS, FileCaps, Held,
+    BLOCK_SIZE, CAP_KILL, CAP_SETGID, CAP_SETUID, CAP_SYS_ADMIN, CAP_SYS_NICE, CAP_SYS_PTRACE,
+    CAP_SYS_RESOURCE, Credentials, Executed, FILE_CAPS, FileCaps, Held, Ids, Reach,
 };
 use radix_linux::errno::{EINVAL, ENOMEM, ENOSPC, EPERM};
 use radix_linux::idmap::{self, Extent, Writer};
 use radix_sync::{Once, SpinLock};
+use radix_vfs::NodeRef;
 use radix_vfs::mem::{self, KArc, KVec};
 use radix_vfs::mode;
-use radix_vfs::owners::{IdMap, IdRange, InsideWho, RANGES_MAX, UNMAPPED};
+use radix_vfs::owners::{IdMap, IdRange, InsideWho, OVERFLOW_ID, RANGES_MAX, UNMAPPED};
 
 use super::credentials::{self, CredentialsRef};
 use super::methods::{Answer, answer};
@@ -57,7 +61,6 @@ use super::objects::{self, Object};
 use super::process::{ProcessObject, ProcessRef};
 use super::{Result, UserRef, cap_error, error};
 use crate::Arch;
-use crate::fs::FileObject;
 use crate::sched;
 
 /// The bytes of one range in `make_user_map`'s and `info`'s buffers: its
@@ -244,18 +247,43 @@ pub struct Inside {
     pub credentials: Credentials,
 }
 
+impl Inside {
+    /// The id `id`, of a group if `group`, as a process in the map sees it:
+    /// Linux's overflow id for one the map holds none of, as
+    /// `from_kuid_munged` gives it, which is every id until a map made by
+    /// `unshare(CLONE_NEWUSER)` has its ranges.
+    pub fn shown(&self, group: bool, id: u32) -> u32 {
+        let held = if group { self.map.map.has_group(id) } else { self.map.map.has_user(id) };
+        if held { id } else { OVERFLOW_ID }
+    }
+}
+
 /// The calling process, as the mapped gate takes it ([`Caller::inside`]):
 /// its credentials, copied the first time a mapped capability asks for
 /// them and kept for the rest of the call. Making one costs nothing.
 #[derive(Default)]
 pub struct Caller {
     held: OnceCell<Option<CredentialsRef>>,
+    /// Whether it asks as its real user and group ([`Caller::real`]).
+    real: bool,
 }
 
 impl Caller {
     /// A caller whose credentials are not read yet.
     pub const fn new() -> Caller {
-        Caller { held: OnceCell::new() }
+        Caller { held: OnceCell::new(), real: false }
+    }
+
+    /// The calling process as its real user and group, for Linux's `access`
+    /// ([`Credentials::real_access`]).
+    pub const fn real() -> Caller {
+        Caller { held: OnceCell::new(), real: true }
+    }
+
+    /// The user, group and capabilities of `held` that a file is checked
+    /// against for this call.
+    fn checked(&self, held: &Credentials) -> (u32, u32, u64) {
+        if self.real { held.real_access() } else { (held.fs_user, held.fs_group, held.effective) }
     }
 
     /// Its credentials, as they were when they were first asked for; none
@@ -300,20 +328,20 @@ impl Caller {
             Some(credentials::Credentials { inside: Some(inside), .. })
                 if KArc::ptr_eq(&inside.map, map) =>
             {
-                let held = &inside.credentials;
-                (held.fs_user, held.fs_group, held.groups(), held.effective)
+                let (user, group, capabilities) = self.checked(&inside.credentials);
+                (user, group, inside.credentials.groups(), capabilities)
             }
             Some(credentials::Credentials { inside: Some(inside), .. })
                 if inside.map.lies_below(map) =>
             {
-                let held = &inside.credentials;
+                let (user, group, capabilities) = self.checked(&inside.credentials);
                 return InsideWho::nested(
                     &map.map,
                     &inside.map.map,
-                    held.fs_user,
-                    held.fs_group,
-                    held.groups(),
-                    held.effective,
+                    user,
+                    group,
+                    inside.credentials.groups(),
+                    capabilities,
                 );
             }
             _ => (UNMAPPED, UNMAPPED, &[][..], 0),
@@ -322,26 +350,41 @@ impl Caller {
     }
 }
 
+/// What a program that a process in a user map runs gets of it
+/// ([`exec_credentials`]).
+pub struct ExecCredentials {
+    /// The credentials it runs with.
+    pub credentials: CredentialsRef,
+    /// Whether they are more than its runner has, for `AT_SECURE`.
+    pub secure: bool,
+    /// Whether they are enough of a change that its parent's end no longer
+    /// sends it the signal `PR_SET_PDEATHSIG` set.
+    pub leaves_parent: bool,
+}
+
 /// The credentials `target`, if it is in a user map, runs the program
-/// `file` with, by Linux's rules for exec ([`Credentials::exec`]): as its
+/// `node` with, by Linux's rules for exec ([`Credentials::exec`]): as its
 /// effective ids, the owner and group the program's record shows when it
 /// has the set-user-ID or set-group-ID bit and the map holds them, unless
 /// `no_new_privs`; and the file capabilities its `security.capability`
-/// attribute gives. Only a program reached through the same map has
-/// either. None for a process in no map; not_permitted for a program
-/// whose file capabilities it cannot have. Out of line, and in a new
-/// record of its credentials, so that exec's frame does not hold them
-/// (ADR 0058).
+/// attribute gives. Only a program reached through the same map, which is
+/// `through` if it was reached through one, has either. `node` is the file
+/// whose code runs, a script's interpreter for a script: a script gives
+/// nothing, as its interpreter opens it by its path afterwards, when
+/// another file may be there. None for a process in no map; not_permitted
+/// for a program whose file capabilities it cannot have. Out of line, and
+/// in a new record of its credentials, so that exec's frame does not hold
+/// them (ADR 0058).
 #[inline(never)]
 pub fn exec_credentials(
     target: &ProcessObject,
-    file: &FileObject,
+    node: &NodeRef,
+    through: Option<&UserMapRef>,
     no_new_privs: bool,
-) -> Result<Option<CredentialsRef>> {
+) -> Result<Option<ExecCredentials>> {
     let now = target.credentials();
     let Some(inside) = &now.inside else { return Ok(None) };
-    let node = &file.at.node;
-    let through = file.name.map.as_ref().is_some_and(|map| KArc::ptr_eq(map, &inside.map));
+    let through = through.is_some_and(|map| KArc::ptr_eq(map, &inside.map));
     let (mut set_user, mut set_group) = (None, None);
     if through
         && !no_new_privs
@@ -360,10 +403,12 @@ pub fn exec_credentials(
     } else {
         None
     };
-    let credentials = inside.credentials.exec(set_user, set_group, caps, no_new_privs);
-    let credentials = credentials.map_err(|_| error(Kernel::NotPermitted))?;
+    let executed = inside.credentials.exec(set_user, set_group, caps, no_new_privs);
+    let Executed { credentials, secure } = executed.map_err(|_| error(Kernel::NotPermitted))?;
+    let leaves_parent = secure || inside.credentials.leaves_parent(&credentials);
     let inside = Inside { map: inside.map.clone(), credentials };
-    credentials::Credentials::record(now.identity.clone(), Some(inside)).map(Some)
+    let credentials = credentials::Credentials::record(now.identity.clone(), Some(inside))?;
+    Ok(Some(ExecCredentials { credentials, secure, leaves_parent }))
 }
 
 /// Copies the caller's `buffer` of ranges into kernel memory, as
@@ -428,8 +473,10 @@ pub fn make_user_map(user: &UserRef, label: u32, args: &[u64; 8]) -> Result<Answ
 /// radix-process(2)'s `set_credentials` on the process in the caller's
 /// slot `target`, which it holds with the control right: its own, or one
 /// it made that has not run. The credentials a block of the caller's
-/// gives, if they fit the map the process is in, and when it is the
-/// caller, if Linux's calls would let it make the change.
+/// gives, if they fit the map the process is in, and when the caller is in
+/// a map itself, if Linux's calls would let the process make the change:
+/// one it made has its credentials, so that it gives no process more than
+/// it has.
 #[inline(never)]
 pub fn set_credentials(user: &UserRef, label: u32, args: &[u64; 8]) -> Result<Answer> {
     let a = SetCredentialsArgs::decode(args)?;
@@ -452,10 +499,13 @@ pub fn set_credentials(user: &UserRef, label: u32, args: &[u64; 8]) -> Result<An
         return Err(error(Kernel::BadAddress));
     }
     let new = Credentials::read(&block);
+    let held = own || user.process.in_user_map();
     let changed = credentials::change_inside(&target, |inside| {
+        let now = &inside.credentials;
+        let regroups = new.groups() != now.groups();
         if !new.fit(&*inside.map) {
             Err(radix_linux::errno::EINVAL)
-        } else if own && !inside.credentials.may_become(&new) {
+        } else if held && (!now.may_become(&new) || regroups && !inside.map.may_setgroups()) {
             Err(radix_linux::errno::EPERM)
         } else {
             Ok(((), new))
@@ -474,16 +524,32 @@ pub fn set_credentials(user: &UserRef, label: u32, args: &[u64; 8]) -> Result<An
 /// the user-map half of radix-process(2)'s `join`, whose
 /// `set_credentials` then narrows them. The name it acts for stays.
 ///
+/// `maker`, the caller, must be the user who made the map; and one in a map
+/// itself must have CAP_SYS_ADMIN over `map`, as `setns` asks, and gives
+/// no capability outside its own bounding set.
+///
 /// # Errors
 ///
-/// invalid_argument if it has run or is in `map` already; no_memory.
-pub fn join(process: &ProcessObject, map: &UserMapRef) -> Result<()> {
+/// invalid_argument if it has run or is in `map` already, or for another
+/// user's map; not_permitted without CAP_SYS_ADMIN over it; no_memory.
+pub fn join(maker: &ProcessObject, process: &ProcessObject, map: &UserMapRef) -> Result<()> {
+    let from = maker.credentials();
+    if map.map.owner != from.identity.user {
+        return Err(error(Kernel::InvalidArgument));
+    }
+    let root = match &from.inside {
+        None => Credentials::ROOT,
+        Some(_) if !capable(&from, Some(map), CAP_SYS_ADMIN) => {
+            return Err(error(Kernel::NotPermitted));
+        }
+        Some(inside) => Credentials::root_within(inside.credentials.bounding),
+    };
     let joined = process.change_before_start(|now| {
         // A map it is in already is not joined again (radix-process(2)).
         if now.inside.as_ref().is_some_and(|inside| KArc::ptr_eq(&inside.map, map)) {
             return Err(error(Kernel::InvalidArgument));
         }
-        let inside = Inside { map: map.clone(), credentials: Credentials::ROOT };
+        let inside = Inside { map: map.clone(), credentials: root };
         credentials::Credentials::record(now.identity.clone(), Some(inside))
     })?;
     if joined { Ok(()) } else { Err(error(Kernel::InvalidArgument)) }
@@ -590,6 +656,96 @@ pub fn capable(
             return true;
         }
         at = map.parent.as_ref();
+    }
+}
+
+/// The real, effective and saved ids of a process at `inside`, as the
+/// outside ids its map gives them, which mean the same in every map of one
+/// space ([`UserMap::id_space`]).
+fn outside_ids(inside: &Inside) -> Ids {
+    let (map, held) = (&inside.map.map, &inside.credentials);
+    Ids {
+        users: [held.user, held.effective_user, held.saved_user].map(|id| map.outside_user(id)),
+        groups: [held.group, held.effective_group, held.saved_group]
+            .map(|id| map.outside_group(id)),
+    }
+}
+
+/// The same as the ids the map itself has for them.
+fn inside_ids(inside: &Inside) -> Ids {
+    let held = &inside.credentials;
+    Ids {
+        users: [held.user, held.effective_user, held.saved_user].map(Some),
+        groups: [held.group, held.effective_group, held.saved_group].map(Some),
+    }
+}
+
+/// Whether the user maps let `from` do `reach` to `to`. Every process of a
+/// container acts for the person who runs it, whom the calls that reach
+/// another process ask for (ADR 0214), so for two processes in maps Linux's
+/// own rule is asked too, of the ids they have there: the ones Linux's call
+/// compares, or its capability over the map `to` is in. A process in no
+/// map, a container's keeper and the person's other programs, and one in a
+/// map that reaches for one in none, whose ids are the person's own, have
+/// nothing to add.
+pub fn may_reach(from: &ProcessObject, to: &ProcessObject, reach: Reach) -> bool {
+    let (mine, theirs) = (from.credentials(), to.credentials());
+    let (Some(one), Some(other)) = (&mine.inside, &theirs.inside) else { return true };
+    let by_ids = if KArc::ptr_eq(&one.map, &other.map) {
+        inside_ids(one).may(&inside_ids(other), reach)
+    } else {
+        one.map.id_space() == other.map.id_space()
+            && outside_ids(one).may(&outside_ids(other), reach)
+    };
+    let capability = match reach {
+        Reach::Signal => CAP_KILL,
+        Reach::Schedule => CAP_SYS_NICE,
+        Reach::Limits => CAP_SYS_RESOURCE,
+        Reach::Trace => CAP_SYS_PTRACE,
+    };
+    by_ids || capable(&mine, Some(&other.map), capability)
+}
+
+/// Whether the user maps let `from` look into `to` through a file of
+/// `/proc`, as [`may_reach`] does for [`Reach::Trace`], but by the ids it
+/// opens files as, which Linux compares there (PTRACE_MODE_READ_FSCREDS) in
+/// the place of its real ones.
+fn may_look(from: &ProcessObject, to: &ProcessObject) -> bool {
+    let (mine, theirs) = (from.credentials(), to.credentials());
+    let (Some(one), Some(other)) = (&mine.inside, &theirs.inside) else { return true };
+    let (user, group) = (one.credentials.fs_user, one.credentials.fs_group);
+    let as_files = |user, group| Ids { users: [user; 3], groups: [group; 3] };
+    let by_ids = if KArc::ptr_eq(&one.map, &other.map) {
+        as_files(Some(user), Some(group)).may(&inside_ids(other), Reach::Trace)
+    } else {
+        let map = &one.map.map;
+        one.map.id_space() == other.map.id_space()
+            && as_files(map.outside_user(user), map.outside_group(group))
+                .may(&outside_ids(other), Reach::Trace)
+    };
+    by_ids || capable(&mine, Some(&other.map), CAP_SYS_PTRACE)
+}
+
+/// Whether `process` is one of user `who`'s, or without it of `from`'s own
+/// real user's: what `setpriority`'s PRIO_USER names. Outside every user map
+/// that is the person a process acts for; in one, `who` is an id of the
+/// map, and is compared with the real user of each process as Linux
+/// compares kernel ids.
+pub fn is_of_user(from: &ProcessObject, who: Option<u32>, process: &ProcessObject) -> bool {
+    let (mine, theirs) = (from.credentials(), process.credentials());
+    let Some(one) = &mine.inside else {
+        return theirs.identity.user == who.unwrap_or(mine.identity.user);
+    };
+    let who = who.unwrap_or(one.credentials.user);
+    let outside = one.map.map.outside_user(who);
+    match &theirs.inside {
+        Some(other) if KArc::ptr_eq(&one.map, &other.map) => other.credentials.user == who,
+        Some(other) => {
+            outside.is_some()
+                && one.map.id_space() == other.map.id_space()
+                && other.map.map.outside_user(other.credentials.user) == outside
+        }
+        None => one.map.of_machine() && outside == Some(theirs.identity.user),
     }
 }
 
@@ -718,19 +874,18 @@ static WRITES: SpinLock<()> = SpinLock::new(());
 
 /// The checks Linux makes of a write to the map file of `which` kind of
 /// the map `map` before it reads what is written (`map_write` and
-/// `proc_uid_map_write`): the writer, `process`, is in the map or in its
-/// parent; the map is one a program made, with no ranges of that kind yet;
-/// and the writer has CAP_SYS_ADMIN over it.
+/// `proc_uid_map_write`): a process with `credentials` is in the map or in
+/// its parent; the map is one a program made, with no ranges of that kind
+/// yet; and the process has CAP_SYS_ADMIN over it.
 ///
 /// # Errors
 ///
 /// EPERM.
 pub fn writable(
-    process: &ProcessObject,
+    credentials: &credentials::Credentials,
     map: &UserMapRef,
     which: Which,
 ) -> core::result::Result<(), i32> {
-    let credentials = process.credentials();
     let own = credentials.inside.as_ref().map(|inside| &inside.map);
     let is = |other: Option<&UserMapRef>| match (own, other) {
         (None, None) => true,
@@ -741,17 +896,21 @@ pub fn writable(
     if !map.pending
         || !near
         || !which.of(map).is_empty()
-        || !capable(&credentials, Some(map), CAP_SYS_ADMIN)
+        || !capable(credentials, Some(map), CAP_SYS_ADMIN)
     {
         return Err(EPERM);
     }
     Ok(())
 }
 
-/// Sets the ranges `lines` of `which` kind of `map`, written by `process`
-/// ([`writable`] has said it may write): each outside range lies within
-/// one of the parent's inside ranges (EPERM if not), and the writer is
-/// allowed these ids by Linux's `new_idmap_permitted` ([`idmap::permitted`]).
+/// Sets the ranges `lines` of `which` kind of `map`, written by a process
+/// with the credentials `writer` to a file that one with `opener` opened
+/// ([`writable`] has said that both may write): each outside range lies
+/// within one of the parent's inside ranges (EPERM if not), and the ids are
+/// allowed by Linux's `new_idmap_permitted` ([`idmap::permitted`]). Any ids
+/// need the capability of both, and the one id allowed without it is the
+/// opener's: a privileged program that writes to a descriptor it was given
+/// maps no more than the giver may.
 /// A map made below another holds the lines composed through the parent's
 /// ranges, which are machine ids already ([`idmap::compose`]), and keeps
 /// them as written for its files ([`UserMap::written`]).
@@ -761,12 +920,12 @@ pub fn writable(
 /// EPERM; EINVAL for lines the map refuses, which [`idmap::parse`]
 /// never gives; ENOMEM.
 pub fn set_ranges(
-    process: &ProcessObject,
+    writer: &credentials::Credentials,
+    opener: &credentials::Credentials,
     map: &UserMapRef,
     which: Which,
     lines: &[Extent],
 ) -> core::result::Result<(), i32> {
-    let credentials = process.credentials();
     let mut ranges = mem::vec_with_capacity(lines.len()).map_err(|_| ENOMEM)?;
     for line in lines {
         let outside = match &map.parent {
@@ -790,10 +949,11 @@ pub fn set_ranges(
     }
     let group = which == Which::Groups;
     let _writing = WRITES.lock();
+    let setid = |who| capable(who, map.parent.as_ref(), which.setid());
     let writer = Writer {
-        privileged: capable(&credentials, map.parent.as_ref(), which.setid()),
-        maker: credentials.identity.user == map.map.owner,
-        own_id: writer_id(&credentials, map, group),
+        privileged: setid(writer) && setid(opener),
+        maker: opener.identity.user == map.map.owner,
+        own_id: opener_id(opener, map, group),
         groups_denied: map.setgroups_denied(),
     };
     idmap::permitted(lines, group, &writer)?;
@@ -817,12 +977,12 @@ pub fn set_ranges(
     Ok(())
 }
 
-/// The writer's own effective user (group for `group`) in the ids of the
-/// map's parent, which `new_idmap_permitted` compares the one id a writer
-/// without the capability maps with: for a writer in the parent, its own
-/// effective id there (the person it acts for outside every map); for one
-/// in the map itself, the one that made it, whose it still is.
-fn writer_id(credentials: &credentials::Credentials, map: &UserMapRef, group: bool) -> u32 {
+/// The own effective user (group for `group`) of the opener of a map file, in
+/// the ids of the map's parent, which `new_idmap_permitted` compares the one
+/// id mapped without the capability with: for an opener in the parent, its
+/// own effective id there (the person it acts for outside every map); for
+/// one in the map itself, the one that made it, whose it still is.
+fn opener_id(credentials: &credentials::Credentials, map: &UserMapRef, group: bool) -> u32 {
     match &credentials.inside {
         Some(inside) if KArc::ptr_eq(&inside.map, map) => {
             if group {
@@ -893,8 +1053,9 @@ fn set_ranges_method(
         if !idmap::valid(lines) {
             return Err(error(Kernel::InvalidArgument));
         }
-        writable(&user.process, &map, which).map_err(refusal)?;
-        set_ranges(&user.process, &map, which, lines).map_err(refusal)?;
+        let caller = user.process.credentials();
+        writable(&caller, &map, which).map_err(refusal)?;
+        set_ranges(&caller, &caller, &map, which, lines).map_err(refusal)?;
     }
     answer(label, 0, [0; 8])
 }
@@ -927,8 +1088,49 @@ pub fn method(user: &UserRef, cap: &Capability, label: u32, args: &[u64; 8]) -> 
             answer(label, InfoResults::WORDS, results.encode())
         }
         abi::SET_RANGES => set_ranges_method(user, cap, label, args),
+        abi::LOOK => {
+            cap.check(ObjectKind::UserMap, Rights::READ).map_err(cap_error)?;
+            let a = LookArgs::decode(args)?;
+            answer(label, LookResults::WORDS, look(&map_of(cap)?, a.from, a.at)?.encode())
+        }
         _ => Err(error(Kernel::NoSuchMethod)),
     }
+}
+
+/// The process numbered `machine`, which may have ended and wait for its
+/// parent.
+fn process_numbered(machine: u64) -> Option<ProcessRef> {
+    objects::process_by_number(machine).or_else(|| super::posix::member(machine))
+}
+
+/// `look`: the effective ids of process `at` as `map` has them, and whether
+/// process `from` may look into it.
+///
+/// # Errors
+///
+/// no_such_process if `at` has gone, or `map` numbers none of its ids.
+fn look(map: &UserMapRef, from: u64, at: u64) -> Result<LookResults> {
+    let gone = error(Kernel::NoSuchProcess);
+    let to = process_numbered(at).ok_or(gone)?;
+    let credentials = to.credentials();
+    let inside = credentials.inside.as_ref().ok_or(gone)?;
+    let held = &inside.credentials;
+    let (user, group) = if KArc::ptr_eq(&inside.map, map) {
+        (Some(held.effective_user), Some(held.effective_group))
+    } else if inside.map.id_space() == map.id_space() {
+        let theirs = &inside.map.map;
+        (
+            theirs.outside_user(held.effective_user).and_then(|id| map.map.lift_user(id)),
+            theirs.outside_group(held.effective_group).and_then(|id| map.map.lift_group(id)),
+        )
+    } else {
+        return Err(gone);
+    };
+    Ok(LookResults {
+        user: user.unwrap_or(OVERFLOW_ID),
+        group: group.unwrap_or(OVERFLOW_ID),
+        may_look: from == at || process_numbered(from).is_some_and(|from| may_look(&from, &to)),
+    })
 }
 
 /// The map `cap` designates.

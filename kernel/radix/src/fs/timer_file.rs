@@ -15,7 +15,10 @@
 //! The kernel thread `timer files` counts the expiries of the armed timers
 //! ([`ARMED`]): it sleeps until the first is due, adds the expiries since
 //! to each that has passed, wakes the readers and the pollers, and sleeps
-//! again. It is not the thread of `posix::timer`, whose timers belong to a
+//! again. A timer whose count nobody has read it looks at no more until a
+//! read or a setting ([`Counted::look`]), as Linux sets a timerfd again
+//! only then: the count is made from the clock, and nothing else would
+//! change. It is not the thread of `posix::timer`, whose timers belong to a
 //! process's POSIX state and end with it and send signals: a timer file
 //! belongs to nothing but its descriptions, and delivers no signal. It
 //! follows the same rules: setting a timer wakes it only if it would sleep
@@ -49,6 +52,7 @@ use radix_hal::Timer;
 use radix_klog::error;
 use radix_mm::{Flags, HEAP, Kmalloc};
 use radix_posix::clocks::ClockOffsets;
+use radix_posix::timers::{Counted, Taken};
 use radix_sync::{Mutex, MutexGuard, SpinLock};
 use radix_vfs::{Access, KArc, Node, NodeRef, Out, Stat, mem, next_id};
 
@@ -64,7 +68,7 @@ pub struct TimerFile {
     id: u64,
     /// The clock it counts: realtime, monotonic or boottime.
     clock: ClockKind,
-    state: SpinLock<State>,
+    state: SpinLock<Counted>,
     /// Whether a read would find an expiry or a cancellation, kept beside
     /// `state` for the waits, whose conditions read no lock.
     ready: AtomicBool,
@@ -72,24 +76,6 @@ pub struct TimerFile {
     readers: WaitCount,
     /// Its pollers.
     polled: Polled,
-}
-
-/// What a timer file is set to, and what has happened to it.
-#[derive(Clone, Copy)]
-struct State {
-    /// When it expires next, on the clock it counts: a realtime timer's is
-    /// a time of day in nanoseconds since 1970. `None` when it is not set,
-    /// or was set to expire once and has.
-    expires: Option<u64>,
-    /// How long after expiring it expires again (0: it does not).
-    interval_ns: u64,
-    /// How many times it has expired since it was last read or set.
-    ticks: u64,
-    /// Whether setting the wall clock cancels it: it was set absolute on
-    /// the realtime clock with cancel_on_set.
-    cancel_on_set: bool,
-    /// The wall clock was set since it was last read or set.
-    cancelled: bool,
 }
 
 /// The clocks timers count, read together.
@@ -118,44 +104,6 @@ impl Clocks {
             ClockKind::Boottime => self.boot,
             _ => self.mono,
         }
-    }
-}
-
-impl State {
-    /// Counts the expiries that are due, `now` being what the timer's clock
-    /// reads: returns whether there were any. An interval makes the next
-    /// expiry after now, as `posix::timer`'s intervals do; expiries missed
-    /// meanwhile count once each.
-    fn advance(&mut self, now: u64) -> bool {
-        let Some(expires) = self.expires.filter(|&expires| now >= expires) else {
-            return false;
-        };
-        match (now - expires).checked_div(self.interval_ns) {
-            None => {
-                self.ticks = self.ticks.saturating_add(1);
-                self.expires = None;
-            }
-            Some(missed) => {
-                self.ticks = self.ticks.saturating_add(missed.saturating_add(1));
-                let next = missed.saturating_add(1).saturating_mul(self.interval_ns);
-                self.expires = Some(expires.saturating_add(next));
-            }
-        }
-        true
-    }
-
-    /// Whether a read would find something.
-    fn readable(&self) -> bool {
-        self.ticks > 0 || self.cancelled
-    }
-
-    /// How long until it expires (0: it will not) and its interval, `now`
-    /// being what its clock read before the state was locked. A timer due
-    /// now is a nanosecond off, never 0, so that setting it again with what
-    /// was read does not turn it off.
-    fn left(&self, now: u64) -> (u64, u64) {
-        let value = self.expires.map_or(0, |expires| expires.saturating_sub(now).max(1));
-        (value, self.interval_ns)
     }
 }
 
@@ -193,13 +141,7 @@ pub fn make(user: &UserRef, to: u32, clock: ClockKind, flags: PipeFlags) -> Resu
     let file = TimerFile {
         id: next_id(),
         clock,
-        state: SpinLock::new(State {
-            expires: None,
-            interval_ns: 0,
-            ticks: 0,
-            cancel_on_set: false,
-            cancelled: false,
-        }),
+        state: SpinLock::new(Counted::default()),
         ready: AtomicBool::new(false),
         readers: WaitCount::new(),
         polled: Polled::new(),
@@ -249,17 +191,19 @@ impl TimerFile {
     }
 
     /// Counts what is due for the thread, which is to look at it: returns
-    /// when it must look again (`None`: not before the timer is set), and
-    /// whether it must look at all after this look, a timer with nothing
-    /// to expire or cancel being left out of the list.
+    /// when it must look again (`None`: not before the timer is read or
+    /// set), and whether it must look at all after this look, a timer with
+    /// nothing to expire or cancel being left out of the list. One whose
+    /// count is not read stays in it, so that a read need find no room to
+    /// list it again.
     fn expire(&self, clocks: &Clocks) -> (Option<u64>, bool) {
         let (ticked, next, keep) = {
             let mut state = self.state.lock();
-            let ticked = state.advance(clocks.of(self.clock));
+            let (ticked, next) = state.look(clocks.of(self.clock));
             if ticked {
                 self.ready.store(true, Ordering::Release);
             }
-            let next = state.expires.map(|expires| self.look_by(expires, clocks));
+            let next = next.map(|expires| self.look_by(expires, clocks));
             (ticked, next, state.expires.is_some() || state.cancel_on_set)
         };
         if ticked {
@@ -293,21 +237,19 @@ impl TimerFile {
     }
 
     /// Takes what a read takes: the expiries counted, or the cancellation,
-    /// which is not counted but reported once.
+    /// which is not counted but reported once; and has the thread look at
+    /// the timer again if it had stopped for want of a read.
     fn take(&self) -> Taken {
-        let now = Clocks::now().of(self.clock);
-        let mut state = self.state.lock();
-        state.advance(now);
-        let taken = if state.cancelled {
-            state.cancelled = false;
-            state.ticks = 0;
-            Taken::Cancelled
-        } else if state.ticks > 0 {
-            Taken::Ticks(core::mem::take(&mut state.ticks))
-        } else {
-            Taken::Nothing
+        let clocks = Clocks::now();
+        let (taken, next) = {
+            let mut state = self.state.lock();
+            let taken = state.take(clocks.of(self.clock));
+            self.ready.store(state.readable(), Ordering::Release);
+            taken
         };
-        self.ready.store(state.readable(), Ordering::Release);
+        if let Some(expires) = next {
+            changed_by(self.look_by(expires, &clocks));
+        }
         taken
     }
 
@@ -427,16 +369,6 @@ pub fn restore(node: &NodeRef, saved: &Saved) -> Result<(), Status> {
     }
     file.changed();
     Ok(())
-}
-
-/// What a read found.
-enum Taken {
-    /// It had expired this many times.
-    Ticks(u64),
-    /// The wall clock was set under it.
-    Cancelled,
-    /// Nothing yet.
-    Nothing,
 }
 
 /// Arms the timer file of `node` (radix-file(2)'s `timer_set`): to expire

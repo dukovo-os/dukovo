@@ -60,12 +60,13 @@ use core::sync::atomic::Ordering;
 use radix_abi::errors::Kernel;
 use radix_abi::file::OwnerKind;
 use radix_abi::process::{self, ChildWaitFlags, ClockKind};
-use radix_abi::signal::{SIGCHLD, SIGKILL, SIGNALS, SIGSTOP};
+use radix_abi::signal::{SIGCHLD, SIGCONT, SIGKILL, SIGNALS, SIGSTOP};
 use radix_abi::startup;
 use radix_cap::Rights;
 use radix_checkpoint::process::{self as checkpoint, ProcessRecord};
 use radix_checkpoint::{Writer, tags};
 use radix_hal::UserMode;
+use radix_linux::credentials::Reach;
 use radix_mm::{Flags, HEAP, Kmalloc};
 use radix_posix::signal::{Action, Actions, Info, Pending};
 use radix_posix::status::Ended;
@@ -78,7 +79,7 @@ use super::methods::{Answer, answer};
 use super::numbers::{self, NumbersRef};
 use super::objects;
 use super::process::{ProcessObject, ProcessRef};
-use super::{Result, UserRef, cap_error, error};
+use super::{Result, UserRef, cap_error, error, users};
 use crate::fs::Owner;
 use crate::sched::{self, Name, ThreadRef, wait};
 use crate::{Arch, caps};
@@ -204,6 +205,14 @@ pub struct PosixState {
 /// those in the sender's session (ADR 0214) or resource domain (ADR 0526).
 pub(super) fn same_user(one: &ProcessRef, other: &ProcessRef) -> bool {
     one.user() == other.user()
+}
+
+/// Whether the tree and the user maps let `sender` do `reach` to `target`:
+/// what `tree`'s `may_signal` says and, of two processes in user maps,
+/// [`users::may_reach`].
+fn may_reach(tree: &Tree<ProcessRef, Kmalloc>, sender: u64, target: u64, reach: Reach) -> bool {
+    let maps_let = |one: &ProcessRef, other: &ProcessRef, _| users::may_reach(one, other, reach);
+    tree.may_signal(sender, target, same_user, same_domain, maps_let)
 }
 
 /// Whether two processes charge the same resource domain: those of one
@@ -723,7 +732,10 @@ fn find(tree: &Tree<ProcessRef, Kmalloc>, pid: u64) -> Option<ProcessRef> {
 /// The thread of `process` numbered `number`, and its program side. The
 /// last match: a thread that ran exec, ending, has the number of the one
 /// that runs the new program.
-pub(super) fn find_thread(process: &ProcessObject, number: u64) -> Option<(ThreadRef, UserRef)> {
+pub(in crate::user) fn find_thread(
+    process: &ProcessObject,
+    number: u64,
+) -> Option<(ThreadRef, UserRef)> {
     let mut found = None;
     process.for_each_thread(&mut |thread, user| {
         if thread.id() == number {
@@ -1127,7 +1139,7 @@ pub fn method(
                 Ok((target, tree.may_trace(me.number(), a.pid)))
             })?;
             let (target, permitted) = target;
-            if !permitted {
+            if !permitted || !users::may_reach(me, &target, Reach::Trace) {
                 return Err(error(Kernel::NotPermitted));
             }
             crate::fs::trace::start(user, &target, a.flags, a.to)?;
@@ -1163,7 +1175,8 @@ pub fn method(
         // A memory file, as Linux's memfd_create (ADR 0614).
         process::MEMORY_FILE => {
             let a = process::MemoryFileArgs::decode(args)?;
-            crate::fs::shm::memory_file(user, a.name, a.to, a.flags)?;
+            let domain = crate::user::domain::to_charge(user, a.domain)?;
+            crate::fs::shm::memory_file(user, a.name, a.to, a.flags, domain)?;
             answer(label, 0, [0; 8])
         }
         process::WATCH_FILE => {
@@ -1439,7 +1452,13 @@ fn kill(me: &ProcessRef, pid: i64, sig: u32, info: Info) -> Result<()> {
                 return;
             }
             count += 1;
-            if !tree.may_signal(sender, member.pid, same_user, same_domain) {
+            // In a user map, SIGCONT reaches every process of the sender's
+            // session, as on Linux, where a shell's job may have become
+            // another user.
+            let maps_let = |one: &ProcessRef, other: &ProcessRef, same_session| {
+                sig == SIGCONT && same_session || users::may_reach(one, other, Reach::Signal)
+            };
+            if !tree.may_signal(sender, member.pid, same_user, same_domain, maps_let) {
                 return;
             }
             allowed += 1;

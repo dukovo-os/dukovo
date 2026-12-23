@@ -7,20 +7,27 @@
 //! works through [`Kernel`], so that the host's tests run it against
 //! [`Fake`], a machine in memory.
 
-use std::io;
+use std::fs::File;
+use std::io::{self, BufRead, BufReader, Read};
 use std::sync::Arc;
 
-use radix_abi::errors::Kernel as KernelError;
-use radix_abi::process::{self, NamespaceKind};
-use radix_abi::startup;
-
 use crate::netlink::space::{KernelSpace, Space};
-use crate::sys::{SYS, errno_of as errno_of_status};
+
+/// The longest file read whole: more than the `maps` of a process with as
+/// many mappings as one holds in practice, and a bound on what a program
+/// makes linuxd hold by asking for it.
+pub const TEXT_MAX: usize = 3 << 20;
 
 /// The machine the filesystem describes.
 pub trait Kernel: Send + Sync {
-    /// The bytes of the file at `path`, which is absolute.
+    /// The bytes of the file at `path`, which is absolute: ENOMEM for one
+    /// longer than [`TEXT_MAX`].
     fn read(&self, path: &str) -> io::Result<Vec<u8>>;
+
+    /// Gives `each` the lines of the file at `path`, without their
+    /// newlines, one at a time: for a file whose length is a program's to
+    /// choose and of which linuxd shows only parts.
+    fn lines(&self, path: &str, each: &mut dyn FnMut(&[u8])) -> io::Result<()>;
 
     /// The names in the directory at `path`, which is absolute.
     fn names(&self, path: &str) -> io::Result<Vec<String>>;
@@ -50,7 +57,26 @@ pub struct Machine;
 
 impl Kernel for Machine {
     fn read(&self, path: &str) -> io::Result<Vec<u8>> {
-        std::fs::read(path)
+        let file = File::open(path)?;
+        // The kernel writes a file of its own as it is opened, which is
+        // when its length is known.
+        let length = file.metadata()?.len();
+        let mut bytes = Vec::with_capacity(length.min(TEXT_MAX as u64) as usize);
+        file.take(TEXT_MAX as u64 + 1).read_to_end(&mut bytes)?;
+        if bytes.len() > TEXT_MAX {
+            return Err(io::Error::from_raw_os_error(libc::ENOMEM));
+        }
+        Ok(bytes)
+    }
+
+    fn lines(&self, path: &str, each: &mut dyn FnMut(&[u8])) -> io::Result<()> {
+        let mut file = BufReader::new(File::open(path)?);
+        let mut line = Vec::new();
+        while file.read_until(b'\n', &mut line)? > 0 {
+            each(line.strip_suffix(b"\n").unwrap_or(&line));
+            line.clear();
+        }
+        Ok(())
     }
 
     fn names(&self, path: &str) -> io::Result<Vec<String>> {
@@ -76,31 +102,12 @@ impl Kernel for Machine {
     }
 
     fn random(&self, buffer: &mut [u8]) -> io::Result<()> {
-        use std::io::Read;
-        std::fs::File::open("/devices/random")?.read_exact(buffer)
+        File::open("/devices/random")?.read_exact(buffer)
     }
 
     fn network_space(&self, pid: u64) -> io::Result<Option<Arc<dyn Space>>> {
-        let opened = sysapi::kernel::new_descriptor(|to| {
-            process::namespace_of(&SYS, startup::SLOT_PROCESS, pid, NamespaceKind::Network, to)
-        });
-        match opened {
-            Ok(fd) => {
-                let space = KernelSpace::new(fd).map_err(io::Error::from_raw_os_error)?;
-                Ok(Some(Arc::new(space)))
-            }
-            // The process is in the machine's network, which has no space.
-            Err(status)
-                if KernelError::from_status(status) == Some(KernelError::InvalidArgument) =>
-            {
-                Ok(None)
-            }
-            // No descriptor of linuxd's is free to hold it in.
-            Err(status) if KernelError::from_status(status) == Some(KernelError::NoRoom) => {
-                Err(io::Error::from_raw_os_error(libc::EMFILE))
-            }
-            Err(status) => Err(io::Error::from_raw_os_error(errno_of_status(status))),
-        }
+        let space = KernelSpace::of_process(pid).map_err(io::Error::from_raw_os_error)?;
+        Ok(space.map(|space| Arc::new(space) as Arc<dyn Space>))
     }
 }
 
@@ -162,6 +169,11 @@ impl Kernel for Fake {
         self.files.get(path).cloned().ok_or_else(|| io::Error::from_raw_os_error(libc::ENOENT))
     }
 
+    fn lines(&self, path: &str, each: &mut dyn FnMut(&[u8])) -> io::Result<()> {
+        self.read(path)?.split(|&byte| byte == b'\n').for_each(each);
+        Ok(())
+    }
+
     fn names(&self, path: &str) -> io::Result<Vec<String>> {
         let prefix = format!("{}/", path.trim_end_matches('/'));
         let mut names: Vec<String> = self
@@ -188,5 +200,27 @@ impl Kernel for Fake {
 
     fn network_space(&self, pid: u64) -> io::Result<Option<Arc<dyn Space>>> {
         Ok(self.spaces.get(&pid).cloned())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_is_read_whole_up_to_a_bound_and_by_line_without_one() {
+        let path = std::env::temp_dir().join(format!("linuxd-kernel-{}", std::process::id()));
+        let path = path.to_str().unwrap();
+        let line = [b'x'; 1023];
+        let text = [&line[..], b"\n"].concat().repeat(TEXT_MAX / 1024);
+        std::fs::write(path, &text).unwrap();
+        assert_eq!(Machine.read(path).unwrap(), text);
+        std::fs::write(path, [&text[..], b"last"].concat()).unwrap();
+        assert_eq!(Machine.read(path).unwrap_err().raw_os_error(), Some(libc::ENOMEM));
+        let mut lengths = Vec::new();
+        Machine.lines(path, &mut |line| lengths.push(line.len())).unwrap();
+        assert_eq!(lengths.len(), TEXT_MAX / 1024 + 1);
+        assert_eq!((lengths[0], lengths.last()), (1023, Some(&4)));
+        std::fs::remove_file(path).unwrap();
     }
 }

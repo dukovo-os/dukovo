@@ -50,10 +50,12 @@ id, and root has no devboxes: run devbox without *elevate*(8) (CTR-114).
 	is missing, and lets the person use it with no password. A start that
 	cannot install *sudo*, with no network for one, says so, and the next
 	start tries again; until then, install packages with *enter --root*.
-	A devbox that is not ready in time is left for *remove*.
+	A devbox that does not start, or is not ready in time, is left for
+	*remove*, which the message names.
 
 *enter* [_name_] [*--root*]
-	Starts the devbox if it is stopped and runs a login shell in it, in
+	Starts the devbox if it is stopped, resumes it if it is paused, and
+	runs a login shell in it, in
 	the current folder when that is inside the home folder, else in the
 	home folder. With *--root* the shell is the container's root. The
 	shell ends when its terminal goes, as when the window is closed: it

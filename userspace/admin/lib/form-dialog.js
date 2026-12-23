@@ -89,13 +89,17 @@ export function openFormDialog(view, {
   });
   dialog.querySelector('form').addEventListener('submit', async (event) => {
     event.preventDefault();
+    // A second press or Enter while the change runs would run it twice.
+    if (working) return;
     fill(errors);
     working = true;
+    confirm.setAttribute('aria-disabled', 'true');
     let done = false;
     try {
       done = await submit(confirm, errors);
     } finally {
       working = false;
+      confirm.removeAttribute('aria-disabled');
     }
     if (done && !view.signal.aborted) dialog.close('done');
   });

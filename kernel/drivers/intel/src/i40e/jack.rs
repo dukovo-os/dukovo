@@ -11,6 +11,7 @@ use radix_nic::{Delay, Error, Filtered, Light, Link, Module, Receive};
 use super::firmware::{Capabilities, Firmware, Place, Port, Vsi};
 use super::{Chip, Mac, Socket, reg};
 use crate::ixgbe::module::{self, KIND_BYTES, Kind};
+use crate::jack::UNANSWERED;
 
 /// The address of a module's first memory on its wires.
 const ABOUT: u8 = 0x50;
@@ -47,6 +48,8 @@ pub struct Jack {
     extras: ([[u8; 6]; EXTRAS], usize),
     /// Whether it takes every frame.
     takes_all: bool,
+    /// How many looks at the port in a row its firmware did not answer.
+    unanswered: u8,
 }
 
 impl Jack {
@@ -68,6 +71,7 @@ impl Jack {
             page: 0,
             extras: ([[0; 6]; EXTRAS], 0),
             takes_all: false,
+            unanswered: 0,
         }
     }
 
@@ -219,7 +223,11 @@ impl radix_nic::Jack for Jack {
 
     fn tend(&mut self, delay: &mut Delay<'_>) -> (Option<Link>, Option<Module>) {
         self.firmware.admin.drain_events();
-        let Ok(port) = self.firmware.port(delay) else { return (None, None) };
+        let Ok(port) = self.firmware.port(delay) else {
+            self.unanswered = self.unanswered.saturating_add(1);
+            return ((self.unanswered >= UNANSWERED).then(Link::default), None);
+        };
+        self.unanswered = 0;
         let mut found = None;
         self.seen = match (port.present && self.is_cage(), self.seen) {
             (false, _) => Seen::Nothing,

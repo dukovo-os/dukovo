@@ -12,7 +12,11 @@
 //! moment, since the firmware refuses a command whose sequence number is
 //! old. What a change would harm is checked first: a volume the host uses
 //! is not deleted, and a disk is not taken from a volume that would go
-//! offline without it.
+//! offline without it. A number may be another volume's or disk's by the
+//! time a person has made up their mind, so a request can say what they
+//! saw there, a volume's name and size or a disk's serial number, as the
+//! report gives them ([`crate::report`]); it is refused if the controller
+//! says otherwise.
 //!
 //! The firmware is reached through [`Firmware`], so the tests run every
 //! change against a model of one. The numbers and layouts of the commands
@@ -28,6 +32,7 @@ use crate::dcmd::{
     PdList, PdState, RaidLevel, Spare, mbox, opcode,
 };
 use crate::ids::IdSet;
+use crate::report;
 
 /// The room [`run`] needs for the answers it holds at once.
 pub const SCRATCH: usize = crate::report::SCRATCH;
@@ -257,6 +262,10 @@ pub enum Change<'a> {
     Delete {
         /// Its target ID.
         volume: u16,
+        /// The name it is to have, if that is given.
+        name: Option<&'a [u8]>,
+        /// The size it is to have in bytes, if that is given.
+        size: Option<u64>,
     },
     /// Sets a volume's cache policy or its name.
     Set {
@@ -269,6 +278,8 @@ pub enum Change<'a> {
     Spare {
         /// The disk.
         disk: u16,
+        /// The serial number it is to have, if that is given.
+        serial: Option<&'a [u8]>,
         /// The one volume it is for, or all of them.
         volume: Option<u16>,
     },
@@ -276,11 +287,15 @@ pub enum Change<'a> {
     Unspare {
         /// The disk.
         disk: u16,
+        /// The serial number it is to have, if that is given.
+        serial: Option<&'a [u8]>,
     },
     /// Puts a disk in a state.
     Disk {
         /// The disk.
         disk: u16,
+        /// The serial number it is to have, if that is given.
+        serial: Option<&'a [u8]>,
         /// The state.
         to: To,
     },
@@ -288,6 +303,8 @@ pub enum Change<'a> {
     Power {
         /// The disk.
         disk: u16,
+        /// The serial number it is to have, if that is given.
+        serial: Option<&'a [u8]>,
         /// Whether it spins.
         on: bool,
     },
@@ -517,7 +534,15 @@ impl<'a> Change<'a> {
                     .unwrap_or(Start::Fast),
                 name: fields.name()?.unwrap_or(&[]),
             }),
-            b"delete" => Change::Delete { volume: fields.one_volume()? },
+            b"delete" => Change::Delete {
+                volume: fields.one_volume()?,
+                name: fields.take("name"),
+                size: match fields.take("size").map(number) {
+                    None => None,
+                    Some(None) => return invalid("a size is a number of bytes"),
+                    Some(size) => size,
+                },
+            },
             b"set" => {
                 let volume = fields.one_volume()?;
                 let settings = Settings {
@@ -535,10 +560,15 @@ impl<'a> Change<'a> {
                 }
                 Change::Set { volume, settings }
             }
-            b"spare" => Change::Spare { disk: fields.disk()?, volume: fields.volume()? },
-            b"unspare" => Change::Unspare { disk: fields.disk()? },
+            b"spare" => Change::Spare {
+                disk: fields.disk()?,
+                serial: fields.take("serial"),
+                volume: fields.volume()?,
+            },
+            b"unspare" => Change::Unspare { disk: fields.disk()?, serial: fields.take("serial") },
             b"disk" => Change::Disk {
                 disk: fields.disk()?,
+                serial: fields.take("serial"),
                 to: fields
                     .word(
                         "to",
@@ -555,6 +585,7 @@ impl<'a> Change<'a> {
             },
             b"power" => Change::Power {
                 disk: fields.disk()?,
+                serial: fields.take("serial"),
                 on: fields.word("to", ON_OFF, "a disk goes on or off")?.ok_or(NO_TO)?,
             },
             b"test" => Change::Test {
@@ -667,6 +698,21 @@ fn disk_info<'b>(
     Ok(info)
 }
 
+/// What [`disk_info`] gives, if the disk's serial number is `serial` where
+/// that is given.
+fn the_disk<'b>(
+    firmware: &mut dyn Firmware,
+    disk: u16,
+    serial: Option<&[u8]>,
+    buf: &'b mut [u8],
+) -> Result<PdInfo<'b>, Refusal> {
+    let info = disk_info(firmware, disk, buf)?;
+    if serial.is_some_and(|serial| !report::says(serial, info.serial())) {
+        return Err(Refusal::new(Kind::NotFound, "another disk is in its place by now"));
+    }
+    Ok(info)
+}
+
 fn volume_info<'b>(
     firmware: &mut dyn Firmware,
     volume: u16,
@@ -711,7 +757,10 @@ fn volumes(firmware: &mut dyn Firmware, buf: &mut [u8]) -> Result<IdSet, Refusal
 }
 
 /// Calls `found` with each volume the controller has, whatever its state,
-/// then with each disk it passes through to the host. `scratch` is [`SCRATCH`] bytes for its answers.
+/// then with each disk it passes through to the host. `scratch` is
+/// [`SCRATCH`] bytes for its answers. Returns why it does not say which
+/// disks it passes through, if it refused to: older firmware does not know
+/// the command, and its volumes are there all the same.
 ///
 /// The disks passed through are the ones the firmware lists as handed to
 /// the host, as Linux's driver takes them, whatever `PD_GET_INFO` says of
@@ -721,18 +770,22 @@ pub fn exposed(
     firmware: &mut dyn Firmware,
     scratch: &mut [u8],
     found: &mut dyn FnMut(Target),
-) -> Result<(), Refusal> {
+) -> Result<Option<Refusal>, Refusal> {
     for volume in volumes(firmware, scratch)?.iter() {
         found(Target::Volume(volume));
     }
     let answer = room(scratch, PdList::LEN)?;
-    firmware.read(opcode::PD_LIST_QUERY, &mbox::pd_list_query_exposed(), answer)?;
+    match firmware.read(opcode::PD_LIST_QUERY, &mbox::pd_list_query_exposed(), answer) {
+        Ok(_) => {}
+        Err(refusal) if refusal.kind == Kind::Refused => return Ok(Some(refusal)),
+        Err(refusal) => return Err(refusal),
+    }
     for disk in PdList::parse(answer).map_err(|_| UNREADABLE)?.iter() {
         if disk.scsi_device_type == DISK {
             found(Target::Disk(disk.device_id));
         }
     }
-    Ok(())
+    Ok(None)
 }
 
 /// What a change needs to know of the controller.
@@ -786,9 +839,14 @@ pub fn run(
             let after = volumes(firmware, scratch)?;
             Ok(Made { volumes: after.without(before), look: true })
         }
-        Change::Delete { volume } => {
+        Change::Delete { volume, name, size } => {
             let info = volume_info(firmware, *volume, scratch)?;
             let config = info.config();
+            if name.is_some_and(|name| !report::says(name, Some(config.name())))
+                || size.is_some_and(|size| size != info.size_blocks().saturating_mul(BLOCK))
+            {
+                return Err(Refusal::new(Kind::NotFound, "another volume has its number by now"));
+            }
             if firmware.in_use(Target::Volume(*volume)) {
                 return busy("the volume is in use");
             }
@@ -800,24 +858,24 @@ pub fn run(
             set(*volume, settings, firmware, scratch)?;
             Ok(still)
         }
-        Change::Spare { disk, volume } => {
-            spare(*disk, *volume, firmware, scratch)?;
+        Change::Spare { disk, serial, volume } => {
+            spare((*disk, *serial), *volume, firmware, scratch)?;
             Ok(still)
         }
-        Change::Unspare { disk } => {
-            let info = disk_info(firmware, *disk, scratch)?;
+        Change::Unspare { disk, serial } => {
+            let info = the_disk(firmware, *disk, *serial, scratch)?;
             if info.state() != PdState::HotSpare {
                 return busy("the disk is not a hot spare");
             }
             firmware.send(opcode::CFG_REMOVE_SPARE, &disk_ref(&info), &[])?;
             Ok(still)
         }
-        Change::Disk { disk, to } => {
-            put(*disk, *to, firmware, scratch)?;
+        Change::Disk { disk, serial, to } => {
+            put((*disk, *serial), *to, firmware, scratch)?;
             Ok(look)
         }
-        Change::Power { disk, on } => {
-            let info = disk_info(firmware, *disk, scratch)?;
+        Change::Power { disk, serial, on } => {
+            let info = the_disk(firmware, *disk, *serial, scratch)?;
             if !on {
                 match info.state() {
                     PdState::UnconfiguredGood
@@ -1128,14 +1186,15 @@ fn set(
     firmware.send(opcode::LD_SET_PROPERTIES, &mailbox, &properties)
 }
 
-/// Makes `disk` a hot spare: of the volume `volume`, or of all.
+/// Makes `disk`, with the serial number `serial` where that is given, a hot
+/// spare: of the volume `volume`, or of all.
 fn spare(
-    disk: u16,
+    (disk, serial): (u16, Option<&[u8]>),
     volume: Option<u16>,
     firmware: &mut dyn Firmware,
     scratch: &mut [u8],
 ) -> Result<(), Refusal> {
-    let info = disk_info(firmware, disk, scratch)?;
+    let info = the_disk(firmware, disk, serial, scratch)?;
     if info.is_foreign() {
         return busy("the disk holds another controller's setup");
     }
@@ -1183,8 +1242,19 @@ fn spare(
     firmware.send(opcode::CFG_MAKE_SPARE, &NO_MBOX, &built)
 }
 
-/// Whether each volume with `disk` in it keeps its data without it.
-fn can_lose(disk: u16, config: &Config<'_>) -> Result<(), Refusal> {
+/// Whether `is` holds for every volume with `disk` in it, given its level
+/// and its state. The configuration says which disks a volume is on; the
+/// state it has there may be an old one, so each volume is asked for it.
+fn each_volume_of(
+    disk: u16,
+    firmware: &mut dyn Firmware,
+    scratch: &mut [u8],
+    is: impl Fn(RaidLevel, LdState) -> bool,
+) -> Result<bool, Refusal> {
+    let (answer, rest) = scratch
+        .split_at_mut_checked(LdInfo::LEN)
+        .ok_or(Refusal::new(Kind::Refused, "out of memory"))?;
+    let config = config(firmware, rest)?;
     let has = |array_ref: u16| {
         config
             .arrays()
@@ -1192,48 +1262,49 @@ fn can_lose(disk: u16, config: &Config<'_>) -> Result<(), Refusal> {
             .any(|array| array.members().any(|member| member.device_id == disk))
     };
     for ld in config.lds().filter(|ld| ld.spans().any(|span| has(span.array_ref))) {
-        let two = matches!(ld.raid_level(), RaidLevel::Raid6 | RaidLevel::Raid60);
-        let whole = match (ld.raid_level(), ld.state()) {
-            (RaidLevel::Raid0 | RaidLevel::Raid00 | RaidLevel::Unknown, _) => false,
-            (_, LdState::Optimal) => true,
-            (_, LdState::PartiallyDegraded) => two,
-            _ => false,
-        };
-        if !whole {
-            return busy("a volume would lose its data without the disk");
+        let volume = volume_info(firmware, u16::from(ld.target_id()), answer)?;
+        if !is(ld.raid_level(), volume.config().state()) {
+            return Ok(false);
         }
     }
-    Ok(())
+    Ok(true)
 }
 
-/// Puts `disk` in the state `to`.
-fn put(disk: u16, to: To, firmware: &mut dyn Firmware, scratch: &mut [u8]) -> Result<(), Refusal> {
+/// Whether a volume of `level` in `state` keeps its data with a disk less.
+fn can_lose(level: RaidLevel, state: LdState) -> bool {
+    match (level, state) {
+        (RaidLevel::Raid0 | RaidLevel::Raid00 | RaidLevel::Unknown, _) => false,
+        (_, LdState::Optimal) => true,
+        (RaidLevel::Raid6 | RaidLevel::Raid60, LdState::PartiallyDegraded) => true,
+        _ => false,
+    }
+}
+
+/// Puts `disk`, with the serial number `serial` where that is given, in the
+/// state `to`.
+fn put(
+    (disk, serial): (u16, Option<&[u8]>),
+    to: To,
+    firmware: &mut dyn Firmware,
+    scratch: &mut [u8],
+) -> Result<(), Refusal> {
     let (mut mailbox, state, foreign) = {
-        let info = disk_info(firmware, disk, scratch)?;
+        let info = the_disk(firmware, disk, serial, scratch)?;
         (disk_ref(&info), info.state(), info.is_foreign())
     };
     let new = match (to, state) {
         (To::Offline, PdState::Online) => {
-            // The list says each volume's state now; the configuration
-            // says which disks it is on.
-            can_lose(disk, &config(firmware, scratch)?)?;
+            if !each_volume_of(disk, firmware, scratch, can_lose)? {
+                return busy("a volume would lose its data without the disk");
+            }
             PdState::Offline
         }
         (To::Offline, _) => return busy("the disk is not at work in a volume"),
         (To::Online, PdState::Offline | PdState::Failed) => {
-            let config = config(firmware, scratch)?;
             // Its data are older than the others' if they went on without
             // it, so only a volume that stopped takes it back as it is.
-            let stopped = config.lds().any(|ld| {
-                ld.state() == LdState::Offline
-                    && ld.spans().any(|span| {
-                        config
-                            .arrays()
-                            .filter(|array| array.array_ref() == span.array_ref)
-                            .any(|array| array.members().any(|m| m.device_id == disk))
-                    })
-            });
-            if !stopped {
+            let goes_on = |_, state| state != LdState::Offline;
+            if each_volume_of(disk, firmware, scratch, goes_on)? {
                 return busy("its volume went on without it: the disk is rebuilt instead");
             }
             PdState::Online

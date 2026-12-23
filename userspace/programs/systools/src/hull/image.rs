@@ -127,7 +127,7 @@ pub(crate) fn split_spec(spec: &str) -> (&Path, Option<&str>) {
 /// digest or size that does not match, a media type hull does not read,
 /// another system or processor), or a layer's archive is damaged or holds
 /// a path that would leave its folder. A layer being made when that
-/// happens is removed.
+/// happens is removed. Runs into one folder take their turns.
 pub(crate) fn unpack(store: &dyn Store, spec: &str, dir: &Path) -> Result<Unpacked, Error> {
     let (layout, tag) = split_spec(spec);
     let image = layout::read(layout, tag)?;
@@ -140,6 +140,7 @@ pub(crate) fn unpack(store: &dyn Store, spec: &str, dir: &Path) -> Result<Unpack
     if !store.is_btrfs(dir).map_err(|why| Error::io(dir.display(), why))? {
         return Err(Error::NotBtrfs(dir.to_path_buf()));
     }
+    let _lock = lock_layers(dir)?;
     let mut chain: Vec<String> = Vec::new();
     for layer in &image.layers {
         let id = chain_id(chain.last().map(String::as_str), &layer.diff_id);
@@ -148,6 +149,24 @@ pub(crate) fn unpack(store: &dyn Store, spec: &str, dir: &Path) -> Result<Unpack
         chain.push(id);
     }
     Ok(Unpacked { chain })
+}
+
+/// Takes the flock on `DIR/layers` that one run holds for the whole of its
+/// unpack, until the file is dropped: a second run would take the layer the
+/// first is filling for one an interrupted run left, and remove it.
+fn lock_layers(dir: &Path) -> Result<File, Error> {
+    let layers = dir.join("layers");
+    let failed = |why| Error::io(layers.display(), why);
+    let folder = File::open(&layers).map_err(failed)?;
+    loop {
+        match sysapi::fs::lock(&folder, sysapi::fs::Lock::Exclusive, true) {
+            Err(why) if why.kind() == io::ErrorKind::Interrupted => {}
+            other => {
+                other.map_err(failed)?;
+                return Ok(folder);
+            }
+        }
+    }
 }
 
 /// The chain id of a layer, without `sha256:`: the diff id's own for the

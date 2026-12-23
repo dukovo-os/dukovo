@@ -79,11 +79,46 @@ fn network(row: NetworkRow) -> Network {
     }
 }
 
-/// `containers networks`.
-pub fn networks(podman: &Podman, json: bool) -> Result<(), Fail> {
+/// The store's networks.
+fn every_network(podman: &Podman) -> Result<Vec<Network>, Fail> {
     let rows: Vec<NetworkRow> =
         podman_rows(podman, "network list", &["network", "ls", "--format", "json"])?;
-    let networks: Vec<Network> = rows.into_iter().map(network).collect();
+    Ok(rows.into_iter().map(network).collect())
+}
+
+/// The one of `found` that `asked` names ([`rules::is_named`]), by its name
+/// before any other by its ID; `parts` gives the two.
+fn named<'a, T>(
+    found: &'a [T],
+    kind: &str,
+    asked: &str,
+    parts: impl Fn(&T) -> (&str, &str),
+) -> Result<&'a T, Fail> {
+    let by = |is_it: &dyn Fn(&str, &str) -> bool| {
+        found.iter().find(|one| {
+            let (name, id) = parts(one);
+            is_it(name, id)
+        })
+    };
+    by(&|name, _| name == asked)
+        .or_else(|| by(&|name, id| rules::is_named(asked, name, id)))
+        .ok_or_else(|| fail(format!("there is no {kind} called {asked} (CTR-103)")))
+}
+
+/// The name of the network that `asked`, a name or an ID, names.
+///
+/// # Errors
+///
+/// CTR-103 if there is none.
+pub fn network_name(podman: &Podman, asked: &str) -> Result<String, Fail> {
+    let networks = every_network(podman)?;
+    let found = named(&networks, "network", asked, |one| (&one.name, &one.id))?;
+    Ok(found.name.clone())
+}
+
+/// `containers networks`.
+pub fn networks(podman: &Podman, json: bool) -> Result<(), Fail> {
+    let networks = every_network(podman)?;
     output::answer(json, &networks, || {
         let rows: Vec<Vec<String>> = networks
             .iter()
@@ -223,7 +258,7 @@ pub fn create_network(podman: &Podman, spec: &NetworkSpec, json: bool) -> Result
 
 /// `containers network remove NAME`.
 pub fn remove_network(podman: &Podman, name: &str, json: bool) -> Result<(), Fail> {
-    podman.output(&["network", "rm", name])?;
+    podman.output(&["network", "rm", &network_name(podman, name)?])?;
     Change::new(true).print(json, &format!("removed network {name}"))
 }
 
@@ -381,13 +416,41 @@ pub fn secrets(podman: &Podman, json: bool) -> Result<(), Fail> {
 
 /// `containers secret remove NAME`.
 pub fn remove_secret(podman: &Podman, name: &str, json: bool) -> Result<(), Fail> {
-    podman.output(&["secret", "rm", name])?;
+    let secrets = every_secret(podman)?;
+    let found = named(&secrets, "secret", name, |one| (&one.name, &one.id))?;
+    podman.output(&["secret", "rm", &found.id])?;
     Change::new(true).print(json, &format!("removed secret {name}"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_secret_is_named_by_its_whole_name_or_enough_of_its_id() {
+        let secret = |name: &str, id: &str| Secret {
+            name: name.into(),
+            id: id.into(),
+            container: None,
+            created: String::new(),
+        };
+        let secrets = [
+            secret("web-KEY", "db0123456789abcdef0123456"),
+            secret("cafe", "0a1b2c3d4e5f"),
+            secret("db0123456789abcd", "1a1b2c3d4e5f"),
+        ];
+        let asked = |name: &str| {
+            named(&secrets, "secret", name, |one| (&one.name, &one.id)).map(|one| one.name.as_str())
+        };
+        assert_eq!(asked("web-KEY").unwrap(), "web-KEY");
+        assert_eq!(asked("db0123456789").unwrap(), "web-KEY");
+        assert_eq!(asked("cafe").unwrap(), "cafe");
+        assert_eq!(asked("db0123456789abcd").unwrap(), "db0123456789abcd", "a name goes first");
+        for name in ["db", "db012345678", "0a", "web"] {
+            let refused = asked(name).unwrap_err().message;
+            assert_eq!(refused, format!("there is no secret called {name} (CTR-103)"));
+        }
+    }
 
     fn person() -> Caller {
         Caller { uid: 1000, asker: 1000, home: None }

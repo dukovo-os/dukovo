@@ -99,10 +99,17 @@ int owner_of_ex(const struct f_owner_ex *owner, enum radix_owner_kind *kind, uin
 
 // The kernel's OpenFlags for `flags`.
 uint32_t open_flags(int flags) {
-	// Every open asks for it: a path beneath a directory that this opens
+	// Every open asks for two: a path beneath a directory that this opens
 	// fails with EXDEV at a symbolic link with an absolute target, which
-	// radix::at follows from the root (ADR 0498).
-	uint32_t out = RADIX_OPEN_FLAGS_ABSOLUTE_LINKS_LEAVE;
+	// radix::at follows from the root (ADR 0498), and a process of another
+	// user that is sent the directory may not use the write right that
+	// open_path takes for it (ADR 0214).
+	uint32_t out = RADIX_OPEN_FLAGS_ABSOLUTE_LINKS_LEAVE | RADIX_OPEN_FLAGS_WRITES_BY_USER;
+	// fchmod, fchown and futimens take a descriptor opened to read, but
+	// none that only names its file. O_ACCMODE has O_PATH's bit, so this
+	// comes before the short way out.
+	if(!(flags & O_PATH))
+		out |= RADIX_OPEN_FLAGS_CHANGES_BY_OWNER;
 	// Most opens ask for no more than an access mode and close-on-exec:
 	// those skip the other eight tests.
 	if(!(flags & ~(O_ACCMODE | O_CLOEXEC)))
@@ -377,14 +384,19 @@ int record_lock(int fd, int request, struct flock *lock) {
 	switch(lock->l_whence) {
 	case SEEK_SET:
 		break;
-	case SEEK_CUR:
-	case SEEK_END: {
+	case SEEK_CUR: {
 		struct radix_file_seek_results r;
-		uint64_t status = radix_file_seek(slot, 0, static_cast<enum radix_whence>(lock->l_whence),
-				&r);
-		if(status)
+		if(uint64_t status = radix_file_seek(slot, 0, RADIX_WHENCE_CURRENT, &r); status)
 			return other_kind(status) ? EINVAL : radix::to_errno(status);
 		base = static_cast<off_t>(r.offset);
+		break;
+	}
+	case SEEK_END: {
+		// By its status: a seek to the end would move the offset.
+		struct radix_file_status f;
+		if(uint64_t status = radix_file_stat(slot, &f, sizeof(f)); status)
+			return other_kind(status) ? EINVAL : radix::to_errno(status);
+		base = static_cast<off_t>(f.size);
 		break;
 	}
 	default:
@@ -1628,8 +1640,9 @@ int Sysdeps<MemfdCreate>::operator()(const char *name, int flags, int *fd) {
 		if(int e = radix::free_slot(0, &claim); e)
 			return e;
 		uint32_t slot = claim.slot();
+		// Charged to this process's own domain.
 		uint64_t status = radix_process_memory_file(radix::SLOT_PROCESS, name, len, slot,
-				memory_flags);
+				memory_flags, 0);
 		// Something else filled it first: that one stays taken.
 		if(is(status, RADIX_KERNEL_OCCUPIED)) {
 			claim.keep_if_full();

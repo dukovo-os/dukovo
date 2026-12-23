@@ -10,6 +10,7 @@
 // once. It is read with the first answer, which the card waits for anyway.
 
 import { fill, h } from '../../dom.js';
+import { stable } from '../../lib/redraw.js';
 import { keep, recall } from '../../lib/store.js';
 import {
   ALERT_WITH_DISKS, ALERT_WORDS, fanRows, isServer, NO_FAN, NO_TEMPERATURE, noRecordWords, serverGroups, startTimes, tempRows, UNIT_KEY, UNITS, unitOf,
@@ -56,7 +57,8 @@ export function makeTemps(ctx, card) {
   }
   const rows = h('div', { class: 'hw-body' });
   let all = false;
-  const toggle = h('button', { type: 'button', class: 'btn' });
+  const set = stable(rows);
+  const toggle = h('button', { type: 'button', class: 'btn', 'data-focus': 'all' });
   toggle.addEventListener('click', () => {
     all = !all;
     draw();
@@ -73,7 +75,7 @@ export function makeTemps(ctx, card) {
       one.classList.toggle('on', on);
     }
     if (data.sensors === undefined) {
-      fill(rows, h('p', {}, 'The temperatures and fans could not be read.'));
+      set(['unread'], () => h('p', {}, 'The temperatures and fans could not be read.'));
       return;
     }
     const { rows: found, none } = tempRows(data.sensors, data.highest, {
@@ -83,12 +85,11 @@ export function makeTemps(ctx, card) {
     const noRecord = noRecordWords(data.storage, data.raid);
     const server = isServer(data.sensors) ? serverGroups(data.sensors, found, unit) : null;
     const shown = server && server.groups.map((group) => ({ ...group, rows: group.rows.filter((row) => all || !row.extra) })).filter((group) => group.rows.length > 0);
-    const kept = document.activeElement === toggle;
     if (server) {
       toggle.textContent = all ? 'Show fewer sensors' : `Show all ${server.total} sensors`;
       toggle.setAttribute('aria-expanded', String(all));
     }
-    fill(rows,
+    set([all, found, shown, server?.folded, none, fans, noRecord, Boolean(data.sensors?.bmc)], () => [
       none && h('p', {}, NO_TEMPERATURE),
       found.length > 0 && (server ? groupedTableOf(shown) : tableOf(found)),
       server?.folded > 0 && h('div', { class: 'btns' }, toggle),
@@ -97,8 +98,7 @@ export function makeTemps(ctx, card) {
       fans.length > 0
         ? h('dl', { class: 'rows' }, fans.flatMap((fan) => [h('dt', {}, fan.name), h('dd', {}, fan.tone === 'ok' ? fan.words : h('span', { class: `st ${fan.tone}` }, fan.words))]))
         : h('p', {}, NO_FAN),
-      data.sensors?.bmc && fans.length > 0 && h('p', { class: 'small muted' }, "The fans' history and redundancy are on the ", h('a', { href: '/server' }, 'Server page'), '.'));
-    if (kept) toggle.focus();
+      data.sensors?.bmc && fans.length > 0 && h('p', { class: 'small muted' }, "The fans' history and redundancy are on the ", h('a', { href: '/server', 'data-focus': 'server' }, 'Server page'), '.')]);
   }
 
   return { draw };

@@ -80,9 +80,17 @@ owners and modes, which Radix ignored.
   staying; a call without a mode is a chown. radix-file(2) goes to
   version 7 with `set_access` (26). `FileStatus` gains `mode`, `owner`
   and `group`. `set_access` needs the write right, as `set_times` does,
-  so a read-only capability cannot change what is said of a file; as a
-  consequence `fchmod` and `fchown` need a descriptor open for writing
-  (EACCES otherwise), which tar, cp and install have when they use them.
+  so a read-only capability cannot change what is said of a file. One
+  exception keeps that true for whoever a capability is handed to: `open`
+  takes the flag `changes_by_owner` (directory version 20), and the
+  process that opened a file so, through a directory it may write, needs
+  the read right alone for the file's `set_access`, `set_times`,
+  `set_attribute` and `remove_attribute` while it acts for the same user.
+  It could make the same change by path. The C library and the Linux
+  table ask for it on every open but `O_PATH`'s, as on Linux `fchmod`,
+  `fchown` and `futimens` ask only that the caller owns the file; a
+  process that is passed or inherits a descriptor open to read gets
+  EACCES where Linux would let it.
 - **The C library** passes the modes of `open`, `mkdir`, `mknod` and
   `mkfifo`, fills `st_mode`, `st_uid` and `st_gid` from `FileStatus`,
   and implements `chmod`, `fchmod`, `fchmodat`, `chown`, `fchown`,

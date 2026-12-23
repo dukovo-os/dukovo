@@ -270,8 +270,10 @@ impl Table {
                 .map_err(|why| format!("socket {id}: {why}"))?;
             sockets.insert(id, socket);
         }
+        self.held = sockets.values().map(Socket::held).sum();
         self.sockets = sockets;
         self.last = state.last;
+        self.lose_most();
         Ok(())
     }
 }
@@ -312,10 +314,10 @@ mod tests {
     /// third that was released, so the numbers are not dense.
     fn busy_table() -> (Table, u64, u64) {
         let mut table = Table::default();
-        let first = table.create(SOCK_RAW, origin(None));
+        let first = table.create(SOCK_RAW, origin(None)).unwrap();
         let space: Arc<dyn Space> = Arc::new(FakeSpace::new(true));
-        let second = table.create(SOCK_DGRAM, origin(Some(space)));
-        let gone = table.create(SOCK_RAW, origin(None));
+        let second = table.create(SOCK_DGRAM, origin(Some(space))).unwrap();
+        let gone = table.create(SOCK_RAW, origin(None)).unwrap();
         table.remove(gone);
         let socket = table.get(first).unwrap();
         socket.portid = 4242;
@@ -388,13 +390,13 @@ mod tests {
         adopted.adopt(&table.describe(&local), &machine).unwrap();
         // Socket 3 was released before the checkpoint; its number is not
         // given to another, as it was not before.
-        assert_eq!(adopted.create(SOCK_RAW, Origin::default()), 4);
+        assert_eq!(adopted.create(SOCK_RAW, Origin::default()), Ok(4));
     }
 
     #[test]
     fn a_process_the_container_no_longer_has_is_none() {
         let mut table = Table::default();
-        let id = table.create(SOCK_RAW, Origin { space: None, process: 300 });
+        let id = table.create(SOCK_RAW, Origin { space: None, process: 300 }).unwrap();
         let state = table.describe(&local);
         assert_eq!(state.sockets[&id].origin.process, 0);
         let mut adopted = Table::default();
@@ -440,7 +442,7 @@ mod tests {
         let (table, ..) = busy_table();
         let state = table.describe(&local);
         let mut used = Table::default();
-        let own = used.create(SOCK_RAW, Origin::default());
+        let own = used.create(SOCK_RAW, Origin::default()).unwrap();
         assert!(used.adopt(&state, &machine).unwrap_err().contains("made netlink sockets"));
         assert_eq!(used.ids(), [own]);
     }

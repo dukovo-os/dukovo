@@ -68,10 +68,11 @@ is the runtime on Dukovo and takes runc's command line, and
   reader and Podman's `--print-stats` read them. Hull writes the few
   fields by hand from CRIU's field numbers.
 - **Podman's flags** `--export`, `--import`, `--leave-running`, `--keep`,
-  `--tcp-established`, `--tcp-close`, `--file-locks`, `--print-stats`,
+  `--tcp-established`, `--file-locks`, `--print-stats`,
   `--ignore-rootfs`, `--ignore-volumes`, `--ignore-static-ip`,
   `--ignore-static-mac`, `--name` and `--create-image` work through the
   runtime and Podman's own code; the export is Podman's tar of the image.
+  Hull refuses a restore with `--tcp-close` (docs/deferred.md).
 - **Pods are not restored.** Podman asks Hull for `restore
   --lsm-mount-context` to learn whether a runtime can restore into a pod's
   network, and Hull does not answer that probe, so Podman refuses a pod

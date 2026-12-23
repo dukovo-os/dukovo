@@ -15,10 +15,11 @@ use super::output::{Change, podman_rows};
 use super::podman::{Podman, SHELL_OPTIONS, Store};
 use super::read::{inspect_one, inspect_store};
 use super::record::{Inspected, PROJECT_LABEL};
+use super::resources::network_name;
 use super::rules::Caller;
-use super::spec::Checked;
-use super::{checkpoint, secrets};
-use crate::util::{Fail, fail, usage};
+use super::spec::{Checked, Network};
+use super::{checkpoint, secrets, stop};
+use crate::util::{self, Fail, fail, usage};
 
 /// A change of a container's state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -94,8 +95,8 @@ fn mark(inspected: &Inspected) -> (String, String, String) {
 pub fn state(podman: &Podman, verb: Verb, container: &str, json: bool) -> Result<(), Fail> {
     let before = inspect_one(podman, container)?;
     let changed = if verb.needed(&before.state.status)? {
-        podman.output(&["container", verb.command(), container])?;
-        mark(&before) != mark(&inspect_one(podman, container)?)
+        podman.output(&["container", verb.command(), &before.id])?;
+        mark(&before) != mark(&inspect_one(podman, &before.id)?)
     } else {
         false
     };
@@ -131,7 +132,7 @@ pub fn remove(
     if volumes {
         args.push("--volumes");
     }
-    args.push(container);
+    args.push(&before.id);
     podman.output(&args)?;
     secrets::remove(podman, &secrets)?;
     Change::new(true).print(json, &format!("removed {name}"))
@@ -140,9 +141,10 @@ pub fn remove(
 /// `containers health NAME`: runs the health check once. A failing check
 /// is its answer, not a failure of the command.
 pub fn health(podman: &Podman, container: &str, json: bool) -> Result<(), Fail> {
-    let before = inspect_one(podman, container)?.health();
-    podman.output(&["healthcheck", "run", "--ignore-result", container])?;
-    let after = inspect_one(podman, container)?.health();
+    let inspected = inspect_one(podman, container)?;
+    let before = inspected.health();
+    podman.output(&["healthcheck", "run", "--ignore-result", &inspected.id])?;
+    let after = inspect_one(podman, &inspected.id)?.health();
     let said = after.clone().unwrap_or_else(|| "no health check".into());
     let mut change = Change::new(before != after);
     change.health = after;
@@ -154,7 +156,7 @@ pub fn rename(podman: &Podman, container: &str, new: &str, json: bool) -> Result
     let inspected = inspect_one(podman, container)?;
     let changed = inspected.name.trim_start_matches('/') != new;
     if changed {
-        podman.output(&["container", "rename", container, new])?;
+        podman.output(&["container", "rename", &inspected.id, new])?;
     }
     Change::new(changed).print(json, &format!("{container} is {new}"))
 }
@@ -214,14 +216,12 @@ pub fn network(
     container: &str,
     json: bool,
 ) -> Result<(), Fail> {
-    // Podman says which of the two is missing, with CTR-103.
-    podman.output(&["network", "inspect", network])?;
-    let on = |inspected: &Inspected| inspected.networks().iter().any(|name| name == network);
-    let before = on(&inspect_one(podman, container)?);
-    let changed = before != connect;
+    let network = &network_name(podman, network)?;
+    let inspected = inspect_one(podman, container)?;
+    let changed = inspected.networks().contains(network) != connect;
     let verb = if connect { "connect" } else { "disconnect" };
     if changed {
-        podman.output(&["network", verb, network, container])?;
+        podman.output(&["network", verb, network, &inspected.id])?;
     }
     let said = if changed {
         format!("{verb}ed {container} and {network}")
@@ -262,13 +262,7 @@ pub fn checkpoint(
         if *podman.store() != Store::Own {
             return Err(usage("a service's containers are not checkpointed here".into()));
         }
-        let file = checkpoint::save(
-            podman,
-            caller,
-            container,
-            options.leave_running,
-            options.tcp_established,
-        )?;
+        let file = checkpoint::save(podman, caller, &inspected, options)?;
         change.file = Some(file.clone());
         file
     } else {
@@ -279,7 +273,7 @@ pub fn checkpoint(
         if options.tcp_established {
             args.push("--tcp-established");
         }
-        args.push(container);
+        args.push(&inspected.id);
         podman.output(&args)?;
         format!("checkpointed {container}")
     };
@@ -293,13 +287,14 @@ pub fn restore(
     tcp_established: bool,
     json: bool,
 ) -> Result<(), Fail> {
-    let running = inspect_one(podman, container)?.state.status == "running";
+    let inspected = inspect_one(podman, container)?;
+    let running = inspected.state.status == "running";
     if !running {
         let mut args = vec!["container", "restore"];
         if tcp_established {
             args.push("--tcp-established");
         }
-        args.push(container);
+        args.push(&inspected.id);
         podman.output(&args)?;
     }
     let said = if running { "is running already" } else { "restored" };
@@ -336,20 +331,63 @@ fn same_names(spec: &[String], given: &[secrets::Secret]) -> Result<(), Fail> {
     )))
 }
 
+/// Takes away the container `name` that a `create` which a signal ended may
+/// have left: one of that name that was made at `since` or later, in seconds
+/// since 1970. An older one is somebody's, and why the `create` failed.
+fn remove_left(podman: &Podman, name: &str, since: i64) -> Result<(), Fail> {
+    let id = inspect_one(podman, name)?.id;
+    let made = podman.output(&["container", "inspect", "--format", "{{.Created.Unix}}", &id])?;
+    if String::from_utf8_lossy(&made).trim().parse::<i64>().is_ok_and(|made| made >= since) {
+        podman.output(&["container", "rm", "--force", "--volumes", &id])?;
+    }
+    Ok(())
+}
+
+/// Makes the container of `checked`, with Podman's `arguments` for its
+/// secrets, and gives its ID.
+fn create(
+    podman: &Podman,
+    caller: &Caller,
+    checked: &Checked,
+    arguments: &[String],
+) -> Result<String, Fail> {
+    let since = util::now_ns() / 1_000_000_000;
+    match podman.output(&checked.create_words(caller, arguments)) {
+        Ok(output) => String::from_utf8_lossy(&output)
+            .split_whitespace()
+            .last()
+            .map(str::to_string)
+            .ok_or_else(|| fail("Podman made a container and gave no ID (CTR-114)".into())),
+        Err(failed) => {
+            if let (true, Some(name)) = (stop::asked(), &checked.spec.name) {
+                // The stop is what is told, and most often there is no
+                // container to take away.
+                let _ = remove_left(podman, name, i64::try_from(since).unwrap_or(i64::MAX));
+            }
+            stop::check()?;
+            Err(failed)
+        }
+    }
+}
+
 /// `containers run --spec JSON`, with the secrets' values on the standard
-/// input. A run that fails takes away the container and the secrets it
-/// made.
+/// input. A run that fails, or that a signal stops, takes away the container
+/// and the secrets it made.
 pub fn run(podman: &Podman, caller: &Caller, checked: &Checked, json: bool) -> Result<(), Fail> {
     let spec = &checked.spec;
     let given = if spec.secret_names.is_empty() { Vec::new() } else { secrets::read_input()? };
     same_names(&spec.secret_names, &given)?;
+    if let Network::Named(name) = &checked.network {
+        // Podman would take the start of another network's ID for it.
+        network_name(podman, name)?;
+    }
+    stop::hold()?;
     let made = secrets::make(podman, spec.name.as_deref(), &given)?;
     // A `podman run` whose start fails leaves its container behind, under
     // the name asked for, so the two steps are taken apart.
-    let output = podman.output(&checked.create_words(caller, &made.arguments()))?;
-    let id = String::from_utf8_lossy(&output).split_whitespace().last().map(str::to_string);
-    let id = id.ok_or_else(|| fail("Podman made a container and gave no ID (CTR-114)".into()))?;
-    if let Err(failed) = podman.output(&["container", "start", &id]) {
+    let id = create(podman, caller, checked, &made.arguments())?;
+    let started = stop::check().and_then(|()| podman.output(&["container", "start", &id]));
+    if let Err(failed) = started {
         // The start's failure is what is told, whether or not this works.
         let _ = podman.output(&["container", "rm", "--force", "--volumes", &id]);
         return Err(failed);
@@ -371,14 +409,15 @@ fn shell_words(container: &str) -> Vec<&str> {
 /// `containers shell NAME`: a shell in the container on the caller's
 /// terminal, whose exit status is the command's.
 pub fn shell(podman: &Podman, container: &str) -> Result<i32, Fail> {
-    let status = inspect_one(podman, container)?.state.status;
+    let inspected = inspect_one(podman, container)?;
+    let status = inspected.state.status;
     if status != "running" {
         return Err(fail(format!(
             "the container is {status}: only a running container has a shell (CTR-113)"
         )));
     }
     let status = podman
-        .command(&shell_words(container))
+        .command(&shell_words(&inspected.id))?
         .status()
         .map_err(|error| fail(format!("cannot run Podman: {error} (CTR-114)")))?;
     Ok(status.code().unwrap_or_else(|| 128 + status.signal().unwrap_or(0)))

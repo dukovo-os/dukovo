@@ -45,6 +45,7 @@
 #![deny(unsafe_code)]
 // `AllocatorClone`, which `Arc`s in the heap need to be cloned.
 #![cfg_attr(not(kani), feature(allocator_ext))]
+#![cfg_attr(not(kani), feature(vec_push_within_capacity))]
 // Kani's own, older nightly has the allocator API, which leases use,
 // unstable still.
 #![cfg_attr(kani, feature(allocator_api))]
@@ -68,6 +69,8 @@ pub mod migrate;
 pub mod page;
 pub mod platform;
 mod raw;
+#[cfg(not(kani))]
+pub mod ring;
 pub mod slab;
 pub mod stress;
 pub mod vrange;

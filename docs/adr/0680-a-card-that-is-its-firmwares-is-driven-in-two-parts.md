@@ -27,7 +27,9 @@ while it holds the lock of the interface's stack, under which nothing may wait.
   registers and memory alone, and never waits. The jack (ADR 0678), which has a
   lock of its own and is used by a thread that may sleep, has the firmware to
   itself. So no two parts of the kernel give commands at once, and no command
-  holds up a frame.
+  holds the lock of the stack. The interface's own thread is the one that
+  tends the jack, once a second: while the firmware takes its time to answer
+  it, that thread sends nothing (docs/deferred.md).
 - **The jack tells of the link,** and the interface's thread hands that to the
   card. The firmware writes an event to memory when the link changes; the
   thread looks there at each turn, which costs no access to the card, and asks

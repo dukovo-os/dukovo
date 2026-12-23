@@ -424,7 +424,8 @@ pub mod ipc {
     /// adjustment for each semaphore, as 16-bit numbers. One entry each.
     pub const UNDO: u32 = 8;
     /// For each of a set's semaphores, the machine number of the process
-    /// that last changed it, as 32-bit numbers. Needed for a set.
+    /// that last changed it, as 64-bit numbers, 0 for none yet. Needed
+    /// for a set.
     pub const PIDS: u32 = 9;
 
     /// Every tag, in order.

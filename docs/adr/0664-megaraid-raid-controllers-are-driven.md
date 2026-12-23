@@ -67,7 +67,9 @@ and does not ask.
   the controller's facts say its firmware keeps 256, as Linux's and
   FreeBSD's drivers ask, since the short form lists no target past 63; the
   disks passed through are those PD_LIST_QUERY lists as
-  handed to the host, as Linux takes them. Each takes the first free `sd`
+  handed to the host, as Linux takes them. A firmware that refuses that
+  query has its volumes all the same; no disk it passes through is added,
+  and none is taken away. Each takes the first free `sd`
   name, the volumes in the order of their targets and then the disks in the
   order of their device IDs, whatever order the firmware lists them in.
   Each is probed by `radix_scsi::probe` (which, as `sd` does, asks a disk
@@ -84,8 +86,17 @@ and does not ask.
 - **Management commands run one at a time.** Their answers land in the
   controller's own 64 KiB of DMA memory below 4 GiB. Each waits in 10 ms
   steps, and each step takes the replies the interrupt has not, so they
-  work before the interrupt is on and at shutdown. A firmware that faults
-  is reported as a fault, with its code.
+  work before the interrupt is on and at shutdown.
+- **A firmware that faults is given up.** The controller's thread looks at
+  its state every 5 seconds, as no interrupt tells of a fault. The
+  function's bus mastering is turned off first, so that the memory of the
+  commands in flight can be used again; then each of them ends as failed,
+  and every new one is refused. The fault and its code are logged and shown
+  in `controller`.
+- **DMA memory outlives the controller's use of it.** When bring-up fails
+  after the firmware was given its queues, bus mastering is turned off
+  before their memory goes back to the kernel: a late answer would land in
+  whatever had it next.
 - **A thread for each controller.** `megaraid<n>` reads the event log, the
   last 256, then waits on each next event. Once the events stop for half a
   second, every 30 seconds while a task (a rebuild, an initialisation, a

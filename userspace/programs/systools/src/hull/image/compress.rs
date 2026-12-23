@@ -66,6 +66,9 @@ pub(crate) fn reader<'a, R: BufRead + 'a>(
     })
 }
 
+/// The longest file name or comment of a gzip header, with its NUL.
+const GZIP_TEXT_MAX: usize = 1 << 16;
+
 enum Stage {
     Header,
     Body,
@@ -107,8 +110,7 @@ impl<R: BufRead> Gunzip<R> {
         }
         for name_flag in [0x08, 0x10] {
             if flags & name_flag != 0 {
-                let mut discarded = Vec::new();
-                self.input.read_until(0, &mut discarded)?;
+                skip_text(&mut self.input)?;
             }
         }
         if flags & 0x02 != 0 {
@@ -122,6 +124,27 @@ impl<R: BufRead> Gunzip<R> {
 
 fn damaged(why: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, format!("a gzip layer is damaged: {why}"))
+}
+
+/// Passes over a file name or a comment of a gzip header, up to its NUL,
+/// without keeping it.
+fn skip_text<R: BufRead>(input: &mut R) -> io::Result<()> {
+    let mut left = GZIP_TEXT_MAX;
+    loop {
+        let buffered = input.fill_buf()?;
+        if buffered.is_empty() {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        let end = buffered.iter().position(|&byte| byte == 0);
+        let count = end.map_or(buffered.len(), |at| at + 1);
+        input.consume(count);
+        left = left
+            .checked_sub(count)
+            .ok_or_else(|| damaged("a name or comment in its header does not end"))?;
+        if end.is_some() {
+            return Ok(());
+        }
+    }
 }
 
 fn skip<R: Read>(input: &mut R, count: u64) -> io::Result<()> {
@@ -175,5 +198,21 @@ impl<R: BufRead> Read for Gunzip<R> {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_name_in_a_gzip_header_is_passed_over_up_to_a_limit() {
+        let mut input: &[u8] = b"name\0rest";
+        skip_text(&mut input).unwrap();
+        assert_eq!(input, b"rest");
+        let endless = vec![b'n'; GZIP_TEXT_MAX + 1];
+        let refused = skip_text(&mut endless.as_slice()).unwrap_err();
+        assert!(refused.to_string().contains("does not end"), "{refused}");
+        assert!(skip_text(&mut &b"cut"[..]).is_err());
     }
 }

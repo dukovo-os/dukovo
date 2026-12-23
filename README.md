@@ -61,7 +61,8 @@ console starts with `desktop`; the default desktop follows after 1.0
 ## Status
 
 Phases 0 to 17 and 20 of the [roadmap](docs/roadmap.md) are done;
-Phases 18, 19 and 21 are under way. Each phase ends in something that boots and is
+the code of Phase 18 is in, with its lab runs left, and Phases 19 and 21
+are under way. Each phase ends in something that boots and is
 tested in QEMU, and on real machines in the project's test lab.
 
 | Phase | What it brings | Status |
@@ -75,7 +76,7 @@ tested in QEMU, and on real machines in the project's test lab.
 | 15 | Atomic updates and snapshots | Done |
 | 16 | Server platform and the Dukovo Admin web console | Done |
 | 17 | Go toolchain and Go apps | Done |
-| 18 | Linux containers through Podman | Under way |
+| 18 | Linux containers through Podman | Code in; lab runs left |
 | 19 | Server hardware: RAID controllers, fast network cards, the BMC, firmware updates: **Release 1.0** | Under way |
 | 20 | The window manager, `windowd`: screens, windows, the terminal, the looks and accessibility | Done |
 | 21 | Platform security: Dukovo's own boot manager and Secure Boot first | Under way |

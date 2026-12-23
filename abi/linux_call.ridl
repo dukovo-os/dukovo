@@ -32,7 +32,7 @@ flags GiveFlags: u32 {
 }
 
 /// One forwarded Linux call, and the process that made it.
-interface linux_call = 0x0035 version 3 {
+interface linux_call = 0x0035 version 4 {
     kind = linux_call;
     /// The calling process's and thread's numbers, the user and group it
     /// acts for, the call's number, and the process's and thread's machine
@@ -85,11 +85,24 @@ interface linux_call = 0x0035 version 3 {
     /// Puts in slot `to` of the caller of this method a capability to the
     /// network space the calling process's sockets are made in, with the
     /// read right, and the control right too when the process has
-    /// CAP_NET_ADMIN in its user map, as a Linux program's netlink calls
-    /// need it to change the space. Fails with invalid_argument if the
-    /// process is in none (the machine's), and with occupied if `to`
-    /// holds something. Needs the control right. (Since version 3, ADR
-    /// 0638.)
+    /// CAP_NET_ADMIN over the user map that owns the space, as a Linux
+    /// program's netlink calls need it to change the space. Fails with
+    /// invalid_argument if the process is in none (the machine's), and with
+    /// occupied if `to` holds something. Needs the control right. (Since
+    /// version 3, ADR 0638.)
     method network_space = 7 (to: slot) -> ()
         raises [no_such_slot, missing_rights, occupied, invalid_argument, no_memory, gone];
+    /// The number (`id` of radix-directory(2)'s FileStatus) of the file
+    /// that the calling process's descriptor `descriptor` holds, if that
+    /// file is on the filesystem served through the connection in slot
+    /// `connection` of the caller of this method (a file capability to a
+    /// description of `/devices/fuse`, with the read and write rights).
+    /// Fails with wrong_kind if the descriptor holds anything else, which
+    /// may be a file of the same number on another filesystem. The number
+    /// is the one kept from the server's last answer: nobody is asked for
+    /// it, so that whoever answers calls never waits for a filesystem that
+    /// does not answer. Needs the control right. (Since version 4, ADR
+    /// 0621.)
+    method served_node = 8 (descriptor: u32, connection: u32) -> (node: u64)
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights, gone];
 }

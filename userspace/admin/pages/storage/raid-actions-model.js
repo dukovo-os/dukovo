@@ -39,6 +39,15 @@ export function bayWord(entry, disk) {
 /** The bays of `disks` as the actions take several: `4,5`. */
 export const bayWords = (entry, disks) => disks.map((disk) => bayWord(entry, disk)).join(',');
 
+/**
+ * What an action that changes `disk` is given: its bay, and its serial number
+ * as the page shows it, so that a disk that has gone into the bay since is
+ * not changed in its place.
+ */
+export const diskArgs = (entry, disk) => ({
+  controller: entry.n, bay: bayWord(entry, disk), ...(disk.serial ? { serial: disk.serial } : {}),
+});
+
 /** What is typed to delete `volume`, as the command asks for it: its name, else its `sd` name, else its number. */
 export const typedFor = (volume) => String(volume.name || volume.os || volume.target);
 
@@ -112,8 +121,7 @@ export function diskActions(entry, disk, storage = null) {
       remove();
       break;
     case 'online': {
-      const offline = volume && lastCopy(entry, volume) && mountedOn(storage, volume.os).length > 0;
-      add('offline', 'Take offline…', offline ? `Taking it offline would take the volume ${name} offline, and it is in use` : null);
+      add('offline', 'Take offline…', volume && lastCopy(entry, volume) ? `The volume ${name} would lose its data without it` : null);
       if (disk.smart_alert === true || Number(disk.predictive) > 0) add('replace', 'Replace…');
       remove(volume ? `It is in the volume ${name}: take it offline first` : null);
       break;

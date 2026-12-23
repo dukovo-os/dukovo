@@ -18,6 +18,7 @@ use std::io::Read;
 use serde::Deserialize;
 
 use super::podman::Podman;
+use super::stop;
 use crate::util::{Fail, fail, usage};
 
 /// The label that names the container a secret was made for.
@@ -168,7 +169,7 @@ impl Drop for Made<'_> {
 ///
 /// CTR-105 for secrets with no container name, or names too long
 /// together; Podman's failure for one it does not make, with those made
-/// before it taken away again.
+/// before it taken away again, as when a signal asks for the end.
 pub fn make<'a>(
     podman: &'a Podman,
     container: Option<&str>,
@@ -198,6 +199,7 @@ pub fn make<'a>(
         let args = ["secret", "create", "--label", &label, &name, "-"];
         podman.output_with(&args, &secret.value)?;
         made.names.push(name);
+        stop::check()?;
     }
     Ok(made)
 }

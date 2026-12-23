@@ -580,7 +580,10 @@ presses.
 	TimeoutStopSec. Starting reads its file again, and those of the
 	services it requires or wants; *start* of a service whose file was
 	added since boot reads it then, and answers with what is wrong with
-	it if it does not read. *start* starts those it requires and wants
+	it if it does not read. A service that does not run and whose file
+	is gone does not start: *start* and *restart* answer *error: no
+	service is called* _name_, and a service that requires it does not
+	start either. *start* starts those it requires and wants
 	first, and answers with what it waits for (*ok: web starts once db
 	is ready*) or why it cannot start (*error: could not start web: it
 	requires db, which has no service file*); on a service Spark gave
@@ -699,11 +702,15 @@ presses.
 	resource domain and view, as its account, with its environment and
 	_/devices/null_ as its input. Answer once it ends with *ran* _code_,
 	the code as a shell gives it, or *stopped* when it ran past 30
-	seconds and was killed, then the first 16 KiB of what it wrote. A
+	seconds and was killed, then the first 256 KiB of what it wrote. A
 	service with no account of its own, or one with *names* or
-	*runs-with-your-access*, is refused. One program runs so at a time;
+	*runs-with-your-access*, is refused. The file of a service that does
+	not run is read again first, and one whose file is gone is refused.
+	One program runs so at a time;
 	another request meanwhile is answered *error:* and asks again.
-	*website*(8) has nginx check its settings so (ADR 0569).
+	*website*(8) has nginx check its settings so (ADR 0569), and
+	*containers*(1) has Podman read the store of a container service with
+	an account (ADR 1156).
 
 # CERTD'S SOCKET
 

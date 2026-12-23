@@ -8,7 +8,7 @@ extern crate std;
 use std::vec::Vec;
 
 use radix_abi::address_space::USER_TOP;
-use radix_abi::checkpoint::RecordKind;
+use radix_abi::checkpoint::{RECORD_VERSION, RecordKind};
 use radix_abi::process::{ClockKind, LimitKind, TimerNotify};
 use radix_abi::signal::StackFlags;
 use radix_posix::signal::{Action, Info};
@@ -96,7 +96,9 @@ fn bytes_that_are_no_record_are_refused() {
         copy
     };
     assert_eq!(refused(&changed(0, 0x1234), RecordKind::Process), Some(RecordError::Magic));
-    assert_eq!(refused(&changed(4, 2), RecordKind::Process), Some(RecordError::Version));
+    for version in [1, RECORD_VERSION + 1] {
+        assert_eq!(refused(&changed(4, version), RecordKind::Process), Some(RecordError::Version));
+    }
     assert_eq!(refused(&changed(8, 99), RecordKind::Process), Some(RecordError::Kind));
     assert_eq!(refused(&changed(12, 7), RecordKind::Process), Some(RecordError::Length));
     assert_eq!(refused(&changed(12, 8), RecordKind::Process), Some(RecordError::Length));

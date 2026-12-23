@@ -167,7 +167,11 @@ pub(crate) fn execute(plan: &Plan, stop: &AtomicBool, sink: &Sink) {
         battery.retain(|check| check.outcome != Outcome::Skipped);
     }
     let hardware_errors = if plan.has(Area::Errors) {
-        errors::run(Path::new(ras::DIR), &devices::Sources::system())
+        errors::run(
+            Path::new(ras::DIR),
+            Path::new(crate::metricsd::STATE),
+            &devices::Sources::system(),
+        )
     } else {
         Vec::new()
     };

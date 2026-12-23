@@ -80,7 +80,8 @@ A segment's name is not a line of the file, since aardvark-dns reads every
 line after the first as a container and refuses the file for one with
 fewer than four columns. It is the first line of the file of the same name
 in *.segments*, and the lines after it are the network's prefixes, one on
-each, which the program makes the segment's with: the gateways in the file
+each, and the line *internal* for an internal network, which the program
+makes the segment's with: the gateways in the file
 must be the first hosts of those prefixes, or the network is refused. A file with no segment file, or that cannot be read, is
 told on the standard error and passed over, and so is a file with no
 container on it. A name that is not safe in a file (an empty one, or one
@@ -105,11 +106,16 @@ with a time to live of 0 and the names as the files have them (without
 *.dns.podman*), but only for a client that is a container of a network;
 any other is relayed. A question for a name that ends in *.dns.podman* and
 that the client's networks do not hold is answered with NXDOMAIN and never
-relayed.
+relayed. For a client on internal networks alone nothing is relayed: every
+name those networks do not hold is answered with NXDOMAIN, whatever servers
+a network or the container names. A client that is on another network too
+has its questions relayed by the name server of each of its networks, as
+aardvark-dns relays them, since its resolver may ask any of them.
 
 Every other question is relayed, with the number it came with and in the
-protocol it came in, to the servers of the container that asked, or else the
-network's, or else the machine's resolver at 127.0.0.53 port 53 (or the
+protocol it came in, to the servers of the container that asked, or else
+those of its networks that are not internal, or else the machine's resolver
+at 127.0.0.53 port 53 (or the
 address *--resolver* gives). The relay uses the program's own network,
 never the space that serves. The servers share five seconds: each has that time divided
 by their number, and then the next one is asked, and a question no server answers is answered
@@ -118,8 +124,9 @@ with SERVFAIL. A name that no network holds goes on as the others do.
 Over UDP an answer is cut at the size the client says it takes, 512 bytes
 if it sends no EDNS record, and marked truncated, so that it asks again
 over TCP, where the answer comes whole with the length in front of it, as
-DNS over TCP has it. At most 64 questions wait for a server at once, and
-16 TCP clients are served at once; one more is dropped.
+DNS over TCP has it. At most 64 questions wait for a server at once, 16 of
+them from one address, and 16 TCP clients are served at once, 4 from one
+address; one more is dropped.
 
 # LAN NETWORKS
 

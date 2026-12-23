@@ -82,7 +82,12 @@ containers, in their home folder, or root's under *elevate*(8), which are the
 machine's. *--service* _name_ reads the file of the service _name_ for its
 store, in _/system/state/services/name/storage_, and takes only the reads and
 *image flaws*: a service's containers are changed with *service*(8)
-(*service* _name_ *start*, *stop* and *restart*).
+(*service* _name_ *start*, *stop* and *restart*). What its container writes is
+in the service's log (*log --service* _name_, *log*(1)). The store of a
+service with an *account* is read by Podman run as that account, by Spark on
+root's request (*spark*(8), *run*), so that root makes nothing in folders that
+are the account's. Such a read fails after 30 seconds or when its answer is
+longer than 256 KiB, and there is no *follow* and no *logs* of it (CTR-114).
 
 Podman must be installed for everyone (CTR-101) and allowed to run with the
 caller's access (CTR-102). containers asks nothing. The question is asked
@@ -99,9 +104,11 @@ program that is to go on is started in a session of its own, as *setsid*
 starts one. Every key is the shell's, Ctrl+P too, so nothing typed
 detaches from it as Podman's keys do.
 
-A _container_ is a name, *[a-zA-Z0-9][a-zA-Z0-9\_.-]\**, of at most 253
-bytes, or 12 to 64 hex digits; it never starts with *-*. Images are named by
-ID. An image reference given to *pull* or *run* is full,
+A _container_, a _network_ or a _secret_ is a name,
+*[a-zA-Z0-9][a-zA-Z0-9\_.-]\**, of at most 253 bytes, or the 12 to 64 hex
+digits that its ID starts with; it never starts with *-*. A name is the whole
+name: fewer digits of an ID, which *podman*(1) takes, name nothing here
+(CTR-103). Images are named by ID. An image reference given to *pull* or *run* is full,
 _registry/path:tag_ or _registry/path@sha256:..._; a short name is refused
 with CTR-104.
 
@@ -255,8 +262,8 @@ each program run in it, a health check too, so use *secret remove* only after
 its container is gone. *secrets* lists their names and containers, never
 their values.
 
-A *run* that fails, also at the container's start, leaves neither the
-container nor its secrets behind.
+A *run* that fails, also at the container's start, or that SIGHUP, SIGINT or
+SIGTERM stops, leaves neither the container nor its secrets behind.
 
 # NETWORKS
 
@@ -289,7 +296,9 @@ step is also owned by root or the administrator who asked and writable by no
 one else. A refused folder is CTR-110, which names the folder and the rule.
 *hull*(1) checks a root container's folders again at every start. In a folder
 of the administrator's own, a root container reads what everyone may read and
-writes only what everyone may write.
+writes only what everyone may write. *service add* also refuses a folder that
+the service could not reach, as one in a home folder (*service*(8)), and Spark
+checks a service's folders again at every start (*service.toml*(5)).
 
 # CHECKPOINTS
 
@@ -327,7 +336,9 @@ _~/checkpoints/_, _/shared/checkpoints/_
 	The checkpoint files.
 
 _~/checkpoints/.work/_, _/shared/checkpoints/.work/_
-	The private folder a checkpoint file passes through.
+	The private folder a checkpoint file passes through. A *checkpoint* or
+	a *restore* that a signal stops takes its file away. One that was
+	killed cannot, and the next to use the folder removes what it left.
 
 # EXAMPLES
 
@@ -336,7 +347,7 @@ $ containers list
 $ containers stop web
 $ containers run --spec '{"image":"docker.io/library/alpine:3.22","command":["sleep","600"]}'
 $ elevate containers list --json
-$ elevate containers --service web logs service-web --lines 50
+$ elevate containers --service web inspect service-web
 ```
 
 A secret, read from a file that holds the value alone:

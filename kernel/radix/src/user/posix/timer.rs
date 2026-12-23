@@ -25,13 +25,17 @@
 //! `kernel/radix/tla/Timers.tla` checks that no set timer is left out of
 //! the list or slept through.
 //!
-//! An interval timer is set again by its interval at once (an expiry
-//! missed while the signal was pending counts once). A POSIX timer with
-//! an interval, as on Linux, waits until its signal is taken: then the
-//! expiries missed meanwhile become the signal's overrun, and it is set
-//! for the next one ([`taken`]). A POSIX timer's signal goes when the
+//! An interval timer is set again by its interval at once, and an expiry
+//! missed while its signal was pending counts once. A timer with an
+//! interval on the kernel's clock, the real interval timer or a POSIX one,
+//! waits as on Linux until its signal is taken: the thread does not look
+//! at one that is due and whose signal is pending, and it is set for the
+//! next expiry then ([`taken`]), a POSIX timer's expiries missed meanwhile
+//! becoming the signal's overrun. A POSIX timer's signal goes when the
 //! timer is deleted; one dropped while pending (ignored, or discarded by
-//! SIGCONT or a stop) sets its timer again ([`discarded`]).
+//! SIGCONT or a stop) sets its timer again, no sooner than [`DROPPED_NS`]
+//! ([`discarded`]). The two interval timers on CPU time need no such wait:
+//! the thread looks at them at ticks alone.
 
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
@@ -45,6 +49,8 @@ use radix_checkpoint::process::{self as checkpoint, ProcessRecord};
 use radix_klog::error;
 use radix_mm::Kmalloc;
 use radix_posix::signal::{Info, SI_KERNEL, SI_TIMER, bit};
+pub use radix_posix::timers::Timer;
+use radix_posix::timers::{DROPPED_NS, Look};
 use radix_sync::{Mutex, MutexGuard, nospec};
 
 use super::signal::Sent;
@@ -57,39 +63,6 @@ use crate::user::{Result, UserRef, error};
 
 /// How often CPU-time timers are looked at while one is armed.
 const CPU_TICK_NS: u64 = 10_000_000;
-
-/// A timer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Timer {
-    /// When it expires (0: never): on the kernel's clock for the real
-    /// timer, on its process's CPU time for the others.
-    pub expires: u64,
-    /// How long after expiring it expires again (0: it does not).
-    pub interval: u64,
-}
-
-impl Timer {
-    /// A timer that is not set.
-    pub const OFF: Timer = Timer { expires: 0, interval: 0 };
-
-    /// Set to expire next after `now`, by its interval from when it last
-    /// expired, but not before `soonest`; off if it has no interval.
-    /// Returns how many expiries it missed.
-    fn next_after(&mut self, now: u64, soonest: u64) -> u64 {
-        let Some(missed) = now.saturating_sub(self.expires).checked_div(self.interval) else {
-            *self = Timer::OFF;
-            return 0;
-        };
-        let expires = self.expires.saturating_add((missed + 1).saturating_mul(self.interval));
-        self.expires = expires.max(soonest);
-        missed
-    }
-}
-
-/// The least a POSIX timer whose signal was dropped waits to expire
-/// again, so that one with a short interval does not keep the timer
-/// thread busy.
-const DROPPED_NS: u64 = 1_000_000;
 
 /// The largest overrun a signal reports (DELAYTIMER_MAX).
 const OVERRUN_MAX: u64 = i32::MAX as u64;
@@ -691,9 +664,19 @@ pub fn delete_all(process: &ProcessObject, posix: &mut PosixState) {
 /// `signal`, carrying `info`, was taken from `process`, whose POSIX state
 /// is `posix`, or from one of its threads: if it is a POSIX timer's, its
 /// overrun goes in it, and the timer is set again for the expiry after
-/// now. Returns what it carries now. Called with the process's lock held
+/// now, as is the real interval timer if it waited for its signal to be
+/// taken. Returns what it carries now. Called with the process's lock held
 /// (and no thread's).
 pub fn taken(process: &ProcessObject, posix: &mut PosixState, signal: u32, mut info: Info) -> Info {
+    if signal == SIGALRM && info.code == SI_KERNEL {
+        if let Some(expires) = posix.timers[0].taken(sched::now_ns()) {
+            changed_by(expires);
+        }
+    } else if signal == SIGALRM && posix.timers[0].expires != 0 {
+        // Another's SIGALRM stood in its way: the thread looks again, and
+        // sends its own if it is due.
+        changed_by(posix.timers[0].expires);
+    }
     if info.code != SI_TIMER {
         return info;
     }
@@ -716,14 +699,15 @@ pub fn taken(process: &ProcessObject, posix: &mut PosixState, signal: u32, mut i
 
 /// The signals of `set` were dropped where they were pending in
 /// `process`, whose POSIX state is `posix`, or in one of its threads: a
-/// POSIX timer whose signal went is set again, as if it had been taken
-/// with nothing missed. Called with the process's lock held (and no
-/// thread's).
+/// timer whose signal went is set again, as if it had been taken with
+/// nothing missed. Called with the process's lock held (and no thread's).
 pub fn discarded(process: &ProcessObject, posix: &mut PosixState, set: u64) {
-    if set == 0 || posix.posix_timers.is_empty() {
+    if set == 0 {
         return;
     }
-    let mut again = false;
+    let now = sched::now_ns();
+    let alarm = bit(SIGALRM) & set & !posix.pending.set() != 0 && posix.timers[0].expires <= now;
+    let mut again = alarm && posix.timers[0].dropped(now).is_some();
     for number in 0..posix.posix_timers.len() {
         let Some(timer) = posix.posix_timers[number] else { continue };
         if !timer.fired || bit(timer.signal) & set == 0 {
@@ -847,12 +831,24 @@ fn expire_due() -> Option<u64> {
         let cpu = cpu_ns(process);
         let user = process.cpu_times().0;
         let mut fired = [false; 3];
+        // When the real interval timer that fires expires after that.
+        let mut real_next = u64::MAX;
         let mut fires = [None; FIRES];
         let mut count = 0;
         let mut armed = false;
         {
             let mut posix = process.posix.lock();
-            for (index, timer) in posix.timers.iter_mut().enumerate() {
+            let pending = posix.pending.set() & bit(SIGALRM) != 0;
+            match posix.timers[0].look(real, pending) {
+                Look::Off | Look::Held => {}
+                Look::At(expires) => next = next.min(expires),
+                Look::Fire => {
+                    fired[0] = true;
+                    real_next = look_by(posix.timers[0].expires, None);
+                }
+            }
+            armed |= posix.timers[0].expires != 0;
+            for (index, timer) in posix.timers.iter_mut().enumerate().skip(1) {
                 if timer.expires == 0 {
                     continue;
                 }
@@ -864,10 +860,7 @@ fn expire_due() -> Option<u64> {
                 }
                 if timer.expires != 0 {
                     armed = true;
-                    next = next.min(match index {
-                        0 => timer.expires,
-                        _ => cpu_look_by(real, now, timer.expires),
-                    });
+                    next = next.min(cpu_look_by(real, now, timer.expires));
                 }
             }
             for (number, slot) in posix.posix_timers.iter_mut().enumerate() {
@@ -908,8 +901,13 @@ fn expire_due() -> Option<u64> {
         }
         for (index, _) in fired.iter().enumerate().filter(|(_, fired)| **fired) {
             let info = Info { code: SI_KERNEL, errno: 0, pid: 0, status: 0 };
-            signal::send_process(process, ITIMER_SIGNALS[index], info);
+            let sent = signal::send_process(process, ITIMER_SIGNALS[index], info);
+            if index == 0 && sent != Sent::Queued {
+                let again = process.posix.lock().timers[0].dropped(sched::now_ns());
+                real_next = again.unwrap_or(u64::MAX);
+            }
         }
+        next = next.min(real_next);
         for fire in fires.iter().flatten() {
             if send(process, fire) != Sent::Queued {
                 dropped(process, fire.number);

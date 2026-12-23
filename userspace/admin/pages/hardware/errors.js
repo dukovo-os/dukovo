@@ -11,6 +11,7 @@
 // and this file with it, which a machine with no error never needs more of.
 
 import { fill, h } from '../../dom.js';
+import { stable } from '../../lib/redraw.js';
 import { saveText } from '../../lib/save-file.js';
 import { button } from './cards.js';
 import {
@@ -27,7 +28,7 @@ function partOf(ctx, row, error) {
   const target = { dimm: 'memorymap', processor: 'processors' }[place.kind] ?? 'devices';
   // A board may name its slots by a letter and a number alone.
   const name = place.kind === 'dimm' && !/dimm/i.test(place.name) ? `DIMM ${place.name}` : place.name;
-  const link = h('a', { href: `#${target}` }, name);
+  const link = h('a', { href: `#${target}`, 'data-focus': `part:${row.key}` }, name);
   link.addEventListener('click', (event) => {
     event.preventDefault();
     ctx.openPart(place.kind, place.name);
@@ -42,7 +43,9 @@ function partOf(ctx, row, error) {
  */
 function rowsOf(ctx, row, error, opened, record) {
   const open = opened.has(row.key);
-  const toggle = h('button', { type: 'button', class: 'btn link small', 'aria-expanded': String(open), 'aria-label': `Raw record of the error ${row.when}, ${row.part}` }, 'Record');
+  const toggle = h('button', {
+    type: 'button', class: 'btn link small', 'data-focus': `record:${row.key}`, 'aria-expanded': String(open), 'aria-label': `Raw record of the error ${row.when}, ${row.part}`,
+  }, 'Record');
   const detailOf = () => h('tr', { class: 'hw-record' }, h('td', { colspan: String(COLUMNS.length) }, h('pre', { class: 'mono' }, record)));
   let detail = open ? detailOf() : null;
   const flip = () => {
@@ -98,6 +101,7 @@ function viewOf(card, redraw) {
   view.save = button('Save as a file', () => saveText(FILE, `${JSON.stringify(view.answer, null, 2)}\n`));
   // The place for them is the card's, which page.js made with the card, between the place for a refusal and the body.
   view.row = card.element.querySelector('.btns');
+  view.set = stable(card.body);
   fill(view.row, view.toggle, view.save);
   return view;
 }
@@ -111,7 +115,7 @@ export function drawErrors(ctx, card, answer) {
     mine.answer = null;
     mine.row.hidden = true;
     card.head();
-    fill(card.body, h('p', {}, NOT_READ));
+    mine.set(['unread'], () => h('p', {}, NOT_READ));
     return;
   }
   mine.answer = answer;
@@ -125,12 +129,12 @@ export function drawErrors(ctx, card, answer) {
   card.element.classList.toggle('hw-wide', answer.errors.some((error) => error.place));
   const summary = summaryOf(answer);
   card.head(summary.pill);
-  const groups = errorGroups(answer, { up: data.about?.up, now: Math.floor(Date.now() / 1000), time: view.time }, mine.all);
+  const groups = errorGroups(answer, { started: data.started, now: Math.floor(Date.now() / 1000), time: view.time }, mine.all);
   const devices = deviceRows(answer);
-  fill(card.body,
+  mine.set([answer.errors, summary.lead, groups, devices, mine.all], () => [
     h('p', {}, summary.lead),
     groups.length > 0 && tableOf(ctx, mine.all ? `All ${kept} hardware errors the record keeps` : CAPTION, groups, new Map(answer.errors.map((error) => [String(error.seq), error])), mine.opened),
     groups.length > 0 && h('p', { class: 'small muted' }, 'Choose a row for the raw record.'),
     devices.length > 0 && h('p', {}, h('b', {}, 'Memory devices with errors')),
-    devices.length > 0 && devicesOf(devices));
+    devices.length > 0 && devicesOf(devices)]);
 }

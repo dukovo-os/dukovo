@@ -20,7 +20,8 @@
 //! and its data; the response repeats them, with the network function
 //! one higher, and has a completion code before its data. [`Bmc::request`]
 //! sends one and checks the answer, and [`Bmc::probe`] asks Get Device ID
-//! (section 20.1) to see that a BMC is there.
+//! (section 20.1) to see that a BMC is there. [`watchdog`] runs the BMC's
+//! watchdog timer.
 //!
 //! The crate has no `unsafe` code: the kernel reaches the ports for it
 //! ([`Platform`]). Its tests run it against a simulated BMC.
@@ -32,6 +33,7 @@ mod kcs;
 pub mod locate;
 #[cfg(test)]
 mod tests;
+pub mod watchdog;
 
 use core::fmt;
 

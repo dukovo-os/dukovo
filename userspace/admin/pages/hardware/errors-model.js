@@ -39,17 +39,17 @@ export function severityOf(name) {
 const grave = (error) => error.severity === 'fatal' || error.severity === 'recoverable' || error.source === 'bert';
 
 /**
- * When an error came: from the start of the machine, which `up` seconds ago
- * (`GET /api/1/console/about`) puts on the clock when `time` (lib/time.js) and
- * `now` (Unix seconds) are given, and else as how long after the start. An error
+ * When an error came: from the start of the machine, which `started` (Unix
+ * seconds) puts on the clock when `time` (lib/time.js) is given, and else as
+ * how long after the start. An error
  * of the firmware's record from before this start has no time of its own: its
  * cell is blank unless the answer gives a date (`at`, Unix seconds).
  */
-export function whenWords(error, { up = null, now = null, time = null } = {}) {
+export function whenWords(error, { started = null, time = null } = {}) {
   if (error.source === 'bert') return time && Number.isFinite(error.at) ? time.when(error.at) : '';
   const seconds = Number(error.seconds);
   if (!Number.isFinite(seconds) || seconds < 0) return 'At an unknown time';
-  if (time && Number.isFinite(up) && Number.isFinite(now)) return time.when(Math.floor(now - up + seconds));
+  if (time && Number.isFinite(started)) return time.when(Math.floor(started + seconds));
   const words = upWords(seconds);
   return words === 'less than a minute' ? 'In the first minute after the start' : `${words} after the start`;
 }
@@ -82,7 +82,8 @@ export function errorGroups(answer, context = {}, all = false) {
     severity: severityOf(error.severity),
     found: foundBy(error.source),
   }));
-  const up = upWords(context.up);
+  // `started` and `now` are both Unix seconds.
+  const up = Number.isFinite(context.started) && Number.isFinite(context.now) ? upWords(context.now - context.started) : null;
   const groups = [
     { key: 'before', title: BEFORE, rows: rows.filter((row) => row.before) },
     { key: 'since', title: up ? `Since this start, ${up} ago` : 'Since this start', rows: rows.filter((row) => !row.before) },

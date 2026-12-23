@@ -52,10 +52,12 @@ are the machine's own, with nothing to copy.
   connects out and publishes. Its `lo` is up. `unshare(CLONE_NEWNET)` and
   `clone` with it (ADR 0639) make one below the caller's, with what the
   caller's network capabilities allow (in a space, its space's), its `lo`
-  down as Linux's is, and on no segment. A process `join`s a space (radix-process(2), version
-  16) with the read right; its `SLOT_NETWORK` then holds a capability to
-  it and its other network slots are empty, so that it holds no network
-  capability of the machine's.
+  down as Linux's is, and on no segment, at most 32 one below another. A
+  space keeps its depth as a number and holds none of those above it, so
+  the end of a process frees no chain of them. A process `join`s a space
+  (radix-process(2), version 16) with the read right; its `SLOT_NETWORK`
+  then holds a capability to it and its other network slots are empty, so
+  that it holds no network capability of the machine's.
 - **A segment** is a small network of a person's own, found by that
   person and a name of 1 to 15 letters, digits, `.`, `-` and `_`
   (`open_segment`, radix-network(2), method 12). Another person's segment
@@ -96,23 +98,31 @@ are the machine's own, with nothing to copy.
   `host.containers.internal` at an address pasta maps to the host's own,
   and a service bound to the host's loopback alone is opt-in there too.
 - **Publishing.** `publish` (radix-network-space(2)) has the machine's
-  interfaces, `lo` included, take what comes to a port of the machine, TCP
-  or UDP, and give it to a port of a socket of the space, which sees the
-  real client's address and has the space's address and the container port
-  as its own. A publish made before the socket listens takes effect when
-  it does. A UDP socket's answer to a program of the machine, which it
-  sees at 127.0.0.1, goes back out of the machine's `lo` the datagram came
-  in on, as Linux's connection tracking sends it back: an answer to a
-  loopback address and port that no socket of the space holds is one. The
-  space needs the receive right for the host port in its `Authority`
+  interfaces, `lo` included, take what comes to a port of the machine,
+  TCP or UDP, and give it to a port of a socket of the space, which sees
+  the real client's address and has the space's address and the
+  container port as its own. A publish made before the socket listens
+  takes effect when it does. A UDP socket's answer to a program of the
+  machine, which it sees at 127.0.0.1, goes back out of the machine's
+  `lo` the datagram came in on, as Linux's connection tracking sends it
+  back: what it sends to a loopback address and port is one if a
+  datagram came from there to the published port, among the last 256
+  senders of that kind the port remembers. Anything else sent to a
+  loopback address stays on the space's own `lo`, so that a published
+  port opens no other of the machine's loopback services to the space.
+  The space needs the receive right for the host port in its `Authority`
   (`missing_rights`: a port below the person's range is refused as it is
-  for the person's own sockets) and nothing more: the machine reaches the
-  port at once, and other machines as a firewall rule allows, as for any
-  socket of a person's (ADR 0334), unless the `Authority` has the inbound
-  right as well. A person who publishes a port for other machines runs
-  `elevate firewall allow tcp PORT`. A space publishes 64 ports, 8 for one
-  container port (`no_room`); a port that is taken, or published already,
-  is `occupied`; `unpublish` of one that is not published is `not_found`.
+  for the person's own sockets) and nothing more: the machine reaches
+  the port at once, and other machines as a firewall rule allows, as for
+  any socket of a person's (ADR 0334), unless the `Authority` has the
+  inbound right as well. A person who publishes a port for other
+  machines runs `elevate firewall allow tcp PORT`. A space publishes 64
+  ports, 8 for one container port (`no_room`). It may publish on one
+  address, or on every address of one version of IP: each address of the
+  machine's has the port for itself, for one space or for several. A
+  port that is taken, or published already, on an address asked for is
+  `occupied`; `unpublish` takes the address too, and of one that is not
+  published is `not_found`.
 - **The four settings** are the files of `/proc/sys/net/ipv4` a container
   has: `ip_forward`, `ping_group_range`, `ip_unprivileged_port_start` and
   `ip_local_port_range`, read and written with `setting`. Raw sockets stay
@@ -125,7 +135,11 @@ are the machine's own, with nothing to copy.
   the other processes of its user show the space's id (`info`); the
   `network_space` call of radix-linux-call(2) (version 3) puts the space of
   the calling process in linuxd's slot, with the control right if the
-  process has CAP_NET_ADMIN in its user map. linuxd answers a program's
+  process has CAP_NET_ADMIN over the user map that owns the space, which a
+  map it made and entered since is not. The same holds wherever a process
+  in a user map is given its space: by `namespace_of`, and in the network
+  slot that `unshare`, `clone` and `setns` fill, which a Dukovo program it
+  execs keeps. linuxd answers a program's
   netlink socket from its space (RTM_GETLINK, RTM_GETADDR, RTM_GETROUTE,
   and RTM_NEWADDR, RTM_DELADDR and RTM_NEWLINK with IFF_UP on `lo`),
   answers the interface ioctls from the same links (busybox does `ip link

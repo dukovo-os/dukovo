@@ -391,15 +391,17 @@ impl Rq {
     /// for each capped domain of `next`'s chain if it is a fair thread.
     /// A domain whose quota is spent marks `next` held, so that it waits
     /// on its way back to user mode. Real-time threads take no grants, as
-    /// Linux's `cpu.max` holds only fair tasks.
+    /// Linux's `cpu.max` holds only fair tasks, and keep none a fair thread
+    /// of their domain left: they would be charged and held for it.
     pub(super) fn switch_grant(&mut self, next: &ThreadRef, now: u64) {
         let domain = next.domain();
+        let fair = next.queued.load(Ordering::Relaxed) == FAIR;
         match &self.grant.for_domain {
-            Some(held) if DomainRef::ptr_eq(held, domain) => return,
+            Some(held) if fair && DomainRef::ptr_eq(held, domain) => return,
             Some(_) => self.grant.give_back(),
             None => {}
         }
-        if next.queued.load(Ordering::Relaxed) != FAIR || !domain.limited() {
+        if !fair || !domain.limited() {
             return;
         }
         let capped = core::iter::successors(Some(domain), |d| d.parent()).filter(|d| d.capped());
@@ -414,6 +416,16 @@ impl Rq {
         if spent {
             next.set_held();
         }
+    }
+
+    /// Makes the grants fit the running thread again, after its class or a
+    /// quota of its domains changed: a switch to another thread is not due
+    /// for as long as it alone runs here. The caller then has the CPU look
+    /// at its slice's end again (`kick`).
+    pub(super) fn renew_grant(&mut self, now: u64) {
+        self.grant.give_back();
+        let current = self.current.clone();
+        self.switch_grant(&current, now);
     }
 
     /// Whether the thread just queued should take the CPU from the running

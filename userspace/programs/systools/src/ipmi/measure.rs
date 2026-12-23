@@ -115,8 +115,7 @@ fn celsius(value: f64, unit: u8) -> f64 {
 ///
 /// # Errors
 ///
-/// If the transport fails, or a non-linear sensor's constants cannot be
-/// had.
+/// If the transport fails.
 pub(crate) fn measure(link: &mut dyn Transport, sensors: &[Sensor]) -> Result<Vec<Measured>> {
     let mut measured = Vec::new();
     for sensor in sensors {

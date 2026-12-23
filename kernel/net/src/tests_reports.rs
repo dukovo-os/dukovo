@@ -30,7 +30,7 @@ fn checksum(bytes: &[u8]) -> u16 {
 }
 
 /// An IPv4 packet from `from` to `to` carrying `body` as `protocol`.
-fn ipv4(from: [u8; 4], to: [u8; 4], protocol: u8, ttl: u8, body: &[u8]) -> Vec<u8> {
+pub(crate) fn ipv4(from: [u8; 4], to: [u8; 4], protocol: u8, ttl: u8, body: &[u8]) -> Vec<u8> {
     let len = u16::try_from(20 + body.len()).unwrap();
     let mut packet = std::vec![0x45, 0];
     packet.extend_from_slice(&len.to_be_bytes());
@@ -45,7 +45,7 @@ fn ipv4(from: [u8; 4], to: [u8; 4], protocol: u8, ttl: u8, body: &[u8]) -> Vec<u
 
 /// An ICMP message of `kind` and `code`, its word after the checksum
 /// `rest`, quoting `quote`.
-fn icmp(kind: u8, code: u8, rest: [u8; 4], quote: &[u8]) -> Vec<u8> {
+pub(crate) fn icmp(kind: u8, code: u8, rest: [u8; 4], quote: &[u8]) -> Vec<u8> {
     let mut message = std::vec![kind, code, 0, 0];
     message.extend_from_slice(&rest);
     message.extend_from_slice(quote);
@@ -76,6 +76,11 @@ fn echo(kind: u8, ident: u16, sequence: u16, data: &[u8]) -> Vec<u8> {
     request
 }
 
+/// The report on a datagram or an echo request in `frame`.
+fn read(frame: &[u8], medium: Medium, verify: bool) -> Option<Report> {
+    reports::heard(frame, medium, verify)?.report()
+}
+
 const ME: [u8; 4] = [10, 0, 2, 15];
 const ROUTER: [u8; 4] = [10, 0, 2, 2];
 const FAR: [u8; 4] = [192, 0, 2, 7];
@@ -95,7 +100,7 @@ fn exceeded(sent: &[u8], quoted: usize) -> Vec<u8> {
 fn reads_a_time_exceeded_that_quotes_8_bytes_as_rfc_792_routers_do() {
     let sent = ipv4(ME, FAR, 17, 1, &udp_datagram(40000, 33434, &[0x5a; 32]));
     let packet = exceeded(&sent, 28);
-    let report = reports::heard(&packet, Medium::Ip, true).unwrap();
+    let report = read(&packet, Medium::Ip, true).unwrap();
     assert_eq!(report.about, About::Udp);
     assert_eq!((report.offender, report.to), (v4(ROUTER), v4(ME)));
     assert_eq!((report.kind, report.code, report.info), (11, 0, 0));
@@ -109,11 +114,11 @@ fn reads_a_time_exceeded_that_quotes_8_bytes_as_rfc_792_routers_do() {
 #[test]
 fn keeps_what_a_whole_quote_holds_past_the_udp_header() {
     let sent = ipv4(ME, FAR, 17, 1, &udp_datagram(40000, 33434, &[0x5a; 32]));
-    let report = reports::heard(&exceeded(&sent, sent.len()), Medium::Ip, true).unwrap();
+    let report = read(&exceeded(&sent, sent.len()), Medium::Ip, true).unwrap();
     assert_eq!(report.data(), &[0x5a; 32][..]);
     // A long one, as far as QUOTE.
     let sent = ipv4(ME, FAR, 17, 1, &udp_datagram(40000, 33434, &[7; 400]));
-    let report = reports::heard(&exceeded(&sent, sent.len()), Medium::Ip, true).unwrap();
+    let report = read(&exceeded(&sent, sent.len()), Medium::Ip, true).unwrap();
     assert_eq!(report.data(), &[7; QUOTE][..]);
 }
 
@@ -126,30 +131,30 @@ fn reads_one_in_an_ethernet_frame_padded_past_its_end() {
     frame.extend_from_slice(&ipv4(FAR, ME, 1, 64, &message));
     frame.resize(frame.len() + 20, 0xee);
     assert!(reports::may_be(&frame, Medium::Ethernet));
-    let report = reports::heard(&frame, Medium::Ethernet, true).unwrap();
+    let report = read(&frame, Medium::Ethernet, true).unwrap();
     assert_eq!((report.kind, report.code), (3, 3));
     assert_eq!(report.offender, v4(FAR));
     // An ARP frame is none.
     frame[12..14].copy_from_slice(&[0x08, 0x06]);
     assert!(!reports::may_be(&frame, Medium::Ethernet));
-    assert_eq!(reports::heard(&frame, Medium::Ethernet, true), None);
+    assert_eq!(read(&frame, Medium::Ethernet, true), None);
 }
 
 #[test]
 fn says_the_mtu_a_datagram_needs_fragmenting_for_and_a_problems_pointer() {
     let sent = ipv4(ME, FAR, 17, 64, &udp_datagram(40000, 53, b"query"));
     let message = icmp(3, 4, [0, 0, 0x05, 0x78], &sent);
-    let report = reports::heard(&ipv4(ROUTER, ME, 1, 64, &message), Medium::Ip, true).unwrap();
+    let report = read(&ipv4(ROUTER, ME, 1, 64, &message), Medium::Ip, true).unwrap();
     assert_eq!((report.kind, report.code, report.info), (3, 4, 1400));
     let message = icmp(12, 0, [9, 0, 0, 0], &sent);
-    let report = reports::heard(&ipv4(ROUTER, ME, 1, 64, &message), Medium::Ip, true).unwrap();
+    let report = read(&ipv4(ROUTER, ME, 1, 64, &message), Medium::Ip, true).unwrap();
     assert_eq!((report.kind, report.info), (12, 9));
 }
 
 #[test]
 fn reads_one_about_an_echo_request_with_its_identifier_and_number() {
     let sent = ipv4(ME, FAR, 1, 2, &echo(8, 0x1234, 7, &[1; 56]));
-    let report = reports::heard(&exceeded(&sent, 28), Medium::Ip, true).unwrap();
+    let report = read(&exceeded(&sent, 28), Medium::Ip, true).unwrap();
     assert_eq!(report.about, About::Ping);
     assert_eq!((report.local_port, report.remote_port), (0x1234, 0));
     assert_eq!(report.sequence(), Some(7));
@@ -163,27 +168,27 @@ fn takes_no_other_message_and_none_it_cannot_read_ports_in() {
     let error = |kind: u8, quote: &[u8]| ipv4(ROUTER, ME, 1, 64, &icmp(kind, 0, [0; 4], quote));
     // Echo replies, redirects and source quenches.
     for kind in [0, 4, 5] {
-        assert_eq!(reports::heard(&error(kind, &sent), Medium::Ip, true), None, "{kind}");
+        assert_eq!(read(&error(kind, &sent), Medium::Ip, true), None, "{kind}");
     }
     // A quote short of the UDP header.
-    assert_eq!(reports::heard(&error(11, &sent[..27]), Medium::Ip, true), None);
+    assert_eq!(read(&error(11, &sent[..27]), Medium::Ip, true), None);
     // About TCP, or an echo reply.
     let tcp = ipv4(ME, FAR, 6, 1, &[0; 20]);
-    assert_eq!(reports::heard(&error(11, &tcp), Medium::Ip, true), None);
+    assert_eq!(read(&error(11, &tcp), Medium::Ip, true), None);
     let reply = ipv4(ME, FAR, 1, 1, &echo(0, 1, 1, b""));
-    assert_eq!(reports::heard(&error(11, &reply), Medium::Ip, true), None);
+    assert_eq!(read(&error(11, &reply), Medium::Ip, true), None);
     // About a fragment past the first.
     let mut fragment = sent.clone();
     fragment[6..8].copy_from_slice(&[0x00, 0x10]);
-    assert_eq!(reports::heard(&error(11, &fragment), Medium::Ip, true), None);
+    assert_eq!(read(&error(11, &fragment), Medium::Ip, true), None);
     // In a fragment itself.
     let mut split = error(11, &sent);
     split[6] = 0x20;
-    assert_eq!(reports::heard(&split, Medium::Ip, true), None);
+    assert_eq!(read(&split, Medium::Ip, true), None);
     // Not ICMP at all.
     let datagram = ipv4(ROUTER, ME, 17, 64, &udp_datagram(53, 40000, b"answer"));
     assert!(!reports::may_be(&datagram, Medium::Ip));
-    assert_eq!(reports::heard(&datagram, Medium::Ip, true), None);
+    assert_eq!(read(&datagram, Medium::Ip, true), None);
 }
 
 #[test]
@@ -191,12 +196,12 @@ fn a_wrong_checksum_counts_only_where_checksums_are_checked() {
     let sent = ipv4(ME, FAR, 17, 1, &udp_datagram(40000, 33434, b""));
     let mut packet = exceeded(&sent, 28);
     packet[22] ^= 0xff;
-    assert_eq!(reports::heard(&packet, Medium::Ip, true), None);
-    assert!(reports::heard(&packet, Medium::Ip, false).is_some());
+    assert_eq!(read(&packet, Medium::Ip, true), None);
+    assert!(read(&packet, Medium::Ip, false).is_some());
 }
 
 /// An IPv6 packet from `from` to `to` carrying `body` as `next`.
-fn ipv6(from: Ipv6Address, to: Ipv6Address, next: u8, hops: u8, body: &[u8]) -> Vec<u8> {
+pub(crate) fn ipv6(from: Ipv6Address, to: Ipv6Address, next: u8, hops: u8, body: &[u8]) -> Vec<u8> {
     let mut packet = std::vec![0x60, 0, 0, 0];
     packet.extend_from_slice(&u16::try_from(body.len()).unwrap().to_be_bytes());
     packet.extend_from_slice(&[next, hops]);
@@ -207,7 +212,13 @@ fn ipv6(from: Ipv6Address, to: Ipv6Address, next: u8, hops: u8, body: &[u8]) -> 
 }
 
 /// An ICMPv6 message from `from` to `to`, its checksum made.
-fn icmpv6(from: Ipv6Address, to: Ipv6Address, kind: u8, rest: [u8; 4], quote: &[u8]) -> Vec<u8> {
+pub(crate) fn icmpv6(
+    from: Ipv6Address,
+    to: Ipv6Address,
+    kind: u8,
+    rest: [u8; 4],
+    quote: &[u8],
+) -> Vec<u8> {
     let mut message = std::vec![kind, 0, 0, 0];
     message.extend_from_slice(&rest);
     message.extend_from_slice(quote);
@@ -231,7 +242,7 @@ fn reads_icmpv6_errors_about_datagrams_and_echo_requests() {
     let message = icmpv6(router, me, 3, [0; 4], &sent);
     let packet = ipv6(router, me, 58, 255, &message);
     assert!(reports::may_be(&packet, Medium::Ip));
-    let report = reports::heard(&packet, Medium::Ip, true).unwrap();
+    let report = read(&packet, Medium::Ip, true).unwrap();
     assert!(report.is_v6());
     assert_eq!(report.about, About::Udp);
     assert_eq!((report.kind, report.code, report.info), (3, 0, 0));
@@ -242,13 +253,13 @@ fn reads_icmpv6_errors_about_datagrams_and_echo_requests() {
 
     // A packet too big says its MTU.
     let message = icmpv6(router, me, 2, 1280u32.to_be_bytes(), &sent);
-    let report = reports::heard(&ipv6(router, me, 58, 255, &message), Medium::Ip, true).unwrap();
+    let report = read(&ipv6(router, me, 58, 255, &message), Medium::Ip, true).unwrap();
     assert_eq!((report.kind, report.info), (2, 1280));
 
     // About an echo request.
     let sent = ipv6(me, far, 58, 2, &echo(128, 0x4321, 3, &[0; 8]));
     let message = icmpv6(router, me, 3, [0; 4], &sent);
-    let report = reports::heard(&ipv6(router, me, 58, 255, &message), Medium::Ip, true).unwrap();
+    let report = read(&ipv6(router, me, 58, 255, &message), Medium::Ip, true).unwrap();
     assert_eq!(
         (report.about, report.local_port, report.sequence()),
         (About::Ping, 0x4321, Some(3))
@@ -257,9 +268,9 @@ fn reads_icmpv6_errors_about_datagrams_and_echo_requests() {
     // A wrong checksum, and an informational message.
     let mut wrong = ipv6(router, me, 58, 255, &message);
     wrong[42] ^= 1;
-    assert_eq!(reports::heard(&wrong, Medium::Ip, true), None);
+    assert_eq!(read(&wrong, Medium::Ip, true), None);
     let message = icmpv6(router, me, 129, [0; 4], &sent);
-    assert_eq!(reports::heard(&ipv6(router, me, 58, 255, &message), Medium::Ip, true), None);
+    assert_eq!(read(&ipv6(router, me, 58, 255, &message), Medium::Ip, true), None);
 }
 
 std::thread_local! {
@@ -364,7 +375,7 @@ fn says_why_as_linux_does_and_which_errors_are_hard() {
     let sent = ipv4(ME, FAR, 17, 1, &udp_datagram(40000, 33434, b""));
     let reason = |kind: u8, code: u8| {
         let message = icmp(kind, code, [0; 4], &sent);
-        reports::heard(&ipv4(ROUTER, ME, 1, 64, &message), Medium::Ip, true).unwrap().reason()
+        read(&ipv4(ROUTER, ME, 1, 64, &message), Medium::Ip, true).unwrap().reason()
     };
     assert_eq!(reason(11, 0), (Reason::HostUnreachable, false));
     assert_eq!(reason(3, 0), (Reason::NetworkUnreachable, false));
@@ -394,7 +405,7 @@ fn says_why_as_linux_does_and_which_errors_are_hard() {
         pseudo.extend_from_slice(&message);
         let sum = checksum(&pseudo);
         message[2..4].copy_from_slice(&sum.to_be_bytes());
-        reports::heard(&ipv6(router, me, 58, 255, &message), Medium::Ip, true).unwrap().reason()
+        read(&ipv6(router, me, 58, 255, &message), Medium::Ip, true).unwrap().reason()
     };
     assert_eq!(reason(&udp, 1, 4), (Reason::Refused, true));
     assert_eq!(reason(&udp, 1, 1), (Reason::Prohibited, true));

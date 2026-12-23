@@ -37,9 +37,9 @@ use radix_abi::errors::{File, Kernel};
 use radix_checkpoint::memory::{Noted, NotedFrames, Page, Runs, write_region, write_run};
 use radix_hal::{Holding, PageEdit, UserAccess, UserMode};
 use radix_ipc::range::user_pages;
-use radix_mm::{FRAMES, Kmalloc};
+use radix_mm::{FRAMES, Kmalloc, Owner};
 use radix_sync::Mutex;
-use radix_vfs::{In, NodeRef};
+use radix_vfs::{In, NodeRef, SliceMut};
 
 use super::anon::{FrameOut, Lack, SharedPages, SharedRef, private_access, unpin, unshare};
 use super::{
@@ -54,9 +54,12 @@ use crate::user::{Result, error};
 /// writes in one call.
 pub const RECORDS_MAX: usize = 64 * 1024;
 
-/// How many pages a save, a load or a share looks at with the regions
-/// locked at once.
+/// How many pages a save or a share looks at with the regions locked at
+/// once.
 const BATCH: usize = 64;
+
+/// How many pages a load reads from its file at once.
+const LOAD_BATCH: usize = 8;
 
 /// A page of a space's private memory that a save found: where it is,
 /// its frame, and whether it is marked written.
@@ -242,6 +245,21 @@ pub struct Saved {
 fn read_page(node: &NodeRef, from: u64, phys: u64) -> Result<()> {
     let read = node.read(from, &mut FrameOut { phys }).map_err(crate::fs::status)?;
     if read as u64 == PAGE_SIZE { Ok(()) } else { Err(File::Io.status(1)) }
+}
+
+/// Fills `out` from `node` at `offset`, all of it.
+fn read_whole(node: &NodeRef, offset: u64, out: &mut [u8]) -> Result<()> {
+    let mut done = 0;
+    while done < out.len() {
+        let read = node
+            .read(offset + done as u64, &mut SliceMut(&mut out[done..]))
+            .map_err(crate::fs::status)?;
+        if read == 0 {
+            return Err(File::Io.status(1));
+        }
+        done += read;
+    }
+    Ok(())
 }
 
 /// Fills the first `count` pages of `pages`, which nothing maps yet, from
@@ -610,42 +628,54 @@ impl SpaceObject {
     /// `load_pages` does: a private page made as the program's first touch
     /// would make it, its own, then overwritten; a shared mapping's page
     /// made in it. Only on a space no thread was made to run in.
+    ///
+    /// Each batch is read into memory of the kernel's own first: the file
+    /// takes as long as it likes, and what the space maps may change
+    /// meanwhile, so [`fill`](Self::fill) looks at it again.
     pub fn load_pages(&self, start: u64, node: &NodeRef, offset: u64, pages: u64) -> Result<()> {
         let end = user_pages(start, pages).ok_or(Kernel::InvalidArgument.status(0))?;
-        if !offset.is_multiple_of(PAGE_SIZE) {
+        if !offset.is_multiple_of(PAGE_SIZE) || offset.checked_add(end - start).is_none() {
             return Err(Kernel::InvalidArgument.status(2));
         }
         self.check_new()?;
-        let shared = {
-            let regions = self.regions.lock();
-            let region = region_of(&regions, start, end)?;
-            let Backing::Anon(anon) = &region.backing else { return Err(error(Kernel::WrongKind)) };
-            match &anon.shared {
-                // A read-only mapping, or one sealed against writing, is
-                // filled through another that may write.
-                Some(shared) if anon.read_only || shared.deny_writing() => {
-                    return Err(error(Kernel::WrongKind));
-                }
-                Some(shared) => {
-                    Some((shared.clone(), region.offset + (start - region.start) / PAGE_SIZE))
-                }
-                None => None,
-            }
-        };
-        for page in 0..pages {
-            let from = offset + page * PAGE_SIZE;
-            match &shared {
-                Some((shared, first)) => {
-                    let phys = shared.make(first + page).map_err(|lack| match lack {
-                        Lack::Past => Kernel::InvalidArgument.status(0),
-                        Lack::NoRoom | Lack::NoMemory => error(Kernel::NoMemory),
-                    })?;
-                    let read = read_page(node, from, phys);
-                    unshare(phys);
-                    read?;
-                }
-                None => read_page(node, from, self.touch(start + page * PAGE_SIZE)?)?,
-            }
+        loadable(region_of(&self.regions.lock(), start, end)?)?;
+        let room = (end - start).min(LOAD_BATCH as u64 * PAGE_SIZE);
+        let mut bytes = radix_mm::bytes::zeroed(room as usize, kmalloc())
+            .map_err(|_| error(Kernel::NoMemory))?;
+        let mut at = start;
+        while at < end {
+            let batch = &mut bytes[..(end - at).min(room) as usize];
+            read_whole(node, offset + (at - start), batch)?;
+            self.fill(at, batch)?;
+            at += batch.len() as u64;
+        }
+        Ok(())
+    }
+
+    /// Writes `bytes`, whole pages, at `start` of this space, which must
+    /// still be new, in one region of anonymous memory. The regions are
+    /// locked from the look at them to the last write, so that no page is
+    /// unmapped or moved to another frame under a write, and no seal
+    /// against writing is added to a memory file before one.
+    fn fill(&self, start: u64, bytes: &[u8]) -> Result<()> {
+        let regions = self.regions.lock();
+        self.check_new()?;
+        let region = region_of(&regions, start, start + bytes.len() as u64)?;
+        let anon = loadable(region)?;
+        for (at, page) in
+            (start..).step_by(PAGE_SIZE as usize).zip(bytes.chunks(PAGE_SIZE as usize))
+        {
+            let Some(shared) = &anon.shared else {
+                Arch::write_frames(self.own_page(&regions, at)?, page);
+                continue;
+            };
+            let index = region.offset + (at - region.start) / PAGE_SIZE;
+            let phys = shared.make(index).map_err(|lack| match lack {
+                Lack::Past => Kernel::InvalidArgument.status(0),
+                Lack::NoRoom | Lack::NoMemory => error(Kernel::NoMemory),
+            })?;
+            Arch::write_frames(phys, page);
+            unshare(phys);
         }
         Ok(())
     }
@@ -667,14 +697,10 @@ impl SpaceObject {
         let from_end = user_pages(from_address, pages).ok_or(Kernel::InvalidArgument.status(1))?;
         self.check_kin(from)?;
         self.check_new()?;
-        let access = {
-            let regions = self.regions.lock();
-            private_access_of(region_of(&regions, at, end)?)?
-        };
-        {
-            let regions = from.regions.lock();
-            private_access_of(region_of(&regions, from_address, from_end)?)?;
-        }
+        // One region each for the whole of it. Neither lock is held from
+        // one batch to the next, so each batch looks at its own part again.
+        private_access_of(region_of(&self.regions.lock(), at, end)?)?;
+        private_access_of(region_of(&from.regions.lock(), from_address, from_end)?)?;
         let mut taken = Vec::new_in(kmalloc());
         taken.try_reserve_exact(BATCH).map_err(|_| error(Kernel::NoMemory))?;
         // From a page's address in `from` to its address here.
@@ -683,7 +709,8 @@ impl SpaceObject {
         while first < from_end {
             let last = from_end.min(first + BATCH as u64 * PAGE_SIZE);
             from.take_shares(first, last, &mut taken)?;
-            let placed = self.place_shares(shift, access, &taken);
+            let here = (first.wrapping_add(shift), last.wrapping_add(shift));
+            let placed = self.place_shares(here, shift, &taken);
             // Those not placed go back.
             let kept = match placed {
                 Ok(placed) | Err((placed, _)) => placed,
@@ -709,10 +736,12 @@ impl SpaceObject {
         Ok(())
     }
 
-    /// Takes a share of each page from `start` to `end` that holds a frame
-    /// or a swap slot, into `taken` (where, and what), and leaves each of
-    /// its frames read-only, as a fork does: what [`share_pages`] gives
-    /// another space.
+    /// Takes a share of each page from `start` to `end`, in one region of
+    /// private anonymous memory, that holds a frame or a swap slot, into
+    /// `taken` (where, and what), and leaves each of its frames read-only,
+    /// as a fork does: what [`share_pages`] gives another space. A frame
+    /// that is not anonymous memory's, which no count of shares keeps, is
+    /// wrong_kind.
     ///
     /// [`share_pages`]: SpaceObject::share_pages
     fn take_shares(
@@ -722,7 +751,8 @@ impl SpaceObject {
         taken: &mut Vec<(u64, Holding), Kmalloc>,
     ) -> Result<()> {
         taken.clear();
-        let _regions = self.regions.lock();
+        let regions = self.regions.lock();
+        private_access_of(region_of(&regions, start, end)?)?;
         // What each page holds, then a share of it, with the page tables
         // let go of: a slot is counted under its swap area's lock.
         Arch::holdings(&self.arch, start, end, &mut |virt, holding| {
@@ -732,16 +762,19 @@ impl SpaceObject {
         });
         for (at, &(_, holding)) in taken.iter().enumerate() {
             let shared = match holding {
-                Holding::Frame { phys, .. } => FRAMES.info(phys).is_some_and(|info| {
-                    info.share();
-                    true
-                }),
-                Holding::Swapped { slot, .. } => crate::swap::share(slot),
+                Holding::Frame { phys, .. } => FRAMES
+                    .info(phys)
+                    .filter(|info| info.owner() == Owner::Anon)
+                    .map(radix_mm::PageInfo::share)
+                    .ok_or(Kernel::WrongKind),
+                Holding::Swapped { slot, .. } => {
+                    crate::swap::share(slot).then_some(()).ok_or(Kernel::NoMemory)
+                }
             };
-            if !shared {
+            if let Err(why) = shared {
                 give_back(&taken[..at]);
                 taken.clear();
-                return Err(error(Kernel::NoMemory));
+                return Err(error(why));
             }
         }
         // Shared now: a write on either side copies it first.
@@ -758,17 +791,23 @@ impl SpaceObject {
         Ok(())
     }
 
-    /// Gives this space each page of `taken`, `shift` bytes on from where
-    /// it was taken, with `access`: how many it placed, which are its
-    /// own now, or the error that stopped it, with how many were placed
-    /// before (the rest are the caller's still).
+    /// Gives this space, which must still be new, each page of `taken`,
+    /// `shift` bytes on from where it was taken: from `start` to `end`,
+    /// in one region of private anonymous memory, whose access they get.
+    /// How many it placed, which are its own now, or the error that
+    /// stopped it, with how many were placed before (the rest are the
+    /// caller's still).
     fn place_shares(
         &self,
+        (start, end): (u64, u64),
         shift: u64,
-        access: Option<UserAccess>,
         taken: &[(u64, Holding)],
     ) -> core::result::Result<usize, (usize, radix_abi::Status)> {
-        let _regions = self.regions.lock();
+        let regions = self.regions.lock();
+        let access = self
+            .check_new()
+            .and_then(|()| private_access_of(region_of(&regions, start, end)?))
+            .map_err(|status| (0, status))?;
         for (placed, &(virt, holding)) in taken.iter().enumerate() {
             let at = virt.wrapping_add(shift);
             let empty = Arch::query_entry(&self.arch, at).is_none()
@@ -868,6 +907,18 @@ fn give_back(taken: &[(u64, Holding)]) {
             Holding::Frame { phys, .. } => unshare(phys),
             Holding::Swapped { slot, .. } => crate::swap::free(slot),
         }
+    }
+}
+
+/// The anonymous memory of `region`, which a load may write: wrong_kind
+/// for any other region. A read-only mapping of shared memory, or one
+/// sealed against writing, is filled through another that may write.
+fn loadable(region: &Region) -> Result<&Anon> {
+    let read_only =
+        |anon: &Anon| anon.shared.as_ref().is_some_and(|s| anon.read_only || s.deny_writing());
+    match &region.backing {
+        Backing::Anon(anon) if !read_only(anon) => Ok(anon),
+        _ => Err(error(Kernel::WrongKind)),
     }
 }
 

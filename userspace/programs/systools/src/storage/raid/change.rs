@@ -128,10 +128,19 @@ impl Raid<'_> {
         Ok(())
     }
 
-    /// The controller and the disk in `bay`.
+    /// The controller and the disk in `bay`, which has the serial number
+    /// `--serial` says, if it is given.
     fn disk(&mut self, bay: &str) -> Result<(Controller, Disk), Fail> {
         let controller = self.controller(Some(bay))?;
         let disk = disk_at(&controller, bay).map_err(fail)?.clone();
+        if let Some(serial) = self.options.take("serial")
+            && disk.serial.as_deref() != Some(serial.as_str())
+        {
+            return Err(fail(format!(
+                "{} was not changed: its disk does not have the serial number {serial}",
+                place(&disk)
+            )));
+        }
         Ok((controller, disk))
     }
 
@@ -278,6 +287,14 @@ impl Raid<'_> {
     pub(super) fn delete(&mut self, name: &str) -> Result<(), Fail> {
         let (controller, volume) = self.volume(name)?;
         let called = volume_word(&volume);
+        if let Some(text) = self.options.take("size") {
+            let size = size_given("size", &text).map_err(usage)?;
+            if volume.size != Some(size) {
+                return Err(fail(format!(
+                    "volume {called} was not deleted: it is not a volume of {size} bytes"
+                )));
+            }
+        }
         let size = volume.size.map_or_else(String::new, |s| format!(", {}", util::human(s, false)));
         self.confirm(
             &called,
@@ -286,7 +303,7 @@ impl Raid<'_> {
                 volume.level_words()
             ),
         )?;
-        let change = Change::Delete { volume: volume.target };
+        let change = Change::Delete { volume: (&volume).into() };
         self.ask(controller.n, &change, &format!("volume {called} was not deleted"))?;
         writeln!(self.out, "Volume {called} is deleted. Its disks are free for a new volume.")?;
         Ok(())
@@ -336,7 +353,8 @@ impl Raid<'_> {
             Some(name) => Some(volume_named(&controller, &name).map_err(fail)?.clone()),
         };
         self.options.finish()?;
-        let change = Change::Spare { disk: disk.id, volume: volume.as_ref().map(|v| v.target) };
+        let change =
+            Change::Spare { disk: (&disk).into(), volume: volume.as_ref().map(|v| v.target) };
         let bay = place(&disk);
         self.ask(controller.n, &change, &format!("{bay} was not made a spare"))?;
         let whose = volume
@@ -352,7 +370,7 @@ impl Raid<'_> {
         let (controller, disk) = self.disk(bay)?;
         self.options.finish()?;
         let place = place(&disk);
-        let change = Change::Unspare { disk: disk.id };
+        let change = Change::Unspare { disk: (&disk).into() };
         self.ask(controller.n, &change, &format!("{place} is still a spare"))?;
         writeln!(self.out, "{place} is no longer a spare.")?;
         Ok(())
@@ -382,7 +400,7 @@ impl Raid<'_> {
         }
         self.options.finish()?;
         let what = format!("{place} was not changed");
-        let facts = self.ask(controller.n, &Change::Disk { disk: disk.id, to }, &what)?;
+        let facts = self.ask(controller.n, &Change::Disk { disk: (&disk).into(), to }, &what)?;
         if to == To::Jbod {
             let made = Made { volume: None, os: facts.get("os").filter(|os| *os != "-").cloned() };
             if self.json {
@@ -412,7 +430,7 @@ impl Raid<'_> {
         let (controller, disk) = self.disk(bay)?;
         self.options.finish()?;
         let place = place(&disk);
-        let power = Change::Power { disk: disk.id, on: false };
+        let power = Change::Power { disk: (&disk).into(), on: false };
         self.ask(controller.n, &power, &format!("{place} was not spun down"))?;
         let blink = Change::Blink { disks: vec![disk.id], on: true };
         self.ask(controller.n, &blink, &format!("{place} is spun down, but does not blink"))?;

@@ -18,8 +18,10 @@
 //!    the container's pid on the sync pipe.
 //! 6. [`super::session`] carries the container's output and input, and
 //!    runs its health checks when their timer says, until its process ends.
-//! 7. It writes the exit files, reports an exec session's exit code on the
-//!    sync pipe and runs the exit command.
+//! 7. It writes the oom files if the container ran out of memory and the
+//!    exit files, reports an exec session's exit code on the sync pipe and
+//!    runs the exit command. Whatever fails once the container's pid is
+//!    told, these are done: Podman waits for them.
 //!
 //! A failure before the pid is told goes down the sync pipe as `-1` and a
 //! message, which Podman shows as the runtime's error. After it there is no
@@ -34,7 +36,8 @@
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::fd::OwnedFd;
-use std::path::Path;
+use std::os::unix::process::ExitStatusExt;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -51,13 +54,18 @@ use super::health::HealthTimer;
 use super::logfile::FileLog;
 use super::logs::K8sLog;
 use super::serve::{AttachServer, ControlFifo};
-use super::session::{Ended, HangUp, Input, OomWatcher, Output, Session, watch_signals};
+use super::session::{Ended, HangUp, Input, Output, Session, watch_signals};
 use super::sync::{self, RUNTIME_ERROR_MAX, pipe_fd_from_env};
 use super::{error, say, warn};
 use crate::args::Args;
 use crate::hull::config::Process;
 use crate::hull::exec;
+use crate::hull::state::{self, Container};
+use crate::hull::stats;
 use crate::util::Fail;
+
+/// How long a container the monitor has killed is waited for.
+const KILL_WAIT: Duration = Duration::from_secs(5);
 
 /// The pipes Podman gave the monitor, claimed from the environment.
 struct Pipes {
@@ -307,10 +315,9 @@ fn life(options: &Options, pipes: &mut Pipes) -> Result<i32, Vec<u8>> {
         container,
         deadline: exit::timeout_seconds(options)
             .map(|seconds| Instant::now() + Duration::from_secs(u64::from(seconds))),
-        oom: OomWatcher::of_process(container),
         hang_up,
     };
-    let status = end(options, &mut session)?;
+    let status = end(options, &mut session);
     // The sockets go before the exit command, which may remove the bundle.
     drop(session);
     drop(console);
@@ -529,39 +536,93 @@ struct Ending {
 }
 
 /// Runs the session to its end and does what the end asks: the kill for a
-/// timeout, the last of the output, the oom check and the exit files.
-fn end(options: &Options, session: &mut Session<'_>) -> Result<Ending, Vec<u8>> {
-    let made = |failure: io::Error| text_failure("The monitor's loop failed", failure);
+/// timeout, the last of the output, the oom files and the exit files.
+fn end(options: &Options, session: &mut Session<'_>) -> Ending {
     let container = session.container;
-    let (timed_out, wait_status, alive) = match session.run().map_err(made)? {
-        Ended::Exited(status) => (false, status, 0),
-        Ended::TimedOut => (true, 0, container),
+    let (timed_out, wait_status, alive) = match session.run() {
+        Ok(Ended::Exited(status)) => (false, status, 0),
+        Ok(Ended::TimedOut) => (true, 0, container),
+        // A monitor that can no longer watch its container ends it, so
+        // that its end is still recorded.
+        Err(failure) => {
+            error(&format!("The monitor's loop failed, so the container is killed: {failure}"));
+            kill(container);
+            (false, wait_for(container), 0)
+        }
     };
     let ending = exit::ending(timed_out, alive, wait_status);
     if ending.kill {
-        // A container in the monitor's own group would take the monitor
-        // with it, and the exit files with it.
-        let group = process::group_of(container)
-            .ok()
-            .filter(|&group| group != process::process_group())
-            .unwrap_or(0);
-        let (target, signal_to) = match exit::kill_target(container, group) {
-            KillTarget::Group(group) => (-group, group),
-            KillTarget::Process(pid) => (pid, pid),
-        };
-        if let Err(failure) = process::kill(target, libc::SIGKILL) {
-            warn(&format!("Failed to kill process {signal_to} after the timeout: {failure}"));
-        }
+        kill(container);
     }
     if ending.drain_output {
-        session.drain().map_err(made)?;
+        session.drain();
     }
-    session.look_for_oom();
+    if !options.exec && ran_out_of_memory(options, ending.status) {
+        finish::create_oom_files(options);
+    }
     if let Err(failure) = finish::write_exit_files(options, ending.status) {
         error(&failure.to_string());
     }
-    Ok(Ending {
+    Ending {
         code: if options.exec { u8::try_from(ending.status).map_or(1, i32::from) } else { 0 },
         report: sync::exec_exit_report(options, ending.status, ending.message),
-    })
+    }
+}
+
+/// Sends SIGKILL to the container's process group, or to the process alone.
+fn kill(container: Pid) {
+    // A container in the monitor's own group would take the monitor with
+    // it, and the exit files with it.
+    let group = process::group_of(container)
+        .ok()
+        .filter(|&group| group != process::process_group())
+        .unwrap_or(0);
+    let (target, signal_to) = match exit::kill_target(container, group) {
+        KillTarget::Group(group) => (-group, group),
+        KillTarget::Process(pid) => (pid, pid),
+    };
+    if let Err(failure) = process::kill(target, libc::SIGKILL) {
+        warn(&format!("Failed to kill process {signal_to}: {failure}"));
+    }
+}
+
+/// The wait status of the container, which has been sent SIGKILL, or one
+/// that says nothing if it does not end.
+fn wait_for(container: Pid) -> i32 {
+    let until = Instant::now() + KILL_WAIT;
+    while Instant::now() < until {
+        match process::reap() {
+            Some((pid, status)) if pid == container => return status.into_raw(),
+            Some(_) => {}
+            None => std::thread::sleep(Duration::from_millis(10)),
+        }
+    }
+    -1
+}
+
+/// Whether the keeper says memory ran short for the container, which Hull
+/// keeps in its state folder ([`stats::MEMORY_END`]). Another runtime
+/// leaves no such file.
+fn ran_out_of_memory(options: &Options, status: i32) -> bool {
+    let Ok(container) = Container::new(&state_root(&options.runtime_args), &options.cid) else {
+        return false;
+    };
+    std::fs::read_to_string(container.dir().join(stats::MEMORY_END))
+        .is_ok_and(|end| stats::ran_out_of_memory(&end, status))
+}
+
+/// The folder of the runtime's state folders: what its arguments give as
+/// `--root`, or Hull's own default.
+fn state_root(runtime_args: &[String]) -> PathBuf {
+    let mut args = runtime_args.iter();
+    while let Some(arg) = args.next() {
+        if arg == "--root" {
+            if let Some(root) = args.next() {
+                return root.into();
+            }
+        } else if let Some(root) = arg.strip_prefix("--root=") {
+            return root.into();
+        }
+    }
+    state::default_root(sysapi::process::uid())
 }

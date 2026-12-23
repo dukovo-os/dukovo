@@ -43,10 +43,16 @@
 //! from port 80 of the gateway's to one are refused as unreachable, as the
 //! program is on the segment at port 53 alone, and another port of the gateway
 //! is still carried to the machine; once the program is gone, the machine's
-//! resolver answers at the gateway again at the first ask. Last, a container
-//! that joined the network of one by the path /proc/PID/ns/net is refused the
-//! commands `hull network connect`, `disconnect`, `publish` and `unpublish`,
-//! which are the maker's of that network to say.
+//! resolver answers at the gateway again at the first ask. Twelfth, a port is
+//! published for each address of the machine's on its own (ADR 0638): 8081
+//! is two's at 127.0.0.1 and one's at the card's address, a second publisher
+//! at the same address is refused as occupied, `unpublish` by address leaves
+//! the other its own, and 0.0.0.0 does not take what comes to ::1; and a
+//! program of a container at a published UDP port reaches no server on the
+//! machine's 127.0.0.1. Last, a container that joined the network of one by
+//! the path /proc/PID/ns/net is refused the commands `hull network
+//! connect`, `disconnect`, `publish` and `unpublish`, which are the maker's of that
+//! network to say.
 //!
 //! Each wait is bounded by 30 seconds, and each command that may not end by
 //! 30 as well: a server of the machine is waited for until ss says it
@@ -528,6 +534,40 @@ rest)
 	measured "11 port 80 $(sed -n 's/^names: from port 80 of the gateway to [^:]*: //p' "$out/11-names")"
 	measured "11 resolver again $(answered "$out/11-again") at ask $asked of 10"
 
+	# 12. Each address of the machine's has a port of its own: 8081 is two's
+	# at 127.0.0.1 and one's at the card's address, another container is
+	# refused where it is taken, and unpublish by address leaves the other
+	# its own. 0.0.0.0 is every IPv4 address and no IPv6 one. A published
+	# UDP port answers whom it heard from, and reaches nothing else on the
+	# machine's loopback: a server there hears the machine's own datagram
+	# as its first, and not the container's before it.
+	step 12-publish-loopback hull network publish two 127.0.0.1:8081 80
+	step 12-publish-card hull network publish one "$card:8081" 80
+	timeout -k 2 30 hull network publish one 127.0.0.1:8081 80 > "$out/12-taken" 2>&1
+	check 12-taken "occupied" "$out/12-taken"
+	sleep 1 | timeout -k 2 20 nc -w 3 127.0.0.1 8081 > "$out/12-loopback" 2>&1
+	sleep 1 | timeout -k 2 20 nc -w 3 "$card" 8081 > "$out/12-card" 2>&1
+	check 12-loopback "^two $two 127\\.0\\.0\\.1\$" "$out/12-loopback"
+	check 12-card "^one $one " "$out/12-card"
+	step 12-unpublish hull network unpublish two 127.0.0.1:8081
+	sleep 1 | timeout -k 2 20 nc -w 3 127.0.0.1 8081 > "$out/12-loopback-gone" 2>&1
+	sleep 1 | timeout -k 2 20 nc -w 3 "$card" 8081 > "$out/12-card-still" 2>&1
+	if grep -q -e '^two ' "$out/12-loopback-gone"; then fail 12-loopback-gone "$(tail -n 1 "$out/12-loopback-gone")"; else pass 12-loopback-gone; fi
+	check 12-card-still "^one $one " "$out/12-card-still"
+	step 12-publish-all-v4 hull network publish one 0.0.0.0:8082 80
+	sleep 1 | timeout -k 2 20 nc -w 3 127.0.0.1 8082 > "$out/12-v4" 2>&1
+	sleep 1 | timeout -k 2 20 nc -w 3 ::1 8082 > "$out/12-v6" 2>&1
+	check 12-v4 "^one $one 127\\.0\\.0\\.1\$" "$out/12-v4"
+	if grep -q -e '^one ' "$out/12-v6"; then fail 12-not-v6 "$(tail -n 1 "$out/12-v6")"; else pass 12-not-v6; fi
+	step 12-publish-udp hull network publish one 8054:5301/udp
+	timeout -k 2 20 nc -u -l 127.0.0.1 7004 < /dev/null > "$out/12-server" 2>&1 &
+	udp_server=$!
+	sleep 1
+	inside one sh -c "echo stolen | nc -u -p 5301 -w 2 127.0.0.1 7004" > /dev/null
+	echo own | timeout -k 2 20 nc -u -w 1 127.0.0.1 7004 > /dev/null 2>&1
+	if written "$out/12-server" "^own\$" && ! grep -q stolen "$out/12-server"; then pass 12-machine-loopback; else fail 12-machine-loopback "the server at 127.0.0.1 heard '$(tr '\n' ' ' < "$out/12-server")'"; fi
+	kill $udp_server 2> /dev/null
+
 	# A container that joined the network of one by its path may not change
 	# it: it is one's to change.
 	first=$(pid one)
@@ -844,7 +884,7 @@ fn podman_steps(vm: &mut Vm) -> Result<Option<String>, String> {
 /// The test.
 pub const CASE: Case = Case {
     name: "containers-network",
-    about: "A container of Hull's has a network of its own on the machine's sockets (ADR 0638): two containers on the segment default reach each other by address, by TCP and by UDP, each seeing its own address, and each answers on port 80, each its own; a server on 127.0.0.1 of one is not reached from the other; a server of the machine at the card's address sees the machine's address as the peer of a container's connection, and the container's socket has its address on the segment; the gateway carries port 53 to the resolver, other ports to the card's address, and a server on 127.0.0.1 alone is refused; hull network publish gives 8080 and 8053 on the machine, which a program of the machine reaches at 127.0.0.1 and a client on the host reaches through the card only once firewall allow lets it, the container's server seeing QEMU's 10.0.2.2 as the peer; bob's container gets a segment of his own and reaches none of alice's; unshare --net in a container has lo alone, down, and ip link set lo up brings it up; ip addr shows lo and eth0; /proc/net/tcp lists a container's own sockets; a publish below the person's ports is refused with missing_rights; a program of the machine that serves the names of the segment answers a container's nslookup at the gateway's IPv4 and IPv6 addresses from the gateway's address and takes TCP at its port 53, while it sends from no other port of the gateway's to a container and the gateway's other ports are still carried, and once it is gone the machine's resolver answers there again at the first ask; and a container that joined a network by path may not connect, disconnect, publish or unpublish it; and with Podman, two networks a and b hold a container on both with two addresses and two default routes of metric 100, of which eth0's carries what leaves, a route of --route has its metric, names are answered on their own network only, connect and disconnect work while the container runs and leave the port it publishes, an internal network routes nothing beyond it, an MTU is set, a VLAN on a bridge network and a ninth network for a container are refused, and podman stats and /proc/net/dev count a fetch of 1 MiB",
+    about: "A container of Hull's has a network of its own on the machine's sockets (ADR 0638): two containers on the segment default reach each other by address, by TCP and by UDP, each seeing its own address, and each answers on port 80, each its own; a server on 127.0.0.1 of one is not reached from the other; a server of the machine at the card's address sees the machine's address as the peer of a container's connection, and the container's socket has its address on the segment; the gateway carries port 53 to the resolver, other ports to the card's address, and a server on 127.0.0.1 alone is refused; hull network publish gives 8080 and 8053 on the machine, which a program of the machine reaches at 127.0.0.1 and a client on the host reaches through the card only once firewall allow lets it, the container's server seeing QEMU's 10.0.2.2 as the peer; bob's container gets a segment of his own and reaches none of alice's; unshare --net in a container has lo alone, down, and ip link set lo up brings it up; ip addr shows lo and eth0; /proc/net/tcp lists a container's own sockets; a publish below the person's ports is refused with missing_rights; a program of the machine that serves the names of the segment answers a container's nslookup at the gateway's IPv4 and IPv6 addresses from the gateway's address and takes TCP at its port 53, while it sends from no other port of the gateway's to a container and the gateway's other ports are still carried, and once it is gone the machine's resolver answers there again at the first ask; a port is published for each address of the machine's on its own, and a container's program at a published UDP port reaches no server on the machine's loopback; and a container that joined a network by path may not connect, disconnect, publish or unpublish it; and with Podman, two networks a and b hold a container on both with two addresses and two default routes of metric 100, of which eth0's carries what leaves, a route of --route has its metric, names are answered on their own network only, connect and disconnect work while the container runs and leave the port it publishes, an internal network routes nothing beyond it, an MTU is set, a VLAN on a bridge network and a ninth network for a container are refused, and podman stats and /proc/net/dev count a fetch of 1 MiB",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: "",
@@ -1068,7 +1108,7 @@ mod tests {
         let mut at = 0;
         let steps = [
             "# 1. ", "# 2. ", "# 3. ", "# 4. ", "# 5. ", "# 6. ", "# 7. ", "# 8. ", "# 9. ",
-            "# 10. ", "# 11. ",
+            "# 10. ", "# 11. ", "# 12. ",
         ];
         for step in steps {
             let found =

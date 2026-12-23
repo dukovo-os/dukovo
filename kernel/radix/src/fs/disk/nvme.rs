@@ -39,8 +39,8 @@ use radix_nvme::{Lane, Nvme, Shadow, command};
 use radix_sync::rcu::RcuCell;
 use radix_sync::{Mutex, Once, SpinLock};
 
-use super::queue::{self, Controller, Disk, Op, Outcome, Part, Request, Volume};
-use super::{Entry, Ident, Kept, Name, Size, partitions, register};
+use super::queue::{self, Controller, Disk, Op, Outcome, Part, Request, Submitted, Volume};
+use super::{Entry, Ident, Name, Size, partitions, register};
 use crate::Arch;
 
 /// The driver's name, its crate's.
@@ -173,7 +173,7 @@ impl Controller for NvmeLane {
         self.lane.room()
     }
 
-    fn submit(&mut self, slot: u8, request: &Request<'_>, more: bool) -> Result<(), Error> {
+    fn submit(&mut self, slot: u8, request: &Request<'_>, more: bool) -> Result<Submitted, Error> {
         let op = match request.op {
             Op::Read => radix_nvme::Op::Read,
             Op::Write => radix_nvme::Op::Write,
@@ -188,10 +188,13 @@ impl Controller for NvmeLane {
         let Request { target, sector, data, unit, .. } = *request;
         let lba_bytes = (unit * radix_block::SECTOR) as u32;
         let block = sector / unit;
-        self.lane.submit(slot, op, target, lba_bytes, block, data, !more).map_err(|err| match err {
-            radix_nvme::Error::BadRequest => Error::OutOfRange,
-            _ => Error::Io,
-        })
+        self.lane.submit(slot, op, target, lba_bytes, block, data, !more).map_err(
+            |err| match err {
+                radix_nvme::Error::BadRequest => Error::OutOfRange,
+                _ => Error::Io,
+            },
+        )?;
+        Ok(Submitted::Started)
     }
 
     fn kick(&mut self) {
@@ -693,25 +696,17 @@ pub fn address_of(name: &str) -> Option<Address> {
         .map(|bound| bound.host.address)
 }
 
-/// A disk of the controller at `address` that something uses, if any.
-pub fn disk_in_use(address: Address) -> Option<Name> {
-    let (_, bound) = bound_at(address)?;
-    disks_of(&bound.host).iter().find(|name| super::in_use(name.as_str())).cloned()
+/// The disks of the controller at `address`; none for another function.
+pub fn disks_at(address: Address) -> Vec<Name, Kmalloc> {
+    let none = || Vec::new_in(HEAP.with(Flags::MAY_SLEEP));
+    bound_at(address).map_or_else(none, |(_, bound)| disks_of(&bound.host))
 }
 
 /// Has the controller at `address` let go of, so that it can be taken out:
-/// unless something uses one of its disks, they leave, and it is shut down.
-///
-/// # Errors
-///
-/// The disk in use; nothing has changed then.
-pub fn let_go(address: Address) -> Result<(), Kept> {
-    let Some((index, bound)) = bound_at(address) else { return Ok(()) };
-    if let Some(used) = disk_in_use(address) {
-        return Err(Kept::InUse(used));
-    }
+/// its disks, which nothing uses, leave, and it is shut down.
+pub fn let_go(address: Address) {
+    let Some((index, bound)) = bound_at(address) else { return };
     for name in &disks_of(&bound.host) {
-        super::flush(name.as_str());
         super::unregister(name.as_str());
     }
     // The controller stops before the requests of those that still have a
@@ -724,7 +719,6 @@ pub fn let_go(address: Address) -> Result<(), Kept> {
     });
     leave(index, &bound);
     info!("Disk: {}: let go; it can be taken out", bound.host.name);
-    Ok(())
 }
 
 /// The controller at `address` is gone: its disks leave, with what was

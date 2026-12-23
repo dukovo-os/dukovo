@@ -76,6 +76,8 @@ pub struct Record {
 /// The files of a process that a record is made of.
 #[derive(Debug, Clone, Copy)]
 pub struct Files<'a> {
+    /// The name of its directory: its number on the machine.
+    pub number: u64,
     /// `status`.
     pub status: &'a [u8],
     /// `threads`.
@@ -89,7 +91,7 @@ impl Record {
     /// as `local` gives them in the container's number space. `None` for a
     /// process that is not in the space.
     pub fn read(files: &Files<'_>, local: &dyn Fn(u64) -> Option<u64>) -> Option<Record> {
-        let process = proc::parse_status(files.status);
+        let process = proc::parse_status(files.number, files.status);
         let pid = local(process.number)?;
         let ids = |key: &str, fallback: u32| {
             let numbers: Vec<u32> = value(files.status, key)
@@ -299,11 +301,11 @@ pub fn table(records: &[Record], look: &Look<'_>) -> String {
         } else {
             format!("{:02}:{:02}:{:02}", seconds / 3600, seconds % 3600 / 60, seconds % 60)
         };
-        let command = if record.args.is_empty() {
-            format!("[{}]", record.comm)
-        } else {
-            record.args.chars().map(|c| if c.is_control() { '?' } else { c }).collect()
-        };
+        let command =
+            if record.args.is_empty() { format!("[{}]", record.comm) } else { record.args.clone() };
+        // The container's programs choose both.
+        let command: String =
+            command.chars().map(|c| if c.is_control() { '?' } else { c }).collect();
         text.push_str(&format!(
             "{user:<width$} {:>7} {:>7} {busy:>2} {start:<5} {:<8} {clock:>8} {command}\n",
             record.machine_pid,
@@ -377,7 +379,8 @@ mod tests {
     }
 
     fn record() -> Record {
-        let files = Files { status: STATUS, threads: THREADS, cmdline: b"sh\0-c\0echo hi\0" };
+        let files =
+            Files { number: 212, status: STATUS, threads: THREADS, cmdline: b"sh\0-c\0echo hi\0" };
         Record::read(&files, &local).unwrap()
     }
 
@@ -399,9 +402,10 @@ mod tests {
     #[test]
     fn a_process_outside_the_container_has_no_record_and_a_parent_outside_is_0() {
         let files =
-            Files { status: b"number: 99\nname: x\nrun: running\n", threads: b"", cmdline: b"" };
+            Files { number: 99, status: b"name: x\nrun: running\n", threads: b"", cmdline: b"" };
         assert_eq!(Record::read(&files, &local), None);
         let orphan = Files {
+            number: 212,
             status: b"number: 212\nname: x\nparent: 1\nrun: running\n",
             threads: b"",
             cmdline: b"",
@@ -412,6 +416,7 @@ mod tests {
     #[test]
     fn a_process_in_no_user_map_shows_its_machine_ids() {
         let files = Files {
+            number: 212,
             status: b"number: 212\nname: x\nuser: 1000\nuser_group: 100\nrun: running\n",
             threads: b"",
             cmdline: b"",
@@ -511,7 +516,7 @@ mod tests {
         let shell = Record { cpu_ns: 4_500_000_000, ..record() };
         let kernel = Record {
             args: String::new(),
-            comm: "kworker".into(),
+            comm: "k\u{1b}[2J".into(),
             cpu_ns: 0,
             machine_uid: 7,
             ..record()
@@ -521,7 +526,7 @@ mod tests {
             "UID          PID    PPID  C STIME TTY          TIME CMD\n\
              root         210       1 33 08:00 ?        00:00:03 /sbin/init\n\
              alice        212     210 56 08:00 pts/3    00:00:04 sh -c echo hi\n\
-             7            212     210  0 08:00 pts/3    00:00:00 [kworker]\n"
+             7            212     210  0 08:00 pts/3    00:00:00 [k?[2J]\n"
         );
     }
 

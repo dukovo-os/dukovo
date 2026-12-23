@@ -13,7 +13,8 @@ import { fill, h } from '../../dom.js';
 import { rangeOf } from '../../lib/chart-model.js';
 import { rangeControl } from '../../lib/range-control.js';
 import { failureWords } from '../overview/card.js';
-import { rowsList, stable } from './cards.js';
+import { stable } from '../../lib/redraw.js';
+import { rowsList } from './cards.js';
 import {
   chartsOf, modelsOf, noHistory, NO_HISTORY, USE_FOOT, useRows,
 } from './use-model.js';

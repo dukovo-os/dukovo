@@ -106,6 +106,7 @@ impl<R: Read> Archive<R> {
         self.body_left = 0;
         self.padding_left = 0;
         let mut extra = Extra::default();
+        let (mut long_name, mut long_link) = (None, None);
         loop {
             let Some(block) = self.read_block()? else {
                 return Ok(None);
@@ -113,17 +114,25 @@ impl<R: Read> Archive<R> {
             let kind = block[156];
             let size = number(&block[124..136])?;
             match kind {
+                // The last pax header before an entry is the one that
+                // counts, as in Go's archive/tar, which also bounds what an
+                // archive of headers alone can make the reader hold.
                 TYPE_PAX => {
                     let body = self.read_meta(size)?;
+                    extra = Extra::default();
                     extra.apply_pax(&body)?;
                 }
-                TYPE_LONG_NAME => extra.name = Some(trim_nul(self.read_meta(size)?)),
-                TYPE_LONG_LINK => extra.link = Some(trim_nul(self.read_meta(size)?)),
+                TYPE_LONG_NAME => long_name = Some(trim_nul(self.read_meta(size)?)),
+                TYPE_LONG_LINK => long_link = Some(trim_nul(self.read_meta(size)?)),
                 TYPE_PAX_GLOBAL => {
                     self.read_meta(size)?;
                 }
-                TYPE_SPARSE => return Err(invalid("a sparse file in a layer is not supported")),
-                _ => return self.finish_header(&block, kind, size, extra).map(Some),
+                TYPE_SPARSE => return Err(sparse_error()),
+                _ => {
+                    extra.name = long_name.or(extra.name);
+                    extra.link = long_link.or(extra.link);
+                    return self.finish_header(&block, kind, size, extra).map(Some);
+                }
             }
         }
     }
@@ -142,7 +151,12 @@ impl<R: Read> Archive<R> {
                 name = [prefix, b"/", &name].concat();
             }
         }
+        // Go refuses a size past what it can count, and a reader that took
+        // one would see other entries in the archive than a scanner does.
         let size = extra.size.unwrap_or(size);
+        if i64::try_from(size).is_err() {
+            return Err(invalid("a size in a tar header is too large"));
+        }
         let small = |value: Option<u64>, at: std::ops::Range<usize>| -> io::Result<u32> {
             let value = match value {
                 Some(value) => value,
@@ -438,6 +452,9 @@ impl Extra {
                 "devmajor" => self.major = Some(numeric().ok_or_else(pax_error)?),
                 "devminor" => self.minor = Some(numeric().ok_or_else(pax_error)?),
                 "mtime" => self.modified = Some(pax_time(value).ok_or_else(pax_error)?),
+                // A pax sparse file has the type of a plain one, and its
+                // map is at the start of its bytes.
+                other if other.starts_with("GNU.sparse.") => return Err(sparse_error()),
                 other => {
                     if let Some(name) = other.strip_prefix(XATTR_PREFIX) {
                         self.xattrs.push((name.to_string(), value.to_vec()));
@@ -473,6 +490,10 @@ fn header_time(bytes: &[u8]) -> io::Result<Duration> {
         return Ok(Duration::ZERO);
     }
     Ok(Duration::from_secs(number(bytes)?))
+}
+
+fn sparse_error() -> io::Error {
+    invalid("a sparse file in a layer is not supported")
 }
 
 fn pax_error() -> io::Error {
@@ -553,6 +574,53 @@ mod tests {
         assert_eq!(pax_time(b"-5.25"), Some(Duration::ZERO));
         assert_eq!(pax_time(b"12.x"), None);
         assert_eq!(pax_time(b"soon"), None);
+    }
+
+    /// An archive of pax headers with `records`, each before the next, and
+    /// then the header of the file `f`.
+    fn headed(records: &[&[(&str, &[u8])]]) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        for header in records {
+            let mut body = Vec::new();
+            for (key, value) in *header {
+                pax_record(&mut body, key, value);
+            }
+            bytes.extend(header_block(b"pax", TYPE_PAX, 0o644, 0, 0, body.len() as u64, 0));
+            bytes.extend(&body);
+            bytes.resize(bytes.len().next_multiple_of(BLOCK), 0);
+        }
+        bytes.extend(header_block(b"f", TYPE_FILE, 0o644, 0, 0, 0, 0));
+        bytes
+    }
+
+    fn first_header(bytes: &[u8]) -> io::Result<Option<Header>> {
+        Archive::new(bytes).next_header()
+    }
+
+    #[test]
+    fn the_last_pax_header_before_an_entry_is_the_one_that_counts() {
+        let bytes = headed(&[
+            &[("SCHILY.xattr.user.first", b"1"), ("uid", b"7")],
+            &[("SCHILY.xattr.user.second", b"2")],
+        ]);
+        let header = first_header(&bytes).unwrap().unwrap();
+        assert_eq!(header.xattrs, [("user.second".to_string(), b"2".to_vec())]);
+        assert_eq!(header.uid, 0);
+    }
+
+    #[test]
+    fn a_pax_sparse_file_is_refused() {
+        let bytes = headed(&[&[("GNU.sparse.major", b"1")]]);
+        let refused = first_header(&bytes).unwrap_err();
+        assert_eq!(refused.to_string(), "a sparse file in a layer is not supported");
+    }
+
+    #[test]
+    fn a_size_past_what_go_reads_is_refused() {
+        let bytes = headed(&[&[("size", b"18446744073709551615")]]);
+        assert!(first_header(&bytes).is_err());
+        let bytes = headed(&[&[("size", b"9223372036854775807")]]);
+        assert!(first_header(&bytes).is_ok());
     }
 
     #[test]

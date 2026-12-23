@@ -163,6 +163,10 @@ struct SpaceLink {
 flags PlaceFlags: u32 {
     /// The place gives the space no default route.
     no_default_route = 0;
+    /// Its segment is internal (radix-network(2)'s `make_segment`), with no
+    /// way out of the machine: `places` says so, and a PlaceRequest does
+    /// not take it. (Since version 6.)
+    internal = 1;
 }
 
 /// What `join_place` reads: the place a space takes on a segment.
@@ -272,7 +276,7 @@ struct SpaceRoute {
 /// `socket` the send or the receive right; joining and leaving segments,
 /// publishing, and changing links, addresses, routes and settings the
 /// control right.
-interface network_space = 0x003a version 4 {
+interface network_space = 0x003a version 6 {
     kind = network_space;
     /// Makes a socket of `family` and `kind` in slot `to`, with `flags`,
     /// in this space: the same as radix-network(2)'s `socket`, which this
@@ -341,21 +345,26 @@ interface network_space = 0x003a version 4 {
     /// other machines reach the port only as a firewall rule allows
     /// (`firewall allow`), and the machine itself always, as for any
     /// socket of a person's; fails with
-    /// occupied if the machine's port is taken, or this space published it
-    /// already, no_room if the space has published 64 ports or 8 for this
-    /// `container_port`, and invalid_argument for a port that is 0 or above
-    /// 65,535. Needs the control right. (Since Phase 18, ADR 0638.)
+    /// occupied if the machine's port is taken, or a space published it
+    /// already on an address of these, no_room if the space has published
+    /// 64 ports or 8 for this `container_port`, and invalid_argument for a
+    /// port that is 0 or above 65,535. Since version 5 one port may be
+    /// published on several addresses, by this space or by others, each on
+    /// its own, and 16 zero bytes after the family are every address of
+    /// that family. Needs the control right. (Since Phase 18, ADR 0638.)
     method publish = 7 (protocol: SpaceProtocol, host_port: u32, container_port: u32,
                         address: in bytes) -> ()
         raises [no_such_slot, empty_slot, wrong_kind, missing_rights, occupied, invalid_argument,
                 no_room, no_memory, bad_address];
-    /// Takes the publication of the machine's `host_port` away: the
-    /// connections that were made through it go on, those that waited are
-    /// reset. Fails with not_found if the space has not published it.
-    /// Needs the control right. (Since Phase 18, ADR 0638.)
-    method unpublish = 8 (protocol: SpaceProtocol, host_port: u32) -> ()
+    /// Takes the publication of the machine's `host_port` on `address`
+    /// away, the 17 bytes it was published with, or, if empty, every
+    /// publication of that port: the connections that were made through it
+    /// go on, those that waited are reset. Fails with not_found if the
+    /// space has not published it. Needs the control right. (Since Phase
+    /// 18, ADR 0638; `address` since version 5.)
+    method unpublish = 8 (protocol: SpaceProtocol, host_port: u32, address: in bytes) -> ()
         raises [no_such_slot, empty_slot, wrong_kind, missing_rights, not_found,
-                invalid_argument];
+                invalid_argument, bad_address];
     /// Writes a SpaceLink for each of the space's links to `buffer`, as
     /// many as it holds, and returns how many the space has. Needs the
     /// read right. (Since Phase 18, ADR 0638.)
@@ -442,8 +451,10 @@ interface network_space = 0x003a version 4 {
     /// or a NUL, or is `lo`, a MAC address on a segment of another kind
     /// or one that is not unicast, a flag it does not know, or reserved
     /// bytes that are not zero, and occupied for a MAC address another
-    /// member has. Needs the control right on both. (Since version 3, ADR
-    /// 0943.)
+    /// member has, or on a macvlan or ipvlan segment an address that is the
+    /// machine's own on the parent interface or that a place on another
+    /// ipvlan segment there has. Needs the control right on both. (Since
+    /// version 3, ADR 0943.)
     method join_place = 14 (segment: slot, place: in bytes) -> (index: u32)
         raises [no_such_slot, empty_slot, wrong_kind, missing_rights, exists, occupied,
                 invalid_argument, no_room, no_memory, bad_address];
@@ -481,8 +492,8 @@ interface network_space = 0x003a version 4 {
     /// DHCP (UDP ports 67 and 68) and ARP alone, and what a socket sends
     /// elsewhere through it fails with unreachable. Fails with not_found
     /// if the space has no place of that number, not_supported for a place
-    /// on another segment, occupied for an address another member has,
-    /// and invalid_argument for an address that is not a unicast host of
+    /// on another segment, occupied for an address `join_place` says that
+    /// for, and invalid_argument for an address that is not a unicast host of
     /// the prefix, a prefix that is 0 or above 30, or a gateway outside it
     /// or the address itself. Needs the control right. (Since version 3,
     /// ADR 0944.)

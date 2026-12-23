@@ -90,13 +90,12 @@ mod radix {
     use std::fs::{self, File, OpenOptions};
     use std::os::fd::{AsRawFd, OwnedFd};
     use std::os::unix::process::ExitStatusExt;
-    use std::sync::mpsc;
     use std::time::{Duration, Instant};
 
     use radix_abi::capability::{self, ObjectKind, Rights};
     use radix_abi::directory::{self, OpenFlags};
     use radix_abi::resource_domain::{self, NO_LIMIT, OomClass, WEIGHT_DEFAULT};
-    use radix_abi::{Status, jit, process, startup, syscalls};
+    use radix_abi::{Status, jit, process, startup};
     use sysapi::process as process_calls;
     use sysapi::signal;
 
@@ -107,6 +106,7 @@ mod radix {
         Followed, GIVEN, READ_ONLY, failed, give_jit, give_network,
     };
     use crate::bundles::started;
+    use crate::linux::fallback::Fallback;
     use crate::linux::supervise::{self, Restarts};
     use crate::linux::view::{Attach, Source};
     use crate::signin::{self, Spares};
@@ -156,66 +156,9 @@ mod radix {
         connection: u32,
         /// The slot of linuxd's program, open.
         server: u32,
-        fallback: Fallback,
         /// The run's domain, which linuxd and the program run in: `None`
         /// where the session holds no domain to divide.
         domain: Option<u32>,
-    }
-
-    /// The info word of a reply with one word and no capabilities.
-    const ANSWER_INFO: u64 = 1 << 32;
-
-    /// What answers the calls the program forwards once linuxd is given
-    /// up: with ENOSYS, as the program would be answered without linuxd.
-    /// The endpoint is not closed while the program holds its send end, so
-    /// without an answer a call would wait in it for good.
-    ///
-    /// Its thread is started before the spare slots are taken, as a
-    /// thread may take a slot of its own, and waits for the endpoint's.
-    struct Fallback {
-        begin: Option<mpsc::Sender<u32>>,
-    }
-
-    impl Fallback {
-        fn new() -> Fallback {
-            let (begin, hear) = mpsc::channel();
-            let started = std::thread::Builder::new().name("enosys".into()).spawn(move || {
-                if let Ok(endpoint) = hear.recv() {
-                    refuse_calls(endpoint);
-                }
-            });
-            Fallback { begin: started.is_ok().then_some(begin) }
-        }
-
-        /// Answers the calls received on the endpoint in `slot` from now on.
-        fn begin(&self, slot: u32) {
-            if let Some(begin) = &self.begin {
-                let _ = begin.send(slot);
-            }
-        }
-    }
-
-    /// Receives each call on the endpoint in `slot` and answers it with
-    /// ENOSYS, until the endpoint is gone.
-    fn refuse_calls(slot: u32) {
-        let mut owed = false;
-        loop {
-            let mut words = [0u64; 8];
-            words[0] = (-i64::from(libc::ENOSYS)) as u64;
-            let received = if owed {
-                syscalls::reply_recv(&SYS, slot, ANSWER_INFO, words).map(drop)
-            } else {
-                syscalls::recv(&SYS, slot, 0).map(drop)
-            };
-            owed = received.is_ok();
-            // An interrupted wait is waited again; any other failure is the
-            // endpoint's end.
-            if let Err(status) = received
-                && sys::errno_of(status) != libc::EINTR
-            {
-                return;
-            }
-        }
     }
 
     /// The linuxd that runs now, ended with the run.
@@ -269,22 +212,22 @@ mod radix {
             .map_err(|e| open_failed(FUSE, e))?;
         let server = File::open(LINUXD).map_err(|e| open_failed(LINUXD, e))?;
         let parts = base_parts(plan)?;
-        let fallback = Fallback::new();
+        let slot = sys::slot_of(connection.as_raw_fd());
+        let mut fallback = Fallback::new(connection.into());
         let spares = Spares::new(10).map_err(|e| format!("no slots: {e}"))?;
         let [base, view, given, scratch, child, network, endpoint, root, daemon, domain] =
             [0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map(|i| spares.slot(i));
         let ctx = Ctx {
             plan,
             s: Slots { base, view, given, scratch, child, network, endpoint, root, daemon },
-            connection: sys::slot_of(connection.as_raw_fd()),
+            connection: slot,
             server: sys::slot_of(server.as_raw_fd()),
-            fallback,
             domain: run_domain(domain)?,
         };
         let mut linuxd = Daemon::default();
         let program = start(&ctx, &parts, &mut linuxd)?;
         let followed = follow.map(|f| Followed::start(Some(f.input), program, f.names, f.id));
-        let code = wait_for(&ctx, &mut linuxd, program);
+        let code = wait_for(&ctx, &mut linuxd, &mut fallback, program);
         if let Some(run) = plan.run {
             run.ended();
         }
@@ -392,7 +335,7 @@ mod radix {
             .map_err(failed("narrowing the root".into()))?;
         process::create(&SYS, startup::SLOT_PROCESS, ObjectKind::Endpoint, 0, s.endpoint)
             .map_err(failed("making the endpoint".into()))?;
-        directory::serve_fuse(&SYS, startup::SLOT_ROOT, ctx.connection, s.root)
+        directory::serve_fuse(&SYS, startup::SLOT_ROOT, ctx.connection, s.root, 0)
             .map_err(failed("serving the filesystem".into()))?;
         linuxd.pid = Some(start_linuxd(ctx, false)?);
         build_and_start(ctx, parts)
@@ -532,7 +475,10 @@ mod radix {
                 directory::open(&SYS, s.root, name.as_bytes(), folder, rights, s.scratch, 0)
                     .map(drop)
             }
-            Source::Memory => directory::memory_filesystem(&SYS, startup::SLOT_ROOT, s.scratch),
+            Source::Memory => {
+                directory::memory_filesystem(&SYS, startup::SLOT_ROOT, s.scratch, 0, 0)
+            }
+            Source::Pts => directory::pts_instance(&SYS, startup::SLOT_ROOT, s.scratch),
             Source::Names { folder: path, .. } => {
                 let from = path.trim_start_matches('/');
                 directory::open(&SYS, s.base, from.as_bytes(), folder, rights, s.scratch, 0)
@@ -561,7 +507,12 @@ mod radix {
     /// Waits for the program `number`, and starts linuxd again when it
     /// ends, at most `MOST` times in a minute; relays a stop of the
     /// program, as a shell asks for. The program's exit status.
-    fn wait_for(ctx: &Ctx<'_>, linuxd: &mut Daemon, number: u64) -> Result<i32, String> {
+    fn wait_for(
+        ctx: &Ctx<'_>,
+        linuxd: &mut Daemon,
+        fallback: &mut Fallback,
+        number: u64,
+    ) -> Result<i32, String> {
         let program = libc::pid_t::try_from(number).map_err(|_| "its number".to_string())?;
         // As system(3): the terminal's Ctrl+C is the program's to take. A
         // runner of authd's takes what it was sent for itself.
@@ -595,7 +546,7 @@ mod radix {
                     let _ = process_calls::kill(pid, libc::SIGCONT);
                 } else if supervise::exit_status(status).is_some() {
                     linuxd.pid = None;
-                    restart(ctx, linuxd, &mut restarts, begun.elapsed());
+                    restart(ctx, linuxd, fallback, &mut restarts, begun.elapsed());
                 }
             }
         };
@@ -607,14 +558,20 @@ mod radix {
     }
 
     /// Starts linuxd again if it may be, and says what it does.
-    fn restart(ctx: &Ctx<'_>, linuxd: &mut Daemon, restarts: &mut Restarts, now: Duration) {
+    fn restart(
+        ctx: &Ctx<'_>,
+        linuxd: &mut Daemon,
+        fallback: &mut Fallback,
+        restarts: &mut Restarts,
+        now: Duration,
+    ) {
         if !restarts.allow(now) {
             eprintln!(
                 "linux: linuxd ended {} times in a minute; the program goes on without it, and \
                  what it asks of linuxd fails",
                 supervise::MOST + 1
             );
-            ctx.fallback.begin(ctx.s.endpoint);
+            fallback.give_up(ctx.s.endpoint);
             return;
         }
         eprintln!("linux: linuxd ended; starting it again");
@@ -622,7 +579,7 @@ mod radix {
             Ok(pid) => linuxd.pid = Some(pid),
             Err(why) => {
                 eprintln!("linux: {why}; the program goes on without linuxd");
-                ctx.fallback.begin(ctx.s.endpoint);
+                fallback.give_up(ctx.s.endpoint);
             }
         }
     }

@@ -22,16 +22,18 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::path::Path;
 
-use radix_abi::resource_domain::{NO_QUOTA, PERIOD_DEFAULT_NS};
+use radix_abi::resource_domain::{NO_LIMIT, NO_QUOTA, PERIOD_DEFAULT_NS};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::config::{
-    Capabilities, Config, Cpu, Device, Hooks, IdMapping, Linux, Memory, Mount, Process, Resources,
-    Rlimit, Root, User,
+    Capabilities, Config, Cpu, Device, DeviceRule, Hooks, IdMapping, Linux, Memory, Mount, Process,
+    Resources, Rlimit, Root, User,
 };
 use super::cpuset::Requested;
+use crate::util::parse_size;
 
 /// The namespace types a `config.json` may name, in the order `hull
 /// features` lists them. `time` is refused by name, since the kernel has
@@ -42,7 +44,8 @@ pub const NAMESPACES: [&str; 7] = ["cgroup", "ipc", "mount", "network", "pid", "
 /// specification lists them. Hull acts on `ro` and `rro`; the rest are
 /// accepted so that a file written for runc is not refused for them.
 /// `idmap` and `ridmap` are left out: Hull cannot map the ids of a mount.
-pub const MOUNT_OPTIONS: [&str; 60] = [
+/// So are [`UNKEPT_OPTIONS`].
+pub const MOUNT_OPTIONS: [&str; 52] = [
     "async",
     "atime",
     "bind",
@@ -56,16 +59,12 @@ pub const MOUNT_OPTIONS: [&str; 60] = [
     "loud",
     "mand",
     "noatime",
-    "nodev",
     "nodiratime",
-    "noexec",
     "noiversion",
     "nolazytime",
     "nomand",
     "norelatime",
     "nostrictatime",
-    "nosuid",
-    "nosymfollow",
     "private",
     "ratime",
     "rbind",
@@ -75,13 +74,9 @@ pub const MOUNT_OPTIONS: [&str; 60] = [
     "remount",
     "rexec",
     "rnoatime",
-    "rnodev",
     "rnodiratime",
-    "rnoexec",
     "rnorelatime",
     "rnostrictatime",
-    "rnosuid",
-    "rnosymfollow",
     "ro",
     "rprivate",
     "rrelatime",
@@ -104,6 +99,12 @@ pub const MOUNT_OPTIONS: [&str; 60] = [
     "tmpcopyup",
     "unbindable",
 ];
+
+/// The mount options that limit what the files of a mount may do, which no
+/// place in a view can. A mount that asks for one is made with a note, not
+/// refused: Podman gives them to every bind.
+const UNKEPT_OPTIONS: [&str; 8] =
+    ["nodev", "noexec", "nosuid", "nosymfollow", "rnodev", "rnoexec", "rnosuid", "rnosymfollow"];
 
 /// The capabilities of capabilities(7) up to `CAP_CHECKPOINT_RESTORE`, in
 /// their numbers' order. A name outside the list is dropped with a note,
@@ -261,14 +262,22 @@ fn invalid<T>(field: &str, problem: &str) -> Result<T, ConfigError> {
 /// lists; `realtimeRuntime` and `realtimePeriod` are refused.
 pub const CPU_FIELDS: [&str; 7] = ["shares", "quota", "period", "burst", "cpus", "mems", "idle"];
 
-/// The limits of the container's resource domain.
+/// [`Limits::threads`] for no limit, which `pids.limit` cannot name as a
+/// number.
+pub const NO_THREADS: u64 = u64::MAX;
+
+/// The limits of the container's resource domain. A field that is `None`
+/// was not given: `create` leaves the domain the kernel's default, no
+/// limit, and `update` what it has.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Limits {
     /// The domain's CPU weight, 1 to 10,000, from `cpu.shares`.
     pub cpu_weight: Option<u32>,
-    /// The memory limit in pages, from `memory.limit`. `None` is no limit.
+    /// The memory limit in pages, from `memory.limit`, [`NO_LIMIT`] to
+    /// take it away.
     pub memory_pages: Option<u64>,
-    /// The most threads, from `pids.limit`. `None` is no limit.
+    /// The most threads, from `pids.limit`, [`NO_THREADS`] to take the
+    /// limit away.
     pub threads: Option<u64>,
     /// The CPU time cap, idle class and CPU and node sets.
     pub cpu: CpuLimits,
@@ -345,6 +354,8 @@ impl CpuLimits {
 
 /// The domain's disk limits, each summed over the devices a file names:
 /// a domain has one weight and one rate of each kind, not one per device.
+/// A rate of 0 is none, as runc reads it, and one that is `None` was not
+/// given.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct IoLimits {
     /// The weight, 1 to 10,000, from `blockIO.weight`.
@@ -498,7 +509,11 @@ pub enum MountKind {
     /// `/sys`, from the container's linuxd.
     Sysfs,
     /// A memory filesystem.
-    Tmpfs,
+    Tmpfs {
+        /// The bytes it holds at most (`size=`), 0 for no limit but the
+        /// container's own.
+        size: u64,
+    },
     /// Pseudo-terminals.
     Devpts,
     /// POSIX message queues.
@@ -506,7 +521,11 @@ pub enum MountKind {
     /// The domain as cgroup v2 shows it, from the container's linuxd.
     Cgroup2,
     /// `/dev/shm`, which is the IPC filesystem of the container.
-    SharedMemory,
+    SharedMemory {
+        /// The bytes its files hold at most, as a [`MountKind::Tmpfs`]'s:
+        /// `--shm-size`.
+        size: u64,
+    },
     /// A folder or file the person can reach, attached again.
     Bind {
         /// The path as the file spells it, absolute or relative to the
@@ -526,8 +545,7 @@ pub struct MountPlan {
     pub destination: String,
     /// What it is.
     pub kind: MountKind,
-    /// The options as the file lists them, for the filesystems that read
-    /// their own (`size=64m` of a tmpfs).
+    /// The options as the file lists them.
     pub options: Vec<String>,
     /// The source as the file gives it, or its type where it gives none:
     /// what `/proc/mounts` shows as the mount's device, as Linux shows
@@ -563,6 +581,8 @@ pub struct DevicePlan {
     pub uid: Option<u32>,
     /// The group inside the container, if the file gives one.
     pub gid: Option<u32>,
+    /// Whether the container may write to it, as well as read it.
+    pub write: bool,
 }
 
 /// `process`, checked.
@@ -704,6 +724,7 @@ pub fn plan(config: Config, own: Ids) -> Result<Plan, ConfigError> {
         Some(resources) => limits(resources, &mut notes)?,
         None => Limits::default(),
     };
+    let device_rules = linux.resources.as_ref().map_or(&[][..], |resources| &resources.devices);
     let hooks = config.hooks.unwrap_or_default();
     check_hooks(&hooks)?;
     Ok(Plan {
@@ -716,8 +737,8 @@ pub fn plan(config: Config, own: Ids) -> Result<Plan, ConfigError> {
         id_maps,
         namespaces,
         network,
-        mounts: mounts(&config.mounts)?,
-        devices: devices(&linux.devices)?,
+        mounts: mounts(&config.mounts, &mut notes)?,
+        devices: devices(&linux.devices, device_rules, &mut notes)?,
         masked_paths: absolute_paths("linux.maskedPaths", &linux.masked_paths)?,
         readonly_paths: absolute_paths("linux.readonlyPaths", &linux.readonly_paths)?,
         process: process_plan(process, &mut notes)?,
@@ -1291,7 +1312,8 @@ pub fn limits(resources: &Resources, notes: &mut Vec<String>) -> Result<Limits, 
     limits.cpu = cpu.unwrap_or_default();
     if let Some(pids) = &resources.pids {
         limits.threads = match pids.limit {
-            None | Some(-1) => None,
+            None => None,
+            Some(-1) => Some(NO_THREADS),
             Some(limit) => match u64::try_from(limit) {
                 Ok(limit) => Some(limit),
                 Err(_) => {
@@ -1305,13 +1327,6 @@ pub fn limits(resources: &Resources, notes: &mut Vec<String>) -> Result<Limits, 
     }
     if let Some(block) = &resources.block_io {
         limits.io = io_limits(block, notes)?;
-    }
-    if resources.devices.iter().any(|rule| rule.allow) {
-        notes.push(
-            "linux.resources.devices is ignored: a container's devices are those of \
-             linux.devices and the defaults"
-                .into(),
-        );
     }
     Ok(limits)
 }
@@ -1429,7 +1444,8 @@ fn is_empty_json(value: &Value) -> bool {
     }
 }
 
-/// The memory limit in pages. A limit of -1 or 0 is none, as in runc.
+/// The memory limit in pages: [`NO_LIMIT`] for one of -1, and none given
+/// for one of 0, as in runc.
 fn memory_pages(memory: &Memory, notes: &mut Vec<String>) -> Result<Option<u64>, ConfigError> {
     let field = "linux.resources.memory.limit";
     if memory.swap.is_some_and(|swap| swap != 0) {
@@ -1460,8 +1476,10 @@ fn memory_pages(memory: &Memory, notes: &mut Vec<String>) -> Result<Option<u64>,
         ));
     }
     let Some(limit) = memory.limit else { return Ok(None) };
-    if limit == -1 || limit == 0 {
-        return Ok(None);
+    match limit {
+        -1 => return Ok(Some(NO_LIMIT)),
+        0 => return Ok(None),
+        _ => {}
     }
     let Ok(bytes) = u64::try_from(limit) else {
         return invalid(
@@ -1525,8 +1543,8 @@ fn io_limits(
         );
     }
     let sum = |list: &[super::config::Throttle]| {
-        let total = list.iter().fold(0u64, |total, device| total.saturating_add(device.rate));
-        (total > 0).then_some(total)
+        (!list.is_empty())
+            .then(|| list.iter().fold(0u64, |total, device| total.saturating_add(device.rate)))
     };
     io.read_bytes = sum(&block.throttle_read_bps_device);
     io.write_bytes = sum(&block.throttle_write_bps_device);
@@ -1558,11 +1576,45 @@ fn check_hooks(hooks: &Hooks) -> Result<(), ConfigError> {
 }
 
 /// The mounts, in order, each classified.
-fn mounts(mounts: &[Mount]) -> Result<Vec<MountPlan>, ConfigError> {
-    mounts.iter().enumerate().map(|(at, mount)| mount_plan(at, mount)).collect()
+fn mounts(mounts: &[Mount], notes: &mut Vec<String>) -> Result<Vec<MountPlan>, ConfigError> {
+    let plans: Vec<MountPlan> = mounts
+        .iter()
+        .enumerate()
+        .map(|(at, mount)| mount_plan(at, mount, notes))
+        .collect::<Result<_, _>>()?;
+    notes.extend(unkept_options(&plans));
+    Ok(plans)
 }
 
-fn mount_plan(at: usize, mount: &Mount) -> Result<MountPlan, ConfigError> {
+/// The note on the [`UNKEPT_OPTIONS`] of the binds and memory filesystems a
+/// person asked for. Those of `/dev` and in it have the options in every
+/// file, `hull spec`'s too, so a note on them would tell no one anything:
+/// hull(1) says that they are not kept.
+fn unkept_options(plans: &[MountPlan]) -> Option<String> {
+    let unkept: Vec<String> = plans
+        .iter()
+        .filter(|plan| matches!(plan.kind, MountKind::Bind { .. } | MountKind::Tmpfs { .. }))
+        .filter(|plan| !Path::new(&plan.destination).starts_with("/dev"))
+        .filter_map(|plan| {
+            let options: Vec<&str> = plan
+                .options
+                .iter()
+                .map(String::as_str)
+                .filter(|option| UNKEPT_OPTIONS.contains(option))
+                .collect();
+            (!options.is_empty()).then(|| format!("{} of {}", options.join(", "), plan.destination))
+        })
+        .collect();
+    (!unkept.is_empty()).then(|| {
+        format!(
+            "mount options are ignored: {}: programs, set-ID files, device nodes and links work \
+             in every place of a view",
+            unkept.join("; ")
+        )
+    })
+}
+
+fn mount_plan(at: usize, mount: &Mount, notes: &mut Vec<String>) -> Result<MountPlan, ConfigError> {
     let field = format!("mounts[{at}]");
     if mount.destination.is_empty() {
         return invalid(&field, "has no destination");
@@ -1592,8 +1644,13 @@ fn mount_plan(at: usize, mount: &Mount) -> Result<MountPlan, ConfigError> {
         match kind_name {
             "proc" => MountKind::Proc,
             "sysfs" => MountKind::Sysfs,
-            "tmpfs" if destination == "/dev/shm" => MountKind::SharedMemory,
-            "tmpfs" => MountKind::Tmpfs,
+            "tmpfs" => {
+                let size = tmpfs_size(&field, &destination, &mount.options, notes)?;
+                match destination.as_str() {
+                    "/dev/shm" => MountKind::SharedMemory { size },
+                    _ => MountKind::Tmpfs { size },
+                }
+            }
             "devpts" => MountKind::Devpts,
             "mqueue" => MountKind::Mqueue,
             "cgroup" | "cgroup2" => MountKind::Cgroup2,
@@ -1615,16 +1672,54 @@ fn mount_plan(at: usize, mount: &Mount) -> Result<MountPlan, ConfigError> {
     Ok(MountPlan { destination, kind, options: mount.options.clone(), source })
 }
 
+/// The bytes a `tmpfs` mount with `options` holds at most, 0 for no limit
+/// of its own, as on Linux. Each of tmpfs's own options that the kernel's
+/// memory filesystems have no such setting for gets a note, but the
+/// `mode=` of `/dev`, which every container's file has.
+fn tmpfs_size(
+    field: &str,
+    destination: &str,
+    options: &[String],
+    notes: &mut Vec<String>,
+) -> Result<u64, ConfigError> {
+    let mut size = 0;
+    for option in options {
+        let Some((name, value)) = option.split_once('=') else { continue };
+        let why = match name {
+            "size" if !value.ends_with('%') => {
+                let Some(bytes) = parse_size(value) else {
+                    let problem =
+                        format!("mounts '{destination}' with '{option}', which is no size");
+                    return invalid(field, &problem);
+                };
+                size = bytes;
+                continue;
+            }
+            "size" => "the size of a memory filesystem is in bytes",
+            // The mode it has: anyone makes files, and their owners alone
+            // remove them.
+            "mode" if value.trim_start_matches('0') == "1777" => continue,
+            "mode" if destination == "/dev" => continue,
+            "mode" => "the mode of a memory filesystem's folder is 1777",
+            "uid" | "gid" => "the folder of a memory filesystem is root's",
+            "nr_inodes" | "nr_blocks" => "a memory filesystem's size is its one limit",
+            _ => "a memory filesystem has no such option",
+        };
+        notes.push(format!("{field}: '{option}' of {destination} is ignored: {why}"));
+    }
+    Ok(size)
+}
+
 fn bind(field: &str, destination: &str, mount: &Mount) -> Result<MountKind, ConfigError> {
     let source = mount.source.clone().unwrap_or_default();
     if source.is_empty() {
         return invalid(field, &format!("binds '{destination}' and has no source"));
     }
-    if let Some(option) = mount
-        .options
-        .iter()
-        .find(|option| !option.contains('=') && !MOUNT_OPTIONS.contains(&option.as_str()))
-    {
+    if let Some(option) = mount.options.iter().find(|option| {
+        !option.contains('=')
+            && !MOUNT_OPTIONS.contains(&option.as_str())
+            && !UNKEPT_OPTIONS.contains(&option.as_str())
+    }) {
         return invalid(
             field,
             &format!("binds '{destination}' with the option '{option}', which no mount takes"),
@@ -1634,8 +1729,74 @@ fn bind(field: &str, destination: &str, mount: &Mount) -> Result<MountKind, Conf
     Ok(MountKind::Bind { source, recursive: has("rbind"), read_only: has("ro") || has("rro") })
 }
 
-fn devices(devices: &[Device]) -> Result<Vec<DevicePlan>, ConfigError> {
-    devices.iter().enumerate().map(|(at, device)| device_plan(at, device)).collect()
+/// The devices of the list, with the access that `rules`, those of
+/// `linux.resources.devices`, give the container to each. A view can only
+/// hold a device or not, to read or to change, so one that the rules let no
+/// one read is left out, and a rule for a device that the list lacks gives
+/// nothing. A note says so for each.
+fn devices(
+    devices: &[Device],
+    rules: &[DeviceRule],
+    notes: &mut Vec<String>,
+) -> Result<Vec<DevicePlan>, ConfigError> {
+    let mut plans = Vec::new();
+    for (at, device) in devices.iter().enumerate() {
+        let mut plan = device_plan(at, device)?;
+        let (read, write) = access(&plan, rules);
+        plan.write = write;
+        plans.push((read, plan));
+    }
+    let listed = |rule: &DeviceRule| plans.iter().any(|(_, plan)| covers(rule, plan));
+    if rules.iter().any(|rule| rule.allow && !listed(rule)) {
+        notes.push(
+            "linux.resources.devices allows a device that linux.devices does not have: a \
+             container has the devices of linux.devices and the defaults"
+                .into(),
+        );
+    }
+    plans.retain(|(read, plan)| {
+        if !read {
+            notes.push(format!(
+                "{} is left out: linux.resources.devices does not let the container read it",
+                plan.path
+            ));
+        }
+        *read
+    });
+    Ok(plans.into_iter().map(|(_, plan)| plan).collect())
+}
+
+/// Whether `rules` let a container read `device` and write to it. They are
+/// taken in order, as Linux's control group takes them: each that covers the
+/// device adds what it allows to what those before it gave, or takes away
+/// what it denies. A device that no rule covers may be read and written.
+fn access(device: &DevicePlan, rules: &[DeviceRule]) -> (bool, bool) {
+    let mut given = None;
+    for rule in rules.iter().filter(|rule| covers(rule, device)) {
+        let (read, write) = given.unwrap_or((!rule.allow, !rule.allow));
+        let all = rule.access.as_deref().is_none_or(str::is_empty);
+        let names = |letter| all || rule.access.iter().any(|access| access.contains(letter));
+        given = Some((
+            if names('r') { rule.allow } else { read },
+            if names('w') { rule.allow } else { write },
+        ));
+    }
+    given.unwrap_or((true, true))
+}
+
+/// Whether `rule` is for `device`: one with no type or number, or with -1
+/// for a number, is for all. A fifo is no device to a control group.
+fn covers(rule: &DeviceRule, device: &DevicePlan) -> bool {
+    let kind = match rule.kind.as_deref() {
+        None | Some("" | "a") => device.kind != DeviceKind::Fifo,
+        Some("c" | "u") => device.kind == DeviceKind::Character,
+        Some("b") => device.kind == DeviceKind::Block,
+        Some(_) => false,
+    };
+    let is = |asked: Option<i64>, number: u32| {
+        asked.is_none_or(|asked| asked == -1 || asked == i64::from(number))
+    };
+    kind && is(rule.major, device.major) && is(rule.minor, device.minor)
 }
 
 fn device_plan(at: usize, device: &Device) -> Result<DevicePlan, ConfigError> {
@@ -1671,6 +1832,7 @@ fn device_plan(at: usize, device: &Device) -> Result<DevicePlan, ConfigError> {
         mode: device.file_mode,
         uid: device.uid,
         gid: device.gid,
+        write: true,
     })
 }
 
@@ -1714,21 +1876,19 @@ pub fn process_from(process: Process) -> Result<ProcessPlan, ConfigError> {
 }
 
 /// The process: its program, its environment and what it is limited to.
-fn process_plan(process: Process, notes: &mut Vec<String>) -> Result<ProcessPlan, ConfigError> {
+fn process_plan(mut process: Process, notes: &mut Vec<String>) -> Result<ProcessPlan, ConfigError> {
     check_process(&process)?;
-    if let Some(capabilities) = &process.capabilities {
-        let unknown: Vec<&str> = [
-            &capabilities.bounding,
-            &capabilities.effective,
-            &capabilities.inheritable,
-            &capabilities.permitted,
-            &capabilities.ambient,
-        ]
-        .into_iter()
-        .flatten()
-        .map(String::as_str)
-        .filter(|name| !CAPABILITIES.contains(name))
-        .collect();
+    if let Some(capabilities) = &mut process.capabilities {
+        let mut unknown: Vec<String> = Vec::new();
+        for set in [
+            &mut capabilities.bounding,
+            &mut capabilities.effective,
+            &mut capabilities.inheritable,
+            &mut capabilities.permitted,
+            &mut capabilities.ambient,
+        ] {
+            unknown.extend(set.extract_if(.., |name| !CAPABILITIES.contains(&name.as_str())));
+        }
         if !unknown.is_empty() {
             notes.push(format!(
                 "process.capabilities names {} which Linux does not have, and they are dropped",
@@ -1776,7 +1936,8 @@ fn check_process(process: &Process) -> Result<(), ConfigError> {
         (
             "process.execCPUAffinity",
             &process.exec_cpu_affinity,
-            "the kernel has no CPU sets to pin a process to",
+            "Hull gives one process no CPUs of its own; linux.resources.cpu.cpus gives the \
+             container's",
         ),
     ] {
         if section.is_some() {
@@ -2169,7 +2330,7 @@ mod tests {
             Refusal {
                 what: "cpu affinity",
                 text: process(r#", "execCPUAffinity": {"initial": "0"}"#),
-                message: "config.json: 'process.execCPUAffinity' is set, and Hull cannot honor it: the kernel has no CPU sets to pin a process to.",
+                message: "config.json: 'process.execCPUAffinity' is set, and Hull cannot honor it: Hull gives one process no CPUs of its own; linux.resources.cpu.cpus gives the container's.",
             },
             Refusal {
                 what: "windows section",
@@ -2768,7 +2929,7 @@ mod tests {
                     read_bytes: Some(1500),
                     write_bytes: Some(7),
                     read_ios: Some(30),
-                    write_ios: None,
+                    write_ios: Some(0),
                 },
             }
         );
@@ -2783,8 +2944,11 @@ mod tests {
     #[test]
     fn limits_of_minus_one_are_no_limit() {
         let text = resources(r#"{"memory": {"limit": -1}, "pids": {"limit": -1}}"#);
-        let plan = planned(&text).unwrap();
-        assert_eq!((plan.limits.memory_pages, plan.limits.threads), (None, None));
+        let limits = planned(&text).unwrap().limits;
+        assert_eq!((limits.memory_pages, limits.threads), (Some(NO_LIMIT), Some(NO_THREADS)));
+        // Which `update` tells from limits that were not given.
+        let limits = planned(&resources("{}")).unwrap().limits;
+        assert_eq!((limits.memory_pages, limits.threads), (None, None));
     }
 
     #[test]
@@ -2989,7 +3153,7 @@ mod tests {
                 {"destination": "/proc", "type": "proc", "source": "proc"},
                 {"destination": "/dev", "type": "tmpfs", "source": "tmpfs", "options": ["mode=755", "size=65536k"]},
                 {"destination": "/dev/pts", "type": "devpts", "source": "devpts"},
-                {"destination": "/dev/shm", "type": "tmpfs", "source": "shm"},
+                {"destination": "/dev/shm", "type": "tmpfs", "source": "shm", "options": ["size=65536k"]},
                 {"destination": "/dev/mqueue", "type": "mqueue", "source": "mqueue"},
                 {"destination": "/sys", "type": "sysfs", "source": "sysfs", "options": ["ro"]},
                 {"destination": "/sys/fs/cgroup", "type": "cgroup", "source": "cgroup"},
@@ -3008,9 +3172,9 @@ mod tests {
             kinds,
             [
                 ("/proc".to_string(), MountKind::Proc),
-                ("/dev".to_string(), MountKind::Tmpfs),
+                ("/dev".to_string(), MountKind::Tmpfs { size: 65536 << 10 }),
                 ("/dev/pts".to_string(), MountKind::Devpts),
-                ("/dev/shm".to_string(), MountKind::SharedMemory),
+                ("/dev/shm".to_string(), MountKind::SharedMemory { size: 65536 << 10 }),
                 ("/dev/mqueue".to_string(), MountKind::Mqueue),
                 ("/sys".to_string(), MountKind::Sysfs),
                 ("/sys/fs/cgroup".to_string(), MountKind::Cgroup2),
@@ -3020,12 +3184,56 @@ mod tests {
         );
     }
 
+    /// The plan of a container with a tmpfs of `options` at `destination`.
+    fn with_tmpfs(destination: &str, options: &str) -> Result<Plan, ConfigError> {
+        planned(&config(&format!(
+            r#", "mounts": [{{"destination": "{destination}", "type": "tmpfs", "options": [{options}]}}]"#
+        )))
+    }
+
     #[test]
-    fn the_tmpfs_options_stay_for_the_view() {
-        let text = config(
-            r#", "mounts": [{"destination": "/tmp", "type": "tmpfs", "options": ["size=1m", "nosuid"]}]"#,
+    fn a_tmpfs_holds_the_size_its_options_give() {
+        for (options, size) in [
+            (r#""rw", "size=1m""#, 1 << 20),
+            (r#""size=65536k""#, 65536 << 10),
+            (r#""size=67108864", "mode=1777""#, 64 << 20),
+            (r#""size=1m", "size=2G""#, 2 << 30),
+            // No limit of its own, as on Linux.
+            (r#""size=0""#, 0),
+            (r#""rw""#, 0),
+        ] {
+            let plan = with_tmpfs("/tmp", options).unwrap();
+            assert_eq!(plan.mounts[0].kind, MountKind::Tmpfs { size }, "{options}");
+            assert!(plan.notes.is_empty(), "{:?}", plan.notes);
+            let plan = with_tmpfs("/dev/shm", options).unwrap();
+            assert_eq!(plan.mounts[0].kind, MountKind::SharedMemory { size }, "{options}");
+        }
+        for options in [r#""size=""#, r#""size=-1""#, r#""size=much""#, r#""size=99999999999G""#] {
+            let error = with_tmpfs("/tmp", options).unwrap_err();
+            assert!(error.to_string().contains("which is no size"), "{error}");
+        }
+    }
+
+    #[test]
+    fn the_options_of_a_tmpfs_that_change_nothing_are_noted() {
+        let options = r#""size=50%", "mode=700", "uid=5", "nr_inodes=10k", "huge=always", "ro""#;
+        assert_eq!(
+            with_tmpfs("/tmp", options).unwrap().notes,
+            [
+                "mounts[0]: 'size=50%' of /tmp is ignored: the size of a memory filesystem is \
+                 in bytes",
+                "mounts[0]: 'mode=700' of /tmp is ignored: the mode of a memory filesystem's \
+                 folder is 1777",
+                "mounts[0]: 'uid=5' of /tmp is ignored: the folder of a memory filesystem is \
+                 root's",
+                "mounts[0]: 'nr_inodes=10k' of /tmp is ignored: a memory filesystem's size is \
+                 its one limit",
+                "mounts[0]: 'huge=always' of /tmp is ignored: a memory filesystem has no such \
+                 option",
+            ]
         );
-        assert_eq!(planned(&text).unwrap().mounts[0].options, ["size=1m", "nosuid"]);
+        // Every container's file has it.
+        assert!(with_tmpfs("/dev", r#""mode=755""#).unwrap().notes.is_empty());
     }
 
     #[test]
@@ -3048,6 +3256,7 @@ mod tests {
                     mode: Some(438),
                     uid: Some(0),
                     gid: Some(0),
+                    write: true,
                 },
                 DevicePlan {
                     path: "/dev/ring".into(),
@@ -3057,11 +3266,90 @@ mod tests {
                     mode: None,
                     uid: None,
                     gid: None,
+                    write: true,
                 },
             ]
         );
         assert_eq!(plan.masked_paths, ["/proc/kcore", "/sys/firmware"]);
         assert_eq!(plan.readonly_paths, ["/proc/sys"]);
+    }
+
+    #[test]
+    fn the_devices_rules_decide_what_a_container_may_do_with_each() {
+        let with = |rules: &str| {
+            planned(&with_linux(&format!(
+                r#"{{"devices": [{{"path": "/dev/disk", "type": "b", "major": 8, "minor": 1}}],
+                    "resources": {{"devices": [{rules}]}}}}"#
+            )))
+            .unwrap()
+        };
+        let none = r#"{"allow": false, "access": "rwm"}"#;
+        for (rules, write) in [
+            (String::new(), true),
+            (
+                format!(
+                    r#"{none}, {{"allow": true, "type": "b", "major": 8, "minor": 1, "access": "rwm"}}"#
+                ),
+                true,
+            ),
+            (
+                format!(
+                    r#"{none}, {{"allow": true, "type": "b", "major": 8, "minor": 1, "access": "r"}}"#
+                ),
+                false,
+            ),
+            (
+                format!(
+                    r#"{none}, {{"allow": true, "type": "b", "major": 8, "minor": -1, "access": "rm"}}"#
+                ),
+                false,
+            ),
+            (
+                r#"{"allow": true, "type": "b", "major": 8, "minor": 1, "access": "r"}"#.into(),
+                false,
+            ),
+            (r#"{"allow": false, "type": "a", "access": "w"}"#.into(), false),
+            (r#"{"allow": false, "type": "b", "major": 8, "minor": 2}"#.into(), true),
+        ] {
+            let plan = with(&rules);
+            assert_eq!(
+                plan.devices.iter().map(|device| device.write).collect::<Vec<_>>(),
+                [write],
+                "{rules}"
+            );
+            assert!(plan.notes.is_empty(), "{rules}: {:?}", plan.notes);
+        }
+        // One the container may not read is left out, and a rule gives no
+        // device that the list lacks.
+        let other = r#"{"allow": true, "type": "c", "major": 8, "minor": 1, "access": "rwm"}"#;
+        let plan = with(&format!("{none}, {other}"));
+        assert!(plan.devices.is_empty());
+        assert_eq!(
+            plan.notes,
+            [
+                "linux.resources.devices allows a device that linux.devices does not have: a \
+                 container has the devices of linux.devices and the defaults",
+                "/dev/disk is left out: linux.resources.devices does not let the container read it",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_limit_on_a_mounts_files_that_no_view_keeps_is_noted() {
+        let mounts = r#", "mounts": [
+            {"destination": "/dev", "type": "tmpfs", "options": ["nosuid", "strictatime"]},
+            {"destination": "/proc", "type": "proc", "options": ["nosuid", "noexec", "nodev"]},
+            {"destination": "/plain", "source": "/s", "options": ["rbind", "ro"]},
+            {"destination": "/data", "source": "/s", "options": ["rbind", "noexec", "ro", "rnosuid"]},
+            {"destination": "/tmp", "type": "tmpfs", "options": ["nodev", "size=1m"]}]"#;
+        assert_eq!(
+            planned(&config(mounts)).unwrap().notes,
+            ["mount options are ignored: noexec, rnosuid of /data; nodev of /tmp: programs, \
+                 set-ID files, device nodes and links work in every place of a view"]
+        );
+        for option in UNKEPT_OPTIONS {
+            assert!(!MOUNT_OPTIONS.contains(&option), "{option}");
+        }
     }
 
     #[test]
@@ -3092,6 +3380,12 @@ mod tests {
             User { uid: 33, gid: 34, umask: Some(18), additional_gids: vec![5, 6] }
         );
         assert_eq!(process.rlimits[0].kind, "RLIMIT_NOFILE");
+        // The credentials are made of these: a name no one knows fails them.
+        let sets = process.capabilities.as_ref().unwrap();
+        assert_eq!(
+            (&sets.bounding, &sets.effective),
+            (&vec!["CAP_KILL".into()], &vec!["CAP_KILL".into()])
+        );
         assert_eq!(plan.annotations["a"], "b");
         assert_eq!(plan.seccomp.unwrap()["defaultAction"], "SCMP_ACT_ERRNO");
         assert_eq!(

@@ -201,7 +201,7 @@ fn network_v6(cidr: Ipv6Cidr) -> Option<Ipv6Cidr> {
 }
 
 /// Whether `to` is a loopback address: 127.0.0.0/8 or ::1.
-fn loopback(to: IpAddress) -> bool {
+pub fn is_loopback(to: IpAddress) -> bool {
     match to {
         IpAddress::Ipv4(address) => address.is_loopback(),
         IpAddress::Ipv6(address) => address.is_loopback(),
@@ -238,7 +238,7 @@ fn holds(prefixes: &Prefixes, to: IpAddress) -> (bool, bool) {
 /// A place with no address of `to`'s version is passed over. A space on
 /// no segment has its loopback alone.
 pub fn route(to: IpAddress, own: impl Fn(IpAddress) -> bool, places: &[PlaceRoutes]) -> Route {
-    if loopback(to) || own(to) {
+    if is_loopback(to) || own(to) {
         return Route::Loopback;
     }
     let numbered = places.iter().take(usize::from(u8::MAX)).enumerate();

@@ -32,7 +32,7 @@
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::os::fd::{AsRawFd, OwnedFd};
-use std::path::PathBuf;
+use std::path::Path;
 use std::sync::{Arc, Weak};
 
 use radix_abi::capability::{self, Rights};
@@ -40,6 +40,8 @@ use radix_abi::errors::{File, Kernel};
 use radix_abi::network_space::{
     self, SpaceAddress, SpaceLink as Record, SpaceLinkFlags, SpacePlace as PlaceRecord,
 };
+use radix_abi::process::{self, NamespaceKind};
+use radix_abi::startup;
 
 use super::machine::{self, Address, Link, Machine, Route, Stats};
 use crate::sys::{SYS, errno_of, slot_of};
@@ -134,6 +136,28 @@ impl KernelSpace {
         let mut place = [0u8; network_space::SpaceInfo::SIZE];
         let info = network_space::info(&SYS, slot, &mut place).map_err(errno_of_space)?;
         Ok(KernelSpace { fd, control: held.rights.contains(Rights::CONTROL), id: info.id })
+    }
+
+    /// The network space of process `pid`, by its machine number, with the
+    /// right to change it; none for a process in the machine's network,
+    /// which has no space.
+    ///
+    /// # Errors
+    ///
+    /// ESRCH when there is no such process, and EMFILE when no descriptor
+    /// of linuxd's is free to hold the space in.
+    pub fn of_process(pid: u64) -> Result<Option<KernelSpace>, i32> {
+        let opened = sysapi::kernel::new_descriptor(|to| {
+            process::namespace_of(&SYS, startup::SLOT_PROCESS, pid, NamespaceKind::Network, to)
+        });
+        match opened {
+            Ok(fd) => KernelSpace::new(fd).map(Some),
+            Err(status) => match Kernel::from_status(status) {
+                Some(Kernel::InvalidArgument) => Ok(None),
+                Some(Kernel::NoRoom) => Err(libc::EMFILE),
+                _ => Err(errno_of(status)),
+            },
+        }
     }
 
     fn slot(&self) -> u32 {
@@ -333,13 +357,13 @@ fn parse_address(record: &[u8]) -> Option<(IpAddr, u8)> {
 pub struct SpaceMachine<'a> {
     space: &'a dyn Space,
     /// `/processes/<n>/net` of a process in the space.
-    routes: PathBuf,
+    routes: &'a Path,
 }
 
 impl<'a> SpaceMachine<'a> {
     /// The network of `space`, whose routes are in the files of `net`.
-    pub fn new(space: &'a dyn Space, net: impl Into<PathBuf>) -> SpaceMachine<'a> {
-        SpaceMachine { space, routes: net.into() }
+    pub fn new(space: &'a dyn Space, net: &'a (impl AsRef<Path> + ?Sized)) -> SpaceMachine<'a> {
+        SpaceMachine { space, routes: net.as_ref() }
     }
 
     /// The space's links as the kernel lists them now, each with the

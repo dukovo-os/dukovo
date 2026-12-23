@@ -6,6 +6,7 @@
 // and Firmware (an administrator). Each has an empty place in the page's order
 // and its own module, read with its first answer.
 
+import { fill } from '../../dom.js';
 import { isUnlocked } from '../../unlock.js';
 
 const PROCESSORS = '/api/1/hardware/processors';
@@ -52,9 +53,12 @@ export function makeExtras(ctx, hosts, drawn) {
     const { found, module } = got;
     if (found.status === 'fulfilled') data.processors = found.value;
     else data.processors ??= undefined;
+    const first = !cards.processors;
     const panels = card('processors', module.makeProcessors);
     hosts.processors.hidden = false;
-    if (found.status === 'rejected') view.problem(found.reason, { slot: panels.errors });
+    // Said once: a problem said again each minute would take the focus each time.
+    if (found.status === 'fulfilled') fill(panels.errors);
+    else if (first) view.problem(found.reason, { slot: panels.errors });
     panels.draw();
   }
 

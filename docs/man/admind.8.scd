@@ -1192,7 +1192,7 @@ changes are all *POST*. Those of one container, *start*, *stop*,
 An image's *{id}* is 12 to 64 lowercase hex digits, without *sha256:*.
 *stop*, *restart*, *remove*, *health*, *checkpoint*, *restore*,
 *restore-file*, the three of a project, *run*, *pull*, *image-check*,
-*image-prune* and *volume-prune* are tasks. *image-flaws* reads the
+*image-remove*, *image-prune* and *volume-prune* are tasks. *image-flaws* reads the
 advisories the machine keeps, whatever their age, and never fetches them;
 *image-check* fetches them. *volume-prune* removes every volume that no
 container uses, those with a name too. *run* takes *spec*, the JSON
@@ -1249,6 +1249,7 @@ text with a comma between each, as _0:4,0:5_; a _volume_ is its number.
 
 *storage.raid-delete* (_volumes/{volume}/delete_)
 	_confirm_: the volume's name, else its *sd* name, else its number.
+	_size_, if given, is the bytes it is to hold.
 
 *storage.raid-set* (_volumes/{volume}_)
 	One at least of _name_, _write_, _read_ and _disk\_cache_ (*on*,
@@ -1279,6 +1280,12 @@ text with a comma between each, as _0:4,0:5_; a _volume_ is its number.
 
 *storage.raid-test* (_test_)
 	_bay_, and _kind_: *short*, *extended* or *stop*.
+
+The four that change the disk in a _bay_ (*storage.raid-spare*,
+*storage.raid-unspare*, *storage.raid-disk* and *storage.raid-remove*) take
+its _serial_ number too. With it, or with the _size_ of a volume to delete,
+the change is made only of the disk or volume the caller saw, and not of
+another that has taken its place. The console always gives them.
 
 All but the first two are changes that run as an administrator. _confirm_
 is given to the command on its input, so no MCP client is offered

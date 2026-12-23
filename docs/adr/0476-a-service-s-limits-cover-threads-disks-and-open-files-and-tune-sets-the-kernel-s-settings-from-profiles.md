@@ -56,7 +56,16 @@ back can leave settings behind.
    written each second (`NO_LIMIT` for none). While any domain has a
    weight other than the default, each disk lets up to 8 requests go at
    once and serves those that wait by `ionice` rank, then by start-time
-   fair queuing over their domains' weights, flattened along the tree.
+   fair queuing over their domains' weights, level by level down the
+   tree, as the CPUs are shared and as Linux's `io.weight` counts: a
+   domain's weight is its share among the domains beside it, whose
+   parent's own requests count as one more of the default weight, and
+   what is below a domain has that domain's share between it. A person
+   holds every right on the domains they make (ADR 0630), so a weight
+   multiplied down the tree would let anyone take a disk from the
+   services. A disk keeps 64 shares, of which the domains deeper than
+   services' and people's own take 32 at most; a domain past them waits
+   as its parent.
    A weight orders only the requests that wait, so the depth is kept
    below what the services that share a disk keep on it: at 32, two
    services of 16 threads each had all their requests on the disk and

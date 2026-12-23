@@ -39,7 +39,9 @@
 //! The ICMP and ICMPv6 errors an interface receives about what its
 //! sockets sent, a router's "time exceeded" and a machine's "port
 //! unreachable" among them, go to the kernel's [`Reporter`] as
-//! [`reports`] reads them (ADR 0345), for it to give the sockets.
+//! [`reports`] reads them (ADR 0345), for it to give the sockets. A
+//! router's word that a TCP segment was too long goes to its connection,
+//! which sends shorter ones (`path`).
 //!
 //! While a packet capture looks at an interface, tcpdump(8)'s, its
 //! [`Tap`] sees each frame it receives, before anything above it takes
@@ -68,6 +70,11 @@
 
 #![cfg_attr(not(test), no_std)]
 #![forbid(unsafe_code)]
+#![cfg_attr(not(kani), feature(allocator_ext))]
+#![cfg_attr(kani, feature(allocator_api))]
+#![feature(vec_push_within_capacity)]
+
+extern crate alloc;
 
 mod across;
 pub mod blocks;
@@ -80,7 +87,10 @@ mod large;
 pub mod layer2;
 pub mod lldp;
 mod loopback;
+mod mem;
 pub mod mtu;
+mod path;
+pub mod peers;
 mod phy;
 pub mod ports;
 #[cfg(kani)]
@@ -107,6 +117,8 @@ mod tests_large;
 mod tests_multicast;
 #[cfg(test)]
 mod tests_neighbours;
+#[cfg(test)]
+mod tests_path;
 #[cfg(test)]
 mod tests_ports;
 #[cfg(test)]
@@ -338,18 +350,20 @@ const ADDRESSES: usize = 16;
 /// table of 32.
 pub const STATIC_ROUTES: usize = 16;
 
-/// What a poll needs to hear errors: who hears them, the addresses they
-/// must come to, and whether their checksums are checked.
+/// What a poll needs to hear errors: who hears them, and what keeps those
+/// about TCP segments that were too long; the addresses they must come
+/// to, and whether their checksums are checked.
 #[derive(Clone, Copy)]
 struct Hearing<'a> {
-    reporter: Reporter,
+    reporter: Option<Reporter>,
+    too_long: &'a path::Reported,
     own: &'a [IpAddress],
     verify: bool,
 }
 
 impl Hearing<'_> {
     /// Hands the error `frame` holds, if it holds one to an address of
-    /// the interface's, to the reporter.
+    /// the interface's, to the reporter, or keeps it for a connection.
     #[inline]
     fn hear(&self, frame: &[u8], medium: Medium, counted: &Counted) {
         if reports::may_be(frame, medium) {
@@ -359,9 +373,16 @@ impl Hearing<'_> {
 
     #[inline(never)]
     fn hear_error(&self, frame: &[u8], medium: Medium, counted: &Counted) {
-        let Some(report) = reports::heard(frame, medium, self.verify) else { return };
-        if self.own.contains(&report.to) {
-            (self.reporter.hear)(self.reporter.number, &report);
+        let Some(heard) = reports::heard(frame, medium, self.verify) else { return };
+        if !self.own.contains(&heard.to()) {
+            return;
+        }
+        if let Some(too_long) = heard.too_long() {
+            self.too_long.keep(too_long);
+        } else if let Some(reporter) = self.reporter
+            && let Some(report) = heard.report()
+        {
+            (reporter.hear)(reporter.number, &report);
             counted.reported.set(true);
         }
     }
@@ -435,6 +456,8 @@ pub struct Stack<L: Link> {
     joined: [Option<(IpAddress, u32)>; GROUPS],
     /// Who hears the errors it receives.
     reporter: Option<Reporter>,
+    /// Those that say a TCP segment was too long for its way.
+    too_long: path::Reported,
     /// Who sees its frames.
     tap: Option<Tap>,
     /// Its addresses, the first `owned`, which errors must come to: a
@@ -614,6 +637,7 @@ impl<L: Link> Stack<L> {
             flows: RefCell::default(),
             joined: [None; GROUPS],
             reporter: None,
+            too_long: path::Reported::default(),
             tap: None,
             own: [IpAddress::Ipv4(Ipv4Address::UNSPECIFIED); ADDRESSES],
             owned: 0,
@@ -872,6 +896,26 @@ impl<L: Link> Stack<L> {
         }
     }
 
+    /// Has the interface begin anew at `now_ns`, as it was made: with no
+    /// address, route or neighbor, nothing counted and nothing on its way.
+    /// For one made again after it was taken away. Its sockets and the
+    /// groups they joined stay, as those that hold them have their places
+    /// in it, and so do its hooks, and the MTU its buffers are for.
+    pub fn renew(&mut self, now_ns: u64) {
+        self.configure(&[], None);
+        self.set_static_routes(&[]);
+        self.configure_ipv6(None, &[], None);
+        self.forget_neighbors();
+        self.packets.intake = Intake::default();
+        self.packets.waiting = None;
+        self.counted = Counted::default();
+        self.flows = RefCell::default();
+        self.hush = Hush::default();
+        (self.carrier, self.carrier_at) = (true, now_ns);
+        self.full_since = None;
+        self.moved = false;
+    }
+
     /// Sends `frame`, which is whole, on the link as it is, past the stack
     /// and what is above it: what the machine says of a link itself. It is
     /// counted, and captures see it. False if the link has no room for it.
@@ -1036,8 +1080,9 @@ impl<L: Link> Stack<L> {
             let mut phy = Phy::new(&mut self.link, &mut self.packets, self.mtu, &self.counted);
             phy.way.now = now_ns;
             phy.way.through = self.hooks.map(|hooks| (hooks, &self.flows));
-            phy.way.hearing = self.reporter.map(|reporter| Hearing {
-                reporter,
+            phy.way.hearing = Some(Hearing {
+                reporter: self.reporter,
+                too_long: &self.too_long,
                 own: &self.own[..self.owned],
                 verify,
             });
@@ -1049,7 +1094,7 @@ impl<L: Link> Stack<L> {
             let result = self.iface.poll(instant(now_ns), &mut phy, &mut self.sockets);
             self.link.flush();
             changed |= result == PollResult::SocketStateChanged || self.counted.reported.take();
-            if !self.link.pending() {
+            if !self.shorten_segments() && !self.link.pending() {
                 break;
             }
         }

@@ -71,15 +71,15 @@ export async function show(view) {
     openRun(view, { owner, image: image.names[0] ?? hexOf(image.id) });
   }
 
-  async function remove(owner, image) {
+  function remove(owner, image) {
     const name = nameOf(image);
     const force = image.containers > 0 && h('input', { id: 'ct-image-force', type: 'checkbox' });
     const args = () => ({ id: hexOf(image.id), ...(force && force.checked ? { force: true } : {}) });
-    const done = await openFormDialog(view, {
+    openFormDialog(view, {
       title: `Remove ${imageWords(name)}?`,
       icon: 'warn',
       lead: [`${name} is removed from the store. It can be pulled again.`,
-        image.containers > 0 && image.containers === 1 ? '1 container uses it, so it is not removed unless that container is too.' : `${counted(image.containers, 'container')} use it, so it is not removed unless they are too.`].filter(Boolean),
+        image.containers > 0 && (image.containers === 1 ? '1 container uses it, so it is not removed unless that container is too.' : `${counted(image.containers, 'container')} use it, so it is not removed unless they are too.`)].filter(Boolean),
       fields: force ? [h('label', { class: 'check', for: force.id }, force, 'Also remove the containers that use it')] : [],
       label: 'Remove the image',
       danger: true,
@@ -91,7 +91,6 @@ export async function show(view) {
         return result.ok;
       },
     });
-    if (done) again();
   }
 
   function prune(owner) {
@@ -117,12 +116,15 @@ export async function show(view) {
   const report = (owner, image) => view.api.get(`${owner.base}/image/${hexOf(image.id)}/flaws`);
   const keyOf = (owner, image) => `${owner.key}:${hexOf(image.id)}`;
 
-  /** Fetches the advisories, checks the image and keeps what was found. */
+  /**
+   * Fetches the advisories, checks the image and keeps what was found. What
+   * a check found is kept and said also when the dialog was closed over it,
+   * since its task runs on.
+   */
   async function check(owner, image) {
     const name = nameOf(image);
     const args = { id: hexOf(image.id) };
-    let found = null;
-    const done = await openFormDialog(view, {
+    await openFormDialog(view, {
       title: `Check ${imageWords(name)} for known flaws`,
       icon: 'security',
       lead: ['Looks up the packages of this image in a list of advisories. The first time, fetching the list may take up to 1 GB.'],
@@ -138,21 +140,22 @@ export async function show(view) {
         }]);
         fill(slot, steps.element);
         if (!(await steps.finished).done) return false;
+        let found;
         try {
           found = await report(owner, image);
         } catch (error) {
-          view.problem(error, { slot });
+          view.problem(error, { slot: slot.isConnected ? slot : view.slot });
           return false;
         }
+        if (view.signal.aborted) return false;
+        const counts = countsOf(found);
+        const list = { made: found.osv?.made, not_fetched: found.osv?.not_fetched ?? null };
+        keep(KEPT, { ...recall(KEPT, {}), [keyOf(owner, image)]: { counts, list, at: Math.floor(Date.now() / 1000) } });
+        view.notice(`${name}: ${countWords(counts)}.`, { kind: 'ok' });
+        again();
         return true;
       }),
     });
-    if (!done || !found) return;
-    const counts = countsOf(found);
-    const list = { made: found.osv?.made, not_fetched: found.osv?.not_fetched ?? null };
-    keep(KEPT, { ...recall(KEPT, {}), [keyOf(owner, image)]: { counts, list, at: Math.floor(Date.now() / 1000) } });
-    view.notice(`${name}: ${countWords(counts)}.`, { kind: 'ok' });
-    again();
   }
 
   async function list(owner, image) {

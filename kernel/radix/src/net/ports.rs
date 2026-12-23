@@ -11,6 +11,7 @@ use core::ops::Deref;
 use alloc::sync::Arc;
 use radix_abi::network::EPHEMERAL_FIRST;
 use radix_mm::{Flags, HEAP, Kmalloc};
+use radix_net::ports::SharedPorts;
 pub use radix_net::ports::{Protocol, Reuse, Tables, Versions};
 
 /// The machine's tables, in which the sockets of programs that are in no
@@ -57,10 +58,15 @@ pub type Held = radix_net::ports::Held<TablesRef>;
 /// which no frame holds (ADR 0058). `None` if there is no memory.
 #[allow(unsafe_code)]
 pub fn new_tables() -> Option<Arc<Tables, Kmalloc>> {
-    let zeroed = Arc::<Tables, Kmalloc>::try_new_zeroed_in(HEAP.with(Flags::MAY_SLEEP)).ok()?;
-    // SAFETY: the tables are atomic numbers and no more, for which every
-    // bit set to zero is a value: no port held, no cursor placed, and a
-    // range that the next call sets.
+    let mut zeroed = Arc::<Tables, Kmalloc>::try_new_zeroed_in(HEAP.with(Flags::MAY_SLEEP)).ok()?;
+    let place = Arc::get_mut(&mut zeroed)?.as_mut_ptr();
+    // SAFETY: `place` is the zeroed memory of the tables, which nothing
+    // else reaches yet; the field is written in place and none is read.
+    unsafe { (&raw mut (*place).shared).write(SharedPorts::new()) };
+    // SAFETY: the holders of shared ports are written above, and the rest
+    // are atomic numbers and no more, for which every bit set to zero is a
+    // value: no port held, no cursor placed, and a range that the next
+    // call sets.
     let tables = unsafe { zeroed.assume_init() };
     let set = tables.set_range(EPHEMERAL_FIRST as u16, u16::MAX);
     debug_assert!(set);

@@ -84,9 +84,10 @@ plus an offset, slewed by `adjtime` at most 500 ppm (radix-hal's
   map (ADR 0110's `may_share`): no space writes them, so a futex word in
   them is named by the space alone, and a program's own futexes go on
   being named without a look at its regions.
-- `getcpu`'s node is always 0, as Radix has one memory node per machine
-  for now; a program the kernel starts itself, without `exec`, has no
-  vDSO and makes the system calls.
+- `getcpu` asked for the memory node makes the system call, as the index the
+  processor holds says nothing of the node; few callers ask. A program the
+  kernel starts itself, without `exec`, has no vDSO and makes the system
+  calls.
 - Where programs may not read the counter (a clock the HAL has not
   calibrated, another architecture), nothing is mapped and no
   `AT_SYSINFO_EHDR` is given, so the C libraries make the system calls,

@@ -175,6 +175,7 @@ fn what_may_take_long_is_a_task_and_a_change_says_itself_whether_it_changed_anyt
             "run",
             "pull",
             "image-check",
+            "image-remove",
             "image-prune",
             "volume-prune",
         ]

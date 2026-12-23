@@ -324,6 +324,19 @@ impl Location {
     pub fn writable(&self) -> Result<()> {
         if self.read_only() || self.node.read_only() { Err(Error::ReadOnly) } else { Ok(()) }
     }
+
+    /// What every change of a file's contents or size makes first, once it
+    /// may be made: for one through a capability with a user map, if
+    /// `mapped`, the file loses what would run it with more than its writer
+    /// has ([`owners::remove_privileges`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`owners::remove_privileges`].
+    #[inline]
+    pub fn contents_change(&self, mapped: bool) -> Result<()> {
+        if mapped { owners::remove_privileges(&*self.node) } else { Ok(()) }
+    }
 }
 
 /// What a node of `kind` that `who` makes in directory `dir` with
@@ -1091,6 +1104,13 @@ impl Vfs {
         // Its filesystem's say before it is cut, which a refusal leaves
         // as it was.
         let opened = if at.mount.quiet_opens() { None } else { at.node.open(asked)? };
+        if let (Some(node), Some(inside)) = (&opened, &who.inside)
+            && node.made_by_open()
+            && !inside.is_maker()
+        {
+            let record = inside.made(&*at.node, kind, node.access().mode);
+            owners::write_made(&**node, &record)?;
+        }
         // The writer before the cut, which it refuses while programs
         // share the file's pages.
         let writer = if kind == Kind::File && asked & want::WRITE != 0 {
@@ -1099,6 +1119,7 @@ impl Vfs {
             None
         };
         if flags.truncate && kind == Kind::File {
+            at.contents_change(who.inside.is_some())?;
             at.node.set_size(0)?;
         }
         let node = opened.unwrap_or(at.node);

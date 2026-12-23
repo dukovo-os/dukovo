@@ -56,6 +56,11 @@ const DEBIAN_OS_RELEASE: &str =
     "PRETTY_NAME=\"Debian GNU/Linux 13 (trixie)\"\nID=debian\nVERSION_ID=\"13\"\n";
 const DEBIAN_STATUS: &str = "Package: libc6\nStatus: install ok installed\nSource: glibc (2.41-12)\nVersion: 2.41-12+b1\n\nPackage: libc-bin\nStatus: install ok installed\nSource: glibc (2.41-12)\nVersion: 2.41-12+b1\n\nPackage: bash\nStatus: install ok installed\nVersion: 5.2.37-2\n\nPackage: old\nStatus: deinstall ok config-files\nVersion: 1.0-1\n\n";
 
+/// The image whose root folder is `folder`, as the caller's own store has it.
+fn read_image(folder: &Path) -> Result<Image, String> {
+    super::read_image(&open_root(&Store::Own, folder)?)
+}
+
 fn alpine_image() -> Scratch {
     let image = Scratch::new("alpine");
     image.put("etc/os-release", ALPINE_OS_RELEASE);
@@ -509,13 +514,37 @@ fn the_command_exits_3_with_flaws_and_0_without_reading_the_file_it_is_given() {
 }
 
 #[test]
-fn a_services_image_is_looked_up_in_its_store() {
-    let store = Store::Service { name: "web".into(), account: None };
-    let words = inspect_words(&store, "nginx");
-    assert_eq!(words[..store.words().len()], store.words());
-    assert_eq!(
-        words[store.words().len()..],
-        ["image", "inspect", "--format", "json", "--", "nginx"]
-    );
-    assert_eq!(inspect_words(&Store::Own, "nginx")[0], "image");
+fn an_accounts_layer_is_read_in_its_folder_alone_and_through_no_link() {
+    // A name no account has is never the caller's.
+    let store = Store::Service { name: "web".into(), account: Some("no-such-account".into()) };
+    let why = open_root(&store, alpine_image().path()).err().unwrap();
+    assert!(why.ends_with("/services/web"), "{why}");
+
+    let state = Scratch::new("state");
+    let top = state.path().to_str().unwrap();
+    state.put("storage/layer/etc/os-release", ALPINE_OS_RELEASE);
+    state.put("storage/layer/lib/apk/db/installed", ALPINE_DATABASE);
+    let root = open_beneath(top, &format!("{top}/storage/layer")).unwrap();
+    assert_eq!(super::read_image(&root).unwrap().packages.len(), 4);
+    let elsewhere = alpine_image();
+    symlink(elsewhere.path(), state.path().join("storage/link")).unwrap();
+    symlink(state.path().join("storage"), state.path().join("moved")).unwrap();
+    for path in ["storage/link", "moved/layer"] {
+        let why = open_beneath(top, &format!("{top}/{path}")).err().unwrap();
+        assert!(why.starts_with("a link"), "{path}: {why}");
+    }
+    for path in [top.to_string(), format!("{top}-other/x"), format!("{top}/../web/x")] {
+        assert!(open_beneath(top, &path).is_err(), "{path}");
+    }
+}
+
+#[test]
+fn a_package_name_from_the_image_cannot_move_the_cursor() {
+    let image = alpine_image();
+    image.put("lib/apk/db/installed", "P:curl\x1b[2J\nV:8.14.1-r1\no:curl\n\n");
+    let image = read_image(image.path()).unwrap();
+    let report = check(&image, alpine_export().as_slice()).unwrap();
+    let shown = text(&copy(1_793_000_000), &report);
+    assert!(shown.contains("curl (curl?[2J)"), "{shown}");
+    assert!(!shown.contains('\x1b'), "{shown}");
 }

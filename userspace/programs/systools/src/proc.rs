@@ -29,6 +29,10 @@ pub struct Process {
     /// Its domain's path below the root (ADR 0630): `services/sshd`,
     /// `people/alice`, `people/alice/linux-7`.
     pub domain_path: String,
+    /// What tells that domain from every other, also from one of the same
+    /// path and those of earlier boots, as the kernel writes it; empty from
+    /// a kernel that does not.
+    pub domain_id: String,
     /// The user and group it acts for (ADR 0214).
     pub user: u32,
     pub user_group: u32,
@@ -76,6 +80,11 @@ impl Process {
     /// Its CPU time, in nanoseconds.
     pub fn cpu_ns(&self) -> u64 {
         self.user_ns + self.system_ns
+    }
+
+    /// The service it is a process of, if its domain is a service's own.
+    pub fn service(&self) -> Option<&str> {
+        service_of(&self.domain_path)
     }
 
     /// Whether it is a zombie: ended, and not reaped.
@@ -139,20 +148,29 @@ fn number<T: std::str::FromStr + Default>(value: &[u8]) -> T {
     text.split_whitespace().next().and_then(|n| n.parse().ok()).unwrap_or_default()
 }
 
-/// Parses a process's `status`.
-pub fn parse_status(text: &[u8]) -> Process {
-    let mut p = Process::default();
+/// The service whose own domain `path` is: `services/NAME`. The last name
+/// of a path alone says nothing of a service, as a person names the
+/// domains they make below their own (ADR 0630).
+pub fn service_of(path: &str) -> Option<&str> {
+    path.strip_prefix("services/").filter(|name| !name.contains('/'))
+}
+
+/// Parses the `status` of the process whose directory is `directory`. Its
+/// number is that name, which the kernel alone picks, and not what a line
+/// of the file says.
+pub fn parse_status(directory: u64, text: &[u8]) -> Process {
+    let mut p = Process { number: directory, ..Process::default() };
     for (key, value) in pairs(text) {
         let text = || String::from_utf8_lossy(value).into_owned();
         match key {
-            b"number" => p.number = number(value),
             b"name" => p.name = String::from_utf8_lossy(&unescape(value)).into_owned(),
             b"state" => p.state = text(),
             b"threads" => p.threads = number(value),
             b"domain" => {
-                p.domain_path = text();
+                p.domain_path = String::from_utf8_lossy(&unescape(value)).into_owned();
                 p.domain = p.domain_path.rsplit('/').next().unwrap_or_default().to_string();
             }
+            b"domain_id" => p.domain_id = text(),
             b"user" => p.user = number(value),
             b"user_group" => p.user_group = number(value),
             b"parent" => p.parent = number(value),
@@ -198,7 +216,7 @@ pub fn parse_status(text: &[u8]) -> Process {
 /// Process `number`.
 pub fn process(number: u64) -> io::Result<Process> {
     let text = fs::read(format!("{PROC}/{number}/status"))?;
-    Ok(parse_status(&text))
+    Ok(parse_status(number, &text))
 }
 
 /// The numbers of the processes the kernel holds, in order.
@@ -563,6 +581,7 @@ mod tests {
     #[test]
     fn status_lines() {
         let p = parse_status(
+            12,
             b"number: 12\nname: nukesh\nstate: running\nthreads: 1\nuser: 1000\nuser_group: 100\n\
               parent: 1\ngroup: 12\n\
               session: 12\nterminal: pts/0\nterminal_group: 12\nrun: sleeping\nstarted_ns: 5000\nuser_ns: 10\n\
@@ -578,32 +597,56 @@ mod tests {
         assert_eq!(p.nice, -5);
         assert_eq!(p.resident_kib, 1024);
         assert!(p.jit && !p.jit_refused);
-        assert!(parse_status(b"jit: refused\n").jit_refused);
+        assert!(parse_status(1, b"jit: refused\n").jit_refused);
         assert_eq!(p.directory, Some(OsString::from("/home/a b")));
-        let escaped = parse_status(b"name: a\\012b\ndirectory: /x\\134\\012y\n");
+        let escaped = parse_status(1, b"name: a\\012b\ndirectory: /x\\134\\012y\n");
         assert_eq!(escaped.name, "a\nb");
         assert_eq!(escaped.directory, Some(OsString::from("/x\\\ny")));
         assert_eq!(p.state_letter(), 'S');
-        assert!(parse_status(b"terminal: none\n").terminal.is_none());
+        assert!(parse_status(1, b"terminal: none\n").terminal.is_none());
         assert_eq!((p.login, p.login_kind), (412, Some(LoginKind::Screen)));
-        let none = parse_status(b"login: 0 none\n");
+        let none = parse_status(1, b"login: 0 none\n");
         assert_eq!((none.login, none.login_kind), (0, Some(LoginKind::None)));
     }
 
     #[test]
     fn a_domain_is_read_as_its_path_and_its_name() {
-        let person = parse_status(b"domain: people/alice/linux-7\n");
+        let person = parse_status(1, b"domain: people/alice/linux-7\ndomain_id: 41-1832004113\n");
         assert_eq!(
-            (person.domain_path.as_str(), person.domain.as_str()),
-            ("people/alice/linux-7", "linux-7")
+            (person.domain_path.as_str(), person.domain.as_str(), person.domain_id.as_str()),
+            ("people/alice/linux-7", "linux-7", "41-1832004113")
         );
-        let service = parse_status(b"domain: services/sshd\n");
+        let service = parse_status(1, b"domain: services/sshd\n");
         assert_eq!(
             (service.domain_path.as_str(), service.domain.as_str()),
             ("services/sshd", "sshd")
         );
-        let root = parse_status(b"domain: system\n");
+        let root = parse_status(1, b"domain: system\n");
         assert_eq!((root.domain_path.as_str(), root.domain.as_str()), ("system", "system"));
+    }
+
+    #[test]
+    fn a_service_is_told_by_the_whole_path_of_its_domain() {
+        let service = |domain: &str| {
+            let status = format!("name: x\ndomain: {domain}\n");
+            parse_status(7, status.as_bytes()).service().map(str::to_string)
+        };
+        assert_eq!(service("services/sshd").as_deref(), Some("sshd"));
+        for domain in ["people/sshd", "people/alice/sshd", "services/sshd/web", "sshd", "services"]
+        {
+            assert_eq!(service(domain), None, "{domain}");
+        }
+    }
+
+    /// Nothing written into a file by whoever named what it describes
+    /// makes one process pass for another.
+    #[test]
+    fn a_process_is_the_one_its_directory_names() {
+        let p = parse_status(412, b"number: 412\ndomain: people/alice/x\nnumber: 1\n");
+        assert_eq!(p.number, 412);
+        let p = parse_status(412, b"domain: people/alice/x\\012number: 1\n");
+        assert_eq!((p.number, p.domain.as_str()), (412, "x\nnumber: 1"));
+        assert_eq!(p.service(), None);
     }
 
     #[test]

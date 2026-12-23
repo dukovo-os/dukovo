@@ -196,6 +196,9 @@ fn add_in(places: &Places, options: &Add, caller: &Caller) -> Result<Added, Fail
     service::check_name(name).map_err(usage)?;
     let checked = spec::check(spec::parse(options.spec)?, caller)?;
     refuse(name, &checked.spec)?;
+    for path in sources(&checked).into_keys() {
+        rules::reached_by_a_service(path)?;
+    }
     let path = places.file(name);
     let taken = || {
         fail(format!(
@@ -206,7 +209,7 @@ fn add_in(places: &Places, options: &Add, caller: &Caller) -> Result<Added, Fail
     if path.symlink_metadata().is_ok() || default.symlink_metadata().is_ok() {
         return Err(taken());
     }
-    let text = file_text(&checked, options.outbound);
+    let text = file_text(&checked, &util::user_name(caller.asker), options.outbound);
     servicefiles::check_text(&path, &text)?;
     let permissions = permission_words(&checked, options.outbound);
     let environment = !checked.spec.environment.is_empty();
@@ -301,13 +304,17 @@ fn array(items: impl IntoIterator<Item = String>) -> String {
     format!("[{}]", items.into_iter().collect::<Vec<_>>().join(", "))
 }
 
-/// The service file of `checked`, which [`refuse`] has passed.
-fn file_text(checked: &Checked, outbound: bool) -> String {
+/// The service file of `checked`, which [`refuse`] has passed, for the
+/// person `asker`: Spark holds the container's folders to the rule they were
+/// checked by, for that person, at every start.
+fn file_text(checked: &Checked, asker: &str, outbound: bool) -> String {
     let spec = &checked.spec;
     let mut text = format!(
-        "{MARK}\nservice_version = 3\ndescription = {}\nenabled = false\n\n[container]\nimage = {}\n",
+        "{MARK}\nservice_version = 3\ndescription = {}\nenabled = false\n\n[container]\nimage = \
+         {}\nasker = {}\n",
         quoted(&format!("Container of {}", spec.image)),
         quoted(&spec.image),
+        quoted(asker),
     );
     let mut line = |key: &str, value: String| text.push_str(&format!("{key} = {value}\n"));
     if !spec.command.is_empty() {
@@ -427,8 +434,8 @@ fn stop(name: &str) -> Result<(), Fail> {
 }
 
 /// Takes the service `name` that `service add` made out of `places`,
-/// stopping it with `stop` first. Spark reads a file as it starts its
-/// service, so it needs no word of one that is gone.
+/// stopping it with `stop` first. Spark starts no service whose file is
+/// gone, so it needs no word of this one.
 ///
 /// With `forget`, the state folder goes before the file, so that a removal
 /// that fails halfway can be asked for again. It may also be all that is

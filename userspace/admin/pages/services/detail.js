@@ -12,9 +12,10 @@
 
 import { ApiError } from '../../api.js';
 import { fill, h, icon } from '../../dom.js';
+import { stable } from '../../lib/redraw.js';
 import { atMostEvery } from '../overview/refresh.js';
 import {
-  copyBox, frameOf, makeCard, quiet, rowsList, stable,
+  copyBox, frameOf, makeCard, quiet, rowsList,
 } from './cards.js';
 import { makeContainerCard } from './container-card.js';
 import { makeControls } from './controls.js';

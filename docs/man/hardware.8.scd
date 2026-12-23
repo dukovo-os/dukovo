@@ -185,7 +185,7 @@ said so. It needs no rights. See *POWER*.
 *hardware screens* lists every graphics card the system draws through and
 every screen of it, as the Hardware page shows them: the monitor that is
 plugged into each, by its name, maker and size, the mode it shows, the
-modes it offers, and what its colours can do. Its first line says which
+modes it offers, and what its colors can do. Its first line says which
 program has the screens. It reads the kernel's own account and asks no
 driver and no service, so it works with no console and no desktop
 running. No serial number of a monitor is read. It needs no rights. See
@@ -248,7 +248,7 @@ start after it is the usual one. See *THE MEMORY TEST AT THE START*.
 With no _area_, every one is checked but the screens, which need a
 person to look at them. Name one or more to check only those: *memory*,
 *disks*, *cpu*, *sensors*, *battery*, *network*, *errors*, *raid*,
-*screens*.
+*screens*, *bmc*, *power*, *population*.
 
 *memory*
 	The memory controller's counts of the errors it found since the
@@ -327,11 +327,11 @@ person to look at them. Name one or more to check only those: *memory*,
 	has an error that was not corrected, which is recoverable or fatal,
 	or when the firmware recorded any error from before this start (the
 	_bert_ source). It warns (*HW-162*) when one memory device had 24 or
-	more corrected errors in the last 24 hours. The hours are counted
-	from the times of the record's lines. When the record has dropped
-	its oldest lines, which it does after 256, the count of the device
-	since the start stands in for them, scaled down to a day when the
-	start was longer ago, and the line says so. Otherwise the check
+	more corrected errors in the last 24 hours. They are the most that
+	the history *metricsd*(8) keeps, the record's lines and, less than a
+	day after the start, the counts since it know of: the record drops
+	its oldest lines after 256, and without the history a device may
+	then have had more than the check says. Otherwise the check
 	passes, and says how many corrected errors were heard of. The area
 	also fails (*HW-163*), with a line of its own, for each PCIe device
 	that the kernel stopped after a fatal error (_failed_ in
@@ -793,7 +793,8 @@ every count is 0.
 ```
 
 _format_ is the version of the document, 1. A member of _errors_ is a line
-of the kernel's record, the last 256, oldest first:
+of the kernel's record, the last 256 and up to 32 serious ones from before
+them, oldest first:
 
 _seq_
 	Its number, from 1 at each start.
@@ -949,7 +950,7 @@ monitor does not say is _null_.
 	millimetres.
 
 *depth*, *hdr*, *variable_refresh*
-	The bits a colour the monitor takes at most, and whether it says it
+	The bits a color the monitor takes at most, and whether it says it
 	shows high dynamic range and a refresh rate that follows the
 	picture.
 
@@ -961,7 +962,7 @@ monitor does not say is _null_.
 
 The text says who has the screens, then each card with what it is, and
 under it each screen: the monitor, the mode it shows, the modes it
-offers, and its colours. A machine with no graphics card says so.
+offers, and its colors. A machine with no graphics card says so.
 
 # INPUT DEVICES
 
@@ -1324,7 +1325,10 @@ Sent profile 4f3a9c0e. It counts on dukovo.org/hardware from 2026-12-02; "hardwa
 ```
 
 When the server cannot be reached, the profile waits, *reportd*(8) tries
-again for 30 days, and the command says why it waits. One that the server
+again for 30 days, and the command says why it waits. It is not sent the
+moment the server can be reached: each profile that waits is held for a
+random time of its own, so it goes within a few hours of that, apart from
+problem reports and from other profiles. One that the server
 may have all the same stays in the list after that, to be deleted. A server that takes
 no profiles is RPT-106.
 

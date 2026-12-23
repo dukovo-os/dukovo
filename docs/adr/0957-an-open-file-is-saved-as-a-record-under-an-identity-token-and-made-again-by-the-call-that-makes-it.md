@@ -19,11 +19,15 @@ these kinds, with the exceptions criu.org lists.
 
 ## Decision
 
-- **Identity tokens.** Each open file description, pipe, socket pair, shared
-  pages object and frame has a token: SipHash-2-4, keyed with a random key
-  of this boot, of a 64-bit serial number given at the object's birth, so
-  a freed and reused address never repeats a token. A token says only
-  "the same object", and is stable for the boot.
+- **Identity tokens.** Each open file description, pipe, datagram queue,
+  terminal and shared pages object has a token: SipHash-2-4, keyed with a
+  random key of this boot, of the object's kind and a number. That number
+  is the serial number a pipe, a terminal and shared pages were given when
+  they were made, and where a description or a datagram queue is in the
+  kernel's memory. A token says only "the same object", and only within
+  one checkpoint: none of a frozen domain's open files goes while they are
+  described, so no two of them are ever at one place, but a later one may
+  be where an earlier one was. Hull compares no token with one it kept.
 - **Reading.** `describe` (radix-process(2) version 19, method 84) writes
   the record of the open file in a process's slot, with its bulk contents
   (a pipe's or socket's queue, a small deleted file's data) in a file the
@@ -112,9 +116,9 @@ these kinds, with the exceptions criu.org lists.
 - **Epoll entries** are added after every target exists, and readiness is
   looked at again as each is added, so no event is lost.
 - **Stdio from outside.** A pipe or socket whose other end no process of
-  the domain holds is outside. If its token is one of process 1's stdio
-  tokens, kept in `descriptors.json` at `create`, it becomes the new
-  monitor's matching stdio at restore; otherwise it is refused, named.
+  the domain holds is outside. If process 1 holds it as its descriptor 0,
+  1 or 2, it becomes the new monitor's matching stdio at restore;
+  otherwise it is refused, named.
   A connected stream socket whose other end was closed is not outside:
   its record says so (`PEER_CLOSED`) when nothing writes what it reads
   and nothing reads what it writes, which a close and a shutdown of both
@@ -153,11 +157,10 @@ these kinds, with the exceptions criu.org lists.
   the bypass right. A container in its maker's IPC namespace, whose
   objects are the machine's `/devices/shm`'s, or in another process's,
   whose objects are that process's, is refused at checkpoint.
-  A segment's pages
-  go through `shared-K.img` as a memory file's do. Hull writes and makes
-  every memory filesystem the view mounts (`/dev/shm` and tmpfs folders)
-  with their files, owners, modes and override records, before it makes
-  processes.
+  A segment's pages go to `files.img`, every one, in the place `ipc.json`
+  gives, from where `ipc_restore` reads them. The files of the memory
+  filesystems the view mounts (`/dev/shm` and tmpfs folders) are not in
+  the image: a restore makes those filesystems empty (ADR 0952).
 - **Regular files** are reopened by path with the record's flags and offset,
   their type and size checked, and a file a region maps is checked by the
   SHA-256 in `mapped.json`, so a library that changed between checkpoint

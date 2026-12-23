@@ -359,6 +359,16 @@ impl Dir {
         Ok(directory::set_access(&SYS, slot, path, PathFlags::NONE, owner, group, mode)?)
     }
 
+    /// Changes the owner, group and permission bits as [`Dir::set_access`]
+    /// does, but never those of what a symbolic link at `path` leads to:
+    /// for a name in a directory that somebody else may change. The mode
+    /// of a link cannot change, so one fails with not_supported.
+    pub fn set_access_link(&self, path: &str, owner: u32, group: u32, mode: u16) -> Result<()> {
+        let (slot, path) = (self.held.slot, path.as_bytes());
+        let flags = PathFlags::NO_FOLLOW;
+        Ok(directory::set_access(&SYS, slot, path, flags, owner, group, mode.into())?)
+    }
+
     /// Removes the file or empty directory at `path`.
     pub fn remove(&self, path: &str) -> Result<()> {
         Ok(directory::remove(&SYS, self.held.slot, path.as_bytes())?)

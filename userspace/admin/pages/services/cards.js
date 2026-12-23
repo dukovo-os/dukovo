@@ -32,21 +32,6 @@ export function makeCard(id, title, draw) {
   };
 }
 
-/**
- * A place that holds what `make(model)` makes, drawn again only when `model`
- * is not what it last drew; a `model` of null leaves it empty. Gives
- * `set(model, make)`.
- */
-export function stable(box) {
-  let last;
-  return (model, make) => {
-    const key = JSON.stringify(model);
-    if (key === last) return;
-    last = key;
-    box.replaceChildren(...(model === null ? [] : [make(model)]));
-  };
-}
-
 /** A card with grey bars where its words will be, while the service is read. */
 export function frameOf(id, title) {
   const body = h('div', { class: 'svc-body', 'aria-hidden': 'true' }, ...[0, 1, 2].map(() => h('span', { class: 'svc-bar wide' })));

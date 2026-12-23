@@ -84,7 +84,7 @@ pub(super) fn socket(netlinks: &Netlinks, process: &mut dyn Process, args: &[u64
     let origin = Origin { space, process: process.who().process };
     // The file is opened with the table free: opening it reaches linuxd's
     // filesystem, which asks the table whether the socket exists.
-    let id = netlinks.table().create(kind, origin);
+    let id = netlinks.table().create(kind, origin)?;
     let file = netlinks.files.open(id).inspect_err(|_| netlinks.table().remove(id))?;
     // SOCK_NONBLOCK needs no flag: linuxd never waits in any call.
     let given = process.give(slot_of(file.as_raw_fd()), requested & SOCK_CLOEXEC != 0);
@@ -104,7 +104,7 @@ pub(super) fn call(
     let id = id_of(node).filter(|&id| netlinks.exists(id)).ok_or(libc::ENOTSOCK)?;
     netlinks.take_restored_space(id, process)?;
     let who = process.who();
-    let caller = Caller { process: who.local_process, machine: who.process, root: who.user == 0 };
+    let caller = Caller { process: who.local_process, machine: who.process, root: who.root };
     match number {
         nr::BIND => bind(netlinks, process, id, &caller, args),
         nr::CONNECT => connect(netlinks, process, id, &caller, args),

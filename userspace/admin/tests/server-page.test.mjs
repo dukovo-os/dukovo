@@ -322,3 +322,52 @@ test('the BMC\'s clock and the answer of an administrator with a locked console 
   assert.match(text(world.card('bmc')), /7 min behind this machine/);
   assert.ok(buttonOf(world.card('bmc'), 'Set the BMC\'s clock from this machine'));
 });
+
+test('a minute that brings the same answers leaves every card\'s nodes where they are', async (context) => {
+  const world = await openServer(context);
+  const held = ['chassis', 'events', 'bmc', 'accounts', 'inventory'].map((id) => world.card(id).querySelector('button'));
+  const recorded = world.card('events').querySelector('details');
+  recorded.open = true;
+  const fans = world.card('cooling').querySelector('summary');
+  await world.tick(60_000);
+  // Compared with ===, since a failing assert.equal of two nodes takes all memory to print them.
+  ['chassis', 'events', 'bmc', 'accounts', 'inventory'].forEach((id, at) => assert.ok(world.card(id).querySelector('button') === held[at], id));
+  assert.ok(world.card('events').querySelector('details') === recorded);
+  assert.ok(world.card('cooling').querySelector('summary') === fans);
+});
+
+test('a card that is drawn again keeps the focus on the same button and the entry open', async (context) => {
+  const answer = { now: r740() };
+  const world = await openServer(context, { world: { reads: { '/api/1/hardware/server': () => answer.now } } });
+  const recorded = world.card('events').querySelector('details');
+  recorded.open = true;
+  const summary = recorded.querySelector('summary');
+  summary.focus();
+  const next = r740();
+  next.events.push({ ...next.events.at(-1), id: 9000 });
+  answer.now = next;
+  await world.tick(60_000);
+  assert.ok(world.card('events').querySelector('details') !== recorded);
+  const focused = world.document.activeElement;
+  assert.equal(focused.getAttribute('data-focus'), summary.getAttribute('data-focus'));
+  assert.ok(focused.isConnected);
+  assert.equal(focused.parent.open, true);
+});
+
+test('a first read that fails says nothing of the machine, offers Try again, and is said once', async (context) => {
+  const answer = { now: refusal('ADM-500', 'The server could not be read', 500) };
+  const world = await openServer(context, {
+    world: { reads: { '/api/1/hardware/server': () => { if (answer.now instanceof Error) throw answer.now; return answer.now; } } },
+  });
+  await world.tick(60_000);
+  await world.emit('unlock');
+  assert.doesNotMatch(text(world.view.main), /No BMC|no baseboard management controller/);
+  assert.equal(world.problems.length, 1);
+  const [again] = world.problems[0][1].buttons;
+  assert.equal(again.textContent, 'Try again');
+  answer.now = r740();
+  again.click();
+  await settle();
+  assert.ok(world.card('chassis'));
+  assert.ok(world.card('accounts').querySelector('table'), 'the BMC\'s own reads come with it');
+});

@@ -9,6 +9,7 @@
 
 import { fill, h } from '../../dom.js';
 import { openFormDialog } from '../../lib/form-dialog.js';
+import { stable } from '../../lib/redraw.js';
 import { saveText } from '../../lib/save-file.js';
 import { button, makeCard, open, rangeControl } from './cards.js';
 import {
@@ -30,6 +31,7 @@ export function makeEvents(ctx) {
   });
   const meter = h('div', { class: 'sv-fullness' });
   const table = h('div', {});
+  const set = stable(table);
   const foot = h('div', { class: 'btns' });
   const top = h('div', { class: 'sv-eventbar' }, filters, meter);
   const logs = h('a', { class: 'sv-logs', href: '/logs?source=bmc' }, 'Open in Logs, as the source BMC');
@@ -51,7 +53,7 @@ export function makeEvents(ctx) {
     const { rows, left } = eventRows(server.events, view.time, { filter, shown });
     drawMeter(server.log);
     const held = heldWords(server.log, server.events.length);
-    fill(table,
+    set([rows, left, held, server.events.length === 0], () => [
       rows.length === 0
         ? h('p', { class: 'muted' }, server.events.length === 0 ? 'The BMC\'s event log is empty.' : 'No entry has this severity.')
         : h('div', { class: 'tbl-box' }, h('table', { class: 'tbl stack' },
@@ -61,18 +63,19 @@ export function makeEvents(ctx) {
             h('td', { 'data-label': 'When' }, row.when),
             h('td', { 'data-label': 'Severity' }, h('span', { class: `st ${row.severity.tone}` }, row.severity.word)),
             h('td', { 'data-label': 'What happened' }, row.words,
-              h('details', { class: 'sv-details' }, h('summary', {}, 'The entry as recorded'),
+              h('details', { class: 'sv-details', 'data-keep': `entry:${row.key}` }, h('summary', { 'data-focus': `entry:${row.key}` }, 'The entry as recorded'),
                 h('dl', { class: 'rows' }, row.recorded.flatMap(([label, words]) => [h('dt', {}, label), h('dd', {}, words)])))),
-            h('td', { 'data-label': 'Part' }, row.part ? h('a', { href: row.part.href, onclick: (event) => { if (row.part.href.startsWith('#')) { event.preventDefault(); open(ctx, row.part.href); } } }, row.part.name) : '')))))),
-      left > 0 && button(moreWords(left), () => { shown += EVENTS_MORE; draw(); }, 'link small'),
-      held && h('p', { class: 'small muted' }, held));
-    fill(foot,
-      button('Save as a file', () => {
-        const file = saveFile(server.events, filter, new Date().toISOString());
-        saveText(file.name, file.text);
-      }),
-      ctx.admin && button('Clear…', () => openClear(), 'danger'));
+            h('td', { 'data-label': 'Part' }, row.part ? h('a', { href: row.part.href, 'data-focus': `part:${row.key}`, onclick: (event) => { if (row.part.href.startsWith('#')) { event.preventDefault(); open(ctx, row.part.href); } } }, row.part.name) : '')))))),
+      left > 0 && button(moreWords(left), () => { shown += EVENTS_MORE; draw(); }, 'link small', 'more'),
+      held && h('p', { class: 'small muted' }, held)]);
   }
+
+  fill(foot,
+    button('Save as a file', () => {
+      const file = saveFile(ctx.data.server.events, filter, new Date().toISOString());
+      saveText(file.name, file.text);
+    }),
+    ctx.admin && button('Clear…', () => openClear(), 'danger'));
 
   async function openClear() {
     await openFormDialog(view, {

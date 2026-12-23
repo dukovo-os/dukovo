@@ -30,6 +30,58 @@ fn names_a_file(why: &str) -> bool {
 }
 
 #[test]
+fn a_range_parts_at_the_ends_of_the_mappings_that_hold_it() {
+    let region = |start, end| Region {
+        start,
+        end,
+        rights: 3,
+        offset: 0,
+        token: 0,
+        kind: Mapping::PrivateAnonymous,
+        flags: 0,
+        path: None,
+        name: None,
+        runs: Vec::new(),
+    };
+    let regions = [region(10, 20), region(20, 30), region(40, 50)];
+    let parts = |start, end| -> Vec<(u64, u64, Option<u64>)> {
+        stretches(&regions, start, end)
+            .map(|(start, end, held)| (start, end, held.map(|region| region.start)))
+            .collect()
+    };
+    assert_eq!(parts(12, 18), [(12, 18, Some(10))]);
+    assert_eq!(parts(20, 20), []);
+    assert_eq!(
+        parts(5, 60),
+        [
+            (5, 10, None),
+            (10, 20, Some(10)),
+            (20, 30, Some(20)),
+            (30, 40, None),
+            (40, 50, Some(40)),
+            (50, 60, None)
+        ]
+    );
+}
+
+#[test]
+fn a_parent_in_the_images_own_folder_or_past_the_longest_chain_is_refused() {
+    let own = small_image("chain-own");
+    let other = small_image("chain-other");
+    check_chain(&open(&own), &[open(&other)]).unwrap();
+    // The folder by another path, itself or as a parent's parent.
+    let again = own.join("..").join(own.file_name().unwrap());
+    for parents in [vec![open(&again)], vec![open(&other), open(&again)]] {
+        let why = check_chain(&open(&own), &parents).unwrap_err();
+        assert!(why.starts_with("it is the folder of --image-path"), "{why}");
+    }
+    let parents = |count| -> Vec<Dir> { (0..count).map(|_| open(&other)).collect() };
+    check_chain(&open(&own), &parents(CHAIN_MAX)).unwrap();
+    let why = check_chain(&open(&own), &parents(CHAIN_MAX + 1)).unwrap_err();
+    assert_eq!(why, "with it the image has more than 16 parent images");
+}
+
+#[test]
 fn an_image_reads_back_whole() {
     let dir = small_image("image-whole");
     let image = Image::read(&open(&dir)).unwrap();

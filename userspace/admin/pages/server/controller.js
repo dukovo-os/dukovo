@@ -10,6 +10,7 @@
 
 import { fill, h } from '../../dom.js';
 import { openFormDialog } from '../../lib/form-dialog.js';
+import { stable } from '../../lib/redraw.js';
 import { button, makeCard, textField } from './cards.js';
 import {
   answersPill, CHECK_NOTE, checkAddress, controllerRows, LOCKED_NOTE, NO_CHECK_WARNING, RESET_LEAD,
@@ -34,22 +35,23 @@ function choose(name, choices, current, changed) {
 export function makeController(ctx) {
   const { view } = ctx;
   const card = makeCard('bmc', 'Management controller');
+  const set = stable(card.body);
 
   function draw() {
     const { server, bmc } = ctx.data;
     const now = Math.floor(Date.now() / 1000);
     card.head(answersPill(server.bmc, now, view.time));
     const rows = controllerRows(bmc, server.bmc, view.time);
-    fill(card.body,
+    set([rows, bmc === null], () => [
       h('p', { class: 'small muted' }, 'Read inside this machine over IPMI, so it needs no BMC cable or password.'),
       h('dl', { class: 'rows' }, rows.flatMap((row) => [h('dt', {}, row.label), h('dd', { class: row.mono ? 'mono wrap' : null }, row.value)])),
-      ctx.admin && bmc !== null && button('Set the BMC\'s clock from this machine', () => setClock(), 'link small'),
+      ctx.admin && bmc !== null && button('Set the BMC\'s clock from this machine', (one) => setClock(one), 'link small', 'clock'),
       ctx.admin && bmc !== null && ctx.view.api.inline(CLOCK, {}),
       ctx.admin && bmc === null && h('p', { class: 'small muted' }, LOCKED_NOTE),
       ctx.admin && h('p', { class: 'small muted' }, CHECK_NOTE),
       ctx.admin && h('div', { class: 'btns' },
-        button('Change the address…', () => openAddress()),
-        button('Reset the BMC…', () => openReset())));
+        button('Change the address…', () => openAddress(), '', 'address'),
+        button('Reset the BMC…', () => openReset(), '', 'reset'))]);
   }
 
   async function setClock(one) {

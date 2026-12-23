@@ -36,9 +36,10 @@ const RANGES_MAX: u32 = 340;
 /// inside id: Linux's overflow id.
 const OVERFLOW_ID: u32 = 65534;
 
-/// A user map. `info` needs the read right; giving the map to a directory
-/// (`map_owners`) or a process, and `set_ranges`, need the write right.
-interface user_map = 0x0038 version 2 {
+/// A user map. `info` and `look` need the read right; giving the map to a
+/// directory (`map_owners`) or a process, and `set_ranges`, need the write
+/// right.
+interface user_map = 0x0038 version 3 {
     kind = user_map;
     /// The map's ranges of users in `users` and of groups in `groups`,
     /// each a triple of u32s (inside, outside, count) in the order of
@@ -66,4 +67,18 @@ interface user_map = 0x0038 version 2 {
     method set_ranges = 2 (users: in bytes, groups: in bytes) -> ()
         raises [no_such_slot, empty_slot, wrong_kind, missing_rights, invalid_argument,
                 not_permitted, no_memory, bad_address];
+    /// The effective user and group of the process `at`, a machine number,
+    /// by this map's ids (OVERFLOW_ID for one it gives none), and whether
+    /// the process `from`, a machine number too, may look into it: Linux's
+    /// `ptrace_may_access` with the ids `from` opens files as, by which its
+    /// `/proc` lets a process read another's `maps` and follow its `fd`,
+    /// `cwd`, `exe` and `root`. Those ids are `at`'s real, effective and
+    /// saved ones, or `from` has CAP_SYS_PTRACE over the map `at` is in; a
+    /// process may always look into itself, and one in no map, which acts
+    /// for the person themselves, into any that is in one. A `from` that is
+    /// no process may not. Fails with no_such_process if `at` has gone, or
+    /// is in neither this map nor one made below it. Needs the read right.
+    /// (Since version 3, ADR 0621.)
+    method look = 3 (from: u64, at: u64) -> (user: u32, group: u32, may_look: bool)
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights, no_such_process];
 }

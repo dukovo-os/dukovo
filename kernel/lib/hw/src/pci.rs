@@ -352,6 +352,14 @@ impl Function {
         self.set_command(value);
     }
 
+    /// Stops its DMA. Memory it could reach is the host's alone once this
+    /// returns: the read's answer comes behind the writes that were on their
+    /// way (PCI Express Base Specification 6.0, 2.4.1).
+    pub fn stop_dma(&self) {
+        self.set_command(self.command() & !command::BUS_MASTER);
+        let _ = self.command();
+    }
+
     /// Reads a byte of its configuration space.
     pub fn read8(&self, offset: usize) -> u8 {
         self.read(offset, 1) as u8

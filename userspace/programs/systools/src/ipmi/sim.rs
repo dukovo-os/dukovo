@@ -484,9 +484,15 @@ impl Sim {
     }
 
     fn get_sel_entry(&self, data: &[u8]) -> Vec<u8> {
-        let &[_, _, id_low, id_high, offset, count] = data else { return vec![0xC7] };
+        let &[res_low, res_high, id_low, id_high, offset, count] = data else { return vec![0xC7] };
         if offset != 0 || count != 0xFF {
             return vec![0xCA];
+        }
+        // A BMC that checks a reservation on a whole read too, as some do:
+        // 0 is none.
+        let reservation = u16::from_le_bytes([res_low, res_high]);
+        if reservation != 0 && reservation != self.sel_reservation {
+            return vec![0xC5];
         }
         let id = u16::from_le_bytes([id_low, id_high]);
         let index = match id {
@@ -806,7 +812,7 @@ pub(crate) fn full_record(id: u16, number: u8, name: &str) -> Vec<u8> {
     bytes[11] = 0x04;
     bytes[12] = 0x01;
     bytes[13] = 0x01;
-    bytes[19] = 0b01_1010;
+    bytes[18] = 0b01_1010;
     bytes[21] = 1;
     bytes[24] = 5;
     // B is -20: 0x3EC in 10 bits, its top two bits above the accuracy.

@@ -342,6 +342,13 @@ override:
 		When Podman pulls the image: when the machine has not got it
 		(*"missing"*, the default), at each start, or never.
 
+	*container.asker* = _"name"_
+		The account of the person that the container was asked for,
+		which *service add* writes. Spark then opens the source of a
+		volume only through folders that are root's or this account's
+		and that nobody else may write (see CONTAINERS). None unless
+		set.
+
 	```
 	[container]
 	image = "docker.io/library/nginx:1.29.3"
@@ -405,7 +412,9 @@ override:
 		services wait for a disk, those with the larger weight get the
 		larger share of its requests: of weights 400 and 100 reading
 		as fast as they can, the first gets four times the bytes
-		(ADR 0476). A request of a more urgent *ionice*(1) class or
+		(ADR 0476). The weight counts among services alone: while both
+		wait, all services together and all people's sessions together
+		get half of the disk each. A request of a more urgent *ionice*(1) class or
 		level still goes first; weights share the disk between those of
 		the same rank. With nothing waiting a service gets all of the
 		disk, whatever its weight.
@@ -796,6 +805,18 @@ folder of its own, name that folder in *files.read* and mount it with
 *:ro*. Pulling an image, and the container's own connections out, need
 *network.outbound = true*, which the check does not ask for.
 
+What the path of a volume's source leads to is up to whoever may write in a
+folder on the way, long after an administrator wrote it in the file. So Spark
+opens each source anew at every start, a part at a time from _/_, and follows
+no link. With *container.asker*, each part is also root's or that account's,
+and may be written by neither its group nor others. A source that does not
+pass keeps the service from starting, and Spark names the part: *could not
+start web: /shared/www is a symbolic link: give the folder it leads to*. A
+source is a folder, a file or a device; a pipe or a socket is refused. A
+service without an *account* acts as root without the right to pass the modes
+of files, so it reaches a source only through folders that others may go
+through, which a home folder is not.
+
 A container service runs the Podman bundle's *podman*, which is installed
 for everyone (*bundle install io.podman.podman --for-everyone*), in the
 foreground, with these arguments, which *service status* shows as its
@@ -1011,6 +1032,11 @@ at its own path, and what every service has without asking:
   tree and is emptied at each boot;
 - the symbolic links of _/_ and _/system_, so _/bin/sh_ and
   _/usr/bin/env_ work.
+
+A place is opened through a symbolic link only where root or the service's
+own account made it, in folders that nobody else may write. A link that
+another person could have put on the way keeps the service from starting,
+which says so: name the folder that it leads to.
 
 Nothing else of the tree is there: not the homes, not _/shared_, not
 another service's files, not Spark's. It acts for root, or for its

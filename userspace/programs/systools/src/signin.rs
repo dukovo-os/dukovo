@@ -27,11 +27,11 @@
 //! [`DIVIDE`]: `linux run` and containers make their domains below it.
 
 use std::collections::HashSet;
-use std::fs::{self, File};
-use std::io;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, IsTerminal};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 
@@ -309,6 +309,35 @@ pub fn terminal_name(fd: impl AsFd) -> String {
         Ok(path) => crate::util::terminal_name(&path.to_string_lossy()).to_string(),
         Err(_) => "a terminal".into(),
     }
+}
+
+/// Makes `terminal` `user`'s, whose session starts on it, so that they
+/// alone open it by its name. Only a terminal of root's, as those that
+/// consoled(8), serial-console(8), sshd(8) and admind(8) made for whoever
+/// signs in there are: a person's own, on which they started a session of
+/// another's, stays theirs. Nothing if `terminal` is none.
+///
+/// The change is made through authd's own open of it: a descriptor acts
+/// for who opened it, and a service that made the terminal may not give
+/// what is its away.
+fn give_terminal(terminal: BorrowedFd<'_>, user: &User) -> io::Result<()> {
+    if user.uid == 0 || !terminal.is_terminal() {
+        return Ok(());
+    }
+    let sent = File::from(terminal.try_clone_to_owned()?).metadata()?;
+    if sent.uid() != 0 {
+        return Ok(());
+    }
+    let own = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_NOCTTY | libc::O_CLOEXEC)
+        .open(sysapi::terminal::path(terminal)?)?;
+    if own.metadata()?.ino() != sent.ino() {
+        return Err(io::Error::other("its name is another terminal's"));
+    }
+    std::os::unix::fs::fchown(&own, Some(user.uid), Some(user.gid))?;
+    own.set_permissions(fs::Permissions::from_mode(0o600))
 }
 
 /// `term` if it is a terminal type a session may be given, `dumb` if not:
@@ -1480,6 +1509,14 @@ fn launch_then(
     for (from, to) in base.into_iter().chain(descriptors) {
         process::share(&SYS, child, from, to, Rights::ALL, 0)
             .map_err(failed("giving it its capabilities"))?;
+    }
+    // A session's terminal is its person's, as after login(1) and sshd(8) on
+    // Linux. Without it they still have it as /devices/tty.
+    if matches!(program.login, Login::New(_))
+        && let Some(&(input, 0)) = program.descriptors.first()
+        && let Err(err) = give_terminal(input, user)
+    {
+        eprintln!("authd: cannot give {} {what}'s terminal: {err}", user.name);
     }
     if program.network {
         give_network(child, network, user.uid == 0).map_err(failed("giving it the network"))?;

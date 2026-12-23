@@ -854,6 +854,18 @@ fn a_required_command_refused_fails() {
 }
 
 #[test]
+fn a_firmware_without_the_query_lists_its_disks_all_the_same() {
+    let (_, told) = run(&mut r740());
+    let mut fw = r740();
+    let query = fw.answers.iter_mut().find(|a| a.0 == opcode::PD_LIST_QUERY).unwrap();
+    query.0 = opcode::PD_GET_LIST;
+    let (result, out) = run(&mut fw);
+    assert!(result.is_ok());
+    assert_ne!(out.disks, "");
+    assert_eq!(out.disks, told.disks);
+}
+
+#[test]
 fn control_bytes_in_a_name_are_dropped() {
     let mut fw = r740();
     fw.refuse(opcode::LD_GET_INFO);

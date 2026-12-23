@@ -65,8 +65,8 @@ its _sys_ folder at _/sys_.
 
 # /proc
 
-_/proc/self_ and _/proc/thread-self_ lead to the asking process, and
-each process of yours has a folder with Linux's *cmdline*, *comm*,
+_/proc/self_ leads to the asking process and _/proc/thread-self_ to the
+asking thread, and each process of yours has a folder with Linux's *cmdline*, *comm*,
 *environ* (of the program's own processes), *status*, *stat*, *statm*,
 *maps*, *mounts*, *mountinfo*, *cgroup*, *limits*, *oom_score_adj*,
 *exe*, *cwd*, *root*, *fd* and *task*. The kernel answers the program's
@@ -80,6 +80,31 @@ _net/_. The text is from _/processes_, _/kernel_ and the call's own
 process (*radix-proc*(5), *radix-processes*(7)), in Linux's formats, so
 that *ps*, *top*, *free* and the language runtimes that read them find
 what they look for.
+
+*Owners, modes and who may look.* The files of a process are its user's
+and group's, with Linux's modes, but that those Linux lets their owner
+write are 0444, as linuxd takes no write of them: *comm*, *oom_score_adj*
+and in a container *uid_map*, *gid_map* and *setgroups*, which the kernel
+takes for a process's own (*radix-linux*(7)). A process's *maps* and
+*environ* open, and its *exe*, *cwd*, *root* and the links of *fd* lead
+somewhere, only for a process that may look into it: by Linux's check for
+_/proc_ (*ptrace*(2) of Linux, *PTRACE_MODE_READ_FSCREDS*), its own
+user's, or one with CAP_SYS_PTRACE; for others they are EACCES. Outside a
+container every program linuxd answers acts for the person who runs it, so
+that is every process of theirs, and for root every process. The check is
+made at each read, not at the open alone: a file one process opened and
+handed to another that may not look is EACCES there too. Linux's rule for a
+program that may not be dumped (*PR_SET_DUMPABLE*) is not kept, and *stat*
+gives the addresses in it as 0 to everyone.
+
+*What a read gives.* A program that reads a file of _/proc_ or _/sys_ from
+its start has the text made for it then, and reads the rest of that text,
+whoever else has the file open or reads it. linuxd keeps at most 4 MiB of
+texts that programs are in the middle of, and 3 MiB for one program; past
+that, the one that keeps the most loses its oldest and goes on in one made
+again. A file of the
+kernel's of more than 3 MiB, as the *maps* of a process with some forty
+thousand mappings is, is ENOMEM.
 
 *The network.* _/proc/net_ leads to _self/net_, and each process's folder
 has a *net* folder of *dev*, *route*, *tcp*, *udp*, *tcp6*, *udp6*,
@@ -153,7 +178,11 @@ where *linux run* starts the plain one. It finds six more things:
 It fails with status 2 if one of the four slots is empty. linuxd runs in
 the container's domain, so its memory counts with the container, and in
 the machine's number space, so that it is never among the container's
-processes. It runs five threads there: the filesystem's, the control
+processes. In a container that has used up its memory limit linuxd goes
+on: the domain's server may go up to 16 MiB past the limit
+(*radix-resource-domain*(2), *set_server*), and what a container can make
+it keep, the texts being read and the answers its netlink sockets hold, is
+bounded below that. It runs five threads there: the filesystem's, the control
 socket's and the three that answer calls, which the domain's thread limit
 has room for beside the container's own. Its worker slots are 250 to
 255, clear of slots 56 to 61.
@@ -164,7 +193,7 @@ back to the machine's through the same space. _/proc_ lists only the
 container's processes. A process the view lists that has no number in
 the space, which is linuxd itself, is left out, and so is a process
 whose number the reader gives that the space does not hold (ENOENT).
-_/proc/self_ and _/proc/thread-self_ lead to the asker's number in the
+_/proc/self_ and _/proc/thread-self_ lead to the asker's numbers in the
 space, and are ENOENT for an asker with none. In *status*, *Tgid*,
 *Pid*, *PPid*, *NStgid*, *NSpid*, *NSpgid*, *NSsid*, and in *stat* and
 _task/_, the numbers are the space's; a parent, process group or
@@ -172,12 +201,14 @@ session outside the space is 0, as *getppid* answers. A call linuxd
 answers (a netlink socket's port) uses the caller's number in the
 space.
 
-*Owners.* A process folder is owned, and *Uid* and *Gid* in *status*
-say, the inside id the container's user map gives the process's real
-user and group: for the user who made the map, the id the map gives
-that user, for any other user 65534, and for a group, the id the map
-gives it or 65534 (*radix-user-map*(2)). The files of the socket folder
-are owned the same way.
+*Owners.* The files of a process are owned by its effective user and group
+in the container's user map (*radix-user-map*(2), *look*), as *Uid* and
+*Gid* in *status* say beside its real and saved ones: a server that
+became user 33 there is 33's to *ps* and *pkill -u*. Who may look into a
+process (above) is by those ids too, so that a user of the container sees
+nothing of root's processes but what everyone does. A process that has not
+taken the map yet shows the id the map gives its real user and group, or
+65534, and is only its own to look into.
 
 _/proc/_*n*_/uid_map_, _gid_map_ and _setgroups_ show the map: each
 range on a line, its inside id, outside id and count each right-aligned
@@ -265,7 +296,14 @@ read; any other request to get gets an *NLMSG_ERROR* of EOPNOTSUPP.
 takes the queued answer (*MSG_PEEK*, *MSG_TRUNC* and *MSG_DONTWAIT* work),
 nothing queued is EAGAIN, and the socket options *SO_RCVBUF*, *SO_SNDBUF*
 and the *NETLINK_\** ones are accepted and remembered. There are no
-multicast groups.
+multicast groups. The answers all sockets hold are at most 1 MiB together:
+past that the socket that holds the most loses its own, which its next
+*recvmsg* says with ENOBUFS, as it does when an answer finds the socket's
+own buffer full. There are at most 1024 sockets open; one more is ENFILE.
+The kernel is the only peer: to connect or send to another port or to a
+group is EPERM for a socket whose program held no CAP_NET_ADMIN over its
+network, and otherwise ECONNREFUSED for a port, while a group has no one
+in it.
 
 *Its network.* A program in a network space (*radix-network-space*(2), ADR
 0638) has the space's network, as a Linux socket has the network namespace
@@ -277,7 +315,9 @@ addresses are the space's *links*, *lo* and a link for each place it has
 on a segment, *eth0*, *eth1* and so on, each with the number, MTU,
 addresses and counters the kernel gives it, and for a place on a LAN
 segment (ADR 0944) its MAC address, and the routes are the *net/route*
-and *net/ipv6_route* of a process in it (*radix-proc*(5)): each place's
+and *net/ipv6_route* of a process in it (*radix-proc*(5)), whichever is
+there, so that a socket whose maker has gone still lists them, and lists
+none once no process is in the space: each place's
 network, its default route and each static route, in the main table, with
 the metric the route has, as *ip route* shows them (two defaults with
 metrics 100 and 101 for a container on two networks). A place on a
@@ -371,8 +411,16 @@ socket takes the network space of the first process that calls on it;
 the call fails with EPERM if the caller's right to change that space is
 not the one the socket had, and with ENETDOWN if the caller is in no
 space. A request that is not one is answered with its error; one longer than 128
-MiB is refused and ends the service. When the keeper closes its end, the
-thread ends and linuxd goes on.
+MiB is refused and ends the service.
+
+The keeper holds its end for as long as it runs. When that end closes, the
+keeper has ended before its container, and nothing else could end what is
+left: linuxd kills every process of its own resource domain, which is the
+container's, but itself, says so on its standard error (the container's
+_keeper.log_), and exits 1. A container whose number space the container
+joined is in a domain of its own and goes on. Where a process still runs
+after 5 seconds, linuxd names it by its number on the machine and exits all
+the same.
 
 # STARTING AND STARTING AGAIN
 
@@ -391,7 +439,14 @@ the ones the kernel already holds, derived from the file's path and the
 process's number and not counted in the order files are met. *linux*
 starts it again at most 5 times in a minute (*linux*(1), LINUXD); a call
 made while it is not there waits in the endpoint for a thread to receive
-it.
+it. What the one before had read from the connection and not answered is
+asked again: linuxd first tells the kernel to (FUSE's
+*FUSE_NOTIFY_RESEND*), and what cannot safely be done twice, a write, fails
+with EIO for the program that asked (*radix-directory*(2), *serve_fuse*).
+
+When *linux*, or a container's keeper (*hull*(1)), gives linuxd up, it
+closes the connection, so that _/proc_ and _/sys_ fail with ENOTCONN, and
+answers the endpoint with ENOSYS itself.
 
 # EXIT STATUS
 

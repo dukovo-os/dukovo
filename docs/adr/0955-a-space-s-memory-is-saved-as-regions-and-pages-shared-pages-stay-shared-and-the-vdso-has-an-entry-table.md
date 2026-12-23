@@ -51,7 +51,15 @@ the last dump with soft-dirty bits that Radix does not have.
   copy-on-write sharers of another space's pages of the same domain, as
   `fork` leaves them. `map_shared_like` (19) maps the same shared pages
   another space maps. Each needs the control right on both spaces and a
-  process that has never run. A private region that is writable and
+  process that has never run. That process's memory may still change under
+  a call: whoever holds the right maps and unmaps it, a file's server
+  answers a read when it likes, and migration moves pages. So no call
+  keeps what it saw of a region past the space's regions lock.
+  `load_pages` reads a few pages of the file into the kernel's own memory
+  first, then, with the regions locked, looks at the region again, makes
+  the pages and copies into them. `share_pages` looks at both sides'
+  regions in every batch, and takes no frame that is not anonymous
+  memory's own. A private region that is writable and
   executable is mapped so by the keeper when the restored process has
   memory.jit, as Hull gives it before the restore: `map_anonymous` and
   `protect` ask the process whose space it is, not the caller (amending
@@ -61,7 +69,9 @@ the last dump with soft-dirty bits that Radix does not have.
   listing the rest as `unchanged`. There is no soft-dirty bit; bit 11 of
   a user page entry was free (9 is HELD, 10 is SWAPPED in
   `kernel/arch/x86_64/src/space.rs`) and is now WRITTEN, which a write
-  fault sets and `swap_entry`, `migrate_page` and `fork_into` carry. It
+  fault sets and `swap_entry`, `migrate_page` and `fork_into` carry. A page
+  that `remap` moves is marked too, written or not: the earlier image has
+  it at the address it left. It
   costs one fault for each page after each save. Marks are cleared when
   tracking starts, so it starts on a frozen, settled space whose programs
   write nothing meanwhile: a pre-dump starts it after its save and before
@@ -69,8 +79,15 @@ the last dump with soft-dirty bits that Radix does not have.
   tracking with the container running; each later dump, with
   `--parent-path` naming the earlier image, writes only pages written
   since. The later image names its parent in `hull.json` and lists the runs
-  taken from it; restore reads runs through the chain, and refuses one whose
-  parent is missing or whose container ID differs.
+  taken from it. A run that the kernel says is unchanged and that no
+  mapping of the same kind in the parent image covers is written whole all
+  the same. So is every page when the marks do not count from the image
+  `--parent-path` names: a save with `written_only` clears the marks of
+  what it writes, so the keeper keeps which pre-dump they count from, and
+  forgets it at the next checkpoint with a parent and at one that fails.
+  So is every page of a process that made itself a new space with an exec
+  since, which has no marks. Restore reads runs through the chain, and
+  refuses one whose parent is missing or whose container ID differs.
 - **The vDSO entry table.** The vDSO's image has, at a fixed offset of
   0x800 (`TABLE_OFFSET`, in its own section with an `ASSERT` that the
   symbol and hash tables and notes fit below it), a table of 16-byte entries

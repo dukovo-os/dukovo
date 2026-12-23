@@ -107,7 +107,8 @@ pub const X_OK: u32 = 1;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Open {
     /// The native flags, as the C library passes them: every open asks
-    /// for `ABSOLUTE_LINKS_LEAVE`, and `O_CLOEXEC` is `CLOSE_ON_EXEC`.
+    /// for `ABSOLUTE_LINKS_LEAVE` and `WRITES_BY_USER`, all but `O_PATH`'s
+    /// for `CHANGES_BY_OWNER`, and `O_CLOEXEC` is `CLOSE_ON_EXEC`.
     pub flags: OpenFlags,
     /// The rights the capability is made with.
     pub rights: Rights,
@@ -148,7 +149,13 @@ pub fn open(linux_flags: u32) -> Result<Open, i32> {
         return Err(EINVAL);
     }
     let close_on_exec = linux_flags & O_CLOEXEC != 0;
-    Ok(Open { flags: native_flags(linux_flags), rights, close_on_exec })
+    let mut flags = native_flags(linux_flags);
+    if linux_flags & O_PATH == 0 {
+        // `fchmod`, `fchown` and `futimens` take a descriptor opened to
+        // read, and none that only names its file.
+        flags = flags.union(OpenFlags::CHANGES_BY_OWNER);
+    }
+    Ok(Open { flags, rights, close_on_exec })
 }
 
 /// The errno of a flag word with `O_TMPFILE`'s own bit set. Linux checks
@@ -186,8 +193,10 @@ fn native_flags(linux_flags: u32) -> OpenFlags {
     ];
     // A path beneath a directory capability that meets a symbolic link
     // with an absolute target fails with EXDEV, and the caller follows the
-    // link from the root, as the C library does (ADR 0498).
-    let mut native = OpenFlags::ABSOLUTE_LINKS_LEAVE;
+    // link from the root, as the C library does (ADR 0498). And a
+    // directory opened to read has the write right too, which another
+    // person's process it is sent to may not use.
+    let mut native = OpenFlags::ABSOLUTE_LINKS_LEAVE.union(OpenFlags::WRITES_BY_USER);
     for (linux, twin) in TWINS {
         if linux_flags & linux != 0 {
             native = native.union(twin);

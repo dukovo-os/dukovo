@@ -56,11 +56,14 @@ and `aer_rootport_total_err_*` are what monitoring tools read.
   (source `aer`, kind `pcie`, severity corrected, recoverable or fatal)
   with Linux's name for each bit, counted for the function's
   `aer_dev_*` files, logged within the record's limit, and its status
-  cleared.
+  cleared. A message that finds no error, as one that was read with the
+  message before it, is logged within the same limit for its port.
 - **Recovery**: a corrected error needs none; after a non-fatal one the
   driver carries on; a fatal one marks the function failed
   (`error_state`). ADR 0672 resets its link and has its driver start again
-  where the driver can.
+  where the driver can, once for each fatal error: an error of another
+  function behind the same port does not have a device that stayed failed
+  reset again.
 - **DPC**, on root and downstream ports where the bridge also gave DPC:
   the trigger on ERR_FATAL and its interrupt on. When it fires, the
   kernel logs the reason and the sender, waits for the link to go down,

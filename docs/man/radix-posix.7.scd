@@ -283,16 +283,16 @@ directories are user 0's with mode 0755, as Linux's vfat shows them with
 its default umask; the boot archive's are user 0's with the modes *ob*
 gave them; and the kernel's own trees (*/devices*, */processes*,
 */kernel*) show Linux's usual modes: 0755 for a directory, 0644 for a
-file, 0660 or 0666 for a device, 0600 for a pipe and 0777 for a socket.
+file, 0660 or 0666 for a device, 0600 for a pipe and 0777 for a socket;
+a terminal's are its own (TERMINALS).
 
 *utimensat*, *futimens* and the older *utime* and *utimes* set a file's
 times on tmpfs and FAT, which keeps them in two-second steps and the
 last read only to the day, as Linux's vfat does. Times before 1970 fail
 with EINVAL, and devices and pipes, which keep no times, with EPERM.
-*futimens* needs a descriptor open for writing (EACCES otherwise),
-where Linux lets the file's owner, and so does Rust's *File::set_times*;
-the filetime crate, which the core utilities use, sets a path's times by
-its path.
+*futimens*, and Rust's *File::set_times*, take a descriptor open to read
+too, in the process that opened it; one it was passed or inherited must be
+open for writing (EACCES otherwise), where Linux lets the file's owner.
 
 _/devices/fd/_*N* names descriptor _N_, and _/devices/stdin_,
 _/devices/stdout_ and _/devices/stderr_ name 0, 1 and 2, as do the same
@@ -371,7 +371,8 @@ whose reads take the calling thread's pending signals of its mask as
 has exited. *memfd_create* makes a file in memory that no directory holds,
 which *fcntl*'s *F_ADD_SEALS* seals (ADR 0614). *inotify_init1*,
 *inotify_add_watch* and *inotify_rm_watch* (_<sys/inotify.h>_) watch files
-and directories, as on Linux (ADR 0615).
+and directories, as on Linux (ADR 0615); a process may have made 128 that
+are still open, and *inotify_init1* is EMFILE past that.
 
 *kqueue* and *kevent* (_<sys/event.h>_, as the BSDs declare them, with
 *struct kevent* and *EV_SET*) watch many descriptors at once on the
@@ -661,7 +662,16 @@ off throws away the errors kept. *IP_TOS* and *IPV6_TCLASS* take only
 Opening _/devices/ptmx_, or the same device at _/devices/pts/ptmx_, as
 Linux's devpts has it, makes a pseudo-terminal and gives the opener its
 master side; *grantpt*, *unlockpt* and *ptsname* give the terminal side,
-_/devices/pts/N_, which lasts until the master goes and hangs it up. Between
+_/devices/pts/N_, which lasts until the master goes and hangs it up. The
+terminal belongs to the user and group the opener acts for, with mode
+0600, as devpts makes one with no *gid=*: Dukovo has no *tty* group. Its
+owner changes the mode, as *mesg*(1) does, and root gives it away, by its
+name or through either side. So nobody else opens it by its name, and
+*authd*(8) gives the terminal a service made for a session to who signed
+in. A PC's serial ports, _/devices/ttyS_*N*, and a virtio console's are
+root's with mode 0600, until someone signs in there; the serial ports of
+USB, _/devices/ttyUSB_*N* and _/devices/ttyACM_*N*, are anyone's (0666).
+Between
 the two is POSIX's general terminal interface as Linux's N_TTY line
 discipline behaves: canonical lines with their editing characters, echo,
 the signal characters (^C SIGINT, ^\\ SIGQUIT, ^Z SIGTSTP), *IXON* flow
@@ -762,6 +772,7 @@ thread's policy (*SCHED_OTHER*, *SCHED_BATCH*, *SCHED_IDLE*, *SCHED_FIFO*,
 *SCHED_RR*), real-time priority (1 to 99) and nice level (-20 to 19),
 which the scheduler carries out (*radix-scheduling*(7)). As on Linux
 they belong to threads, and a process's number names its first thread.
+*PRIO_USER* names the threads of every process that acts for a user.
 A thread starts with its maker's scheduling. Changing another process
 needs what *kill* needs; asking for more of the CPU follows Linux's rules
 for a process without privileges: a nice level down to 20 less
@@ -920,8 +931,8 @@ EOPNOTSUPP. On FAT and exFAT, which keep none, a change of permission
 bits alone, or to user 0 and group 0, is taken and changes nothing, as
 on Linux, so that *cp -p* and *tar* can copy to them; any other fails
 with EPERM.
-*fchmod* and *fchown* need a descriptor open for writing (EACCES
-otherwise), as *futimens* does.
+*fchmod*, *fchown* and *fsetxattr* take a descriptor open to read as
+*futimens* does, in the process that opened it (EACCES otherwise).
 
 Every process acts for a name: a user, a group and other groups
 (*radix-names*(2), ADR 0214), which *getuid*, *geteuid*, *getgid*,
@@ -948,7 +959,10 @@ A process whose root has the bypass right, as everything Spark starts
 has, passes all of it but for running a file with no execute bit, as
 Linux's root does. *opendir* and *chdir* need the directory's read and
 execute bits, as on Linux; a directory opened with *O_PATH* needs
-neither.
+neither. A directory's descriptor sent to a process that acts for another
+user reads beneath the directory as who opened it, and *openat* to write,
+*mkdirat*, *unlinkat*, *renameat* and the like through it are EACCES,
+though that process might do so by the path.
 
 A file may have an access list too (ADR 0256), which gives other users
 and groups by name their own permissions, as Linux's POSIX ACLs do:

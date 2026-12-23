@@ -35,15 +35,18 @@ Three ways were weighed.
 
 ## Decision
 
-- **The third way.** `radix-checkpoint(2)` defines the records (version 1,
+- **The third way.** `radix-checkpoint(2)` defines the records (version 2,
   `RECORD_MAGIC`, at most `RECORD_MAX` = 64 KiB each, bulk data in a file
-  the caller names). The calls that read and make them are methods of
+  the caller names). The version goes up with every change to what an
+  entry's value holds, so that an image of another build is refused for
+  its version and not as damaged; the image names it too, in
+  `hull.json`. The calls that read and make them are methods of
   radix-resource-domain(2) (ADR 0953), radix-process(2) (ADRs 0954 and
   0957), radix-address-space(2) (ADR 0955), radix-number-space(2) (ADR
   0956), radix-file(2) (ADR 0957), radix-network-space(2) (ADR 0958) and
-  radix-directory(2) (ADR 0957). The kernel parses nothing but records of
-  at most 64 KiB, and checks each one twice over: when it is read into
-  values, and when the values are applied.
+  radix-directory(2) (ADR 0957). The kernel parses nothing but records
+  of at most 64 KiB, and checks each one twice over: when it is read
+  into values, and when the values are applied.
 - **The image is Hull's, in format 1** (documented in `hull(1)`):
 
   | File | Holds |
@@ -51,8 +54,8 @@ Three ways were weighed.
   | `hull.json` | The format, the record versions, the container's ID, the options, the clocks, the CPU (XSAVE component mask and the feature bits the psABI levels name), the page size, the parent image of a pre-dump, and the process tree |
   | `process-N.rec`, `thread-N-T.rec` | The records of process N and of its thread T |
   | `memory-N.json`, `pages-N.img` | Process N's regions, and its own pages, page-aligned |
-  | `shared-K.img` | The pages of shared memory, a memory file or a segment, by token K |
-  | `files.json`, `files.img` | The open files by token, which slots of which processes hold each, and their bulk data |
+  | `shared-K.img` | The pages of shared memory, or of a memory file no process holds open, by token K |
+  | `files.json`, `files.img` | The open files by token, which slots of which processes hold each, and their bulk data, a SysV segment's bytes among it |
   | `ipc.json` | The SysV objects of an IPC namespace of the container's own |
   | `linuxd.json` | The netlink sockets linuxd serves, as its control socket describes them (`linuxd(8)`) |
   | `sockets.json`, `mapped.json` | The inet sockets, and the SHA-256 of every file a region maps |
@@ -70,7 +73,11 @@ Three ways were weighed.
   cannot carry before it writes anything large, writes the image,
   and then either thaws (`--leave-running`, or `--pre-dump`) or stops the
   domain with the space still quiet, so that no FIN or RST goes out, and
-  deletes the container, as runc does.
+  deletes the container, as runc does. The image is synced to its disk
+  before the domain stops, as nothing else holds the container then. A
+  `hull.json` that was in the folder goes before the first file is
+  written, and a checkpoint that fails removes the files it made, so that
+  a folder with a `hull.json` always holds one whole image.
 - **Restore** plans from the bundle's `config.json` as `create` does,
   builds the scaffolding as `create` does (domain with the spec's
   limits, number space with its clock offsets, user map, host name,
@@ -101,10 +108,10 @@ Three ways were weighed.
   socket, a device file, a FUSE file of a server other than the domain's
   own, a Unix socket whose queue holds the credentials of a process
   outside the domain, a held file lock without `--file-locks`, a deleted
-  file over 1 MiB, an established TCP connection without
-  `--tcp-established`, a SysV segment no process attaches or that a
-  process maps only part of, a process `hull exec` started, lazy pages
-  and page servers.
+  file over 1 MiB, an established TCP connection, or one waiting for its
+  listener's `accept`, without `--tcp-established`, a SysV segment no
+  process attaches or that a process maps only part of, a process `hull
+  exec` started, lazy pages and page servers.
 - **Left out and said so.** The files of the memory filesystems
   (`/dev/shm` and `tmpfs` mounts) are not in the image: a restore makes
   those filesystems empty, so a file a process holds open or maps there

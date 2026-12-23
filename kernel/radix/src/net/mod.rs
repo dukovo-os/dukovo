@@ -70,7 +70,7 @@ use core::fmt::{self, Write};
 use core::mem::ManuallyDrop;
 use core::ops::{Deref, DerefMut};
 use core::ptr;
-use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use core::task::Waker;
 
 use radix_hal::{Devices, Timer};
@@ -590,9 +590,12 @@ pub struct Interface {
     /// lock held: the loopback interface's poller wakes it sooner when a
     /// timer is due before then.
     wake_at: AtomicU64,
-    /// Set once a bridge or VLAN was taken away: it is in no listing, and
-    /// its thread ends.
+    /// Set while a bridge, bond, VLAN or tunnel is taken away: it is in no
+    /// listing, and its thread waits for it to be made again.
     gone: AtomicBool,
+    /// How many times it was made: more than once for a bridge, bond, VLAN
+    /// or tunnel that was taken away and made again under its name.
+    pub made: AtomicU32,
     /// What its card is, set as the card is attached, for a card the
     /// kernel drives.
     pub hardware: Once<Hardware>,
@@ -734,12 +737,14 @@ impl Interface {
         tunnel::wake_given();
     }
 
-    /// Whether it was taken away, a bridge or VLAN.
+    /// Whether it was taken away, a bridge, bond, VLAN or tunnel, and not
+    /// made again since.
     pub fn gone(&self) -> bool {
         self.gone.load(Ordering::Acquire)
     }
 
-    /// Takes it away, and has its thread end.
+    /// Takes it away: nothing polls its stack from here on. A LAN port's
+    /// thread ends, and one of the machine's waits for it to be made again.
     fn go(&self) {
         self.gone.store(true, Ordering::Release);
         self.wake();
@@ -1364,6 +1369,7 @@ fn interface(
         thread: Once::new(),
         wake_at: AtomicU64::new(u64::MAX),
         gone: AtomicBool::new(false),
+        made: AtomicU32::new(1),
         hardware: Once::new(),
         jack: Once::new(),
         filters: AtomicBool::new(false),
@@ -1372,8 +1378,13 @@ fn interface(
     })
 }
 
-/// Starts `interface`'s thread.
+/// Starts `interface`'s thread, or wakes the one it had before it was taken
+/// away, for one made again.
 fn run_thread(interface: &'static Interface) -> Result<(), &'static str> {
+    if interface.thread.get().is_some() {
+        interface.wake();
+        return Ok(());
+    }
     let options = Options::new().held().policy(Policy::Fair { nice: NICE });
     match sched::spawn(interface.name.as_str(), run, interface.number, options) {
         Ok(thread) => {
@@ -2564,13 +2575,14 @@ fn build(
 }
 
 /// Gives a bridge, bond or VLAN named `name`, with the MAC address `mac`, its
-/// interface, in the first free place among the cards (ADR 0333).
+/// interface: the one it had if it was taken away, else one in the first
+/// free place among the cards (ADR 0333).
 fn add_virtual(name: &TextBuf<16>, mac: [u8; 6]) -> Result<&'static Interface, Failure> {
     add_link(name, Made::Virtual(mac))
 }
 
-/// Gives a tunnel named `name` its interface, in the first free place
-/// among the cards, sending packets of at most its MTU (ADR 0339).
+/// Gives a tunnel named `name` its interface, likewise, sending packets of
+/// at most its MTU (ADR 0339).
 fn add_tunnel(name: &TextBuf<16>) -> Result<&'static Interface, Failure> {
     add_link(name, Made::Tunnel)
 }
@@ -2583,11 +2595,36 @@ enum Made {
     Tunnel,
 }
 
-/// Gives the link `made` an interface named `name`, in the first free
+/// The interface of a link of the kind of `made`, named `name`, that was
+/// taken away, made that link again, with nothing left of what it was: so
+/// that a link that comes back, as when a change to the network that was
+/// tried is undone, always finds a place. The sockets that are on its stack
+/// stay there, as those of an interface that loses its addresses do.
+fn revive(name: &TextBuf<16>, made: Made) -> Option<&'static Interface> {
+    let is_tunnel = matches!(made, Made::Tunnel);
+    let interface = INTERFACES.iter().filter_map(Once::get).find(|interface| {
+        interface.gone()
+            && interface.name.as_str() == name.as_str()
+            && matches!(interface.stack.lock().link(), Card::Tunnel(_)) == is_tunnel
+    })?;
+    interface.stack.lock().renew(sched::now_ns());
+    if let Made::Virtual(mac) = made {
+        links::readdress(interface, mac);
+    }
+    interface.made.fetch_add(1, Ordering::Relaxed);
+    interface.gone.store(false, Ordering::Release);
+    Some(interface)
+}
+
+/// Gives the link `made` an interface named `name`: the one a link of that
+/// name and kind had that was taken away, or a new one in the first free
 /// place among the cards. One function for each kind, not inlined, so
 /// that the interface it builds is in one frame (ADR 0058).
 #[inline(never)]
 fn add_link(name: &TextBuf<16>, made: Made) -> Result<&'static Interface, Failure> {
+    if let Some(interface) = revive(name, made) {
+        return Ok(interface);
+    }
     let first = COUNT.load(Ordering::Acquire);
     for (index, slot) in INTERFACES.iter().enumerate().skip(first) {
         if slot.get().is_some() {
@@ -2630,19 +2667,25 @@ fn numbered(number: usize) -> Option<&'static Interface> {
 }
 
 /// An interface's thread: polls its stack whenever there may be work;
-/// the sockets a poll changes wake their own waiters.
+/// the sockets a poll changes wake their own waiters. While the interface
+/// is taken away it waits for it to be made again; it ends when the card
+/// fails.
 fn run(number: usize) {
-    if let Some(interface) = numbered(number) {
-        serve(interface, true);
+    let Some(interface) = numbered(number) else { return };
+    while serve(interface, true) {
+        while interface.gone() {
+            sched::block("net");
+        }
     }
 }
 
 /// Polls `interface`'s stack whenever there may be work, until it is taken
 /// away: one of the `machine`'s, or a LAN port's (ADR 0944), whose
-/// addresses are no one else's to know and whose link has no card.
-fn serve(interface: &Interface, machine: bool) {
+/// addresses are no one else's to know and whose link has no card. False
+/// if it ended because the card failed.
+fn serve(interface: &Interface, machine: bool) -> bool {
     if interface.gone() {
-        return;
+        return true;
     }
     // A card is looked at this often even when nothing is due, in case
     // it has no interrupt; the loopback interface is polled by whoever
@@ -2677,7 +2720,7 @@ fn serve(interface: &Interface, machine: bool) {
             // trip to the hypervisor in a virtual machine.
             if quiet && stack.link().failed() {
                 error!("Net: {}: the card stopped with an error", interface.name);
-                return;
+                return false;
             }
             if polled {
                 idle = Some(if quiet { IDLE_NS } else { BUSY_NS });
@@ -2701,7 +2744,7 @@ fn serve(interface: &Interface, machine: bool) {
         capture::wake_seen();
         firewall::log_dropped();
         if interface.gone() {
-            return;
+            return true;
         }
         // The addresses it made for itself are `lo`'s too, taken without
         // its stack's lock.

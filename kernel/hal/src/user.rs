@@ -423,8 +423,10 @@ pub trait UserMode: crate::Threads {
     /// Moves the entries of the `pages` pages from `from` to the same
     /// place from `to`, as `mremap` moves a mapping (ADR 0629): each
     /// page's frame and access, or its frame held without access, or its
-    /// swap slot, never copied; the old place is empty afterwards and no
-    /// CPU reaches it. The ranges must be apart and hold no large page
+    /// swap slot, never copied, and marked written
+    /// ([`UserMode::mark_written`]), as its address holds what it did not
+    /// before; the old place is empty afterwards and no CPU reaches it.
+    /// The ranges must be apart and hold no large page
     /// ([`UserMode::map_pages`]). Nothing moves if a page table for the new
     /// place cannot be had (NoMemory), or something is mapped there
     /// (AlreadyMapped).

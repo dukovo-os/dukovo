@@ -361,7 +361,7 @@ impl Clock {
 /// What the system says of a service besides Spark: its processes, the
 /// ports listening now, and the names of users.
 struct Seen<'a> {
-    /// Its processes: those in its domain, by number.
+    /// Its processes: those in its own domain, `services/NAME`, by number.
     processes: &'a [Process],
     /// Whether something listens on these ports, as (first, count).
     listening: &'a dyn Fn(u32, u32) -> bool,
@@ -511,7 +511,7 @@ pub(crate) fn status(name: &str, options: &[String]) -> Result<i32, Fail> {
     let processes: Vec<Process> = proc::processes()
         .unwrap_or_default()
         .into_iter()
-        .filter(|p| p.domain == service.name && !p.zombie())
+        .filter(|p| p.service() == Some(service.name.as_str()) && !p.zombie())
         .collect();
     let tables: Vec<String> =
         TCP_TABLES.iter().filter_map(|t| std::fs::read_to_string(t).ok()).collect();

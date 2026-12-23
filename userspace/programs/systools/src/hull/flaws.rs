@@ -36,12 +36,14 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use dkv::flaws::{self, Component, Finding, Severity};
 use dkv::packages::{self, Family, Package, Release};
 use dkv::zip::{Archive, Source};
+use manifest::service::state_folder;
 use serde::Serialize;
 use sysapi::dir::Dir;
 
 use super::cli::{Fetch, ImageFlaws};
 use crate::containers::podman::Store;
 use crate::json;
+use crate::reach::printable;
 use crate::util::{self, Fail, fail, usage};
 
 /// Where OSV keeps its exports, a folder for each ecosystem.
@@ -68,19 +70,22 @@ const FLAWED: i32 = 3;
 
 /// `hull image flaws`.
 pub(super) fn run(options: &ImageFlaws) -> Result<i32, Fail> {
+    let mut store = Store::Own;
     let folder = if is_folder(&options.target) {
         if options.service.is_some() {
             return Err(usage("--service goes with an image's name, not a folder".into()));
         }
         PathBuf::from(&options.target)
     } else {
-        let store = match &options.service {
-            Some(name) => Store::service(name)?,
-            None => Store::Own,
-        };
+        if let Some(name) = &options.service {
+            store = Store::service(name)?;
+        }
         image_folder(&store, &options.target).map_err(fail)?
     };
-    let image = read_image(&folder).map_err(|why| fail(format!("{}: {why}", folder.display())))?;
+    // The refusal may quote the image's own files.
+    let image = open_root(&store, &folder)
+        .and_then(|root| read_image(&root))
+        .map_err(|why| fail(printable(&format!("{}: {why}", folder.display()))))?;
     let copy = match &options.osv {
         Some(file) => given(Path::new(file))?,
         None => {
@@ -121,18 +126,22 @@ fn is_folder(target: &str) -> bool {
         || target == ".."
 }
 
-/// Podman's arguments that describe `image` in `store`.
-fn inspect_words(store: &Store, image: &str) -> Vec<String> {
-    let mut words = store.words();
-    words.extend(["image", "inspect", "--format", "json", "--", image].map(String::from));
-    words
+/// Podman's arguments that describe `image`, after its store's.
+fn inspect_words(image: &str) -> [&str; 6] {
+    ["image", "inspect", "--format", "json", "--", image]
 }
 
 /// The top layer's folder of `image` in `store`, as Podman gives it: the
-/// one place Hull runs Podman.
+/// one place Hull runs Podman. The store of a service with an account is
+/// asked by that account ([`Store::elsewhere`]).
 fn image_folder(store: &Store, image: &str) -> Result<PathBuf, String> {
+    if let Some((service, _)) = store.elsewhere() {
+        let answer = store.read_through_spark(service, &inspect_words(image));
+        return layer_folder(&answer.map_err(|failed| failed.message)?, image);
+    }
     let output = Command::new("podman")
-        .args(inspect_words(store, image))
+        .args(store.words())
+        .args(inspect_words(image))
         .stdin(Stdio::null())
         .output()
         .map_err(|why| match why.kind() {
@@ -254,22 +263,49 @@ fn packages_of_files(
     Ok((!names.is_empty()).then_some(packages))
 }
 
-/// Reads the release and the packages from the image at `folder`.
-fn read_image(folder: &Path) -> Result<Image, String> {
+/// Opens `folder`, an image's root folder. One in the `store` of a service
+/// with an account is where that account's Podman says, among folders the
+/// account may change: it has to be in the service's state folder, and is
+/// reached from `/` with no link at any part.
+fn open_root(store: &Store, folder: &Path) -> Result<Dir, String> {
     let path = folder.to_str().ok_or("the folder's name is not UTF-8")?;
-    let root = Dir::open(path).map_err(|why| {
-        if is_link(&why) {
-            "a link (or no folder): give the folder itself".to_string()
-        } else {
-            util::strip_os_error(&why)
-        }
-    })?;
+    match store.elsewhere() {
+        Some((service, _)) => open_beneath(&state_folder(service), path),
+        None => Dir::open(path).map_err(|why| not_opened(&why)),
+    }
+}
+
+/// Why an image's root folder could not be opened.
+fn not_opened(why: &io::Error) -> String {
+    if is_link(why) {
+        "a link (or no folder): give the folder itself".to_string()
+    } else {
+        util::strip_os_error(why)
+    }
+}
+
+/// The folder `path`, which has to be beneath the folder `top`, reached
+/// from `/` with no link at any part.
+fn open_beneath(top: &str, path: &str) -> Result<Dir, String> {
+    if !path.strip_prefix(top).is_some_and(|rest| rest.starts_with('/')) {
+        return Err(format!("it is not in {top}"));
+    }
+    let mut at = Dir::open("/").map_err(|why| not_opened(&why))?;
+    for part in path.split('/').filter(|part| !part.is_empty()) {
+        at = at.dir_at(part).map_err(|why| not_opened(&why))?;
+    }
+    Ok(at)
+}
+
+/// Reads the release and the packages from the image whose root folder is
+/// `root`.
+fn read_image(root: &Dir) -> Result<Image, String> {
     // os-release(5): `/etc/os-release`, else `/usr/lib/os-release`, which
     // Debian and Ubuntu's `/etc` one is a link to, and a link is not
     // followed here.
     let mut os_release = None;
     for place in ["etc/os-release", "usr/lib/os-release"] {
-        match read_at(&root, place) {
+        match read_at(root, place) {
             Ok(Some(bytes)) => {
                 os_release = Some(bytes);
                 break;
@@ -284,13 +320,13 @@ fn read_image(folder: &Path) -> Result<Image, String> {
     let packages = match release.family {
         Family::Apk => {
             const DATABASE: &str = "lib/apk/db/installed";
-            let bytes = read_at(&root, DATABASE)?
+            let bytes = read_at(root, DATABASE)?
                 .ok_or_else(|| format!("no {DATABASE}: it holds no apk database"))?;
             packages::apk_installed(&String::from_utf8_lossy(&bytes))
         }
         Family::Dpkg => {
-            let status = read_at(&root, "var/lib/dpkg/status")?;
-            let files = status_packages(&root)?;
+            let status = read_at(root, "var/lib/dpkg/status")?;
+            let files = status_packages(root)?;
             if status.is_none() && files.is_none() {
                 return Err("no var/lib/dpkg/status or status.d: it holds no dpkg database".into());
             }
@@ -551,14 +587,16 @@ fn ids_column(row: &Row) -> String {
 }
 
 /// What the command prints without `--json`, in the style of bundle(1)'s
-/// FLAWS: a table, the worst first.
+/// FLAWS: a table, the worst first. The names, versions and release come
+/// from the image's own files, so none of them may move the cursor.
 fn text(copy: &Copy, report: &Report) -> String {
     let (count, made) = (report.sources, date(copy));
+    let ecosystem = printable(&report.ecosystem);
     if report.rows.is_empty() {
         return format!(
             "No known flaws in {count} {} of {}, by OSV's list of {made}.\n",
             if count == 1 { "source package" } else { "source packages" },
-            report.ecosystem,
+            ecosystem,
         );
     }
     let table: Vec<[String; 5]> = report
@@ -572,6 +610,7 @@ fn text(copy: &Copy, report: &Report) -> String {
                 row.severity().word().into(),
                 ids_column(row),
             ]
+            .map(|cell| printable(&cell))
         })
         .collect();
     let heads = ["PACKAGE", "VERSION", "FIXED", "SEVERITY", "ADVISORIES"];
@@ -580,8 +619,7 @@ fn text(copy: &Copy, report: &Report) -> String {
     };
     let widths = [width(0), width(1), width(2), width(3)];
     let mut out = format!(
-        "{}: {} of {count} source packages have known flaws, by OSV's list of {made}.\n",
-        report.ecosystem,
+        "{ecosystem}: {} of {count} source packages have known flaws, by OSV's list of {made}.\n",
         report.rows.len()
     );
     for row in std::iter::once(heads.map(String::from)).chain(table) {

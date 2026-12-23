@@ -18,7 +18,9 @@
 //! port may share it, one an interface, as on Linux: a DHCP client has a
 //! socket on port 68 of each card (ADR 0191). A port shared so is held
 //! while any of them holds it, and a socket bound to no interface cannot
-//! take it meanwhile.
+//! take it meanwhile. In the same way ports published on one of the
+//! machine's addresses each ([`Tables::take_at`]) may be one and the same
+//! port, an address each.
 //!
 //! IPv4 and IPv6 have ports of their own (ADR 0332): a socket of
 //! AF_INET holds IPv4's, one of AF_INET6 that is IPV6_V6ONLY IPv6's, and
@@ -31,7 +33,12 @@
 //! others that set that, as on Linux (ADR 0336): two programs both hear
 //! mDNS on port 5353. A ping socket's echo identifier
 //! is held as a port is, of a protocol of its own.
+//!
+//! Who holds a port that others may hold too is kept in its tables' own
+//! [`SharedPorts`], a list that grows as they come, so that what one
+//! network's sockets share takes no room from another's.
 
+use alloc::vec::Vec;
 use core::ops::Deref;
 use core::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
@@ -39,6 +46,9 @@ use radix_abi::network::EPHEMERAL_FIRST;
 use radix_abi::startup::NETWORK_SLOTS;
 use radix_random as random;
 use radix_sync::Mutex;
+use smoltcp::wire::IpAddress;
+
+use crate::mem::{ALLOC, Alloc};
 
 /// A transport protocol, which has ports of its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,6 +82,15 @@ impl Versions {
         }
     }
 
+    /// Those that both `self` and `other` have, if any: what a socket of
+    /// `self` serves of what is published for `other`.
+    pub fn common(self, other: Versions) -> Option<Versions> {
+        match (self, other) {
+            (Versions::Both, common) | (common, Versions::Both) => Some(common),
+            (one, two) => (one == two).then_some(one),
+        }
+    }
+
     /// Each version, as whether it is IPv6.
     fn each(self) -> impl Iterator<Item = bool> {
         [false, true].into_iter().filter(move |&v6| self.has(v6))
@@ -96,6 +115,10 @@ pub struct Tables {
     /// last in the low: EPHEMERAL_FIRST to 65,535 until
     /// [`Tables::set_range`] says another.
     range: AtomicU32,
+    /// Who holds the ports that more than one may hold. Public for the
+    /// kernel to give it its place in tables made of zeroed memory, where
+    /// it is the one field for which zeros are no value.
+    pub shared: SharedPorts,
 }
 
 /// [`Tables::range`] before anything sets it.
@@ -110,6 +133,7 @@ impl Tables {
             tables: [const { Table { words: [const { AtomicU64::new(0) }; 1024] } }; 6],
             cursors: [const { Cursor(AtomicUsize::new(0)) }; 3],
             range: AtomicU32::new(DEFAULT_RANGE),
+            shared: SharedPorts::new(),
         }
     }
 
@@ -142,12 +166,6 @@ impl Tables {
         self.table(protocol, v6).words[word].load(Ordering::Acquire) & bit != 0
     }
 
-    /// The key that tells this table's holders of shared ports from
-    /// another's in [`SHARED`].
-    fn key(&self) -> usize {
-        core::ptr::from_ref(self).addr()
-    }
-
     /// Takes `port` (1 to 65,535) of `protocol` and `versions` in the
     /// tables `owner` is, unless a socket holds it in any of them.
     pub fn take<O: Deref<Target = Tables>>(
@@ -164,7 +182,7 @@ impl Tables {
     /// bound to it, unless a socket bound to no interface or to that one
     /// holds it; on 0, alone. With `reuse`, others that reuse it alike may
     /// hold it too, whatever their interfaces, and it is taken beside
-    /// them.
+    /// them. `None` too when there is no memory to note one that shares.
     pub fn take_on<O: Deref<Target = Tables>>(
         owner: O,
         protocol: Protocol,
@@ -173,22 +191,49 @@ impl Tables {
         device: u32,
         reuse: Reuse,
     ) -> Option<Held<O>> {
+        Tables::take_as(owner, protocol, versions, port, Holder { device, address: None, reuse })
+    }
+
+    /// Takes `port` (1 to 65,535) of `protocol` in the tables `owner` is,
+    /// on `address` alone, for what is published there: another may take it
+    /// on another address, and no socket may that is not bound so.
+    pub fn take_at<O: Deref<Target = Tables>>(
+        owner: O,
+        protocol: Protocol,
+        port: u16,
+        address: IpAddress,
+    ) -> Option<Held<O>> {
+        let versions = match address {
+            IpAddress::Ipv4(_) => Versions::Ipv4,
+            IpAddress::Ipv6(_) => Versions::Ipv6,
+        };
+        let holder = Holder { address: Some(address), ..Holder::default() };
+        Tables::take_as(owner, protocol, versions, port, holder)
+    }
+
+    fn take_as<O: Deref<Target = Tables>>(
+        owner: O,
+        protocol: Protocol,
+        versions: Versions,
+        port: u16,
+        holder: Holder,
+    ) -> Option<Held<O>> {
         if port == 0 {
             return None;
         }
         let tables = &*owner;
         let mut taken = [false; 2];
         for v6 in versions.each() {
-            if !tables.take_one(protocol, v6, port, device, reuse) {
+            if !tables.take_one(protocol, v6, port, holder) {
                 // Those taken go back.
                 for (v6, _) in [false, true].into_iter().zip(taken).filter(|(_, t)| *t) {
-                    tables.release(protocol, v6, port, device, reuse);
+                    tables.release(protocol, v6, port, holder);
                 }
                 return None;
             }
             taken[usize::from(v6)] = true;
         }
-        Some(Held { owner, protocol, versions, port, device, reuse })
+        Some(Held { owner, protocol, versions, port, holder })
     }
 
     /// Takes a port of `protocol` and `versions` that no socket holds, from
@@ -239,61 +284,90 @@ impl Tables {
         None
     }
 
-    /// Takes `port` of `protocol` and one version of IP, as [`Tables::take_on`].
-    fn take_one(&self, protocol: Protocol, v6: bool, port: u16, device: u32, reuse: Reuse) -> bool {
+    /// Takes `port` of `protocol` and one version of IP for `holder`, as
+    /// [`Tables::take_on`] and [`Tables::take_at`] say.
+    fn take_one(&self, protocol: Protocol, v6: bool, port: u16, holder: Holder) -> bool {
         let (word, bit) = place(port);
         let words = &self.table(protocol, v6).words;
-        if device == 0 && !reuse.any() {
+        if holder.alone() {
             // Another socket's, if set: no hold is made, as dropping one
             // frees the port.
             return words[word].fetch_or(bit, Ordering::AcqRel) & bit == 0;
         }
-        let key = self.key();
-        let mut shared = SHARED.lock();
+        let Some(mut shared) = self.shared.lock_with_room() else { return false };
         let before = words[word].fetch_or(bit, Ordering::AcqRel);
-        let mut holders = shared.iter().flatten().filter(|s| s.holds(key, protocol, v6, port));
         if before & bit != 0 {
             // Held by one socket alone, or by some this one may not be beside.
-            let first = holders.next();
-            if first.is_none() || !first.into_iter().chain(holders).all(|s| s.beside(device, reuse))
-            {
+            let mut holders = shared.iter().filter(|s| s.holds(protocol, v6, port)).peekable();
+            if holders.peek().is_none() || !holders.all(|s| s.holder.beside(&holder)) {
                 return false;
             }
         }
-        let Some(free) = shared.iter_mut().find(|s| s.is_none()) else {
-            if before & bit == 0 {
-                words[word].fetch_and(!bit, Ordering::Release);
-            }
-            return false;
-        };
-        *free = Some(Shared { tables: key, protocol, v6, port, device, reuse });
+        // There is room for it.
+        let _ = shared.push_within_capacity(Shared { protocol, v6, port, holder });
         true
     }
 
-    /// Lets go of `port` of `protocol` and one version of IP, held alone,
-    /// on `device` or with others that `reuse` it.
-    fn release(&self, protocol: Protocol, v6: bool, port: u16, device: u32, reuse: Reuse) {
+    /// Lets go of `port` of `protocol` and one version of IP, which
+    /// `holder` holds, alone or with others.
+    fn release(&self, protocol: Protocol, v6: bool, port: u16, holder: Holder) {
         let (word, bit) = place(port);
         let words = &self.table(protocol, v6).words;
-        if device == 0 && !reuse.any() {
+        if holder.alone() {
             words[word].fetch_and(!bit, Ordering::Release);
             return;
         }
-        let key = self.key();
-        let mut shared = SHARED.lock();
-        let ours = Some(Shared { tables: key, protocol, v6, port, device, reuse });
-        if let Some(slot) = shared.iter_mut().find(|s| **s == ours) {
-            *slot = None;
+        let mut shared = self.shared.0.lock();
+        let ours = Shared { protocol, v6, port, holder };
+        if let Some(at) = shared.iter().position(|s| *s == ours) {
+            shared.swap_remove(at);
         }
-        if !shared.iter().flatten().any(|s| s.holds(key, protocol, v6, port)) {
+        if !shared.iter().any(|s| s.holds(protocol, v6, port)) {
             words[word].fetch_and(!bit, Ordering::Release);
         }
     }
 }
 
-/// The most ports held by sockets bound to an interface at once, in all
-/// tables.
-const SHARED_MAX: usize = 64;
+/// Who holds the ports of one network that more than one may hold: those
+/// of sockets bound to an interface, of sockets that reuse ports, and of
+/// what is published on an address. It grows as they come. Nothing is
+/// locked under its lock, and nothing allocated: a socket's port is let go
+/// on its interface's thread, which must not wait for memory.
+pub struct SharedPorts(Mutex<Vec<Shared, Alloc>>);
+
+impl SharedPorts {
+    /// Those of tables in which no port is held.
+    #[expect(clippy::new_without_default, reason = "made in a const, where no Default is")]
+    pub const fn new() -> SharedPorts {
+        SharedPorts(Mutex::new(Vec::new_in(ALLOC)))
+    }
+
+    /// The list, locked, with room for one more: `None` if there is no
+    /// memory for it, which is asked for with the lock let go.
+    fn lock_with_room(&self) -> Option<radix_sync::MutexGuard<'_, Vec<Shared, Alloc>>> {
+        loop {
+            let mut held = self.0.lock();
+            if held.len() < held.capacity() {
+                return Some(held);
+            }
+            let wanted = held.len() * 2 + 4;
+            drop(held);
+            let mut longer = Vec::new_in(ALLOC);
+            longer.try_reserve_exact(wanted).ok()?;
+            held = self.0.lock();
+            if held.len() == held.capacity() && held.len() < longer.capacity() {
+                for shared in held.iter() {
+                    // There is room for each.
+                    let _ = longer.push_within_capacity(*shared);
+                }
+                core::mem::swap(&mut *held, &mut longer);
+            }
+            // The list not kept is freed with the lock let go, and the room
+            // looked at again, which another may have taken.
+            drop(held);
+        }
+    }
+}
 
 /// How a datagram socket shares its port, as on Linux (ADR 0336): with
 /// SO_REUSEADDR, with the others that set it; with SO_REUSEPORT, with
@@ -323,31 +397,47 @@ impl Reuse {
     }
 }
 
-/// A port a socket bound to an interface holds, or one that reuses
-/// ports, of one version of IP, in the tables whose [`Tables::key`] is
-/// `tables`: its bit is set while any is here.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Shared {
-    tables: usize,
-    protocol: Protocol,
-    v6: bool,
-    port: u16,
+/// What a holder of a port lets others hold beside it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Holder {
+    /// The interface it holds the port on, 0 for every one.
     device: u32,
+    /// The address it holds the port on, or every one.
+    address: Option<IpAddress>,
+    /// How it reuses the port.
     reuse: Reuse,
 }
 
-impl Shared {
-    /// Whether it holds `port` of `protocol` and one version of IP in the
-    /// tables `tables`.
-    fn holds(&self, tables: usize, protocol: Protocol, v6: bool, port: u16) -> bool {
-        self.tables == tables && self.protocol == protocol && self.v6 == v6 && self.port == port
+impl Holder {
+    /// Whether it holds its ports alone: the bit of each says all there is
+    /// to know.
+    fn alone(&self) -> bool {
+        self.device == 0 && self.address.is_none() && !self.reuse.any()
     }
 
-    /// Whether a socket on `device`, reusing ports as `reuse` says, may
-    /// hold the port beside this one: both reuse it alike, or they are
-    /// bound to two interfaces.
-    fn beside(&self, device: u32, reuse: Reuse) -> bool {
-        reuse.with(self.reuse) || (device != 0 && self.device != 0 && self.device != device)
+    /// Whether `other` may hold a port beside this one: both reuse it
+    /// alike, or they are bound to two interfaces or two addresses.
+    fn beside(&self, other: &Holder) -> bool {
+        self.reuse.with(other.reuse)
+            || (self.device != 0 && other.device != 0 && self.device != other.device)
+            || matches!((self.address, other.address), (Some(one), Some(two)) if one != two)
+    }
+}
+
+/// A port of one version of IP that `holder` holds and others may hold
+/// too: its bit is set while any is here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Shared {
+    protocol: Protocol,
+    v6: bool,
+    port: u16,
+    holder: Holder,
+}
+
+impl Shared {
+    /// Whether it holds `port` of `protocol` and one version of IP.
+    fn holds(&self, protocol: Protocol, v6: bool, port: u16) -> bool {
+        self.protocol == protocol && self.v6 == v6 && self.port == port
     }
 }
 
@@ -403,10 +493,6 @@ impl Ranges {
     }
 }
 
-/// The ports held by sockets bound to an interface, or that reuse them,
-/// whatever tables they are in. Nothing is locked under it.
-static SHARED: Mutex<[Option<Shared>; SHARED_MAX]> = Mutex::new([None; SHARED_MAX]);
-
 /// A port a socket holds, until it is dropped. `owner` is the [`Tables`] it
 /// was taken in, which it keeps.
 pub struct Held<O: Deref<Target = Tables>> {
@@ -414,11 +500,7 @@ pub struct Held<O: Deref<Target = Tables>> {
     protocol: Protocol,
     versions: Versions,
     port: u16,
-    /// The interface it is held on, which others may hold it on too; 0
-    /// if the socket holds it alone.
-    device: u32,
-    /// How others that reuse ports may hold it too.
-    reuse: Reuse,
+    holder: Holder,
 }
 
 impl<O: Deref<Target = Tables>> Held<O> {
@@ -429,14 +511,14 @@ impl<O: Deref<Target = Tables>> Held<O> {
 
     /// Whether others may hold it too, on other interfaces.
     pub fn shared(&self) -> bool {
-        self.device != 0
+        self.holder.device != 0
     }
 }
 
 impl<O: Deref<Target = Tables>> Drop for Held<O> {
     fn drop(&mut self) {
         for v6 in self.versions.each() {
-            self.owner.release(self.protocol, v6, self.port, self.device, self.reuse);
+            self.owner.release(self.protocol, v6, self.port, self.holder);
         }
     }
 }

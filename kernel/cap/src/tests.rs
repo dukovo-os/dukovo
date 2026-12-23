@@ -563,6 +563,14 @@ fn slot_flags_stay_with_the_slot() {
     assert_eq!(caps.slot_flags(at(a, 2)), Ok(0));
     assert_eq!(caps.used_slots(a, 0), Ok(0b110));
     assert_eq!(caps.used_slots(a, 2), Ok(0b1));
+    // A copy made with flags has them, and leaves its source's alone.
+    caps.derive_flagged(at(a, 1), at(a, 3), Derivation::COPY, 1).unwrap();
+    assert_eq!(caps.slot_flags(at(a, 3)), Ok(1));
+    assert_eq!(caps.slot_flags(at(a, 1)), Ok(0));
+    assert_eq!(caps.parent(at(a, 3)), Ok(Some(at(a, 1))));
+    let full = caps.derive_flagged(at(a, 1), at(a, 2), Derivation::COPY, 1);
+    assert_eq!(full, Err(CapError::Occupied));
+    assert_eq!(caps.slot_flags(at(a, 2)), Ok(0));
     caps.audit().unwrap();
 }
 

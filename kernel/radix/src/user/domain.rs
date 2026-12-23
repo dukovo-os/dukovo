@@ -138,6 +138,16 @@ fn domain_to_divide(user: &UserRef, slot: u32) -> Result<DomainRef> {
     domain(user, slot, needs)
 }
 
+/// The domain that memory `user`'s thread asks for is charged to: the one
+/// in `slot`, which it could as well make a process in, or its own for
+/// slot 0.
+pub fn to_charge(user: &UserRef, slot: u32) -> Result<DomainRef> {
+    match slot {
+        0 => Ok(user.process.account().domain().clone()),
+        slot => domain_to_divide(user, slot),
+    }
+}
+
 /// A method of the resource domain in `slot`, called by `user`'s thread,
 /// kept out of line, as [`super::methods::call`] says.
 #[inline(never)]
@@ -156,8 +166,12 @@ pub fn method(user: &UserRef, slot: u32, label: u32, args: &[u64; 8]) -> Result<
             {
                 return Err(error(Kernel::BadAddress));
             }
+            // Its path is one line of names and slashes wherever it is
+            // read, so a name with either in it could pass for another.
             let name = core::str::from_utf8(&bytes[..len])
-                .map_err(|_| Kernel::InvalidArgument.status(0))?;
+                .ok()
+                .filter(|name| !name.contains(|c: char| c == '/' || c.is_control()))
+                .ok_or(Kernel::InvalidArgument.status(0))?;
             let settings = Settings {
                 weight: a.weight,
                 limit_pages: (a.limit_pages != NO_LIMIT).then_some(a.limit_pages),
@@ -312,6 +326,7 @@ pub fn method(user: &UserRef, slot: u32, label: u32, args: &[u64; 8]) -> Result<
             if runs {
                 hold::release(&domain);
             }
+            sched::renew_grants(&domain);
             answer(label, 0, [0; 8])
         }
         abi::CPU => {
@@ -402,6 +417,10 @@ pub fn method(user: &UserRef, slot: u32, label: u32, args: &[u64; 8]) -> Result<
             }
             if !hold::set_server(&domain, process.number()) {
                 return Err(error(Kernel::Occupied));
+            }
+            process.account().set_serves(true);
+            if let Some(space) = process.space() {
+                space.set_serves();
             }
             info!("Domains: process {} serves domain `{}`", process.number(), domain.name());
             answer(label, 0, [0; 8])

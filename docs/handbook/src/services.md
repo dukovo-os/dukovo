@@ -559,6 +559,10 @@ connect out, to pull its image (`--no-outbound` takes that away). A service
 takes no secrets, no restart setting, no health check and no host network.
 Anyone who reads service files reads the environment values in it.
 
+Put the folders you give it in `/shared`, where others may go through them and
+read them. The service cannot go through a home folder, which is its owner's
+alone, so `service add` refuses a folder in one (CTR-110).
+
 `service remove web` stops the service and removes its file. It removes only
 a file that `service add` made. The service's images and volumes stay;
 `--forget` removes them too, also later, once the service is gone. service(8)

@@ -76,13 +76,15 @@ through netavark's `dhcp-proxy`.
   answers its ARP inside, with no broadcast or multicast from the port but
   the neighbor resolution of its own addresses.
 - **Addresses** are checked to be hosts of the segment's prefix and not
-  another member's or the gateway's; the LAN's other machines are not
-  known. A port announces its addresses as it joins: one gratuitous ARP
-  and one unsolicited neighbor advertisement, so a clash shows in the
-  LAN's caches and logs and an address moves to a new MAC after a
-  container restart. A member's MAC is a random locally administered one,
-  or the unicast one `join_place` is given; another member's
-  MAC is `occupied`. IPv6 is static.
+  another member's or the gateway's, nor the machine's own on the parent
+  or that of an ipvlan port of another segment there, whose frames the
+  port would take (`occupied`); the LAN's other machines are not known.
+  A port announces its addresses as it joins: one gratuitous ARP and one
+  unsolicited neighbor advertisement, so a clash shows in the LAN's
+  caches and logs and an address moves to a new MAC after a container
+  restart. A member's MAC is a random locally administered one, or the
+  unicast one `join_place` is given; another member's MAC is `occupied`.
+  IPv6 is static.
 - **A macvlan segment may take its IPv4 addresses from DHCP** (the
   `dhcp` flag). A place on such a segment joins with no IPv4 address;
   until it has one it sends and takes DHCP (UDP 67 and 68) and ARP alone,

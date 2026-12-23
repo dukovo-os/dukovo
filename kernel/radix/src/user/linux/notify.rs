@@ -9,17 +9,18 @@
 //! masks and the records a read gives are Linux's own, which the native
 //! methods take and give as they are (`radix_linux::notify`).
 
+use radix_abi::errors::Kernel;
 use radix_abi::file;
 use radix_abi::process;
 use radix_abi::startup::SLOT_PROCESS;
 use radix_cap::ObjectKind;
-use radix_linux::errno::EINVAL;
+use radix_linux::errno::{EINVAL, EMFILE};
 use radix_linux::flags;
 use radix_linux::notify::check_mask;
 
 use super::files;
 use super::paths::{self, AT_FDCWD};
-use super::{Error, Result, fail, method};
+use super::{Error, Result, fail, is, method};
 use crate::sched::ThreadRef;
 use crate::user::UserRef;
 
@@ -27,14 +28,19 @@ use crate::user::UserRef;
 /// in the lowest free descriptor, which is that descriptor.
 ///
 /// Linux's rule: EINVAL for any flag but `IN_CLOEXEC` and `IN_NONBLOCK`,
-/// EMFILE if the process has no descriptor left, and ENOSPC or ENOMEM
-/// where the native method's no_room and no_memory are.
+/// EMFILE if the process has no descriptor left or its account no watch
+/// file, and ENOMEM where the native method's no_memory is.
 pub fn inotify_init1(me: &ThreadRef, user: &UserRef, how: u64) -> Result<u64> {
     // IN_CLOEXEC and IN_NONBLOCK are O_CLOEXEC and O_NONBLOCK.
     let watch_flags = flags::pipe(how as u32).map_err(Error::Errno)?;
     let slot = files::into_free(user, 0, |slot| {
         let args = process::WatchFileArgs { to: slot, flags: watch_flags };
-        method(me, user, SLOT_PROCESS, process::WATCH_FILE, args.encode()).map(|_| slot)
+        method(me, user, SLOT_PROCESS, process::WATCH_FILE, args.encode()).map(|_| slot).map_err(
+            |err| match err {
+                Error::Native(status) if is(status, Kernel::NoRoom) => Error::Errno(EMFILE),
+                err => err,
+            },
+        )
     })?;
     Ok(files::descriptor(slot))
 }

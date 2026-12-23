@@ -10,9 +10,10 @@
 // owners, groups and modes of what she meets narrow what her root
 // reaches, as on Linux: she cannot read bob's 0700 home, give her files
 // away, remove bob's files from a sticky directory, run a file without an
-// execute bit, or signal, trace or read more than the status of bob's
-// processes. Then root, whose root has the bypass right, checks that it
-// reaches everything, and that a capability stamped for bob acts for bob.
+// execute bit, signal, trace or read more than the status of bob's
+// processes, or open the terminal of another by its name. Then root, whose
+// root has the bypass right, checks that it reaches everything, and that a
+// capability stamped for bob acts for bob.
 // Last, root ends carol (ADR 0220), as authd ends a disabled account:
 // her processes end, and a capability stamped for her before fails the
 // gate, while one stamped after works.
@@ -41,6 +42,8 @@
 #define CAROL_READY TREE "/carol/ready"
 // A group alice is in besides her own.
 #define STAFF 100
+// How many descriptors alice sends root: her home opened twice, and a view.
+#define HANDED 3
 
 // Makes the file `path`, holding `text`, with `mode` and the owner and
 // group given.
@@ -88,6 +91,19 @@ static ssize_t read_text(const char *path, char *text, size_t room) {
 	return got;
 }
 
+// Makes a pseudo-terminal, whose master stays open, gives it to `owner` as
+// sshd's are given to who signs in, and links its node as `name`.
+static void terminal(const char *name, uid_t owner) {
+	int master = posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC);
+	CHECK(master >= 0);
+	const char *path = ptsname(master);
+	CHECK(path && has(path, 0, 0, 0600));
+	CHECK(chown(path, owner, owner) == 0 && has(path, owner, owner, 0600));
+	char link[64];
+	snprintf(link, sizeof(link), TREE "/%s", name);
+	CHECK(symlink(path, link) == 0);
+}
+
 // The tree the users meet:
 //   alice/          0700 alice    her home
 //     foreign       0644 alice:bob's group
@@ -98,6 +114,8 @@ static ssize_t read_text(const char *path, char *text, size_t room) {
 //     bobs          0644 bob
 //     open          0666 bob
 //   noexec          0644 root     a script without an execute bit
+//   root's, given            links to a pseudo-terminal root keeps and
+//                            to one it gave alice
 static void setup(void) {
 	umask(0);
 	make_dir(TREE, 0755, 0, 0);
@@ -112,6 +130,8 @@ static void setup(void) {
 	make(TREE "/noexec", 0644, 0, 0, "#!/bin/sh\nexit 0\n");
 	CHECK(has(TREE "/shared", 0, STAFF, 02775));
 	CHECK(has(TREE "/bob/secret", BOB, BOB, 0600));
+	terminal("root's", 0);
+	terminal("given", ALICE);
 }
 
 // The address of SOCKET.
@@ -122,8 +142,163 @@ static socklen_t socket_address(struct sockaddr_un *address) {
 	return (socklen_t)sizeof(*address);
 }
 
+// Sends the descriptors `fds` with a byte through the socket `s`.
+static void send_handed(int s, const int fds[HANDED]) {
+	char byte = 'a', control[CMSG_SPACE(HANDED * sizeof(int))];
+	memset(control, 0, sizeof(control));
+	struct iovec part = {&byte, 1};
+	struct msghdr message = {.msg_iov = &part,
+			.msg_iovlen = 1,
+			.msg_control = control,
+			.msg_controllen = sizeof(control)};
+	struct cmsghdr *header = CMSG_FIRSTHDR(&message);
+	header->cmsg_level = SOL_SOCKET;
+	header->cmsg_type = SCM_RIGHTS;
+	header->cmsg_len = CMSG_LEN(HANDED * sizeof(int));
+	memcpy(CMSG_DATA(header), fds, HANDED * sizeof(int));
+	CHECK(sendmsg(s, &message, 0) == 1);
+}
+
+// Takes what `send_handed` sent through `s` in `fds`; whether all came.
+static int receive_handed(int s, int fds[HANDED]) {
+	char byte, control[CMSG_SPACE(HANDED * sizeof(int))];
+	struct iovec part = {&byte, 1};
+	struct msghdr message = {.msg_iov = &part,
+			.msg_iovlen = 1,
+			.msg_control = control,
+			.msg_controllen = sizeof(control)};
+	if(recvmsg(s, &message, 0) != 1)
+		return 0;
+	struct cmsghdr *header = CMSG_FIRSTHDR(&message);
+	if(!header || header->cmsg_type != SCM_RIGHTS ||
+			header->cmsg_len != CMSG_LEN(HANDED * sizeof(int)))
+		return 0;
+	memcpy(fds, CMSG_DATA(header), HANDED * sizeof(int));
+	return 1;
+}
+
+// Opens `path` beneath the directory in `dir` with `flags` and `rights`,
+// and lets go of it.
+static uint64_t opens_in(uint32_t dir, const char *path, uint32_t flags, uint64_t rights) {
+	uint32_t slot;
+	spare(&slot, 1);
+	struct radix_directory_open_results opened;
+	uint64_t status =
+			radix_directory_open(dir, path, strlen(path), flags, rights, slot, 0600, &opened);
+	if(status == 0)
+		radix_capability_delete(slot);
+	return status;
+}
+
+// Checks that `view`, made from what was received, reads `home/foreign` and
+// has no right to change it, or to make a file beside it.
+static void only_reads(uint32_t view) {
+	const uint64_t rw = RADIX_RIGHTS_READ | RADIX_RIGHTS_WRITE;
+	CHECK(!(rights_of(view) & RADIX_RIGHTS_WRITE));
+	CHECK(opens_in(view, "home/foreign", 0, RADIX_RIGHTS_READ) == 0);
+	CHECK_STATUS(opens_in(view, "home/foreign", 0, rw), EACCES);
+	CHECK_STATUS(opens_in(view, "home/planted", RADIX_OPEN_FLAGS_CREATE, rw), EACCES);
+}
+
+// What the native calls make from a received directory, whose rights still
+// have the write right, or from it opened again, without: a view of it, the
+// directory through a user map of the receiver's own, and a filesystem or a
+// folder of terminals made in its name.
+static void made_from_received(uint32_t received) {
+	static const uint32_t OWN[] = {0, 0, 1};
+	uint32_t s[5];
+	spare(s, 5);
+	uint32_t view = s[0], map = s[1], mapped = s[2], again = s[3], none = s[4];
+	CHECK(rights_of(received) & RADIX_RIGHTS_WRITE);
+	CHECK(radix_process_make_user_map(RADIX_STARTUP_SLOT_PROCESS, OWN, sizeof(OWN), OWN,
+				  sizeof(OWN), map) == 0);
+	CHECK(radix_directory_map_owners(received, map, mapped) == 0);
+	CHECK(rights_of(mapped) & RADIX_RIGHTS_READ);
+	CHECK(!(rights_of(mapped) & RADIX_RIGHTS_WRITE));
+	struct radix_directory_open_results opened;
+	CHECK(radix_directory_open(received, ".", 1, RADIX_OPEN_FLAGS_DIRECTORY, RADIX_RIGHTS_READ,
+				  again, 0, &opened) == 0);
+	const uint32_t from[] = {received, again};
+	for(int i = 0; i < 2; i++) {
+		CHECK(radix_directory_make_view(from[i], view) == 0);
+		CHECK(radix_directory_attach(view, "home", 4, received, false) == 0);
+		only_reads(view);
+		radix_capability_delete(view);
+		CHECK_STATUS(radix_directory_memory_filesystem(from[i], none, 0, 0), EACCES);
+		CHECK_STATUS(radix_directory_pts_instance(from[i], none), EACCES);
+	}
+	radix_capability_delete(again);
+	radix_capability_delete(mapped);
+	radix_capability_delete(map);
+}
+
+// A received directory attached to a view that acts for alice and has the
+// write right, as root makes one with the names capability: read-only there,
+// however it is attached.
+static void attached_received(uint32_t received) {
+	static const char *const AT[] = {"plain/foreign", "names/foreign", "under/foreign",
+			"over/foreign"};
+	static const uint32_t staff[] = {STAFF};
+	uint32_t s[3];
+	spare(s, 3);
+	uint32_t stamped = s[0], hers = s[1], view = s[2];
+	CHECK(radix_names_stamp(NAMES, RADIX_STARTUP_SLOT_ROOT, stamped, ALICE, ALICE, staff,
+				  sizeof(staff)) == 0);
+	CHECK(radix_capability_derive(stamped, hers,
+				  rights_of(stamped) & ~(uint64_t)RADIX_RIGHTS_BYPASS, 0) == 0);
+	CHECK(radix_directory_make_view(hers, view) == 0);
+	CHECK(rights_of(view) & RADIX_RIGHTS_WRITE);
+	CHECK(radix_directory_attach(view, "plain", 5, received, false) == 0);
+	CHECK(radix_directory_attach_names(view, "names", 5, received, "foreign", 8, false) == 0);
+	CHECK(radix_directory_attach_under(view, "under", 5, received, false) == 0);
+	CHECK(radix_directory_attach_over(view, "over", 4, received, 0) == 0);
+	for(size_t i = 0; i < sizeof(AT) / sizeof(AT[0]); i++) {
+		CHECK(opens_in(view, AT[i], 0, RADIX_RIGHTS_READ) == 0);
+		CHECK_STATUS(opens_in(view, AT[i], 0, RADIX_RIGHTS_READ | RADIX_RIGHTS_WRITE), EROFS);
+	}
+	radix_capability_delete(view);
+	radix_capability_delete(hers);
+	radix_capability_delete(stamped);
+}
+
+// A directory opened to read, or only to name it, and sent to a process of
+// another person: that one reads beneath it, and changes nothing there with
+// the right its sender has to make files beneath it, nor with what it makes
+// from the directory. The third is a view, with the home in it as `home`.
+static void received_directories(const int fds[HANDED]) {
+	for(int i = 0; i < 2; i++) {
+		int foreign = openat(fds[i], "foreign", O_RDONLY);
+		CHECK(foreign >= 0);
+		close(foreign);
+		CHECK_ERROR(openat(fds[i], "planted", O_CREAT | O_WRONLY, 0600), EACCES);
+		CHECK_ERROR(openat(fds[i], "foreign", O_WRONLY), EACCES);
+		CHECK_ERROR(mkdirat(fds[i], "planted", 0700), EACCES);
+		CHECK_ERROR(unlinkat(fds[i], "foreign", 0), EACCES);
+		CHECK_ERROR(renameat(fds[i], "foreign", fds[i], "moved"), EACCES);
+		CHECK_ERROR(fchmodat(fds[i], "foreign", 0666, 0), EACCES);
+		// Nor through a directory opened again beneath it.
+		int again = openat(fds[i], ".", O_RDONLY | O_DIRECTORY);
+		CHECK(again >= 0);
+		CHECK_ERROR(mkdirat(again, "planted", 0700), EACCES);
+		close(again);
+		made_from_received(RADIX_STARTUP_SLOT_FD_BASE + (uint32_t)fds[i]);
+		attached_received(RADIX_STARTUP_SLOT_FD_BASE + (uint32_t)fds[i]);
+		close(fds[i]);
+	}
+	uint32_t view = RADIX_STARTUP_SLOT_FD_BASE + (uint32_t)fds[2], copy;
+	spare(&copy, 1);
+	CHECK(rights_of(view) & RADIX_RIGHTS_WRITE);
+	CHECK(radix_directory_copy_view(view, copy) == 0);
+	only_reads(copy);
+	radix_capability_delete(copy);
+	close(fds[2]);
+	CHECK(has(TREE "/alice/foreign", ALICE, BOB, 0755));
+}
+
 // SO_PEERCRED gives the user each end acted for (ADR 0218): alice, who
-// connects, sees root, who listened, and root sees her.
+// connects, sees root, who listened, and root sees her. She sends root her
+// home, which she makes files beneath through the same descriptors, and a
+// view of it, opened as the C library opens every directory.
 static void alice_peer(void) {
 	int s = socket(AF_UNIX, SOCK_STREAM, 0);
 	CHECK(s >= 0);
@@ -134,7 +309,28 @@ static void alice_peer(void) {
 	socklen_t size = sizeof(cred);
 	CHECK(getsockopt(s, SOL_SOCKET, SO_PEERCRED, &cred, &size) == 0);
 	CHECK(cred.uid == 0 && cred.gid == 0 && cred.pid == getppid());
-	CHECK(write(s, "a", 1) == 1);
+	int home[HANDED] = {open(TREE "/alice", O_RDONLY | O_DIRECTORY),
+			open(TREE "/alice", O_PATH)};
+	for(int i = 0; i < 2; i++) {
+		CHECK(home[i] >= 0);
+		CHECK(mkdirat(home[i], "hers", 0700) == 0);
+		CHECK(unlinkat(home[i], "hers", AT_REMOVEDIR) == 0);
+	}
+	uint32_t slots[2];
+	spare(slots, 2);
+	uint32_t view = slots[0], opened = slots[1];
+	CHECK(radix_directory_make_view(RADIX_STARTUP_SLOT_ROOT, view) == 0);
+	CHECK(radix_directory_attach(view, "home", 4,
+				  RADIX_STARTUP_SLOT_FD_BASE + (uint32_t)home[0], false) == 0);
+	struct radix_directory_open_results results;
+	CHECK(radix_directory_open(view, ".", 1,
+				  RADIX_OPEN_FLAGS_DIRECTORY | RADIX_OPEN_FLAGS_WRITES_BY_USER,
+				  RADIX_RIGHTS_READ | RADIX_RIGHTS_WRITE, opened, 0, &results) == 0);
+	radix_capability_delete(view);
+	home[2] = (int)(opened - RADIX_STARTUP_SLOT_FD_BASE);
+	send_handed(s, home);
+	for(int i = 0; i < HANDED; i++)
+		close(home[i]);
 	close(s);
 }
 
@@ -320,6 +516,32 @@ static void alice_processes(pid_t bob, pid_t root) {
 	CHECK(has(path, ALICE, ALICE, 0555));
 }
 
+// A terminal is its owner's to open by its name: her own and the one root
+// gave her, whose mode she sets as mesg(1) does, and no one else's, a PC's
+// serial port among them.
+static void alice_terminals(void) {
+	CHECK_ERROR(open(TREE "/root's", O_RDWR | O_NOCTTY), EACCES);
+	CHECK_ERROR(open(TREE "/root's", O_RDONLY | O_NOCTTY), EACCES);
+	CHECK_ERROR(chmod(TREE "/root's", 0666), EPERM);
+	int given = open(TREE "/given", O_RDWR | O_NOCTTY);
+	CHECK(given >= 0 && isatty(given));
+	close(given);
+
+	int master = posix_openpt(O_RDWR | O_NOCTTY);
+	CHECK(master >= 0);
+	const char *path = ptsname(master);
+	CHECK(path && has(path, ALICE, ALICE, 0600));
+	int own = open(path, O_RDWR | O_NOCTTY);
+	CHECK(own >= 0);
+	CHECK(fchmod(own, 0620) == 0 && has(path, ALICE, ALICE, 0620));
+	CHECK_ERROR(fchown(own, BOB, BOB), EPERM);
+	close(own);
+	close(master);
+
+	if(access("/devices/ttyS0", F_OK) == 0)
+		CHECK_ERROR(open("/devices/ttyS0", O_RDONLY | O_NOCTTY | O_NONBLOCK), EACCES);
+}
+
 static int alice(pid_t bob, pid_t root) {
 	RUN(alice_ids);
 	RUN(alice_privacy);
@@ -329,6 +551,7 @@ static int alice(pid_t bob, pid_t root) {
 	RUN(alice_access);
 	RUN(alice_shared);
 	RUN(alice_running);
+	RUN(alice_terminals);
 	RUN(alice_peer);
 	alice_processes(bob, root);
 	fflush(stdout);
@@ -497,6 +720,11 @@ int main(int argc, char **argv) {
 	socklen_t size = sizeof(cred);
 	CHECK(getsockopt(from_alice, SOL_SOCKET, SO_PEERCRED, &cred, &size) == 0);
 	CHECK(cred.uid == ALICE && cred.gid == ALICE && cred.pid == alice_pid);
+	int home[HANDED];
+	if(receive_handed(from_alice, home))
+		received_directories(home);
+	else
+		check_failed(__FILE__, __LINE__, "alice's home came", errno);
 	close(from_alice);
 	close(listener);
 	// Bob was started by root, so root may stop him.

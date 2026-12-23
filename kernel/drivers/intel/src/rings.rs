@@ -284,17 +284,22 @@ impl Receiver {
         self.format.received(self.ring.word(index))
     }
 
-    /// The next frame, if the card has written the whole of it.
+    /// The next frame, if the card has written the whole of it. One whose
+    /// pieces are not as the card lays them out, each but the last as long
+    /// as its slot and none longer, is damaged: what the card did not write
+    /// of it would be read as what was there before.
     fn whole(&self) -> Option<Whole> {
-        let (mut index, mut len) = (self.next, 0);
+        let (mut index, mut len, mut fits) = (self.next, 0, true);
         // The card never has the descriptor its tail is at.
         let most = self.ring.count - 1;
         for descriptors in 1..=most {
-            let last = self.received(index)?;
+            let mut last = self.received(index)?;
             len += last.len;
             if last.ends {
+                last.damaged |= !fits || last.len > SLOT;
                 return Some(Whole { descriptors, len, last });
             }
+            fits &= last.len == SLOT;
             index = next(index, self.ring.count);
         }
         Some(Whole { descriptors: most, len: usize::MAX, last: Received::default() })

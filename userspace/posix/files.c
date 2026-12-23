@@ -284,10 +284,17 @@ static void times(void) {
 	struct timespec early[2] = {{.tv_sec = -1}, {.tv_nsec = UTIME_OMIT}};
 	CHECK_ERROR(futimens(fd, early), EINVAL);
 	close(fd);
-	// A descriptor not open for writing may not set them.
+	// A descriptor open to read sets them, and not that of another process,
+	// which is handed no more than the reading.
 	fd = open("/tmp/files-times", O_RDONLY);
 	CHECK(fd >= 0);
-	CHECK_ERROR(futimens(fd, NULL), EACCES);
+	CHECK(futimens(fd, set) == 0 && fstat(fd, &st) == 0 && st.st_mtim.tv_sec == 2);
+	pid_t child = check_fork();
+	if(!child) {
+		CHECK_ERROR(futimens(fd, NULL), EACCES);
+		check_exit_child();
+	}
+	CHECK_CHILD(child);
 	close(fd);
 	// Directories have times too, and devices none.
 	CHECK(utimensat(AT_FDCWD, "/tmp", set, 0) == 0);
@@ -1587,12 +1594,18 @@ static void modes(void) {
 	CHECK(fchmodat(AT_FDCWD, "/tmp/files-m/f", 0640, 0) == 0);
 	CHECK(has("/tmp/files-m/f", 0640, 0, 0));
 	CHECK(chmod("/tmp/files-m/f", S_IFREG | 0644) == 0 && has("/tmp/files-m/f", 0644, 0, 0));
-	// fchmod and fchown need a descriptor open for writing.
+	// fchmod and fchown take a descriptor open to read, and none that
+	// only names the file.
 	int read_only = open("/tmp/files-m/f", O_RDONLY);
 	CHECK(read_only >= 0);
-	CHECK_ERROR(fchmod(read_only, 0600), EACCES);
-	CHECK_ERROR(fchown(read_only, 1000, 100), EACCES);
+	CHECK(fchmod(read_only, 0600) == 0 && has("/tmp/files-m/f", 0600, 0, 0));
+	CHECK(fchown(read_only, 1000, 100) == 0 && has("/tmp/files-m/f", 0600, 1000, 100));
+	CHECK(fchown(read_only, 0, 0) == 0 && fchmod(read_only, 0644) == 0);
 	close(read_only);
+	int named = open("/tmp/files-m/f", O_PATH);
+	CHECK(named >= 0);
+	CHECK(fchmod(named, 0600) == -1 && has("/tmp/files-m/f", 0644, 0, 0));
+	close(named);
 
 	// chown, with -1 leaving one; a chown takes the set-user-ID bit away,
 	// and the set-group-ID bit of a file its group may run, as Linux does,

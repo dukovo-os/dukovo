@@ -11,6 +11,7 @@
 //! maps it anew.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs::File;
 use std::os::fd::{AsFd, BorrowedFd};
 use std::time::Instant;
 
@@ -43,7 +44,7 @@ pub struct Segments<'a> {
 #[derive(Debug)]
 pub struct Pages<'a> {
     /// The container's processes, by machine number.
-    machines: BTreeMap<u64, u32>,
+    machines: BTreeMap<u64, &'a Found>,
     /// The shared pages written so far, by token.
     shared: BTreeMap<u64, First>,
     /// The tokens of the pages of the memory files the processes hold,
@@ -54,13 +55,27 @@ pub struct Pages<'a> {
     segments: Option<Segments<'a>>,
 }
 
+/// The private pages of a process being written.
+#[derive(Debug)]
+struct Own<'a> {
+    pid: u32,
+    /// The keeper's slot of its address space.
+    space: u32,
+    /// Its pages file, and how many pages are in it.
+    file: File,
+    written: u64,
+    /// Its mappings in the parent image, if only what was written since
+    /// goes in this one.
+    parent: Option<&'a [Region]>,
+}
+
 impl<'a> Pages<'a> {
     pub fn new(
-        found: &[Found],
+        found: &'a [Found],
         memory_files: &'a BTreeSet<u64>,
         segments: Option<Segments<'a>>,
     ) -> Pages<'a> {
-        let machines = found.iter().map(|process| (process.machine, process.pid)).collect();
+        let machines = found.iter().map(|process| (process.machine, process)).collect();
         Pages { machines, shared: BTreeMap::new(), memory_files, segments }
     }
 
@@ -74,23 +89,18 @@ impl<'a> Pages<'a> {
         let pid = process.pid;
         // Every process has its pages file, which the image's reader
         // counts the pages of: a zombie's is empty.
-        let own = walk.image.create(&image::pages_name(pid))?;
+        let file = walk.image.create(&image::pages_name(pid))?;
         let Some(space) = process.space else {
             return walk.image.json(&image::memory_name(pid), &Memory::default());
         };
-        let written_only = has_parent(walk, process);
-        let mut written = 0;
+        let mut own = Own { pid, space, file, written: 0, parent: in_parent(walk, process) };
         let mut regions = Vec::with_capacity(process.regions.len());
         for region in &process.regions {
             let mut region = region.clone();
             walk.stats.pages_scanned += region.size() / PAGE_SIZE;
             region.runs = match region.kind {
                 Mapping::PrivateAnonymous | Mapping::PrivateFile => {
-                    let at = written * PAGE_SIZE;
-                    let runs = save_pages(walk, space, &region, own.as_fd(), at, written_only)?;
-                    let (runs, pages) = self.runs(walk, pid, &runs, written)?;
-                    written += pages;
-                    runs
+                    self.private(walk, &region, &mut own)?
                 }
                 Mapping::SharedAnonymous | Mapping::MemoryFile => {
                     self.shared(walk, process, space, &region)?
@@ -107,6 +117,78 @@ impl<'a> Pages<'a> {
             walk.calls.track_writes(space)?;
         }
         walk.image.json(&image::memory_name(pid), &Memory { regions })
+    }
+
+    /// The pages of a private mapping: those written since the parent
+    /// image, if it has the process, and whatever a restore would not find
+    /// there: pages the kernel knows as not written where that image has
+    /// no mapping of the kind.
+    fn private(
+        &self,
+        walk: &mut Walk<'_, '_>,
+        region: &Region,
+        own: &mut Own<'_>,
+    ) -> Result<Vec<Run>, String> {
+        let range = (region.start, region.end);
+        if own.parent.is_some() {
+            if let Some(runs) = self.save(walk, own, range, true)? {
+                return self.held_to_parent(walk, region, own, runs);
+            }
+            // An exec since gave it a space that notes no writes.
+            own.parent = None;
+        }
+        self.save(walk, own, range, false)?.ok_or_else(|| NOT_SAVED.into())
+    }
+
+    /// `runs` of `region` with each that is in the parent image in one
+    /// mapping of the region's kind there, as a restore looks it up, and
+    /// written where the parent image has none.
+    fn held_to_parent(
+        &self,
+        walk: &mut Walk<'_, '_>,
+        region: &Region,
+        own: &mut Own<'_>,
+        runs: Vec<Run>,
+    ) -> Result<Vec<Run>, String> {
+        let there = own.parent.unwrap_or_default();
+        let mut out = Vec::with_capacity(runs.len());
+        for run in runs {
+            if run.from != Source::Parent {
+                out.push(run);
+                continue;
+            }
+            let end = run.address + run.pages * PAGE_SIZE;
+            for (start, end, mapping) in image::stretches(there, run.address, end) {
+                if mapping.is_some_and(|mapping| mapping.kind == region.kind) {
+                    let pages = (end - start) / PAGE_SIZE;
+                    walk.stats.pages_skipped_parent += pages;
+                    out.push(Run { address: start, pages, from: Source::Parent });
+                } else {
+                    out.extend(self.save(walk, own, (start, end), false)?.ok_or(NOT_SAVED)?);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Writes the pages from `start` to `end` of `own`'s space, in one
+    /// private mapping, to its pages file, after those there, and gives
+    /// their runs: none, with `written_only`, for a space that does not
+    /// note the pages written.
+    fn save(
+        &self,
+        walk: &mut Walk<'_, '_>,
+        own: &mut Own<'_>,
+        range: (u64, u64),
+        written_only: bool,
+    ) -> Result<Option<Vec<Run>>, String> {
+        let to = (own.file.as_fd(), own.written * PAGE_SIZE);
+        let Some(runs) = save_pages(walk, own.space, range, to, written_only)? else {
+            return Ok(None);
+        };
+        let (runs, pages) = self.runs(walk, own.pid, &runs, own.written)?;
+        own.written += pages;
+        Ok(Some(runs))
     }
 
     /// The pages of a shared mapping: written for the first mapping of its
@@ -136,7 +218,8 @@ impl<'a> Pages<'a> {
             return Ok(Vec::new());
         }
         let file = walk.image.create(&image::shared_name(token))?;
-        let runs = save_pages(walk, space, region, file.as_fd(), 0, false)?;
+        let range = (region.start, region.end);
+        let runs = save_pages(walk, space, range, (file.as_fd(), 0), false)?.ok_or(NOT_SAVED)?;
         self.shared
             .insert(token, First { start: region.start, end: region.end, offset: region.offset });
         Ok(self.runs(walk, process.pid, &runs, 0)?.0)
@@ -162,7 +245,9 @@ impl<'a> Pages<'a> {
         // The kernel writes the pages there are one after another: past
         // the segment's place, from where each goes to its own.
         let packed = at + size;
-        let runs = save_pages(walk, space, region, data.file.as_fd(), packed, false)?;
+        let range = (region.start, region.end);
+        let to = (data.file.as_fd(), packed);
+        let runs = save_pages(walk, space, range, to, false)?.ok_or(NOT_SAVED)?;
         let said = |error: std::io::Error| format!("{FILES_DATA}: {}", strip_os_error(&error));
         let mut from = packed;
         for run in &runs {
@@ -183,7 +268,8 @@ impl<'a> Pages<'a> {
 
     /// The image's runs of the kernel's, and how many pages were written:
     /// those written counted on from page `base` of the pages file, the
-    /// others named where they are.
+    /// others named where they are, those of another process in one of its
+    /// mappings each, as a restore shares them.
     fn runs(
         &self,
         walk: &mut Walk<'_, '_>,
@@ -194,55 +280,70 @@ impl<'a> Pages<'a> {
         let mut written = 0;
         let mut out = Vec::with_capacity(runs.len());
         for run in runs {
-            let from = match PageRunKind::from_raw(run.kind) {
+            let PageRun { address, pages, .. } = *run;
+            match PageRunKind::from_raw(run.kind) {
                 Some(PageRunKind::Written) => {
-                    let at = base + written;
-                    written += run.pages;
-                    Source::Image { at }
+                    let from = Source::Image { at: base + written };
+                    written += pages;
+                    out.push(Run { address, pages, from });
                 }
                 Some(PageRunKind::Shared) => {
-                    let process = *self.machines.get(&run.from_process).ok_or_else(|| {
+                    let process = self.machines.get(&run.from_process).ok_or_else(|| {
                         format!(
-                            "process {pid}'s pages at {:#x} are shared with process {}, outside \
-                             the container",
-                            run.address, run.from_process
+                            "process {pid}'s pages at {address:#x} are shared with process {}, \
+                             outside the container",
+                            run.from_process
                         )
                     })?;
-                    Source::Process { process, address: run.from_address }
+                    let first = run.from_address;
+                    let end = first + pages * PAGE_SIZE;
+                    for (start, end, _) in image::stretches(&process.regions, first, end) {
+                        out.push(Run {
+                            address: address + (start - first),
+                            pages: (end - start) / PAGE_SIZE,
+                            from: Source::Process { process: process.pid, address: start },
+                        });
+                    }
                 }
                 Some(PageRunKind::Unchanged) => {
-                    walk.stats.pages_skipped_parent += run.pages;
-                    Source::Parent
+                    out.push(Run { address, pages, from: Source::Parent });
                 }
                 None => return Err(format!("process {pid}'s pages: a run of kind {}", run.kind)),
-            };
-            out.push(Run { address: run.address, pages: run.pages, from });
+            }
         }
         walk.stats.pages_written += written;
         Ok((out, written))
     }
 }
 
-/// Whether the parent image has `process`'s pages: the process was there,
-/// and is the same one.
-fn has_parent(walk: &Walk<'_, '_>, process: &Found) -> bool {
-    walk.request.parent.is_some_and(|(_, parent)| {
-        parent.process(process.pid).is_some_and(|there| there.entry.machine == process.machine)
-    })
+/// `process`'s mappings in the parent image, if that has its pages: the
+/// process was there, and is the same one, and the pages it wrote are
+/// noted since that image.
+fn in_parent<'a>(walk: &Walk<'_, 'a>, process: &Found) -> Option<&'a [Region]> {
+    let (_, parent) = walk.request.parent?;
+    if walk.request.noted_since != Some(parent.header.clocks) {
+        return None;
+    }
+    let there = parent.process(process.pid)?;
+    (there.entry.machine == process.machine).then_some(&there.memory.regions)
 }
 
-/// Writes `region`'s pages to `file` from `offset`, timed.
+/// Why pages were not written that need no notes of what was.
+const NOT_SAVED: &str = "the kernel did not write its pages";
+
+/// Writes the pages from `start` to `end` of `space`, in one mapping, to
+/// `file` from `offset`, timed: [`Calls::save_pages`].
+///
+/// [`Calls::save_pages`]: crate::hull::checkpoint::Calls::save_pages
 fn save_pages(
     walk: &mut Walk<'_, '_>,
     space: u32,
-    region: &Region,
-    file: BorrowedFd<'_>,
-    offset: u64,
+    (start, end): (u64, u64),
+    (file, offset): (BorrowedFd<'_>, u64),
     written_only: bool,
-) -> Result<Vec<PageRun>, String> {
+) -> Result<Option<Vec<PageRun>>, String> {
     let began = Instant::now();
-    let range = (region.start, region.size());
-    let runs = walk.calls.save_pages(space, range, file, offset, written_only);
+    let runs = walk.calls.save_pages(space, (start, end - start), file, offset, written_only);
     walk.writing += began.elapsed();
     runs
 }

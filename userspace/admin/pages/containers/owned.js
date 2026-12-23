@@ -7,8 +7,8 @@
 // The address holds the choice (`?owner=machine`).
 
 import { h } from '../../dom.js';
+import { stable } from '../../lib/redraw.js';
 import { isUnlocked, onUnlockChange } from '../../unlock.js';
-import { stable } from '../services/cards.js';
 import { isPodmanError, lockedWords, podmanWords } from './gate.js';
 import { OWNERS } from './model.js';
 import { makeRereader } from './reread.js';
@@ -33,6 +33,8 @@ export async function ownedPage(view, {
   let latest = 0;
   let locked = null;
 
+  // A read that fails says so here, apart from what an action says.
+  const unread = h('div', {});
   const box = h('div', { class: 'ct-owned' });
   const set = stable(box);
   const choice = admin && h('div', { class: 'seg ct-seg', role: 'group', 'aria-label': 'Whose' },
@@ -64,14 +66,9 @@ export async function ownedPage(view, {
         ...extras.map((path) => view.api.get(`${asked.base}${path}`).catch(() => null)),
       ]);
       if (mine !== latest || view.signal.aborted) return;
-      view.slot.replaceChildren();
+      unread.replaceChildren();
       // The key holds what is drawn from, so that a button in hand is replaced only when something changed.
-      set([asked.key, answers, kept()], () => {
-        const held = box.contains(document.activeElement) ? document.activeElement.id : '';
-        const content = h('div', {}, draw(asked, answers, again));
-        if (held) queueMicrotask(() => content.querySelector(`#${held}`)?.focus());
-        return content;
-      });
+      set([asked.key, answers, kept()], () => h('div', {}, draw(asked, answers, again)));
     } catch (error) {
       if (mine !== latest || error?.name === 'AbortError') return;
       if (isPodmanError(error)) {
@@ -79,13 +76,14 @@ export async function ownedPage(view, {
         return;
       }
       set(null);
-      view.problem(error, { retry: again, buttons: [h('button', { class: 'btn small', type: 'button', onclick: again }, 'Try again')] });
+      view.problem(error, { slot: unread, retry: again, buttons: [h('button', { class: 'btn small', type: 'button', onclick: again }, 'Try again')] });
     }
   }
 
   function choose(next) {
     if (next === owner) return;
     owner = next;
+    unread.replaceChildren();
     history.replaceState(null, '', next.admin ? `${view.path}?owner=machine` : view.path);
     markChoice();
     set(['reading', next.key], () => h('p', { class: 'muted', role: 'status' }, 'Reading…'));
@@ -96,7 +94,7 @@ export async function ownedPage(view, {
     title, crumbs: [{ title: 'Containers', path: '/containers' }], commands: true, buttons: buttons(() => owner),
   });
   markChoice();
-  view.main.append(h('div', {}, choice, box));
+  view.main.append(h('div', {}, choice, unread, box));
   set(['reading', owner.key], () => h('p', { class: 'muted', role: 'status' }, 'Reading…'));
 
   makeRereader(view, again, EVENT_GAP_MS);

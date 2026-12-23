@@ -39,6 +39,13 @@ ioctl that takes any opcode.
   volume needs, to build with a disk that is in use, foreign or of another
   kind, and to spin down a disk at work. One change holds the controller's
   management channel from its first question to its last command.
+- **A request says what was seen.** A target number or a device ID passes
+  to whatever takes the place next, and a person may take minutes to type
+  a name. So a request to delete a volume can carry its name and size, and
+  one that changes a disk its serial number, as `volumes` and `disks` show
+  them. The kernel compares them with what the firmware says at that
+  moment. `storage raid` sends what it read before it asked, and the
+  console's actions pass what the page showed (`--size`, `--serial`).
 - **Asking for confirmation is for the programs people use.** `storage raid`
   and the console have the volume's name typed before it is deleted; the
   file does as it is told.
@@ -53,7 +60,8 @@ ioctl that takes any opcode.
   its requests, leaves `/devices` and gives its `sd` letter back, as a USB
   disk that is pulled out does (ADR 0163). A target whose serial number is
   another now is another disk. If the controller does not answer, nothing
-  is taken away. A write to `control` returns after this, so its outcome
+  is taken away, and it is asked again after 5 seconds, then less and less
+  often, whether or not a task runs. A write to `control` returns after this, so its outcome
   names the new disk.
 - **`/kernel` is no longer mounted read-only.** Its other files are
   read-only themselves and its folders refuse a change, so that a write to

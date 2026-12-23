@@ -36,8 +36,8 @@ below the service's own (ADR 0630). Podman's own `podman` command asks
   port),
   `volumes` (`SOURCE:DESTINATION` with `:ro`), `environment` (the
   container's, not Podman's), `network` (`default`, `none`, or a network
-  made by `podman network create`) and `pull` (`missing`, `always` or
-  `never`). A file with it leaves out `program` and `arguments`: "a container
+  made by `podman network create`), `pull` (`missing`, `always` or
+  `never`) and `asker`, the person who asked for it. A file with it leaves out `program` and `arguments`: "a container
   service runs Podman: leave `program` out".
 - **The file is checked against its permissions, in one place** (the
   manifest crate's `service::container`, which `service check` and Spark
@@ -55,7 +55,9 @@ below the service's own (ADR 0630). Podman's own `podman` command asks
     is the name of a volume that lives in the service's storage. A source
     below a place is refused: Hull follows links in a bind source, so a
     folder below a place could be replaced with a link to anything the
-    view holds, and the file names the folder itself instead;
+    view holds, and the file names the folder itself instead. Spark opens
+    each source for the view with no link followed at any part, and holds it
+    to the person that `asker` names, if the file has one (ADR 1152);
   - `runs-with-your-access` is refused, since it skips the check of each
     volume's source and Hull would open the container's mounts with
     Spark's bypass right, and so is `secrets`, whose folder cannot be a

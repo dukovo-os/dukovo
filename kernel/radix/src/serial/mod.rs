@@ -409,7 +409,7 @@ pub fn start() {
 fn make_terminal(index: usize, about: &About, com1: Option<&str>) {
     let name = about.name();
     let flags = about.line.cflag().unwrap_or(tty::LINE_CFLAG) | cflag::CREAD | cflag::CLOCAL;
-    let terminal = match tty::make_line(name.as_str(), flags, wake, index) {
+    let terminal = match tty::make_line(name.as_str(), flags, tty::OWN_MODE, wake, index) {
         Ok(terminal) => terminal,
         Err(err) => {
             warn!("Serial: /devices/{name} could not be made: {err:?}; its port is no terminal");

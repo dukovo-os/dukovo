@@ -39,12 +39,13 @@ use radix_checkpoint::process::{Leader, ProcessRecord};
 use radix_checkpoint::thread::ThreadRecord;
 use radix_checkpoint::{MAX, RecordError, Writer, tags};
 use radix_hal::{ExtendedError, UserMode};
+use radix_linux::credentials::CAP_SYS_ADMIN;
 use radix_mm::{Flags, HEAP, Kmalloc};
 use radix_posix::signal::bit;
 use radix_posix::status::Ended;
 use radix_sched::CpuSet;
 
-use super::linux::seccomp::{Filters, restore_filters};
+use super::linux::seccomp::{Filters, WaitingFilters, restore_filters};
 use super::methods::{Answer, answer};
 use super::numbers::{self, NumbersRef};
 use super::objects::{self, Found, Object};
@@ -337,6 +338,12 @@ pub fn restore(user: &UserRef, target: &ProcessRef, label: u32, args: &[u64; 8])
     let (_, outside_group, outside_session) = posix::ids_of(&user.process)?;
     let group = group_or_session(&space, record.numbers.group, me, outside_group)?;
     let session = group_or_session(&space, record.numbers.session, me, outside_session)?;
+    // As its keeper gave it to the process, before the record's narrows it.
+    let admin = target
+        .credentials()
+        .inside
+        .as_ref()
+        .is_some_and(|inside| inside.credentials.bounding & (1 << CAP_SYS_ADMIN) != 0);
     if let Some(block) = record.credentials {
         credentials::load(target, block)?;
     }
@@ -355,8 +362,10 @@ pub fn restore(user: &UserRef, target: &ProcessRef, label: u32, args: &[u64; 8])
     if record.image.first() == Some(&b'/') && !posix::set_image(target, record.image) {
         return Err(error(Kernel::NoMemory));
     }
-    let filters = restore_filters(&record, &base)?;
-    *target.linux.restored_filters.lock() = Some(filters);
+    let filters = restore_filters(&record, &base, admin)?;
+    let waiting = WaitingFilters::Restored(filters);
+    let replaced = core::mem::replace(&mut *target.linux.waiting_filters.lock(), waiting);
+    drop(replaced);
     posix::restore_tree(target, &parent, &record, (group, session), held)?;
     if let Some(held) = held {
         space.let_go_held(held);
@@ -443,10 +452,12 @@ pub fn restore_thread(target: &ProcessRef, label: u32, args: &[u64; 8]) -> Resul
         cpus
     });
     let offsets = target.clock_offsets();
-    let restored = target.linux.restored_filters.lock();
+    let restored = target.linux.waiting_filters.lock();
     // The filters of a process `restore` made, until one of its threads
     // runs (`restore_over`): no other process takes a thread from a record.
-    let filters = restored.as_ref().ok_or(Kernel::InvalidArgument.status(tags::thread::SECCOMP))?;
+    let WaitingFilters::Restored(filters) = &*restored else {
+        return Err(Kernel::InvalidArgument.status(tags::thread::SECCOMP));
+    };
     let mut prepare = |thread: &ThreadRef| -> Result<()> {
         let user = thread.user().ok_or(error(Kernel::Gone))?;
         thread.set_thread_pointer(Arch::thread_pointer(&regs));
@@ -462,8 +473,10 @@ pub fn restore_thread(target: &ProcessRef, label: u32, args: &[u64; 8]) -> Resul
         if let Some(cpus) = cpus
             && !cpus.is_empty()
         {
-            sched::set_affinity(thread, cpus)
-                .map_err(|_| Kernel::InvalidArgument.status(tags::thread::AFFINITY))?;
+            // It fails when the domain has none of those CPUs, on a machine
+            // with fewer: the thread then runs on any its domain has, as one
+            // whose domain loses the CPUs it asked for does (ADR 0942).
+            let _ = sched::set_affinity(thread, cpus);
         }
         thread.set_name(Name::new(name));
         // Its way back looks for signals and the call to run again.
@@ -483,6 +496,5 @@ pub fn restore_thread(target: &ProcessRef, label: u32, args: &[u64; 8]) -> Resul
 /// leaves its hold to run: its record's filters go, so that a thread made
 /// after takes none of them, whatever a keeper restores into it later.
 pub fn restore_over(process: &ProcessObject) {
-    let filters = process.linux.restored_filters.lock().take();
-    drop(filters);
+    process.linux.forget_filters();
 }

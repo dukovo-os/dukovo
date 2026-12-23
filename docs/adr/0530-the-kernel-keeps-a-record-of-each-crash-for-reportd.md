@@ -39,8 +39,9 @@ can walk the stack.
     thread and their user and group; up to four ancestors; the wall
     time and the boot time; the thread's name; the program counter,
     stack pointer and frame pointer; the program's path, as `exec` was
-    given it; and the name of the process's resource domain, which is a
-    service's name for a service's process;
+    given it; and the path of the process's resource domain, which is
+    `services/NAME` for a service's process (its name alone would not
+    do, as a person names the domains they make, ADR 0630);
   - a mapping for each part of a file the process had mapped to run
     (executable mappings, up to 64): its addresses, its offset in the
     file and the file's path, as the process opened it;

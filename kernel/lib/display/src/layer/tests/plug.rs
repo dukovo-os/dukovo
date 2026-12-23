@@ -351,3 +351,28 @@ fn a_card_taken_away_under_a_holder_leaves_the_rest_of_its_state() {
     let blank = virtio.frames();
     assert!(!blank.is_empty() && blank.iter().all(|drawn| !drawn.active));
 }
+
+#[test]
+fn a_monitors_serial_numbers_are_told_apart_from_its_words() {
+    let mut rig = Rig::firmware();
+    let mut data = monitor_data(0x2a17);
+    data[12..16].copy_from_slice(&1234u32.to_le_bytes());
+    // The first descriptor gives the serial number as text.
+    data[54..72].copy_from_slice(b"\0\0\0\xff\0CN0ABC123\n   ");
+    data[127] = 0;
+    data[127] = data.iter().fold(0u8, |sum, byte| sum.wrapping_add(*byte)).wrapping_neg();
+    let news = Found { plugged: true, modes: &[], data: &data };
+    assert_eq!(rig.layer.screen_found(CARD, 0, &news), Ok(true));
+    let mut serials = String::new();
+    rig.layer.describe_serials(&mut serials).unwrap();
+    assert_eq!(serials, "1234\nCN0ABC123\n");
+    let mut words = String::new();
+    rig.layer.describe(&|_| 0, &mut words).unwrap();
+    assert!(!words.contains("CN0ABC123") && !words.contains("1234"), "{words}");
+    // A screen with no monitor has none.
+    let gone = Found { plugged: false, modes: &[], data: &[] };
+    assert_eq!(rig.layer.screen_found(CARD, 0, &gone), Ok(true));
+    serials.clear();
+    rig.layer.describe_serials(&mut serials).unwrap();
+    assert_eq!(serials, "");
+}

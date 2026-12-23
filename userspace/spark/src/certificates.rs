@@ -119,15 +119,21 @@ fn copy_into(
     let folder = service::certificate_generation(name, generation);
     let (user, group) = owners(account);
     copies.make_dir(&folder).map_err(|err| failed(&folder, err))?;
-    for (file, data) in CERTIFICATE_FILES.iter().zip(&files) {
-        let path = format!("{folder}/{file}");
-        copies.write_file(&path, data).map_err(|err| failed(&path, err))?;
-        copies
-            .set_access(&path, Some(user), Some(group), Some(0o400))
-            .map_err(|err| failed(&path, err))?;
+    // `copies` is the account's, whose programs may change its names at any
+    // time: the files go into the folder just made, which is root's until
+    // they are in it, through the handle to it.
+    let made = copies
+        .open_dir_with(&folder, OpenFlags::NO_FOLLOW, READ_WRITE)
+        .map_err(|err| failed(&folder, err))?;
+    if made.stat(".").map_err(|err| failed(&folder, err))?.owner != 0 {
+        return Err(format!("cannot copy its certificate {name}: {folder} was replaced"));
     }
-    copies
-        .set_access(&folder, Some(user), Some(group), Some(0o500))
+    for (file, data) in CERTIFICATE_FILES.iter().zip(&files) {
+        made.write_file(file, data)
+            .and_then(|()| made.set_access(file, Some(user), Some(group), Some(0o400)))
+            .map_err(|err| failed(&format!("{folder}/{file}"), err))?;
+    }
+    made.set_access(".", Some(user), Some(group), Some(0o500))
         .map_err(|err| failed(&folder, err))?;
     let new = format!(".{name}.new");
     let _ = copies.remove(&new);

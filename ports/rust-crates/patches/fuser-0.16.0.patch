@@ -13,7 +13,9 @@ serves the descriptor it is handed with Session::from_fd; Session::new and
 spawn_mount2 say so. A program started again on a connection whose INIT an
 earlier one answered takes it up with Session::from_fd_initialized, which
 starts the session as initialized, at the protocol version 7.31 Radix's
-kernel offers.
+kernel offers. Request::thread gives the number of the thread that asks,
+which Radix sends a program whose filesystem it serves into a view (ADR
+0619) in the header's last word.
 
 diff --git a/fuser-0.16.0/Cargo.toml b/fuser-0.16.0/Cargo.toml
 --- a/fuser-0.16.0/Cargo.toml
@@ -123,6 +125,23 @@ diff --git a/fuser-0.16.0/src/ll/mod.rs b/fuser-0.16.0/src/ll/mod.rs
      pub const NO_XATTR: Errno = Self::ENOATTR;
  
      pub fn from_i32(err: i32) -> Errno {
+diff --git a/fuser-0.16.0/src/ll/request.rs b/fuser-0.16.0/src/ll/request.rs
+--- a/fuser-0.16.0/src/ll/request.rs
++++ b/fuser-0.16.0/src/ll/request.rs
+@@ -2119,6 +2119,13 @@
+ impl_request!(AnyRequest<'_>);
+ 
+ impl<'a> AnyRequest<'a> {
++    /// The number of the thread that triggered this request, which Radix
++    /// gives in the header's last word to a program it serves into a view.
++    #[cfg(target_os = "radix")]
++    pub fn thread(&self) -> u32 {
++        self.header.padding
++    }
++
+     pub fn operation(&self) -> Result<Operation<'a>, RequestError> {
+         // Parse/check opcode
+         let opcode = fuse_opcode::try_from(self.header.opcode)
 diff --git a/fuser-0.16.0/src/mnt/mod.rs b/fuser-0.16.0/src/mnt/mod.rs
 --- a/fuser-0.16.0/src/mnt/mod.rs
 +++ b/fuser-0.16.0/src/mnt/mod.rs
@@ -183,6 +202,22 @@ new file mode 100644
 +        ))
 +    }
 +}
+diff --git a/fuser-0.16.0/src/request.rs b/fuser-0.16.0/src/request.rs
+--- a/fuser-0.16.0/src/request.rs
++++ b/fuser-0.16.0/src/request.rs
+@@ -639,4 +639,12 @@
+     pub fn pid(&self) -> u32 {
+         self.request.pid()
+     }
++
++    /// Returns the number of the thread that made this request, or 0 if
++    /// the kernel does not say, as for a filesystem that is mounted
++    #[cfg(target_os = "radix")]
++    #[inline]
++    pub fn thread(&self) -> u32 {
++        self.request.thread()
++    }
+ }
 diff --git a/fuser-0.16.0/src/session.rs b/fuser-0.16.0/src/session.rs
 --- a/fuser-0.16.0/src/session.rs
 +++ b/fuser-0.16.0/src/session.rs

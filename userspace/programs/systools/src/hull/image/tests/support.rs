@@ -59,16 +59,23 @@ struct State {
 /// refuses removal, as Btrfs does.
 pub(super) struct Folders {
     btrfs: bool,
+    /// Whether it takes the names the kernel keeps for root.
+    root: bool,
     state: Mutex<State>,
 }
 
 impl Folders {
     pub(super) fn new() -> Folders {
-        Folders { btrfs: true, state: Mutex::default() }
+        Folders { btrfs: true, root: false, state: Mutex::default() }
     }
 
     pub(super) fn not_btrfs() -> Folders {
-        Folders { btrfs: false, state: Mutex::default() }
+        Folders { btrfs: false, root: false, state: Mutex::default() }
+    }
+
+    /// A store as root has it.
+    pub(super) fn of_root() -> Folders {
+        Folders { btrfs: true, root: true, state: Mutex::default() }
     }
 
     pub(super) fn attribute(&self, path: &Path, name: &str) -> Option<String> {
@@ -183,6 +190,10 @@ impl Store for Folders {
         let mut state = self.state.lock().unwrap();
         if path.ancestors().any(|folder| state.read_only.contains(folder)) {
             return Err(io::Error::from_raw_os_error(libc::EROFS));
+        }
+        // As the kernel answers a caller without the bypass right.
+        if !self.root && (name.starts_with("security.") || name.starts_with("trusted.")) {
+            return Err(io::Error::from_raw_os_error(libc::EPERM));
         }
         state.attributes.entry(path.to_path_buf()).or_default().insert(name.into(), value.to_vec());
         Ok(())

@@ -310,7 +310,10 @@ _/kernel/bus/pci/slots/_*number*_/address_, _adapter_, _state_, _power_
 	as _ssss:bb:dd_; *1* while a card is in it, else *0*; what the slot
 	is doing, *empty*, *off*, *starting*, *on*, *stopping* or *fault*;
 	and *1* while the card is switched on, else *0*. Root writes *1* to
-	_power_ to switch the card on and *0* to switch it off.
+	_power_ to switch the card on and *0* to switch it off, which is
+	refused while something uses a disk of the card or one behind a PCIe
+	switch on it, and for a card whose driver cannot let go of it, as
+	that of a switch cannot; the log names what kept it.
 
 _/kernel/bus/pci/slots/_*number*_/latch_, _attention_
 	Where the slot has them: *1* while the latch that holds the card is
@@ -809,14 +812,15 @@ _/kernel/raid/_*n*_/control_
 	  (its ends are cleared, and the parity is made while it is used) or
 	  *full* (every block is written first); and *name*, up to 15
 	  characters, last. Gives *volume* and *os*, its *sd* name.
-	- *delete*: *volume*. What is on it is lost.
+	- *delete*: *volume*, and *size* and *name* as _volumes_ has them,
+	  *name* last. What is on it is lost.
 	- *set*: *volume* and any of *write*, *read*, *disk-cache* (*on*,
 	  *off* or *default*) and *name*, last.
-	- *spare*: *disk*, and *volume* for a spare of that volume alone.
-	  *unspare*: *disk*.
-	- *disk*: *disk*; *to*, one of *offline*, *online*, *rebuild*, *ready*
+	- *spare*: *disk*, *serial*, and *volume* for a spare of that volume
+	  alone. *unspare*: *disk*, *serial*.
+	- *disk*: *disk*; *serial*; *to*, one of *offline*, *online*, *rebuild*, *ready*
 	  (free for a volume) and *jbod* (passed through; gives *os*).
-	- *power*: *disk*; *to*, *off* to spin a disk down before it is taken
+	- *power*: *disk*; *serial*; *to*, *off* to spin a disk down before it is taken
 	  out, or *on*.
 	- *test*: *disk*; *kind*, *short*, *extended* or *stop*.
 	- *patrol*: *to*, *start* or *stop*; or *mode*, as in _patrol_, with
@@ -825,6 +829,12 @@ _/kernel/raid/_*n*_/control_
 	  came, and *os*, their names. *clear-foreign*: forgets them, and what
 	  is on them is lost.
 	- *scan*: changes nothing; the kernel asks the controller again.
+
+	The *size* and *name* of *delete*, and every *serial*, which is a
+	disk's as _disks_ has it, may be left out. Where they are given, the
+	kernel compares them with what the controller says at that moment, and
+	refuses the request with ENOENT if the number is another volume's or
+	disk's by then.
 
 	*storage*(8) and the console ask for changes through this file, and
 	have the name of a volume typed before it is deleted; the file does
@@ -853,12 +863,13 @@ _/kernel/class/dmi/id/bios_vendor_, _bios_version_, _bios_date_, _bios_release_,
 _/kernel/class/watchdog/watchdog0/identity_
 	The hardware watchdog the kernel drives, if any (*spark*(8)'s
 	*WATCHDOG*): _the Intel 6300ESB watchdog_, _the Intel ICH9 TCO
-	timer_, _the Intel ICH10 TCO timer_, _the Intel PCH TCO timer_ or _the
-	AMD FCH watchdog_. Without one, a battery or AC adapter, or SMBIOS
+	timer_, _the Intel ICH10 TCO timer_, _the Intel PCH TCO timer_, _the
+	AMD FCH watchdog_ or _the BMC's watchdog (IPMI)_. Without one, a battery or AC adapter, or SMBIOS
 	tables, _/kernel/class_ is not there.
 
 _/kernel/class/watchdog/watchdog0/state_
-	*active* while it runs, else *inactive*.
+	*active* while it runs, else *inactive*: also when Spark started it and
+	a server's BMC has not taken that yet (*radix-ipmi*(4)).
 
 _/kernel/class/watchdog/watchdog0/timeout_, _min_timeout_, _max_timeout_
 	Its timeout in seconds, as last set (0 before it first runs), and the
@@ -1095,6 +1106,12 @@ _/kernel/class/net/_*name*_/ifindex_, _iflink_
 	parent's number, as on Linux. The C library's *if_nametoindex* and
 	*if_nameindex* read these, and *ip*(8) the rest.
 
+_/kernel/class/net/_*name*_/made_
+	How many times the interface was made: *1*, or more for a bridge,
+	bond, VLAN or tunnel that was taken away and made again, which has
+	its number again but none of its addresses. Linux gives such a one
+	another number.
+
 _/kernel/class/net/_*name*_/address_, _broadcast_, _addr_len_
 	Its MAC address, as _52:54:00:12:34:56_, and the one that reaches
 	every card on its network, all zeros for *lo*; and 6, their length.
@@ -1219,6 +1236,12 @@ _/kernel/class/net/_*name*_/bonding_slave/_
 	Radix's _ad_partner_system_ and _ad_partner_key_. The _ad\__ files
 	say *N/A* outside *802.3ad*.
 
+_/kernel/class/display/serials_
+	Radix's own, and root's alone to read: the serial numbers the
+	monitors plugged in give, one a line, the number of a monitor's
+	data and its text where it has them. *reportd*(8) holds the texts
+	of a problem report and of a hardware profile against them.
+
 _/kernel/class/display/state_
 	Radix's own: what the display layer has, written when it is read.
 	The first line says who has the screens: _front log_ while the
@@ -1252,7 +1275,7 @@ _/kernel/class/display/state_
 	handed from one program to another in the mode they show add
 	nothing to it. A monitor's serial number is not here, so that
 	everyone may read the file and its words can go in a report as
-	they are; the program that has the screens reads it from the layer
+	they are (the administrator reads them from _serials_ beside it); the program that has the screens reads it from the layer
 	itself.
 	*hardware*(8)'s *screens* reads the file. With no graphics card it
 	is its first line alone.
@@ -1438,10 +1461,12 @@ _/kernel/devices/system/edac/mc/mc0/dimm_*n*_/dimm_ce_count_, _dimm_ue_count_
 	them too), a bank and channel's those the bank said.
 
 _/kernel/ras/errors_
-	A line for each of the last 256 hardware errors reported, the oldest
-	first, by the CPUs' machine-check banks or by the firmware (ADR
-	0662). A line has, apart by spaces: the error's number (the boot's
-	first is 1); its time in seconds since boot, to the millisecond; who
+	A line for each of the last 256 hardware errors reported, and of those
+	before them for the last 32 that were not corrected or that ended the
+	last boot, the oldest first, by the CPUs' machine-check banks or by the
+	firmware (ADR 0662). A line has, apart by spaces: the error's number
+	(the boot's first is 1); its time in seconds since boot, to the
+	millisecond; who
 	reported it, *mce* (a machine-check bank), *ghes*_n_ (the firmware's
 	error source _n_), *bert* (the firmware's record of an error that ended
 	the last boot) or *aer* (a PCIe device); how bad it was,

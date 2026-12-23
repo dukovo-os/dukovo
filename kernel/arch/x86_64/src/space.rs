@@ -72,8 +72,9 @@ const SWAPPED: u64 = 1 << 10;
 /// since a checkpoint last asked, as Linux's soft-dirty bit says (ADR
 /// 0955, [`AddressSpace::mark_written`]). Every change of the entry that
 /// keeps the page keeps it: of its access, its frame (a copy, a move to
-/// other memory) or to a swap slot and back. The CPU ignores bit 11 of an
-/// entry, which only HLAT paging, never turned on here, reads.
+/// other memory) or to a swap slot and back. A page moved to another
+/// address gets it ([`AddressSpace::move_entries`]). The CPU ignores bit
+/// 11 of an entry, which only HLAT paging, never turned on here, reads.
 const WRITTEN: u64 = 1 << 11;
 /// The bit the CPU sets in an entry it reads a page through.
 const ACCESSED: u64 = 1 << 5;
@@ -722,7 +723,10 @@ impl AddressSpace {
     /// Moves every entry from `from` to `from + size` to the same place
     /// from `to`, as `mremap` moves a mapping (ADR 0629): a frame with its
     /// access or held without it, or a swap slot, each the same, never
-    /// copied. The old entries are shot down once, when all have moved.
+    /// copied, but marked written ([`AddressSpace::mark_written`]): what a
+    /// checkpoint saved before is at the old address, so at the one it
+    /// moved to the page is not as saved. The old entries are shot down
+    /// once, when all have moved.
     /// The two ranges must be apart, and neither may hold a large page.
     /// Nothing moves if a page table for the new place cannot be had
     /// (NoMemory), or an entry there is not empty (AlreadyMapped).
@@ -773,7 +777,7 @@ impl AddressSpace {
             // meanwhile is lost.
             let entry = slot.swap(0, Ordering::Relaxed);
             let at = index(target, 1);
-            paging::table(table)[at].store(entry, Ordering::Relaxed);
+            paging::table(table)[at].store(entry | WRITTEN, Ordering::Relaxed);
             if let Some(record) = paging::table_record(table) {
                 record.add_table_lines(paging::line_bit(at));
             }
@@ -1725,7 +1729,8 @@ fn fill_around(a: u64, b: u64) -> Result<(), &'static str> {
 /// The written marks' part of the `tlb` self-test, with `a` and `b` two
 /// frames: a mark stays with its page as the entry loses its access, as
 /// the page moves to another frame, to a swap slot or to a fork's copy,
-/// and goes when cleared, with write access.
+/// and goes when cleared, with write access; a page moved to another
+/// address gets one.
 fn written_marks(a: u64, b: u64) -> Result<(), &'static str> {
     let moved = pattern_frame(0)?;
     let spaces = [AddressSpace::new(), AddressSpace::new()];
@@ -1808,6 +1813,17 @@ fn written_marks_in(
     check(
         space.entry(page(1)) == Some((b, Some(Access::ReadOnly))),
         "a page kept write access when its marks were cleared",
+    )?;
+
+    // At another address, a frame and a swap slot alike are marked.
+    let went = space
+        .move_entries(page(1), page(4), PAGE)
+        .and_then(|()| space.move_entries(page(3), page(1), PAGE));
+    check(went.is_ok(), "a page did not move to another address")?;
+    check(
+        holdings_of(space)
+            == [frame(moved, false), swapped(11, true), swapped(9, false), None, frame(b, true)],
+        "a page moved to another address was not marked written",
     )
 }
 

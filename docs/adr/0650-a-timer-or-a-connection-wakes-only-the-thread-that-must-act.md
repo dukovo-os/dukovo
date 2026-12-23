@@ -44,6 +44,12 @@ timers at the tick that counts the time, so setting one wakes nothing.
   later than the thread already plans to look, wakes nobody. Both
   accesses are sequentially consistent, so either the thread's wait sees
   `CHANGES` move or the setter sees the time the thread sleeps until.
+- **A timer whose signal is pending is not looked at.** A POSIX timer, and
+  the real interval timer, with an interval waits until its signal is
+  taken, as on Linux, and is set for the next expiry then. One whose
+  signal is ignored or dropped expires again a millisecond later at the
+  soonest. So a timer of a short interval costs the thread no more looks
+  than its program takes signals.
 - **A CPU-time timer is looked at when it could be due.** CPU time is
   counted at ticks, so the thread cannot look sooner than `CPU_TICK_NS`
   from now. It looks once the process could have used what is left of the

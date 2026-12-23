@@ -796,9 +796,9 @@ mod tests {
     }
 
     #[test]
-    fn twenty_seven_of_the_fifty_eight_tests_run_and_thirty_one_wait() {
+    fn each_of_the_fifty_eight_tests_runs_or_waits() {
         let tests = Tests::listed().unwrap();
-        assert_eq!((tests.run.len(), tests.wait.len()), (27, 31));
+        assert_eq!((tests.run.len(), tests.wait.len()), (26, 32));
         assert_eq!(tests.skips.len(), 4);
         for name in [
             "linux_ns_nopath",

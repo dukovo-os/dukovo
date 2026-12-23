@@ -25,6 +25,40 @@ use radix_abi::resource_domain::{NO_LIMIT, NO_THREAD_LIMIT};
 
 use super::places::{Counters, Link};
 
+/// The file the keeper leaves in a container's state folder when memory
+/// ran short for it, for its monitor to read once process 1 has ended.
+pub const MEMORY_END: &str = "memory-end";
+
+/// The domain was stopped by the out-of-memory policy.
+const STOPPED: &str = "stopped";
+/// Its memory limit refused a charge.
+const AT_LIMIT: &str = "limit";
+
+/// What the keeper writes in [`MEMORY_END`], from how often the
+/// out-of-memory policy stopped the container's domain and the limit
+/// refused it a charge, and whether it was asked to kill the container:
+/// the SIGKILL that ends process 1 is then no sign of the limit.
+#[must_use]
+pub fn memory_end(oom_stops: u32, refused: u64, kill_asked: bool) -> Option<&'static str> {
+    if oom_stops > 0 {
+        Some(STOPPED)
+    } else if refused > 0 && !kill_asked {
+        Some(AT_LIMIT)
+    } else {
+        None
+    }
+}
+
+/// Whether a container ran out of memory, as `end`, the text of
+/// [`MEMORY_END`], and the exit status of process 1 say. A page the limit
+/// refuses ends the process with SIGKILL and is counted as a refused
+/// charge alone, as an allocation that fails and is handled is, so the
+/// limit is taken for the cause only of an end by SIGKILL.
+#[must_use]
+pub fn ran_out_of_memory(end: &str, status: i32) -> bool {
+    end == STOPPED || (end == AT_LIMIT && status == 128 + libc::SIGKILL)
+}
+
 /// One interface of the container, as runc's `NetworkInterface`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Interface {
@@ -254,6 +288,17 @@ mod tests {
         assert_eq!(line["data"]["memory"]["usage"]["limit"], u64::MAX);
         assert_eq!(line["data"]["pids"]["limit"], 0);
         assert_eq!(line["data"]["pids"]["current"], 5);
+    }
+
+    #[test]
+    fn a_container_ran_out_of_memory_if_the_policy_stopped_it_or_the_limit_killed_it() {
+        assert!(ran_out_of_memory(memory_end(1, 0, false).unwrap(), 137));
+        assert!(ran_out_of_memory(memory_end(1, 0, true).unwrap(), 0));
+        assert!(ran_out_of_memory(memory_end(0, 3, false).unwrap(), 137));
+        // An allocation that failed and was handled ends nothing.
+        assert!(!ran_out_of_memory(memory_end(0, 3, false).unwrap(), 1));
+        assert_eq!(memory_end(0, 3, true), None);
+        assert_eq!(memory_end(0, 0, false), None);
     }
 
     #[test]

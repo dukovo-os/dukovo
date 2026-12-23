@@ -129,7 +129,12 @@ JSON, the files and the socket formats.
   the old one open keeps a whole file. With `--log-rotate` the old file
   becomes `LOG.1` and the older backups move up, as many as
   `--log-max-files` say. `--log-global-size-max` stops the writing for
-  good. A log that cannot be written is a warning, and its bytes are lost.
+  good. A log that cannot be written is a warning, and its bytes are lost,
+  and so is one that cannot start a new file: a truncation that cannot make
+  one empties the old file. A container can bring either about, by filling
+  the disk, so neither ends the monitor, only the first of a row of
+  failures is told, and a new file is tried again after each tenth of the
+  size.
 - **`none` and `passthrough`.** `none` reads the output and drops it;
   `passthrough` leaves the container the monitor's own standard streams
   and makes no attach socket.
@@ -155,7 +160,13 @@ JSON, the files and the socket formats.
   client's end closes the input when `-i` was given and
   `--leave-stdin-open` was not, but never a terminal's. The client still
   gets the output until it closes: Podman shuts its side for writing at
-  once when it attaches with no input, and conmon keeps writing to it.
+  once when it attaches with no input, and conmon keeps writing to it. A
+  client that has done that and closes is dropped, though nothing is
+  written.
+- **A terminal no one holds open is not at its end.** Its master fails
+  with EIO until a process opens the terminal again, which one of the
+  container's may do, so the monitor reads it again a tenth of a second
+  later.
 - **The fifo takes lines of three numbers.** `1 HEIGHT WIDTH` resizes the
   terminal (Podman writes the height first), and `2 0 0` reopens the log,
   where the height and width mean nothing but must be there, as conmon
@@ -206,14 +217,21 @@ JSON, the files and the socket formats.
   `PERSIST-DIR/exit` and then `EXIT-DIR/ID`, each whole by a rename, with
   the status as decimal text and no newline: the exit code, 128 and the
   signal's number for a process a signal ended, or -1 for a container
-  `--timeout` killed.
-- **Out of memory.** When `memory.events` of the cgroup named on the line
-  `0::` of `/proc/PID/cgroup` counts a new `oom` or `oom_kill`, the
-  monitor makes the empty file `oom` in the persist folder and in the
-  bundle, which Podman's `OOMKilled` reads. It reads the file every second
-  and once more at the end. If the monitor's root has no `/proc/PID/cgroup`
-  or no such file under `/sys/fs/cgroup`, it watches nothing and Podman
-  reports no out-of-memory kill.
+  `--timeout` killed. What is left is bounded to 1 MiB of each stream and
+  a second, as a process left behind may still write. The files are written
+  and the exit command runs whatever fails once the pid is told: Podman
+  waits for both, and a failure of the loop kills the container first.
+- **Out of memory.** Dukovo has no cgroup to watch. The keeper reads the
+  count of the container's resource domain when process 1 has ended, as
+  `hull events --stats` does, and leaves `memory-end` in the state folder:
+  `stopped` for a container stopped at its limit, `limit` where a mapping
+  was refused there and no one asked for the container to be killed, which
+  counts only if process 1 ended by SIGKILL, as Spark's supervisor counts
+  it. The monitor finds the state folder by the `--root` in
+  `--runtime-arg`, or Hull's default, and makes the empty file `oom` in the
+  persist folder and in the bundle, which Podman's `OOMKilled` reads,
+  before the exit files. A child of process 1 that the limit ends does not
+  count.
 - **The exit command** runs after `--exit-delay` seconds and once the
   files are written, as its path and `--exit-command-arg`s, with no
   terminal; the monitor waits for it.
@@ -229,8 +247,9 @@ JSON, the files and the socket formats.
   socket, as every local socket of the monitor's is (ADR 0633).
 - A client that cannot take a record loses it, where conmon keeps it
   waiting.
-- An out-of-memory event is found by reading `memory.events` every
-  second, not by an inotify watch.
+- An out-of-memory end is learned from Hull's keeper when the container
+  ends, not from a cgroup's `memory.events`, and only with Hull as the
+  runtime.
 - The monitor logs only warnings and errors, as `[conmon:w]:` and
   `[conmon:e]:` lines, to its standard error until the child lets go of
   it and to the system log (`/devices/kmsg`) after;
@@ -272,7 +291,7 @@ Each of these follows conmon 2.2.1 and Podman 6.2.1:
   lines Podman 6.2.1 builds, one row for each way it starts conmon; the
   `k8s-file` line format and partial lines; rotation; the sync pipe's
   JSON; the attach record framing; the ctl fifo's parser; and the exit
-  files, the oom watch and the timeout's target. A test of the whole
+  files, the oom files and the timeout's target. A test of the whole
   monitor runs it as a process against a runtime made of a shell script,
   with the pipes as seqpacket pairs, and checks the attach socket, the
   log, the exit files, the exit command and a health check timer set,

@@ -32,7 +32,10 @@
 //! ([`memory_file`]): a program with no `/devices/shm` in its sandbox has
 //! them all the same. A memory file has no name in a directory, goes when
 //! its last description and mapping go, and may be sealed ([`seal`]): its
-//! [`SharedPages`] keep the seals, so that the mapping paths see them.
+//! [`SharedPages`] keep the seals, so that the mapping paths see them. Its
+//! pages take from the room every memory file shares, and are charged to
+//! its maker's domain too, so that what a container writes to one counts
+//! against the container's memory limit, whoever holds the file later.
 //!
 //! The filesystem keeps System V IPC's objects too ([`ipc`]): a C library
 //! names them through the directory capability of `/devices/shm`, so a
@@ -45,8 +48,8 @@
 //! holds, and hands on as it likes. Nothing looks it up, so a program
 //! that has only that file of `/devices`, as a sandboxed app has, shares
 //! memory with the programs it means to and reaches no other's. Its
-//! pages are charged to the domain of the program that made it, where a
-//! named file's are charged to the filesystem's room.
+//! pages are charged to the domain of the program that made it alone,
+//! and take from no room.
 
 pub mod ipc;
 
@@ -103,7 +106,8 @@ const WRITE_SEALS: Seals = Seals::WRITE.union(Seals::FUTURE_WRITE);
 
 /// What every node of one memory filesystem shares.
 struct Shared {
-    /// The pages its files and segments may hold together.
+    /// The pages its files may hold together, and its segments too unless
+    /// they have a room of their own.
     room: RoomRef,
     /// The most files it may hold, and the names of files past their
     /// first.
@@ -136,15 +140,20 @@ impl ShmFs {
     /// `max_pages` pages together, and which may hold `max_files` files.
     pub fn new(max_pages: u64, max_files: u64) -> Result<KArc<ShmFs>> {
         let room = Room::new(max_pages).map_err(|_| Error::NoMemory)?;
-        ShmFs::in_room(room, max_files, None)
+        ShmFs::in_room(room.clone(), room, max_files, None)
     }
 
-    /// An empty memory filesystem whose files and segments take their
-    /// pages from `room`, which other filesystems may share, and which may
-    /// hold `max_files` files; `ipc_id` is its System V objects' id
+    /// An empty memory filesystem whose files take their pages from `room`
+    /// and whose segments take theirs from `segments`, and which may hold
+    /// `max_files` files; `ipc_id` is its System V objects' id
     /// ([`ipc::Ipc::id`]).
-    fn in_room(room: RoomRef, max_files: u64, ipc_id: Option<u64>) -> Result<KArc<ShmFs>> {
-        let ipc = ipc::Ipc::new(room.clone(), ipc_id).map_err(|_| Error::NoMemory)?;
+    fn in_room(
+        room: RoomRef,
+        segments: RoomRef,
+        max_files: u64,
+        ipc_id: Option<u64>,
+    ) -> Result<KArc<ShmFs>> {
+        let ipc = ipc::Ipc::new(segments, ipc_id).map_err(|_| Error::NoMemory)?;
         let shared = mem::arc(Shared {
             room,
             max_files,
@@ -181,7 +190,7 @@ impl FileSystem for ShmFs {
         FsInfo {
             block_size: PAGE_SIZE as u32,
             blocks: shared.room.max(),
-            free: shared.room.max().saturating_sub(shared.room.used()),
+            free: shared.room.free(),
             files: shared.max_files,
             free_files: shared.max_files.saturating_sub(shared.files.load(Ordering::Relaxed)),
         }
@@ -271,7 +280,7 @@ impl Entries {
 /// [`RECORD_MAX`] bytes at most, which a node holds as it holds its
 /// access, charged to nothing. Any other name is [`Error::NotSupported`],
 /// as `user.` attributes are on Linux's tmpfs before 6.6.
-struct RecordCell {
+pub(super) struct RecordCell {
     value: Mutex<Option<Record>>,
 }
 
@@ -289,7 +298,7 @@ impl Record {
 }
 
 impl RecordCell {
-    fn new() -> RecordCell {
+    pub(super) fn new() -> RecordCell {
         RecordCell { value: Mutex::new(None) }
     }
 
@@ -303,7 +312,7 @@ impl RecordCell {
 
     /// Sets the record to `value` as `how` says: [`Error::NoSpace`] for a
     /// value longer than any record.
-    fn set(&self, name: &[u8], value: &[u8], how: Setting) -> Result<()> {
+    pub(super) fn set(&self, name: &[u8], value: &[u8], how: Setting) -> Result<()> {
         only_record(name)?;
         if value.len() > RECORD_MAX {
             return Err(Error::NoSpace);
@@ -337,7 +346,7 @@ impl RecordCell {
 
     /// What the record says, if it parses; read in place, as the mapped
     /// gate asks for it on every call through a map.
-    fn shown(&self) -> Option<OwnerRecord> {
+    pub(super) fn shown(&self) -> Option<OwnerRecord> {
         let record = (*self.value.lock())?;
         OwnerRecord::parse(record.bytes())
     }
@@ -435,7 +444,7 @@ impl Node for ShmDir {
         }
         check_name(name)?;
         self.shared.count_file()?;
-        let file = match ShmFile::new(&self.shared, access, false) {
+        let file = match ShmFile::new(&self.shared, self.shared.room.clone(), access, false) {
             Ok(file) => file,
             Err(err) => {
                 self.shared.files.fetch_sub(1, Ordering::Relaxed);
@@ -597,10 +606,15 @@ pub struct ShmFile {
 }
 
 impl ShmFile {
-    /// An empty file of `shared`'s filesystem, counted there already; a
-    /// memory file if `memfd`.
-    fn new(shared: &KArc<Shared>, access: Access, memfd: bool) -> Result<KArc<ShmFile>> {
-        let pages = SharedPages::in_room(shared.room.clone(), 0).map_err(|_| Error::NoMemory)?;
+    /// An empty file of `shared`'s filesystem, counted there already, whose
+    /// pages take from `room`; a memory file if `memfd`.
+    fn new(
+        shared: &KArc<Shared>,
+        room: RoomRef,
+        access: Access,
+        memfd: bool,
+    ) -> Result<KArc<ShmFile>> {
+        let pages = SharedPages::in_room(room, 0).map_err(|_| Error::NoMemory)?;
         let id = shared.next_id.fetch_add(1, Ordering::Relaxed);
         Self::make(id, access, pages, Some(shared.clone()), memfd)
     }
@@ -1024,16 +1038,28 @@ fn memory_files() -> Result<&'static MemoryFiles> {
 /// `memory_filesystem`): a Linux view's `/dev/shm`, as a container's on
 /// Linux is a tmpfs of its own. Its files and segments take their pages
 /// from the memory files' room, so that however many of them are made,
-/// they and every memory file hold no more than half of memory together;
-/// each may hold as many files as `/devices/shm`, as each tmpfs may.
+/// they and every memory file hold no more than half of memory together,
+/// and are charged to `domain`; each may hold as many files as
+/// `/devices/shm`, as each tmpfs may.
+///
+/// Its files hold no more than `size` bytes together, rounded up to a
+/// page; a `size` of 0 sets no limit of its own. Segments do not count
+/// towards it: Linux keeps them in a filesystem of its own, so the 64 MiB
+/// a container's `/dev/shm` usually has bounds no `shmget`.
 ///
 /// # Errors
 ///
 /// [`Error::NoMemory`] if the kernel's memory for it runs out.
-pub fn apart() -> Result<(NodeRef, MountRef)> {
-    let room = memory_files()?.fs.root.shared.room.clone();
+pub fn apart(size: u64, domain: DomainRef) -> Result<(NodeRef, MountRef)> {
+    let memory = &memory_files()?.fs.root.shared.room;
+    let no_memory = |_| Error::NoMemory;
+    let whole = Room::part(memory, u64::MAX, Some(domain)).map_err(no_memory)?;
+    let files = match size.div_ceil(PAGE_SIZE) {
+        0 => whole.clone(),
+        pages => Room::part(&whole, pages, None).map_err(no_memory)?,
+    };
     let id = crate::user::memberships::next_id();
-    let fs = ShmFs::in_room(room, FRAMES.managed_pages() / 2, Some(id))?;
+    let fs = ShmFs::in_room(files, whole, FRAMES.managed_pages() / 2, Some(id))?;
     let root = fs.root();
     let mount = radix_vfs::mount::Mount::apart(fs, "shm")?;
     Ok((root, mount))
@@ -1044,7 +1070,7 @@ pub fn apart() -> Result<(NodeRef, MountRef)> {
 /// with the path `/memfd:NAME (deleted)`. It has the mode 0777 and the
 /// owner and group of the process, or with `no_exec` the mode 0666 and the
 /// seal exec, as Linux's MFD_NOEXEC_SEAL; without `allow_sealing` it
-/// begins sealed with seal.
+/// begins sealed with seal. Its pages are charged to `domain`.
 ///
 /// # Errors
 ///
@@ -1058,6 +1084,7 @@ pub fn memory_file(
     name: radix_abi::UserBuffer,
     to: u32,
     flags: MemoryFileFlags,
+    domain: DomainRef,
 ) -> core::result::Result<(), Status> {
     let Some(len) = usize::try_from(name.len).ok().filter(|&len| len <= NAME_MAX) else {
         return Err(Kernel::InvalidArgument.status(0));
@@ -1086,8 +1113,9 @@ pub fn memory_file(
     let mode = if no_exec { 0o666 } else { 0o777 };
     let access = Access { owner: identity.user, group: identity.group, mode };
     let shared = &memory.fs.root.shared;
+    let room = Room::part(&shared.room, u64::MAX, Some(domain))?;
     shared.count_file().map_err(super::status)?;
-    let file = match ShmFile::new(shared, access, true) {
+    let file = match ShmFile::new(shared, room, access, true) {
         Ok(file) => file,
         Err(err) => {
             shared.files.fetch_sub(1, Ordering::Relaxed);

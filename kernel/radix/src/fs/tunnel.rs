@@ -27,7 +27,7 @@ use radix_vfs::mount::Location;
 use radix_vfs::{Access, In, Kind, Node, NodeRef, Out, Stat, mem, next_id};
 
 use super::{Description, FileObject, pipe};
-use crate::net::tunnel::{self, PipeError};
+use crate::net::tunnel::{self, Opened, PipeError};
 use crate::sched::{self, wait};
 use crate::user::posix::poll::{self, Polled};
 use crate::user::posix::signal::{Restart, interrupted};
@@ -36,15 +36,15 @@ use crate::user::posix::signal::{Restart, interrupted};
 /// or a tunnel taken away, wakes them.
 pub static POLLED: Polled = Polled::new();
 
-/// The program's end of the tunnel numbered `number`.
+/// The program's end of `tunnel`.
 pub struct End {
     id: u64,
-    number: usize,
+    tunnel: Opened,
 }
 
 impl Drop for End {
     fn drop(&mut self) {
-        tunnel::close(self.number);
+        tunnel::close(self.tunnel);
     }
 }
 
@@ -113,9 +113,9 @@ pub fn open(
     to: u32,
     flags: PipeFlags,
 ) -> Result<(), Status> {
-    tunnel::open(number).map_err(status)?;
+    let tunnel = tunnel::open(number).map_err(status)?;
     // From here, the end lets the tunnel go when it goes, made or not.
-    let end = End { id: next_id(), number };
+    let end = End { id: next_id(), tunnel };
     let node: NodeRef = mem::arc(end).map_err(|_| Kernel::NoMemory.status(0))?;
     let mount = pipe::mount().map_err(super::status)?;
     let description = Description {
@@ -140,11 +140,11 @@ enum Read {
 /// waiting for one unless `non_blocking`: its length.
 pub fn read(file: &FileObject, out: &mut dyn Out, non_blocking: bool) -> Result<usize, Status> {
     let end = end_of(&file.at.node).ok_or(Kernel::InvalidArgument.status(0))?;
-    let number = end.number;
+    let tunnel = end.tunnel;
     loop {
         // Copied under the tunnel's lock without waiting for a page, which
         // is made with no lock held.
-        let read = tunnel::take(number, |packet| {
+        let read = tunnel::take(tunnel, |packet| {
             let len = packet.len().min(out.len());
             match out.put_now(0, &packet[..len]) {
                 Ok(true) => (Read::Copied(len), true),
@@ -165,11 +165,11 @@ pub fn read(file: &FileObject, out: &mut dyn Out, non_blocking: bool) -> Result<
         if non_blocking {
             return Err(Kernel::WouldBlock.status(0));
         }
-        wait::wait_until(tunnel::key(number), "tunnel", || {
-            let (waiting, gone) = tunnel::ready(number);
+        wait::wait_until(tunnel.key(), "tunnel", || {
+            let (waiting, gone) = tunnel::ready(tunnel);
             waiting || gone || sched::interrupted()
         });
-        let (waiting, gone) = tunnel::ready(number);
+        let (waiting, gone) = tunnel::ready(tunnel);
         if !waiting && !gone && sched::interrupted() {
             return Err(interrupted(Restart::Always));
         }
@@ -186,7 +186,7 @@ pub fn write(file: &FileObject, data: &dyn In) -> Result<usize, Status> {
     }
     loop {
         let (mut absent, mut failed) = (false, None);
-        let written = tunnel::give(end.number, len, |room| match data.get_now(0, room) {
+        let written = tunnel::give(end.tunnel, len, |room| match data.get_now(0, room) {
             // An IPv4 or IPv6 packet, by the version in its first byte.
             Ok(true) => matches!(room[0] >> 4, 4 | 6),
             Ok(false) => {
@@ -216,7 +216,7 @@ pub fn write(file: &FileObject, data: &dyn In) -> Result<usize, Status> {
 /// readable and in error once the tunnel is gone, and always writable.
 pub fn events(file: &FileObject) -> u16 {
     let Some(end) = end_of(&file.at.node) else { return poll::ERROR };
-    let (waiting, gone) = tunnel::ready(end.number);
+    let (waiting, gone) = tunnel::ready(end.tunnel);
     let mut events = poll::WRITABLE;
     if waiting || gone {
         events |= poll::READABLE;

@@ -9,8 +9,10 @@
 //!
 //! `state.json` holds what runc's `state` shows (the OCI state with
 //! runc's `created`, `rootfs` and `owner`) and Hull's own: the keeper's
-//! machine number, the container's resource domain, and the digest of the
-//! `config.json` it was made from. It is written to a temporary file and
+//! machine number, the container's resource domain, what tells the
+//! container's processes and domain from others that later have or already
+//! had their numbers and names, and the digest of the `config.json` it was
+//! made from. It is written to a temporary file and
 //! renamed over the old one, so a reader sees a whole file or the one
 //! before. Every command that changes a container takes its `lock` file
 //! first (flock(2), as runc does), which a command that only reads
@@ -28,7 +30,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -109,6 +111,17 @@ pub struct State {
     pub id: String,
     /// Process 1's machine number, as the person's other programs see it.
     pub pid: u32,
+    /// When process 1 was made, in nanoseconds since boot. A machine number
+    /// is a process's alone until the machine stops, and a state folder in
+    /// `/system` outlasts that: with this one it is told from another
+    /// boot's.
+    ///
+    /// 0, as `keeper_started`, and empty, as `domain_id`, in a state an
+    /// older Hull wrote. Hull is the system's own and changes only with a
+    /// restart of the machine, so such a container has ended, and what has
+    /// its numbers or its domain's name is another's.
+    #[serde(default)]
+    pub pid_started: u64,
     /// The status when the file was written; [`State::shown`] corrects it
     /// for a process that ended since.
     pub status: Status,
@@ -125,8 +138,17 @@ pub struct State {
     pub owner: String,
     /// The keeper's machine number.
     pub keeper: u32,
-    /// The container's resource domain, `people/<user>/<id>`.
+    /// When the keeper was made, as `pid_started`.
+    #[serde(default)]
+    pub keeper_started: u64,
+    /// The container's resource domain, `people/<user>/<name>`, for
+    /// people: two containers' may be the same
+    /// (`assemble::domain_name`).
     pub domain: String,
+    /// What the kernel tells that domain by
+    /// ([`Process::domain_id`](crate::proc::Process::domain_id)).
+    #[serde(default)]
+    pub domain_id: String,
     /// The digest of the `config.json` the container was made from, as
     /// `sha256:` and 64 hexadecimal digits.
     pub config_digest: String,
@@ -261,7 +283,7 @@ pub struct Container {
 #[derive(Debug)]
 pub struct Lock {
     // The lock belongs to the open file, so it goes when the file closes.
-    _file: File,
+    file: File,
 }
 
 impl Container {
@@ -314,8 +336,9 @@ impl Container {
     ///
     /// # Errors
     ///
-    /// If the folder is missing, so that the container does not exist, or
-    /// the lock cannot be taken.
+    /// [`NOT_EXIST`] if the folder is missing or goes while this waits, as
+    /// `delete` holds the lock of the folder it removes; or the lock cannot
+    /// be taken.
     pub fn lock(&self) -> Result<Lock, Fail> {
         let file = OpenOptions::new()
             .create(true)
@@ -326,7 +349,22 @@ impl Container {
             .map_err(|error| self.missing_or(&error))?;
         sysfs::lock(&file, LockKind::Exclusive, true)
             .map_err(|error| fail(format!("lock container {}: {error}", self.id)))?;
-        Ok(Lock { _file: file })
+        let lock = Lock { file };
+        self.check(&lock)?;
+        Ok(lock)
+    }
+
+    /// Refuses a `lock` that is not the one in the state folder: the
+    /// container went while this waited for it, and another of its ID may
+    /// have been made since, with a lock of its own.
+    fn check(&self, lock: &Lock) -> Result<(), Fail> {
+        let held = lock.file.metadata().map_err(|error| self.missing_or(&error))?;
+        let there = fs::metadata(self.dir.join("lock")).map_err(|error| self.missing_or(&error))?;
+        if (held.dev(), held.ino()) == (there.dev(), there.ino()) {
+            Ok(())
+        } else {
+            Err(fail(NOT_EXIST.into()))
+        }
     }
 
     /// Reads `state.json`.
@@ -533,6 +571,7 @@ mod tests {
             oci_version: "1.3.0".into(),
             id: id.into(),
             pid: 4242,
+            pid_started: 70,
             status,
             bundle: "/users/alice/bundle".into(),
             rootfs: "/users/alice/bundle/rootfs".into(),
@@ -540,7 +579,9 @@ mod tests {
             annotations: BTreeMap::from([("io.example".to_string(), "yes".to_string())]),
             owner: "alice".into(),
             keeper: 4241,
+            keeper_started: 60,
             domain: format!("people/alice/{id}"),
+            domain_id: "9-50".into(),
             config_digest: config_digest(b"{}"),
         }
     }
@@ -603,11 +644,14 @@ mod tests {
             "configDigest",
             "created",
             "domain",
+            "domainId",
             "id",
             "keeper",
+            "keeperStarted",
             "ociVersion",
             "owner",
             "pid",
+            "pidStarted",
             "rootfs",
             "status",
         ];
@@ -630,6 +674,7 @@ mod tests {
         assert_eq!(state.status, Status::Created);
         assert!(state.annotations.is_empty());
         assert_eq!(state.keeper, 6);
+        assert_eq!((state.keeper_started, state.pid_started, state.domain_id.as_str()), (0, 0, ""));
     }
 
     #[test]
@@ -713,6 +758,21 @@ mod tests {
         assert_eq!(busy.kind(), io::ErrorKind::WouldBlock);
         drop(held);
         sysfs::lock(&other, LockKind::Exclusive, false).unwrap();
+    }
+
+    #[test]
+    fn a_lock_waited_for_past_the_containers_removal_is_no_lock_of_a_new_one() {
+        let root = Scratch::new("stale-lock");
+        let container = Container::new(&root.0, "web").unwrap();
+        container.create().unwrap();
+        // What a command holds that opened the file before the removal.
+        let waited = container.lock().unwrap();
+        fs::remove_dir_all(container.dir()).unwrap();
+        assert_eq!(container.check(&waited).unwrap_err().message, NOT_EXIST);
+        container.create().unwrap();
+        let lock = container.lock().unwrap();
+        assert_eq!(container.check(&waited).unwrap_err().message, NOT_EXIST);
+        assert!(container.check(&lock).is_ok());
     }
 
     #[test]

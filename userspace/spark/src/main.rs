@@ -81,6 +81,7 @@ mod sockets;
 mod supervisor;
 mod swap;
 mod views;
+mod way;
 
 use alloc::format;
 use alloc::string::{String, ToString};

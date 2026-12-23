@@ -85,9 +85,10 @@ and lets a peer's retransmissions carry the connection over the gap. runc's
   its addresses) come back both repaired. One to the outside comes back if
   the container keeps its address, which Podman arranges by restoring the
   static IP and MAC from `network.status`, unless it is told not to (ADR
-  0959). With `--tcp-close`, established sockets come back closed (reads
-  end and writes fail with EPIPE). Without either flag, an established
-  socket refuses the checkpoint, named.
+  0959). Without `--tcp-established`, an established socket refuses the
+  checkpoint, named, and so does a listening one with a connection waiting
+  for its `accept`. A restore with `--tcp-close`, which would bring them
+  back closed, is refused by name (docs/deferred.md).
 
 ## Linux, and where Dukovo differs
 
@@ -121,7 +122,8 @@ sees only its own retransmissions. It differs in these ways:
   machine if the container keeps its address.
 - The smoltcp patch's tests check that a repaired pair carries a transfer;
   host tests check that a quiet stack drops both ways.
-- Hull's `--tcp-established` and `--tcp-close` work as runc's do.
-- `docs/deferred.md` has rows for UDP's datagrams, the port a restored
-  connection holds, the connections the stack drops, and the raw and ping
-  sockets.
+- Hull's `--tcp-established` works as runc's does; it refuses
+  `--tcp-close`.
+- `docs/deferred.md` has rows for `--tcp-close`, UDP's datagrams, the port
+  a restored connection holds, the connections the stack drops, and the
+  raw and ping sockets.

@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::io;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -35,6 +35,7 @@ fn world(name: &str) -> World {
         settle: Duration::ZERO,
         reset_wait: Duration::from_millis(50),
         check_wait: Duration::from_millis(50),
+        stopped: Box::new(|| false),
         password: Box::new(|_| Ok(b"lab-bmc-pass-1".to_vec())),
     }
 }
@@ -364,7 +365,11 @@ fn a_refusal_of_the_bmc_is_the_commands_failure() {
     bmc.refuse_lan_parameter = Some(4);
     let error = run(&mut bmc, &Command::LanDhcp { check: false }).err().unwrap();
     assert_eq!(error.code, 1);
-    assert_eq!(error.message, "the BMC refused the command: invalid data field in request (0xCC)");
+    assert_eq!(
+        error.message,
+        "the BMC refused the command: invalid data field in request (0xCC); the old settings are \
+         back"
+    );
 }
 
 /// A BMC the test and a world's ping both reach.
@@ -927,7 +932,7 @@ fn an_address_that_does_not_answer_is_taken_back() {
         report.text()
     );
     let lines = lines.borrow();
-    assert!(lines[lines.len() - 2].starts_with("No answer from 192.168.7.9 in "), "{lines:?}");
+    assert!(lines[lines.len() - 3].starts_with("No answer from 192.168.7.9 in "), "{lines:?}");
     assert_eq!(lines.last().map(String::as_str), Some("The old settings are back."));
 }
 
@@ -993,7 +998,7 @@ fn old_settings_that_cannot_be_put_back_are_said_with_the_address() {
     assert!(
         error
             .message
-            .starts_with("10.1.2.3 did not answer, and the old settings could not be put back: "),
+            .starts_with("10.1.2.3 did not answer, and the old settings could not be put back "),
         "{}",
         error.message
     );
@@ -1113,4 +1118,138 @@ fn an_account_s_password_is_changed_and_it_is_turned_on_off_and_given_a_level() 
     assert_eq!(bmc.users[&3].level, 2);
     let error = run(&mut bmc, &Command::UserOn { name: "nobody".into() }).err().unwrap();
     assert_eq!(error.message, "the BMC has no account named nobody");
+}
+
+/// A static address on another network, with no check of it.
+fn moved(check: bool) -> Command {
+    Command::LanStatic {
+        address: Ipv4Addr::new(192, 168, 7, 9),
+        mask: Ipv4Addr::new(255, 255, 0, 0),
+        gateway: Some(Ipv4Addr::new(192, 168, 7, 1)),
+        check,
+    }
+}
+
+#[test]
+fn a_value_the_bmc_refuses_half_way_puts_the_old_settings_back() {
+    for parameter in [6, 12] {
+        let mut bmc = Sim::new();
+        let old = ipmi::read_lan(&mut bmc, 1).unwrap();
+        bmc.refuse_lan_parameter = Some(parameter);
+        let mut machine = world("half-way");
+        let error = super::run(&mut bmc, &moved(false), &mut machine).err().unwrap();
+        assert!(error.message.ends_with("; the old settings are back"), "{}", error.message);
+        assert_eq!(ipmi::read_lan(&mut bmc, 1).unwrap(), old, "parameter {parameter}");
+    }
+}
+
+/// A BMC that stops answering writes after `writes` of them.
+struct Failing {
+    bmc: Sim,
+    writes: usize,
+}
+
+impl Transport for Failing {
+    fn request(&mut self, netfn: u8, cmd: u8, data: &[u8]) -> io::Result<Vec<u8>> {
+        // Set LAN Configuration Parameters.
+        if (netfn, cmd) == (0x0C, 0x01) {
+            if self.writes == 0 {
+                return Err(io::Error::new(io::ErrorKind::TimedOut, "the BMC did not answer"));
+            }
+            self.writes -= 1;
+        }
+        self.bmc.request(netfn, cmd, data)
+    }
+}
+
+#[test]
+fn old_settings_that_cannot_be_put_back_are_told_with_what_the_bmc_has() {
+    // "Set in progress", the source and the address are taken.
+    let mut bmc = Failing { bmc: Sim::new(), writes: 3 };
+    let mut machine = world("stays");
+    let error = super::run(&mut bmc, &moved(false), &mut machine).err().unwrap();
+    assert!(error.message.contains("could not be put back"), "{}", error.message);
+    assert!(
+        error.message.ends_with(
+            "the BMC now has a static address 192.168.7.9, netmask 255.255.255.0, gateway \
+             10.1.2.1"
+        ),
+        "{}",
+        error.message
+    );
+}
+
+#[test]
+fn a_signal_during_a_change_or_its_check_puts_the_old_settings_back() {
+    for (check, after) in [(false, 0), (true, 0), (true, 2)] {
+        let mut bmc = Sim::new();
+        let old = ipmi::read_lan(&mut bmc, 1).unwrap();
+        let mut machine = world("stopped");
+        machine.check_wait = Duration::from_secs(30);
+        // The signal comes after `after` looks at it.
+        let looks = Cell::new(0);
+        machine.stopped = Box::new(move || looks.replace(looks.get() + 1) >= after);
+        let error = super::run(&mut bmc, &moved(check), &mut machine).err().unwrap();
+        assert_eq!(error.message, "stopped; the old settings are back", "{check} {after}");
+        assert_eq!(ipmi::read_lan(&mut bmc, 1).unwrap(), old);
+    }
+}
+
+#[test]
+fn an_address_another_machine_answers_is_refused_before_the_change() {
+    for check in [false, true] {
+        let mut bmc = Sim::new();
+        let mut machine = world("taken");
+        machine.ping = Box::new(|_| true);
+        let error = super::run(&mut bmc, &moved(check), &mut machine).err().unwrap();
+        assert!(error.message.contains("192.168.7.9 already answers"), "{}", error.message);
+        assert!(bmc.lan_sets.is_empty());
+    }
+    // The BMC's own address answers, and may be given to it again.
+    let mut bmc = Sim::new();
+    let mut machine = world("own");
+    machine.ping = Box::new(|_| true);
+    let own = Command::LanStatic {
+        address: Ipv4Addr::new(10, 1, 2, 3),
+        mask: Ipv4Addr::new(255, 255, 255, 0),
+        gateway: Some(Ipv4Addr::new(10, 1, 2, 1)),
+        check: true,
+    };
+    assert!(super::run(&mut bmc, &own, &mut machine).is_ok());
+}
+
+/// A BMC that logs an entry after `events --clear` has read its log.
+struct Logs {
+    bmc: Sim,
+    infos: usize,
+}
+
+impl Transport for Logs {
+    fn request(&mut self, netfn: u8, cmd: u8, data: &[u8]) -> io::Result<Vec<u8>> {
+        // The third Get SEL Info is the one before the erase: one comes
+        // before the log is read and one is the read's own.
+        if (netfn, cmd) == (0x0A, 0x40) {
+            self.infos += 1;
+            if self.infos == 3 {
+                self.bmc.sel.push(sim::sel_entry(2, 200, 0x01, 4, 0x01, [0x59, 0x5A, 0x55]));
+                self.bmc.sel_added += 1;
+            }
+        }
+        self.bmc.request(netfn, cmd, data)
+    }
+}
+
+#[test]
+fn an_entry_logged_while_the_log_is_read_is_in_the_copy_before_the_erase() {
+    let mut bmc = Sim::new();
+    bmc.sel = vec![sim::sel_entry(1, 100, 0x01, 4, 0x01, [0x59, 0x5A, 0x55])];
+    let mut link = Logs { bmc, infos: 0 };
+    let file = folder("kept").join("events.json");
+    let command = Command::Events { clear: true, keep: Some(file.clone()) };
+    let report = run(&mut link, &command).unwrap();
+    let Report::Events(list) = report else { panic!("the events") };
+    assert_eq!(list.events.len(), 2);
+    let copy: serde_json::Value = serde_json::from_str(&fs::read_to_string(file).unwrap()).unwrap();
+    assert_eq!(copy["events"].as_array().unwrap().len(), 2);
+    assert!(link.bmc.sel.is_empty());
 }

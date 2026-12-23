@@ -598,6 +598,23 @@ static void closing_the_watch_file(void) {
 	close(copy);
 }
 
+static void as_many_as_there_may_be(void) {
+	// 128 watch files at once and no more, though descriptors are left,
+	// and room for another once one goes.
+	int ifds[129], count = 0;
+	while(count < 129 && (ifds[count] = inotify_init1(IN_CLOEXEC)) >= 0)
+		count++;
+	CHECK(count > 0 && count <= 128);
+	CHECK(errno == EMFILE);
+	int fd = open("/dev/null", O_RDONLY | O_CLOEXEC);
+	CHECK(fd >= 0);
+	close(fd);
+	close(ifds[--count]);
+	close(watch_file(0));
+	while(count > 0)
+		close(ifds[--count]);
+}
+
 int main(void) {
 	check_start("inotify");
 	setup();
@@ -612,6 +629,7 @@ int main(void) {
 	RUN(waiting);
 	RUN(overflowing);
 	RUN(closing_the_watch_file);
+	RUN(as_many_as_there_may_be);
 	char command[160];
 	snprintf(command, sizeof command, "rm -rf %s", DIR);
 	if(system(command))

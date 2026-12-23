@@ -52,6 +52,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+use radix_abi::process::ExecFilterFlags;
 use radix_bpf::calls::CALLS;
 use radix_bpf::machine::opcode::{ABS, ALU, AND, JA, JEQ, JGE, JGT, JMP, K, LD, RET, W};
 use radix_bpf::seccomp::{
@@ -394,7 +395,12 @@ fn read_compare(wire: &WireCompare, field: &str) -> Result<Compare, Error> {
     Ok(Compare { index, op, value: wire.value, value_two: wire.value_two.unwrap_or(0) })
 }
 
-fn read_rule(wire: &WireRule, field: &str) -> Result<Rule, Error> {
+/// The rules of one entry of `syscalls`: one, or where two of its tests
+/// are of the same argument, one for each test, so that any of them
+/// decides. runc makes them so (`matchCall` of its
+/// libcontainer/seccomp/seccomp_linux.go), as libseccomp takes one test of
+/// an argument in a rule at most (seccomp_rule_add(3)).
+fn read_rules(wire: &WireRule, field: &str) -> Result<Vec<Rule>, Error> {
     if wire.names.is_empty() {
         return Err(invalid(
             &format!("{field}.names"),
@@ -411,7 +417,16 @@ fn read_rule(wire: &WireRule, field: &str) -> Result<Rule, Error> {
     let args = args
         .map(|(index, arg)| read_compare(arg, &format!("{field}.args[{index}]")))
         .collect::<Result<Vec<_>, _>>()?;
-    Ok(Rule { names: wire.names.clone(), value, args })
+    let rule = |args| Rule { names: wire.names.clone(), value, args };
+    let repeats = args
+        .iter()
+        .enumerate()
+        .any(|(at, arg)| args[..at].iter().any(|before: &Compare| before.index == arg.index));
+    Ok(if repeats {
+        args.into_iter().map(|arg| rule(vec![arg])).collect()
+    } else {
+        vec![rule(args)]
+    })
 }
 
 impl Profile {
@@ -455,9 +470,10 @@ impl Profile {
             .flatten()
             .enumerate()
             .map(|(index, wire_rule)| {
-                read_rule(wire_rule, &format!("linux.seccomp.syscalls[{index}]"))
+                read_rules(wire_rule, &format!("linux.seccomp.syscalls[{index}]"))
             })
-            .collect::<Result<Vec<_>, _>>()?;
+            .collect::<Result<Vec<_>, _>>()?
+            .concat();
         Ok(Profile { default, x86: lists(ARCH_X86), x32: lists(ARCH_X32), flags, rules })
     }
 
@@ -504,18 +520,53 @@ impl Compiled {
     }
 }
 
-/// A container's `linux.seccomp`, compiled as radix-process(2)'s
-/// `exec_filter` takes it, or none: what `create` gives process 1 and the
-/// keeper gives each process `exec` starts.
+/// A filter as radix-process(2)'s `exec_filter` takes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Filter {
+    /// [`Compiled::to_bytes`].
+    pub program: Vec<u8>,
+    /// Those the profile has.
+    pub flags: ExecFilterFlags,
+}
+
+impl Filter {
+    /// The filter that allows every call: the kernel sets a process's
+    /// `no_new_privs` with a filter alone.
+    #[must_use]
+    pub fn allowing_all() -> Filter {
+        let allow = Instruction { code: RET | K, jt: 0, jf: 0, k: RET_ALLOW };
+        let compiled = Compiled { instructions: vec![allow], flags: 0 };
+        Filter { program: compiled.to_bytes(), flags: ExecFilterFlags::NONE }
+    }
+}
+
+/// The filter every process of a container starts under: process 1, each
+/// that `exec` starts, and those a restore makes. It is the container's
+/// `linux.seccomp`, compiled; or, for one without a profile whose process 1
+/// is to have `no_new_privs`, [`Filter::allowing_all`]; or none.
 ///
 /// # Errors
 ///
 /// The profile's refusal, as `config.json`'s.
-pub fn program(seccomp: Option<&serde_json::Value>) -> Result<Option<Vec<u8>>, String> {
-    let Some(seccomp) = seccomp else { return Ok(None) };
+pub fn filter(
+    seccomp: Option<&serde_json::Value>,
+    no_new_privileges: bool,
+) -> Result<Option<Filter>, String> {
+    let Some(seccomp) = seccomp else {
+        return Ok(no_new_privileges.then(Filter::allowing_all));
+    };
     let refused = |error: Error| format!("config.json: 'linux.seccomp': {error}");
     let profile = Profile::from_json(&seccomp.to_string()).map_err(refused)?;
-    Ok(Some(profile.compile().map_err(refused)?.to_bytes()))
+    let compiled = profile.compile().map_err(refused)?;
+    let mut flags = ExecFilterFlags::NONE;
+    for (bit, flag) in
+        [(FLAG_LOG, ExecFilterFlags::LOG), (FLAG_SPEC_ALLOW, ExecFilterFlags::SPEC_ALLOW)]
+    {
+        if compiled.flags & bit != 0 {
+            flags = flags.union(flag);
+        }
+    }
+    Ok(Some(Filter { program: compiled.to_bytes(), flags }))
 }
 
 /// A place in the program a jump goes to.
@@ -1238,6 +1289,45 @@ mod tests {
         assert_eq!(ask(&filter, READ, [4, 0, 0, 101, 0, 6]), RET_KILL_PROCESS);
         assert_eq!(ask(&filter, READ, [5, 0, 0, 100, 0, 6]), RET_KILL_PROCESS);
         assert_eq!(ask(&filter, READ, [5, 0, 0, 101, 0, 7]), RET_KILL_PROCESS);
+    }
+
+    #[test]
+    fn any_test_decides_where_a_rule_tests_one_argument_twice() {
+        let equal =
+            |index: u32, value: u64| json!({"index": index, "value": value, "op": "SCMP_CMP_EQ"});
+        let refusing = |args: Value| {
+            profile(&json!({
+                "defaultAction": "SCMP_ACT_ALLOW",
+                "syscalls": [{ "names": ["ioctl"], "action": "SCMP_ACT_ERRNO", "args": args }],
+            }))
+        };
+        let twice = refusing(json!([equal(0, 16), equal(0, 17)]));
+        let filter = program(&twice);
+        for (value, answer) in [(16, EPERM_RETURN), (17, EPERM_RETURN), (2, ALLOW)] {
+            assert_eq!(ask(&filter, IOCTL, first(value)), answer, "{value}");
+        }
+        assert_eq!(disagreement(&twice), None);
+        // The tests of the other arguments are rules of their own too.
+        let filter = program(&refusing(json!([equal(0, 16), equal(1, 3), equal(0, 17)])));
+        assert_eq!(ask(&filter, IOCTL, [2, 3, 0, 0, 0, 0]), EPERM_RETURN);
+        assert_eq!(ask(&filter, IOCTL, [2, 2, 0, 0, 0, 0]), ALLOW);
+    }
+
+    #[test]
+    fn the_filter_of_a_container_has_its_profiles_flags_and_no_profile_allows_all() {
+        let logging = json!({
+            "defaultAction": "SCMP_ACT_ALLOW",
+            "flags": ["SECCOMP_FILTER_FLAG_LOG", "SECCOMP_FILTER_FLAG_SPEC_ALLOW"],
+        });
+        for no_new_privileges in [false, true] {
+            let filter = filter(Some(&logging), no_new_privileges).unwrap().unwrap();
+            let both = ExecFilterFlags::LOG.union(ExecFilterFlags::SPEC_ALLOW);
+            assert_eq!(filter.flags, both, "{no_new_privileges}");
+        }
+        assert_eq!(filter(None, false), Ok(None));
+        let all = filter(None, true).unwrap().unwrap();
+        // One `ret` of SECCOMP_RET_ALLOW (0x7fff0000), as sock_filter has it.
+        assert_eq!(all.program, [6, 0, 0, 0, 0, 0, 0xff, 0x7f]);
     }
 
     #[test]

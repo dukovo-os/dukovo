@@ -321,7 +321,7 @@ fn announce(interface: &Interface) {
 }
 
 /// Gives `interface`'s link and stack the MAC address `mac`.
-pub(super) fn readdress(interface: &Interface, mac: [u8; 6]) {
+pub(in crate::net) fn readdress(interface: &Interface, mac: [u8; 6]) {
     let mut stack = interface.stack.lock();
     if let Card::Virtual(link) = stack.link() {
         link.mac = mac;

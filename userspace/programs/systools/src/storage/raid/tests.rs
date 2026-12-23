@@ -44,7 +44,7 @@ fn server() -> Tree {
     ] {
         disks.push_str(&format!(
             "id={}\tenclosure=32\tindex=0\tslot={bay}\tstate={state}\tinterface=sas\tmedia=hdd\t\
-             size=1000204140544\t{extra}\n",
+             serial=S{bay}\tsize=1000204140544\t{extra}\n",
             bay + 10
         ));
     }
@@ -150,10 +150,10 @@ fn create_refuses_what_the_disks_cannot_make_without_asking() {
 fn what_loses_data_needs_the_name_or_bay_typed() {
     let tree = server();
     for (words, typed, line) in [
-        (&["delete", "data"][..], "data", "delete\tvolume=0"),
-        (&["delete", "sda"], "data", "delete\tvolume=0"),
-        (&["offline", "1"], "1", "disk\tdisk=11\tto=offline"),
-        (&["with-raid", "2"], "2", "disk\tdisk=12\tto=ready"),
+        (&["delete", "data"][..], "data", "delete\tvolume=0\tsize=1000000\tname=data"),
+        (&["delete", "sda"], "data", "delete\tvolume=0\tsize=1000000\tname=data"),
+        (&["offline", "1"], "1", "disk\tdisk=11\tserial=S1\tto=offline"),
+        (&["with-raid", "2"], "2", "disk\tdisk=12\tserial=S2\tto=ready"),
         (&["foreign", "clear"], "clear", "clear-foreign"),
     ] {
         let wrong = run(&tree, words, &[], "no\n", Fake::default());
@@ -165,6 +165,64 @@ fn what_loses_data_needs_the_name_or_bay_typed() {
         let yes = run(&tree, words, &[("yes", "")], "", Fake::default());
         assert_eq!((ok(&yes).contains("Type "), yes.asked), (false, vec![line.to_string()]));
     }
+}
+
+/// An answer typed while the volume it is about goes and another takes its
+/// number.
+struct Slow<'a> {
+    tree: &'a Tree,
+    typed: Cursor<&'static [u8]>,
+}
+
+impl io::Read for Slow<'_> {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        self.typed.read(out)
+    }
+}
+
+impl BufRead for Slow<'_> {
+    fn fill_buf(&mut self) -> io::Result<&[u8]> {
+        self.tree.put(0, "volumes", "target=0\tname=new\tlevel=raid0\tsize=5000\tdisks=13\n");
+        self.typed.fill_buf()
+    }
+
+    fn consume(&mut self, taken: usize) {
+        self.typed.consume(taken);
+    }
+}
+
+#[test]
+fn a_change_is_asked_of_what_the_person_was_shown() {
+    let tree = server();
+    let fake = Rc::new(Fake::default());
+    let channel = {
+        let fake = fake.clone();
+        move |_: u32| -> Box<dyn Channel> { Box::new(Shared(fake.clone())) }
+    };
+    let mut raid = Raid {
+        root: tree.path(),
+        control: &channel,
+        input: &mut Slow { tree: &tree, typed: Cursor::new(b"data\n") },
+        out: &mut Vec::new(),
+        json: false,
+        options: Options::new(Vec::new()),
+    };
+    raid.dispatch(&["delete", "data"]).unwrap();
+    assert_eq!(*fake.asked.borrow(), ["delete\tvolume=0\tsize=1000000\tname=data"]);
+
+    // What another program saw is said with an option.
+    for (words, option, why) in [
+        (&["delete", "raid0:vol0"][..], ("size", "1000000"), "not a volume of 1000000 bytes"),
+        (&["offline", "1"], ("serial", "S7"), "does not have the serial number S7"),
+        (&["remove", "1"], ("serial", "S7"), "does not have the serial number S7"),
+        (&["spare", "3"], ("serial", "S7"), "does not have the serial number S7"),
+    ] {
+        let refused = run(&tree, words, &[option, ("yes", "")], "", Fake::default());
+        assert!(error(&refused).contains(why), "{}", error(&refused));
+        assert!(refused.asked.is_empty(), "{words:?}");
+    }
+    let right = run(&tree, &["unspare", "3"], &[("serial", "S3")], "", Fake::default());
+    assert_eq!(right.asked, ["unspare\tdisk=13\tserial=S3"]);
 }
 
 #[test]
@@ -186,13 +244,13 @@ fn each_verb_sends_its_line() {
             &[("write", "back"), ("read", "none"), ("disk-cache", "off")],
             &["set\tvolume=0\twrite=back\tread=none\tdisk-cache=off"],
         ),
-        (&["spare", "3"], &[], &["spare\tdisk=13"]),
-        (&["spare", "3"], &[("for", "data")], &["spare\tdisk=13\tvolume=0"]),
-        (&["unspare", "3"], &[], &["unspare\tdisk=13"]),
-        (&["rebuild", "1"], &[], &["disk\tdisk=11\tto=rebuild"]),
-        (&["online", "1"], &[], &["disk\tdisk=11\tto=online"]),
-        (&["without-raid", "3"], &[], &["disk\tdisk=13\tto=jbod"]),
-        (&["remove", "3"], &[], &["power\tdisk=13\tto=off", "blink\tdisk=13\tto=on"]),
+        (&["spare", "3"], &[], &["spare\tdisk=13\tserial=S3"]),
+        (&["spare", "3"], &[("for", "data")], &["spare\tdisk=13\tserial=S3\tvolume=0"]),
+        (&["unspare", "3"], &[], &["unspare\tdisk=13\tserial=S3"]),
+        (&["rebuild", "1"], &[], &["disk\tdisk=11\tserial=S1\tto=rebuild"]),
+        (&["online", "1"], &[], &["disk\tdisk=11\tserial=S1\tto=online"]),
+        (&["without-raid", "3"], &[], &["disk\tdisk=13\tserial=S3\tto=jbod"]),
+        (&["remove", "3"], &[], &["power\tdisk=13\tserial=S3\tto=off", "blink\tdisk=13\tto=on"]),
         (&["patrol", "start"], &[], &["patrol\tto=start"]),
         (&["patrol", "stop"], &[], &["patrol\tto=stop"]),
         (
@@ -310,5 +368,5 @@ fn a_volume_s_number_named_with_its_controller_is_never_taken_for_a_name() {
         run(&tree, &["rename", "raid0:vol1", "x"], &[("write", "back")], "", Fake::default());
     assert_eq!(by_number.asked, ["set\tvolume=1\twrite=back\tname=x"]);
     let deleted = run(&tree, &["delete", "raid0:vol1"], &[], "data\n", Fake::default());
-    assert_eq!(deleted.asked, ["delete\tvolume=1"]);
+    assert_eq!(deleted.asked, ["delete\tvolume=1\tname=data"]);
 }

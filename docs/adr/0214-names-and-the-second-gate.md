@@ -111,6 +111,19 @@ own with mode 0700, and sftp, tar and rsync carry owners and modes.
     `opendir` fails with EACCES as on Linux, and `chdir` for search.
     mlibc's `readdir` gave up the program on an error, and now returns
     it, as POSIX has it (patch 0049).
+  - A directory's descriptor acts for who opened it wherever it is sent,
+    and has the write right, which POSIX's `openat` needs, though it was
+    opened to read. So the write right of one that the C library or the
+    Linux table opened counts only in a process that acts for the same
+    user (radix-directory(2)'s `writes_by_user`): a person who sends a
+    directory to a service, or a service that sends one to a person, gives
+    away reading it and nothing more. The receiver makes nothing from it
+    that writes either: every call that hands a directory's rights on, or
+    makes a view, a filesystem or a mapped capability in its name, takes
+    them from one place in the kernel (`usable_rights` in
+    `kernel/radix/src/user/files.rs`). On Linux the receiver's own
+    permissions decide, which may let it write there; here it opens the
+    path itself.
 - **POSIX.** `getuid`, `geteuid`, `getgid`, `getegid` and `getgroups`
   give the process's name, through `identity` (radix-process(2) 55).
   `setuid`, `setgid`, `setgroups` and their kin succeed when they change

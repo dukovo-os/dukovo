@@ -29,11 +29,14 @@ logged and counted by bank; nothing kept the last errors, by part, for
 
 ## Decision
 
-- **One record.** `/kernel/ras/errors` holds the last 256 errors, each a
-  line: its number, time, who reported it (`mce`, `ghes<n>`, `bert`,
-  `aer`), its severity (UEFI's four), its kind (memory, PCIe, processor,
-  other), the memory device's SMBIOS handle, the part by the name on the
-  board, and what it was. `/kernel/ras/counts` counts them by severity,
+- **One record.** `/kernel/ras/errors` holds the last 256 errors, and of
+  those before them the last 32 that were not corrected or that ended the
+  last boot, so that a part that floods with corrected errors does not push
+  out the one error somebody has to act on. Each is a line: its number,
+  time, who reported it (`mce`, `ghes<n>`, `bert`, `aer`), its severity
+  (UEFI's four), its kind (memory, PCIe, processor, other), the memory
+  device's SMBIOS handle, the part by the name on the board, and what it
+  was. `/kernel/ras/counts` counts them by severity,
   by kind and by memory device. The machine checks record there too
   (radix-mca's `record`, kernel/radix/src/ras.rs). Every error is
   recorded; the log has at most ten lines of corrected errors a minute
@@ -42,7 +45,9 @@ logged and counted by bank; nothing kept the last errors, by part, for
   is limited over windows twice as long each time, up to 64 minutes,
   and over a minute again once it is quiet (since Phase 22, when a
   laptop's network card was found correcting errors by the hundred a
-  minute). Errors that were not corrected always have a line.
+  minute). Errors that were not corrected always have a line. A line about
+  a PCIe port that stands for no error, as that a message named no function
+  with one, is limited in the same way for each port.
 - **The firmware is told.** With uACPI running, `_OSC` on `\_SB` asks for
   WHEA (ED855E0C-6C90-47BF-A62A-26DE0FC5AD5C) as Linux asks, and the
   platform-wide `_OSC`'s APEI bit is taken when the firmware grants it:
@@ -81,8 +86,10 @@ logged and counted by bank; nothing kept the last errors, by part, for
   `ras-mc-ctl` and `edac-util` read them.
 - **Userspace.** `hardware errors` shows the record; `hardware check` has
   a hardware-errors area; metricsd keeps the counts as series and tells
-  alertd of each uncorrected error, each error from before this boot and
-  each memory device with 24 corrected errors in a day; the web console's
+  alertd of each uncorrected error, with the start of the machine in the
+  alert's key, of those the counts have and the lines do not, of each error
+  from before this boot and of each memory device with 24 corrected errors
+  in the last 24 hours; the web console's
   Hardware page has a Hardware errors card.
 
 ## Consequences

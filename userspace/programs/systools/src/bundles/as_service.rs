@@ -12,8 +12,9 @@
 //! its control socket's `run` request (`spark_api::run`), as it runs the
 //! service's health checks: in the service's domain and view, as its
 //! account, with its environment, `/devices/null` as its input. Spark
-//! kills it after 30 seconds and answers with its code and the first 16
-//! KiB of what it wrote.
+//! kills it after 30 seconds and answers with its code and the first 256
+//! KiB of what it wrote. containers(1) asks for Podman in the same way
+//! ([`ask_to_run`]).
 //!
 //! What is checked first, as `bundle run` checks a bundle (`run.rs`):
 //! the caller is root; bundled says the bundle is installed for everyone;
@@ -69,11 +70,21 @@ pub fn run(id: &str, program: &str, service: &str, args: &[&str]) -> Result<Ran,
     // Sealed, named in the list, and one that may run; opened as `bundle
     // run` opens it, never through a link.
     drop(run::open_program(&sealed, &path)?);
-    let asked = Run {
+    ask_to_run(&Run {
         service: service.into(),
         program: format!("{}/{path}", sealed.path),
         arguments: args.iter().map(ToString::to_string).collect(),
-    };
+    })
+}
+
+/// Has Spark run `asked`, waiting for its turn while another program runs
+/// so: how it ended, and what it wrote. Only root may reach Spark's
+/// control socket.
+///
+/// # Errors
+///
+/// When a word cannot be sent, or Spark refused or could not be reached.
+pub(crate) fn ask_to_run(asked: &Run) -> Result<Ran, String> {
     let line = asked.line()?;
     for _ in 1..TRIES {
         match spark_run::read(&ask_spark(&line)?) {

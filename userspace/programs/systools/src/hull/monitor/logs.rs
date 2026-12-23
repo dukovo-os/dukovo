@@ -19,7 +19,11 @@
 //! A log that would pass `--log-size-max` is truncated: the next record goes
 //! to a fresh file that replaces the old one. With `--log-rotate` the old
 //! file is kept as `LOG.1` and the older backups move up, [`rotation_plan`].
-//! `--log-global-size-max` stops the writing for good.
+//! `--log-global-size-max` stops the writing for good. A log that cannot be
+//! made anew grows past its size, and that is tried again after each tenth
+//! of the size: a container that fills the disk writes as fast as it likes,
+//! and neither the tries nor the warnings, one for a row of failures, are
+//! to follow each of its lines.
 //!
 //! The `none` driver writes nothing and `passthrough` leaves the streams to
 //! the container, so neither has code here. `journald` is refused when the
@@ -148,7 +152,7 @@ pub trait LogFile {
     /// # Errors
     ///
     /// Whatever stopped the new file from being made; the old one is still
-    /// the log for a rotation, and gone for a truncation.
+    /// the log.
     fn restart(&mut self, how: Restart) -> io::Result<()>;
 }
 
@@ -189,6 +193,11 @@ pub struct K8sLog<F> {
     size_max: i64,
     global_size_max: i64,
     restart: Restart,
+    /// The size, by `written`, at which a new file is tried again after one
+    /// could not be made; 0 when the last one could.
+    retry_at: i64,
+    /// Whether the last write to the log failed.
+    write_failed: bool,
     warnings: Vec<String>,
 }
 
@@ -209,6 +218,8 @@ impl<F: LogFile> K8sLog<F> {
             size_max: options.log_size_max,
             global_size_max: options.log_global_size_max,
             restart,
+            retry_at: 0,
+            write_failed: false,
             warnings: Vec::new(),
         }
     }
@@ -216,14 +227,9 @@ impl<F: LogFile> K8sLog<F> {
     /// Writes what the container wrote to `stream`, as many records as
     /// `data` has lines, all stamped `at`.
     ///
-    /// A write that fails is a warning, as it is in conmon, and the bytes
-    /// are lost.
-    ///
-    /// # Errors
-    ///
-    /// A truncation that could not make its new file, which conmon cannot
-    /// go on after.
-    pub fn write(&mut self, stream: Stream, data: &[u8], at: &Timestamp) -> io::Result<()> {
+    /// A write that fails is a warning, the first of a row alone, and the
+    /// bytes are lost.
+    pub fn write(&mut self, stream: Stream, data: &[u8], at: &Timestamp) {
         let prefix = at.prefix(stream);
         let mut pending = Vec::new();
         let mut rest = data;
@@ -235,9 +241,15 @@ impl<F: LogFile> K8sLog<F> {
             if self.global_size_max > 0 && self.total >= self.global_size_max {
                 break;
             }
-            if self.size_max > 0 && self.written.saturating_add(cost) > self.size_max {
+            let full = self.size_max > 0 && self.written.saturating_add(cost) > self.size_max;
+            if full && self.written >= self.retry_at {
                 self.flush(&mut pending);
-                self.reopen()?;
+                let said = self.retry_at != 0;
+                if let Err(why) = self.start_new()
+                    && !said
+                {
+                    self.warnings.push(why);
+                }
             }
             pending.extend_from_slice(prefix.as_bytes());
             pending.extend_from_slice(if partial { b"P " } else { b"F " });
@@ -250,26 +262,32 @@ impl<F: LogFile> K8sLog<F> {
             rest = &rest[line_len..];
         }
         self.flush(&mut pending);
-        Ok(())
     }
 
-    /// Starts a new log file: what the `ctl` fifo's message 2 asks for,
-    /// and what a log over its size gets.
-    ///
-    /// # Errors
-    ///
-    /// A truncation's failure, which is fatal as in conmon. A rotation that
-    /// fails is a warning and the old file stays the log.
-    pub fn reopen(&mut self) -> io::Result<()> {
-        match (self.restart, self.file.restart(self.restart)) {
-            (_, Ok(())) => {
+    /// Starts a new log file, as the `ctl` fifo's message 2 asks for. A
+    /// failure is a warning and the old file stays the log: conmon ends for
+    /// a truncation that fails, which would leave the container with no
+    /// monitor to record its end.
+    pub fn reopen(&mut self) {
+        if let Err(why) = self.start_new() {
+            self.warnings.push(why);
+        }
+    }
+
+    fn start_new(&mut self) -> Result<(), String> {
+        match self.file.restart(self.restart) {
+            Ok(()) => {
                 self.written = 0;
+                self.retry_at = 0;
                 Ok(())
             }
-            (Restart::Truncate, Err(error)) => Err(error),
-            (Restart::Rotate { .. }, Err(error)) => {
-                self.warnings.push(format!("Cannot rotate the log file: {error}"));
-                Ok(())
+            Err(error) => {
+                self.retry_at = self.written.saturating_add((self.size_max / 10).max(1));
+                let what = match self.restart {
+                    Restart::Truncate => "truncate",
+                    Restart::Rotate { .. } => "rotate",
+                };
+                Err(format!("Cannot {what} the log file: {error}"))
             }
         }
     }
@@ -290,9 +308,13 @@ impl<F: LogFile> K8sLog<F> {
         if pending.is_empty() {
             return;
         }
-        if let Err(error) = self.file.append(pending) {
+        let written = self.file.append(pending);
+        if let Err(error) = &written
+            && !self.write_failed
+        {
             self.warnings.push(format!("failed to flush buffer to log: {error}"));
         }
+        self.write_failed = written.is_err();
         pending.clear();
     }
 }
@@ -315,6 +337,8 @@ mod tests {
         content: Vec<u8>,
         backups: Vec<Vec<u8>>,
         restarts: Vec<Restart>,
+        /// How often a new file was asked for and refused.
+        refused: usize,
         refuse_restart: bool,
         refuse_append: bool,
     }
@@ -330,6 +354,7 @@ mod tests {
 
         fn restart(&mut self, how: Restart) -> io::Result<()> {
             if self.refuse_restart {
+                self.refused += 1;
                 return Err(io::Error::other("no room"));
             }
             self.restarts.push(how);
@@ -369,29 +394,29 @@ mod tests {
     #[test]
     fn a_whole_line_is_one_full_record() {
         let mut log = log(&[]);
-        log.write(Stream::Stdout, b"hello\n", &noon()).unwrap();
+        log.write(Stream::Stdout, b"hello\n", &noon());
         assert_eq!(content(&log), format!("{STAMP} stdout F hello\n"));
     }
 
     #[test]
     fn the_stream_is_named() {
         let mut log = log(&[]);
-        log.write(Stream::Stderr, b"oops\n", &noon()).unwrap();
+        log.write(Stream::Stderr, b"oops\n", &noon());
         assert_eq!(content(&log), format!("{STAMP} stderr F oops\n"));
     }
 
     #[test]
     fn a_read_that_ends_in_the_middle_of_a_line_is_a_partial_record_with_a_newline_added() {
         let mut log = log(&[]);
-        log.write(Stream::Stdout, b"start of a li", &noon()).unwrap();
-        log.write(Stream::Stdout, b"ne\n", &noon()).unwrap();
+        log.write(Stream::Stdout, b"start of a li", &noon());
+        log.write(Stream::Stdout, b"ne\n", &noon());
         assert_eq!(content(&log), format!("{STAMP} stdout P start of a li\n{STAMP} stdout F ne\n"));
     }
 
     #[test]
     fn a_buffer_with_several_lines_and_a_partial_end_splits_at_the_newlines() {
         let mut log = log(&[]);
-        log.write(Stream::Stdout, b"one\ntwo\n\nthr", &noon()).unwrap();
+        log.write(Stream::Stdout, b"one\ntwo\n\nthr", &noon());
         assert_eq!(
             content(&log),
             format!(
@@ -403,7 +428,7 @@ mod tests {
     #[test]
     fn a_buffer_of_nothing_writes_nothing() {
         let mut log = log(&[]);
-        log.write(Stream::Stdout, b"", &noon()).unwrap();
+        log.write(Stream::Stdout, b"", &noon());
         assert_eq!(content(&log), "");
         assert!(log.file.restarts.is_empty());
     }
@@ -411,7 +436,7 @@ mod tests {
     #[test]
     fn a_line_with_bytes_that_are_not_text_is_kept_as_it_came() {
         let mut log = log(&[]);
-        log.write(Stream::Stdout, b"\xff\0\x1b[0m\n", &noon()).unwrap();
+        log.write(Stream::Stdout, b"\xff\0\x1b[0m\n", &noon());
         let mut expected = format!("{STAMP} stdout F ").into_bytes();
         expected.extend_from_slice(b"\xff\0\x1b[0m\n");
         assert_eq!(log.file.content, expected);
@@ -441,9 +466,9 @@ mod tests {
     fn a_log_that_would_pass_its_size_is_truncated_before_the_record_that_does_not_fit() {
         let mut log = log(&["--log-size-max", "99"]);
         // A record of a line of 5 bytes counts 50, so one fits and a second does not.
-        log.write(Stream::Stdout, b"abcd\n", &noon()).unwrap();
+        log.write(Stream::Stdout, b"abcd\n", &noon());
         assert_eq!(log.bytes_written(), 50);
-        log.write(Stream::Stdout, b"efgh\n", &noon()).unwrap();
+        log.write(Stream::Stdout, b"efgh\n", &noon());
         assert_eq!(log.file.restarts, vec![Restart::Truncate]);
         assert_eq!(content(&log), format!("{STAMP} stdout F efgh\n"));
         assert_eq!(log.bytes_written(), 50);
@@ -452,16 +477,16 @@ mod tests {
     #[test]
     fn a_record_counts_its_line_plus_forty_five_and_a_partial_one_more() {
         let mut log = log(&[]);
-        log.write(Stream::Stdout, b"abcd\n", &noon()).unwrap();
+        log.write(Stream::Stdout, b"abcd\n", &noon());
         assert_eq!(log.bytes_written(), 5 + 45);
-        log.write(Stream::Stdout, b"xy", &noon()).unwrap();
+        log.write(Stream::Stdout, b"xy", &noon());
         assert_eq!(log.bytes_written(), 5 + 45 + 2 + 45 + 1);
     }
 
     #[test]
     fn a_buffer_that_crosses_the_limit_is_split_between_the_files() {
         let mut log = log(&["--log-size-max", "120"]);
-        log.write(Stream::Stdout, b"a\nb\nc\n", &noon()).unwrap();
+        log.write(Stream::Stdout, b"a\nb\nc\n", &noon());
         assert_eq!(log.file.restarts.len(), 1);
         assert_eq!(content(&log), format!("{STAMP} stdout F c\n"));
         assert_eq!(log.bytes_written(), 2 + 45);
@@ -470,7 +495,7 @@ mod tests {
     #[test]
     fn what_was_written_before_the_restart_reaches_the_old_file() {
         let mut log = log(&["--log-rotate", "--log-size-max", "100"]);
-        log.write(Stream::Stdout, b"a\nb\nc\n", &noon()).unwrap();
+        log.write(Stream::Stdout, b"a\nb\nc\n", &noon());
         let joined: Vec<u8> = log.file.backups.concat();
         let old = String::from_utf8(joined).unwrap();
         assert_eq!(old, format!("{STAMP} stdout F a\n{STAMP} stdout F b\n"));
@@ -482,7 +507,7 @@ mod tests {
         for size in ["0", "-1"] {
             let mut log = log(&["--log-size-max", size]);
             for _ in 0..50 {
-                log.write(Stream::Stdout, b"line\n", &noon()).unwrap();
+                log.write(Stream::Stdout, b"line\n", &noon());
             }
             assert!(log.file.restarts.is_empty());
         }
@@ -491,7 +516,7 @@ mod tests {
     #[test]
     fn a_log_that_starts_full_is_counted_from_its_size() {
         let mut log = K8sLog::new(Memory::default(), 90, &options(&["--log-size-max", "100"]));
-        log.write(Stream::Stdout, b"a\n", &noon()).unwrap();
+        log.write(Stream::Stdout, b"a\n", &noon());
         assert_eq!(log.file.restarts, vec![Restart::Truncate]);
         assert_eq!(log.bytes_written(), 47);
     }
@@ -499,7 +524,7 @@ mod tests {
     #[test]
     fn rotation_is_asked_for_with_the_number_of_backups() {
         let mut log = log(&["--log-rotate", "--log-max-files", "4", "--log-size-max", "60"]);
-        log.write(Stream::Stdout, b"a\nb\n", &noon()).unwrap();
+        log.write(Stream::Stdout, b"a\nb\n", &noon());
         assert_eq!(log.file.restarts, vec![Restart::Rotate { max_files: 4 }]);
     }
 
@@ -507,7 +532,7 @@ mod tests {
     fn a_rotation_that_fails_leaves_the_log_and_warns() {
         let mut log = log(&["--log-rotate", "--log-size-max", "60"]);
         log.file.refuse_restart = true;
-        log.write(Stream::Stdout, b"a\nb\n", &noon()).unwrap();
+        log.write(Stream::Stdout, b"a\nb\n", &noon());
         assert_eq!(content(&log), format!("{STAMP} stdout F a\n{STAMP} stdout F b\n"));
         let warnings = log.take_warnings();
         assert_eq!(warnings.len(), 1, "{warnings:?}");
@@ -516,19 +541,61 @@ mod tests {
     }
 
     #[test]
-    fn a_truncation_that_fails_is_an_error() {
+    fn a_truncation_that_fails_leaves_the_log_and_warns() {
         let mut log = log(&["--log-size-max", "60"]);
         log.file.refuse_restart = true;
-        log.write(Stream::Stdout, b"a\n", &noon()).unwrap();
-        let error = log.write(Stream::Stdout, b"b\n", &noon()).unwrap_err();
-        assert_eq!(error.to_string(), "no room");
+        log.write(Stream::Stdout, b"a\nb\n", &noon());
+        assert_eq!(content(&log), format!("{STAMP} stdout F a\n{STAMP} stdout F b\n"));
+        assert_eq!(log.take_warnings(), ["Cannot truncate the log file: no room"]);
+    }
+
+    #[test]
+    fn a_log_that_cannot_be_made_anew_is_tried_after_each_tenth_and_told_of_once() {
+        let mut log = log(&["--log-size-max", "4700"]);
+        log.file.refuse_restart = true;
+        // Each record counts 47: 100 fill the log, and ten are a tenth.
+        for _ in 0..141 {
+            log.write(Stream::Stdout, b"a\n", &noon());
+        }
+        assert_eq!(log.file.refused, 5);
+        assert_eq!(log.take_warnings(), ["Cannot truncate the log file: no room"]);
+        assert_eq!(content(&log).lines().count(), 141);
+        // One asked for is told of each time.
+        log.reopen();
+        log.reopen();
+        assert_eq!(log.take_warnings().len(), 2);
+        // Once it can be made, the size holds again, and so does the news of
+        // the next failure.
+        log.file.refuse_restart = false;
+        for _ in 0..10 {
+            log.write(Stream::Stdout, b"a\n", &noon());
+        }
+        assert_eq!((log.file.restarts.len(), log.take_warnings().len()), (0, 0));
+        log.write(Stream::Stdout, b"a\n", &noon());
+        assert_eq!((log.file.restarts.len(), log.bytes_written()), (1, 47));
+        log.file.refuse_restart = true;
+        for _ in 0..100 {
+            log.write(Stream::Stdout, b"a\n", &noon());
+        }
+        assert_eq!((log.file.refused, log.take_warnings().len()), (8, 1));
+    }
+
+    #[test]
+    fn a_row_of_writes_that_fail_is_told_of_once() {
+        let mut log = log(&[]);
+        for refuse in [true, true, false, true, true] {
+            log.file.refuse_append = refuse;
+            log.write(Stream::Stdout, b"a\n", &noon());
+        }
+        assert_eq!(log.take_warnings().len(), 2);
+        assert_eq!(content(&log).lines().count(), 1);
     }
 
     #[test]
     fn a_write_that_fails_is_a_warning_and_the_bytes_are_lost() {
         let mut log = log(&[]);
         log.file.refuse_append = true;
-        log.write(Stream::Stdout, b"a\n", &noon()).unwrap();
+        log.write(Stream::Stdout, b"a\n", &noon());
         assert_eq!(
             log.take_warnings(),
             vec![String::from("failed to flush buffer to log: disk full")]
@@ -540,7 +607,7 @@ mod tests {
     fn the_global_limit_stops_the_writing_once_it_is_reached() {
         let mut log = log(&["--log-global-size-max", "100", "--log-size-max", "60"]);
         for _ in 0..10 {
-            log.write(Stream::Stdout, b"a\n", &noon()).unwrap();
+            log.write(Stream::Stdout, b"a\n", &noon());
         }
         // Two records of 47 bytes are 94; the third is written because the
         // total was not yet 100 when it started, the fourth is not.
@@ -552,8 +619,8 @@ mod tests {
     #[test]
     fn the_ctl_fifos_reopen_starts_a_new_file_and_counts_from_zero() {
         let mut log = log(&[]);
-        log.write(Stream::Stdout, b"a\n", &noon()).unwrap();
-        log.reopen().unwrap();
+        log.write(Stream::Stdout, b"a\n", &noon());
+        log.reopen();
         assert_eq!(log.bytes_written(), 0);
         assert_eq!(log.file.restarts, vec![Restart::Truncate]);
         assert_eq!(log.total, 47);

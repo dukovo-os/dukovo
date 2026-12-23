@@ -30,10 +30,17 @@
 //! destination does, within the container, and a place beneath a source's
 //! folder is opened from that folder ([`Source::Within`]), which no link
 //! leads out of, whatever changes after Hull looked.
+//!
+//! The state folders of a person's containers hold what Hull runs outside
+//! a container, their hooks among it, and are the person's, as the
+//! container's processes are. So where a bind or the root filesystem holds
+//! one, an empty folder lies over it.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 
-use crate::hull::plan::{DEFAULT_DEVICES, DeviceKind, MountKind, Plan, clean};
+pub use manifest::way::{Step, refused_step};
+
+use crate::hull::plan::{DEFAULT_DEVICES, DeviceKind, DevicePlan, MountKind, Plan, clean};
 use crate::linux::view::{DEVICES, Mount, TERMINAL_DEVICES};
 
 /// The most directories, attached places and links a view holds, its
@@ -66,7 +73,10 @@ pub enum Source {
     Linuxd(String),
     /// A memory filesystem of its own: a `tmpfs` or `mqueue` mount, or the
     /// empty folder over a masked one.
-    Memory,
+    Memory {
+        /// The bytes it holds at most, 0 for no limit of its own.
+        size: u64,
+    },
     /// The container's IPC filesystem: its own with an `ipc` namespace,
     /// the person's `/devices/shm` without one.
     Ipc,
@@ -100,7 +110,7 @@ impl Source {
                 Some(Source::Within { folder: folder.clone(), path: format!("{path}/{name}") })
             }
             Source::Linuxd(path) => Some(Source::Linuxd(format!("{path}/{name}"))),
-            Source::Memory
+            Source::Memory { .. }
             | Source::Ipc
             | Source::Link(_)
             | Source::Names { .. }
@@ -165,6 +175,11 @@ pub trait Look {
     /// What `source` is, `None` if there is nothing there.
     fn kind(&self, source: &Source) -> Option<Kind>;
 
+    /// Whether `source` is a device node of `kind` with these numbers.
+    fn is_device(&self, _source: &Source, _kind: DeviceKind, _major: u32, _minor: u32) -> bool {
+        false
+    }
+
     /// The path of the person's that `path` leads to, its links followed,
     /// as mount(2) follows a bind source's; `path` itself where nothing
     /// is there to follow, or where [`check_root_binds`] found no link.
@@ -218,17 +233,6 @@ pub const ROOT_CHECKPOINTS: &str = "/shared/checkpoints";
 /// another volume (ADR 0137).
 const STATE: &str = "@state";
 
-/// One part of a path as `lstat` sees it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Step {
-    /// Its owner.
-    pub owner: u32,
-    /// Its mode's permission bits.
-    pub mode: u32,
-    /// Whether it is a symbolic link.
-    pub link: bool,
-}
-
 /// Why `path`, absolute and clean, may not be given to a container made
 /// for the person whose home is `home`, or `None` if it may (ADR 1156):
 /// the folders [`WHOLE`] lists, the system's folders and what is beneath
@@ -276,25 +280,6 @@ fn on_volume(path: &str) -> Option<(&str, &str)> {
 pub fn refused_volume(path: &str, there: impl Fn(&str) -> bool) -> Option<String> {
     let (_, rest) = on_volume(path)?;
     (rest.is_empty() && there(&join(path, STATE))).then(|| format!("{path} holds a Dukovo system"))
-}
-
-/// Why the part `at` of a root container's bind source, as `step` shows
-/// it, lets an account other than root and the asker `asker` change what
-/// the source leads to, or `None` if only they can: a link may be swapped
-/// by whoever may write its folder, so none is taken, and a part owned by
-/// another account, or that its group or others may write, may be
-/// replaced or renamed by them.
-pub fn refused_step(at: &str, step: Step, asker: u32) -> Option<String> {
-    if step.link {
-        return Some(format!("{at} is a symbolic link: give the folder it leads to"));
-    }
-    if step.owner != 0 && step.owner != asker {
-        return Some(format!("{at} belongs to an account other than root and the asker"));
-    }
-    if step.mode & 0o022 != 0 {
-        return Some(format!("{at} may be changed by its group or by others"));
-    }
-    None
 }
 
 /// Checks the bind sources of a container that root makes for the
@@ -370,9 +355,14 @@ fn beneath(path: &str, at: &str) -> bool {
     path.strip_prefix(at).is_some_and(|rest| rest.starts_with('/'))
 }
 
+/// The names of `path` below `at`, which it is beneath.
+fn below<'a>(path: &'a str, at: &str) -> &'a str {
+    if at == "/" { &path[1..] } else { &path[at.len() + 1..] }
+}
+
 /// The first name of `path` below `at`, which it is beneath.
 fn first_below<'a>(path: &'a str, at: &str) -> &'a str {
-    let rest = if at == "/" { &path[1..] } else { &path[at.len() + 1..] };
+    let rest = below(path, at);
     rest.split('/').next().unwrap_or(rest)
 }
 
@@ -389,16 +379,54 @@ fn devpts() -> (Source, &'static str, bool) {
     (Source::Pts, "devpts", true)
 }
 
+/// The path of the node of `/devices` that is `device`, by its kind and
+/// numbers, the nearest to `/devices` of several. The numbers 0:0 are those
+/// of every node that has none, so they name no node. The folder of shared
+/// memory is left out, since what is in it people made.
+fn node_of(device: &DevicePlan, look: &dyn Look) -> Option<String> {
+    if (device.major, device.minor) == (0, 0) {
+        return None;
+    }
+    let mut folders = VecDeque::from([TERMINAL_FOLDER.to_string()]);
+    while let Some(folder) = folders.pop_front() {
+        for entry in look.list(&Source::Person(folder.clone())).unwrap_or_default() {
+            let path = join(&folder, &entry.name);
+            match entry.kind {
+                Kind::Folder if entry.name != "shm" => folders.push_back(path),
+                Kind::Device => {
+                    let node = Source::Person(path.clone());
+                    if look.is_device(&node, device.kind, device.major, device.minor) {
+                        return Some(path);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    None
+}
+
 /// Lays out the view of `plan`. `bundle` is the bundle's folder, which a
-/// relative bind source is in.
+/// relative path is in, and `states` are the folders of containers' states,
+/// with no link in them.
 ///
 /// # Errors
 ///
-/// A bind source that is not there, a device that `/devices` lacks or
-/// that is a fifo, a folder that cannot be listed, or more places than a
+/// A bind source that is not there or is of a state folder, a device that
+/// `/devices` lacks or that is a fifo, a path to mask or to make read-only
+/// where Hull cannot, a folder that cannot be listed, or more places than a
 /// view holds.
-pub fn layout(plan: &Plan, bundle: &str, look: &dyn Look) -> Result<Layout, String> {
-    let mut planner = Planner { places: Vec::new(), notes: Vec::new() };
+pub fn layout(
+    plan: &Plan,
+    bundle: &str,
+    states: &[String],
+    look: &dyn Look,
+) -> Result<Layout, String> {
+    let in_bundle = |path: &str| {
+        if path.starts_with('/') { clean(path) } else { clean(&format!("{bundle}/{path}")) }
+    };
+    let mut planner =
+        Planner { places: Vec::new(), notes: Vec::new(), own_ipc: plan.namespaces.ipc.is_new() };
     let mut mounts = vec![Mount {
         at: "/".into(),
         kind: "rootfs",
@@ -420,16 +448,13 @@ pub fn layout(plan: &Plan, bundle: &str, look: &dyn Look) -> Result<Layout, Stri
             MountKind::Proc => (Source::Linuxd("proc".into()), "proc", write),
             MountKind::Sysfs => (Source::Linuxd("sys".into()), "sysfs", write),
             MountKind::Cgroup2 => (Source::Linuxd("sys/fs/cgroup".into()), "cgroup2", write),
-            MountKind::Tmpfs => (Source::Memory, "tmpfs", write),
-            MountKind::Mqueue => (Source::Memory, "mqueue", write),
-            MountKind::SharedMemory => (Source::Ipc, "tmpfs", write),
+            MountKind::Tmpfs { size } => (Source::Memory { size: *size }, "tmpfs", write),
+            MountKind::Mqueue => (Source::Memory { size: 0 }, "mqueue", write),
+            // Its size is the filesystem's, which is made before the view.
+            MountKind::SharedMemory { .. } => (Source::Ipc, "tmpfs", write),
             MountKind::Devpts => devpts(),
             MountKind::Bind { source, read_only, .. } => {
-                let path = if source.starts_with('/') {
-                    clean(source)
-                } else {
-                    clean(&format!("{bundle}/{source}"))
-                };
+                let path = in_bundle(source);
                 bound = Some(path.clone());
                 (Source::Person(look.follow(&path)), "bind", !read_only)
             }
@@ -445,16 +470,25 @@ pub fn layout(plan: &Plan, bundle: &str, look: &dyn Look) -> Result<Layout, Stri
             },
             _ => true,
         };
+        if let Source::Person(path) = &source
+            && let Some(state) = states.iter().find(|state| path == *state || beneath(path, state))
+        {
+            return Err(format!(
+                "config.json: 'mounts' binds {at} from {path}, which is in {state}, where Hull \
+                 keeps containers' state"
+            ));
+        }
         let shown = bound.unwrap_or_else(|| mount.source.clone());
         mounts.push(Mount { at: at.clone(), kind, write, source: shown });
         planner.put(&at, source, write, folder);
     }
+    planner.cover(states, &look.follow(&in_bundle(&plan.root)));
     planner.devices(plan, look)?;
     for (at, target) in LINKS {
         planner.put(at, Source::Link((*target).into()), true, false);
     }
-    planner.masks(&plan.masked_paths, look);
-    planner.read_only(&plan.readonly_paths, look);
+    planner.masks(&plan.masked_paths, look)?;
+    planner.read_only(&plan.readonly_paths, look)?;
     planner.drop_unreachable();
     let mut out = Layout { mounts, ..Layout::default() };
     let root = (Source::Rootfs(String::new()), !plan.root_read_only, true);
@@ -552,15 +586,32 @@ const LINKS: &[(&str, &str)] = &[
 enum Found {
     /// There, from this source, of this kind.
     There(Source, Kind),
+    /// A folder that the view has of its own, on the way to a place.
+    OnTheWay,
     /// Not there, or in a memory filesystem, which is empty.
     Missing,
     /// Beneath linuxd's folder at this path.
     Linuxd(String),
+    /// Beneath the folder at this path, which Hull cannot look in.
+    Unseen(String),
+}
+
+/// The refusal of `path` of `list`, one of `linux`'s lists of paths.
+fn refused_list(list: &str, path: &str, why: &str) -> String {
+    format!("config.json: 'linux.{list}' has {path}: {why}")
+}
+
+/// The refusal of `path` of `list`, beneath the folder at `at` that Hull
+/// cannot look in.
+fn unseen_list(list: &str, path: &str, at: &str) -> String {
+    refused_list(list, path, &format!("Hull cannot reach what is in {at}, only {at} whole"))
 }
 
 struct Planner {
     places: Vec<Place>,
     notes: Vec<String>,
+    /// Whether the container's IPC filesystem is its own, and so empty.
+    own_ipc: bool,
 }
 
 impl Planner {
@@ -583,30 +634,67 @@ impl Planner {
             .filter(|place| place.at == path || beneath(path, &place.at))
             .max_by_key(|place| place.at.len())
             .map(|place| {
-                let rest = if place.at == path {
-                    String::new()
-                } else if place.at == "/" {
-                    path[1..].to_string()
-                } else {
-                    path[place.at.len() + 1..].to_string()
-                };
-                (place, rest)
+                let rest = if place.at == path { "" } else { below(path, &place.at) };
+                (place, rest.to_string())
             })
+    }
+
+    /// Lays an empty folder over each of the folders `states` that a place
+    /// shows: the root filesystem, which is the person's folder `rootfs`, or
+    /// a bind of a folder above it.
+    fn cover(&mut self, states: &[String], rootfs: &str) {
+        let mut shown = Vec::new();
+        for state in states {
+            for place in &self.places {
+                let folder = match &place.source {
+                    Source::Rootfs(_) => rootfs,
+                    Source::Person(path) => path,
+                    _ => continue,
+                };
+                if !beneath(state, folder) {
+                    continue;
+                }
+                let at = join(&place.at, below(state, folder));
+                // A place nearer to it than this one hides it already.
+                if self.covering(&at).is_some_and(|(nearest, _)| nearest.at == place.at) {
+                    shown.push(at);
+                }
+            }
+        }
+        for at in shown {
+            self.put(&at, Source::Memory { size: 0 }, false, true);
+        }
     }
 
     /// What `path` of the container is, as the place that covers it
     /// shows it. A path through a link is not there: [`Planner::resolve`]
     /// has followed the links that lead somewhere.
     fn find(&self, path: &str, look: &dyn Look) -> Found {
-        let Some((place, rest)) = self.covering(path) else { return Found::Missing };
-        match &place.source {
-            Source::Linuxd(_) => Found::Linuxd(place.at.clone()),
-            source if source.listed() => {
-                Self::beneath(source, &rest, look).unwrap_or(Found::Missing)
-            }
-            // A memory filesystem is empty and a link is not followed.
-            _ => Found::Missing,
+        if let Some(linuxds) = self
+            .places
+            .iter()
+            .find(|place| matches!(place.source, Source::Linuxd(_)) && beneath(path, &place.at))
+        {
+            return Found::Linuxd(linuxds.at.clone());
         }
+        let Some((place, rest)) = self.covering(path) else { return Found::Missing };
+        let found = match &place.source {
+            source if source.listed() => Self::beneath(source, &rest, look),
+            Source::Link(target) if rest.is_empty() => {
+                Some(Found::There(place.source.clone(), Kind::Link(target.clone())))
+            }
+            source if rest.is_empty() => Some(Found::There(source.clone(), Kind::Folder)),
+            Source::Memory { .. } | Source::Link(_) => None,
+            Source::Ipc if self.own_ipc => None,
+            _ => Some(Found::Unseen(place.at.clone())),
+        };
+        found.unwrap_or_else(|| {
+            if self.places.iter().any(|place| beneath(&place.at, path)) {
+                Found::OnTheWay
+            } else {
+                Found::Missing
+            }
+        })
     }
 
     /// What `rest`, a relative path, is beneath `source`; `None` if it is
@@ -691,25 +779,30 @@ impl Planner {
                     device.path
                 ));
             }
-            let name = device.path.rsplit('/').next().unwrap_or(&device.path);
-            let source = Source::Person(format!("/devices/{name}"));
-            if look.kind(&source).is_none() {
+            let Some(node) = node_of(device, look) else {
+                let kind = if device.kind == DeviceKind::Block { "block" } else { "character" };
                 return Err(format!(
-                    "config.json: 'linux.devices' has {}, and this machine has no /devices/{name}",
-                    device.path
+                    "config.json: 'linux.devices' has {}, the {kind} device {}:{}, and no node of \
+                     /devices has that number: most have none, and a bind in 'mounts' gives a \
+                     container one by its path",
+                    device.path, device.major, device.minor
                 ));
-            }
+            };
             if device.mode.is_some() || device.uid.is_some() || device.gid.is_some() {
                 self.notes.push(format!(
-                    "{}: the device's mode and owner are /devices/{name}'s, not the file's",
+                    "{}: the device's mode and owner are {node}'s, not the file's",
                     device.path
                 ));
             }
+            let name = below(&node, TERMINAL_FOLDER);
             if TERMINAL_DEVICES.contains(&name) {
+                if !device.write {
+                    self.notes.push(format!("{}: a terminal is never read-only", device.path));
+                }
                 terminal.push((device.path.clone(), name.to_string()));
                 continue;
             }
-            self.put(&device.path, source, true, false);
+            self.put(&device.path, Source::Person(node), device.write, false);
         }
         if !terminal.is_empty() {
             let mut names: Vec<String> = terminal.iter().map(|(_, name)| name.clone()).collect();
@@ -725,49 +818,69 @@ impl Planner {
     }
 
     /// `maskedPaths`: the null device over a file, an empty folder over a
-    /// folder, as runc attaches them, at the end of the path's links; a
-    /// path that is not there, or is beneath one masked already, is left
-    /// alone.
-    fn masks(&mut self, paths: &[String], look: &dyn Look) {
+    /// folder and all the places beneath it, as runc mounts them, at the end
+    /// of the path's links; a path that is not there, or is beneath one
+    /// masked already, is left alone.
+    fn masks(&mut self, paths: &[String], look: &dyn Look) -> Result<(), String> {
         let mut masked: Vec<String> = Vec::new();
         for path in paths {
             let path = self.resolve(path, look);
-            if path == "/" || masked.iter().any(|done| path == *done || beneath(&path, done)) {
+            if masked.iter().any(|done| path == *done || beneath(&path, done)) {
                 continue;
             }
-            match self.find(&path, look) {
-                Found::There(_, Kind::Folder) => self.put(&path, Source::Memory, false, true),
+            if path == "/" {
+                return Err(refused_list("maskedPaths", &path, "it is the root filesystem"));
+            }
+            let folder = match self.find(&path, look) {
+                Found::There(_, Kind::Folder) | Found::OnTheWay => true,
                 Found::There(_, Kind::Link(_)) | Found::Missing => continue,
-                Found::There(..) => {
-                    self.put(&path, Source::Person("/devices/null".into()), false, false);
-                }
+                Found::There(..) => false,
                 Found::Linuxd(at) => {
                     self.notes.push(format!("{path} is not masked: {at} is linuxd's"));
                     continue;
                 }
-            }
+                Found::Unseen(at) => return Err(unseen_list("maskedPaths", &path, &at)),
+            };
+            self.places.retain(|place| !beneath(&place.at, &path));
+            let over = if folder {
+                Source::Memory { size: 0 }
+            } else {
+                Source::Person("/devices/null".into())
+            };
+            self.put(&path, over, false, folder);
             masked.push(path);
         }
+        Ok(())
     }
 
     /// `readonlyPaths`: what each leads to, attached again without the
-    /// right to write.
-    fn read_only(&mut self, paths: &[String], look: &dyn Look) {
+    /// right to write. The places beneath one keep theirs, as mounts do with
+    /// runc.
+    fn read_only(&mut self, paths: &[String], look: &dyn Look) -> Result<(), String> {
+        const LIST: &str = "readonlyPaths";
         for path in paths {
             let path = self.resolve(path, look);
             if path == "/" {
-                continue;
+                return Err(refused_list(LIST, &path, "'root.readonly' does that"));
             }
             match self.find(&path, look) {
-                Found::There(_, Kind::Link(_) | Kind::Other) | Found::Missing => {}
+                // A folder of the view's own takes no new files, and a fifo
+                // or a socket is written through a read-only mount too.
+                Found::There(_, Kind::Link(_) | Kind::Other) | Found::OnTheWay | Found::Missing => {
+                }
+                Found::There(Source::Pts, _) => {
+                    return Err(refused_list(LIST, &path, "no terminal in it could be written to"));
+                }
                 Found::There(source, kind) => {
                     self.put(&path, source, false, kind == Kind::Folder);
                 }
                 Found::Linuxd(at) => {
                     self.notes.push(format!("{path} is not made read-only: {at} is linuxd's"));
                 }
+                Found::Unseen(at) => return Err(unseen_list(LIST, &path, &at)),
             }
         }
+        Ok(())
     }
 
     /// Leaves out the places beneath linuxd's folders and links, which
@@ -823,7 +936,9 @@ impl Planner {
             return Ok(());
         }
         match &source {
-            Some((folder, write, true)) if folder.listed() || *folder == Source::Memory => {
+            Some((folder, write, true))
+                if folder.listed() || matches!(folder, Source::Memory { .. }) =>
+            {
                 out.attaches.push(Attach {
                     at: at.into(),
                     source: folder.clone(),
@@ -991,6 +1106,10 @@ mod tests {
             self.0.get(folder)?.iter().find(|e| e.name == name).map(|e| e.kind.clone())
         }
 
+        fn is_device(&self, source: &Source, kind: DeviceKind, major: u32, minor: u32) -> bool {
+            NODES.contains(&(path_of(source).as_str(), kind, major, minor))
+        }
+
         fn follow(&self, path: &str) -> String {
             match self.kind(&Source::Person(path.into())) {
                 Some(Kind::Link(target)) => target,
@@ -998,6 +1117,15 @@ mod tests {
             }
         }
     }
+
+    /// The machine's nodes that have a number.
+    const NODES: [(&str, DeviceKind, u32, u32); 5] = [
+        ("person:/devices/null", DeviceKind::Character, 1, 3),
+        ("person:/devices/tty", DeviceKind::Character, 5, 0),
+        ("person:/devices/sda", DeviceKind::Block, 8, 0),
+        ("person:/devices/sdb", DeviceKind::Block, 8, 16),
+        ("person:/devices/input/event0", DeviceKind::Character, 13, 64),
+    ];
 
     /// An alpine-like root filesystem, and the person's root, home and
     /// `/devices`.
@@ -1021,11 +1149,11 @@ mod tests {
         map.insert("rootfs:/usr".into(), dirs(&["bin", "lib"]));
         map.insert("rootfs:/usr/bin".into(), vec![entry("sh", Kind::File)]);
         let devices =
-            ["null", "zero", "full", "random", "urandom", "tty", "ptmx", "fuse", "shm", "pts"];
-        map.insert(
-            "person:/devices".into(),
-            devices.iter().map(|n| entry(n, Kind::Device)).collect(),
-        );
+            ["null", "zero", "full", "random", "urandom", "tty", "ptmx", "fuse", "sda", "sdb"];
+        let mut nodes: Vec<Entry> = devices.iter().map(|n| entry(n, Kind::Device)).collect();
+        nodes.extend(dirs(&["shm", "pts", "input"]));
+        map.insert("person:/devices".into(), nodes);
+        map.insert("person:/devices/input".into(), vec![entry("event0", Kind::Device)]);
         map.insert(
             "person:".into(),
             vec![
@@ -1053,6 +1181,11 @@ mod tests {
         from_json(text.as_bytes(), Ids { uid: 1000, gid: 1000, pid: 4242 }).unwrap()
     }
 
+    /// The view of `plan`, where Hull keeps no states.
+    fn layout(plan: &Plan, bundle: &str, look: &dyn Look) -> Result<Layout, String> {
+        super::layout(plan, bundle, &[], look)
+    }
+
     fn at<'a>(layout: &'a Layout, path: &str) -> Option<&'a Attach> {
         layout.attaches.iter().find(|attach| attach.at == path)
     }
@@ -1064,7 +1197,7 @@ mod tests {
 
     const MOUNTS: &str = r#", "mounts": [
         {"destination": "/proc", "type": "proc", "source": "proc"},
-        {"destination": "/dev", "type": "tmpfs", "source": "tmpfs"},
+        {"destination": "/dev", "type": "tmpfs", "source": "tmpfs", "options": ["size=1m"]},
         {"destination": "/dev/pts", "type": "devpts", "source": "devpts"},
         {"destination": "/dev/shm", "type": "tmpfs", "source": "shm"},
         {"destination": "/sys", "type": "sysfs", "source": "sysfs", "options": ["ro"]},
@@ -1123,7 +1256,7 @@ mod tests {
                 "root": {{"path": "rootfs"}} {MOUNTS}}}"#
         );
         let terminal = from_json(text.as_bytes(), Ids { uid: 1000, gid: 1000, pid: 4242 }).unwrap();
-        let layout = super::layout(&terminal, "/b", &table).unwrap();
+        let layout = super::layout(&terminal, "/b", &[], &table).unwrap();
         assert_eq!(at(&layout, "/dev/pts").unwrap().source, Source::Pts);
         let makers = Source::Person("/devices/pts".into());
         assert!(!layout.attaches.iter().any(|place| place.source == makers));
@@ -1146,7 +1279,10 @@ mod tests {
     fn a_tmpfs_with_places_beneath_it_lies_under_the_views_folder() {
         let layout = layout(&plan(MOUNTS), "/b", &table()).unwrap();
         let dev = at(&layout, "/dev").unwrap();
-        assert_eq!((dev.source.clone(), dev.write, dev.under), (Source::Memory, true, true));
+        assert_eq!(
+            (dev.source.clone(), dev.write, dev.under),
+            (Source::Memory { size: 1 << 20 }, true, true)
+        );
         assert!(!layout.notes.iter().any(|note| note.starts_with("/dev has places beneath it")));
         // The root filesystem's own /dev is hidden by the tmpfs.
         assert!(at(&layout, "/dev/console").is_none());
@@ -1180,27 +1316,62 @@ mod tests {
         // With a ptmx in /devices/pts, /dev/ptmx is runtime-spec's link.
         let mut table = table();
         table.0.insert("person:/devices/pts".into(), vec![entry("ptmx", Kind::Device)]);
-        let layout = super::layout(&plan(MOUNTS), "/b", &table).unwrap();
+        let layout = super::layout(&plan(MOUNTS), "/b", &[], &table).unwrap();
         assert_eq!(at(&layout, "/dev/ptmx").unwrap().source, Source::Link("pts/ptmx".into()));
         let names = vec!["tty".to_string()];
         let devices = at(&layout, "/devices").unwrap();
         assert_eq!(devices.source, Source::Names { folder: "/devices".into(), names });
     }
 
+    /// `linux.devices` with one device, and what follows in `linux`.
+    fn device(path: &str, kind: &str, major: u32, minor: u32, more: &str) -> String {
+        format!(
+            r#", "linux": {{"devices": [{{"path": "{path}", "type": "{kind}", "major": {major}, "minor": {minor}}}] {more}}}"#
+        )
+    }
+
     #[test]
-    fn a_device_comes_from_devices_and_one_it_lacks_is_refused() {
-        let fuse = r#", "linux": {"devices": [{"path": "/dev/fuse", "type": "c", "major": 10, "minor": 229}]}"#;
-        let layout = layout(&plan(fuse), "/b", &table()).unwrap();
+    fn a_device_is_the_node_with_its_kind_and_number_whatever_its_name() {
+        for (path, kind, major, minor, node) in [
+            ("/dev/sda", "b", 8, 16, "/devices/sdb"),
+            ("/dev/xvda", "b", 8, 0, "/devices/sda"),
+            ("/dev/input/event0", "c", 13, 64, "/devices/input/event0"),
+        ] {
+            let layout =
+                layout(&plan(&device(path, kind, major, minor, "")), "/b", &table()).unwrap();
+            let place = at(&layout, path).unwrap();
+            assert_eq!((&place.source, place.write), (&Source::Person(node.into()), true));
+        }
+        // The terminal's is a link, as one that is there by default is.
+        let layout = layout(&plan(&device("/dev/console", "c", 5, 0, "")), "/b", &table()).unwrap();
         assert_eq!(
-            at(&layout, "/dev/fuse").unwrap().source,
-            Source::Person("/devices/fuse".into())
+            at(&layout, "/dev/console").unwrap().source,
+            Source::Link("/devices/tty".into())
         );
-        let kvm = r#", "linux": {"devices": [{"path": "/dev/kvm", "type": "c", "major": 10, "minor": 232}]}"#;
-        let refused = super::layout(&plan(kvm), "/b", &table()).unwrap_err();
-        assert!(refused.contains("no /devices/kvm"), "{refused}");
+    }
+
+    #[test]
+    fn a_device_the_machine_has_no_node_of_is_refused() {
+        // sda is a block device, and fuse, like most, has no number.
+        for (path, kind, major, minor) in
+            [("/dev/sda", "c", 8, 0), ("/dev/sda", "b", 8, 1), ("/dev/fuse", "c", 0, 0)]
+        {
+            let refused =
+                layout(&plan(&device(path, kind, major, minor, "")), "/b", &table()).unwrap_err();
+            let want = format!("device {major}:{minor}, and no node of /devices has that number");
+            assert!(refused.contains(&want), "{refused}");
+        }
         let fifo = r#", "linux": {"devices": [{"path": "/dev/p", "type": "p"}]}"#;
-        let refused = super::layout(&plan(fifo), "/b", &table()).unwrap_err();
+        let refused = layout(&plan(fifo), "/b", &table()).unwrap_err();
         assert!(refused.contains("the fifo /dev/p"), "{refused}");
+    }
+
+    #[test]
+    fn a_device_the_rules_let_no_one_write_is_attached_to_read() {
+        let rules = r#", "resources": {"devices": [{"allow": false, "access": "rwm"},
+            {"allow": true, "type": "b", "major": 8, "minor": 0, "access": "r"}]}"#;
+        let layout = layout(&plan(&device("/dev/sda", "b", 8, 0, rules)), "/b", &table()).unwrap();
+        assert!(!at(&layout, "/dev/sda").unwrap().write);
     }
 
     #[test]
@@ -1213,7 +1384,10 @@ mod tests {
             (Source::Person("/devices/null".into()), false)
         );
         let lib = at(&layout, "/usr/lib").unwrap();
-        assert_eq!((lib.source.clone(), lib.write, lib.folder), (Source::Memory, false, true));
+        assert_eq!(
+            (lib.source.clone(), lib.write, lib.folder),
+            (Source::Memory { size: 0 }, false, true)
+        );
         assert!(at(&layout, "/usr/lib/x").is_none());
         assert!(at(&layout, "/nothing").is_none());
         assert!(
@@ -1223,6 +1397,116 @@ mod tests {
         let usr = at(&layout, "/usr").unwrap();
         assert_eq!((usr.source.clone(), usr.under), (Source::Rootfs("usr".into()), true));
         assert!(at(&layout, "/usr/bin").is_none());
+    }
+
+    /// The view of `mounts` with `linux`, and the refusal where it has one.
+    fn listed(mounts: &str, linux: &str) -> Result<Layout, String> {
+        let mounts = format!(r#", "mounts": [{mounts}], "linux": {{{linux}}}"#);
+        layout(&plan(&mounts), "/b", &table())
+    }
+
+    #[test]
+    fn a_mask_hides_the_places_beneath_it() {
+        let secrets = r#"{"destination": "/data/x", "type": "bind", "source": "/home/alice/b", "options": ["bind"]}"#;
+        let host = r#"{"destination": "/data", "type": "bind", "source": "/home/alice", "options": ["bind"]}"#;
+        // Beneath a bind, and beneath a folder that only the view has.
+        for mounts in [format!("{host}, {secrets}"), secrets.to_string()] {
+            let layout = listed(&mounts, r#""maskedPaths": ["/data"]"#).unwrap();
+            let data = at(&layout, "/data").unwrap();
+            assert_eq!(
+                (&data.source, data.write, data.under),
+                (&Source::Memory { size: 0 }, false, false)
+            );
+            assert!(at(&layout, "/data/x").is_none());
+        }
+    }
+
+    #[test]
+    fn memory_filesystems_obey_both_lists() {
+        let mounts = r#"{"destination": "/tmp", "type": "tmpfs", "source": "t"},
+            {"destination": "/dev/shm", "type": "tmpfs", "source": "shm"},
+            {"destination": "/dev/pts", "type": "devpts", "source": "devpts"}"#;
+        let masked = listed(mounts, r#""maskedPaths": ["/tmp", "/dev/shm", "/dev/pts"]"#).unwrap();
+        for path in ["/tmp", "/dev/shm", "/dev/pts"] {
+            let place = at(&masked, path).unwrap();
+            assert_eq!(
+                (&place.source, place.write),
+                (&Source::Memory { size: 0 }, false),
+                "{path}"
+            );
+        }
+        let read_only = listed(mounts, r#""readonlyPaths": ["/tmp", "/dev/shm"]"#).unwrap();
+        for (path, source) in [("/tmp", Source::Memory { size: 0 }), ("/dev/shm", Source::Ipc)] {
+            let place = at(&read_only, path).unwrap();
+            assert_eq!((&place.source, place.write), (&source, false), "{path}");
+        }
+        assert!(masked.notes.is_empty() && read_only.notes.is_empty());
+    }
+
+    #[test]
+    fn a_listed_path_that_hull_cannot_reach_is_refused_or_noted() {
+        let mounts = r#"{"destination": "/dev/shm", "type": "tmpfs", "source": "shm"},
+            {"destination": "/dev/pts", "type": "devpts", "source": "devpts"},
+            {"destination": "/proc", "type": "proc", "source": "proc"}"#;
+        for (list, why) in [
+            (r#""maskedPaths": ["/dev/shm/x"]"#, "Hull cannot reach what is in /dev/shm"),
+            (r#""readonlyPaths": ["/dev/shm/x"]"#, "Hull cannot reach what is in /dev/shm"),
+            (r#""maskedPaths": ["/dev/tty"]"#, "'linux.maskedPaths' has /devices/tty"),
+            (r#""readonlyPaths": ["/dev/pts"]"#, "no terminal in it could be written to"),
+            (r#""maskedPaths": ["/"]"#, "it is the root filesystem"),
+            (r#""readonlyPaths": ["/"]"#, "'root.readonly' does that"),
+        ] {
+            let refused = listed(mounts, list).unwrap_err();
+            assert!(refused.contains(why), "{list}: {refused}");
+        }
+        // Hull's own link leads there, as an image's would.
+        let noted = listed(mounts, r#""maskedPaths": ["/dev/stdin"]"#).unwrap();
+        assert_eq!(noted.notes, ["/proc/self/fd/0 is not masked: /proc is linuxd's"]);
+        // The container's own shared memory starts empty: nothing is there.
+        let own = r#""namespaces": [{"type": "ipc"}], "maskedPaths": ["/dev/shm/x"]"#;
+        assert!(listed(mounts, own).unwrap().notes.is_empty());
+    }
+
+    #[test]
+    fn the_folders_of_containers_states_are_hidden_from_a_container() {
+        let mut table = table();
+        table.0.insert("person:/system".into(), vec![entry("tmp", Kind::Folder)]);
+        table.0.insert("person:/system/tmp".into(), vec![entry("hull", Kind::Folder)]);
+        table.0.insert("person:/system/tmp/hull".into(), vec![entry("web", Kind::Folder)]);
+        table.0.get_mut("person:").unwrap().push(entry("data", Kind::Link("/system".into())));
+        let states = ["/system/tmp/hull".to_string()];
+        let bound = |source: &str, more: &str| {
+            let bind = format!(
+                r#", "mounts": [{{"destination": "/host", "type": "bind", "source": "{source}", "options": ["bind"]}} {more}]"#
+            );
+            super::layout(&plan(&bind), "/b", &states, &table)
+        };
+        // /tmp and /data are links, as mounts follow them.
+        for (source, state) in [("/tmp", "/host/hull"), ("/data", "/host/tmp/hull")] {
+            let layout = bound(source, "").unwrap();
+            let host = at(&layout, "/host").unwrap();
+            assert!(host.write && host.under, "{source}");
+            let hidden = at(&layout, state).unwrap();
+            assert_eq!(
+                (&hidden.source, hidden.write),
+                (&Source::Memory { size: 0 }, false),
+                "{source}"
+            );
+        }
+        for source in ["/system/tmp/hull", "/system/tmp/hull/web"] {
+            let refused = bound(source, "").unwrap_err();
+            assert!(refused.contains("where Hull keeps containers' state"), "{refused}");
+        }
+        // A mount over it hides it as well, and is what is there.
+        let over = r#", {"destination": "/host/hull", "type": "bind", "source": "/home/alice", "options": ["bind"]}"#;
+        let layout = bound("/tmp", over).unwrap();
+        assert_eq!(at(&layout, "/host/hull").unwrap().source, Source::Person("/home/alice".into()));
+        // A root filesystem is a folder of the person's too.
+        let text = r#"{"ociVersion": "1.3.0", "process": {"cwd": "/", "args": ["sh"]},
+            "root": {"path": "/system/tmp"}}"#;
+        let plan = from_json(text.as_bytes(), Ids { uid: 1000, gid: 1000, pid: 4242 }).unwrap();
+        let layout = super::layout(&plan, "/b", &states, &table).unwrap();
+        assert_eq!(at(&layout, "/hull").unwrap().source, Source::Memory { size: 0 });
     }
 
     #[test]
@@ -1390,7 +1674,7 @@ mod tests {
     #[test]
     fn a_bind_source_that_is_not_there_is_refused() {
         let gone = r#", "mounts": [{"destination": "/x", "type": "bind", "source": "/nope", "options": ["bind"]}]"#;
-        let refused = super::layout(&plan(gone), "/b", &table()).unwrap_err();
+        let refused = super::layout(&plan(gone), "/b", &[], &table()).unwrap_err();
         assert!(refused.contains("binds /x from /nope, which is not there"), "{refused}");
     }
 
@@ -1429,7 +1713,7 @@ mod tests {
         assert!(at(&layout, "/bin/x").is_none() && at(&layout, "/bin").is_none());
         let bin = at(&layout, "/usr/bin").unwrap();
         assert_eq!((bin.source.clone(), bin.under), (Source::Rootfs("usr/bin".into()), true));
-        assert_eq!(at(&layout, "/usr/bin/x").unwrap().source, Source::Memory);
+        assert_eq!(at(&layout, "/usr/bin/x").unwrap().source, Source::Memory { size: 0 });
         assert!(at(&layout, "/usr/bin/sh").is_none());
         assert_eq!(layout.mounts[1].at, "/usr/bin/x");
     }
@@ -1446,7 +1730,7 @@ mod tests {
     fn a_view_holds_each_place_and_each_folder_on_the_way_to_one() {
         let place = |at: &str| Attach {
             at: at.into(),
-            source: Source::Memory,
+            source: Source::Memory { size: 0 },
             write: true,
             folder: true,
             under: false,

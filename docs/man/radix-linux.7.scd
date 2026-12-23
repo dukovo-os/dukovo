@@ -45,11 +45,15 @@ gets its own calls.
 A Linux program starts as Linux starts one: its arguments, environment
 and auxiliary vector on the stack, with no start-up page. The auxiliary
 vector gives the process's user and group numbers (*AT_UID*, *AT_EUID*,
-*AT_GID*, *AT_EGID*), the processor's features as Linux gives them
-(*AT_HWCAP*, CPUID leaf 1's EDX; *AT_HWCAP2* 0), the largest signal frame
-(*AT_MINSIGSTKSZ*), *AT_SECURE* 0, 16 random bytes, the page size, the
-path the program was run by, and the vDSO's address (*AT_SYSINFO_EHDR*,
-*radix-vdso*(7)).
+*AT_GID*, *AT_EGID*), in a user map its ids there, the processor's
+features as Linux gives them (*AT_HWCAP*, CPUID leaf 1's EDX; *AT_HWCAP2*
+0), the largest signal frame (*AT_MINSIGSTKSZ*), *AT_SECURE*, 16 random
+bytes, the page size, the path the program was run by, and the vDSO's
+address (*AT_SYSINFO_EHDR*, *radix-vdso*(7)). *AT_SECURE* is 1 for a
+program that has more than whoever ran it, as on Linux: in a user map, one
+whose set-user-ID or set-group-ID bit or file capabilities gave it another
+effective user or group, or capabilities; a C library then trusts none of
+its environment.
 
 *uname* says *Linux*, release *6.1.0-dukovo*, version *#1 SMP Dukovo*
 with Dukovo's version, machine *x86_64*, and the name and NIS domain of
@@ -57,8 +61,9 @@ the host name in the program's *SLOT_HOST* (*radix-host-name*(2)), as a
 container's are; a program that holds none sees the machine's name as
 _/system/settings/hostname_ holds it, and the domain *(none)*.
 *sethostname* and *setdomainname* change the host name the program holds,
-for every program that holds it, with CAP_SYS_ADMIN inside its user map
-and the host name's write right, and are EPERM otherwise (ADR 0634).
+for every program that holds it, with CAP_SYS_ADMIN over the user map that
+owns the host name and the host name's write right, and are EPERM
+otherwise (ADR 0634).
 
 # CALLS
 
@@ -97,6 +102,10 @@ privilege: *io_uring_setup*, *bpf*, *perf_event_open*, *ptrace*,
 *sethostname* and *setdomainname* for a program that may not change a host
 name (above). The calls that make and join namespaces and change the tree
 are answered below (NAMESPACES AND MOUNTS).
+
+A directory's descriptor that a process of another user was sent reads
+beneath the directory and changes nothing there (EACCES), as
+*radix-posix*(7) says under USERS.
 
 # CALLS LINUXD ANSWERS
 
@@ -231,7 +240,8 @@ as a container's processes are, a process and its threads have the
 numbers the space gave them, and the first process there is 1: *getpid*,
 *gettid*, *getppid* (0 for a parent outside the space), *kill*, *tgkill*,
 *rt_sigqueueinfo*, *wait4*, *waitid*, *getpgid*, *getsid*, *setpgid*,
-*prlimit64*, *getpriority*, *setpriority*, the *sched_* calls,
+*prlimit64*, *getpriority*, *setpriority*, the *sched_* calls, *capget* and
+*capset*, the CPU-time clocks of a process or thread,
 *pidfd_open*, the thread of a timer's *SIGEV_THREAD_ID*, the process of
 *SO_PEERCRED* and *SCM_CREDENTIALS*, *F_GETLK*'s *l_pid* and a signal's
 *si_pid* take and give the caller's numbers. A number its space has not
@@ -258,7 +268,12 @@ mutex gets EOWNERDEAD (ADR 0617).
 kernel's process tree, as on Linux: a process gets its signal when its
 parent ends, sent as *kill* from the parent would be, and the orphans of
 a subreaper's descendants become its children, an ended one told to it
-with SIGCHLD and waited for as its parent would have.
+with SIGCHLD and waited for as its parent would have. A process that
+becomes another user or group or gains capabilities, by a call or by
+*exec*, has no such signal any longer.
+
+*getcpu* gives the CPU the thread runs on and that CPU's NUMA node, as
+_/sys/devices/system/node_ numbers them.
 
 # SIGNALS
 
@@ -268,12 +283,21 @@ handler runs on Linux's *rt_sigframe*, which *rt_sigreturn* restores.
 # IDENTITIES
 
 A process acts for the user and the group it was started with, and for
-the other groups the account has, and keeps them: Radix has no
-set-user-ID. *setuid*, *setresuid*, *setgid*, *setgroups* and the others
-succeed when they would change nothing and fail with EPERM when they
-would. *capget* gives root every capability, effective and permitted, and
-another user none, and *capset* may only set them to what they are; the
-bounding set that *prctl*'s *PR_CAPBSET_READ* reads has every capability.
+the other groups the account has, and keeps them. In no user map no
+program is run as another user: a set-user-ID bit gives nothing.
+*setuid*, *setresuid*, *setgid*, *setgroups* and the others succeed when
+they would change nothing and fail with EPERM when they would. *capget*
+gives root every capability, effective and permitted, and another user
+none, and *capset* may only set them to what they are; the bounding set
+that *prctl*'s *PR_CAPBSET_READ* reads has every capability.
+
+In a user map, as in a container, a process has Linux credentials of its
+own, and these calls, the set-ID bits and file capabilities at *exec* and
+the checks of files follow Linux's rules for them (*radix-containers*(7),
+A process in a map). As on Linux a script's own set-ID bits and file
+capabilities count for nothing, and its interpreter's do. *access* and
+*faccessat* ask for the real user and group, and *faccessat2* with
+*AT_EACCESS* for the effective ones.
 
 # SOCKETS, POLL AND TERMINALS
 
@@ -334,7 +358,8 @@ and *pidfd_send_signal* and *rt_sigqueueinfo* queue a record's value as
 *sigqueue* does, with the caller as its sender;
 *pidfd_getfd* is EPERM, as *ptrace* is. *inotify_init1*,
 *inotify_add_watch* and *inotify_rm_watch* watch files and directories
-(ADR 0615); a watch is of the file, not its path, as on Linux.
+(ADR 0615); a watch is of the file, not its path, as on Linux, and a
+process, rather than a user, may have made 128 that are still open.
 
 A terminal's *ioctl* requests have Linux's numbers and go to the
 terminal's native *control*. *TCGETS* and the *TCSETS* calls move the
@@ -357,12 +382,12 @@ the last), and *KILL_PROCESS* or an unknown action ends the process.
 Strict mode allows *read*, *write*, *exit* and *rt_sigreturn*, and ends
 the thread with SIGKILL for any other call.
 
-A filter needs *PR_SET_NO_NEW_PRIVS* first (EACCES without it), as for a
-Linux program without *CAP_SYS_ADMIN*. Threads, *fork* and *execve* keep
-a thread's filters; *SECCOMP_FILTER_FLAG_TSYNC* gives every thread of the
-process the caller's chain, or answers the number of a thread that
-cannot take it (ESRCH with *SECCOMP_FILTER_FLAG_TSYNC_ESRCH*). A chain
-holds at most 32,768 instructions, counted as Linux counts them (ENOMEM
+A filter needs *PR_SET_NO_NEW_PRIVS* first (EACCES without it), but in a
+process with *CAP_SYS_ADMIN* in the user map it is in, as on Linux. Threads,
+*fork* and *execve* keep a thread's filters; *SECCOMP_FILTER_FLAG_TSYNC* gives
+every thread of the process the caller's chain, or answers the number of a
+thread that cannot take it (ESRCH with *SECCOMP_FILTER_FLAG_TSYNC_ESRCH*). A
+chain holds at most 32,768 instructions, counted as Linux counts them (ENOMEM
 past that). A listener for *USER_NOTIF* is not made: the flags that ask
 for one, and *SECCOMP_GET_NOTIF_SIZES*, are EINVAL. A filtered program
 may not *execve* a Dukovo program (EACCES), as the filter would not
@@ -396,23 +421,24 @@ then *CLONE_NEWNS*, *CLONE_NEWUTS*, *CLONE_NEWIPC*, *CLONE_NEWPID*,
 
 - EINVAL: a flag that is not *CLONE_FILES*, *CLONE_FS*, *CLONE_SYSVSEM*,
   *CLONE_THREAD*, *CLONE_SIGHAND*, *CLONE_VM* or a *CLONE_NEW\** one;
-  *CLONE_NEWTIME* (the machine has one clock); *CLONE_THREAD*,
-  *CLONE_SIGHAND* and *CLONE_VM* in a process of several threads, as on
-  Linux; and *CLONE_NEWUSER* and *CLONE_NEWNS* in one, where Linux changes
-  the calling thread's alone and here the user map and the root are the
-  process's.
+  *CLONE_NEWTIME* (the machine has one clock); and any flag in a process of
+  several threads, where Linux refuses *CLONE_THREAD*, *CLONE_SIGHAND*,
+  *CLONE_VM* and *CLONE_NEWUSER* and gives the calling thread alone what the
+  others name: here the namespaces, the root, the working directory and the
+  descriptors are the process's, so no thread can have its own.
 - EPERM: *CLONE_NEWUSER* from a process whose root is not its mount
   namespace's (a *chroot*) or whose user or group its map has no id for,
   and any other *CLONE_NEW\** flag without CAP_SYS_ADMIN.
-- ENOSPC: a user map 32 deep, or a number space 8 deep (*LEVEL_MAX*, where
-  Linux allows 32).
+- ENOSPC: a user map 32 deep, a number space 8 deep (*LEVEL_MAX*, where
+  Linux allows 32), or a network space made in one that is 32 deep already,
+  where Linux keeps no count.
 - ENOMEM.
 
-*CLONE_FILES*, *CLONE_FS* and *CLONE_SYSVSEM* alone return 0: no process
-shares what they would unshare. A new number space is the process's
-children's, so its next *fork* is process 1 of it. A new network space has
-its *lo* down and no place on a segment, as Linux's has; *ip link set lo
-up* brings it up (*linuxd*(8), NETLINK).
+*CLONE_FILES*, *CLONE_FS* and *CLONE_SYSVSEM* alone return 0 in a process of
+one thread: no two processes share what they would unshare. A new number space
+is the process's children's, so its next *fork* is process 1 of it. A new
+network space has its *lo* down and no place on a segment, as Linux's has; *ip
+link set lo up* brings it up (*linuxd*(8), NETLINK).
 
 *clone* and *clone3* with *CLONE_NEW\** flags do as *unshare* does for the
 child before it runs; with *CLONE_NEWPID* the child is process 1 of the new
@@ -428,9 +454,10 @@ file's own kind.
 - EBADF: _fd_ is not open.
 - EINVAL: _fd_ is neither a namespace file nor a process file; _nstype_ is
   not the file's kind; the file is the process's own user map; a number
-  space is neither the process's own nor below it; a user or mount join in
-  a process of several threads; a process file with flags that are none, are
-  not *CLONE_NEW\** ones, or include *CLONE_NEWTIME*.
+  space is neither the process's own nor below it; any join in a process of
+  several threads, where Linux moves the calling thread alone; a process file
+  with flags that are none, are not *CLONE_NEW\** ones, or include
+  *CLONE_NEWTIME*.
 - EPERM: no CAP_SYS_ADMIN over the map that owns the target and in the map
   the process is in (the one it joins, for a user join in the same call); a
   mount join also needs CAP_SYS_CHROOT; and a namespace of the machine's is
@@ -448,7 +475,8 @@ root.
   with their locks.
 - *MS_REMOUNT* with *MS_BIND*, with or without *MS_RDONLY*, which makes the
   attachment at _target_ read-only or writable. EINVAL if it is none; EPERM
-  for a locked read-only one made writable. *MS_REMOUNT* without *MS_BIND*,
+  for a locked read-only one made writable, and, unlike on Linux, for one
+  that was bound from a read-only place. *MS_REMOUNT* without *MS_BIND*,
   which changes a filesystem's own flags, is EPERM.
 - *MS_MOVE*, which moves the attachment at _source_, with what is attached
   beneath it, to _target_. EINVAL for the root of the view and for one that
@@ -506,9 +534,10 @@ The files _/proc/N/uid_map_ and _gid_map_ set the ids of a user
 namespace the process made with *unshare* or *clone*, once each, by Linux's
 rules (*radix-containers*(7)): at most 340 lines in 4095 bytes; EINVAL for
 text Linux refuses; EPERM for a second write, for an outside range that is
-not within the parent map's ids, and, without CAP_SETUID (CAP_SETGID) in the
-parent map, for more than one line that maps the writer's own id, which for
-_gid_map_ needs *deny* in _setgroups_ first. Until they are written every id
+not within the parent map's ids, and, unless the writer and the process that
+opened the file both have CAP_SETUID (CAP_SETGID) in the parent map, for more
+than one line that maps the opener's own id, which for _gid_map_ needs *deny*
+in _setgroups_ first. Until they are written every id
 inside the map is 65534.
 
 # NOT YET
@@ -519,8 +548,10 @@ nothing; *pivot_root* of any process's root but the caller's; *CLONE_NEWTIME*;
 mounting block devices and any filesystem but the four above; a *proc* mount
 that shows the processes of a nested number space, where it shows the
 container's; joining a namespace by a file bind-mounted from its link;
-mount namespaces of one thread (*unshare* of *CLONE_NEWNS* in a process of
-several threads is EINVAL); set-user-ID, set-group-ID and file capabilities
+namespaces, a working directory and descriptors of one thread (*unshare* and
+*setns* in a process of several threads are EINVAL); *MS_NOSUID*, which is
+taken and changes nothing; an exit signal of *clone* other than SIGCHLD;
+set-user-ID, set-group-ID and file capabilities
 for a program reached from a user map made by a program; and Linux's check
 that mapping the parent's id 0 needs CAP_SETFCAP. The other gaps are rows of
 _docs/deferred.md_.

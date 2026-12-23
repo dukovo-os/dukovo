@@ -31,7 +31,9 @@ the firmware of a RAID controller.
   and size goes on, with the requests that waited; another is another disk. A
   disk that is gone fails its requests, leaves `/devices` and gives its
   letter back (ADR 0163).
-- **A disk is let go of only when nobody uses it.** Its cache is flushed, it
+- **A disk is let go of only when nobody uses it.** A mount, swap, a Btrfs
+  that has it and an unlocked BitLocker volume are uses; a program that has
+  it open is not. Its cache is flushed, it
   is told to stand by, so that its heads are parked before the power goes,
   and its port is stopped. A port that was let go of is not looked at again
   until its link changes or someone asks (`/kernel/bus/pci/rescan`), so the
