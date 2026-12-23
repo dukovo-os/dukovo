@@ -11,7 +11,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 
 use input::abi::{
-    EV_KEY, EV_SYN, InputEvent, KEY_A, KEY_LEFTCTRL, SYN_PAUSED, SYN_REPORT, SYN_RESUMED,
+    BTN_LEFT, EV_KEY, EV_SYN, InputEvent, KEY_A, KEY_LEFTCTRL, SYN_PAUSED, SYN_REPORT, SYN_RESUMED,
 };
 use input::kind::Kinds;
 use input::service::{REFUSED_FULL, REFUSED_VERSION, Record};
@@ -189,11 +189,12 @@ fn an_inputd_that_stays_away_is_asked_ever_more_slowly_and_one_that_refuses_no_m
     drop(listens);
 }
 
-/// The device whose file's other end `device` is says `events`: the kind,
-/// the code and the value of each.
-fn wrote(mut device: &UnixStream, events: &[(u16, u16, i32)]) {
-    for &(kind, code, value) in events {
+/// The device whose file's other end `device` is says `events`: the time,
+/// the kind, the code and the value of each.
+fn wrote(mut device: &UnixStream, events: &[(u64, u16, u16, i32)]) {
+    for &(time_ns, kind, code, value) in events {
         let mut event = [0; InputEvent::SIZE];
+        event[InputEvent::OFFSET_TIME_NS..][..8].copy_from_slice(&time_ns.to_le_bytes());
         event[InputEvent::OFFSET_KIND..][..2].copy_from_slice(&kind.to_le_bytes());
         event[InputEvent::OFFSET_CODE..][..2].copy_from_slice(&code.to_le_bytes());
         event[InputEvent::OFFSET_VALUE..][..4].copy_from_slice(&value.to_le_bytes());
@@ -216,25 +217,29 @@ fn a_key_pressed_as_the_desktop_comes_to_the_front_stays_down_whatever_other_fil
     let mouse = hands(&inputd, 2, Kinds::POINTER);
     says(&inputd, Record::ready(3));
     takes_in(&mut devices, &mut world, 0);
-    // Shown in the back and brought to the front before the desktop read
-    // any of it, and then a key: the first file has the key already, and
-    // the others still say what came before it. The key held on the second
-    // keyboard is let go, as it went down before that.
-    const END: (u16, u16, i32) = (EV_SYN, SYN_REPORT, 0);
-    let front = [(EV_SYN, SYN_PAUSED, 0), (EV_SYN, SYN_RESUMED, 0)];
+    // The desktop goes to the back at 20 and comes to the front at 30.
+    // Then Ctrl and a button go down, which it reads before what the second
+    // keyboard has said until then: that a key was down at 10, among it.
+    let front = [(20, EV_SYN, SYN_PAUSED, 0), (30, EV_SYN, SYN_RESUMED, 0)];
+    let end = |time_ns| (time_ns, EV_SYN, SYN_REPORT, 0);
     wrote(&first, &front);
-    wrote(&first, &[(EV_KEY, KEY_LEFTCTRL, 1), END]);
-    wrote(&second, &[(EV_KEY, KEY_A, 1), END]);
-    wrote(&second, &front);
-    wrote(&mouse, &front);
-    devices.devices_wrote([0, 1, 2], &mut world.desktop);
-    let key = |code: u16, pressed| Heard::Key { code: u32::from(code), pressed };
-    let heard = world.heard(&program, move |heard| *heard == key(KEY_LEFTCTRL, true));
-    let keys: Vec<_> = heard.iter().filter(|heard| matches!(heard, Heard::Key { .. })).collect();
-    assert_eq!(keys, [&key(KEY_A, true), &key(KEY_A, false), &key(KEY_LEFTCTRL, true)]);
-    // It goes up as its own keyboard says, and only then.
-    wrote(&first, &[(EV_KEY, KEY_LEFTCTRL, 0), END]);
+    wrote(&first, &[(40, EV_KEY, KEY_LEFTCTRL, 1), end(40)]);
     devices.devices_wrote([0], &mut world.desktop);
-    let heard = world.heard(&program, move |heard| *heard == key(KEY_LEFTCTRL, false));
-    assert_eq!(heard.iter().filter(|heard| matches!(heard, Heard::Key { .. })).count(), 1);
+    wrote(&mouse, &front);
+    wrote(&mouse, &[(50, EV_KEY, BTN_LEFT, 1), end(50)]);
+    wrote(&second, &[(10, EV_KEY, KEY_A, 1), end(10)]);
+    wrote(&second, &front);
+    devices.devices_wrote([2, 1], &mut world.desktop);
+    let key = |code: u16, pressed| Heard::Key { code: u32::from(code), pressed };
+    let heard = world.heard(&program, move |heard| *heard == key(KEY_A, false));
+    let keys: Vec<_> = heard.iter().filter(|heard| matches!(heard, Heard::Key { .. })).collect();
+    assert_eq!(keys, [&key(KEY_LEFTCTRL, true), &key(KEY_A, true), &key(KEY_A, false)]);
+    let up = |heard: &Heard| matches!(heard, Heard::Button { pressed: false, .. });
+    assert!(!heard.iter().any(up), "the button is let go");
+    // Both go up as their own devices say.
+    wrote(&mouse, &[(60, EV_KEY, BTN_LEFT, 0), end(60)]);
+    wrote(&first, &[(70, EV_KEY, KEY_LEFTCTRL, 0), end(70)]);
+    devices.devices_wrote([0, 2], &mut world.desktop);
+    let heard = world.heard(&program, up);
+    assert!(heard.contains(&key(KEY_LEFTCTRL, false)), "{heard:?}");
 }
