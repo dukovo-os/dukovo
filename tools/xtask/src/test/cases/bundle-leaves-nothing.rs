@@ -29,7 +29,7 @@ const BUNDLES_VOLUME: &str = "/volumes/vdc";
 
 /// The bundles' files.
 const BEACON_FILE: &str = "org.example.beacon-1.0.0.dkv";
-const RIPGREP_FILE: &str = "io.github.burntsushi.ripgrep-15.2.0.dkv";
+const RIPGREP_FILE: &str = "io.github.burntsushi.ripgrep-16.0.0.dkv";
 
 /// beacon's data folder, and the number of its account: the second
 /// service number, as the first, 100, is the account `session` of
@@ -209,7 +209,7 @@ fn leaves_nothing(vm: &mut Vm, case: &Case) -> Result<(), String> {
         "$",
         &format!("clear; bundle install --yes {BUNDLES_VOLUME}/{RIPGREP_FILE} | tail -1"),
     )?;
-    vm.expect_screen(&["installed io.github.burntsushi.ripgrep 15.2.0, for you"])?;
+    vm.expect_screen(&["installed io.github.burntsushi.ripgrep 16.0.0, for you"])?;
     answer_prompt(
         vm,
         "$",
@@ -250,7 +250,7 @@ fn leaves_nothing(vm: &mut Vm, case: &Case) -> Result<(), String> {
          \"removed $?\"",
     )?;
     vm.expect_screen(&[
-        "removed io.github.burntsushi.ripgrep 15.2.0",
+        "removed io.github.burntsushi.ripgrep 16.0.0",
         "removed org.example.beacon 1.0.0",
         "its services' data stays in /shared/services/org.example.beacon",
         "id: 'beacon': no such user",
@@ -272,7 +272,7 @@ fn leaves_nothing(vm: &mut Vm, case: &Case) -> Result<(), String> {
     )?;
     vm.expect_screen(&[
         "installed org.example.beacon 1.0.0, for everyone; its service beacon runs",
-        "installed io.github.burntsushi.ripgrep 15.2.0, for you",
+        "installed io.github.burntsushi.ripgrep 16.0.0, for you",
     ])?;
     vm.expect_anywhere("beacon: beacon 1.0.0 runs as beacon, start 3")?;
     answer_prompt(

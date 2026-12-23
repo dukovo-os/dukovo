@@ -18,15 +18,15 @@ toolchain = true
 
 [[module]]
 path = "golang.org/x/sys"
-version = "v0.50.0"
-sha256 = "b115e8a144a7c9d1df3ffb8af20b283e162844b5b624a97ee342955cca69b9e6"
+version = "v0.51.0"
+sha256 = "10f9cb628114e11cc863455fadc93013e1b666dc99267c37eb9125dabab4b02c"
 license = "BSD-3-Clause"
 all-versions = true
 
 [[module]]
 path = "golang.org/x/term"
-version = "v0.48.0"
-sha256 = "3f6dfe1b6031005d556ad54027c191636299aa4496fd631d1b1dcd23ada8bec7"
+version = "v0.49.0"
+sha256 = "e0fc940cf8fa0aeceb8badbdc36631aa16d62abe5f9f84de31b795236321dfa6"
 license = "BSD-3-Clause"
 all-versions = true
 
@@ -79,9 +79,9 @@ sha256 = "754e25253e76a5583b80d57d3add3afe68fc4d9f2a490968a9d1eda8c8fd8815"
 license = "MIT"
 
 [[module]]
-path = "github.com/gdamore/tcell/v3"
-version = "v3.6.0"
-sha256 = "f8455638cccdd7de893d8c35d503eba0e2120377ad5efad4a03ed5b9848d3da2"
+path = "github.com/stefanhaller/tcell/v3"
+version = "v3.6.1-0.20261201162537-c0ad184c2262"
+sha256 = "8864a4c56d2cb74dce33bfd9cd9ef45a26f91e6b88c8468bba7b434a4fdde6ae"
 license = "Apache-2.0"
 
 [[module]]
@@ -122,8 +122,8 @@ license = "MIT"
 
 [[module]]
 path = "github.com/prometheus/client_golang"
-version = "v1.24.1"
-sha256 = "90b627e392d9936cf410ed23066d6198fecc11130bbab2e17dda627da3a86fc3"
+version = "v1.25.0"
+sha256 = "677986b15218e6e5f740fd0801a6024726e71bf909ca1a504417eae281df4519"
 license = "Apache-2.0"
 
 [[module]]
@@ -140,8 +140,8 @@ license = "Apache-2.0"
 
 [[module]]
 path = "github.com/pkg/sftp"
-version = "v1.13.11"
-sha256 = "f22fb06ecb083adb09981b0a4554fa370f2cb5accc4837cdd038312008a384b5"
+version = "v1.13.13"
+sha256 = "83005cc2156ae435f0ba5b8a4125868467f6f0eab78c53e15b3ab5ee084c7fe5"
 license = "BSD-2-Clause"
 
 [[module]]
@@ -233,12 +233,6 @@ path = "go.podman.io/image/v5"
 version = "v5.42.1"
 sha256 = "636e51a2c0b600b119851996e06c364aaf31510a9560cc31f53e31c0f15a88ff"
 license = "Apache-2.0"
-
-[[module]]
-path = "charm.land/bubbletea/v2"
-version = "v2.2.0"
-sha256 = "964c0e2343389437426ed82c1ed9bca62ea1e1150377638b9c826f7f2d08bf85"
-license = "MIT"
 
 [[module]]
 path = "charm.land/bubbletea/v2"

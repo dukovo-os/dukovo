@@ -292,7 +292,7 @@ fn go_suite(vm: &mut Vm, case: &Case) -> Result<(), String> {
     )?;
     // go runs with the access of whoever runs it: its first run asks, with
     // a warning, and is allowed always.
-    run_answering_until(vm, "clear; go version", "go version go1.27.4", FIRST_RUN_SECONDS)?;
+    run_answering_until(vm, "clear; go version", "go version go1.27.5", FIRST_RUN_SECONDS)?;
 
     // A run that outlasts its wait is stopped, and what it logged so far is
     // saved all the same, so that the log shows where it was.
