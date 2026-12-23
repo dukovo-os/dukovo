@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use file_work::names;
 use file_work::plan::{Item, Moment, Seen, Step};
-use file_work::said::{NotKept, Why};
+use file_work::said::{NotKept, Report, Why};
 
 use super::clashes::Over;
 use super::moves::How;
@@ -95,6 +95,8 @@ struct Part<F: Files> {
     part: String,
     /// What it was as it was copied; none while it is not.
     copied: Option<Copied>,
+    /// Whether the copy was read back, and is the same.
+    checked: bool,
 }
 
 /// Has something get a name in a folder that nothing there has.
@@ -240,6 +242,10 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
                 let goal = self.hash(&into.path_of(&to.name));
                 self.given.insert(goal, self.hash(&path));
                 self.unnoted.insert(goal);
+                if to.free && self.chain.is_empty() && !self.undoing() {
+                    let (path, to) = (path.clone(), into.path_of(&to.name));
+                    self.talk.say(Report::Named { path, to });
+                }
                 true
             }
         };
@@ -375,7 +381,7 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         let part = self.part_name(into, &to.name);
         let (from, into) = (Arc::clone(from), Arc::clone(into));
         let name = name.to_owned();
-        let part = Part { from, name, facts, into, to, shares, part, copied: None };
+        let part = Part { from, name, facts, into, to, shares, part, copied: None, checked: false };
         if facts.seen.size > SMALL && !shares {
             return self.copy_large(part);
         }
@@ -509,11 +515,20 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
                 self.stays(&path, facts, to, true);
                 return Ok(Way::Shut);
             }
+            if self.plan.going_on
+                && to.over == Over::Nothing
+                && let Some(twin) = self.numbered_twin((from, name, facts), into, &to.name)?
+            {
+                to.name = twin;
+                self.stays(&path, facts, to, true);
+                return Ok(Way::Shut);
+            }
             if to.free {
                 to.name = names::next(&to.name, facts.kind == Kind::Folder);
                 continue;
             }
-            if folders && !self.undoing() {
+            // Of what an undo was stopped in some is back already.
+            if folders && (!self.undoing() || self.plan.going_on) {
                 return Ok(Way::Into);
             }
             if to.over != Over::Nothing {
@@ -521,6 +536,27 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
             }
             self.clash((from, name, facts), (into, to, &there));
             return Ok(Way::Shut);
+        }
+    }
+
+    /// The name after `name` in `into` of a file that holds the same: an
+    /// earlier run gave it that one.
+    fn numbered_twin(
+        &mut self,
+        (from, name, facts): (&At<F>, &str, &Facts),
+        into: &At<F>,
+        taken: &str,
+    ) -> Done<Option<String>> {
+        if facts.kind != Kind::File {
+            return Ok(None);
+        }
+        let mut twin = taken.to_owned();
+        loop {
+            twin = names::next(&twin, false);
+            let Ok(Some(there)) = self.files.facts(&into.folder, &twin) else { return Ok(None) };
+            if self.holds_same((from, name, facts), (into, &twin, &there))? {
+                return Ok(Some(twin));
+            }
         }
     }
 
@@ -831,7 +867,7 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         while self.batch.fleeting && !self.write_out_parts()? {
             self.copy_small()?;
         }
-        if self.plan.check {
+        if self.check {
             self.check_parts()?;
         }
         self.batch.folders = 0;
@@ -906,7 +942,10 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
                 same_bytes(files, &old, &copy, &mut || self.listen())
             })();
             let why = match same {
-                Ok(true) => continue,
+                Ok(true) => {
+                    part.checked = true;
+                    continue;
+                }
                 Ok(false) => Why::Differs,
                 Err(Fault::Io(e)) => crate::why::why(&e),
                 Err(Fault::Changed) => Why::Changed,
@@ -935,6 +974,8 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         let taken = self.take_name((&from, &part.name, &part.facts), &into, &mut to, &rename);
         if taken == Ok(Taken::Yes) {
             self.not_kept(copied.not_kept);
+            let checked = &mut self.open.checked;
+            *if part.checked { &mut checked.0 } else { &mut checked.1 } += 1;
             self.has_name((&from, &part.name, copied.seen), &into, &to);
             return Ok(());
         }

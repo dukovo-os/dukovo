@@ -5,6 +5,7 @@
 //! goes wrong at a call by chance.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::*;
 
@@ -238,6 +239,62 @@ fn no_power_cut_loses_a_file() {
     });
 }
 
+/// A job that the power cut ended goes on with its record: in the end each
+/// file is where it belongs, and nothing is left half copied.
+#[test]
+fn a_job_that_was_cut_off_goes_on() {
+    let odd = AtomicU64::new(0);
+    many(COUNT, |seed| {
+        let (at, mut rng) = some_call(seed);
+        let whole = Model::new(case(seed).computer);
+        let Case { mut computer, plan, mut items, choice } = case(seed);
+        run(&whole, &plan, &items, choice);
+        let before = computer.everything();
+        computer.trouble = Some((at, Trouble::Cut));
+        let model = Model::new(computer);
+        let mut starter = Starter::new(&model, choice);
+        Job::new(&model, &mut starter, &plan).run(&items, Vec::new());
+        let Some(cut) = model.cut.lock().unwrap().take() else { return };
+        let lossy = may_lose(&starter.said, choice);
+        for (path, to) in starter.named {
+            for item in items.iter_mut().filter(|item| item.path == path) {
+                *item = Item::going(&*path, &*to);
+            }
+        }
+        let model = Model::new(cut);
+        let goes_on = !rng.one_in(4);
+        let plan = Plan { going_on: goes_on, clearing: !goes_on, ..plan };
+        let came = run(&model, &plan, &items, choice);
+        for path in model.now().everything().keys() {
+            let name = path.rsplit('/').next().unwrap();
+            assert!(!file_work::names::is_part(name), "{seed}: {path} is left");
+        }
+        let lossy = lossy || may_lose(&came.said, choice);
+        if !lossy {
+            check_kept(seed, &before, &model.now(), "after");
+        }
+        if goes_on && !lossy {
+            let (now, then) = (model.now().tree(), whole.now().tree());
+            odd.fetch_add(u64::from(!went_on(now, then)), Ordering::Relaxed);
+        }
+    });
+    // A folder that got a number for a file with its name gets another
+    // one, and to FAT two names can be one: nothing says which was which.
+    let odd = odd.into_inner();
+    assert!(odd <= COUNT / 1000, "{odd} jobs ended otherwise than without a cut");
+}
+
+/// Whether a job that went on left `now` what one without a cut leaves
+/// `then`, but for what has its name already: that is done and not asked
+/// about, though it was there before.
+fn went_on(now: BTreeMap<String, What>, then: BTreeMap<String, What>) -> bool {
+    let known = |path: &String, what: &What| {
+        !now.contains_key(path) && now.values().any(|twin| twin == what)
+    };
+    let then: Vec<_> = then.iter().filter(|(path, what)| !known(path, what)).collect();
+    now.iter().collect::<Vec<_>>() == then
+}
+
 /// That the stick or the disk goes, whichever the job of `seed` is about.
 fn goes(seed: u64) -> Option<(u64, Trouble)> {
     let (at, mut rng) = some_call(seed);
@@ -269,6 +326,41 @@ fn a_job_that_is_stopped_keeps_what_is_whole() {
 }
 
 /// Deletes what [`case`] would copy.
+/// What an undo says that it did not undo is all that is left to undo.
+#[test]
+fn an_undo_that_is_stopped_can_be_finished() {
+    many(COUNT / 2, |seed| {
+        let Case { computer, plan, items, choice } = case(seed);
+        let model = Model::new(computer);
+        let tree = model.now().tree();
+        let came = run(&model, &plan, &items, choice);
+        if may_lose(&came.said, choice)
+            || items[0].to.as_ref().is_some_and(|to| to.starts_with(NAS))
+        {
+            return;
+        }
+        let done = model.now().calls;
+        let calls = {
+            let twin = Model::new(model.now().clone());
+            undo(&twin, came.steps.clone());
+            let calls = twin.now().calls;
+            calls - done
+        };
+        let at = done + 1 + Rng::new(seed).next() % calls.max(1);
+        let mut starter =
+            Starter { says: Some((at, Word::Stop)), ..Starter::new(&model, Choice::LeaveOut) };
+        let undo_plan = super::plan(Act::Undo);
+        Job::new(&model, &mut starter, &undo_plan).run(&[], came.steps);
+        let stopped = Came::of(starter.said);
+        let mut starter = Starter::new(&model, Choice::LeaveOut);
+        let undo_plan = Plan { going_on: true, ..undo_plan };
+        Job::new(&model, &mut starter, &undo_plan).run(&[], stopped.rest);
+        let back = Came::of(starter.said);
+        assert_eq!((back.left, back.rest), (Vec::new(), Vec::new()), "{seed}");
+        check_same(seed, &model.now().tree(), &tree, "undone in two");
+    });
+}
+
 fn check_delete(seed: u64, trouble: Option<(u64, Trouble)>, says: Option<(u64, Word)>) -> u64 {
     let mut case = case(seed);
     case.computer.trouble = trouble;
