@@ -923,8 +923,8 @@ static void tcpdump_tunnel(void) {
 	inject_port = 7815;
 	CHECK(tcpdump_while("10.78.9.9", 7814, "-i " TUNNEL " -n -Q out -c 3 udp", said, sizeof(said))
 			== 0);
-	CHECK(holds(said, "listening on " TUNNEL ", link-type RAW (Raw IP), snapshot length 262144 "
-					  "bytes\n"));
+	CHECK(holds(said, "listening on " TUNNEL ", link-type RAW (Raw IPv4/IPv6), snapshot length "
+					  "262144 bytes\n"));
 	CHECK(times(said, " > 10.78.9.9.7814: UDP, length 12\n") == 3);
 	CHECK(times(said, "10.78.9.9.7815 >") == 0);
 	CHECK(tcpdump_while("10.78.9.9", 7814, "-i " TUNNEL " -n -Q in -c 3 udp", said, sizeof(said))
