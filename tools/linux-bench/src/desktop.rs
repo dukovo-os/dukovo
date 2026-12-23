@@ -27,6 +27,12 @@
 //! labwc goes on when its program ends, so this program reads what the
 //! two say, passes it on, and ends labwc once `window-test` has said
 //! how it went.
+//!
+//! `linux-bench --only twins`, or the word `linux-bench.twins` on the
+//! kernel command line, is the toolkit comparison (`ob twins`): the same
+//! system is prepared, and `/usr/bin/twin-drive` (`tools/twins/drive`),
+//! which makes its own input devices and starts labwc itself, plays the
+//! rows.
 
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -39,6 +45,13 @@ const PROGRAM: &str = "/window-test cost";
 
 /// What `window-test` says last, passed or not.
 const ENDED: [&str; 2] = ["window-test: passed", "window-test: FAILED"];
+
+/// The driver of the toolkit comparison, and the words of the kernel
+/// command line that are its options.
+const TWIN_DRIVE: &str = "/usr/bin/twin-drive";
+const QUICK_WORD: &str = "linux-bench.twins-quick";
+const LISTS: [(&str, &str); 2] =
+    [("linux-bench.rows=", "--rows"), ("linux-bench.toolkits=", "--toolkits")];
 
 /// udev's database, a file for each device by its number.
 const UDEV_DATA: &str = "/run/udev/data";
@@ -122,11 +135,21 @@ fn describe_devices() -> Vec<Kind> {
             kinds.push(kind);
         }
     }
-    // A card needs only to be known to udev.
-    for file in devices("/sys/class/drm", "card").iter().filter_map(|card| database_file(card)) {
-        write(file, "");
-    }
+    describe_cards();
     kinds
+}
+
+/// Writes udev's database for the graphics cards, which need only to be
+/// known to udev.
+fn describe_cards() {
+    if let Err(err) = std::fs::create_dir_all(UDEV_DATA) {
+        eprintln!("linux-bench: cannot make {UDEV_DATA}: {err}");
+    }
+    for file in devices("/sys/class/drm", "card").iter().filter_map(|card| database_file(card)) {
+        if let Err(err) = std::fs::write(&file, "") {
+            eprintln!("linux-bench: cannot write {}: {err}", file.display());
+        }
+    }
 }
 
 /// Whether the machine has a graphics card, a keyboard and a mouse yet.
@@ -141,13 +164,67 @@ fn devices_there() -> bool {
         && kinds.contains(&Kind::Mouse)
 }
 
+fn mount_scratch() {
+    for at in ["/run", "/tmp", "/dev/shm"] {
+        crate::mount("tmpfs", at);
+    }
+}
+
+/// Makes the folder where the programs of the desktop meet, for root alone.
+fn make_runtime() {
+    use std::os::unix::fs::PermissionsExt;
+    let made = std::fs::create_dir_all(RUNTIME)
+        .and_then(|()| std::fs::set_permissions(RUNTIME, std::fs::Permissions::from_mode(0o700)));
+    if let Err(err) = made {
+        eprintln!("linux-bench: cannot make {RUNTIME}: {err}");
+    }
+}
+
+/// `twin-drive`'s options as the kernel command line `cmdline` gives them.
+fn twin_options(cmdline: &str) -> Vec<&str> {
+    let mut options = Vec::new();
+    for word in cmdline.split_whitespace() {
+        if word == QUICK_WORD {
+            options.push("--quick");
+        }
+        for (start, option) in LISTS {
+            if let Some(list) = word.strip_prefix(start) {
+                options.extend([option, list]);
+            }
+        }
+    }
+    options
+}
+
+/// Runs the toolkit comparison to its end.
+pub fn twins() {
+    mount_scratch();
+    // The driver finds the screen through the card, which its module makes
+    // a while after it loads.
+    let given = Instant::now();
+    while !Path::new("/dev/dri/card0").exists() && given.elapsed() < DEVICES_WAIT {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    describe_cards();
+    make_runtime();
+    let cmdline = std::fs::read_to_string("/proc/cmdline").unwrap_or_default();
+    let status = Command::new(TWIN_DRIVE)
+        .args(twin_options(&cmdline))
+        .env_clear()
+        .stdin(Stdio::null())
+        .status();
+    match status {
+        Ok(status) if status.success() => {}
+        Ok(status) => eprintln!("linux-bench: {TWIN_DRIVE} ended: {status}"),
+        Err(err) => eprintln!("linux-bench: cannot run {TWIN_DRIVE}: {err}"),
+    }
+}
+
 /// Runs the desktop with `window-test cost` in it, to that program's
 /// end. Says what could not be done; the host sees that the program
 /// never passed.
 pub fn run() {
-    for at in ["/run", "/tmp", "/dev/shm"] {
-        crate::mount("tmpfs", at);
-    }
+    mount_scratch();
     let given = Instant::now();
     while !devices_there() && given.elapsed() < DEVICES_WAIT {
         std::thread::sleep(Duration::from_millis(50));
@@ -156,15 +233,7 @@ pub fn run() {
     if !(kinds.contains(&Kind::Keyboard) && kinds.contains(&Kind::Mouse)) {
         eprintln!("linux-bench: the machine has no virtio keyboard and mouse: found {kinds:?}");
     }
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let made = std::fs::create_dir_all(RUNTIME).and_then(|()| {
-            std::fs::set_permissions(RUNTIME, std::fs::Permissions::from_mode(0o700))
-        });
-        if let Err(err) = made {
-            eprintln!("linux-bench: cannot make {RUNTIME}: {err}");
-        }
-    }
+    make_runtime();
     let log = match std::fs::File::create(LABWC_LOG) {
         Ok(log) => Stdio::from(log),
         Err(_) => Stdio::inherit(),
@@ -214,6 +283,13 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_command_line_s_words_are_the_drivers_options() {
+        let line = "console=ttyS0 linux-bench.twins linux-bench.twins-quick linux-bench.rows=idle";
+        assert_eq!(twin_options(line), ["--quick", "--rows", "idle"]);
+        assert!(twin_options("quiet linux-bench.twins").is_empty());
+    }
 
     #[test]
     fn the_virtual_machine_s_keyboard_and_mouse_are_known_by_their_names() {

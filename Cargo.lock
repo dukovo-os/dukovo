@@ -1413,6 +1413,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "twin-drive"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "libc",
+ "sysapi",
+ "wire-times",
+]
+
+[[package]]
 name = "typenum"
 version = "1.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1587,6 +1596,14 @@ name = "winnow"
 version = "1.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "23b97319f7b8343df12cc98938e5c3eb436064524c8d2b4e30a1d3a36eecdf81"
+
+[[package]]
+name = "wire-times"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "libc",
+ "sysapi",
+]
 
 [[package]]
 name = "xtask"

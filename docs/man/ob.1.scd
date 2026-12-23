@@ -1911,6 +1911,11 @@ _target/userspace/_).
 	When the kit cannot be built, *ob* says why and the performance tests
 	skip. A *--linux* given after _command_ is passed on instead.
 
+	Once *ob twins* was run in this checkout (_.cache/linux-twins_ is
+	there), also make the toolkit comparison's kit in _out/lab-twins_
+	and pass it with *--kit* _twins=DIR_. With *--no-build*, the kit
+	already in _out_ is used.
+
 	For *run* and *ui*, also make the browser kit that the web console's
 	tests drive pages with (ADR 0510), in _out/lab-browsers_, and pass it
 	with *--browsers*: Playwright and axe-core at the versions that
@@ -2335,6 +2340,53 @@ _target/userspace/_).
 
 	*--debug*, *--release*
 		As for *build*.
+
+*twins* [*--quick*] [*--framebuffer*] [*--rows* _row_,...] [*--toolkits* _name_,...] [*--linux-kernel* _file_]
+
+*twins* *--kit* _dir_
+
+*twins* *--pins*
+	The toolkit comparison: the counter, Notes and the editor written in
+	GTK 4, Qt 6 Widgets and Electron (_tools/twins_), each drawing on the
+	CPU under labwc, with the timed rows of *bench* *--dukui* played on
+	them on Linux. Puts a tree together from packages of Ubuntu 26.04,
+	pinned in _tools/xtask/src/linux_twins.pins_, and Electron's release,
+	pinned too, into _.cache/linux-twins_, and builds the GTK and Qt twins
+	against it with the host's compiler. It takes *dpkg-deb*, *unzip*,
+	*gzip*, *make*, *pkg-config*, a C and a C++ compiler and *depmod*,
+	and fetches about 500 MB the first time. The tree boots as an
+	initramfs on the pinned Linux kernel of *bench*, whose init is
+	_tools/linux-bench_; _tools/twins/drive_ makes a keyboard and a
+	pointer through _/dev/uinput_, puts *wire-times* between each twin and
+	labwc, and prints a line for each number, such as
+	_SPEED typing.gtk wire_p50 1200000 ns_, or _SPEED-FAILED_ with the
+	reason for a row that could not be measured. Without *--kit* it then
+	runs in QEMU with 4 CPUs, 4 GB and a virtio screen of 1920 by 1080,
+	and keeps the console in _out/twins/serial.log_. Without KVM the
+	numbers are of the emulator and mean nothing.
+
+	*--quick*
+		A few steps of each row, small files and short rests, to see
+		that every row runs.
+
+	*--framebuffer*
+		Boot with UEFI on a standard VGA card with no driver but the
+		firmware's framebuffer, as a lab machine's screen is.
+
+	*--rows* _row_,..., *--toolkits* _name_,...
+		Only these rows, or these toolkits (_gtk_, _qt_, _electron_).
+
+	*--linux-kernel* _file_
+		Boot this kernel instead of the pinned one, with its modules
+		as *bench* finds them.
+
+	*--kit* _dir_
+		Only make the folder that *dukovo-lab* boots: the kernel, the
+		initramfs and _kit.toml_.
+
+	*--pins*
+		Make the pinned list again from the names in
+		_tools/xtask/src/linux_twins.names_ and the archive's index.
 
 *soak* [*--hours* _n_] [*--summary* _file_] [*--debug* | *--release*]
 	Run an installed system under a mixed load for hours or days, and

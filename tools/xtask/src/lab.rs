@@ -468,6 +468,18 @@ pub fn command(ctx: &Ctx, args: &mut Args) -> Result<()> {
                 Err(why) => eprintln!("    note: performance tests will skip: {why}"),
             }
         }
+        // The toolkit comparison's kit, once `ob twins` was run here.
+        let given = rest.windows(2).any(|pair| pair[0] == "--kit" && pair[1].starts_with("twins="));
+        if !given && crate::twins::was_made(ctx) {
+            match twins_kit(ctx, no_build) {
+                Ok(kit) => {
+                    let mut value = std::ffi::OsString::from("twins=");
+                    value.push(kit);
+                    lab.arg("--kit").arg(value);
+                }
+                Err(why) => eprintln!("    note: the toolkit comparison will skip: {why}"),
+            }
+        }
         // The console's fonts, the kernel's and consoled's own, for the
         // steps that read the screen.
         if !rest.iter().any(|arg| arg == "--fonts") {
@@ -1048,6 +1060,20 @@ fn existing_kit(ctx: &Ctx) -> std::result::Result<PathBuf, String> {
         Ok(dir)
     } else {
         Err("no Linux kit was built yet, and --no-build builds none".into())
+    }
+}
+
+/// The toolkit comparison's kit (`ob twins --kit`), made unless `no_build`
+/// says that an earlier one is to be taken.
+fn twins_kit(ctx: &Ctx, no_build: bool) -> std::result::Result<PathBuf, String> {
+    let dir = ctx.out.join("lab-twins");
+    if !no_build {
+        crate::twins::make_kit(ctx, &dir, None).map_err(|err| err.to_string())?;
+    }
+    if dir.join(KIT_FILE).is_file() {
+        Ok(dir)
+    } else {
+        Err("no kit of the comparison was made yet, and --no-build makes none".into())
     }
 }
 

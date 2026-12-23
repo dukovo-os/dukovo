@@ -37,28 +37,30 @@ const LINKS_MOST: usize = 8;
 
 /// One pinned package.
 #[derive(Debug, PartialEq, Eq)]
-struct Package<'a> {
-    sha256: &'a str,
+pub(crate) struct Package<'a> {
+    pub(crate) sha256: &'a str,
     /// Its file's place in the archive.
-    pool: &'a str,
-    /// The files and folders taken from it, by their paths in it.
-    takes: Vec<&'a str>,
+    pub(crate) pool: &'a str,
+    /// The words after the file: here the files and folders taken from it,
+    /// by their paths in it.
+    pub(crate) takes: Vec<&'a str>,
 }
 
 impl Package<'_> {
     /// The package's file name.
-    fn file(&self) -> &str {
+    pub(crate) fn file(&self) -> &str {
         self.pool.rsplit('/').next().unwrap_or(self.pool)
     }
 }
 
-/// The packages `text` lists, a line each; a `#` starts a comment.
-fn packages(text: &str) -> Result<Vec<Package<'_>>> {
+/// The packages `text`, the list named `list`, lists, a line each; a `#`
+/// starts a comment.
+pub(crate) fn packages<'a>(list: &str, text: &'a str) -> Result<Vec<Package<'a>>> {
     let mut packages = Vec::new();
     for line in text.lines().filter(|line| !line.is_empty() && !line.starts_with('#')) {
         let mut words = line.split_whitespace();
         let (Some(sha256), Some(pool)) = (words.next(), words.next()) else {
-            return Err(Error::new(format!("linux_desktop.pins: `{line}` names no package")));
+            return Err(Error::new(format!("{list}: `{line}` names no package")));
         };
         let takes: Vec<&str> = words.collect();
         let pinned = sha256.len() == 64 && sha256.bytes().all(|byte| byte.is_ascii_hexdigit());
@@ -67,9 +69,7 @@ fn packages(text: &str) -> Result<Vec<Package<'_>>> {
         };
         let a_deb = Path::new(pool).extension().is_some_and(|kind| kind == "deb");
         if !pinned || !a_deb || takes.is_empty() || !takes.iter().all(inside) {
-            return Err(Error::new(format!(
-                "linux_desktop.pins: `{line}` is not a package's line"
-            )));
+            return Err(Error::new(format!("{list}: `{line}` is not a package's line")));
         }
         packages.push(Package { sha256, pool, takes });
     }
@@ -90,7 +90,7 @@ pub fn tree(ctx: &Ctx) -> Result<PathBuf> {
         )
         .hint("install dpkg, or measure Dukovo's side alone with --no-linux"));
     };
-    let packages = packages(PINS)?;
+    let packages = packages("linux_desktop.pins", PINS)?;
     let (debs, unpacked, partial) =
         (cache.join("debs"), cache.join("unpacked"), cache.join("tree.partial"));
     for stale in [&tree, &unpacked, &partial] {
@@ -101,10 +101,8 @@ pub fn tree(ctx: &Ctx) -> Result<PathBuf> {
     process::create_dir(&partial)?;
     step(&format!("Fetching the Linux desktop: {} of Ubuntu's packages, pinned", packages.len()));
     for package in &packages {
-        let deb = debs.join(package.file());
-        if !(deb.exists() && process::sha256(ctx, &deb)? == package.sha256) {
-            download(ctx, package, &deb)?;
-        }
+        let deb = fetched(ctx, &debs, package)
+            .map_err(|err| err.hint("measure Dukovo's side alone with --no-linux"))?;
         // Each package by itself: a link is followed inside the package
         // that has it.
         let root = unpacked.join(package.file());
@@ -116,19 +114,37 @@ pub fn tree(ctx: &Ctx) -> Result<PathBuf> {
     }
     let (loader_at, loader) = LOADER;
     process::copy(&partial.join(loader), &partial.join(loader_at))?;
-    let xwayland = partial.join(XWAYLAND);
-    std::fs::write(&xwayland, "#!/bin/false\n")
-        .and_then(|()| {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&xwayland, std::fs::Permissions::from_mode(0o755))
-        })
-        .map_err(|err| Error::new(format!("writing {}: {err}", xwayland.display())))?;
+    no_x_server(&partial)?;
     let _ = std::fs::remove_dir_all(&unpacked);
     std::fs::rename(&partial, &tree)
         .map_err(|err| Error::new(format!("moving the tree to {}: {err}", tree.display())))?;
     std::fs::write(&done, PINS)
         .map_err(|err| Error::new(format!("writing {}: {err}", done.display())))?;
     Ok(tree)
+}
+
+/// Writes the X server labwc looks for, which is none, into `tree`.
+pub(crate) fn no_x_server(tree: &Path) -> Result<()> {
+    let xwayland = tree.join(XWAYLAND);
+    if let Some(folder) = xwayland.parent() {
+        process::create_dir(folder)?;
+    }
+    std::fs::write(&xwayland, "#!/bin/false\n")
+        .and_then(|()| {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&xwayland, std::fs::Permissions::from_mode(0o755))
+        })
+        .map_err(|err| Error::new(format!("writing {}: {err}", xwayland.display())))
+}
+
+/// The file of `package` in the folder `debs`, downloaded there unless it
+/// is there with its pinned SHA-256.
+pub(crate) fn fetched(ctx: &Ctx, debs: &Path, package: &Package<'_>) -> Result<PathBuf> {
+    let deb = debs.join(package.file());
+    if !(deb.exists() && process::sha256(ctx, &deb)? == package.sha256) {
+        download(ctx, package, &deb)?;
+    }
+    Ok(deb)
 }
 
 /// Downloads `package` to `deb`, from the first of Ubuntu's archives
@@ -154,8 +170,7 @@ fn download(ctx: &Ctx, package: &Package<'_>, deb: &Path) -> Result<()> {
         failed.push(format!("{url} has SHA-256 {sum}, not the pinned {}", package.sha256));
     }
     let _ = std::fs::remove_file(&partial);
-    Err(Error::new(format!("no copy of {} would do: {}", package.file(), failed.join("; ")))
-        .hint("measure Dukovo's side alone with --no-linux"))
+    Err(Error::new(format!("no copy of {} would do: {}", package.file(), failed.join("; "))))
 }
 
 /// The file or folder that `path`, beneath `root`, is or leads to: a
@@ -202,7 +217,7 @@ mod tests {
 
     #[test]
     fn the_pinned_list_is_read_and_has_the_compositor_and_its_loader() {
-        let packages = packages(PINS).unwrap();
+        let packages = packages("linux_desktop.pins", PINS).unwrap();
         let takes = |path: &str| packages.iter().any(|package| package.takes.contains(&path));
         assert!(takes("usr/bin/labwc") && takes(LOADER.1) && takes("usr/share/X11/xkb"));
         // No package is listed twice.
@@ -218,7 +233,7 @@ mod tests {
         let sum = "0".repeat(64);
         let good =
             format!("# a comment\n\n{sum} pool/main/a/a/a_1_amd64.deb usr/lib/a.so.1 etc/a\n");
-        let read = packages(&good).unwrap();
+        let read = packages("a list", &good).unwrap();
         assert_eq!(read.len(), 1);
         assert_eq!((read[0].file(), read[0].takes.len()), ("a_1_amd64.deb", 2));
         for bad in [
@@ -229,7 +244,7 @@ mod tests {
             format!("{sum} pool/main/a/a/a_1_amd64.deb /usr/lib/a.so.1\n"),
             format!("{sum} pool/main/a/a/a_1_amd64.deb usr/../../etc/passwd\n"),
         ] {
-            assert!(packages(&bad).is_err(), "{bad}");
+            assert!(packages("a list", &bad).is_err(), "{bad}");
         }
     }
 

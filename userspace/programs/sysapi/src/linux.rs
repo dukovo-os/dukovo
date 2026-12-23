@@ -10,10 +10,12 @@
 //! calls the benchmarks time are inlined into them, so that each costs
 //! what the system call costs, as in C.
 //! [`drm`] is a graphics card's screens and [`evdev`] the input devices,
-//! for the display and input benchmarks.
+//! for the display and input benchmarks, and [`uinput`] the input devices
+//! a program makes, for the toolkit comparison (`tools/twins/drive`).
 
 pub mod drm;
 pub mod evdev;
+pub mod uinput;
 
 use std::ffi::CStr;
 use std::io;

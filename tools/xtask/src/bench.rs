@@ -2314,16 +2314,43 @@ pub(crate) fn newc_entry(
 /// Fails when a file cannot be read, has a name that is not UTF-8, or is
 /// neither a file nor a folder.
 pub(crate) fn newc_tree(root: &Path, first_ino: u32) -> Result<Vec<u8>> {
+    newc_archive(root, first_ino, Links::Followed)
+}
+
+/// [`newc_tree`], with each symbolic link archived as the link it is, for a
+/// tree of Ubuntu's packages, whose libraries are named by links.
+///
+/// # Errors
+///
+/// As [`newc_tree`], and where a link's target is not UTF-8.
+pub(crate) fn newc_tree_with_links(root: &Path, first_ino: u32) -> Result<Vec<u8>> {
+    newc_archive(root, first_ino, Links::Kept)
+}
+
+/// What [`newc_folder`] archives a symbolic link as.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Links {
+    Followed,
+    Kept,
+}
+
+fn newc_archive(root: &Path, first_ino: u32, links: Links) -> Result<Vec<u8>> {
     let mut out = Vec::new();
     let mut ino = first_ino;
-    newc_folder(root, Path::new(""), &mut ino, &mut out)?;
+    newc_folder(root, Path::new(""), links, &mut ino, &mut out)?;
     newc_entry(&mut out, 0, "TRAILER!!!", 0, (0, 0), &[]);
     Ok(out)
 }
 
 /// The entries of the folder `root`/`inside` and of everything beneath
 /// it, named from `root`, for [`newc_tree`].
-fn newc_folder(root: &Path, inside: &Path, ino: &mut u32, out: &mut Vec<u8>) -> Result<()> {
+fn newc_folder(
+    root: &Path,
+    inside: &Path,
+    links: Links,
+    ino: &mut u32,
+    out: &mut Vec<u8>,
+) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let folder = root.join(inside);
     let mut names = Vec::new();
@@ -2337,11 +2364,23 @@ fn newc_folder(root: &Path, inside: &Path, ino: &mut u32, out: &mut Vec<u8>) -> 
         let Some(archived) = relative.to_str() else {
             crate::bail!("{} has a name that is not UTF-8", path.display());
         };
-        let meta = std::fs::metadata(&path).context(|| format!("reading {}", path.display()))?;
-        if meta.is_dir() {
+        let meta = match links {
+            Links::Followed => std::fs::metadata(&path),
+            Links::Kept => std::fs::symlink_metadata(&path),
+        }
+        .context(|| format!("reading {}", path.display()))?;
+        if meta.is_symlink() {
+            let target = std::fs::read_link(&path)
+                .context(|| format!("reading the link {}", path.display()))?;
+            let Some(target) = target.to_str() else {
+                crate::bail!("{} leads to a name that is not UTF-8", path.display());
+            };
+            newc_entry(out, *ino, archived, 0o120_777, (0, 0), target.as_bytes());
+            *ino += 1;
+        } else if meta.is_dir() {
             newc_entry(out, *ino, archived, 0o040_755, (0, 0), &[]);
             *ino += 1;
-            newc_folder(root, &relative, ino, out)?;
+            newc_folder(root, &relative, links, ino, out)?;
         } else if meta.is_file() {
             let bytes = std::fs::read(&path).context(|| format!("reading {}", path.display()))?;
             let mode = 0o100_000 | (meta.permissions().mode() & 0o777);
@@ -3157,6 +3196,9 @@ mod tests {
         // A link is archived as the file it points to.
         std::os::unix::fs::symlink("tool", root.join("bin/alias")).unwrap();
         let archive = newc_tree(&root, 100).unwrap();
+        let kept = read_newc(&newc_tree_with_links(&root, 100).unwrap());
+        assert_eq!((kept[1].0.as_str(), kept[1].1), ("bin/alias", 0o120_777));
+        assert_eq!(kept[1].3, b"tool");
         let _ = std::fs::remove_dir_all(&root);
         assert_eq!(archive.len() % 4, 0);
         let entries = read_newc(&archive);
